@@ -27,9 +27,7 @@ This package imports no other `@ai-usage/*` package.
 
 ## `@ai-usage/report-core`
 
-- `.`: stable pure-domain facade.
 - `./analytics`: analytics summary and grouping.
-- `./auth`: authentication/session provenance helpers.
 - `./csv`: usage-row CSV serialization.
 - `./codex-work-observation`: bounded local native request, acknowledgement,
   exact-answer and provenance contracts; never portable usage-row content.
@@ -155,14 +153,15 @@ restricted exactly to `@ai-usage/local-machine/campaign-label-config`,
 
 ## `@ai-usage/local-collectors`
 
-- `.`: collection orchestration and Codex app-server/quota batch collection.
+- `.`: the provider quota batch sources the engine runs (Claude Agent SDK,
+  Codex app server and rollouts, OpenCode usage limits), their collection
+  errors and batch types; exactly the names other packages import.
 - `./codex-history`: collector-side Codex rollout/cache writer and conversion.
 - `./codex-app-server-client`: bounded native stdio transport and account identity
   qualification shared by quota observation and owned Codex review.
 - `./codex-review-launcher`: one fixed-patch review with explicit account, capacity,
   model and policy qualification; owned interruption and partial-result evidence.
 - `./collectors`: per-harness normalized collectors.
-- `./datasets`: collected report datasets.
 - `./rtk-enrichment`: RTK enrichment collection.
 - `./perf`: the `AI_USAGE_PERF` span helpers (duration, CPU, resident set and
   JS heap around an effect or a promise; off by default, the wrapped work is
@@ -320,8 +319,6 @@ storage API.
   `./work-attempts`, `./work-routing`, `./work-threads`, `./errors`, and
   `./schema-conventions`: the remaining pure browser contracts and shared
   validation/error schemas.
-- `./rpc-procedure`: `rpcProcedure`, the one transport declaration every
-  procedure starts from (ADR 0076).
 - `./rpc-procedure-table`: the procedure table derived from the contract, for
   the Web request policy, its path table and tests.
 - `./rpc-get-paths`: the generated, import-free table of GET procedure paths

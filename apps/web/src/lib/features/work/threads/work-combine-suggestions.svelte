@@ -161,7 +161,7 @@
             {#if url}
               <a class="wt-link" href={url} rel="noopener noreferrer" target="_blank"
                 >{ticketLabel(item.ticketKey)}
-                ↗</a
+                <span aria-hidden="true">↗</span><span class="wt-sr">(opens in a new tab)</span></a
               >
             {:else}
               <span>{ticketLabel(item.ticketKey)}</span>

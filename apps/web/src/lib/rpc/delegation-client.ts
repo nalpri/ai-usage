@@ -75,10 +75,8 @@ export interface DelegationClient {
     input: DelegationJobInput,
     options?: DelegationClientCallOptions,
   ) => Promise<DelegationClientResult<DelegationJobViewWire>>;
-  readonly jobs: (
-    input: DelegationJobsInput,
-    options?: DelegationClientCallOptions,
-  ) => Promise<DelegationClientResult<DelegationJobsOutput>>;
+  /** Answers the recent jobs; every failure rejects with a `DelegationReadError`, an abort as itself. */
+  readonly jobs: (input: DelegationJobsInput, options?: DelegationClientCallOptions) => Promise<DelegationJobsOutput>;
   readonly recordAcceptance: (
     input: DelegationRecordAcceptanceInput,
     options?: DelegationClientCallOptions,
@@ -87,7 +85,7 @@ export interface DelegationClient {
     input: DelegationSaveSettingsInput,
     options?: DelegationClientCallOptions,
   ) => Promise<DelegationClientResult<DelegationSaveSettingsOutput>>;
-  /** Answers the view; every failure rejects with a `DelegationSettingsReadError`, an abort as itself. */
+  /** Answers the view; every failure rejects with a `DelegationReadError`, an abort as itself. */
   readonly settings: (options?: DelegationClientCallOptions) => Promise<DelegationSettingsView>;
   readonly simulate: (
     input: DelegationSimulateInput,
@@ -129,16 +127,17 @@ const callOptions = (options: DelegationClientCallOptions) =>
   options.signal === undefined ? undefined : { signal: options.signal };
 
 /**
- * A settings read that did not answer, as Query owns it (ADR 0076): the defined error's tag, message
- * and reason, or `Unavailable` with fixed text for anything else (an undefined error, a transport
- * failure, an answer the contract refuses), whose original error stays the cause. It is an oRPC error,
- * so the shell's one classifier of expected read failures (`isExpectedPrefetchFailure`) judges it by its
- * code: a defined error's code is its tag; the fallback's code is `Unavailable` only when that classifier
- * expects its cause (a network failure, a gateway or timeout status), and `UNEXPECTED` otherwise, so a
- * refused answer, an internal error or a client bug stays a reported defect behind the same text.
+ * A delegation read (the settings, the recent jobs) that did not answer, as Query owns it (ADR 0076):
+ * the defined error's tag, message and reason, or `Unavailable` with the read's fixed text for anything
+ * else (an undefined error, a transport failure, an answer the contract refuses), whose original error
+ * stays the cause. It is an oRPC error, so the shell's one classifier of expected read failures
+ * (`isExpectedPrefetchFailure`) judges it by its code: a defined error's code is its tag; the fallback's
+ * code is `Unavailable` only when that classifier expects its cause (a network failure, a gateway or
+ * timeout status), and `UNEXPECTED` otherwise, so a refused answer, an internal error or a client bug
+ * stays a reported defect behind the same text.
  */
-export class DelegationSettingsReadError extends ORPCError<string, undefined> {
-  override readonly name = 'DelegationSettingsReadError';
+export class DelegationReadError extends ORPCError<string, undefined> {
+  override readonly name = 'DelegationReadError';
   readonly reason: string | undefined;
   readonly tag: DelegationErrorTag;
 
@@ -161,39 +160,47 @@ export class DelegationSettingsReadError extends ORPCError<string, undefined> {
 /** The text of a settings read that failed without a defined error. */
 export const DELEGATION_SETTINGS_UNAVAILABLE = 'Delegation settings are unavailable.';
 
+/** The text of a jobs read that failed without a defined error. */
+const DELEGATION_JOBS_UNAVAILABLE = 'Delegation jobs are unavailable.';
+
 const isAbortError = (error: unknown): boolean => error instanceof Error && error.name === 'AbortError';
 
-const settingsFailure = (error: unknown): DelegationSettingsReadError => {
+const readFailure = (error: unknown, fallback: string): DelegationReadError => {
   if (error instanceof ORPCError && error.defined && isDelegationErrorTag(error.code)) {
     const { reason } = errorDetail(error.data);
-    return new DelegationSettingsReadError(error.code, error.message, {
+    return new DelegationReadError(error.code, error.message, {
       cause: error,
       defined: true,
       ...(reason === undefined ? {} : { reason }),
     });
   }
-  return new DelegationSettingsReadError('Unavailable', DELEGATION_SETTINGS_UNAVAILABLE, {
+  return new DelegationReadError('Unavailable', fallback, {
     cause: error,
     code: isExpectedPrefetchFailure(error) ? 'Unavailable' : 'UNEXPECTED',
   });
 };
 
-/** The settings read: answers the view or rejects; cancellation is the caller's and is re-thrown as itself. */
-const readSettings = async (
-  transport: DelegationRpcTransport,
+/**
+ * A delegation read: answers the parsed output or rejects with a `DelegationReadError`; cancellation,
+ * whether the caller's or raised by the transport, is re-thrown as itself.
+ */
+const read = async <Data>(
   options: DelegationClientCallOptions,
-): Promise<DelegationSettingsView> => {
+  call: () => Promise<unknown>,
+  parse: (value: unknown) => Data,
+  fallback: string,
+): Promise<Data> => {
   try {
     options.signal?.throwIfAborted();
-    const result = await transport.settings({}, callOptions(options));
+    const result = await call();
     options.signal?.throwIfAborted();
-    return parseDelegationSettingsView(result);
+    return parse(result);
   } catch (error) {
     options.signal?.throwIfAborted();
     if (isAbortError(error)) {
       throw error;
     }
-    throw settingsFailure(error);
+    throw readFailure(error, fallback);
   }
 };
 
@@ -216,9 +223,10 @@ const guarded = async <Data>(
 };
 
 /**
- * The browser-side delegation client: every answer of the jobs reads and the commands is a result
- * the page renders, never an exception, except cancellation which is re-thrown. Defined errors keep
- * their tag and detail. The settings read rejects instead (`DelegationSettingsReadError`).
+ * The browser-side delegation client. The settings and jobs reads answer their output and reject every
+ * failure (`DelegationReadError`), as Query owns them. Every answer of the job detail and the commands
+ * is a result the page renders, never an exception, except cancellation which is re-thrown. Defined
+ * errors keep their tag and detail.
  */
 export const createDelegationClient = (transport: DelegationRpcTransport): DelegationClient => ({
   cancel: (input, options = {}) =>
@@ -236,11 +244,11 @@ export const createDelegationClient = (transport: DelegationRpcTransport): Deleg
       'The delegation job is unavailable.',
     ),
   jobs: (input, options = {}) =>
-    guarded(
+    read(
       options,
       () => transport.jobs(input, callOptions(options)),
       parseDelegationJobsOutput,
-      'Delegation jobs are unavailable.',
+      DELEGATION_JOBS_UNAVAILABLE,
     ),
   recordAcceptance: (input, options = {}) =>
     guarded(
@@ -256,7 +264,13 @@ export const createDelegationClient = (transport: DelegationRpcTransport): Deleg
       parseDelegationSaveSettingsOutput,
       'The delegation settings could not be written.',
     ),
-  settings: (options = {}) => readSettings(transport, options),
+  settings: (options = {}) =>
+    read(
+      options,
+      () => transport.settings({}, callOptions(options)),
+      parseDelegationSettingsView,
+      DELEGATION_SETTINGS_UNAVAILABLE,
+    ),
   simulate: (input, options = {}) =>
     guarded(
       options,

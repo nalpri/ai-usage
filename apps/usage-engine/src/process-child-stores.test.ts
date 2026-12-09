@@ -305,10 +305,32 @@ const expectedRefusal = (
   privatePathLeaked: false,
 });
 
+// Mirrors USAGE_STORE_READER_BUSY_TIMEOUT_MS in packages/usage-store/src/connections.ts.
+const READ_ONLY_BUSY_TIMEOUT_MS = 1000;
+
+/**
+ * Reads the store as the product's read-only readers do: a lock the engine holds briefly makes the
+ * read wait, bounded by the busy timeout, and every query of `use` sees one committed state.
+ */
 const withReadOnlyDatabase = <Value>(databasePath: string, use: (database: Database) => Value): Value => {
   const database = new Database(databasePath, { readonly: true });
   try {
-    return use(database);
+    database.exec(`PRAGMA busy_timeout = ${READ_ONLY_BUSY_TIMEOUT_MS}`);
+    database.exec('BEGIN');
+    try {
+      const value = use(database);
+      database.exec('COMMIT');
+      return value;
+    } catch (error) {
+      if (database.inTransaction) {
+        try {
+          database.exec('ROLLBACK');
+        } catch (rollbackError) {
+          throw new AggregateError([error, rollbackError], 'A read-only read failed and its rollback failed too.');
+        }
+      }
+      throw error;
+    }
   } finally {
     database.close();
   }
@@ -502,6 +524,109 @@ const writeRetiredMemoryRuntime = async (fixture: EngineFixture): Promise<Retire
   });
   return await retiredMemoryDigests(fixture);
 };
+
+/** A WAL-mode SQLite file with one table and one row, written with no engine running. */
+const createLockProbeDatabase = (databasePath: string): void => {
+  const database = new Database(databasePath, { create: true, strict: true });
+  try {
+    database.exec('PRAGMA journal_mode = WAL');
+    database.exec('CREATE TABLE probe (value TEXT NOT NULL)');
+    database.exec("INSERT INTO probe VALUES ('seed')");
+  } finally {
+    database.close();
+  }
+};
+
+/**
+ * Another process that takes the database-file lock a reader needs, prints a ready line, keeps
+ * the lock for `holdMs`, then closes and exits. `bun:sqlite` is synchronous, so the holder must
+ * live outside the test thread: a busy wait here would block a same-thread release forever.
+ */
+const LOCK_HOLDER_SCRIPT = `
+import { Database } from 'bun:sqlite';
+const [databasePath, holdMs] = process.argv.slice(1);
+const database = new Database(databasePath);
+database.exec('PRAGMA locking_mode = EXCLUSIVE');
+database.exec('BEGIN IMMEDIATE');
+database.exec("INSERT INTO probe VALUES ('held')");
+database.exec('COMMIT');
+process.stdout.write('ready\\n');
+Bun.sleepSync(Number(holdMs));
+database.close();
+`;
+
+const startLockHolder = async (databasePath: string, holdMs: number) => {
+  const child = Bun.spawn([process.execPath, '--no-env-file', '-e', LOCK_HOLDER_SCRIPT, databasePath, String(holdMs)], {
+    stderr: 'pipe',
+    stdout: 'pipe',
+  });
+  cleanupTasks.push(async () => {
+    if (child.exitCode === null) {
+      child.kill('SIGKILL');
+    }
+    await child.exited.catch(() => undefined);
+  });
+  const readReadyLine = async (): Promise<void> => {
+    const decoder = new TextDecoder();
+    let output = '';
+    for await (const chunk of child.stdout) {
+      output += decoder.decode(chunk, { stream: true });
+      if (output.includes('ready\n')) {
+        return;
+      }
+    }
+    throw new Error(`Lock holder exited before it held the lock: ${await new Response(child.stderr).text()}`);
+  };
+  await withTimeout(readReadyLine(), 'the lock holder to hold the lock');
+  return child;
+};
+
+const readProbeValues = (databasePath: string): readonly string[] =>
+  withReadOnlyDatabase(databasePath, (database) =>
+    (database.query('SELECT value FROM probe ORDER BY rowid').all() as Array<{ value: string }>).map(
+      (row) => row.value,
+    ),
+  );
+
+describe('read-only store helper under a lock held by another process', () => {
+  test(
+    'waits for a short exclusive lock to be released, then reads the committed rows',
+    async () => {
+      const fixture = await createFixture();
+      const databasePath = path.join(fixture.root, 'lock-probe.sqlite');
+      createLockProbeDatabase(databasePath);
+      const holder = await startLockHolder(databasePath, 300);
+
+      expect(readProbeValues(databasePath)).toEqual(['seed', 'held']);
+      expect(await withTimeout(holder.exited, 'the lock holder to exit')).toBe(0);
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  test(
+    'fails visibly with SQLITE_BUSY once a lock outlasts the busy timeout',
+    async () => {
+      const fixture = await createFixture();
+      const databasePath = path.join(fixture.root, 'lock-probe.sqlite');
+      createLockProbeDatabase(databasePath);
+      await startLockHolder(databasePath, 3000);
+
+      const startedAt = performance.now();
+      let failure: unknown;
+      try {
+        readProbeValues(databasePath);
+      } catch (error) {
+        failure = error;
+      }
+      const waitedMs = performance.now() - startedAt;
+
+      expect(failure).toMatchObject({ code: 'SQLITE_BUSY' });
+      expect(waitedMs).toBeGreaterThanOrEqual(READ_ONLY_BUSY_TIMEOUT_MS * 0.9);
+      expect(waitedMs).toBeLessThan(WAIT_TIMEOUT_MS);
+    },
+    TEST_TIMEOUT_MS,
+  );
+});
 
 describe('usage engine real process store lifecycle', () => {
   test(

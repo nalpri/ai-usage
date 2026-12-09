@@ -7,8 +7,6 @@ import {
   observePullRequests,
   type PullRequestLink,
 } from '@ai-usage/local-collectors/github-pull-requests';
-import { LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
-import { readMergedAiUsageConfigFrom } from '@ai-usage/local-machine/machine-config';
 import type { AiUsageConfig, AiUsageGitHubConfig } from '@ai-usage/report-core/project-alias';
 import type { PullRequestObservation } from '@ai-usage/report-core/work-attention';
 import {
@@ -32,6 +30,7 @@ import { Effect } from 'effect';
 import {
   abortIfRequested,
   collectionSource,
+  readAiUsageConfigForRun,
   reportProgress,
   type ScheduledSource,
   type SourceCollectionResult,
@@ -336,11 +335,7 @@ const runPullRequestSource = (
   context: SourceRunContext,
 ): Effect.Effect<SourceCollectionResult, SourceRunError> =>
   Effect.gen(function* () {
-    const config = yield* readMergedAiUsageConfigFrom(input.options.configCwd).pipe(
-      Effect.provideService(LocalHistoryStorage, input.storage),
-      Effect.catchDefect((cause: unknown) => Effect.fail(cause)),
-      Effect.mapError((cause) => sourceFailure('github.pull-requests', cause)),
-    );
+    const config = yield* readAiUsageConfigForRun('github.pull-requests', input.storage, input.options.configCwd);
     if (config.github?.enabled === false) {
       return yield* recordPullRequestsPolicyDisabled(input);
     }
@@ -504,6 +499,8 @@ export const createPullRequestSource = (input: WorkFactSourceInput): ScheduledSo
     dbPath: input.dbPath,
     detect: input.detect,
     id: 'github.pull-requests',
+    // Its detection reports `misconfigured` only when the config read fails.
+    misconfiguredRead: readAiUsageConfigForRun('github.pull-requests', input.storage, input.options.configCwd),
     phase: 'discovering',
     run: (context) => runPullRequestSource(input, context),
     servedProjection: 'when-moved',

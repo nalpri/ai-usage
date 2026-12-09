@@ -29,14 +29,23 @@ import { priceFor } from '@ai-usage/report-core/pricing';
  * No record is dropped: Codex attributes a token snapshot to the latest open task, and Claude
  * dedupes streamed records across lines, so a missing record can turn valid metrics into rejected
  * ones. A line that is not a JSON object fails the run, naming the line.
+ *
+ * The scrubbing core (`createShapeScrubber`) is shared with `harness-database-shapes.ts`, which
+ * makes OpenCode and Cursor samples from their SQLite databases and Cursor's usage CSV export; the
+ * rules it adds for them (epoch milliseconds, model-keyed objects, prefixed keys) are empty here.
  */
 
 export type ShapeHarness = 'claude' | 'codex';
 
-interface ShapeRules {
+export interface ShapeRules {
+  /**
+   * Paths holding epoch milliseconds: a value of at least `EARLIEST_PLAUSIBLE_INSTANT_MS` moves by the
+   * session's time shift, and a smaller one (a zero placeholder) stays as it is.
+   */
+  readonly epochMillis: ReadonlySet<string>;
   /** Paths holding epoch seconds, moved by the session's time shift. */
   readonly epochSeconds: ReadonlySet<string>;
-  /** Paths holding token counters or durations, kept unchanged. */
+  /** Paths holding numbers the parsers check or sum (token counters, durations, costs, line counts), kept unchanged. */
   readonly exactNumbers: ReadonlySet<string>;
   /** Paths holding a JSON object serialized as a string, which the parsers decode and read. */
   readonly jsonStrings: ReadonlySet<string>;
@@ -46,8 +55,18 @@ interface ShapeRules {
   readonly keptPatterns: ReadonlyMap<string, readonly RegExp[]>;
   /** Every key path the parsers read, containers included. */
   readonly keys: ReadonlySet<string>;
+  /**
+   * Paths of objects keyed by model name: a key is kept only when the price catalogue knows it,
+   * otherwise it prints as `model-<n>`; the values sit at `<path>.*`.
+   */
+  readonly modelKeys: ReadonlySet<string>;
   /** Paths holding a model name, kept only when the price catalogue knows it. */
   readonly models: ReadonlySet<string>;
+  /**
+   * Paths holding `<prefix><id>[:<id>…]` keys: a listed prefix stays and each id segment gets the
+   * placeholder that id gets anywhere else; a value with any other prefix is scrubbed whole.
+   */
+  readonly prefixedIds: ReadonlyMap<string, readonly string[]>;
   /** Paths holding text the parsers may take as a prompt. */
   readonly texts: ReadonlySet<string>;
 }
@@ -64,6 +83,7 @@ const CLAUDE_USAGE_COUNTERS = [
 // replayed prefix; the object's contents are scrubbed). A tool call's `input` is read for a few
 // names only, so it is listed as a key but not as a container: everything inside it is scrubbed.
 const CLAUDE_RULES: ShapeRules = {
+  epochMillis: new Set<string>(),
   epochSeconds: new Set<string>(),
   exactNumbers: new Set(['durationMs', ...CLAUDE_USAGE_COUNTERS.map((name) => `message.usage.${name}`)]),
   jsonStrings: new Set<string>(),
@@ -137,7 +157,9 @@ const CLAUDE_RULES: ShapeRules = {
     'uuid',
   ]),
   keptPatterns: new Map(),
+  modelKeys: new Set<string>(),
   models: new Set(['message.model']),
+  prefixedIds: new Map(),
   texts: new Set(['message.content', 'message.content[].text']),
 };
 
@@ -160,6 +182,7 @@ const CODEX_GENERATED_TURN_IDS = [/^rollout-\d+$/u, /^external-import-turn-\d+$/
 // launch mode packages/local-collectors/src/codex-history.ts derives). Tool arguments, rate limits
 // and free text are listed as keys only, so their contents are scrubbed.
 const CODEX_RULES: ShapeRules = {
+  epochMillis: new Set<string>(),
   epochSeconds: new Set(['payload.completed_at', 'payload.started_at']),
   exactNumbers: new Set(['payload.duration_ms', ...CODEX_COUNTER_PATHS]),
   jsonStrings: new Set(['payload.source']),
@@ -248,7 +271,9 @@ const CODEX_RULES: ShapeRules = {
     ['payload.internal_chat_message_metadata_passthrough.turn_id', CODEX_GENERATED_TURN_IDS],
     ['payload.turn_id', CODEX_GENERATED_TURN_IDS],
   ]),
+  modelKeys: new Set<string>(),
   models: new Set(['payload.model']),
+  prefixedIds: new Map(),
   texts: new Set([
     'payload.content',
     'payload.content[].input_text',
@@ -267,13 +292,35 @@ const MS_PER_SECOND = 1000;
 /** A text the parsers would not take as a prompt: non-blank, shorter than three characters. */
 const UNUSABLE_TEXT = '--';
 
-type JsonValue = boolean | number | string | null | JsonValue[] | { [key: string]: JsonValue };
+export type JsonValue = boolean | number | string | null | JsonValue[] | { [key: string]: JsonValue };
 
-const isJsonObject = (value: unknown): value is { [key: string]: JsonValue } =>
+export const isJsonObject = (value: unknown): value is { [key: string]: JsonValue } =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
-const isIsoTimestamp = (value: string): boolean =>
+export const isIsoTimestamp = (value: string): boolean =>
   ISO_TIMESTAMP_PATTERN.test(value) && Number.isFinite(Date.parse(value));
+
+/** Whether a model name prints unchanged: a plain name the price catalogue knows. */
+export const isKeptModelName = (value: string): boolean => PLAIN_MODEL_PATTERN.test(value) && priceFor(value).known;
+
+/**
+ * Before this instant no harness history exists: a smaller epoch-millisecond value at a time path
+ * (a zero placeholder, a missing date) neither anchors the time shift nor moves with it.
+ */
+export const EARLIEST_PLAUSIBLE_INSTANT_MS = Date.UTC(2000, 0, 1);
+
+/**
+ * The whole-second shift that puts an instant at the start of its month: whole seconds because
+ * Codex records task starts in epoch seconds, so every instant of a sample keeps its exact gaps.
+ */
+export const monthStartShiftMs = (earliestMs: number): number => {
+  if (!Number.isFinite(earliestMs)) {
+    return 0;
+  }
+  const first = new Date(earliestMs);
+  const monthStart = Date.UTC(first.getUTCFullYear(), first.getUTCMonth(), 1);
+  return monthStart - Math.floor(earliestMs / MS_PER_SECOND) * MS_PER_SECOND;
+};
 
 /** The earliest instant in a value: ISO strings anywhere, epoch seconds at the listed paths. */
 const earliestInstant = (value: JsonValue, path: string, epochSeconds: ReadonlySet<string>): number => {
@@ -297,10 +344,10 @@ const earliestInstant = (value: JsonValue, path: string, epochSeconds: ReadonlyS
 };
 
 /**
- * The one shift every instant of the file moves by: a whole number of seconds (Codex records task
- * starts in whole epoch seconds) that puts the earliest record `timestamp` at the start of its
- * month. An older instant elsewhere (a date inside a tool result) moves too but does not anchor the
- * shift; only a file whose records carry no timestamp anchors on its earliest instant anywhere.
+ * The one shift every instant of the file moves by (`monthStartShiftMs`), anchored on the earliest
+ * record `timestamp`. An older instant elsewhere (a date inside a tool result) moves too but does
+ * not anchor the shift; only a file whose records carry no timestamp anchors on its earliest
+ * instant anywhere.
  */
 const timeShiftMs = (records: readonly JsonValue[], epochSeconds: ReadonlySet<string>): number => {
   let earliest = Number.POSITIVE_INFINITY;
@@ -314,15 +361,10 @@ const timeShiftMs = (records: readonly JsonValue[], epochSeconds: ReadonlySet<st
       earliest = Math.min(earliest, earliestInstant(record, '', epochSeconds));
     }
   }
-  if (!Number.isFinite(earliest)) {
-    return 0;
-  }
-  const first = new Date(earliest);
-  const monthStart = Date.UTC(first.getUTCFullYear(), first.getUTCMonth(), 1);
-  return monthStart - Math.floor(earliest / MS_PER_SECOND) * MS_PER_SECOND;
+  return monthStartShiftMs(earliest);
 };
 
-const parseJsonObject = (value: string): { [key: string]: JsonValue } | null => {
+export const parseJsonObject = (value: string): { [key: string]: JsonValue } | null => {
   try {
     const parsed: unknown = JSON.parse(value);
     return isJsonObject(parsed) ? parsed : null;
@@ -332,7 +374,7 @@ const parseJsonObject = (value: string): { [key: string]: JsonValue } | null => 
 };
 
 /** Numbered placeholders, one per distinct original, in order of first appearance. */
-const placeholders = (prefix: string): ((original: string) => string) => {
+export const placeholders = (prefix: string): ((original: string) => string) => {
   const assigned = new Map<string, string>();
   return (original) => {
     let placeholder = assigned.get(original);
@@ -361,15 +403,31 @@ const parseRecords = (lines: readonly string[]): JsonValue[] =>
     return [record];
   });
 
-/** Every record of one session, scrubbed, as JSON lines in the original order. */
-export const scrubHarnessRecords = (harness: ShapeHarness, lines: readonly string[]): string[] => {
-  const rules = RULES[harness];
-  const records = parseRecords(lines);
-  const shiftMs = timeShiftMs(records, rules.epochSeconds);
+/**
+ * One sample's scrubber: every value it is given goes through the same rules, the same time shift
+ * and the same placeholders, so an id keeps one placeholder across records, rows and tables. The
+ * value is read at `path` (`''` for a whole record, `<table>` for a database row).
+ */
+export const createShapeScrubber = (
+  rules: ShapeRules,
+  shiftMs: number,
+): ((value: JsonValue, path: string) => JsonValue) => {
   const keyPlaceholder = placeholders('k');
   const stringPlaceholder = placeholders('s');
   const modelPlaceholder = placeholders('model-');
   const textPlaceholder = placeholders('text-');
+
+  const scrubModel = (value: string): string => (isKeptModelName(value) ? value : modelPlaceholder(value));
+
+  /** A listed prefix followed by id segments, each replaced by its placeholder; `null` otherwise. */
+  const scrubPrefixedId = (value: string, path: string): string | null => {
+    const prefix = rules.prefixedIds.get(path)?.find((candidate) => value.startsWith(candidate));
+    if (prefix === undefined) {
+      return null;
+    }
+    const segments = value.slice(prefix.length).split(':');
+    return `${prefix}${segments.map((segment) => (segment === '' ? segment : stringPlaceholder(segment))).join(':')}`;
+  };
 
   /** A value at a path the parsers read, or `null` when it is scrubbed like any other string. */
   const scrubKnownString = (value: string, path: string): string | null => {
@@ -377,10 +435,13 @@ export const scrubHarnessRecords = (harness: ShapeHarness, lines: readonly strin
       return value;
     }
     if (rules.models.has(path)) {
-      return PLAIN_MODEL_PATTERN.test(value) && priceFor(value).known ? value : modelPlaceholder(value);
+      return scrubModel(value);
     }
     if (rules.texts.has(path)) {
       return usablePrompt(value) === null ? UNUSABLE_TEXT : textPlaceholder(value);
+    }
+    if (rules.prefixedIds.has(path)) {
+      return scrubPrefixedId(value, path);
     }
     const encoded = rules.jsonStrings.has(path) ? parseJsonObject(value) : null;
     return encoded ? JSON.stringify(scrubObject(encoded, path, true)) : null;
@@ -404,6 +465,11 @@ export const scrubHarnessRecords = (harness: ShapeHarness, lines: readonly strin
     if (known && rules.epochSeconds.has(path)) {
       return value + shiftMs / MS_PER_SECOND;
     }
+    if (known && rules.epochMillis.has(path)) {
+      // An implausible instant (a zero placeholder) says nothing about when the session ran and
+      // stays as it is, so a reader that refuses a negative instant reads the sample like the original.
+      return value >= EARLIEST_PLAUSIBLE_INSTANT_MS ? value + shiftMs : value;
+    }
     return Math.sign(value) + 0;
   };
 
@@ -422,6 +488,12 @@ export const scrubHarnessRecords = (harness: ShapeHarness, lines: readonly strin
 
   const scrubObject = (value: { [key: string]: JsonValue }, path: string, known: boolean): JsonValue => {
     const scrubbed: { [key: string]: JsonValue } = {};
+    if (known && rules.modelKeys.has(path)) {
+      for (const [key, item] of Object.entries(value)) {
+        scrubbed[scrubModel(key)] = scrub(item, `${path}.*`, true);
+      }
+      return scrubbed;
+    }
     for (const [key, item] of Object.entries(value)) {
       const itemPath = path === '' ? key : `${path}.${key}`;
       const itemKnown = known && rules.keys.has(itemPath);
@@ -430,7 +502,15 @@ export const scrubHarnessRecords = (harness: ShapeHarness, lines: readonly strin
     return scrubbed;
   };
 
-  return records.map((record) => JSON.stringify(scrub(record, '', true)));
+  return (value, path) => scrub(value, path, true);
+};
+
+/** Every record of one session, scrubbed, as JSON lines in the original order. */
+export const scrubHarnessRecords = (harness: ShapeHarness, lines: readonly string[]): string[] => {
+  const rules = RULES[harness];
+  const records = parseRecords(lines);
+  const scrub = createShapeScrubber(rules, timeShiftMs(records, rules.epochSeconds));
+  return records.map((record) => JSON.stringify(scrub(record, '')));
 };
 
 const USAGE_TEXT = 'Usage: bun tools/harness-record-shapes.ts --harness claude|codex <file.jsonl>';

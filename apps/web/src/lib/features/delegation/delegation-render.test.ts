@@ -5,7 +5,7 @@ import type { Component } from 'svelte';
 import { createServer } from 'vite';
 import { conflictingAtoms } from '../../foundation/presentation/atomic-class-conflicts';
 import { createWebRpcClient } from '../../rpc/client';
-import { DelegationSettingsReadError } from '../../rpc/delegation-client';
+import { DelegationReadError } from '../../rpc/delegation-client';
 import { deferredDelegationPageData, loadDelegationPageData } from './delegation-load';
 import { DELEGATION_DESCRIPTION } from './delegation-model';
 import { SYNTHETIC_DELEGATION_QUALIFICATION, SYNTHETIC_DELEGATION_SETTINGS } from './delegation-synthetic';
@@ -108,7 +108,7 @@ describe('Delegation page', () => {
         createClient: () => ({
           settings: () =>
             Promise.reject(
-              new DelegationSettingsReadError('IncompatibleStore', 'The local store is older than this build.', {
+              new DelegationReadError('IncompatibleStore', 'The local store is older than this build.', {
                 defined: true,
               }),
             ),
