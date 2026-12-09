@@ -1547,6 +1547,23 @@ describe('a review store answer names what the store holds', () => {
       expect(storedIds(dbPath)).toEqual([]);
     });
 
+    test('a store failure after which SQLite already rolled back fails with that failure as its cause', async () => {
+      const dbPath = await createStore();
+      rawWrite(
+        dbPath,
+        `CREATE TRIGGER refuse_attempt BEFORE INSERT ON review_attempts BEGIN
+           SELECT RAISE(ROLLBACK, 'the store refused the attempt row');
+         END`,
+      );
+      const failure = await Effect.runPromise(
+        Effect.flip(requestReviewAttempt({ attempt: newAttempt({ attemptId: 'attempt-refused' }), dbPath })),
+      );
+      expect(failure.reason).toBe('storage-failure');
+      expect(failure.message).toContain('the store refused the attempt row');
+      expect(failure.message).not.toContain('no transaction is active');
+      expect(storedIds(dbPath)).toEqual([]);
+    });
+
     test('a launch whose identity matches a reserving row the store cannot read is refused naming that row, and inserts nothing', async () => {
       const dbPath = await createStore();
       await run(

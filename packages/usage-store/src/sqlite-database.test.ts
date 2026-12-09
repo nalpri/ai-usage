@@ -138,4 +138,20 @@ describe('inTransaction', () => {
       expect(ids(database)).toEqual([]);
     });
   });
+
+  test('a failure after which SQLite already rolled the transaction back leaves with its own cause', () => {
+    withTable((database) => {
+      database.exec(
+        "CREATE TRIGGER refuse_rows BEFORE INSERT ON rows BEGIN SELECT RAISE(ROLLBACK, 'the trigger refused the row'); END",
+      );
+
+      expect(() =>
+        inTransaction(database, () => {
+          database.query("INSERT INTO rows (id) VALUES ('before')").run();
+        }),
+      ).toThrow('the trigger refused the row');
+      expect(database.inTransaction).toBe(false);
+      expect(ids(database)).toEqual([]);
+    });
+  });
 });
