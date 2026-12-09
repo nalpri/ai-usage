@@ -1,5 +1,10 @@
 import { createContext } from 'svelte';
-import type { SvelteGotoOptions } from '../../foundation/navigation/svelte/navigation';
+import {
+  createNavigationHeading,
+  type SentNavigationCell,
+  type SvelteGotoOptions,
+} from '../../foundation/navigation/svelte/navigation';
+import { isReportPathname } from '../sessions/detail/session-route';
 
 type ShellGotoOptions = SvelteGotoOptions & { readonly state?: App.PageState };
 type FrameworkGotoOptions = Omit<ShellGotoOptions, 'preserveScroll'>;
@@ -14,6 +19,13 @@ export interface ShellNavigationOwner {
   /** From `beforeNavigate`: takes the intent of the shell goto to `url`, once. */
   readonly consumeIntent: (type: string, url: { readonly href: string } | null) => ShellNavigationIntent;
   readonly goto: ShellGoto;
+  /**
+   * The address the report is heading to (`NavigationPort.headingUrl`): every report request and
+   * every link to a report view is built on it. `null` while a navigation leaves the report.
+   */
+  readonly headingUrl: () => URL | null;
+  /** From `afterNavigate`: a navigation landed. */
+  readonly landed: () => void;
   /**
    * From `onNavigate`: the intent of a shell goto to `url` that is still pending, left in place.
    * SvelteKit 3 skips `beforeNavigate` for a goto that starts while another navigation is in
@@ -41,9 +53,26 @@ const frameworkGotoOptions = (options: ShellGotoOptions | undefined): FrameworkG
 export const createShellNavigationOwner = (port: {
   readonly currentUrl: () => { readonly href: string };
   readonly goto: (url: string | URL, options?: FrameworkGotoOptions) => Promise<void>;
+  /**
+   * SvelteKit's `navigating`, passed as is. Its `to.url` is one object per navigation the router
+   * starts; the heading tells navigations apart by that object, so it is read here, never copied.
+   */
+  readonly navigating?: { readonly to: { readonly url: URL } | null };
+  /** Where the heading keeps what was sent: reactive state lets the rendered links follow it. */
+  readonly sent?: SentNavigationCell;
 }): ShellNavigationOwner => {
   const pending = new Map<string, ShellNavigationIntent & { readonly identity: symbol }>();
+  // Every shell goto (report requests included) goes through `heading.track`.
+  const heading = createNavigationHeading({
+    currentUrl: () => new URL(port.currentUrl().href),
+    navigatingUrl: () => port.navigating?.to?.url ?? null,
+    ...(port.sent === undefined ? {} : { sent: port.sent }),
+    staysOnPage: (url) => isReportPathname(url.pathname),
+  });
+  const send = heading.track(port.goto);
   return {
+    headingUrl: heading.headingUrl,
+    landed: heading.landed,
     consumeIntent: (type, url) => {
       if (type !== 'goto' || url === null) {
         return unmarkedNavigation;
@@ -64,7 +93,7 @@ export const createShellNavigationOwner = (port: {
         replace: options?.replace === true,
       });
       try {
-        await port.goto(url, frameworkGotoOptions(options));
+        await send(url, frameworkGotoOptions(options));
       } finally {
         if (pending.get(href)?.identity === identity) {
           pending.delete(href);

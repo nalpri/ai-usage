@@ -1029,6 +1029,43 @@ describe('session query contracts', () => {
     expect(second.items.map((item) => item.sessionLabel)).toEqual(['child-b']);
   });
 
+  test('reads only the present items of a page or children list with a hole, and keeps the hole', () => {
+    const withLeadingHole = <T>(entries: readonly T[]): T[] => {
+      const holed: T[] = [];
+      holed.length = entries.length + 1;
+      entries.forEach((entry, index) => {
+        holed[index + 1] = entry;
+      });
+      return holed;
+    };
+    const parent = sourcedRow('root');
+    const child = sourcedRow('child-a', {
+      source: {
+        harnessKey: 'codex',
+        machineId: 'machine-a',
+        machineLabel: 'Machine A',
+        parentSourceSessionId: 'root',
+        rootSourceSessionId: 'root',
+        sourceSessionId: 'child-a',
+      },
+    });
+    const query = defaultRequest({ pageSize: 3 });
+    const page = projectSessionPage([parent, sourcedRow('other')], query);
+    const holedPage = { ...page, items: withLeadingHole(page.items.slice(0, 1)) };
+    const parsedPage = parseSessionPageResult(holedPage, query);
+    expect(parsedPage.items).toHaveLength(2);
+    expect(Object.hasOwn(parsedPage.items, 0)).toBe(false);
+    expect(parsedPage.items[1]).toEqual(page.items[0] as never);
+
+    const request = parseSessionCampaignChildrenRequest({ campaignKey: 'machine-a:codex:root', query });
+    const children = projectSessionCampaignChildren([parent, child], request);
+    const holedChildren = { ...children, itemCount: 2, items: withLeadingHole(children.items), sessionCount: 2 };
+    const parsedChildren = parseSessionCampaignChildrenResult(holedChildren, request);
+    expect(parsedChildren.items).toHaveLength(2);
+    expect(Object.hasOwn(parsedChildren.items, 0)).toBe(false);
+    expect(parsedChildren.items[1]).toBe(children.items[0] as never);
+  });
+
   test('queries neighbors over the full filtered sequence instead of a loaded page', () => {
     const rows = ['alpha', 'beta', 'charlie', 'delta'].map((label) => sourcedRow(label));
     const presentationRows = rows.map(enrichSessionPresentationRow);

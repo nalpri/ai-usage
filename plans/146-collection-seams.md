@@ -1858,3 +1858,33 @@ No cache version moved (Claude 28, Codex 30 on this branch): the detail is compu
 the counts it splits (`unparseableLines` and `oversizedLines` of the Claude reading, `malformedLines` and
 `oversizedLines` of the Codex reading) were already read or cached as they are. Nothing stored changes, so there is no
 upgrade step.
+
+### Merge with main (2026-12-10)
+
+main (`b3264949`) was merged into this branch. While the branch was open, main's plan 159 packet E (#168, "GPT-6.2
+Sol priced") raised the OpenCode cache to 19 and the Cursor cache to 10 so that rows cached before that model had a
+price are read again and costed. Packet Fa had raised the same two caches to the same numbers for a different reason
+(the new entry layout). The same number would then mean two different things: a cache that main's code wrote at 19
+(or 10) still has the old layout. So the merge raises each once more. Versions after the merge:
+
+| Cache | Before the branch | main | This branch | After the merge | Why |
+|---|---|---|---|---|---|
+| Claude (`CLAUDE_CACHE_VERSION`) | 27 | 27 | 28 | 28 | Only this branch changed the Claude entry (packet A, Fa); main did not touch it. |
+| Codex (`CODEX_SESSION_CACHE_VERSION`) | 30 | 30 | 30 | 30 | Neither side changed what an entry holds or how it is keyed (main: Codex caches token counts, not costs). |
+| OpenCode (`OPENCODE_DB_CACHE_VERSION`) | 18 | 19 | 19 | 20 | Both sides changed the entry: main its prices, this branch its layout. |
+| Cursor (`CURSOR_DB_CACHE_VERSION`) | 9 | 10 | 10 | 11 | Both sides changed the entry: main its prices, this branch its layout. |
+
+What the first start after the merge re-reads: every Claude transcript still on disk once (version 28), every OpenCode
+database and the Cursor state database once (versions 20 and 11, whether the previous start wrote 18/9 or main's
+19/10; that one re-read also costs the GPT-6.2 Sol rows), and no Codex rollout beyond those that changed since the
+last pass. `docs/local-store-upgrade.md` keeps main's "GPT-6.2 Sol priced" section first and this branch's "Claude
+sub-agent sidecars" section after it (same date, main's landed first); point 5 and the Rollback of the latter now say
+20 and 11.
+
+Earlier sentences of these notes that now state a superseded number (left as written): in "Packet F, first half", the
+test list ("a file at the previous version (OpenCode 18, Cursor 9) is ignored": the test now plants 19 and 10, the
+version before 20 and 11), "**Cache versions.** OpenCode 18 → 19, Cursor 9 → 10" (now 20 and 11), and the paragraph
+for `docs/local-store-upgrade.md` ("OpenCode cache version 19, Cursor 10"). The Claude 28 and Codex 30 sentences
+still hold. Tests: the branch's "ignores a … written at the version before …" cases now name 20 and 11; main's two
+GPT-6.2 Sol re-cost tests keep planting 18 and 9 (the versions before that model had a price, still older than the
+merged ones) and now edit the rows inside the entry's `reading`, the layout this branch introduced.

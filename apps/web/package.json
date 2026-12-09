@@ -44,8 +44,7 @@
     "@tanstack/svelte-query": "6.3.5",
     "@tanstack/table-core": "9.3.1",
     "effect": "^4.0.5",
-    "svelte": "5.57.2",
-    "valibot": "1.5.0"
+    "svelte": "5.57.2"
   },
   "devDependencies": {
     "@axe-core/playwright": "4.14.0",

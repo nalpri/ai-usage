@@ -2,7 +2,8 @@
 
 - **Status**: Accepted
 - **Date**: 2026-07-21; amended 2026-11-18 (the file circuit recovers) and
-  2026-12-05 (failure causes, command and Web boundaries)
+  2026-12-05 (failure causes, command and Web boundaries) and 2026-12-07
+  (log settings refused outside their vocabulary)
 - **Formerly**: numbered ADR 0002; renumbered 2026-08-25 to resolve the
   collision with the immutable-focused-report-revisions ADR. References to
   "ADR 0002" in ADR 0008 and plans 036/037 mean this record.
@@ -152,6 +153,30 @@ rule for causes is now:
   `startupReason=`); the full projected cause goes to the wide events.
 - **Missing log directory.** It still never fails the product; Engine and Web
   now print one `directory-unresolved` console warning. The CLI stays silent.
+
+### 2026-12-07 amendment (plan 148, packet D3)
+
+The log settings no longer fall back silently. A set `AI_USAGE_LOG_DIR` must
+be an absolute path, `LOG_LEVEL` one of `debug`, `info`, `warn`, `error`, and
+`LOG_FORMAT` `json` or `pretty`. A set value outside its vocabulary, the empty
+string included, is refused with `LogEnvironmentError`, which names the
+variable and never the value. The engine refuses to start
+(`startupReason=log-dir-invalid`, `log-level-invalid` or `log-format-invalid`).
+The CLI exits with code 1, because its file sink layer (it reads only
+`AI_USAGE_LOG_DIR`) fails with the error. A CLI command that needs the engine
+and finds none running starts a foreground engine with the CLI's whole
+environment, so an out-of-vocabulary `LOG_LEVEL` or `LOG_FORMAT` makes that
+engine refuse and the command fail with "Usage engine foreground process
+failed." (the CLI discards the engine's stderr, so the variable is not named).
+The production Web server refuses to start, because its startup hook reads the
+three values (the Vite dev server answers every request with the error
+instead). The Web server refuses in every runtime mode, including the e2e mode
+whose sink is silent, so a value exported in the shell also breaks the e2e dev
+server. Only an unset variable keeps its
+default, so "no resolvable directory disables the file sink without failing
+the product" (above and in the Decision) now covers only an unset
+`AI_USAGE_LOG_DIR` whose workspace walk finds nothing. `LOG_FORMAT=pretty`
+selects pretty output even when the output is not a terminal.
 
 ## Context
 

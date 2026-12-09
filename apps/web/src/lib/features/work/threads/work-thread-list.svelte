@@ -20,13 +20,11 @@
     groupThreadRowsBySituation,
     harnessName,
     projectShortLabel,
-    threadBand,
     threadDayMarks,
     threadPullRequestTracks,
     threadSituationCopy,
     threadTime,
     threadTimeline,
-    threadWaitSince,
   } from '../work-thread-model';
   import WorkThreadSources from '../work-thread-sources.svelte';
   import WorkCombineSuggestions from './work-combine-suggestions.svelte';
@@ -136,16 +134,9 @@
     }
   };
   let groupByProject = $state(false);
-  const situations = $derived(
-    new Map(
-      rows.map((row) => [
-        row.thread.threadId,
-        threadSituationCopy(row, dataset.generatedAt, dataset.sources, timeZone),
-      ]),
-    ),
-  );
-  const situationOf = (row: WorkThreadRow) =>
-    situations.get(row.thread.threadId) ?? threadSituationCopy(row, dataset.generatedAt, dataset.sources, timeZone);
+  // Each row is served with its reading, read with its own page's time and sources; the list words it.
+  const situations = $derived(new Map(rows.map((row) => [row.thread.threadId, threadSituationCopy(row, timeZone)])));
+  const situationOf = (row: WorkThreadRow) => situations.get(row.thread.threadId) ?? threadSituationCopy(row, timeZone);
   const groups = $derived.by(
     (): readonly { project: string; label: string; note?: string; tasks: readonly WorkThreadRow[] }[] => {
       if (groupByProject) {
@@ -154,8 +145,8 @@
       if (grouping === 'band') {
         return groupThreadRowsByBand(
           rows,
-          (row) => threadBand(row, situationOf(row), dataset.generatedAt),
-          (row) => threadWaitSince(row, situationOf(row)).at,
+          (row) => row.reading.band,
+          (row) => row.reading.waitSince.at,
         );
       }
       return groupThreadRowsBySituation(rows, (row) => situationOf(row).hint);

@@ -8,14 +8,18 @@ import {
   initializeUsageStore,
   migrateWriterDatabase,
   setUsageStoreConnectionsForTesting,
+  usageStoreWriteTargetOf,
   withinReadTransaction,
   withUsageStoreReader,
   withUsageStoreReadSnapshot,
+  withUsageStoreUnit,
   withUsageStoreWriter,
+  withUsageStoreWriteTarget,
 } from './connections';
 import { UsageStoreError } from './errors';
 import { USAGE_STORE_SCHEMA_VERSION } from './migration';
 import { createTrackedSqliteDatabase, type RawSqliteDatabase, type SqliteDatabase } from './sqlite-database';
+import { write } from './work-thread-rows';
 
 const temporaryRoots: string[] = [];
 
@@ -151,6 +155,158 @@ describe('the connection test seam', () => {
       Effect.result(withUsageStoreReader('/fixture/seam-shared.sqlite', () => Effect.succeed('fixture'))),
     );
     expect(reopened._tag === 'Failure' ? reopened.failure.reason : reopened).toBe('store-missing');
+  });
+});
+
+describe('a write unit', () => {
+  const disposers: (() => void)[] = [];
+  afterEach(() => {
+    for (const dispose of disposers.splice(0)) {
+      dispose();
+    }
+  });
+
+  // Every writer the store asks for opens a real connection to the store, counted on open and on close.
+  const countingWriter = async () => {
+    const dbPath = await createStore();
+    const seed = new Database(dbPath, { create: false, readwrite: true });
+    seed.exec('CREATE TABLE unit_probe (step TEXT NOT NULL)');
+    seed.close(true);
+    const counts = { closes: 0, opens: 0 };
+    disposers.push(
+      setUsageStoreConnectionsForTesting(dbPath, {
+        withUsageStoreWriter: (openedPath, use) =>
+          Effect.acquireUseRelease(
+            Effect.sync(() => {
+              counts.opens += 1;
+              return createTrackedSqliteDatabase(
+                new Database(openedPath, { create: false, readwrite: true }) as unknown as RawSqliteDatabase,
+              );
+            }),
+            use,
+            (db) =>
+              Effect.sync(() => {
+                counts.closes += 1;
+                db.close(true);
+              }),
+          ),
+      }),
+    );
+    const steps = (): string[] => {
+      const db = new Database(dbPath, { readonly: true });
+      try {
+        return (db.query('SELECT step FROM unit_probe ORDER BY rowid').all() as Array<{ step: string }>).map(
+          ({ step }) => step,
+        );
+      } finally {
+        db.close(true);
+      }
+    };
+    return { counts, dbPath, steps };
+  };
+
+  const insertStep = (step: string) => (db: { query: (sql: string) => { run: (...params: unknown[]) => unknown } }) =>
+    db.query('INSERT INTO unit_probe (step) VALUES (?)').run(step);
+
+  test('two writes through one unit open the store once, each in its own transaction', async () => {
+    const { counts, dbPath, steps } = await countingWriter();
+    await Effect.runPromise(
+      withUsageStoreUnit(dbPath, (unit) =>
+        Effect.gen(function* () {
+          yield* write(unit, 'firstStep', insertStep('first'));
+          yield* write(unit, 'secondStep', insertStep('second'));
+        }),
+      ),
+    );
+    expect(counts).toEqual({ closes: 1, opens: 1 });
+    expect(steps()).toEqual(['first', 'second']);
+  });
+
+  test('a failed second write keeps the first committed and fails with the store error', async () => {
+    const { counts, dbPath, steps } = await countingWriter();
+    const exit = await Effect.runPromiseExit(
+      withUsageStoreUnit(dbPath, (unit) =>
+        Effect.gen(function* () {
+          yield* write(unit, 'firstStep', insertStep('first'));
+          yield* write(unit, 'secondStep', (db) => {
+            insertStep('second')(db);
+            throw new Error('second step fails after its insert');
+          });
+        }),
+      ),
+    );
+    expect(Exit.isFailure(exit)).toBe(true);
+    const failure = Exit.isFailure(exit) ? Cause.squash(exit.cause) : null;
+    expect(failure).toBeInstanceOf(UsageStoreError);
+    expect(failure).toMatchObject({ operation: 'secondStep', reason: 'storage-failure' });
+    expect(steps()).toEqual(['first']);
+    expect(counts).toEqual({ closes: 1, opens: 1 });
+  });
+
+  test('a unit passes its own failure through and closes its connection', async () => {
+    const { counts, dbPath } = await countingWriter();
+    const exit = await Effect.runPromiseExit(withUsageStoreUnit(dbPath, () => Effect.fail('caller failure' as const)));
+    expect(exit).toEqual(Exit.fail('caller failure'));
+    expect(counts).toEqual({ closes: 1, opens: 1 });
+  });
+
+  test('an interrupted unit ends interrupted and closes its connection', async () => {
+    const { counts, dbPath, steps } = await countingWriter();
+    const exit = await Effect.runPromiseExit(
+      withUsageStoreUnit(dbPath, (unit) =>
+        Effect.gen(function* () {
+          yield* write(unit, 'firstStep', insertStep('first'));
+          return yield* Effect.interrupt;
+        }),
+      ),
+    );
+    expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
+    expect(counts).toEqual({ closes: 1, opens: 1 });
+    expect(steps()).toEqual(['first']);
+  });
+
+  test('a unit interrupted from outside closes its connection', async () => {
+    const { counts, dbPath } = await countingWriter();
+    const exit = await Effect.runPromiseExit(
+      withUsageStoreUnit(dbPath, () => Effect.never).pipe(Effect.timeout('10 millis')),
+    );
+    expect(Exit.isFailure(exit)).toBe(true);
+    expect(counts).toEqual({ closes: 1, opens: 1 });
+  });
+
+  test('a unit used after it closed fails without opening the store', async () => {
+    const { counts, dbPath } = await countingWriter();
+    const escaped = await Effect.runPromise(withUsageStoreUnit(dbPath, (unit) => Effect.succeed(unit)));
+    const result = await Effect.runPromise(Effect.result(write(escaped, 'lateStep', insertStep('late'))));
+    expect(result._tag === 'Failure' ? result.failure : result).toMatchObject({
+      operation: 'lateStep',
+      reason: 'invalid-input',
+    });
+    expect(counts).toEqual({ closes: 1, opens: 1 });
+  });
+
+  test('a write after one that left its transaction open fails instead of joining it', async () => {
+    const { counts, dbPath, steps } = await countingWriter();
+    const exit = await Effect.runPromiseExit(
+      withUsageStoreUnit(dbPath, (unit) =>
+        Effect.gen(function* () {
+          yield* withUsageStoreWriteTarget(unit, 'firstStep', (db) => Effect.sync(() => db.exec('BEGIN IMMEDIATE')));
+          yield* write(unit, 'secondStep', insertStep('second'));
+        }),
+      ),
+    );
+    const failure = Exit.isFailure(exit) ? Cause.squash(exit.cause) : null;
+    expect(failure).toMatchObject({ operation: 'secondStep', reason: 'storage-failure' });
+    expect(steps()).toEqual([]);
+    expect(counts).toEqual({ closes: 1, opens: 1 });
+  });
+
+  test('a path target still opens one connection per write', async () => {
+    const { counts, dbPath, steps } = await countingWriter();
+    await Effect.runPromise(write(dbPath, 'firstStep', insertStep('first')));
+    await Effect.runPromise(write(usageStoreWriteTargetOf({ dbPath }), 'secondStep', insertStep('second')));
+    expect(counts).toEqual({ closes: 2, opens: 2 });
+    expect(steps()).toEqual(['first', 'second']);
   });
 });
 

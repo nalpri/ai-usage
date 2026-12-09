@@ -167,6 +167,28 @@ describe('usage engine real process lifecycle', () => {
     await expect(lstat(fixture.stateDirectory)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
+  test('refuses to start with a log setting outside its vocabulary before it touches the store', async () => {
+    const fixture = await createFixture();
+    for (const [name, value, reason] of [
+      ['LOG_LEVEL', 'verbose', 'log-level-invalid'],
+      ['LOG_FORMAT', 'JSON', 'log-format-invalid'],
+      ['AI_USAGE_LOG_DIR', 'relative-logs', 'log-dir-invalid'],
+    ] as const) {
+      const refused = await finishChild(
+        spawnEngine({ ...fixture, env: { ...fixture.env, [name]: value } }, ['serve', '--port', '0']),
+      );
+
+      expect(refused.exitCode).toBe(1);
+      expect(refused.stderr.trimEnd().split('\n').slice(-2)).toEqual([
+        'Usage engine failed to start or complete its command.',
+        `usage-engine startupFailureKind=startup-failure startupReason=${reason}`,
+      ]);
+      expect(refused.stderr).not.toContain(value);
+    }
+    await expect(lstat(fixture.databasePath)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(lstat(fixture.stateDirectory)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
   test('serves authenticated status, rejects a second writer, and cleans up on SIGTERM', async () => {
     const fixture = await createFixture();
     const primary = spawnEngine(fixture, ['serve', '--port', '0']);

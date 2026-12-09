@@ -51,9 +51,26 @@ and never starts an engine.
 
 ## Environment variables
 
-Paths must be absolute. The engine, web, CLI and MCP server refuse a relative value, with one
-exception: only `bun run start` refuses a relative `AI_USAGE_LOG_DIR`; elsewhere a relative
-`AI_USAGE_LOG_DIR` is ignored and the default is used.
+Paths must be absolute. The engine, web, CLI and MCP server refuse a relative
+value. A relative or empty `AI_USAGE_LOG_DIR`, a `LOG_LEVEL` other than `debug`,
+`info`, `warn` or `error`, and a `LOG_FORMAT` other than `json` or `pretty` fail
+with `LogEnvironmentError`, which names the variable and never the value. The
+engine refuses to start, its last stderr line naming
+`startupReason=log-dir-invalid`, `log-level-invalid` or `log-format-invalid`.
+The CLI itself reads only `AI_USAGE_LOG_DIR` and exits with code 1, printing the
+uncaught error with its stack. A CLI command that needs the engine and finds
+none running starts a foreground engine with the CLI's whole environment, so
+with `LOG_LEVEL` or `LOG_FORMAT` outside its vocabulary that engine refuses and
+the command fails with `Error: Usage engine foreground process failed.` (the CLI
+discards the engine's stderr, so the variable is not named). The production web
+server refuses to start (its startup hook reads the three values), while the
+Vite dev server keeps running and fails every request with the error. The web
+server refuses in every runtime mode, including the e2e mode whose log sink is
+silent, so a value exported in the shell also breaks the dev server the browser
+tests start. `bun run dev` passes `AI_USAGE_LOG_DIR` through to the engine and
+the web server but not `LOG_LEVEL` or `LOG_FORMAT` (turbo runs its dev tasks in
+strict environment mode), so under it those two are neither honoured nor
+refused.
 
 Operator settings:
 

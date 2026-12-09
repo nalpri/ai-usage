@@ -8,10 +8,12 @@
   } from '@ai-usage/report-core/work-thread';
   import { taskNativeRequests } from '@ai-usage/report-core/work-thread-situation';
   import type { WorkThreadDetailDataset } from '@ai-usage/report-core/work-thread-view';
+  import { useQueryClient } from '@tanstack/svelte-query';
   import {
     createWorkThreadCommandAction,
     type WorkThreadTaskCommandActionInput,
   } from '../../../rpc/work-threads-client';
+  import { createWorkCommandEpisode } from '../work-command-episode.svelte';
   import WorkMilestoneGlyph from '../work-milestone-glyph.svelte';
   import {
     acknowledgedRemainderCopy,
@@ -91,7 +93,7 @@
   } = $props();
   const row = $derived(data.row);
   const thread = $derived(row.thread);
-  const situation = $derived(threadSituationCopy(row, data.generatedAt, data.sources, timeZone));
+  const situation = $derived(threadSituationCopy(row, timeZone));
   const linkedKeys = $derived(
     row.links.filter((link) => link.kind === 'session' && link.detachedAt === null).map((link) => link.key),
   );
@@ -102,7 +104,26 @@
   let waitingFor = $state('');
   let waitPrKey = $state('');
   let note = $state<string | null>(null);
-  let busy = $state(false);
+  const queryClient = useQueryClient();
+  // Task commands and the follow-state restore each go through a mutation of this pane; either keeps it busy.
+  const taskCommand = createWorkCommandEpisode({
+    mutationFn: (command: WorkThreadTaskCommand) => onCommand(command),
+    name: 'work-thread-task-command',
+    queryClient,
+  });
+  const followRestore = createWorkCommandEpisode({
+    mutationFn: (restore: FollowUndoAction) => restore.run(),
+    name: 'work-thread-follow-restore',
+    queryClient,
+  });
+  const busy = $derived(taskCommand.pending || followRestore.pending);
+  const BUSY_SENTENCE = 'Another action on this task is still being recorded.';
+  /** Once the pending action has settled, a busy refusal shown meanwhile no longer holds. */
+  const clearBusySentence = (): void => {
+    if (actionError === BUSY_SENTENCE) {
+      actionError = null;
+    }
+  };
   let actionError = $state<string | null>(null);
   let toast = $state<string | null>(null);
   let undo = $state<(() => Promise<void>) | null>(null);
@@ -157,13 +178,19 @@
   type Success = Extract<WorkThreadCommandResult, { ok: true }>;
   const execute = async (command: WorkThreadTaskCommand, success: (result: Success) => void): Promise<void> => {
     if (busy) {
+      actionError = BUSY_SENTENCE;
       return;
     }
-    busy = true;
     actionError = null;
     retry = null;
     try {
-      const result = await onCommand(command);
+      const run = await taskCommand.run(command);
+      if (run.kind === 'busy') {
+        actionError = BUSY_SENTENCE;
+        return;
+      }
+      clearBusySentence();
+      const result = run.result;
       if (!result.ok) {
         actionError =
           result.failure === 'revision-conflict' ? 'This task changed in another tab — reloaded' : result.message;
@@ -176,8 +203,6 @@
       actionError = caught instanceof Error ? caught.message : 'The action could not be recorded.';
       // Reuse this command ID after an uncertain response; never double-apply the action.
       retry = () => execute(command, success);
-    } finally {
-      busy = false;
     }
   };
   const act = (input: WorkThreadTaskCommandActionInput, success: (result: Success) => void): Promise<void> =>
@@ -234,39 +259,41 @@
     });
   const restoreFollowState = async (restore: FollowUndoAction): Promise<void> => {
     if (busy) {
+      actionError = BUSY_SENTENCE;
       return;
     }
-    busy = true;
     actionError = null;
     retry = null;
-    try {
-      const result = await restore.run();
-      toast = null;
-      undo = null;
-      if (result.status === 'restored') {
-        if (thread.followRevision > result.result.followRevision) {
-          actionError = 'This task changed in another tab — reloaded';
-        } else {
-          toast = 'Follow-up restored';
-        }
-      } else if (result.status === 'history-unavailable') {
-        actionError = 'Undo is unavailable because the original closure is outside the loaded history.';
-      } else if (result.status === 'refused') {
-        const message =
-          result.result.failure === 'revision-conflict'
-            ? 'This task changed in another tab — reloaded'
-            : result.result.message;
-        actionError = result.reopened
-          ? `Task reopened, but the previous waiting state was not restored. ${message}`
-          : message;
+    const run = await followRestore.run(restore);
+    if (run.kind === 'busy') {
+      actionError = BUSY_SENTENCE;
+      return;
+    }
+    clearBusySentence();
+    const result = run.result;
+    toast = null;
+    undo = null;
+    if (result.status === 'restored') {
+      if (thread.followRevision > result.result.followRevision) {
+        actionError = 'This task changed in another tab — reloaded';
       } else {
-        actionError = result.reopened
-          ? 'Task reopened; restoring the previous waiting state could not be confirmed. Retry to check its outcome.'
-          : 'Restoring the follow-up could not be confirmed. Retry to check its outcome.';
-        retry = () => restoreFollowState(restore);
+        toast = 'Follow-up restored';
       }
-    } finally {
-      busy = false;
+    } else if (result.status === 'history-unavailable') {
+      actionError = 'Undo is unavailable because the original closure is outside the loaded history.';
+    } else if (result.status === 'refused') {
+      const message =
+        result.result.failure === 'revision-conflict'
+          ? 'This task changed in another tab — reloaded'
+          : result.result.message;
+      actionError = result.reopened
+        ? `Task reopened, but the previous waiting state was not restored. ${message}`
+        : message;
+    } else {
+      actionError = result.reopened
+        ? 'Task reopened; restoring the previous waiting state could not be confirmed. Retry to check its outcome.'
+        : 'Restoring the follow-up could not be confirmed. Retry to check its outcome.';
+      retry = () => restoreFollowState(restore);
     }
   };
   const end = (): void => {
@@ -385,7 +412,7 @@
   </nav>
 {:else}
   <nav aria-label="Task navigation" class="wt-crumb">
-    <a class="wt-link" href={backHref} onclick={onBack}>← My work</a><span aria-hidden="true">/</span
+    <a class="wt-link" href={backHref} onclick={onBack}>← Work</a><span aria-hidden="true">/</span
     ><span>{thread.projectLabel ?? 'No project'}</span>
     <div class="wt-neighbors">
       <span>One task at a time</span>
@@ -494,7 +521,9 @@
     </div>
     <div class="wt-actions">
       {#if situation.action === 'open-pr' && openPr}
-        <a class="wt-button wt-primary" href={openPr} rel="noopener noreferrer" target="_blank">Open PR on GitHub ↗</a>
+        <a class="wt-button wt-primary" href={openPr} rel="noopener noreferrer" target="_blank"
+          >Open PR on GitHub <span aria-hidden="true">↗</span><span class="wt-sr">(opens in a new tab)</span></a
+        >
       {:else}
         <button class="wt-button wt-primary" disabled={busy} onclick={primary} type="button">
           {primaryLabel}

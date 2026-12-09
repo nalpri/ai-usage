@@ -144,11 +144,13 @@ export interface OpenCodeCollectionResult {
 // Bumped to 18 because a legacy `message` row that is not valid JSON now counts
 // as a lost record of its session: an entry written by version 17 may have
 // retired such a session on the rows that did decode.
-// Bumped to 19 for the one collection cache entry contract (plan 146 packet F): an
+// Bumped to 19 because GPT-6.2 Sol now has a price: an entry written by version 18
+// holds its rows unpriced, and a warm pass would keep serving them so.
+// Bumped to 20 for the one collection cache entry contract (plan 146 packet F): an
 // entry is `{ fingerprint, reading }`, the reading holds the read's warnings, and the
-// database's fingerprint is read through the history storage; a version 18 file has
-// another layout.
-const OPENCODE_DB_CACHE_VERSION = 19;
+// database's fingerprint is read through the history storage; a version 19 file (the
+// GPT-6.2 Sol re-cost) has another layout.
+const OPENCODE_DB_CACHE_VERSION = 20;
 const OPENCODE_DB_CACHE_FILE = 'opencode-db-cache.json';
 // Observations are tens to hundreds; the bound guards a corrupt database, not
 // ordinary volume.

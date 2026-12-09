@@ -9,6 +9,7 @@ import type {
   JiraIssueObservation,
   PullRequestObservation,
 } from '@ai-usage/report-core/work-attention';
+import { WORK_ATTENTION_BOUNDS } from '@ai-usage/report-core/work-attention';
 import { Effect } from 'effect';
 import {
   queryLatestCheckoutStatusObservations,
@@ -19,7 +20,7 @@ import {
   type UsageStoreError,
 } from './reader';
 import { migrateWorkFactSchema } from './work-fact-schema';
-import { MAX_WORK_THREAD_CHECKOUT_KEYS, MAX_WORK_THREAD_FACT_KEYS } from './work-fact-store';
+import { MAX_WORK_FACT_QUERY_LIMIT, MAX_WORK_THREAD_CHECKOUT_KEYS, MAX_WORK_THREAD_FACT_KEYS } from './work-fact-store';
 import {
   importCheckoutStatusObservations,
   importJiraIssueObservations,
@@ -28,6 +29,7 @@ import {
   queryJiraSyncState,
   recordJiraSyncState,
   recordWorkFactRun,
+  withUsageStoreUnit,
 } from './writer';
 
 const temporaryRoots: string[] = [];
@@ -432,6 +434,26 @@ describe('work fact store: pull request observations', () => {
   });
 });
 
+describe('work fact store: pull request observations in a write unit', () => {
+  test('imports through a write unit, and refuses a unit that already closed', async () => {
+    const dbPath = await createStore('pr-unit');
+    const { imported, unit } = await Effect.runPromise(
+      withUsageStoreUnit(dbPath, (store) =>
+        Effect.map(importPullRequestObservations({ store, observations: [pullRequest()] }), (result) => ({
+          imported: result,
+          unit: store,
+        })),
+      ),
+    );
+    expect(imported).toEqual({ inserted: 1, pruned: 0, rejected: 0, unchanged: 0 });
+    const stored = await Effect.runPromise(queryLatestPullRequestObservations({ dbPath }));
+    expect(stored.items.map(({ latest }) => latest.number)).toEqual([66]);
+    expect(await failureReason(importPullRequestObservations({ store: unit, observations: [pullRequest()] }))).toBe(
+      'invalid-input',
+    );
+  });
+});
+
 describe('work fact store: checkout status observations', () => {
   test('round-trips observations and keeps the last successful look beside a failure', async () => {
     const dbPath = await createStore('checkouts');
@@ -763,6 +785,31 @@ const failedJiraIssue = (minute: number, overrides: Partial<JiraIssueObservation
     updatedAt: null,
     ...overrides,
   });
+
+describe('work fact store: run state in a write unit', () => {
+  test('records a run through a write unit, and refuses a unit that already closed', async () => {
+    const dbPath = await createStore('run-unit');
+    const run = {
+      disabled: false,
+      failed: 0,
+      machineId: 'machine-a',
+      message: null,
+      observed: 2,
+      ranAt: at(0),
+      sourceId: 'github.pull-requests' as const,
+    };
+    const { recorded, unit } = await Effect.runPromise(
+      withUsageStoreUnit(dbPath, (store) =>
+        Effect.map(recordWorkFactRun({ ...run, store }), (result) => ({ recorded: result, unit: store })),
+      ),
+    );
+    expect(recorded).toEqual({ changed: true });
+    expect((await Effect.runPromise(queryWorkFactRunStates({ dbPath }))).runs).toMatchObject([
+      { observed: 2, sourceId: 'github.pull-requests' },
+    ]);
+    expect(await failureReason(recordWorkFactRun({ ...run, store: unit }))).toBe('invalid-input');
+  });
+});
 
 describe('work fact store: Jira issue observations', () => {
   test('stores the comments as JSON, re-validates on read, and keeps the last success beside a failure', async () => {
@@ -1143,3 +1190,289 @@ test('an existing schema-5 store gains only the Jira checkpoint table and retain
   expect(await Effect.runPromise(queryJiraSyncState({ dbPath, machineId: 'machine-a' }))).toEqual({ kind: 'absent' });
   expect(await Effect.runPromise(queryLatestJiraIssueObservations({ dbPath }))).toEqual(before);
 });
+
+describe('work fact store: stored guards (characterization recorded on d147103e)', () => {
+  const syncState = {
+    checkedThrough: '2026-10-22T10:05:00.000Z',
+    fullScanAt: '2026-10-22T09:00:00.000Z',
+    knownKeys: ['DEMO-12', 'DEMO-13'],
+    pendingKeys: ['DEMO-12'],
+  };
+  const keys = (count: number): string[] => Array.from({ length: count }, (_, index) => `DEMO-${index + 1}`);
+  const withHole = (values: readonly unknown[], index: number): unknown[] => {
+    const copy = [...values];
+    delete copy[index];
+    return copy;
+  };
+  const KEY_LISTS: readonly (readonly [string, unknown])[] = [
+    ['empty', []],
+    ['at its bound', keys(MAX_WORK_FACT_QUERY_LIMIT)],
+    ['over its bound', keys(MAX_WORK_FACT_QUERY_LIMIT + 1)],
+    ['with a duplicate', ['DEMO-1', 'DEMO-1']],
+    ['unordered', ['DEMO-9', 'DEMO-1']],
+    ['with a lower-case key', ['demo-1']],
+    ['with number zero', ['DEMO-0']],
+    ['with a leading zero', ['DEMO-01']],
+    ['with a one-letter project', ['D-1']],
+    ['with a key at the short text bound', [`D${'E'.repeat(WORK_ATTENTION_BOUNDS.maxShortText - 3)}-1`]],
+    ['with a key over the short text bound', [`D${'E'.repeat(WORK_ATTENTION_BOUNDS.maxShortText - 2)}-1`]],
+    ['with a number', [12]],
+    ['with null', [null]],
+    ['as a text', 'DEMO-1'],
+    ['as an object', { 0: 'DEMO-1' }],
+    ['null', null],
+  ];
+  /** Values only an in-process caller can pass: JSON never holds a hole or an `undefined` entry. */
+  const IN_PROCESS_KEY_LISTS: readonly (readonly [string, unknown])[] = [
+    ['with a hole', withHole(['DEMO-1', 'DEMO-2', 'DEMO-3'], 1)],
+    ['with two holes', withHole(withHole(['DEMO-1', 'DEMO-2', 'DEMO-3'], 1), 2)],
+    ['with only a hole', withHole(['DEMO-1'], 0)],
+    ['with an undefined entry', ['DEMO-1', undefined]],
+  ];
+  const INSTANTS: readonly (readonly [string, unknown])[] = [
+    ['without milliseconds', '2026-10-22T10:05:00Z'],
+    ['with an offset', '2026-10-22T12:05:00+02:00'],
+    ['a date only', '2026-10-22'],
+    ['unreadable', 'not an instant'],
+    ['empty', ''],
+    ['a number of milliseconds', 1_761_127_500_000],
+    ['null', null],
+  ];
+  const without = (key: string): Record<string, unknown> =>
+    Object.fromEntries(Object.entries(syncState).filter(([candidate]) => candidate !== key));
+  const stateCases = (): (readonly [string, unknown])[] => [
+    ['the state', syncState],
+    ['an extra key', { ...syncState, extra: 1 }],
+    ['an extra object key', { ...syncState, nested: { deep: true } }],
+    ['keys in reverse order', Object.fromEntries(Object.entries(syncState).reverse())],
+    ...Object.keys(syncState).map((key): readonly [string, unknown] => [`${key} removed`, without(key)]),
+    ...(['checkedThrough', 'fullScanAt'] as const).flatMap((key) =>
+      INSTANTS.map(([label, value]): readonly [string, unknown] => [`${key} ${label}`, { ...syncState, [key]: value }]),
+    ),
+    ...(['knownKeys', 'pendingKeys'] as const).flatMap((key) =>
+      KEY_LISTS.map(([label, value]): readonly [string, unknown] => [
+        `${key} ${label}`,
+        { ...syncState, [key]: value },
+      ]),
+    ),
+    ['an array', [syncState]],
+    ['a text', 'state'],
+    ['null', null],
+  ];
+  const inProcessCases = (): (readonly [string, unknown])[] => [
+    ['an extra key set to undefined', { ...syncState, extra: undefined }],
+    ...(['knownKeys', 'pendingKeys'] as const).flatMap((key) =>
+      IN_PROCESS_KEY_LISTS.map(([label, value]): readonly [string, unknown] => [
+        `${key} ${label}`,
+        { ...syncState, [key]: value },
+      ]),
+    ),
+  ];
+
+  test('a stored Jira checkpoint reads back whole or as unreadable, by its recorded verdict', async () => {
+    const dbPath = await createStore('jira-sync-characterization');
+    const query = { dbPath, machineId: 'machine-a' };
+    const read: Record<string, string> = {};
+    for (const [name, value] of [
+      ...stateCases(),
+      ['an own __proto__ key', JSON.parse(`{"__proto__":{},${JSON.stringify(syncState).slice(1)}`)] as const,
+    ]) {
+      const db = new Database(dbPath);
+      db.query(
+        'INSERT INTO jira_sync_state (machine_id, state_json) VALUES (?, ?) ON CONFLICT(machine_id) DO UPDATE SET state_json = excluded.state_json',
+      ).run('machine-a', JSON.stringify(value));
+      db.close();
+      const result = await Effect.runPromise(queryJiraSyncState(query));
+      // A present state is the stored value itself, never a rebuilt copy.
+      read[name] =
+        result.kind === 'present'
+          ? `present${JSON.stringify(result.state) === JSON.stringify(value) ? '' : ' (changed)'}`
+          : result.kind;
+    }
+    expect(read).toStrictEqual(JIRA_SYNC_STATE_READS);
+  });
+
+  test('a Jira checkpoint is recorded or refused as invalid input, by its recorded verdict', async () => {
+    const dbPath = await createStore('jira-sync-record-characterization');
+    const recorded: Record<string, string> = {};
+    for (const [name, value] of [...stateCases(), ...inProcessCases()]) {
+      const reason = await failureReason(
+        recordJiraSyncState({
+          dbPath,
+          machineId: 'machine-a',
+          state: value as Parameters<typeof recordJiraSyncState>[0]['state'],
+        }),
+      );
+      recorded[name] = reason ?? 'recorded';
+    }
+    expect(recorded).toStrictEqual(JIRA_SYNC_STATE_RECORDS);
+  });
+
+  test('a stored fact row the guard refuses is counted in skipped beside the rows it accepts', async () => {
+    const dbPath = await createStore('stored-guard-skips');
+    const other = { repository: 'fixture/other', number: 9 };
+    await Effect.runPromise(
+      importPullRequestObservations({ dbPath, observations: [pullRequest(), pullRequest(other)] }),
+    );
+    await Effect.runPromise(
+      importCheckoutStatusObservations({
+        dbPath,
+        observations: [checkout(), checkout({ checkoutPath: '/home/alex/projects/other' })],
+      }),
+    );
+    await Effect.runPromise(
+      importJiraIssueObservations({ dbPath, observations: [jiraIssue(), jiraIssue({ key: 'XYZ-1' })] }),
+    );
+    const db = new Database(dbPath);
+    db.exec(
+      `UPDATE pull_request_observations SET title = '${'x'.repeat(WORK_ATTENTION_BOUNDS.maxShortText + 1)}' WHERE number = 9`,
+    );
+    db.exec("UPDATE checkout_status_observations SET outcome = 'bogus' WHERE checkout_path LIKE '%/other'");
+    db.exec('UPDATE jira_issue_observations SET comments_json = \'[{"id":"1"}]\' WHERE issue_key = \'XYZ-1\'');
+    db.close();
+    const pullRequests = await Effect.runPromise(queryLatestPullRequestObservations({ dbPath }));
+    expect({ numbers: pullRequests.items.map(({ latest }) => latest.number), skipped: pullRequests.skipped }).toEqual({
+      numbers: [66],
+      skipped: 1,
+    });
+    const checkouts = await Effect.runPromise(queryLatestCheckoutStatusObservations({ dbPath }));
+    expect({ paths: checkouts.items.map(({ latest }) => latest.checkoutPath), skipped: checkouts.skipped }).toEqual({
+      paths: ['/home/alex/projects/example'],
+      skipped: 1,
+    });
+    const issues = await Effect.runPromise(queryLatestJiraIssueObservations({ dbPath }));
+    expect({ keys: issues.items.map(({ latest }) => latest.key), skipped: issues.skipped }).toEqual({
+      keys: ['XYZ-2090'],
+      skipped: 1,
+    });
+  });
+});
+
+const JIRA_SYNC_STATE_READS: Record<string, string> = {
+  'the state': 'present',
+  'an extra key': 'present',
+  'an extra object key': 'present',
+  'keys in reverse order': 'present',
+  'checkedThrough removed': 'unreadable',
+  'fullScanAt removed': 'unreadable',
+  'knownKeys removed': 'unreadable',
+  'pendingKeys removed': 'unreadable',
+  'checkedThrough without milliseconds': 'present',
+  'checkedThrough with an offset': 'present',
+  'checkedThrough a date only': 'present',
+  'checkedThrough unreadable': 'unreadable',
+  'checkedThrough empty': 'unreadable',
+  'checkedThrough a number of milliseconds': 'unreadable',
+  'checkedThrough null': 'unreadable',
+  'fullScanAt without milliseconds': 'present',
+  'fullScanAt with an offset': 'present',
+  'fullScanAt a date only': 'present',
+  'fullScanAt unreadable': 'unreadable',
+  'fullScanAt empty': 'unreadable',
+  'fullScanAt a number of milliseconds': 'unreadable',
+  'fullScanAt null': 'unreadable',
+  'knownKeys empty': 'present',
+  'knownKeys at its bound': 'present',
+  'knownKeys over its bound': 'unreadable',
+  'knownKeys with a duplicate': 'unreadable',
+  'knownKeys unordered': 'present',
+  'knownKeys with a lower-case key': 'unreadable',
+  'knownKeys with number zero': 'unreadable',
+  'knownKeys with a leading zero': 'present',
+  'knownKeys with a one-letter project': 'unreadable',
+  'knownKeys with a key at the short text bound': 'present',
+  'knownKeys with a key over the short text bound': 'unreadable',
+  'knownKeys with a number': 'unreadable',
+  'knownKeys with null': 'unreadable',
+  'knownKeys as a text': 'unreadable',
+  'knownKeys as an object': 'unreadable',
+  'knownKeys null': 'unreadable',
+  'pendingKeys empty': 'present',
+  'pendingKeys at its bound': 'present',
+  'pendingKeys over its bound': 'unreadable',
+  'pendingKeys with a duplicate': 'unreadable',
+  'pendingKeys unordered': 'present',
+  'pendingKeys with a lower-case key': 'unreadable',
+  'pendingKeys with number zero': 'unreadable',
+  'pendingKeys with a leading zero': 'present',
+  'pendingKeys with a one-letter project': 'unreadable',
+  'pendingKeys with a key at the short text bound': 'present',
+  'pendingKeys with a key over the short text bound': 'unreadable',
+  'pendingKeys with a number': 'unreadable',
+  'pendingKeys with null': 'unreadable',
+  'pendingKeys as a text': 'unreadable',
+  'pendingKeys as an object': 'unreadable',
+  'pendingKeys null': 'unreadable',
+  'an array': 'unreadable',
+  'a text': 'unreadable',
+  null: 'unreadable',
+  'an own __proto__ key': 'present',
+};
+const JIRA_SYNC_STATE_RECORDS: Record<string, string> = {
+  'the state': 'recorded',
+  'an extra key': 'recorded',
+  'an extra object key': 'recorded',
+  'keys in reverse order': 'recorded',
+  'checkedThrough removed': 'invalid-input',
+  'fullScanAt removed': 'invalid-input',
+  'knownKeys removed': 'invalid-input',
+  'pendingKeys removed': 'invalid-input',
+  'checkedThrough without milliseconds': 'recorded',
+  'checkedThrough with an offset': 'recorded',
+  'checkedThrough a date only': 'recorded',
+  'checkedThrough unreadable': 'invalid-input',
+  'checkedThrough empty': 'invalid-input',
+  'checkedThrough a number of milliseconds': 'invalid-input',
+  'checkedThrough null': 'invalid-input',
+  'fullScanAt without milliseconds': 'recorded',
+  'fullScanAt with an offset': 'recorded',
+  'fullScanAt a date only': 'recorded',
+  'fullScanAt unreadable': 'invalid-input',
+  'fullScanAt empty': 'invalid-input',
+  'fullScanAt a number of milliseconds': 'invalid-input',
+  'fullScanAt null': 'invalid-input',
+  'knownKeys empty': 'recorded',
+  'knownKeys at its bound': 'recorded',
+  'knownKeys over its bound': 'invalid-input',
+  'knownKeys with a duplicate': 'invalid-input',
+  'knownKeys unordered': 'recorded',
+  'knownKeys with a lower-case key': 'invalid-input',
+  'knownKeys with number zero': 'invalid-input',
+  'knownKeys with a leading zero': 'recorded',
+  'knownKeys with a one-letter project': 'invalid-input',
+  'knownKeys with a key at the short text bound': 'recorded',
+  'knownKeys with a key over the short text bound': 'invalid-input',
+  'knownKeys with a number': 'invalid-input',
+  'knownKeys with null': 'invalid-input',
+  'knownKeys as a text': 'invalid-input',
+  'knownKeys as an object': 'invalid-input',
+  'knownKeys null': 'invalid-input',
+  'pendingKeys empty': 'recorded',
+  'pendingKeys at its bound': 'recorded',
+  'pendingKeys over its bound': 'invalid-input',
+  'pendingKeys with a duplicate': 'invalid-input',
+  'pendingKeys unordered': 'recorded',
+  'pendingKeys with a lower-case key': 'invalid-input',
+  'pendingKeys with number zero': 'invalid-input',
+  'pendingKeys with a leading zero': 'recorded',
+  'pendingKeys with a one-letter project': 'invalid-input',
+  'pendingKeys with a key at the short text bound': 'recorded',
+  'pendingKeys with a key over the short text bound': 'invalid-input',
+  'pendingKeys with a number': 'invalid-input',
+  'pendingKeys with null': 'invalid-input',
+  'pendingKeys as a text': 'invalid-input',
+  'pendingKeys as an object': 'invalid-input',
+  'pendingKeys null': 'invalid-input',
+  'an array': 'invalid-input',
+  'a text': 'invalid-input',
+  null: 'invalid-input',
+  'an extra key set to undefined': 'recorded',
+  'knownKeys with a hole': 'recorded',
+  'knownKeys with two holes': 'invalid-input',
+  'knownKeys with only a hole': 'recorded',
+  'knownKeys with an undefined entry': 'invalid-input',
+  'pendingKeys with a hole': 'recorded',
+  'pendingKeys with two holes': 'invalid-input',
+  'pendingKeys with only a hole': 'recorded',
+  'pendingKeys with an undefined entry': 'invalid-input',
+};

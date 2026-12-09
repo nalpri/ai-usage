@@ -10,7 +10,6 @@
     "./schema-conventions": "./src/schema-conventions.ts",
     "./report": "./src/report.ts",
     "./rpc-get-paths": "./src/rpc-get-paths.generated.ts",
-    "./rpc-procedure": "./src/rpc-procedure.ts",
     "./rpc-procedure-table": "./src/rpc-procedure-table.ts",
     "./session": "./src/session.ts",
     "./skills": "./src/skills.ts",
@@ -32,7 +31,6 @@
     "@ai-usage/report-core": "workspace:*",
     "@ai-usage/skills": "workspace:*",
     "@orpc/contract": "1.16.0",
-    "effect": "^4.0.5",
-    "valibot": "1.5.0"
+    "effect": "^4.0.5"
   }
 }

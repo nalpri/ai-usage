@@ -32,17 +32,25 @@ import {
   type DelegationQualificationPurpose,
   type DelegationRefusalReason,
   type DelegationReleaseEvidence,
+  delegationJobStatesReaching,
 } from '@ai-usage/report-core/delegation-vocabulary';
 import { Effect } from 'effect';
 import { withUsageStoreReader, withUsageStoreWriter } from './connections';
-import { DELEGATION_TABLES, LIVE_SQL, RESERVING_SQL, tableMissing } from './delegation-schema';
+import { DELEGATION_TABLES, LIVE_SQL, RESERVING_SQL } from './delegation-schema';
 import { UsageStoreError, type UsageStoreErrorReason, usageStoreError, usageStoreReadError } from './errors';
 import {
   checkReviewReservations,
   type ReviewReservationHolder,
   readReviewReservationHolders,
 } from './review-reservations';
-import { anyJsonValue, decodeNullableStoredJson, decodeStoredJson, storedJsonOrFail } from './stored-json';
+import { inTransaction, missingTables } from './sqlite-database';
+import {
+  anyJsonValue,
+  decodeNullableStoredJson,
+  decodeStoredJson,
+  refusedWhenCorrupt,
+  storedJsonOrFail,
+} from './stored-json';
 
 /**
  * Durable storage for delegation (design 2026-10-25): the jobs a caller handed to AI Usage, the
@@ -177,7 +185,11 @@ export interface TransitionDelegationJobInput {
   /** Becomes `updated_at`; a heartbeat is a transition with an empty patch. */
   readonly at: string;
   readonly dbPath: string;
-  /** The transition applies only when the row is in one of these states; defaults to the live states. */
+  /**
+   * With a target `patch.state`, the transition applies only from a state the transition table lets
+   * reach it, narrowed to these states when given (a state outside the table's is invalid input).
+   * Without one, it applies only from these states, by default the live states.
+   */
   readonly fromStates?: readonly DelegationJobState[];
   readonly jobId: string;
   readonly patch: DelegationJobPatch;
@@ -560,7 +572,7 @@ const changes = (db: SqliteDatabase): number =>
 
 /** The query-only readers cannot migrate: an absent table is a typed `schema-too-old`, never a raw failure. */
 export const assertDelegationTables = (db: SqliteDatabase, fail: (message: string) => UsageStoreError): void => {
-  const missing = DELEGATION_TABLES.filter((table) => tableMissing(db, table));
+  const missing = missingTables(db, DELEGATION_TABLES);
   if (missing.length > 0) {
     throw fail(
       `The usage store has not been upgraded for delegation yet (missing ${missing.join(', ')}); it is upgraded at the next engine start`,
@@ -627,18 +639,6 @@ const appendPatch = (
             review: result.review,
           }),
     );
-  }
-};
-
-const inTransaction = <Value>(db: SqliteDatabase, work: () => Value): Value => {
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    const value = work();
-    db.exec('COMMIT');
-    return value;
-  } catch (error) {
-    db.exec('ROLLBACK');
-    throw error;
   }
 };
 
@@ -725,9 +725,16 @@ export const requestDelegationJob = (
                 kind: 'idempotency-conflict',
               };
             }
-            const parsed = jobFromRecord(existing);
+            const parsed = refusedWhenCorrupt(() => jobFromRecord(existing));
             if (parsed === null) {
-              throw new Error(`Delegation job ${existing.job_id} does not satisfy its own contract`);
+              // Typed, never a storage failure: the key is unique over every state, so no new row can
+              // take it, and the job is named so it can be found and released by its own evidence.
+              throw usageStoreError(
+                'requestDelegationJob',
+                input.dbPath,
+                `Delegation job ${existing.job_id} holds this request's key and digests but does not satisfy its own contract`,
+                'corrupt',
+              );
             }
             return { job: parsed, kind: 'reused' };
           }
@@ -821,13 +828,38 @@ export const requestDelegationJob = (
     }),
   );
 
+/** The states a transition may leave (`DELEGATION_JOB_TRANSITIONS`); `undefined` when `fromStates` widens them. */
+const delegationTransitionSources = ({
+  fromStates,
+  patch,
+}: TransitionDelegationJobInput): readonly DelegationJobState[] | undefined => {
+  if (patch.state === undefined) {
+    return fromStates ?? DELEGATION_LIVE_STATES;
+  }
+  const reaching = delegationJobStatesReaching(patch.state);
+  if (fromStates === undefined) {
+    return reaching;
+  }
+  return fromStates.every((state) => reaching.includes(state)) ? fromStates : undefined;
+};
+
 export const transitionDelegationJob = (
   input: TransitionDelegationJobInput,
-): Effect.Effect<TransitionDelegationJobResult, UsageStoreError> =>
-  withUsageStoreWriter(input.dbPath, (db) =>
+): Effect.Effect<TransitionDelegationJobResult, UsageStoreError> => {
+  const fromStates = delegationTransitionSources(input);
+  if (fromStates === undefined) {
+    return Effect.fail(
+      usageStoreError(
+        'transitionDelegationJob',
+        input.dbPath,
+        `The states ${input.fromStates?.join(', ')} include one the transition table does not let reach ${input.patch.state}.`,
+        'invalid-input',
+      ),
+    );
+  }
+  return withUsageStoreWriter(input.dbPath, (db) =>
     Effect.try({
       try: () => {
-        const fromStates = input.fromStates ?? DELEGATION_LIVE_STATES;
         if (fromStates.length === 0) {
           return { applied: false };
         }
@@ -844,6 +876,7 @@ export const transitionDelegationJob = (
       catch: (cause) => usageStoreError('transitionDelegationJob', input.dbPath, cause, 'storage-failure'),
     }),
   );
+};
 
 export const requestDelegationCancel = (
   input: RequestDelegationCancelInput,

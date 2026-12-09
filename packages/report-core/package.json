@@ -4,9 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts",
     "./analytics": "./src/analytics.ts",
-    "./auth": "./src/auth.ts",
     "./canonical-instant": "./src/canonical-instant.ts",
     "./codex-work-observation": "./src/codex-work-observation.ts",
     "./campaign-label": "./src/campaign-label.ts",
@@ -31,7 +29,6 @@
     "./provenance": "./src/provenance.ts",
     "./project-alias": "./src/project-alias.ts",
     "./project-group": "./src/project-group.ts",
-    "./quota-window-duration": "./src/quota-window-duration.ts",
     "./merge-bundle": "./src/merge-bundle.ts",
     "./merge-proof": "./src/merge-proof.ts",
     "./perf-flag": "./src/perf-flag.ts",

@@ -877,6 +877,60 @@ describe('package boundary guard', () => {
     expect(violations).not.toContainEqual(expect.objectContaining({ specifier: '@ai-usage/skills' }));
   });
 
+  test('lets only the MCP adapter import the MCP SDK v2 packages', async () => {
+    const root = await createFixture();
+    await writePackage(
+      root,
+      'packages',
+      'mcp-adapter',
+      { name: '@ai-usage/mcp-adapter' },
+      "import '@modelcontextprotocol/server';\nimport '@modelcontextprotocol/server/stdio';\nimport '@modelcontextprotocol/client';\n",
+    );
+    await writePackage(
+      root,
+      'packages',
+      'report-data',
+      { name: '@ai-usage/report-data' },
+      "import '@modelcontextprotocol/server';\nimport '@modelcontextprotocol/core';\n",
+    );
+
+    const violations = await collectFixtureViolations(root);
+    expect(violations).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          file: 'packages/report-data/src/index.ts',
+          packageName: '@ai-usage/report-data',
+          specifier: '@modelcontextprotocol/server',
+        }),
+        expect.objectContaining({
+          file: 'packages/report-data/src/index.ts',
+          packageName: '@ai-usage/report-data',
+          specifier: '@modelcontextprotocol/core',
+        }),
+      ]),
+    );
+    expect(violations).not.toContainEqual(expect.objectContaining({ packageName: '@ai-usage/mcp-adapter' }));
+  });
+
+  test('refuses the MCP SDK v1 everywhere, the MCP adapter included', async () => {
+    const root = await createFixture();
+    await writePackage(
+      root,
+      'packages',
+      'mcp-adapter',
+      { name: '@ai-usage/mcp-adapter' },
+      "import '@modelcontextprotocol/sdk/server/mcp.js';\n",
+    );
+
+    expect(await collectFixtureViolations(root)).toContainEqual(
+      expect.objectContaining({
+        file: 'packages/mcp-adapter/src/index.ts',
+        packageName: '@ai-usage/mcp-adapter',
+        specifier: '@modelcontextprotocol/sdk/server/mcp.js',
+      }),
+    );
+  });
+
   test('keeps Web foundation production modules from importing features', async () => {
     const root = await createFixture();
     await writePackage(root, 'apps', 'web', { name: '@ai-usage/web' });
@@ -1254,11 +1308,39 @@ describe('web contract production closure', () => {
     await writeSource(
       root,
       'packages/web-contract/src/value.ts',
-      "import { oc } from '@orpc/contract';\nimport * as v from 'valibot';\nimport type { Row } from '@ai-usage/report-core/rows';\nexport const value = oc.input(v.string());\n",
+      "import { oc } from '@orpc/contract';\nimport * as Schema from 'effect/Schema';\nimport type { Row } from '@ai-usage/report-core/rows';\nexport const value = oc.input(Schema.String);\n",
     );
     await writeSource(root, 'packages/web-contract/src/value.test.ts', "import 'bun:test';\nimport 'node:fs';\n");
 
     expect(await collectFixtureViolations(root)).toEqual([]);
+  });
+
+  test('rejects the former validation library and any other unreviewed external package', async () => {
+    const root = await createFixture();
+    // Built from parts so the removed library's name appears nowhere in the workspace sources.
+    const formerValidationLibrary = ['vali', 'bot'].join('');
+    const refusedSpecifiers = [formerValidationLibrary, `${formerValidationLibrary}/schemas`, 'zod'];
+    await writePackage(
+      root,
+      'packages',
+      'web-contract',
+      webContractPackage,
+      refusedSpecifiers.map((specifier) => `import '${specifier}';\n`).join(''),
+    );
+
+    const violations = (await collectFixtureViolations(root))
+      .map(({ file, message, specifier }) => ({ file, message, specifier }))
+      .toSorted((left, right) => left.specifier.localeCompare(right.specifier));
+
+    expect(violations).toEqual(
+      refusedSpecifiers.map((specifier) => ({
+        file: 'packages/web-contract/src/index.ts',
+        message: expect.stringContaining(
+          'may import only report-core, @orpc/contract, the Effect Schema validation modules and the reviewed Skills contract entrypoints.',
+        ),
+        specifier,
+      })),
+    );
   });
 
   test('follows production imports into fixture and .mts modules and rejects test-source imports', async () => {

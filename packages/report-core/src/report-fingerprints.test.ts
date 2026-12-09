@@ -60,6 +60,37 @@ const GOLDEN_SCOPE: FocusedReportQueryScope = {
   revision: 'golden-revision-1',
 };
 
+// The same request with every object's keys in another order (plan 148 packet C2): a fingerprint hashes
+// the parsed request, never the order in which its keys arrived, so these keep the literals above.
+const SHUFFLED_FILTERS = {
+  query: GOLDEN_FILTERS.query,
+  origin: ['human'],
+  machine: ['golden-machine'],
+  localTimeCell: { weekday: 2, hour: 14 },
+  harness: ['Codex', 'Claude Code'],
+  fields: { project: 'golden-project', model: 'gpt-5' },
+} as SessionQueryFilters;
+
+const SHUFFLED_RANGE = { to: GOLDEN_RANGE.to, from: GOLDEN_RANGE.from };
+
+const SHUFFLED_QUERY = {
+  sort: [
+    { id: 'date', desc: true },
+    { id: 'cost', desc: false },
+  ],
+  revision: 'golden-revision-1',
+  range: SHUFFLED_RANGE,
+  pageSize: 25,
+  filters: SHUFFLED_FILTERS,
+  cursor: null,
+} as SessionQueryRequest;
+
+const SHUFFLED_SCOPE = {
+  revision: 'golden-revision-1',
+  range: SHUFFLED_RANGE,
+  filters: SHUFFLED_FILTERS,
+} as FocusedReportQueryScope;
+
 const GOLDEN_ROW_ID = 'golden-row-\u{1F600}';
 
 const GOLDEN_SESSION_ROW: SerializedRow = {
@@ -117,6 +148,22 @@ describe('session fingerprint goldens', () => {
     );
   });
 
+  test('requests whose keys arrive in another order keep the same literal fingerprints', () => {
+    expect(sessionQueryFingerprint(SHUFFLED_QUERY)).toBe('session-query-v1:4e99881f62eac20e');
+    expect(sessionCampaignChildrenFingerprint({ query: SHUFFLED_QUERY, campaignKey: 'campaign:golden' })).toBe(
+      'session-campaign-children-v2:1fd16393f25a35bb',
+    );
+    expect(sessionNeighborFingerprint({ rowId: GOLDEN_ROW_ID, query: SHUFFLED_QUERY })).toBe(
+      'session-neighbor-v1:afc2a7c1d8324fbd',
+    );
+    expect(sessionLookupFingerprint({ rowId: GOLDEN_ROW_ID, revision: 'golden-revision-1' })).toBe(
+      'session-lookup-v1:c651374faa781efc',
+    );
+    expect(sessionDetailRequestFingerprint({ rowId: GOLDEN_ROW_ID, revision: 'golden-revision-1' })).toBe(
+      'session-detail-v2:c651374faa781efc',
+    );
+  });
+
   test('a session detail request keeps its literal fingerprint', () => {
     expect(sessionDetailRequestFingerprint({ revision: 'golden-revision-1', rowId: GOLDEN_ROW_ID })).toBe(
       'session-detail-v2:c651374faa781efc',
@@ -140,6 +187,21 @@ describe('focused report fingerprint goldens', () => {
     );
     expect(focusedRevisionFingerprint('support', { revision: 'golden-revision-1' })).toBe(
       'focused-support-v1:f12582f74cb7a8e5',
+    );
+  });
+
+  test('requests whose keys arrive in another order keep the same literal fingerprints', () => {
+    expect(
+      focusedOverviewFingerprint({
+        timeline: { granularity: 'week', dimension: 'model' },
+        query: SHUFFLED_SCOPE,
+        includeAdvanced: true,
+      }),
+    ).toBe('focused-overview-v1:4896d2d90a03bce9');
+    expect(focusedAdvancedAnalysisFingerprint(SHUFFLED_SCOPE)).toBe('focused-advanced-analysis-v1:2e0e1637be68cc27');
+    expect(focusedBreakdownFingerprint({ query: SHUFFLED_SCOPE })).toBe('focused-breakdown-v1:563ba3fe020e785f');
+    expect(focusedBreakdownFingerprint({ query: SHUFFLED_SCOPE, includeObservatory: true })).toBe(
+      'focused-breakdown-v1:9b277030501b94fd',
     );
   });
 });

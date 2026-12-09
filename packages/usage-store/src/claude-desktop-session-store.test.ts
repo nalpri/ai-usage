@@ -696,3 +696,44 @@ describe('claude desktop titles for the served revision (ADR 0050, amended 2026-
     expect(await generationOf(dbPath)).toBe(before + 1);
   });
 });
+
+describe('claude desktop stored guards (characterization recorded on d147103e)', () => {
+  test('a row whose JSON columns decode but fail the stored guard is counted in skipped, as is a refused import', async () => {
+    const dbPath = await createStore('desktop-stored-guards');
+    const ids = ['local_notes', 'local_resolved', 'local_branches', 'local_kept'];
+    const imported = await importBatch(dbPath, [
+      ...ids.map((desktopSessionId) => observation({ desktopSessionId } as never)),
+      {
+        ...observation({ desktopSessionId: 'local_refused' } as never),
+        title: 'x'.repeat(WORK_ATTENTION_BOUNDS.maxShortText + 1),
+      },
+    ]);
+    expect(imported).toMatchObject({ inserted: 4, skipped: 1 });
+    const writable = new Database(dbPath);
+    writable.exec(
+      `UPDATE claude_desktop_sessions SET side_session_notes_json = '[{"report":"r","sessionId":"s","title":"t"}]' WHERE desktop_session_id = 'local_notes'`,
+    );
+    writable.exec(
+      `UPDATE claude_desktop_sessions SET resolved_suggestions_json = '{"":"dismissed"}' WHERE desktop_session_id = 'local_resolved'`,
+    );
+    writable.exec(
+      `UPDATE claude_desktop_sessions SET written_branches_json = '["  "]' WHERE desktop_session_id = 'local_branches'`,
+    );
+    writable.exec(
+      "UPDATE claude_desktop_turn_declarations SET superseded_at = '2026-10-20T10:00:00.000Z', superseded_by_key = NULL WHERE desktop_session_id = 'local_notes'",
+    );
+    writable.close(true);
+    const sessions = await Effect.runPromise(queryClaudeDesktopSessions({ dbPath, machineId: MACHINE }));
+    expect({ ids: sessions.observations.map((row) => row.desktopSessionId), skipped: sessions.skipped }).toEqual({
+      ids: ['local_kept'],
+      skipped: 3,
+    });
+    const declarations = await Effect.runPromise(
+      queryClaudeDesktopTurnDeclarations({ dbPath, desktopSessionIds: ids, machineId: MACHINE }),
+    );
+    expect({
+      sessions: declarations.declarations.map((row) => row.desktopSessionId).sort(),
+      skipped: declarations.skipped,
+    }).toEqual({ sessions: ['local_branches', 'local_kept', 'local_resolved'], skipped: 1 });
+  });
+});

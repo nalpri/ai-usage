@@ -1,9 +1,12 @@
+import { ownedParser } from '@ai-usage/web-contract/schema-conventions';
 import { parseWorkThreadsCommandOutput, workThreadsListInputSchema } from '@ai-usage/web-contract/work-threads';
 import AxeBuilder from '@axe-core/playwright';
 import type { APIRequestContext, Page } from '@playwright/test';
-import { parse } from 'valibot';
 import { expect, test } from './browser-test';
 import { decodeRpcResponseBody, encodeRpcResponseBody } from './rpc-test-transport';
+
+// A list request the contract refuses fails the journey loudly.
+const parseListInput = ownedParser(workThreadsListInputSchema, 'Work threads list request');
 
 // Each journey creates more tasks than one page holds. playwright.work-pagination.config.ts runs this
 // file on its own dev server, so these tasks never push another spec's seeds off the first page.
@@ -48,7 +51,7 @@ test('scrolling appends tasks once, preserves the viewport and restores the load
   let nextPageRequests = 0;
   const { promise: pendingPage, resolve: releasePage } = Promise.withResolvers<void>();
   await page.route('**/rpc/workThreads/list', async (route) => {
-    const input = parse(workThreadsListInputSchema, decodeRpcResponseBody(route.request().postData() ?? '{}'));
+    const input = parseListInput(decodeRpcResponseBody(route.request().postData() ?? '{}'));
     if (input.project === project && input.cursor) {
       nextPageRequests += 1;
       await pendingPage;
@@ -90,7 +93,7 @@ test('scrolling appends tasks once, preserves the viewport and restores the load
   expect(await page.evaluate(() => Math.round(window.scrollY))).toBe(savedScroll);
   await expect(link).toBeInViewport();
   await page.keyboard.press('Enter');
-  await expect(page.getByRole('link', { name: '← My work', exact: true })).toBeVisible();
+  await expect(page.getByRole('link', { name: '← Work', exact: true })).toBeVisible();
   expect(Number(new URL(page.url()).searchParams.get('scroll'))).toBe(savedScroll);
   await page.goBack();
   await expect(tasks).toHaveCount(55);
@@ -111,7 +114,7 @@ test('infinite scroll keeps loaded tasks on error and resumes only after retry',
   let failing = true;
   let nextPageRequests = 0;
   await page.route('**/rpc/workThreads/list', async (route) => {
-    const input = parse(workThreadsListInputSchema, decodeRpcResponseBody(route.request().postData() ?? '{}'));
+    const input = parseListInput(decodeRpcResponseBody(route.request().postData() ?? '{}'));
     if (input.project === project && input.cursor) {
       nextPageRequests += 1;
       if (failing) {

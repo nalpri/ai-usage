@@ -91,6 +91,26 @@ describe('work rpc router', () => {
     }
   });
 
+  test('answers Unavailable, with the refusal as the cause, when the dataset breaks the contract', async () => {
+    const cyclic: Record<string, unknown> = { ...dataset };
+    cyclic.self = cyclic;
+    const throwing = Object.defineProperty({ ...dataset }, 'roots', {
+      enumerable: true,
+      get: () => {
+        throw new Error('/private/getter');
+      },
+    });
+    for (const answer of [{ ...dataset, zz: 1 }, [dataset], cyclic, throwing, { ...dataset, totalRoots: Number.NaN }]) {
+      const malformed = createWorkRpcRouter({ readAttention: () => Promise.resolve(answer) });
+      const refused = await rejection(call(malformed.attention, {}, { context: {} }));
+      expect(refused.code).toBe('Unavailable');
+      expect(refused.defined).toBe(true);
+      expect(refused.message).toBe('Work attention is unavailable.');
+      expect(refused.cause).toBeInstanceOf(Error);
+      expect(JSON.stringify(refused.toJSON())).not.toContain('/private');
+    }
+  });
+
   test('propagates an abort instead of answering a failure', async () => {
     const controller = new AbortController();
     const router = createWorkRpcRouter({

@@ -7,9 +7,110 @@ export interface NavigationIntent {
 
 export interface NavigationPort {
   readonly currentUrl: () => URL;
+  /**
+   * The address the page is heading to: the target of the navigation on its way when it stays on
+   * this page, else the current address. `null` while a navigation on its way leaves this page.
+   * A request is built on this address and skipped only when it names it.
+   */
+  readonly headingUrl: () => URL | null;
   readonly navigate: (intent: NavigationIntent) => Promise<void>;
   readonly traverse: (delta: number) => void;
 }
+
+type TrackedGoto<Options> = (url: string | URL, options?: Options) => Promise<void>;
+
+/** A navigation sent through `NavigationHeading.track` that has not settled. */
+export interface SentNavigation {
+  readonly identity: symbol;
+  /**
+   * The router target when it was sent: that navigation, already on its way then, is an older one.
+   * Kept as the object the router reported: a navigation is told apart by its object, never by its
+   * address (see `createNavigationHeading`).
+   */
+  readonly routerAtSend: URL | null;
+  readonly url: URL;
+}
+
+/** Where the heading keeps what it sent: reactive state in a component, a plain object elsewhere. */
+export interface SentNavigationCell {
+  current: SentNavigation | null;
+}
+
+export interface NavigationHeading {
+  /** See `NavigationPort.headingUrl`. */
+  readonly headingUrl: () => URL | null;
+  /** A navigation landed (SvelteKit's `afterNavigate`): see `createNavigationHeading`. */
+  readonly landed: () => void;
+  /** The same `goto`, whose target is the heading address from the call until its navigation settles. */
+  readonly track: <Options>(goto: TrackedGoto<Options>) => TrackedGoto<Options>;
+}
+
+/**
+ * Where the page is heading. The router reports a navigation only once it has resolved its route,
+ * a few microtasks after `goto` was called, so a second request made in the same task would not
+ * see the first one there. This layer therefore remembers the last target it sent until that
+ * navigation settles (landed, aborted or failed). Navigations are ordered by when they started,
+ * never by comparing addresses: the router reports each navigation it starts (a link, a `goto`, a
+ * history traversal) with a target URL object of its own, so the navigation it reported when the
+ * target was sent is recognised by that object. Any other navigation it reports, other than the
+ * sent target itself, started later, even when its address equals that older one (a Back to the
+ * entry the older navigation was heading to), and the last navigation started is the one that
+ * lands: its target wins. When a
+ * navigation lands while the router does not report the remembered target, that target was
+ * aborted, even if its `goto` has not settled yet: it is forgotten.
+ */
+export const createNavigationHeading = (source: {
+  readonly currentUrl: () => URL;
+  /**
+   * The target of the navigation the router has on its way, or `null`: the same object for as long
+   * as that navigation is on its way, a new one for each navigation started (`navigating.to.url`).
+   */
+  readonly navigatingUrl: () => URL | null;
+  /** Holds what was sent; a reactive cell lets a rendered address follow it. */
+  readonly sent?: SentNavigationCell;
+  /** Whether a navigation to `url` keeps this page: another page means the page is leaving. */
+  readonly staysOnPage: (url: URL) => boolean;
+}): NavigationHeading => {
+  const memory: SentNavigationCell = source.sent ?? { current: null };
+  const target = (): URL | null => {
+    const router = source.navigatingUrl();
+    const sent = memory.current;
+    if (sent && (router === null || router === sent.routerAtSend || router.href === sent.url.href)) {
+      return sent.url;
+    }
+    return router;
+  };
+  return {
+    headingUrl: () => {
+      const heading = target();
+      if (heading === null) {
+        return new URL(source.currentUrl());
+      }
+      return source.staysOnPage(heading) ? new URL(heading) : null;
+    },
+    landed: () => {
+      const sent = memory.current;
+      if (sent && source.navigatingUrl()?.href !== sent.url.href) {
+        memory.current = null;
+      }
+    },
+    track: (goto) => async (url, options) => {
+      const identity = Symbol('navigation');
+      memory.current = {
+        identity,
+        routerAtSend: source.navigatingUrl(),
+        url: new URL(url, source.currentUrl()),
+      };
+      try {
+        await goto(url, options);
+      } finally {
+        if (memory.current?.identity === identity) {
+          memory.current = null;
+        }
+      }
+    },
+  };
+};
 
 /**
  * SvelteKit 3 `goto` options plus the one SvelteKit 2 behaviour it dropped. `reset: false` keeps
@@ -197,10 +298,13 @@ export const drawerCommandForKey = (key: string): 'close' | 'next' | 'previous' 
 export const createSvelteNavigationPort = (dependencies: {
   readonly getCurrentUrl: () => URL;
   readonly goto: (url: string | URL, options?: SvelteGotoOptions) => Promise<void>;
+  /** `NavigationHeading.headingUrl` when the owner tracks one; the current address otherwise. */
+  readonly headingUrl?: () => URL | null;
   readonly history: Pick<History, 'go'>;
   readonly onFailure?: (failure: NavigationFailure) => void;
 }): NavigationPort => ({
   currentUrl: () => new URL(dependencies.getCurrentUrl()),
+  headingUrl: dependencies.headingUrl ?? (() => new URL(dependencies.getCurrentUrl())),
   navigate: async (intent) => {
     try {
       await dependencies.goto(intent.url, svelteGotoOptionsFor(intent));
@@ -226,6 +330,8 @@ export const createMemoryNavigationPort = (initialUrl: string | URL): MemoryNavi
   let currentIndex = 0;
   return {
     currentUrl: () => new URL(history[currentIndex] as URL),
+    // Every navigation lands at once: nothing is ever on its way.
+    headingUrl: () => new URL(history[currentIndex] as URL),
     entries: () => history.map((url) => new URL(url)),
     index: () => currentIndex,
     navigate: (intent) => {

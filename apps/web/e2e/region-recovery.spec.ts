@@ -83,12 +83,10 @@ test('a throwing region reports its defect, preserves siblings, and resets after
   const status = fixture.locator('[data-region-container] > [role="status"]');
   await expect(status).toHaveText('');
   await fixture.getByRole('button', { name: 'Break region', exact: true }).click();
-  await expect(
-    fixture.locator('[data-region-unavailable]').getByText('Fixture panel is temporarily unavailable.'),
-  ).toBeVisible();
+  await expect(fixture.locator('[data-region-unavailable]').getByText('Fixture panel is unavailable.')).toBeVisible();
   await expect(fixture.getByText('Independent sibling remains usable')).toBeVisible();
   await expect(fixture.getByRole('button', { name: 'Retry', exact: true })).toBeFocused();
-  await expect(status).toHaveText('Fixture panel is temporarily unavailable.');
+  await expect(status).toHaveText('Fixture panel is unavailable.');
   await fixture.getByRole('button', { name: 'Retry', exact: true }).click();
   await expect(fixture.getByText('Region recovered')).toBeVisible();
   await expect(fixture.locator('[data-region-refetches]')).toHaveText('1');
@@ -134,7 +132,7 @@ test('a retry whose re-render fails again keeps focus on the new Retry', async (
   await expect(retry).toBeVisible();
   await expect(fixture.locator('[data-region-refetches]')).toHaveText('1');
   await expect(retry).toBeFocused();
-  await expect(status).toHaveText('Fixture panel is temporarily unavailable.');
+  await expect(status).toHaveText('Fixture panel is unavailable.');
   expect(await page.evaluate(() => Reflect.get(globalThis, '__regionErrors'))).toEqual([
     'Expected region render failure',
     'Expected region render failure',
@@ -153,7 +151,7 @@ test('a region whose focus left to nothing does not pull focus onto Retry when i
   await fixtureControl(page, 'breakRegion');
   const retry = fixture.getByRole('button', { name: 'Retry', exact: true });
   await expect(retry).toBeVisible();
-  await expect(fixture.getByText('Fixture panel is temporarily unavailable.').first()).toBeVisible();
+  await expect(fixture.getByText('Fixture panel is unavailable.').first()).toBeVisible();
   await expect(retry).not.toBeFocused();
   expect(await activeElementIsBody(page)).toBe(true);
   expect(await page.evaluate(() => Reflect.get(globalThis, '__regionErrors'))).toEqual([
@@ -180,7 +178,7 @@ test('optional quota failure preserves a 200 document and exposes a local client
   expect(response?.status()).toBe(200);
   await waitForHydratedReport(page);
   const unavailable = page.getByRole('region', { name: 'Provider quota', exact: true });
-  await expect(unavailable.getByText('Provider quota is temporarily unavailable.')).toBeVisible();
+  await expect(unavailable.getByText('Provider quota is unavailable.')).toBeVisible();
   await page.evaluate(() => Reflect.set(globalThis, '__quotaRetryDocument', 'retained'));
   await unavailable.getByRole('button', { name: 'Provider quota unavailable. Retry', exact: true }).click();
   await expect(unavailable).toHaveCount(0);
@@ -268,12 +266,12 @@ for (const surface of [
     const outage = await failRpcReadUntilReleased(page, surface.rpcPath);
     await navigateInDocument(page, surface.link);
     const unavailable = page.getByRole('region', { name: surface.label, exact: true });
-    await expect(unavailable.getByText(`${surface.label} is temporarily unavailable.`)).toBeVisible();
+    await expect(unavailable.getByText(`${surface.label} is unavailable.`)).toBeVisible();
     // The page enables its queries one frame after it mounts, and an errored read without data is asked
     // again then. Let that request fail too before the outage ends, so only Retry can recover the page.
     await afterAnimationFrame(page);
     await afterAnimationFrame(page);
-    await expect(unavailable.getByText(`${surface.label} is temporarily unavailable.`)).toBeVisible();
+    await expect(unavailable.getByText(`${surface.label} is unavailable.`)).toBeVisible();
     const failedReads = outage.failures();
     expect(failedReads).toBeGreaterThan(0);
 
@@ -295,10 +293,10 @@ for (const surface of [
     const outage = await failRpcReadUntilReleased(page, surface.rpcPath);
     await navigateInDocument(page, surface.link);
     const unavailable = page.getByRole('region', { name: surface.label, exact: true });
-    await expect(unavailable.getByText(`${surface.label} is temporarily unavailable.`)).toBeVisible();
+    await expect(unavailable.getByText(`${surface.label} is unavailable.`)).toBeVisible();
     await afterAnimationFrame(page);
     await afterAnimationFrame(page);
-    await expect(unavailable.getByText(`${surface.label} is temporarily unavailable.`)).toBeVisible();
+    await expect(unavailable.getByText(`${surface.label} is unavailable.`)).toBeVisible();
 
     const answerHeldFailures = outage.holdFailures();
     const failedReads = outage.failures();
@@ -324,7 +322,7 @@ test('K37: a Provider quota Retry that fails again keeps its region, its focus a
   await page.goto('/');
   await waitForHydratedReport(page);
   const unavailable = page.getByRole('region', { name: 'Provider quota', exact: true });
-  await expect(unavailable.getByText('Provider quota is temporarily unavailable.')).toBeVisible();
+  await expect(unavailable.getByText('Provider quota is unavailable.')).toBeVisible();
 
   const answerHeldFailures = outage.holdFailures();
   const failedReads = outage.failures();
@@ -339,4 +337,27 @@ test('K37: a Provider quota Retry that fails again keeps its region, its focus a
 
   await expect(unavailable).toContainText('Retry failed. Try again.');
   await expect(retry).toBeFocused();
+});
+
+test('a pending Retry shows no pressed fill while the pointer is down', async ({ page }) => {
+  // Reduced motion settles every colour transition at once, so each reading is a settled colour.
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await installRecoveryFixture(page, { holdRetry: true, initialFailure: true });
+  const fixture = page.locator('[data-recovery-fixture]');
+  await fixture.getByRole('button', { name: 'Retry', exact: true }).click();
+  const pending = fixture.getByRole('button', { name: 'Retrying…', exact: true });
+  await expect(pending).toHaveAttribute('aria-disabled', 'true');
+  const background = (): Promise<string> => pending.evaluate((element) => getComputedStyle(element).backgroundColor);
+  const box = await pending.boundingBox();
+  if (!box) {
+    throw new Error('The pending Retry must expose geometry');
+  }
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  const hovered = await background();
+  await page.mouse.down();
+  expect(await background()).toBe(hovered);
+  // Release off the control so the press does not activate it.
+  await page.mouse.move(0, 0);
+  await page.mouse.up();
+  await fixtureControl(page, 'releaseRetry');
 });

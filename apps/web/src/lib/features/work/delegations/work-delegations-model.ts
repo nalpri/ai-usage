@@ -4,15 +4,17 @@ import {
   type DelegationEvaluationAuthor,
   type DelegationJobState,
 } from '@ai-usage/report-core/delegation-vocabulary';
+import { type ExecutorHarness, executorHarnessLabel } from '@ai-usage/report-core/work-executors';
 import type {
   DelegationCancelOutput,
   DelegationEvaluationViewWire,
+  DelegationJobsOutput,
   DelegationJobViewWire,
   DelegationRecordAcceptanceOutput,
   DelegationSelectionWire,
 } from '@ai-usage/web-contract/delegation';
 import { fmtBytes } from '../../../foundation/presentation/format';
-import type { DelegationClientResult } from '../../../rpc/delegation-client';
+import { type DelegationClientResult, DelegationReadError } from '../../../rpc/delegation-client';
 
 /**
  * The words of the Work view's Delegations panel. Everything here names a fact the store holds or
@@ -54,12 +56,8 @@ export const delegationStateLabel = (state: DelegationJobState): string => STATE
 export const isEndedDelegationState = (state: DelegationJobState): boolean =>
   (DELEGATION_ENDED_STATES as readonly DelegationJobState[]).includes(state);
 
-export const delegationHarnessLabel = (harness: 'claude-code' | 'codex' | null): string => {
-  if (harness === 'claude-code') {
-    return 'Claude Code';
-  }
-  return harness === 'codex' ? 'Codex' : 'unknown harness';
-};
+export const delegationHarnessLabel = (harness: ExecutorHarness | null): string =>
+  harness === null ? 'unknown harness' : executorHarnessLabel(harness);
 
 export const shortJobId = (jobId: string): string => jobId.slice(0, 8);
 
@@ -224,3 +222,40 @@ export const acceptanceOutcome = (
   result.ok
     ? { failed: false, message: `Recorded as ${verdict} by you (evaluation ${shortJobId(result.data.evaluationId)}).` }
     : { failed: true, message: `Not recorded: ${result.error.message}` };
+
+/** Names the jobs read in its refusal region and on its Retry. */
+export const DELEGATIONS_READ_LABEL = 'Delegations';
+/** What a jobs failure does not establish. */
+export const DELEGATIONS_FAILURE_CAVEAT = 'This does not establish that there are no delegations.';
+/** What a jobs failure says when the client gave it no delegation message. */
+const INCOMPLETE_REQUEST = 'The request did not complete.';
+
+/** What the Delegations section shows outside the demo. */
+export interface WorkDelegationsShown {
+  /** The alert's message while a jobs failure is kept, or `null`. */
+  readonly failure: string | null;
+  /** The list to render: the last one read, kept through a failed re-read; `null` before any answer. */
+  readonly jobs: DelegationJobsOutput | null;
+  /** Whether the section says it is reading: only while nothing has answered and no failure is kept. */
+  readonly reading: boolean;
+}
+
+/**
+ * The one decision of the Delegations section over its jobs read. The failure is the one the section
+ * keeps (`retainedQueryFailure`: through a Retry, until a read answers or settles without one): it is
+ * shown, with what failed, whether or not a list is kept, and above that list when there is one. A
+ * defined failure keeps the server's message; any other gets fixed text. The section says it is reading
+ * only when it has neither a list nor a failure, so it never says so of a read that has already failed.
+ */
+export const workDelegationsShown = (observed: {
+  readonly failure: Error | null;
+  readonly jobs: DelegationJobsOutput | undefined;
+}): WorkDelegationsShown => {
+  const { failure } = observed;
+  let message: string | null = null;
+  if (failure !== null) {
+    message = `Delegations could not be read: ${failure instanceof DelegationReadError ? failure.message : INCOMPLETE_REQUEST}`;
+  }
+  const jobs = observed.jobs ?? null;
+  return { failure: message, jobs, reading: message === null && jobs === null };
+};

@@ -14,8 +14,14 @@ import {
   type WorkThreadWait,
 } from '@ai-usage/report-core/work-thread';
 import { Effect } from 'effect';
-import { withUsageStoreReader, withUsageStoreWriter } from './connections';
+import {
+  type UsageStoreWriteTarget,
+  usageStoreAt,
+  withUsageStoreReader,
+  withUsageStoreWriteTarget,
+} from './connections';
 import { UsageStoreError, usageStoreError, usageStoreReadError } from './errors';
+import { missingTables } from './sqlite-database';
 import { anyJsonValue, decodeNullableStoredJson, storedJsonOrFail } from './stored-json';
 import { WORK_THREAD_TABLES } from './work-thread-schema';
 
@@ -286,18 +292,21 @@ export const activeLinkCount = (db: SqliteDatabase, threadId: string): number =>
   return typeof count === 'number' ? count : Number.POSITIVE_INFINITY;
 };
 
+/** One immediate-transaction write, on its own connection (a path) or on a write unit's (a target). */
 export const write = <Value>(
-  dbPath: string,
+  store: string | UsageStoreWriteTarget,
   operation: string,
   use: (db: SqliteDatabase) => Value,
-): Effect.Effect<Value, UsageStoreError> =>
-  withUsageStoreWriter(dbPath, (db) =>
+): Effect.Effect<Value, UsageStoreError> => {
+  const target = typeof store === 'string' ? usageStoreAt(store) : store;
+  return withUsageStoreWriteTarget(target, operation, (db) =>
     Effect.try({
       try: () => immediate(db, () => use(db)),
       catch: (cause) =>
-        cause instanceof UsageStoreError ? cause : usageStoreError(operation, dbPath, cause, 'storage-failure'),
+        cause instanceof UsageStoreError ? cause : usageStoreError(operation, target.dbPath, cause, 'storage-failure'),
     }),
   );
+};
 export const read = <Value>(
   dbPath: string,
   operation: string,
@@ -306,11 +315,7 @@ export const read = <Value>(
   withUsageStoreReader(dbPath, (db) =>
     Effect.try({
       try: () => {
-        if (
-          WORK_THREAD_TABLES.some(
-            (table) => db.query("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?").get(table) === null,
-          )
-        ) {
+        if (missingTables(db, WORK_THREAD_TABLES).length > 0) {
           throw usageStoreError(
             operation,
             dbPath,

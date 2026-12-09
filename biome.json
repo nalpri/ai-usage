@@ -294,6 +294,52 @@
       }
     },
     {
+      "includes": ["packages/mcp-adapter/src/**/*.ts"],
+      "linter": {
+        "rules": {
+          "performance": {
+            "noNamespaceImport": "off"
+          },
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "paths": {
+                  "effect": "Import Effect only through its subpath modules (effect/Schema, JsonSchema, StandardSchema, and effect/Effect for decoding defaults; ADR 0106, ADR 0107).",
+                  "effect/Layer": "Import Effect only through its subpath modules (effect/Schema, JsonSchema, StandardSchema, and effect/Effect for decoding defaults; ADR 0106, ADR 0107).",
+                  "effect/Context": "Import Effect only through its subpath modules (effect/Schema, JsonSchema, StandardSchema, and effect/Effect for decoding defaults; ADR 0106, ADR 0107).",
+                  "effect/ManagedRuntime": "Import Effect only through its subpath modules (effect/Schema, JsonSchema, StandardSchema, and effect/Effect for decoding defaults; ADR 0106, ADR 0107)."
+                },
+                "patterns": [
+                  {
+                    "group": [
+                      "../packages/**",
+                      "../../packages/**",
+                      "../../../packages/**",
+                      "../apps/**",
+                      "../../apps/**",
+                      "../../../apps/**",
+                      "@ai-usage/*/src",
+                      "@ai-usage/*/src/**"
+                    ],
+                    "message": "Use workspace package imports and public package exports instead of relative workspace paths or private src paths."
+                  },
+                  {
+                    "group": [
+                      "@ai-usage/design-system/tokens",
+                      "**/styled-system/tokens",
+                      "**/styled-system/tokens/**"
+                    ],
+                    "message": "Read theme tokens through extracted styles, never through the generated token() helper: Panda prunes the variables no extracted style reaches."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
       "includes": [
         "packages/local-collectors/src/github-pull-request-discovery.ts",
         "packages/local-collectors/src/github-pull-requests.ts",

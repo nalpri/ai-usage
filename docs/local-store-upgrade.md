@@ -604,6 +604,33 @@ the `/sync` preview shows as `superseded`. There is no downgrade path: back up
 the usage store first (see [Backup](#backup)). These changes were validated on
 disposable stores only.
 
+## GPT-6.2 Sol priced (2026-12-07, plan 159 packet E)
+
+The price list gains `gpt-6.2-sol` at its published Standard short-context
+rate. Usage stays at version 5: no schema change, no migration, no row key
+change, so the first start takes no pre-migration snapshot. Stored rows of that
+model, which carried no API value, get one on the first pass of each harness:
+
+- **OpenCode and Cursor** keep costed rows in their database caches, whose
+  versions rise (OpenCode 19, Cursor 10). The first pass re-reads the OpenCode
+  and Cursor databases once, with the CPU and time of a cold pass.
+- **Codex** keeps token counts, not costs, in its session cache and prices
+  every row again on each pass, so its cache version does not move and no
+  rollout is re-read: the first pass prices the cached sessions.
+
+Only rows of `gpt-6.2-sol` change, and only their cost fields (`costApprox`,
+`costKnown`, `costActual` where it is the approximate API cost, and the same
+fields of each model segment); the engine rewrites a row only when its content
+hash changed, so the other rows are re-emitted but not rewritten. No row is
+accepted or rejected differently. The other machine receives the re-costed rows
+of this machine through its next merge bundle, which the `/sync` preview counts
+as `updated`, and re-costs its own rows only when it runs this code. Rollback:
+an older binary ignores the newer OpenCode and Cursor cache versions and
+re-reads those databases, and in every harness it stores those rows without an
+API value again, losing no data. Back up the usage
+store first (see [Backup](#backup)). This change was validated on disposable
+stores only.
+
 ## Claude sub-agent sidecars (2026-12-07, plan 146 packet A)
 
 Collection and the session detail now read a Claude transcript the same way:
@@ -651,8 +678,12 @@ no migration and no pre-migration snapshot. The first start does six things:
    and the Codex row count does not change.
 5. **One re-read of every OpenCode and Cursor database** (packet F). The
    OpenCode and Cursor collector caches move to one entry layout (OpenCode
-   cache version 19, Cursor 10), so the first start reads every OpenCode and
-   Cursor database once more; the Claude cache change rides the re-read
+   cache version 20, Cursor 11: one above the GPT-6.2 Sol raise to 19 and 10
+   in the section above, because an entry written at those versions has the
+   older layout), so the first start reads every OpenCode and Cursor database
+   once more, whichever of those versions the previous start wrote; when the
+   GPT-6.2 Sol change arrives in the same update, this one re-read also gives
+   its rows their API value. The Claude cache change rides the re-read
    version 28 already announces. A pass that reuses the cache now reports the
    same warnings as the pass that read the files (a Cursor pass served from its
    cache used to drop them). No OpenCode or Cursor row changes.
@@ -678,7 +709,7 @@ older reading finds: those the sidecars completed flip back to partial, and
 those an unread sidecar made partial flip back to complete. An older binary
 emits the last Codex copy in session order again and rewrites the rows of
 point 4 back once; no usage is lost. It ignores the new OpenCode and Cursor
-cache files and reads those databases once more. It reads the Codex cache
+cache files (versions 20 and 11) and reads those databases once more. It reads the Codex cache
 this change wrote as its own (same version, same entries) and re-reads no
 rollout for it. Back up the usage
 store first (see [Backup](#backup)). These changes were validated on
