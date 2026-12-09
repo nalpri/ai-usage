@@ -128,6 +128,82 @@ describe('readCodexRollout', () => {
     expect(reading.path).toBe('/home/test/.codex/sessions/rollout-thread.jsonl.zst');
     expect(reading.analysis).not.toBeNull();
   });
+
+  describe('lines the read could not turn into records', () => {
+    /** Caps the per-line bound so a fixture line can exceed it, as a line over the collection bound would. */
+    class SmallLineStorage extends TestMemoryStorage {
+      override readLines(
+        filePath: string,
+        visit: (line: string) => void,
+        limits: { maxBytes?: number; maxLineBytes?: number } = {},
+      ) {
+        return super.readLines(filePath, visit, { ...limits, maxLineBytes: 1024 });
+      }
+    }
+
+    const ROLLOUT = '.codex/sessions/rollout-thread.jsonl';
+    const complete = jsonl(
+      { timestamp: '2026-01-01T00:00:00.000Z', type: 'session_meta', payload: { id: 'thread', cwd: '/work/x' } },
+      { timestamp: '2026-01-01T00:00:01.000Z', payload: { type: 'task_started', turn_id: 'turn-1' } },
+      {
+        timestamp: '2026-01-01T00:00:02.000Z',
+        type: 'turn_context',
+        payload: { model: 'gpt-fixture', turn_id: 'turn-1' },
+      },
+      {
+        timestamp: '2026-01-01T00:00:03.000Z',
+        type: 'event_msg',
+        payload: { type: 'user_message', message: 'Synthetic prompt' },
+      },
+      { timestamp: '2026-01-01T00:00:04.000Z', payload: { type: 'task_complete', turn_id: 'turn-1' } },
+    );
+    const invalidJsonLine =
+      '{"timestamp":"2026-01-01T00:00:05.000Z","type":"event_msg","payload":{"type":"user_message","message":"tor\n';
+    const undatedLine = jsonl({ type: 'event_msg', payload: { type: 'user_message', message: 'Undated prompt' } });
+    const oversizedLine = jsonl({
+      timestamp: '2026-01-01T00:00:06.000Z',
+      type: 'event_msg',
+      payload: { type: 'user_message', message: 'x'.repeat(2048) },
+    });
+
+    const groupingWith = async (contents: string) => {
+      const storage = new SmallLineStorage();
+      storage.writeText(ROLLOUT, contents);
+      const reading = await run(readCodexRollout(`/home/test/${ROLLOUT}`, { captureDetail: true }), storage);
+      const analysis = reading.analysis?.(reading.session, 'session');
+      return { grouping: analysis?.detail.coverage.grouping, reading };
+    };
+
+    test('a rollout read whole has complete rounds', async () => {
+      const { grouping, reading } = await groupingWith(complete);
+      expect(reading).toMatchObject({ malformedLines: 0, oversizedLines: 0 });
+      expect(grouping).toEqual({ omittedCount: 0, reasons: [], status: 'complete' });
+    });
+
+    test('an invalid JSON line and an undated record make the rounds partial as malformed', async () => {
+      for (const malformed of [invalidJsonLine, undatedLine]) {
+        const { grouping, reading } = await groupingWith(`${complete}${malformed}`);
+        expect(reading).toMatchObject({ malformedLines: 1, oversizedLines: 0 });
+        expect(grouping).toEqual({ omittedCount: 1, reasons: ['record-malformed'], status: 'partial' });
+      }
+    });
+
+    test('a line over the per-line bound makes the rounds partial as oversized', async () => {
+      const { grouping, reading } = await groupingWith(`${complete}${oversizedLine}`);
+      expect(reading).toMatchObject({ malformedLines: 0, oversizedLines: 1 });
+      expect(grouping).toEqual({ omittedCount: 1, reasons: ['record-oversized'], status: 'partial' });
+    });
+
+    test('both losses name both causes and sum their lines', async () => {
+      const { grouping, reading } = await groupingWith(`${complete}${undatedLine}${oversizedLine}${invalidJsonLine}`);
+      expect(reading).toMatchObject({ malformedLines: 2, oversizedLines: 1 });
+      expect(grouping).toEqual({
+        omittedCount: 3,
+        reasons: ['record-malformed', 'record-oversized'],
+        status: 'partial',
+      });
+    });
+  });
 });
 
 describe('the Codex state database', () => {

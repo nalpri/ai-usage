@@ -1,9 +1,5 @@
 import path from 'node:path';
-import type {
-  LocalSessionAnalysis,
-  SessionDetail,
-  SessionDetailCoverageFact,
-} from '@ai-usage/report-core/session-detail';
+import type { LocalSessionAnalysis } from '@ai-usage/report-core/session-detail';
 import { Effect, Result } from 'effect';
 import type { LocalHistoryError } from './errors';
 import { HISTORY_JSONL_MAX_BYTES, HISTORY_LINE_MAX_BYTES } from './history-budgets';
@@ -36,6 +32,7 @@ import {
 import { firstExisting } from './platform-paths';
 import { deriveSessionLabelFromPrompt } from './session-label';
 import { usablePrompt } from './text';
+import { withLostLines } from './transcript-lost-lines';
 
 /**
  * The one reading of Codex history that collection and the session detail share (plan 146 C1): the
@@ -110,29 +107,6 @@ export interface CodexRolloutReading {
 }
 
 /**
- * Lines the read could not turn into records may have held a prompt or a turn, so the rounds are
- * partial: the grouping coverage carries the loss as `record-oversized`, the projection stays the one
- * the collected row holds.
- */
-const withLostLines = (detail: SessionDetail, lostLines: number): SessionDetail => {
-  if (lostLines === 0) {
-    return detail;
-  }
-  const { grouping } = detail.coverage;
-  const lost: SessionDetailCoverageFact =
-    grouping.status === 'complete'
-      ? { omittedCount: lostLines, reasons: ['record-oversized'], status: 'partial' }
-      : {
-          omittedCount: grouping.omittedCount === null ? null : grouping.omittedCount + lostLines,
-          reasons: grouping.reasons.includes('record-oversized')
-            ? grouping.reasons
-            : [...grouping.reasons, 'record-oversized'],
-          status: grouping.status,
-        };
-  return { ...detail, coverage: { ...detail.coverage, grouping: lost } };
-};
-
-/**
  * Read one listed rollout with the collection budgets (`HISTORY_JSONL_MAX_BYTES` per file,
  * `HISTORY_LINE_MAX_BYTES` per line), following it to its next form when Codex compressed or archived
  * it after the listing. Only the detail's ancestors pass a smaller `maxBytes`; the session the detail
@@ -158,7 +132,7 @@ export const readCodexRollout = (
     // The reader dropped these before the parser could see them, so the count joins the finished
     // session here rather than being produced by `finish`. A new value: nothing writes the parser's.
     const session: CodexSession = { ...parsed.session, oversizedLines: result.oversizedLines };
-    const lostLines = session.oversizedLines + session.malformedLines;
+    const lostLines = { malformed: session.malformedLines, oversized: session.oversizedLines };
     return {
       analysis: options.captureDetail
         ? (facts, ownership, links) => {

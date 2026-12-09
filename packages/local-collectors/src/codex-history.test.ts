@@ -4835,9 +4835,10 @@ describe('Codex collection and session detail read one session the same way (pla
     const result = await runWithStorage(collectCodexResult, storage);
 
     expect(parity.status).toBe('matches-report');
+    // Each cause names its own reason, as collection warns about each apart.
     expect(parity.analysis.detail.coverage.grouping).toEqual({
       omittedCount: 2,
-      reasons: ['record-oversized'],
+      reasons: ['record-malformed', 'record-oversized'],
       status: 'partial',
     });
     expect(result.warnings.map(({ operation }) => operation).sort()).toEqual([

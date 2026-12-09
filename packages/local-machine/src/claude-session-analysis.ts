@@ -1,10 +1,6 @@
 import { createHash } from 'node:crypto';
 import path from 'node:path';
-import type {
-  LocalSessionAnalysis,
-  SessionDetail,
-  SessionDetailCoverageFact,
-} from '@ai-usage/report-core/session-detail';
+import type { LocalSessionAnalysis } from '@ai-usage/report-core/session-detail';
 import type { SessionVcsRepository } from '@ai-usage/report-core/session-vcs';
 import type { SkillObservationExtraction } from '@ai-usage/report-core/skill-observation';
 import { Effect } from 'effect';
@@ -30,6 +26,7 @@ import {
 } from './local-history';
 import { resolvePaths } from './platform-paths';
 import { safeJSON } from './text';
+import { withLostLines } from './transcript-lost-lines';
 
 /**
  * The one reading of a Claude Code transcript file, shared by collection and the session detail
@@ -484,29 +481,6 @@ const findClaudeTranscripts = (
   });
 
 /**
- * Lines the reading could not turn into records may have held a prompt or a call, so the rounds are
- * partial: the grouping coverage carries the loss, while the projection stays the one the collected
- * row holds.
- */
-const withLostLines = (detail: SessionDetail, lostLines: number): SessionDetail => {
-  if (lostLines === 0) {
-    return detail;
-  }
-  const { grouping } = detail.coverage;
-  const lost: SessionDetailCoverageFact =
-    grouping.status === 'complete'
-      ? { omittedCount: lostLines, reasons: ['record-oversized'], status: 'partial' }
-      : {
-          omittedCount: grouping.omittedCount === null ? null : grouping.omittedCount + lostLines,
-          reasons: grouping.reasons.includes('record-oversized')
-            ? grouping.reasons
-            : [...grouping.reasons, 'record-oversized'],
-          status: grouping.status,
-        };
-  return { ...detail, coverage: { ...detail.coverage, grouping: lost } };
-};
-
-/**
  * The detail of one Claude session: every copy found is read, and the copy collection keeps is the
  * one shown, so the detail compares with the collected row. A copy that fails to read fails the
  * detail, since the copy left out may be the more complete one.
@@ -529,5 +503,8 @@ export const readClaudeSessionAnalysis = (
       return null;
     }
     const { detailFacts, projection } = reading.parse.facts;
-    return { detail: withLostLines(detailFacts, reading.unparseableLines + reading.oversizedLines), projection };
+    return {
+      detail: withLostLines(detailFacts, { malformed: reading.unparseableLines, oversized: reading.oversizedLines }),
+      projection,
+    };
   });

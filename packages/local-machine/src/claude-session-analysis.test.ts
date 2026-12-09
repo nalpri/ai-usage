@@ -275,22 +275,62 @@ describe('readClaudeSessionFile (plan 146 packet A)', () => {
     expect(reading).toMatchObject({ lines: 4, oversizedLines: 0, unparseableLines: 0 });
   });
 
-  test('counts oversized and unparseable lines, and the detail reports both as partial rounds', async () => {
-    const storage = countingStorage();
+  describe('lines the reading could not turn into records', () => {
     const stored = `${transcript.map((record) => JSON.stringify(record)).join('\n')}\n`;
-    storage.writeText(
-      `${PROJECT_DIRECTORY}/${SESSION_ID}.jsonl`,
-      `${stored}${JSON.stringify({ type: 'user', note: 'x'.repeat(2048) })}\n{"type":"assistant",\n`,
-    );
-    const reading = await read(storage);
-    expect(reading).toMatchObject({ lines: 5, oversizedLines: 1, unparseableLines: 1 });
-    const analysis = await Effect.runPromise(
-      readClaudeSessionAnalysis(SESSION_ID).pipe(Effect.provideService(LocalHistoryStorage, storage)),
-    );
-    expect(analysis?.detail.coverage.grouping).toEqual({
-      omittedCount: 2,
-      reasons: ['record-oversized'],
-      status: 'partial',
+    const oversizedLine = `${JSON.stringify({ type: 'user', note: 'x'.repeat(2048) })}\n`;
+    const malformedLine = '{"type":"assistant",\n';
+    // An assistant record whose parent is in no transcript: its activity reaches no prompt.
+    const orphanLine = `${JSON.stringify({
+      message: { content: 'Synthetic orphan reply', id: 'message-orphan', model: 'claude-sonnet-4-6', usage },
+      parentUuid: 'missing-parent',
+      requestId: 'request-orphan',
+      timestamp: '2026-07-01T08:00:04.000Z',
+      type: 'assistant',
+      uuid: 'assistant-orphan',
+    })}\n`;
+
+    const groupingWith = async (contents: string) => {
+      const storage = countingStorage();
+      storage.writeText(`${PROJECT_DIRECTORY}/${SESSION_ID}.jsonl`, contents);
+      const analysis = await Effect.runPromise(
+        readClaudeSessionAnalysis(SESSION_ID).pipe(Effect.provideService(LocalHistoryStorage, storage)),
+      );
+      return { grouping: analysis?.detail.coverage.grouping, reading: await read(storage) };
+    };
+
+    test('a line that is not JSON makes the rounds partial as malformed', async () => {
+      const { grouping, reading } = await groupingWith(`${stored}${malformedLine}`);
+      expect(reading).toMatchObject({ oversizedLines: 0, unparseableLines: 1 });
+      expect(grouping).toEqual({ omittedCount: 1, reasons: ['record-malformed'], status: 'partial' });
+    });
+
+    test('a line over the per-line bound makes the rounds partial as oversized', async () => {
+      const { grouping, reading } = await groupingWith(`${stored}${oversizedLine}`);
+      expect(reading).toMatchObject({ oversizedLines: 1, unparseableLines: 0 });
+      expect(grouping).toEqual({ omittedCount: 1, reasons: ['record-oversized'], status: 'partial' });
+    });
+
+    test('both losses name both causes and sum their lines', async () => {
+      const { grouping, reading } = await groupingWith(`${stored}${oversizedLine}${malformedLine}`);
+      expect(reading).toMatchObject({ lines: 5, oversizedLines: 1, unparseableLines: 1 });
+      expect(grouping).toEqual({
+        omittedCount: 2,
+        reasons: ['record-malformed', 'record-oversized'],
+        status: 'partial',
+      });
+    });
+
+    test('rounds already partial keep their reason and count, and gain the cause of the loss', async () => {
+      expect((await groupingWith(`${stored}${orphanLine}`)).grouping).toEqual({
+        omittedCount: 1,
+        reasons: ['unattributed-activity'],
+        status: 'partial',
+      });
+      expect((await groupingWith(`${stored}${orphanLine}${malformedLine}`)).grouping).toEqual({
+        omittedCount: 2,
+        reasons: ['unattributed-activity', 'record-malformed'],
+        status: 'partial',
+      });
     });
   });
 

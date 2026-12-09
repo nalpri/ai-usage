@@ -237,12 +237,34 @@ describe('rounds view', () => {
     expect(view.coverageNotes).toEqual([
       {
         key: 'grouping',
-        text: 'Rounds are partial: some transcript lines were too large or malformed to read (2 omitted).',
+        text: 'Rounds are partial: some transcript lines were too large to read (2 omitted).',
         tone: 'neutral',
       },
       {
         key: 'childDiscovery',
         text: 'Child sessions are partial: the session metadata could not be read.',
+        tone: 'neutral',
+      },
+    ]);
+  });
+
+  test('names malformed transcript lines apart from oversized ones', () => {
+    const groupingNote = (grouping: SessionDetail['coverage']['grouping']) =>
+      buildRoundsView({ ...detail, coverage: { ...detail.coverage, grouping, recordedTiming: complete } }, [])
+        .coverageNotes;
+    expect(groupingNote({ omittedCount: 1, reasons: ['record-malformed'], status: 'partial' })).toEqual([
+      {
+        key: 'grouping',
+        text: 'Rounds are partial: some transcript lines could not be read as records (1 omitted).',
+        tone: 'neutral',
+      },
+    ]);
+    expect(
+      groupingNote({ omittedCount: 3, reasons: ['record-malformed', 'record-oversized'], status: 'partial' }),
+    ).toEqual([
+      {
+        key: 'grouping',
+        text: 'Rounds are partial: some transcript lines could not be read as records; some transcript lines were too large to read (3 omitted).',
         tone: 'neutral',
       },
     ]);
