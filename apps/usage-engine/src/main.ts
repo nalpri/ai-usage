@@ -12,7 +12,7 @@ import {
 import { createLocalHistoryStorage } from '@ai-usage/local-machine/local-history';
 import { PerfFlagError, perfEnabled } from '@ai-usage/report-core/perf-flag';
 import { parseUsageEngineInstanceId, type UsageEngineInstanceId } from '@ai-usage/usage-engine-control';
-import { createUsageEngineBearerToken } from '@ai-usage/usage-engine-control/node';
+import { createUsageEngineBearerToken, formatUsageEngineStartupDiagnostic } from '@ai-usage/usage-engine-control/node';
 import { UsageEngineStartupError, type UsageEngineStartupPhase } from '@ai-usage/usage-engine-runtime';
 import { createLiveUsageEngineRuntime } from '@ai-usage/usage-engine-runtime/live';
 import { SourceControlStartupError } from '@ai-usage/usage-engine-runtime/source-control';
@@ -252,15 +252,12 @@ const environmentReason = (error: unknown): { readonly reason?: string } => {
     : {};
 };
 
-const startupDiagnosticLine = ({ kind, phase, reason }: UsageEngineStartupDiagnostic): string =>
-  `usage-engine startupFailureKind=${kind}${phase === undefined ? '' : ` startupPhase=${phase}`}${reason === undefined ? '' : ` startupReason=${reason}`}`;
-
 if (import.meta.main) {
   try {
     process.exitCode = await runUsageEngineMain();
   } catch (error) {
     process.stderr.write(`${usageEngineFailureDiagnostic}\n`);
-    process.stderr.write(`${startupDiagnosticLine(usageEngineStartupDiagnostic(error))}\n`);
+    process.stderr.write(`${formatUsageEngineStartupDiagnostic(usageEngineStartupDiagnostic(error))}\n`);
     process.exitCode = 1;
   }
 }

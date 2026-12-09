@@ -318,3 +318,10 @@ export {
 } from './private-file-identity';
 export { readOpenedFileBounded } from './read-opened-file';
 export { resolveUsageRuntimePaths, type UsageRuntimePaths } from './runtime-paths';
+export {
+  formatUsageEngineStartupDiagnostic,
+  parseUsageEngineStartupDiagnostic,
+  USAGE_ENGINE_STARTUP_DIAGNOSTIC_MAX_LENGTH,
+  type UsageEngineStartupDiagnosticFields,
+  usageEngineStartupDiagnosticFieldsText,
+} from './startup-diagnostic';
