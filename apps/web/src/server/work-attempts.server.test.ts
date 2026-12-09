@@ -604,32 +604,67 @@ describe('Work attempts server', () => {
     ).toMatchObject({ message: 'The engine did not complete the release command.', tag: 'EngineUnavailable' });
   });
 
-  test('throws an aborted request before the demo refusal, in every operation', async () => {
-    const controller = new AbortController();
-    controller.abort();
-    const options = { mode: 'demo', signal: controller.signal } as const;
-    let executions = 0;
-    const execute = () => {
-      executions += 1;
-      return Promise.reject(new Error('must not execute'));
-    };
-    const failures = await Promise.all([
-      failureOf(listWorkAttemptsForServer({}, { ...options, readers: readers() })),
-      failureOf(
-        startWorkAttemptForServer(
-          {
-            action: 'read-only-review',
-            candidateId: 'declared:["machine-a","claude-code","personal"]',
-            target: { harness: 'claude', sourceSessionId: 'session-a' },
-          },
-          execute,
-          options,
+  test.each(['demo', 'e2e', 'live'] as const)(
+    'throws an aborted request first in %s, in every operation',
+    async (mode) => {
+      const controller = new AbortController();
+      controller.abort();
+      const options = { mode, signal: controller.signal } as const;
+      let executions = 0;
+      const execute = () => {
+        executions += 1;
+        return Promise.reject(new Error('must not execute'));
+      };
+      const failures = await Promise.all([
+        failureOf(listWorkAttemptsForServer({}, { ...options, readers: readers() })),
+        failureOf(
+          startWorkAttemptForServer(
+            {
+              action: 'read-only-review',
+              candidateId: 'declared:["machine-a","claude-code","personal"]',
+              target: { harness: 'claude', sourceSessionId: 'session-a' },
+            },
+            execute,
+            options,
+          ),
         ),
+        failureOf(releaseWorkAttemptReservationForServer({ attemptId: 'a' }, execute, options)),
+        failureOf(stopWorkAttemptForServer({ attemptId: 'a' }, execute, options)),
+      ]);
+      expect(failures.map((failure) => failure.name)).toEqual(['AbortError', 'AbortError', 'AbortError', 'AbortError']);
+      expect(executions).toBe(0);
+    },
+  );
+
+  test('answers the synthetic e2e list empty, dated by the injected clock', async () => {
+    expect(await listWorkAttemptsForServer({}, { mode: 'e2e', readers: readers() })).toEqual({
+      attempts: [],
+      generatedAt: NOW.toISOString(),
+      skipped: 0,
+      target: null,
+      truncated: false,
+      unreadable: [],
+    });
+  });
+
+  test('reports a live list aborted while a reader is pending as aborted, not as a store failure', async () => {
+    const controller = new AbortController();
+    const failure = await failureOf(
+      listWorkAttemptsForServer(
+        {},
+        {
+          mode: 'live',
+          readers: readers({
+            readAttempts: () => {
+              controller.abort();
+              return Promise.reject(new Error('reader interrupted'));
+            },
+          }),
+          signal: controller.signal,
+        },
       ),
-      failureOf(releaseWorkAttemptReservationForServer({ attemptId: 'a' }, execute, options)),
-      failureOf(stopWorkAttemptForServer({ attemptId: 'a' }, execute, options)),
-    ]);
-    expect(failures.map((failure) => failure.name)).toEqual(['AbortError', 'AbortError', 'AbortError', 'AbortError']);
-    expect(executions).toBe(0);
+    );
+    expect(failure).not.toBeInstanceOf(WorkAttemptsReadError);
+    expect(failure.name).toBe('AbortError');
   });
 });
