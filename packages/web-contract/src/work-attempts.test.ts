@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { REVIEW_ATTEMPT_BOUNDS } from '@ai-usage/report-core/work-attempts';
-import { parse } from 'valibot';
+import { standardValidate } from './test-fixtures/standard-schema';
 import {
   parseWorkAttemptsListOutput,
   parseWorkAttemptsReleaseOutput,
@@ -10,9 +10,13 @@ import {
   type WorkAttemptWire,
   workAttemptsContract,
   workAttemptsListInputSchema,
+  workAttemptsListOutputSchema,
   workAttemptsReleaseInputSchema,
+  workAttemptsReleaseOutputSchema,
   workAttemptsStartInputSchema,
+  workAttemptsStartOutputSchema,
   workAttemptsStopInputSchema,
+  workAttemptsStopOutputSchema,
 } from './work-attempts';
 import { parseWorkRoutingContext } from './work-routing';
 
@@ -94,8 +98,11 @@ const listData: WorkAttemptsListData = {
 describe('Work attempts Web contract', () => {
   test('stop addresses one owned attempt and cannot assert confirmed termination', () => {
     expect(workAttemptsContract.stop['~orpc'].route).toMatchObject({ method: 'POST', path: '/work/attempts/stop' });
-    expect(parse(workAttemptsStopInputSchema, { attemptId: 'a' })).toEqual({ attemptId: 'a' });
-    expect(() => parse(workAttemptsStopInputSchema, { attemptId: 'a', pid: 12 })).toThrow();
+    expect(standardValidate(workAttemptsStopInputSchema, { attemptId: 'a' })).toEqual({
+      ok: true,
+      value: { attemptId: 'a' },
+    });
+    expect(standardValidate(workAttemptsStopInputSchema, { attemptId: 'a', pid: 12 }).ok).toBe(false);
     for (const result of ['requested', 'not-owned', 'already-ended']) {
       const output = { attemptId: 'a', result };
       expect(parseWorkAttemptsStopOutput(output)).toEqual(output as never);
@@ -110,25 +117,29 @@ describe('Work attempts Web contract', () => {
   test('exposes two POST procedures and parses both inputs strictly', () => {
     expect(workAttemptsContract.list['~orpc'].route).toMatchObject({ method: 'POST', path: '/work/attempts' });
     expect(workAttemptsContract.start['~orpc'].route).toMatchObject({ method: 'POST', path: '/work/attempts/start' });
-    expect(parse(workAttemptsListInputSchema, {})).toEqual({});
+    expect(standardValidate(workAttemptsListInputSchema, {})).toEqual({ ok: true, value: {} });
     expect(
-      parse(workAttemptsListInputSchema, { limit: 50, target: { harness: 'claude', sourceSessionId: 's' } }),
-    ).toEqual({ limit: 50, target: { harness: 'claude', sourceSessionId: 's' } });
-    expect(() => parse(workAttemptsListInputSchema, { limit: 51 })).toThrow();
-    expect(() => parse(workAttemptsListInputSchema, { machineId: 'x' })).toThrow();
+      standardValidate(workAttemptsListInputSchema, {
+        limit: 50,
+        target: { harness: 'claude', sourceSessionId: 's' },
+      }),
+    ).toEqual({ ok: true, value: { limit: 50, target: { harness: 'claude', sourceSessionId: 's' } } });
+    expect(standardValidate(workAttemptsListInputSchema, { limit: 51 }).ok).toBe(false);
+    expect(standardValidate(workAttemptsListInputSchema, { machineId: 'x' }).ok).toBe(false);
     const start = {
       action: 'read-only-review',
       candidateId: 'c',
       target: { harness: 'claude', sourceSessionId: 's' },
     } as const;
-    expect(parse(workAttemptsStartInputSchema, start)).toEqual(start);
+    expect(standardValidate(workAttemptsStartInputSchema, start)).toEqual({ ok: true, value: start });
     expect(
-      parse(workAttemptsStartInputSchema, { ...start, target: { ...start.target, desktopSessionId: null } }),
-    ).toMatchObject({
-      target: { desktopSessionId: null },
-    });
-    expect(() => parse(workAttemptsStartInputSchema, { ...start, action: 'write-review' })).toThrow();
-    expect(() => parse(workAttemptsStartInputSchema, { ...start, force: true })).toThrow();
+      standardValidate(workAttemptsStartInputSchema, {
+        ...start,
+        target: { ...start.target, desktopSessionId: null },
+      }),
+    ).toMatchObject({ ok: true, value: { target: { desktopSessionId: null } } });
+    expect(standardValidate(workAttemptsStartInputSchema, { ...start, action: 'write-review' }).ok).toBe(false);
+    expect(standardValidate(workAttemptsStartInputSchema, { ...start, force: true }).ok).toBe(false);
   });
 
   test('the operator release names one attempt and answers what the engine did (ADR 0055)', () => {
@@ -136,8 +147,11 @@ describe('Work attempts Web contract', () => {
       method: 'POST',
       path: '/work/attempts/release',
     });
-    expect(parse(workAttemptsReleaseInputSchema, { attemptId: 'a' })).toEqual({ attemptId: 'a' });
-    expect(() => parse(workAttemptsReleaseInputSchema, { attemptId: 'a', kill: true })).toThrow();
+    expect(standardValidate(workAttemptsReleaseInputSchema, { attemptId: 'a' })).toEqual({
+      ok: true,
+      value: { attemptId: 'a' },
+    });
+    expect(standardValidate(workAttemptsReleaseInputSchema, { attemptId: 'a', kill: true }).ok).toBe(false);
     const released = {
       attemptId: 'a',
       evidence: 'operator-declared-ended',
@@ -312,6 +326,390 @@ describe('Work attempts Web contract', () => {
       { ...codex.guarantee, accountFingerprint: 'raw-account-identity' },
     ]) {
       expect(() => parseWorkAttemptsListOutput({ ...output, attempts: [{ ...codex, guarantee }] })).toThrow();
+    }
+  });
+});
+
+// Plan 148 packet B4: recorded on the schemas before the Effect Schema conversion. An accepted case
+// pins the whole decoded value; a refused one pins the faulty paths.
+describe('Work attempts contract characterization', () => {
+  type Expected =
+    | { readonly ok: true; readonly value: unknown }
+    | { readonly ok: false; readonly paths: readonly string[] };
+  type Case = readonly [string, unknown, Expected];
+  const same = (value: unknown): Expected => ({ ok: true, value });
+  const refused = (...paths: string[]): Expected => ({ ok: false, paths });
+  const { maxExcerpt, maxFailureReason, maxId, maxListLimit, maxPath, maxScopeFiles, maxScopePath, maxText } =
+    REVIEW_ATTEMPT_BOUNDS;
+  const { maxValidations, maxValidationText } = REVIEW_ATTEMPT_BOUNDS;
+  const scope = attempt.scope;
+  const claudeGuarantee = attempt.guarantee;
+  if (scope === null || claudeGuarantee === null || scope.files[0] === undefined) {
+    throw new Error('fixture attempt must carry a scope, a file and a guarantee');
+  }
+  const file = scope.files[0];
+  const codexGuarantee = {
+    accountFingerprint: '0123456789abcdef',
+    approvalPolicy: 'never',
+    cliVersion: '0.163.0',
+    effort: 'high',
+    externalTools: 'disabled',
+    kind: 'codex-app-server',
+    managedPolicy: 'inherited',
+    model: 'fixture-model',
+    networkAccess: false,
+    sandbox: 'read-only',
+  } as const;
+  const unreadable = {
+    attemptId: 'attempt-unreadable',
+    endedAt: '2026-10-22T10:01:00.000Z',
+    reservationHeld: true,
+    state: 'lost',
+  } as const;
+  const withAttempt = (patch: Record<string, unknown>) => ({ ...listData, attempts: [{ ...attempt, ...patch }] });
+  const withScope = (patch: Record<string, unknown>) => withAttempt({ scope: { ...scope, ...patch } });
+  const withGuarantee = (guarantee: Record<string, unknown>) => withAttempt({ guarantee });
+  const over = (length: number, item: unknown) => Array.from({ length: length + 1 }, () => item);
+  const text = (length: number) => 'x'.repeat(length);
+
+  const listOutputCases: readonly Case[] = [
+    ['the whole list data', listData, same(listData)],
+    [
+      'a Codex attempt with its native turn and stop evidence',
+      withAttempt({
+        executorHarness: 'codex',
+        guarantee: codexGuarantee,
+        nativeTurnId: 'turn-1',
+        stopConfirmedAt: null,
+        stopRequestedAt: '2026-10-22T10:00:20.000Z',
+      }),
+      same(
+        withAttempt({
+          executorHarness: 'codex',
+          guarantee: codexGuarantee,
+          nativeTurnId: 'turn-1',
+          stopConfirmedAt: null,
+          stopRequestedAt: '2026-10-22T10:00:20.000Z',
+        }),
+      ),
+    ],
+    [
+      'a refusal row without scope, guarantee or declaration',
+      withAttempt({ declared: null, guarantee: null, scope: null, state: 'refused' }),
+      same(withAttempt({ declared: null, guarantee: null, scope: null, state: 'refused' })),
+    ],
+    [
+      'unreadable attempts',
+      { ...listData, unreadable: [unreadable, { ...unreadable, endedAt: null }] },
+      same({ ...listData, unreadable: [unreadable, { ...unreadable, endedAt: null }] }),
+    ],
+    ['no resolved target', { ...listData, target: null }, same({ ...listData, target: null })],
+    ['an extra key at the root', { ...listData, zz: 1 }, refused('zz')],
+    ['two extra keys at the root', { ...listData, zy: 1, zz: 1 }, refused('zy')],
+    ['an extra key inside an attempt', withAttempt({ zz: 1 }), refused('attempts.0.zz')],
+    [
+      'an extra key inside the declaration',
+      withAttempt({ declared: { ...attempt.declared, zz: 1 } }),
+      refused('attempts.0.declared.zz'),
+    ],
+    [
+      'an extra key inside the reservation',
+      withAttempt({ reservation: { ...attempt.reservation, zz: 1 } }),
+      refused('attempts.0.reservation.zz'),
+    ],
+    ['an extra key inside the scope', withScope({ zz: 1 }), refused('attempts.0.scope.zz')],
+    [
+      'an extra key inside a scope file',
+      withScope({ files: [{ ...file, zz: 1 }] }),
+      refused('attempts.0.scope.files.0.zz'),
+    ],
+    [
+      'an extra key inside a Claude guarantee',
+      withGuarantee({ ...claudeGuarantee, zz: 1 }),
+      refused('attempts.0.guarantee'),
+    ],
+    [
+      'an extra key inside a Codex guarantee',
+      withGuarantee({ ...codexGuarantee, zz: 1 }),
+      refused('attempts.0.guarantee'),
+    ],
+    [
+      'an extra key inside the attempt target',
+      withAttempt({ target: { ...attempt.target, zz: 1 } }),
+      refused('attempts.0.target.zz'),
+    ],
+    [
+      'an extra key inside the resolved target',
+      { ...listData, target: { ...listData.target, zz: 1 } },
+      refused('target.zz'),
+    ],
+    [
+      'an extra key inside an unreadable attempt',
+      { ...listData, unreadable: [{ ...unreadable, zz: 1 }] },
+      refused('unreadable.0.zz'),
+    ],
+    ['attempts one over the bound', { ...listData, attempts: over(maxListLimit, attempt) }, refused('attempts')],
+    [
+      'unreadable attempts one over the bound',
+      { ...listData, unreadable: over(maxListLimit, unreadable) },
+      refused('unreadable'),
+    ],
+    [
+      'scope files one over the bound',
+      withScope({ files: over(maxScopeFiles, file) }),
+      refused('attempts.0.scope.files'),
+    ],
+    [
+      'validations one over the bound',
+      withAttempt({ validations: over(maxValidations, 'bun test') }),
+      refused('attempts.0.validations'),
+    ],
+    [
+      'a validation one over the text bound',
+      withAttempt({ validations: [text(maxValidationText + 1)] }),
+      refused('attempts.0.validations.0'),
+    ],
+    [
+      'a validation at the text bound',
+      withAttempt({ validations: [text(maxValidationText)] }),
+      same(withAttempt({ validations: [text(maxValidationText)] })),
+    ],
+    [
+      'an excerpt one over the bound',
+      withAttempt({ resultExcerpt: text(maxExcerpt + 1) }),
+      refused('attempts.0.resultExcerpt'),
+    ],
+    [
+      'a failure reason one over the bound',
+      withAttempt({ failureReason: text(maxFailureReason + 1) }),
+      refused('attempts.0.failureReason'),
+    ],
+    ['an attempt id one over the bound', withAttempt({ attemptId: text(maxId + 1) }), refused('attempts.0.attemptId')],
+    ['an empty attempt id', withAttempt({ attemptId: '' }), refused('attempts.0.attemptId')],
+    [
+      'a checkout path one over the bound',
+      withAttempt({ target: { ...attempt.target, checkoutPath: text(maxPath + 1) } }),
+      refused('attempts.0.target.checkoutPath'),
+    ],
+    [
+      'a session title one over the bound',
+      withAttempt({ target: { ...attempt.target, sessionTitle: text(maxText + 1) } }),
+      refused('attempts.0.target.sessionTitle'),
+    ],
+    [
+      'a scope path one over the bound',
+      withScope({ files: [{ ...file, path: text(maxScopePath + 1) }] }),
+      refused('attempts.0.scope.files.0.path'),
+    ],
+    ['a short object id', withScope({ headSha: 'b'.repeat(39) }), refused('attempts.0.scope.headSha')],
+    [
+      'a SHA-1 base and a SHA-256 head',
+      withScope({ headSha: 'e'.repeat(64) }),
+      same(withScope({ headSha: 'e'.repeat(64) })),
+    ],
+    ['a fractional count', withScope({ fileCount: 1.5 }), refused('attempts.0.scope.fileCount')],
+    ['a negative count', withScope({ patchBytes: -1 }), refused('attempts.0.scope.patchBytes')],
+    ['an unsafe integer count', withAttempt({ numTurns: 2 ** 53 }), refused('attempts.0.numTurns')],
+    ['a negative exit code', withAttempt({ exitCode: -1 }), same(withAttempt({ exitCode: -1 }))],
+    ['a fractional exit code', withAttempt({ exitCode: 0.5 }), refused('attempts.0.exitCode')],
+    ['an infinite duration', withAttempt({ durationMs: Number.POSITIVE_INFINITY }), refused('')],
+    ['a non-canonical instant', withAttempt({ updatedAt: '2026-10-22T10:01:00Z' }), refused('attempts.0.updatedAt')],
+    [
+      'a non-canonical unreadable end instant',
+      { ...listData, unreadable: [{ ...unreadable, endedAt: '2026-10-22T11:01:00+01:00' }] },
+      refused('unreadable.0.endedAt'),
+    ],
+    [
+      'an unknown unreadable state',
+      { ...listData, unreadable: [{ ...unreadable, state: 'zz' }] },
+      refused('unreadable.0.state'),
+    ],
+    [
+      'an unreadable attempt without its held flag',
+      { ...listData, unreadable: [{ attemptId: 'x', endedAt: null, state: 'lost' }] },
+      refused('unreadable.0.reservationHeld'),
+    ],
+    ['an unknown state', withAttempt({ state: 'done' }), refused('attempts.0.state')],
+    [
+      'a Codex guarantee with network access',
+      withGuarantee({ ...codexGuarantee, networkAccess: true }),
+      refused('attempts.0.guarantee'),
+    ],
+    [
+      'a Claude guarantee with a write tool',
+      withGuarantee({ ...claudeGuarantee, tools: ['Bash'] }),
+      refused('attempts.0.guarantee'),
+    ],
+    [
+      'a Claude guarantee without tools',
+      withGuarantee({ ...claudeGuarantee, tools: [] }),
+      refused('attempts.0.guarantee.tools'),
+    ],
+    [
+      'a Claude guarantee with one setting source too many',
+      withGuarantee({ ...claudeGuarantee, settingSources: ['user', 'project', 'local', 'user'] }),
+      refused('attempts.0.guarantee.settingSources'),
+    ],
+    ['a native turn id of undefined', withAttempt({ nativeTurnId: undefined }), refused('')],
+    ['a pull-request scope', withScope({ kind: 'pull-request' }), refused('attempts.0.scope.kind')],
+    ['two faulty fields', { ...listData, skipped: -1, truncated: 'no' }, refused('skipped', 'truncated')],
+    ['the unreadable list missing', { ...listData, unreadable: undefined }, refused('')],
+    [
+      'an array at the root',
+      [listData],
+      refused('attempts', 'generatedAt', 'skipped', 'target', 'truncated', 'unreadable', '0'),
+    ],
+    ['null', null, refused('')],
+    [
+      'an answer envelope',
+      { data: listData, ok: true },
+      refused('attempts', 'generatedAt', 'skipped', 'target', 'truncated', 'unreadable', 'data'),
+    ],
+    [
+      'a declared error as an answer',
+      { error: { message: 'x', tag: 'Unavailable' }, ok: false },
+      refused('attempts', 'generatedAt', 'skipped', 'target', 'truncated', 'unreadable', 'error'),
+    ],
+  ];
+  test.each(listOutputCases)('list output: %s', (_name, value, expected) => {
+    expect<unknown>(standardValidate(workAttemptsListOutputSchema, value)).toEqual(expected);
+  });
+
+  const selector = { harness: 'claude', sourceSessionId: 's' } as const;
+  const listInputCases: readonly Case[] = [
+    ['an empty input', {}, same({})],
+    ['every field', { limit: maxListLimit, target: selector }, same({ limit: maxListLimit, target: selector })],
+    ['an undefined limit', { limit: undefined }, same({ limit: undefined })],
+    ['an extra key at the root', { zz: 1 }, refused('zz')],
+    ['an extra key inside the target', { target: { ...selector, zz: 1 } }, refused('target.zz')],
+    ['limit one over the bound', { limit: maxListLimit + 1 }, refused('limit')],
+    ['a zero limit', { limit: 0 }, refused('limit')],
+    ['a fractional limit', { limit: 1.5 }, refused('limit')],
+    ['an empty source session id', { target: { ...selector, sourceSessionId: '' } }, refused('target.sourceSessionId')],
+    [
+      'a harness one over the bound',
+      { target: { ...selector, harness: text(maxText + 1) } },
+      refused('target.harness'),
+    ],
+    ['an array at the root', [], same({})],
+  ];
+  test.each(listInputCases)('list input: %s', (_name, value, expected) => {
+    expect<unknown>(standardValidate(workAttemptsListInputSchema, value)).toEqual(expected);
+  });
+
+  const start = { action: 'read-only-review', candidateId: 'c', target: selector } as const;
+  const startInputCases: readonly Case[] = [
+    ['a start', start, same(start)],
+    [
+      'a desktop session id',
+      { ...start, target: { ...selector, desktopSessionId: 'local_desk' } },
+      same({ ...start, target: { ...selector, desktopSessionId: 'local_desk' } }),
+    ],
+    [
+      'an undefined desktop session id',
+      { ...start, target: { ...selector, desktopSessionId: undefined } },
+      same({ ...start, target: { ...selector, desktopSessionId: undefined } }),
+    ],
+    ['an extra key at the root', { ...start, zz: 1 }, refused('zz')],
+    ['an extra key inside the target', { ...start, target: { ...selector, zz: 1 } }, refused('target.zz')],
+    ['another action', { ...start, action: 'write-review' }, refused('action')],
+    ['a candidate id one over the bound', { ...start, candidateId: text(maxId + 1) }, refused('candidateId')],
+    ['no target', { action: start.action, candidateId: 'c' }, refused('target')],
+    ['an array at the root', [], refused('action', 'candidateId', 'target')],
+  ];
+  test.each(startInputCases)('start input: %s', (_name, value, expected) => {
+    expect<unknown>(standardValidate(workAttemptsStartInputSchema, value)).toEqual(expected);
+  });
+
+  const started = { data: { attemptId: 'a', reused: false, state: 'starting' }, ok: true } as const;
+  const refusal = { error: { message: 'pool busy', reason: 'pool-busy', tag: 'Refused' }, ok: false } as const;
+  const startOutputCases: readonly Case[] = [
+    ['a started attempt', started, same(started)],
+    ['a refusal', refusal, same(refusal)],
+    ['an extra key at the root', { ...started, zz: 1 }, refused('zz')],
+    ['an extra key inside the data', { ...started, data: { ...started.data, zz: 1 } }, refused('data.zz')],
+    ['an extra key inside the refusal', { ...refusal, error: { ...refusal.error, zz: 1 } }, refused('error.zz')],
+    [
+      'an unknown refusal reason',
+      { ...refusal, error: { ...refusal.error, reason: 'because' } },
+      refused('error.reason'),
+    ],
+    ['an empty refusal message', { ...refusal, error: { ...refusal.error, message: '' } }, refused('error.message')],
+    [
+      'a refusal message one over the bound',
+      { ...refusal, error: { ...refusal.error, message: text(513) } },
+      refused('error.message'),
+    ],
+    [
+      'a declared error as an answer',
+      { error: { message: 'x', tag: 'ForbiddenDemo' }, ok: false },
+      refused('error.reason', 'error.tag'),
+    ],
+    ['an unknown ok', { ...started, ok: 'yes' }, refused('ok')],
+    ['no ok', { data: started.data }, refused('ok')],
+    ['an array at the root', [started], refused('ok')],
+  ];
+  test.each(startOutputCases)('start output: %s', (_name, value, expected) => {
+    expect<unknown>(standardValidate(workAttemptsStartOutputSchema, value)).toEqual(expected);
+  });
+
+  const released = {
+    attemptId: 'a',
+    evidence: 'process-absent',
+    pids: [],
+    releasedAt: '2026-10-22T10:00:00.000Z',
+    result: 'released',
+  } as const;
+  const releaseCases: readonly Case[] = [
+    ['a release', released, same(released)],
+    [
+      'a process found',
+      { ...released, evidence: null, pids: [4242], releasedAt: null, result: 'process-found' },
+      same({ ...released, evidence: null, pids: [4242], releasedAt: null, result: 'process-found' }),
+    ],
+    ['an extra key', { ...released, zz: 1 }, refused('zz')],
+    ['pids one over the bound', { ...released, pids: over(16, 4242) }, refused('pids')],
+    ['a zero pid', { ...released, pids: [0] }, refused('pids.0')],
+    ['an evidence by age', { ...released, evidence: 'age' }, refused('evidence')],
+    ['an array at the root', [released], refused('attemptId', 'evidence', 'pids', 'releasedAt', 'result', '0')],
+  ];
+  test.each(releaseCases)('release output: %s', (_name, value, expected) => {
+    expect<unknown>(standardValidate(workAttemptsReleaseOutputSchema, value)).toEqual(expected);
+  });
+
+  const stopCases: readonly Case[] = [
+    ['a stop', { attemptId: 'a', result: 'requested' }, same({ attemptId: 'a', result: 'requested' })],
+    ['an extra key', { attemptId: 'a', result: 'requested', zz: 1 }, refused('zz')],
+    ['an unknown result', { attemptId: 'a', result: 'killed' }, refused('result')],
+    ['an array at the root', [], refused('attemptId', 'result')],
+  ];
+  test.each(stopCases)('stop output: %s', (_name, value, expected) => {
+    expect<unknown>(standardValidate(workAttemptsStopOutputSchema, value)).toEqual(expected);
+  });
+
+  const idInputCases: readonly Case[] = [
+    ['an attempt id', { attemptId: 'a' }, same({ attemptId: 'a' })],
+    ['an extra key', { attemptId: 'a', zz: 1 }, refused('zz')],
+    ['an attempt id one over the bound', { attemptId: text(maxId + 1) }, refused('attemptId')],
+    ['an array at the root', [], refused('attemptId')],
+  ];
+  test.each(idInputCases)('release and stop input: %s', (_name, value, expected) => {
+    expect<unknown>(standardValidate(workAttemptsReleaseInputSchema, value)).toEqual(expected);
+    expect<unknown>(standardValidate(workAttemptsStopInputSchema, value)).toEqual(expected);
+  });
+
+  test('each declared error carries at most a stable reason', () => {
+    for (const procedure of ['list', 'start', 'release', 'stop'] as const) {
+      for (const [code, entry] of Object.entries(workAttemptsContract[procedure]['~orpc'].errorMap)) {
+        const data = entry?.data;
+        if (data === undefined) {
+          throw new Error(`${procedure}.${code} declares no data schema`);
+        }
+        expect<unknown>(standardValidate(data, {})).toEqual(same({}));
+        expect<unknown>(standardValidate(data, { reason: 'pool-busy' })).toEqual(same({ reason: 'pool-busy' }));
+        expect<unknown>(standardValidate(data, { zz: 1 })).toEqual(refused('zz'));
+        expect<unknown>(standardValidate(data, { reason: '/private/path' })).toEqual(refused('reason'));
+      }
     }
   });
 });
