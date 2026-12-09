@@ -492,7 +492,7 @@ const runSourceJobBody = (
         onFailure: (error): SourceExecutionCompletion => ({
           _tag: 'failed',
           cause: projectEngineFailureCause(error),
-          failureKind: 'source-run-error',
+          failureKind: error.kind === 'config-invalid' ? 'config-invalid' : 'source-run-error',
         }),
         onSuccess: (value): SourceExecutionCompletion =>
           Option.isNone(value)

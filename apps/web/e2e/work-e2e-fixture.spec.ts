@@ -134,7 +134,7 @@ test('reads the seeded registry through work.attention and renders its roots, fa
   expect(output.coverage.window).toEqual({ excludedRoots: HIDDEN_ROOTS, sinceDays: 30 });
 
   const main = page.getByRole('main');
-  await expect(main.getByRole('heading', { level: 1, name: 'Work', exact: true })).toBeVisible();
+  await expect(main.getByRole('heading', { level: 1, name: 'Session intake', exact: true })).toBeVisible();
   await expect(main.getByText('Declared outcomes are unavailable')).toHaveCount(0);
   const coverage = main.locator('[data-work-coverage]');
   await expect(coverage).toContainText('Claude Desktop registry · declared waits: collected');
