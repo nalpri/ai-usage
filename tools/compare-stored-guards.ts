@@ -9,12 +9,15 @@
  *
  * Families: `usageRows` (the stored usage rows), `delegation` (each stored delegation job, evaluation and
  * qualification read through the store's own reads, then each qualification through the engine's re-check),
- * `reviewAttempts` (the stored review attempts read through the store's own read, partition by partition) and
+ * `reviewAttempts` (the stored review attempts read through the store's own read, partition by partition),
  * `collectionFacts` (the Codex work observations, skill observations and session launch edges read through the
- * store's own queries, partition by partition).
+ * store's own queries, partition by partition) and `workFacts` (the pull request, checkout and Jira issue
+ * observations, the Jira checkpoints, the Claude Desktop sessions and their turn declarations read through the
+ * store's own readers, partition by partition).
  *
- * Read-only: the reads go through `@ai-usage/usage-store/reader` (`query_only`); the census, the id
- * enumeration and the partition listings open the file `readonly` with `query_only` set. The output holds
+ * Read-only: the reads go through `@ai-usage/usage-store/reader` (`query_only`; the Jira checkpoint read is
+ * exported from `@ai-usage/usage-store/writer` but opens a reader too); the census, the id enumeration and the
+ * partition listings open the file `readonly` with `query_only` set. The output holds
  * counts and sha256 digests only: no row content, no row key or id, no title, no path. It uses only exports that
  * existed before phase E, so the files run unchanged on the base commit.
  */
@@ -23,6 +26,7 @@ import { censusDelegation, type DelegationComparison } from './compare-stored-gu
 import { countReviewAttempts, type ReviewAttemptsCount } from './compare-stored-guards-review-attempts';
 import { describeFailure, nonEmptyString } from './compare-stored-guards-shared';
 import { censusUsageRows, countReportRows, type UsageRowsComparison } from './compare-stored-guards-usage-rows';
+import { countWorkFacts, type WorkFactsCount } from './compare-stored-guards-work-facts';
 
 export { countSkillObservations } from './compare-stored-guards-collection-facts';
 export { writeParsedJson } from './compare-stored-guards-usage-rows';
@@ -32,6 +36,7 @@ export interface StoredGuardComparison {
   readonly delegation: DelegationComparison;
   readonly reviewAttempts: ReviewAttemptsCount;
   readonly usageRows: UsageRowsComparison;
+  readonly workFacts: WorkFactsCount;
 }
 
 export const compareStoredGuards = async (dbPath: string): Promise<StoredGuardComparison> => {
@@ -45,6 +50,7 @@ export const compareStoredGuards = async (dbPath: string): Promise<StoredGuardCo
     delegation: await censusDelegation(dbPath),
     reviewAttempts: await countReviewAttempts(dbPath),
     usageRows,
+    workFacts: await countWorkFacts(dbPath),
   };
 };
 
