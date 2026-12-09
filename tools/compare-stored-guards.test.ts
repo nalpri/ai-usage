@@ -489,7 +489,16 @@ describe('compare-stored-guards', () => {
       readFailures: {},
       rows: 3,
       skipped: { count: 0, idsSha256: sha256('') },
-      unreadable: { count: 2, idsSha256: sha256(['job-bad-result', 'job-bad-selection'].join('\n')) },
+      unreadable: {
+        count: 2,
+        idsSha256: sha256(['job-bad-result', 'job-bad-selection'].join('\n')),
+        // The release tuple of each refused row, as the store hands it to the release path.
+        outputSha256: sha256(
+          ['job-bad-result', 'job-bad-selection']
+            .map((jobId) => JSON.stringify({ jobId, launchMarker: null, releasedAt: null, state: 'finished' }))
+            .join('\n'),
+        ),
+      },
     });
     expect(delegation.evaluations).toEqual({
       jobs: 1,

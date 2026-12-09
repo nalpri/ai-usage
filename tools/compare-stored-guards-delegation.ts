@@ -36,8 +36,8 @@ export interface DelegationComparison {
     readonly rows: number;
     /** Skipped rows the read can no longer release (counted in `skipped` only). */
     readonly skipped: IdCensus;
-    /** Skipped rows returned as a releasable tuple. */
-    readonly unreadable: IdCensus;
+    /** Skipped rows returned as a releasable tuple, with the sha256 of the tuples themselves. */
+    readonly unreadable: ReadCensus;
   };
   readonly qualifications: {
     /** Of the qualifications the store returned, those `parseDelegationQualification` accepts (the engine's re-check). */
@@ -166,7 +166,7 @@ const censusDelegationJobs = async (
       ok.add(jobId, job);
     }
     for (const tuple of tuples) {
-      unreadable.add(tuple.jobId);
+      unreadable.add(tuple.jobId, tuple);
     }
     for (let index = tuples.length; index < read.value.skipped; index += 1) {
       skipped.add(jobId);
@@ -177,7 +177,7 @@ const censusDelegationJobs = async (
     readFailures: failures.census(),
     rows,
     skipped: skipped.census(),
-    unreadable: unreadable.census(),
+    unreadable: unreadable.readCensus(),
   };
 };
 
