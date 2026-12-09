@@ -345,6 +345,10 @@ describe('Work attention client outcomes (characterization)', () => {
       'malformed',
     ],
     ['a missing coverage window', changed((v) => drop(coverage(v), 'window')), 'malformed'],
+    ['a missing coverage', changed((v) => drop(v, 'coverage')), 'malformed'],
+    ['a missing roots', changed((v) => drop(v, 'roots')), 'malformed'],
+    ['a missing totalRoots', changed((v) => drop(v, 'totalRoots')), 'malformed'],
+    ['a missing truncated', changed((v) => drop(v, 'truncated')), 'malformed'],
     [
       'a missing nullable root desktopSessionId',
       changed((v) => drop(root(v, 0), 'desktopSessionId')),
