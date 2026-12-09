@@ -43,8 +43,14 @@ import {
   type ReviewReservationHolder,
   readReviewReservationHolders,
 } from './review-reservations';
-import { missingTables } from './sqlite-database';
-import { anyJsonValue, decodeNullableStoredJson, decodeStoredJson, storedJsonOrFail } from './stored-json';
+import { inTransaction, missingTables } from './sqlite-database';
+import {
+  anyJsonValue,
+  decodeNullableStoredJson,
+  decodeStoredJson,
+  refusedWhenCorrupt,
+  storedJsonOrFail,
+} from './stored-json';
 
 /**
  * Durable storage for delegation (design 2026-10-25): the jobs a caller handed to AI Usage, the
@@ -636,18 +642,6 @@ const appendPatch = (
   }
 };
 
-const inTransaction = <Value>(db: SqliteDatabase, work: () => Value): Value => {
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    const value = work();
-    db.exec('COMMIT');
-    return value;
-  } catch (error) {
-    db.exec('ROLLBACK');
-    throw error;
-  }
-};
-
 const EMPTY_CHAIN: DelegationRetryChainCount = { ancestors: 0, attempts: 0, parentKnown: true };
 
 const countRetryChain = (db: SqliteDatabase, retryOf: string | null): DelegationRetryChainCount => {
@@ -731,9 +725,16 @@ export const requestDelegationJob = (
                 kind: 'idempotency-conflict',
               };
             }
-            const parsed = jobFromRecord(existing);
+            const parsed = refusedWhenCorrupt(() => jobFromRecord(existing));
             if (parsed === null) {
-              throw new Error(`Delegation job ${existing.job_id} does not satisfy its own contract`);
+              // Typed, never a storage failure: the key is unique over every state, so no new row can
+              // take it, and the job is named so it can be found and released by its own evidence.
+              throw usageStoreError(
+                'requestDelegationJob',
+                input.dbPath,
+                `Delegation job ${existing.job_id} holds this request's key and digests but does not satisfy its own contract`,
+                'corrupt',
+              );
             }
             return { job: parsed, kind: 'reused' };
           }
