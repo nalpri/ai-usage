@@ -62,8 +62,10 @@ const [List, Detail, Episode, Markers, Sources, Cascade] = await Promise.all(
 if (!(List && Detail && Episode && Markers && Sources && Cascade)) {
   throw new Error('Incomplete components');
 }
+// The Work forms send commands as Query mutations: every view renders with a QueryClient in context.
+const WithQueryClient = await component('threads/work-query-client.fixture');
 const html = (view: Component, props: Record<string, unknown>) =>
-  render(view, { props })
+  render(WithQueryClient, { props: { props, view } })
     .body.replaceAll(/<!--[^>]*-->/g, '')
     .replaceAll(/\s+/g, ' ');
 const noop = (): void => undefined;

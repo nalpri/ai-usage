@@ -37,7 +37,24 @@ interface SelectionHandleInteraction {
   type: 'selection-handle';
 }
 
-export type TimeRangeControlInteraction = IdleInteraction | SelectionPanInteraction | SelectionHandleInteraction;
+/** A series of arrow keys on one handle: it moves the selection at once and commits once it settles. */
+interface KeyboardRunInteraction {
+  handle: TimeRangeHandle;
+  /** The selection before the series' first key, restored when the series is cancelled. */
+  startIndexes: TimeRangeSelectionIndexes;
+  type: 'keyboard-run';
+}
+
+type PointerInteraction = SelectionPanInteraction | SelectionHandleInteraction;
+
+export type TimeRangeControlInteraction = IdleInteraction | PointerInteraction | KeyboardRunInteraction;
+
+/**
+ * How long a keyboard series waits after its last key before it commits the range. The usual
+ * desktop key-repeat delay is about 500 ms, so a held arrow key stays one series: the handles and
+ * their values follow every key, only the URL commit and the report refetch wait.
+ */
+export const KEYBOARD_RANGE_SETTLE_MS = 600;
 
 export interface TimeRangeControlState {
   hover: Readonly<{ bucketIndex: number | null; key: string | null }>;
@@ -99,6 +116,9 @@ export type TimeRangeControlEvent =
       shiftKey: boolean;
       type: 'keyboardMove';
     }
+  | { type: 'keyboardSettle' }
+  /** A history traversal: the series is dropped, its starting selection restored, nothing is committed. */
+  | { type: 'keyboardCancel' }
   | {
       key: string;
       type: 'timelineKeyboardMove';
@@ -255,12 +275,21 @@ const transitionPointerStart = (
   });
 };
 
+const ownedPointerInteraction = (
+  interaction: TimeRangeControlInteraction,
+  pointerId: number,
+): PointerInteraction | null =>
+  (interaction.type === 'selection-pan' || interaction.type === 'selection-handle') &&
+  interaction.pointerId === pointerId
+    ? interaction
+    : null;
+
 const transitionPointerMove = (
   state: TimeRangeControlState,
   event: Extract<TimeRangeControlEvent, { type: 'pointerMove' }>,
 ): TimeRangeControlTransition => {
-  const { interaction } = state;
-  if (interaction.type === 'idle' || interaction.pointerId !== event.pointerId) {
+  const interaction = ownedPointerInteraction(state.interaction, event.pointerId);
+  if (interaction === null) {
     return unchanged(state);
   }
 
@@ -296,7 +325,7 @@ const transitionPointerFinish = (
   state: TimeRangeControlState,
   event: Extract<TimeRangeControlEvent, { type: 'pointerCancel' | 'pointerCaptureLost' | 'pointerEnd' }>,
 ): TimeRangeControlTransition => {
-  if (state.interaction.type === 'idle' || state.interaction.pointerId !== event.pointerId) {
+  if (ownedPointerInteraction(state.interaction, event.pointerId) === null) {
     return unchanged(state);
   }
   return changed({ ...state, interaction: IDLE_INTERACTION }, [{ type: 'commitReportRange' }]);
@@ -307,6 +336,10 @@ const transitionKeyboardMove = (
   event: Extract<TimeRangeControlEvent, { type: 'keyboardMove' }>,
   context: TimeRangeControlContext,
 ): TimeRangeControlTransition => {
+  // One input at a time: a pointer drag owns the selection until it ends.
+  if (state.interaction.type !== 'idle' && state.interaction.type !== 'keyboard-run') {
+    return unchanged(state);
+  }
   const current = event.handle === 'start' ? state.selectionIndexes[0] : state.selectionIndexes[1];
   const next = sliderIndexForKey(event.key, current, context.selectionMaxIndex, event.shiftKey ? 7 : 1);
   if (next === null) {
@@ -318,11 +351,23 @@ const transitionKeyboardMove = (
     next,
     context.selectionMaxIndex,
   );
-  return changed({ ...state, selectionIndexes }, [
-    { indexes: selectionIndexes, type: 'setSelectionIndexes' },
-    { type: 'commitReportRange' },
-  ]);
+  const startIndexes =
+    state.interaction.type === 'keyboard-run' ? state.interaction.startIndexes : state.selectionIndexes;
+  return changed(
+    { ...state, interaction: { handle: event.handle, startIndexes, type: 'keyboard-run' }, selectionIndexes },
+    [{ indexes: selectionIndexes, type: 'setSelectionIndexes' }],
+  );
 };
+
+const transitionKeyboardSettle = (state: TimeRangeControlState): TimeRangeControlTransition =>
+  state.interaction.type === 'keyboard-run'
+    ? changed({ ...state, interaction: IDLE_INTERACTION }, [{ type: 'commitReportRange' }])
+    : unchanged(state);
+
+const transitionKeyboardCancel = (state: TimeRangeControlState): TimeRangeControlTransition =>
+  state.interaction.type === 'keyboard-run'
+    ? changed({ ...state, interaction: IDLE_INTERACTION, selectionIndexes: state.interaction.startIndexes })
+    : unchanged(state);
 
 const transitionTimelineKeyboardMove = (
   state: TimeRangeControlState,
@@ -405,6 +450,10 @@ export const transitionTimeRangeControl = (
       return transitionPointerFinish(state, event);
     case 'keyboardMove':
       return transitionKeyboardMove(state, event, context);
+    case 'keyboardSettle':
+      return transitionKeyboardSettle(state);
+    case 'keyboardCancel':
+      return transitionKeyboardCancel(state);
     case 'timelineKeyboardMove':
       return transitionTimelineKeyboardMove(state, event);
     case 'hoverChanged':

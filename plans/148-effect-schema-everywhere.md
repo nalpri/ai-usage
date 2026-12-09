@@ -1100,87 +1100,191 @@ The table passes unchanged after the conversion.
   against a build of `f9f963c1`: 341,510 B before, 341,559 B after, +49 B
   (brotli -95 B). No `Bundle-Growth:` line was needed.
 
-## Execution note (2026-12-07): packet C2, session query, session detail, source control and focused report
+## Execution note (2026-12-07): packet C3, delegation vocabularies
 
-Executed on `plan-148-c2-session-and-focused-query-schemas`, on top of
-`0833f005`, as item `r8-148-C2` of the 2026-12-06 campaign.
+Executed on `plan-148-c3-delegation-schemas`, on top of `7df7484b`, as item
+`r8-148-C3` of the 2026-12-06 campaign. Converted: `parseDelegationReviewResult`
+and `parseDelegationWorkerOutput` (`delegation-result.ts`),
+`parseDelegationRequest` and `parseDelegationSelection` (`delegation-request.ts`),
+`parseDelegationQualification` (`delegation-qualification.ts`),
+`parseDelegationConfig` and `isDelegationConfigShape` (`delegation-policy.ts`).
+`isDelegationUuid` and `isDelegationIdempotencyKey` stay scalar predicates.
+`delegation-vocabulary.ts` and `delegation-contracts.ts` hold no parser and
+are unchanged. No `handParser(` use names a delegation parser, so no contract
+changed.
 
-- **Classification.** The requests (`parseSessionQueryRequest`, the
-  children, neighbor and lookup requests, `parseSessionDetailRequest`,
-  `parseSessionVcsResolveRequest`, `parseFocusedReportQueryScope` and the
-  overview, breakdown and revision requests) are wire only. The session
-  page, children, neighbor, lookup and anchor results, the presentation row
-  and `parseFocusedReportQueryResult` read the served revision's stored JSON;
-  `parseFocusedReportSupport` reads the stored support and the publication
-  input. `parseSessionVcsContext` and `isSessionVcsContext` reach stored usage
-  rows and collector caches (the E1 usage-row guard embeds the predicate).
-  The session detail and its response are computed at read time and never
-  stored; their messages reach the session analysis panel.
-- **Oracles first, on `0833f005`.** One characterization table per module,
-  each case accepted with a digest of its exact JSON or refused with its
-  class and message: 134 cases for the detail request, 1,507 for source
-  control, 5,093 for the session query, 6,175 for the focused report and
-  3,852 for the session detail. `report-fingerprints.test.ts` gained request
-  vectors whose `range`, `sort` and focused scope keys arrive in another
-  order, pinned to the fingerprints of the base. Every table, vector and
-  cursor literal passes unchanged after the conversion. `canonicalQueryScope`
-  and the focused scope now build their fingerprint input with explicit keys.
-- **Conversion.** Each parser decodes with `decodeOwned` and, on success,
-  returns a value built from the given input in its historical key order. A
-  refusal reruns the hand checks in their historical order, so the message is
-  the first fault the hand parser met. Two Effect defaults were matched
-  explicitly: lists the hand parsers read with `.map`, `.some` or `.every`
-  are declared lists that skip holes, while lists whose holes made them throw
-  a `TypeError` stay `Schema.Array` and still throw it; `Schema.Number`
-  accepts `NaN`, so the number filters refuse it. The coverage reason schema
-  is `Schema.Literals(sessionDetailCoverageReasons)`.
-- **Hand guards still embedded** through `Schema.declare`:
-  `isServedRevision` (unbranded in the schemas so the contract types stay
-  `string`), `isSerializedUsageRowShape`, `parseUsageReportPayload`,
-  `parseReportDatasets`, `parseTokenFlow`, `parseProviderStatusDataset`,
-  `parseProjectGroupConfigs`, `parseApiPriceMeasurement`,
-  `isStrictIsoTimestamp`, `isUsageReportWarnings`, `isReportTimeZone`,
-  `isSessionOrigin`, `isOriginProvenanceKind`, `isJsonValue`.
-  `sessionProjectionFactsForSerializedRow` is unchanged.
-- **Bridges.** All eleven are replaced by `contractSchema` over a copy of the
-  converted schema: in `web-contract/src/session.ts`, the six request bridges
-  and the detail and source-control responses; in `report.ts`, the three
-  focused requests. None is kept. `contract-parity.characterization.test.ts`
-  checks, through the Standard Schema seam and on every characterization
-  input, that each contract accepts exactly what its parser accepts, with a
-  deep-equal value.
-- **Suppressions.** The `legacy, plan 127` complexity suppressions of
-  `parseSessionVcsContext` and `parseSessionDetail` are removed, because
-  Biome reports them unused. Kept: the session row refusal and
-  `matchesSessionQuery` in `session-query.ts`, the three query computations
-  in `focused-report-query.ts`, and the file-size suppressions of
-  `session-query.ts`, `session-detail.ts` and `focused-report-query.ts`.
+- **Classification** (phase rule of phase C, by what the parser reads):
+  - wire only: `parseDelegationRequest`, `parseDelegationWorkerOutput`;
+  - wire with stored reach: `parseDelegationSelection` (the stored
+    `selection_json`, through `delegation-job.ts` `parseStoredSelection`),
+    `parseDelegationReviewResult` (the stored `result_json`, through
+    `parseDelegationJobResult`), `parseDelegationQualification` (the engine
+    re-checks a stored qualification read by `readDelegationQualification`);
+  - persisted config, not the store: `parseDelegationConfig` and
+    `isDelegationConfigShape` (the routing config and the home config
+    reader, which embeds the shape guard since E3).
+- **Oracles first, on unchanged code.** One characterization table per
+  module, recorded on the hand parsers and committed before its conversion:
+  `delegation-result` (529 cases, including stored `result_json` through
+  `parseDelegationJobResult`), `delegation-request` (1,060 cases, including
+  stored selections), `delegation-qualification` (2,959 cases, including
+  stored shapes), `delegation-policy` (1,932 cases, each the shape answer,
+  a digest of the config and the full issue list with paths, reasons and
+  order). The cases cover every key, the step past each bound (the
+  qualification's byte bound exactly at it and one byte past it), unknown
+  keys at each level, wrong types, holes, integers past `MAX_SAFE_INTEGER`,
+  every pair of the listed request, selection and config faults, and every
+  pair of faults inside one entry (config defaults, route, rule with its
+  match and selector, requirements, preferences and model; the request's
+  client, checkout and range scope). Every table passes unchanged after
+  every conversion; the cases added after review were recorded on the base
+  commit's hand parsers too.
+- **How the schemas are used.** Each parser keeps its own flow: field schemas
+  (through `acceptedBy`) locate the issue the hand parser reported, and one
+  schema decoded with `decodeOwned` decides acceptance. The result is built
+  in the same key order from the original values (the qualification keeps
+  the stored text lists themselves). The tolerant config parser keeps its
+  per-entry issues, kept defaults and first-wins duplicates. Three helpers
+  shared by the four modules are exported from `delegation-request.ts`,
+  which the other three already import: `acceptedBy`, `BoundedText`,
+  `BoundedList` (a length check before any entry is read, as the hand
+  parsers did).
 - **Store-copy comparison.** `tools/compare-stored-guards.ts` gained a
-  `servedRevision` family. Run on a `VACUUM INTO` copy of the real store, on
-  the branch and on a detached worktree of `0833f005`, it gave byte-identical
-  outputs. The copy and the worktree were deleted.
-- **First load and timings.** Measured with `bun bundle/closure-delta.ts`
-  against a build of `0833f005`. The first load went from 344,228 B to
-  352,097 B gzip (+7,869 B, brotli +6,425 B), under the 10,000 B tripwire,
-  so no `Bundle-Growth:` line was needed. The lazy session-detail chunk went
-  from 5,741 B to 7,992 B gzip. Medians over 20 runs, base then branch:
-  `parseSessionPageResult` on a 200-row page took 3.4 ms, then 8.6 ms;
-  `parseFocusedReportQueryResult('support', …)` on a bootstrap with 100
-  provider rows and 480 analytics groups took 0.9 ms, then 1.8 ms. Both stay
-  under D1's 20 ms threshold.
-- **For D1 and D2.** Exported: `SessionQueryRequestSchema`,
-  `SessionQueryFiltersSchema`, `SessionQueryRangeSchema`,
-  `SessionCampaignChildrenRequestSchema`, `SessionNeighborRequestSchema`,
-  `SessionLookupRequestSchema`, `SessionPresentationRowSchema`,
-  `SessionDetailRequestSchema`, `SessionDetailResponseSchema`,
-  `SessionVcsContextSchema`, `SessionVcsResolveRequestSchema`,
-  `SessionVcsResolveResponseSchema`, `FocusedOverviewRequestSchema`,
-  `FocusedBreakdownRequestSchema` and `FocusedRevisionRequestSchema`.
-  Private, request-independent and ready to export: in `session-query.ts`,
-  `SessionPageItemSchema`, `SessionPageResultSchema`,
-  `SessionCampaignChildrenResultSchema`, `SessionNeighborResultSchema`,
-  `SessionLookupResultSchema` and `SessionQueryServerEnvelopeSchema`; in
-  `session-detail.ts`, `SessionDetailAnchorResultSchema` and
-  `SessionDetailSchema`; in `focused-report-query.ts`,
-  `FocusedOverviewResultSchema`, `FocusedBreakdownResultSchema`,
-  `FocusedSupportResultSchema` and `FocusedReportSupportSchema`.
+  `delegation` family (jobs through `queryDelegationJobs`, evaluations
+  through `queryDelegationEvaluations`, qualifications through
+  `readDelegationQualification` then `parseDelegationQualification`; counts
+  and sorted-id digests only). On a `VACUUM INTO` copy of the real store, the
+  branch and a detached worktree of `7df7484b` gave byte-identical outputs.
+  The copy and the worktree were deleted.
+- **Hand guards still embedded** through `Schema.makeFilter` or
+  `Schema.declare`: `isPrintableSkillObservationText`,
+  `isRenderableMultilineText`, `normalizeCheckoutPath`, `isRoutingId`,
+  `isDelegationUuid`, `isCanonicalInstant`, `isExecutorAccountFingerprint`,
+  `parseDeclaredAt`, `isRecord`; in the qualification, the serialized byte
+  bound and the cross-field invariants (`holdsInvariants`) still run beside
+  the schema.
+- **Suppressions**: all kept and still reported as needed by Biome: the file
+  size suppressions of `delegation-policy.ts` (1,108 to 1,151 lines) and
+  `delegation-qualification.ts` (1,305 to 1,238 lines), and the three
+  `legacy, plan 127` complexity suppressions (policy one, qualification two).
+  None added.
+- **Residual difference outside JSON.** The strict decode refuses an object
+  with a symbol key, which the hand parsers ignored (they read
+  `Object.keys`); the qualification schema may read an inherited key that
+  the hand parser refused. Neither shape can come from `JSON.parse`, a
+  stored column or a config file.
+- **First load** (`bun bundle/closure-delta.ts` against a build of
+  `7df7484b`; `parseDelegationConfig` reaches the browser through the
+  delegation settings model): gzip 344,228 B to 344,333 B (+105 B), brotli
+  300,983 B to 301,152 B (+169 B). No `Bundle-Growth:` line was needed.
+
+## Execution note (2026-12-07): packet E2, review attempts
+
+Executed on `plan-148-e2-review-attempt-stored-rows`, on top of `a4dc942d`,
+as item `r8-148-E2-review` of the 2026-12-06 campaign. The review attempt
+family is not in the E2 list above; the seam inventory names it
+(`review_attempts.*`).
+
+- **Oracle first, on unchanged code** (`51654a28`):
+  `packages/report-core/src/work-attempts-characterization.test.ts`, 1,882
+  stored shapes fed through `parseReviewAttempt`, `parseReviewAttemptScope`,
+  `parseReviewHarnessGuarantee` and `unreadableReviewAttemptFromColumns`, each
+  result pinned whole (refused, or the sha256 of the exact output with key
+  order, holes and `-0` included): every state, result kind, acceptance and
+  release evidence, each optional column absent and present, scope files at
+  and over the bound, each file status and coverage, repository prefixes,
+  one over each bound, extra keys at each level, array holes, unsafe
+  integers, a declaration absent and present. Store cases in
+  `review-attempt-store.test.ts` read planted columns through
+  `queryReviewAttempts`. All passed on `a4dc942d` before any conversion.
+- **Conversion** (`264c383c` scope, `2b329d89` guarantee, `c768078a`
+  attempt): each parser checks its input with one `storedGuard` (unknown keys
+  refused at every level, the scope and guarantee schemas nested in the
+  attempt schema) and builds its result from the original values, with the
+  same normalization (instants, checkout path). The leaf checks reuse the
+  predicates the hand guards used and the cross-field rules are filters, so
+  acceptance is unchanged; the table passes unchanged. The setting source
+  and tool lists keep their hand check as a declared guard, because
+  `Array.prototype.every` skips holes and an element-wise array schema would
+  refuse them. One known difference outside JSON: an own symbol key, which
+  `Object.keys` ignored and the schema refuses; no caller can produce one (the
+  store builds the attempt as an object literal from columns and
+  `JSON.parse` output, the collector builds the scope as a literal). The
+  failure policies stay in the store (a JSON column that does not decode
+  fails the read as `corrupt`; a refused row is skipped, counted and listed
+  by `unreadableReviewAttemptFromColumns`, unchanged).
+- **Hand guards still embedded**: `parseExecutorDeclarations` (the store
+  re-parses the stored declaration with it first; the attempt schema checks
+  only an object or `null`), and `unreadableReviewAttemptFromColumns`, kept as
+  it was so the release tuple of a refused row cannot move.
+- **Store-copy comparison** (operator answer of 2026-12-05):
+  `tools/compare-stored-guards.ts` gained a `reviewAttempts` family
+  (`64d00ce5`) that reads every stored attempt through `queryReviewAttempts`,
+  one read per (machine, target, state) partition. On a `VACUUM INTO` copy of
+  the real store, the outputs of the branch and of a detached worktree of
+  `a4dc942d` were byte-identical (no truncated read, no stored row newly
+  rejected). The characterization table remains the evidence for shapes a
+  store copy does not hold. The copy and the worktree were deleted.
+- **First load**: the converted parsers stay out of it. They sit in a lazy
+  chunk two route nodes share; the initial closure grew by 120 B gzip (brotli
+  +111 B), one more export of the shared Effect Schema chunk and the chunk
+  renames it causes (`bun bundle/closure-delta.ts` against a build of
+  `a4dc942d`).
+
+## Execution note (2026-12-07): packet E2, collection facts
+
+Executed on `plan-148-e2-collection-fact-stored-rows`, on top of `b9546b58`,
+as item `r9-148-E2-collection-facts` of the 2026-12-06 campaign. It covers
+four stored fact families that collection keeps beside the usage rows: Codex
+work observations, skill observations, session launch edges with their
+evidence, and RTK savings enrichments.
+
+- **Oracles first, on unchanged code** (`f3bc39b3`).
+  `packages/report-core/src/collection-facts-characterization.test.ts` is a
+  table of 1,137 stored shapes fed through `parseCodexWorkObservation`,
+  `parseSkillObservation`, `parseSessionLaunchEdge` and
+  `parseSessionLaunchEvidence`. Each result is pinned whole: refused, a thrown
+  class and message, or the sha256 of the exact output. The RTK guard has its
+  own table in `packages/usage-store/src/rtk-savings.test.ts`, with
+  `rtkSavingsFromRow` pinned beside it. Store-level cases read tampered rows
+  back through `queryCodexWorkObservations`, `querySkillObservations`,
+  `querySessionLaunchEdges` and `queryReportRows`, and count the refused rows.
+  All of them passed on `b9546b58` before any conversion.
+- **Conversion, one family per commit** (`6bcfc587`, `0b7317e1`,
+  `2600da3b`, `da69bd3d`). Each guard is now an Effect schema used through
+  `storedGuard`, a yes or no answer. Each parser still builds its result from
+  the original values: instants are normalized, skill texts are trimmed, and a
+  missing nullable skill field reads as `null`. Cross-field rules are filters
+  that reuse the old comparisons on normalized instants. The tables pass
+  unchanged. Two Effect defaults had to be matched. First, `Schema.Array`
+  refuses an array hole, but the hand guard skipped holes in an asynchronous
+  Codex request's question list, so that list is a declared array. Second,
+  `Schema.optionalKey` refuses an `undefined` value, but the skill
+  store passes column values as they come, so nullable skill fields use
+  `Schema.optional`. The RTK schema lives in usage-store beside its type and
+  uses report-core's `storedGuard`. Failure policies are unchanged: the stores
+  skip and count, an import rejects. No query, schema version or migration
+  changed.
+- **Inputs outside the table.** The parsers receive parsed JSON and object
+  literals that stores and collectors build. Symbol keys, accessors and
+  inherited properties never reach them, so the tables leave them out. Effect
+  answers differently on those inputs: it refuses a symbol key that
+  `Object.keys` ignored, and it reads an inherited property.
+- **Comparison family** (`59bed969`). `tools/compare-stored-guards.ts` gains
+  `collectionFacts`. It reads the three tables back through their store
+  queries, partitioned so that no read is truncated. It reports counts, the
+  skipped counters (the three skill refusal counters included), failed and
+  truncated reads, rows no read reached, and sha256 digests of the returned
+  values. The RTK enrichments are read by `queryReportRows`, so the existing
+  `usageRows` family covers them.
+- **Store-copy comparison** (operator answer of 2026-12-06): the tool ran on a
+  `VACUUM INTO` copy of the real store, once on the branch and once on a
+  detached worktree of `b9546b58` with the tool file copied in. The two
+  outputs were byte-identical, `usageRows` included. No read was truncated,
+  failed or left rows unread. The copy and the worktree were deleted.
+- **First load**: 347,550 B gzip on the base and 347,610 B on the branch, +60 B
+  (brotli +36 B), measured with `bun bundle/closure-delta.ts` against a
+  build of `b9546b58`. Browser-side modules import both converted report-core
+  modules: the Work attention client takes `CODEX_WORK_BOUNDS` and the skills
+  contract takes `isPrintableSkillObservationText`. The growth is in the
+  `schema-boundary` chunk. No `Bundle-Growth:` line was needed.

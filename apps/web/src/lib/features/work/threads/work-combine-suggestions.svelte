@@ -5,7 +5,9 @@
     WorkThreadCommandResult,
   } from '@ai-usage/report-core/work-thread';
   import type { WorkThreadCombineSuggestion } from '@ai-usage/report-core/work-thread-view';
-  import { createWorkThreadCommandAction, type WorkThreadCommandActionInput } from '../../../rpc/work-threads-client';
+  import { useQueryClient } from '@tanstack/svelte-query';
+  import { createWorkThreadCommandAction } from '../../../rpc/work-threads-client';
+  import { createWorkCommandEpisode } from '../work-command-episode.svelte';
   import { observedWebUrl } from '../work-thread-model';
 
   let {
@@ -20,7 +22,6 @@
   // Held here: a refetch can briefly empty the block, and a remounted <details> would fold again.
   let open = $state(false);
 
-  let busy = $state(false);
   let failures = $state<Record<string, string>>({});
   /** Combinations applied from this block, kept for an immediate Undo. */
   let applied = $state<{ ticket: string; threadId: string; revision: number; title: string }[]>([]);
@@ -34,9 +35,9 @@
       : `${items.length}${truncated ? '+' : ''} ${items.length === 1 ? 'ticket' : 'tickets'} to combine`,
   );
 
-  const send = async (input: WorkThreadCommandActionInput) => {
+  const send = async (command: WorkThreadCommand) => {
     try {
-      return await onCommand(createWorkThreadCommandAction(input));
+      return await onCommand(command);
     } catch (error) {
       return {
         ok: false as const,
@@ -44,8 +45,54 @@
       };
     }
   };
-  const combine = async (item: WorkThreadCombineSuggestion): Promise<void> => {
-    const result = await send({
+  type Answer = Awaited<ReturnType<typeof send>>;
+  /** One command of a click, with what its answer changes here as soon as it lands. */
+  interface Step {
+    readonly answered: (result: Answer) => void;
+    readonly command: WorkThreadCommand;
+  }
+  // The commands of one click, sent in sequence: one pending period, whatever their number.
+  const commands = createWorkCommandEpisode({
+    mutationFn: async (steps: readonly Step[]): Promise<void> => {
+      for (const step of steps) {
+        step.answered(await send(step.command));
+      }
+    },
+    name: 'work-combine-suggestions',
+    queryClient: useQueryClient(),
+  });
+  const busy = $derived(commands.pending);
+  const BUSY_SENTENCE = 'Combinations are still being recorded.';
+  const markBusy = (keys: readonly string[]): void => {
+    failures = { ...failures, ...Object.fromEntries(keys.map((key) => [key, BUSY_SENTENCE])) };
+  };
+  /** Sends one click's steps; while another click's are pending, marks each of `keys` with the busy sentence. */
+  const sendSteps = async (keys: readonly string[], steps: readonly Step[]): Promise<void> => {
+    const run = await commands.run(steps);
+    if (run.kind === 'busy') {
+      markBusy(keys);
+      return;
+    }
+    failures = Object.fromEntries(Object.entries(failures).filter(([, message]) => message !== BUSY_SENTENCE));
+  };
+  const combine = (item: WorkThreadCombineSuggestion): Step => ({
+    answered: (result) => {
+      if (result.ok) {
+        const kept = item.participants.find((participant) => participant.threadId === item.keptThreadId);
+        applied = [
+          ...applied,
+          {
+            revision: result.followRevision,
+            threadId: item.keptThreadId,
+            ticket: ticketLabel(item.ticketKey),
+            title: kept?.title ?? ticketLabel(item.ticketKey),
+          },
+        ];
+      } else {
+        failures = { ...failures, [item.ticketKey]: result.message };
+      }
+    },
+    command: createWorkThreadCommandAction({
       op: 'combine',
       participants: item.participants.map((participant) => ({
         expectedRevision: participant.followRevision,
@@ -53,47 +100,38 @@
       })),
       threadId: item.keptThreadId,
       ticketKey: item.ticketKey,
-    });
-    if (result.ok) {
-      const kept = item.participants.find((participant) => participant.threadId === item.keptThreadId);
-      applied = [
-        ...applied,
-        {
-          revision: result.followRevision,
-          threadId: item.keptThreadId,
-          ticket: ticketLabel(item.ticketKey),
-          title: kept?.title ?? ticketLabel(item.ticketKey),
-        },
-      ];
-    } else {
-      failures = { ...failures, [item.ticketKey]: result.message };
-    }
-  };
+    }),
+  });
   const run = async (targets: readonly WorkThreadCombineSuggestion[]): Promise<void> => {
+    const keys = targets.map((item) => item.ticketKey);
     if (busy) {
+      markBusy(keys);
       return;
     }
-    busy = true;
     failures = {};
     // One command per ticket: each combination succeeds or is refused on its own.
-    for (const item of targets) {
-      await combine(item);
-    }
-    busy = false;
+    await sendSteps(keys, targets.map(combine));
   };
-  const separate = async (entry: (typeof applied)[number]): Promise<void> => {
-    if (busy) {
-      return;
-    }
-    busy = true;
-    const result = await send({ op: 'separate', expectedRevision: entry.revision, threadId: entry.threadId });
-    if (result.ok) {
-      applied = applied.filter((item) => item !== entry);
-    } else {
-      failures = { ...failures, [entry.threadId]: result.message };
-    }
-    busy = false;
-  };
+  const separate = (entry: (typeof applied)[number]): Promise<void> =>
+    sendSteps(
+      [entry.threadId],
+      [
+        {
+          answered: (result) => {
+            if (result.ok) {
+              applied = applied.filter((item) => item !== entry);
+            } else {
+              failures = { ...failures, [entry.threadId]: result.message };
+            }
+          },
+          command: createWorkThreadCommandAction({
+            op: 'separate',
+            expectedRevision: entry.revision,
+            threadId: entry.threadId,
+          }),
+        },
+      ],
+    );
 </script>
 
 {#if items.length > 0 || applied.length > 0}

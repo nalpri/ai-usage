@@ -434,10 +434,13 @@ export const workRootStanding = (root: WorkRoot): WorkRootStanding => {
       return standing;
     }
   }
-  if (root.attention === 'human-request') {
+  // The session's own request (ADR 0082), never `attention` alone: a Jira reply also raises it.
+  if (root.attention === 'human-request' && workRootDeclaredRequest(root) !== null) {
     return root.reconsidered ? 'reconsider' : 'current';
   }
-  return root.attention === 'not-observable' ? 'not-declared' : 'none';
+  // Only Claude Desktop declares turns (ADR 0059): a Jira reply on another harness's root is no "nothing asked".
+  const undeclared = root.attention === 'human-request' && root.key.harness !== 'claude';
+  return root.attention === 'not-observable' || undeclared ? 'not-declared' : 'none';
 };
 
 export const WORK_STANDING_LABELS: Readonly<Record<WorkRootStanding, string>> = {
@@ -559,11 +562,13 @@ export const workRootNextAction = (root: WorkRoot): string | null => {
   if (root.key.harness === 'codex' && root.attention === 'human-request') {
     return 'Open the question in Codex and answer there; this view only observes its evidence.';
   }
-  switch (workRootStanding(root)) {
+  const standing = workRootStanding(root);
+  // Waiting on the person without a current request of its own: the Jira reply is the reason.
+  if (root.attention === 'human-request' && standing !== 'current' && standing !== 'reconsider') {
+    return 'Read the new Jira reply, then resume the session.';
+  }
+  switch (standing) {
     case 'current':
-      if (workRootDeclaredRequest(root) === null) {
-        return 'Read the new Jira reply, then resume the session.';
-      }
       return root.declared?.status === 'review_ready'
         ? 'Review the change, then tell the session in Claude Desktop.'
         : 'Answer in Claude Desktop.';
