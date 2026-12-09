@@ -664,7 +664,8 @@ no migration and no pre-migration snapshot. The first start does six things:
    session, so the Codex cache keeps version 30 and its entries: the first
    start reads only the rollouts that changed since the last pass, as any
    start does. A reading made while the rollout was being written is no longer
-   kept, so that rollout is read again on the next pass. No Codex row changes.
+   stored; as before, the next pass reads that rollout again. No Codex row
+   changes.
 
 Claude's tokens, cost, calls and rounds do not change; Codex totals change only
 on the rows of point 4 and their children; OpenCode and Cursor rows do not
