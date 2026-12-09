@@ -25,6 +25,11 @@ export interface WorkTimelineDataset {
    */
   readonly rows: readonly WorkThreadRow[];
   /**
+   * History entries the pages could not read, added up: each page counts those of its own rows and
+   * their combined members, so a sum over the pages is the count of the read.
+   */
+  readonly skippedEvents: number;
+  /**
    * For display. Per source: the first page's status, replaced by a later page's when that one is
    * not 'ok' and the kept one is.
    */
@@ -46,6 +51,7 @@ export const readWorkTimeline = async (
   const loaded = { done: 0, open: 0 };
   let first: Pick<WorkTimelineDataset, 'counts' | 'generatedAt' | 'projects'> | null = null;
   let complete = true;
+  let skippedEvents = 0;
   for (const tab of WORK_THREAD_TABS) {
     let cursor: string | null = null;
     for (let page = 0; page < TIMELINE_MAX_PAGES; page++) {
@@ -56,6 +62,7 @@ export const readWorkTimeline = async (
         options,
       );
       first ??= { counts: data.counts, generatedAt: data.generatedAt, projects: data.projects };
+      skippedEvents += data.skippedEvents;
       for (const row of data.rows) {
         if (!rows.has(row.thread.threadId)) {
           rows.set(row.thread.threadId, row);
@@ -80,7 +87,7 @@ export const readWorkTimeline = async (
   if (first === null) {
     throw new RangeError('The task timeline read no page.');
   }
-  return { ...first, complete, loaded, rows: [...rows.values()], sources: [...sources.values()] };
+  return { ...first, complete, loaded, rows: [...rows.values()], skippedEvents, sources: [...sources.values()] };
 };
 
 /**
