@@ -1166,14 +1166,22 @@ const holdCommands = async (
   });
   return { release, sent };
 };
-/** Each step of one `openUntil` attempt; well below its budget, so a missing seed fails only that attempt. */
+/**
+ * Each disclosure step of one `openUntil` attempt (find, open, wait for the control); well below its
+ * budget, so a missing seed fails only that attempt. The page load before them keeps `open`'s own
+ * waits (no navigation limit, up to 15 s for hydration).
+ */
 const OPEN_UNTIL_STEP_MS = 2000;
-/** Ends before the 30 s test timeout, so an exhausted wait fails with its last attempt's assertion. */
+/**
+ * Ends before the 30 s test timeout: `toPass` stops the wait here even inside a slow page load. An
+ * exhausted wait fails with its last attempt's assertion, or with the generic `toPass` timeout when
+ * the page load itself was still running at the deadline.
+ */
 const OPEN_UNTIL_BUDGET_MS = 20_000;
 /**
  * Reloads My work until `disclosure` is on the page, opens it, and `ready` is enabled: another test
- * may hold the seed it needs for a moment. The helper bounds every step itself, so no caller can
- * leave an unbounded wait inside an attempt and turn the reload into a single test timeout.
+ * may hold the seed it needs for a moment. The helper bounds each disclosure step itself, so no
+ * caller can leave an unbounded wait on a missing seed and turn the reload into a single test timeout.
  */
 const openUntil = async (page: Page, disclosure: Locator, ready: Locator): Promise<void> => {
   const summary = disclosure.locator('summary');
