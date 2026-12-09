@@ -71,32 +71,32 @@ describe('navigation motion policy', () => {
 
 /** The management destinations in the order the rail shows them; the direction between two of them follows it. */
 const managementRailOrder: readonly string[] = shellManagementDestinations.map(({ href }) => href);
-const firstManagementDestination = managementRailOrder[0] ?? '';
-const lastManagementDestination = managementRailOrder.at(-1) ?? '';
 
-const railDirection = (from: string, to: string): 'forwards' | 'backwards' => {
-  const fromIndex = managementRailOrder.indexOf(from);
-  const toIndex = managementRailOrder.indexOf(to);
-  if (fromIndex === -1 || toIndex === -1 || fromIndex === toIndex) {
-    throw new Error(`${from} and ${to} must be two distinct management destinations of the rail`);
+/** Every ordered pair of two different management destinations, with the direction the rail order gives it. */
+const managementPairs: readonly (readonly [string, string, 'forwards' | 'backwards'])[] = managementRailOrder.flatMap(
+  (from, fromIndex) =>
+    managementRailOrder.flatMap((to, toIndex) =>
+      fromIndex === toIndex ? [] : [[from, to, toIndex > fromIndex ? 'forwards' : 'backwards'] as const],
+    ),
+);
+
+const pairGoing = (direction: 'forwards' | 'backwards'): readonly [string, string] => {
+  const pair = managementPairs.find(([, , railDirection]) => railDirection === direction);
+  if (pair === undefined) {
+    throw new Error(`the rail has no pair of management destinations going ${direction}`);
   }
-  return toIndex < fromIndex ? 'backwards' : 'forwards';
+  return [pair[0], pair[1]];
 };
 
 describe('direction between two management destinations', () => {
-  test.each([
-    ['/skills', '/delegation'],
-    ['/delegation', '/skills'],
-    ['/sync', '/sources'],
-    ['/sources', '/sync'],
-    [firstManagementDestination, lastManagementDestination],
-    [lastManagementDestination, firstManagementDestination],
-  ])('%s to %s with no history delta follows the rail order', (from, to) => {
-    expect(transitionDirection(end(from), end(to))).toBe(railDirection(from, to));
+  test.each(managementPairs)('%s to %s with no history delta is %s by the rail order', (from, to, railDirection) => {
+    expect(transitionDirection(end(from), end(to))).toBe(railDirection);
   });
 
-  test('a history delta of -1 wins over the rail order', () => {
-    expect(railDirection(firstManagementDestination, lastManagementDestination)).toBe('forwards');
-    expect(transitionDirection(end(firstManagementDestination), end(lastManagementDestination), -1)).toBe('backwards');
+  test('a history delta wins over the rail order', () => {
+    const [forwardsFrom, forwardsTo] = pairGoing('forwards');
+    const [backwardsFrom, backwardsTo] = pairGoing('backwards');
+    expect(transitionDirection(end(forwardsFrom), end(forwardsTo), -1)).toBe('backwards');
+    expect(transitionDirection(end(backwardsFrom), end(backwardsTo), 1)).toBe('forwards');
   });
 });
