@@ -36,8 +36,15 @@ export const projectGroupEditorListAfterView = (
 ): ProjectGroupEditorList =>
   view.revision === list.readAt && view.groups === list.readFrom ? list : projectGroupEditorListFrom(view);
 
-/** The list once a save of `saved` was accepted: it shows the groups it wrote. */
+/**
+ * The list once a save of `saved`, naming revision `savedAt`, was accepted. While the list is still the one
+ * the save was built from (read at `savedAt`), it shows the groups the save wrote. A live save stays
+ * pending until the read it triggers has landed, so the view may already have moved and the list been read
+ * again from it: then the list stays what the view gave, which may hold another writer's change made after
+ * this save (ADR 0116).
+ */
 export const projectGroupEditorListAfterSave = (
   list: ProjectGroupEditorList,
   saved: readonly ProjectGroupConfig[],
-): ProjectGroupEditorList => ({ ...list, groups: [...saved] });
+  savedAt: string,
+): ProjectGroupEditorList => (list.readAt === savedAt ? { ...list, groups: [...saved] } : list);

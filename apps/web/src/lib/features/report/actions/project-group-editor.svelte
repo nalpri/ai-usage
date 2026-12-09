@@ -69,13 +69,17 @@
   /** Saves `next` and says what happened; true only when the groups were saved. */
   const persist = async (next: readonly ProjectGroupConfig[], message: string): Promise<boolean> => {
     status = null;
+    // The revision this save names, read before it is sent: the prop may change while the save is pending.
+    const savedAt = revision;
     const result = await save.save(next);
     // A refusal (another project group save in flight) or a failure, said in the same status line.
     if (result.kind !== 'saved') {
       status = result.message;
       return false;
     }
-    editorList = projectGroupEditorListAfterSave(editorList, next);
+    // Its own write only while the list is still the one read at that revision; once the view has moved,
+    // the list it gave stays (ADR 0116).
+    editorList = projectGroupEditorListAfterSave(editorList, next, savedAt);
     status = message;
     return true;
   };
