@@ -85,7 +85,22 @@ by itself.
   an Overview harness group whose only unpriced sessions have no token counters
   still reads "partially measured" on both engines, and the Breakdown still
   counts such a session among its unpriced sessions, because both count a
-  session by its own price flag.
+  session by its own price flag. The same item takes the Overview and Sessions
+  values that still print a zero for sessions without token counters, with no
+  mention beside them: the Busiest day card reads `$0.00` for a day made only
+  of such sessions, even beside a headline that reads "—" for the same range;
+  a Punchcard or calendar heatmap cell holding only such sessions reads `$0.00`
+  in its tooltip; the session drawer of a campaign made only of such sessions,
+  a one-session campaign included, reads "API value $0.00" beside "Usage data:
+  Unavailable". The Overview's Pricing coverage counts a session without token
+  counters whose own row has no price, such as a Claude session known only
+  from prompt history, as not fully priced, because it too counts a session by
+  its own price flag.
+- Known boundary, older than this decision: an automated review that the
+  filters or the range hide still adds to its campaign's value, but not to its
+  session count, so it is in neither N nor M. A campaign whose sessions all
+  lack token counters can therefore show that review's measured value in Top
+  sessions while the headline reads "—" for the same range.
 - One predicate carries the root-owned fork test:
   `codexForkUsageOwnedByRoot` in `packages/report-core/src/usage-row.ts`, used
   by the Work volume (`packages/usage-store/src/work-thread-session-evidence.ts`)
