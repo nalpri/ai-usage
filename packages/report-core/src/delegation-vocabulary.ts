@@ -74,6 +74,31 @@ export const DELEGATION_ENDED_STATES = [
 export const isLiveDelegationState = (state: DelegationJobState): boolean =>
   (DELEGATION_LIVE_STATES as readonly DelegationJobState[]).includes(state);
 
+/**
+ * The target states a transition may move a delegation job to, by the state it leaves (ADR 0077:
+ * `requested → starting → running → finished | failed | cancelled`). `requested → running` and
+ * `running → running` are kept because the harness may report its init before the `starting` write
+ * lands, or on a row already running. `refused` and `abstained` are written only at insertion and
+ * `lost` only by loss marking, never by a transition. A new state needs an entry here.
+ */
+export const DELEGATION_JOB_TRANSITIONS = {
+  requested: ['starting', 'running', 'finished', 'failed', 'cancelled'],
+  starting: ['running', 'finished', 'failed', 'cancelled'],
+  running: ['running', 'finished', 'failed', 'cancelled'],
+  finished: [],
+  failed: [],
+  cancelled: [],
+  refused: [],
+  abstained: [],
+  lost: [],
+} as const satisfies Record<DelegationJobState, readonly DelegationJobState[]>;
+
+/** The states from which a transition may move a delegation job to `target`, in state order. */
+export const delegationJobStatesReaching = (target: DelegationJobState): readonly DelegationJobState[] =>
+  DELEGATION_JOB_STATES.filter((state) =>
+    (DELEGATION_JOB_TRANSITIONS[state] as readonly DelegationJobState[]).includes(target),
+  );
+
 /** A lost job keeps its reservations until evidence releases it (the ADR 0055 rule). */
 export const holdsDelegationReservation = (job: {
   readonly releasedAt: string | null;

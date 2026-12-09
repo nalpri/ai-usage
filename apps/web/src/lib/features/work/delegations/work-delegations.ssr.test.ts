@@ -4,8 +4,7 @@ import type { DelegationJobsOutput, DelegationJobViewWire } from '@ai-usage/web-
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import type { Component } from 'svelte';
 import { createServer } from 'vite';
-import type { DelegationClientResult } from '../../../rpc/delegation-client';
-import { WORKER_SESSION_NOT_IN_REPORT_TEXT } from './work-delegations-model';
+import { WORK_DELEGATIONS_LIMIT, WORKER_SESSION_NOT_IN_REPORT_TEXT } from './work-delegations-model';
 
 interface SvelteServerModule {
   readonly render: (component: Component, options?: { props?: Record<string, unknown> }) => { body: string };
@@ -39,10 +38,19 @@ const server = await createServer({
   ssr: { noExternal: true },
 });
 afterAll(() => server.close());
-const [fixtureModule, rendererModule] = await Promise.all([
-  server.ssrLoadModule('/apps/web/src/lib/features/work/delegations/work-delegations.fixture.svelte'),
-  server.ssrLoadModule('svelte/server'),
-]);
+const [fixtureModule, rendererModule, queryClientModule, queryOptionsModule, delegationClientModule] =
+  await Promise.all([
+    server.ssrLoadModule('/apps/web/src/lib/features/work/delegations/work-delegations.fixture.svelte'),
+    server.ssrLoadModule('svelte/server'),
+    // The query client, the options and the error class the component sees, so its cache and `instanceof` agree.
+    server.ssrLoadModule('/apps/web/src/lib/query/client.ts') as Promise<typeof import('../../../query/client')>,
+    server.ssrLoadModule('/apps/web/src/lib/query/options/delegation.ts') as Promise<
+      typeof import('../../../query/options/delegation')
+    >,
+    server.ssrLoadModule('/apps/web/src/lib/rpc/delegation-client.ts') as Promise<
+      typeof import('../../../rpc/delegation-client')
+    >,
+  ]);
 const fixture = componentFrom(fixtureModule);
 const { render } = rendererFrom(rendererModule);
 
@@ -235,18 +243,15 @@ const live = job({
   usage: null,
 });
 
-const listed = (
-  jobs: DelegationJobViewWire[],
-  skipped = 0,
-  omitted = 0,
-): DelegationClientResult<DelegationJobsOutput> => ({
-  data: { jobs, omitted, skipped },
-  ok: true,
+const listed = (jobs: DelegationJobViewWire[], skipped = 0, omitted = 0): DelegationJobsOutput => ({
+  jobs,
+  omitted,
+  skipped,
 });
 
 const HYDRATION_MARKER_PATTERN = /<!--[^>]*-->/g;
-const html = (props: Record<string, unknown>): string =>
-  render(fixture, { props: { delegations: props } })
+const html = (props: Record<string, unknown>, queryClient?: unknown): string =>
+  render(fixture, { props: { delegations: props, ...(queryClient === undefined ? {} : { queryClient }) } })
     .body.replaceAll(HYDRATION_MARKER_PATTERN, '')
     .replaceAll(/\s+/g, ' ')
     .replaceAll('&lt;', '<');
@@ -379,14 +384,88 @@ describe('Work delegations Svelte rendering', () => {
     expect(html({ jobs: listed([job({})]), mode: 'live', reference: REFERENCE })).not.toContain('older job(s)');
   });
 
-  test('states the demo, empty, unavailable and error cases', () => {
+  test('states the demo and the empty cases', () => {
     expect(html({ mode: 'demo' })).toContain('Delegation is not available in the demo.');
     expect(html({ jobs: listed([]), mode: 'live' })).toContain(
       'No delegation yet. A delegation is started by an MCP client or the CLI (docs/delegation.md).',
     );
-    expect(html({ jobs: null, mode: 'live' })).toContain('Delegations are unavailable.');
-    expect(
-      html({ jobs: { error: { message: 'Store is busy.', tag: 'IncompatibleStore' }, ok: false }, mode: 'live' }),
-    ).toContain('Delegations unavailable (IncompatibleStore: Store is busy.)');
+  });
+});
+
+describe('Work delegations jobs read state in the server render', () => {
+  const { createWebQueryClient } = queryClientModule;
+  const { delegationJobsQueryOptions } = queryOptionsModule;
+  const { DelegationReadError } = delegationClientModule;
+  const STORE_BUSY = 'Delegations could not be read: Store is busy.';
+  const CAVEAT = 'This does not establish that there are no delegations.';
+  const OLD_SENTENCES = ['Delegations are unavailable.', 'Delegations unavailable ('];
+
+  /** A query client whose jobs read (the component's identity) answered and then failed as listed. */
+  const seeded = async (steps: readonly (DelegationJobsOutput | Error)[]) => {
+    const client = createWebQueryClient();
+    let step = 0;
+    const options = delegationJobsQueryOptions(
+      {
+        jobs: () => {
+          const next = steps[step];
+          step += 1;
+          return next instanceof Error ? Promise.reject(next) : Promise.resolve(next as DelegationJobsOutput);
+        },
+      },
+      { limit: WORK_DELEGATIONS_LIMIT },
+      { browser: true, enabled: true },
+    );
+    for (const _step of steps) {
+      await client.fetchQuery({ ...options, staleTime: 0 }).catch(() => undefined);
+    }
+    return client;
+  };
+
+  test('says it is reading when the server reads no jobs (the browser reads them on hydration)', () => {
+    const body = html({ mode: 'live' });
+    expect(body).toContain('Reading delegations…');
+    expect(body).not.toContain('data-work-read-failure');
+    for (const sentence of OLD_SENTENCES) {
+      expect(body).not.toContain(sentence);
+    }
+  });
+
+  test('a first read that failed shows what failed with a Retry, no list and no reading sentence', async () => {
+    const client = await seeded([new DelegationReadError('IncompatibleStore', 'Store is busy.', { defined: true })]);
+    const body = html({ mode: 'live' }, client);
+    expect(body).toContain(`role="alert">${STORE_BUSY} ${CAVEAT}</p>`);
+    expect(body).toContain('Delegations is unavailable.');
+    expect(body).toContain('<span>Retry</span></button>');
+    expect(body).not.toContain('Reading delegations…');
+    expect(body).not.toContain('data-work-delegation=');
+    expect(body).not.toContain('No delegation yet.');
+    for (const sentence of OLD_SENTENCES) {
+      expect(body).not.toContain(sentence);
+    }
+    // The alert is the one live region of the failure block.
+    const block = body.slice(body.indexOf('data-work-read-failure'));
+    expect(block.match(/role="(alert|status|log)"|aria-live="(polite|assertive)"/g)).toEqual(['role="alert"']);
+    client.clear();
+  });
+
+  test('a re-read that failed keeps the list, with the failure above it', async () => {
+    const client = await seeded([
+      listed([job({})]),
+      new DelegationReadError('Unavailable', 'Store is busy.', { defined: true }),
+    ]);
+    const body = html({ mode: 'live', reference: REFERENCE }, client);
+    expect(body).toContain(`${STORE_BUSY} ${CAVEAT}`);
+    expect(body).toContain('finished · delegation 11111111 · correctness');
+    expect(body.indexOf('data-work-read-failure')).toBeLessThan(body.indexOf(`data-work-delegation="${FINISHED_ID}"`));
+    expect(body).not.toContain('Reading delegations…');
+    client.clear();
+  });
+
+  test('a failure the client did not name gets fixed text', async () => {
+    const client = await seeded([new Error('engine at /private/store.sqlite')]);
+    const body = html({ mode: 'live' }, client);
+    expect(body).toContain(`Delegations could not be read: The request did not complete. ${CAVEAT}`);
+    expect(body).not.toContain('/private/store.sqlite');
+    client.clear();
   });
 });
