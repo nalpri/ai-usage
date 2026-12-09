@@ -12,7 +12,8 @@ import {
 import { createLocalHistoryStorage } from '@ai-usage/local-machine/local-history';
 import { PerfFlagError, perfEnabled } from '@ai-usage/report-core/perf-flag';
 import { parseUsageEngineInstanceId, type UsageEngineInstanceId } from '@ai-usage/usage-engine-control';
-import { createUsageEngineBearerToken, formatUsageEngineStartupDiagnostic } from '@ai-usage/usage-engine-control/node';
+import { createUsageEngineBearerToken } from '@ai-usage/usage-engine-control/node';
+import { formatUsageEngineStartupDiagnostic } from '@ai-usage/usage-engine-control/startup-diagnostic';
 import { UsageEngineStartupError, type UsageEngineStartupPhase } from '@ai-usage/usage-engine-runtime';
 import { createLiveUsageEngineRuntime } from '@ai-usage/usage-engine-runtime/live';
 import { SourceControlStartupError } from '@ai-usage/usage-engine-runtime/source-control';

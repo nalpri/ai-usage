@@ -10,10 +10,8 @@ import {
 } from '@ai-usage/usage-engine-control';
 import { type UsageEngineControlClient, UsageEngineControlError } from '@ai-usage/usage-engine-control/client';
 import { usageEngineCommandCompletionCeilingMs } from '@ai-usage/usage-engine-control/completion';
-import {
-  USAGE_ENGINE_STARTUP_DIAGNOSTIC_MAX_LENGTH,
-  usageEngineTargetIdFor,
-} from '@ai-usage/usage-engine-control/node';
+import { usageEngineTargetIdFor } from '@ai-usage/usage-engine-control/node';
+import { USAGE_ENGINE_STARTUP_DIAGNOSTIC_MAX_LENGTH } from '@ai-usage/usage-engine-control/startup-diagnostic';
 import { USAGE_STORE_SCHEMA_VERSION } from '@ai-usage/usage-store/reader';
 import {
   type CliUsageEngineExecution,

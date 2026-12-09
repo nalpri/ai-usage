@@ -1564,6 +1564,7 @@ describe('engine package public exports', () => {
     './delegation-operations': './src/delegation-operations.ts',
     './handoff': './src/handoff.ts',
     './node': './src/rendezvous.ts',
+    './startup-diagnostic': './src/startup-diagnostic.ts',
     './testing': './src/testing.ts',
   };
 

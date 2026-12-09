@@ -4,7 +4,7 @@ import { PerfFlagError } from '@ai-usage/report-core/perf-flag';
 import {
   formatUsageEngineStartupDiagnostic,
   parseUsageEngineStartupDiagnostic,
-} from '@ai-usage/usage-engine-control/node';
+} from '@ai-usage/usage-engine-control/startup-diagnostic';
 import { UsageEngineStartupError, type UsageEngineStartupPhase } from '@ai-usage/usage-engine-runtime';
 import { SourceControlStartupError } from '@ai-usage/usage-engine-runtime/source-control';
 import { UsageStoreError } from '@ai-usage/usage-store/reader';

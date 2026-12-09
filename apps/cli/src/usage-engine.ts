@@ -25,13 +25,15 @@ import {
 import {
   assertUsageEngineRendezvousTarget,
   loadUsageEngineRendezvous,
-  parseUsageEngineStartupDiagnostic,
-  USAGE_ENGINE_STARTUP_DIAGNOSTIC_MAX_LENGTH,
   UsageEngineRendezvousError,
-  type UsageEngineStartupDiagnosticFields,
-  usageEngineStartupDiagnosticFieldsText,
   usageEngineTargetIdFor,
 } from '@ai-usage/usage-engine-control/node';
+import {
+  parseUsageEngineStartupDiagnostic,
+  USAGE_ENGINE_STARTUP_DIAGNOSTIC_MAX_LENGTH,
+  type UsageEngineStartupDiagnosticFields,
+  usageEngineStartupDiagnosticFieldsText,
+} from '@ai-usage/usage-engine-control/startup-diagnostic';
 import { USAGE_STORE_SCHEMA_VERSION } from '@ai-usage/usage-store/reader';
 import type { CliUsagePaths } from './usage-paths';
 
