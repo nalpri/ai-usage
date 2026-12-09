@@ -194,13 +194,13 @@ export interface CodexIncrementalRead {
   readonly index: CodexResidentIndex;
 }
 
-export interface SqliteStatement {
+interface SqliteStatement {
   all: (...params: unknown[]) => unknown[];
   get: (...params: unknown[]) => unknown;
   run: (...params: unknown[]) => unknown;
 }
 
-export interface SqliteDatabase {
+interface SqliteDatabase {
   close: () => void;
   exec: (sql: string) => unknown;
   query: (sql: string) => SqliteStatement;
