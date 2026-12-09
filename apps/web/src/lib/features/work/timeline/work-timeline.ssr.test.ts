@@ -71,7 +71,9 @@ const render = renderer.render as (
   options: { props: Record<string, unknown> },
 ) => { body: string };
 const [Board, Track, View, SeededView] = await Promise.all(
-  ['work-timeline-board', 'work-timeline-track', 'work-timeline-view', 'work-timeline-view.fixture'].map(component),
+  ['work-timeline-board', 'work-timeline-track', 'work-timeline-view', '../threads/work-query-client.fixture'].map(
+    component,
+  ),
 );
 if (!(Board && Track && View && SeededView)) {
   throw new Error('Incomplete components');
