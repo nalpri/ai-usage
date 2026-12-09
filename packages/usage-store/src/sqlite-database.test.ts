@@ -139,15 +139,16 @@ describe('inTransaction', () => {
     });
   });
 
-  test('a failure after which SQLite already rolled the transaction back leaves with its own cause', () => {
+  test('a failure after which SQLite already rolled the transaction back leaves with its own cause, and an earlier write of the work is gone', () => {
     withTable((database) => {
       database.exec(
-        "CREATE TRIGGER refuse_rows BEFORE INSERT ON rows BEGIN SELECT RAISE(ROLLBACK, 'the trigger refused the row'); END",
+        "CREATE TRIGGER refuse_second BEFORE INSERT ON rows WHEN NEW.id = 'second' BEGIN SELECT RAISE(ROLLBACK, 'the trigger refused the row'); END",
       );
 
       expect(() =>
         inTransaction(database, () => {
-          database.query("INSERT INTO rows (id) VALUES ('before')").run();
+          database.query("INSERT INTO rows (id) VALUES ('first')").run();
+          database.query("INSERT INTO rows (id) VALUES ('second')").run();
         }),
       ).toThrow('the trigger refused the row');
       expect(database.inTransaction).toBe(false);

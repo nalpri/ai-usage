@@ -1548,6 +1548,8 @@ describe('a review store answer names what the store holds', () => {
     });
 
     test('a store failure after which SQLite already rolled back fails with that failure as its cause', async () => {
+      // This pins the cause only. A launch writes a single statement in its transaction, so this seam cannot show an
+      // earlier write undone: the helper's own test in sqlite-database.test.ts does.
       const dbPath = await createStore();
       rawWrite(
         dbPath,
@@ -1561,7 +1563,6 @@ describe('a review store answer names what the store holds', () => {
       expect(failure.reason).toBe('storage-failure');
       expect(failure.message).toContain('the store refused the attempt row');
       expect(failure.message).not.toContain('no transaction is active');
-      expect(storedIds(dbPath)).toEqual([]);
     });
 
     test('a launch whose identity matches a reserving row the store cannot read is refused naming that row, and inserts nothing', async () => {
