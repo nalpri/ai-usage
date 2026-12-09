@@ -241,6 +241,30 @@ describe('delegation server: modes', () => {
     }
   });
 
+  test('an aborted request is thrown before the demo refusal, in every operation', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const aborted = { mode: 'demo', signal: controller.signal } as const;
+    const never: ExecuteDelegationCommand = () => Promise.reject(new Error('must not run'));
+    const operations: readonly (() => Promise<unknown>)[] = [
+      () => getDelegationSettingsForServer(aborted),
+      () => listDelegationJobsForServer({}, aborted),
+      () => getDelegationJobForServer({ jobId: JOB_ID }, aborted),
+      () => saveDelegationSettingsForServer({ delegation: {}, expectedRevision: 'x' }, never, aborted),
+      () =>
+        simulateDelegationForServer(
+          { checkoutPath: '/x', scope: { commit: 'HEAD', kind: 'commit' }, taskCategory: 'tests' },
+          never,
+          aborted,
+        ),
+      () => cancelDelegationForServer({ jobId: JOB_ID }, never, aborted),
+      () => recordDelegationAcceptanceForServer({ jobId: JOB_ID, verdict: 'accepted' }, never, aborted),
+    ];
+    for (const operation of operations) {
+      await expect(operation()).rejects.toMatchObject({ name: 'AbortError' });
+    }
+  });
+
   test('e2e answers the fixture for reads, save and simulation, and refuses commands', async () => {
     const e2e = { mode: 'e2e' } as const;
     const settings = await getDelegationSettingsForServer(e2e);

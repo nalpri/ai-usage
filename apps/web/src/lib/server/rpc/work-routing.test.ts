@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import type { WorkRoutingContext, WorkRoutingQualification } from '@ai-usage/web-contract/work-routing';
 import { ORPCError } from '@orpc/client';
 import { call } from '@orpc/server';
+import { WorkEngineCommandError } from './work-attempts';
 import { createWorkRoutingRpcRouter, type WorkRoutingRpcDependencies } from './work-routing';
 
 const context: WorkRoutingContext = {
@@ -60,7 +61,7 @@ describe('Work routing RPC server adapter', () => {
     expect(reads).toBe(0);
   });
 
-  test('relays the engine qualification envelope and turns failures into Unavailable data (ADR 0057)', async () => {
+  test('relays the engine qualification and turns failures into declared errors (ADR 0057)', async () => {
     const qualification: WorkRoutingQualification = {
       candidates: [],
       chosenCandidateId: null,
@@ -75,33 +76,72 @@ describe('Work routing RPC server adapter', () => {
     const routes = router({
       qualify: (value) => {
         inputs.push(value);
-        return Promise.resolve({ data: qualification, ok: true });
+        return Promise.resolve(qualification);
       },
     });
-    expect(await call(routes.qualify, input)).toEqual({ data: qualification, ok: true });
+    expect(await call(routes.qualify, input)).toEqual(qualification);
     expect(inputs).toEqual([input]);
-    for (const qualify of [
-      () => Promise.reject(new Error('/private/engine.sock refused')),
-      () => Promise.resolve({ data: { ...qualification, windows: [] }, ok: true }),
-    ]) {
-      const answer = await call(router({ qualify }).qualify, input);
-      expect(answer).toEqual({
-        error: { message: 'The routing could not be qualified.', tag: 'Unavailable' },
-        ok: false,
+    const thrown = new Error('/private/engine.sock refused');
+    for (const qualify of [() => Promise.reject(thrown), () => Promise.resolve({ ...qualification, windows: [] })]) {
+      const error = await catchError(call(router({ qualify }).qualify, input));
+      expect(error).toBeInstanceOf(ORPCError);
+      const failure = error as ORPCError<string, unknown>;
+      expect(failure.toJSON()).toMatchObject({
+        code: 'EngineUnavailable',
+        data: {},
+        defined: true,
+        message: 'The routing could not be qualified.',
       });
+      expect(failure.cause).toBeDefined();
+      expect(JSON.stringify(failure.toJSON())).not.toContain('/private');
     }
+    for (const tag of ['EngineUnavailable', 'ForbiddenDemo'] as const) {
+      const worded = new WorkEngineCommandError(tag, `Qualify: ${tag}.`, { cause: thrown });
+      const error = (await catchError(
+        call(router({ qualify: () => Promise.reject(worded) }).qualify, input),
+      )) as ORPCError<string, unknown>;
+      expect(error.toJSON()).toMatchObject({ code: tag, data: {}, defined: true, message: `Qualify: ${tag}.` });
+      expect(error.cause).toBe(worded);
+    }
+    const controller = new AbortController();
+    const abort = new DOMException('aborted', 'AbortError');
+    const cancelled = await catchError(
+      call(
+        router({
+          qualify: () => {
+            controller.abort(abort);
+            return Promise.reject(abort);
+          },
+        }).qualify,
+        input,
+        { signal: controller.signal },
+      ),
+    );
+    expect(cancelled).toBe(abort);
   });
 
-  test('sanitizes malformed or failed reads without leaking paths', async () => {
+  test('sanitizes malformed or failed reads without leaking paths, and keeps the cause on the server', async () => {
     const privatePath = '/private/usage-store.sqlite';
+    const thrown = new Error(`Invalid ai-usage config: ${privatePath}`);
     for (const readContext of [
       () => Promise.resolve({ ...context, databasePath: privatePath }),
-      () => Promise.reject(new Error(`Invalid ai-usage config: ${privatePath}`)),
+      () => Promise.reject(thrown),
     ]) {
       const error = await catchError(call(router({ readContext }).context, {}));
       expect(error).toBeInstanceOf(ORPCError);
-      expect((error as ORPCError<string, unknown>).code).toBe('Unavailable');
-      expect((error as Error).message).not.toContain(privatePath);
+      const failure = error as ORPCError<string, unknown>;
+      expect(failure.toJSON()).toMatchObject({
+        code: 'Unavailable',
+        data: { reason: 'work-routing-context-unavailable' },
+        defined: true,
+        message: 'Review routing context could not be read safely.',
+      });
+      expect(failure.cause).toBeDefined();
+      expect(JSON.stringify(failure.toJSON())).not.toContain(privatePath);
     }
+    const failure = (await catchError(
+      call(router({ readContext: () => Promise.reject(thrown) }).context, {}),
+    )) as ORPCError<string, unknown>;
+    expect(failure.cause).toBe(thrown);
   });
 });

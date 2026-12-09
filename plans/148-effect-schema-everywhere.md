@@ -1230,3 +1230,61 @@ family is not in the E2 list above; the seam inventory names it
   +111 B), one more export of the shared Effect Schema chunk and the chunk
   renames it causes (`bun bundle/closure-delta.ts` against a build of
   `a4dc942d`).
+
+## Execution note (2026-12-07): packet E2, collection facts
+
+Executed on `plan-148-e2-collection-fact-stored-rows`, on top of `b9546b58`,
+as item `r9-148-E2-collection-facts` of the 2026-12-06 campaign. It covers
+four stored fact families that collection keeps beside the usage rows: Codex
+work observations, skill observations, session launch edges with their
+evidence, and RTK savings enrichments.
+
+- **Oracles first, on unchanged code** (`f3bc39b3`).
+  `packages/report-core/src/collection-facts-characterization.test.ts` is a
+  table of 1,137 stored shapes fed through `parseCodexWorkObservation`,
+  `parseSkillObservation`, `parseSessionLaunchEdge` and
+  `parseSessionLaunchEvidence`. Each result is pinned whole: refused, a thrown
+  class and message, or the sha256 of the exact output. The RTK guard has its
+  own table in `packages/usage-store/src/rtk-savings.test.ts`, with
+  `rtkSavingsFromRow` pinned beside it. Store-level cases read tampered rows
+  back through `queryCodexWorkObservations`, `querySkillObservations`,
+  `querySessionLaunchEdges` and `queryReportRows`, and count the refused rows.
+  All of them passed on `b9546b58` before any conversion.
+- **Conversion, one family per commit** (`6bcfc587`, `0b7317e1`,
+  `2600da3b`, `da69bd3d`). Each guard is now an Effect schema used through
+  `storedGuard`, a yes or no answer. Each parser still builds its result from
+  the original values: instants are normalized, skill texts are trimmed, and a
+  missing nullable skill field reads as `null`. Cross-field rules are filters
+  that reuse the old comparisons on normalized instants. The tables pass
+  unchanged. Two Effect defaults had to be matched. First, `Schema.Array`
+  refuses an array hole, but the hand guard skipped holes in an asynchronous
+  Codex request's question list, so that list is a declared array. Second,
+  `Schema.optionalKey` refuses an `undefined` value, but the skill
+  store passes column values as they come, so nullable skill fields use
+  `Schema.optional`. The RTK schema lives in usage-store beside its type and
+  uses report-core's `storedGuard`. Failure policies are unchanged: the stores
+  skip and count, an import rejects. No query, schema version or migration
+  changed.
+- **Inputs outside the table.** The parsers receive parsed JSON and object
+  literals that stores and collectors build. Symbol keys, accessors and
+  inherited properties never reach them, so the tables leave them out. Effect
+  answers differently on those inputs: it refuses a symbol key that
+  `Object.keys` ignored, and it reads an inherited property.
+- **Comparison family** (`59bed969`). `tools/compare-stored-guards.ts` gains
+  `collectionFacts`. It reads the three tables back through their store
+  queries, partitioned so that no read is truncated. It reports counts, the
+  skipped counters (the three skill refusal counters included), failed and
+  truncated reads, rows no read reached, and sha256 digests of the returned
+  values. The RTK enrichments are read by `queryReportRows`, so the existing
+  `usageRows` family covers them.
+- **Store-copy comparison** (operator answer of 2026-12-06): the tool ran on a
+  `VACUUM INTO` copy of the real store, once on the branch and once on a
+  detached worktree of `b9546b58` with the tool file copied in. The two
+  outputs were byte-identical, `usageRows` included. No read was truncated,
+  failed or left rows unread. The copy and the worktree were deleted.
+- **First load**: 347,550 B gzip on the base and 347,610 B on the branch, +60 B
+  (brotli +36 B), measured with `bun bundle/closure-delta.ts` against a
+  build of `b9546b58`. Browser-side modules import both converted report-core
+  modules: the Work attention client takes `CODEX_WORK_BOUNDS` and the skills
+  contract takes `isPrintableSkillObservationText`. The growth is in the
+  `schema-boundary` chunk. No `Bundle-Growth:` line was needed.

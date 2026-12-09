@@ -1122,3 +1122,48 @@ describe('skill observation read budgets, at the ratio a real store has', () => 
     expect(inferred.invocationTruncated).toBe(true);
   });
 });
+
+test('a stored skill observation is re-read as the guard judges it, each refusal counted by its tier', async () => {
+  const dbPath = await createStore('skill-stored-guard');
+  const keys = ['kept', 'padded', 'respelled', 'blank-harness', 'long-session', 'blank-path', 'bad-instant'];
+  await Effect.runPromise(
+    importSkillObservations({
+      dbPath,
+      machineId: MACHINE,
+      observations: keys.map((observationKey, index) =>
+        observation({
+          observationKey,
+          observedAt: `2026-08-01T09:0${index}:00.000Z`,
+          tier: index % 2 === 0 ? 'declared' : 'exposed',
+        }),
+      ),
+    }),
+  );
+  const db = new Database(dbPath, { create: false, readwrite: true });
+  const update = (assignment: string, observationKey: string, value: string | null) =>
+    db.query(`UPDATE skill_observations SET ${assignment} = ? WHERE observation_key = ?`).run(value, observationKey);
+  update('skill_name', 'padded', '  improve  ');
+  update('args_present', 'padded', null);
+  update('observed_at', 'respelled', '2026-08-01T11:02:00+02:00');
+  update('harness_key', 'blank-harness', '   ');
+  update('session_id', 'long-session', 'x'.repeat(513));
+  update('project_path', 'blank-path', ' ');
+  update('observed_at', 'bad-instant', 'not-a-timestamp');
+  db.close(true);
+
+  const read = await Effect.runPromise(querySkillObservations({ dbPath }));
+
+  // Declared rows sit at even indexes, exposed rows at odd ones.
+  expect(read.refusedRows).toEqual({ exposure: 2, invocation: 2, unknown: 0 });
+  expect(read.skipped).toBe(4);
+  expect(read.observations.map(({ observation: value }) => value)).toEqual([
+    observation({ observationKey: 'respelled', observedAt: '2026-08-01T09:02:00.000Z', tier: 'declared' }),
+    observation({
+      argsPresent: null,
+      observationKey: 'padded',
+      observedAt: '2026-08-01T09:01:00.000Z',
+      tier: 'exposed',
+    }),
+    observation({ observationKey: 'kept', observedAt: '2026-08-01T09:00:00.000Z', tier: 'declared' }),
+  ]);
+});
