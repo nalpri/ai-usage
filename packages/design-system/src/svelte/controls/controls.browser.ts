@@ -228,11 +228,23 @@ try {
   await dismiss.click();
   await assertAttribute(controlled, 'data-actions', '1', 'notice action runs once');
   await assertAttribute(controlled, 'data-dismissals', '1', 'notice dismiss runs once');
-  await page.waitForTimeout(600);
+  // Page time from here on is the test's: both notices report again on it, so any clock either keeps
+  // runs on it. A minute later the auto-hiding notice is gone and the one with an action is still shown.
+  await page.clock.install();
+  await controlled.getByRole('button', { name: 'Report synthetic change again' }).click();
+  await reportPassive.click();
+  assertEqual(await passiveStatus.textContent(), PASSIVE_MESSAGE, 'auto-hiding notice is shown on the paused clock');
   assertEqual(
     await controlled.getByRole('status').textContent(),
     'Synthetic change made.',
-    'a notice with an action does not hide by itself',
+    'the notice with an action is shown again on the paused clock',
+  );
+  await page.clock.runFor(60_000);
+  await passiveStatus.filter({ hasText: PASSIVE_MESSAGE }).waitFor({ state: 'detached', timeout: 2000 });
+  assertEqual(
+    await controlled.getByRole('status').textContent(),
+    'Synthetic change made.',
+    'a notice with an action does not hide by itself once the clock passed the auto-hide delay',
   );
   assertEqual(browserErrors.length, 0, 'browser console, page, and request errors after interactions');
 } catch (error) {

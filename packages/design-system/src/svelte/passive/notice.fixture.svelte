@@ -5,12 +5,20 @@
   let actions = $state(0);
   let dismissals = $state(0);
   let passiveMessage = $state<string | null>(null);
+  let controlledMessage = $state<string | null>('Synthetic change made.');
 
   // A consumer reports the same result again by clearing it first, as a new operation does.
   const reportPassive = async (): Promise<void> => {
     passiveMessage = null;
     await tick();
     passiveMessage = 'Synthetic refresh finished.';
+  };
+
+  // The same result reported again restarts every clock the notice keeps (it has none: it carries an action).
+  const reportControlledAgain = async (): Promise<void> => {
+    controlledMessage = null;
+    await tick();
+    controlledMessage = 'Synthetic change made.';
   };
 </script>
 
@@ -23,7 +31,7 @@
     <Notice
       action={{ label: 'Undo synthetic change', onAction: () => (actions += 1) }}
       data-synthetic-notice
-      message="Synthetic change made."
+      message={controlledMessage}
       onDismiss={() => (dismissals += 1)}
       tone="success"
     >
@@ -33,6 +41,7 @@
         </ul>
       {/snippet}
     </Notice>
+    <button onclick={reportControlledAgain} type="button">Report synthetic change again</button>
   </div>
   <div data-testid="notice-auto-hide">
     <button onclick={reportPassive} type="button">Report synthetic refresh</button>
