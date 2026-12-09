@@ -1315,6 +1315,34 @@ describe('web contract production closure', () => {
     expect(await collectFixtureViolations(root)).toEqual([]);
   });
 
+  test('rejects the former validation library and any other unreviewed external package', async () => {
+    const root = await createFixture();
+    // Built from parts so the removed library's name appears nowhere in the workspace sources.
+    const formerValidationLibrary = ['vali', 'bot'].join('');
+    const refusedSpecifiers = [formerValidationLibrary, `${formerValidationLibrary}/schemas`, 'zod'];
+    await writePackage(
+      root,
+      'packages',
+      'web-contract',
+      webContractPackage,
+      refusedSpecifiers.map((specifier) => `import '${specifier}';\n`).join(''),
+    );
+
+    const violations = (await collectFixtureViolations(root))
+      .map(({ file, message, specifier }) => ({ file, message, specifier }))
+      .toSorted((left, right) => left.specifier.localeCompare(right.specifier));
+
+    expect(violations).toEqual(
+      refusedSpecifiers.map((specifier) => ({
+        file: 'packages/web-contract/src/index.ts',
+        message: expect.stringContaining(
+          'may import only report-core, @orpc/contract, the Effect Schema validation modules and the reviewed Skills contract entrypoints.',
+        ),
+        specifier,
+      })),
+    );
+  });
+
   test('follows production imports into fixture and .mts modules and rejects test-source imports', async () => {
     const root = await createFixture();
     await writePackage(
