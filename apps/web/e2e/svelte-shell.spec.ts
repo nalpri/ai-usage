@@ -715,3 +715,63 @@ test('redirects Svelte demo routes before protected acquisition', async ({ conte
     expect((await protectedResponse.body()).byteLength).toBe(0);
   }
 });
+
+// The router decodes an address before it matches it, so `/skills/%67lobal/…` renders the Skills page
+// and `/%73essions/<id>` the session panel. The tab title, the breadcrumb, the rail and the panel read
+// that one match, never the address text: an address written with encoded letters is named, marked and
+// opened as the page on screen, and a not-found page below a destination marks none.
+test.describe('the shell follows the page the router matched', () => {
+  const breadcrumbOf = (page: Page): Locator => page.locator('[data-workspace-topbar] [data-shell-breadcrumb]');
+  const currentRailItems = (page: Page): Locator =>
+    page.locator('[data-app-navigation="desktop"][data-hydrated="true"] a[aria-current="page"]');
+
+  test('names Skills and marks it on a Skills address written with an encoded letter', async ({ page }) => {
+    await page.goto('/skills/%67lobal/alpha-skill');
+    await waitForHydratedSkills(page);
+
+    await expect(page).toHaveTitle('Skills · ai-usage');
+    await expect(breadcrumbOf(page)).toHaveText('ai-usage / Skills');
+    await expect(currentRailItems(page)).toHaveText(['Skills']);
+  });
+
+  test('names the session and opens its panel on a session address written with an encoded letter', async ({
+    page,
+  }) => {
+    await page.goto('/?tab=sessions');
+    await waitForHydratedReport(page);
+    // The fixture's sessions sit in one campaign: a campaign row opens the campaign panel, a session
+    // row below it opens that session.
+    await page.getByRole('button', { name: 'Expand campaign Build report UI' }).click();
+    await page.locator('tbody tr[data-depth="1"]').first().locator('td').first().click();
+    const dialog = page.getByRole('dialog', { name: 'Session details' });
+    await expect(dialog).toBeVisible();
+    const canonical = new URL(page.url());
+    expect(canonical.pathname.startsWith('/sessions/'), canonical.pathname).toBe(true);
+    const details = dialog.getByRole('region', { name: 'Session details region' });
+    const sessionTitle = await details.locator('[title]').first().getAttribute('title');
+    expect(sessionTitle).toBeTruthy();
+
+    await page.goto(`/%73essions/${canonical.pathname.slice('/sessions/'.length)}${canonical.search}`);
+    await waitForHydratedReport(page);
+
+    await expect(page).toHaveTitle('Session · ai-usage');
+    await expect(breadcrumbOf(page)).toHaveText('ai-usage / Sessions / Session');
+    await expect(dialog).toBeVisible();
+    await expect(details.getByTitle(sessionTitle ?? '', { exact: true }).first()).toBeVisible();
+    await expect(currentRailItems(page)).toHaveText(['Sessions']);
+  });
+
+  // The browser failure gate refuses an unannounced document 404 and only the server marks its own
+  // not-found fixture, so this row reads the server-rendered shell: the rail and the title the
+  // document carries before hydration, from the same routed reading.
+  test('marks no destination on a not-found address below Skills', async ({ request }) => {
+    const response = await request.get('/skills/a/b/c/d');
+    expect(response.status()).toBe(404);
+    const html = await response.text();
+    const head = html.slice(html.indexOf('<head'), html.indexOf('</head>'));
+
+    expect(head).toContain('<title>Not found · ai-usage</title>');
+    expect(html).toContain('data-app-navigation="desktop"');
+    expect(html).not.toContain('aria-current="page"');
+  });
+});
