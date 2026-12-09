@@ -199,7 +199,7 @@ const fixture = async (): Promise<{ database: TestQueryDatabase; revisionDirecto
 const invalidPresentationRow = (reason: string): string =>
   `Report revision contains an invalid session presentation row: ${reason}`;
 
-const withoutModelLabel = (presentationRow: Record<string, unknown>): Record<string, unknown> => {
+const withoutModelLabel = <T extends { readonly modelLabel: unknown }>(presentationRow: T): Omit<T, 'modelLabel'> => {
   const { modelLabel: _modelLabel, ...rest } = presentationRow;
   return rest;
 };
