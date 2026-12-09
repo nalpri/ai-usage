@@ -1,6 +1,7 @@
 <script lang="ts">
-  // The Work views that draw from the served task pages state the history entries those pages
-  // could not read, in these words: a view that drops the count presents a partial history as complete.
+  // Every Work view that shows task history states, in these words, the history entries its answer
+  // could not read (the served task pages for the list and the Timeline, the task's own answer for
+  // the detail): a view that drops the count presents a partial history as complete.
   let { count }: { count: number } = $props();
 </script>
 
