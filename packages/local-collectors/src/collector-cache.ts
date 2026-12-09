@@ -448,6 +448,9 @@ export const historyFileFingerprint = (file: { isRegularFile?: boolean; mtimeMs:
 export const collectorCachePath = (storage: Pick<LocalHistoryStorage, 'home'>, fileName: string) =>
   path.join(storage.home, '.config', 'ai-usage', fileName);
 
+/** Whether a home is on disk. One that is not (the in-memory test storage) keeps no file cache: JSON or Codex SQLite. */
+export const homeOnDisk = (home: string): boolean => fs.existsSync(home);
+
 /**
  * One collection cache (plan 146 packet F). A collector reads an input (a history file, a database) into a
  * reading: everything the read returned, warnings and loss counts included, so a warm pass returns exactly what
@@ -492,7 +495,7 @@ export interface CollectionCacheStore {
  */
 export const fileCollectionCacheStore: CollectionCacheStore = {
   load: (home, fileName) => {
-    if (!fs.existsSync(home)) {
+    if (!homeOnDisk(home)) {
       return { _tag: 'disabled', reason: 'home-absent' };
     }
     try {

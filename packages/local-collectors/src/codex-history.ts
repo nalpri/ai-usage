@@ -1,5 +1,4 @@
 // biome-ignore-all lint/style/noExcessiveLinesPerFile: legacy, plan 127
-import fs from 'node:fs';
 import path from 'node:path';
 import {
   CODEX_DETAIL_MAX_PHASES,
@@ -46,9 +45,9 @@ import {
 } from '@ai-usage/report-core/skill-observation';
 import type { SessionOrigin } from '@ai-usage/report-core/types';
 import { actualCost, approximateApiCost } from '@ai-usage/report-core/usage-row';
-import { Effect, Result } from 'effect';
+import { Context, Effect, Result } from 'effect';
 import type { CollectedSession } from './collected-session';
-import { reviveSkillObservationsResult } from './collector-cache';
+import { homeOnDisk, reviveSkillObservationsResult } from './collector-cache';
 import { parseNonNegativeSafeInteger } from './metric-validation';
 import { withPerfSpan } from './perf';
 import { preparePrivateSqliteFile } from './private-storage';
@@ -195,13 +194,13 @@ export interface CodexIncrementalRead {
   readonly index: CodexResidentIndex;
 }
 
-interface SqliteStatement {
+export interface SqliteStatement {
   all: (...params: unknown[]) => unknown[];
   get: (...params: unknown[]) => unknown;
   run: (...params: unknown[]) => unknown;
 }
 
-interface SqliteDatabase {
+export interface SqliteDatabase {
   close: () => void;
   exec: (sql: string) => unknown;
   query: (sql: string) => SqliteStatement;
@@ -263,17 +262,19 @@ const residentCodexRollout = (stat: CodexSessionFileStat, session: CodexSession)
   session: { ...session, skillObservations: [] },
 });
 
-const codexSessionCachePath = (storage: LocalHistoryStorageService) =>
-  path.join(storage.home, '.config', 'ai-usage', 'codex-session-cache.sqlite');
-
-const codexFileStat = (filePath: string): CodexSessionFileStat | null => {
-  try {
-    const stat = fs.statSync(filePath);
-    return { mtimeMs: stat.mtimeMs, size: stat.size };
-  } catch {
-    return null;
-  }
-};
+/**
+ * A rollout's cache key through the storage seam (ADR 0047 decision 5): the size and mtime of the file at the
+ * listed path, its own `lstat`. Null for anything but a regular file, which the read refuses too; the listing
+ * never returns a symlink, so for every listed rollout this equals the `stat` the cache was keyed on before.
+ */
+const codexRolloutFingerprint = (
+  storage: LocalHistoryStorageService,
+  filePath: string,
+): Effect.Effect<CodexSessionFileStat | null> =>
+  storage.readFileMetadata(filePath).pipe(
+    Effect.map(({ mtimeMs, size }): CodexSessionFileStat | null => ({ mtimeMs, size })),
+    Effect.catch(() => Effect.succeed(null)),
+  );
 
 const reviveDate = (value: unknown): Date | null => {
   if (value == null) {
@@ -477,13 +478,15 @@ const reviveCachedSession = (json: string): CodexSession | null => {
   }
 };
 
-const openCodexSessionCache = async (storage: LocalHistoryStorageService): Promise<SqliteDatabase> => {
+/** The cache database at `dbPath`, or an in-memory one for `null` (the memory adapter). */
+const openCodexSessionCache = async (dbPath: string | null): Promise<SqliteDatabase> => {
   const { Database } = await import('bun:sqlite');
-  const dbPath = codexSessionCachePath(storage);
-  // Owner-only before SQLite opens it (SQLite creates its journal with the file's mode); a symlink,
-  // a non-regular file or a second hard link is refused, and every caller treats the cache as best-effort.
-  preparePrivateSqliteFile(dbPath);
-  const db = new Database(dbPath) as SqliteDatabase;
+  if (dbPath !== null) {
+    // Owner-only before SQLite opens it (SQLite creates its journal with the file's mode); a symlink,
+    // a non-regular file or a second hard link is refused, and every caller treats the cache as best-effort.
+    preparePrivateSqliteFile(dbPath);
+  }
+  const db = new Database(dbPath ?? ':memory:') as SqliteDatabase;
   try {
     db.exec('PRAGMA busy_timeout = 5000');
     db.exec(`
@@ -508,12 +511,55 @@ const openCodexSessionCache = async (storage: LocalHistoryStorageService): Promi
   }
 };
 
-const loadCodexSessionCache = async (storage: LocalHistoryStorageService) => {
-  if (!fs.existsSync(localCodexSessionsDir(storage))) {
+/** One pass's use of the Codex cache database; `release` ends it (the file adapter closes the database). */
+export interface CodexSessionCacheConnection {
+  readonly db: SqliteDatabase;
+  readonly release: () => void;
+}
+
+/**
+ * Where the Codex session cache persists (plan 146 packet F): the SQLite database and its resident index stay
+ * Codex's own (plan 126), and only where the database lives is a seam. `open` answers null when the home keeps
+ * no cache this pass; a failure to open is the caller's best-effort miss, as before.
+ */
+export interface CodexSessionCacheStore {
+  readonly open: (home: string) => Promise<CodexSessionCacheConnection | null>;
+}
+
+/** The file adapter: `<home>/.config/ai-usage/codex-session-cache.sqlite`, owner-only; none for a home not on disk. */
+export const fileCodexSessionCacheStore: CodexSessionCacheStore = {
+  open: async (home) => {
+    if (!homeOnDisk(home)) {
+      return null;
+    }
+    const db = await openCodexSessionCache(path.join(home, '.config', 'ai-usage', 'codex-session-cache.sqlite'));
+    return { db, release: () => db.close() };
+  },
+};
+
+/** A memory adapter for tests: one in-memory database per home, the same schema and statements as the file. */
+export const createMemoryCodexSessionCacheStore = (): CodexSessionCacheStore => {
+  const databases = new Map<string, Promise<SqliteDatabase>>();
+  return {
+    open: async (home) => ({
+      db: await databases.getOrInsertComputed(home, () => openCodexSessionCache(null)),
+      release: () => undefined,
+    }),
+  };
+};
+
+/** The store the Codex cache uses: the file adapter unless a test provides another. */
+export const CodexSessionCacheStore = Context.Reference<CodexSessionCacheStore>(
+  '@ai-usage/local-collectors/CodexSessionCacheStore',
+  { defaultValue: () => fileCodexSessionCacheStore },
+);
+
+const loadCodexSessionCache = async (store: CodexSessionCacheStore, home: string) => {
+  const connection = await store.open(home);
+  if (!connection) {
     return null;
   }
-
-  const db = await openCodexSessionCache(storage);
+  const { db } = connection;
   try {
     const entries = new Map<string, CachedCodexSessionRecord>();
     for (const row of db
@@ -526,10 +572,10 @@ const loadCodexSessionCache = async (storage: LocalHistoryStorageService) => {
       entries.set(row.file_path, { mtimeMs: row.mtime_ms, session, size: row.size });
     }
 
-    return { db, entries };
+    return { db, entries, release: connection.release };
   } catch (error) {
     try {
-      db.close();
+      connection.release();
     } catch {
       // Preserve the initialization error; there is no usable cache to return.
     }
@@ -668,6 +714,7 @@ interface CodexSessionReadContext {
   readonly metadata: ReadonlyMap<string, CodexThreadMetadata>;
   readonly resident: Map<string, ResidentCodexRollout> | null;
   readonly storage: LocalHistoryStorageService;
+  readonly store: CodexSessionCacheStore;
   readonly unlistedDirectory: string | null;
 }
 
@@ -778,6 +825,7 @@ const takeParsedCodexRollout = (
   filePath: string,
   stat: CodexSessionFileStat | null,
   reading: CodexRolloutReading,
+  statAfterRead: CodexSessionFileStat | null,
 ): void => {
   pass.bytes += reading.bytes;
   pass.oversizedLines += reading.oversizedLines;
@@ -790,10 +838,14 @@ const takeParsedCodexRollout = (
   pass.skippedLines += reading.skippedLines;
   pass.observationCount += reading.session.skillObservations.length;
   mergeObservationCompleteness(pass.observationCompleteness, reading.session.skillObservationCompleteness);
-  // A rollout read under another path is cached under that path
-  // by the next pass, which lists it there. The cache and the index keep the session as read.
+  // A rollout read under another path is uncacheable: the next pass lists it there and caches it under that
+  // path (ADR 0047 decisions 3 and 5). The cache keeps a reading only when the rollout's key is the same after the
+  // read as before it (the collection cache contract); the index keeps the key taken before the read, which a
+  // changed rollout never matches again, and the session id it read. Both keep the session as read.
   if (stat && reading.path === filePath) {
-    pass.parsedForCache.push({ filePath, session: reading.session, stat });
+    if (statAfterRead?.size === stat.size && statAfterRead.mtimeMs === stat.mtimeMs) {
+      pass.parsedForCache.push({ filePath, session: reading.session, stat });
+    }
     pass.nextRollouts.set(filePath, residentCodexRollout(stat, reading.session));
   }
   const session = mergeCodexThreadMetadata(
@@ -825,7 +877,8 @@ const readMissedCodexRollout = (
     if (Result.isFailure(read)) {
       recordUnreadableCodexRollout(pass, filePath, read.failure);
     } else {
-      takeParsedCodexRollout(pass, context, filePath, stat, read.success);
+      const statAfterRead = stat ? yield* codexRolloutFingerprint(context.storage, filePath) : null;
+      takeParsedCodexRollout(pass, context, filePath, stat, read.success, statAfterRead);
     }
     return Date.now() - readStartedAt;
   });
@@ -836,10 +889,10 @@ const readListedCodexRollouts = (
   sessionCache: LoadedCodexSessionCache | null,
 ) =>
   Effect.gen(function* () {
-    const { files, resident } = context;
+    const { files, resident, storage } = context;
     let sliceWorkMs = 0;
     for (const filePath of files) {
-      const stat = sessionCache || resident ? codexFileStat(filePath) : null;
+      const stat = sessionCache || resident ? yield* codexRolloutFingerprint(storage, filePath) : null;
       const cached = stat ? (resident?.get(filePath) ?? sessionCache?.entries.get(filePath)) : null;
       if (cached && cached.size === stat?.size && cached.mtimeMs === stat.mtimeMs) {
         takeCachedCodexRollout(pass, context, filePath, stat, cached.session);
@@ -914,7 +967,7 @@ const refreshResidentCodexIndex = (
   retainedFiles: string[],
 ) =>
   Effect.gen(function* () {
-    const { files, index, keepUnlistedEntries, storage, unlistedDirectory } = context;
+    const { files, index, keepUnlistedEntries, storage, store, unlistedDirectory } = context;
     const removed = pruneResidentCodexRollouts(pass, files, resident);
     for (const [filePath, rollout] of pass.nextRollouts) {
       resident.set(filePath, rollout);
@@ -936,17 +989,27 @@ const refreshResidentCodexIndex = (
     const cacheWriteStartedAt = Date.now();
     const siblingObservations = yield* Effect.tryPromise({
       try: async () => {
-        const db = await openCodexSessionCache(storage);
+        // A home that keeps no cache has none of the siblings' observations either.
+        const connection = await store.open(storage.home);
+        if (!connection) {
+          return null;
+        }
         try {
           try {
-            writeCodexSessionCache(db, retainedFiles, pass.parsedForCache, unlistedDirectory, keepUnlistedEntries);
+            writeCodexSessionCache(
+              connection.db,
+              retainedFiles,
+              pass.parsedForCache,
+              unlistedDirectory,
+              keepUnlistedEntries,
+            );
           } catch {
             // The cache is for the next cold start. An entry left behind by a failed write
             // is older than the index, which the stat check of the read below refuses.
           }
-          return readCachedCodexSkillObservations(db, siblings);
+          return readCachedCodexSkillObservations(connection.db, siblings);
         } finally {
-          db.close();
+          connection.release();
         }
       },
       catch: (error) => error,
@@ -1071,6 +1134,7 @@ const readCodexSessions = (
         metadata,
         resident,
         storage,
+        store: yield* CodexSessionCacheStore,
         unlistedDirectory: archivedWalkFailure ? codexArchivedSessionsDir(storage) : null,
       };
 
@@ -1080,9 +1144,13 @@ const readCodexSessions = (
             return null;
           }
           const cacheReadStartedAt = Date.now();
-          const sessionCache = fs.existsSync(localCodexSessionsDir(storage))
+          // No cache without a `sessions` directory (ADR 0047), asked through the storage like the listing.
+          const hasSessions = yield* storage
+            .exists(localCodexSessionsDir(storage))
+            .pipe(Effect.catch(() => Effect.succeed(false)));
+          const sessionCache = hasSessions
             ? yield* Effect.tryPromise({
-                try: () => loadCodexSessionCache(storage),
+                try: () => loadCodexSessionCache(context.store, storage.home),
                 catch: (error) => error,
               }).pipe(Effect.catch(() => Effect.succeed(null)))
             : null;
@@ -1093,7 +1161,7 @@ const readCodexSessions = (
         (sessionCache) =>
           sessionCache
             ? Effect.try({
-                try: () => sessionCache.db.close(),
+                try: () => sessionCache.release(),
                 catch: (error) => error,
               }).pipe(Effect.ignore)
             : Effect.succeed(undefined),
