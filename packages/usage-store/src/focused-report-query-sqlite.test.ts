@@ -1446,6 +1446,19 @@ describe('focused report SQLite queries', () => {
         ).toEqual([0, 0, 0]);
         const unmeasured = counted(unmeasuredOnly);
         expect(unmeasured.summary).toMatchObject({ sessionCount: 2, unmeasuredSessions: 2 });
+        // The web Overview asks for the advanced view, which projects the stored rows purely: the counts survive
+        // the stored row's round trip (no fallback model segment, the parent kept) on that path too.
+        const advanced = overviewOf({ ...requestFor('model'), includeAdvanced: true });
+        expect(advanced.summary).toMatchObject({
+          sessionCount: fixtureRows.length,
+          unmeasuredSessions: 3 + classifiers,
+        });
+        expect(
+          advanced.view.topSessions.find(({ label: itemLabel }) => itemLabel === 'codex-campaign-root'),
+        ).toMatchObject({ kind: 'campaign', sessionCount: 3 + classifiers, unmeasuredSessions: 1 + classifiers });
+        const advancedLater = overviewOf({ ...requestFor('model', laterRange), includeAdvanced: true });
+        expect(advancedLater.summary.unmeasuredSessions).toBe(3 + classifiers);
+        expect(advancedLater.view.previousSummary).toMatchObject({ sessionCount: 3, unmeasuredSessions: 1 });
       } finally {
         database.close();
       }
