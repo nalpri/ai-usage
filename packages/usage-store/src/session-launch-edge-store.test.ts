@@ -300,3 +300,37 @@ describe('session launch edges', () => {
     expect(error.reason).toBe('schema-too-old');
   });
 });
+
+test('a stored launch edge is re-read as the guard judges it, a refused edge counted in skipped', async () => {
+  const dbPath = await createStore();
+  const keys = ['k1-kept', 'k2-message', 'k3-kind', 'k4-evidence', 'k5-instant', 'k6-blank-child', 'k7-control'];
+  await importEvidence(dbPath, [
+    evidenceOf(keys.map((launchKey, index) => edge({ launchKey, occurredAt: `2026-12-01T10:00:1${index}.000Z` }))),
+  ]);
+  const db = new Database(dbPath, { create: false, readwrite: true });
+  const update = (assignment: string, launchKey: string, value: string | null) =>
+    db.query(`UPDATE session_launch_edges SET ${assignment} = ? WHERE launch_key = ?`).run(value, launchKey);
+  update('kind', 'k2-message', 'message');
+  update('child_source_session_id', 'k2-message', null);
+  update('kind', 'k3-kind', 'fork');
+  update('evidence', 'k4-evidence', 'codex-tool-call');
+  update('occurred_at', 'k5-instant', '2026-12-01T10:00:14Z');
+  update('child_source_session_id', 'k6-blank-child', '   ');
+  update('launch_key', 'k7-control', 'k7\u0007control');
+  db.close(true);
+
+  expect(await query(dbPath)).toEqual({
+    edges: [
+      edge({ launchKey: 'k1-kept', occurredAt: '2026-12-01T10:00:10.000Z' }),
+      edge({
+        childSourceSessionId: null,
+        kind: 'message',
+        launchKey: 'k2-message',
+        occurredAt: '2026-12-01T10:00:11.000Z',
+      }),
+    ],
+    sessions: [{ complete: true, firstObservedAt: OBSERVED_AT, parentSourceSessionId: 'parent' }],
+    skipped: 5,
+    truncated: false,
+  });
+});

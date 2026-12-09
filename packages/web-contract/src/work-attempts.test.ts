@@ -97,10 +97,15 @@ describe('Work attempts Web contract', () => {
     expect(parse(workAttemptsStopInputSchema, { attemptId: 'a' })).toEqual({ attemptId: 'a' });
     expect(() => parse(workAttemptsStopInputSchema, { attemptId: 'a', pid: 12 })).toThrow();
     for (const result of ['requested', 'not-owned', 'already-ended']) {
-      const output = { ok: true, data: { attemptId: 'a', result } };
+      const output = { attemptId: 'a', result };
       expect(parseWorkAttemptsStopOutput(output)).toEqual(output as never);
     }
-    expect(() => parseWorkAttemptsStopOutput({ ok: true, data: { attemptId: 'a', result: 'killed' } })).toThrow();
+    expect(() => parseWorkAttemptsStopOutput({ attemptId: 'a', result: 'killed' })).toThrow();
+    // An availability or demo failure is a declared error now, never an answer.
+    for (const tag of ['ForbiddenDemo', 'Unavailable']) {
+      expect(() => parseWorkAttemptsStopOutput({ error: { message: 'x', tag }, ok: false })).toThrow();
+    }
+    expect(() => parseWorkAttemptsStopOutput({ data: { attemptId: 'a', result: 'requested' }, ok: true })).toThrow();
   });
   test('exposes two POST procedures and parses both inputs strictly', () => {
     expect(workAttemptsContract.list['~orpc'].route).toMatchObject({ method: 'POST', path: '/work/attempts' });
@@ -134,60 +139,49 @@ describe('Work attempts Web contract', () => {
     expect(parse(workAttemptsReleaseInputSchema, { attemptId: 'a' })).toEqual({ attemptId: 'a' });
     expect(() => parse(workAttemptsReleaseInputSchema, { attemptId: 'a', kill: true })).toThrow();
     const released = {
-      data: {
-        attemptId: 'a',
-        evidence: 'operator-declared-ended',
-        pids: [],
-        releasedAt: '2026-10-22T10:00:00.000Z',
-        result: 'released',
-      },
-      ok: true,
+      attemptId: 'a',
+      evidence: 'operator-declared-ended',
+      pids: [],
+      releasedAt: '2026-10-22T10:00:00.000Z',
+      result: 'released',
     } as const;
     expect(parseWorkAttemptsReleaseOutput(released)).toEqual(released as never);
-    expect(() =>
-      parseWorkAttemptsReleaseOutput({ ...released, data: { ...released.data, evidence: 'age' } }),
-    ).toThrow();
-    expect(() => parseWorkAttemptsReleaseOutput({ error: { message: 'x', tag: 'Refused' }, ok: false })).toThrow();
+    expect(() => parseWorkAttemptsReleaseOutput({ ...released, evidence: 'age' })).toThrow();
+    for (const tag of ['Refused', 'ForbiddenDemo', 'Unavailable']) {
+      expect(() => parseWorkAttemptsReleaseOutput({ error: { message: 'x', tag }, ok: false })).toThrow();
+    }
+    expect(() => parseWorkAttemptsReleaseOutput({ data: released, ok: true })).toThrow();
   });
 
-  test('accepts the list and start envelopes and refuses drift, oversize excerpts and foreign tags', () => {
-    expect(parseWorkAttemptsListOutput({ data: listData, ok: true })).toEqual({ data: listData, ok: true });
-    expect(parseWorkAttemptsListOutput({ error: { message: 'Demo.', tag: 'ForbiddenDemo' }, ok: false })).toMatchObject(
-      { ok: false },
-    );
+  test('accepts the list data and the start answer or refusal, and refuses drift, oversize excerpts and foreign tags', () => {
+    expect(parseWorkAttemptsListOutput(listData)).toEqual(listData);
+    // An availability or demo failure is a declared error now (plan 137 D2), never an answer.
+    for (const tag of ['ForbiddenDemo', 'IncompatibleStore', 'Unavailable', 'Refused']) {
+      expect(() => parseWorkAttemptsListOutput({ error: { message: 'x', tag }, ok: false })).toThrow();
+    }
+    expect(() => parseWorkAttemptsListOutput({ data: listData, ok: true })).toThrow();
+    expect(() => parseWorkAttemptsListOutput({ ...listData, attempts: [{ ...attempt, pid: 42 }] })).toThrow();
     expect(() =>
-      parseWorkAttemptsListOutput({ data: { ...listData, attempts: [{ ...attempt, pid: 42 }] }, ok: true }),
+      parseWorkAttemptsListOutput({ ...listData, attempts: [{ ...attempt, idempotencyKey: 'k' }] }),
     ).toThrow();
     expect(() =>
-      parseWorkAttemptsListOutput({ data: { ...listData, attempts: [{ ...attempt, idempotencyKey: 'k' }] }, ok: true }),
+      parseWorkAttemptsListOutput({ ...listData, attempts: [{ ...attempt, resultExcerpt: 'x'.repeat(4001) }] }),
     ).toThrow();
-    expect(() =>
-      parseWorkAttemptsListOutput({
-        data: { ...listData, attempts: [{ ...attempt, resultExcerpt: 'x'.repeat(4001) }] },
-        ok: true,
-      }),
-    ).toThrow();
-    expect(() =>
-      parseWorkAttemptsListOutput({ data: { ...listData, attempts: [{ ...attempt, state: 'done' }] }, ok: true }),
-    ).toThrow();
-    expect(() => parseWorkAttemptsListOutput({ error: { message: 'x', tag: 'Refused' }, ok: false })).toThrow();
+    expect(() => parseWorkAttemptsListOutput({ ...listData, attempts: [{ ...attempt, state: 'done' }] })).toThrow();
     // The scope and guarantee are strict too: a launch session id, a pull-request scope or a write tool never pass.
     expect(() =>
+      parseWorkAttemptsListOutput({ ...listData, attempts: [{ ...attempt, launchSessionId: 'x' }] }),
+    ).toThrow();
+    expect(() =>
       parseWorkAttemptsListOutput({
-        data: { ...listData, attempts: [{ ...attempt, launchSessionId: 'x' }] },
-        ok: true,
+        ...listData,
+        attempts: [{ ...attempt, scope: { ...attempt.scope, kind: 'pull-request' } }],
       }),
     ).toThrow();
     expect(() =>
       parseWorkAttemptsListOutput({
-        data: { ...listData, attempts: [{ ...attempt, scope: { ...attempt.scope, kind: 'pull-request' } }] },
-        ok: true,
-      }),
-    ).toThrow();
-    expect(() =>
-      parseWorkAttemptsListOutput({
-        data: { ...listData, attempts: [{ ...attempt, guarantee: { ...attempt.guarantee, tools: ['Bash'] } }] },
-        ok: true,
+        ...listData,
+        attempts: [{ ...attempt, guarantee: { ...attempt.guarantee, tools: ['Bash'] } }],
       }),
     ).toThrow();
     const held = {
@@ -195,9 +189,7 @@ describe('Work attempts Web contract', () => {
       reservation: { held: true, releaseEvidence: null, releasedAt: null },
       state: 'lost' as const,
     };
-    expect(parseWorkAttemptsListOutput({ data: { ...listData, attempts: [held] }, ok: true })).toMatchObject({
-      ok: true,
-    });
+    expect(parseWorkAttemptsListOutput({ ...listData, attempts: [held] })).toMatchObject({ attempts: [held] });
     expect(
       parseWorkAttemptsStartOutput({
         error: { message: 'attempt a lost contact', reason: 'attempt-unresolved', tag: 'Refused' },
@@ -229,9 +221,23 @@ describe('Work attempts Web contract', () => {
     expect(() =>
       parseWorkAttemptsStartOutput({ error: { message: 'x', reason: 'because', tag: 'Refused' }, ok: false }),
     ).toThrow();
+    // A refusal is the engine's decision and always names its reason.
     expect(() =>
-      parseWorkAttemptsStartOutput({ error: { message: 'x', tag: 'IncompatibleStore' }, ok: false }),
+      parseWorkAttemptsStartOutput({ error: { message: 'x', reason: null, tag: 'Refused' }, ok: false }),
     ).toThrow();
+    // Only the engine's refusal stays an answer: a demo or availability failure is a declared error.
+    for (const tag of ['ForbiddenDemo', 'Unavailable', 'IncompatibleStore']) {
+      expect(() => parseWorkAttemptsStartOutput({ error: { message: 'x', reason: null, tag }, ok: false })).toThrow();
+    }
+  });
+
+  test('declares the same error families as before: failures travel as these codes', () => {
+    const codes = (procedure: keyof typeof workAttemptsContract) =>
+      Object.keys(workAttemptsContract[procedure]['~orpc'].errorMap ?? {}).sort();
+    expect(codes('list')).toEqual(['ForbiddenDemo', 'IncompatibleStore', 'Unavailable']);
+    for (const procedure of ['start', 'release', 'stop'] as const) {
+      expect(codes(procedure)).toEqual(['EngineUnavailable', 'Forbidden', 'ForbiddenDemo', 'InvalidInput']);
+    }
   });
 
   test('lists the attempts that no longer parse by id, state, end instant and held reservation, strictly', () => {
@@ -241,9 +247,9 @@ describe('Work attempts Web contract', () => {
       reservationHeld: true,
       state: 'lost',
     } as const;
-    const output = { data: { ...listData, unreadable: [unreadable, { ...unreadable, endedAt: null }] }, ok: true };
+    const output = { ...listData, unreadable: [unreadable, { ...unreadable, endedAt: null }] };
     expect(parseWorkAttemptsListOutput(output)).toEqual(output as never);
-    const refused = (data: unknown) => () => parseWorkAttemptsListOutput({ data, ok: true });
+    const refused = (data: unknown) => () => parseWorkAttemptsListOutput(data);
     const { unreadable: _omitted, ...withoutList } = listData;
     expect(refused(withoutList)).toThrow();
     expect(refused({ ...listData, unreadable: [{ ...unreadable, launchSessionId: 'x' }] })).toThrow();
@@ -298,16 +304,14 @@ describe('Work attempts Web contract', () => {
         managedPolicy: 'inherited',
       },
     };
-    const output = { data: { ...listData, attempts: [codex] }, ok: true };
+    const output = { ...listData, attempts: [codex] };
     expect(parseWorkAttemptsListOutput(output)).toEqual(output as never);
     for (const guarantee of [
       { ...codex.guarantee, networkAccess: true },
       { ...codex.guarantee, safeMode: true },
       { ...codex.guarantee, accountFingerprint: 'raw-account-identity' },
     ]) {
-      expect(() =>
-        parseWorkAttemptsListOutput({ ...output, data: { ...output.data, attempts: [{ ...codex, guarantee }] } }),
-      ).toThrow();
+      expect(() => parseWorkAttemptsListOutput({ ...output, attempts: [{ ...codex, guarantee }] })).toThrow();
     }
   });
 });

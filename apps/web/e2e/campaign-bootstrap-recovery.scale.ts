@@ -364,7 +364,7 @@ test('starts no further request when the Retry of a kept report is activated aga
 });
 
 const STORE_CORRUPT = 'The usage store could not be read safely.';
-// The Work page's link to its sessions list; its name ends with a non-breaking space and an arrow.
+// The Work page's link to its sessions list; the arrow after its name is hidden from assistive technology.
 const SESSION_INTAKE = /^Session intake/;
 
 const revisionOfServedBootstrap = (body: string): string | null => {

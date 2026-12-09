@@ -1448,84 +1448,57 @@ Corrections against the tree at `7f0918ea`:
   `git diff 7df7484b -- packages/usage-store/src/migration.ts | rg
   "^[+-].*(CREATE|ALTER|DROP|INSERT|UPDATE)"` finds nothing.
 
-### Packet G (2026-12-07)
+### Packet B without B3 (2026-12-07)
 
-- The table: `EXECUTOR_HARNESS_PROFILES` in
-  `packages/report-core/src/work-executors.ts`, typed
-  `Readonly<Record<ExecutorHarness, ExecutorHarnessProfile>>`, holds `family`,
-  `provider` (type-only import of `DelegationProvider`), `command` and
-  `authStatusCommand` per executor harness: `claude-code` → `claude`,
-  `anthropic`, `claude`, `auth status`; `codex` → `codex`, `openai`, `codex`,
-  `login status`. `executorHarnessLabel` reads `HARNESS_METADATA[family].label`
-  (`harness-metadata.ts` imports nothing: no cycle). `executorHarnessFamily`
-  reads the table; `executorHarnessForFamily` searches it.
-- The sixteen sites (positions at `dbdcb0d5`): 1 `executorHarnessFamily` and
-  `executorHarnessForFamily` → table; 2 `work-routing.ts` `harnessCommand` →
-  `EXECUTOR_HARNESS_PROFILES[h].command`; 3 `harnessName` → deleted, its two
-  calls read `executorHarnessLabel`; 4 the sign-in hint →
-  `EXECUTOR_HARNESS_PROFILES[h].authStatusCommand`; 5 the quota family check
-  in `checkQuota` → `executorHarnessFamily`, guarded by `isExecutorHarness`
-  (an unsupported harness, which `evaluateCandidate` already excludes, has no
-  family and matches no quota; before, it was compared with `codex`, and the
-  bare table read would have thrown: new test in `work-routing.test.ts`,
-  "unsupported candidate harness", failed with a `TypeError` before the
-  guard); 6 `delegation-qualification.ts` `providerOf` → `.provider` (its
-  candidates are filtered by `isDelegationHarness` first); 8
-  `delegation.server.ts` route provider → `.provider`; 9 and 10
-  `work-routing-model.ts` → `harnessLabel` deleted (no caller outside the
-  file), calls read `executorHarnessLabel`, `harnessCommand` reads `.command`;
-  11 the local `harnessLabel` of `work-routing.svelte` deleted, five calls read
-  `executorHarnessLabel`; 12 `work-routing.svelte` engine candidate heading →
-  `executorHarnessLabel`; 13 `startReviewLabel` → `executorHarnessLabel`; 14
-  `work-attempts.svelte` attempt line → `executorHarnessLabel`; 15 and 16
-  `work-demo.ts` quota key → `.family`, quota label →
-  `` `${executorHarnessLabel(harness)} demo` ``; 17 `delegationHarnessLabel`
-  → `null` → `'unknown harness'`, otherwise `executorHarnessLabel`.
-- Lists typed: `sessionDetailHarnessKeys` `as const satisfies readonly
-  HarnessKey[]` (plus its type-only import); `harnessHasMark`'s list hoisted to
-  `HARNESSES_WITH_MARK: readonly string[] = [...] satisfies readonly
-  (HarnessKey | ExecutorHarness)[]` (an inline `satisfies` would narrow the
-  array and refuse `includes(string)`); `source-adapters.ts` `harnessAdapter`
-  reads `SESSION_SOURCE_HARNESS`, a `const` record `satisfies
-  Partial<Record<CollectionSourceId, HarnessKey>>`, instead of the cast
-  (`r7-145-B` merged as #174, so the function sits at the top of the slimmed
-  file).
-- Left as capability checks (decision 12): `usage-engine-runtime`
-  `delegation.ts` output schema (`:920`) and pinned Claude re-probe
-  (`:1121`), `review-attempts.ts:191` and `:575`, the demo numbers in
-  `work-demo.ts:51-53`, `local-collectors` `executor-observations.ts:333`
-  (per-harness probe), and `nativeHarnessKey` (plan 152).
-- Seen and left, outside the write scope of G: `work-routing.ts` `:761` and
-  `:868` map a quota family back to a harness with
-  `stream.family === 'claude' ? 'claude-code' : 'codex'` (the family is
-  already narrowed to `claude | codex` at `:327`); the done-criterion `rg`
-  does not see the reversed form. `executorHarnessForFamily` fits them in a
-  later change.
-- Scratch check: `EXECUTOR_HARNESSES = ['claude-code', 'codex',
-  'scratch-harness']` made `tsc --noEmit -p packages/report-core` fail with
-  TS2741 at `EXECUTOR_HARNESS_PROFILES` (`work-executors.ts:234`) and TS2322
-  in `work-routing.ts`; reverted, `git diff` empty.
-
-### Packet G, review fixes (2026-12-09)
-
-- A seventeenth mapping, missed above because its `?` sits on the next line:
-  the logged-out sign-in hint in `work-routing.ts` `assessAvailability`. The
-  table gains `loginCommand` (`auth login`, `login`) and the hint reads
-  `` `Sign in the ${executorHarnessLabel(h)} CLI (${command} ${loginCommand})` ``;
-  both hints stay byte-identical (`work-routing.test.ts`, "a signed-out or
-  absent CLI").
-- `evaluateCandidate` decided "supported" with a hand-written
-  `'claude-code'`/`'codex'` pair; it now reads `isExecutorHarness`, like the
-  quota guard beside it.
-- A multi-line search, `rg -nU "=== 'claude-code'\s*\?|=== 'codex'\s*\?"
-  packages apps -g '!*.test.ts' -g '!**/e2e/**'`, now finds only capability
-  checks and non-executor code: the decision-12 sites above, plus two
-  per-harness execution descriptions left as capability text
-  (`work-routing-model.ts` `execution`: the Codex credit-policy recheck;
-  `work-routing.svelte` launch note: Codex app-server sandbox versus Claude
-  Code plan mode), the e2e fixture, `report-data` session-family code and
-  `local-machine` model fallbacks.
-- Still left outside the write scope of G: `ReviewCandidate.harness` in
-  `work-routing.ts` is typed with the literal pair `'claude-code' | 'codex'`
-  rather than `ExecutorHarness`, next to the `:761` and `:868` family-to-harness
-  ternaries named above.
+- Scope: steps B0, B1, B2 and B4. Step B3 (trimming `usage-store`
+  `writer.ts` and `reader.ts`) moved to a later item that runs after the rest
+  of this plan.
+- B0: plan 135's trust model is option 1 (ADR 0102, "the web listener trusts
+  every local process"), and `safeTokenEqual` had no importer, so
+  `packages/report-core/src/auth.ts` is deleted with its `./auth` key (it had
+  no test).
+- B1, on `b9546b58`: the loop printed five specifiers, not seven. Removed
+  keys: `@ai-usage/local-collectors/datasets`, `@ai-usage/report-core/auth`,
+  `@ai-usage/report-core/quota-window-duration`,
+  `@ai-usage/web-contract/rpc-procedure`, each from its `package.json` and
+  from `docs/public-package-interfaces.md` where it was listed. The modules
+  behind them stay where siblings import them relatively (`datasets.ts` is
+  reached only by its own test now; packet A deletes it).
+  `@ai-usage/local-collectors/codex-history` stays: the fixture strings of
+  `tools/check-package-boundaries.test.ts` import it. Design decision 5 had
+  nothing to do: `@ai-usage/usage-engine-runtime/recovery` and
+  `/source-control` gained importers since the plan was written
+  (`apps/usage-engine/src/main.ts`, `process.ts`, `process-backup.ts`), so
+  they stay and `tools/package-boundary-reviewed-rules.ts` is unchanged.
+- The report-core facade (`src/index.ts`, its `.` key and the "stable
+  pure-domain facade" line of the doc) is deleted (decision 4). Its one
+  importer, `apps/web/e2e/production-report.spec.ts`, imports
+  `collectionSourceDefinitions` from `@ai-usage/report-core/source-control`.
+- B2: `packages/local-collectors/src/index.ts` re-exports by name exactly
+  what other packages import from `@ai-usage/local-collectors`, all in
+  `packages/usage-engine-runtime/src/`: `createClaudeAgentSdkBatchSource`,
+  `ClaudeQuotaCollectionError`, type `ClaudeAgentSdkSourceOptions`,
+  `createCodexAppServerBatchSource`, `collectCodexRolloutQuotaBatch`,
+  `createOpenCodeUsageLimitsBatchSource`, `OpenCodeQuotaCollectionError`,
+  types `ProviderQuotaBatch` and `ProviderQuotaBatchSource`.
+- B4: `tools/check-public-package-exports.ts` stays a script (run by
+  `bun run lint`) and now also fails on an export key whose target is a file
+  under `./src/` and that no file other than its target imports (tests
+  count): `Export <key> of <package> is imported by no file; remove it or
+  import it.` Targets outside `./src/` and wildcard keys are not checked. The
+  importer scan reads the same files with the same exclusions as the import
+  scan (Stryker sandboxes and worktrees under `.claude` included). One
+  addition the plan did not foresee: a `Bun.resolveSync('@ai-usage/…')`
+  counts as an importer, because `tools/check-theme-token-references.ts`
+  locates `@ai-usage/design-system/preset` that way and nothing imports that
+  key; it is not held to the declared-key rule, because
+  `packages/design-system/src/design-entrypoints.test.ts` resolves an
+  undeclared key on purpose to assert that it fails. No exception list.
+  `tools/check-public-package-exports.test.ts` (fixture workspaces, run as a
+  script) gained eight cases: an unimported source key, a key imported only
+  by a test, a key imported only by its own target, a key outside `./src/`,
+  importers in a sandbox or nested worktree not counting, a `Bun.resolveSync`
+  importer, a `Bun.resolveSync` of an undeclared key, and the real
+  repository. On the base tree with the new rule, the real repository failed
+  on the four removed keys (plus `./preset` before the resolution form was
+  counted).

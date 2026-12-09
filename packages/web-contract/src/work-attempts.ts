@@ -42,11 +42,12 @@ import { jsonWireValueSchema, publicMessageSchema } from './schema-conventions';
 
 /**
  * Review attempts (ADR 0053): the executions the engine launched for the operator, read back and
- * started from the Work view. Both procedures answer an envelope, like `work.attention`: a refusal
- * ("add routing.reviewTargets for …") is data the page renders beside the button, not a transport
- * error. Nothing in this contract carries a transcript, a declaration snapshot, a pid or an
- * idempotency key; the result excerpt is bounded and the native session id is the only link to the
- * harness's own session.
+ * started from the Work view. Each procedure answers its data; a start refusal ("add
+ * routing.reviewTargets for …") is the engine's decision, an answer the page renders beside the
+ * button. A demo or availability failure is one of the procedure's declared errors (plan 137 D2).
+ * Nothing in this contract carries a transcript, a declaration snapshot, a pid or an idempotency
+ * key; the result excerpt is bounded and the native session id is the only link to the harness's
+ * own session.
  */
 const isStrictIsoTimestamp = (value: unknown): value is string => {
   if (typeof value !== 'string') {
@@ -232,18 +233,10 @@ export const workAttemptsListDataSchema = strictObject({
   unreadable: pipe(array(workAttemptUnreadableSchema), maxLength(REVIEW_ATTEMPT_BOUNDS.maxListLimit)),
 });
 
+/** The declared error codes a failed list read travels as (plan 137 D2): never an answer. */
 export const workAttemptsListErrorTags = ['ForbiddenDemo', 'IncompatibleStore', 'Unavailable'] as const;
 
-export const workAttemptsListOutputSchema = pipe(
-  jsonWireValueSchema,
-  variant('ok', [
-    strictObject({ data: workAttemptsListDataSchema, ok: literal(true) }),
-    strictObject({
-      error: strictObject({ message: publicMessageSchema, tag: picklist(workAttemptsListErrorTags) }),
-      ok: literal(false),
-    }),
-  ]),
-);
+export const workAttemptsListOutputSchema = pipe(jsonWireValueSchema, workAttemptsListDataSchema);
 
 export const workAttemptsStartInputSchema = strictObject({
   action: literal('read-only-review'),
@@ -255,8 +248,6 @@ export const workAttemptsStartInputSchema = strictObject({
   }),
 });
 
-export const workAttemptsStartErrorTags = ['Refused', 'ForbiddenDemo', 'Unavailable'] as const;
-
 export const workAttemptsStartOutputSchema = pipe(
   jsonWireValueSchema,
   variant('ok', [
@@ -267,9 +258,9 @@ export const workAttemptsStartOutputSchema = pipe(
     strictObject({
       error: strictObject({
         message: publicMessageSchema,
-        /** The typed refusal; `null` for a demo or availability failure. */
-        reason: nullable(picklist(REVIEW_LAUNCH_REFUSAL_REASONS)),
-        tag: picklist(workAttemptsStartErrorTags),
+        /** The engine's typed refusal: a decision, so it stays an answer (ADR 0055). */
+        reason: picklist(REVIEW_LAUNCH_REFUSAL_REASONS),
+        tag: literal('Refused'),
       }),
       ok: literal(false),
     }),
@@ -279,24 +270,13 @@ export const workAttemptsStartOutputSchema = pipe(
 /** The operator's release of a held reservation (ADR 0055): the attempt, nothing else. */
 export const workAttemptsReleaseInputSchema = strictObject({ attemptId: idSchema });
 
-export const workAttemptsReleaseErrorTags = ['ForbiddenDemo', 'Unavailable'] as const;
-
 export const workAttemptsStopInputSchema = strictObject({ attemptId: idSchema });
 export const workAttemptsStopOutputSchema = pipe(
   jsonWireValueSchema,
-  variant('ok', [
-    strictObject({
-      data: strictObject({
-        attemptId: idSchema,
-        result: picklist(['requested', 'not-owned', 'already-ended']),
-      }),
-      ok: literal(true),
-    }),
-    strictObject({
-      error: strictObject({ message: publicMessageSchema, tag: picklist(workAttemptsReleaseErrorTags) }),
-      ok: literal(false),
-    }),
-  ]),
+  strictObject({
+    attemptId: idSchema,
+    result: picklist(['requested', 'not-owned', 'already-ended']),
+  }),
 );
 
 /**
@@ -305,22 +285,13 @@ export const workAttemptsStopOutputSchema = pipe(
  */
 export const workAttemptsReleaseOutputSchema = pipe(
   jsonWireValueSchema,
-  variant('ok', [
-    strictObject({
-      data: strictObject({
-        attemptId: idSchema,
-        evidence: nullable(picklist(['operator-declared-ended', 'process-absent'])),
-        pids: pipe(array(pipe(number(), safeInteger(), minValue(1))), maxLength(16)),
-        releasedAt: nullable(timestampSchema),
-        result: picklist(['not-held', 'process-found', 'released']),
-      }),
-      ok: literal(true),
-    }),
-    strictObject({
-      error: strictObject({ message: publicMessageSchema, tag: picklist(workAttemptsReleaseErrorTags) }),
-      ok: literal(false),
-    }),
-  ]),
+  strictObject({
+    attemptId: idSchema,
+    evidence: nullable(picklist(['operator-declared-ended', 'process-absent'])),
+    pids: pipe(array(pipe(number(), safeInteger(), minValue(1))), maxLength(16)),
+    releasedAt: nullable(timestampSchema),
+    result: picklist(['not-held', 'process-found', 'released']),
+  }),
 );
 
 export type WorkAttemptWire = InferOutput<typeof workAttemptSchema>;
@@ -333,7 +304,6 @@ export type WorkAttemptsListErrorTag = (typeof workAttemptsListErrorTags)[number
 export type WorkAttemptsResolvedTarget = InferOutput<typeof workAttemptsResolvedTargetSchema>;
 export type WorkAttemptsStartInput = InferOutput<typeof workAttemptsStartInputSchema>;
 export type WorkAttemptsStartOutput = InferOutput<typeof workAttemptsStartOutputSchema>;
-export type WorkAttemptsStartErrorTag = (typeof workAttemptsStartErrorTags)[number];
 export type WorkAttemptsReleaseInput = InferOutput<typeof workAttemptsReleaseInputSchema>;
 export type WorkAttemptsReleaseOutput = InferOutput<typeof workAttemptsReleaseOutputSchema>;
 export type WorkAttemptsStopInput = InferOutput<typeof workAttemptsStopInputSchema>;
