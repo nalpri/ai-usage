@@ -25,7 +25,12 @@ import {
   revalidatePrivateStoreForConfirmation,
 } from './private-storage';
 import { assertServedReportSchema } from './served-revision';
-import { createTrackedSqliteDatabase, type RawSqliteDatabase, type SqliteDatabase } from './sqlite-database';
+import {
+  createTrackedSqliteDatabase,
+  type RawSqliteDatabase,
+  type SqliteDatabase,
+  tableExists,
+} from './sqlite-database';
 
 const USAGE_STORE_READER_BUSY_TIMEOUT_MS = 1000;
 
@@ -148,10 +153,7 @@ const schemaStateKey = (db: SqliteDatabase, file: StoreFileIdentity): string => 
 // Which metadata rows exist, with the value of the `migration.*` markers only: the generation counters
 // move with every import and are not migration state.
 const migrationDataState = (db: SqliteDatabase): string => {
-  const metadataTable = db
-    .query("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'usage_store_metadata'")
-    .get();
-  if (metadataTable === null) {
+  if (!tableExists(db, 'usage_store_metadata')) {
     return 'no-metadata';
   }
   const rows = db

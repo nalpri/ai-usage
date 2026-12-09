@@ -12,7 +12,8 @@ import {
 import { WORK_THREAD_VIEW_BOUNDS, type WorkThreadSessionVolume } from '@ai-usage/report-core/work-thread-view';
 import { Effect } from 'effect';
 import { withinReadTransaction, withUsageStoreReader } from './connections';
-import { type UsageStoreError, usageStoreReadError } from './errors';
+import { type UsageStoreError, usageStoreError, usageStoreReadError } from './errors';
+import { tableExists } from './sqlite-database';
 import { MAX_WORK_DELEGATIONS_JSON, readWorkSessionDelegations } from './work-session-join';
 import { MAX_BRANCH_SESSIONS_PER_TASK } from './work-thread-branches';
 import { BRANCH_ROOT_ROLES, BRANCH_SESSION_KEY_SQL, branchSessionVetoSql } from './work-thread-reads';
@@ -35,6 +36,7 @@ const derivedLinkId = (threadId: string, key: string): string => {
 /** The sessions a task reads through its active branch links: newest first, bounded, vetoes applied. */
 const branchSessionLinks = (
   db: SqliteDatabase,
+  dbPath: string,
   scope: Omit<QueryWorkThreadSessionEvidenceInput, 'dbPath'> & { readonly threadId: string },
 ): { readonly links: readonly WorkThreadLink[]; readonly truncated: boolean } => {
   const branchKeys = [
@@ -44,11 +46,18 @@ const branchSessionLinks = (
         .map((link) => canonicalLinkKey('branch', link.key)),
     ),
   ];
-  if (
-    branchKeys.length === 0 ||
-    db.query("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'work_session_branches'").get() === null
-  ) {
+  if (branchKeys.length === 0) {
     return { links: [], truncated: false };
+  }
+  // The query-only reader cannot create the table (ADR 0075 rule 2): like the other Work thread tables, its absence
+  // is a typed `schema-too-old`, never "no branch evidence".
+  if (!tableExists(db, 'work_session_branches')) {
+    throw usageStoreError(
+      'queryWorkThreadSessionEvidence',
+      dbPath,
+      new Error('The engine must migrate the work thread tables before they can be read'),
+      'schema-too-old',
+    );
   }
   const linked = new Set(scope.links.filter((link) => link.kind === 'session').map((link) => link.key));
   const rows = db
@@ -749,13 +758,14 @@ const readThreadSessionEvidence = (
 /** Adds the sessions the scope reads through its branch links, as links of the same thread. */
 const withBranchSessions = <Scope extends Omit<QueryWorkThreadSessionEvidenceInput, 'dbPath'>>(
   db: SqliteDatabase,
+  dbPath: string,
   scope: Scope,
   threadId: string,
 ): Scope & { readonly branchLinks: readonly WorkThreadLink[]; readonly branchTruncated: boolean } => {
   if (scope.links.length > WORK_THREAD_BOUNDS.maxLinksPerThread) {
     return invalidInput('Invalid linked session evidence scope');
   }
-  const branch = branchSessionLinks(db, { ...scope, threadId });
+  const branch = branchSessionLinks(db, dbPath, { ...scope, threadId });
   return {
     ...scope,
     links: [...scope.links, ...branch.links],
@@ -808,7 +818,7 @@ export function queryWorkThreadSessionEvidence(
             if (input.threads.length === 0) {
               return [];
             }
-            const scopes = input.threads.map((thread) => withBranchSessions(db, thread, thread.threadId));
+            const scopes = input.threads.map((thread) => withBranchSessions(db, input.dbPath, thread, thread.threadId));
             const page = readSessionEvidencePage(db, scopes);
             return scopes.map((thread) => ({
               threadId: thread.threadId,
@@ -819,7 +829,7 @@ export function queryWorkThreadSessionEvidence(
           const scope =
             threadId === undefined
               ? { ...input, branchLinks: [], branchTruncated: false }
-              : withBranchSessions(db, input, threadId);
+              : withBranchSessions(db, input.dbPath, input, threadId);
           return withBranchEvidence(readThreadSessionEvidence(readSessionEvidencePage(db, [scope]), scope), scope);
         }),
       catch: (cause) => usageStoreReadError('queryWorkThreadSessionEvidence', input.dbPath, cause),

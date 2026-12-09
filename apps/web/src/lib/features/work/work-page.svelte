@@ -345,13 +345,12 @@
   </section>
 {/snippet}
 
-<svelte:head><title>Work · ai-usage</title></svelte:head>
 <div class={shell}>
   <main class={pageClass} data-route-shell="work" data-work-hydrated={hydrated}>
     <WorkspaceHeader
       description="What the sessions declared, what was observed since, and where a decision is yours."
       eyebrow="Resume"
-      heading="Work"
+      heading="Session intake"
     >
       {#snippet meta()}
         {#if dataset}

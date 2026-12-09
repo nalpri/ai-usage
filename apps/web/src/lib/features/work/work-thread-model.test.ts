@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { parseCanonicalInstant } from '@ai-usage/report-core/canonical-instant';
+import { decodeOwned } from '@ai-usage/report-core/schema-boundary';
 import type { CheckoutStatusObservation, PullRequestObservation } from '@ai-usage/report-core/work-attention';
 import type { WorkThreadEvent, WorkThreadLink } from '@ai-usage/report-core/work-thread';
 import {
@@ -21,7 +22,7 @@ import {
   type WorkThreadSourceStatus,
 } from '@ai-usage/report-core/work-thread-view';
 import { workThreadsListInputSchema } from '@ai-usage/web-contract/work-threads';
-import { safeParse } from 'valibot';
+import { isSuccess } from 'effect/Result';
 import {
   createSyntheticWorkThreadStore,
   WORK_THREADS_FIXTURE_IDS,
@@ -252,7 +253,7 @@ describe('task presentation model', () => {
     expect(cursors).toHaveLength(3);
     for (const cursor of [bounded.cursor, ...cursors]) {
       const input = { ...bounded, cursor };
-      expect(safeParse(workThreadsListInputSchema, input).issues).toBeUndefined();
+      expect(isSuccess(decodeOwned(workThreadsListInputSchema)(input))).toBe(true);
     }
     // A cut cursor names no page the server issued; the server answers that as its own typed failure.
     expect(bounded.project?.startsWith('ppp')).toBe(true);

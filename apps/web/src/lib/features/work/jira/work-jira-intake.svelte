@@ -112,7 +112,9 @@
         <li class="wt-intake-item">
           <div class="wt-intake-issue">
             {#if url}
-              <a class="wt-link" href={url} rel="noopener noreferrer" target="_blank">{label} ↗</a>
+              <a class="wt-link" href={url} rel="noopener noreferrer" target="_blank"
+                >{label} <span aria-hidden="true">↗</span><span class="wt-sr">(opens in a new tab)</span></a
+              >
             {:else}
               <span>{label}</span>
             {/if}

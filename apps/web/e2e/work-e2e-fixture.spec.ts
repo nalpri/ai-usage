@@ -34,7 +34,8 @@ const ROOTS_SHOWN = DESKTOP_ROOTS_SHOWN + CODEX_ROOTS;
 const HIDDEN_ROOTS = 1;
 const MINIMUM_ROOTS = 20;
 /**
- * Four current blocks and eight older declarations to reconsider: a dated message, two later
+ * Three current blocks, the review-ready root kept by a Jira reply (it asks nothing, so its
+ * request reads `none`), and eight older declarations to reconsider: a dated message, two later
  * pull requests, two linked continuations, and three dormant requests. None establishes an answer.
  * The orphan child's `review_ready` declaration names no action: a report, not a request (plan 137
  * decision 1 (a), ADR 0082). The review-ready root stays for the Jira reply that arrived after it.
@@ -133,7 +134,7 @@ test('reads the seeded registry through work.attention and renders its roots, fa
   expect(output.coverage.window).toEqual({ excludedRoots: HIDDEN_ROOTS, sinceDays: 30 });
 
   const main = page.getByRole('main');
-  await expect(main.getByRole('heading', { level: 1, name: 'Work', exact: true })).toBeVisible();
+  await expect(main.getByRole('heading', { level: 1, name: 'Session intake', exact: true })).toBeVisible();
   await expect(main.getByText('Declared outcomes are unavailable')).toHaveCount(0);
   const coverage = main.locator('[data-work-coverage]');
   await expect(coverage).toContainText('Claude Desktop registry · declared waits: collected');
@@ -145,6 +146,15 @@ test('reads the seeded registry through work.attention and renders its roots, fa
   await expect(coverage.locator('[data-work-window]')).toContainText(
     `${HIDDEN_ROOTS} older root without pending declarations hidden (30-day window)`,
   );
+  // A failed or partial read stays on the line; a source that read normally folds behind the summary.
+  await expect(coverage.locator('[data-work-jira-coverage]')).toBeVisible();
+  await expect(coverage.locator('[data-work-harness-coverage="claude-desktop"]')).toBeVisible();
+  const folded = coverage.locator('[data-work-coverage-details]');
+  await expect(folded.locator('[data-work-checkout-coverage]')).toBeHidden();
+  await folded.locator('summary').click();
+  await expect(folded.locator('[data-work-checkout-coverage]')).toBeVisible();
+  await expect(folded.locator('[data-work-window]')).toBeVisible();
+  expect((await new AxeBuilder({ page }).include('[data-work-coverage]').analyze()).violations).toEqual([]);
   // The e2e composition is the served read model, not the demo's synthetic dataset.
   await expect(coverage).not.toContainText('Synthetic dataset');
   await expect(main.getByRole('status').filter({ hasText: `${ROOTS_SHOWN} roots shown` })).toBeVisible();
@@ -294,6 +304,12 @@ test('names the pull requests and Jira issues that may answer, wait on or contra
   await expect(reviewReady).toContainText(JIRA_REPLY_INTERPRETATION);
   await expect(reviewReady).toContainText(
     'Jira XYZ-2090 In Progress, 2 comments, 1 new reply since the latest activity on this key',
+  );
+  // Its review_ready declaration names no action: the session asks nothing, the reply is the next step.
+  await expect(reviewReady.locator('[data-work-request]')).toHaveAttribute('data-work-request', 'none');
+  await expect(reviewReady.locator('#work-detail-request')).toHaveText('Request · Nothing asked');
+  await expect(reviewReady.locator('[data-work-next]')).toHaveText(
+    'Next: Read the new Jira reply, then resume the session.',
   );
 
   // The open pull request awaiting review, with GitHub's own state beside the declaration.
@@ -517,10 +533,12 @@ test('a search covers the ranking and says what it did not search; earlier quest
   await expect(status).toContainText(`1 of ${ROOTS_SHOWN} roots match,`);
   await expect(rowNamed(page, REPLACED_TITLE)).toHaveCount(1);
 
-  // Keyboard: from the last current block, ArrowDown continues into the roots to reconsider.
+  // Keyboard: from the last row before them, ArrowDown continues into the roots to reconsider. That
+  // row is the review-ready root a Jira reply keeps: it asks nothing, so it is no current block.
   await page.getByRole('searchbox').fill('');
   await expect(status).toContainText(`${ROOTS_SHOWN} roots shown`);
-  const current = main.locator('[data-work-section="human-request"] [data-work-standing="current"]');
+  const current = main.locator('[data-work-section="human-request"] ul').first().locator('[data-work-root]');
+  await expect(current.last()).toHaveAttribute('data-work-root', REVIEW_READY_ROOT_ID);
   await current.last().focus();
   await page.keyboard.press('ArrowDown');
   await expect(main.locator('[data-work-reconsider] [data-work-root]').first()).toBeFocused();

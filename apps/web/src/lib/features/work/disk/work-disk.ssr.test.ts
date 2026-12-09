@@ -12,7 +12,7 @@ import type {
   WorkThreadSourceStatus,
 } from '@ai-usage/report-core/work-thread-view';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
-import type { Component } from 'svelte';
+import { type Component, createRawSnippet } from 'svelte';
 import { createServer } from 'vite';
 
 const GROUP_HEADING_PATTERN = /<h2 id="wd-group-[a-z-]+">(.*?)<\/h2>/g;
@@ -24,7 +24,11 @@ const server = await createServer({
   configFile: false,
   optimizeDeps: { exclude: ['svelte'], noDiscovery: true },
   plugins: [svelte()],
-  resolve: { conditions: ['svelte'], dedupe: ['svelte'] },
+  resolve: {
+    alias: { '$app/env': fileURLToPath(new URL('../../sync/sync-ssr-environment.fixture.ts', import.meta.url)) },
+    conditions: ['svelte'],
+    dedupe: ['svelte'],
+  },
   root: fileURLToPath(new URL('../../../../../../../', import.meta.url)),
   server: { hmr: false, middlewareMode: true, watch: null, ws: false },
   ssr: { noExternal: true },
@@ -36,6 +40,17 @@ if (!(typeof module === 'object' && module !== null && 'default' in module && ty
   throw new Error('Missing work-disk-table component');
 }
 const Table = module.default as Component;
+const loadComponent = async (path: string): Promise<Component> => {
+  const loaded: unknown = await server.ssrLoadModule(path);
+  if (!(typeof loaded === 'object' && loaded !== null && 'default' in loaded && typeof loaded.default === 'function')) {
+    throw new Error(`Missing ${path}`);
+  }
+  return loaded.default as Component;
+};
+const [View, WithQueryClient] = await Promise.all([
+  loadComponent('/apps/web/src/lib/features/work/disk/work-disk-view.svelte'),
+  loadComponent('/apps/web/src/lib/features/work/threads/work-query-client.fixture.svelte'),
+]);
 const renderer: unknown = await server.ssrLoadModule('svelte/server');
 if (
   !(typeof renderer === 'object' && renderer !== null && 'render' in renderer && typeof renderer.render === 'function')
@@ -521,5 +536,23 @@ describe('work disk lens SSR presentation', () => {
     const row = rowOf(body, ROOT);
     expect(row).toContain('<span>PR #12</span>');
     expect(row).not.toContain('javascript:');
+  });
+});
+
+describe('work disk view head', () => {
+  test('the eyebrow names the destination by the rail name and the lens', () => {
+    const view = render(WithQueryClient, {
+      props: {
+        view: View,
+        props: {
+          href: (threadId: string) => `/work?task=${threadId}`,
+          switcher: createRawSnippet(() => ({ render: () => '<span>Views</span>' })),
+          threads: { list: () => Promise.reject(new Error('SSR must not read tasks')) },
+          timeZone: 'UTC',
+        },
+      },
+    }).body;
+    expect(view).toContain('<p class="wt-eyebrow">Work · Disk</p>');
+    expect(view).not.toContain('My work');
   });
 });

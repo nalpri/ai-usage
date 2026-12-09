@@ -1124,41 +1124,91 @@ Branch `plan-137-b-work-rows-assembled-at-one-seam`, from `aae2afbb`.
   page's `$effect.pre` step that drops the server's failure (the server reads in-process, so a spec
   cannot refuse that read) and a Retry over the previous revision's list (unit-tested only).
 
-### Packet F execution note (2026-12-07)
+### Packet E later items execution note (2026-12-07)
 
-- **Decision 2 (a).** `deriveWorkThreadSituation` suggests `ready-to-close` for an analysis or review
-  task with no remainder only when the task has read evidence: a linked or delegated session, or a
-  linked source whose marker was read (`latest.outcome === 'observed'` or a `latestSuccessful`).
-  Without evidence it reads `undecided` / `next-step` / `copy-context` ("Choose the next step").
-  ADR 0092 point 5 is amended (dated "Amended 2026-12-07" line), no new ADR. The test at `:739`
-  keeps `ready-to-close`: its checkout's earlier successful read is evidence (now said in a comment).
-  The former "can finish with no technical artifacts" case is replaced by four: the zero-link task, a
-  linked or delegated session, a source read that succeeded, and a linked source never read.
-- **Moved functions.** `sessionSourceRemainder`, `threadBand` (now `deriveWorkThreadBand`),
-  `sourceWaitStart` and `threadWaitSince` (now `deriveWorkThreadWaitSince`) live in
-  `packages/report-core/src/work-thread-situation.ts` (465 → 726 lines, so no sibling module), with
-  `readWorkThread(row, sources, now): WorkThreadReading` and the exported runtime vocabularies the
-  contract reads (remainder sources and kinds, hints, actions, reasons, bands, wait bases). The
-  assembled row type is `WorkThreadAssembledRow`; `WorkThreadRow` extends it with `reading`. The web
-  model keeps the words: the moved functions, `rowSources` and the timeline's `sourcesOf` are
-  deleted; `threadSituationCopy` words `row.reading.situation`.
-- **Page function.** `assembleWorkThreadPage(runStates, scope, machineId, generatedAt)` in
-  `work-thread-assembly.ts` is the one list path, used by `readWorkThreadList` and the E2E fixture's
-  `readList`: (1) the rows are assembled without a reading, (2) the page's sources are computed from
-  them, (3) each row is served with `readWorkThread(row, sources, generatedAt)`. A test pins that the
-  sources are equal with and without step 3. The detail computes its sources after the
-  omitted-detached-source adjustment, then serves its row from those sources.
-- **Per-page reading rule.** A row is read with its own page's sources and `generatedAt`; the
-  timeline's merged pages keep each row's reading as served (the earlier worst-of-all-pages
-  `rowSources` merge is gone, its unit assertion is replaced by "each task keeps the reading of the
-  page it was read from").
-- **Contract.** `reading` is a strict valibot object; each remainder kind has its own strict shape;
-  remainders are bounded by `maxNativeRequests + (5 + 9 + 3 + 1) × maxLinksPerThread + 4` = 1,220
-  (derivation in the schema comment).
-- **E2E.** `work-pilot.spec.ts`, `work-threads.spec.ts`, `work-lenses.spec.ts`, the pagination suite,
-  `test:e2e-demo` and the production Work spec pass with no assertion changed.
-- **Bundle.** `bun run test:web-bundle` passes. Against base `a4dc942d`
-  (`apps/web/bundle/closure-delta.ts`), the report first load changes by -2 B gzip (344,231 to
-  344,229 B; brotli +9 B; raw 0). All client JavaScript together shrinks by 7,149 B raw and 1,417 B
-  gzip (2,152,337 to 2,145,188 B raw): the band, wait-start and sessions-source logic left the Work
-  chunks.
+- The request standing of a Work root now names the session's own request alone: `workRootStanding`
+  reads `current` or `reconsider` only when the request predicate (ADR 0082) finds a declared request
+  and `attention` is `human-request`. A root kept in "Needs you" only by a Jira reply (no declaration,
+  or a `review_ready` declaration without an action) is headed "Request · Nothing asked" instead of
+  "Request · Current block". A root of a harness that declares no turn status kept by a Jira reply
+  stays `not-declared`: only Claude Desktop declares turns (ADR 0059), so "Nothing asked" would claim
+  a certainty. The Codex branch and the closing interpretations keep their order.
+- `workRootNextAction`: a root whose `attention` is `human-request` without a current request or one
+  to reconsider names the Jira reply ("Read the new Jira reply, then resume the session."). An
+  archived, answered or handled request that a Jira reply brings back now says so, instead of no next
+  action or "Nothing asked of you". The served `attention` and interpretations are unchanged; the
+  read relies on `attention`, not on finding `jira-reply-arrived` in the cut interpretation list.
+- Tests: a table in `work-attention-model.test.ts` (standing, heading label and next action per
+  case), two server-rendered cases in `work-attention.ssr.test.ts` (the report kept by a Jira reply
+  and an archived request kept by one), and one detail row in `e2e/work-e2e-fixture.spec.ts` on the
+  review-ready root kept by a Jira reply. The keyboard row of the same spec started from the last
+  `data-work-standing="current"` row, which was that root; it now starts from the last row above the
+  roots to reconsider, by position, and names it. The synthetic demo dataset has no root kept by a Jira reply
+  alone (its Jira root names an action), so it shows no visible change.
+
+### Packet C execution note (2026-12-07)
+
+Steps 0 and 1 only, on main after #159 (plan 150 steps 2 to 5), so every number below includes
+the per-session volume and campaign columns #159 added to the evidence read each list page runs.
+
+- Measurement (step 0): `packages/report-data/src/work-thread-read.test.ts`, "measures an open-tab
+  first page and a full timeline refresh over 300 open and 1500 done tasks": the 20,000 served
+  sessions of the search measurement, 300 open and 1,500 done tasks with 5 links each (one session,
+  four pull requests). (a) is the median of 5 open-tab first pages (`queryWorkThreadList`, limit
+  100). (b) is a full timeline refresh: the loop of `readWorkTimeline`
+  (`apps/web/.../work-timeline-load.ts`) reproduced over `queryWorkThreadList`, because report-data
+  cannot import the web module: per tab, open then done, follow `nextCursor` for at most 10 pages
+  of 100 rows, which is 3 open and 10 done pages, 13 list reads. Printed, never asserted. The test
+  alone takes 11.4 s of wall time on this machine (more than 10 s); it is reported here and the
+  data the plan names is kept.
+- Before step 1, in a gate slot, load average 8.93 at start and 8.61 at end:
+  (a) median 234.3 ms, samples 245.6, 220.7, 237.6, 204.1, 234.3;
+  (b) median 2,673.7 ms, samples 2,720.9, 2,671.3, 2,673.7.
+- After step 1, in a gate slot, load average 10.52 at start and 15.85 at end:
+  (a) median 262.5 ms, samples 287.2, 269.7, 257.7, 262.5, 236.8;
+  (b) median 3,707.8 ms, samples 3,707.8, 5,088.6, 3,598.3.
+- The machine was shared by about fifteen executors and its load rose during the session, so the
+  two single runs above do not compare. Interleaved runs (before, after, six rounds, one gate
+  slot, load average 14 to 22) give (b) medians before 3,429.3, 4,490.0, 4,818.4, 4,440.3,
+  4,029.6, 3,384.3 ms and after 3,968.8, 4,964.9, 4,178.9, 4,307.7, 3,392.8, 2,655.4 ms. A probe
+  that timed only the page query (`queryWorkThreadsPage`, not committed) gave, for the 13 pages,
+  before 2,115.3, 1,544.0, 1,222.8 ms and after 2,009.0, 1,610.5, 1,231.6 ms, and for the open
+  first page before 149.0, 129.0, 93.2 ms and after 130.8, 107.7, 94.1 ms. Step 1 has no
+  measurable effect on this store: the difference is inside this machine's noise.
+- Why: about 65 ms (62 to 78 ms over 5 runs) of each page query is the served-session part of
+  `source_activity`, the aggregate over all 20,000 served rows, which every page recomputes and
+  which the push-down does not touch; the rest of each list read (roughly 150 to 250 ms of the
+  200 to 350 ms) is outside the page query (session evidence, counts, projects, combine
+  suggestions, Jira intake).
+- Step 1: `pageFilter` returns two parts. Tab, not-combined member and search filter inside the
+  `activity` CTE (`FROM work_threads t WHERE …`); project (`effective_project`) and cursor
+  (`activity_at`) filter its rows. The CTE's search parameters come before the project and cursor
+  parameters, in the order of their placeholders. `sourceActivitySql`, `threadActivitySql`,
+  `threadProjectSql`, the input validation, the cursor format and `cursorScope` are unchanged. The
+  decision 3 (a) comment is a TypeScript comment above `workThreadSchemaSql`, outside the DDL
+  string (the stored schema text feeds the schema digest, ADR 0094). It says what the code does:
+  `last_activity_at` is the latest write of the task row through `saveThread` (creation, an
+  operator command, or a seed, wait or branch update), not only an operator command, and no read
+  uses it.
+- Characterization: `packages/usage-store/src/work-thread-store.test.ts`, "Work list page scope
+  before derived activity (characterization)": open, waiting and done tasks, a combination whose
+  member carries a pull request (the kept task derives its project and activity from it, the
+  member is hidden even though its title matches), a search that reaches a kept task only through
+  the link of its combined member, a separated combination whose former member lists on its own,
+  stored and derived project labels, search matches in a title, a link key, a served session title
+  and a Desktop session title, and five tasks tied on one instant. Seven scopes ("open tab";
+  "done tab"; "project"; "search"; "project and search"; "done tab and search"; "done tab,
+  project and search"), each followed through every page of 2 rows by cursor, assert the exact
+  ids per page and every decoded `nextCursor`. Written and passing on `c6e3590b` before the
+  change, passing after it. A mutant that binds the derived parameters before the scope
+  parameters (project, then cursor, then search) fails three of the seven cases ("search";
+  "project and search"; "done tab, project and search"); one that binds them in the old order
+  (project, then search, then cursor) fails two ("project and search"; "done tab, project and
+  search").
+- Verdict on steps 2 and 3: (b) is far above 300 ms before and after step 1, so by the rule of this
+  packet they would be worth doing; they were not done here (they change
+  `web-contract/work-threads.ts`, report-core `work-thread-view.ts` and the synthetic fixture,
+  owned by another item this round). The (b) numbers are well outside the 240 to 360 ms band, so
+  the verdict does not depend on this machine's noise. The measurement also shows that the
+  per-page recomputation of the served-session activity aggregate is a cost of the same order as
+  the overview reads steps 2 and 3 would skip.

@@ -22,7 +22,6 @@
   import {
     panelOpenedFromReport,
     type SessionRoute,
-    sameSessionRoute,
     sessionListUrl,
     sessionPanelHistoryState,
     sessionRouteFor,
@@ -73,13 +72,17 @@
   const shellNavigation = useShellNavigationOwner();
   // SvelteKit 3 types `page.url` as read-only; the shared URL helpers take a URL.
   const pageUrl = $derived(new URL(page.url.href));
+  // Every request the report sends, and every address it renders, is built on where the page is
+  // heading (the shell owns that one heading, its side navigation follows it too): a request made
+  // while another is on its way keeps that one's change. The current address while the page leaves.
+  const baseUrl = $derived(shellNavigation.headingUrl() ?? pageUrl);
   const gotoReport = createReportNavigation({
     currentState: () => page.state,
     currentUrl: () => pageUrl,
     goto: shellNavigation.goto,
   });
   let navigationFailure = $state<string | null>(null);
-  let browserNavigate: SearchNavigationIntent<DashboardSearch> = () => undefined;
+  let browserNavigate: SearchNavigationIntent<DashboardSearch> = () => false;
   const navigate: SearchNavigationIntent<DashboardSearch> = (update, options) => browserNavigate(update, options);
   const search = $derived(parseDashboardSearchUrl(pageUrl, dashboardSearchCodec));
   // The detail panel's identity is the pathname: `/sessions/<rowId>` or `/campaigns/<key>` over the
@@ -171,26 +174,32 @@
         window.history.back();
         return;
       }
-      gotoReport(sessionListUrl(pageUrl), { reset: false }).catch(reportNavigationFailure);
+      const heading = shellNavigation.headingUrl();
+      const listUrl = heading === null ? null : sessionListUrl(heading);
+      if (heading !== null && listUrl !== null && listUrl.href !== heading.href) {
+        gotoReport(listUrl, { reset: false }).catch(reportNavigationFailure);
+      }
       return;
     }
     if (detailRoute === null) {
       const active = document.activeElement;
       panelTrigger = active === document.body ? null : active;
     }
-    if (sameSessionRoute(route, detailRoute)) {
+    const heading = shellNavigation.headingUrl();
+    const routeUrl = heading === null ? null : sessionRouteUrl(heading, route);
+    if (routeUrl === null || routeUrl.href === heading?.href) {
       return;
     }
     const replacing = detailRoute !== null;
-    gotoReport(sessionRouteUrl(pageUrl, route), {
+    gotoReport(routeUrl, {
       replace: replacing,
       reset: false,
       state: replacing && !panelOpenedFromReport(page.state) ? page.state : sessionPanelHistoryState(page.state),
     }).catch(reportNavigationFailure);
   };
   const modelsHref = $derived.by((): string => {
-    const modelsSearch: DashboardSearch = { ...search, tab: 'models' };
-    const url = dashboardUrlFor(pageUrl, modelsSearch, dashboardSearchCodec);
+    const modelsSearch: DashboardSearch = { ...parseDashboardSearchUrl(baseUrl, dashboardSearchCodec), tab: 'models' };
+    const url = dashboardUrlFor(baseUrl, modelsSearch, dashboardSearchCodec);
     return `${url.pathname}${url.search}${url.hash}`;
   });
   const browserRpc = useOptionalWebQueryRpcContext()?.rpc;
@@ -220,6 +229,7 @@
     const port = createSvelteNavigationPort({
       getCurrentUrl: () => pageUrl,
       goto: gotoReport,
+      headingUrl: shellNavigation.headingUrl,
       history: window.history,
       onFailure: ({ cause }) => {
         navigationFailure = cause instanceof Error ? cause.message : 'Report navigation failed.';
