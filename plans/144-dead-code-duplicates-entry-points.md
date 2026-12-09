@@ -1505,3 +1505,27 @@ Corrections against the tree at `7f0918ea`:
   'scratch-harness']` made `tsc --noEmit -p packages/report-core` fail with
   TS2741 at `EXECUTOR_HARNESS_PROFILES` (`work-executors.ts:234`) and TS2322
   in `work-routing.ts`; reverted, `git diff` empty.
+
+### Packet G, review fixes (2026-12-09)
+
+- A seventeenth mapping, missed above because its `?` sits on the next line:
+  the logged-out sign-in hint in `work-routing.ts` `assessAvailability`. The
+  table gains `loginCommand` (`auth login`, `login`) and the hint reads
+  `` `Sign in the ${executorHarnessLabel(h)} CLI (${command} ${loginCommand})` ``;
+  both hints stay byte-identical (`work-routing.test.ts`, "a signed-out or
+  absent CLI").
+- `evaluateCandidate` decided "supported" with a hand-written
+  `'claude-code'`/`'codex'` pair; it now reads `isExecutorHarness`, like the
+  quota guard beside it.
+- A multi-line search, `rg -nU "=== 'claude-code'\s*\?|=== 'codex'\s*\?"
+  packages apps -g '!*.test.ts' -g '!**/e2e/**'`, now finds only capability
+  checks and non-executor code: the decision-12 sites above, plus two
+  per-harness execution descriptions left as capability text
+  (`work-routing-model.ts` `execution`: the Codex credit-policy recheck;
+  `work-routing.svelte` launch note: Codex app-server sandbox versus Claude
+  Code plan mode), the e2e fixture, `report-data` session-family code and
+  `local-machine` model fallbacks.
+- Still left outside the write scope of G: `ReviewCandidate.harness` in
+  `work-routing.ts` is typed with the literal pair `'claude-code' | 'codex'`
+  rather than `ExecutorHarness`, next to the `:761` and `:868` family-to-harness
+  ternaries named above.
