@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { LogEnvironmentError } from './log-environment';
+import { valueTracesInRefusal } from './log-refusal.test-helper';
 import { resolveWideEventLogDirectory } from './resolve-log-dir';
 
 const withWorkspace = async (run: (root: string) => Promise<void>): Promise<void> => {
@@ -35,7 +36,8 @@ describe('wide-event log directory', () => {
   test('refuses a relative or empty AI_USAGE_LOG_DIR with a typed error naming the variable, never the value', async () => {
     await withWorkspace(async (root) => {
       const texts: string[] = [];
-      for (const value of ['relative/logs', 'logs', './logs', '', 'sentinel-7f3a']) {
+      const sentinel = 'sentinel-7f3a';
+      for (const value of ['relative/logs', 'logs', './logs', '', sentinel]) {
         const refused = await resolveWideEventLogDirectory({ AI_USAGE_LOG_DIR: value }, root).then(
           () => undefined,
           (failure: unknown) => failure,
@@ -45,6 +47,9 @@ describe('wide-event log directory', () => {
         expect(error.variable).toBe('AI_USAGE_LOG_DIR');
         expect(error.message).toBe('AI_USAGE_LOG_DIR must be unset or an absolute path.');
         expect(error.issues.length).toBeGreaterThan(0);
+        if (value === sentinel) {
+          expect(valueTracesInRefusal(error, sentinel)).toEqual([]);
+        }
         texts.push(JSON.stringify({ issues: error.issues, message: error.message }));
       }
       // The refusal is the same whatever the value, so it cannot carry it.

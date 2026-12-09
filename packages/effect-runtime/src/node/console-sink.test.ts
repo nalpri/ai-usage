@@ -10,6 +10,9 @@ import {
   stripWideEventAnsi,
 } from './console-sink';
 import { LogEnvironmentError } from './log-environment';
+import { valueTracesInRefusal } from './log-refusal.test-helper';
+
+const SENTINEL = 'sentinel-7f3a';
 
 const refusal = (read: () => unknown): LogEnvironmentError => {
   try {
@@ -269,8 +272,11 @@ describe('console wide-event sink', () => {
   });
 
   test('refuses a LOG_LEVEL outside its vocabulary with a typed error naming the variable, never the value', () => {
-    const texts = ['verbose', 'INFO', ' debug', '', 'sentinel-7f3a'].map((value) => {
+    const texts = ['verbose', 'INFO', ' debug', '', SENTINEL].map((value) => {
       const error = refusal(() => selectConsoleLogLevel({ LOG_LEVEL: value }));
+      if (value === SENTINEL) {
+        expect(valueTracesInRefusal(error, SENTINEL)).toEqual([]);
+      }
       expect(error.variable).toBe('LOG_LEVEL');
       expect(error.message).toBe('LOG_LEVEL must be unset or one of debug, info, warn, error.');
       expect(error.issues.length).toBeGreaterThan(0);
@@ -290,8 +296,11 @@ describe('console wide-event sink', () => {
   });
 
   test('refuses a LOG_FORMAT outside its vocabulary with a typed error naming the variable, never the value', () => {
-    const texts = ['JSON', 'text', ' json', '', 'sentinel-7f3a'].map((value) => {
+    const texts = ['JSON', 'text', ' json', '', SENTINEL].map((value) => {
       const error = refusal(() => selectConsoleLogFormat({ LOG_FORMAT: value }, { isTTY: true }));
+      if (value === SENTINEL) {
+        expect(valueTracesInRefusal(error, SENTINEL)).toEqual([]);
+      }
       expect(error.variable).toBe('LOG_FORMAT');
       expect(error.message).toBe('LOG_FORMAT must be unset or one of json, pretty.');
       expect(error.issues.length).toBeGreaterThan(0);
