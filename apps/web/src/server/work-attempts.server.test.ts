@@ -919,7 +919,18 @@ describe('Work attempts server', () => {
         const pending = run(trustedRequest(operation, controller.signal), (command, options) =>
           executeUsageEngineCommandToCompletion(adapter.client, command, options),
         );
-        await admitted;
+        // A call that settles before the engine admits its command fails here with its own outcome,
+        // and one that never reaches the engine fails at the bound instead of hanging.
+        const admission = await settledWithin(
+          Promise.race([
+            admitted,
+            pending.then(() => {
+              throw new Error(`The ${operation} call resolved before the engine admitted its command.`);
+            }),
+          ]),
+          CANCELLATION_BOUND_MS,
+        );
+        expect(admission).toEqual({ kind: 'resolved' });
         controller.abort();
         const outcome = await settledWithin(pending, CANCELLATION_BOUND_MS);
         expect(outcome.kind).toBe('rejected');
