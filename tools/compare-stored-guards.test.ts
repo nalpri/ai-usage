@@ -6,17 +6,25 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { DelegationQualification } from '@ai-usage/report-core/delegation-contracts';
 import { actualCost, normalizeUsageRow } from '@ai-usage/report-core/usage-row';
+import { REVIEW_ATTEMPT_BOUNDS } from '@ai-usage/report-core/work-attempts';
+import { querySkillObservations } from '@ai-usage/usage-store/reader';
 import {
   importLocalRows,
   type NewDelegationJob,
   recordDelegationEvaluation,
   requestDelegationJob,
+  requestReviewAttempt,
   transitionDelegationJob,
   usageStorePath,
 } from '@ai-usage/usage-store/testing';
-import { recordDelegationQualification } from '@ai-usage/usage-store/writer';
+import {
+  importCodexWorkObservations,
+  importSessionLaunchEvidence,
+  importSkillObservations,
+  recordDelegationQualification,
+} from '@ai-usage/usage-store/writer';
 import { Effect } from 'effect';
-import { compareStoredGuards, writeParsedJson } from './compare-stored-guards';
+import { compareStoredGuards, countSkillObservations, writeParsedJson } from './compare-stored-guards';
 
 const machine = { id: 'synthetic-machine', label: 'Synthetic machine' };
 const homes: string[] = [];
@@ -552,5 +560,354 @@ describe('compare-stored-guards', () => {
     expect(result.exitCode).toBe(1);
     expect(result.stdout.toString()).toBe('');
     expect(result.stderr.toString()).toContain('Usage: bun tools/compare-stored-guards.ts --db');
+  });
+});
+
+describe('compare-stored-guards: review attempts', () => {
+  const REQUESTED = '2026-10-22T10:00:00.000Z';
+
+  const refusedAttempt = (attemptId: string, sourceSessionId: string) => ({
+    attemptId,
+    candidateId: 'synthetic-candidate',
+    declaration: null,
+    executorHarness: 'claude-code' as const,
+    failureReason: 'Synthetic refusal',
+    idempotencyKey: 'k'.repeat(64),
+    machineId: machine.id,
+    requestedAt: REQUESTED,
+    state: 'refused' as const,
+    target: {
+      checkoutOrigin: null,
+      checkoutPath: null,
+      desktopSessionId: null,
+      harness: 'claude',
+      projectLabel: 'Synthetic project',
+      sessionTitle: 'Synthetic title',
+      sourceSessionId,
+    },
+  });
+
+  /** A disposable store holding the given refused attempts, then `tamper` rewrites columns past the table's checks. */
+  const attemptStore = async (
+    attempts: readonly (readonly [attemptId: string, sourceSessionId: string])[],
+    tamper: (db: Database) => void,
+  ): Promise<string> => {
+    const dbPath = await syntheticStore(() => undefined);
+    for (const [attemptId, sourceSessionId] of attempts) {
+      await Effect.runPromise(requestReviewAttempt({ attempt: refusedAttempt(attemptId, sourceSessionId), dbPath }));
+    }
+    const db = new Database(dbPath);
+    try {
+      db.run('PRAGMA ignore_check_constraints = ON');
+      tamper(db);
+    } finally {
+      db.close();
+    }
+    return dbPath;
+  };
+
+  test('reads every stored attempt through the store, counting skipped, listed, failed and truncated reads', async () => {
+    const crowded = Array.from(
+      { length: REVIEW_ATTEMPT_BOUNDS.maxListLimit + 1 },
+      (_, index) => [`attempt-crowded-${index}`, 'session-crowded'] as const,
+    );
+    const dbPath = await attemptStore(
+      [
+        ['attempt-kept', 'session-kept'],
+        ['attempt-wrong-shape', 'session-wrong-shape'],
+        ['attempt-wrong-state', 'session-wrong-state'],
+        ['attempt-corrupt', 'session-corrupt'],
+        ...crowded,
+      ],
+      (db) => {
+        db.run(`UPDATE review_attempts SET scope_json = '{"x":1}' WHERE attempt_id = 'attempt-wrong-shape'`);
+        db.run(`UPDATE review_attempts SET state = 'unknown' WHERE attempt_id = 'attempt-wrong-state'`);
+        db.run(`UPDATE review_attempts SET scope_json = '{' WHERE attempt_id = 'attempt-corrupt'`);
+      },
+    );
+
+    const { reviewAttempts } = await compareStoredGuards(dbPath);
+
+    expect(reviewAttempts).toEqual({
+      attempts: 1 + REVIEW_ATTEMPT_BOUNDS.maxListLimit,
+      attemptsSha256: expect.any(String),
+      partitions: 5,
+      readFailures: { 'UsageStoreError, corrupt': 1 },
+      rows: 4 + crowded.length,
+      rowsInFailedReads: 1,
+      rowsNotReached: 1,
+      skipped: 2,
+      truncatedReads: 1,
+      unreadable: 1,
+      unreadableSha256: sha256(
+        JSON.stringify([
+          {
+            attemptId: 'attempt-wrong-shape',
+            endedAt: null,
+            executorHarness: 'claude-code',
+            launchSessionId: null,
+            releasedAt: null,
+            state: 'refused',
+          },
+        ]),
+      ),
+    });
+    const printed = JSON.stringify(reviewAttempts);
+    for (const secret of ['attempt-', 'session-', 'Synthetic', machine.id, path.dirname(dbPath)]) {
+      expect(printed).not.toContain(secret);
+    }
+  });
+
+  test('answers the same digests for the same store, and zero counts for a store without attempts', async () => {
+    const dbPath = await attemptStore([['attempt-kept', 'session-kept']], () => undefined);
+    const first = (await compareStoredGuards(dbPath)).reviewAttempts;
+    expect((await compareStoredGuards(dbPath)).reviewAttempts).toEqual(first);
+    expect(first).toMatchObject({ attempts: 1, partitions: 1, rows: 1, skipped: 0, unreadable: 0 });
+
+    const empty = await attemptStore([], () => undefined);
+    expect((await compareStoredGuards(empty)).reviewAttempts).toEqual({
+      attempts: 0,
+      attemptsSha256: sha256('[]'),
+      partitions: 0,
+      readFailures: {},
+      rows: 0,
+      rowsInFailedReads: 0,
+      rowsNotReached: 0,
+      skipped: 0,
+      truncatedReads: 0,
+      unreadable: 0,
+      unreadableSha256: sha256('[]'),
+    });
+  });
+});
+
+describe('compare-stored-guards, collection facts', () => {
+  const codexObservation = (sourceSessionId: string) => ({
+    format: 'codex-work-v1',
+    sourceSessionId,
+    originator: null,
+    source: null,
+    threadSource: null,
+    forkedFromId: null,
+    lastEventAt: '2026-10-22T10:05:00.000Z',
+    latestUserMessageAt: null,
+    requests: [],
+    omittedRequests: 0,
+    rejectedRecords: 0,
+  });
+  const skillObservation = (observationKey: string, tier: 'declared' | 'exposed') => ({
+    argsPresent: null,
+    harnessKey: 'claude',
+    observationKey,
+    observedAt: '2026-10-22T10:05:00.000Z',
+    projectPath: null,
+    resolvedPath: null,
+    sessionId: 'session-1',
+    skillName: 'review',
+    success: null,
+    tier,
+  });
+  const launchEdge = (launchKey: string) => ({
+    childSourceSessionId: null,
+    evidence: 'claude-tool-call' as const,
+    kind: 'spawn' as const,
+    launchKey,
+    occurredAt: '2026-10-22T10:05:00.000Z',
+    parentSourceSessionId: 'parent-1',
+  });
+
+  /** A store with three facts of each family; `tamper` then rewrites some of them as a damaged store would hold them. */
+  const collectionFactStore = async (tamper: (db: Database) => void): Promise<string> => {
+    const dbPath = await syntheticStore(() => undefined);
+    const observedAt = '2026-10-22T11:00:00.000Z';
+    await Effect.runPromise(
+      importCodexWorkObservations({
+        dbPath,
+        machineId: machine.id,
+        observedAt,
+        observations: ['codex-a', 'codex-b', 'codex-c'].map(codexObservation),
+      }),
+    );
+    await Effect.runPromise(
+      importSkillObservations({
+        dbPath,
+        machineId: machine.id,
+        observations: [
+          skillObservation('skill-a', 'declared'),
+          skillObservation('skill-b', 'declared'),
+          skillObservation('skill-c', 'exposed'),
+        ],
+      }),
+    );
+    await Effect.runPromise(
+      importSessionLaunchEvidence({
+        dbPath,
+        evidence: [
+          { complete: true, edges: ['edge-a', 'edge-b', 'edge-c'].map(launchEdge), parentSourceSessionId: 'parent-1' },
+        ],
+        harnessKey: 'claude',
+        machineId: machine.id,
+        observedAt,
+      }),
+    );
+    const db = new Database(dbPath);
+    try {
+      tamper(db);
+    } finally {
+      db.close();
+    }
+    return dbPath;
+  };
+
+  test('reads every fact back through the store queries and counts the refused ones, by skipped counter', async () => {
+    const dbPath = await collectionFactStore((db) => {
+      db.run(
+        "UPDATE codex_work_observations SET observation_json = json_set(observation_json, '$.extra', 1) WHERE source_session_id = 'codex-b'",
+      );
+      db.run("UPDATE skill_observations SET harness_key = ' ' WHERE observation_key IN ('skill-b', 'skill-c')");
+      db.run("UPDATE session_launch_edges SET kind = 'fork' WHERE launch_key = 'edge-c'");
+    });
+
+    const facts = (await compareStoredGuards(dbPath)).collectionFacts;
+    const noFailure = { reads: {}, rows: 0 };
+
+    expect(facts.codexWorkObservations).toEqual({
+      incompleteSessionIdsSha256: expect.any(String),
+      observations: 2,
+      observationsSha256: expect.any(String),
+      readFailures: noFailure,
+      reads: 1,
+      rows: 3,
+      rowsNotReached: 0,
+      skipped: 1,
+    });
+    expect(facts.skillObservations).toEqual({
+      observations: 1,
+      observationsSha256: expect.any(String),
+      readFailures: noFailure,
+      // One partition per (machine, harness, skill, tier): the refused rows carry a harness of their own.
+      reads: 3,
+      refusedRows: { exposure: 1, invocation: 1, unknown: 0 },
+      rows: 3,
+      rowsNotReached: 0,
+      skipped: 2,
+      truncatedReads: 0,
+    });
+    expect(facts.sessionLaunchEdges).toEqual({
+      coverageRows: 1,
+      edgeRows: 3,
+      edges: 2,
+      edgesSha256: expect.any(String),
+      readFailures: noFailure,
+      reads: 1,
+      rowsNotReached: 0,
+      sessions: 1,
+      sessionsSha256: expect.any(String),
+      skipped: 1,
+      truncatedReads: 0,
+    });
+  });
+
+  test('a refused fact changes the counts and the digest of what the reads return', async () => {
+    const intact = (await compareStoredGuards(await collectionFactStore(() => undefined))).collectionFacts;
+    const damaged = (
+      await compareStoredGuards(
+        await collectionFactStore((db) => {
+          db.run(
+            "UPDATE codex_work_observations SET observation_json = json_set(observation_json, '$.omittedRequests', -1) WHERE source_session_id = 'codex-a'",
+          );
+          db.run("UPDATE session_launch_edges SET occurred_at = '2026-10-22T10:05:00Z' WHERE launch_key = 'edge-a'");
+        }),
+      )
+    ).collectionFacts;
+
+    expect(intact).toMatchObject({
+      codexWorkObservations: { observations: 3, skipped: 0 },
+      sessionLaunchEdges: { edges: 3, skipped: 0 },
+      skillObservations: { observations: 3, skipped: 0 },
+    });
+    expect(damaged).toMatchObject({
+      codexWorkObservations: { observations: 2, skipped: 1 },
+      sessionLaunchEdges: { edges: 2, skipped: 1 },
+      skillObservations: { observations: 3, skipped: 0 },
+    });
+    const digests = (facts: typeof intact) =>
+      facts.codexWorkObservations === 'table-absent' || facts.sessionLaunchEdges === 'table-absent'
+        ? []
+        : [facts.codexWorkObservations.observationsSha256, facts.sessionLaunchEdges.edgesSha256];
+    const [intactCodex, intactEdges] = digests(intact);
+    const [damagedCodex, damagedEdges] = digests(damaged);
+    expect(damagedCodex).not.toBe(intactCodex);
+    expect(damagedEdges).not.toBe(intactEdges);
+  });
+
+  test('splits a skill partition the store read bound cuts short, so no read is truncated', async () => {
+    const extra = 50_001;
+    const dbPath = await collectionFactStore((db) => {
+      const insert = db.query(
+        `INSERT INTO skill_observations (harness_key, skill_name, tier, machine_id, session_id, observation_key,
+           observed_at, project_path, resolved_path, args_present, success, first_observed_at, last_observed_at)
+         VALUES ('codex', 'catalogue', 'exposed', ?, 'session-1', ?, ?, NULL, NULL, NULL, NULL, ?, ?)`,
+      );
+      db.transaction(() => {
+        for (let index = 0; index < extra; index += 1) {
+          const observedAt = new Date(Date.UTC(2026, 0, 1) + index * 1000).toISOString();
+          insert.run(machine.id, `exposure-${index}`, observedAt, observedAt, observedAt);
+        }
+      })();
+    });
+
+    const skills = (await compareStoredGuards(dbPath)).collectionFacts.skillObservations;
+
+    expect(skills).toMatchObject({
+      observations: 3 + extra,
+      readFailures: { reads: {}, rows: 0 },
+      rows: 3 + extra,
+      rowsNotReached: 0,
+      skipped: 0,
+      truncatedReads: 0,
+    });
+    // Two partitions read once each, and the large one split once: the whole read, then its two halves.
+    expect(skills === 'table-absent' ? 0 : skills.reads).toBe(5);
+  });
+
+  test('counts a failed split read by the rows of its own instants, not by the whole partition', async () => {
+    const instants = [
+      '2026-01-01T00:00:00.000Z',
+      '2026-01-01T00:01:00.000Z',
+      '2026-01-01T00:02:00.000Z',
+      '2026-01-01T00:03:00.000Z',
+    ] as const;
+    // Six rows over four instants: two at the first and the last, one at each between.
+    const rows = [instants[0], instants[0], instants[1], instants[2], instants[3], instants[3]];
+    const dbPath = await collectionFactStore((db) => {
+      const insert = db.query(
+        `INSERT INTO skill_observations (harness_key, skill_name, tier, machine_id, session_id, observation_key,
+           observed_at, project_path, resolved_path, args_present, success, first_observed_at, last_observed_at)
+         VALUES ('codex', 'catalogue', 'exposed', ?, 'session-1', ?, ?, NULL, NULL, NULL, NULL, ?, ?)`,
+      );
+      for (const [index, observedAt] of rows.entries()) {
+        insert.run(machine.id, `exposure-${index}`, observedAt, observedAt, observedAt);
+      }
+    });
+    // A read bound of two rows cuts the six-row partition short; the read of its older half (the first two
+    // instants, three rows) then fails with the store's own typed error (a read bound it refuses).
+    const read: typeof querySkillObservations = (input) =>
+      querySkillObservations({
+        ...input,
+        maximumObservations:
+          input.skillName === 'catalogue' && input.from === instants[0] && input.to === instants[1] ? 0 : 2,
+      });
+
+    const skills = await countSkillObservations(dbPath, read);
+
+    expect(skills).toMatchObject({
+      observations: 3 + 3,
+      readFailures: { rows: 3 },
+      rows: 3 + rows.length,
+      rowsNotReached: 0,
+      skipped: 0,
+      truncatedReads: 0,
+    });
   });
 });

@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { type HarnessAdapter, selectedHarnessAdapters } from '@ai-usage/local-collectors/collectors';
-import { LocalHistoryError } from '@ai-usage/local-machine/errors';
+import type { LocalHistoryError } from '@ai-usage/local-machine/errors';
 import {
   LocalHistoryStorage,
   type LocalHistoryStorage as LocalHistoryStorageService,
@@ -13,13 +13,14 @@ import { usageStorePath } from '@ai-usage/usage-store/writer';
 import { Effect, Exit } from 'effect';
 import { createClaudeDesktopSessionSource } from './claude-desktop-session-source';
 import {
+  configFailure,
   detected,
   misconfigured,
   notDetected,
   type ScheduledSource,
   type SourceAdapterOptions,
   type SourceRunContext,
-  SourceRunError,
+  type SourceRunError,
   sourceFailure,
 } from './collection-source';
 import { createDesktopWakeLedger, type DesktopWakeLedger, type DesktopWakeTarget } from './desktop-work-fact-wake';
@@ -112,17 +113,9 @@ const cursorOptions = (
   storage: LocalHistoryStorageService,
   configCwd: string | undefined,
 ): Effect.Effect<Parameters<typeof selectedHarnessAdapters>[0]['cursorCsv'], SourceRunError> =>
+  // A refused managed export is a plain source failure, not a config failure.
   resolveCursorInputOptions(storage, configCwd).pipe(
-    Effect.mapError((cause) =>
-      // A config read fails as a `LocalHistoryError` naming the config file.
-      cause instanceof LocalHistoryError && cause.path !== undefined
-        ? new SourceRunError({
-            cause,
-            message: `The ai-usage config is invalid: ${cause.path}`,
-            sourceId: 'cursor.sessions',
-          })
-        : sourceFailure('cursor.sessions', cause),
-    ),
+    Effect.mapError((cause) => configFailure('cursor.sessions', cause)),
   );
 
 const harnessAdapter = (

@@ -33,11 +33,21 @@ test('Work mobile utility links and filters stay usable', async ({ page }) => {
   for (const link of await page.locator('.wt-page-meta a').all()) {
     const box = await link.boundingBox();
     expect(box?.height).toBeGreaterThanOrEqual(44);
+    // One line of text. The hidden arrow is a box of its own, in a fallback font whose box sits a
+    // little higher, so count lines (a box less than half over the previous ones starts one), not boxes.
     expect(
       await link.evaluate((el) => {
         const range = document.createRange();
         range.selectNodeContents(el);
-        return range.getClientRects().length;
+        let lines = 0;
+        let bottom = Number.NEGATIVE_INFINITY;
+        for (const rect of [...range.getClientRects()].sort((a, b) => a.top - b.top)) {
+          if (rect.top > bottom - rect.height / 2) {
+            lines += 1;
+          }
+          bottom = Math.max(bottom, rect.bottom);
+        }
+        return lines;
       }),
     ).toBe(1);
   }

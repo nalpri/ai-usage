@@ -212,7 +212,15 @@ const threadProjectSql = (alias: string): string => `COALESCE((
   ) chosen
 ), ${alias}.project_label)`;
 
-const pageFilter = (query: WorkThreadListQuery): { sql: string; params: unknown[] } => {
+/**
+ * The page scope in two parts. `scope` reads only stored task columns (tab, combination, search), so it filters
+ * inside the activity CTE and no derived value is computed for a task the page cannot show. `derived` reads
+ * `activity_at` or `effective_project` and filters the CTE's rows. Each part's parameters follow its own
+ * placeholders; `scope` comes first in the SQL text.
+ */
+const pageFilter = (
+  query: WorkThreadListQuery,
+): { scope: { sql: string; params: unknown[] }; derived: { sql: string; params: unknown[] } } => {
   if (
     !Number.isSafeInteger(query.limit) ||
     query.limit < 1 ||
@@ -230,9 +238,11 @@ const pageFilter = (query: WorkThreadListQuery): { sql: string; params: unknown[
     notCombinedMemberSql('t'),
   ];
   const params: unknown[] = [];
+  const derivedConditions = ['TRUE'];
+  const derivedParams: unknown[] = [];
   if (query.project !== null) {
-    conditions.push('t.effective_project = ?');
-    params.push(query.project);
+    derivedConditions.push('t.effective_project = ?');
+    derivedParams.push(query.project);
   }
   if (query.search !== null && query.search.length > 0) {
     conditions.push(`(instr(lower(t.title), lower(?)) > 0 OR EXISTS (
@@ -278,23 +288,26 @@ const pageFilter = (query: WorkThreadListQuery): { sql: string; params: unknown[
     ) {
       return invalidInput('Invalid work thread cursor or changed query scope');
     }
-    conditions.push('(t.activity_at < ? OR (t.activity_at = ? AND t.thread_id > ?))');
-    params.push(cursor.at, cursor.at, cursor.threadId);
+    derivedConditions.push('(t.activity_at < ? OR (t.activity_at = ? AND t.thread_id > ?))');
+    derivedParams.push(cursor.at, cursor.at, cursor.threadId);
   }
-  return { params, sql: conditions.join(' AND ') };
+  return {
+    derived: { params: derivedParams, sql: derivedConditions.join(' AND ') },
+    scope: { params, sql: conditions.join(' AND ') },
+  };
 };
 
 export const queryWorkThreadsPage = (
   input: QueryWorkThreadsPageInput,
 ): Effect.Effect<QueryWorkThreadsPageResult, UsageStoreError> =>
   read(input.dbPath, 'queryWorkThreadsPage', (db) => {
-    const { sql, params } = pageFilter(input.query);
+    const { scope, derived } = pageFilter(input.query);
     const records = db
       .query(`WITH ${sourceActivitySql}, activity AS MATERIALIZED (SELECT t.*, ${threadActivitySql} AS activity_at,
-          ${threadProjectSql('t')} AS effective_project FROM work_threads t)
-        SELECT t.* FROM activity t WHERE ${sql}
+          ${threadProjectSql('t')} AS effective_project FROM work_threads t WHERE ${scope.sql})
+        SELECT t.* FROM activity t WHERE ${derived.sql}
         ORDER BY t.activity_at DESC, t.thread_id ASC LIMIT ?`)
-      .all(...params, input.query.limit + 1);
+      .all(...scope.params, ...derived.params, input.query.limit + 1);
     const rows = records.slice(0, input.query.limit).map(
       (value): WorkThreadPageRow => ({
         lastActivityAt: parseCanonicalInstant(record(value).activity_at),

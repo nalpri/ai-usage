@@ -85,7 +85,12 @@ export interface InternalControlState {
 
 export type SourceExecutionCompletion =
   // The projected cause only: a raw error object never enters control state (plan 037).
-  | { readonly _tag: 'failed'; readonly cause: SanitizedTaggedError; readonly failureKind: 'source-run-error' }
+  // `config-invalid`: the run could not use the ai-usage config (`SourceRunError.kind`).
+  | {
+      readonly _tag: 'failed';
+      readonly cause: SanitizedTaggedError;
+      readonly failureKind: 'config-invalid' | 'source-run-error';
+    }
   | { readonly _tag: 'success'; readonly result: SourceRunResult }
   | { readonly _tag: 'timed-out'; readonly failureKind: 'source-timeout' };
 
@@ -223,6 +228,10 @@ export const reasonAfterCompletion = (
 ): SourceReason => {
   if (completion._tag === 'timed-out') {
     return { code: 'timed-out', message: 'The source run timed out; previously stored data was preserved.' };
+  }
+  // The config is the operator's to fix: the reason sends them there, not to a generic run failure.
+  if (completion._tag === 'failed' && completion.failureKind === 'config-invalid') {
+    return reasonForAvailability('misconfigured');
   }
   return reasonAfterRun(completion._tag === 'failed', unavailable, enabled);
 };

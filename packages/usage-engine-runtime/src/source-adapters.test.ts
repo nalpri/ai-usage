@@ -689,6 +689,7 @@ describe('scheduled source adapters', () => {
       const error = failure?._tag === 'Fail' ? failure.error : exit;
       expect(error).toMatchObject({
         _tag: 'SourceRunError',
+        kind: 'config-invalid',
         message: `The ai-usage config is invalid: ${configPath}`,
         sourceId: 'cursor.sessions',
       });
@@ -731,6 +732,8 @@ describe('scheduled source adapters', () => {
         message: 'The source failed while reading or persisting local data.',
         sourceId: 'cursor.sessions',
       });
+      // A refused export is not the ai-usage config: the run is a plain source failure.
+      expect(error instanceof SourceRunError ? error.kind : 'not a SourceRunError').toBeUndefined();
       expect(claudeResult).toMatchObject({ changed: true, inputCount: 1 });
     } finally {
       rmSync(root, { force: true, recursive: true });
@@ -857,6 +860,157 @@ describe('scheduled source adapters', () => {
       const { cause, message } = expected(configPath);
       expect(error).toMatchObject({ _tag: 'SourceRunError', message, sourceId: 'cursor.sessions' });
       expect(error instanceof SourceRunError ? error.cause : undefined).toBeInstanceOf(cause);
+      expect(error instanceof SourceRunError ? error.kind : 'not a SourceRunError').toBe(
+        cause === LocalHistoryError ? 'config-invalid' : undefined,
+      );
+    } finally {
+      rmSync(root, { force: true, recursive: true });
+    }
+  });
+
+  // The GitHub and Jira runs read the config like Cursor: a config that cannot be used fails the run as a config
+  // failure, never as an input that went away, and the other sources of the pass still run.
+  test.each([
+    ['github.pull-requests', { ghAvailable: () => true }],
+    ['jira.issues', { acliAvailable: () => true }],
+  ] as const)(
+    'fails the %s run on an invalid home config and still runs the other sources',
+    async (sourceId, executable) => {
+      const root = mkdtempSync(path.join(tmpdir(), 'engine-source-work-fact-config-'));
+      try {
+        const home = path.join(root, 'home');
+        const storage = createLocalHistoryStorage(home);
+        writeClaudeSession(home);
+        const configPath = aiUsageConfigPath(storage);
+        mkdirSync(path.dirname(configPath), { recursive: true });
+        writeFileSync(configPath, '{"projectAliases":7}', { mode: 0o600 });
+        const registry = await createRegistry(home, { configCwd: root, ...executable });
+        const source = registry.get(sourceId);
+        const claude = registry.get('claude.sessions');
+        if (!(source && claude)) {
+          throw new Error('A source is missing');
+        }
+
+        const detection = await Effect.runPromise(source.detect);
+        const exit = await Effect.runPromiseExit(source.run(progressContext([])));
+        const claudeResult = await Effect.runPromise(claude.run(progressContext([])));
+
+        expect(detection.availability).toBe('misconfigured');
+        const failure = Exit.isFailure(exit) ? exit.cause.reasons.find((reason) => reason._tag === 'Fail') : undefined;
+        const error = failure?._tag === 'Fail' ? failure.error : exit;
+        expect(error).toMatchObject({
+          _tag: 'SourceRunError',
+          kind: 'config-invalid',
+          message: `The ai-usage config is invalid: ${configPath}`,
+          sourceId,
+        });
+        const cause = error instanceof SourceRunError ? error.cause : undefined;
+        expect(cause).toBeInstanceOf(LocalHistoryError);
+        expect(cause).toMatchObject({ path: configPath });
+        expect(claudeResult).toMatchObject({ changed: true, inputCount: 1 });
+      } finally {
+        rmSync(root, { force: true, recursive: true });
+      }
+    },
+  );
+
+  // A config repaired between the run's detection and its second read is a normal run: here the repaired config
+  // disables the source, so the run records the policy instead of calling the CLI.
+  test.each([
+    ['github.pull-requests', { ghAvailable: () => true }, '{"github":{"enabled":false}}'],
+    ['jira.issues', { acliAvailable: () => true }, '{"jira":{"enabled":false}}'],
+  ] as const)(
+    'runs %s as detected when its config is repaired after the run detected it',
+    async (sourceId, executable, repaired) => {
+      const root = mkdtempSync(path.join(tmpdir(), 'engine-source-work-fact-repaired-'));
+      try {
+        const home = path.join(root, 'home');
+        const storage = createLocalHistoryStorage(home);
+        const configPath = aiUsageConfigPath(storage);
+        mkdirSync(path.dirname(configPath), { recursive: true });
+        writeFileSync(configPath, repaired, { mode: 0o600 });
+        let configReads = 0;
+        const repairedAfterFirstRead: typeof storage = {
+          ...storage,
+          readText: (filePath, ...rest) => {
+            if (filePath === configPath) {
+              configReads++;
+              if (configReads === 1) {
+                return Effect.succeed('{"projectAliases":7}');
+              }
+            }
+            return storage.readText(filePath, ...rest);
+          },
+        };
+        const registry = await Effect.runPromise(
+          createScheduledSourceRegistry({ ...isolatedSourceOptions, ...executable, configCwd: root, machine }).pipe(
+            Effect.provideService(LocalHistoryStorage, repairedAfterFirstRead),
+          ),
+        );
+        const source = registry.get(sourceId);
+        if (!source) {
+          throw new Error('The source is missing');
+        }
+
+        const result = await Effect.runPromise(source.run(progressContext([])));
+
+        expect(configReads).toBeGreaterThan(1);
+        expect(result.unavailable?.code).toBe('policy-disabled');
+      } finally {
+        rmSync(root, { force: true, recursive: true });
+      }
+    },
+  );
+
+  // A config valid when the run detects the source and broken when the run body reads it again is a config failure
+  // too, never a plain run failure.
+  test.each([
+    ['github.pull-requests', { ghAvailable: () => true }],
+    ['jira.issues', { acliAvailable: () => true }],
+  ] as const)('fails the %s run when its config breaks after the run detected it', async (sourceId, executable) => {
+    const root = mkdtempSync(path.join(tmpdir(), 'engine-source-work-fact-broken-'));
+    try {
+      const home = path.join(root, 'home');
+      const storage = createLocalHistoryStorage(home);
+      const configPath = aiUsageConfigPath(storage);
+      mkdirSync(path.dirname(configPath), { recursive: true });
+      writeFileSync(configPath, '{}', { mode: 0o600 });
+      let configReads = 0;
+      const brokenAfterFirstRead: typeof storage = {
+        ...storage,
+        readText: (filePath, ...rest) => {
+          if (filePath === configPath) {
+            configReads++;
+            if (configReads > 1) {
+              return Effect.succeed('{"projectAliases":7}');
+            }
+          }
+          return storage.readText(filePath, ...rest);
+        },
+      };
+      const registry = await Effect.runPromise(
+        createScheduledSourceRegistry({ ...isolatedSourceOptions, ...executable, configCwd: root, machine }).pipe(
+          Effect.provideService(LocalHistoryStorage, brokenAfterFirstRead),
+        ),
+      );
+      const source = registry.get(sourceId);
+      if (!source) {
+        throw new Error('The source is missing');
+      }
+      configReads = 0;
+
+      const exit = await Effect.runPromiseExit(source.run(progressContext([])));
+
+      expect(configReads).toBe(2);
+      const failure = Exit.isFailure(exit) ? exit.cause.reasons.find((reason) => reason._tag === 'Fail') : undefined;
+      const error = failure?._tag === 'Fail' ? failure.error : exit;
+      expect(error).toMatchObject({
+        _tag: 'SourceRunError',
+        kind: 'config-invalid',
+        message: `The ai-usage config is invalid: ${configPath}`,
+        sourceId,
+      });
+      expect(error instanceof SourceRunError ? error.cause : undefined).toMatchObject({ path: configPath });
     } finally {
       rmSync(root, { force: true, recursive: true });
     }
@@ -4382,7 +4536,7 @@ describe('source run branches (plan 127 characterization)', () => {
     }
   });
 
-  test('a Work fact run whose detection answers misconfigured collects nothing and records no run', async () => {
+  test('a Work fact run whose detection answers misconfigured fails as a config failure, collects nothing and records no run', async () => {
     const home = mkdtempSync(path.join(tmpdir(), 'engine-work-fact-misconfigured-'));
     try {
       const dbPath = usageStorePath(home);
@@ -4394,23 +4548,21 @@ describe('source run branches (plan 127 characterization)', () => {
         ghAvailable: () => true,
         workFactProcessRunner: fakeJiraRunner(calls),
       });
-      for (const [id, expected] of [
-        ['jira.issues', (reason: unknown) => reason],
-        ['github.pull-requests', () => ({ code: 'run-unavailable' })],
-      ] as const) {
+      for (const id of ['jira.issues', 'github.pull-requests'] as const) {
         const source = registry.get(id);
         const detection = await Effect.runPromise(source?.detect ?? Effect.die('missing source'));
         const progress: unknown[] = [];
 
-        const result = await Effect.runPromise(source?.run(progressContext(progress)) ?? Effect.die('missing source'));
+        const exit = await Effect.runPromiseExit(
+          source?.run(progressContext(progress)) ?? Effect.die('missing source'),
+        );
 
         expect(detection.availability).toBe('misconfigured');
-        expect(result).toMatchObject({
-          changed: false,
-          inputCount: 0,
-          outputCount: 0,
-          unavailable: expected(detection.reason),
-          warnings: [],
+        const failure = Exit.isFailure(exit) ? exit.cause.reasons.find((reason) => reason._tag === 'Fail') : undefined;
+        expect(failure?._tag === 'Fail' ? failure.error : exit).toMatchObject({
+          _tag: 'SourceRunError',
+          kind: 'config-invalid',
+          sourceId: id,
         });
         expect(progress).toEqual([{ phase: 'discovering' }]);
       }

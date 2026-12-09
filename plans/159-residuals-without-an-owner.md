@@ -2106,42 +2106,34 @@ Documentation only: reference and diff checks, no `verify`.
 - Step 3 (the operator's before-and-after comparison on store copies after the
   merge) is still to do.
 
-### Execution note (2026-12-07, follow-up of packet H)
+### Follow-up res3-config-state: a run that cannot use the config (2026-12-07)
 
-Four residuals the packet H reviews recorded, fixed without a schema, a cache or
-a control contract change. Each test below fails on `8d6aa164`.
+Not a plan packet: the follow-up recorded when the typed config failures
+merged (#149).
 
-- A review launch's store failure carries its own cause. `requestReviewAttempt`
-  committed before its contract checks, so a failed check ended in a `ROLLBACK`
-  outside any transaction ("no transaction is active") and an inserted row that
-  could not be read back stayed committed. Every check now runs before `COMMIT`.
-  Test: `review-attempt-store.test.ts`, "an insert whose row cannot be read back
-  fails with the contract error as its cause and leaves no row".
-- A launch whose idempotency key matches a reserving row the store cannot read is
-  refused as `target-reserved` naming that row (the holder read from its plain
-  columns, the one the Work view offers to release), instead of a storage
-  failure; through the engine, the ordinary `refused` row is recorded. A same-key
-  row that is no holder of the machine fails as `corrupt`, naming it. Tests: the
-  three "requestReviewAttempt" cases of "a review store answer names what the
-  store holds", and the engine case "a launch whose identity matches a reserving
-  row the store cannot read is refused naming it". The delegation sibling
-  (`requestDelegationJob`, same machine, key and digests, unreadable job) fails as
-  `corrupt` naming the job: `delegation-store.test.ts`, "a request matched to a
-  stored job the store cannot read".
-- A held attempt stays in its list. `queryReviewAttempts` keeps every reserving
-  row of its filter (up to the limit) in the page, in the same order; the page's
-  oldest rows that hold nothing give their place. Tests: "a held attempt stays
-  listed however many newer refusals follow it" (parsed and unreadable).
-- "Declare the review ended" answers the pair the store holds after the write.
-  `releaseReviewAttemptReservation` returns that pair (`RETURNING`) and whether
-  this write recorded or completed it; the engine answers `not-held` when a
-  settlement or a late worker recorded a complete pair while it looked, and
-  `released` with the stored instant when it completed an instant stored without
-  evidence. Tests: the two "releaseReviewAttemptReservation" cases of that block
-  and the engine block "the operator release answers the pair the store holds
-  after the write". `releaseDelegationJobReservation` is unchanged: no caller
-  answers the operator with its pair.
-
-Left open: a reserving row whose id fails its own check is never released (a
-release keyed by something other than the id would be a new write path); Work
-view focus and status after a release (ADR 0013) is a web item.
+- `SourceRunError` has an optional `kind: 'config-invalid'`, set only by
+  `configFailure` (`collection-source.ts`): a `LocalHistoryError` naming the
+  config file becomes "The ai-usage config is invalid: <path>"; any other
+  cause stays `sourceFailure`. `readAiUsageConfigForRun` is the runs' config
+  read through it.
+- `collectionSource` owns the run's detection (`detectForRun`): a source names
+  the read behind its `misconfigured` answer (`misconfiguredRead`); the run
+  reads it again and fails with its cause, detects again when it reads, and
+  fails as a plain source failure when the input flips while the run reads it.
+  Cursor (its adapter build), GitHub pull requests and Jira (the config read)
+  use it; the session family's own copy is gone.
+- The completion carries `failureKind: 'config-invalid'` for a marked error,
+  and `reasonAfterCompletion` takes `reasonForAvailability('misconfigured')`.
+- Cursor, GitHub pull requests and Jira: a run that cannot use the config now
+  records `lastOutcome: failed`, `reason: misconfigured` ("The source
+  configuration is invalid."), availability as admitted, stored data kept.
+  Before: `run-failed` for Cursor; `not-detected` with `run-unavailable`
+  (GitHub) or `skipped` with the misconfigured reason (Jira). Every other
+  failure still records `run-failed`.
+- Tests: `source-control-state.test.ts` (both failure kinds),
+  `source-adapters.test.ts` (the GitHub and Jira runs fail as config failures
+  and the other sources run; a repaired config runs as detected; the `kind`
+  of the Cursor failures; the plan 127 characterization of the old
+  unavailable answer now expects the failure), `source-control.test.ts` (a
+  Jira run against a broken config publishes the misconfigured reason and a
+  `failureKind=config-invalid` wide event).

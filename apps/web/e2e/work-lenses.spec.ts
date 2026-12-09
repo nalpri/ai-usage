@@ -1,9 +1,12 @@
+import { ownedParser } from '@ai-usage/web-contract/schema-conventions';
 import { workThreadsListInputSchema } from '@ai-usage/web-contract/work-threads';
 import AxeBuilder from '@axe-core/playwright';
 import type { Locator, Page } from '@playwright/test';
-import { parse } from 'valibot';
 import { expect, test } from './browser-test';
 import { decodeRpcResponseBody, encodeRpcResponseBody } from './rpc-test-transport';
+
+// A list request the contract refuses fails the journey loudly.
+const parseListInput = ownedParser(workThreadsListInputSchema, 'Work threads list request');
 
 // Stable seeds of the process fixture; journeys in other specs add their own tasks beside them.
 const ids = {
@@ -20,7 +23,7 @@ const OTHER_REPOSITORY_CHECKOUT = '/synthetic/ai-usage';
 
 const LENSES = [
   { view: 'lanes', label: 'Lanes', heading: 'One thread per task.' },
-  { view: 'pilot', label: 'Pilot', heading: 'My work' },
+  { view: 'pilot', label: 'Pilot', heading: 'Work' },
   { view: 'timeline', label: 'Timeline', heading: 'One thread per task.' },
   { view: 'disk', label: 'Disk', heading: 'Checkouts on this machine' },
 ] as const;
@@ -182,7 +185,7 @@ test('the Timeline lens draws project lanes and answers the keyboard', async ({ 
   await expect(pane(page)).toHaveCount(0);
   expect(param(page, 'view')).toBe('timeline');
   expect(param(page, 'detail')).toBeNull();
-  await page.getByRole('link', { name: '← My work', exact: true }).click();
+  await page.getByRole('link', { name: '← Work', exact: true }).click();
   await expect(board).toBeVisible();
   await expect(title).toBeFocused();
   await expect(toggle).toHaveAttribute('aria-expanded', 'true');
@@ -198,7 +201,7 @@ test("one search's failed timeline is not shown while another search is read", a
     releaseNext = resolve;
   });
   await page.route('**/rpc/workThreads/list', async (route) => {
-    const input = parse(workThreadsListInputSchema, decodeRpcResponseBody(route.request().postData() ?? '{}'));
+    const input = parseListInput(decodeRpcResponseBody(route.request().postData() ?? '{}'));
     if (input.search === 'refused search') {
       await route.fulfill({
         body: encodeRpcResponseBody({
@@ -278,7 +281,7 @@ test('the Disk lens lists each checkout once, in a table read by row and column'
   await expect(pane(page)).toHaveCount(0);
   expect(param(page, 'task')).toBe(ids.uploads);
   expect(param(page, 'view')).toBe('disk');
-  await page.getByRole('link', { name: '← My work', exact: true }).click();
+  await page.getByRole('link', { name: '← Work', exact: true }).click();
   await expect(page.getByRole('heading', { level: 1, name: 'Checkouts on this machine', exact: true })).toBeVisible();
   await expect(checkouts).toHaveCount(3);
   await expect(lensLink(page, 'Disk')).toHaveAttribute('aria-current', 'page');
@@ -387,7 +390,7 @@ test('the Disk and Timeline lenses do not read the lanes page they do not show',
   // first page of a visit is read on the server, so the journey moves between lenses in the browser.
   const lanesPages: string[] = [];
   await page.route('**/rpc/workThreads/list', async (route) => {
-    const input = parse(workThreadsListInputSchema, decodeRpcResponseBody(route.request().postData() ?? '{}'));
+    const input = parseListInput(decodeRpcResponseBody(route.request().postData() ?? '{}'));
     if (input.limit === 50) {
       lanesPages.push(new URL(page.url()).search);
     }
@@ -465,7 +468,7 @@ test('a Disk Retry asks the pages the lens reads now: a page its chain dropped i
     currentAsked = resolve;
   });
   await page.route('**/rpc/workThreads/list', async (route) => {
-    const input = parse(workThreadsListInputSchema, decodeRpcResponseBody(route.request().postData() ?? '{}'));
+    const input = parseListInput(decodeRpcResponseBody(route.request().postData() ?? '{}'));
     if (input.limit !== 100) {
       await route.continue();
       return;

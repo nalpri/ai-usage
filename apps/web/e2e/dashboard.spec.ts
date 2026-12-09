@@ -250,10 +250,10 @@ test('retries a failed lazy Analysis module without reloading the page', async (
   );
 
   await reportViewsFor(page).getByRole('link', { exact: true, name: 'Analysis' }).click();
-  await expect(page.getByText('Report view is temporarily unavailable.', { exact: true })).toBeVisible();
+  await expect(page.getByText('Report view is unavailable.', { exact: true })).toBeVisible();
   await page.getByRole('button', { exact: true, name: 'Retry' }).click();
   await expect(page.getByRole('tabpanel', { name: 'Models' })).toBeVisible();
-  await expect(page.getByText('Report view is temporarily unavailable.', { exact: true })).toHaveCount(0);
+  await expect(page.getByText('Report view is unavailable.', { exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { exact: true, name: 'Retry' })).toHaveCount(0);
   await expect(page).toHaveURL(MODELS_TAB_URL_PATTERN);
   expect(await page.evaluate(() => Reflect.get(globalThis, '__aiUsageLazyRetryDocument'))).toBe('retained');

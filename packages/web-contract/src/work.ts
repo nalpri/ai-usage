@@ -1,5 +1,6 @@
 import { isCanonicalInstant } from '@ai-usage/report-core/canonical-instant';
 import { CODEX_WORK_BOUNDS } from '@ai-usage/report-core/codex-work-observation';
+import { contractSchema } from '@ai-usage/report-core/schema-boundary';
 import {
   CHECKOUT_STATUS_OUTCOMES,
   CLAUDE_DESKTOP_SUGGESTION_RESOLUTIONS,
@@ -17,33 +18,17 @@ import {
   WORK_INTERPRETATION_KINDS,
 } from '@ai-usage/report-core/work-attention';
 import type { ContractRouterClient } from '@orpc/contract';
-import {
-  array,
-  boolean,
-  check,
-  finite,
-  type InferOutput,
-  literal,
-  maxLength,
-  maxValue,
-  minLength,
-  minValue,
-  null_,
-  nullable,
-  number,
-  optional,
-  parse,
-  picklist,
-  pipe,
-  regex,
-  safeInteger,
-  strictObject,
-  string,
-  variant,
-} from 'valibot';
+import * as Schema from 'effect/Schema';
 import { publicErrorMap } from './errors';
 import { rpcProcedure } from './rpc-procedure';
-import { jsonWireValueSchema } from './schema-conventions';
+import {
+  boundedArray,
+  boundedText,
+  jsonWire,
+  NonNegativeSafeInteger,
+  ownedParser,
+  taggedUnion,
+} from './schema-conventions';
 
 /**
  * The Work attention procedure (ADR 0050). The output mirrors `WorkAttentionDataset` from
@@ -68,299 +53,296 @@ const {
 const MAX_INTERPRETATION_TEXT = 1024;
 const MAX_REVISION_LENGTH = 256;
 
-const instantSchema = pipe(
-  string(),
-  check((value: string) => isCanonicalInstant(value), 'Expected a canonical ISO timestamp.'),
+const instantSchema = Schema.String.check(
+  Schema.makeFilter((value: string) => isCanonicalInstant(value), { message: 'Expected a canonical ISO timestamp.' }),
 );
-const identifierSchema = pipe(string(), minLength(1), maxLength(maxId));
-const shortTextSchema = pipe(string(), maxLength(maxShortText));
-const detailTextSchema = pipe(string(), maxLength(maxDetailText));
-const reportTextSchema = pipe(string(), maxLength(maxReportText));
-const pathTextSchema = pipe(string(), maxLength(maxPath));
-const countSchema = pipe(number(), finite(), safeInteger(), minValue(0));
-const jiraKeySchema = pipe(string(), maxLength(maxShortText), regex(JIRA_ISSUE_KEY_PATTERN));
-const positiveIntegerSchema = pipe(number(), finite(), safeInteger(), minValue(1));
+const identifierSchema = boundedText(1, maxId);
+const shortTextSchema = boundedText(0, maxShortText);
+const detailTextSchema = boundedText(0, maxDetailText);
+const reportTextSchema = boundedText(0, maxReportText);
+const pathTextSchema = boundedText(0, maxPath);
+const countSchema = NonNegativeSafeInteger;
+const jiraKeySchema = boundedText(0, maxShortText).check(Schema.isPattern(JIRA_ISSUE_KEY_PATTERN));
+const positiveIntegerSchema = Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1));
 
-const provenanceSchema = strictObject({
-  coverage: picklist(['complete', 'partial']),
+const provenanceSchema = Schema.Struct({
+  coverage: Schema.Literals(['complete', 'partial']),
   machineId: identifierSchema,
   observedAt: instantSchema,
-  source: picklist(WORK_FACT_SOURCES),
+  source: Schema.Literals(WORK_FACT_SOURCES),
 });
 
 const factBase = { id: identifierSchema, provenance: provenanceSchema } as const;
 
-const codexTextSchema = pipe(string(), minLength(1), maxLength(CODEX_WORK_BOUNDS.maxText));
-const codexIdSchema = pipe(string(), minLength(1), maxLength(CODEX_WORK_BOUNDS.maxId));
-const codexRequestSchema = strictObject({
+const codexTextSchema = boundedText(1, CODEX_WORK_BOUNDS.maxText);
+const codexIdSchema = boundedText(1, CODEX_WORK_BOUNDS.maxId);
+const codexRequestSchema = Schema.Struct({
   callId: codexIdSchema,
-  tool: picklist(['request_user_input', 'request_user_input_async']),
+  tool: Schema.Literals(['request_user_input', 'request_user_input_async']),
   askedAt: instantSchema,
-  acknowledgedAt: nullable(instantSchema),
-  rejectedAt: nullable(instantSchema),
-  questions: pipe(
-    array(
-      strictObject({
-        id: nullable(codexIdSchema),
-        text: codexTextSchema,
-        textTruncated: boolean(),
-        answeredAt: nullable(instantSchema),
-      }),
-    ),
-    minLength(1),
-    maxLength(CODEX_WORK_BOUNDS.maxQuestions),
-  ),
+  acknowledgedAt: Schema.NullOr(instantSchema),
+  rejectedAt: Schema.NullOr(instantSchema),
+  questions: Schema.Array(
+    Schema.Struct({
+      id: Schema.NullOr(codexIdSchema),
+      text: codexTextSchema,
+      textTruncated: Schema.Boolean,
+      answeredAt: Schema.NullOr(instantSchema),
+    }),
+  ).check(Schema.isMinLength(1), Schema.isMaxLength(CODEX_WORK_BOUNDS.maxQuestions)),
 });
 
-export const workFactSchema = variant('kind', [
-  strictObject({
+export const workFactSchema = taggedUnion('kind', [
+  Schema.Struct({
     ...factBase,
-    kind: literal('codex-user-request'),
+    kind: Schema.Literal('codex-user-request'),
     sourceSessionId: codexIdSchema,
     request: codexRequestSchema,
   }),
-  strictObject({
+  Schema.Struct({
     ...factBase,
-    kind: literal('codex-session-context'),
+    kind: Schema.Literal('codex-session-context'),
     sourceSessionId: codexIdSchema,
-    originator: nullable(codexIdSchema),
-    executionSource: nullable(codexIdSchema),
-    threadSource: nullable(codexIdSchema),
-    forkedFromId: nullable(codexIdSchema),
+    originator: Schema.NullOr(codexIdSchema),
+    executionSource: Schema.NullOr(codexIdSchema),
+    threadSource: Schema.NullOr(codexIdSchema),
+    forkedFromId: Schema.NullOr(codexIdSchema),
   }),
-  strictObject({
+  Schema.Struct({
     ...factBase,
     declaredAt: instantSchema,
     desktopSessionId: identifierSchema,
     detail: detailTextSchema,
-    kind: literal('declared-turn'),
-    needsAction: nullable(detailTextSchema),
-    status: picklist(CLAUDE_DESKTOP_TURN_STATUSES),
+    kind: Schema.Literal('declared-turn'),
+    needsAction: Schema.NullOr(detailTextSchema),
+    status: Schema.Literals(CLAUDE_DESKTOP_TURN_STATUSES),
   }),
-  strictObject({
+  Schema.Struct({
     ...factBase,
-    branch: nullable(shortTextSchema),
-    declaredBy: picklist(['root', 'child']),
+    branch: Schema.NullOr(shortTextSchema),
+    declaredBy: Schema.Literals(['root', 'child']),
     host: shortTextSchema,
-    kind: literal('declared-pull-request'),
+    kind: Schema.Literal('declared-pull-request'),
     lastActivityAt: instantSchema,
     number: positiveIntegerSchema,
     repository: shortTextSchema,
     state: shortTextSchema,
-    url: nullable(pathTextSchema),
+    url: Schema.NullOr(pathTextSchema),
   }),
-  strictObject({
+  Schema.Struct({
     ...factBase,
-    accountLabel: nullable(shortTextSchema),
-    checksRollup: nullable(picklist(PULL_REQUEST_CHECK_ROLLUPS)),
-    draft: nullable(boolean()),
+    accountLabel: Schema.NullOr(shortTextSchema),
+    checksRollup: Schema.NullOr(Schema.Literals(PULL_REQUEST_CHECK_ROLLUPS)),
+    draft: Schema.NullOr(Schema.Boolean),
     host: shortTextSchema,
-    kind: literal('pull-request'),
-    mergedAt: nullable(instantSchema),
+    kind: Schema.Literal('pull-request'),
+    mergedAt: Schema.NullOr(instantSchema),
     number: positiveIntegerSchema,
-    outcome: picklist(PULL_REQUEST_OBSERVATION_OUTCOMES),
+    outcome: Schema.Literals(PULL_REQUEST_OBSERVATION_OUTCOMES),
     repository: shortTextSchema,
-    reviewDecision: nullable(shortTextSchema),
-    state: nullable(picklist(PULL_REQUEST_STATES)),
-    updatedAt: nullable(instantSchema),
-    url: nullable(pathTextSchema),
+    reviewDecision: Schema.NullOr(shortTextSchema),
+    state: Schema.NullOr(Schema.Literals(PULL_REQUEST_STATES)),
+    updatedAt: Schema.NullOr(instantSchema),
+    url: Schema.NullOr(pathTextSchema),
   }),
-  strictObject({
+  Schema.Struct({
     ...factBase,
-    ahead: nullable(countSchema),
-    behind: nullable(countSchema),
-    branch: nullable(shortTextSchema),
+    ahead: Schema.NullOr(countSchema),
+    behind: Schema.NullOr(countSchema),
+    branch: Schema.NullOr(shortTextSchema),
     checkoutPath: pathTextSchema,
-    dirty: nullable(boolean()),
-    kind: literal('checkout-status'),
-    lastCommitAt: nullable(instantSchema),
-    modifiedCount: nullable(countSchema),
-    outcome: picklist(CHECKOUT_STATUS_OUTCOMES),
-    stagedCount: nullable(countSchema),
-    untrackedCount: nullable(countSchema),
+    dirty: Schema.NullOr(Schema.Boolean),
+    kind: Schema.Literal('checkout-status'),
+    lastCommitAt: Schema.NullOr(instantSchema),
+    modifiedCount: Schema.NullOr(countSchema),
+    outcome: Schema.Literals(CHECKOUT_STATUS_OUTCOMES),
+    stagedCount: Schema.NullOr(countSchema),
+    untrackedCount: Schema.NullOr(countSchema),
   }),
-  strictObject({
+  Schema.Struct({
     ...factBase,
-    commentCount: nullable(countSchema),
+    commentCount: Schema.NullOr(countSchema),
     key: jiraKeySchema,
-    kind: literal('jira-issue'),
-    newCommentsSince: nullable(countSchema),
-    newestCommentAt: nullable(instantSchema),
-    outcome: picklist(JIRA_ISSUE_OBSERVATION_OUTCOMES),
-    status: nullable(shortTextSchema),
-    statusCategory: nullable(picklist(JIRA_STATUS_CATEGORIES)),
-    updatedAt: nullable(instantSchema),
-    url: null_(),
+    kind: Schema.Literal('jira-issue'),
+    newCommentsSince: Schema.NullOr(countSchema),
+    newestCommentAt: Schema.NullOr(instantSchema),
+    outcome: Schema.Literals(JIRA_ISSUE_OBSERVATION_OUTCOMES),
+    status: Schema.NullOr(shortTextSchema),
+    statusCategory: Schema.NullOr(Schema.Literals(JIRA_STATUS_CATEGORIES)),
+    updatedAt: Schema.NullOr(instantSchema),
+    url: Schema.Null,
   }),
-  strictObject({
+  Schema.Struct({
     ...factBase,
-    createdAt: nullable(instantSchema),
-    kind: literal('proposal'),
-    resolution: picklist(['open', ...CLAUDE_DESKTOP_SUGGESTION_RESOLUTIONS]),
+    createdAt: Schema.NullOr(instantSchema),
+    kind: Schema.Literal('proposal'),
+    resolution: Schema.Literals(['open', ...CLAUDE_DESKTOP_SUGGESTION_RESOLUTIONS]),
     suggestionId: identifierSchema,
     title: shortTextSchema,
-    tldr: nullable(detailTextSchema),
+    tldr: Schema.NullOr(detailTextSchema),
   }),
-  strictObject({ ...factBase, at: instantSchema, kind: literal('wrap-up'), text: reportTextSchema }),
-  strictObject({ ...factBase, at: instantSchema, kind: literal('turn-report'), text: reportTextSchema }),
-  strictObject({ ...factBase, branch: shortTextSchema, kind: literal('written-branch') }),
-  strictObject({
+  Schema.Struct({ ...factBase, at: instantSchema, kind: Schema.Literal('wrap-up'), text: reportTextSchema }),
+  Schema.Struct({ ...factBase, at: instantSchema, kind: Schema.Literal('turn-report'), text: reportTextSchema }),
+  Schema.Struct({ ...factBase, branch: shortTextSchema, kind: Schema.Literal('written-branch') }),
+  Schema.Struct({
     ...factBase,
     desktopSessionId: identifierSchema,
-    kind: literal('spawned-from'),
-    taskId: nullable(identifierSchema),
-    title: nullable(shortTextSchema),
+    kind: Schema.Literal('spawned-from'),
+    taskId: Schema.NullOr(identifierSchema),
+    title: Schema.NullOr(shortTextSchema),
   }),
-  strictObject({
+  Schema.Struct({
     ...factBase,
     at: instantSchema,
-    kind: literal('side-session-note'),
+    kind: Schema.Literal('side-session-note'),
     report: reportTextSchema,
     sessionId: identifierSchema,
     title: shortTextSchema,
   }),
 ]);
 
-export const workInterpretationSchema = strictObject({
-  evidence: pipe(array(identifierSchema), maxLength(maxFacts)),
-  kind: picklist(WORK_INTERPRETATION_KINDS),
-  text: pipe(string(), minLength(1), maxLength(MAX_INTERPRETATION_TEXT)),
-  uncertainty: pipe(string(), minLength(1), maxLength(maxDetailText)),
+export const workInterpretationSchema = Schema.Struct({
+  evidence: boundedArray(identifierSchema, maxFacts),
+  kind: Schema.Literals(WORK_INTERPRETATION_KINDS),
+  text: boundedText(1, MAX_INTERPRETATION_TEXT),
+  uncertainty: boundedText(1, maxDetailText),
 });
 
-export const workRootSchema = strictObject({
-  age: strictObject({
-    createdAt: nullable(instantSchema),
-    declaredAt: nullable(instantSchema),
-    lastActivityAt: nullable(instantSchema),
-    lastObservedAt: nullable(instantSchema),
+export const workRootSchema = Schema.Struct({
+  age: Schema.Struct({
+    createdAt: Schema.NullOr(instantSchema),
+    declaredAt: Schema.NullOr(instantSchema),
+    lastActivityAt: Schema.NullOr(instantSchema),
+    lastObservedAt: Schema.NullOr(instantSchema),
   }),
-  archived: boolean(),
-  attention: picklist(WORK_ATTENTION_KINDS),
-  children: strictObject({
+  archived: Schema.Boolean,
+  attention: Schema.Literals(WORK_ATTENTION_KINDS),
+  children: Schema.Struct({
     blocked: countSchema,
     completed: countSchema,
     count: countSchema,
     reviewReady: countSchema,
-    titles: pipe(array(shortTextSchema), maxLength(maxChildrenTitles)),
+    titles: boundedArray(shortTextSchema, maxChildrenTitles),
   }),
-  declared: nullable(
-    strictObject({
+  declared: Schema.NullOr(
+    Schema.Struct({
       at: instantSchema,
       detail: detailTextSchema,
-      needsAction: nullable(detailTextSchema),
-      status: picklist(CLAUDE_DESKTOP_TURN_STATUSES),
+      needsAction: Schema.NullOr(detailTextSchema),
+      status: Schema.Literals(CLAUDE_DESKTOP_TURN_STATUSES),
     }),
   ),
-  desktopSessionId: nullable(identifierSchema),
-  facts: pipe(array(workFactSchema), maxLength(maxFacts)),
-  interpretations: pipe(array(workInterpretationSchema), maxLength(maxInterpretations)),
-  key: strictObject({ harness: shortTextSchema, machineId: identifierSchema, sourceSessionId: identifierSchema }),
-  project: strictObject({
-    branch: nullable(shortTextSchema),
-    checkoutPath: nullable(pathTextSchema),
+  desktopSessionId: Schema.NullOr(identifierSchema),
+  facts: boundedArray(workFactSchema, maxFacts),
+  interpretations: boundedArray(workInterpretationSchema, maxInterpretations),
+  key: Schema.Struct({ harness: shortTextSchema, machineId: identifierSchema, sourceSessionId: identifierSchema }),
+  project: Schema.Struct({
+    branch: Schema.NullOr(shortTextSchema),
+    checkoutPath: Schema.NullOr(pathTextSchema),
     // Labels are a directory name or the report's free text; both are bounded like a path.
     label: pathTextSchema,
-    servedLabel: nullable(pathTextSchema),
-    worktreeName: nullable(shortTextSchema),
+    servedLabel: Schema.NullOr(pathTextSchema),
+    worktreeName: Schema.NullOr(shortTextSchema),
   }),
-  reconsidered: boolean(),
-  session: nullable(strictObject({ campaignKey: nullable(identifierSchema), rowId: identifierSchema })),
+  reconsidered: Schema.Boolean,
+  session: Schema.NullOr(Schema.Struct({ campaignKey: Schema.NullOr(identifierSchema), rowId: identifierSchema })),
   title: shortTextSchema,
-  titleSource: picklist(CLAUDE_DESKTOP_TITLE_SOURCES),
+  titleSource: Schema.Literals(CLAUDE_DESKTOP_TITLE_SOURCES),
 });
 
-export const workAttentionCoverageSchema = strictObject({
-  checkouts: strictObject({ failed: countSchema, lastRunAt: nullable(instantSchema), observed: countSchema }),
-  codexSessions: strictObject({ campaignsInWindow: countSchema, campaignsRead: countSchema }),
-  desktopSessions: strictObject({
-    collectedAt: nullable(instantSchema),
+export const workAttentionCoverageSchema = Schema.Struct({
+  checkouts: Schema.Struct({ failed: countSchema, lastRunAt: Schema.NullOr(instantSchema), observed: countSchema }),
+  codexSessions: Schema.Struct({ campaignsInWindow: countSchema, campaignsRead: countSchema }),
+  desktopSessions: Schema.Struct({
+    collectedAt: Schema.NullOr(instantSchema),
     filesParsed: countSchema,
     filesSeen: countSchema,
     refusedRows: countSchema,
     sessionsRead: countSchema,
     sessionsStored: countSchema,
-    truncated: boolean(),
+    truncated: Schema.Boolean,
     unsupported: countSchema,
   }),
-  jira: strictObject({
-    disabled: boolean(),
+  jira: Schema.Struct({
+    disabled: Schema.Boolean,
     failed: countSchema,
-    lastRunAt: nullable(instantSchema),
+    lastRunAt: Schema.NullOr(instantSchema),
     observed: countSchema,
-    reason: nullable(detailTextSchema),
+    reason: Schema.NullOr(detailTextSchema),
   }),
-  pullRequests: strictObject({
-    disabled: boolean(),
+  pullRequests: Schema.Struct({
+    disabled: Schema.Boolean,
     failed: countSchema,
-    lastRunAt: nullable(instantSchema),
+    lastRunAt: Schema.NullOr(instantSchema),
     observed: countSchema,
   }),
-  sessions: strictObject({
+  sessions: Schema.Struct({
     joined: countSchema,
-    revision: nullable(pipe(string(), minLength(1), maxLength(MAX_REVISION_LENGTH))),
+    revision: Schema.NullOr(boundedText(1, MAX_REVISION_LENGTH)),
     unmatched: countSchema,
   }),
-  window: strictObject({ excludedRoots: countSchema, sinceDays: positiveIntegerSchema }),
+  window: Schema.Struct({ excludedRoots: countSchema, sinceDays: positiveIntegerSchema }),
 });
 
-export const workAttentionDatasetSchema = strictObject({
+export const workAttentionDatasetSchema = Schema.Struct({
   coverage: workAttentionCoverageSchema,
   generatedAt: instantSchema,
-  machineId: nullable(identifierSchema),
-  roots: pipe(array(workRootSchema), maxLength(maxRoots)),
+  machineId: Schema.NullOr(identifierSchema),
+  roots: boundedArray(workRootSchema, maxRoots),
   totalRoots: countSchema,
-  truncated: boolean(),
+  truncated: Schema.Boolean,
 });
 
 export const workAttentionErrorTags = ['ForbiddenDemo', 'IncompatibleStore', 'Unavailable'] as const;
 export type WorkAttentionErrorTag = (typeof workAttentionErrorTags)[number];
 
-const workAttentionScopeSchema = variant('kind', [
-  strictObject({
-    kind: literal('checkouts'),
-    checkoutPaths: pipe(
-      array(
-        pipe(
-          string(),
-          minLength(1),
-          maxLength(maxPath),
-          check((value) => value.startsWith('/'), 'An absolute checkout path is required.'),
-        ),
+const workAttentionScopeSchema = taggedUnion('kind', [
+  Schema.Struct({
+    kind: Schema.Literal('checkouts'),
+    checkoutPaths: Schema.Array(
+      boundedText(1, maxPath).check(
+        Schema.makeFilter((value: string) => value.startsWith('/'), {
+          message: 'An absolute checkout path is required.',
+        }),
       ),
-      minLength(1),
-      maxLength(10),
-    ),
+    ).check(Schema.isMinLength(1), Schema.isMaxLength(10)),
   }),
-  strictObject({
-    kind: literal('project-label'),
-    projectLabel: pipe(
-      string(),
-      minLength(1),
-      maxLength(maxPath),
-      check((value) => !value.includes('/') && value !== '.' && value !== '..', 'Use an exact project label.'),
+  Schema.Struct({
+    kind: Schema.Literal('project-label'),
+    projectLabel: boundedText(1, maxPath).check(
+      Schema.makeFilter((value: string) => !value.includes('/') && value !== '.' && value !== '..', {
+        message: 'Use an exact project label.',
+      }),
     ),
   }),
 ]);
 
-export const workAttentionInputSchema = strictObject({
-  scope: optional(workAttentionScopeSchema),
-  sinceDays: optional(pipe(number(), finite(), safeInteger(), minValue(1), maxValue(3650))),
-  limit: optional(pipe(number(), finite(), safeInteger(), minValue(1), maxValue(maxRoots))),
-  machineId: optional(nullable(identifierSchema)),
-});
+export const workAttentionInputSchema = contractSchema(
+  Schema.Struct({
+    scope: Schema.optional(workAttentionScopeSchema),
+    sinceDays: Schema.optional(
+      Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(3650)),
+    ),
+    limit: Schema.optional(
+      Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(maxRoots)),
+    ),
+    machineId: Schema.optional(Schema.NullOr(identifierSchema)),
+  }),
+);
 
 // The dataset only; a failure travels as one of the procedure's declared errors (ADR 0076).
-export const workAttentionOutputSchema = pipe(jsonWireValueSchema, workAttentionDatasetSchema);
+export const workAttentionOutputSchema = contractSchema(jsonWire(workAttentionDatasetSchema));
 
-export type WorkAttentionInput = InferOutput<typeof workAttentionInputSchema>;
-export type WorkAttentionOutput = InferOutput<typeof workAttentionOutputSchema>;
-export type WorkAttentionDatasetWire = InferOutput<typeof workAttentionDatasetSchema>;
-export type WorkRootWire = InferOutput<typeof workRootSchema>;
-export type WorkFactWire = InferOutput<typeof workFactSchema>;
+export type WorkAttentionInput = typeof workAttentionInputSchema.Type;
+export type WorkAttentionOutput = typeof workAttentionOutputSchema.Type;
+export type WorkAttentionDatasetWire = typeof workAttentionDatasetSchema.Type;
+export type WorkRootWire = typeof workRootSchema.Type;
+export type WorkFactWire = typeof workFactSchema.Type;
 
-export const parseWorkAttentionOutput = (value: unknown): WorkAttentionOutput =>
-  parse(workAttentionOutputSchema, value);
+export const parseWorkAttentionOutput: (value: unknown) => WorkAttentionOutput = ownedParser(
+  workAttentionOutputSchema,
+  'Work attention',
+);
 
 export const workContract = {
   attention: rpcProcedure({

@@ -1,8 +1,6 @@
 import type { PullRequestLink } from '@ai-usage/local-collectors/github-pull-requests';
 import { discoverJiraIssues } from '@ai-usage/local-collectors/jira-issue-discovery';
 import { JIRA_NOT_INSTALLED_MESSAGE, observeJiraIssues } from '@ai-usage/local-collectors/jira-issues';
-import { LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
-import { readMergedAiUsageConfigFrom } from '@ai-usage/local-machine/machine-config';
 import type { AiUsageConfig } from '@ai-usage/report-core/project-alias';
 import type { SourceDetectionResult } from '@ai-usage/report-core/source-control';
 import { jiraKeysInBranch } from '@ai-usage/report-core/work-attention-facts';
@@ -22,6 +20,7 @@ import { Effect } from 'effect';
 import {
   abortIfRequested,
   collectionSource,
+  readAiUsageConfigForRun,
   reportProgress,
   type ScheduledSource,
   type SourceCollectionResult,
@@ -253,11 +252,7 @@ const runJiraIssueSource = (
   context: SourceRunContext,
 ): Effect.Effect<SourceCollectionResult, SourceRunError> =>
   Effect.gen(function* () {
-    const config = yield* readMergedAiUsageConfigFrom(input.options.configCwd).pipe(
-      Effect.provideService(LocalHistoryStorage, input.storage),
-      Effect.catchDefect((cause: unknown) => Effect.fail(cause)),
-      Effect.mapError((cause) => sourceFailure('jira.issues', cause)),
-    );
+    const config = yield* readAiUsageConfigForRun('jira.issues', input.storage, input.options.configCwd);
     if (config.jira?.enabled === false) {
       const message = 'jira.enabled is false in the local config.';
       yield* recordJiraRunDisabled(input, message);
@@ -442,6 +437,8 @@ export const createJiraIssueSource = (input: WorkFactSourceInput): ScheduledSour
     dbPath: input.dbPath,
     detect: input.detect,
     id: 'jira.issues',
+    // Its detection reports `misconfigured` only when the config read fails.
+    misconfiguredRead: readAiUsageConfigForRun('jira.issues', input.storage, input.options.configCwd),
     phase: 'discovering',
     run: (context) => runJiraIssueSource(input, context),
     servedProjection: 'when-moved',
