@@ -156,6 +156,16 @@ const listFailure = async (operation: Promise<unknown>) => {
   return { cause, message, tag };
 };
 
+type ListReader = 'readAttempts' | 'readRouting' | 'resolveSessionRows' | 'resolveTarget';
+const LIST_TARGET = { harness: 'claude', sourceSessionId: 'session-a' } as const;
+const START_INPUT = {
+  action: 'read-only-review',
+  candidateId: 'declared:["machine-a","claude-code","personal"]',
+  target: { harness: 'claude', sourceSessionId: 'session-a' },
+} as const;
+/** An engine command that the request's cancellation interrupts: it aborts the signal, then rejects. */
+type AbortingExecute = () => Promise<never>;
+
 describe('Work attempts server', () => {
   test('preserves Codex native identity and actual controls in the result wire', () => {
     const guarantee = {
@@ -603,4 +613,147 @@ describe('Work attempts server', () => {
       ),
     ).toMatchObject({ message: 'The engine did not complete the release command.', tag: 'EngineUnavailable' });
   });
+
+  test.each(['demo', 'e2e', 'live'] as const)(
+    'throws an aborted request first in %s, in every operation',
+    async (mode) => {
+      const controller = new AbortController();
+      controller.abort();
+      const options = { mode, signal: controller.signal } as const;
+      let executions = 0;
+      const execute = () => {
+        executions += 1;
+        return Promise.reject(new Error('must not execute'));
+      };
+      const failures = await Promise.all([
+        failureOf(listWorkAttemptsForServer({}, { ...options, readers: readers() })),
+        failureOf(
+          startWorkAttemptForServer(
+            {
+              action: 'read-only-review',
+              candidateId: 'declared:["machine-a","claude-code","personal"]',
+              target: { harness: 'claude', sourceSessionId: 'session-a' },
+            },
+            execute,
+            options,
+          ),
+        ),
+        failureOf(releaseWorkAttemptReservationForServer({ attemptId: 'a' }, execute, options)),
+        failureOf(stopWorkAttemptForServer({ attemptId: 'a' }, execute, options)),
+      ]);
+      expect(failures.map((failure) => failure.name)).toEqual(['AbortError', 'AbortError', 'AbortError', 'AbortError']);
+      expect(executions).toBe(0);
+    },
+  );
+
+  test('answers the synthetic e2e list empty, dated by the injected clock', async () => {
+    expect(await listWorkAttemptsForServer({}, { mode: 'e2e', readers: readers() })).toEqual({
+      attempts: [],
+      generatedAt: NOW.toISOString(),
+      skipped: 0,
+      target: null,
+      truncated: false,
+      unreadable: [],
+    });
+  });
+
+  test('reports a live list aborted while a reader is pending as aborted, not as a store failure', async () => {
+    const controller = new AbortController();
+    const failure = await failureOf(
+      listWorkAttemptsForServer(
+        {},
+        {
+          mode: 'live',
+          readers: readers({
+            readAttempts: () => {
+              controller.abort();
+              return Promise.reject(new Error('reader interrupted'));
+            },
+          }),
+          signal: controller.signal,
+        },
+      ),
+    );
+    expect(failure).not.toBeInstanceOf(WorkAttemptsReadError);
+    expect(failure.name).toBe('AbortError');
+  });
+
+  // Each case reaches one reader last before an abort check: the routing has no machine id when the
+  // attempts read is the one aborted, and no target is asked when the session rows read is.
+  test.each([
+    { input: { target: LIST_TARGET }, machineId: 'machine-a', reader: 'readRouting' },
+    { input: {}, machineId: null, reader: 'readAttempts' },
+    { input: {}, machineId: 'machine-a', reader: 'resolveSessionRows' },
+    { input: { target: LIST_TARGET }, machineId: 'machine-a', reader: 'resolveTarget' },
+  ] as const)(
+    'rejects a live list aborted while $reader is pending, even when the reader then resolves',
+    async ({ input, machineId, reader }) => {
+      const controller = new AbortController();
+      const calledAfterAbort: ListReader[] = [];
+      const answer = <T>(name: ListReader, value: () => Promise<T>): Promise<T> => {
+        if (controller.signal.aborted) {
+          calledAfterAbort.push(name);
+        }
+        if (name === reader) {
+          controller.abort();
+        }
+        return value();
+      };
+      const base = readers();
+      const failure = await failureOf(
+        listWorkAttemptsForServer(input, {
+          mode: 'live',
+          readers: {
+            ...base,
+            readAttempts: (query) => answer('readAttempts', () => base.readAttempts(query)),
+            readRouting: () =>
+              answer('readRouting', () =>
+                Promise.resolve({ machineId, reviewTargets: [{ checkoutPath: '/home/operator/src', label: null }] }),
+              ),
+            resolveSessionRows: (query) => answer('resolveSessionRows', () => base.resolveSessionRows(query)),
+            resolveTarget: (query) => answer('resolveTarget', () => base.resolveTarget(query)),
+          },
+          signal: controller.signal,
+        }),
+      );
+      expect(controller.signal.aborted).toBe(true);
+      expect(failure).not.toBeInstanceOf(WorkAttemptsReadError);
+      expect(failure.name).toBe('AbortError');
+      // No store read starts once the request is cancelled.
+      expect(calledAfterAbort).toEqual([]);
+    },
+  );
+
+  test.each([
+    {
+      operation: 'start',
+      run: (execute: AbortingExecute, signal: AbortSignal) =>
+        startWorkAttemptForServer(START_INPUT, execute, { mode: 'live', signal }),
+    },
+    {
+      operation: 'release',
+      run: (execute: AbortingExecute, signal: AbortSignal) =>
+        releaseWorkAttemptReservationForServer({ attemptId: 'a' }, execute, { mode: 'live', signal }),
+    },
+    {
+      operation: 'stop',
+      run: (execute: AbortingExecute, signal: AbortSignal) =>
+        stopWorkAttemptForServer({ attemptId: 'a' }, execute, { mode: 'live', signal }),
+    },
+  ])(
+    'reports a live $operation aborted while the engine command runs as aborted, not as an engine failure',
+    async ({ run }) => {
+      const controller = new AbortController();
+      let executions = 0;
+      const execute: AbortingExecute = () => {
+        executions += 1;
+        controller.abort();
+        return Promise.reject(new Error('connection reset'));
+      };
+      const failure = await failureOf(run(execute, controller.signal));
+      expect(executions).toBe(1);
+      expect(failure).not.toBeInstanceOf(WorkEngineCommandError);
+      expect(failure.name).toBe('AbortError');
+    },
+  );
 });
