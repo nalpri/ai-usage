@@ -30,7 +30,7 @@ import {
 import { makeEngineWideEventSinkLayer } from './index';
 import { acquireCooperativeLock, ensureOwnedLogDirectory, withCooperativeLock } from './lock';
 import { LogEnvironmentError } from './log-environment';
-import { valueTracesInRefusal } from './log-refusal.test-helper';
+import { DISTINCT_REFUSED_VALUES, differencesBetweenRefusals } from './log-refusal.test-helper';
 
 const tempDirs: string[] = [];
 
@@ -75,14 +75,20 @@ describe('node wide-event sinks', () => {
   test('fails to build the file sink layer when AI_USAGE_LOG_DIR is relative, instead of using the default', async () => {
     // The layer reads the process environment (the CLI passes no directory), so this test sets it.
     const previous = process.env.AI_USAGE_LOG_DIR;
-    process.env.AI_USAGE_LOG_DIR = 'relative-sentinel-7f3a/logs';
-    try {
+    const layerFailureFor = async (value: string): Promise<unknown> => {
+      process.env.AI_USAGE_LOG_DIR = value;
       const exit = await Effect.runPromise(Effect.exit(Effect.scoped(Layer.build(makeFileWideEventSinkLayer()))));
       // A typed failure in the layer's error channel, not a defect.
-      const failure = Exit.isFailure(exit) ? exit.cause.reasons.find(Cause.isFailReason)?.error : undefined;
-      expect(failure).toBeInstanceOf(LogEnvironmentError);
-      expect((failure as LogEnvironmentError).variable).toBe('AI_USAGE_LOG_DIR');
-      expect(valueTracesInRefusal(failure, 'sentinel-7f3a')).toEqual([]);
+      return Exit.isFailure(exit) ? exit.cause.reasons.find(Cause.isFailReason)?.error : undefined;
+    };
+    try {
+      const [first, second] = [
+        await layerFailureFor(DISTINCT_REFUSED_VALUES[0]),
+        await layerFailureFor(DISTINCT_REFUSED_VALUES[1]),
+      ];
+      expect(first).toBeInstanceOf(LogEnvironmentError);
+      expect((first as LogEnvironmentError).variable).toBe('AI_USAGE_LOG_DIR');
+      expect(differencesBetweenRefusals(first, second)).toEqual([]);
     } finally {
       if (previous === undefined) {
         delete process.env.AI_USAGE_LOG_DIR;
