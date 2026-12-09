@@ -610,7 +610,7 @@ Collection and the session detail now read a Claude transcript the same way:
 one parse, given the `agent-<id>.meta.json` sidecars of the session's
 sub-agents (its `subagents` directory and each `workflows/<run>/` directory).
 Usage stays at version 5: no table, column, row key or merge bundle change, so
-no migration and no pre-migration snapshot. The first start does five things:
+no migration and no pre-migration snapshot. The first start does six things:
 
 1. **One re-read of every Claude transcript.** The Claude collector cache
    version rises to 28, so the first Claude pass parses every transcript still
@@ -656,6 +656,15 @@ no migration and no pre-migration snapshot. The first start does five things:
    version 28 already announces. A pass that reuses the cache now reports the
    same warnings as the pass that read the files (a Cursor pass served from its
    cache used to drop them). No OpenCode or Cursor row changes.
+6. **The Codex cache is kept, not re-read** (packet F). Codex uses the same
+   cache rule as the other harnesses: a cached entry keeps everything a read
+   found, and the check that a rollout is unchanged goes through the same file
+   access as everything else. The key is still the rollout's path, size and
+   mtime, with the same values as before, and an entry holds the same parsed
+   session, so the Codex cache keeps version 30 and its entries: the first
+   start reads only the rollouts that changed since the last pass, as any
+   start does. A reading made while the rollout was being written is no longer
+   kept, so that rollout is read again on the next pass. No Codex row changes.
 
 Claude's tokens, cost, calls and rounds do not change; Codex totals change only
 on the rows of point 4 and their children; OpenCode and Cursor rows do not
@@ -668,7 +677,9 @@ older reading finds: those the sidecars completed flip back to partial, and
 those an unread sidecar made partial flip back to complete. An older binary
 emits the last Codex copy in session order again and rewrites the rows of
 point 4 back once; no usage is lost. It ignores the new OpenCode and Cursor
-cache files and reads those databases once more. Back up the usage
+cache files and reads those databases once more. It reads the Codex cache
+this change wrote as its own (same version, same entries) and re-reads no
+rollout for it. Back up the usage
 store first (see [Backup](#backup)). These changes were validated on
 disposable stores only.
 
