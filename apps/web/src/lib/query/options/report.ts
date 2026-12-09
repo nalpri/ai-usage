@@ -193,8 +193,9 @@ const isProjectGroupsStale = (error: unknown): boolean =>
 
 /**
  * A project group save. Its success, and the engine's refusal of groups that changed after they were
- * read, both ask the current report aliases again, so the next read brings the current groups; the
- * save stays pending until that read has landed.
+ * read, both ask the current report aliases again; the save stays pending until that read has landed.
+ * The read brings the current groups only when the view may move: while a session detail keeps the
+ * revision on screen, it returns that revision's groups again (ADR 0116).
  */
 export const saveProjectGroupsMutationOptions = (
   client: Pick<ReportMutationClient, 'saveProjectGroups'>,

@@ -65,7 +65,11 @@ with no new field and no stored-format change.
    report was read. Save again once it shows the new data." Every other failure
    keeps the `EngineUnavailable` answer. A refused save keeps the editor's
    draft and invalidates the current report aliases, as a success does, so the
-   next read brings the current groups.
+   report is read again. A second attempt starts from the current groups once
+   the view shows them: while a session detail is open the view keeps its
+   revision, the read again returns the same groups, and every retry is
+   refused until the detail closes (unless the config's groups return to the
+   ones that revision holds).
 6. **The client probe is deleted.** `ReportGroupsRead`,
    `saveProjectGroupsAtRevision`, `reportDestinationReadSinceInvalidation` and
    `readRevision` are gone. A save names the revision its groups were read at
@@ -87,8 +91,17 @@ with no new field and no stored-format change.
      the focus stay, as they did when the groups changed. A rename being typed
      for a group the new revision no longer holds disappears with its row.
    - *No save from the editor's own write while the view has not moved.*
-     After an accepted save the editor shows the groups it wrote, which no
-     revision the view has read holds. While the view still shows the
+     After an accepted save the editor keeps its own write only while its
+     list is still the one the save was built from, that is while the list
+     was read at the revision the save named (the editor reads that revision
+     before it sends the save; `projectGroupEditorListAfterSave`). A live save
+     stays pending until the read it triggers has landed, and that read may
+     land on a later revision of another writer: the list has then already
+     been read again from the view, and it stays what the view gave. Kept
+     there, the editor's own write would be labelled with the later revision,
+     and the next save, sent at it, would undo the other writer's change.
+     When the view has not moved, the editor shows the groups it wrote, which
+     no revision the view has read holds. While the view still shows the
      revision that save was built on (a session detail keeps it, or the
      publication has not been read yet), a later save from the editor is
      refused on the client with the same sentence and sent nowhere
@@ -99,7 +112,9 @@ with no new field and no stored-format change.
    Without the first part, the second would not be enough: once the view
    moved to a later revision whose groups equal the older ones, the editor
    would still list its own write and send it at the new revision, which the
-   engine would accept. The warning cleanup needs neither part: it saves from
+   engine would accept. The same holds for the view moving while the save is
+   pending, which is why the second part keeps the editor's own write only
+   while the list is still read at the revision the save named. The warning cleanup needs neither part: it saves from
    the groups of the revision it names.
 
 ## Consequences
@@ -110,13 +125,16 @@ with no new field and no stored-format change.
 - A save from a tab that has not heard of another tab's, a cleanup's or a hand
   edit's change is refused instead of overwriting it.
 - **Remaining limit.** After one's own accepted save, a second save from the
-  same view is refused until the view shows the publication of the first,
-  because the view's revision predates it: by the editor itself (decision 7),
-  or by the engine for the warning cleanup. With a session detail open that
-  means closing it; the report's freshness line already names that way out.
-  Once the view shows a later revision, the editor lists that revision's
-  groups (decision 7), so what it then saves cannot bring back a group that
-  another writer removed in between.
+  same view is refused until the view shows a revision later than the one the
+  first save named: by the editor itself (decision 7), or by the engine for
+  the warning cleanup. With a session detail open that means closing it; the
+  report's freshness line already names that way out. Likewise, after a save
+  the engine refused, every retry from a view a session detail holds is
+  refused until the detail closes (decision 5). Once the view shows a later
+  revision, the editor lists that revision's groups (decision 7), including
+  when the view moved while the editor's own save was pending, so what it
+  then saves cannot bring back a group that another writer removed in
+  between.
 - **Expiry window.** A view held on a superseded revision can save only while
   that revision has not expired (five minutes after the publication that
   superseded it). Past that, even with no group change, the save is refused as
