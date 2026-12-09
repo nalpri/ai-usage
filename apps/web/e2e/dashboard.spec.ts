@@ -1538,6 +1538,8 @@ const expectFrameLeavesAtOnce = async (page: Page, regionSelector = OVERVIEW_REG
   // A fade-out transition takes its delay from the current (after-change) style, so this computed
   // value is the fade-out's delay; it is a style state, not a timing sample, so it cannot race.
   expect(await region.evaluate((element) => getComputedStyle(element, '::after').transitionDelay)).toBe('0s');
+  // With the duration pinned no timing function can keep the frame longer, so the curve is not pinned.
+  expect(await region.evaluate((element) => getComputedStyle(element, '::after').transitionDuration)).toBe('0.12s');
 };
 
 /**
