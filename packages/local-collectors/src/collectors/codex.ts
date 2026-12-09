@@ -106,17 +106,20 @@ export const collectCodexResultWith = (
       observations: result.observations,
       retiredSourceSessionIds: result.retiredSourceSessionIds,
       rows: result.sessions.map(sessionToUsageRow),
+      // Loss first, because the control plane keeps at most eight warnings per source (ADR 0095), as
+      // Claude orders them: what the pass could not read or left out, then the records it read only in
+      // part (lower bounds), then usage validation, then skill evidence.
       warnings: [
-        warning,
-        observationWarning,
-        oversizedWarning,
-        malformedWarning,
-        truncationWarning,
         unreadableWarning,
         fileBudgetWarning,
         unlistedWarning,
         deferredWarning,
         metadataWarning,
+        malformedWarning,
+        oversizedWarning,
+        warning,
+        observationWarning,
+        truncationWarning,
       ].filter((value) => value !== null),
     };
   });
