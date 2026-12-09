@@ -19,6 +19,7 @@ import {
   createMemoryCodexSessionCacheStore,
   fileCodexSessionCacheStore,
   readCodexUsageSessionsResult,
+  readCodexUsageSessionsResultWith,
 } from './codex-history';
 import { HARNESS_ADAPTERS } from './collectors';
 import { type CodexCollectionResult, collectCodexResult, createCodexIncrementalCollector } from './collectors/codex';
@@ -1684,7 +1685,7 @@ describe('the Codex cache on the collection cache contract, on the memory storag
     expect(await cachedEntries(store, storage.home)).toContain(`30:${plainName}`);
   });
 
-  test('entries of another cache version are ignored and deleted by the first write', async () => {
+  test('entries of another cache version are ignored', async () => {
     const { storage } = seed();
     const store = createMemoryCodexSessionCacheStore();
     await runOn(collectCodexResult, storage, store);
@@ -1707,5 +1708,68 @@ describe('the Codex cache on the collection cache contract, on the memory storag
     await runOn(collectCodexResult, storage, fileCodexSessionCacheStore);
     expect(storage.takeReads()).toHaveLength(11);
     expect(await fileCodexSessionCacheStore.open(storage.home)).toBeNull();
+  });
+
+  /** Marks the entries whose file name contains one of `names` as written by cache version 29. */
+  const plantVersion29 = async (store: CodexSessionCacheStoreService, home: string, names: string[]) => {
+    const connection = await store.open(home);
+    const update = connection?.db.query('UPDATE codex_session_cache SET version = 29 WHERE file_path LIKE ?');
+    for (const name of names) {
+      update?.run(`%${name}`);
+    }
+  };
+
+  test('a pass that lists every rollout it may delete deletes the entries of another version it does not write again', async () => {
+    const { storage, write } = seed();
+    const store = createMemoryCodexSessionCacheStore();
+    const plainName = 'rollout-2026-01-01T00-01-00-plain.jsonl';
+    const storedName = 'rollout-2026-01-01T00-03-00-stored.jsonl';
+    const keptName = 'rollout-2026-01-01T00-12-00-kept.jsonl';
+    write(`.codex/archived_sessions/${keptName}`, rollout({ id: 'kept', minute: 12, skill: 'beta', total: 30 }));
+    await runOn(collectCodexResult, storage, store);
+    storage.takeReads();
+    const before = await cachedEntries(store, storage.home);
+    expect(before).toEqual(expect.arrayContaining([`30:${plainName}`, `30:${storedName}`, `30:${keptName}`]));
+    // Neither entry is written again: the archived rollout is not listed, the plain one changes during its read.
+    await plantVersion29(store, storage.home, [storedName, plainName]);
+    storage.changeOnRead(`${day}/${plainName}`, () =>
+      write(`${day}/${plainName}`, rollout({ id: 'plain', minute: 1, skill: 'alpha', total: 180 })),
+    );
+    const archivedDirectory = path.join(storage.home, '.codex', 'archived_sessions');
+    const unwalkable = withOverrides(storage, {
+      readDir: (dirPath) =>
+        dirPath === archivedDirectory
+          ? Effect.fail(new LocalHistoryError({ cause: new Error('fixture'), operation: 'readDir', path: dirPath }))
+          : storage.readDir(dirPath),
+    });
+
+    const pass = await runOn(collectCodexResult, unwalkable, store);
+    expect(pass.warnings.map((warning) => warning.operation)).toContain('unlistedHistoryDirectory');
+    expect(storage.takeReads()).toEqual([...brokenArchives, plainName].sort());
+    // Fails when `version != ?` is dropped from the deletion: both version-29 entries would stay. The
+    // version-30 entry of the unlisted archived rollout and those of the listed rollouts this pass hit stay.
+    expect(await cachedEntries(store, storage.home)).toEqual(
+      before.filter((entry) => entry !== `30:${plainName}` && entry !== `30:${storedName}`),
+    );
+  });
+
+  test('a pass past the file budget deletes the entries of another version and keeps those of its unlisted rollouts', async () => {
+    const { storage } = seed();
+    const store = createMemoryCodexSessionCacheStore();
+    // The two oldest active rollouts fall past a budget of eight files per directory.
+    const plainName = 'rollout-2026-01-01T00-01-00-plain.jsonl';
+    const packedName = 'rollout-2026-01-01T00-02-00-packed.jsonl.zst';
+    await runOn(collectCodexResult, storage, store);
+    storage.takeReads();
+    const before = await cachedEntries(store, storage.home);
+    expect(before).toEqual(expect.arrayContaining([`30:${plainName}`, `30:${packedName}`]));
+    await plantVersion29(store, storage.home, [plainName]);
+
+    const pass = await runOn(readCodexUsageSessionsResultWith(undefined, { maxFiles: 8 }), storage, store);
+    expect(pass.omittedFiles).toBe(2);
+    expect(storage.takeReads()).toEqual(brokenArchives);
+    // Fails when the version deletion of this path does nothing: the version-29 entry of the left-out plain
+    // rollout would stay. The version-30 entry of the left-out packed rollout stays: it may be unseen, not gone.
+    expect(await cachedEntries(store, storage.home)).toEqual(before.filter((entry) => entry !== `30:${plainName}`));
   });
 });
