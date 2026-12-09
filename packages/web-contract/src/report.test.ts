@@ -2,11 +2,14 @@ import { describe, expect, test } from 'bun:test';
 import {
   type FocusedBreakdownRequest,
   type FocusedOverviewRequest,
+  type FocusedReportSupport,
   focusedBreakdownFingerprint,
   focusedOverviewFingerprint,
   focusedRevisionFingerprint,
+  projectFocusedOverview,
 } from '@ai-usage/report-core/focused-report-query';
 import { MAX_SERVED_BOOTSTRAP_BYTES } from '@ai-usage/report-core/report-budgets';
+import type { SerializedRow } from '@ai-usage/report-core/report-data';
 import {
   parseFocusedBreakdownServerResult,
   parseFocusedOverviewServerResult,
@@ -341,5 +344,127 @@ describe('report contract', () => {
         ],
       },
     });
+  });
+});
+
+describe('focused Overview answer carried to the browser', () => {
+  const session = (name: string, day: number, measured: boolean, parent: string | null = null): SerializedRow => ({
+    activeDate: `2026-07-0${day}T10:00:00.000Z`,
+    calls: 1,
+    costActual: null,
+    costApprox: measured ? day : 0,
+    costKnown: measured,
+    costQuota: 0,
+    date: `2026-07-0${day}T09:00:00.000Z`,
+    durationMs: day * 60_000,
+    endDate: `2026-07-0${day}T10:00:00.000Z`,
+    freshTokens: measured ? day * 3 : 0,
+    harness: 'Claude Code',
+    lineDelta: 0,
+    linesAdded: 0,
+    linesDeleted: 0,
+    model: measured ? 'claude-opus-4-6' : 'usage unavailable',
+    name,
+    project: 'example-project',
+    provider: 'Anthropic',
+    sessionLabel: name,
+    source: {
+      harnessKey: 'claude',
+      machineId: 'machine-a',
+      machineLabel: 'Machine A',
+      ...(parent === null ? {} : { parentSourceSessionId: parent }),
+      rootSourceSessionId: parent ?? name,
+      sourceSessionId: name,
+    },
+    tokCr: measured ? day : 0,
+    tokCw: measured ? day : 0,
+    tokIn: measured ? day : 0,
+    tokOut: measured ? day : 0,
+    tokenTotal: measured ? day * 4 : 0,
+    tools: 0,
+    turns: 1,
+    ...(measured ? {} : { usageUnavailable: true }),
+  });
+  const rows = [
+    session('earlier-measured', 1, true),
+    session('earlier-without-counters', 2, false),
+    session('measured', 3, true),
+    session('without-counters', 4, false),
+    session('child-without-counters', 4, false, 'measured'),
+  ];
+  const support: FocusedReportSupport = {
+    analytics: {
+      averageDurationMs: null,
+      byHarness: [],
+      byModel: [],
+      byProvider: [],
+      costPer100Lines: null,
+      durationMs: 0,
+      durationRows: 0,
+      lineCount: 0,
+      linesA: 0,
+      linesD: 0,
+      meanCost: 0,
+      medianCost: 0,
+      pricedCount: 0,
+      recentSessions: 0,
+      sessionCount: rows.length,
+      tools: 0,
+      totalCost: 0,
+      turns: 0,
+      unpricedCount: 0,
+    },
+    filters: { limit: null, minTokens: 0, project: null, since: null, sort: 'date' },
+    generatedAt: '2026-07-13T12:00:00.000Z',
+    omittedRows: 0,
+    projectGroupConfigs: [],
+    projectGroups: [],
+    timeZone: 'UTC',
+    warnings: [],
+  };
+  const request: FocusedOverviewRequest = {
+    includeAdvanced: true,
+    query: { ...query, range: { from: '2026-07-03T00:00:00.000Z', to: '2026-07-04T23:59:59.999Z' } },
+    timeline: { dimension: 'model', granularity: 'day' },
+  };
+
+  test('keeps the sessions without token counters of the headline, the comparison and the session items', () => {
+    const answer = projectFocusedOverview(rows, support, request);
+    const served = {
+      data: answer,
+      ok: true,
+      requestFingerprint: focusedOverviewFingerprint(request),
+      revision: query.revision,
+    };
+    // The server's output schema, then the wire, then the parse the browser's report client runs.
+    const output = standardValidate(reportContract.report.focusedOverview['~orpc'].outputSchema!, served);
+    if (!output.ok) {
+      throw new Error(`The output schema refused the answer at ${output.paths.join(', ')}`);
+    }
+    const received = parseFocusedOverviewServerResult(JSON.parse(JSON.stringify(output.value)), request);
+    if (!received.ok) {
+      throw new Error('The answer must reach the browser as a success');
+    }
+    const { summary, view } = received.data;
+    expect(summary).toMatchObject({ sessionCount: 3, unmeasuredSessions: 2 });
+    expect(view.previousSummary).toMatchObject({ sessionCount: 2, unmeasuredSessions: 1 });
+    expect(
+      Object.fromEntries(view.topSessions.map((item) => [item.label, [item.sessionCount, item.unmeasuredSessions]])),
+    ).toEqual({ measured: [2, 1] });
+    expect(view.records?.longest).toMatchObject({ label: 'without-counters', sessionCount: 1, unmeasuredSessions: 1 });
+    expect(view.records?.topCost).toMatchObject({ label: 'measured', sessionCount: 2, unmeasuredSessions: 1 });
+  });
+
+  test('refuses an answer whose count exceeds the session count before the browser reads it', () => {
+    const answer = projectFocusedOverview(rows, support, request);
+    const served = {
+      data: { ...answer, summary: { ...answer.summary, unmeasuredSessions: answer.summary.sessionCount + 1 } },
+      ok: true,
+      requestFingerprint: focusedOverviewFingerprint(request),
+      revision: query.revision,
+    };
+    expect(() => parseFocusedOverviewServerResult(served, request)).toThrow(
+      'overview summary.unmeasuredSessions exceeds its sessionCount',
+    );
   });
 });
