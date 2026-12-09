@@ -54,9 +54,11 @@ and never starts an engine.
 Paths must be absolute. The engine, web, CLI and MCP server refuse a relative value. A relative
 or empty `AI_USAGE_LOG_DIR`, a `LOG_LEVEL` other than `debug`, `info`, `warn` or `error`, and a
 `LOG_FORMAT` other than `json` or `pretty` fail with `LogEnvironmentError`, which names the
-variable: the engine refuses to start (`startupReason=log-dir-invalid`, `log-level-invalid` or
-`log-format-invalid`), the CLI exits with the error, and the web server starts but fails every request
-with it. `bun run dev` passes `AI_USAGE_LOG_DIR` through to the engine and the web server but not
+variable and never the value. The engine refuses to start, its last stderr line naming
+`startupReason=log-dir-invalid`, `log-level-invalid` or `log-format-invalid`. The CLI, which reads only
+`AI_USAGE_LOG_DIR`, exits with code 1 and prints the uncaught error with its stack. The production web server refuses to start (its startup
+hook reads the three values), while the Vite dev server keeps running and fails every request with the
+error. `bun run dev` passes `AI_USAGE_LOG_DIR` through to the engine and the web server but not
 `LOG_LEVEL` or `LOG_FORMAT` (turbo runs its dev tasks in strict environment mode), so under it those
 two are neither honoured nor refused.
 

@@ -160,10 +160,12 @@ The log settings no longer fall back silently. A set `AI_USAGE_LOG_DIR` must
 be an absolute path, `LOG_LEVEL` one of `debug`, `info`, `warn`, `error`, and
 `LOG_FORMAT` `json` or `pretty`. A set value outside its vocabulary, the empty
 string included, is refused with `LogEnvironmentError`, which names the
-variable and never the value: the engine refuses to start
-(`startupReason=log-dir-invalid`, `log-level-invalid` or `log-format-invalid`),
-the CLI file sink layer fails with it, and the Web read-observability layer
-fails to build, so every Web request fails. Only an unset variable keeps its
+variable and never the value. The engine refuses to start
+(`startupReason=log-dir-invalid`, `log-level-invalid` or `log-format-invalid`).
+The CLI exits with code 1, because its file sink layer (it reads only
+`AI_USAGE_LOG_DIR`) fails with the error. The production Web server refuses to
+start, because its startup hook reads the three values (the Vite dev server
+answers every request with the error instead). Only an unset variable keeps its
 default, so "no resolvable directory disables the file sink without failing
 the product" (above and in the Decision) now covers only an unset
 `AI_USAGE_LOG_DIR` whose workspace walk finds nothing. `LOG_FORMAT=pretty`
