@@ -106,17 +106,20 @@ export const collectCodexResultWith = (
       observations: result.observations,
       retiredSourceSessionIds: result.retiredSourceSessionIds,
       rows: result.sessions.map(sessionToUsageRow),
+      // Loss first (plan 159, design decision 2), because the control plane keeps at most eight
+      // warnings per source (ADR 0095): what the pass could not read or left out, then the lines it
+      // dropped (malformed, oversized), then usage validation, then skill evidence.
       warnings: [
-        warning,
-        observationWarning,
-        oversizedWarning,
-        malformedWarning,
-        truncationWarning,
         unreadableWarning,
         fileBudgetWarning,
         unlistedWarning,
         deferredWarning,
         metadataWarning,
+        malformedWarning,
+        oversizedWarning,
+        warning,
+        observationWarning,
+        truncationWarning,
       ].filter((value) => value !== null),
     };
   });
