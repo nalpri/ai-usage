@@ -63,6 +63,8 @@ export interface ExecutivePrimaryPresentation {
   readonly missingCounters: string | null;
   readonly periodScope: string;
   readonly provenance: ReturnType<typeof aggregateApiPriceProvenance>;
+  /** The line under the value: how it is estimated, then the period it covers. */
+  readonly qualification: string;
   readonly value: ApiValuePresentation;
 }
 
@@ -279,6 +281,22 @@ const primaryValue = (
         value: aggregateApiValuePresentation(summary.priceMeasurement),
       };
 
+/**
+ * The qualification line: the partial-price description when some tokens have no price, no estimate wording when
+ * no session is measured (the value reads "—"), the standard estimate otherwise; then the period sentence.
+ */
+const primaryQualification = (
+  summary: FocusedReportSummary,
+  provenance: ExecutivePrimaryPresentation['provenance'],
+  periodScope: string,
+): string => {
+  const periodSentence = `This estimate covers work ${periodScope}.`;
+  if (provenance) {
+    return `${provenance.description} ${periodSentence}`;
+  }
+  return summaryHasNoMeasuredSession(summary) ? periodSentence : `Standard API-price estimate. ${periodSentence}`;
+};
+
 export const buildExecutiveOverviewModel = ({
   comparisonPeriod,
   executive,
@@ -298,6 +316,8 @@ export const buildExecutiveOverviewModel = ({
     apiValueCounters(summary, previousSummary),
   );
   const missingCounters = missingCountersOf(summary);
+  const periodScope = periodScopeFor(rangeMode);
+  const primaryPresentation = primaryValue(summary, missingCounters);
   return {
     emptyState: reportEmptyStateFor({ matchingSessionCount: summary.sessionCount, totalSessionCount }),
     harnesses: executive.harnesses.map((group) => groupPresentation(group, summary.totalCost)),
@@ -306,8 +326,9 @@ export const buildExecutiveOverviewModel = ({
     primary: {
       comparison: apiValueComparison,
       missingCounters,
-      periodScope: periodScopeFor(rangeMode),
-      ...primaryValue(summary, missingCounters),
+      periodScope,
+      qualification: primaryQualification(summary, primaryPresentation.provenance, periodScope),
+      ...primaryPresentation,
     },
     supportMetrics: buildSupportMetrics(
       summary,

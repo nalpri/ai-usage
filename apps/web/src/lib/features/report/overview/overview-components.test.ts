@@ -806,6 +806,7 @@ describe('sessions without token counters beside the Overview totals (ADR 0118)'
     const headline = textOf(headlineSection(render(fixture, { props: { result: unmeasured } }).body));
     expect(headline).toContain('Estimated API-equivalent value — ');
     expect(headline).not.toContain('$0.00');
+    expect(headline).not.toContain('Standard API-price estimate');
     expect(headline).toContain(
       `${sessionCount.toLocaleString('en')} of ${sessionCount.toLocaleString('en')} ${MENTION}`,
     );

@@ -485,6 +485,9 @@ describe('sessions without token counters on the headline (ADR 0118)', () => {
     expect(counted.primary.missingCounters).toBe('2 of 41 sessions without token counters');
     expect(counted.primary.value).toMatchObject({ label: '$100.00', status: 'exact' });
     expect(counted.primary.provenance).toBeNull();
+    expect(counted.primary.qualification).toBe(
+      'Standard API-price estimate. This estimate covers work in the last 30 days.',
+    );
 
     expect(buildExecutiveOverviewModel(modelInput()).primary.missingCounters).toBeNull();
   });
@@ -503,6 +506,8 @@ describe('sessions without token counters on the headline (ADR 0118)', () => {
     expect(model.primary.value).toMatchObject({ label: '—', status: 'unknown' });
     expect(model.primary.missingCounters).toBe('3 of 3 sessions without token counters');
     expect(model.primary.provenance).toBeNull();
+    // No estimate is shown, so the qualification does not describe one.
+    expect(model.primary.qualification).toBe('This estimate covers work in the last 30 days.');
     // No percentage against the measured previous period: a -100% would read the unknown value as a zero.
     expect(model.primary.comparison).toMatchObject({
       figure: null,
