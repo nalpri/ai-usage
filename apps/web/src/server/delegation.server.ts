@@ -40,7 +40,7 @@ import {
   type DelegationCatalogTallyEntry,
   type DelegationJobRead,
   type DelegationJobsRead,
-  type DelegationModelTallyRow,
+  type DelegationModelTally,
   type DelegationStoreReadFailure,
   queryDelegationCatalogTally,
   queryDelegationModelTally,
@@ -135,7 +135,7 @@ export interface DelegationServerReaders {
   readonly readJob: (jobId: string) => Promise<DelegationJobRead>;
   readonly readJobs: (input: { readonly limit: number; readonly liveOnly: boolean }) => Promise<DelegationJobsRead>;
   /** Jobs per (harness, model requested, model resolved) over every recorded job, bounded in groups. */
-  readonly readModelTally: () => Promise<{ readonly rows: readonly DelegationModelTallyRow[] }>;
+  readonly readModelTally: () => Promise<DelegationModelTally>;
   readonly readObservations: (machineId: string | null) => Promise<readonly ExecutorObservation[]>;
   readonly readQuota: (machineId: string | null) => Promise<readonly ProviderStatus[]>;
   /** Worker session ids → served Session row ids at the current revision, for the "Open session detail" link. */
@@ -174,7 +174,7 @@ export const createDelegationServerReaders = (
       return outcome.success;
     }
     if (usageStoreErrorReasonFrom(outcome.failure) === 'store-missing') {
-      return { rows: [] };
+      return { omitted: 0, rows: [], skipped: 0 };
     }
     throw outcome.failure;
   },
@@ -362,8 +362,8 @@ export interface DelegationSettingsInputs {
   readonly declared: DelegationDeclarationsRead;
   readonly now: string;
   readonly observations: readonly ExecutorObservation[];
-  /** Models jobs requested and what the harness reported, counted over every job; deterministic order, never a ranking. */
-  readonly observedModels: readonly DelegationModelTallyRow[];
+  /** Model groups over every job (deterministic order, never a ranking) and the store's counts of groups left out. */
+  readonly observedModels: DelegationModelTally;
   readonly providers: readonly ProviderStatus[];
 }
 
@@ -373,7 +373,7 @@ export interface DelegationSettingsInputs {
  * annotated with the `delegation.routes[]` context and label.
  */
 export const assembleDelegationSettings = (inputs: DelegationSettingsInputs): DelegationSettingsView => {
-  const { declared } = inputs;
+  const { declared, observedModels: tally } = inputs;
   const candidates = qualifyReviewCandidates({
     declarations: declared.executors.declarations,
     executorObservations: inputs.observations,
@@ -404,7 +404,8 @@ export const assembleDelegationSettings = (inputs: DelegationSettingsInputs): De
     models: declared.delegation.config.models.map(
       (entry, index): DelegationModelRow => ({ entry, observed: inputs.catalogObserved[index] ?? null }),
     ),
-    observedModels: inputs.observedModels.slice(0, DELEGATION_WEB_BOUNDS.maxListLimit),
+    observedModels: tally.rows.slice(0, DELEGATION_WEB_BOUNDS.maxListLimit),
+    omittedObservedModels: tally.omitted + tally.skipped + tally.rows.slice(DELEGATION_WEB_BOUNDS.maxListLimit).length,
     reviewTargets: {
       issues: declared.reviewTargets.issues.slice(0, DELEGATION_WEB_BOUNDS.maxIssues),
       targets: declared.reviewTargets.targets,
@@ -489,12 +490,12 @@ const talliesOf = async (
   | {
       readonly catalog: readonly (DelegationCatalogObservation | null)[];
       readonly kind: 'counted';
-      readonly models: readonly DelegationModelTallyRow[];
+      readonly models: DelegationModelTally;
     }
 > => {
   try {
     const [models, catalog] = await Promise.all([readers.readModelTally(), readers.readCatalogTally(entries)]);
-    return { catalog, kind: 'counted', models: models.rows };
+    return { catalog, kind: 'counted', models };
   } catch (error) {
     return thrownStoreReadFailure(error, 'Delegation jobs');
   }
