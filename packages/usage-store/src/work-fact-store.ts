@@ -1,7 +1,7 @@
 // biome-ignore-all lint/style/noExcessiveLinesPerFile: legacy, plan 127
 import type { CanonicalInstant } from '@ai-usage/report-core/canonical-instant';
-import { isRecord } from '@ai-usage/report-core/datasets';
 import { normalizeIsoTimestamp } from '@ai-usage/report-core/provider-status';
+import { storedGuard } from '@ai-usage/report-core/schema-boundary';
 import {
   type CheckoutStatusObservation,
   JIRA_ISSUE_KEY_PATTERN,
@@ -14,7 +14,7 @@ import {
 } from '@ai-usage/report-core/work-attention';
 import { WORK_THREAD_BOUNDS } from '@ai-usage/report-core/work-thread';
 import { WORK_THREAD_VIEW_BOUNDS } from '@ai-usage/report-core/work-thread-view';
-import { Effect } from 'effect';
+import { Effect, Schema } from 'effect';
 import { withUsageStoreReader, withUsageStoreWriter } from './connections';
 import { type UsageStoreError, usageStoreError, usageStoreReadError } from './errors';
 import { booleanColumn, booleanFromColumn } from './sqlite-database';
@@ -184,32 +184,40 @@ export interface JiraSyncState {
   readonly knownKeys: readonly string[];
   readonly pendingKeys: readonly string[];
 }
-const validJiraSyncState = (state: unknown): state is JiraSyncState =>
-  isRecord(state) &&
-  typeof state.checkedThrough === 'string' &&
-  normalizeIsoTimestamp(state.checkedThrough) !== null &&
-  typeof state.fullScanAt === 'string' &&
-  normalizeIsoTimestamp(state.fullScanAt) !== null &&
-  Array.isArray(state.pendingKeys) &&
-  state.pendingKeys.length <= MAX_WORK_FACT_QUERY_LIMIT &&
-  state.pendingKeys.every(
-    (key) =>
-      typeof key === 'string' &&
-      key.length <= WORK_ATTENTION_BOUNDS.maxShortText &&
-      JIRA_ISSUE_KEY_PATTERN.test(key) &&
-      Number(key.split('-').at(-1)) > 0,
-  ) &&
-  new Set(state.pendingKeys).size === state.pendingKeys.length &&
-  Array.isArray(state.knownKeys) &&
-  state.knownKeys.length <= MAX_WORK_FACT_QUERY_LIMIT &&
-  state.knownKeys.every(
-    (key) =>
-      typeof key === 'string' &&
-      key.length <= WORK_ATTENTION_BOUNDS.maxShortText &&
-      JIRA_ISSUE_KEY_PATTERN.test(key) &&
-      Number(key.split('-').at(-1)) > 0,
-  ) &&
-  new Set(state.knownKeys).size === state.knownKeys.length;
+// The stored-fact schema of a Jira synchronization checkpoint (plan 148 packet E2, decision 6), checked on every
+// read of `jira_sync_state.state_json` and on record: a yes/no guard (`storedGuard`) that accepts exactly what the
+// hand guard it replaced accepted, pinned by the characterization cases of `work-fact-store.test.ts`. The reader
+// returns the stored value itself, unknown keys included, as before.
+const isJiraSyncKey = (key: unknown): boolean =>
+  typeof key === 'string' &&
+  key.length <= WORK_ATTENTION_BOUNDS.maxShortText &&
+  JIRA_ISSUE_KEY_PATTERN.test(key) &&
+  Number(key.split('-').at(-1)) > 0;
+/**
+ * Distinct issue keys, at most one query's worth. A declared list rather than `Schema.Array`: the hand guard's
+ * `every` skipped an array hole an in-process caller can pass, which `Schema.Array` would refuse.
+ */
+const JiraSyncKeyList = Schema.declare(
+  (value: unknown): value is readonly string[] =>
+    Array.isArray(value) &&
+    value.length <= MAX_WORK_FACT_QUERY_LIMIT &&
+    value.every(isJiraSyncKey) &&
+    new Set(value).size === value.length,
+  { expected: `at most ${MAX_WORK_FACT_QUERY_LIMIT} distinct Jira issue keys` },
+);
+const JiraSyncInstant = Schema.String.check(
+  Schema.makeFilter((value: string) => normalizeIsoTimestamp(value) !== null, { expected: 'a readable instant' }),
+);
+const JiraSyncStateSchema = Schema.StructWithRest(
+  Schema.Struct({
+    checkedThrough: JiraSyncInstant,
+    fullScanAt: JiraSyncInstant,
+    knownKeys: JiraSyncKeyList,
+    pendingKeys: JiraSyncKeyList,
+  }),
+  [Schema.Record(Schema.String, Schema.Unknown)],
+);
+const validJiraSyncState: (state: unknown) => state is JiraSyncState = storedGuard(JiraSyncStateSchema);
 
 interface SqliteStatement {
   all: (...params: unknown[]) => unknown[];

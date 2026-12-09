@@ -94,8 +94,8 @@ test('fake Codex native process: choose model, review, retrieve context, interru
   const listed = parseWorkAttemptsListOutput(
     decodeRpcResponseBody(await (await post('workAttempts/list', { target })).text()),
   );
-  expect(listed.ok && listed.data.attempts[0]?.stopRequestedAt).toBeTruthy();
-  expect(listed.ok && listed.data.attempts[0]?.stopConfirmedAt).toBeTruthy();
+  expect(listed.attempts[0]?.stopRequestedAt).toBeTruthy();
+  expect(listed.attempts[0]?.stopConfirmedAt).toBeTruthy();
 
   await page.setViewportSize({ width: 390, height: 844 });
   await page.reload();

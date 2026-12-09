@@ -1,8 +1,9 @@
 // biome-ignore-all lint/style/noExcessiveLinesPerFile: legacy, plan 127
+import * as Schema from 'effect/Schema';
 import type { CanonicalInstant } from './canonical-instant';
 import type { CodexWorkRequest } from './codex-work-observation';
-import { isRecord } from './datasets';
 import { normalizeIsoTimestamp } from './provider-status';
+import { storedGuard } from './schema-boundary';
 
 /**
  * Work attention: the shared contract between the collectors that observe what a Session
@@ -178,79 +179,6 @@ export interface ClaudeDesktopCollectionCompleteness {
   readonly unsupported: number;
 }
 
-const text = (value: unknown, maxLength: number): string | null =>
-  typeof value === 'string' && value.length <= maxLength ? value : null;
-const requiredText = (value: unknown, maxLength: number): string | null => {
-  const parsed = text(value, maxLength);
-  return parsed === null || parsed.trim().length === 0 ? null : parsed;
-};
-const optionalText = (value: unknown, maxLength: number): string | null | undefined => {
-  if (value === null || value === undefined) {
-    return null;
-  }
-  const parsed = text(value, maxLength);
-  return parsed === null ? undefined : parsed;
-};
-const optionalBoolean = (value: unknown): boolean | null | undefined => {
-  if (value === null || value === undefined) {
-    return null;
-  }
-  return typeof value === 'boolean' ? value : undefined;
-};
-const optionalCount = (value: unknown): number | null | undefined => {
-  if (value === null || value === undefined) {
-    return null;
-  }
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
-};
-const optionalInstant = (value: unknown): CanonicalInstant | null | undefined => {
-  if (value === null || value === undefined) {
-    return null;
-  }
-  const parsed = normalizeIsoTimestamp(value);
-  return parsed ?? undefined;
-};
-const oneOf = <const Values extends readonly string[]>(values: Values, value: unknown): Values[number] | undefined =>
-  typeof value === 'string' && (values as readonly string[]).includes(value) ? (value as Values[number]) : undefined;
-const textList = (value: unknown, maxLength: number, maxItems: number): readonly string[] | undefined => {
-  if (value === undefined || value === null) {
-    return [];
-  }
-  if (!Array.isArray(value) || value.length > maxItems) {
-    return;
-  }
-  const items: string[] = [];
-  for (const entry of value) {
-    const parsed = requiredText(entry, maxLength);
-    if (parsed === null) {
-      return;
-    }
-    items.push(parsed);
-  }
-  return items;
-};
-const list = <Item>(
-  value: unknown,
-  maxItems: number,
-  parseItem: (entry: unknown) => Item | null,
-): readonly Item[] | undefined => {
-  if (value === undefined || value === null) {
-    return [];
-  }
-  if (!Array.isArray(value) || value.length > maxItems) {
-    return;
-  }
-  const items: Item[] = [];
-  for (const entry of value) {
-    const parsed = parseItem(entry);
-    if (parsed === null) {
-      return;
-    }
-    items.push(parsed);
-  }
-  return items;
-};
-
 const {
   maxDetailText,
   maxId,
@@ -264,120 +192,185 @@ const {
   maxSideSessionNotes,
 } = WORK_ATTENTION_BOUNDS;
 
-const parseTurnSummary = (value: unknown): ClaudeDesktopTurnSummary | null | undefined => {
-  if (value === null || value === undefined) {
-    return null;
-  }
-  if (!isRecord(value)) {
-    return;
-  }
-  const status = oneOf(CLAUDE_DESKTOP_TURN_STATUSES, value.status);
-  const detail = text(value.detail, maxDetailText);
-  const needsAction = optionalText(value.needsAction, maxDetailText);
-  const summarizesUuid = optionalText(value.summarizesUuid, maxId);
-  if (status === undefined || detail === null || needsAction === undefined || summarizesUuid === undefined) {
-    return;
-  }
-  return { detail, needsAction, status, summarizesUuid };
-};
+// The stored-fact schemas of the work facts (plan 148 packet E2, decision 6). Each one is a yes/no guard
+// (`storedGuard`) that accepts exactly what the hand guard it replaced accepted, pinned by
+// `work-attention-characterization.test.ts`; the parser then builds its result from the original values, with
+// the normalization it always applied. These facts have always tolerated unknown keys at every level, so each
+// object is a `Stored` struct whose rest record admits them; an optional field may be absent, `undefined` or
+// `null`, and a list or record may be absent or `null` (read as empty), as before.
 
-const parseSpawnOrigin = (value: unknown): ClaudeDesktopSpawnOrigin | null | undefined => {
-  if (value === null || value === undefined) {
-    return null;
-  }
-  if (!isRecord(value)) {
-    return;
-  }
-  const sessionId = requiredText(value.sessionId, maxId);
-  const taskId = optionalText(value.taskId, maxId);
-  const title = optionalText(value.title, maxShortText);
-  const sideSession = optionalBoolean(value.sideSession);
-  if (sessionId === null || taskId === undefined || title === undefined || sideSession === undefined) {
-    return;
-  }
-  return { sessionId, sideSession, taskId, title };
-};
+/** A struct that also admits unknown keys: `storedGuard` refuses them otherwise. */
+const Stored = <const Fields extends Schema.Struct.Fields>(fields: Fields) =>
+  Schema.StructWithRest(Schema.Struct(fields), [Schema.Record(Schema.String, Schema.Unknown)]);
+const StoredText = (maximum: number) =>
+  Schema.String.check(
+    Schema.makeFilter((value: string) => value.length <= maximum, {
+      expected: `a string of at most ${maximum} characters`,
+    }),
+  );
+const StoredRequiredText = (maximum: number) =>
+  Schema.String.check(
+    Schema.makeFilter((value: string) => value.length <= maximum && value.trim().length > 0, {
+      expected: `a non-blank string of at most ${maximum} characters`,
+    }),
+  );
+const StoredOptionalText = (maximum: number) => Schema.optional(Schema.NullOr(StoredText(maximum)));
+const StoredOptionalBoolean = Schema.optional(Schema.NullOr(Schema.Boolean));
+const StoredCount = Schema.Number.check(
+  Schema.makeFilter((value: number) => Number.isSafeInteger(value) && value >= 0, {
+    expected: 'a non-negative safe integer',
+  }),
+);
+const StoredPositiveInteger = Schema.Number.check(
+  Schema.makeFilter((value: number) => Number.isSafeInteger(value) && value > 0, {
+    expected: 'a positive safe integer',
+  }),
+);
+/** Any value `normalizeIsoTimestamp` reads: an instant text, a number of milliseconds or a `Date`. */
+const StoredInstant = Schema.Unknown.check(
+  Schema.makeFilter((value: unknown) => normalizeIsoTimestamp(value) !== null, { expected: 'a readable instant' }),
+);
+const StoredOptionalInstant = Schema.optional(Schema.NullOr(StoredInstant));
+const StoredOptionalLiteral = <const Values extends readonly string[]>(values: Values) =>
+  Schema.optional(Schema.NullOr(Schema.Literals(values)));
+/** A list of at most `maximum` items; absent or `null` reads as empty, a hole or an invalid item refuses it. */
+const StoredList = <Item extends Schema.Top>(item: Item, maximum: number) =>
+  Schema.optional(Schema.NullOr(Schema.Array(item).check(Schema.isMaxLength(maximum))));
 
-const parseSuggestion = (value: unknown): ClaudeDesktopSuggestion | null => {
-  if (!isRecord(value)) {
-    return null;
+/** The normalized spelling of an instant the schema already accepted (a refusal there is a defect, not data). */
+const storedInstant = (value: unknown): CanonicalInstant => {
+  const normalized = normalizeIsoTimestamp(value);
+  if (normalized === null) {
+    throw new TypeError('A work-fact instant the stored guard accepted does not read');
   }
-  const id = requiredText(value.id, maxId);
-  const title = requiredText(value.title, maxShortText);
-  const tldr = optionalText(value.tldr, maxDetailText);
-  const createdAt = optionalInstant(value.createdAt);
-  const expiresAt = optionalInstant(value.expiresAt);
-  if (id === null || title === null || tldr === undefined || createdAt === undefined || expiresAt === undefined) {
-    return null;
-  }
-  return { createdAt, expiresAt, id, title, tldr };
+  return normalized;
 };
+const storedOptionalInstant = (value: unknown): CanonicalInstant | null =>
+  value === null || value === undefined ? null : storedInstant(value);
 
-const parseDeclaredPullRequest = (value: unknown): ClaudeDesktopDeclaredPullRequest | null => {
-  if (!isRecord(value)) {
-    return null;
-  }
-  const host = requiredText(value.host, maxShortText);
-  const repository = requiredText(value.repository, maxShortText);
-  const state = requiredText(value.state, maxShortText);
-  const branch = optionalText(value.branch, maxShortText);
-  const baseRef = optionalText(value.baseRef, maxShortText);
-  const url = optionalText(value.url, maxPath);
-  const own = optionalBoolean(value.own);
-  const number = value.number;
-  if (
-    host === null ||
-    repository === null ||
-    state === null ||
-    branch === undefined ||
-    baseRef === undefined ||
-    url === undefined ||
-    own === undefined ||
-    typeof number !== 'number' ||
-    !Number.isSafeInteger(number) ||
-    number <= 0
-  ) {
-    return null;
-  }
-  return { baseRef, branch, host, number, own, repository, state, url };
-};
+const ClaudeDesktopTurnSummarySchema = Stored({
+  detail: StoredText(maxDetailText),
+  needsAction: StoredOptionalText(maxDetailText),
+  status: Schema.Literals(CLAUDE_DESKTOP_TURN_STATUSES),
+  summarizesUuid: StoredOptionalText(maxId),
+});
 
-const parseSideSessionNote = (value: unknown): ClaudeDesktopSideSessionNote | null => {
-  if (!isRecord(value)) {
-    return null;
-  }
-  const sessionId = requiredText(value.sessionId, maxId);
-  const title = text(value.title, maxShortText);
-  const report = text(value.report, maxReportText);
-  const at = normalizeIsoTimestamp(value.at);
-  if (sessionId === null || title === null || report === null || at === null) {
-    return null;
-  }
-  return { at, report, sessionId, title };
-};
+const ClaudeDesktopSpawnOriginSchema = Stored({
+  sessionId: StoredRequiredText(maxId),
+  sideSession: StoredOptionalBoolean,
+  taskId: StoredOptionalText(maxId),
+  title: StoredOptionalText(maxShortText),
+});
 
-const parseResolvedSuggestions = (
-  value: unknown,
-): Readonly<Record<string, ClaudeDesktopSuggestionResolution>> | undefined => {
-  if (value === null || value === undefined) {
-    return {};
+const ClaudeDesktopSuggestionSchema = Stored({
+  createdAt: StoredOptionalInstant,
+  expiresAt: StoredOptionalInstant,
+  id: StoredRequiredText(maxId),
+  title: StoredRequiredText(maxShortText),
+  tldr: StoredOptionalText(maxDetailText),
+});
+
+const ClaudeDesktopDeclaredPullRequestSchema = Stored({
+  baseRef: StoredOptionalText(maxShortText),
+  branch: StoredOptionalText(maxShortText),
+  host: StoredRequiredText(maxShortText),
+  number: StoredPositiveInteger,
+  own: StoredOptionalBoolean,
+  repository: StoredRequiredText(maxShortText),
+  state: StoredRequiredText(maxShortText),
+  url: StoredOptionalText(maxPath),
+});
+
+const ClaudeDesktopSideSessionNoteSchema = Stored({
+  at: StoredInstant,
+  report: StoredText(maxReportText),
+  sessionId: StoredRequiredText(maxId),
+  title: StoredText(maxShortText),
+});
+
+/** Suggestion id to resolution, at most `maxListItems` entries; an id is non-empty and bounded, blank allowed. */
+const ClaudeDesktopResolvedSuggestionsSchema = Schema.Record(
+  Schema.String.check(
+    Schema.makeFilter((id: string) => id.length > 0 && id.length <= maxId, {
+      expected: `a suggestion id of 1 to ${maxId} characters`,
+    }),
+  ),
+  Schema.Literals(CLAUDE_DESKTOP_SUGGESTION_RESOLUTIONS),
+).check(
+  Schema.makeFilter((resolved: object) => Object.keys(resolved).length <= maxListItems, {
+    expected: `at most ${maxListItems} resolved suggestions`,
+  }),
+);
+
+const ClaudeDesktopSessionObservationSchema = Stored({
+  accountDirectory: StoredRequiredText(maxId),
+  archived: Schema.Boolean,
+  branch: StoredOptionalText(maxShortText),
+  cliSessionId: StoredRequiredText(maxId),
+  completedTurns: Schema.optional(Schema.NullOr(StoredCount)),
+  createdAt: StoredInstant,
+  cwd: StoredRequiredText(maxPath),
+  declaredPullRequests: StoredList(ClaudeDesktopDeclaredPullRequestSchema, maxListItems),
+  desktopSessionId: StoredRequiredText(maxId),
+  effort: StoredOptionalText(maxShortText),
+  fileModifiedAt: StoredInstant,
+  filePath: StoredRequiredText(maxPath),
+  format: Schema.Literals(CLAUDE_DESKTOP_SESSION_FORMATS),
+  lastActivityAt: StoredInstant,
+  lastTurnReport: StoredOptionalText(maxReportText),
+  latestUserFrameAt: StoredOptionalInstant,
+  machineId: StoredRequiredText(maxId),
+  model: StoredOptionalText(maxShortText),
+  observedAt: StoredInstant,
+  openSuggestions: StoredList(ClaudeDesktopSuggestionSchema, maxListItems),
+  organizationDirectory: StoredRequiredText(maxId),
+  originCwd: StoredOptionalText(maxPath),
+  priorCliSessionIds: StoredList(StoredRequiredText(maxId), maxListItems),
+  resolvedSuggestions: Schema.optional(Schema.NullOr(ClaudeDesktopResolvedSuggestionsSchema)),
+  sideSessionNotes: StoredList(ClaudeDesktopSideSessionNoteSchema, maxSideSessionNotes),
+  sourceBranch: StoredOptionalText(maxShortText),
+  spawnedFrom: Schema.optional(Schema.NullOr(ClaudeDesktopSpawnOriginSchema)),
+  title: StoredText(maxShortText),
+  titleSource: Schema.Literals(CLAUDE_DESKTOP_TITLE_SOURCES),
+  turnSummary: Schema.optional(Schema.NullOr(ClaudeDesktopTurnSummarySchema)),
+  unsupportedReason: StoredOptionalText(maxDetailText),
+  worktreePath: StoredOptionalText(maxPath),
+  wrapUpDescription: StoredOptionalText(maxReportText),
+  writtenBranches: StoredList(StoredRequiredText(maxShortText), maxListItems),
+});
+type StoredClaudeDesktopSession = typeof ClaudeDesktopSessionObservationSchema.Type;
+
+const isStoredClaudeDesktopSessionObservation = storedGuard(ClaudeDesktopSessionObservationSchema);
+
+const turnSummaryFrom = (summary: StoredClaudeDesktopSession['turnSummary']): ClaudeDesktopTurnSummary | null =>
+  summary === null || summary === undefined
+    ? null
+    : {
+        detail: summary.detail,
+        needsAction: summary.needsAction ?? null,
+        status: summary.status,
+        summarizesUuid: summary.summarizesUuid ?? null,
+      };
+
+const spawnOriginFrom = (origin: StoredClaudeDesktopSession['spawnedFrom']): ClaudeDesktopSpawnOrigin | null =>
+  origin === null || origin === undefined
+    ? null
+    : {
+        sessionId: origin.sessionId,
+        sideSession: origin.sideSession ?? null,
+        taskId: origin.taskId ?? null,
+        title: origin.title ?? null,
+      };
+
+/** Assigned one by one from the stored entries, as before (an own `__proto__` id does not survive the copy). */
+const resolvedSuggestionsFrom = (
+  resolved: StoredClaudeDesktopSession['resolvedSuggestions'],
+): Readonly<Record<string, ClaudeDesktopSuggestionResolution>> => {
+  const copy: Record<string, ClaudeDesktopSuggestionResolution> = {};
+  for (const [id, resolution] of Object.entries(resolved ?? {})) {
+    copy[id] = resolution;
   }
-  if (!isRecord(value)) {
-    return;
-  }
-  const entries = Object.entries(value);
-  if (entries.length > maxListItems) {
-    return;
-  }
-  const resolved: Record<string, ClaudeDesktopSuggestionResolution> = {};
-  for (const [id, resolution] of entries) {
-    const parsed = oneOf(CLAUDE_DESKTOP_SUGGESTION_RESOLUTIONS, resolution);
-    if (id.length === 0 || id.length > maxId || parsed === undefined) {
-      return;
-    }
-    resolved[id] = parsed;
-  }
-  return resolved;
+  return copy;
 };
 
 /**
@@ -387,116 +380,64 @@ const parseResolvedSuggestions = (
  * `local_*.json` file into this shape is the collector's job (`packages/local-collectors`).
  */
 export const parseClaudeDesktopSessionObservation = (value: unknown): ClaudeDesktopSessionObservation | null => {
-  if (!isRecord(value)) {
-    return null;
-  }
-  const machineId = requiredText(value.machineId, maxId);
-  const desktopSessionId = requiredText(value.desktopSessionId, maxId);
-  const accountDirectory = requiredText(value.accountDirectory, maxId);
-  const organizationDirectory = requiredText(value.organizationDirectory, maxId);
-  const cliSessionId = requiredText(value.cliSessionId, maxId);
-  const priorCliSessionIds = textList(value.priorCliSessionIds, maxId, maxListItems);
-  const filePath = requiredText(value.filePath, maxPath);
-  const fileModifiedAt = normalizeIsoTimestamp(value.fileModifiedAt);
-  const observedAt = normalizeIsoTimestamp(value.observedAt);
-  const format = oneOf(CLAUDE_DESKTOP_SESSION_FORMATS, value.format);
-  const unsupportedReason = optionalText(value.unsupportedReason, maxDetailText);
-  const title = text(value.title, maxShortText);
-  const titleSource = oneOf(CLAUDE_DESKTOP_TITLE_SOURCES, value.titleSource);
-  const createdAt = normalizeIsoTimestamp(value.createdAt);
-  const lastActivityAt = normalizeIsoTimestamp(value.lastActivityAt);
-  const archived = typeof value.archived === 'boolean' ? value.archived : undefined;
-  const completedTurns = optionalCount(value.completedTurns);
-  const model = optionalText(value.model, maxShortText);
-  const effort = optionalText(value.effort, maxShortText);
-  const cwd = requiredText(value.cwd, maxPath);
-  const originCwd = optionalText(value.originCwd, maxPath);
-  const worktreePath = optionalText(value.worktreePath, maxPath);
-  const branch = optionalText(value.branch, maxShortText);
-  const sourceBranch = optionalText(value.sourceBranch, maxShortText);
-  const writtenBranches = textList(value.writtenBranches, maxShortText, maxListItems);
-  const turnSummary = parseTurnSummary(value.turnSummary);
-  const wrapUpDescription = optionalText(value.wrapUpDescription, maxReportText);
-  const lastTurnReport = optionalText(value.lastTurnReport, maxReportText);
-  const latestUserFrameAt = optionalInstant(value.latestUserFrameAt);
-  const spawnedFrom = parseSpawnOrigin(value.spawnedFrom);
-  const openSuggestions = list(value.openSuggestions, maxListItems, parseSuggestion);
-  const resolvedSuggestions = parseResolvedSuggestions(value.resolvedSuggestions);
-  const declaredPullRequests = list(value.declaredPullRequests, maxListItems, parseDeclaredPullRequest);
-  const sideSessionNotes = list(value.sideSessionNotes, maxSideSessionNotes, parseSideSessionNote);
-  if (
-    machineId === null ||
-    desktopSessionId === null ||
-    accountDirectory === null ||
-    organizationDirectory === null ||
-    cliSessionId === null ||
-    priorCliSessionIds === undefined ||
-    filePath === null ||
-    fileModifiedAt === null ||
-    observedAt === null ||
-    format === undefined ||
-    unsupportedReason === undefined ||
-    title === null ||
-    titleSource === undefined ||
-    createdAt === null ||
-    lastActivityAt === null ||
-    archived === undefined ||
-    completedTurns === undefined ||
-    model === undefined ||
-    effort === undefined ||
-    cwd === null ||
-    originCwd === undefined ||
-    worktreePath === undefined ||
-    branch === undefined ||
-    sourceBranch === undefined ||
-    writtenBranches === undefined ||
-    turnSummary === undefined ||
-    wrapUpDescription === undefined ||
-    lastTurnReport === undefined ||
-    latestUserFrameAt === undefined ||
-    spawnedFrom === undefined ||
-    openSuggestions === undefined ||
-    resolvedSuggestions === undefined ||
-    declaredPullRequests === undefined ||
-    sideSessionNotes === undefined
-  ) {
+  if (!isStoredClaudeDesktopSessionObservation(value)) {
     return null;
   }
   return {
-    accountDirectory,
-    archived,
-    branch,
-    cliSessionId,
-    completedTurns,
-    createdAt,
-    cwd,
-    declaredPullRequests,
-    desktopSessionId,
-    effort,
-    fileModifiedAt,
-    filePath,
-    format,
-    lastActivityAt,
-    lastTurnReport,
-    latestUserFrameAt,
-    machineId,
-    model,
-    observedAt,
-    openSuggestions,
-    organizationDirectory,
-    originCwd,
-    priorCliSessionIds,
-    resolvedSuggestions,
-    sideSessionNotes,
-    sourceBranch,
-    spawnedFrom,
-    title,
-    titleSource,
-    turnSummary,
-    unsupportedReason,
-    worktreePath,
-    wrapUpDescription,
-    writtenBranches,
+    accountDirectory: value.accountDirectory,
+    archived: value.archived,
+    branch: value.branch ?? null,
+    cliSessionId: value.cliSessionId,
+    completedTurns: value.completedTurns ?? null,
+    createdAt: storedInstant(value.createdAt),
+    cwd: value.cwd,
+    declaredPullRequests: (value.declaredPullRequests ?? []).map((pullRequest) => ({
+      baseRef: pullRequest.baseRef ?? null,
+      branch: pullRequest.branch ?? null,
+      host: pullRequest.host,
+      number: pullRequest.number,
+      own: pullRequest.own ?? null,
+      repository: pullRequest.repository,
+      state: pullRequest.state,
+      url: pullRequest.url ?? null,
+    })),
+    desktopSessionId: value.desktopSessionId,
+    effort: value.effort ?? null,
+    fileModifiedAt: storedInstant(value.fileModifiedAt),
+    filePath: value.filePath,
+    format: value.format,
+    lastActivityAt: storedInstant(value.lastActivityAt),
+    lastTurnReport: value.lastTurnReport ?? null,
+    latestUserFrameAt: storedOptionalInstant(value.latestUserFrameAt),
+    machineId: value.machineId,
+    model: value.model ?? null,
+    observedAt: storedInstant(value.observedAt),
+    openSuggestions: (value.openSuggestions ?? []).map((suggestion) => ({
+      createdAt: storedOptionalInstant(suggestion.createdAt),
+      expiresAt: storedOptionalInstant(suggestion.expiresAt),
+      id: suggestion.id,
+      title: suggestion.title,
+      tldr: suggestion.tldr ?? null,
+    })),
+    organizationDirectory: value.organizationDirectory,
+    originCwd: value.originCwd ?? null,
+    priorCliSessionIds: [...(value.priorCliSessionIds ?? [])],
+    resolvedSuggestions: resolvedSuggestionsFrom(value.resolvedSuggestions),
+    sideSessionNotes: (value.sideSessionNotes ?? []).map((note) => ({
+      at: storedInstant(note.at),
+      report: note.report,
+      sessionId: note.sessionId,
+      title: note.title,
+    })),
+    sourceBranch: value.sourceBranch ?? null,
+    spawnedFrom: spawnOriginFrom(value.spawnedFrom),
+    title: value.title,
+    titleSource: value.titleSource,
+    turnSummary: turnSummaryFrom(value.turnSummary),
+    unsupportedReason: value.unsupportedReason ?? null,
+    worktreePath: value.worktreePath ?? null,
+    wrapUpDescription: value.wrapUpDescription ?? null,
+    writtenBranches: [...(value.writtenBranches ?? [])],
   };
 };
 
@@ -527,49 +468,44 @@ export interface ClaudeDesktopTurnDeclaration {
   readonly supersededByKey: string | null;
 }
 
+const isAbsent = (value: unknown): boolean => value === null || value === undefined;
+
+const ClaudeDesktopTurnDeclarationSchema = Stored({
+  declarationKey: StoredRequiredText(maxId),
+  declaredAt: StoredInstant,
+  desktopSessionId: StoredRequiredText(maxId),
+  detail: StoredText(maxDetailText),
+  firstObservedAt: StoredInstant,
+  machineId: StoredRequiredText(maxId),
+  needsAction: StoredOptionalText(maxDetailText),
+  repliedAt: StoredOptionalInstant,
+  status: Schema.Literals(CLAUDE_DESKTOP_TURN_STATUSES),
+  supersededAt: StoredOptionalInstant,
+  supersededByKey: StoredOptionalText(maxId),
+}).check(
+  Schema.makeFilter((declaration) => isAbsent(declaration.supersededAt) === isAbsent(declaration.supersededByKey), {
+    expected: 'a supersession date and key together, or neither',
+  }),
+);
+
+const isStoredClaudeDesktopTurnDeclaration = storedGuard(ClaudeDesktopTurnDeclarationSchema);
+
 export const parseClaudeDesktopTurnDeclaration = (value: unknown): ClaudeDesktopTurnDeclaration | null => {
-  if (!isRecord(value)) {
-    return null;
-  }
-  const machineId = requiredText(value.machineId, maxId);
-  const desktopSessionId = requiredText(value.desktopSessionId, maxId);
-  const declarationKey = requiredText(value.declarationKey, maxId);
-  const status = oneOf(CLAUDE_DESKTOP_TURN_STATUSES, value.status);
-  const detail = text(value.detail, maxDetailText);
-  const needsAction = optionalText(value.needsAction, maxDetailText);
-  const declaredAt = normalizeIsoTimestamp(value.declaredAt);
-  const firstObservedAt = normalizeIsoTimestamp(value.firstObservedAt);
-  const repliedAt = optionalInstant(value.repliedAt);
-  const supersededAt = optionalInstant(value.supersededAt);
-  const supersededByKey = optionalText(value.supersededByKey, maxId);
-  if (
-    machineId === null ||
-    desktopSessionId === null ||
-    declarationKey === null ||
-    status === undefined ||
-    detail === null ||
-    needsAction === undefined ||
-    declaredAt === null ||
-    firstObservedAt === null ||
-    repliedAt === undefined ||
-    supersededAt === undefined ||
-    supersededByKey === undefined ||
-    (supersededAt === null) !== (supersededByKey === null)
-  ) {
+  if (!isStoredClaudeDesktopTurnDeclaration(value)) {
     return null;
   }
   return {
-    declarationKey,
-    declaredAt,
-    desktopSessionId,
-    detail,
-    firstObservedAt,
-    machineId,
-    needsAction,
-    repliedAt,
-    status,
-    supersededAt,
-    supersededByKey,
+    declarationKey: value.declarationKey,
+    declaredAt: storedInstant(value.declaredAt),
+    desktopSessionId: value.desktopSessionId,
+    detail: value.detail,
+    firstObservedAt: storedInstant(value.firstObservedAt),
+    machineId: value.machineId,
+    needsAction: value.needsAction ?? null,
+    repliedAt: storedOptionalInstant(value.repliedAt),
+    status: value.status,
+    supersededAt: storedOptionalInstant(value.supersededAt),
+    supersededByKey: value.supersededByKey ?? null,
   };
 };
 
@@ -675,150 +611,95 @@ export interface PullRequestObservation {
 }
 
 /** New GitHub dates accept UTC ISO strings only; older persisted instant fields keep their existing parser. */
-const optionalPullRequestLifecycleInstant = (value: unknown): CanonicalInstant | null | undefined => {
-  if (value === null || value === undefined) {
-    return null;
-  }
-  if (typeof value !== 'string') {
-    return undefined;
-  }
+const isPullRequestLifecycleInstant = (value: string): boolean => {
   const normalized = normalizeIsoTimestamp(value);
-  return normalized !== null && (normalized === value || normalized.replace('.000Z', 'Z') === value)
-    ? normalized
-    : undefined;
+  return normalized !== null && (normalized === value || normalized.replace('.000Z', 'Z') === value);
 };
+const PullRequestLifecycleInstant = Schema.String.check(
+  Schema.makeFilter(isPullRequestLifecycleInstant, { expected: 'a UTC instant as GitHub writes it' }),
+);
+const StoredOptionalLifecycleInstant = Schema.optional(Schema.NullOr(PullRequestLifecycleInstant));
 
-const parsePullRequestMilestone = (value: unknown): PullRequestMilestone | null => {
-  if (!isRecord(value)) {
-    return null;
-  }
-  const kind = oneOf(PULL_REQUEST_MILESTONE_KINDS, value.kind);
-  const at = optionalPullRequestLifecycleInstant(value.at);
-  const actor = optionalText(value.actor, maxShortText);
-  return kind === undefined || at === undefined || at === null || actor === undefined ? null : { actor, at, kind };
-};
+const PullRequestMilestoneSchema = Stored({
+  actor: StoredOptionalText(maxShortText),
+  at: PullRequestLifecycleInstant,
+  kind: Schema.Literals(PULL_REQUEST_MILESTONE_KINDS),
+});
 
-/** `undefined` rejects the observation; `null` is a history this read did not establish. */
-const optionalPullRequestHistory = (value: unknown): PullRequestHistory | null | undefined => {
-  if (value === null || value === undefined) {
-    return null;
-  }
-  if (
-    !isRecord(value) ||
-    typeof value.complete !== 'boolean' ||
-    !Array.isArray(value.items) ||
-    value.items.length > maxHistoryItems
-  ) {
-    return undefined;
-  }
-  const items: PullRequestMilestone[] = [];
-  for (const candidate of value.items) {
-    const item = parsePullRequestMilestone(candidate);
-    if (item === null) {
-      return undefined;
-    }
-    items.push(item);
-  }
-  return { complete: value.complete, items };
-};
+/** Absent or `null` is a history this read did not establish. */
+const PullRequestHistorySchema = Stored({
+  complete: Schema.Boolean,
+  items: Schema.Array(PullRequestMilestoneSchema).check(Schema.isMaxLength(maxHistoryItems)),
+});
+
+const PullRequestObservationSchema = Stored({
+  accountLabel: StoredOptionalText(maxShortText),
+  baseRef: StoredOptionalText(maxShortText),
+  checksRollup: StoredOptionalLiteral(PULL_REQUEST_CHECK_ROLLUPS),
+  closedAt: StoredOptionalLifecycleInstant,
+  createdAt: StoredOptionalLifecycleInstant,
+  crossRepository: Schema.optional(Schema.Boolean),
+  discoveryRole: StoredOptionalLiteral(['author', 'review-requested', 'team-review-requested']),
+  draft: StoredOptionalBoolean,
+  headRef: StoredOptionalText(maxShortText),
+  history: Schema.optional(Schema.NullOr(PullRequestHistorySchema)),
+  host: StoredRequiredText(maxShortText),
+  machineId: StoredRequiredText(maxId),
+  mergeable: StoredOptionalLiteral(['MERGEABLE', 'CONFLICTING', 'UNKNOWN']),
+  mergedAt: StoredOptionalInstant,
+  mergeStateStatus: StoredOptionalText(maxShortText),
+  number: StoredPositiveInteger,
+  observedAt: StoredInstant,
+  outcome: Schema.Literals(PULL_REQUEST_OBSERVATION_OUTCOMES),
+  outcomeMessage: StoredOptionalText(maxDetailText),
+  repository: StoredRequiredText(maxShortText),
+  reviewDecision: StoredOptionalText(maxShortText),
+  state: StoredOptionalLiteral(PULL_REQUEST_STATES),
+  title: StoredOptionalText(maxShortText),
+  unresolvedReviewThreads: Schema.optional(Schema.NullOr(StoredCount)),
+  updatedAt: StoredOptionalInstant,
+  url: StoredOptionalText(maxPath),
+});
+
+const isStoredPullRequestObservation = storedGuard(PullRequestObservationSchema);
+
+const pullRequestHistoryFrom = (history: typeof PullRequestHistorySchema.Type): PullRequestHistory => ({
+  complete: history.complete,
+  items: history.items.map((item) => ({ actor: item.actor ?? null, at: storedInstant(item.at), kind: item.kind })),
+});
 
 export const parsePullRequestObservation = (value: unknown): PullRequestObservation | null => {
-  if (!isRecord(value)) {
+  if (!isStoredPullRequestObservation(value)) {
     return null;
   }
-  const machineId = requiredText(value.machineId, maxId);
-  const host = requiredText(value.host, maxShortText);
-  const repository = requiredText(value.repository, maxShortText);
-  const number = value.number;
-  const observedAt = normalizeIsoTimestamp(value.observedAt);
-  const outcome = oneOf(PULL_REQUEST_OBSERVATION_OUTCOMES, value.outcome);
-  const outcomeMessage = optionalText(value.outcomeMessage, maxDetailText);
-  const accountLabel = optionalText(value.accountLabel, maxShortText);
-  const discoveryRole =
-    value.discoveryRole === null || value.discoveryRole === undefined
-      ? null
-      : oneOf(['author', 'review-requested', 'team-review-requested'] as const, value.discoveryRole);
-  const mergeable =
-    value.mergeable === null || value.mergeable === undefined
-      ? null
-      : oneOf(['MERGEABLE', 'CONFLICTING', 'UNKNOWN'] as const, value.mergeable);
-  const mergeStateStatus = optionalText(value.mergeStateStatus, maxShortText);
-  const state = value.state === null || value.state === undefined ? null : oneOf(PULL_REQUEST_STATES, value.state);
-  const draft = optionalBoolean(value.draft);
-  const reviewDecision = optionalText(value.reviewDecision, maxShortText);
-  const createdAt = optionalPullRequestLifecycleInstant(value.createdAt);
-  const closedAt = optionalPullRequestLifecycleInstant(value.closedAt);
-  const unresolvedReviewThreads = optionalCount(value.unresolvedReviewThreads);
-  const history = optionalPullRequestHistory(value.history);
-  const mergedAt = optionalInstant(value.mergedAt);
-  const updatedAt = optionalInstant(value.updatedAt);
-  const title = optionalText(value.title, maxShortText);
-  const url = optionalText(value.url, maxPath);
-  const headRef = optionalText(value.headRef, maxShortText);
-  const baseRef = optionalText(value.baseRef, maxShortText);
-  const checksRollup =
-    value.checksRollup === null || value.checksRollup === undefined
-      ? null
-      : oneOf(PULL_REQUEST_CHECK_ROLLUPS, value.checksRollup);
-  if (
-    machineId === null ||
-    host === null ||
-    repository === null ||
-    typeof number !== 'number' ||
-    !Number.isSafeInteger(number) ||
-    number <= 0 ||
-    observedAt === null ||
-    outcome === undefined ||
-    outcomeMessage === undefined ||
-    accountLabel === undefined ||
-    discoveryRole === undefined ||
-    mergeable === undefined ||
-    mergeStateStatus === undefined ||
-    state === undefined ||
-    draft === undefined ||
-    reviewDecision === undefined ||
-    createdAt === undefined ||
-    closedAt === undefined ||
-    unresolvedReviewThreads === undefined ||
-    history === undefined ||
-    mergedAt === undefined ||
-    updatedAt === undefined ||
-    title === undefined ||
-    url === undefined ||
-    headRef === undefined ||
-    baseRef === undefined ||
-    checksRollup === undefined ||
-    (value.crossRepository !== undefined && typeof value.crossRepository !== 'boolean')
-  ) {
-    return null;
-  }
+  const history = value.history ?? null;
   return {
-    accountLabel,
-    baseRef,
-    checksRollup,
-    closedAt,
-    createdAt,
+    accountLabel: value.accountLabel ?? null,
+    baseRef: value.baseRef ?? null,
+    checksRollup: value.checksRollup ?? null,
+    closedAt: storedOptionalInstant(value.closedAt),
+    createdAt: storedOptionalInstant(value.createdAt),
     ...(typeof value.crossRepository === 'boolean' ? { crossRepository: value.crossRepository } : {}),
-    discoveryRole,
-    draft,
-    headRef,
-    ...(history === null ? {} : { history }),
-    host,
-    machineId,
-    mergeable,
-    mergeStateStatus,
-    mergedAt,
-    number,
-    observedAt,
-    outcome,
-    outcomeMessage,
-    repository,
-    reviewDecision,
-    state,
-    title,
-    unresolvedReviewThreads,
-    updatedAt,
-    url,
+    discoveryRole: value.discoveryRole ?? null,
+    draft: value.draft ?? null,
+    headRef: value.headRef ?? null,
+    ...(history === null ? {} : { history: pullRequestHistoryFrom(history) }),
+    host: value.host,
+    machineId: value.machineId,
+    mergeable: value.mergeable ?? null,
+    mergeStateStatus: value.mergeStateStatus ?? null,
+    mergedAt: storedOptionalInstant(value.mergedAt),
+    number: value.number,
+    observedAt: storedInstant(value.observedAt),
+    outcome: value.outcome,
+    outcomeMessage: value.outcomeMessage ?? null,
+    repository: value.repository,
+    reviewDecision: value.reviewDecision ?? null,
+    state: value.state ?? null,
+    title: value.title ?? null,
+    unresolvedReviewThreads: value.unresolvedReviewThreads ?? null,
+    updatedAt: storedOptionalInstant(value.updatedAt),
+    url: value.url ?? null,
   };
 };
 
@@ -853,57 +734,44 @@ export interface CheckoutStatusObservation {
   readonly upstream: string | null;
 }
 
+const CheckoutStatusObservationSchema = Stored({
+  ahead: Schema.optional(Schema.NullOr(StoredCount)),
+  behind: Schema.optional(Schema.NullOr(StoredCount)),
+  branch: StoredOptionalText(maxShortText),
+  checkoutPath: StoredRequiredText(maxPath),
+  dirty: StoredOptionalBoolean,
+  headSha: StoredOptionalText(maxShortText),
+  lastCommitAt: StoredOptionalInstant,
+  machineId: StoredRequiredText(maxId),
+  modifiedCount: Schema.optional(Schema.NullOr(StoredCount)),
+  observedAt: StoredInstant,
+  outcome: Schema.Literals(CHECKOUT_STATUS_OUTCOMES),
+  stagedCount: Schema.optional(Schema.NullOr(StoredCount)),
+  untrackedCount: Schema.optional(Schema.NullOr(StoredCount)),
+  upstream: StoredOptionalText(maxShortText),
+});
+
+const isStoredCheckoutStatusObservation = storedGuard(CheckoutStatusObservationSchema);
+
 export const parseCheckoutStatusObservation = (value: unknown): CheckoutStatusObservation | null => {
-  if (!isRecord(value)) {
-    return null;
-  }
-  const machineId = requiredText(value.machineId, maxId);
-  const checkoutPath = requiredText(value.checkoutPath, maxPath);
-  const observedAt = normalizeIsoTimestamp(value.observedAt);
-  const outcome = oneOf(CHECKOUT_STATUS_OUTCOMES, value.outcome);
-  const branch = optionalText(value.branch, maxShortText);
-  const headSha = optionalText(value.headSha, maxShortText);
-  const upstream = optionalText(value.upstream, maxShortText);
-  const ahead = optionalCount(value.ahead);
-  const behind = optionalCount(value.behind);
-  const stagedCount = optionalCount(value.stagedCount);
-  const modifiedCount = optionalCount(value.modifiedCount);
-  const untrackedCount = optionalCount(value.untrackedCount);
-  const lastCommitAt = optionalInstant(value.lastCommitAt);
-  const dirty = optionalBoolean(value.dirty);
-  if (
-    machineId === null ||
-    checkoutPath === null ||
-    observedAt === null ||
-    outcome === undefined ||
-    branch === undefined ||
-    headSha === undefined ||
-    upstream === undefined ||
-    ahead === undefined ||
-    behind === undefined ||
-    stagedCount === undefined ||
-    modifiedCount === undefined ||
-    untrackedCount === undefined ||
-    lastCommitAt === undefined ||
-    dirty === undefined
-  ) {
+  if (!isStoredCheckoutStatusObservation(value)) {
     return null;
   }
   return {
-    ahead,
-    behind,
-    branch,
-    checkoutPath,
-    dirty,
-    headSha,
-    lastCommitAt,
-    machineId,
-    modifiedCount,
-    observedAt,
-    outcome,
-    stagedCount,
-    untrackedCount,
-    upstream,
+    ahead: value.ahead ?? null,
+    behind: value.behind ?? null,
+    branch: value.branch ?? null,
+    checkoutPath: value.checkoutPath,
+    dirty: value.dirty ?? null,
+    headSha: value.headSha ?? null,
+    lastCommitAt: storedOptionalInstant(value.lastCommitAt),
+    machineId: value.machineId,
+    modifiedCount: value.modifiedCount ?? null,
+    observedAt: storedInstant(value.observedAt),
+    outcome: value.outcome,
+    stagedCount: value.stagedCount ?? null,
+    untrackedCount: value.untrackedCount ?? null,
+    upstream: value.upstream ?? null,
   };
 };
 
@@ -1050,90 +918,77 @@ export const jiraBrowseUrl = (value: unknown, key: string): string | null => {
   }
 };
 
-const jiraKey = (value: unknown): string | null =>
-  typeof value === 'string' && value.length <= maxShortText && JIRA_ISSUE_KEY_PATTERN.test(value) ? value : null;
+const JiraKey = Schema.String.check(
+  Schema.makeFilter((value: string) => value.length <= maxShortText && JIRA_ISSUE_KEY_PATTERN.test(value), {
+    expected: 'a Jira issue key',
+  }),
+);
 
 /** A person label the store may keep: non-empty, bounded, and never an e-mail address. */
-const personLabel = (value: unknown): string | null | undefined => {
-  const parsed = optionalText(value, maxJiraAuthorLabel);
-  if (parsed === null || parsed === undefined) {
-    return parsed;
-  }
-  return parsed.trim().length === 0 || parsed.includes('@') ? undefined : parsed;
-};
+const JiraPersonLabel = Schema.String.check(
+  Schema.makeFilter(
+    (value: string) => value.length <= maxJiraAuthorLabel && value.trim().length > 0 && !value.includes('@'),
+    { expected: `a non-blank person label of at most ${maxJiraAuthorLabel} characters, never an address` },
+  ),
+);
 
-const parseJiraIssueComment = (value: unknown): JiraIssueComment | null => {
-  if (!isRecord(value)) {
-    return null;
-  }
-  const id = requiredText(value.id, maxId);
-  const authorLabel = personLabel(value.authorLabel);
-  const createdAt = normalizeIsoTimestamp(value.createdAt);
-  const excerpt = text(value.excerpt, maxJiraCommentExcerpt);
-  if (id === null || authorLabel === null || authorLabel === undefined || createdAt === null || excerpt === null) {
-    return null;
-  }
-  return { authorLabel, createdAt, excerpt, id };
-};
+const JiraIssueCommentSchema = Stored({
+  authorLabel: JiraPersonLabel,
+  createdAt: StoredInstant,
+  excerpt: StoredText(maxJiraCommentExcerpt),
+  id: StoredRequiredText(maxId),
+});
+
+const JiraIssueObservationSchema = Stored({
+  assigneeLabel: Schema.optional(Schema.NullOr(JiraPersonLabel)),
+  commentCount: Schema.optional(Schema.NullOr(StoredCount)),
+  comments: StoredList(JiraIssueCommentSchema, maxJiraComments),
+  handedOff: Schema.optional(Schema.Literal(true)),
+  key: JiraKey,
+  machineId: StoredRequiredText(maxId),
+  observedAt: StoredInstant,
+  outcome: Schema.Literals(JIRA_ISSUE_OBSERVATION_OUTCOMES),
+  outcomeMessage: StoredOptionalText(maxDetailText),
+  parentKey: Schema.optional(Schema.NullOr(JiraKey)),
+  sprint: StoredOptionalText(maxShortText),
+  status: StoredOptionalText(maxShortText),
+  statusCategory: StoredOptionalLiteral(JIRA_STATUS_CATEGORIES),
+  summary: StoredOptionalText(maxShortText),
+  updatedAt: StoredOptionalInstant,
+  /** Any value: only a link `jiraBrowseUrl` derives from it is kept. */
+  url: Schema.optional(Schema.Unknown),
+});
+
+const isStoredJiraIssueObservation = storedGuard(JiraIssueObservationSchema);
 
 export const parseJiraIssueObservation = (value: unknown): JiraIssueObservation | null => {
-  if (!isRecord(value)) {
+  if (!isStoredJiraIssueObservation(value)) {
     return null;
   }
-  const machineId = requiredText(value.machineId, maxId);
-  const key = jiraKey(value.key);
-  const observedAt = normalizeIsoTimestamp(value.observedAt);
-  const outcome = oneOf(JIRA_ISSUE_OBSERVATION_OUTCOMES, value.outcome);
-  const outcomeMessage = optionalText(value.outcomeMessage, maxDetailText);
-  const status = optionalText(value.status, maxShortText);
-  const statusCategory =
-    value.statusCategory === null || value.statusCategory === undefined
-      ? null
-      : oneOf(JIRA_STATUS_CATEGORIES, value.statusCategory);
-  const summary = optionalText(value.summary, maxShortText);
-  const updatedAt = optionalInstant(value.updatedAt);
-  const assigneeLabel = personLabel(value.assigneeLabel);
-  const sprint = optionalText(value.sprint, maxShortText);
-  const parentKey =
-    value.parentKey === null || value.parentKey === undefined ? null : (jiraKey(value.parentKey) ?? undefined);
-  const commentCount = optionalCount(value.commentCount);
-  const comments = list(value.comments, maxJiraComments, parseJiraIssueComment);
-  if (
-    machineId === null ||
-    key === null ||
-    observedAt === null ||
-    outcome === undefined ||
-    outcomeMessage === undefined ||
-    status === undefined ||
-    statusCategory === undefined ||
-    summary === undefined ||
-    updatedAt === undefined ||
-    assigneeLabel === undefined ||
-    sprint === undefined ||
-    parentKey === undefined ||
-    commentCount === undefined ||
-    comments === undefined ||
-    (value.handedOff !== undefined && value.handedOff !== true)
-  ) {
-    return null;
-  }
+  const { key } = value;
+  const url = jiraBrowseUrl(value.url, key);
   return {
-    assigneeLabel,
-    commentCount,
-    comments,
+    assigneeLabel: value.assigneeLabel ?? null,
+    commentCount: value.commentCount ?? null,
+    comments: (value.comments ?? []).map((comment) => ({
+      authorLabel: comment.authorLabel,
+      createdAt: storedInstant(comment.createdAt),
+      excerpt: comment.excerpt,
+      id: comment.id,
+    })),
     ...(value.handedOff === true ? { handedOff: true as const } : {}),
     key,
-    machineId,
-    observedAt,
-    outcome,
-    outcomeMessage,
-    parentKey,
-    sprint,
-    status,
-    statusCategory,
-    summary,
-    updatedAt,
-    ...(jiraBrowseUrl(value.url, key) ? { url: jiraBrowseUrl(value.url, key)! } : {}),
+    machineId: value.machineId,
+    observedAt: storedInstant(value.observedAt),
+    outcome: value.outcome,
+    outcomeMessage: value.outcomeMessage ?? null,
+    parentKey: value.parentKey ?? null,
+    sprint: value.sprint ?? null,
+    status: value.status ?? null,
+    statusCategory: value.statusCategory ?? null,
+    summary: value.summary ?? null,
+    updatedAt: storedOptionalInstant(value.updatedAt),
+    ...(url ? { url } : {}),
   };
 };
 

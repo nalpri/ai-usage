@@ -13,7 +13,8 @@ export interface WorkRoutingQueryContext {
 /**
  * Its own identity: declarations change when the operator edits the config and observations on
  * the engine's 15-minute cadence, neither of which is the quota rail's or a report revision's
- * lifecycle. Finite SWR: a mount re-reads, nothing polls.
+ * lifecycle. Finite SWR: a mount re-reads, nothing polls. A failed read rejects, so the query holds it
+ * as its error and the Work view shows it with its Retry.
  */
 export const workRoutingContextKey = (): FiniteSwrQueryKey => finiteSwrKey('work-routing', 'context');
 
