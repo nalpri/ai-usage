@@ -66,10 +66,10 @@ engine with the CLI's whole environment, so with `LOG_LEVEL`, `LOG_FORMAT` or
 fails with the engine's closed startup fields, for example
 `Error: Usage engine foreground process failed (startupFailureKind=startup-failure startupReason=log-level-invalid).`
 The CLI relays only those parsed fields and still discards the rest of the
-engine's stderr. A store-only read starts no engine and ignores `LOG_LEVEL` and `LOG_FORMAT`.
-The demo (`bun run demo`) and the production browser harness build their own
-environment, so a log setting exported in the shell does not reach them.
-The production web
+engine's stderr. A store-only read starts no engine and ignores `LOG_LEVEL`
+and `LOG_FORMAT`. The demo (`bun run demo`) and the production browser harness
+build their own environment, so a log setting exported in the shell does not
+reach them. The production web
 server refuses to start (its startup hook reads the three values), while the
 Vite dev server keeps running and fails every request with the error. The web
 server refuses in every runtime mode, including the e2e mode whose log sink is
