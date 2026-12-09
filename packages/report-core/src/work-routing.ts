@@ -1083,7 +1083,7 @@ const evaluateCandidate = (
   if (!validId(candidate.id) || duplicateIds.has(candidate.id)) {
     result.excluded.push('Candidate identity is invalid or duplicated.');
   }
-  if (candidate.harness !== 'claude-code' && candidate.harness !== 'codex') {
+  if (!isExecutorHarness(candidate.harness)) {
     result.excluded.push('Candidate harness is unsupported.');
   }
   requireEvidence(result, validId(candidate.machineId), 'Candidate machine');
