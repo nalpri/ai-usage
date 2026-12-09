@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { atmosphereContours } from './header-atmosphere';
 import { routedPage } from './kit-router.fixture';
+import { shellManagementDestinations } from './navigation';
 import { shouldTransitionNavigation, transitionDirection } from './view-transitions';
 
 /** One end of a navigation as SvelteKit hands it over: the address and the router's match of it. */
@@ -65,5 +66,37 @@ describe('navigation motion policy', () => {
     expect(transitionDirection(end('/sessions/x?tab=sessions'), end('/?tab=models'))).toBe('forwards');
     expect(transitionDirection(end('/unknown'), end('/campaigns'))).toBe('backwards');
     expect(transitionDirection(end('/delegation'), end('/unknown'))).toBe('forwards');
+  });
+});
+
+/** The management destinations in the order the rail shows them; the direction between two of them follows it. */
+const managementRailOrder: readonly string[] = shellManagementDestinations.map(({ href }) => href);
+const firstManagementDestination = managementRailOrder[0] ?? '';
+const lastManagementDestination = managementRailOrder.at(-1) ?? '';
+
+const railDirection = (from: string, to: string): 'forwards' | 'backwards' => {
+  const fromIndex = managementRailOrder.indexOf(from);
+  const toIndex = managementRailOrder.indexOf(to);
+  if (fromIndex === -1 || toIndex === -1 || fromIndex === toIndex) {
+    throw new Error(`${from} and ${to} must be two distinct management destinations of the rail`);
+  }
+  return toIndex < fromIndex ? 'backwards' : 'forwards';
+};
+
+describe('direction between two management destinations', () => {
+  test.each([
+    ['/skills', '/delegation'],
+    ['/delegation', '/skills'],
+    ['/sync', '/sources'],
+    ['/sources', '/sync'],
+    [firstManagementDestination, lastManagementDestination],
+    [lastManagementDestination, firstManagementDestination],
+  ])('%s to %s with no history delta follows the rail order', (from, to) => {
+    expect(transitionDirection(end(from), end(to))).toBe(railDirection(from, to));
+  });
+
+  test('a history delta of -1 wins over the rail order', () => {
+    expect(railDirection(firstManagementDestination, lastManagementDestination)).toBe('forwards');
+    expect(transitionDirection(end(firstManagementDestination), end(lastManagementDestination), -1)).toBe('backwards');
   });
 });

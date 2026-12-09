@@ -818,6 +818,15 @@ test.describe('the shell follows the page the router matched', () => {
     // As from the canonical address: closing the panel is a move inside the report, not a change
     // of destination, so no cross-destination transition plays over the mounted report.
     await expect(page.locator('html')).not.toHaveAttribute('data-transition-count');
+
+    // Positive control: leaving the report for a management destination through the desktop rail
+    // must transition, so the counter above is live and its silence on Close is not vacuous.
+    await page
+      .locator('[data-app-navigation="desktop"][data-hydrated="true"]')
+      .getByRole('link', { name: 'Sources', exact: true })
+      .click();
+    await expect(page.getByRole('heading', { level: 1, name: 'Sources' })).toBeVisible();
+    await expect(page.locator('html')).toHaveAttribute('data-transition-count', '1');
   });
 
   // The browser failure gate refuses an unannounced document 404 and only the server marks its own
