@@ -679,8 +679,10 @@ no migration and no pre-migration snapshot. The first start does six things:
    list) or past the budget (512 sidecars, 64 Workflow runs per session) may
    hide a child, so the capture is partial and the parent raises
    `claude.lineage-partial`. A child that a readable sidecar names but whose
-   transcript is not on disk raises `claude.lineage-unresolved`. Edges are
-   still never deleted.
+   transcript is not on disk raises `claude.lineage-unresolved`, unless
+   `~/.claude/history.jsonl` names it: collection then holds a row without
+   token counters for it, and that row gains the sidecar's parent with no
+   warning. Edges are still never deleted.
 4. **Codex rows of a session that two rollouts carry may switch copy once**
    (packet C1). Collection and the session detail now read a Codex session the
    same way: the same size limits, the same reading of Codex's state database,
