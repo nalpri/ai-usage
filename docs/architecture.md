@@ -535,9 +535,10 @@ Production apps never import it; only `usage-engine-runtime` composes it.
 Claude, Codex, and OpenCode collection plus exact detail share one semantic
 facts/parser owner per harness rather than competing interpretations, and for
 Claude and Codex one reading module in `local-machine` also owns file
-selection (which copy of a session counts), per-file budgets, side inputs
-(Claude sidecars, the Codex state database) and usage ownership, so the
-detail compares with the collected row instead of a second reader. Claude's
+selection (which copy of a session counts), per-file budgets and side inputs
+(Claude sidecars, the Codex state database), and for Codex also usage
+ownership, so the detail compares with the collected row instead of a second
+reader. Claude's
 recorded turn activity remains distinct from the full Session span, and effort
 remains unavailable. OpenCode report/detail attribution, parent kinds, turns,
 tools, costs, and intervals come from the same facts implementation.

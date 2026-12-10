@@ -136,7 +136,9 @@ export interface ClaudeFileResult {
 // transcript's size and mtime from the walk's listing. A file in packet A's layout holds no `entries`.
 // 29: retires the version 28 entries an earlier build of this branch wrote before GPT-6.2 Sol had a
 // price. Claude rows are priced when parsed and the cost is stored in the entry, so such an entry
-// holds that model's rows unpriced and would serve them so until the transcript changes.
+// holds that model's rows unpriced and would serve them so until something forces a re-parse: the
+// transcript's size or mtime, its session's sidecar fingerprint, its resolved origin repository or its
+// project root changing, or another pricing provider (the scope every entry shares).
 const CLAUDE_CACHE_VERSION = 29;
 const MAX_DECLARED_CLAUDE_CHILDREN = 512;
 const UNRECOGNIZED_TYPE_NAME = /^[a-zA-Z0-9._-]{1,64}$/;

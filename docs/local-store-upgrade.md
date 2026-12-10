@@ -617,7 +617,8 @@ model, which carried no API value, get one on the first pass of each harness:
   the OpenCode and Cursor databases once, with the CPU and time of a cold pass.
 - **Codex** keeps token counts, not costs, in its session cache and prices
   every row again on each pass, so its cache version does not move and no
-  rollout is re-read: the first pass prices the cached sessions.
+  rollout is re-read: the first pass prices the cached sessions. (The Claude
+  sub-agent sidecars section below raises it to 31 for another reason.)
 
 Only rows of `gpt-6.2-sol` change, and only their cost fields (`costApprox`,
 `costKnown`, `costActual` where it is the approximate API cost, and the same
@@ -641,9 +642,10 @@ Usage stays at version 5: no table, column, row key or merge bundle change, so
 no migration and no pre-migration snapshot. The first start does six things:
 
 1. **One re-read of every Claude transcript.** The Claude collector cache
-   version rises to 29, so the first Claude pass parses every transcript still
-   on disk once, as the raise to 27 did. A later pass re-reads a transcript
-   when a sidecar of its session is added, changed or removed. The re-read
+   version rises to 29, so the first Claude pass parses once every transcript
+   within the walk's file budget (`HISTORY_SCAN_MAX_FILES`), as the raise to 27
+   did. A later pass re-reads a transcript when a sidecar of its session is
+   added, changed or removed. The re-read
    also re-costs the Claude rows cached before GPT-6.2 Sol had a price: Claude
    rows are priced when parsed and the cost is stored in the entry, so such an
    entry held that model's rows without an API value. Version 29, not 28,
@@ -651,11 +653,11 @@ no migration and no pre-migration snapshot. The first start does six things:
 2. **Child rows gain their parent where only a sidecar proves it.** A
    sub-agent launched by a Workflow fan-out, or by a call whose result was not
    recorded, gains its parent session, and the parent's `claude.lineage-partial`
-   warning drops accordingly. Those rows are rewritten as `updated`, which
-   gives one publication. A sidecar never overrides a parent the child's own
-   transcript records or a launch the parent declares; a sidecar copied under
-   a second session links nothing and is reported as a lineage conflict
-   (`claude.lineage-conflict`), a warning the older collector never raised.
+   warning drops accordingly. Those rows are rewritten as `updated`. A
+   sidecar never overrides a parent the child's own transcript records or a
+   launch the parent declares; a sidecar copied under a second session links
+   nothing and is reported as a lineage conflict (`claude.lineage-conflict`),
+   which the older collector, reading no sidecar, could not raise for it.
 3. **Launch evidence changes in both directions.** A launch call whose result
    was not recorded gains its child when a sidecar's `toolUseId` names it; a
    child only a sidecar names (a Workflow fan-out's agents) gets its parent
@@ -665,9 +667,9 @@ no migration and no pre-migration snapshot. The first start does six things:
    collection cannot read (not a JSON object, unreadable, a directory it cannot
    list) or past the budget (512 sidecars, 64 Workflow runs per session) may
    hide a child, so the capture is partial and the parent raises
-   `claude.lineage-partial`. A child named by such a sidecar whose transcript
-   is not on disk raises `claude.lineage-unresolved`. Edges are still never
-   deleted.
+   `claude.lineage-partial`. A child that a readable sidecar names but whose
+   transcript is not on disk raises `claude.lineage-unresolved`. Edges are
+   still never deleted.
 4. **Codex rows of a session that two rollouts carry may switch copy once**
    (packet C1). Collection and the session detail now read a Codex session the
    same way: the same size limits, the same reading of Codex's state database,
@@ -722,8 +724,9 @@ usage; the launch edges already stored stay. Coverage rows return to what the
 older reading finds: those the sidecars completed flip back to partial, and
 those an unread sidecar made partial flip back to complete. An older binary
 emits the last Codex copy in session order again and rewrites the rows of
-point 4 back once; no usage is lost. It ignores the new OpenCode and Cursor
-cache files (versions 20 and 11) and reads those databases once more. It
+point 4 back once; no usage is lost. The OpenCode and Cursor cache files keep
+their names; their content is new (versions 20 and 11, the new entry layout),
+which an older binary ignores, so it reads those databases once more. It
 ignores the Codex cache entries this change wrote (version 31) and re-reads
 every Codex rollout once. Back up the usage
 store first (see [Backup](#backup)). These changes were validated on
