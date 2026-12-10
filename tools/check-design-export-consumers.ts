@@ -37,7 +37,7 @@ const IGNORED_DIRECTORIES = new Set([
 ]);
 const CONSUMED_EXTENSIONS = new Set(['.svelte', '.ts']);
 /** Barrels re-export by name, so they prove nothing about consumption. */
-const BARREL_FILES = new Set(['index.ts', 'report.ts', 'solid.ts', 'svelte.ts']);
+const BARREL_FILES = new Set(['index.ts', 'solid.ts', 'svelte.ts']);
 
 export interface DesignExport {
   module: string;

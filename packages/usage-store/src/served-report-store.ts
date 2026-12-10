@@ -9,6 +9,11 @@ import { MAX_PORTABLE_USAGE_ROWS } from '@ai-usage/report-core/portable-usage';
 import type { ProjectAliasEntry } from '@ai-usage/report-core/project-alias';
 import { type ProjectGroupConfig, parseProjectGroupConfigs } from '@ai-usage/report-core/project-group';
 import {
+  buildReportActivityRange,
+  type ReportActivityRange,
+  reportActivityWindow,
+} from '@ai-usage/report-core/report-activity-range';
+import {
   MAX_REPORT_RUNNER_ARTIFACT_BYTES,
   MAX_SESSION_QUERY_DATABASE_BYTES,
 } from '@ai-usage/report-core/report-budgets';
@@ -24,6 +29,7 @@ import { parseWorkThreadLinkKey, pullRequestLinkKey, sessionLinkKey } from '@ai-
 import { Effect } from 'effect';
 import { withUsageStoreReader, withUsageStoreWriter } from './connections';
 import { UsageStoreError, usageStoreError, usageStoreServedReadError } from './errors';
+import { readLocalDayKey, readSessionsByLocalDay } from './focused-report-query-sqlite';
 import { readUsageLocalMachineWithDatabase } from './machine-fleet';
 import { readUsageStoreGenerations, type UsageStoreGenerations } from './report-rows';
 import {
@@ -836,6 +842,24 @@ export const queryCurrentServedReportRevisionBootstrap = (
       }),
     ) as FocusedSupportResult,
   }));
+
+/**
+ * Sessions per local day of the current revision over the activity window ending on the local day
+ * of its `generatedAt` (not the wall clock), dense: one entry per day, zero days included.
+ */
+export const queryCurrentServedReportActivityRange = (
+  input: Omit<QueryServedReportRevisionInput, 'revision'>,
+): Effect.Effect<ReportActivityRange, UsageStoreError> =>
+  readServedReportRevision(input, ({ database, manifest, revision, storeDatabase }) => {
+    // A scalar clock read, no table: it runs on the snapshot connection, outside the logical catalog.
+    const window = reportActivityWindow(readLocalDayKey(storeDatabase, Date.parse(manifest.generatedAt)));
+    return buildReportActivityRange({
+      generatedAt: manifest.generatedAt,
+      revision,
+      sessionsByDay: readSessionsByLocalDay(database, window, revision),
+      to: window.to,
+    });
+  });
 
 export const queryCurrentServedLocalProjectSources = (
   input: Omit<QueryServedReportRevisionInput, 'revision'>,

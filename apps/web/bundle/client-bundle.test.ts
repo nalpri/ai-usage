@@ -114,26 +114,24 @@ describe('report app client bundle', () => {
     expect(unresolved.map(({ name }) => name)).toEqual([]);
   });
 
-  test('emits the responsive breakpoints the quota rail is designed against', () => {
+  test('emits the responsive breakpoint the desktop dock and the mobile bar swap at', () => {
     const assetPaths = initialAssetPaths();
     const css = assetPaths
       .filter((assetPath) => assetPath.endsWith('.css'))
       .map((assetPath) => readInitialAsset(assetPath).toString('utf8'))
       .join('\n');
 
-    // The rail's compact percentage is an `md`/`xl` display pair, and provider-quota-rail.ssr.test.ts
-    // pins those atoms onto the element. What that cannot see is where the atoms actually switch:
-    // a preset change moving `md` would shift the band silently while every atom assertion still
-    // passed. Panda emits the breakpoints in rem, so 48rem/80rem are the 768px/1280px contract.
+    // The desktop dock appears (`md:d_flex`) exactly where the mobile bar leaves (`md:d_none`), and
+    // the e2e geometry suite pins both sides of 768px. What that cannot see is where the atoms
+    // actually switch in the shipped stylesheet: a preset change moving `md` would shift the swap
+    // silently. Panda emits the breakpoints in rem, so 48rem is the 768px contract.
     const mediaQueryFor = (atom: string): string | undefined => {
       const upToAtom = css.slice(0, css.indexOf(`.${atom.replace(':', '\\:')}`));
       return upToAtom.match(TRAILING_MEDIA_QUERY_PATTERN)?.[0];
     };
 
-    expect(mediaQueryFor('md:d_block')).toBe('@media screen and (width>=48rem)');
-    expect(mediaQueryFor('xl:d_none')).toBe('@media screen and (width>=80rem)');
+    expect(mediaQueryFor('md:d_flex')).toBe('@media screen and (width>=48rem)');
     expect(mediaQueryFor('md:d_none')).toBe('@media screen and (width>=48rem)');
-    expect(mediaQueryFor('xl:d_block')).toBe('@media screen and (width>=80rem)');
   });
 
   test('ships exactly the theme tokens and keyframes its styles use', () => {

@@ -6,6 +6,8 @@ import {
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
 
+const TASK_DETAIL_URL = /[?&]task=/;
+
 const snapshot = (generation: number, jira: Partial<SourceControlEntryView> = {}): SourceControlView => ({
   generatedAt: '2026-10-28T12:00:00.000Z',
   generation,
@@ -102,4 +104,40 @@ test('Work shows Jira catch-up and refreshes tasks when a completed batch arrive
   );
   await expect(status).toContainText('Jira sync incomplete');
   await expect(status).not.toContainText('Jira checked');
+
+  // The notice belongs to every Work view, not only the lanes list: on 2026-12-08 it had moved
+  // into the lanes header alone, dropping it (and its refresh effect) from Disk, Pilot and task.
+  // A goto replays the init script's first snapshot, so re-send the current one after each.
+  const incomplete = snapshot(3, {
+    lastOutcome: 'warning',
+    warnings: [
+      { code: 'jira-sync-pending', message: '1 Jira ticket awaiting details.' },
+      { code: 'jira-details-incomplete', message: 'Could not read Jira details.' },
+    ],
+  });
+  for (const search of ['?view=disk', '?view=pilot']) {
+    await page.goto(`/work${search}`);
+    await expect(page.locator('[data-work-hydrated="true"]')).toBeVisible();
+    await page.evaluate(
+      (value) => window.dispatchEvent(new CustomEvent('jira-sync-snapshot', { detail: value })),
+      incomplete,
+    );
+    await expect(page.locator('[data-jira-sync]')).toContainText('Jira sync incomplete');
+  }
+  await page.goto('/work');
+  await expect(page.locator('[data-work-hydrated="true"]')).toBeVisible();
+  await page.locator('a[href*="task="]').first().click();
+  await expect(page).toHaveURL(TASK_DETAIL_URL);
+  const taskStatus = page.locator('[data-jira-sync]');
+  await expect(taskStatus).toContainText('Catching up Jira');
+  await page.evaluate(
+    (value) => window.dispatchEvent(new CustomEvent('jira-sync-snapshot', { detail: value })),
+    incomplete,
+  );
+  await expect(taskStatus).toContainText('Jira sync incomplete');
+  await page.evaluate(
+    (value) => window.dispatchEvent(new CustomEvent('jira-sync-snapshot', { detail: value })),
+    snapshot(4, { lastFinishedAt: '2026-10-28T13:00:00.000Z' }),
+  );
+  await expect(taskStatus).toContainText('Jira checked');
 });

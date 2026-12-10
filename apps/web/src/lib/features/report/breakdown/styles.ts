@@ -46,7 +46,7 @@ export const buttonStyle = css.raw({
   color: 'muted',
   px: '10px',
   fontSize: '12px',
-  fontWeight: 650,
+  fontWeight: 600,
   cursor: 'pointer',
   _hover: { borderColor: 'accent', color: 'accent' },
   _focusVisible: { outline: '2px solid token(colors.accent)', outlineOffset: '2px' },
@@ -54,18 +54,6 @@ export const buttonStyle = css.raw({
 });
 export const button = css(buttonStyle);
 export const selectedButton = css({ borderColor: 'accent', bg: 'accentTint', color: 'ink' });
-export const pill = css({
-  appearance: 'none',
-  minH: '28px',
-  border: '1px solid token(colors.line)',
-  borderRadius: 'full',
-  bg: 'surfaceMuted',
-  color: 'ink',
-  px: '10px',
-  fontSize: '11px',
-  cursor: 'pointer',
-  _focusVisible: { outline: '2px solid token(colors.accent)', outlineOffset: '2px' },
-});
 export const list = css({ display: 'grid', gap: 0 });
 export const item = css({
   display: 'grid',
@@ -88,6 +76,15 @@ export const toolbar = css({
   alignItems: 'center',
   py: { base: '8px', sm: '12px' },
   bg: 'canvas',
+  // In the dark scheme the ridgeline scene runs behind the toolbar: a frosted night fill lets it
+  // through without a hard-edged band, and still blurs the rows it covers once stuck. Opaque where
+  // translucency is unwanted or cannot render (reduced transparency, forced colours).
+  _darkScheme: {
+    bg: 'color-mix(in srgb, token(colors.canvas) 72%, transparent)',
+    backdropFilter: 'blur(18px) saturate(1.3)',
+    _reducedTransparency: { bg: 'canvas', backdropFilter: 'none' },
+    _highContrast: { bg: 'canvas', backdropFilter: 'none' },
+  },
   borderBottom: '1px solid token(colors.line)',
   _print: { display: 'none' },
   '& > input': {
@@ -172,6 +169,9 @@ export const modelTableViewport = css({
   maxW: 'full',
   minW: 0,
   overflowX: 'auto',
+  // Share the horizontal bounds of the group header toolbar above instead of bleeding to the
+  // section edge while the toolbar stays inset.
+  px: { base: '16px', md: '22px' },
 });
 export const modelTableStyle = css.raw({
   w: 'full',
@@ -183,7 +183,8 @@ export const modelTable = css(modelTableStyle);
 export const modelTableIntro = css({
   display: 'grid',
   gap: '3px',
-  p: '12px 16px',
+  // Horizontal inset comes from modelTableViewport so the intro shares the table's bounds.
+  p: '12px 0',
   borderBottom: '1px solid token(colors.line)',
 });
 export const modelTableIntroTitle = css({
@@ -204,7 +205,7 @@ export const modelTableHeaderCell = css({
   borderBottom: '1px solid token(colors.lineStrong)',
   bg: 'transparent',
   color: 'muted',
-  fontSize: '10px',
+  fontSize: '12px',
   fontWeight: 500,
   letterSpacing: '0.03em',
   lineHeight: 1.35,
@@ -236,7 +237,7 @@ export const modelNameButton = css({
   bg: 'transparent',
   color: 'ink',
   font: 'inherit',
-  fontWeight: 650,
+  fontWeight: 600,
   textAlign: 'left',
   overflowWrap: 'anywhere',
   cursor: 'pointer',
@@ -247,7 +248,7 @@ export const modelQualification = css({
   display: 'block',
   mt: '3px',
   color: 'status.warn',
-  fontSize: '11px',
+  fontSize: '12px',
   lineHeight: 1.4,
   overflowWrap: 'anywhere',
 });
@@ -311,8 +312,8 @@ export const modelCardMetrics = css({
 export const modelCardMetric = css({ minW: 0 });
 export const modelCardTerm = css({
   color: 'muted',
-  fontSize: '11px',
-  fontWeight: 650,
+  fontSize: '12px',
+  fontWeight: 600,
   lineHeight: 1.35,
 });
 export const modelCardValue = css({

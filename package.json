@@ -20,7 +20,7 @@
     "dev:engine": "AI_USAGE_ROOT_DIR=$PWD exec turbo watch dev --filter @ai-usage/usage-engine --ui=stream --log-order=stream --log-prefix=task",
     "dev:once": "bun run --cwd apps/web dev:standalone",
     "fix": "ultracite fix",
-    "lint": "biome check --formatter-enabled=false --assist-enabled=false --only=lint/style/noRestrictedImports . && bun tools/check-workspace-relative-paths.ts && bun tools/check-public-package-exports.ts && bun tools/check-package-boundaries.ts && bun tools/check-svelte-style-shadowing.ts && bun tools/check-design-export-consumers.ts && bun tools/check-server-state-ownership.ts",
+    "lint": "biome check --formatter-enabled=false --assist-enabled=false --only=lint/style/noRestrictedImports . && bun tools/check-workspace-relative-paths.ts && bun tools/check-public-package-exports.ts && bun tools/check-package-boundaries.ts && bun tools/check-svelte-style-shadowing.ts && bun tools/check-design-export-consumers.ts && bun tools/check-server-state-ownership.ts && bun tools/check-design-token-usage.ts",
     "mcp": "bun --no-env-file apps/mcp/src/main.ts",
     "mcp:register:codex": "bun --no-env-file apps/mcp/src/register.ts codex",
     "mcp:register:opencode": "bun --no-env-file apps/mcp/src/register.ts opencode",
@@ -45,6 +45,7 @@
   },
   "dependencies": {},
   "devDependencies": {
+    "@ai-usage/design-system": "workspace:*",
     "@ai-usage/local-collectors": "workspace:*",
     "@ai-usage/local-machine": "workspace:*",
     "@ai-usage/report-core": "workspace:*",

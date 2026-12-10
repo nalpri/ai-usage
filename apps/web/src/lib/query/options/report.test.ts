@@ -21,6 +21,7 @@ import { demoReportPayload } from '../../foundation/report-data';
 import { createHydratedWebQueryClient, createWebQueryClient, dehydrateWebQueryClient } from '../client';
 import { controlPlaneKey, finiteSwrKey } from '../keys';
 import { DEFAULT_BOUNDED_GC_TIME_MS, FINITE_SWR_STALE_TIME_MS } from '../policies';
+import { reportActivityRangeKey } from '../publication';
 import {
   campaignLabelOverridesKey,
   campaignLabelOverridesQueryOptions,
@@ -404,6 +405,51 @@ describe('Report Query options', () => {
     expect(queryClient.getQueryState(destinationKey)?.isInvalidated).toBe(true);
     expect(queryClient.getQueryState(skillsKey)?.isInvalidated).toBe(false);
     expect(queryClient.getQueryState(exactKey)?.isInvalidated).toBe(false);
+    queryClient.clear();
+  });
+
+  test('a project-group save sweeps the report aliases but neither refetches nor awaits the activity range', async () => {
+    const queryClient = createWebQueryClient();
+    let manifestReads = 0;
+    let activityReads = 0;
+    let blockActivity = false;
+    const activityNeverAnswers = new Promise<never>(() => undefined);
+    const manifestObserver = new QueryObserver(queryClient, {
+      queryFn: () => {
+        manifestReads += 1;
+        return Promise.resolve(manifestAvailable);
+      },
+      queryKey: reportManifestKey(),
+    });
+    const activityObserver = new QueryObserver(queryClient, {
+      queryFn: () => {
+        activityReads += 1;
+        return blockActivity ? activityNeverAnswers : Promise.resolve({ seeded: true });
+      },
+      queryKey: reportActivityRangeKey(),
+    });
+    const unsubscribers = [manifestObserver.subscribe(() => undefined), activityObserver.subscribe(() => undefined)];
+    await manifestObserver.refetch();
+    await activityObserver.refetch();
+    blockActivity = true;
+    const manifestReadsBefore = manifestReads;
+    const activityReadsBefore = activityReads;
+
+    const projectMutation = new MutationObserver(
+      queryClient,
+      saveProjectGroupsMutationOptions({ saveProjectGroups: () => Promise.resolve({ accepted: true }) }, queryClient),
+    );
+    // Resolves even though a refetch of the range would never settle: the save does not await it.
+    await projectMutation.mutate({ command: 'replace-project-groups-by-reference', projectGroups: [], revision });
+
+    expect(queryClient.getQueryState(reportManifestKey())?.isInvalidated).toBe(false);
+    expect(manifestReads).toBe(manifestReadsBefore + 1);
+    expect(queryClient.getQueryState(reportActivityRangeKey())?.isInvalidated).toBe(false);
+    expect(activityReads).toBe(activityReadsBefore);
+    expect(queryClient.getQueryState(reportActivityRangeKey())?.fetchStatus).toBe('idle');
+    for (const unsubscribe of unsubscribers) {
+      unsubscribe();
+    }
     queryClient.clear();
   });
 

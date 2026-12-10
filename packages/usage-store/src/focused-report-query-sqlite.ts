@@ -38,6 +38,7 @@ import {
 import { buildTokenFlow, type TokenFlowContribution } from '@ai-usage/report-core/observatory';
 import { MAX_PORTABLE_USAGE_ROWS } from '@ai-usage/report-core/portable-usage';
 import { type ApiPriceMeasurement, apiPriceMeasurement } from '@ai-usage/report-core/provenance';
+import { localDayKeyForTime } from '@ai-usage/report-core/report-activity-range';
 import { decodeOwned } from '@ai-usage/report-core/schema-boundary';
 import type {
   SessionPresentationRow,
@@ -723,6 +724,47 @@ const readDays = (
     sessions,
     time: timeForLocalDay(dayKey),
   }));
+
+/** The local day of an instant on the clock the day aggregate groups by (SQLite `localtime`). */
+export const readLocalDayKey = (database: SessionQuerySqliteDatabase, time: number): string => {
+  const record = executeGet<{ day_key: unknown }>(
+    database,
+    "SELECT strftime('%Y-%m-%d', ? / 1000, 'unixepoch', 'localtime') AS day_key",
+    [time],
+  );
+  if (typeof record?.day_key !== 'string') {
+    throw new Error('Report revision local day could not be resolved');
+  }
+  return record.day_key;
+};
+
+/**
+ * Two clocks can sit up to 26 hours apart (UTC-12 and UTC+14), and a local day lasts up to 25 hours, so
+ * three days on each side keep the instant range from ever cutting one of SQLite's local days short.
+ */
+const LOCAL_DAY_MARGIN_MS = 3 * 86_400_000;
+
+/**
+ * Unfiltered sessions per local day for the days `from`..`to`: the Overview's own day aggregate
+ * (ADR 0018), keyed back to the local day it grouped by. The instant range only narrows the scan; it
+ * is widened by a margin because the process clock behind the instants may differ from SQLite's, and
+ * the answer may therefore name a few days outside `from`..`to`.
+ */
+export const readSessionsByLocalDay = (
+  database: SessionQuerySqliteDatabase,
+  days: { readonly from: string; readonly to: string },
+  revision: string,
+  trace?: SessionQuerySqliteTrace,
+): Map<string, number> => {
+  const range = {
+    from: new Date(timeForLocalDay(days.from) - LOCAL_DAY_MARGIN_MS).toISOString(),
+    to: new Date(timeForLocalDay(days.to) + LOCAL_DAY_MARGIN_MS).toISOString(),
+  };
+  const filter = buildSessionQuerySqlFilter(
+    sessionRequest({ filters: { fields: {}, harness: [], machine: [], query: '' }, range, revision }),
+  );
+  return new Map(readDays(database, filter, trace).map(({ sessions, time }) => [localDayKeyForTime(time), sessions]));
+};
 
 const overviewSessionItemFromRecord = (
   record: OverviewSessionSelectionRecord,

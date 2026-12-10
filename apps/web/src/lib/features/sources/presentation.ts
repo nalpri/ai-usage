@@ -1,5 +1,5 @@
+import { statusPillDanger, statusPillInfo, statusPillOk, statusPillWarn } from '@ai-usage/design-system/svelte';
 import type { SourcePresentationTone } from '../../foundation/source-control-presentation-model';
-import { statusPillDanger, statusPillInfo, statusPillOk, statusPillWarn } from './styles';
 
 export {
   presentSourceProgress,

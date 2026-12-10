@@ -1,7 +1,7 @@
 <!-- biome-ignore-all lint/a11y/useValidAriaValues: Svelte serializes these dynamic states to valid true/false ARIA tokens asserted by SSR tests -->
 <script lang="ts">
   import { css, cx } from '@ai-usage/design-system/css';
-  import { meta, muted, statusPill, statusPillInfo, statusPillWarn, strongCell } from '@ai-usage/design-system/report';
+  import { meta, muted, statusPill, statusPillInfo, statusPillWarn, strongCell } from '@ai-usage/design-system/svelte';
   import { count } from '../../../foundation/skills-page-model';
   import { toggleOperation } from '../management/model';
   import type { SkillsManagementOperationEpisodePort } from '../management/operation-episode.svelte';
@@ -119,7 +119,7 @@
   });
   const chipLabel = css({
     color: 'muted',
-    fontSize: '11px',
+    fontSize: '12px',
     fontWeight: 600,
     letterSpacing: '0',
     '[aria-pressed="true"] &': { color: 'ink' },
@@ -138,7 +138,7 @@
   const chipQualifier = css({
     color: 'muted',
     fontFamily: 'sans',
-    fontSize: '11px',
+    fontSize: '12px',
     letterSpacing: 'normal',
     lineHeight: 1.4,
   });
@@ -160,10 +160,10 @@
     p: 0,
     listStyle: 'none',
     color: 'muted',
-    fontSize: '11px',
+    fontSize: '12px',
   });
   const notObservable = css({ textDecoration: 'line-through' });
-  const notationLine = css({ color: 'muted', fontSize: '11px' });
+  const notationLine = css({ color: 'muted', fontSize: '12px' });
   const notationDeclared = css({ fontFamily: 'mono', color: 'ink' });
   const notationInferred = css({ fontFamily: 'mono', color: 'muted' });
   const legendRow = css({
@@ -175,7 +175,7 @@
     p: 0,
     listStyle: 'none',
     color: 'muted',
-    fontSize: '11px',
+    fontSize: '12px',
   });
   // A grid child sizes to its content by default, so without an explicit floor the table's own
   // width pushed the page 461px wide at 1280 instead of scrolling inside this box.
@@ -207,11 +207,11 @@
     width: 'full',
     borderCollapse: 'collapse',
     fontSize: '13px',
-    '& th, & td': { p: '12px 14px', textAlign: 'left', verticalAlign: 'middle' },
+    '& th, & td': { p: '12px 10px', textAlign: 'left', verticalAlign: 'middle' },
     '& tbody th[scope="row"]': { fontWeight: 400 },
     '& thead th': {
       color: 'muted',
-      fontSize: '11px',
+      fontSize: '12px',
       fontWeight: 600,
       letterSpacing: '0.07em',
       textTransform: 'uppercase',
@@ -247,12 +247,12 @@
   });
   const nameLink = css({
     color: 'ink',
-    fontWeight: 650,
+    fontWeight: 600,
     textDecoration: 'none',
     _hover: { color: 'accent', textDecoration: 'underline' },
     _focusVisible: { outline: '2px solid token(colors.accent)', outlineOffset: '2px' },
   });
-  const nameText = css({ fontWeight: 650 });
+  const nameText = css({ fontWeight: 600 });
   const descriptionText = css({
     color: 'muted',
     fontSize: '11.5px',
@@ -270,7 +270,7 @@
     h: '18px',
     borderRadius: 'xs',
     fontFamily: 'mono',
-    fontSize: '11px',
+    fontSize: '12px',
     fontWeight: 700,
     '&[data-tone="linked"]': { bg: 'status.okSoft', color: 'status.ok' },
     '&[data-tone="missing"]': { bg: 'surfaceMuted', color: 'ink' },
@@ -281,8 +281,8 @@
   const declaredCount = css({ fontFamily: 'mono', fontSize: '12px', color: 'ink' });
   const inferredCount = css({ fontFamily: 'mono', fontSize: '12px', color: 'muted' });
   const emptyCount = css({ fontFamily: 'mono', fontSize: '12px', color: 'muted' });
-  const activityCell = css({ fontFamily: 'mono', fontSize: '11px', color: 'muted', whiteSpace: 'nowrap' });
-  const staleMark = css({ color: 'status.warn', fontWeight: 650 });
+  const activityCell = css({ fontFamily: 'mono', fontSize: '12px', color: 'muted', whiteSpace: 'nowrap' });
+  const staleMark = css({ color: 'status.warn', fontWeight: 600 });
   const actionCell = css({ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px' });
   const foldButton = css({
     appearance: 'none',
@@ -308,7 +308,7 @@
     bg: 'surface',
     color: 'accent',
     fontSize: '12px',
-    fontWeight: 650,
+    fontWeight: 600,
     cursor: 'pointer',
     _hover: { borderColor: 'accent' },
     _focusVisible: { outline: '2px solid token(colors.accent)', outlineOffset: '2px' },
@@ -321,7 +321,7 @@
     bg: 'transparent',
     color: 'muted',
     fontSize: '12px',
-    fontWeight: 650,
+    fontWeight: 600,
     cursor: 'not-allowed',
     opacity: 0.7,
   });
