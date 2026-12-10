@@ -7,7 +7,10 @@
  */
 import { describe, expect, test } from 'bun:test';
 import {
+  type FocusedOverviewRequest,
   type FocusedReportSupport,
+  focusedBreakdownFingerprint,
+  focusedOverviewFingerprint,
   focusedRevisionFingerprint,
   projectFocusedSupport,
 } from '@ai-usage/report-core/focused-report-query';
@@ -17,7 +20,14 @@ import {
   MAX_OVERVIEW_REFRESH_BYTES,
   MAX_SERVED_BOOTSTRAP_BYTES,
 } from '@ai-usage/report-core/report-budgets';
-import { reportContract, reportUnavailableReasons } from './report';
+import { isServedRevision } from '@ai-usage/report-core/served-revision';
+import {
+  parseFocusedBreakdownServerResult,
+  parseFocusedOverviewServerResult,
+  parseFocusedSupportServerResult,
+  reportContract,
+  reportUnavailableReasons,
+} from './report';
 import { skillManagementConfigSchema, skillManagementSnapshotSchema, skillsContract } from './skills';
 import { type StandardSchemaLike, standardOutcome } from './test-fixtures/standard-schema';
 
@@ -732,4 +742,170 @@ describe('Skills config', () => {
       },
     ]);
   });
+});
+
+/**
+ * The focused envelope is decided twice: by the contract's output schema on the server, and by the
+ * browser's `parseFocused*ServerResult`, which keeps its own messages. This holds the two to the same
+ * accept-or-refuse decision on the envelope. The browser parser goes on to check the answer's identity
+ * against its request and, for a success, the data itself; the table gives every envelope that passes
+ * its matching identity and real support data, and counts a refusal of the identity alone as an
+ * envelope the browser accepted (a fingerprint the request cannot produce reaches that check only once
+ * the envelope passed). Data any record would satisfy is left out: only the browser checks data.
+ */
+describe('focused envelope: the contract and the browser decide the same', () => {
+  const IDENTITY_REFUSAL = 'Focused report result identity does not match its request.';
+  const supportSchema = reportContract.report.focusedSupport['~orpc'].outputSchema as StandardSchemaLike;
+  const fingerprintFor = (revision: string) => focusedRevisionFingerprint('support', { revision });
+  const success = (revision = REVISION) => ({
+    data: supportFor(revision),
+    ok: true,
+    requestFingerprint: fingerprintFor(revision),
+    revision,
+  });
+  const failure = (
+    message = 'Query failed.',
+    tag: unknown = 'QueryFailed',
+    requestFingerprint = fingerprintFor(REVISION),
+  ) => ({
+    error: { message, revision: REVISION, tag },
+    ok: false,
+    requestFingerprint,
+    revision: REVISION,
+  });
+  /** A failure of exactly `bytes` UTF-8 bytes: its message padded with two-byte characters first. */
+  const failureOfBytes = (bytes: number, requestFingerprint: string) => {
+    const remaining = bytes - byteLength(failure('', 'QueryFailed', requestFingerprint));
+    const message = `${'é'.repeat(Math.floor(remaining / 2))}${'p'.repeat(remaining % 2)}`;
+    const value = failure(message, 'QueryFailed', requestFingerprint);
+    if (byteLength(value) !== bytes) {
+      throw new Error('Padding did not reach the exact byte count.');
+    }
+    return value;
+  };
+  const browserAccepts = (
+    parse: (value: unknown, revision: string) => unknown,
+    value: unknown,
+    revision: string,
+  ): boolean => {
+    try {
+      parse(value, revision);
+      return true;
+    } catch (error) {
+      return error instanceof Error && error.message === IDENTITY_REFUSAL;
+    }
+  };
+  const requestRevisionOf = (value: unknown): string => {
+    if (typeof value === 'object' && value !== null && 'revision' in value && isServedRevision(value.revision)) {
+      return value.revision;
+    }
+    return REVISION;
+  };
+  const astralFingerprint = '\u{1F600}'.repeat(256);
+
+  const supportTable: readonly (readonly [string, unknown])[] = [
+    ['a success', success()],
+    ['a success with the longest revision', success(LONGEST_REVISION)],
+    ['a success with a fingerprint of 512 characters', { ...success(), requestFingerprint: 'f'.repeat(512) }],
+    ['a success with a fingerprint of 513 characters', { ...success(), requestFingerprint: 'f'.repeat(513) }],
+    ['a fingerprint of 512 UTF-16 units in 256 characters', { ...success(), requestFingerprint: astralFingerprint }],
+    [
+      'a fingerprint of 513 UTF-16 units in 257 characters',
+      { ...success(), requestFingerprint: `${astralFingerprint}f` },
+    ],
+    ['an empty fingerprint', { ...success(), requestFingerprint: '' }],
+    ['a numeric fingerprint', { ...success(), requestFingerprint: 1 }],
+    ['a fingerprint that is not the request', { ...success(), requestFingerprint: 'fingerprint-a' }],
+    ['a revision that is not a served revision', { ...success(), revision: '../private' }],
+    ['a revision longer than 160 characters', { ...success(), revision: `${LONGEST_REVISION}a` }],
+    ['a numeric revision', { ...success(), revision: 1 }],
+    ['a missing revision', { data: supportFor(REVISION), ok: true, requestFingerprint: fingerprintFor(REVISION) }],
+    [
+      'a missing status',
+      { data: supportFor(REVISION), requestFingerprint: fingerprintFor(REVISION), revision: REVISION },
+    ],
+    ['a status that is not a boolean', { ...success(), ok: 'true' }],
+    ['a success with an extra key', { ...success(), extra: true }],
+    ['a success with an error instead of data', { ...failure(), ok: true }],
+    ['a success without data', { ok: true, requestFingerprint: fingerprintFor(REVISION), revision: REVISION }],
+    ['a success whose data is null', { ...success(), data: null }],
+    ['a success whose data is a list', { ...success(), data: [] }],
+    ['a success whose data is a string', { ...success(), data: 'data' }],
+    ['a success with an accessor', { ...success(), data: accessorRecord('secret', 'value') }],
+    ['a success with a non-finite number', { ...success(), extra: Number.POSITIVE_INFINITY }],
+    ['null', null],
+    ['a list', []],
+    ['a string', 'success'],
+    ['a query failure', failure()],
+    ['an expired revision', failure('Revision expired.', 'RevisionExpired')],
+    ['a failure with a message of 10,000 characters', failure('m'.repeat(10_000))],
+    ['a failure with an empty message', failure('')],
+    ['a failure with a whitespace-only message', failure(' ')],
+    ['a failure with a numeric message', { ...failure(), error: { ...failure().error, message: 1 } }],
+    ['a failure without a message', { ...failure(), error: { revision: REVISION, tag: 'QueryFailed' } }],
+    ['a failure with an unknown tag', failure('Query failed.', 'Unavailable')],
+    ['a failure naming another revision', { ...failure(), error: { ...failure().error, revision: 'revision-b' } }],
+    ['a failure with an extra key', { ...failure(), extra: true }],
+    ['a failure with data', { ...failure(), data: {} }],
+    ['a failure whose error is null', { ...failure(), error: null }],
+    ['a failure whose error is a string', { ...failure(), error: 'failed' }],
+    ['a failure whose error has an extra key', { ...failure(), error: { ...failure().error, extra: true } }],
+  ];
+
+  for (const [name, value] of supportTable) {
+    test(`support: ${name}`, () => {
+      const revision = requestRevisionOf(value);
+      expect(
+        browserAccepts((served, at) => parseFocusedSupportServerResult(served, { revision: at }), value, revision),
+      ).toBe(standardOutcome(supportSchema, value).ok);
+    });
+  }
+
+  const overviewRequestAt = (revision: string): FocusedOverviewRequest => ({
+    includeAdvanced: false,
+    query: {
+      filters: { fields: {}, harness: [], machine: [], origin: [], query: '' },
+      range: { from: null, to: null },
+      revision,
+    },
+    timeline: { dimension: 'provider', granularity: 'day' },
+  });
+  const kinds = [
+    {
+      bytes: MAX_SERVED_BOOTSTRAP_BYTES,
+      fingerprint: fingerprintFor(REVISION),
+      name: 'support',
+      parse: (served: unknown, revision: string) => parseFocusedSupportServerResult(served, { revision }),
+      schema: supportSchema,
+    },
+    {
+      bytes: MAX_OVERVIEW_REFRESH_BYTES,
+      fingerprint: focusedOverviewFingerprint(overviewRequestAt(REVISION)),
+      name: 'overview',
+      parse: (served: unknown, revision: string) =>
+        parseFocusedOverviewServerResult(served, overviewRequestAt(revision)),
+      schema: reportContract.report.focusedOverview['~orpc'].outputSchema as StandardSchemaLike,
+    },
+    {
+      bytes: MAX_BREAKDOWN_REFRESH_BYTES,
+      fingerprint: focusedBreakdownFingerprint({ query: overviewRequestAt(REVISION).query }),
+      name: 'breakdown',
+      parse: (served: unknown, revision: string) =>
+        parseFocusedBreakdownServerResult(served, { query: overviewRequestAt(revision).query }),
+      schema: reportContract.report.focusedBreakdown['~orpc'].outputSchema as StandardSchemaLike,
+    },
+  ] as const;
+  for (const kind of kinds) {
+    for (const [offset, expected] of [
+      [0, true],
+      [1, false],
+    ] as const) {
+      test(`${kind.name}: a failure ${offset === 0 ? 'exactly at' : 'one byte over'} its byte bound, in UTF-8 bytes`, () => {
+        const value = failureOfBytes(kind.bytes + offset, kind.fingerprint);
+        const contract = standardOutcome(kind.schema, value).ok;
+        expect(contract).toBe(expected);
+        expect(browserAccepts(kind.parse, value, REVISION)).toBe(contract);
+      });
+    }
+  }
 });
