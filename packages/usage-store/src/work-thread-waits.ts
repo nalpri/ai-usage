@@ -13,6 +13,7 @@ import {
   type WorkThreadWait,
 } from '@ai-usage/report-core/work-thread';
 import type { Effect } from 'effect';
+import { type UsageStoreWriteInput, usageStoreWriteTargetOf } from './connections';
 import type { UsageStoreError } from './errors';
 import { keptThreadIdOf, memberThreadIdsOf } from './work-thread-combination';
 import {
@@ -63,14 +64,13 @@ export interface QueryWorkThreadWaitCandidatesResult {
   readonly truncated: boolean;
 }
 
-export interface ApplyWorkThreadWaitObservationsInput {
+export type ApplyWorkThreadWaitObservationsInput = UsageStoreWriteInput & {
   readonly candidates: readonly WorkThreadWaitCandidate[];
-  readonly dbPath: string;
   readonly jiraIssues?: readonly JiraIssueObservation[];
   readonly machineId: string;
   readonly now: string;
   readonly pullRequests?: readonly PullRequestObservation[];
-}
+};
 
 export interface ApplyWorkThreadWaitObservationsResult {
   readonly satisfied: number;
@@ -242,7 +242,7 @@ export const applyWorkThreadWaitObservations = (
   input: ApplyWorkThreadWaitObservationsInput,
 ): Effect.Effect<ApplyWorkThreadWaitObservationsResult, UsageStoreError> =>
   // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
-  write(input.dbPath, 'applyWorkThreadWaitObservations', (db) => {
+  write(usageStoreWriteTargetOf(input), 'applyWorkThreadWaitObservations', (db) => {
     const now = instant(input.now);
     if (
       !input.machineId ||

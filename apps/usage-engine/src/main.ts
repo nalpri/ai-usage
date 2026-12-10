@@ -1,11 +1,19 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { writeSync } from 'node:fs';
 import { makeAiUsageWideEventResource } from '@ai-usage/effect-runtime';
-import { makeEngineWideEventSinkLayer, resolveWideEventLogDirectory } from '@ai-usage/effect-runtime/node';
+import {
+  LogEnvironmentError,
+  type LogEnvironmentVariable,
+  makeEngineWideEventSinkLayer,
+  resolveWideEventLogDirectory,
+  selectConsoleLogFormat,
+  selectConsoleLogLevel,
+} from '@ai-usage/effect-runtime/node';
 import { createLocalHistoryStorage } from '@ai-usage/local-machine/local-history';
 import { PerfFlagError, perfEnabled } from '@ai-usage/report-core/perf-flag';
 import { parseUsageEngineInstanceId, type UsageEngineInstanceId } from '@ai-usage/usage-engine-control';
 import { createUsageEngineBearerToken } from '@ai-usage/usage-engine-control/node';
+import { formatUsageEngineStartupDiagnostic } from '@ai-usage/usage-engine-control/startup-diagnostic';
 import { UsageEngineStartupError, type UsageEngineStartupPhase } from '@ai-usage/usage-engine-runtime';
 import { createLiveUsageEngineRuntime } from '@ai-usage/usage-engine-runtime/live';
 import { SourceControlStartupError } from '@ai-usage/usage-engine-runtime/source-control';
@@ -116,6 +124,11 @@ export const runUsageEngineMain = async (
   // Every perf span reads the flag again when it runs; an unrecognised value is refused here, before the
   // store is touched, instead of failing inside a running collection.
   perfEnabled(env);
+  // Same for the log level and format, which the console sink reads again when the runtime builds its
+  // layers. The log directory is read just after the process paths are resolved (a pure computation that
+  // opens nothing), so all three are refused before the store or the state directory is touched.
+  selectConsoleLogLevel(env);
+  selectConsoleLogFormat(env);
   const paths = resolveUsageEngineProcessPaths({ env });
   const logDirectory = await resolveWideEventLogDirectory(env);
   const termination = createUsageEngineTermination(process, (signal) => {
@@ -137,8 +150,16 @@ export const runUsageEngineMain = async (
 /** `command-failure`: a `once` run whose runtime started, then failed (design decision 9 of plan 159). */
 export type UsageEngineStartupFailureKind = 'command-failure' | 'startup-failure' | 'writer-lock-contended';
 
-/** The one reason `main` names itself: `AI_USAGE_PERF` holds a value outside its vocabulary (no phase, nothing started). */
+/**
+ * The reasons `main` names itself: an environment variable holds a value outside its vocabulary (no
+ * phase, nothing started). One closed reason per variable, so the line names the variable, never the value.
+ */
 const PERF_FLAG_INVALID_REASON = 'perf-flag-invalid';
+const LOG_ENVIRONMENT_INVALID_REASONS: Readonly<Record<LogEnvironmentVariable, string>> = {
+  AI_USAGE_LOG_DIR: 'log-dir-invalid',
+  LOG_FORMAT: 'log-format-invalid',
+  LOG_LEVEL: 'log-level-invalid',
+};
 
 export interface UsageEngineStartupDiagnostic {
   readonly kind: UsageEngineStartupFailureKind;
@@ -187,6 +208,7 @@ const isWriterLockContended = (value: unknown): value is UsageEngineWriterLockCo
   value instanceof UsageEngineWriterLockContendedError;
 const isCommandError = (value: unknown): value is UsageEngineCommandError => value instanceof UsageEngineCommandError;
 const isPerfFlagError = (value: unknown): value is PerfFlagError => value instanceof PerfFlagError;
+const isLogEnvironmentError = (value: unknown): value is LogEnvironmentError => value instanceof LogEnvironmentError;
 const isReasonedStoreError = (value: unknown): value is UsageStoreError =>
   value instanceof UsageStoreError && usageStoreErrorReasonFrom(value) !== undefined;
 
@@ -202,7 +224,7 @@ export const usageEngineStartupFailureKind = (error: unknown): UsageEngineStartu
 /**
  * The phase comes from the closed `UsageEngineStartupPhase` union; the reason only from the usage
  * store's closed reason list, the source-control startup error's own closed reason, or
- * `perf-flag-invalid` for a run refused before any phase. A command
+ * `perf-flag-invalid` / `log-*-invalid` for a run refused before any phase. A command
  * failure has no phase (startup finished) and takes the first usage store error's closed reason.
  */
 export const usageEngineStartupDiagnostic = (error: unknown): UsageEngineStartupDiagnostic => {
@@ -213,24 +235,30 @@ export const usageEngineStartupDiagnostic = (error: unknown): UsageEngineStartup
   }
   const startupError = findStartupCause(error, isStartupError);
   if (startupError === undefined) {
-    return findStartupCause(error, isPerfFlagError) === undefined
-      ? { kind }
-      : { kind, reason: PERF_FLAG_INVALID_REASON };
+    return { kind, ...environmentReason(error) };
   }
   const cause = startupError.cause;
   const reason = cause instanceof SourceControlStartupError ? cause.reason : usageStoreErrorReasonFrom(cause);
   return { kind, phase: startupError.phase, ...(reason === undefined ? {} : { reason }) };
 };
 
-const startupDiagnosticLine = ({ kind, phase, reason }: UsageEngineStartupDiagnostic): string =>
-  `usage-engine startupFailureKind=${kind}${phase === undefined ? '' : ` startupPhase=${phase}`}${reason === undefined ? '' : ` startupReason=${reason}`}`;
+const environmentReason = (error: unknown): { readonly reason?: string } => {
+  if (findStartupCause(error, isPerfFlagError) !== undefined) {
+    return { reason: PERF_FLAG_INVALID_REASON };
+  }
+  const variable = findStartupCause(error, isLogEnvironmentError)?.variable;
+  // `Object.hasOwn` keeps the lookup inside the closed table whatever the error object holds.
+  return variable !== undefined && Object.hasOwn(LOG_ENVIRONMENT_INVALID_REASONS, variable)
+    ? { reason: LOG_ENVIRONMENT_INVALID_REASONS[variable] }
+    : {};
+};
 
 if (import.meta.main) {
   try {
     process.exitCode = await runUsageEngineMain();
   } catch (error) {
     process.stderr.write(`${usageEngineFailureDiagnostic}\n`);
-    process.stderr.write(`${startupDiagnosticLine(usageEngineStartupDiagnostic(error))}\n`);
+    process.stderr.write(`${formatUsageEngineStartupDiagnostic(usageEngineStartupDiagnostic(error))}\n`);
     process.exitCode = 1;
   }
 }

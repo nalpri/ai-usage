@@ -23,8 +23,14 @@ export type {
   CheckpointUsageStoreResult,
   InitializeUsageStoreInput,
   QuiesceUsageStoreForShutdownInput,
+  UsageStoreWriteTarget,
 } from './connections';
-export { checkpointUsageStore, initializeUsageStore, quiesceUsageStoreForShutdown } from './connections';
+export {
+  checkpointUsageStore,
+  initializeUsageStore,
+  quiesceUsageStoreForShutdown,
+  withUsageStoreUnit,
+} from './connections';
 export type {
   CountDelegationRetryChainInput,
   DelegationJobPatch,

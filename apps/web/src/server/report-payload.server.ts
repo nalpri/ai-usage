@@ -6,7 +6,11 @@ import {
   type UsageStoreErrorReason,
   usageStoreErrorReasonFrom,
 } from '@ai-usage/usage-store/reader';
-import type { ReportUnavailableReason } from '@ai-usage/web-contract/report';
+import type {
+  ReportActivityRangeResult,
+  ReportUnavailableReason,
+  RevisionUnavailableError,
+} from '@ai-usage/web-contract/report';
 import {
   parseReportRevision,
   reportManifestRequestFingerprint,
@@ -57,8 +61,14 @@ export const reportUnavailableReasonFor = (cause: unknown): ReportUnavailableRea
   return (storeReason === undefined ? undefined : usageStoreReportReasons[storeReason]) ?? 'read-failed';
 };
 
+const revisionUnavailableError = (cause: unknown): RevisionUnavailableError => ({
+  message: UNAVAILABLE_MESSAGE,
+  reason: reportUnavailableReasonFor(cause),
+  tag: 'RevisionUnavailable',
+});
+
 const revisionUnavailable = (cause: unknown): Extract<WebReportRevisionManifestResult, { readonly ok: false }> => ({
-  error: { message: UNAVAILABLE_MESSAGE, reason: reportUnavailableReasonFor(cause), tag: 'RevisionUnavailable' },
+  error: revisionUnavailableError(cause),
   ok: false,
   requestFingerprint: reportManifestRequestFingerprint,
 });
@@ -103,6 +113,27 @@ export const getReportRevisionBootstrapForServer = async (
   } catch (cause) {
     options.signal?.throwIfAborted();
     return revisionUnavailable(cause);
+  }
+};
+
+/**
+ * The shell's activity range of the current revision. A store that cannot answer is an answer with its
+ * closed reason, exactly like the manifest; only a cancellation propagates.
+ */
+export const getReportActivityRangeForServer = async (
+  readModel?: Pick<UsageReadModel, 'readCurrentActivityRange'>,
+  resolveReadModel: () => Promise<Pick<UsageReadModel, 'readCurrentActivityRange'>> = resolveUsageReadModelForServer,
+  options: UsageReadModelCallOptions = {},
+): Promise<ReportActivityRangeResult> => {
+  try {
+    options.signal?.throwIfAborted();
+    const activeReadModel = readModel ?? (await resolveReadModel());
+    const range = await activeReadModel.readCurrentActivityRange(options);
+    options.signal?.throwIfAborted();
+    return { ok: true, range };
+  } catch (cause) {
+    options.signal?.throwIfAborted();
+    return { error: revisionUnavailableError(cause), ok: false };
   }
 };
 

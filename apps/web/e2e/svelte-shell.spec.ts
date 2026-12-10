@@ -142,13 +142,17 @@ test('server-renders and reloads every Svelte shell route with accessible naviga
   expect(page.url()).toContain('/skills/projects/project%2Fopaque/skill-name?foreign=kept#anchor');
 
   await page.goto('/');
+  const dock = page.getByRole('complementary', { name: 'Application navigation' });
+  const dockBoundsAtTop = await dock.boundingBox();
+  // A floating dock: detached from the top edge, and fixed there while the page scrolls under it.
+  expect(dockBoundsAtTop?.y).toBeGreaterThan(0);
   await page.evaluate(() => {
     document.body.style.minHeight = '4000px';
     window.scrollTo(0, 3000);
   });
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(3000);
-  const railBounds = await page.getByRole('complementary', { name: 'Application navigation' }).boundingBox();
-  expect(railBounds?.y).toBe(0);
+  const railBounds = await dock.boundingBox();
+  expect(railBounds?.y).toBe(dockBoundsAtTop?.y);
 
   const historyLength = await page.evaluate(() => history.length);
   await page.getByRole('link', { name: 'Skills' }).click();
@@ -204,7 +208,7 @@ test('names every destination once, in the tab and in the header breadcrumb', as
   expect(axe.violations).toEqual([]);
 });
 
-test('collapses the rail to an icon column with instant hover labels below the labelled breakpoint', async ({
+test('keeps the dock an icon column with instant hover labels at every desktop width', async ({
   browserFailureGate,
   page,
 }) => {
@@ -235,15 +239,19 @@ test('collapses the rail to an icon column with instant hover labels below the l
     pathname: '/sync/__data.json',
     resourceType: 'fetch',
   });
-  await page.setViewportSize({ height: 900, width: 1280 });
-  await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+  // The widths where a labelled rail used to take over keep the same dock and the same hover label.
+  for (const width of [1280, 1440]) {
+    await page.mouse.move(0, 0);
+    await page.setViewportSize({ height: 900, width });
+    await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+    expect((await rail.boundingBox())?.width).toBe(56);
+    expect(await hoverLabelDisplay()).toBe('none');
+    await syncLink.hover();
+    expect(await hoverLabelDisplay()).toBe('block');
+    await expect(syncLink).toHaveAccessibleName('Sync');
+    await expect(syncLink).not.toHaveAttribute('title', ANY_VALUE_PATTERN);
+  }
   releasePreloadAbort();
-  expect((await rail.boundingBox())?.width).toBe(216);
-  await syncLink.hover();
-  // The visible label is back, so the hover label must stay down.
-  expect(await hoverLabelDisplay()).toBe('none');
-  await expect(syncLink).toHaveAccessibleName('Sync');
-  await expect(syncLink).not.toHaveAttribute('title', ANY_VALUE_PATTERN);
 });
 
 test('resolves stored and system theme before paint and toggles the named preference', async ({ page }) => {

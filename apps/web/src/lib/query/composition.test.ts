@@ -10,7 +10,7 @@ import { controlPlaneKey, currentAliasKey, finiteSwrKey, immutableRevisionKey } 
 import { quotaHistoryQueryOptions, quotaRailQueryOptions } from './options/quota';
 import { reportBootstrapKey, reportManifestKey } from './options/report';
 import { queryPolicy } from './policies';
-import { currentReportAliasKeys, publicationInvalidatedKeys } from './publication';
+import { currentReportAliasKeys, publicationInvalidatedKeys, reportActivityRangeKey } from './publication';
 
 const invalidRpcResponse = (): Response => Response.json({ invalid: true });
 const BULK_GC_TIME_MS = 20;
@@ -168,6 +168,7 @@ describe('Web Query composition', () => {
       'session-analysis-evidence',
       'session-analysis-status',
       'report-current',
+      'report-activity-range',
       'report-exact',
       'session',
       'quota-rail',
@@ -183,12 +184,18 @@ describe('Web Query composition', () => {
       'sync',
       'sources',
     ]);
-    // Exactly two families react to a completed publication cycle, and they react differently. The
-    // report aliases are swept because the cycle republished or renewed the revision they name;
-    // skill observations are swept because that same cycle wrote them and nothing else can.
+    // Three families react to a completed publication cycle, in two different ways. The report
+    // aliases and the activity range read from them are swept because the cycle republished or renewed
+    // the revision they name; skill observations because that same cycle wrote them and nothing else can.
     expect(webQueryOwnership.filter(({ publication }) => publication !== 'none')).toEqual([
       {
         family: 'report-current',
+        policy: 'current-alias-swr',
+        publication: 'invalidate-current-alias',
+        rendering: 'ssr-awaited',
+      },
+      {
+        family: 'report-activity-range',
         policy: 'current-alias-swr',
         publication: 'invalidate-current-alias',
         rendering: 'ssr-awaited',
@@ -202,7 +209,11 @@ describe('Web Query composition', () => {
     ]);
     // The declared behaviour is the behaviour: what a cycle actually invalidates is what this
     // metadata says it does, so the two cannot drift apart unnoticed.
-    expect(publicationInvalidatedKeys()).toEqual([...currentReportAliasKeys(), skillObservationsKey()]);
+    expect(publicationInvalidatedKeys()).toEqual([
+      ...currentReportAliasKeys(),
+      reportActivityRangeKey(),
+      skillObservationsKey(),
+    ]);
     for (const { policy } of webQueryOwnership) {
       expect(Number.isFinite(queryPolicy(policy).gcTime)).toBe(true);
     }

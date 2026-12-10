@@ -4,6 +4,7 @@ import {
   focusedRevisionFingerprint,
   projectFocusedSupport,
 } from '@ai-usage/report-core/focused-report-query';
+import { buildReportActivityRange } from '@ai-usage/report-core/report-activity-range';
 import {
   parseUsageEngineCommandCompletion,
   parseUsageEngineCommandResult,
@@ -16,6 +17,7 @@ import { reportManifestRequestFingerprint } from '../lib/features/report/web-rep
 import { demoReportPayload } from '../lib/foundation/report-data';
 import { ReportRpcServiceError } from '../lib/server/rpc/report';
 import {
+  getReportActivityRangeForServer,
   getReportRevisionBootstrapForServer,
   getReportRevisionManifestForServer,
   reportUnavailableReasonFor,
@@ -52,6 +54,7 @@ const focusedSupport = () => {
 
 const readModelWith = (overrides: Partial<UsageReadModel> = {}): UsageReadModel => ({
   queryRevision: () => Promise.reject(new Error('Unexpected exact revision query')),
+  readCurrentActivityRange: () => Promise.reject(new Error('Unexpected activity range read')),
   readCurrentBootstrap: () => Promise.resolve({ manifest: storeManifest, support: focusedSupport() }),
   readCurrentLocalProjectSources: () => Promise.resolve({ revision, sources: [] }),
   readCurrentManifest: () => Promise.resolve(storeManifest),
@@ -183,6 +186,70 @@ test.each([
     }
   },
 );
+
+test('answers the activity range from its own read, never through the bootstrap', async () => {
+  const range = buildReportActivityRange({
+    generatedAt: demoReportPayload.generatedAt,
+    revision,
+    sessionsByDay: new Map([['2026-06-11', 2]]),
+    to: '2026-06-11',
+  });
+  let reads = 0;
+  const result = await getReportActivityRangeForServer(
+    readModelWith({
+      readCurrentActivityRange: () => {
+        reads += 1;
+        return Promise.resolve(range);
+      },
+      readCurrentBootstrap: () => Promise.reject(new Error('The bootstrap must not be read.')),
+    }),
+  );
+
+  expect(reads).toBe(1);
+  expect(result).toEqual({ ok: true, range });
+});
+
+test.each([
+  ['store-missing', 'no-store'],
+  ['revision-unavailable', 'no-publication'],
+  ['schema-too-new', 'store-newer'],
+  ['busy', 'store-busy'],
+  ['storage-failure', 'read-failed'],
+] as const)(
+  'keeps the activity range store failure %s typed as the closed reason %s',
+  async (storeReason, expected) => {
+    const cause = new UsageStoreError({
+      message: 'read /private/store/usage.sqlite: failed',
+      operation: 'read',
+      reason: storeReason,
+    });
+    const result = await getReportActivityRangeForServer(
+      readModelWith({ readCurrentActivityRange: () => Promise.reject(cause) }),
+    );
+
+    expect(result).toEqual({
+      error: { message: 'Report data is unavailable.', reason: expected, tag: 'RevisionUnavailable' },
+      ok: false,
+    });
+    expect(JSON.stringify(result)).not.toContain('/private/');
+  },
+);
+
+test('propagates a cancelled activity range read instead of answering unavailable', async () => {
+  const controller = new AbortController();
+  const result = getReportActivityRangeForServer(
+    readModelWith({
+      readCurrentActivityRange: () => {
+        controller.abort();
+        return Promise.reject(new Error('aborted read'));
+      },
+    }),
+    undefined,
+    { signal: controller.signal },
+  );
+
+  await expect(result).rejects.toMatchObject({ name: 'AbortError' });
+});
 
 test('maps a failure that is not a store error to read-failed', () => {
   expect(reportUnavailableReasonFor(new Error('engine exploded'))).toBe('read-failed');

@@ -27,7 +27,7 @@ import { ReportBootstrapUnavailableError } from '../../features/report/core/repo
 import type { ReportClient } from '../../rpc/report-client';
 import { finiteSwrKey, immutableRevisionKey } from '../keys';
 import { webQueryPolicies } from '../policies';
-import { currentReportAliasKeys } from '../publication';
+import { currentReportAliasKeys, reportActivityRangeKey } from '../publication';
 
 const reportExactFamily = 'report';
 
@@ -192,8 +192,22 @@ const isProjectGroupsStale = (error: unknown): boolean =>
   Reflect.get(error.data, 'reason') === 'project-groups-stale';
 
 /**
+ * Every current alias except the activity range: groups relabel projects but never change sessions per
+ * day. After an accepted save the publication that follows invalidates the range on its own; a refused
+ * save wrote nothing, so the range has nothing new to read.
+ */
+const invalidateReportAliasesExceptActivityRange = async (queryClient: QueryClient): Promise<void> => {
+  const activityRangeFamily = reportActivityRangeKey()[2];
+  await queryClient.invalidateQueries({
+    predicate: ({ queryKey }) =>
+      queryKey[0] === 'web' && queryKey[1] === 'current-alias' && queryKey[2] !== activityRangeFamily,
+  });
+};
+
+/**
  * A project group save. Its success, and the engine's refusal of groups that changed after they were
- * read, both ask the current report aliases again; the save stays pending until that read has landed.
+ * read, both ask the current report aliases again (all but the activity range); the save stays pending
+ * until that read has landed.
  * The read brings the current groups only when the view may move: while a session detail keeps the
  * revision on screen, it returns that revision's groups again (ADR 0116).
  */
@@ -206,11 +220,11 @@ export const saveProjectGroupsMutationOptions = (
     mutationKey: ['web', 'mutation', 'project-groups'],
     onError: async (error) => {
       if (isProjectGroupsStale(error)) {
-        await queryClient.invalidateQueries({ queryKey: ['web', 'current-alias'] });
+        await invalidateReportAliasesExceptActivityRange(queryClient);
       }
     },
     onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ['web', 'current-alias'] });
+      await invalidateReportAliasesExceptActivityRange(queryClient);
     },
     retry: false,
   });

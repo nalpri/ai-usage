@@ -18,7 +18,7 @@
 </script>
 
 <script lang="ts">
-  import { ghostButton } from '@ai-usage/design-system/report';
+  import { ghostButton } from '@ai-usage/design-system/svelte';
   import type {
     FocusedDateDomain,
     FocusedOverviewSessionItem,

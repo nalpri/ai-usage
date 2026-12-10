@@ -64,7 +64,7 @@
   const progressFillProcessing = css({ opacity: 0.55 });
   const progressHint = css({
     color: 'muted',
-    fontSize: '11px',
+    fontSize: '12px',
     lineHeight: 1.5,
   });
 </script>

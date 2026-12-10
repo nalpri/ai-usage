@@ -17,10 +17,6 @@
       "types": "./src/preset.ts",
       "import": "./src/preset.ts"
     },
-    "./report": {
-      "types": "./src/report.ts",
-      "import": "./src/report.ts"
-    },
     "./css": {
       "types": "./styled-system/css/index.d.ts",
       "default": "./styled-system/css/index.js"

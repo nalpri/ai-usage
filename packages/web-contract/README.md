@@ -1,8 +1,8 @@
 # Web contract
 
 This package is the pure, contract-first browser/server boundary for the Web
-application. It may depend only on `@orpc/contract`, Valibot, and explicitly
-reviewed pure domain contract packages.
+application. It may depend only on `@orpc/contract`, the validation modules of
+Effect Schema, and explicitly reviewed pure domain contract packages.
 
 The root entrypoint is intentionally composition-only. Family procedures use
 direct leaf imports and are composed only at the reviewed V5 convergence

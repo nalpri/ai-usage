@@ -23,7 +23,7 @@
 
   const mobileSummarySurface = css({ display: { base: 'grid', md: 'none' } });
   const projectTable = css.raw({ minW: '840px' });
-  const statusPill = css({ px: '7px', py: '2px', borderRadius: 'full', fontSize: '10px' });
+  const statusPill = css({ px: '7px', py: '2px', borderRadius: 'full', fontSize: '12px' });
   const statusPillInfo = css({ bg: 'accentTint', color: 'accent' });
   const projectSummaryList = css({ display: 'grid', gap: 0, listStyle: 'none', p: 0, m: 0 });
   const projectSummaryCard = css({
@@ -36,19 +36,19 @@
   const projectSummaryHeader = css({ display: 'flex', justifyContent: 'space-between', gap: '10px' });
   const projectSummaryHeadline = css({ display: 'grid', justifyItems: 'end', gap: '2px' });
   const projectSummaryCost = css({ fontWeight: 550, textStyle: 'numeric' });
-  const projectSummarySessions = css({ color: 'muted', fontSize: '11px' });
+  const projectSummarySessions = css({ color: 'muted', fontSize: '12px' });
   const projectSummaryMetrics = css({
     display: 'grid',
     gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
     gap: '8px',
   });
-  const projectSummaryMetric = css({ display: 'flex', justifyContent: 'space-between', gap: '8px', fontSize: '11px' });
+  const projectSummaryMetric = css({ display: 'flex', justifyContent: 'space-between', gap: '8px', fontSize: '12px' });
   const identityRow = css({ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '6px', minW: 0 });
   const projectMachine = css({
     display: 'block',
     mt: '2px',
     color: 'muted',
-    fontSize: '11px',
+    fontSize: '12px',
     overflowWrap: 'anywhere',
   });
   const qualityAction = css({

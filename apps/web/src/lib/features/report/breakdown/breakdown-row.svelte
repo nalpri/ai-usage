@@ -7,7 +7,7 @@
     dimensionSwatch,
     groupKeyButton,
     groupPct,
-    groupRowStyle,
+    groupRow,
     groupSub,
     groupValue,
     ProvenanceMarker,
@@ -37,8 +37,8 @@
     view: BreakdownRowView;
   } = $props();
 
-  const hierarchyRow = css.raw({ borderBottom: '0' });
-  const nested = css.raw({
+  const hierarchyRow = css({ borderBottom: '0' });
+  const nested = css({
     borderTop: '1px solid token(colors.line)',
     pl: { base: '48px', md: '56px' },
     bg: 'surfaceMuted',
@@ -71,7 +71,7 @@
 </script>
 
 <div
-  class={css(groupRowStyle, hierarchy ? hierarchyRow : undefined, child ? nested : undefined)}
+  class={cx(groupRow, hierarchy && hierarchyRow, child && nested)}
   data-price-state={view.priceState}
   data-provider-child={child ? view.group.provider : undefined}
 >

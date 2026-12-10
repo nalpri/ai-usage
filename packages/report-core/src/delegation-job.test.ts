@@ -638,6 +638,27 @@ describe('parseDelegationEvaluationInput', () => {
       kind: 'ok',
     });
   });
+
+  test('refuses an over-long checks list without reading its entries', () => {
+    let reads = 0;
+    const checks: unknown[] = [];
+    for (let index = 0; index <= DELEGATION_BOUNDS.maxEvaluationChecks; index += 1) {
+      Object.defineProperty(checks, index, {
+        enumerable: true,
+        get: () => {
+          reads += 1;
+          return 'bun test';
+        },
+      });
+    }
+    expect(parseDelegationEvaluationInput({ checks, kind: 'verification', verdict: 'refuted' }, edge)).toEqual({
+      issues: [
+        `checks must be at most ${DELEGATION_BOUNDS.maxEvaluationChecks} lines of at most ${DELEGATION_BOUNDS.maxEvaluationCheckCharacters} characters`,
+      ],
+      kind: 'invalid',
+    });
+    expect(reads).toBe(0);
+  });
 });
 
 describe('projectDelegationJobView', () => {

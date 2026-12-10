@@ -3,11 +3,15 @@ import { type CollectionSwrQueryKey, type CurrentAliasQueryKey, currentAliasKey 
 
 const reportManifestFamily = 'report-manifest';
 const reportBootstrapFamily = 'report-bootstrap';
+const reportActivityRangeFamily = 'report-activity-range';
 
 export const currentReportAliasKeys = (): readonly [CurrentAliasQueryKey, CurrentAliasQueryKey] => [
   currentAliasKey(reportManifestFamily),
   currentAliasKey(reportBootstrapFamily),
 ];
+
+/** The shell's activity range: a current-alias read of the served revision, so a publication moves it too. */
+export const reportActivityRangeKey = (): CurrentAliasQueryKey => currentAliasKey(reportActivityRangeFamily);
 
 export type PublicationInvalidatedQueryKey = CollectionSwrQueryKey | CurrentAliasQueryKey;
 
@@ -22,9 +26,11 @@ export type PublicationInvalidatedQueryKey = CollectionSwrQueryKey | CurrentAlia
  * are written by it, so this is their immediate producer-driven freshness path; their named policy
  * also revalidates the time-bounded completeness proof on an interval and on focus. The report
  * aliases move too: a renewal rewrites the served revision's `publishedAt` and `expiresAt`, which
- * the manifest carries.
+ * the manifest carries. The shell's activity range is read from the current revision, so a new one
+ * (and its `generatedAt`, which anchors the window) is announced the same way.
  */
 export const publicationInvalidatedKeys = (): readonly PublicationInvalidatedQueryKey[] => [
   ...currentReportAliasKeys(),
+  reportActivityRangeKey(),
   skillObservationsKey(),
 ];

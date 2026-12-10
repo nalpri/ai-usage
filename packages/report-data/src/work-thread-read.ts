@@ -41,8 +41,8 @@ import {
 import { Effect } from 'effect';
 import {
   assembleWorkThreadDetail,
+  assembleWorkThreadPage,
   assembleWorkThreadRows,
-  assembleWorkThreadSources,
   checkoutPathsOf,
   identityOf,
   mergeWorkThreadEvents,
@@ -58,6 +58,7 @@ import { readWorkThreadNativeRequests } from './work-thread-requests';
 // The pure assembly, reachable from this entry for the synthetic runtime (no new package entry point).
 export {
   assembleWorkThreadDetail,
+  assembleWorkThreadPage,
   assembleWorkThreadRows,
   assembleWorkThreadSources,
   mergeWorkThreadEvents,
@@ -296,7 +297,7 @@ const readWorkThreadList = (
         links: [],
       });
       const runStates = yield* queryWorkFactRunStates(input);
-      const sources = assembleWorkThreadSources(runStates, { kind: 'empty-page', evidence }, machine.id);
+      const { sources } = assembleWorkThreadPage(runStates, { kind: 'empty-page', evidence }, machine.id, generatedAt);
       return {
         combineSuggestions: yield* readCombineSuggestions(input.dbPath, machine.id),
         counts: yield* countWorkThreads(input),
@@ -371,6 +372,7 @@ const readWorkThreadList = (
       generatedAt,
     );
     const runStates = yield* queryWorkFactRunStates(input);
+    const { rows, sources } = assembleWorkThreadPage(runStates, { kind: 'rows', reads }, machine.id, generatedAt);
     return {
       combineSuggestions: yield* readCombineSuggestions(input.dbPath, machine.id),
       counts: yield* countWorkThreads(input),
@@ -379,9 +381,9 @@ const readWorkThreadList = (
       machineId: machine.id,
       nextCursor: page.nextCursor,
       projects: yield* queryWorkThreadProjects(input),
-      rows: reads.map((read) => read.row),
+      rows,
       skippedEvents: events.skipped + combined.skippedEvents,
-      sources: assembleWorkThreadSources(runStates, { kind: 'rows', reads }, machine.id),
+      sources,
     };
   });
 

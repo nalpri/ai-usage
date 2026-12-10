@@ -14,6 +14,7 @@
   import type { ProviderQuotaRailEntry } from './provider-quota-rail';
   import { provideReportPendingIndicator } from './report-pending-context';
   import ReportProgress from './report-progress.svelte';
+  import RidgelineSceneQuery from './ridgeline-scene-query.svelte';
   import { createSessionWindowAnchorOwner, provideSessionWindowAnchorOwner } from './session-window-anchor-context';
 
   let {
@@ -98,29 +99,37 @@
     gap: '16px',
     borderBottom: '1px solid token(colors.line)',
     bg: 'canvas',
+    // The ridgeline scene shows through in the dark scheme; the bar scrolls with the page, so no
+    // content ever runs under it. Where the scene is not drawn (forced colours) it keeps the canvas.
+    _darkScheme: { bg: 'transparent', _highContrast: { bg: 'canvas' } },
     color: 'muted',
-    fontSize: '11px',
+    fontSize: '12px',
     _print: { display: 'none' },
   });
   const topbarLocation = css({ display: 'flex', alignItems: 'center', gap: '10px', minW: 0 });
   const mobileMark = css({ display: { base: 'flex', md: 'none' }, color: 'accent' });
   const locationRoot = css({ display: { base: 'none', md: 'inline' } });
   const locationCurrent = css({ color: 'ink', overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis' });
-  const workspaceLabel = css({ whiteSpace: 'nowrap', fontSize: '10px', letterSpacing: '0.04em' });
+  const workspaceLabel = css({ whiteSpace: 'nowrap', fontSize: '12px', letterSpacing: '0.04em' });
 
-  // Mirrors the rail widths in `app-navigation.svelte`: 56px while it is an icon column, 216px once
-  // it carries labels again at `xl`.
+  // Mirrors the floating dock in `app-navigation.svelte`: its 14px inset, its 56px width and the
+  // same 14px again before the content starts.
   const content = css({
     '--ai-usage-shell-header-height': '54px',
     minW: 0,
-    ml: { base: 0, md: '56px', xl: '216px' },
+    ml: { base: 0, md: '84px' },
     pb: { base: '72px', md: 0 },
     _print: { '--ai-usage-shell-header-height': '0px', ml: 0, pb: 0 },
+    // Every route's page paints the canvas; in the dark scheme the ridgeline scene stands behind it.
+    // Where the scene is not drawn (forced colours, print) the page keeps its canvas.
+    '& main': { _darkScheme: { bg: 'transparent', _highContrast: { bg: 'canvas' }, _print: { bg: 'canvas' } } },
   });
+  let contentElement = $state<HTMLDivElement>();
 </script>
 
 <AppNavigation {pageStateFailure} {providerQuota} {...quotaRail === undefined ? {} : { quotaRail }} {runtimeMode} />
-<div class={content} data-app-shell-content>
+<RidgelineSceneQuery content={contentElement} {runtimeMode} />
+<div class={content} data-app-shell-content bind:this={contentElement}>
   <header class={topbar} data-workspace-topbar style:view-transition-name="workspace-topbar">
     <ReportProgress pending={visibleReportPending?.() ?? false} />
     <div class={topbarLocation} data-shell-breadcrumb>
