@@ -739,7 +739,7 @@ const openCodeDatabaseMayBePresent = (
       exists
         ? Effect.succeed(true)
         : storage.readFileMetadata(dbPath).pipe(
-            Effect.map(() => true),
+            Effect.as(true),
             Effect.catch((error) => Effect.succeed(!isMissingHistoryFileError(error) && carriesSystemErrorCode(error))),
           ),
     ),
