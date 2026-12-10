@@ -257,6 +257,15 @@ const claudeSidecarHome = async () => {
   return {
     dbPath: usageStorePath(home),
     storage,
+    /** A sidecar alone, with no sub-agent transcript beside it. */
+    sidecar: (parentDirectory: string, agentId: string, sidecar: Record<string, unknown>) =>
+      write(`${parentDirectory}/subagents/agent-${agentId}.meta.json`, JSON.stringify(sidecar)),
+    /** One `~/.claude/history.jsonl` entry: Claude Code's prompt history, which names sessions without their usage. */
+    historyEntry: (sessionId: string, second: number) =>
+      Bun.write(
+        path.join(home, '.claude', 'history.jsonl'),
+        `${JSON.stringify({ display: 'Synthetic prompt', pastedContents: {}, project: '/fixture/project', sessionId, timestamp: Date.parse(at(second)) })}\n`,
+      ),
     /** A root session; `launch` adds a Task call whose tool result was never recorded. */
     parent: (id: string, launch: string | null = null) =>
       write(
@@ -1140,19 +1149,20 @@ describe('session report pipeline', () => {
     await home.parent('typed-parent', 'toolu_typed');
     await home.subagent('typed-parent', 'wrong-kind', { toolUseId: 5 });
     await home.subagent('typed-parent', 'empty-id', { toolUseId: '' });
-    // A sidecar under a session that names that session itself: its sub-agent transcript carries the parent's own id.
-    await home.parent('agent-self');
-    await home.subagent('agent-self', 'self', { toolUseId: 'toolu_none' });
+    // Two transcripts with one identity: a root transcript named like a sub-agent (so its sidecars are never read)
+    // and a sub-agent transcript of that same id beside its sidecar. They are one session, which gets no parent.
+    await home.parent('agent-twin');
+    await home.subagent('agent-twin', 'twin', { toolUseId: 'toolu_none' });
     // A sidecar under a directory whose own transcript is absent from history.
     await home.subagent('ghost-parent', 'orphan', { toolUseId: 'toolu_ghost' });
     const sessionRequest = request({ revision: 'fixture-claude-sidecar-edges-025' });
     const { run, storedParents } = await collectAndPublishClaude(home, sessionRequest.revision);
-    // The parent a sidecar gives is always the id of one collected session other than the child: never the sidecar's
-    // own content, never the session itself, never a session absent from history.
+    // The parent a sidecar gives is always the id of one other collected session: never the sidecar's own content,
+    // never a session absent from history.
     expect(storedParents).toEqual({
       'agent-empty-id': 'typed-parent',
       'agent-orphan': null,
-      'agent-self': null,
+      'agent-twin': null,
       'agent-wrong-kind': 'typed-parent',
       'typed-parent': null,
     });
@@ -1169,7 +1179,7 @@ describe('session report pipeline', () => {
       ]),
     ).toEqual([
       ['agent-orphan', 'agent-orphan', 1],
-      ['agent-self', 'agent-self', 1],
+      ['agent-twin', 'agent-twin', 1],
       ['typed-parent', 'typed-parent', 3],
     ]);
     const overview = await readAdvancedOverview(home.dbPath, sessionRequest);
@@ -1183,7 +1193,7 @@ describe('session report pipeline', () => {
     ).toEqual([
       ['typed-parent', 3, 0],
       ['agent-orphan', 1, 0],
-      ['agent-self', 1, 0],
+      ['agent-twin', 1, 0],
     ]);
   });
 
@@ -1214,5 +1224,34 @@ describe('session report pipeline', () => {
     expect(
       overview.view.topSessions.map((item) => [item.kind, item.row.source?.sourceSessionId, item.sessionCount]),
     ).toEqual([['campaign', 'agent-k1', 1]]);
+  });
+
+  test('a sidecar child known only from the prompt history gets its parent as a session without token counters', async () => {
+    // Characterization: the sidecar names a child whose transcript is not on disk, but the prompt history names it,
+    // so collection holds a row without token counters for it, and the sidecar gives that row its parent.
+    const home = await claudeSidecarHome();
+    await home.parent('fp');
+    await home.sidecar('fp', 'f1', {});
+    await home.historyEntry('agent-f1', 3);
+    const sessionRequest = request({ revision: 'fixture-claude-sidecar-history-025' });
+    const { run, storedParents } = await collectAndPublishClaude(home, sessionRequest.revision);
+    expect(storedParents).toEqual({ 'agent-f1': 'fp', fp: null });
+    // The child is collected, so it is not unresolved.
+    expect(run.warnings.map(({ code }) => code)).toEqual([]);
+    const page = await readSessionPage(home.dbPath, sessionRequest);
+    expect(page.sessionCount).toBe(2);
+    expect(page.items.map((item) => [item.row.source?.sourceSessionId, item.row.campaignTotalCount])).toEqual([
+      ['fp', 2],
+    ]);
+    const overview = await readAdvancedOverview(home.dbPath, sessionRequest);
+    expect([overview.summary.sessionCount, overview.summary.unmeasuredSessions]).toEqual([2, 1]);
+    expect(
+      overview.view.topSessions.map((item) => [
+        item.kind,
+        item.row.source?.sourceSessionId,
+        item.sessionCount,
+        item.unmeasuredSessions,
+      ]),
+    ).toEqual([['campaign', 'fp', 2, 1]]);
   });
 });
