@@ -16,6 +16,7 @@ import {
   queryProviderQuotaSourceStates,
   type ServedRevisionQueryTrace,
   type UsageStoreError,
+  withUsageStoreReadSnapshot,
 } from './reader';
 import {
   clearProviderQuotaCursors,
@@ -607,5 +608,19 @@ describe('superseded unscoped quota heads', () => {
     expect(two.truncated).toBe(false);
     expect(heads(one).map(([, accountScope]) => accountScope)).toEqual([CODEX_FINGERPRINT]);
     expect(one.truncated).toBe(true);
+  });
+});
+
+describe('the local quota heads inside a read snapshot', () => {
+  test('answer inside a read snapshot of the same store what they answer alone', async () => {
+    const dbPath = await createStore();
+    await Effect.runPromise(updateUsageMachineLabel({ dbPath, machine: { id: 'machine-a', label: 'Machine A' } }));
+    const alone = await Effect.runPromise(queryLatestLocalProviderQuotaObservations({ dbPath }));
+    expect(alone.observations).toHaveLength(3);
+
+    const inSnapshot = await Effect.runPromise(
+      withUsageStoreReadSnapshot(dbPath, queryLatestLocalProviderQuotaObservations({ dbPath })),
+    );
+    expect(inSnapshot).toEqual(alone);
   });
 });

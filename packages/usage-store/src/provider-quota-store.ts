@@ -6,11 +6,12 @@ import {
   withoutSupersededUnscopedQuotaHeads,
 } from '@ai-usage/report-core/provider-quota';
 import { Effect } from 'effect';
-import { withUsageStoreReader, withUsageStoreWriter } from './connections';
+import { withinReadTransaction, withUsageStoreReader, withUsageStoreWriter } from './connections';
 import { UsageStoreError, usageStoreError, usageStoreReadError } from './errors';
 import { readUsageLocalMachineWithDatabase } from './machine-fleet';
 import { MAX_PROVIDER_QUOTA_STREAMS } from './provider-quota-schema';
 import type { ServedRevisionQueryTrace } from './served-revision';
+import { inTransaction } from './sqlite-database';
 import { decodeNullableStoredJson } from './stored-json';
 
 export interface ProviderQuotaCheckpointUpdate {
@@ -384,12 +385,11 @@ export const importProviderQuotaBatch = (
   }
   return withUsageStoreWriter(input.dbPath, (db) =>
     Effect.try({
-      // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
       try: () => {
         const result: ProviderQuotaImportResult = { coalesced: 0, inserted: 0, unchanged: 0 };
         const updatedAt = (input.importedAt ?? new Date()).toISOString();
-        db.exec('BEGIN IMMEDIATE');
-        try {
+        // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
+        inTransaction(db, () => {
           for (const item of input.items) {
             const observation = parseProviderQuotaObservation(item.observation);
             if (!observation) {
@@ -441,11 +441,7 @@ export const importProviderQuotaBatch = (
           if (result.inserted > 0 || result.coalesced > 0 || input.checkpointUpdates.length > 0) {
             db.query("UPDATE usage_store_metadata SET value = value + 1 WHERE key = 'generation'").run();
           }
-          db.exec('COMMIT');
-        } catch (error) {
-          db.exec('ROLLBACK');
-          throw error;
-        }
+        });
         return result;
       },
       catch: (cause) =>
@@ -911,22 +907,15 @@ export const queryLatestLocalProviderQuotaObservations = (
 ): Effect.Effect<QueryProviderQuotaObservationsResult, UsageStoreError> =>
   withUsageStoreReader(input.dbPath, (db) =>
     Effect.try({
-      try: () => {
-        db.exec('BEGIN');
-        try {
+      try: () =>
+        withinReadTransaction(db, () => {
           const machine = readUsageLocalMachineWithDatabase(db, input.dbPath);
-          const result = queryLatestProviderQuotaObservationsWithDatabase(
+          return queryLatestProviderQuotaObservationsWithDatabase(
             db,
             { ...input, machineId: machine.id },
             'queryLatestLocalProviderQuotaObservations',
           );
-          db.exec('COMMIT');
-          return result;
-        } catch (cause) {
-          db.exec('ROLLBACK');
-          throw cause;
-        }
-      },
+        }),
       catch: (cause) => usageStoreReadError('queryLatestLocalProviderQuotaObservations', input.dbPath, cause),
     }),
   );
@@ -984,8 +973,7 @@ export const recordProviderQuotaSourceAttempt = (
     Effect.try({
       try: () => {
         const attemptedAt = (input.attemptedAt ?? new Date()).toISOString();
-        db.exec('BEGIN IMMEDIATE');
-        try {
+        inTransaction(db, () => {
           db.query(`
               INSERT INTO provider_quota_source_state (
                 provider_key, machine_id, source_key, cursor_key, cursor_json,
@@ -1005,11 +993,7 @@ export const recordProviderQuotaSourceAttempt = (
             attemptedAt,
             input.succeeded ? 1 : 0,
           );
-          db.exec('COMMIT');
-        } catch (cause) {
-          db.exec('ROLLBACK');
-          throw cause;
-        }
+        });
       },
       catch: (cause) =>
         cause instanceof UsageStoreError
