@@ -1283,8 +1283,9 @@ packet D, D1's recipe applied to the review attempts and the routing of the Work
   task with no remainder only when the task has read evidence: a linked or delegated session, or a
   linked source whose marker was read (`latest.outcome === 'observed'` or a `latestSuccessful`).
   Without evidence it reads `undecided` / `next-step` / `copy-context` ("Choose the next step").
-  ADR 0092 point 5 is amended (dated "Amended 2026-12-07" line), no new ADR. The test at `:739`
-  keeps `ready-to-close`: its checkout's earlier successful read is evidence (now said in a comment).
+  ADR 0092 point 5 is amended (dated "Amended 2026-12-07" line), no new ADR. The test "it leaves no
+  remainder when its last read was clean, and its history does not go stale" in
+  `packages/report-core/src/work-thread-situation.test.ts` keeps `ready-to-close`: its checkout's earlier successful read is evidence (now said in a comment).
   The former "can finish with no technical artifacts" case is replaced by four: the zero-link task, a
   linked or delegated session, a source read that succeeded, and a linked source never read.
 - **Moved functions.** `sessionSourceRemainder`, `threadBand` (now `deriveWorkThreadBand`),
@@ -1320,16 +1321,23 @@ packet D, D1's recipe applied to the review attempts and the routing of the Work
 
 Closed (measured), not implemented. The step 0 probe timed, on the packet's measurement fixture and inside one store
 snapshot, the four list-level reads a continuation page would skip (combine suggestions, tab counts, Jira intake,
-project list). Their projected saving over the continuation reads of one timeline refresh stayed far under the 10 %
-gate of a full refresh, so the wire change (an `overview` field answered only on a tab's first page) was not made and
+project list). Their projected saving over the continuation reads of one timeline refresh stayed far under 10 % of a
+full refresh (the threshold set for this step), so the wire change (an `overview` field answered only on a tab's first page) was not made and
 no file changed. The cost of each list page is dominated by the page query, chiefly the served-session activity
-aggregate recomputed on every page, plus per-row evidence, facts and events; that lever is left to
-`r9-137-C-activity-once`. The fixture holds no pull-request or Jira observation and no combinable tasks, so the probe
+aggregate recomputed on every page, plus per-row evidence, facts and events; that lever is examined in
+the next note (activity once per lens). The fixture holds no pull-request or Jira observation and no combinable tasks, so the probe
 is a lower bound for the suggestions, intake and project reads on a real store; the steps can be reopened if a later
 measurement shows those reads becoming a real share. The tree also has a fourth consumer the plan did not know: the
 Disk lens reads the counts from its newest page, which can be a continuation page.
 
 ### Packet C, activity once per lens: execution note (2026-12-09)
+
+The item's rules: option A only if the served-session activity aggregate and the per-task activity together exceed
+40 % of a timeline refresh and of a Disk walk; close the item (option D) when options A or B would save less than 25 %
+of a timeline refresh, or when A's read transaction held at the lens cap exceeds the time the refresh saves. The four
+options: A, one lens read on one snapshot, with the aggregate computed once per tab; B, a cheaper aggregate with
+identical results, with no index and no schema change; C, a cache of the aggregate across requests in the web server,
+keyed by store state; D, close: not worth a branch.
 
 Closed (measured), not implemented. No file changed.
 
@@ -1343,7 +1351,7 @@ it for the timeline, on either side of it for the Disk walk depending on the run
 snapshot, aggregate once per tab) would save well over the 25 % floor of a refresh, but its single held read
 transaction at the cap would last longer than the time it saves, which is the owner's second condition for closing.
 
-Step 1, decision with a second reader (a fresh session that read the code and edited nothing). Its verdict: D.
+Step 1, decision with an independent second reader who read the code and edited nothing. Its verdict: D.
 - It agreed the aggregate is identical on every page and that the fixture under-represents a real store's pull-request
   and Jira sources (which would favour A) while possibly over-representing its task count (which would not).
 - It found the held-transaction comparison the wrong measure: what a WAL reader costs is the age of its snapshot (frames
@@ -1361,7 +1369,7 @@ Step 1, decision with a second reader (a fresh session that read the code and ed
   invalidates it and a reader cannot hold the cached aggregate except as a bound value it would have to parse again.
   Taken: C rejected, for that reason.
 - Applied to the owner's rules, A is not justified: the Disk share does not clear 40 % in every run and the held
-  transaction exceeds the saving. Decision: D.
+  transaction exceeds the saving. Decision: D, close the item without a branch.
 
 Reopen when a measurement on a real store shows the aggregate clearly above 40 % of a Disk walk, or when a task lost
 or read twice across a page boundary during a refresh is seen in practice. The variant to try first: the lenses call

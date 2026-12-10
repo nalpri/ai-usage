@@ -1425,8 +1425,8 @@ Executed on `plan-148-e2-work-fact-stored-rows`, on top of `d147103e`, as item
   stored shapes fed through the five parsers, each result pinned whole
   (refused, or the sha256 of the exact output with key order, holes and `-0`).
   In usage-store, the Jira synchronization checkpoint through
-  `queryJiraSyncState` (58 stored states) and `recordJiraSyncState` (66
-  states, including the holes only an in-process caller can pass), and rows
+  `queryJiraSyncState` (58 test states) and `recordJiraSyncState` (66
+  test states, including the holes only an in-process caller can pass), and rows
   the guards refuse read back through the five readers, counted in `skipped`.
   All recorded on `d147103e`; all pass unchanged on the converted code.
 - **Conversion**, one commit per family: pull requests (`39bb3557`), checkout
@@ -1817,6 +1817,10 @@ data plus declared errors).
   former union reported the guarantee itself. No accepted case changed. The
   `data.issues` of a 400 is now `{path, message}`; the old library's issues
   echoed the whole input object. No web code reads it for review attempts.
+  Outside JSON: an input object with an extra symbol-keyed property is now
+  refused (the old library ignored symbol keys); one with an inherited
+  enumerable extra key is now accepted (the old library's `for…in` saw it).
+  Requests arrive as JSON, so neither can be sent.
 - **Removal** (`a0108fca`). The valibot twins left `schema-conventions.ts`
   (`jsonWireValueSchema`, `emptyInputSchema`, `publicMessageSchema`,
   `publicReasonSchema`) and `errors.ts` (`publicErrorSchema`,
@@ -1922,8 +1926,8 @@ contract its Effect schemas.
   (`keepsBrowserRules` in `apps/web/src/lib/rpc/work-attention-client.ts`):
   this packet changes no outcome for a value the contract accepts. Moving
   those rules into the contract's dataset schema, so that the server and the
-  browser refuse the same answers, is left to the contract-bridges item
-  (`r9-148-contract-bridges`).
+  browser refuse the same answers, is left to a later plan 148 packet that
+  converts the remaining contract bridges.
 - **Differences outside JSON**: an own symbol key, which `Object.keys`
   ignored, is refused by the strict decodes; a qualification whose
   serialization throws (a BigInt, a cycle) is refused with `null` instead of

@@ -1634,7 +1634,7 @@ Corrections against the tree at `7f0918ea`:
   array and refuse `includes(string)`); `source-adapters.ts` `harnessAdapter`
   reads `SESSION_SOURCE_HARNESS`, a `const` record `satisfies
   Partial<Record<CollectionSourceId, HarnessKey>>`, instead of the cast
-  (`r7-145-B` merged as #174, so the function sits at the top of the slimmed
+  (plan 145 packet B merged as #174, so the function sits at the top of the slimmed
   file). The usage engine runtime's session sources are not one of the
   sixteen sites and do not read the table: `source-adapters.ts` uses its own
   typed record of `HarnessKey` (a type constraint this packet added).
