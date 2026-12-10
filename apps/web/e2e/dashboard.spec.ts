@@ -1293,13 +1293,13 @@ test('keeps sync limited to explicit file transfers', async ({ page }) => {
             deleted: 0,
             fleetChanged: true,
             inserted: 1,
-            reactivated: 0,
+            reactivated: 2,
             superseded: 0,
             unchanged: 0,
-            updated: 0,
+            updated: 2,
             warnings: 3,
           },
-          rows: 1,
+          rows: 3,
           warningCount: 3,
           warningItems: ['A row was skipped.', 'A second row was skipped.'],
         },
@@ -1375,6 +1375,16 @@ test('keeps sync limited to explicit file transfers', async ({ page }) => {
 
   await expect(page.getByText('Review merge import')).toBeVisible();
   await expect(page.getByText('From Peer MacBook · generated Jul 30, 2026, 12:00')).toBeVisible();
+  // Rows the merge brings back to active are named inside the preview, before Confirm, and the
+  // sentence wraps inside the panel at this narrow width instead of widening it.
+  const previewPanel = page.locator('[data-merge-import-preview]');
+  await expect(
+    previewPanel.getByText(
+      '2 of the updated rows were retired or superseded here and become active again. If this bundle is older than one you already merged, cancel.',
+      { exact: true },
+    ),
+  ).toBeVisible();
+  expect(await previewPanel.evaluate((panel) => panel.scrollWidth <= panel.clientWidth)).toBe(true);
   const warningSummary = page.locator('summary', { hasText: '3 warnings' });
   await expect(warningSummary).toBeVisible();
   await expect(page.getByText('A row was skipped.', { exact: true })).toBeHidden();
