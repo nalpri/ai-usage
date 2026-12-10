@@ -51,6 +51,8 @@
       disabled: boolean;
       onSave: (projectGroups: readonly ProjectGroupConfig[]) => Promise<void>;
       payload: Pick<WebReportPayloadWithoutRows, 'projectGroupConfigs' | 'projectGroups'>;
+      /** The revision `payload`'s project groups were read at: the one the editor's next save names. */
+      revision: string;
     };
   } = $props();
 
@@ -100,6 +102,7 @@
       onProjectFilter={(value) => onFieldFilter('project', value)}
       onSave={projectEditor.onSave}
       payload={projectEditor.payload}
+      revision={projectEditor.revision}
     />
   </section>
 {/snippet}

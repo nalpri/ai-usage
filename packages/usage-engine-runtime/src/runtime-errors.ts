@@ -101,6 +101,7 @@ export type UsageEngineCommandErrorCode = Extract<
   | 'merge-self-merge'
   | 'merge-store-failed'
   | 'preview-stale'
+  | 'project-groups-stale'
 >;
 
 export class UsageEngineCommandError extends Error {

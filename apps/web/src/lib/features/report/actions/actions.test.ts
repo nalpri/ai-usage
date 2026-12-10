@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { dashboardSearchDefaultsFor } from '../../../foundation/dashboard/dashboard-search';
 import { campaignRenameMutation, campaignResetMutation, preserveCampaignFilterIdentity } from './campaign';
-import { projectGroupsAfterWarningCleanup, saveProjectGroupsAtRevision } from './project';
+import { projectGroupsAfterWarningCleanup } from './project';
 import { copyExactBreakdownUrl, exportVisibleBreakdown, type SharingEnvironment } from './sharing';
 
 const environment = (overrides: Partial<SharingEnvironment> = {}) => {
@@ -69,7 +69,7 @@ describe('P8 report actions', () => {
     expect(preserveCampaignFilterIdentity(search, 'campaign-key').filters.campaign).toBe('campaign-key');
   });
 
-  test('cleans project warnings and preserves the exact served revision', async () => {
+  test('cleans project warnings down to the groups that remain', () => {
     const groups = [
       {
         id: 'group-a',
@@ -103,54 +103,5 @@ describe('P8 report actions', () => {
         selectors: [{ machineId: 'machine-a', project: '/workspace/a' }],
       }),
     ).toEqual([]);
-
-    const saved: string[] = [];
-    await saveProjectGroupsAtRevision(
-      partial,
-      'revision-a',
-      () => ({ kind: 'read', revision: 'revision-a' }),
-      (_next, revision) => {
-        saved.push(revision);
-        return Promise.resolve();
-      },
-    );
-    expect(saved).toEqual(['revision-a']);
-    await expect(
-      saveProjectGroupsAtRevision(
-        partial,
-        'revision-a',
-        () => ({ kind: 'read', revision: 'revision-b' }),
-        () => Promise.resolve(),
-      ),
-    ).rejects.toThrow('The report changed before project groups could be saved.');
-    await expect(
-      saveProjectGroupsAtRevision(
-        partial,
-        'revision-a',
-        () => ({ kind: 'not-read-again' }),
-        () => Promise.reject(new Error('a save from unread groups must not run')),
-      ),
-    ).rejects.toThrow('Project groups can be saved again once the report has been read again.');
-    // Each refusal names only the way out the reader can take in that state.
-    await expect(
-      saveProjectGroupsAtRevision(
-        partial,
-        'revision-a',
-        () => ({ detailOpen: true, kind: 'older-than-publication' }),
-        () => Promise.reject(new Error('a save from groups older than the publication must not run')),
-      ),
-    ).rejects.toThrow(
-      new Error('Project groups can be saved once the report shows the new data: close the session detail.'),
-    );
-    await expect(
-      saveProjectGroupsAtRevision(
-        partial,
-        'revision-a',
-        () => ({ detailOpen: false, kind: 'older-than-publication' }),
-        () => Promise.reject(new Error('a save from groups older than the publication must not run')),
-      ),
-    ).rejects.toThrow(
-      new Error('Project groups can be saved once the report shows the new data: apply the new session data.'),
-    );
   });
 });

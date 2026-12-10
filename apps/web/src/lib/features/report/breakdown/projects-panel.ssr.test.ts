@@ -132,6 +132,7 @@ const props = {
   onProjectFilter: () => undefined,
   onSave: () => Promise.resolve(),
   payload: { projectGroupConfigs: [], projectGroups: catalogue },
+  revision: 'revision-1',
 };
 
 describe('Projects breakdown render', () => {

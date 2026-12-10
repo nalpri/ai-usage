@@ -7,7 +7,7 @@ import {
 import { isRecord } from '@ai-usage/report-core/datasets';
 import { parseSessionQueryRequest, sessionQueryFingerprint } from '@ai-usage/report-core/session-query';
 import { collectionSourceDefinitions } from '@ai-usage/report-core/source-control';
-import type { Page, Request } from '@playwright/test';
+import type { Locator, Page, Request } from '@playwright/test';
 import { expect, reportViewsFor, test, waitForFocusedReportSettled } from './browser-test';
 import { capturePlan073Smoke } from './plan073-smoke';
 import {
@@ -1166,7 +1166,7 @@ test('automatically pages mobile Sessions and keeps modal analysis usable', asyn
   await expect(rootTrigger).toBeFocused();
 });
 
-test('a project group save is refused while an open session detail keeps an older revision, and sent once it closes', async ({
+test('a project group save from groups an earlier save replaced is refused while a session detail keeps them, and kept once it closes', async ({
   page,
 }) => {
   // Every press is from the keyboard: at this width the session drawer covers the editor's summary
@@ -1198,7 +1198,15 @@ test('a project group save is refused while an open session detail keeps an olde
   await expect(status).toHaveText('Saved Refusal group');
   await expect(page.locator('[data-session-revision-update]')).toContainText('Close the session detail');
 
-  // Save B from groups read before A: refused with the way out this state has, the draft kept.
+  // Save B from the groups save A wrote, which the revision the open detail keeps does not hold: the
+  // editor cannot name the revision its groups were read at, so it refuses the save without sending it
+  // (ADR 0116), the draft kept.
+  let sentSaves = 0;
+  page.on('request', (request) => {
+    if (new URL(request.url()).pathname === '/rpc/projectGroup/save') {
+      sentSaves += 1;
+    }
+  });
   const rename = editor.getByLabel('Name for Refusal group');
   const card = editor.locator('article').filter({ has: page.getByLabel('Name for Refusal group') });
   await rename.fill('Renamed refusal group');
@@ -1206,9 +1214,10 @@ test('a project group save is refused while an open session detail keeps an olde
   await renameButton.focus();
   await page.keyboard.press('Enter');
   await expect(status).toHaveText(
-    'Project groups can be saved once the report shows the new data: close the session detail.',
+    'Project groups changed since this report was read. Save again once it shows the new data.',
   );
   await expect(rename).toHaveValue('Renamed refusal group');
+  expect(sentSaves).toBe(0);
 
   // The detail closes: the report reads the new data, and the same rename is sent and kept.
   await page.keyboard.press('Escape');
@@ -1218,6 +1227,7 @@ test('a project group save is refused while an open session detail keeps an olde
   await renameButton.focus();
   await page.keyboard.press('Enter');
   await expect(status).toHaveText('Renamed Refusal group');
+  expect(sentSaves).toBe(1);
   await page.reload();
   await waitForFocusedReportSettled(page);
   if (!(await editor.isVisible())) {
@@ -1235,4 +1245,162 @@ test('a project group save is refused while an open session detail keeps an olde
     .focus();
   await page.keyboard.press('Enter');
   await expect(status).toHaveText('Deleted Renamed refusal group');
+});
+
+/** Opens the project group editor of the page's Projects tab, from the keyboard when it is folded. */
+const openProjectGroupEditor = async (page: Page): Promise<Locator> => {
+  const editor = page.locator('[data-project-group-editor]');
+  if (!(await editor.isVisible())) {
+    await page.getByText('Manage project groups', { exact: true }).focus();
+    await page.keyboard.press('Enter');
+  }
+  await expect(editor).toBeVisible();
+  return editor;
+};
+
+/** Presses `name` in the editor card of the group whose name field is labelled `Name for <group>`. */
+const pressGroupButton = async (page: Page, editor: Locator, group: string, name: string): Promise<void> => {
+  await editor
+    .locator('article')
+    .filter({ has: page.getByLabel(`Name for ${group}`) })
+    .getByRole('button', { name })
+    .focus();
+  await page.keyboard.press('Enter');
+};
+
+test('after its own save, the project group editor lists the groups of the revision it moves to, even when they equal the older ones', async ({
+  page,
+}) => {
+  // A base group, saved with no detail open: the view reads the revision that holds it.
+  await page.goto('/?tab=projects');
+  await waitForFocusedReportSettled(page);
+  let editor = await openProjectGroupEditor(page);
+  let status = editor.locator('[aria-live]');
+  await editor.getByRole('checkbox').first().focus();
+  await page.keyboard.press('Space');
+  await editor.getByLabel('Project group name').fill('Base group');
+  await editor.getByRole('button', { name: 'Group selected' }).focus();
+  await page.keyboard.press('Enter');
+  await expect(status).toHaveText('Saved Base group');
+
+  // A session detail keeps the revision on screen. Every press is from the keyboard: at this width the
+  // drawer covers the editor's summary for a pointer.
+  await page.goto('/?tab=sessions');
+  await waitForFocusedReportSettled(page);
+  const firstRow = page.locator('tr[data-session-row-id]').first();
+  await firstRow.focus();
+  await page.keyboard.press('Enter');
+  await page.waitForURL(SESSION_DETAIL_URL_PATTERN);
+  const detailPath = new URL(page.url()).pathname;
+  await page.goto(`${detailPath}?tab=projects`);
+  await waitForFocusedReportSettled(page);
+  editor = await openProjectGroupEditor(page);
+  status = editor.locator('[aria-live]');
+  await expect(editor.getByLabel('Name for Base group')).toBeVisible();
+
+  // The editor's own save is accepted; the open detail keeps the older revision, the list shows both.
+  await editor.getByRole('checkbox').last().focus();
+  await page.keyboard.press('Space');
+  await editor.getByLabel('Project group name').fill('Removed group');
+  await editor.getByRole('button', { name: 'Group selected' }).focus();
+  await page.keyboard.press('Enter');
+  await expect(status).toHaveText('Saved Removed group');
+  await expect(editor.getByLabel('Name for Removed group')).toBeVisible();
+
+  // Another tab removes that group: the groups are back to the base group alone, deep-equal to the
+  // revision the detail keeps.
+  const other = await page.context().newPage();
+  await other.goto('/?tab=projects');
+  await waitForFocusedReportSettled(other);
+  const otherEditor = await openProjectGroupEditor(other);
+  await pressGroupButton(other, otherEditor, 'Removed group', 'Delete');
+  await expect(otherEditor.locator('[aria-live]')).toHaveText('Deleted Removed group');
+  await other.close();
+
+  // The detail closes: the view moves to the revision the other tab published, and the editor's list is
+  // read again from it, though its groups equal the ones the view showed before.
+  await page.keyboard.press('Escape');
+  await expect.poll(() => new URL(page.url()).pathname).not.toBe(detailPath);
+  await expect(page.locator('[data-session-revision-update]')).toHaveCount(0);
+  await expect(editor.getByLabel('Name for Base group')).toBeVisible();
+  await expect(editor.getByLabel('Name for Removed group')).toHaveCount(0);
+
+  // The next save is built from those groups: it does not bring the removed group back.
+  await editor.getByLabel('Name for Base group').fill('Renamed base group');
+  await pressGroupButton(page, editor, 'Base group', 'Rename');
+  await expect(status).toHaveText('Renamed Base group');
+  await page.reload();
+  await waitForFocusedReportSettled(page);
+  editor = await openProjectGroupEditor(page);
+  await expect(editor.getByLabel('Name for Renamed base group')).toBeVisible();
+  await expect(editor.getByLabel('Name for Removed group')).toHaveCount(0);
+
+  // Leave the fixture's project groups as they were for the tests that read them.
+  await pressGroupButton(page, editor, 'Renamed base group', 'Delete');
+  await expect(editor.locator('[aria-live]')).toHaveText('Deleted Renamed base group');
+});
+
+test('an accepted project group save whose read-back lands on another writer revision lists that writer groups', async ({
+  page,
+}) => {
+  // A base group, saved with no detail open.
+  await page.goto('/?tab=projects');
+  await waitForFocusedReportSettled(page);
+  const editor = await openProjectGroupEditor(page);
+  const status = editor.locator('[aria-live]');
+  await editor.getByRole('checkbox').first().focus();
+  await page.keyboard.press('Space');
+  await editor.getByLabel('Project group name').fill('Base group');
+  await editor.getByRole('button', { name: 'Group selected' }).focus();
+  await page.keyboard.press('Enter');
+  await expect(status).toHaveText('Saved Base group');
+
+  // The next save reaches the engine, which accepts it; its answer is held back from this tab, so the read
+  // it triggers has not landed yet.
+  const accepted = Promise.withResolvers<void>();
+  const released = Promise.withResolvers<void>();
+  await page.route('**/rpc/projectGroup/save', async (route) => {
+    const response = await route.fetch();
+    accepted.resolve();
+    await released.promise;
+    await route.fulfill({ response });
+  });
+  await editor.getByRole('checkbox').last().focus();
+  await page.keyboard.press('Space');
+  await editor.getByLabel('Project group name').fill('Added group');
+  await editor.getByRole('button', { name: 'Group selected' }).focus();
+  await page.keyboard.press('Enter');
+  await accepted.promise;
+
+  // Meanwhile another tab, once it shows that write, deletes the base group.
+  const other = await page.context().newPage();
+  await other.goto('/?tab=projects');
+  await waitForFocusedReportSettled(other);
+  const otherEditor = await openProjectGroupEditor(other);
+  await expect(otherEditor.getByLabel('Name for Added group')).toBeVisible();
+  await pressGroupButton(other, otherEditor, 'Base group', 'Delete');
+  await expect(otherEditor.locator('[aria-live]')).toHaveText('Deleted Base group');
+  await other.close();
+
+  // This tab's save resolves once its read-back has landed on the other tab's revision: the editor lists
+  // that revision's groups, not the groups its own save wrote (ADR 0116).
+  released.resolve();
+  await expect(status).toHaveText('Saved Added group');
+  await page.unroute('**/rpc/projectGroup/save');
+  await expect(editor.getByLabel('Name for Added group')).toBeVisible();
+  await expect(editor.getByLabel('Name for Base group')).toHaveCount(0);
+
+  // The next save is built from those groups: it does not bring the deleted base group back.
+  await editor.getByLabel('Name for Added group').fill('Renamed added group');
+  await pressGroupButton(page, editor, 'Added group', 'Rename');
+  await expect(status).toHaveText('Renamed Added group');
+  await page.reload();
+  await waitForFocusedReportSettled(page);
+  const reloaded = await openProjectGroupEditor(page);
+  await expect(reloaded.getByLabel('Name for Renamed added group')).toBeVisible();
+  await expect(reloaded.getByLabel('Name for Base group')).toHaveCount(0);
+
+  // Leave the fixture's project groups as they were for the tests that read them.
+  await pressGroupButton(page, reloaded, 'Renamed added group', 'Delete');
+  await expect(reloaded.locator('[aria-live]')).toHaveText('Deleted Renamed added group');
 });

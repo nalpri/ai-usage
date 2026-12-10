@@ -1,46 +1,33 @@
 import { type ProjectGroupConfig, projectSourceSelectorKey } from '@ai-usage/report-core/project-group';
 import type { UsageReportWarning } from '@ai-usage/report-core/report-data';
 
-export type SaveProjectGroups = (groups: readonly ProjectGroupConfig[], revision: string) => Promise<void>;
+/** The sentence of a project group save refused because its groups changed after they were read. */
+export const PROJECT_GROUPS_CHANGED_SENTENCE =
+  'Project groups changed since this report was read. Save again once it shows the new data.';
 
 /**
- * What the report says about the project groups it shows: the revision they were read at; or that
- * the report was invalidated (by a save, a new publication or a failed read) and has not been read
- * again; or that the view keeps it at a revision older than the current publication (an open
- * session detail, or a Sessions exploration until its new data is applied), so its groups may
- * predate a write the engine already accepted and no read will come until the operator moves on.
- * `detailOpen` says which way out exists: while a detail is open, "Apply new session data" is
- * disabled and closing the detail is the one; otherwise applying the new session data is.
+ * The project group editor's save. A save names the revision its groups were read at, and the engine
+ * replaces the groups only while they still equal that revision's (ADR 0116). When the view has not moved
+ * by the time an accepted save resolves on the client (once the read it triggers has landed or failed),
+ * the editor shows the groups it wrote, which no revision it has read holds
+ * (`projectGroupEditorListAfterSave`): while the view still shows the
+ * revision that save was built on (a session detail keeps it open, or the publication has not been read
+ * yet), a later save from the editor cannot name its base, and is refused with the stale sentence
+ * without being sent. Sent at that revision, it would pass the engine's comparison as soon as another
+ * writer put the groups back to that revision's, and undo that writer's change. The refusal ends when
+ * the view shows another revision.
  */
-export type ReportGroupsRead =
-  | { readonly kind: 'read'; readonly revision: string }
-  | { readonly kind: 'not-read-again' }
-  | { readonly kind: 'older-than-publication'; readonly detailOpen: boolean };
-
-/**
- * Saves `groups`, read at `revision`, only from groups the report has read after the last accepted
- * write: refused while the report has not been read again, while the view keeps an older revision
- * than the publication, or when it has changed since.
- */
-export const saveProjectGroupsAtRevision = async (
-  groups: readonly ProjectGroupConfig[],
-  revision: string,
-  currentRead: () => ReportGroupsRead,
-  save: SaveProjectGroups,
-): Promise<void> => {
-  const read = currentRead();
-  if (read.kind === 'not-read-again') {
-    throw new Error('Project groups can be saved again once the report has been read again.');
-  }
-  if (read.kind === 'older-than-publication') {
-    throw new Error(
-      `Project groups can be saved once the report shows the new data: ${read.detailOpen ? 'close the session detail' : 'apply the new session data'}.`,
-    );
-  }
-  if (read.revision !== revision) {
-    throw new Error('The report changed before project groups could be saved.');
-  }
-  await save(groups, revision);
+export const createEditorProjectGroupPersist = (
+  persist: (groups: readonly ProjectGroupConfig[], revision: string) => Promise<void>,
+): ((groups: readonly ProjectGroupConfig[], revision: string) => Promise<void>) => {
+  let savedFrom: string | undefined;
+  return async (groups, revision) => {
+    if (revision === savedFrom) {
+      throw new Error(PROJECT_GROUPS_CHANGED_SENTENCE);
+    }
+    await persist(groups, revision);
+    savedFrom = revision;
+  };
 };
 
 export const projectGroupsAfterWarningCleanup = (

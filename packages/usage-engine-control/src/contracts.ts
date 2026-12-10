@@ -981,6 +981,7 @@ const USAGE_ENGINE_ERROR_CODES = [
   'merge-self-merge',
   'merge-store-failed',
   'preview-stale',
+  'project-groups-stale',
   'protocol-mismatch',
   'request-too-large',
   'response-too-large',
@@ -2060,6 +2061,7 @@ export const classifyUsageEngineRetry = (
     code === 'merge-self-merge' ||
     code === 'merge-store-failed' ||
     code === 'preview-stale' ||
+    code === 'project-groups-stale' ||
     code === 'protocol-mismatch' ||
     code === 'request-too-large' ||
     code === 'response-too-large'
