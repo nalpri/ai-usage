@@ -14,11 +14,13 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import type { LocalHistoryWarning } from '@ai-usage/local-machine/errors';
+import { MAX_CLAUDE_RECORDS } from '@ai-usage/local-machine/claude-session-facts';
+import { LocalHistoryError, type LocalHistoryWarning } from '@ai-usage/local-machine/errors';
 import { createLocalHistoryStorage, LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
 import { OPENCODE_SCHEMA_SQL } from '@ai-usage/local-machine/opencode-schema';
 import { seedHarnessHome } from '@ai-usage/local-machine/testing/harness-home';
 import { TestMemoryStorage } from '@ai-usage/local-machine/testing/memory-storage';
+import { MAX_SKILL_OBSERVATIONS_PER_SESSION } from '@ai-usage/report-core/skill-observation';
 import { Effect } from 'effect';
 import {
   CollectionCacheStore,
@@ -26,7 +28,7 @@ import {
   type MemoryCollectionCacheStore,
 } from './collector-cache';
 import { HARNESS_ADAPTERS, type HarnessSelection, selectedHarnessAdapters } from './collectors';
-import { collectClaudeResult } from './collectors/claude';
+import { collectClaudeResult, collectClaudeResultWith } from './collectors/claude';
 import { collectCodexResult } from './collectors/codex';
 import { collectCursorResult } from './collectors/cursor';
 import { collectCursorCsvTurnsResult, cursorCsvTurnKey, declareCursorSourceTurns } from './collectors/cursor-csv';
@@ -48,6 +50,7 @@ import {
   OPENCODE_V2_UNRECOGNIZED_TYPE_SQL,
   openCodeLegacySkillPartSql,
   openCodeV2SkillPartSql,
+  setOpenCodeSkillPartLimitForTesting,
 } from './collectors/opencode';
 
 const runWithStorage = <A, E>(effect: Effect.Effect<A, E, LocalHistoryStorage>, storage: TestMemoryStorage) =>
@@ -2401,27 +2404,93 @@ describe('a collection cache that cannot be read or saved', () => {
     },
   );
 
-  test('Claude lists the cache warning after the warnings that report lost usage, before unrecognized records', async () => {
+  test('Claude lists the cache warning after every warning that reports lost usage, skill evidence or lineage, before unrecognized records', async () => {
     const storage = storageAtDiskHome();
+    // alpha: a rejected usage record and a rejected skill observation (`metricValidation`, `skillObservationValidation`).
     const { project } = writeClaudeCacheFixture(storage);
+    const transcript = (name: string, content: string, mtime = 1000) => {
+      storage.writeText(`${project}/${name}.jsonl`, content);
+      storage.setMtime(`${project}/${name}.jsonl`, mtime);
+      return `${storage.home}/${project}/${name}.jsonl`;
+    };
+    const usage = (id: string) => ({
+      type: 'assistant',
+      timestamp: '2026-04-25T08:00:00.000Z',
+      requestId: id,
+      message: { id, model: 'claude-sonnet-4-6', usage: { input_tokens: 10, output_tokens: 5 } },
+    });
+    // The oldest file, left out by a budget one file short (`historyFileBudget`).
+    transcript('omitted', jsonl(usage('omitted')), 1);
+    // A file whose read fails (`unreadableHistoryFile`).
+    const unreadable = transcript('unreadable', jsonl(usage('unreadable')));
+    // A file past the record budget (`historyRecordBudget`).
+    const filler = `${JSON.stringify({ type: 'system', timestamp: '2026-04-25T08:00:01.000Z' })}\n`;
+    transcript('long', `${jsonl(usage('long'))}${filler.repeat(MAX_CLAUDE_RECORDS)}`);
+    // A line over a 1 KiB line bound this storage gives the file (`oversizedHistoryLine`).
+    const oversized = transcript('oversized', jsonl(usage('oversized'), { type: 'system', padding: 'x'.repeat(2048) }));
+    // More skill calls than one session keeps (`skillObservationTruncated`).
+    transcript(
+      'skills',
+      jsonl({
+        ...usage('skills'),
+        message: {
+          ...usage('skills').message,
+          content: Array.from({ length: MAX_SKILL_OBSERVATIONS_PER_SESSION + 1 }, (_, index) => ({
+            type: 'tool_use',
+            id: `skill-many-${index}`,
+            name: 'Skill',
+            input: { skill: 'review' },
+          })),
+        },
+      }),
+    );
+    // A launch whose result was not recorded (`claude.lineage-partial`).
+    transcript(
+      'launcher',
+      jsonl({
+        ...usage('launcher'),
+        message: {
+          ...usage('launcher').message,
+          content: [{ type: 'tool_use', id: 'launch-lost', name: 'Agent', input: { description: 'Review fixture' } }],
+        },
+      }),
+    );
+    // Records of a type the reader does not know (`unrecognizedRecordType`).
     const unknown = { type: 'future-kind', sessionId: 'future' };
-    storage.writeText(`${project}/future.jsonl`, jsonl(unknown, unknown));
-    storage.setMtime(`${project}/future.jsonl`, 1000);
+    transcript('future', jsonl(unknown, unknown));
+    const readLines = storage.readLines.bind(storage);
+    storage.readLines = (filePath, visit, limits) => {
+      if (filePath === unreadable) {
+        return Effect.fail(
+          new LocalHistoryError({ operation: 'readLines', path: filePath, cause: new Error('fixture') }),
+        );
+      }
+      return readLines(filePath, visit, filePath === oversized ? { ...limits, maxLineBytes: 1024 } : limits);
+    };
     mkdirSync(path.join(storage.home, 'real-directory'));
     mkdirSync(path.join(storage.home, '.config'));
     symlinkSync(path.join(storage.home, 'real-directory'), cacheDirectory(storage));
 
-    const pass = await runWithFileCache(collectClaudeResult, storage);
+    const pass = await runWithFileCache(collectClaudeResultWith({ maxFiles: 8 }), storage);
     const operations = pass.warnings.map((warning) => warning.operation);
-    expect(operations).toContain('metricValidation');
-    expect(operations.indexOf('collectionCache.unwritable')).toBeGreaterThan(operations.indexOf('metricValidation'));
-    expect(operations.filter((operation) => operation !== 'claude.settings').slice(-2)).toEqual([
+    // `claude.settings` (this home has no settings file) is the collector's last warning, a retention notice the
+    // engine's per-source cap moves ahead of the others (`source-warnings.ts`); it is removed here, not hidden.
+    expect(operations.at(-1)).toBe('claude.settings');
+    expect(operations.filter((operation) => operation !== 'claude.settings')).toEqual([
+      'unreadableHistoryFile',
+      'historyFileBudget',
+      'historyRecordBudget',
+      'metricValidation',
+      'skillObservationValidation',
+      'oversizedHistoryLine',
+      'skillObservationTruncated',
+      'claude.lineage-partial',
       'collectionCache.unwritable',
       'unrecognizedRecordType',
     ]);
   });
 
-  test('OpenCode lists the cache warning after its metric warning and before unrecognized records', async () => {
+  test('OpenCode lists the cache warning after its metric and skill evidence warnings, before unrecognized records', async () => {
     const storage = storageAtDiskHome();
     writeOpenCodeLegacyDatabase(storage, OPENCODE_DB, {
       sessions: [
@@ -2439,17 +2508,33 @@ describe('a collection cache that cannot be read or saved', () => {
       ],
       unrecognizedTypes: [{ n: 2, type: 'future-kind' }],
     });
+    // A skill-part budget of one with two parts in the window: the first is rejected
+    // (`skillObservationValidation`) and the second shows the read hit its bound (`skillObservationTruncated`).
+    const parts = ['first', 'second'].map((id) => ({
+      data: 'not json',
+      id,
+      message_id: 'valid-message',
+      session_id: 'open-session',
+    }));
+    storage.writeDatabaseRows(OPENCODE_DB, openCodeLegacySkillPartSql(1), parts);
     mkdirSync(path.join(storage.home, 'real-directory'));
     mkdirSync(path.join(storage.home, '.config'));
     symlinkSync(path.join(storage.home, 'real-directory'), cacheDirectory(storage));
 
-    const pass = await runWithFileCache(collectOpenCodeResult, storage);
-    expect(pass.rows).toHaveLength(1);
-    expect(pass.warnings.map((warning) => warning.operation)).toEqual([
-      'metricValidation',
-      'collectionCache.unwritable',
-      'unrecognizedRecordType',
-    ]);
+    setOpenCodeSkillPartLimitForTesting(1);
+    try {
+      const pass = await runWithFileCache(collectOpenCodeResult, storage);
+      expect(pass.rows).toHaveLength(1);
+      expect(pass.warnings.map((warning) => warning.operation)).toEqual([
+        'metricValidation',
+        'skillObservationValidation',
+        'skillObservationTruncated',
+        'collectionCache.unwritable',
+        'unrecognizedRecordType',
+      ]);
+    } finally {
+      setOpenCodeSkillPartLimitForTesting(null);
+    }
   });
 
   test('Cursor lists the cache warning after its export and metric warnings, so the cap drops it first', async () => {
