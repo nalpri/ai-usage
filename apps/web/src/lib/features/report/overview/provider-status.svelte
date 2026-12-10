@@ -23,7 +23,7 @@
     alignItems: 'center',
     borderRadius: 'full',
     display: 'inline-flex',
-    fontSize: '11px',
+    fontSize: '12px',
     fontWeight: 700,
     h: '22px',
     px: '9px',
@@ -50,7 +50,7 @@
     borderRadius: 'full',
     color: 'ink',
     display: 'inline-flex',
-    fontSize: '11px',
+    fontSize: '12px',
     minH: '24px',
     overflowWrap: 'anywhere',
     px: '10px',
@@ -67,7 +67,7 @@
   const windowGroup = css({ alignContent: 'start', display: 'grid', gap: '8px', minW: 0 });
   const groupLabel = css({
     color: 'muted',
-    fontSize: '11px',
+    fontSize: '12px',
     fontWeight: 700,
     letterSpacing: '0.06em',
     textTransform: 'uppercase',
@@ -80,7 +80,7 @@
     justifyContent: 'space-between',
     overflowWrap: 'anywhere',
   });
-  const windowMeta = css({ color: 'muted', fontSize: '11px' });
+  const windowMeta = css({ color: 'muted', fontSize: '12px' });
   const barTrack = css({
     appearance: 'none',
     bg: 'surface',
@@ -164,7 +164,7 @@
   const glossaryList = css({
     color: 'muted',
     display: 'grid',
-    fontSize: '11px',
+    fontSize: '12px',
     gap: '2px',
     listStyle: 'none',
     m: 0,
@@ -190,7 +190,7 @@
 
 <script lang="ts">
   import { cx } from '@ai-usage/design-system/css';
-  import { panel, panelHeader, panelSub, panelTitle } from '@ai-usage/design-system/report';
+  import { panel, panelHeader, panelSub, panelTitle } from '@ai-usage/design-system/svelte';
   import { limitWindowUsedPercent } from '@ai-usage/report-core/provider-status';
   import { fmtDate, fmtPct } from '../../../foundation/presentation/format';
   import type { ProviderStatusView } from '../provider-status-model';

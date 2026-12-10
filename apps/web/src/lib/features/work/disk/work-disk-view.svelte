@@ -92,7 +92,7 @@
   const failure = $derived(retained.current?.message ?? null);
 </script>
 
-<header class="wt-page-head">
+<header class="wt-page-head" data-scene-head>
   <div>
     <p class="wt-eyebrow">Work · Disk</p>
     <h1>Checkouts on this machine</h1>

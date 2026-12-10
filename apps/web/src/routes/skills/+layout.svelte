@@ -30,7 +30,7 @@
     bg: 'surface',
     color: 'ink',
     fontSize: '12px',
-    fontWeight: 650,
+    fontWeight: 600,
     whiteSpace: 'nowrap',
     cursor: 'pointer',
     _hover: { borderColor: 'accent', color: 'accent' },

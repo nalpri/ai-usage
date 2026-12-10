@@ -1,6 +1,5 @@
 <script lang="ts">
   import { css, cx } from '@ai-usage/design-system/css';
-  import { skillsReconcilePlanList } from '@ai-usage/design-system/report';
   import {
     banner,
     bannerError,
@@ -10,6 +9,7 @@
     meta,
     muted,
     pendingButton,
+    skillsReconcilePlanList,
     strongCell,
   } from '@ai-usage/design-system/svelte';
   import { onDestroy, onMount } from 'svelte';
@@ -186,8 +186,8 @@
   });
   const planLabel = css({
     color: 'muted',
-    fontSize: '11px',
-    fontWeight: 650,
+    fontSize: '12px',
+    fontWeight: 600,
     letterSpacing: '0.07em',
     textTransform: 'uppercase',
   });

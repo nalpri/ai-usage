@@ -1134,6 +1134,47 @@ test('offers keyboard-safe charts and mobile summaries at a narrow viewport', as
   await expect(page.getByRole('table')).toHaveCount(0);
 });
 
+test('keeps every mobile session card inside its reserved height at 320px', async ({ page }) => {
+  await page.setViewportSize({ height: 800, width: 320 });
+  await openHydratedReport(page);
+  await reportViewsFor(page).getByRole('link', { exact: true, name: 'Sessions' }).click();
+  await expect(page.getByRole('list', { name: 'Session summaries' })).toBeVisible();
+  const cards = page.locator('article[data-session-card-height]');
+  await expect(cards.first()).toBeVisible();
+  const violations = await cards.evaluateAll((articles) =>
+    articles.flatMap((article) => {
+      const reserved = Number(article.getAttribute('data-session-card-height'));
+      const card = article.getBoundingClientRect();
+      const open = article.querySelector(':scope > button')?.getBoundingClientRect();
+      const footer = article.querySelector(':scope > footer')?.getBoundingClientRect();
+      const filterTops = [...article.querySelectorAll(':scope > footer button')].map((filter) =>
+        Math.round(filter.getBoundingClientRect().top),
+      );
+      const problems: string[] = [];
+      if (Math.round(card.height) !== reserved) {
+        problems.push(`height ${card.height} != ${reserved}`);
+      }
+      if (open === undefined || footer === undefined) {
+        problems.push('missing open button or footer');
+      } else {
+        if (open.bottom > footer.top + 0.5) {
+          problems.push('footer overlaps the open button');
+        }
+        if (footer.bottom > card.bottom + 0.5) {
+          problems.push('footer overflows the card');
+        }
+      }
+      if (new Set(filterTops).size > 1) {
+        problems.push('filters wrap to a second row');
+      }
+      return problems.length === 0
+        ? []
+        : [`${article.closest('[data-index]')?.getAttribute('data-index')}: ${problems.join('; ')}`];
+    }),
+  );
+  expect(violations).toEqual([]);
+});
+
 test('keeps compact heatmap geometry at narrow and desktop viewports', async ({ page }) => {
   await page.setViewportSize({ height: 800, width: 361 });
   await openHydratedReport(page);
@@ -1286,6 +1327,7 @@ test('keeps sync limited to explicit file transfers', async ({ page }) => {
   await expect(page.getByRole('list', { name: 'Machine contribution summaries' })).toHaveCount(0);
   const syncSections = page.locator('main[data-route-shell="sync"] > div > section');
   await expect(syncSections).toHaveCount(2);
+  // The shared pageStack rhythm spaces the two Sync sections by one 16px step.
   await expect
     .poll(async () =>
       syncSections.evaluateAll((sections) => {
@@ -1294,7 +1336,7 @@ test('keeps sync limited to explicit file transfers', async ({ page }) => {
         return fleetBox && transferBox ? Math.round(transferBox.top - fleetBox.bottom) : null;
       }),
     )
-    .toBe(36);
+    .toBe(16);
   await page.setViewportSize({ height: 844, width: 361 });
   await expect(page.getByRole('list', { name: 'Machine contribution summaries' })).toHaveCount(0);
   const fileInput = page.locator('input[type="file"][accept=".json,application/json"]');

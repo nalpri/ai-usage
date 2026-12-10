@@ -5,6 +5,14 @@ export const pageStack = css({
   gap: '16px',
 });
 
+// One vertical rhythm for stacked control rows and the surface they operate on. Features used to
+// glue the last row to the surface (0px) while spacing earlier rows ad hoc (14/20/24px).
+export const toolbarStack = css({
+  display: 'grid',
+  gap: '10px',
+  minW: 0,
+});
+
 export const actionRow = css({
   display: 'flex',
   flexWrap: 'wrap',
@@ -30,14 +38,6 @@ export const header = css({
   display: 'grid',
   gap: '20px',
   pb: { base: '20px', md: '28px' },
-});
-
-export const headerTop = css({
-  display: 'flex',
-  flexWrap: 'wrap',
-  justifyContent: 'space-between',
-  alignItems: 'flex-start',
-  gap: '16px',
 });
 
 export const headerActions = css({
@@ -67,6 +67,9 @@ export const demoBadge = css({
   color: 'accent',
 });
 
+// Deprecated (ADR 0115): page headings use the PageHeader component, whose
+// `display` text style carries the rendered 30/42px recipe. Kept exported
+// until the barrel cleanup removes it with its last consumer.
 export const title = css({
   fontSize: { base: '28px', md: '36px' },
   lineHeight: { base: '34px', md: '40px' },
@@ -101,7 +104,7 @@ export const summaryPill = css({
   borderRadius: 'full',
   bg: 'surface',
   color: 'ink',
-  fontSize: '11px',
+  fontSize: '12px',
   fontWeight: 600,
 });
 

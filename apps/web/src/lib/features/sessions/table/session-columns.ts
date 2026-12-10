@@ -85,7 +85,9 @@ export const sessionTableColumns = [
     label: 'Session',
     widthPx: 260,
   }),
-  column('harness', 'Harness', { align: 'left', format: (row) => row.harness, widthPx: 100 }),
+  // 124px: the longest harness badge ("Claude Code", 108px at the md size) plus cell padding
+  // must fit without bleeding into the Project column.
+  column('harness', 'Harness', { align: 'left', format: (row) => row.harness, widthPx: 124 }),
   column('machine', 'Machine', {
     align: 'left',
     format: (row) => row.source?.machineLabel || '—',
@@ -149,7 +151,7 @@ export const sessionTableColumns = [
     format: (row) => unavailable(row, apiValuePresentation(row).label),
     title:
       'Estimated API-equivalent value at standard prices. Values prefixed with ≥ are lower bounds because some model prices are unavailable.',
-    widthPx: 92,
+    widthPx: 104,
   }),
   column('actual', '$Actual', {
     align: 'right',

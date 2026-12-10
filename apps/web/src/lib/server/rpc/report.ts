@@ -15,6 +15,7 @@ import {
   parseFocusedBreakdownServerResult,
   parseFocusedOverviewServerResult,
   parseFocusedSupportServerResult,
+  type ReportActivityRangeResult,
   type ReportRevisionBootstrapResult,
   type ReportRevisionManifestResult,
   reportContract,
@@ -34,6 +35,7 @@ export interface ReportRpcServices {
     input: ProviderQuotaHistoryRequest,
     options: ServiceCallOptions,
   ) => Promise<ProviderQuotaHistoryResult>;
+  readonly getReportActivityRange: (options: ServiceCallOptions) => Promise<ReportActivityRangeResult>;
   readonly getReportPerfEnabled: (options: ServiceCallOptions) => Promise<boolean>;
   readonly getReportRevisionBootstrap: (options: ServiceCallOptions) => Promise<ReportRevisionBootstrapResult>;
   readonly getReportRevisionManifest: (options: ServiceCallOptions) => Promise<ReportRevisionManifestResult>;
@@ -187,6 +189,13 @@ export const createReportRpcRouter = (services: ReportRpcServices) => ({
     }),
   },
   report: {
+    activityRange: reportImplementation.report.activityRange.handler(async ({ errors, signal }) => {
+      try {
+        return await callWithCancellation(signal, () => services.getReportActivityRange({ signal }));
+      } catch (error) {
+        return throwMappedError(error, 'Unavailable', 'The activity range is temporarily unavailable.', errors, signal);
+      }
+    }),
     focusedBreakdown: reportImplementation.report.focusedBreakdown.handler(async ({ errors, input, signal }) => {
       try {
         const result = await callWithCancellation(signal, () => services.runFocusedBreakdown(input, { signal }));

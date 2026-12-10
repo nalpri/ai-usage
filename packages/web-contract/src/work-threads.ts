@@ -9,7 +9,6 @@ import {
 import {
   isWorkThreadId,
   parseWorkThread,
-  parseWorkThreadCommand,
   parseWorkThreadEvent,
   parseWorkThreadLink,
   WORK_THREAD_BOUNDS,
@@ -18,6 +17,7 @@ import {
   type WorkIntakeCommandResult,
   type WorkThreadCommand,
   type WorkThreadCommandResult,
+  WorkThreadCommandSchema,
 } from '@ai-usage/report-core/work-thread';
 import {
   WORK_THREAD_BANDS,
@@ -362,7 +362,8 @@ export const workThreadsDetailDataSchema = Schema.Struct({
 // (ADR 0076). An unknown task is an answer, not a failure: its detail is `null`.
 export const workThreadsListOutputSchema = contractSchema(jsonWire(workThreadsListDataSchema));
 export const workThreadsDetailOutputSchema = contractSchema(jsonWire(Schema.NullOr(workThreadsDetailDataSchema)));
-export const workThreadsCommandInputSchema = contractSchema(frozenSchema(parseWorkThreadCommand));
+// A copy, so the one `contractSchema` call writes its Standard Schema interface onto this constant only.
+export const workThreadsCommandInputSchema = contractSchema(WorkThreadCommandSchema.annotate({}));
 export const workThreadsCommandOutputSchema = contractSchema(
   jsonWire(
     taggedUnion('ok', [
