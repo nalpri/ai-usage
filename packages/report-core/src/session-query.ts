@@ -1025,7 +1025,8 @@ const SessionPresentationFieldsSchema = Schema.Struct({
   sortSession: Schema.String,
 });
 
-const SESSION_PRESENTATION_FIELD_KEYS = Object.keys(SessionPresentationFieldsSchema.fields);
+/** The keys of the presentation fields, read from their schema. */
+export const SESSION_PRESENTATION_FIELD_KEYS: readonly string[] = Object.keys(SessionPresentationFieldsSchema.fields);
 const decodeSessionPresentationFields = decodeOwned(SessionPresentationFieldsSchema);
 
 /** The presentation fields a row holds, read apart from the serialized usage fields beside them. */
@@ -1279,7 +1280,9 @@ const hasValidOverviewFields = (row: Record<string, unknown>): boolean =>
  * their rules, and its derived totals agree, in one pass that stops at the first failure. A row it refuses is decoded
  * in full by the caller, so a refusal costs one full decode and never changes an answer or a failure: the fast path
  * may refuse anything unusual. It never throws: a value it cannot read (one that throws while it is checked) is a
- * refusal, so the full decode names the failure.
+ * refusal, so the full decode names the failure. It judges a row as `JSON.parse` returns it, by its own enumerable
+ * string keys: a non-enumerable or inherited key (a `priceMeasurement` on the prototype) or a symbol key escapes the
+ * key-set check, which is why the readers always parse the stored JSON text first.
  */
 export const isOverviewPresentationRow = (value: unknown): boolean => {
   try {

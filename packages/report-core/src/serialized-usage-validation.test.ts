@@ -6,6 +6,7 @@ import {
   isSerializedUsageRowShape,
   isSerializedUsageRowSource,
   SERIALIZED_SOURCE_FIELD_RULES,
+  SERIALIZED_SOURCE_KEYS,
   SERIALIZED_USAGE_FIELD_RULES,
   SERIALIZED_USAGE_ROW_KEYS,
   serializedUsageRowSourceValidationReason,
@@ -100,6 +101,13 @@ describe('serialized source delegation facts', () => {
 describe('stored usage-row schema', () => {
   test('names exactly the keys the hand-written row checks still list', () => {
     expect(Object.keys(UsageRowSchema.fields).sort()).toEqual([...SERIALIZED_USAGE_ROW_KEYS].sort());
+  });
+
+  test('names exactly the source keys the hand-written source check lists', () => {
+    expect(Object.keys(UsageRowSchema.fields.source.fields).sort()).toEqual([...SERIALIZED_SOURCE_KEYS].sort());
+    expect([...Object.keys(SERIALIZED_SOURCE_FIELD_RULES), 'delegatedSessions'].sort()).toEqual(
+      [...SERIALIZED_SOURCE_KEYS].sort(),
+    );
   });
 
   test('accepts a row whose optional fields are present but undefined, as the hand guard did', () => {

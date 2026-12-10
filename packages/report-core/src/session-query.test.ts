@@ -3,7 +3,12 @@ import { isRecord } from './datasets';
 import { localTimeRowFields } from './local-time-row.test-fixture';
 import { MAX_SESSION_QUERY_RESULT_BYTES } from './report-budgets';
 import type { SerializedRow } from './report-data';
-import { hasValidSerializedUsageDerivedFields, SERIALIZED_SOURCE_KEYS } from './serialized-usage-validation';
+import {
+  hasValidSerializedUsageDerivedFields,
+  SERIALIZED_SOURCE_KEYS,
+  SERIALIZED_USAGE_FIELD_RULES,
+  SERIALIZED_USAGE_ROW_KEYS,
+} from './serialized-usage-validation';
 import { parseSessionDetailRequest } from './session-detail';
 import {
   buildSessionCampaignViews,
@@ -32,6 +37,7 @@ import {
   projectSessionLookup,
   projectSessionNeighbors,
   projectSessionPage,
+  SESSION_PRESENTATION_FIELD_KEYS,
   SESSION_PRESENTATION_ROW_KEYS,
   SessionQueryCursorError,
   type SessionQueryRequest,
@@ -1637,20 +1643,39 @@ describe('the advanced Overview fast path', () => {
 
   // A candidate the full decode refuses while the derived totals still agree can only be refused by the key's own
   // rule, so the fast path must refuse it. A key with no such candidate is pinned by the derived-totals check.
+  // One token count at `Number.MAX_SAFE_INTEGER`, its totals recomputed in floating point: the derived totals still
+  // agree, and only the rules of the totals past 2^53 refuse the row.
+  const unsafeCountRows = (base: Record<string, unknown>): readonly Record<string, unknown>[] =>
+    (['tokCr', 'tokCw', 'tokIn', 'tokOut'] as const).map((count) => {
+      const unsafe = { ...base, [count]: Number.MAX_SAFE_INTEGER };
+      const fresh = Number(unsafe.tokIn) + Number(unsafe.tokOut) + Number(unsafe.tokCw);
+      // In the order the derived-totals check adds them.
+      const total = Number(unsafe.tokIn) + Number(unsafe.tokOut) + Number(unsafe.tokCr) + Number(unsafe.tokCw);
+      return { ...unsafe, freshTokens: fresh, tokenTotal: total };
+    });
+  const usageRules: Readonly<Record<string, (value: unknown) => boolean>> = SERIALIZED_USAGE_FIELD_RULES;
+  /** The checked keys whose shared rule refuses the row's value. */
+  const refusingRules = (candidate: Record<string, unknown>): readonly string[] =>
+    checkedRow.filter((key) => usageRules[key] !== undefined && !usageRules[key](candidate[key]));
+
   test('applies the rule of every checked key, unless the derived-totals check pins the key', () => {
     const unapplied: string[] = [];
     const pinned: string[] = [];
     for (const key of checkedRow) {
       let isolated = false;
       for (const base of [sound(), sound(true)]) {
-        for (const candidate of candidatesFor(base[key])) {
-          const corrupted = { ...base, [key]: candidate };
+        const corruptedRows = [
+          ...candidatesFor(base[key]).map((candidate) => ({ ...base, [key]: candidate })),
+          // A row past 2^53 is a candidate of the one checked key whose rule alone refuses it.
+          ...unsafeCountRows(base).filter((unsafe) => refusingRules(unsafe).join() === key),
+        ];
+        for (const corrupted of corruptedRows) {
           if (decodes(corrupted) || !derivedTotalsAgree(corrupted)) {
             continue;
           }
           isolated = true;
           if (isOverviewPresentationRow(corrupted)) {
-            unapplied.push(`${key}: ${String(JSON.stringify(candidate))}`);
+            unapplied.push(`${key}: ${String(JSON.stringify(corrupted[key]))}`);
           }
         }
       }
@@ -1659,7 +1684,22 @@ describe('the advanced Overview fast path', () => {
       }
     }
     expect(unapplied).toEqual([]);
-    expect(pinned).toEqual(['freshTokens', 'model', 'models', 'tokenTotal']);
+    expect(pinned).toEqual(['freshTokens', 'model', 'models']);
+  });
+
+  test('refuses a token count whose totals pass 2^53 although the derived totals agree', () => {
+    const accepted = unsafeCountRows(sound()).flatMap((unsafe) => {
+      expect(derivedTotalsAgree(unsafe)).toBe(true);
+      expect(decodes(unsafe)).toBe(false);
+      return isOverviewPresentationRow(unsafe) ? [refusingRules(unsafe).join()] : [];
+    });
+    expect(accepted).toEqual([]);
+  });
+
+  test('names in its key constant exactly the usage keys and the presentation schema fields', () => {
+    expect([...SESSION_PRESENTATION_ROW_KEYS].sort()).toEqual(
+      [...new Set([...SERIALIZED_USAGE_ROW_KEYS, ...SESSION_PRESENTATION_FIELD_KEYS])].sort(),
+    );
   });
 
   test('applies the rule of every checked source key', () => {
