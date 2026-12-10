@@ -153,3 +153,74 @@ describe('incremental reads of locally observed rows', () => {
     expect(await watermark('codex')).toEqual({ lastUpdatedAt: '2026-06-02T03:05:00.000Z', rows: 3 });
   });
 });
+
+describe('local row writes SQLite already rolled back', () => {
+  let home: string;
+  let dbPath: string;
+
+  beforeEach(async () => {
+    home = mkdtempSync(path.join(tmpdir(), 'ai-usage-store-rolled-back-'));
+    dbPath = usageStorePath(home);
+    await Effect.runPromise(importLocalRows({ dbPath, machine, rows: [makeRow('kept')] }));
+  });
+
+  afterEach(() => {
+    rmSync(home, { force: true, recursive: true });
+  });
+
+  const refuse = (trigger: string): void => {
+    const raw = new Database(dbPath, { create: false, readwrite: true });
+    raw.exec(trigger);
+    raw.close();
+  };
+  const stored = (): unknown[] => {
+    const raw = new Database(dbPath, { readonly: true });
+    try {
+      return raw
+        .query('SELECT source_session_id, status, machine_label FROM usage_rows ORDER BY source_session_id')
+        .all();
+    } finally {
+      raw.close();
+    }
+  };
+  const keptOnly = [{ machine_label: 'Machine A', source_session_id: 'kept', status: 'active' }];
+
+  test('a row import fails with that failure as its cause, and the row it wrote first is gone', async () => {
+    refuse(`CREATE TRIGGER refuse_second_row BEFORE INSERT ON usage_rows WHEN NEW.source_session_id = 'second' BEGIN
+        SELECT RAISE(ROLLBACK, 'the store refused the second usage row');
+      END`);
+    const failure = await Effect.runPromise(
+      Effect.flip(importLocalRows({ dbPath, machine, rows: [makeRow('first'), makeRow('second')] })),
+    );
+    expect(failure.reason).toBe('storage-failure');
+    expect(failure.message).toContain('the store refused the second usage row');
+    expect(failure.message).not.toContain('no transaction is active');
+    expect(stored()).toEqual(keptOnly);
+  });
+
+  test('a machine label change fails with that failure as its cause, and the rows keep their label', async () => {
+    refuse(`CREATE TRIGGER refuse_fleet_generation BEFORE UPDATE ON usage_store_metadata WHEN NEW.key = 'machine_fleet_generation' BEGIN
+        SELECT RAISE(ROLLBACK, 'the store refused the fleet generation');
+      END`);
+    const failure = await Effect.runPromise(
+      Effect.flip(updateUsageMachineLabel({ dbPath, machine: { id: machine.id, label: 'Machine B' } })),
+    );
+    expect(failure.reason).toBe('storage-failure');
+    expect(failure.message).toContain('the store refused the fleet generation');
+    expect(failure.message).not.toContain('no transaction is active');
+    expect(stored()).toEqual(keptOnly);
+  });
+
+  test('a row retirement fails with that failure as its cause, and the row stays active', async () => {
+    refuse(`CREATE TRIGGER refuse_retirement BEFORE UPDATE ON usage_rows WHEN NEW.status = 'deleted' BEGIN
+        SELECT RAISE(ROLLBACK, 'the store refused to retire the row');
+      END`);
+    const failure = await Effect.runPromise(
+      Effect.flip(retireLocalRows({ dbPath, harnessKey: 'codex', machine, sourceSessionIds: ['kept'] })),
+    );
+    expect(failure.reason).toBe('storage-failure');
+    expect(failure.message).toContain('the store refused to retire the row');
+    expect(failure.message).not.toContain('no transaction is active');
+    expect(stored()).toEqual(keptOnly);
+  });
+});

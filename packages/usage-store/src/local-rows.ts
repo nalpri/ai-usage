@@ -21,7 +21,7 @@ import {
   upsertRtkContribution,
 } from './rtk-savings';
 import { keepSourceTurnCoverage } from './source-turn-coverage';
-import type { SqliteDatabase, SqliteStatement } from './sqlite-database';
+import { inTransaction, type SqliteDatabase, type SqliteStatement } from './sqlite-database';
 import { anyJsonValue, decodeStoredJson } from './stored-json';
 import type { StoredSourceAuthority, StoredUsageRowStatus } from './stored-usage-row';
 
@@ -545,15 +545,7 @@ const importMergeRows = (
         const now = importedAt.toISOString();
         const preparedRows = rows.map(prepareMergeRow);
 
-        db.exec('BEGIN IMMEDIATE');
-        try {
-          const result = writeMergeRowsInTransaction(db, preparedRows, now, authority);
-          db.exec('COMMIT');
-          return result;
-        } catch (error) {
-          db.exec('ROLLBACK');
-          throw error;
-        }
+        return inTransaction(db, () => writeMergeRowsInTransaction(db, preparedRows, now, authority));
       },
       catch: (cause) => usageStoreError('importMergeRows', dbPath, cause, 'storage-failure'),
     }),
@@ -577,7 +569,6 @@ export const updateUsageMachineLabel = (
   }
   return withUsageStoreWriter(input.dbPath, (db) =>
     Effect.try({
-      // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
       try: () => {
         const updatedAt = (input.updatedAt ?? new Date()).toISOString();
         const update = db.query(`
@@ -604,8 +595,8 @@ export const updateUsageMachineLabel = (
         let localMachineChanged = false;
         let skippedRows = 0;
         let updatedRows = 0;
-        db.exec('BEGIN IMMEDIATE');
-        try {
+        // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
+        inTransaction(db, () => {
           const previousLocalMachine = db
             .query('SELECT machine_id, machine_label, updated_at FROM usage_local_machine WHERE singleton = 1')
             .get() as StoredUsageLocalMachineRecord | null;
@@ -672,11 +663,7 @@ export const updateUsageMachineLabel = (
             db.query("UPDATE usage_store_metadata SET value = value + 1 WHERE key = 'generation'").run();
             db.query("UPDATE usage_store_metadata SET value = value + 1 WHERE key = 'machine_fleet_generation'").run();
           }
-          db.exec('COMMIT');
-        } catch (cause) {
-          db.exec('ROLLBACK');
-          throw cause;
-        }
+        });
         return { changed: updatedRows > 0 || localMachineChanged, skippedRows, updatedRows };
       },
       catch: (cause) =>
@@ -731,7 +718,6 @@ export const retireLocalRows = (input: RetireLocalRowsInput): Effect.Effect<Reti
   }
   return withUsageStoreWriter(input.dbPath, (db) =>
     Effect.try({
-      // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
       try: () => {
         const retiredAt = (input.retiredAt ?? new Date()).toISOString();
         const update = db.query(`
@@ -746,8 +732,8 @@ export const retireLocalRows = (input: RetireLocalRowsInput): Effect.Effect<Reti
           WHERE row_key = ?
         `);
         const result = { ...emptyRetireLocalRowsResult() };
-        db.exec('BEGIN IMMEDIATE');
-        try {
+        // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
+        inTransaction(db, () => {
           for (const batch of chunkRows(sourceSessionIds, IMPORT_EXISTING_ROW_LOOKUP_BATCH_SIZE)) {
             const placeholders = batch.map(() => '?').join(', ');
             const candidates = db
@@ -805,11 +791,7 @@ export const retireLocalRows = (input: RetireLocalRowsInput): Effect.Effect<Reti
             db.query("UPDATE usage_store_metadata SET value = value + 1 WHERE key = 'generation'").run();
             db.query("UPDATE usage_store_metadata SET value = value + 1 WHERE key = 'machine_fleet_generation'").run();
           }
-          db.exec('COMMIT');
-        } catch (cause) {
-          db.exec('ROLLBACK');
-          throw cause;
-        }
+        });
         return result;
       },
       catch: (cause) =>
