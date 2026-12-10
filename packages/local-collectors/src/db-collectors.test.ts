@@ -2605,10 +2605,10 @@ describe('an OpenCode database that cannot be checked is not absent', () => {
   );
 
   test.each([
-    ['a missing database', (_home: string) => undefined],
+    ['a missing database', (_home: string): void => undefined],
     [
       'a dangling symbolic link',
-      (home: string) => symlinkSync(path.join(home, 'gone.db'), path.join(home, OPENCODE_DB)),
+      (home: string): void => symlinkSync(path.join(home, 'gone.db'), path.join(home, OPENCODE_DB)),
     ],
   ] as const)('%s stays silent, even with a refused cache', async (_, place) => {
     const home = diskHome();
