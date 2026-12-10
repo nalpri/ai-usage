@@ -1338,7 +1338,9 @@ describe('compare-stored-guards served revision family', () => {
     expect(comparison.sessions.succeeded).toBe(0);
     expect(Object.values(comparison.sessions.failed)).toEqual([1]);
     expect(Object.keys(comparison.sessions.failed)[0]).toStartWith('UsageStoreError, ');
-    expect(Object.keys(comparison.sessions.failed)[0]).toEndWith(', SessionQueryValidationError');
+    // The reader decodes each stored presentation row (plan 148, packet D2): the row with an unknown key
+    // is refused there, with the reader's plain `Error`, before any result parser sees the page.
+    expect(Object.keys(comparison.sessions.failed)[0]).toEndWith(', Error');
     expect(comparison.sessionLookup).toMatchObject(succeeded(0));
   });
 

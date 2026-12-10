@@ -13,9 +13,12 @@ import { MAX_SESSION_QUERY_PAGE_SIZE, MAX_SESSION_QUERY_RESULT_BYTES } from './r
 import type { SerializedRow } from './report-data';
 import { type BoundaryIssue, boundaryFailureMessage, decodeOwned } from './schema-boundary';
 import {
+  hasOnlyKeys,
   hasValidSerializedUsageDerivedFields,
   isSerializedUsageRowShape,
   isStrictIsoTimestamp,
+  SERIALIZED_SOURCE_FIELD_RULES,
+  SERIALIZED_USAGE_FIELD_RULES,
   SERIALIZED_USAGE_ROW_KEYS,
 } from './serialized-usage-validation';
 import { isServedRevision, parseServedRevision } from './served-revision';
@@ -371,7 +374,8 @@ export type SessionQueryServerResult<Result> =
 
 const sessionSortFieldSet = new Set<string>(sessionSortFields);
 const sessionFieldFilterKeySet = new Set<string>(sessionFieldFilterKeys);
-const SESSION_PRESENTATION_ROW_KEYS = new Set([
+/** Every key a presentation row may hold: its serialized usage row's, then the presentation fields. */
+export const SESSION_PRESENTATION_ROW_KEYS: ReadonlySet<string> = new Set([
   ...SERIALIZED_USAGE_ROW_KEYS,
   'activeTime',
   'campaignActualUnknownCount',
@@ -1021,7 +1025,8 @@ const SessionPresentationFieldsSchema = Schema.Struct({
   sortSession: Schema.String,
 });
 
-const SESSION_PRESENTATION_FIELD_KEYS = Object.keys(SessionPresentationFieldsSchema.fields);
+/** The keys of the presentation fields, read from their schema. */
+export const SESSION_PRESENTATION_FIELD_KEYS: readonly string[] = Object.keys(SessionPresentationFieldsSchema.fields);
 const decodeSessionPresentationFields = decodeOwned(SessionPresentationFieldsSchema);
 
 /** The presentation fields a row holds, read apart from the serialized usage fields beside them. */
@@ -1083,6 +1088,214 @@ export const SessionPresentationRowSchema = Schema.declare(isPresentationRowShap
 );
 
 const decodeSessionPresentationRow = decodeOwned(SessionPresentationRowSchema);
+
+/**
+ * The keys of a stored presentation row (and of its `source`) the advanced Overview's fast path knows, in lists that
+ * together hold every key of `SESSION_PRESENTATION_ROW_KEYS` (and of `SERIALIZED_SOURCE_KEYS`) exactly once:
+ *
+ * - `checkedRow`, `checkedSource`: keys the advanced Overview reads from a stored row; the fast path applies the rule
+ *   the full check gives each one.
+ * - `uncheckedRow`, `uncheckedSource`: keys the fast path allows without a rule, because the advanced Overview does
+ *   not read them from a stored row, or reads them only where a wrong value fails visibly (the reason per key).
+ * - `fullDecodeRow`: keys the publisher never writes on a stored row (`enrichSessionPresentationRow` adds none of
+ *   them); a row that holds one is decoded in full.
+ *
+ * Any other key, or a key of `fullDecodeRow`, sends the row to the full decode.
+ */
+export const OVERVIEW_FAST_PATH_KEYS = {
+  checkedRow: [
+    'activeTime',
+    'ambiguous',
+    'calls',
+    'costActual',
+    'costApprox',
+    'costKnown',
+    'costQuota',
+    'durationMs',
+    'freshTokens',
+    'harness',
+    'linesAdded',
+    'linesDeleted',
+    'model',
+    'modelKey',
+    'modelSegments',
+    'models',
+    'name',
+    'origin',
+    'partial',
+    'projectKey',
+    'projectLabel',
+    'providerDisplay',
+    'rowId',
+    'rtkCommandCount',
+    'rtkInputTokens',
+    'rtkOutputTokens',
+    'rtkSavedTokens',
+    'searchText',
+    'sortDate',
+    'source',
+    'tokCr',
+    'tokCw',
+    'tokIn',
+    'tokOut',
+    'tokenTotal',
+    'tools',
+    'turns',
+    'usageUnavailable',
+  ],
+  checkedSource: ['harnessKey', 'machineId', 'machineLabel', 'rootSourceSessionId', 'sourceSessionId'],
+  fullDecodeRow: [
+    'campaignActualUnknownCount',
+    'campaignClassifierCount',
+    'campaignClassifierFreshTokens',
+    'campaignKey',
+    'campaignQuotaUnknownCount',
+    'campaignTotalCount',
+    'campaignVisibleCount',
+    'priceMeasurement',
+  ],
+  uncheckedRow: [
+    // Pinned by the derived-totals check, which always runs: `activeDate` equals `endDate ?? date`, `lineDelta` the
+    // checked line counts, `sessionLabel` the checked `name` (or its legacy label). The dates reach an answer only
+    // through a shown campaign row (its `activeDate` and the root's spread fields), which the answer parser decodes
+    // in full.
+    'activeDate',
+    'date',
+    'endDate',
+    'lineDelta',
+    'sessionLabel',
+    // Read on a shown row only (the campaign row's `modelLabel` and `sortModel` come from its root), which the answer
+    // parser decodes in full; the other sort keys serve only the session table's sort columns.
+    'modelLabel',
+    'sortHarness',
+    'sortMachine',
+    'sortModel',
+    'sortProject',
+    'sortProvider',
+    'sortSession',
+    // Inputs of the presentation fields, read when the row was enriched, not by the Overview: the checked
+    // `projectKey`, `projectLabel`, `providerDisplay` and `searchText` carry them.
+    'project',
+    'projectGroupId',
+    'projectSourceId',
+    'rawProject',
+    'titleSource',
+    // Read only by the session table's `subagent` sort column.
+    'subagent',
+    // Copied into an analytics field the executive groups do not output.
+    'provider',
+    // The cause of an unclassified origin group, read only when `origin` is absent; a wrong value reaches the
+    // answer's origin causes, which the answer parser refuses.
+    'originProvenance',
+  ],
+  uncheckedSource: [
+    // Read by session lineage, merge and the row identity, never by the Overview.
+    'artifactPath',
+    'delegatedSessions',
+    'launchMode',
+    'parentSourceSessionId',
+    'sourcePath',
+    'vcs',
+  ],
+} as const satisfies Readonly<Record<string, readonly string[]>>;
+
+const OVERVIEW_ROW_KEYS: ReadonlySet<string> = new Set([
+  ...OVERVIEW_FAST_PATH_KEYS.checkedRow,
+  ...OVERVIEW_FAST_PATH_KEYS.uncheckedRow,
+]);
+const OVERVIEW_SOURCE_KEYS: ReadonlySet<string> = new Set([
+  ...OVERVIEW_FAST_PATH_KEYS.checkedSource,
+  ...OVERVIEW_FAST_PATH_KEYS.uncheckedSource,
+]);
+
+// The rules of the checked keys, each the one the full check gives the field. The checks below name every field
+// (a property read by name is several times faster than a loop over a list of keys).
+const usageRule = SERIALIZED_USAGE_FIELD_RULES;
+const sourceRule = SERIALIZED_SOURCE_FIELD_RULES;
+const presentationField = SessionPresentationFieldsSchema.fields;
+const isActiveTime = Schema.is(presentationField.activeTime);
+const isModelKey = Schema.is(presentationField.modelKey);
+const isProjectKey = Schema.is(presentationField.projectKey);
+const isProjectLabel = Schema.is(presentationField.projectLabel);
+const isProviderDisplay = Schema.is(presentationField.providerDisplay);
+const isRowId = Schema.is(presentationField.rowId);
+const isSearchText = Schema.is(presentationField.searchText);
+const isSortDate = Schema.is(presentationField.sortDate);
+
+/** `OVERVIEW_FAST_PATH_KEYS.checkedSource`, each with its rule, in a source that holds no key outside its lists. */
+const isOverviewSource = (value: unknown): boolean =>
+  value === undefined ||
+  (isRecord(value) &&
+    hasOnlyKeys(value, OVERVIEW_SOURCE_KEYS) &&
+    sourceRule.harnessKey(value.harnessKey) &&
+    sourceRule.machineId(value.machineId) &&
+    sourceRule.machineLabel(value.machineLabel) &&
+    sourceRule.rootSourceSessionId(value.rootSourceSessionId) &&
+    sourceRule.sourceSessionId(value.sourceSessionId));
+
+/** `OVERVIEW_FAST_PATH_KEYS.checkedRow`, each with its rule. */
+const hasValidOverviewFields = (row: Record<string, unknown>): boolean =>
+  isActiveTime(row.activeTime) &&
+  usageRule.ambiguous(row.ambiguous) &&
+  usageRule.calls(row.calls) &&
+  usageRule.costActual(row.costActual) &&
+  usageRule.costApprox(row.costApprox) &&
+  usageRule.costKnown(row.costKnown) &&
+  usageRule.costQuota(row.costQuota) &&
+  usageRule.durationMs(row.durationMs) &&
+  usageRule.freshTokens(row.freshTokens) &&
+  usageRule.harness(row.harness) &&
+  usageRule.linesAdded(row.linesAdded) &&
+  usageRule.linesDeleted(row.linesDeleted) &&
+  usageRule.model(row.model) &&
+  isModelKey(row.modelKey) &&
+  usageRule.modelSegments(row.modelSegments) &&
+  usageRule.models(row.models) &&
+  usageRule.name(row.name) &&
+  usageRule.origin(row.origin) &&
+  usageRule.partial(row.partial) &&
+  isProjectKey(row.projectKey) &&
+  isProjectLabel(row.projectLabel) &&
+  isProviderDisplay(row.providerDisplay) &&
+  isRowId(row.rowId) &&
+  usageRule.rtkCommandCount(row.rtkCommandCount) &&
+  usageRule.rtkInputTokens(row.rtkInputTokens) &&
+  usageRule.rtkOutputTokens(row.rtkOutputTokens) &&
+  usageRule.rtkSavedTokens(row.rtkSavedTokens) &&
+  isSearchText(row.searchText) &&
+  isSortDate(row.sortDate) &&
+  isOverviewSource(row.source) &&
+  usageRule.tokCr(row.tokCr) &&
+  usageRule.tokCw(row.tokCw) &&
+  usageRule.tokIn(row.tokIn) &&
+  usageRule.tokOut(row.tokOut) &&
+  usageRule.tokenTotal(row.tokenTotal) &&
+  usageRule.tools(row.tools) &&
+  usageRule.turns(row.turns) &&
+  usageRule.usageUnavailable(row.usageUnavailable);
+
+/**
+ * The fast path of the advanced Overview read, which reads every row of a served revision: whether a stored
+ * presentation row holds only keys of `OVERVIEW_FAST_PATH_KEYS`' checked and unchecked lists, its checked keys pass
+ * their rules, and its derived totals agree, in one pass that stops at the first failure. A row it refuses is decoded
+ * in full by the caller, so a refusal costs one full decode and never changes an answer or a failure: the fast path
+ * may refuse anything unusual. It never throws: a value it cannot read (one that throws while it is checked) is a
+ * refusal, so the full decode names the failure. It judges a row as `JSON.parse` returns it, by its own enumerable
+ * string keys: a non-enumerable or inherited key (a `priceMeasurement` on the prototype) or a symbol key escapes the
+ * key-set check, which is why the readers always parse the stored JSON text first.
+ */
+export const isOverviewPresentationRow = (value: unknown): boolean => {
+  try {
+    return (
+      isRecord(value) &&
+      hasOnlyKeys(value, OVERVIEW_ROW_KEYS) &&
+      hasValidOverviewFields(value) &&
+      hasValidSerializedUsageDerivedFields(value)
+    );
+  } catch {
+    return false;
+  }
+};
 
 /** A declared list rather than `Schema.Array`: the result has always skipped holes (and kept them). */
 const presentList = <T>(decode: (value: unknown) => Result.Result<unknown, unknown>, expected: string) =>
