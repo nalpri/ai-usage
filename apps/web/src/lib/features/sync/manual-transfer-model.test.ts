@@ -2,8 +2,11 @@ import { expect, test } from 'bun:test';
 import { parseMergePreviewProof } from '@ai-usage/report-core/merge-proof';
 import type { UsageEngineMergePreviewOutput } from '@ai-usage/usage-engine-control';
 import type { UsageMachineFleetItem } from '@ai-usage/usage-store/reader';
+import { MANUAL_TRANSFER_EXPORT_ACTION } from './manual-transfer-contract';
 import {
   buildSyncFleetMachineViews,
+  CURRENT_MACHINE_COLLECTION_GUIDANCE,
+  collectionGuidanceFor,
   formatFleetAge,
   formatManualImportSummary,
   formatTransferBytes,
@@ -14,8 +17,12 @@ import {
   machineLabelPresentationForSnapshot,
   manualTransferMutationAvailability,
   STALE_MACHINE_COLLECTION_GUIDANCE,
+  syncMachineFreshnessLabel,
 } from './manual-transfer-model';
 import { buildSyncFleetComparisonRows } from './sync-machine-comparison-model';
+
+const CLI_WORD_PATTERN = /\bcli\b/iu;
+const SNAPSHOT_WORD_PATTERN = /snapshot/iu;
 
 const fleetItem = (
   id: string,
@@ -60,9 +67,44 @@ test('owns conservative invalid-row and stale-machine guidance without local pat
   expect(invalidStoredRowsSummary(1)).toBe('1 invalid stored row was excluded from fleet metadata.');
   expect(invalidStoredRowsSummary(2)).toBe('2 invalid stored rows were excluded from fleet metadata.');
   expect(INVALID_STORED_ROWS_EXPLANATION).toBe('Rows failed stored-row validation; details were not retained.');
-  expect(STALE_MACHINE_COLLECTION_GUIDANCE.command).toBe('bun run cli -- snapshot --out <path>');
   expect(STALE_MACHINE_COLLECTION_GUIDANCE.description).toContain('30-day freshness window');
-  expect(STALE_MACHINE_COLLECTION_GUIDANCE.command).not.toContain('/home/');
+  // `/sync` imports only merge files, and only its export action writes one: a CLI snapshot is refused.
+  const guidanceText = [
+    STALE_MACHINE_COLLECTION_GUIDANCE.summary,
+    STALE_MACHINE_COLLECTION_GUIDANCE.description,
+    ...STALE_MACHINE_COLLECTION_GUIDANCE.steps,
+  ];
+  for (const text of guidanceText) {
+    expect(text).not.toMatch(CLI_WORD_PATTERN);
+    expect(text).not.toMatch(SNAPSHOT_WORD_PATTERN);
+    expect(text).not.toContain('/home/');
+  }
+  // The web export reads that machine's store without collecting, so the steps wait for its own
+  // card to read fresh before exporting, and name the out-of-band copy between machines.
+  expect(STALE_MACHINE_COLLECTION_GUIDANCE.steps[0]).toContain(
+    syncMachineFreshnessLabel({ current: true, stale: false }),
+  );
+  expect(STALE_MACHINE_COLLECTION_GUIDANCE.steps[1]).toContain(MANUAL_TRANSFER_EXPORT_ACTION);
+  expect(STALE_MACHINE_COLLECTION_GUIDANCE.steps[2]).toContain('Copy');
+});
+
+test('collects a stale current machine locally instead of transferring its own export', () => {
+  expect(syncMachineFreshnessLabel({ current: true, stale: false })).toBe('Fresh');
+  expect(syncMachineFreshnessLabel({ current: true, stale: true })).toBe('Needs collection');
+  expect(syncMachineFreshnessLabel({ current: false, stale: true })).toBe('Stale');
+
+  expect(collectionGuidanceFor({ current: false })).toBe(STALE_MACHINE_COLLECTION_GUIDANCE);
+  const current = collectionGuidanceFor({ current: true });
+  expect(current).toBe(CURRENT_MACHINE_COLLECTION_GUIDANCE);
+  const currentText = [current.summary, current.description, ...current.steps].join('\n');
+  // Its own export imported here would be refused as a self-merge.
+  expect(currentText).not.toContain(MANUAL_TRANSFER_EXPORT_ACTION);
+  expect(currentText).toContain('Sources');
+  expect(currentText).toContain('Run all enabled');
+  expect(currentText).toContain('30-day freshness window');
+  expect(STALE_MACHINE_COLLECTION_GUIDANCE.steps.some((step) => step.includes(MANUAL_TRANSFER_EXPORT_ACTION))).toBe(
+    true,
+  );
 });
 
 test('summarizes changed and unchanged usage rows after a manual import', () => {

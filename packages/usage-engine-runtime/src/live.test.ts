@@ -19,7 +19,7 @@ import { createUsageMergeBundle, serializeUsageMergeBundle } from '@ai-usage/rep
 import { parseMergePreviewProof } from '@ai-usage/report-core/merge-proof';
 import { projectSourceSelectorKey } from '@ai-usage/report-core/project-group';
 import type { SkillObservation } from '@ai-usage/report-core/skill-observation';
-import type { UsageMachine } from '@ai-usage/report-core/snapshot';
+import { createUsageSnapshot, serializeUsageSnapshot, type UsageMachine } from '@ai-usage/report-core/snapshot';
 import {
   type CollectionSourceId,
   parseSourceControlSnapshot,
@@ -2338,7 +2338,39 @@ describe('live mutation command outcomes through the writer gate', () => {
     const handoffId = parseUsageEngineHandoffId('invalid-json-confirm');
     const handoffPath = path.join(inboxDirectory, `${handoffId}.upload`);
     await writeFile(handoffPath, invalidJson, { mode: 0o600 });
+    // A usage snapshot is valid JSON from the CLI `snapshot` workflow, not a merge bundle: the engine
+    // must name the refusal instead of failing the command generically.
+    const snapshotHandoffId = parseUsageEngineHandoffId('snapshot-preview');
+    const snapshotHandoffPath = path.join(inboxDirectory, `${snapshotHandoffId}.upload`);
+    await writeFile(
+      snapshotHandoffPath,
+      serializeUsageSnapshot(
+        createUsageSnapshot({
+          generatedAt: now,
+          machine: { id: 'snapshot-peer', label: 'Snapshot Peer' },
+          rows: [
+            normalizeUsageRow({
+              calls: 1,
+              cost: actualCost(null),
+              date: now,
+              endDate: now,
+              harness: 'Codex',
+              model: 'gpt-5',
+              name: 'Snapshot session',
+              project: 'ai-usage',
+              provider: 'OpenAI',
+              tokens: { cr: 0, cw: 0, in: 10, out: 5 },
+            }),
+          ],
+        }),
+      ),
+      { mode: 0o600 },
+    );
 
+    await runtime.executeCommand(
+      { command: 'preview-merge', input: { handoffId: snapshotHandoffId, kind: 'inbox-handoff' } },
+      'snapshot-preview',
+    );
     await runtime.executeCommand(
       {
         ...parseMergePreviewProof({
@@ -2364,14 +2396,17 @@ describe('live mutation command outcomes through the writer gate', () => {
       },
       'stale-project-selection',
     );
+    const snapshotCompletion = await runtime.waitForCommand('snapshot-preview');
     const invalidJsonCompletion = await runtime.waitForCommand('invalid-json-confirm');
     const staleSelectionCompletion = await runtime.waitForCommand('stale-project-selection');
     const status = await runtime.status();
     await runtime.dispose();
 
+    expect(snapshotCompletion).toMatchObject({ error: { code: 'merge-invalid-input' }, state: 'failed' });
     expect(invalidJsonCompletion).toMatchObject({ error: { code: 'merge-invalid-json' }, state: 'failed' });
     expect(staleSelectionCompletion).toMatchObject({ error: { code: 'command-rejected' }, state: 'failed' });
     expect(status).toMatchObject({ degradedReason: null, readiness: 'ready' });
+    await expect(Bun.file(snapshotHandoffPath).exists()).resolves.toBe(false);
     await expect(Bun.file(handoffPath).exists()).resolves.toBe(false);
   });
 
