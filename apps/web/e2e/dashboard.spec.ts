@@ -1298,12 +1298,13 @@ test('keeps sync limited to explicit file transfers', async ({ page }) => {
             deleted: 0,
             fleetChanged: true,
             inserted: 1,
+            reactivated: 2,
             superseded: 0,
             unchanged: 0,
-            updated: 0,
+            updated: 2,
             warnings: 3,
           },
-          rows: 1,
+          rows: 3,
           warningCount: 3,
           warningItems: ['A row was skipped.', 'A second row was skipped.'],
         },
@@ -1379,6 +1380,25 @@ test('keeps sync limited to explicit file transfers', async ({ page }) => {
 
   await expect(page.getByText('Review merge import')).toBeVisible();
   await expect(page.getByText('From Peer MacBook · generated Jul 30, 2026, 12:00')).toBeVisible();
+  // Rows the merge brings back to active are named inside the preview, before Confirm, and the
+  // sentence wraps at this narrow width instead of widening the panel past the viewport. The panel
+  // sits in a grid track that grows with its content, so its own scroll width cannot show overflow:
+  // the page's scroll width and the panel's right edge can.
+  const previewPanel = page.locator('[data-merge-import-preview]');
+  await expect(
+    previewPanel.getByText(
+      '2 of the updated rows were retired or superseded here and become active again. If this bundle is older than one you already merged, cancel.',
+      { exact: true },
+    ),
+  ).toBeVisible();
+  const previewGeometry = await previewPanel.evaluate((panel) => ({
+    pageClientWidth: document.documentElement.clientWidth,
+    pageScrollWidth: document.documentElement.scrollWidth,
+    panelRight: panel.getBoundingClientRect().right,
+    viewportWidth: window.innerWidth,
+  }));
+  expect(previewGeometry.pageScrollWidth).toBeLessThanOrEqual(previewGeometry.pageClientWidth);
+  expect(previewGeometry.panelRight).toBeLessThanOrEqual(previewGeometry.viewportWidth);
   const warningSummary = page.locator('summary', { hasText: '3 warnings' });
   await expect(warningSummary).toBeVisible();
   await expect(page.getByText('A row was skipped.', { exact: true })).toBeHidden();
@@ -1410,6 +1430,7 @@ test('drops an armed merge preview after a sibling mutation invalidates its proo
         deleted: 0,
         fleetChanged: true,
         inserted: 1,
+        reactivated: 0,
         superseded: 0,
         unchanged: 0,
         updated: 0,

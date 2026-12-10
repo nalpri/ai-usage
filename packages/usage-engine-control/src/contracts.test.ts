@@ -620,10 +620,12 @@ describe('usage engine control contracts', () => {
   });
 
   test('rejects protocol mismatches and inconsistent status identities', () => {
-    expect(Number(parseUsageEngineProtocolVersion(USAGE_ENGINE_PROTOCOL_VERSION))).toBe(4);
+    expect(Number(parseUsageEngineProtocolVersion(USAGE_ENGINE_PROTOCOL_VERSION))).toBe(5);
     expect(() => parseUsageEngineProtocolVersion(1)).toThrow('protocol');
     // Protocol 3 still offered `replication-status`; a protocol-3 peer fails closed.
     expect(() => parseUsageEngineProtocolVersion(3)).toThrow('protocol');
+    // Protocol 4's merge preview result lacks `reactivated`; a protocol-4 peer fails closed.
+    expect(() => parseUsageEngineProtocolVersion(4)).toThrow('protocol');
     expect(parseUsageEngineStatus(fixtureStatus()) as unknown).toEqual(fixtureStatus());
     expect(() =>
       parseUsageEngineStatus({
@@ -702,6 +704,7 @@ describe('usage engine control contracts', () => {
             deleted: 0,
             fleetChanged: false,
             inserted: 2,
+            reactivated: 0,
             superseded: 0,
             unchanged: 1,
             updated: 0,
@@ -825,7 +828,16 @@ describe('usage engine control contracts', () => {
       confirmationToken: `v1.${'b'.repeat(64)}`,
       documentDigest: 'a'.repeat(64),
       kind: 'merge-preview',
-      result: { deleted: 0, fleetChanged: false, inserted: 2, superseded: 0, unchanged: 1, updated: 0, warnings: 2 },
+      result: {
+        deleted: 0,
+        fleetChanged: false,
+        inserted: 2,
+        reactivated: 0,
+        superseded: 0,
+        unchanged: 1,
+        updated: 0,
+        warnings: 2,
+      },
       rows: 3,
       warningCount: 2,
       warningItems: ['A row was skipped.', 'x'.repeat(512)],
@@ -874,6 +886,50 @@ describe('usage engine control contracts', () => {
     });
     // The warning items stay frozen, as the hand parser returned them.
     expect(Object.isFrozen(parseUsageEngineMergePreviewOutput(preview).warningItems)).toBe(true);
+  });
+
+  test('requires a reactivated count that is a part of the updated rows', () => {
+    const preview = {
+      bundle: { generatedAt: fixtureGeneratedAt, machineId: 'machine-b', machineLabel: 'Peer MacBook' },
+      bytes: 1024,
+      confirmationToken: `v1.${'b'.repeat(64)}`,
+      documentDigest: 'a'.repeat(64),
+      kind: 'merge-preview',
+      result: {
+        deleted: 0,
+        fleetChanged: true,
+        inserted: 0,
+        reactivated: 1,
+        superseded: 0,
+        unchanged: 1,
+        updated: 2,
+        warnings: 0,
+      },
+      rows: 3,
+      warningCount: 0,
+      warningItems: [],
+    };
+    expect(parseUsageEngineMergePreviewOutput(preview).result.reactivated).toBe(1);
+    expect(
+      parseUsageEngineMergePreviewOutput({ ...preview, result: { ...preview.result, reactivated: 2 } }).result
+        .reactivated,
+    ).toBe(2);
+
+    const previewFailure = (input: unknown) => contractFailure(() => parseUsageEngineMergePreviewOutput(input));
+    const { reactivated: _reactivated, ...withoutReactivated } = preview.result;
+    expect(previewFailure({ ...preview, result: withoutReactivated })).toEqual({
+      path: 'result.reactivated',
+      reason: 'invalid-contract',
+    });
+    expect(previewFailure({ ...preview, result: { ...preview.result, reactivated: -1 } })).toEqual({
+      path: 'result.reactivated',
+      reason: 'invalid-contract',
+    });
+    // `reactivated` is a part of `updated`, never a sixth classification: it is not in the row sum.
+    expect(previewFailure({ ...preview, result: { ...preview.result, reactivated: 3 } })).toEqual({
+      path: 'result.reactivated',
+      reason: 'invalid-contract',
+    });
   });
 
   test('parses bounded foreground completion and rejection outcomes without report data', () => {
