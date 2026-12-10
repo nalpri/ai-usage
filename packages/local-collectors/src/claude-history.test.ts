@@ -778,6 +778,134 @@ describe('one Claude reading for collection and detail (plan 146 packet A charac
     ]);
   });
 
+  test('a sidecar under a second session withdraws the parent a launch result gave a child that records none', async () => {
+    // Session `holder` holds a Task launch and its result naming agent c; session `copy` holds the same
+    // launch without its result. Agent c's own transcript records no parent.
+    const stage = async (sidecar: boolean) => {
+      const home = await makeHome();
+      await keepHistory(home);
+      const launchCall = {
+        type: 'tool_use',
+        id: 'toolu_shared',
+        name: 'Task',
+        input: { description: 'Synthetic task' },
+      };
+      await stageFile(
+        home,
+        'fixture/holder.jsonl',
+        lines([
+          userPrompt('holder', 0),
+          reply('holder', 1, 'holder-user-0', [launchCall]),
+          {
+            type: 'user',
+            timestamp: at(2),
+            uuid: 'holder-result-2',
+            parentUuid: 'holder-assistant-1',
+            toolUseResult: { agentId: 'c' },
+            message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_shared', content: 'Launched' }] },
+          },
+        ]),
+      );
+      await stageFile(
+        home,
+        'fixture/copy.jsonl',
+        lines([userPrompt('copy', 0), reply('copy', 1, 'copy-user-0', [launchCall])]),
+      );
+      await stageFile(
+        home,
+        'fixture/holder/subagents/agent-c.jsonl',
+        lines([reply('agent-c', 5, null, [], { isSidechain: true })]),
+      );
+      if (sidecar) {
+        // The sidecar names agent c by the launch's `toolUseId`, so `copy` declares it too.
+        await stageFile(
+          home,
+          'fixture/copy/subagents/agent-c.meta.json',
+          JSON.stringify({ agentType: 'Explore', toolUseId: 'toolu_shared' }),
+        );
+      }
+      return runCollection(home);
+    };
+
+    const without = await stage(false);
+    expect(rowFor(without.rows, 'agent-c').source?.parentSourceSessionId).toBe('holder');
+    // `copy`'s launch lost its result, so its capture is partial.
+    expect(without.warnings.map(({ affectedSessions, operation }) => ({ affectedSessions, operation }))).toEqual([
+      { affectedSessions: 1, operation: 'claude.lineage-partial' },
+    ]);
+
+    const withSidecar = await stage(true);
+    // Both sessions now declare agent c (holder by its result, copy by the sidecar), so it gets no parent and the
+    // conflict counts it; copy's launch is named, so its capture is no longer partial.
+    expect(rowFor(withSidecar.rows, 'agent-c').source?.parentSourceSessionId).toBeUndefined();
+    expect(withSidecar.warnings.map(({ affectedSessions, operation }) => ({ affectedSessions, operation }))).toEqual([
+      { affectedSessions: 1, operation: 'claude.lineage-conflict' },
+    ]);
+  });
+
+  test('sidecar-named children count toward the 512-child bound and can leave a launched child without its parent', async () => {
+    // A Workflow run whose result names `run-1`, with 512 agent sidecars and no agent transcript, then a
+    // Task launch whose result names agent e. Agent e's own transcript records no parent.
+    const stage = async (sidecars: number) => {
+      const home = await makeHome();
+      await keepHistory(home);
+      await stageFile(
+        home,
+        'fixture/crowded.jsonl',
+        lines([
+          userPrompt('crowded', 0),
+          reply('crowded', 1, 'crowded-user-0', [
+            { type: 'tool_use', id: 'toolu_run', name: 'Workflow', input: { name: 'synthetic' } },
+          ]),
+          {
+            type: 'user',
+            timestamp: at(2),
+            uuid: 'crowded-result-2',
+            parentUuid: 'crowded-assistant-1',
+            toolUseResult: { runId: 'run-1' },
+            message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_run', content: 'Started' }] },
+          },
+          reply('crowded', 3, 'crowded-result-2', [
+            { type: 'tool_use', id: 'toolu_e', name: 'Task', input: { description: 'Synthetic task' } },
+          ]),
+          {
+            type: 'user',
+            timestamp: at(4),
+            uuid: 'crowded-result-4',
+            parentUuid: 'crowded-assistant-3',
+            toolUseResult: { agentId: 'e' },
+            message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_e', content: 'Launched' }] },
+          },
+        ]),
+      );
+      for (let index = 0; index < sidecars; index += 1) {
+        await stageFile(
+          home,
+          `fixture/crowded/subagents/workflows/run-1/agent-w${String(index).padStart(3, '0')}.meta.json`,
+          JSON.stringify({ agentType: 'Explore' }),
+        );
+      }
+      await stageFile(
+        home,
+        'fixture/crowded/subagents/agent-e.jsonl',
+        lines([reply('agent-e', 6, null, [], { isSidechain: true })]),
+      );
+      return runCollection(home);
+    };
+
+    const without = await stage(0);
+    expect(rowFor(without.rows, 'agent-e').source?.parentSourceSessionId).toBe('crowded');
+
+    // The 512 run agents come first and fill the bound: agent e is no retained child, so it gets no parent; the
+    // parent is partial (child budget) and the 512 agents with no transcript are unresolved.
+    const crowded = await stage(512);
+    expect(rowFor(crowded.rows, 'agent-e').source?.parentSourceSessionId).toBeUndefined();
+    expect(crowded.warnings.map(({ affectedSessions, operation }) => ({ affectedSessions, operation }))).toEqual([
+      { affectedSessions: 1, operation: 'claude.lineage-partial' },
+      { affectedSessions: 512, operation: 'claude.lineage-unresolved' },
+    ]);
+  });
+
   test('a sidecar collection cannot read leaves its parent partial, never usage', async () => {
     const home = await makeHome();
     await keepHistory(home);
