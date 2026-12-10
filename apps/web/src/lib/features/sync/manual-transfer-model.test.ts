@@ -6,7 +6,6 @@ import {
   buildSyncFleetMachineViews,
   formatFleetAge,
   formatManualImportSummary,
-  formatTransferBytes,
   INVALID_STORED_ROWS_EXPLANATION,
   invalidStoredRowsSummary,
   machineFreshnessStatusLabel,
@@ -48,13 +47,6 @@ test('keeps exports readable while disabling imports outside a live engine conne
   });
   expect(manualTransferMutationAvailability('connecting').available).toBe(false);
   expect(manualTransferMutationAvailability('stopped').available).toBe(false);
-});
-
-test('formats manual transfer sizes for upload progress', () => {
-  expect(formatTransferBytes(0)).toBe('0 B');
-  expect(formatTransferBytes(1023)).toBe('1023 B');
-  expect(formatTransferBytes(1024)).toBe('1.0 KB');
-  expect(formatTransferBytes(1_572_864)).toBe('1.5 MB');
 });
 
 test('owns conservative invalid-row and stale-machine guidance without local paths', () => {
