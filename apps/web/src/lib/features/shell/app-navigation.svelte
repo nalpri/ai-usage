@@ -58,69 +58,121 @@
     runtimeMode: RuntimeMode;
   } = $props();
 
-  // Both rails render on the server; the viewport breakpoint alone decides which one is visible, so
-  // navigation is present in the very first paint instead of waiting for matchMedia after hydration.
+  // Both navigations render on the server; the viewport breakpoint alone decides which one is
+  // visible, so navigation is present in the very first paint instead of waiting for matchMedia
+  // after hydration.
   //
-  // Between `md` and `xl` the desktop rail narrows to an icon column. A 216px rail spends a fifth of
-  // a 1080px-wide portrait display on navigation chrome, and the 160px it gives back is worth more
-  // than the labels; at `xl` and above (1920 and 4K displays) the labelled rail is unchanged.
+  // From `md` up the desktop navigation is a floating icon dock: 56px wide, 14px off the left edge,
+  // vertically centred, with the page showing around it. `app-shell.svelte` offsets the content by
+  // 14 + 56 + 14 = 84px to match. It is centred by auto margins inside its insets rather than by a
+  // transform, which would draw the icons on half pixels whenever the dock's height is odd.
+  //
+  // A fixed dock is unreachable past the viewport's bottom edge, and an inner scroll region would
+  // clip the hover labels and the quota flyout that open beside it. So the dock has three tiers by
+  // viewport height, chosen per content variant (the same `:has()` selection for every tier) so a
+  // dock that fits in full stays full. Every threshold is a measured dock height (Manage group
+  // present) plus the two 14px margins and 4px of slack:
+  //
+  // | variant                          | full (height) | compact (height) | document below |
+  // | no quota block                   | from 668 (635) | 593-667 (561)   | 593            |
+  // | quota rings, or their unavailable | from 892 (860) | 718-891 (686)   | 718            |
+  // |   region alone (smaller)         |                |                 |                |
+  // | rings + refresh-failure region   | from 936 (902) | 760-935 (728)   | 760            |
+  //
+  // - compact: still fixed and centred; the brand mark and the rings' percentages are drawn away
+  //   (both `aria-hidden` visual repeats: the wordmark, every accessible name and the quota flyout
+  //   are unchanged) and the separators tighten. Every compact rule hangs off the dock's own tier
+  //   selector as a descendant rule (it outranks the parts' single atomic classes), the quota rail's
+  //   included, so every part switches at the dock's threshold and no number is repeated elsewhere.
+  // - document: the dock sits at the top of the document and the page's own scroll reaches every
+  //   destination, the quota block and the theme toggle, with nothing it opens inside an overflow
+  //   container.
+  // `shell-dock-short-viewport.spec.ts` pins the plain and quota boundaries from both sides.
+  const compactDock = {
+    py: '10px',
+    '& [data-dock-brand]': { pb: 0 },
+    '& [data-dock-mark]': { display: 'none' },
+    '& nav': { mb: '6px' },
+    '& [data-dock-divider]': { pt: '8px' },
+    '& [data-provider-quota-rail]': { mb: '6px', pt: '8px' },
+    '& [data-provider-quota-rail] > button': { gap: '2px' },
+    // A ring alone: the row is the ring's own 26px.
+    '& [data-provider-quota]': { minH: 0 },
+    '& [data-provider-quota-compact-value]': { display: 'none' },
+  } as const;
+  const documentDock = { position: 'absolute', insetBlockEnd: 'auto', my: 0 } as const;
+  // In the dark scheme the dock is frosted like the glass panels, with a lighter violet edge (the
+  // navigation accent) and the night glow around it. Translucency falls back to the opaque light
+  // construction wherever it is unwanted or cannot render faithfully, as the glass panels do (print
+  // needs no fallback: the dock is not printed).
+  const opaqueDock = { bg: 'surface', backdropFilter: 'none', borderColor: 'line', boxShadow: 'popover' } as const;
   const desktopRail = css({
     position: 'fixed',
-    insetBlock: 0,
-    insetInlineStart: 0,
+    insetBlock: '14px',
+    insetInlineStart: '14px',
     zIndex: 40,
     display: { base: 'none', md: 'flex' },
     flexDirection: 'column',
-    w: { md: '56px', xl: '216px' },
-    p: { md: '16px 5px', xl: '24px 16px' },
-    borderRight: '1px solid token(colors.line)',
+    w: '56px',
+    h: 'fit-content',
+    my: 'auto',
+    p: '16px 5px',
+    border: '1px solid token(colors.line)',
+    borderRadius: 'lg',
     bg: 'surface',
+    boxShadow: 'popover',
     color: 'ink',
+    '@media screen and (max-height: 667.98px)': compactDock,
+    '@media screen and (max-height: 891.98px)': {
+      '&:has([data-provider-quota-rail], [data-region-unavailable])': compactDock,
+    },
+    '@media screen and (max-height: 935.98px)': {
+      '&:has([data-provider-quota-rail]):has([data-region-unavailable])': compactDock,
+    },
+    '@media screen and (max-height: 592.98px)': documentDock,
+    '@media screen and (max-height: 717.98px)': {
+      '&:has([data-provider-quota-rail], [data-region-unavailable])': documentDock,
+    },
+    '@media screen and (max-height: 759.98px)': {
+      '&:has([data-provider-quota-rail]):has([data-region-unavailable])': documentDock,
+    },
+    _darkScheme: {
+      bg: 'surfaceGlass',
+      backdropFilter: 'blur(18px) saturate(1.4)',
+      borderColor: 'color-mix(in srgb, token(colors.accent) 30%, transparent)',
+      boxShadow: 'token(shadows.card), 0 0 40px -12px color-mix(in srgb, token(colors.scene.glow) 40%, transparent)',
+      _reducedTransparency: opaqueDock,
+      _highContrast: opaqueDock,
+    },
     _print: { display: 'none' },
   });
   const productName = css({
     display: 'flex',
     alignItems: 'center',
-    justifyContent: { md: 'center', xl: 'flex-start' },
-    gap: '10px',
-    px: { md: 0, xl: '10px' },
-    pb: { md: '18px', xl: '24px' },
+    justifyContent: 'center',
+    pb: '18px',
     color: 'ink',
     fontSize: '17px',
     fontWeight: 550,
     letterSpacing: '-0.035em',
-    textAlign: { md: 'center', xl: 'start' },
   });
-  // The wordmark stays in the accessibility tree at every width; the short mark is the visual
-  // stand-in the icon rail draws in its place.
+  // The wordmark stays in the accessibility tree; the short mark is its visual stand-in in the dock,
+  // and the first thing the compact dock gives up (it is `aria-hidden` either way).
   const productMark = css({ display: 'flex', color: 'accent', flexShrink: 0 });
-  const productWordmark = css({ srOnly: { md: true, xl: false } });
-  const navigationGroup = css({ display: 'grid', gap: '4px', mb: { md: '10px', xl: '30px' } });
-  // The icon rail drops the group headings, so a hairline carries the grouping the labels used to.
-  const navigationGroupDivider = css({
-    md: { pt: '16px', borderTop: '1px solid token(colors.line)' },
-    xl: { pt: 0, borderTop: 'none' },
-  });
-  const navigationGroupLabel = css({
-    display: { md: 'none', xl: 'block' },
-    px: '10px',
-    pb: '3px',
-    color: 'muted',
-    fontSize: '11px',
-    fontWeight: 500,
-    letterSpacing: '0.12em',
-    textTransform: 'uppercase',
-  });
+  const productWordmark = css({ srOnly: true });
+  const navigationGroup = css({ display: 'grid', gap: '4px', mb: '10px' });
+  // The dock draws no group headings (each group is a named `nav`), so a hairline carries the grouping.
+  const navigationGroupDivider = css({ pt: '16px', borderTop: '1px solid token(colors.line)' });
   const navigationLink = css({
     isolation: 'isolate',
     position: 'relative',
     display: 'flex',
     alignItems: 'center',
-    justifyContent: { md: 'center', xl: 'flex-start' },
+    justifyContent: { md: 'center' },
     gap: '10px',
-    minH: { base: '44px', xl: '38px' },
+    minH: '44px',
     minW: '44px',
-    px: { base: '10px', md: 0, xl: '10px' },
+    px: { base: '10px', md: 0 },
     borderWidth: '1px',
     borderStyle: 'solid',
     borderRadius: 'sm',
@@ -130,15 +182,15 @@
     transition: 'background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease',
     _hover: { bg: 'surfaceMuted', color: 'ink' },
     _focusVisible: { outline: '2px solid token(colors.accent)', outlineOffset: '2px' },
-    // Only the icon rail needs a hover label, and it needs it on the first frame: the native
-    // `title` it replaces waits about a second, which is unusable when the icon is the sole
-    // affordance. The label is styled from the same tokens as the design system's
-    // `tooltipContentClass` so it reads as the same object, but it is not an Ark `Tooltip`: the
-    // text is already this link's accessible name, so a `role="tooltip"` would only repeat it, and
-    // six tooltip machines would be mounted in the shell on every route to say what the markup
-    // already says. Revealing it is pure CSS, so there is no open delay to tune away.
+    // The dock's icons need a hover label, and on the first frame: the native `title` it replaces
+    // waits about a second, which is unusable when the icon is the sole affordance. The label is
+    // styled from the same tokens as the design system's `tooltipContentClass` so it reads as the
+    // same object, but it is not an Ark `Tooltip`: the text is already this link's accessible name,
+    // so a `role="tooltip"` would only repeat it, and six tooltip machines would be mounted in the
+    // shell on every route to say what the markup already says. Revealing it is pure CSS, so there
+    // is no open delay to tune away. It starts at `md` because the mobile Manage popover reuses this
+    // class below `md` with its labels drawn.
     md: { '&:hover [data-rail-tooltip], &:focus-visible [data-rail-tooltip]': { display: 'block' } },
-    xl: { '&:hover [data-rail-tooltip], &:focus-visible [data-rail-tooltip]': { display: 'none' } },
   });
   const navigationLinkInactive = css({ borderColor: 'transparent', color: 'muted' });
   const navigationLinkActive = css({
@@ -152,9 +204,9 @@
   const railFooter = css({
     display: 'flex',
     alignItems: 'center',
-    justifyContent: { base: 'space-between', md: 'center', xl: 'space-between' },
+    justifyContent: { base: 'space-between', md: 'center' },
     gap: '8px',
-    '& button': { minW: { base: '44px', xl: '36px' }, minH: { base: '44px', xl: '36px' } },
+    '& button': { minW: '44px', minH: '44px' },
   });
   const mobileNavigation = css({
     position: 'fixed',
@@ -514,8 +566,9 @@
   data-hydrated={navigationHydrated ? 'true' : 'false'}
   style:view-transition-name="workspace-desktop-navigation"
 >
-  <div class={productName}>
-    <span aria-hidden="true" class={productMark}><ProductMark /></span><span class={productWordmark}>ai-usage</span>
+  <div class={productName} data-dock-brand>
+    <span aria-hidden="true" class={productMark} data-dock-mark><ProductMark /></span
+    ><span class={productWordmark}>ai-usage</span>
   </div>
   <nav aria-label="Work space" class={navigationGroup}>
     <NavigationLink
@@ -528,7 +581,6 @@
     />
   </nav>
   <nav aria-label="Report views" class={navigationGroup}>
-    <div class={navigationGroupLabel}>Report</div>
     {#each reportTabs as destination (destination.tab)}
       <NavigationLink
         active={isReportPathname(page.url.pathname) && activeReportTab(pageUrl) === destination.tab}
@@ -552,8 +604,7 @@
     {/each}
   </nav>
   {#if showManagement}
-    <nav aria-label="Manage destinations" class={cx(navigationGroup, navigationGroupDivider)}>
-      <div class={navigationGroupLabel}>Manage</div>
+    <nav aria-label="Manage destinations" class={cx(navigationGroup, navigationGroupDivider)} data-dock-divider>
       {#each shellManagementDestinations as destination (destination.href)}
         <NavigationLink
           active={isActiveManagementDestination(page.url.pathname, destination.href)}
@@ -572,7 +623,7 @@
     {:else}
       <ProviderQuotaRail entries={providerQuota} />
     {/if}
-    <div class={railFooter}><span class={navigationGroupLabel}>Theme</span><ThemeToggle /></div>
+    <div class={railFooter}><ThemeToggle /></div>
   </div>
 </aside>
 

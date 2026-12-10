@@ -588,7 +588,7 @@
       <WorkDiskView {href} switcher={viewSwitch} threads={clients.threads} {timeZone} />
     {:else}
       {#if view === 'pilot'}
-        <header class="wt-pilot-head">
+        <header class="wt-pilot-head" data-scene-head>
           <h1>Work</h1>
           {@render viewSwitch()}
           <div class="wt-pilot-head-meta">

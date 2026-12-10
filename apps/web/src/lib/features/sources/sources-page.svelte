@@ -8,6 +8,7 @@
     meta,
     page,
     panel,
+    panelStyle,
     shell,
     statusPill,
   } from '@ai-usage/design-system/svelte';
@@ -88,8 +89,17 @@
     gridTemplateColumns: 'minmax(0, 1fr)',
     gap: 0,
   });
-  const sourceCard = css({ display: 'grid', gap: '14px', minW: 0, p: { base: '18px', md: '22px 24px' } });
-  const publicationCard = css({ borderLeft: '2px solid token(colors.accent)', bg: 'accentTint' });
+  const sourceCardStyle = css.raw({ display: 'grid', gap: '14px', minW: 0, p: { base: '18px', md: '22px 24px' } });
+  const sourceCard = css(sourceCardStyle);
+  // A publication that needs attention keeps its accent tint in every scheme: merged at the style
+  // level, its fill replaces the panel's frosted glass (and its reduced-transparency, forced-colour
+  // and print fallbacks) instead of competing with it as a second class.
+  const accentFill = { backgroundColor: 'accentTint', backgroundImage: 'none', backdropFilter: 'none' } as const;
+  const publicationCard = css(panelStyle, sourceCardStyle, {
+    borderLeft: '2px solid token(colors.accent)',
+    bg: 'accentTint',
+    _darkScheme: { ...accentFill, _reducedTransparency: accentFill, _highContrast: accentFill, _print: accentFill },
+  });
   const publicationCompact = css({
     display: 'flex',
     flexWrap: 'wrap',
@@ -197,7 +207,7 @@
           <span>Snapshot {fmtDate(snapshot.generatedAt)}</span>
         </section>
         <section
-          class={publicationHealthy(snapshot.publication) ? publicationCompact : cx(panel, sourceCard, publicationCard)}
+          class={publicationHealthy(snapshot.publication) ? publicationCompact : publicationCard}
           data-publication-treatment={publicationHealthy(snapshot.publication) ? 'compact' : 'prominent'}
         >
           <h2 class={groupTitle}>Report publishing</h2>

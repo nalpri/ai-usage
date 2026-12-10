@@ -21,13 +21,13 @@
     indicator?: boolean;
   } = $props();
 
-  // The desktop rail collapses to an icon column between `md` and `xl`. `srOnly` rather than
-  // `display: none` keeps the text as the natively computed accessible name at every viewport, so
-  // the link still answers to "Skills" once only its icon is drawn. The condition starts at `md`
-  // because the mobile manage popover reuses this class below `md` and must keep its labels.
-  const linkLabel = css({ srOnly: { md: true, xl: false } });
+  // The desktop dock draws icons only from `md` up. `srOnly` rather than `display: none` keeps the
+  // text as the natively computed accessible name at every viewport, so the link still answers to
+  // "Skills" once only its icon is drawn. The condition starts at `md` because the mobile manage
+  // popover reuses this class below `md` and must keep its labels.
+  const linkLabel = css({ srOnly: { md: true } });
   const activeIndicator = css({ bg: 'accentSoft' });
-  // The hover label the icon rail reveals. Two constraints shape it. It cannot be an `::after` on
+  // The hover label the icon dock reveals. Two constraints shape it. It cannot be an `::after` on
   // the link, because Chrome folds generated content into the accessible name and would rename the
   // link "Skills Skills" while hovered or keyboard-focused. And it cannot hold the text as a child
   // node either, because that duplicates the label in the link's `textContent`. So the text is

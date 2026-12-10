@@ -13,6 +13,7 @@ const MIN_PRIMARY_VALUE_FONT_SIZE_PX = 44;
 const MIN_TOUCH_TARGET_PX = 44;
 const MAX_ALIGNMENT_DRIFT_PX = 1;
 const NARROW_MAX_DIFF_PIXELS = 22;
+const SCENE_PAINTED = /.+/;
 const SKILLS_MAX_DIFF_PIXELS = 12;
 const DISABLE_LCD_TEXT_ARGUMENT = '--disable-lcd-text';
 const STABLE_SOURCE_CONTROL_SNAPSHOT = {
@@ -268,6 +269,8 @@ test('matches the initial narrow dark Overview at 390x844', async ({ page }) => 
     ),
   ).toBe(true);
 
+  // The dark scheme draws the ridgeline scene after hydration: capture it once it has painted.
+  await expect(page.locator('[data-ridgeline-scene]')).toHaveAttribute('data-scene-painted', SCENE_PAINTED);
   await expect(page).toHaveScreenshot('overview-narrow.png', {
     ...screenshotOptions,
     maxDiffPixels: NARROW_MAX_DIFF_PIXELS,

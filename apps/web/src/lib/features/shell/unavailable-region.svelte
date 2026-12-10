@@ -36,9 +36,11 @@
   let pending = $state(false);
   let failed = $state(false);
   const retryButton = css({ minH: '44px', minW: '44px' });
-  const compactPanel = css({ p: { md: '2px', xl: '12px' }, minW: 0, gap: { md: 0, xl: '8px' } });
-  const compactText = css({ srOnly: { md: true, xl: false } });
-  const compactMark = css({ display: { base: 'none', md: 'inline', xl: 'none' } });
+  // The compact form lives only in the desktop dock's 56px column (shown from `md`): the sentence
+  // and the Retry label stay in the accessibility tree while a mark stands in for them visually.
+  const compactPanel = css({ p: { md: '2px' }, minW: 0, gap: { md: 0 } });
+  const compactText = css({ srOnly: { md: true } });
+  const compactMark = css({ display: { base: 'none', md: 'inline' } });
   const focusOnNothing = (): boolean => document.activeElement === null || document.activeElement === document.body;
   // Focus the reader left with this region, or that fell to nothing: a failed Retry may take it back.
   const focusStayedHere = (): boolean => focusOnNothing() || regionElement?.contains(document.activeElement) === true;

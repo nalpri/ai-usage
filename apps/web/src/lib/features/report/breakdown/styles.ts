@@ -76,6 +76,15 @@ export const toolbar = css({
   alignItems: 'center',
   py: { base: '8px', sm: '12px' },
   bg: 'canvas',
+  // In the dark scheme the ridgeline scene runs behind the toolbar: a frosted night fill lets it
+  // through without a hard-edged band, and still blurs the rows it covers once stuck. Opaque where
+  // translucency is unwanted or cannot render (reduced transparency, forced colours).
+  _darkScheme: {
+    bg: 'color-mix(in srgb, token(colors.canvas) 72%, transparent)',
+    backdropFilter: 'blur(18px) saturate(1.3)',
+    _reducedTransparency: { bg: 'canvas', backdropFilter: 'none' },
+    _highContrast: { bg: 'canvas', backdropFilter: 'none' },
+  },
   borderBottom: '1px solid token(colors.line)',
   _print: { display: 'none' },
   '& > input': {
