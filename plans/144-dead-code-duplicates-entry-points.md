@@ -1502,3 +1502,241 @@ Corrections against the tree at `7f0918ea`:
   repository. On the base tree with the new rule, the real repository failed
   on the four removed keys (plus `./preset` before the resolution form was
   counted).
+
+### Packet F1 (2026-12-07)
+
+- `apps/web/src/server/delegation.server.ts` has one module-private
+  `DelegationServerPorts` (`settings`, `jobs`, `job`, `save`, `simulate`,
+  `cancel`, `record`), typed through two aliases (`ReadPort`, `CommandPort`),
+  and one `delegationPortsFor(options)` that resolves the mode, calls
+  `options.signal?.throwIfAborted()`, then returns `demoPorts` (each method
+  answers `demoFailure()`), `e2ePorts(fixture)` or `livePorts`. Each exported
+  `…ForServer` keeps its signature and default `execute` and only delegates.
+  `modeGate` is gone; the order "mode resolved, abort checked, demo refused"
+  holds for all seven operations.
+- All three bundles live in `delegation.server.ts`. The e2e bundle is built
+  from the module loaded by `await import('./delegation-e2e-fixture.server')`
+  inside `delegationPortsFor` (the static import is `import type` only), so a
+  live path still never loads fixture code. It answers what each branch
+  answered: `delegationOk` around the fixture reads and the simulation,
+  `jobNotFound()` for a missing job, the fixture's own outcome for save,
+  `runtimeFailure()` for cancel and record. The live bodies are unchanged.
+- `mode === 'e2e'` and `mode === 'demo'` each appear once in the module, in
+  `delegationPortsFor`. Line count 961 before, 995 after (cap 1,000, no
+  suppression).
+- Tests: no assertion changed. One test added, because no test covered the
+  abort check that sits between the mode and the demo refusal: an aborted
+  request in demo mode is thrown as an `AbortError` by all seven operations
+  (13 tests before, 14 after).
+- F1.2: `sync-upload.server.ts` is left as it is. It already chooses once, in
+  `loadSyncUploadHandler`, for a single port (`stageHandoff`); a ports bundle
+  for one function would add a type without removing a branch.
+- F2 still waits for plan 137 packet D2.
+
+### Packet F2 (2026-12-09)
+
+- `apps/web/src/server/work-attempts.server.ts` has one module-private
+  `WorkAttemptsServerPorts` (`list`, `start`, `release`, `stop`), typed
+  through two aliases (`ReadPort<I, T>`, `CommandPort<I, E, T>`, where `E`
+  is the operation's own injected `execute` type), and one
+  `workAttemptsPortsFor(options)` that resolves the mode, calls
+  `options.signal?.throwIfAborted()`, then returns `demoPorts` (the list
+  rejects with `WorkAttemptsReadError('ForbiddenDemo')`, each command with
+  `WorkEngineCommandError('ForbiddenDemo')`), `e2ePorts` (the list answers
+  empty with `generatedAt` from the injected clock, each command rejects with
+  `EngineUnavailable` "Execution is not available in this runtime.") or
+  `livePorts`. Each exported `…ForServer` keeps its signature and default
+  `execute` and only delegates; the `…FromRequestForServer` wrappers are
+  unchanged. The order "mode resolved, abort checked, demo refused" holds for
+  all four operations.
+- Same shape as F1, with one difference: the e2e answers were inline values,
+  not a fixture module, so `workAttemptsPortsFor` is synchronous and loads
+  nothing (no dynamic import added).
+- The live command bodies are unchanged. The live list is split into named
+  steps (`readLiveWorkAttempts`, `resolveListTarget`, `classifyListFailure`),
+  which removed its `legacy, plan 127` complexity suppression; none added.
+- `mode === 'e2e'` and `mode === 'demo'` each appear once in the module, in
+  `workAttemptsPortsFor`.
+- `work-routing-context.server.ts` and `work-attention.server.ts` are left as
+  they are: each already reads the mode in one place for its one moded
+  operation (`qualifyWorkRoutingForServer`, `readWorkAttentionForServer`). A
+  ports bundle for one operation would add a type without removing a branch,
+  the reasoning F1 applied to `sync-upload.server.ts`. "One moded operation"
+  means "in this module": each of the two checks the mode once in its module;
+  for routing, the e2e choice of the other operation
+  (`getWorkRoutingContextForServer`) is made in
+  `apps/web/src/lib/server/rpc/context.server.ts`, not in the module.
+- Tests: no existing assertion changed. Added, for kept behaviours no test
+  covered: an aborted request is thrown as an `AbortError` by all four
+  operations in demo, e2e and live, before any port runs and with no engine
+  command; the e2e list answers the full empty value dated by the injected
+  clock; a live list whose signal is aborted while a reader is pending
+  rejects with an `AbortError`, not a `WorkAttemptsReadError`; a live list
+  aborted while any of its four readers is pending rejects with an
+  `AbortError` even when that reader then resolves, and no store read starts
+  after the abort; a live start, release or stop aborted while its engine
+  command runs rejects with an `AbortError`, not a `WorkEngineCommandError`.
+  Twelve tests added in all (7 before the packet, 19 after), none changed.
+- The browser suites ran on the refactor commit `25c6740f` only (521 passed,
+  1 failed: the known local-Chrome `flow-end` assertion), not after the two
+  test-only commits.
+- Packet C's leftover (`isRequestAbort`) is not taken here: plan 148 B4b-B5
+  was not on the base.
+- Follow-up recorded (gaps that exist on main too, found by the closing
+  confirm review): no test checks that live start and release forward the
+  signal to `execute` (stop has one); the rethrow branch for an `execute`
+  that rejects with an `AbortError` while the request's own signal is not
+  aborted is untested (whether a timeout abort should count as
+  engine-unavailable is a product question, `usage-engine-command.server.ts`
+  has a `timeoutMs` option); the three `...FromRequestForServer` wrappers
+  passing `request.signal` are untested.
+
+### Packet G (2026-12-07)
+
+- The table: `EXECUTOR_HARNESS_PROFILES` in
+  `packages/report-core/src/work-executors.ts`, typed
+  `Readonly<Record<ExecutorHarness, ExecutorHarnessProfile>>`, holds `family`,
+  `provider` (type-only import of `DelegationProvider`), `command` and
+  `authStatusCommand` per executor harness: `claude-code` → `claude`,
+  `anthropic`, `claude`, `auth status`; `codex` → `codex`, `openai`, `codex`,
+  `login status`. `executorHarnessLabel` reads `HARNESS_METADATA[family].label`
+  (`harness-metadata.ts` imports nothing: no cycle). `executorHarnessFamily`
+  reads the table; `executorHarnessForFamily` searches it.
+- The sixteen sites of the plan, numbered 1 to 6 and 8 to 17 (the plan has no
+  7; positions at `dbdcb0d5`), plus one mapping found by the review (below),
+  seventeen conversions in all: 1 `executorHarnessFamily` and
+  `executorHarnessForFamily` → table; 2 `work-routing.ts` `harnessCommand` →
+  `EXECUTOR_HARNESS_PROFILES[h].command`; 3 `harnessName` → deleted, its two
+  calls read `executorHarnessLabel`; 4 the sign-in hint →
+  `EXECUTOR_HARNESS_PROFILES[h].authStatusCommand`; 5 the quota family check
+  in `checkQuota` → `executorHarnessFamily`, guarded by `isExecutorHarness`
+  (an unsupported harness, which `evaluateCandidate` already excludes, has no
+  family and matches no quota; before, it was compared with `codex`, and the
+  bare table read would have thrown: new test in `work-routing.test.ts`,
+  "unsupported candidate harness", failed with a `TypeError` before the
+  guard); 6 `delegation-qualification.ts` `providerOf` → `.provider` (its
+  candidates are filtered by `isDelegationHarness` first); 8
+  `delegation.server.ts` route provider (`routeStatusOf`, the web server's
+  delegation settings read) → `.provider`; 9 and 10
+  `work-routing-model.ts` → `harnessLabel` deleted (no caller outside the
+  file), calls read `executorHarnessLabel`, `harnessCommand` reads `.command`;
+  11 the local `harnessLabel` of `work-routing.svelte` deleted, five calls read
+  `executorHarnessLabel`; 12 `work-routing.svelte` engine candidate heading →
+  `executorHarnessLabel`; 13 `startReviewLabel` → `executorHarnessLabel`; 14
+  `work-attempts.svelte` attempt line → `executorHarnessLabel`; 15 and 16
+  `work-demo.ts` quota key → `.family`, quota label →
+  `` `${executorHarnessLabel(harness)} demo` ``; 17 `delegationHarnessLabel`
+  → `null` → `'unknown harness'`, otherwise `executorHarnessLabel`.
+- Lists typed: `sessionDetailHarnessKeys` `as const satisfies readonly
+  HarnessKey[]` (plus its type-only import); `harnessHasMark`'s list hoisted to
+  `HARNESSES_WITH_MARK: readonly string[] = [...] satisfies readonly
+  (HarnessKey | ExecutorHarness)[]` (an inline `satisfies` would narrow the
+  array and refuse `includes(string)`); `source-adapters.ts` `harnessAdapter`
+  reads `SESSION_SOURCE_HARNESS`, a `const` record `satisfies
+  Partial<Record<CollectionSourceId, HarnessKey>>`, instead of the cast
+  (`r7-145-B` merged as #174, so the function sits at the top of the slimmed
+  file). The usage engine runtime's session sources are not one of the
+  sixteen sites and do not read the table: `source-adapters.ts` uses its own
+  typed record of `HarnessKey` (a type constraint this packet added).
+- Left as capability checks (decision 12): `usage-engine-runtime`
+  `delegation.ts` output schema (`:913`) and pinned Claude re-probe
+  (`:1114`), `review-attempts.ts:187` and `:569`, the demo numbers in
+  `work-demo.ts:51-53`, `local-collectors` `executor-observations.ts:333`
+  (per-harness probe), and `nativeHarnessKey` (plan 152). Also left as they
+  are: `delegation.ts:1129` and `review-attempts.ts:404` (Codex sign-in and
+  pinned-account checks before a launch) and `work-attempts-model.ts:285`
+  (`canRequestStop`: only Codex supports a stop request). No harness check
+  about forking exists. (Line numbers at the squash commit on main.)
+- Seen and left, outside the write scope of G: `work-routing.ts` `:759` and
+  `:866` map a quota family back to a harness with
+  `stream.family === 'claude' ? 'claude-code' : 'codex'` (the family is
+  already narrowed to `claude | codex` at `:327`); the done-criterion `rg`
+  does not see the reversed form. `executorHarnessForFamily` fits them in a
+  later change.
+- Scratch check: `EXECUTOR_HARNESSES = ['claude-code', 'codex',
+  'scratch-harness']` made `tsc --noEmit -p packages/report-core` fail with
+  TS2741 at `EXECUTOR_HARNESS_PROFILES` (`work-executors.ts:236`) and TS2322
+  in `work-routing.ts`; reverted, `git diff` empty.
+
+### Packet G, review fixes (2026-12-09)
+
+- One mapping found by the review, beyond the sixteen sites of the plan
+  (the seventeenth conversion), missed above because its `?` sits on the next line:
+  the logged-out sign-in hint in `work-routing.ts` `assessAvailability`. The
+  table gains `loginCommand` (`auth login`, `login`) and the hint reads
+  `` `Sign in the ${executorHarnessLabel(h)} CLI (${command} ${loginCommand})` ``;
+  both hints stay byte-identical (`work-routing.test.ts`, "a signed-out or
+  absent CLI").
+- `evaluateCandidate` decided "supported" with a hand-written
+  `'claude-code'`/`'codex'` pair; it now reads `isExecutorHarness`, like the
+  quota guard beside it.
+- A multi-line search, `rg -nU "=== 'claude-code'\s*\?|=== 'codex'\s*\?"
+  packages apps -g '!*.test.ts' -g '!**/e2e/**'`, now finds only capability
+  checks and non-executor code: the decision-12 sites above, plus two
+  per-harness execution descriptions left as capability text
+  (`work-routing-model.ts` `execution`: the Codex credit-policy recheck;
+  `work-routing.svelte` launch note: Codex app-server sandbox versus Claude
+  Code plan mode), the e2e fixture, `report-data` session-family code and
+  `local-machine` model fallbacks.
+- Still left outside the write scope of G: `ReviewCandidate.harness` in
+  `work-routing.ts` (`:118`) is typed with the literal pair
+  `'claude-code' | 'codex'`: it repeats the table's keys instead of using
+  `ExecutorHarness`; it is not wider than the table. It sits next to the
+  `:759` and `:866` family-to-harness ternaries named above.
+- Public names added: `@ai-usage/report-core/work-executors` gains three public
+  names, `ExecutorHarnessProfile`, `EXECUTOR_HARNESS_PROFILES` and
+  `executorHarnessLabel`, under the existing export path (no new
+  `package.json` key). The table extends the module that already owned
+  `executorHarnessFamily` and `executorHarnessForFamily`; no existing export
+  held the provider, the commands or the label per executor harness. The
+  web-internal `harnessLabel` of `work-routing-model.ts` was removed (not a
+  package export).
+- A harness outside the type: before, an out-of-type harness value fell back to
+  "Claude Code" or "Codex" at some sites; now a table read would throw. Every
+  input path checked decides the value with a contract or stored-row schema
+  first: the work-attempts, delegation and work-routing contracts
+  (`web-contract/src/work-attempts.ts`, `delegation.ts`, `work-routing.ts`) and
+  the stored attempt rows (the stored-row parser of
+  `report-core/src/work-attempts.ts`), so no such value reaches the table.
+- Closing step (tests only, `d9285ac9`): two tests pin the unreadable sign-in
+  hint for both harnesses and the Codex route's `openai` provider. Two mutants
+  are equivalent today because family and command are the same strings
+  (`harnessCommand` reading `.family`; the demo quota key reading `.command`).
+
+### Execution note: Work attempt request cancellation pinned (follow-up of packet F2), 2026-12-09
+
+Rule: a Work attempt command whose HTTP request is cancelled forwards that cancellation to the
+engine command it is waiting on, through every layer the web server owns (request-bound entry
+point, live port, engine command helper). Reason: it is the only thing that keeps an abandoned,
+still-queued Start from launching a CLI on the operator's account later; the shared completion
+helper already implements the engine side for every command, and the web layers must not cut it.
+
+Tests (`apps/web/src/server/work-attempts.server.test.ts`, one `test.each`, "cancels the engine
+$operation command it was waiting on when the request is cancelled"): Start, Release and Stop each
+run through their `...FromRequestForServer` entry point in live mode with a trusted loopback
+`Request` carrying an `AbortController` signal. The injected executor calls the real
+`executeUsageEngineCommandToCompletion` on an in-memory engine client (ready status at the web's
+store schema version) with the options the port gave it, unchanged. The fake engine records the
+command id, accepts the command and never completes it. After admission the test aborts the
+request and asserts, within two seconds: the call rejects with an `AbortError` that is not a
+`WorkEngineCommandError`; the engine received exactly the one expected command; and the engine
+received exactly one cancellation, for the admitted command id.
+
+Mutants (applied by hand, never committed), each failing on `expect(outcome.kind).toBe('rejected')`
+with `Received: "pending"` at the two-second bound, the other cases passing:
+`liveStart` passing `{}` to its executor (Start fails); `liveRelease` passing `{}` (Release
+fails); each entry point dropping `signal: request.signal` (its own case fails); and, beyond the
+assignment, the web engine command helper dropping the signal (all three fail).
+
+Engine behaviour relied on: the completion helper links the caller's signal to its command and,
+on an abort after admission and before a terminal event, sends `cancelCommand` for the command id
+(`packages/usage-engine-control/src/completion.ts`); the engine removes a queued command and
+completes it as aborted, so it never runs, remembers a not-yet-admitted id as pre-cancelled, and
+answers an active one `finishing` because the three review commands are not interruptible
+(`packages/usage-engine-runtime/src/runtime-command-coordinator.ts`, `runtime-command-policy.ts`).
+
+Not covered: the rethrow of a bare `AbortError` from the executor while the request is not
+cancelled (the real executor never produces one); the entry points' own trusted-request check
+(every `/rpc` request passes the request policy first); whether an abandoned Start should be
+dropped at all (today's design of the shared helper, an open operator question; these tests pin
+what happens today); `workAttempts.list` (already pinned by packet F2).

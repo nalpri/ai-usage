@@ -1288,3 +1288,771 @@ evidence, and RTK savings enrichments.
   modules: the Work attention client takes `CODEX_WORK_BOUNDS` and the skills
   contract takes `isPrintableSkillObservationText`. The growth is in the
   `schema-boundary` chunk. No `Bundle-Growth:` line was needed.
+
+## Execution note (2026-12-07): packet B4, Work attention and Work threads
+
+Executed on `plan-148-b4-work-contract-schemas`, on top of `7df7484b`.
+
+- **Split.** This half converts `packages/web-contract/src/work.ts` and
+  `work-threads.ts` and their consumers. The Work attempts family
+  (`work-attempts.ts` and `apps/web/src/lib/server/rpc/work-attempts.ts`) moves to
+  the next item, after plan 137 packet D step 5 rewrites its availability
+  envelopes. `work-routing.ts` was already converted by B3.
+- **Oracles first** (`4a7e3dcd`, on unchanged code): `work.test.ts` and
+  `work-threads.test.ts` validate through `standardValidate`, and rows, episodes
+  and detail data are read through the procedure outputs that embed them. A
+  characterization table per procedure records the whole decoded value of each
+  accepted case and the faulty paths of each refused one. Accepted list, detail
+  and command answers pin the normalization of the frozen parsers (missing
+  optional keys become `null`, timestamps become canonical, unknown observation
+  keys are dropped).
+- **Conversion** (`4cdea41a`). Each procedure input and output is wrapped
+  once with `contractSchema`; nested schemas stay raw; outputs read plain finite
+  JSON first (`jsonWire`). The `parse*Output` helpers keep their names and use
+  `ownedParser`. The exported types derive from the schemas, and every consumer
+  type-checks unchanged. `rpc/work.ts` decodes inside its existing `try`, so a
+  refusal and a throwing decode are both `Unavailable`. The attention client
+  checks its input with `ownedParser` and still throws before any request.
+- **New helper `taggedUnion(tag, members)`** in `schema-conventions.ts`. It
+  reads the tag first, the way valibot `variant` did, so an unknown or missing
+  tag is refused at the tag's path. `Schema.Union` reports it at the union's
+  path, which would have moved recorded paths (fact kind, scope kind, resume
+  kind, command `ok`).
+- **Bridges kept for phase E** (decision 9). `frozenSchema` is a local adapter
+  over `handParser` that refuses a parser's `null` and keeps its normalized
+  value. It wraps `parseWorkThread`, `parseWorkThreadLink`,
+  `parseWorkThreadEvent`, `parseCheckoutStatusObservation`,
+  `parsePullRequestObservation`, `parseJiraIssueObservation`, the local
+  `apiValue` over `parseApiPriceMeasurement`, and `parseWorkThreadCommand`
+  (packet C4 converts that one).
+- **Malformed input refused differently.** Each of these cases is marked
+  "Effect Schema" in the tables. Unknown keys are all reported, where valibot
+  stopped at the first. An array is refused at the root, where valibot read it
+  as an object; the attention input even accepted `[]` as `{}`. A domain parser
+  that throws, instead of answering `null`, is now one issue rather than an
+  exception. No other recorded case changed.
+- **First load** (`bun bundle/closure-delta.ts` against a build of
+  `7df7484b`): gzip went from 344,228 B to 344,280 B (+52 B) and brotli
+  from 300,983 B to 301,045 B (+62 B). No `Bundle-Growth:` line was needed.
+
+## Execution note (2026-12-07): packet C5, campaign labels and the merge preview proof
+
+Executed on `plan-148-c5-campaign-label-and-merge-proof-schemas`, on top of `a4dc942d`, as item
+`r8-148-C5` of the 2026-12-06 campaign. The item was cut so that it changes no stored-row verdict:
+it converts the two report-core modules that read requests and the home config file, never the
+store, and lists the rest.
+
+- **Oracle first.** `packages/report-core/src/campaign-label-and-merge-proof-characterization.test.ts`
+  (`7a198e10`, 177 cases), recorded on the hand parsers: `parseCampaignLabelOverrideMutation`,
+  `parseCampaignLabelOverrides`, `isCampaignLabelOverrides` (true exactly when the parser accepts)
+  and `parseMergePreviewProof`, each case accepted with its exact output or refused with its exact
+  message. It covers missing, extra, symbol-keyed and non-enumerable keys, class instances, empty
+  and over-long keys and labels in bytes and in characters, untrimmed labels in both modes, the
+  entry and byte bounds and one over, holes, and which failure wins when several apply. It passes
+  unchanged after the conversion.
+- **Converted.** `campaign-label.ts` (`b8dca144`): the key, the operator's label (trimmed, then
+  bounded) and the stored label (bounded on its trimmed text, then refused unless trimmed) are
+  string schemas with their checks; the rename and the stored list are declared schemas that read
+  the fields in the hand parser's order (shape, key, then in the list whether an earlier entry holds
+  the key, then label; the entry bound before the entries, the 2 MiB bound after). The shape is
+  counted with `Object.keys` and `Object.hasOwn`, as before: a struct schema would also refuse an
+  extra symbol key, or an extra key beside a non-enumerable declared one, which these formats
+  accept. `merge-proof.ts` (`552b113e`): `parseMergePreviewProof` decodes a declared schema of the
+  same shape over the two scalar guards and still freezes its result. Every message is
+  byte-identical (decision 7 exception: the campaign messages reach the Report page and the control
+  plane); names, signatures and thrown classes are unchanged.
+- **Bridges removed.** `web-contract/src/report.ts` (`2e8f2d2b`): the campaign rename input is
+  `contractSchema` over a copy of `CampaignLabelOverrideMutationSchema`, the override list result is
+  `contractSchema` over a JSON-checked struct around `CampaignLabelOverridesSchema`, bounded at
+  the served bootstrap budget as before. The public answer is unchanged: a refused rename is still
+  one issue at the root (the rename schema reports its first failing check at the root rather than at
+  the field, for that reason), the B1 characterization in `handler.server.test.ts` passes unchanged,
+  and a refused result is still oRPC's internal output failure. Only the wording of a refused
+  rename's issue changes, from `Invalid campaign label mutation.` to the parser's own message
+  (which carries no input value); the B1 answer abstracts issue wording.
+- **Stays hand-written, and why.** The merge scalar brands (`isMergeDocumentDigest`,
+  `isMergeConfirmationToken`, `parseMergeDocumentDigest`, `parseMergeConfirmationToken`),
+  `served-revision.ts` and `canonical-instant.ts`: a predicate over one string is the filter
+  itself, and no consumer needs a schema. `project-group.ts`: `parseProjectGroupConfigs` re-reads
+  the stored served local context (`usage-store/src/served-report-store.ts`, a failed read throws)
+  and `isProjectGroupConfigArray` is part of `parseUsageReportPayload`, which the focused report
+  applies to stored served support; they belong with the served revision family of phase E (with
+  D2, after C2), where a store-copy comparison covers served revisions.
+- **Inventory of `packages/report-core/src` after C5.** Every `export (const|function) (parse|is)[A-Z]`
+  not yet Effect-backed, classified by what it reads (the phase rule):
+
+  | Kind | Owner | Parsers and guards |
+  |---|---|---|
+  | Wire | C2 | `session-query.ts` (requests and their server envelopes; the presentation row and the page, lookup, neighbour and campaign children results are shared with stored, see the served revision row below), `session-detail.ts` (`parseSessionDetailAnchorResult` is shared with stored, see the served revision row below), `session-detail-request.ts`, `session-vcs.ts` (resolve request and response; `parseSessionVcsContext` is shared with stored and with the collectors, see the served revision row below; `isSessionVcsContext` is also embedded in the stored row guard of E1 and is the collector cache reviver's check of a cached row's `vcs`, `local-collectors/src/collector-cache.ts`), `focused-report-query.ts` requests and scope (`parseFocusedReportQueryResult` is shared with stored, see the served revision row below); the nested `parseTokenFlow` (`observatory.ts`) and `parseApiPriceMeasurement` (`provenance.ts`, also read by `web-contract/src/work-threads.ts`) go with the results they are nested in, so they are shared as well |
+  | Wire | C3 | `delegation-request.ts` (`parseDelegationSelection` is shared with stored, see the row below), `delegation-policy.ts` (`parseDelegationConfig` and its guard `isDelegationConfigShape`, both of which also read the home config: `local-machine/src/routing-config.ts`; `isDelegationConfigShape` is also used directly by `local-machine/src/machine-config.ts`), `delegation-result.ts` (`parseDelegationReviewResult` is shared with stored, see the row below), `delegation-vocabulary.ts` (its vocabularies, used by the parsers above; its only exported predicate `isLiveDelegationState` is a scalar, see below); `parseDelegationEvaluationInput` (`delegation-job.ts`, MCP and engine command input). `delegation-qualification.ts` is shared with stored, see the row below |
+  | Wire | C4 | `work-routing-vocabulary.ts`, `work-thread.ts` commands (`parseWorkThreadLink` is shared with stored, see the row below), `work-executors.ts` (`isRoutingConfigShape`, which also guards the home config; `parseExecutorDeclarations` is shared with stored, see the row below), `work-attempts.ts` (`parseReviewTargetDeclarations`, home config and settings input) |
+  | Wire **and** stored (shared) | C3 or C4 for the wire side, **E2 for the stored side**: whichever comes first runs the store-copy comparison phase E requires before it changes what the parser accepts | `delegation-qualification.ts` `parseDelegationQualification`: wire (CLI, MCP, web server) and the stored `delegation_qualifications.qualification_json`, re-read by `usage-engine-runtime/src/delegation.ts` through `usage-store/src/delegation-store.ts`. `delegation-request.ts` `parseDelegationSelection`: wire (engine command) and the stored delegation job's selection (`parseStoredSelection` in `delegation-job.ts`, inside `parseDelegationJob`). `delegation-result.ts` `parseDelegationReviewResult`: wire (the worker's final message, through `parseDelegationWorkerOutput`) and the stored delegation job's result (`parseDelegationJobResult` in `delegation-job.ts`, inside `parseDelegationJob`, read through `usage-store/src/delegation-store.ts`); a stored review it stops accepting makes the job fail re-validation. `work-executors.ts` `parseExecutorDeclarations`: wire (web, engine command), the home config (`local-machine/src/routing-config.ts`) and the stored `review_attempts.declaration_json` (`usage-store/src/review-attempt-store.ts` `declarationFromJson`) and legacy reservation rows (`usage-store/src/review-reservations.ts` `legacyPoolOf`); an entry it stops accepting reads as a `null` declaration or pool, silently. `work-thread.ts` `parseWorkThreadLink`: wire (commands) and the stored `work_thread_links` rows (`usage-store/src/work-thread-rows.ts` `linkFromRecord`, a refused row fails the read), and the session links `usage-store/src/work-thread-session-evidence.ts` derives from stored `work_session_branches` rows (it also checks a scope's links with it) |
+  | Wire **and** stored (shared, served revision family) | C2 for the wire side, **phase E served revision family (with D2) for the stored side**: the phase E store-copy comparison of the served revision family is required before a packet narrows any of them | `session-query.ts` `parseSessionPageResult`, `parseSessionCampaignChildrenResult`, `parseSessionNeighborResult` and `parseSessionLookupResult`, `session-detail.ts` `parseSessionDetailAnchorResult`, `focused-report-query.ts` `parseFocusedReportQueryResult`: wire (web server, `apps/web/src/server/revision-query-runner.server.ts`; the focused result also in `web-contract/src/report.ts`) and every query result `usage-store` computes from a stored served revision (`usage-store/src/served-query-catalog.ts` `executeServedRevisionQuery`, called by `usage-store/src/served-report-store.ts` on every served revision query read and bootstrap support read, and through `validateServedRevisionQueryCatalog` when the current served revision is validated); a result it stops accepting fails the read. Nested in those results, and so shared too: `parseSessionPresentationRow` (also in `parseFocusedReportSupport`, stored), `parseApiPriceMeasurement`, `parseTokenFlow`. `session-vcs.ts` `parseSessionVcsContext`: wire (session detail, `apps/web/src/lib/features/sessions/detail/session-vcs-summary.svelte`), stored (`usage-store/src/session-query-sqlite.ts` on a served revision's `source_row_json`, and inside `parseSessionDetailAnchorResult`), the last check on values the collectors build from harness history (`local-machine/src/claude-session-facts.ts`, `local-machine/src/internal/codex-history.ts`, `local-collectors/src/collectors/opencode.ts` from the session directory's git repository, `local-collectors/src/codex-history.ts`) and the reviver of the Codex session cache (`local-collectors/src/codex-history.ts` `reviveCachedSession`, a refused value is a cache miss); a packet that narrows it must also check it against a collector corpus first. `isSessionVcsContext` is a try/catch wrapper of this parser, so it is also the `vcs` check of E1's stored row guard (`serialized-usage-validation.ts`, every served row read in `served-report-store.ts`), of E3's merge bundle and snapshot row schema (`serialized-usage-row-schema.ts`) and of the collector row cache reviver (`local-collectors/src/collector-cache.ts`). A packet that narrows it needs the E1 store-copy comparison as well as the served-family one and the collector corpus |
+  | Wire | **none** | `provider-quota.ts`: `parseProviderQuotaHistoryRequest` and `parseProviderQuotaHistoryResult` (web Query identities and options, web server, and two `parsedSchema` bridges in `web-contract/src/report.ts`). No phase C row names `provider-quota.ts` |
+  | Stored (phase E served family, with D2) | E | `project-group.ts` (`parseProjectGroupConfigs`, `isProjectGroupConfigArray`, `isProjectGroupConfig`, `isProjectSourceSelector`; `isProjectGroupConfigArray` is also the guard of the home config's `projectGroups` section, `local-machine/src/machine-config.ts`, persisted config, so a packet that narrows these must also check the home config corpus; `parseProjectGroupConfigs` also reads the control plane's project group command, `usage-engine-control/src/contracts.ts` and `usage-engine-runtime/src/live.ts`, wire; `parseProjectGroupConfigs` is also nested in the focused breakdown result (`context.projectGroupConfigs`), so it is shared with the served revision family row like `parseTokenFlow`), `report-data.ts` `parseUsageReportPayload`, `datasets.ts` `parseReportDatasets`, `focused-report-query.ts` `parseFocusedReportSupport`, `provider-status.ts` (`parseProviderStatusDataset`, `isProviderStatusDataset`, `parseProviderLimitWindow`) |
+  | Stored | E1 | `serialized-usage-validation.ts` (`isSerializedUsageRow`, `isSerializedUsageRowShape`, `isSerializedUsageRowSource`, `isUsageMachine`, `isUsageReportWarnings`, `isStrictIsoTimestamp`, `isJsonSafeValue`, `isJsonSafeObject`), embedded by E1 and E3 |
+  | Stored | E2 | `delegation-job.ts` (`parseDelegationJob`, its scope, executed scope, guarantee and result parsers, `parseDelegationEvaluation`), `work-attempts.ts` (`parseReviewAttempt`, `parseReviewAttemptScope`, `parseReviewHarnessGuarantee`), `work-thread.ts` (`parseWorkThread`, `parseWorkThreadEvent`), `work-attention.ts` (`parseClaudeDesktopSessionObservation`, `parseClaudeDesktopTurnDeclaration`, `parsePullRequestObservation`, `parseCheckoutStatusObservation`, `parseJiraIssueObservation`), `work-executors.ts` `parseExecutorObservation`, `provider-quota.ts` `parseProviderQuotaObservation`, `codex-work-observation.ts` `parseCodexWorkObservation`, `skill-observation.ts` `parseSkillObservation`, `session-lineage.ts` (`parseSessionLaunchEdge`, `parseSessionLaunchEvidence`); each is also the collectors' constructor check and some the collector caches' reader |
+  | Persisted config | E3 (embedded), phase E guard | `source-control.ts` `isSourcePolicyOverrides` |
+  | Foreign tool output (D4 kind) | none named | `work-attempts.ts` `parseClaudeStreamJsonLine` (Claude Code `stream-json`), `work-attention-native.ts` `parseClaudeDesktopSessionFile` (the Claude Desktop registry). D4 lists only the `gh`, `acli` and session VCS readers |
+  | Scalar predicate (stays) | — | `canonical-instant.ts`, `served-revision.ts`, `merge-proof.ts` brands, `harness-metadata.ts` `isHarnessKey`, `time-zone.ts`, `types.ts` (`isOriginProvenanceKind`, `isSessionOrigin`), `datasets.ts` `isRecord`, `model-identity.ts` `parseModelIdentity` (a string normaliser, not a validator), `skill-observation.ts` `isPrintableSkillObservationText`, `skill-observation-evidence.ts` `isSkillObservationTier`, `source-control.ts` `isCollectionSourceId`, `delegation-request.ts` (`isDelegationUuid`, `isDelegationIdempotencyKey`), `delegation-vocabulary.ts` `isLiveDelegationState`, `delegation-job.ts` `isDelegationVerdictForKind`, `focused-report-query.ts` `isFocusedTimelineDimension`, `session-query.ts` (`isSessionSortField`, `isSessionFieldFilterKey`, `isLocalTimeHour`, `isLocalTimeWeekday`), `provider-quota.ts` `isCodexQuotaAvailabilityWindow`, `work-attempts.ts` (`isLiveReviewAttemptState`, `isCheckoutPathAdmitted`), `work-attention.ts` `isCheckoutReadFailure`, `work-attention-interpretation.ts` `isWorkRequestDeclaration`, `work-thread-situation.ts` `isUnreadRemainder`, `work-thread.ts` (`isBranchRefName`, `isWorkThreadId`, `parseWorkThreadLinkKey`), `work-routing-vocabulary.ts` (`isExecutorAccountFingerprint`, `isRoutingId`), `work-executors.ts` `isExecutorHarness` |
+
+  Already Effect-backed: `source-control.ts` (C1), `merge-bundle.ts` and `snapshot.ts` (E3, with E1's
+  row guards embedded), `serialized-usage-row-schema.ts`, `perf-flag.ts`, and now `campaign-label.ts`
+  and `parseMergePreviewProof`. Bridges still in `web-contract`: `session.ts` (C2), `report.ts`
+  focused requests (C2), provider quota request and result (no owner), project group command and
+  revision bootstrap and manifest results (web-contract's own hand parsers), `work-threads.ts` (C4,
+  and E2 for the stored observations it reads), `skills.ts` (phase E, C6 note).
+
+  This inventory describes `a4dc942d`; only its served revision family, `project-group.ts` and `parseWorkThreadLink`
+  entries were rechecked after main was merged (`7c266c61`). By then main had already moved the delegation vocabulary
+  parsers (`parseDelegationRequest`, `parseDelegationSelection`, `parseDelegationQualification`,
+  `parseDelegationReviewResult`, `parseDelegationWorkerOutput`, `parseDelegationConfig`, `isDelegationConfigShape`;
+  C3, #177) and the stored review attempt parsers (`parseReviewAttempt`, `parseReviewAttemptScope`,
+  `parseReviewHarnessGuarantee`; E2, #183) to Effect Schema, each after a store-copy comparison, so those entries are
+  done; `delegation-job.ts` remains hand-written.
+- **First load** (`bun bundle/closure-delta.ts` against a build of `a4dc942d`; `test:web-bundle`
+  and `test:web-client-manifest` pass): gzip 344,231 B to 344,618 B (+387 B), brotli 300,983 B to
+  301,419 B (+436 B), almost all of it in the `publication` chunk (+399 B), where the campaign
+  label schemas reach the report's Query options. No `Bundle-Growth:` line was needed.
+
+## Execution note (2026-12-07): packet E2, stored work facts
+
+Executed on `plan-148-e2-work-fact-stored-rows`, on top of `d147103e`, as item
+`r9-148-E2-work-facts` of the 2026-12-06 campaign.
+
+- **Oracles first, on unchanged code** (`076fcb3c`).
+  `packages/report-core/src/work-attention-characterization.test.ts`: 4,256
+  stored shapes fed through the five parsers, each result pinned whole
+  (refused, or the sha256 of the exact output with key order, holes and `-0`).
+  In usage-store, the Jira synchronization checkpoint through
+  `queryJiraSyncState` (58 stored states) and `recordJiraSyncState` (66
+  states, including the holes only an in-process caller can pass), and rows
+  the guards refuse read back through the five readers, counted in `skipped`.
+  All recorded on `d147103e`; all pass unchanged on the converted code.
+- **Conversion**, one commit per family: pull requests (`39bb3557`), checkout
+  status (`d9e75cb9`), Jira issues and the sync checkpoint (`f99b0bb3`),
+  Claude Desktop sessions and turn declarations (`dad5ac38`). Each parser
+  checks the stored value with one `storedGuard` and builds its result from
+  the original values, with the normalization it always applied. These facts
+  have always tolerated unknown keys at every level, so each object is a
+  `StructWithRest` with a `Record(String, Unknown)` rest: `storedGuard` would
+  refuse unknown keys otherwise (decision 6, widen only). Instants are
+  `Schema.Unknown` filtered by `normalizeIsoTimestamp`, which reads numbers
+  and `Date` values as before. `validJiraSyncState` stays in usage-store (the
+  type is store-local) as a `storedGuard` over a local schema; its key lists
+  are a `Schema.declare` because the hand guard's `every` skipped an array
+  hole that `Schema.Array` would refuse. Names, signatures and failure
+  policies are unchanged; these parsers still return `null` for a refused value.
+- **Hand guard still embedded**: the Jira sync key list predicate inside its
+  `Schema.declare`. No `handParser` use was added.
+- **Store-copy comparison** (operator answer of 2026-12-05):
+  `tools/compare-stored-guards.ts` gained a `workFacts` family (`333c1c9b`),
+  run on a `VACUUM INTO` copy of the real store, on the branch and on a
+  detached worktree of `d147103e`: byte-identical outputs, no truncated read.
+  The copy and the worktree were deleted.
+- **First load**, measured with `closure-delta.ts` against a build of
+  `d147103e`: gzip 347,550 B before, 347,608 B after, +58 B (brotli +36 B): the
+  `schema-boundary` chunk grows by 68 B, other chunks move by a few bytes. No
+  `Bundle-Growth:` line was needed.
+- `work-attention.ts` is still above the 1,000-line cap, so its legacy
+  suppression stays.
+
+## Execution note (2026-12-07): packet E2, stored delegation jobs and evaluations
+
+Executed on `plan-148-e2-delegation-stored-rows`, on top of `190282c6`, as
+item `r8-148-E2-delegation` of the 2026-12-06 campaign. Plan 133's seam is
+in place: the delegation store decodes each JSON column with `anyJsonValue`
+under fail-read and hands the record to report-core's parsers, so the
+conversion lives in `report-core/src/delegation-job.ts`, not in the store.
+`delegation-store.ts` is unchanged.
+
+- **Converted** to schemas used as yes or no stored guards (`storedGuard`,
+  decision 6): `parseFrozenDelegationScope`, `parseDelegationExecutedScope`,
+  `parseDelegationHarnessGuarantee`, the usage, `parseDelegationJobResult`,
+  `parseDelegationJob` with its stored request, qualification snapshot and
+  selection, `unreadableDelegationJobFromColumns`,
+  `isDelegationVerdictForKind` and `parseDelegationEvaluation`. The wire
+  parser `parseDelegationEvaluationInput` decides acceptance with one
+  schema through `decodeOwned` and names its issues with the same field
+  schemas, same text and order. Each stored parser builds its result from
+  the original values, in the same key order, instants normalized as
+  before. The stored request, its checkout, scope and client keep reading
+  keys this version does not know (a rest record) and the parser still
+  drops them; the qualification snapshot is still checked for its version
+  and id only and kept as stored.
+- **Failure policies unchanged**: unparseable text fails the read as
+  `corrupt` (the store's seam), a row of the wrong shape is skipped and
+  counted, and a refused job is still offered for release through the same
+  `unreadable` tuple. The plan's "delegation jobs … null" text was stale.
+- **Oracle first, on unchanged code**:
+  `packages/report-core/src/delegation-job.characterization.test.ts`, 3,610
+  cases through the job and evaluation parsers, the four nested parsers,
+  the release columns, the verdict predicate and the evaluation input (with
+  each edge label form), accepted ones with the digest of their exact
+  output; four store cases in `delegation-store.test.ts` through
+  `queryDelegationJobs` (a result kind that disagrees with its review, an
+  extra key in a strict nested fact, a qualification with only version and
+  id, a request with an unknown key). The table passes unchanged after
+  every conversion commit.
+- **One Effect behaviour matched explicitly**: C3's `BoundedList` puts its
+  length bound on the encoded side, which `storedGuard` does not decode
+  (it decodes `Schema.toType`), so the stored lists use
+  `Schema.Array(entry).check(Schema.isMaxLength(n))`. The table caught it
+  (lists one past their bound read as accepted).
+- **ES-03 (qualification half-checked)**: resolved by the engine's full
+  re-check (`parseDelegationQualification` on the record
+  `readDelegationQualification` returns), not by a stricter store read: a
+  full check in the store would refuse rows it accepts today (ADR 0075
+  rule 3, decision 6). The store's check of version, id and purpose is
+  left as it is.
+- **Store-copy comparison**: the delegation family of
+  `tools/compare-stored-guards.ts` now also digests the release tuples
+  (they were counted by id only, and this packet rewrites how they are
+  built). On a `VACUUM INTO` copy of the real store, the branch and a
+  detached worktree of `190282c6` with the tool copied in gave
+  byte-identical outputs. The copy and the worktree were deleted.
+- **Suppressions**: the complexity suppression of
+  `parseDelegationEvaluationInput` is removed (Biome reports it as having
+  no effect once the issue list is a separate function); the file size
+  suppression and the view's complexity suppression stay. None added.
+- **Hand guards still embedded**: C3's `parseDelegationReviewResult` and
+  `parseDelegationSelection` through `Schema.declare` (C3 exported no
+  schema), `isPrintableSkillObservationText` through C3's `BoundedText`,
+  `isRenderableMultilineText` and `normalizeIsoTimestamp` through
+  `Schema.makeFilter`.
+- **Residual difference outside JSON**: as in C3, the strict decode refuses
+  an object with a symbol key, which the hand guards ignored; no stored
+  column can hold one.
+- **First load**: against the branch's base, not the expected 0 B.
+  `bun bundle/closure-delta.ts` against a build of `190282c6` reports +55 B gzip (+55 B brotli, +229 B
+  raw, verdict "reported", far under the tripwire). The browser reaches
+  `delegation-job.ts` through `DELEGATION_JOB_BOUNDS`
+  (`web-contract/src/delegation.ts`), and the module's top-level
+  `storedGuard(...)` calls are not tree-shaken, so the delegation route
+  chunk (outside the report first load) carries the new schemas, and
+  `storedGuard` itself now lands in the shared `schema-boundary` chunk,
+  which is in the first load: that helper is the +55 B. No
+  `Bundle-Growth:` line is needed. Against main at the merge (`cc60b30e`)
+  the first load is unchanged (0 B gzip): the shared schema check helper
+  the 55 B paid for had landed on main in the meantime.
+
+## Execution note (2026-12-07): packet D3, part 2
+
+Inventory run on `dbdcb0d5` (the part 2 command, 49 lines, then the names read
+from the env objects those lines pass on). Scope: the environment reads of the
+product processes and their launchers, that is `apps/*/src` and
+`packages/*/src` plus the top-level entry and build files of `apps/*` and
+`tools/start-production.ts` and `tools/run-web-demo.ts`; test files, test
+fixtures, the browser tests and their Playwright configs, and the check and
+measurement tools under `tools/` are out of it. Classification:
+
+- **(a) presence flags, left:** `AI_USAGE_DELEGATION_DEPTH`
+  (`report-core/src/delegation-vocabulary.ts`), `DBUS_SESSION_BUS_ADDRESS`
+  (`usage-engine-runtime/src/pull-request-source.ts` since plan 145 B), and
+  `PATH`, a search list with no vocabulary: handed to `Bun.which`
+  (`local-collectors/src/claude-command.ts`,
+  `local-machine/src/bounded-process.ts`) or walked directly
+  (`apps/web/src/server/session-vcs.server.ts` `findExecutable`,
+  `local-collectors/src/review-worker.ts` `locateExecutable`). The env objects
+  handed to child processes (allow-listed copies) are not reads.
+- **`NODE_ENV`, (c) parsed and used without a check, not converted:**
+  `effect-runtime/src/resource.ts` (`resolveRuntimeMode`) maps `production` to
+  production and `test` to test, and any other value silently means
+  development; it only labels the wide events' `runtimeMode`.
+- **(b) already validated by a resolver, left:** the runtime paths
+  (`usage-engine-control/src/runtime-paths.ts`, `apps/cli/src/usage-paths.ts`),
+  the engine instance id, the web runtime mode (its resolver does not check:
+  see the STOP below), the two executables, and
+  `AI_USAGE_PERF` (part 1). `AI_USAGE_SVELTEKIT_PRIVATE_E2E_OVERRIDES === '1'`
+  stays fail-closed on purpose (plan 135 C): any other value means off.
+  `AI_USAGE_SERVICE_VERSION` matches the name grep but is a constant, not a read.
+- **(c) parsed and used without a check, converted:** `LOG_LEVEL` (any other
+  value meant `info`), `LOG_FORMAT` (any value but `json` meant the terminal
+  default) and `AI_USAGE_LOG_DIR` (a relative value was ignored, except under
+  `bun run start`).
+
+What changed: `packages/effect-runtime/src/node/log-environment.ts` owns one
+`LogEnvironmentError` (variable, issues, never the value) and the reader
+helper; `console-sink.ts` and `resolve-log-dir.ts` each own their schema. An
+unset variable keeps the default; any set value outside the vocabulary,
+including the empty string, is refused. `LOG_FORMAT=pretty` is accepted and
+means pretty, because `ConsoleLogFormat` already has it. The engine refuses
+before it touches the store, with `startupReason=log-level-invalid`,
+`log-format-invalid` or `log-dir-invalid`; the CLI exits with the error; the
+production web server refuses to start, because `apps/web/src/hooks.server.ts`
+`init` reads the three values as it reads `AI_USAGE_PERF`, in every runtime
+mode (the e2e mode included, whose log sink is silent). A CLI command that
+needs the engine and finds none running starts a foreground engine with the
+CLI's whole environment (`apps/cli/src/usage-engine.ts`), so it is refused
+through that engine: the command fails with "Usage engine foreground process
+failed.", because the CLI discards the engine's stderr
+(`apps/cli/src/runtime.ts`). `tools/start-production.ts` no longer
+judges the log directory, so one refusal (the engine's) covers every launch.
+No workspace-wide env module was added.
+
+Correction after review (2026-12-07):
+
+- **Names the first list left out, all (b):** `OPENCODE_CONFIG_DIR` and
+  `XDG_CONFIG_HOME` (`apps/mcp/src/register.ts`, the resolved directory refused
+  when not absolute), and `AI_USAGE_ROOT_DIR` in `apps/mcp/src/main.ts`
+  (`delegationConfigCwd`, refused when not absolute). `HOME` is read only as
+  the fallback of `AI_USAGE_HOME` in `usage-engine-control/src/runtime-paths.ts`
+  (same resolver, refused when not absolute); `GH_TOKEN` is read only by a test
+  fixture (`local-collectors/src/test-fixtures/fake-gh.ts`), and
+  `ANTHROPIC_API_KEY` appears only in a comment
+  (`report-core/src/provider-quota.ts`), so neither is a product read.
+- **Product reads outside `apps/*/src` and `packages/*/src`, all (b):**
+  `PORT` (`apps/web/start.mjs` and the dev server binding in
+  `apps/web/vite.config.ts`, each refused unless a canonical integer from 1 to
+  65535); `AI_USAGE_ENGINE_PORT` (`tools/start-production.ts`
+  `parseEnginePort`, refused unless a canonical port from 0 to 65535);
+  `TMPDIR` (`tools/start-production.ts`, the fallback of `AI_USAGE_TEMP_ROOT`,
+  refused when not absolute, as are its `HOME` fallback and the runtime paths
+  it reads); `AI_USAGE_SVELTEKIT_PHASE` (`apps/web/sveltekit-output-paths.ts`,
+  refused outside the phase list; its refusal message quotes the value, a
+  build-time name only); `ORIGIN` (set by `apps/web/start.mjs`, read by the
+  adapter hand-off of `apps/web/sveltekit-loopback-adapter.ts`, refused unless
+  the canonical origin of the listener). The `AI_USAGE_WEB_ADAPTER_*` prefix is
+  not read from the operator: `apps/web/start.mjs` deletes every inherited
+  prefixed name and sets its own values. `tools/run-web-demo.ts` reads only
+  `PATH` and builds the rest of its environment itself; the root scripts only
+  set `AI_USAGE_ROOT_DIR` (to the working directory).
+- **`CODEX_HOME`, (b) whose resolver does not check on the engine side:** only
+  `apps/mcp/src/register.ts` refuses a relative value. The engine-side readers,
+  `local-collectors/src/codex-review-worker.ts` (`codexCommandFor`, an empty
+  string counts as unset) and `local-collectors/src/codex-app-server-client.ts`
+  (`codexProcessEnvironment`), forward it to the child unchanged.
+- **`CLAUDE_CONFIG_DIR`, (b) whose resolver does not check:** read from the env
+  objects that default to `process.env` and forwarded to the child unchanged by
+  `local-collectors/src/claude-command.ts` (`claudeCommandFor`, an empty string
+  counts as unset), `claude-review-launcher.ts` and `claude-review-worker.ts`
+  (both pass on the resolved value to the CLI qualification and the launch).
+- **STOP met, not converted: the two harness homes (`CLAUDE_CONFIG_DIR`,
+  `CODEX_HOME`).** The child is started in the delegation or review checkout,
+  so a relative home resolves inside that checkout and the worker runs under
+  another sign-in or none, silently. Direction: refuse a relative value, as is
+  done for `AI_USAGE_CLAUDE_EXECUTABLE` and `AI_USAGE_CODEX_EXECUTABLE`.
+- **STOP met, not converted: the web runtime mode is a (b) whose resolver does
+  not check its vocabulary.** `parseRuntimeMode`
+  (`apps/web/src/lib/foundation/runtime-mode.ts`) compares
+  `VITE_AI_USAGE_DEMO` and `VITE_AI_USAGE_E2E` with `'1'`, so `true`, `yes`,
+  ` 1` or `''` silently mean off. Off is the live mode, which reads the real
+  history, so this is not fail-closed. The launchers set only `'0'` or `'1'` today (`tools/start-production.ts`,
+  `tools/run-web-demo.ts`, `tools/check-web-dev-build-isolation.ts`, the two
+  Playwright configs).
+- **Web startup:** the production web server refuses to start on a refused log
+  setting: `apps/web/src/hooks.server.ts` `init` reads the three values, as it
+  reads `AI_USAGE_PERF`. The Vite dev server catches an `init` failure and
+  answers every request with it instead.
+- **CLI:** it reads only `AI_USAGE_LOG_DIR` and exits 1 with the uncaught
+  `LogEnvironmentError` and its stack. `apps/cli/src/main.ts` has no place that
+  turns a startup failure into one line (the `Error: …` line of `runnableApp`
+  covers only failures of the command itself, not of the layers provided
+  around it), so this was left.
+- **Layer error types:** the CLI file sink layer now declares
+  `LogEnvironmentError`. The engine and web process layer still fails with it
+  as a defect, because the engine runtime (`usage-engine-runtime/src/live.ts`)
+  and the web read observability declare a layer that cannot fail; the engine
+  names the reason anyway because `apps/usage-engine/src/main.ts` reads the
+  three values first.
+- **`bun run dev`:** turbo's strict environment mode does not pass `LOG_LEVEL`
+  or `LOG_FORMAT` to the dev tasks (`turbo.json` `passThroughEnv`), so under it
+  they are neither honoured nor refused.
+
+Follow-ups left by this packet:
+
+- The web runtime-mode vocabulary: a literal schema for `VITE_AI_USAGE_DEMO`
+  and `VITE_AI_USAGE_E2E` (`'0'` or `'1'`, unset meaning `'0'`) with a typed
+  error naming the variable.
+- The two harness homes: refuse a relative `CLAUDE_CONFIG_DIR` or `CODEX_HOME`
+  on the engine side, as the two executable variables are refused.
+- `LOG_LEVEL` and `LOG_FORMAT` are not passed to the dev tasks by `turbo.json`:
+  add them to both dev tasks' `passThroughEnv`.
+- The engine and web process layers do not yet name `LogEnvironmentError` in
+  their error channel (`usage-engine-runtime/src/live.ts`, the web read
+  observability layer).
+- The CLI prints the uncaught error with its stack instead of one line naming
+  the variable: it needs a startup-failure path in `apps/cli/src/main.ts`.
+- A CLI command refused through its foreground engine says only "Usage engine
+  foreground process failed.": the engine's `startupReason` line is discarded
+  (`apps/cli/src/runtime.ts` `writeDiagnostics`), so the variable is not named.
+- The engine validates the `env` argument of `runUsageEngineMain` while its
+  sink layer re-reads `process.env`; the two differ only when a caller (a test)
+  passes its own environment.
+- `AI_USAGE_LOG_DIR` reaches the sink as typed, without normalisation.
+- `NODE_ENV` outside `production` and `test` silently labels wide events as
+  development (`effect-runtime/src/resource.ts`).
+
+## Execution note (2026-12-07): packet C2, session query, session detail, source control and focused report
+
+Executed on `plan-148-c2-session-and-focused-query-schemas`, on top of
+`0833f005`, as item `r8-148-C2` of the 2026-12-06 campaign.
+
+- **Classification.** The requests (`parseSessionQueryRequest`, the
+  children, neighbor and lookup requests, `parseSessionDetailRequest`,
+  `parseSessionVcsResolveRequest`, `parseFocusedReportQueryScope` and the
+  overview, breakdown and revision requests) are wire only. The session
+  page, children, neighbor, lookup and anchor results, the presentation row
+  and `parseFocusedReportQueryResult` read the served revision's stored JSON;
+  `parseFocusedReportSupport` reads the stored support and the publication
+  input. `parseSessionVcsContext` and `isSessionVcsContext` reach stored usage
+  rows and collector caches (the E1 usage-row guard embeds the predicate).
+  The session detail and its response are computed at read time and never
+  stored; their messages reach the session analysis panel.
+- **Oracles first, on `0833f005`.** One characterization table per module,
+  each case accepted with a digest of its exact JSON or refused with its
+  class and message: 134 cases for the detail request, 1,507 for source
+  control, 5,093 for the session query, 6,175 for the focused report and
+  3,852 for the session detail. `report-fingerprints.test.ts` gained request
+  vectors whose `range`, `sort` and focused scope keys arrive in another
+  order, pinned to the fingerprints of the base. Every table, vector and
+  cursor literal passes unchanged after the conversion. `canonicalQueryScope`
+  and the focused scope now build their fingerprint input with explicit keys.
+- **Conversion.** Each parser decodes with `decodeOwned` and, on success,
+  returns a value built from the given input in its historical key order. A
+  refusal reruns the hand checks in their historical order, so the message is
+  the first fault the hand parser met. Two Effect defaults were matched
+  explicitly: lists the hand parsers read with `.map`, `.some` or `.every`
+  are declared lists that skip holes, while lists whose holes made them throw
+  a `TypeError` stay `Schema.Array` and still throw it; `Schema.Number`
+  accepts `NaN`, so the number filters refuse it. The coverage reason schema
+  is `Schema.Literals(sessionDetailCoverageReasons)`.
+- **Hand guards still embedded** through `Schema.declare`:
+  `isServedRevision` (unbranded in the schemas so the contract types stay
+  `string`), `isSerializedUsageRowShape`, `parseUsageReportPayload`,
+  `parseReportDatasets`, `parseTokenFlow`, `parseProviderStatusDataset`,
+  `parseProjectGroupConfigs`, `parseApiPriceMeasurement`,
+  `isStrictIsoTimestamp`, `isUsageReportWarnings`, `isReportTimeZone`,
+  `isSessionOrigin`, `isOriginProvenanceKind`, `isJsonValue`.
+  `sessionProjectionFactsForSerializedRow` is unchanged.
+- **Bridges.** All eleven are replaced by `contractSchema` over a copy of the
+  converted schema: in `web-contract/src/session.ts`, the six request bridges
+  and the detail and source-control responses; in `report.ts`, the three
+  focused requests. None is kept. `contract-parity.characterization.test.ts`
+  checks, through the Standard Schema seam and on every characterization
+  input, that each contract accepts exactly what its parser accepts, with a
+  deep-equal value.
+- **Suppressions.** The `legacy, plan 127` complexity suppressions of
+  `parseSessionVcsContext` and `parseSessionDetail` are removed, because
+  Biome reports them unused. Kept: the session row refusal and
+  `matchesSessionQuery` in `session-query.ts`, the three query computations
+  in `focused-report-query.ts`, and the file-size suppressions of
+  `session-query.ts`, `session-detail.ts` and `focused-report-query.ts`.
+  Those three legacy-suppressed modules grew: `session-query.ts` 1,884 to
+  2,582 lines, `focused-report-query.ts` 3,002 to 3,951, `session-detail.ts`
+  1,184 to 1,784.
+- **Store-copy comparison.** `tools/compare-stored-guards.ts` gained a
+  `servedRevision` family. On a read-only copy of a real store, the tool's
+  output on this branch and on main `d3ed2716` (with the same tool files
+  copied in) was byte-identical, so no stored row and no served read changes
+  verdict.
+- **First load and timings.** Measured with `bun bundle/closure-delta.ts`
+  against a build of `0833f005`. The first load went from 344,228 B to
+  352,097 B gzip (+7,869 B, brotli +6,425 B), under the 10,000 B tripwire,
+  so no `Bundle-Growth:` line was needed. Against `d3ed2716`, the final
+  figures are gzip +7,602 B, brotli +6,043 B and raw +26,671 B. The lazy
+  session-detail chunk went from 5,741 B to 7,992 B gzip (against
+  `0833f005`). Local timings on synthetic inputs, indicative only, on the
+  packet head against `0833f005`, medians over 20 runs, base then branch:
+  `parseSessionPageResult` on a 200-row page took 3.4 ms, then 8.6 ms;
+  `parseFocusedReportQueryResult('support', …)` on a bootstrap with 100
+  provider rows and 480 analytics groups took 0.9 ms, then 1.8 ms. Both stay
+  under D1's 20 ms threshold.
+- **For D1 and D2.** Exported: `SessionQueryRequestSchema`,
+  `SessionQueryFiltersSchema`, `SessionQueryRangeSchema`,
+  `SessionCampaignChildrenRequestSchema`, `SessionNeighborRequestSchema`,
+  `SessionLookupRequestSchema`, `SessionPresentationRowSchema`,
+  `SessionDetailRequestSchema`, `SessionDetailResponseSchema`,
+  `SessionVcsContextSchema`, `SessionVcsResolveRequestSchema`,
+  `SessionVcsResolveResponseSchema`, `FocusedOverviewRequestSchema`,
+  `FocusedBreakdownRequestSchema` and `FocusedRevisionRequestSchema`.
+  Private, request-independent and ready to export: in `session-query.ts`,
+  `SessionPageItemSchema`, `SessionPageResultSchema`,
+  `SessionCampaignChildrenResultSchema`, `SessionNeighborResultSchema`,
+  `SessionLookupResultSchema` and `SessionQueryServerEnvelopeSchema`; in
+  `session-detail.ts`, `SessionDetailAnchorResultSchema` and
+  `SessionDetailSchema`; in `focused-report-query.ts`,
+  `FocusedOverviewResultSchema`, `FocusedBreakdownResultSchema`,
+  `FocusedSupportResultSchema` and `FocusedReportSupportSchema`.
+- **Closing steps.** The comparison tool was split into family modules (the
+  largest non-test tool file is `tools/compare-stored-guards-work-facts.ts`,
+  446 lines); two served-revision tests were added in `7ffea5b8` (each single
+  read kind's digest recomputed through the public reader; a refused anchor
+  counted under the anchor kind only).
+- **Left open.** The tool's repeated-cursor guard is unreachable (cursors are
+  `sq1.<scope hash>.<offset base 36>` with a strictly growing offset) and, if
+  reached, would stop the walk without recording a failure; the digest test
+  copies the tool's request constants for overview and breakdown; the four
+  multi-read kinds are only checked as distinct; two equivalent mutants (cycle
+  guard removed; campaign-children root collection skipped); digest line order
+  is not pinned (both sides of a comparison run the same tool).
+
+## Execution note (2026-12-09): packet B4, Work attempts, and packet B5
+
+Executed on `plan-148-b5-remove-valibot`, on top of `d3ed2716` (after packet B4's
+first half and plan 137 packet D2, which reduced the Work attempts envelopes to
+data plus declared errors).
+
+- **Oracles first** (`9f6794e4`, on unchanged code). `work-attempts.test.ts`
+  validates through `standardValidate`, and a characterization table per
+  procedure records the whole decoded value of each accepted case and the
+  faulty paths of each refused one: an extra key at each level, one-over list
+  and text bounds, `networkAccess: true`, the unreadable-attempt rows and each
+  declared error's data. The RPC adapter test records status, code, `defined`
+  and public message for an invalid input and an answer the contract refuses.
+- **Conversion** (`aceda87d`). Each procedure input and output of
+  `work-attempts.ts` is wrapped once with `contractSchema`; nested schemas stay
+  raw; outputs read plain finite JSON first (`jsonWire`). The start answer
+  reads its `ok` tag first (`taggedUnion`); the guarantee is a `Schema.Union`
+  of its Claude and Codex members. The `parse*Output` helpers keep their names
+  and use `ownedParser`; the exported types derive from the schemas and every
+  consumer type-checks unchanged. `apps/web/src/lib/server/rpc/work-attempts.ts`
+  decodes with those helpers inside its existing `try`, so a refused answer
+  keeps the procedure's declared error. The adapter's public answers did not
+  change.
+- **Malformed input refused differently** (marked "Effect Schema" in the
+  table): every unknown key is reported; an array is refused at the root (the
+  list input accepted `[]` as `{}` before); a guarantee that fits neither
+  member reports the issues of each member it was tried against, where the
+  former union reported the guarantee itself. No accepted case changed. The
+  `data.issues` of a 400 is now `{path, message}`; the old library's issues
+  echoed the whole input object. No web code reads it for review attempts.
+- **Removal** (`a0108fca`). The valibot twins left `schema-conventions.ts`
+  (`jsonWireValueSchema`, `emptyInputSchema`, `publicMessageSchema`,
+  `publicReasonSchema`) and `errors.ts` (`publicErrorSchema`,
+  `publicErrorDataSchema`; the `PublicError` type derives from its schema).
+  Their tests (`errors.test.ts`, `schema-conventions.test.ts`,
+  `rpc-procedure.test.ts`) use the Effect names; the comparisons with the
+  former schemas became plain behaviour tests with the same cases. valibot left
+  both manifests and `bun.lock` (the install removed that one package), the
+  web-contract closure rule and its message, the boundary fixture, the README
+  and the comments that named it (`skills.ts`, and the characterization
+  comments of `work.test.ts` and `work-threads.test.ts`).
+- **B5's file list, corrected.** The plan's two skills server tests were
+  already done by B3; the two Work specs and `work-thread-model.test.ts` were
+  done by B4's first half. B5 also changed `errors.test.ts`,
+  `schema-conventions.test.ts`, `rpc-procedure.test.ts`, `skills.ts` (a
+  comment), `work.test.ts` and `work-threads.test.ts` (comments).
+- **First load** (closure delta against a build of the previous commit): the
+  conversion lowered the first load, almost all of it in the `publication` chunk: valibot
+  left the first load with its last browser importer. The removal itself was
+  byte-neutral. The commit bodies carry the figures.
+- **Boundary test** (`3fae5341`, review fix). A rejection case writes valibot,
+  a valibot subpath and another unreviewed package into web-contract
+  production source and expects one violation each with the reviewed-packages
+  message, so re-adding valibot to the allowed list fails the boundary suite.
+- **Phase B done criterion.** "`toStandardSchemaV1` only in
+  `schema-boundary.ts`" did not hold on main before this packet either
+  (`packages/mcp-adapter/src/tool-input.ts`, ADR 0107;
+  `report-core/src/schema-boundary.test.ts`).
+- **Left open.** Release and stop refusals are not recorded at the server
+  module (only list and start). In `schema-conventions.test.ts`, the
+  `JsonWireValue` table compares the schema with the predicate it is built
+  from (circular, already so on the base), and three accepted cases have no
+  explicit expected answer: a follow-up turns it into `[value, expected]`
+  pairs.
+
+## Execution note (2026-12-09): packet C4, Work wire vocabularies
+
+Executed on `plan-148-c4-work-wire-schemas`, on top of `521d9b17`, as item
+`r8-148-C4` of the 2026-12-06 campaign, after packet B4 (#190) gave the Work
+contract its Effect schemas.
+
+- **Classification** (phase rule of phase C, by what the parser reads):
+  - wire only, converted here: `parseRoutingQualification`
+    (`work-routing-vocabulary.ts`; the `qualify-review-routing` completion of
+    the control plane) and `parseWorkThreadCommand` (`work-thread.ts`; the
+    control plane, the web server, the Work e2e fixture server, the contract
+    and the store's command path, where it reads the incoming request, not a
+    stored row);
+  - stored rows, phase E: every `parse*` of `work-attention.ts`,
+    `parseWorkThread`, `parseWorkThreadLink`, `parseWorkThreadEvent`;
+  - scalar predicates that stay: `isWorkThreadId`, `isBranchRefName`,
+    `parseWorkThreadLinkKey`, `isExecutorAccountFingerprint`, `isRoutingId`,
+    `isUnreadRemainder`, `isWorkRequestDeclaration`;
+  - `work-attempts-vocabulary.ts` holds no parser.
+- **Oracles first, on unchanged code** (`93fb457b`):
+  `packages/report-core/src/work-wire-characterization.test.ts`, with its cases
+  in `work-wire-characterization.test-fixture.ts`, records every outcome of the
+  two parsers (accepted with the digest of the exact output, key order aside;
+  refused as `null`): every command `op` and key set, each optional key absent,
+  `undefined` and `null`, each bound and one over, the follow-state and waiting
+  rule over every target state, each link kind with the key of every kind,
+  array holes, and the qualification's byte bound exactly at it and one byte
+  past it (with one- and two-byte characters). The Work attention client test
+  gained a table of outcomes through `createWorkAttentionClient`. Every recorded
+  outcome of both parsers holds unchanged after their conversion.
+- **Conversion.** Each parser keeps its name, signature and `null` refusal and
+  decodes one schema with `decodeOwned`. The qualification schema checks the
+  serialized byte bound first, then the strict structure (not exported: no
+  consumer needs it). `WorkThreadCommandSchema` (exported) is one strict
+  structure per `op`, decoded to the complete command (absent optional values
+  filled as before); the follow-state rule and the combination rule are
+  filters. `web-contract/src/work-threads.ts` reads the command input with
+  `contractSchema` over a copy of it instead of the bridge; the type stays
+  `WorkThreadCommand`, and a refused command now names the faulty key in the
+  request's error response (the schema's issues travel in the BAD_REQUEST
+  body); on screen a refused command reads as before.
+- **Hand helpers left embedded**, because the stored-row parsers share them:
+  `parseWait` (through `Schema.declareConstructor`, which keeps its instant
+  normalization) and `parseWorkThreadLinkKey` (through filters). Lists keep the
+  hand parser's reading of a hole (skipped and kept) through a declared guard
+  (qualification texts) or one declared list schema (command links,
+  acknowledged remainders, participants).
+- **Attention client.** `parseWorkAttentionDataset` (still imported by two
+  tests, so kept) decodes the contract's `workAttentionDatasetSchema` with
+  `decodeOwned`; `WorkAttentionQueryError`, the `MalformedResponse` tag, both
+  messages, the declared-error mapping and the abort handling are unchanged; no
+  `isRecord` is left. The answers that now fail are values the contract
+  refuses, which the server cannot send: an extra key at any level (the hand
+  narrowing dropped it), a missing nullable key (it read `null`), an instant
+  that is not a canonical string (it normalized it, and it accepted a
+  number), an empty string where the contract asks for at least one
+  character, and a sessions revision longer than 256 characters. The contract's dataset
+  schema is looser than the old narrowing in named places, and the browser
+  keeps refusing those values with one check after the decode, so no value the
+  Work page used to refuse is shown: names that cannot be blank (fact ids,
+  provenance machines, Codex call and session ids and question texts, desktop
+  session ids, pull request hosts, repositories and states, checkout paths,
+  proposal ids and titles, written branches, side-note sessions, evidence
+  entries, root keys, session rows), project and served labels within the
+  short-text bound, interpretation texts within the detail bound, the order of
+  a Codex request's moments, and no more served roots than `totalRoots`.
+  The browser keeps those stricter rules after the contract decode
+  (`keepsBrowserRules` in `apps/web/src/lib/rpc/work-attention-client.ts`):
+  this packet changes no outcome for a value the contract accepts. Moving
+  those rules into the contract's dataset schema, so that the server and the
+  browser refuse the same answers, is left to the contract-bridges item
+  (`r9-148-contract-bridges`).
+- **Differences outside JSON**: an own symbol key, which `Object.keys`
+  ignored, is refused by the strict decodes; a qualification whose
+  serialization throws (a BigInt, a cycle) is refused with `null` instead of
+  throwing.
+- **Suppressions**: the `legacy, plan 127` complexity suppression on
+  `parseWorkThreadCommand` went with the hand parser, and the attention
+  client's went with its narrowing. None added.
+- **Left to phase E (E2)**, still hand-written: `parseWait`, `parseWorkThread`,
+  `parseWorkThreadLink` and `parseWorkThreadEvent` (#197 converted the
+  `parse*` of `work-attention.ts`). The contract's `frozenSchema` bridges in
+  `web-contract/src/work-threads.ts`, over `parseWorkThread`,
+  `parseWorkThreadLink`, `parseWorkThreadEvent` and three parsers #197
+  converted (`parseCheckoutStatusObservation`, `parsePullRequestObservation`,
+  `parseJiraIssueObservation`), stay until then.
+- **First load**: measured with `closure-delta.ts` against a build of
+  `521d9b17`; the figures are in the commit body of the client change.
+
+## Execution note (2026-12-10): packet E2, Work threads
+
+Executed on `plan-148-e2-work-thread-stored-rows`, on top of `e5bb4928`, as
+item `r9-148-E2-work-threads` of the 2026-12-06 campaign, after packet C4
+(#214) converted the Work thread command in the same module.
+
+- **Oracles first, on unchanged code** (`e776ad63`).
+  `packages/report-core/src/work-thread-stored-characterization.test.ts`
+  (cases in `work-thread-stored-characterization.test-fixture.ts`) feeds
+  stored shapes through `parseWorkThread` (with the wait it nests),
+  `parseWorkThreadLink` and `parseWorkThreadEvent`, each result pinned whole
+  (refused, or the digest of the exact output, key order and holes
+  included): every follow state, origin, intent, wait kind, link kind,
+  provenance and event kind, each optional field absent, `undefined` and
+  `null`, texts at and over each bound, revisions around the safe integers,
+  instant spellings (non-canonical, offset, number, `Date`), extra keys and
+  an own `__proto__` key at each level, the remainder list with holes, every
+  combination of the follow state with the done and waiting fields and of
+  the origin with its key, and every link kind against every key grammar.
+  `packages/usage-store/src/work-thread-stored-guards.test.ts` plants rows
+  on a disposable store (the CHECK constraints set aside) and reads them
+  back through `queryWorkThreadById`, `queryWorkThreadsPage`,
+  `queryWorkThreadLinks`, `queryWorkThreadEvents` and a command replay
+  through `applyWorkThreadCommand`. All passed on `e5bb4928` before any
+  conversion and pass unchanged after it.
+- **Conversion, one family per commit** (`1c671912` thread and wait,
+  `7418173c` link, `8d039ff1` event, `1038d871` replayed command result).
+  Each guard is now an Effect schema used through `storedGuard`, a yes or
+  no answer; each parser still builds its result from the original values,
+  with the same normalization (instants, an absent optional value read as
+  `null`, the remainders copied with their holes). The thread's origin,
+  done and waiting rules are one filter; the link's key grammar stays
+  `parseWorkThreadLinkKey`, as a filter. The schemas reuse C4's field
+  schemas (thread id, required and optional text, revision, the
+  hole-tolerant list), moved up beside `isWorkThreadId`; no second copy was
+  added. `WorkThreadIdSchema` and `WorkThreadRevisionSchema` (C4's
+  `RevisionSchema`, renamed) are exported for the store's replay guard,
+  which keeps tolerating unknown keys with a rest record as the hand check
+  did. The hand helpers and the `isRecord` import left `work-thread.ts`.
+  Failure policies are unchanged: a thread or link that fails its guard
+  fails the read as `corrupt`, an event that fails is counted in
+  `skipped` (the list's looser SQL still dates its task by it), a recorded
+  result that does not decode fails the replay. No query, schema version
+  or migration changed.
+- **Inputs outside the tables.** Effect refuses an own symbol key that
+  `Object.keys` ignored; stored rows reach these guards through
+  `JSON.parse` or object literals the store builds, so none carries one.
+- **Comparison family** (`7746e6c8`). `tools/compare-stored-guards.ts`
+  gains `workThreads`, in its own module: every thread read by id, its
+  links and events read one thread at a time, and every page of both Work
+  tabs following the cursor. It reports counts (returned, skipped, failed
+  reads by tag and reason, truncated reads, rows not queryable or not
+  reached) and sha256 digests of the returned values. Recorded command
+  results are not reached: their only read is the replay inside
+  `applyWorkThreadCommand`, a writer, so the store characterization is the
+  evidence for them.
+- **Store-copy comparison** (operator answer of 2026-12-06): the tool ran
+  on a `VACUUM INTO` copy of the real store, once on the branch and once on
+  a detached worktree of `e5bb4928` with the tool files copied in. The two
+  outputs were byte-identical, every family included. No read was
+  truncated, failed or left rows unread, and no stored row is newly
+  rejected. The copy and the worktree were deleted.
+- **First load**: measured with `bun bundle/closure-delta.ts` against a
+  build of `e5bb4928`; see the report of the item for the bytes.
+
+### Execution note — packet D3, part 2: the CLI names the refused log setting (2026-12-09)
+
+What changed and where:
+
+- `packages/usage-engine-control/src/startup-diagnostic.ts` owns the grammar of the engine's closed
+  startup line (`usage-engine startupFailureKind=<kind>[ startupPhase=<phase>][ startupReason=<reason>]`):
+  a formatter and a strict parser (three kinds, `[a-z][a-z0-9-]*` tokens of at most 64 characters, exact
+  order and spacing; anything else is no diagnostic). It is exported through its own subpath
+  `@ai-usage/usage-engine-control/startup-diagnostic`, recorded in `package.json`, in the reviewed engine
+  seams of `tools/package-boundary-reviewed-rules.ts` and in `docs/public-package-interfaces.md`; `./node`
+  (`rendezvous.ts`) is unchanged. `apps/usage-engine/src/main.ts` formats its line through it,
+  byte for byte as before.
+- `apps/cli/src/usage-engine.ts`: while draining a foreground engine's stderr, a bounded watcher keeps the
+  last complete line that parses as the closed diagnostic (one partial line of at most the parser's
+  maximum length; longer lines are skipped up to their newline). Both `engine-unavailable` throws then read
+  `Usage engine foreground process failed (startupFailureKind=… [startupPhase=…] [startupReason=…]).`,
+  built from the parsed fields. Every byte still goes to `writeDiagnostics`, which the CLI keeps as a no-op.
+- `apps/cli/src/main.ts`: a `LogEnvironmentError` from the provided layers prints
+  `Error: AI_USAGE_LOG_DIR must be unset or an absolute path.` and exits 1, for every command. No other
+  layer failure is caught.
+- Both copies of `log-refusal.test-helper.ts` (byte-identical) now compare the refusals built for two
+  values that share no character and differ in length: text, `Bun.inspect` without stack frames, JSON,
+  every own property (string and symbol keys, recursively, `cause` included, `stack` excluded), the
+  constructor chain and the first stack line. Every user moved to it. The engine subprocess test compares
+  the whole stderr of two refused runs per variable (`AI_USAGE_PERF`, `LOG_LEVEL`, `LOG_FORMAT`,
+  `AI_USAGE_LOG_DIR`); nothing else differed between runs.
+- `docs/development.md` (Environment variables) and a dated note under ADR 0014's 2026-12-07 amendment.
+
+Leaking variants the comparison helper was seen catching (in a scratch copy, not committed): a `cause`
+carrying the value, a message with the value's basename, a symbol-keyed non-enumerable property, a value
+nested in an issue object, a base64 copy in an own property, a one-character prefix in the message, and a
+subclass whose name depends on the value. The unchanged refusal gave no difference.
+
+Not covered, with the reason:
+
+- A relative `CODEX_HOME` or `CLAUDE_CONFIG_DIR`, the web runtime-mode vocabulary, and passing `LOG_LEVEL` /
+  `LOG_FORMAT` through `turbo.json` to `bun run dev`: each would newly refuse a value an operator may have
+  exported, so each is the operator's decision.
+- Reporting every refused variable at once: the engine's line carries one closed reason.
+- Normalising `AI_USAGE_LOG_DIR` (`..` segments): refusing it would be a new refusal.
+- `NODE_ENV` outside `production` / `test`: it only labels wide events.
+- `AI_USAGE_SVELTEKIT_PHASE` quoting its value: a build-phase name set by the repository's own scripts.
+- The engine validating its `env` argument while its sink re-reads `process.env`: the only caller passes
+  `process.env`.
+- Typing `LogEnvironmentError` into the engine and web process layers: the pre-reads make that path
+  unreachable in production.
+- `*.test-helper.ts` not matched by the boundary checker's test patterns: no rule fails on it.
+- A store-only CLI read with an out-of-vocabulary `AI_USAGE_PERF`: not tested here; the CLI's own report
+  assembly may read that flag, so the documentation only says store-only reads ignore `LOG_LEVEL` and
+  `LOG_FORMAT`.

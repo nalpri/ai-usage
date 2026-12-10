@@ -1212,3 +1212,119 @@ the per-session volume and campaign columns #159 added to the evidence read each
   the verdict does not depend on this machine's noise. The measurement also shows that the
   per-page recomputation of the served-session activity aggregate is a cost of the same order as
   the overview reads steps 2 and 3 would skip.
+
+### Packet D2 execution note (2026-12-07)
+
+Branch `plan-137-d2-work-attempts-and-routing-failures-as-errors`, from `7df7484b`. Step 5 of
+packet D, D1's recipe applied to the review attempts and the routing of the Work session panel.
+
+- Contracts (`packages/web-contract`): `workAttempts.list`, `release` and `stop` and
+  `workRouting.qualify` answer their data only; `workAttempts.start` answers its data or the
+  engine's `Refused` refusal, whose `reason` is now required (the engine always names one). The
+  `ForbiddenDemo`/`Unavailable` envelopes are gone; the declared error families and
+  `request-policy.frozen.ts` are unchanged. `work-attempts.ts` stays valibot, `work-routing.ts`
+  Effect Schema.
+- Server: `work-attempts.server.ts` and `work-routing-context.server.ts` return data (or the
+  refusal) and throw `WorkAttemptsReadError` (list: `ForbiddenDemo`, `IncompatibleStore`,
+  `Unavailable`) or `WorkEngineCommandError` (start, release, stop, qualify: `ForbiddenDemo`,
+  `EngineUnavailable`), both in `apps/web/src/lib/server/rpc/work-attempts.ts`, with the same
+  messages and the store or engine failure as `cause`. The handlers map them with
+  `errors.<tag>({ cause, data: {}, message })`; an unexpected throw or an answer the contract
+  refuses keeps the RPC's fallback text with the throw as `cause`; aborts propagate. The routing
+  context handler now passes `cause` (plan 159 K). Two rows in `webFailureCauseRules`.
+- Declared-code decision: a command that cannot run is `EngineUnavailable`, the one family the four
+  mutations declare for it; an undeclared `Unavailable` would reach the browser with
+  `defined: false`. On screen, "Engine qualification unavailable (…)" names `EngineUnavailable`
+  where it named `Unavailable`.
+- Clients: `work-attempts-client.ts` and `work-routing-client.ts` answer data and reject with the
+  defined error, or a `WorkRequestError` carrying today's fallback text; `WorkRoutingClientResult`
+  and the fallback envelopes are gone.
+- Panel: the routing context and review attempts failures come from Query
+  (`createRetainedQueryFailure`; the attempts one keyed by target) and are shown with
+  `WorkReadFailure` (labels "Routing context" and "Review attempts"). An answer already read stays
+  through a failed refresh, with the failure and its Retry shown above it (D1's refresh failure).
+  A read the launch gate depends on that has failed closes the gate, whether or not an earlier
+  answer of that read is still on screen: a failed routing context read closes it with "Launch is
+  not possible: routing context is unavailable (<tag>)." (the candidate and the declared review
+  targets are built from the context), a failed review attempts read with "Launch is not possible:
+  review attempts are unavailable (<tag>)."; when both failed, the context sentence is shown. A
+  failed quota read (the page's `quotaUnavailable`) qualifies no candidate on the quota answer the
+  page still holds, so the local simulation is at most conditional (a simulation already on screen
+  is cleared) and keeps the launch closed on the existing conditional sentence; this matches the
+  panel's "No eligible capacity is assumed.". This holds for the local simulation only. The
+  engine's own qualification is not a read of the page: it stays on screen until the next one
+  replaces it and can still offer the launch during a failed quota read, as on main; the engine
+  checks everything again at start.
+  A failure supplied as a prop (fixtures, SSR tests) is said without a Retry: no read of the
+  panel stands behind it. The commands catch their rejection (`commandOutcome`) and say the same
+  sentences as before. New sentences: "This does not establish that no candidate qualifies.",
+  "This does not establish that this session has no review attempt.", and for a failed refresh
+  "The routing context below is the last answer read and may be out of date." and "The review
+  attempts below are the last answer read and may be out of date." (D1's wording for its kept
+  ranking, review round 1).
+- Tests: contract (data-only outputs, old envelopes refused, error maps unchanged), RPC handlers,
+  server modules, clients (with a real `RPCLink` round trip through the real router), Query options,
+  model, SSR, `procedure-observation.server.test.ts` (routing context row, `workAttempts.start`
+  engine failure), the observability projection. The browser test went to
+  `apps/web/e2e/work-attempt-production.spec.ts`, not `work-e2e-fixture.spec.ts`: the synthetic
+  e2e runtime passes mode `e2e` to the panel and joins no root to a Session, so it never reads the
+  routing context. The launch gate's rule is pinned by the model test (each failed read, both
+  together), the routing SSR test (a failed quota read with a kept answer gives no candidate a
+  quota) and a production browser case (a real qualification followed by a failed context re-read
+  closes the launch; a passing Retry and a new simulation reopen it). The new production browser
+  case waits for the real engine's qualification with the spec's existing 45 s bound
+  (`ATTEMPT_TIMEOUT_MS`), a new use of an existing constant.
+- Left: the delegation jobs read of `work-delegations.svelte` still answers `ok: false`; it belongs
+  with plan 138's Delegation Retry.
+
+### Packet F execution note (2026-12-07)
+
+- **Decision 2 (a).** `deriveWorkThreadSituation` suggests `ready-to-close` for an analysis or review
+  task with no remainder only when the task has read evidence: a linked or delegated session, or a
+  linked source whose marker was read (`latest.outcome === 'observed'` or a `latestSuccessful`).
+  Without evidence it reads `undecided` / `next-step` / `copy-context` ("Choose the next step").
+  ADR 0092 point 5 is amended (dated "Amended 2026-12-07" line), no new ADR. The test at `:739`
+  keeps `ready-to-close`: its checkout's earlier successful read is evidence (now said in a comment).
+  The former "can finish with no technical artifacts" case is replaced by four: the zero-link task, a
+  linked or delegated session, a source read that succeeded, and a linked source never read.
+- **Moved functions.** `sessionSourceRemainder`, `threadBand` (now `deriveWorkThreadBand`),
+  `sourceWaitStart` and `threadWaitSince` (now `deriveWorkThreadWaitSince`) live in
+  `packages/report-core/src/work-thread-situation.ts` (465 → 726 lines, so no sibling module), with
+  `readWorkThread(row, sources, now): WorkThreadReading` and the exported runtime vocabularies the
+  contract reads (remainder sources and kinds, hints, actions, reasons, bands, wait bases). The
+  assembled row type is `WorkThreadAssembledRow`; `WorkThreadRow` extends it with `reading`. The web
+  model keeps the words: the moved functions, `rowSources` and the timeline's `sourcesOf` are
+  deleted; `threadSituationCopy` words `row.reading.situation`.
+- **Page function.** `assembleWorkThreadPage(runStates, scope, machineId, generatedAt)` in
+  `work-thread-assembly.ts` is the one list path, used by `readWorkThreadList` and the E2E fixture's
+  `readList`: (1) the rows are assembled without a reading, (2) the page's sources are computed from
+  them, (3) each row is served with `readWorkThread(row, sources, generatedAt)`. A test pins that the
+  sources are equal with and without step 3. The detail computes its sources after the
+  omitted-detached-source adjustment, then serves its row from those sources.
+- **Per-page reading rule.** A row is read with its own page's sources and `generatedAt`; the
+  timeline's merged pages keep each row's reading as served (the earlier worst-of-all-pages
+  `rowSources` merge is gone, its unit assertion is replaced by "each task keeps the reading of the
+  page it was read from").
+- **Contract.** `reading` is a strict valibot object; each remainder kind has its own strict shape;
+  remainders are bounded by `maxNativeRequests + (5 + 9 + 3 + 1) × maxLinksPerThread + 4` = 1,220
+  (derivation in the schema comment).
+- **E2E.** `work-pilot.spec.ts`, `work-threads.spec.ts`, `work-lenses.spec.ts`, the pagination suite,
+  `test:e2e-demo` and the production Work spec pass with no assertion changed.
+- **Bundle.** `bun run test:web-bundle` passes. Against base `a4dc942d`
+  (`apps/web/bundle/closure-delta.ts`), the report first load changes by -2 B gzip (344,231 to
+  344,229 B; brotli +9 B; raw 0). All client JavaScript together shrinks by 7,149 B raw and 1,417 B
+  gzip (2,152,337 to 2,145,188 B raw): the band, wait-start and sessions-source logic left the Work
+  chunks.
+
+### Packet C steps 2-3 execution note (2026-12-09)
+
+Closed (measured), not implemented. The step 0 probe timed, on the packet's measurement fixture and inside one store
+snapshot, the four list-level reads a continuation page would skip (combine suggestions, tab counts, Jira intake,
+project list). Their projected saving over the continuation reads of one timeline refresh stayed far under the 10 %
+gate of a full refresh, so the wire change (an `overview` field answered only on a tab's first page) was not made and
+no file changed. The cost of each list page is dominated by the page query, chiefly the served-session activity
+aggregate recomputed on every page, plus per-row evidence, facts and events; that lever is left to
+`r9-137-C-activity-once`. The fixture holds no pull-request or Jira observation and no combinable tasks, so the probe
+is a lower bound for the suggestions, intake and project reads on a real store; the steps can be reopened if a later
+measurement shows those reads becoming a real share. The tree also has a fourth consumer the plan did not know: the
+Disk lens reads the counts from its newest page, which can be a continuation page.
