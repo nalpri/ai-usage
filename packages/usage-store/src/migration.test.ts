@@ -1608,14 +1608,16 @@ describe('a failed writer open carries a typed reason', () => {
 });
 
 describe('a store upgrade SQLite already rolled back', () => {
-  test('fails the writer open with migration-failure naming that failure, and leaves the marker unset', async () => {
+  test('fails the writer open with migration-failure naming that failure, and leaves both markers unset', async () => {
     const root = await mkdtemp(path.join(tmpdir(), 'usage-store-writer-migration-rolled-back-'));
     temporaryRoots.push(root);
     const dbPath = path.join(root, 'usage-store.sqlite');
     await Effect.runPromise(initializeUsageStore({ dbPath }));
     const marker = 'migration.rtk-contributions-v1';
+    // An earlier marker-guarded step runs first and writes its own marker inside the same transaction.
+    const earlierMarker = 'migration.merge-row-v3-vcs';
     const store = new Database(dbPath, { create: false, readwrite: true });
-    store.query('UPDATE usage_store_metadata SET value = 0 WHERE key = ?').run(marker);
+    store.query('UPDATE usage_store_metadata SET value = 0 WHERE key IN (?, ?)').run(marker, earlierMarker);
     store.exec(`CREATE TRIGGER refuse_marker BEFORE UPDATE ON usage_store_metadata WHEN NEW.key = '${marker}' BEGIN
         SELECT RAISE(ROLLBACK, 'the store refused the migration marker');
       END`);
@@ -1632,6 +1634,7 @@ describe('a store upgrade SQLite already rolled back', () => {
     const after = new Database(dbPath, { readonly: true });
     try {
       expect(readMetadata(after).find(({ key }) => key === marker)?.value).toBe(0);
+      expect(readMetadata(after).find(({ key }) => key === earlierMarker)?.value).toBe(0);
       expect(readUserVersion(after)).toBe(USAGE_STORE_SCHEMA_VERSION);
     } finally {
       after.close();
