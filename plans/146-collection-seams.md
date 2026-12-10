@@ -1936,3 +1936,11 @@ No cache version moved (Claude 28, Codex 30, OpenCode 20, Cursor 11), no cached 
 schema and no control protocol: the warning is computed per pass and never stored, and a warning code is an open,
 pattern-bounded string on every surface. Residual: the `oversize` branch of `persist` is unchanged and reached by no
 collector test (reaching it needs a 128 MiB document); the mapping test covers its warning and its sentence.
+
+### 2026-12-10 — Review fix: the Cursor cache warning comes last
+
+Supersedes, in the note above, "Cursor in `collectCursorRowsFromDb`'s returned warnings, outside the stored
+reading". Placed there, the Cursor cache warning came before the Cursor export (`cursorCsv.*`) and metric-validation
+warnings, so the per-source warning cap could drop a loss warning and keep the cache warning. `collectCursorRowsFromDb`
+now returns the cache persistence as its own field, outside its warnings and the reading, and `collectCursorResult`
+appends the cache warning last, after the metric-validation warning. Nothing stored changes.
