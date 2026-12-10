@@ -27,6 +27,7 @@ import {
 } from './collector-cache';
 import { HARNESS_ADAPTERS, type HarnessSelection, selectedHarnessAdapters } from './collectors';
 import { collectClaudeResult } from './collectors/claude';
+import { collectCodexResult } from './collectors/codex';
 import { collectCursorResult } from './collectors/cursor';
 import { collectCursorCsvTurnsResult, cursorCsvTurnKey, declareCursorSourceTurns } from './collectors/cursor-csv';
 import {
@@ -2472,20 +2473,31 @@ describe('a collection cache that cannot be read or saved', () => {
 
   // A home that never used the harness has no history to read again, so a refused cache costs nothing there
   // and is not worth a degraded source. Cursor (no database path, no persistence) and Codex (its history
-  // guards) were already silent in that state.
+  // guards) were already silent in that state. Codex is also silent with an empty sessions directory: it
+  // warns about its cache only when a rollout was listed.
   const withoutInput = [
-    { collect: collectClaudeResult, expected: ['claude.settings'], harness: 'claude' },
-    { collect: collectOpenCodeResult, expected: [], harness: 'opencode' },
+    { collect: collectClaudeResult, directories: [], expected: ['claude.settings'], harness: 'claude' },
+    { collect: collectOpenCodeResult, directories: [], expected: [], harness: 'opencode' },
+    { collect: collectCodexResult, directories: [], expected: [], harness: 'codex' },
+    {
+      collect: collectCodexResult,
+      directories: ['.codex/sessions'],
+      expected: [],
+      harness: 'codex (empty sessions directory)',
+    },
   ] as const;
 
   test.each(withoutInput)(
     '$harness: a refused cache on a home with no history of the harness says nothing about the cache',
-    async ({ collect, expected }) => {
+    async ({ collect, directories, expected }) => {
       // The reviewer's probe: the home's only content is `.config/ai-usage` as a regular file.
       const home = mkdtempSync(path.join(tmpdir(), 'collection-cache-no-input-'));
       homes.push(home);
       mkdirSync(path.join(home, '.config'));
       writeFileSync(path.join(home, '.config', 'ai-usage'), '');
+      for (const directory of directories) {
+        mkdirSync(path.join(home, directory), { recursive: true });
+      }
 
       const pass = await Effect.runPromise(
         collect.pipe(Effect.provideService(LocalHistoryStorage, createLocalHistoryStorage(home))),

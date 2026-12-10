@@ -123,8 +123,9 @@ export const collectCodexResultWith = (
         warning,
         observationWarning,
         truncationWarning,
-        // A session cache that could not be read or saved: it costs time, never usage.
-        collectionCacheWarning('codex', result.cachePersistence),
+        // A session cache that could not be read or saved: it costs time, never usage, and only when at
+        // least one rollout was listed to read again.
+        result.listedFiles > 0 ? collectionCacheWarning('codex', result.cachePersistence) : null,
         unrecognizedHistoryRecordWarning('codex', result.unrecognizedRecords, result.unrecognizedTypes),
       ].filter((value) => value !== null),
     };

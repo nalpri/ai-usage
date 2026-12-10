@@ -305,6 +305,33 @@ describe('incremental Codex collection', () => {
     ]);
   });
 
+  test.each([
+    [
+      'cache file',
+      () => symlinkSync(path.join(home, 'elsewhere.sqlite'), path.join(cacheDirectory(), 'codex-session-cache.sqlite')),
+    ],
+    ['cache folder', () => symlinkCacheDirectory()],
+  ] as const)(
+    'a pass that lists no rollout says nothing about a refused %s; one rollout makes it warn',
+    async (_, refuse) => {
+      // The sessions directory exists and is empty: no history to read again, so no cost to state.
+      mkdirSync(cacheDirectory(), { recursive: true });
+      refuse();
+      const collect = createCodexIncrementalCollector();
+      for (const result of [await run(collectCodexResult, storage), await run(collect({ complete: true }), storage)]) {
+        expect(result.rows).toEqual([]);
+        expect(result.warnings).toEqual([]);
+      }
+
+      writeRollout('rollout-one.jsonl', rollout({ id: 'one', minute: 1, skill: 'alpha', total: 100 }));
+      const listed = await run(collectCodexResult, storage);
+      expect(listed.rows).toHaveLength(1);
+      expect(cacheWarnings(listed)).toEqual([
+        expect.objectContaining({ harness: 'codex', operation: 'collectionCache.unreadable' }),
+      ]);
+    },
+  );
+
   test('a cold or incremental pass that opens the cache but cannot write it warns once that it could not save it', async () => {
     const cachePath = path.join(cacheDirectory(), 'codex-session-cache.sqlite');
     writeRollout('rollout-one.jsonl', rollout({ id: 'one', minute: 1, skill: 'alpha', total: 100 }));

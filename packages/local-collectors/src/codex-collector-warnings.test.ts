@@ -115,6 +115,17 @@ describe('Codex collector warnings', () => {
     ]);
   });
 
+  test.each(['unreadable', 'unwritable', 'oversize'] as const)(
+    'warns about an %s session cache only when the pass listed at least one rollout',
+    async (cachePersistence) => {
+      const none = await collect({ ...quietResult(), cachePersistence, listedFiles: 0 });
+      expect(none.warnings).toEqual([]);
+
+      const one = await collect({ ...quietResult(), cachePersistence, listedFiles: 1 });
+      expect(one.warnings.map(({ operation }) => operation)).toEqual([`collectionCache.${cachePersistence}`]);
+    },
+  );
+
   test('names the unrecognized record types it kept, and says type or layout', async () => {
     const collected = await collect({ ...quietResult(), unrecognizedRecords: 2, unrecognizedTypes: ['future_kind'] });
     expect(collected.warnings).toEqual([
