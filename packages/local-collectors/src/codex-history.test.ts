@@ -2,6 +2,7 @@ import { Database } from 'bun:sqlite';
 import { describe, expect, test } from 'bun:test';
 import {
   chmodSync,
+  existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -3090,15 +3091,21 @@ Preserve the existing aggregation semantics.`,
     };
     const plainHome = homeWith(plain);
     const driftHome = homeWith(drifted);
+    const driftReadHome = homeWith(drifted);
+    const cachePath = (home: string) => path.join(home, '.config', 'ai-usage', 'codex-session-cache.sqlite');
     try {
-      const expected = await runWithRealStorage(readCodexUsageSessionsResult, plainHome);
+      // The first pass on each fresh home has no session cache: its rows come from parsing the rollout.
+      expect(existsSync(cachePath(plainHome))).toBe(false);
       const expectedRows = (await runWithRealStorage(collectCodexResult, plainHome)).rows;
+      const expected = await runWithRealStorage(readCodexUsageSessionsResult, plainHome);
       expect(expectedRows).toHaveLength(1);
       expect(expectedRows[0]?.tokOut).toBe(10);
       expect(expected).toMatchObject({ unrecognizedRecords: 0, unrecognizedTypes: [] });
 
-      const cold = await runWithRealStorage(readCodexUsageSessionsResult, driftHome);
+      expect(existsSync(cachePath(driftHome))).toBe(false);
       const coldCollected = await runWithRealStorage(collectCodexResult, driftHome);
+      expect(existsSync(cachePath(driftReadHome))).toBe(false);
+      const cold = await runWithRealStorage(readCodexUsageSessionsResult, driftReadHome);
       const warm = await runWithRealStorage(readCodexUsageSessionsResult, driftHome);
       // A new collector after a restart answers its first pass from the session cache on disk.
       const restarted = createCodexIncrementalCollector();
@@ -3115,14 +3122,13 @@ Preserve the existing aggregation semantics.`,
           'Ignored 2 codex history record(s) of a type or layout this reader does not recognize (types: future_kind); nothing collected depends on them.',
         rejectedRecords: 2,
       };
+      // The parsed rows first, then the rows served from the session cache.
       for (const collected of [coldCollected, restartedComplete, restartedIncremental]) {
         expect(collected.rows).toEqual(expectedRows);
         expect(collected.warnings).toEqual([driftWarning]);
       }
       // The warm read and the restarted collector were served by this entry, which carries both counts.
-      const db = new Database(path.join(driftHome, '.config', 'ai-usage', 'codex-session-cache.sqlite'), {
-        readonly: true,
-      });
+      const db = new Database(cachePath(driftHome), { readonly: true });
       try {
         const entries = db.query('SELECT session_json FROM codex_session_cache').all() as { session_json: string }[];
         expect(entries.map(({ session_json }) => JSON.parse(session_json) as unknown)).toEqual([
@@ -3134,6 +3140,7 @@ Preserve the existing aggregation semantics.`,
     } finally {
       rmSync(plainHome, { recursive: true, force: true });
       rmSync(driftHome, { recursive: true, force: true });
+      rmSync(driftReadHome, { recursive: true, force: true });
     }
   });
 });
