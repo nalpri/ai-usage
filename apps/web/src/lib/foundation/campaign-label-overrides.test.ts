@@ -60,6 +60,7 @@ describe('campaign label presentation', () => {
         },
       }),
       sessionCount: 2,
+      unmeasuredSessions: 0,
     });
     const first = focusedItem('machine-a', 'codex');
     const second = focusedItem('machine-b', 'claude');
@@ -98,6 +99,7 @@ describe('campaign label presentation', () => {
         },
       }),
       sessionCount: 2,
+      unmeasuredSessions: 0,
     };
     const rawContext = focusedCampaignLabelContext(item);
     if (!rawContext) {

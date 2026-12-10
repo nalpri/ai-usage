@@ -15,7 +15,7 @@ import { initialSessionWindowIntent, sessionWindowView } from '../../../query/op
 import { createReportClient } from '../../../rpc/report-client';
 import { createSessionClientAdapter, type SessionClientAdapter } from '../../../rpc/session-client';
 import { resolveDetailSelection } from '../../sessions/detail/detail-selection';
-import { sessionRouteFor } from '../../sessions/detail/session-route';
+import type { SessionRoute } from '../../sessions/detail/session-route';
 import { dashboardSearchCodec } from '../../shell/navigation';
 import { reportUnexpectedPrefetchFailure } from '../../shell/prefetch-errors';
 import { createAwaitedRouteQueryState } from '../../shell/query-load';
@@ -47,25 +47,35 @@ export const deferredLiveReportQueryState = (): WebQueryHydrationState => ({
 const syntheticPayload = toWebReportPayload(demoReportPayload);
 
 /**
+ * The report page a request renders: its address, read for the dashboard search, and the session or
+ * campaign panel the router matched for it (`routedReportDetail`), so the server acquires the same
+ * detail the browser opens.
+ */
+export interface ReportRoutePage {
+  readonly detail: SessionRoute | null;
+  readonly pageUrl: URL;
+}
+
+/**
  * Acquires the report cache for one live request: the current-alias bootstrap plus every exact query
  * needed by the requested destination. The document serializes the same keys used by intent warming.
  */
 export const acquireLiveReportQueryState = async (
-  options: WebQueryRuntimeOptions & { readonly pageUrl: URL },
+  options: WebQueryRuntimeOptions & ReportRoutePage,
   dependencies: {
     readonly createClient?: (rpc: Parameters<typeof createReportClient>[0]) => ReportQueryClient;
     readonly createSessionClient?: (rpc: WebQueryRuntime['rpc']) => SessionClientAdapter;
   } = {},
 ): Promise<WebQueryHydrationState> => {
-  const { pageUrl, ...runtimeOptions } = options;
+  const { detail, pageUrl, ...runtimeOptions } = options;
   return await createAwaitedRouteQueryState(runtimeOptions, (runtime) =>
-    prefetchReportRoute(runtime, pageUrl, dependencies),
+    prefetchReportRoute(runtime, { detail, pageUrl }, dependencies),
   );
 };
 
 export const prefetchReportRoute = async (
   runtime: WebQueryRuntime,
-  pageUrl: URL,
+  page: ReportRoutePage,
   dependencies: {
     readonly createClient?: (rpc: Parameters<typeof createReportClient>[0]) => ReportQueryClient;
     readonly createSessionClient?: (rpc: WebQueryRuntime['rpc']) => SessionClientAdapter;
@@ -77,7 +87,7 @@ export const prefetchReportRoute = async (
     dependencies.createSessionClient?.(runtime.rpc) ?? createSessionClientAdapter(runtime.rpc.session);
   // Query applies the alias policy (including invalidation); a stale bootstrap is never reused blindly.
   const bootstrap = await runtime.queryClient.query(reportBootstrapQueryOptions(reportClient, { browser: false }));
-  await prefetchInitialDestination(runtime, reportClient, sessionClient, bootstrap, pageUrl, intent);
+  await prefetchInitialDestination(runtime, reportClient, sessionClient, bootstrap, page, intent);
 };
 
 /**
@@ -109,7 +119,7 @@ const prefetchInitialDestination = async (
   reportClient: ReportQueryClient,
   sessionClient: SessionClientAdapter,
   bootstrap: AvailableReportBootstrap,
-  pageUrl: URL,
+  { detail: route, pageUrl }: ReportRoutePage,
   intent: boolean,
 ): Promise<void> => {
   try {
@@ -140,7 +150,6 @@ const prefetchInitialDestination = async (
     if (!commit) {
       return;
     }
-    const route = sessionRouteFor(pageUrl.pathname);
     if (route === null) {
       return;
     }

@@ -1,6 +1,5 @@
 <script lang="ts">
-  import { css } from '@ai-usage/design-system/css';
-  import { page, pageStack, shell, unavailablePanel, unavailableText } from '@ai-usage/design-system/svelte';
+  import { Notice, page, pageStack, shell, unavailablePanel, unavailableText } from '@ai-usage/design-system/svelte';
   import { useQueryClient } from '@tanstack/svelte-query';
   import { browser } from '$app/env';
   import type { SourceControlConnectionState } from '../../foundation/source-control-client';
@@ -56,15 +55,6 @@
       return null;
     }
   };
-  const operationPanel = css({
-    bg: 'surfaceMuted',
-    border: '1px solid token(colors.line)',
-    borderRadius: 'sm',
-    display: 'grid',
-    fontSize: '13px',
-    gap: '4px',
-    p: '10px 12px',
-  });
 </script>
 
 <div class={shell}>
@@ -75,10 +65,9 @@
       heading="Sync"
     />
     <div class={pageStack}>
+      <!-- Mounted before the fleet arrives, so its live containers are on the page when the message shows. -->
+      <Notice data-sync-engine-notice message={fleet ? mutation.message : null} tone="info" />
       {#if fleet}
-        {#if mutation.message}
-          <div class={operationPanel} role="status">{mutation.message}</div>
-        {/if}
         <MachineFleet
           {machines}
           now={data.renderedAt}

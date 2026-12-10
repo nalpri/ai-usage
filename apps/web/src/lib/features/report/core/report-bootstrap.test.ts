@@ -58,6 +58,7 @@ import {
 import { reportUnavailableCopy } from './report-errors';
 
 const liveOptions = () => ({
+  detail: null,
   pageUrl: new URL('http://report.invalid/'),
   rpc: createWebRpcClient({
     fetch: () => Promise.reject(new Error('The injected report client owns this test acquisition')),
@@ -263,7 +264,7 @@ describe('report bootstrap', () => {
       try {
         await prefetchReportRoute(
           runtime,
-          new URL('http://report.invalid/'),
+          { detail: null, pageUrl: new URL('http://report.invalid/') },
           { createClient: () => client, createSessionClient: () => sessionClientFixture({}) },
           true,
         );
@@ -335,7 +336,7 @@ describe('report bootstrap', () => {
     try {
       await prefetchReportRoute(
         runtime,
-        url,
+        { detail: null, pageUrl: url },
         { createClient: () => countedClient, createSessionClient: () => sessionClient },
         true,
       );
@@ -653,6 +654,7 @@ describe('report bootstrap', () => {
       const queryState = await acquireLiveReportQueryState(
         {
           ...liveOptions(),
+          detail: { kind: 'session', rowId: request.rowId },
           pageUrl: new URL(`http://report.invalid/sessions/${request.rowId}?tab=sessions&range=all`),
         },
         { createClient: () => successfulOverviewClient(), createSessionClient: () => sessionClient },
@@ -692,6 +694,7 @@ describe('report bootstrap', () => {
     const queryState = await acquireLiveReportQueryState(
       {
         ...liveOptions(),
+        detail: { kind: 'session', rowId: sessionRowIdentity(sourceRow) },
         pageUrl: new URL(`http://report.invalid/sessions/${sessionRowIdentity(sourceRow)}?tab=${tab}&range=all`),
       },
       {
@@ -752,6 +755,7 @@ describe('report bootstrap', () => {
       const queryState = await acquireLiveReportQueryState(
         {
           ...liveOptions(),
+          detail: { campaignKey: campaign.campaignKey, kind: 'campaign' },
           pageUrl: new URL(
             `http://report.invalid/campaigns/${encodeURIComponent(campaign.campaignKey)}?tab=${tab}&range=all&q=missing-campaign-background&origin=%5B%5D`,
           ),
@@ -796,7 +800,11 @@ describe('report bootstrap', () => {
     let bootstraps = 0;
     const rowId = sessionRowIdentity(sourceRow);
     const queryState = await acquireLiveReportQueryState(
-      { ...liveOptions(), pageUrl: new URL(`http://report.invalid/sessions/${rowId}?range=all`) },
+      {
+        ...liveOptions(),
+        detail: { kind: 'session', rowId },
+        pageUrl: new URL(`http://report.invalid/sessions/${rowId}?range=all`),
+      },
       {
         createClient: () => ({
           ...reportClient,

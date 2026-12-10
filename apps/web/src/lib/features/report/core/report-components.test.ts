@@ -18,8 +18,11 @@ import { ReportBootstrapUnavailableError, reportUnavailableCopy } from './report
 const CLASS_ATTRIBUTE_PATTERN = /class="([^"]*)"/g;
 const REPORT_FRESHNESS_PATTERN = /Data as of Jun 11, \d{2}:\d{2}/;
 const REFRESH_ERROR_PATTERN = /data-report-refresh-error/g;
+const EMPTY_UPDATE_ANNOUNCEMENT_PATTERN =
+  /<span aria-live="polite"[^>]*data-report-update-announcement=""[^>]*><\/span>/;
 
 const liveAcquisitionOptions = () => ({
+  detail: null,
   pageUrl: new URL('http://report.invalid/'),
   rpc: createWebRpcClient({
     fetch: () => Promise.reject(new Error('The injected report client owns this test acquisition')),
@@ -213,6 +216,8 @@ describe('report Svelte SSR components', () => {
     expect(body).not.toContain('data-report-freshness-state');
     expect(body.match(/data-report-freshness[\s=>]/g)).toHaveLength(1);
     expect(body).toContain('data-freshness-revision="compatible-last-revision"');
+    // The update announcement is mounted from the first render and says nothing until the revision moves.
+    expect(body.replaceAll(/<!--[^>]*-->/g, '')).toMatch(EMPTY_UPDATE_ANNOUNCEMENT_PATTERN);
   });
 
   it('renders filters, period, active summary, then the Overview in decision order', () => {

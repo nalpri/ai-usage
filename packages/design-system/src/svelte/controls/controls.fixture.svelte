@@ -1,4 +1,5 @@
 <script lang="ts">
+  import NoticeFixture from '../passive/notice.fixture.svelte';
   import Checkbox from './checkbox.svelte';
   import HarnessBadge from './harness-badge.svelte';
   import MetricTile from './metric-tile.svelte';
@@ -119,3 +120,5 @@
     />
   </div>
 </section>
+
+<NoticeFixture />

@@ -100,6 +100,13 @@ const unavailableServices = <Services>(): Services =>
     },
   ) as Services;
 
+/** A design-system Notice with its status and alert containers mounted and empty. */
+const emptyNoticePattern = (placement: 'floating' | 'inline'): RegExp =>
+  new RegExp(
+    `<div[^>]*data-notice="${placement}"[^>]*>\\s*<div[^>]*>\\s*<p aria-live="polite"[^>]*role="status"[^>]*></p>\\s*<p[^>]*role="alert"[^>]*></p>`,
+    'u',
+  );
+
 /** The opening tag of the deletion group, so attribute order in the render is not load-bearing. */
 const deletionGroupAttributes = (html: string): string => {
   const marker = 'data-skill-observations-group="deletion"';
@@ -243,6 +250,19 @@ describe('Svelte Skills workspace SSR', () => {
 
     expect(html).toContain('data-skills-page-actions');
     expect(html).toContain('data-skills-management-health-slot');
+  });
+
+  test('keeps both operation notices mounted, empty, before any operation reports', () => {
+    // A live region inserted together with its text is announced unreliably, so each notice's two
+    // live containers are already on the page before a refresh, an operation or a save writes into them.
+    const html = render(convergenceFixture, { props: { pathname: '/skills' } }).body;
+    const healthSlot = html.slice(html.indexOf('data-skills-management-health-slot'));
+    const afterConfiguration = html.slice(html.indexOf('data-skills-configuration'));
+
+    expect(healthSlot).toMatch(emptyNoticePattern('floating'));
+    expect(afterConfiguration.slice(afterConfiguration.indexOf('</details>'))).toMatch(
+      new RegExp(`^</details>\\s*${emptyNoticePattern('inline').source}`, 'u'),
+    );
   });
 
   test('reports the observation read state on the worktable itself', () => {

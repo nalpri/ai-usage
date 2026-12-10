@@ -46,7 +46,7 @@
   });
 </script>
 
-<svelte:head><title>{shellLocationFor(page.url).documentTitle}</title></svelte:head>
+<svelte:head><title>{shellLocationFor(page).documentTitle}</title></svelte:head>
 
 {#snippet editorSlot(
   _context: SkillsShellSlotContext,

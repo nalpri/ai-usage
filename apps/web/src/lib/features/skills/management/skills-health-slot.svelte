@@ -1,13 +1,11 @@
 <script lang="ts">
   import { css, cx } from '@ai-usage/design-system/css';
   import {
-    banner,
-    bannerError,
-    bannerOk,
     commandButton,
     ghostButton,
     meta,
     muted,
+    Notice,
     pendingButton,
     skillsReconcilePlanList,
     strongCell,
@@ -24,7 +22,7 @@
     type SkillsRefreshDecisionState,
     skillsSnapshotAcceptanceSignature,
   } from './model';
-  import { operationNotice, passiveOperationNotice, stack } from './styles';
+  import { stack } from './styles';
 
   /**
    * The worktable's operation host.
@@ -52,33 +50,29 @@
   let awaitingRefresh = $state<SkillsRefreshAcceptanceTarget>();
   let refreshDecisionOpen = $state(false);
   let mounted = $state(false);
-  let dismissTimer: ReturnType<typeof setTimeout> | undefined;
   let restoreFocusFrame: number | undefined;
-  const SUCCESS_MESSAGE_DURATION_MS = 5000;
   const pendingOperation = $derived(context.management.pendingOperation);
   const reconcilePlan = $derived(context.management.plan);
   const managementNotice = $derived(
     context.management.notice?.owner === 'health-page' ? context.management.notice : null,
   );
+  // A failure outranks the passive refresh confirmation, which outranks an operation's own result.
+  // Only the refresh confirmation hides by itself.
+  const PASSIVE_NOTICE_DURATION_MS = 5000;
+  const shownNotice = $derived.by<{ message: string; passive: boolean; tone: 'error' | 'success' } | null>(() => {
+    if (managementNotice?.tone === 'error') {
+      return { message: managementNotice.message, passive: false, tone: 'error' };
+    }
+    if (operationMessage) {
+      return { ...operationMessage, passive: true };
+    }
+    return managementNotice ? { message: managementNotice.message, passive: false, tone: 'success' } : null;
+  });
   const reconcileAvailable = $derived(canReconcileAll(context.snapshot));
   const applyBusyAttributes = $derived({
     'aria-busy': pendingOperation === 'reconcile-all' ? 'true' : 'false',
   } as const);
 
-  const clearDismissTimer = (): void => {
-    if (dismissTimer !== undefined) {
-      clearTimeout(dismissTimer);
-      dismissTimer = undefined;
-    }
-  };
-  const setSuccessMessage = (message: string): void => {
-    clearDismissTimer();
-    operationMessage = { message, tone: 'success' };
-    dismissTimer = setTimeout(() => {
-      dismissTimer = undefined;
-      operationMessage = null;
-    }, SUCCESS_MESSAGE_DURATION_MS);
-  };
   const scheduleRefreshFocus = (): void => {
     if (typeof window === 'undefined') {
       return;
@@ -96,7 +90,6 @@
       return;
     }
     operationMessage = null;
-    clearDismissTimer();
     await context.management.execute({
       kind: 'management',
       operation,
@@ -112,7 +105,6 @@
       return;
     }
     operationMessage = null;
-    clearDismissTimer();
     const result = await context.management.execute({
       kind: 'refresh',
       owner: 'health-page',
@@ -133,7 +125,6 @@
     mounted = true;
   });
   onDestroy(() => {
-    clearDismissTimer();
     if (restoreFocusFrame !== undefined) {
       window.cancelAnimationFrame(restoreFocusFrame);
     }
@@ -165,7 +156,7 @@
     const acceptance = resolveSkillsRefreshAcceptance(awaitingRefresh, context.snapshot, decisionState);
     if (acceptance === 'announce') {
       awaitingRefresh = undefined;
-      setSuccessMessage('Skills refreshed.');
+      operationMessage = { message: 'Skills refreshed.', tone: 'success' };
     } else if (acceptance === 'clear') {
       awaitingRefresh = undefined;
     }
@@ -243,15 +234,10 @@
       Reconcile needs a configured source repository with at least one enabled target.
     </p>
   {/if}
-  {#if managementNotice?.tone === 'error'}
-    <p class={cx(banner, bannerError, operationNotice)} role="alert">{managementNotice.message}</p>
-  {:else if operationMessage}
-    <p aria-live="polite" class={cx(banner, bannerOk, operationNotice, passiveOperationNotice)} role="status">
-      {operationMessage.message}
-    </p>
-  {:else if managementNotice}
-    <p aria-live="polite" class={cx(banner, bannerOk, operationNotice, passiveOperationNotice)} role="status">
-      {managementNotice.message}
-    </p>
-  {/if}
+  <Notice
+    autoHideMs={shownNotice?.passive ? PASSIVE_NOTICE_DURATION_MS : undefined}
+    message={shownNotice?.message ?? null}
+    placement="floating"
+    tone={shownNotice?.tone ?? 'success'}
+  />
 </div>

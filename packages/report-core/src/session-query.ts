@@ -1143,7 +1143,16 @@ export const OVERVIEW_FAST_PATH_KEYS = {
     'turns',
     'usageUnavailable',
   ],
-  checkedSource: ['harnessKey', 'machineId', 'machineLabel', 'rootSourceSessionId', 'sourceSessionId'],
+  // `parentSourceSessionId` tells a Codex fork whose usage its root owns from a session without token counters in the
+  // Overview's unmeasured counts (`codexForkUsageOwnedByRoot`, ADR 0118).
+  checkedSource: [
+    'harnessKey',
+    'machineId',
+    'machineLabel',
+    'parentSourceSessionId',
+    'rootSourceSessionId',
+    'sourceSessionId',
+  ],
   fullDecodeRow: [
     'campaignActualUnknownCount',
     'campaignClassifierCount',
@@ -1193,7 +1202,6 @@ export const OVERVIEW_FAST_PATH_KEYS = {
     'artifactPath',
     'delegatedSessions',
     'launchMode',
-    'parentSourceSessionId',
     'sourcePath',
     'vcs',
   ],
@@ -1230,6 +1238,7 @@ const isOverviewSource = (value: unknown): boolean =>
     sourceRule.harnessKey(value.harnessKey) &&
     sourceRule.machineId(value.machineId) &&
     sourceRule.machineLabel(value.machineLabel) &&
+    sourceRule.parentSourceSessionId(value.parentSourceSessionId) &&
     sourceRule.rootSourceSessionId(value.rootSourceSessionId) &&
     sourceRule.sourceSessionId(value.sourceSessionId));
 
