@@ -514,10 +514,9 @@ export const parseServedPresentationRow = (serialized: string): SessionPresentat
   decodeServedPresentationRow(JSON.parse(serialized));
 
 /**
- * One stored presentation row read by the advanced Overview, checked with the narrow guard
- * `isOverviewPresentationRow` instead of the full decode. Its other fields are taken as stored. A row the guard
- * refuses is decoded in full as `parseServedPresentationRow` decodes it, so it fails with that reader's `Error`
- * and reason.
+ * One stored presentation row read by the advanced Overview, through the fast path `isOverviewPresentationRow`: a
+ * row it accepts is taken as stored. A row it refuses is decoded in full as `parseServedPresentationRow` decodes it,
+ * so a refusal costs one full decode and the read fails with that reader's `Error` and reason.
  */
 export const parseServedOverviewPresentationRow = (serialized: string): SessionPresentationRow => {
   const row: unknown = JSON.parse(serialized);

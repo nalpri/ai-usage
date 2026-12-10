@@ -942,11 +942,10 @@ const runAdvancedOverview = (
   if (rowsWithSentinel.length > MAX_PORTABLE_USAGE_ROWS) {
     throw new Error(`Advanced Overview exceeds the ${MAX_PORTABLE_USAGE_ROWS}-row snapshot ceiling`);
   }
-  // The narrow guard, not the full decode: this read takes every row of the revision on each Overview load. The
-  // publisher checks each input row (`isSerializedUsageRow`) and builds the stored row from it, and a revision of
-  // another projection version is refused. The guard keeps the fields whose wrong value would silently change an
-  // Overview number; every other read decodes the row in full, and the rows the answer shows are checked in full
-  // by its answer parser (`executeServedRevisionQuery`).
+  // A fast path before the full decode: this read takes every row of the revision on each Overview load. A row
+  // holding only keys the fast path knows, whose read keys pass their rules and whose derived totals agree, is taken
+  // as stored; any other row is decoded in full, so it fails as every other read fails. The keys the fast path
+  // leaves unchecked are not read here or fail visibly in the answer parser (`OVERVIEW_FAST_PATH_KEYS`).
   return projectFocusedOverviewFromPresentationRows(
     rowsWithSentinel.map(({ row_json: rowJson }) => parseServedOverviewPresentationRow(rowJson)),
     support,

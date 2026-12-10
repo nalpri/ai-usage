@@ -284,20 +284,20 @@ describe('malformed stored values of a served revision', () => {
   const rowReads = [
     {
       kind: 'advanced Overview',
-      narrowGuard: true,
+      fastPath: true,
       read: (database: TestQueryDatabase) => executeFocusedReportQuery(database, 'overview', overviewRequest),
       target: 'three',
     },
     {
       kind: 'Overview',
-      narrowGuard: false,
+      fastPath: false,
       read: (database: TestQueryDatabase) =>
         executeFocusedReportQuery(database, 'overview', { ...overviewRequest, includeAdvanced: false }),
       target: 'three',
     },
     {
       kind: 'support',
-      narrowGuard: false,
+      fastPath: false,
       read: (database: TestQueryDatabase) => executeFocusedReportQuery(database, 'support', { revision: 'revision-a' }),
       target: 'one',
     },
@@ -316,7 +316,7 @@ describe('malformed stored values of a served revision', () => {
     },
     {
       kind: 'a row missing a presentation field',
-      outsideNarrowGuard: true,
+      uncheckedByFastPath: true,
       message: invalidPresentationRow('row_json.modelLabel must be a string'),
       serialized: JSON.stringify(withoutModelLabel(enrichSessionPresentationRow(rows[0]!))),
     },
@@ -324,8 +324,8 @@ describe('malformed stored values of a served revision', () => {
     { kind: 'text that is not JSON', message: null, serialized: '{invalid' },
   ] as const;
 
-  for (const { kind: readKind, narrowGuard, read, target } of rowReads) {
-    const refusedRows = malformedRows.filter((malformed) => !(narrowGuard && 'outsideNarrowGuard' in malformed));
+  for (const { kind: readKind, fastPath, read, target } of rowReads) {
+    const refusedRows = malformedRows.filter((malformed) => !(fastPath && 'uncheckedByFastPath' in malformed));
     test.each(refusedRows)(`fails the ${readKind} read on $kind in a stored presentation row`, async (malformed) => {
       const { database: sound } = await fixture();
       try {
@@ -344,13 +344,13 @@ describe('malformed stored values of a served revision', () => {
     });
   }
 
-  // The advanced Overview reads every row with the narrow guard, which does not check `modelLabel` (no Overview
+  // The advanced Overview reads every row through its fast path, which leaves `modelLabel` unchecked (no Overview
   // number reads it): the read answers. When the row is shown (`three` as itself is a top session), the answer
   // parser refuses the answer (its JSON-value check meets the row first).
-  test('leaves a presentation field outside the narrow guard to the answer parser of the advanced Overview', async () => {
-    const malformed = malformedRows.find((candidate) => 'outsideNarrowGuard' in candidate);
+  test('leaves a presentation field the fast path does not check to the answer parser of the advanced Overview', async () => {
+    const malformed = malformedRows.find((candidate) => 'uncheckedByFastPath' in candidate);
     if (!malformed) {
-      throw new Error('Missing the malformed row outside the narrow guard');
+      throw new Error('Missing the malformed row the fast path does not check');
     }
     const three = rows.find(({ name }) => name === 'three')!;
     const shown = JSON.stringify(withoutModelLabel(enrichSessionPresentationRow(three)));
