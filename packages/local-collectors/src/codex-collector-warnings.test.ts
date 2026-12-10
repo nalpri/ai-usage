@@ -31,10 +31,36 @@ const everyWarningResult = (): CodexUsageSessionsResult => {
     retiredSourceSessionIds: [],
     sessions: [],
     threadMetadataFailure: failure('openDatabase', '/fixture/.codex/state.sqlite'),
+    unrecognizedRecords: 2,
+    unrecognizedTypes: ['future_kind'],
     withheldSessions: { omitted: 0, unreadable: 0 },
     workObservations: [],
   };
 };
+
+/** A Codex read result that raises no warning. */
+const quietResult = (): CodexUsageSessionsResult => ({
+  archivedWalkFailure: null,
+  cachePersistence: 'unchanged',
+  listedFiles: 1,
+  malformedLines: 0,
+  metricWarningContext: { affectedSessions: 0 },
+  observationCompleteness: completeSkillObservationCollection(),
+  observations: [],
+  omittedFiles: 0,
+  oversizedLines: 0,
+  ownershipDeferredSessions: 0,
+  readFailures: [],
+  rejectedMetricRecords: 0,
+  rejectedSkillObservationRecords: 0,
+  retiredSourceSessionIds: [],
+  sessions: [],
+  threadMetadataFailure: null,
+  unrecognizedRecords: 0,
+  unrecognizedTypes: [],
+  withheldSessions: { omitted: 0, unreadable: 0 },
+  workObservations: [],
+});
 
 const collect = (result: CodexUsageSessionsResult) => {
   const storage = new TestMemoryStorage();
@@ -49,8 +75,9 @@ describe('Codex collector warnings', () => {
   test('state lost usage first, then validation, then skill evidence, then the session cache', async () => {
     const collected = await collect(everyWarningResult());
     // The engine publishes at most eight warnings per source (ADR 0095), so what the pass could not
-    // read or left out comes before what it read but rejected, then skill evidence, and a cache that
-    // could not be saved, which costs time and never usage, comes last.
+    // read or left out comes before what it read but rejected, then skill evidence, then a cache that
+    // could not be saved, which costs time and never usage, and last the records nothing collected
+    // depends on.
     expect(collected.warnings.map(({ operation }) => operation)).toEqual([
       'unreadableHistoryFile',
       'historyFileBudget',
@@ -63,6 +90,7 @@ describe('Codex collector warnings', () => {
       'skillObservationValidation',
       'skillObservationTruncated',
       'collectionCache.unwritable',
+      'unrecognizedRecordType',
     ]);
     expect(collected.warnings.every(({ harness }) => harness === 'codex')).toBe(true);
   });
@@ -83,6 +111,33 @@ describe('Codex collector warnings', () => {
       'metricValidation',
       'skillObservationTruncated',
       'collectionCache.unwritable',
+      'unrecognizedRecordType',
+    ]);
+  });
+
+  test('names the unrecognized record types it kept, and says type or layout', async () => {
+    const collected = await collect({ ...quietResult(), unrecognizedRecords: 2, unrecognizedTypes: ['future_kind'] });
+    expect(collected.warnings).toEqual([
+      {
+        harness: 'codex',
+        operation: 'unrecognizedRecordType',
+        message:
+          'Ignored 2 codex history record(s) of a type or layout this reader does not recognize (types: future_kind); nothing collected depends on them.',
+        rejectedRecords: 2,
+      },
+    ]);
+  });
+
+  test('leaves the type list out when only a line of another layout was counted', async () => {
+    const collected = await collect({ ...quietResult(), unrecognizedRecords: 1, unrecognizedTypes: [] });
+    expect(collected.warnings).toEqual([
+      {
+        harness: 'codex',
+        operation: 'unrecognizedRecordType',
+        message:
+          'Ignored 1 codex history record(s) of a type or layout this reader does not recognize; nothing collected depends on them.',
+        rejectedRecords: 1,
+      },
     ]);
   });
 });

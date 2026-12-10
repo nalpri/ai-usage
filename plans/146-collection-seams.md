@@ -1944,3 +1944,21 @@ reading". Placed there, the Cursor cache warning came before the Cursor export (
 warnings, so the per-source warning cap could drop a loss warning and keep the cache warning. `collectCursorRowsFromDb`
 now returns the cache persistence as its own field, outside its warnings and the reading, and `collectCursorResult`
 appends the cache warning last, after the metric-validation warning. Nothing stored changes.
+
+### 2026-12-10 — Codex cache version 31 (plan 159 packet D on this branch)
+
+Plan 159 packet D was carried on this branch (branch `plan-159-d-history-drift-counters`) so that its cache changes
+ride this branch's raises. The Codex session cache entry now also holds two counts of the session: the lines the prefix
+gate dropped that the reader could not place (`unrecognizedRecords`) and their type names (`unrecognizedTypes`). An
+entry written at version 30 cannot report them, so `CODEX_SESSION_CACHE_VERSION` is 31: the first start on this
+branch reads every Codex rollout once. The OpenCode entry carries the same two counts under version 20, the raise this
+branch already holds over main. No stored row changes. `docs/local-store-upgrade.md` ("Claude sub-agent sidecars",
+point 6 and the Rollback) says so.
+
+This supersedes, without editing them: in "Packet F, second half", the "**Cache version.** Kept at 30" paragraph and
+"no Codex rollout is re-read by this change" under "Census and first-start estimate" (true of that packet alone); in
+"Merge with main (2026-12-10)", the table's Codex row ("After the merge" 30) and "no Codex rollout beyond those that
+changed since the last pass" (the first start now reads every Codex rollout once) and "The Claude 28 and Codex 30
+sentences still hold" (Codex is 31); and the "Codex 30 on this branch" of "No cache version moved (Claude 28, Codex
+30 on this branch)" in "Follow-up: lost transcript lines named by cause" (Codex is 31 since this note). The packet
+F tests that write the version as a `30:` prefix now write `31:`, and the planted older version stays 29.

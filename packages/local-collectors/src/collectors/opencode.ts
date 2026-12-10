@@ -40,18 +40,22 @@ import { actualCost } from '@ai-usage/report-core/usage-row';
 import { Effect } from 'effect';
 import { type CollectedSession, sessionToUsageRow } from '../collected-session';
 import {
-  type CollectedDatabaseReading,
   type CollectionCache,
+  type CountedDatabaseReading,
   collectionCacheWarning,
   databaseFingerprint,
+  keepUnrecognizedTypeNames,
+  MAX_UNRECOGNIZED_DATABASE_TYPES,
   openCollectionCache,
-  reviveCollectedDatabaseReading,
+  reviveCountedDatabaseReading,
 } from '../collector-cache';
 import {
   metricValidationWarning,
+  parseNonNegativeSafeInteger,
   parseOptionalNonNegativeSafeInteger,
   skillObservationTruncationWarning,
   skillObservationValidationWarning,
+  unrecognizedHistoryRecordWarning,
 } from '../metric-validation';
 import { withPerfSpan } from '../perf';
 import type { CollectorRow } from '../rtk-enrichment';
@@ -81,6 +85,10 @@ interface SchemaRow {
 interface MalformedCountRow {
   n: unknown;
   session_id: unknown;
+}
+interface UnrecognizedTypeRow {
+  n: unknown;
+  type: unknown;
 }
 interface MessageRow extends OpenCodeMessageColumnRow {
   id: unknown;
@@ -150,7 +158,9 @@ export interface OpenCodeCollectionResult {
 // Bumped to 20 for the one collection cache entry contract (plan 146 packet F): an
 // entry is `{ fingerprint, reading }`, the reading holds the read's warnings, and the
 // database's fingerprint is read through the history storage; a version 19 file (the
-// GPT-6.2 Sol re-cost) has another layout.
+// GPT-6.2 Sol re-cost) has another layout. The same raise carries the reading's
+// `unrecognizedRecords` and `unrecognizedTypes` (plan 159 packet D): no released code
+// wrote a version 20 file without them.
 const OPENCODE_DB_CACHE_VERSION = 20;
 const OPENCODE_DB_CACHE_FILE = 'opencode-db-cache.json';
 // Observations are tens to hundreds; the bound guards a corrupt database, not
@@ -215,6 +225,32 @@ export const OPENCODE_V2_MESSAGE_SQL = `SELECT id, session_id, 'assistant' AS ro
 export const OPENCODE_V2_MALFORMED_ASSISTANT_SQL =
   "SELECT session_id, count(*) n FROM session_message WHERE type = 'assistant' AND NOT json_valid(data) GROUP BY session_id";
 
+/** Every legacy `message` role this collector knows: both are read (usage, turns). */
+const OPENCODE_KNOWN_LEGACY_ROLES: ReadonlySet<string> = new Set(['assistant', 'user']);
+
+/** Every `session_message` type this collector knows. */
+const OPENCODE_KNOWN_V2_TYPES: ReadonlySet<string> = new Set([
+  // Read: usage and turns.
+  'assistant',
+  'user',
+  // Not read, and without tokens or cost.
+  'idle',
+  'synthetic',
+  'system',
+  'model-switched',
+  'agent-switched',
+  // Not read: a row with a `tokens` object is a summarisation call whose usage is not collected.
+  'compaction',
+]);
+
+const sqlStringList = (values: ReadonlySet<string>): string => [...values].map((value) => `'${value}'`).join(', ');
+
+// One grouped count of the records whose type (legacy: role) is not in the known set, so a
+// format change shows up instead of passing silently (plan 159 design decision 4). An invalid
+// legacy payload is counted as a lost record above, not here.
+export const OPENCODE_LEGACY_UNRECOGNIZED_ROLE_SQL = `SELECT json_extract(data, '$.role') AS type, count(*) n FROM message WHERE json_valid(data) AND (json_extract(data, '$.role') IS NULL OR json_extract(data, '$.role') NOT IN (${sqlStringList(OPENCODE_KNOWN_LEGACY_ROLES)})) GROUP BY 1`;
+export const OPENCODE_V2_UNRECOGNIZED_TYPE_SQL = `SELECT type, count(*) n FROM session_message WHERE type IS NULL OR type NOT IN (${sqlStringList(OPENCODE_KNOWN_V2_TYPES)}) GROUP BY type`;
+
 interface OpenCodeTableSet {
   kind: OpenCodeSchemaKind;
   /** Per-session count of message rows the metric read excluded as invalid JSON. */
@@ -224,6 +260,8 @@ interface OpenCodeTableSet {
   skillPartSql: (limit: number) => string;
   toolCountSql: string;
   turnSql: string;
+  /** Count per type (legacy: role) of the message rows of a type this collector does not know. */
+  unrecognizedTypeSql: string;
 }
 
 const OPENCODE_V2_TABLES: OpenCodeTableSet = {
@@ -234,6 +272,7 @@ const OPENCODE_V2_TABLES: OpenCodeTableSet = {
   skillPartSql: openCodeV2SkillPartSql,
   toolCountSql: OPENCODE_V2_TOOL_COUNT_SQL,
   turnSql: OPENCODE_V2_TURN_SQL,
+  unrecognizedTypeSql: OPENCODE_V2_UNRECOGNIZED_TYPE_SQL,
 };
 
 const OPENCODE_LEGACY_TABLES: OpenCodeTableSet = {
@@ -244,6 +283,7 @@ const OPENCODE_LEGACY_TABLES: OpenCodeTableSet = {
   skillPartSql: openCodeLegacySkillPartSql,
   toolCountSql: OPENCODE_LEGACY_TOOL_COUNT_SQL,
   turnSql: OPENCODE_LEGACY_TURN_SQL,
+  unrecognizedTypeSql: OPENCODE_LEGACY_UNRECOGNIZED_ROLE_SQL,
 };
 
 const OPENCODE_TABLE_SETS: Record<OpenCodeSchemaKind, OpenCodeTableSet> = {
@@ -270,7 +310,33 @@ interface OpenCodeDatabaseFacts {
   skillPartsTruncated: boolean;
   toolCount: Map<string, number>;
   turnCount: Map<string, number>;
+  /** Message rows of a type (legacy: role) this collector does not know, over every schema read. */
+  unrecognizedRecords: number;
+  unrecognizedTypes: string[];
 }
+
+const unrecognizedTypeCharacters = /[^a-zA-Z0-9._-]/g;
+
+/** A type read from the database, reduced to the bounded name a warning may carry; null when nothing is left. */
+const unrecognizedTypeName = (value: unknown): string | null => {
+  if (typeof value !== 'string') {
+    return null;
+  }
+  const name = value.replace(unrecognizedTypeCharacters, '-').slice(0, 64);
+  return name.length > 0 ? name : null;
+};
+
+/** Adds one schema's grouped count of unknown message types to the facts; a count that does not parse is one record. */
+const countUnrecognizedRecords = (facts: OpenCodeDatabaseFacts, rows: readonly UnrecognizedTypeRow[]): void => {
+  for (const row of rows) {
+    const count = parseNonNegativeSafeInteger(row.n);
+    facts.unrecognizedRecords += count.ok ? count.value : 1;
+    const name = unrecognizedTypeName(row.type);
+    if (name !== null) {
+      keepUnrecognizedTypeNames(facts.unrecognizedTypes, [name], MAX_UNRECOGNIZED_DATABASE_TYPES);
+    }
+  }
+};
 
 const readOpenCodeDatabaseFacts = (
   db: LocalHistoryDatabase,
@@ -300,6 +366,8 @@ const readOpenCodeDatabaseFacts = (
       skillPartsTruncated: false,
       toolCount: new Map(),
       turnCount: new Map(),
+      unrecognizedRecords: 0,
+      unrecognizedTypes: [],
     };
     /** One rejected record; attributed to its session when the record names one. */
     const reject = (sessionId: unknown, records = 1): void => {
@@ -397,6 +465,14 @@ const readOpenCodeDatabaseFacts = (
         // A count that does not parse is itself one unreadable record.
         reject(row.session_id, malformed.ok ? malformed.value : 1);
       }
+      countUnrecognizedRecords(
+        facts,
+        yield* withPerfSpan(
+          span('unrecognizedTypes'),
+          db.all<UnrecognizedTypeRow>(tableSet.unrecognizedTypeSql),
+          (rows) => ({ db: source, rows: rows.length, schema: tableSet.kind }),
+        ),
+      );
 
       const turnRows = yield* withPerfSpan(span('turnCounts'), db.all<TurnRow>(tableSet.turnSql), (rows) => ({
         db: source,
@@ -466,7 +542,7 @@ const readOpenCodeDatabase = (
   dbPath: string,
   storage: LocalHistoryStorage,
   source: 'live' | 'stable',
-): Effect.Effect<CollectedDatabaseReading, LocalHistoryError, never> =>
+): Effect.Effect<CountedDatabaseReading, LocalHistoryError, never> =>
   withPerfSpan(
     'aiUsage.collect.opencode.db.read',
     Effect.gen(function* () {
@@ -626,7 +702,15 @@ const readOpenCodeDatabase = (
         }),
       );
 
-      return { ...skillObservations, rejectedMetricRecords, retiredSourceSessionIds, rows: sessions, warnings: [] };
+      return {
+        ...skillObservations,
+        rejectedMetricRecords,
+        retiredSourceSessionIds,
+        rows: sessions,
+        unrecognizedRecords: facts.unrecognizedRecords,
+        unrecognizedTypes: facts.unrecognizedTypes,
+        warnings: [],
+      };
     }),
     (result) => ({ db: source, observations: result.observations.length, rows: result.rows.length }),
   );
@@ -639,8 +723,8 @@ const collectFromDb = (
   dbPath: string,
   storage: LocalHistoryStorage,
   source: 'live' | 'stable',
-  cache: CollectionCache<CollectedDatabaseReading>,
-): Effect.Effect<CollectedDatabaseReading, LocalHistoryError, never> =>
+  cache: CollectionCache<CountedDatabaseReading>,
+): Effect.Effect<CountedDatabaseReading, LocalHistoryError, never> =>
   withPerfSpan(
     'aiUsage.collect.opencode.db',
     Effect.gen(function* () {
@@ -657,6 +741,8 @@ const collectFromDb = (
           retiredSourceSessionIds: [],
           rows: [],
           truncated: false,
+          unrecognizedRecords: 0,
+          unrecognizedTypes: [],
           warnings: [],
         };
       }
@@ -691,7 +777,7 @@ export const collectOpenCodeResult: Effect.Effect<OpenCodeCollectionResult, neve
       'aiUsage.collect.opencode.cache.read',
       openCollectionCache(storage, {
         fileName: OPENCODE_DB_CACHE_FILE,
-        revive: reviveCollectedDatabaseReading,
+        revive: reviveCountedDatabaseReading,
         version: OPENCODE_DB_CACHE_VERSION,
       }),
       (value) => ({ enabled: value.loaded !== null, entries: value.loaded ?? 0 }),
@@ -712,9 +798,13 @@ export const collectOpenCodeResult: Effect.Effect<OpenCodeCollectionResult, neve
     let rejectedObservations = 0;
     let databaseReadIncomplete = false;
     let observationsTruncated = false;
-    const appendRows = (target: CollectorRow[], result: CollectedDatabaseReading) => {
+    let unrecognizedRecords = 0;
+    const unrecognizedTypes: string[] = [];
+    const appendRows = (target: CollectorRow[], result: CountedDatabaseReading) => {
       warnings.push(...result.warnings);
       rejectedMetricRecords += result.rejectedMetricRecords;
+      unrecognizedRecords += result.unrecognizedRecords;
+      keepUnrecognizedTypeNames(unrecognizedTypes, result.unrecognizedTypes, MAX_UNRECOGNIZED_DATABASE_TYPES);
       rejectedObservations += result.rejected;
       observationsTruncated ||= result.truncated;
       for (const sessionId of result.retiredSourceSessionIds) {
@@ -801,6 +891,11 @@ export const collectOpenCodeResult: Effect.Effect<OpenCodeCollectionResult, neve
     const cacheWarning = collectionCacheWarning('opencode', persisted);
     if (cacheWarning) {
       warnings.push(cacheWarning);
+    }
+    // Last: nothing collected depends on these records (plan 159 design decision 2).
+    const unrecognizedWarning = unrecognizedHistoryRecordWarning('opencode', unrecognizedRecords, unrecognizedTypes);
+    if (unrecognizedWarning) {
+      warnings.push(unrecognizedWarning);
     }
     return {
       observationCompleteness: {

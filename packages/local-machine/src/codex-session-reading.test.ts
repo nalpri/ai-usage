@@ -206,6 +206,62 @@ describe('readCodexRollout', () => {
   });
 });
 
+describe('records the Codex reader drops without recognizing them', () => {
+  const unrecognized = (...lines: string[]) => {
+    const parser = createCodexSessionParser();
+    for (const line of lines) {
+      parser.visit(line);
+    }
+    const { session } = parser.finish();
+    return { records: session.unrecognizedRecords, types: session.unrecognizedTypes };
+  };
+  const at = '"timestamp":"2026-01-01T00:00:00.000Z"';
+
+  test('names a type outside the known set, with or without an ordinal, once per name', () => {
+    expect(
+      unrecognized(
+        `{${at},"type":"future_kind","payload":{}}`,
+        `{${at},"ordinal":12,"type":"future_kind","payload":{}}`,
+        `{${at},"ordinal":13,"type":"other.kind-2","payload":{}}`,
+      ),
+    ).toEqual({ records: 3, types: ['future_kind', 'other.kind-2'] });
+  });
+
+  test('counts a line of another layout or with an unreadable type name without naming it', () => {
+    expect(
+      unrecognized(
+        `{"type":"response_item",${at},"payload":{}}`,
+        `{${at},"ordinal":12345678901234567,"type":"response_item","payload":{}}`,
+        `{${at},"type":"future kind","payload":{}}`,
+        `{${at},"type":"${'k'.repeat(65)}","payload":{}}`,
+        'not json at all',
+      ),
+    ).toEqual({ records: 5, types: [] });
+  });
+
+  test('never counts a known type, nor a line the gate admits, whatever its layout', () => {
+    expect(
+      unrecognized(
+        `{${at},"ordinal":1,"type":"token_usage_record","payload":{}}`,
+        `{${at},"type":"inter_agent_communication_metadata","payload":{}}`,
+        `{${at},"type":"world_state","payload":{}}`,
+        `{${at},"type":"compacted","payload":{}}`,
+        `{${at},"type":"response_item","payload":{"type":"reasoning"}}`,
+        `{"payload":{"type":"token_count"},"type":"event_msg",${at}}`,
+        `{${at},"type":"future_kind","payload":{"type":"task_started","turn_id":"t"}}`,
+      ),
+    ).toEqual({ records: 0, types: [] });
+  });
+
+  test('keeps at most eight names and counts every record', () => {
+    const lines = Array.from({ length: 10 }, (_, index) => `{${at},"type":"kind_${index}","payload":{}}`);
+    expect(unrecognized(...lines)).toEqual({
+      records: 10,
+      types: Array.from({ length: 8 }, (_, index) => `kind_${index}`),
+    });
+  });
+});
+
 describe('the Codex state database', () => {
   const stateDb = '.codex/state_5.sqlite';
   const thread = {

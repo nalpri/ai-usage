@@ -20,6 +20,7 @@ import {
   isCodexExternalImport,
   listCodexRolloutFilesWith,
   codexSessionsDir as localCodexSessionsDir,
+  MAX_UNRECOGNIZED_CODEX_TYPES,
   mergeCodexThreadMetadata,
   pickCodexReadingsById,
   readCodexRollout,
@@ -47,7 +48,13 @@ import type { SessionOrigin } from '@ai-usage/report-core/types';
 import { actualCost, approximateApiCost } from '@ai-usage/report-core/usage-row';
 import { Context, Effect, Result } from 'effect';
 import type { CollectedSession } from './collected-session';
-import { type CollectionCachePersistence, homeOnDisk, reviveSkillObservationsResult } from './collector-cache';
+import {
+  type CollectionCachePersistence,
+  homeOnDisk,
+  keepUnrecognizedTypeNames,
+  parseUnrecognizedTypeNames,
+  reviveSkillObservationsResult,
+} from './collector-cache';
 import { parseNonNegativeSafeInteger } from './metric-validation';
 import { withPerfSpan } from './perf';
 import { preparePrivateSqliteFile } from './private-storage';
@@ -133,6 +140,9 @@ interface CodexSessionReadResult {
   sessions: CodexListedSession[];
   skippedLines: number;
   unreadableFiles: number;
+  /** Dropped lines the reader could not place, summed over the sessions, and their first type names. */
+  unrecognizedRecords: number;
+  unrecognizedTypes: string[];
 }
 
 /** A session with the listed rollout it was read from: the copy rule needs the file. */
@@ -236,7 +246,9 @@ interface SqliteDatabase {
 // imported from another harness are retired instead of emitted as empty rows.
 // 30: sessions carry `malformedLines` (admitted lines that did not parse or had no
 // timestamp), which a version 29 entry cannot report and which blocks retirement.
-const CODEX_SESSION_CACHE_VERSION = 30;
+// 31: sessions carry `unrecognizedRecords` and `unrecognizedTypes` (dropped lines the
+// reader cannot place, plan 159 packet D), which a version 30 entry cannot report.
+const CODEX_SESSION_CACHE_VERSION = 31;
 
 // The runtime's op-count yielding cannot split one long synchronous
 // decompress-and-parse, and a cold pass over thousands of rollouts chains many
@@ -373,7 +385,9 @@ const reviveCachedSession = (json: string): CodexSession | null => {
       value.oversizedLines,
       value.importedTasks,
       value.malformedLines,
+      value.unrecognizedRecords,
     ].map(parseNonNegativeSafeInteger);
+    const unrecognizedTypes = parseUnrecognizedTypeNames(value.unrecognizedTypes, MAX_UNRECOGNIZED_CODEX_TYPES);
     const start = reviveDate(value.start);
     const end = reviveDate(value.end);
     const activeDuration = value.activeDurationMs === null ? null : parseNonNegativeSafeInteger(value.activeDurationMs);
@@ -414,6 +428,7 @@ const reviveCachedSession = (json: string): CodexSession | null => {
       phases === null ||
       !skillObservations.valid ||
       skillObservationCompleteness === null ||
+      unrecognizedTypes === null ||
       (value.workObservation !== null && workObservation === null)
     ) {
       return null;
@@ -430,11 +445,15 @@ const reviveCachedSession = (json: string): CodexSession | null => {
       oversizedLines,
       importedTasks,
       malformedLines,
+      unrecognizedRecords,
     ] = counters;
     if (!(turns?.ok && tools?.ok && maxTotal?.ok && tin?.ok && tcr?.ok && tout?.ok && rejectedMetricRecords?.ok)) {
       return null;
     }
     if (!(rejectedSkillObservationRecords?.ok && oversizedLines?.ok && importedTasks?.ok && malformedLines?.ok)) {
+      return null;
+    }
+    if (!unrecognizedRecords?.ok) {
       return null;
     }
     return {
@@ -471,6 +490,8 @@ const reviveCachedSession = (json: string): CodexSession | null => {
       malformedLines: malformedLines.value,
       hasTokenUsage: value.hasTokenUsage,
       importedTasks: importedTasks.value,
+      unrecognizedRecords: unrecognizedRecords.value,
+      unrecognizedTypes,
       skillObservations: skillObservations.observations,
       skillObservationCompleteness,
       ...(vcs ? { vcs } : {}),
@@ -750,7 +771,15 @@ interface CodexSessionReadPass {
   skippedLines: number;
   unreadableFiles: number;
   readonly unreadablePaths: Set<string>;
+  unrecognizedRecords: number;
+  readonly unrecognizedTypes: string[];
 }
+
+/** The dropped lines a session's rollout could not place join the pass, cached or read. */
+const countUnrecognizedRecords = (pass: CodexSessionReadPass, session: CodexSession): void => {
+  pass.unrecognizedRecords += session.unrecognizedRecords;
+  keepUnrecognizedTypeNames(pass.unrecognizedTypes, session.unrecognizedTypes, MAX_UNRECOGNIZED_CODEX_TYPES);
+};
 
 const mergeObservationCompleteness = (
   observationCompleteness: SkillObservationCollectionCompleteness,
@@ -775,6 +804,7 @@ const takeCachedCodexRollout = (
   pass.rejectedSkillObservationRecords += cachedSession.rejectedSkillObservationRecords;
   pass.oversizedLines += cachedSession.oversizedLines;
   pass.malformedLines += cachedSession.malformedLines;
+  countUnrecognizedRecords(pass, cachedSession);
   mergeObservationCompleteness(pass.observationCompleteness, cachedSession.skillObservationCompleteness);
   // A new session: the cached one, shared with the cache entry or the resident index, stays unmerged.
   const session = mergeCodexThreadMetadata(
@@ -833,6 +863,7 @@ const takeParsedCodexRollout = (
   pass.bytes += reading.bytes;
   pass.oversizedLines += reading.oversizedLines;
   pass.malformedLines += reading.malformedLines;
+  countUnrecognizedRecords(pass, reading.session);
   pass.lines += reading.lines;
   pass.parseMs += reading.parseMs;
   pass.parsedLines += reading.parsedLines;
@@ -1143,6 +1174,8 @@ const readCodexSessions = (
         skippedLines: 0,
         unreadableFiles: 0,
         unreadablePaths: new Set<string>(),
+        unrecognizedRecords: 0,
+        unrecognizedTypes: [],
       };
       const { observationCompleteness } = pass;
       weakenForUnlistedRollouts(observationCompleteness, list);
@@ -1232,6 +1265,8 @@ const readCodexSessions = (
         sessions,
         skippedLines: pass.skippedLines,
         unreadableFiles: pass.unreadableFiles,
+        unrecognizedRecords: pass.unrecognizedRecords,
+        unrecognizedTypes: pass.unrecognizedTypes,
       };
     }),
     (result) => ({
@@ -1254,6 +1289,7 @@ const readCodexSessions = (
       sessions: result.sessions.length,
       skippedLines: result.skippedLines,
       unreadableFiles: result.unreadableFiles,
+      unrecognizedRecords: result.unrecognizedRecords,
     }),
   );
 
@@ -1326,6 +1362,14 @@ export interface CodexUsageSessionsResult {
    * only; the collector surfaces it as a `codex` warning.
    */
   threadMetadataFailure: LocalHistoryError | null;
+  /**
+   * Lines the prefix gate dropped whose type this reader does not know or whose layout it does
+   * not recognize, over every rollout read or served from the cache this pass. Nothing collected
+   * depends on them; the collector names them in one warning, emitted last.
+   */
+  unrecognizedRecords: number;
+  /** Their type names, at most `MAX_UNRECOGNIZED_CODEX_TYPES`, in order of first sight. */
+  unrecognizedTypes: readonly string[];
   /**
    * Sessions held back because a copy of them may sit in a rollout this pass did not read (named
    * by its file name): one left out past the file budget, or one that could not be read. The
@@ -1525,6 +1569,8 @@ export const readCodexUsageSessionsResultWith = (
         rejectedMetricRecords,
         rejectedSkillObservationRecords,
         sessions: readSessions,
+        unrecognizedRecords,
+        unrecognizedTypes,
       } = yield* readCodexSessions(metadata, incremental, budgets);
       const imports = separateCodexExternalImports(readSessions);
       const readings = imports.sessions;
@@ -1589,6 +1635,8 @@ export const readCodexUsageSessionsResultWith = (
         retiredSourceSessionIds: omittedFiles > 0 ? [] : imports.retiredSourceSessionIds,
         sessions: usageSessions,
         threadMetadataFailure,
+        unrecognizedRecords,
+        unrecognizedTypes,
         withheldSessions: withholding.counts(),
       };
     }),
@@ -1603,6 +1651,7 @@ export const readCodexUsageSessionsResultWith = (
       retiredSourceSessions: result.retiredSourceSessionIds.length,
       sessions: result.sessions.length,
       unreadableFiles: result.readFailures.length,
+      unrecognizedRecords: result.unrecognizedRecords,
     }),
   );
 

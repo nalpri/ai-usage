@@ -73,6 +73,7 @@ export {
   isCodexRolloutFileName,
   listCodexRolloutFilesWith,
   listCodexSessionFiles,
+  MAX_UNRECOGNIZED_CODEX_TYPES,
   readCodexRolloutWithFallback,
   resolveCodexRolloutFiles,
 } from './internal/codex-history';

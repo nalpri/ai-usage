@@ -28,6 +28,7 @@ import {
   unlistedHistoryDirectoryWarning,
   unreadableHistoryFileWarning,
   unreadableThreadMetadataWarning,
+  unrecognizedHistoryRecordWarning,
 } from '../metric-validation';
 
 export interface CodexCollectionResult {
@@ -109,7 +110,8 @@ export const collectCodexResultWith = (
       rows: result.sessions.map(sessionToUsageRow),
       // Loss first (plan 159, design decision 2), because the control plane keeps at most eight
       // warnings per source (ADR 0095): what the pass could not read or left out, then the lines it
-      // dropped (malformed, oversized), then usage validation, then skill evidence, then the session cache.
+      // dropped (malformed, oversized), then usage validation, then skill evidence, then the session
+      // cache, and last the records it could not place, on which nothing collected depends.
       warnings: [
         unreadableWarning,
         fileBudgetWarning,
@@ -123,6 +125,7 @@ export const collectCodexResultWith = (
         truncationWarning,
         // A session cache that could not be read or saved: it costs time, never usage.
         collectionCacheWarning('codex', result.cachePersistence),
+        unrecognizedHistoryRecordWarning('codex', result.unrecognizedRecords, result.unrecognizedTypes),
       ].filter((value) => value !== null),
     };
   });

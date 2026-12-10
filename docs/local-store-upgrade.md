@@ -686,17 +686,22 @@ no migration and no pre-migration snapshot. The first start does six things:
    its rows their API value. The Claude cache change rides the re-read
    version 28 already announces. A pass that reuses the cache now reports the
    same warnings as the pass that read the files (a Cursor pass served from its
-   cache used to drop them). No OpenCode or Cursor row changes.
-6. **The Codex cache is kept, not re-read** (packet F). Codex uses the same
-   cache rule as the other harnesses: a cached entry keeps everything a read
-   found, and the check that a rollout is unchanged goes through the same file
-   access as everything else. The key is still the rollout's path, size and
-   mtime, with the same values as before, and an entry holds the same parsed
-   session, so the Codex cache keeps version 30 and its entries: the first
-   start reads only the rollouts that changed since the last pass, as any
-   start does. A reading made while the rollout was being written is no longer
-   stored; as before, the next pass reads that rollout again. No Codex row
-   changes.
+   cache used to drop them). The OpenCode entry also carries the count of
+   messages of a type the reader does not recognize (plan 159 packet D), under
+   the same version 20. No OpenCode or Cursor row changes.
+6. **One re-read of every Codex rollout** (packet F, plan 159 packet D). Codex
+   uses the same cache rule as the other harnesses: a cached entry keeps
+   everything a read found, and the check that a rollout is unchanged goes
+   through the same file access as everything else. The key is still the
+   rollout's path, size and mtime, with the same values as before. An entry now
+   also holds how many lines of the rollout the reader dropped without
+   recognizing their type or layout, and their type names, so the Codex cache
+   version rises to 31 and the first start reads every Codex rollout once. A
+   reading made while the rollout was being written is no longer stored; as
+   before, the next pass reads that rollout again. No Codex row changes. Codex
+   and OpenCode now raise one warning, listed after their other warnings, when
+   their history holds records of a type or layout the reader does not
+   recognize; nothing collected depends on those records.
 
 Claude's tokens, cost, calls and rounds do not change; Codex totals change only
 on the rows of point 4 and their children; OpenCode and Cursor rows do not
@@ -709,9 +714,9 @@ older reading finds: those the sidecars completed flip back to partial, and
 those an unread sidecar made partial flip back to complete. An older binary
 emits the last Codex copy in session order again and rewrites the rows of
 point 4 back once; no usage is lost. It ignores the new OpenCode and Cursor
-cache files (versions 20 and 11) and reads those databases once more. It reads the Codex cache
-this change wrote as its own (same version, same entries) and re-reads no
-rollout for it. Back up the usage
+cache files (versions 20 and 11) and reads those databases once more. It
+ignores the Codex cache entries this change wrote (version 31) and re-reads
+every Codex rollout once. Back up the usage
 store first (see [Backup](#backup)). These changes were validated on
 disposable stores only.
 
