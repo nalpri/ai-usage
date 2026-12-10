@@ -1,7 +1,14 @@
 import { describe, expect, test } from 'bun:test';
+import { isRecord } from './datasets';
 import { localTimeRowFields } from './local-time-row.test-fixture';
 import { MAX_SESSION_QUERY_RESULT_BYTES } from './report-budgets';
 import type { SerializedRow } from './report-data';
+import {
+  hasValidSerializedUsageDerivedFields,
+  SERIALIZED_SOURCE_KEYS,
+  SERIALIZED_USAGE_FIELD_RULES,
+  SERIALIZED_USAGE_ROW_KEYS,
+} from './serialized-usage-validation';
 import { parseSessionDetailRequest } from './session-detail';
 import {
   buildSessionCampaignViews,
@@ -9,8 +16,10 @@ import {
   classifierRollupLabelForSessionRow,
   compareSessionPresentationRows,
   enrichSessionPresentationRow,
+  isOverviewPresentationRow,
   localTimeCellForTimestamp,
   MAX_SESSION_QUERY_PAGE_SIZE,
+  OVERVIEW_FAST_PATH_KEYS,
   parseSessionCampaignChildrenRequest,
   parseSessionCampaignChildrenResult,
   parseSessionCampaignChildrenServerResult,
@@ -22,11 +31,14 @@ import {
   parseSessionNeighborServerResult,
   parseSessionPageResult,
   parseSessionPageServerResult,
+  parseSessionPresentationRow,
   parseSessionQueryRequest,
   projectSessionCampaignChildren,
   projectSessionLookup,
   projectSessionNeighbors,
   projectSessionPage,
+  SESSION_PRESENTATION_FIELD_KEYS,
+  SESSION_PRESENTATION_ROW_KEYS,
   SessionQueryCursorError,
   type SessionQueryRequest,
   SessionQueryValidationError,
@@ -1029,6 +1041,43 @@ describe('session query contracts', () => {
     expect(second.items.map((item) => item.sessionLabel)).toEqual(['child-b']);
   });
 
+  test('reads only the present items of a page or children list with a hole, and keeps the hole', () => {
+    const withLeadingHole = <T>(entries: readonly T[]): T[] => {
+      const holed: T[] = [];
+      holed.length = entries.length + 1;
+      entries.forEach((entry, index) => {
+        holed[index + 1] = entry;
+      });
+      return holed;
+    };
+    const parent = sourcedRow('root');
+    const child = sourcedRow('child-a', {
+      source: {
+        harnessKey: 'codex',
+        machineId: 'machine-a',
+        machineLabel: 'Machine A',
+        parentSourceSessionId: 'root',
+        rootSourceSessionId: 'root',
+        sourceSessionId: 'child-a',
+      },
+    });
+    const query = defaultRequest({ pageSize: 3 });
+    const page = projectSessionPage([parent, sourcedRow('other')], query);
+    const holedPage = { ...page, items: withLeadingHole(page.items.slice(0, 1)) };
+    const parsedPage = parseSessionPageResult(holedPage, query);
+    expect(parsedPage.items).toHaveLength(2);
+    expect(Object.hasOwn(parsedPage.items, 0)).toBe(false);
+    expect(parsedPage.items[1]).toEqual(page.items[0] as never);
+
+    const request = parseSessionCampaignChildrenRequest({ campaignKey: 'machine-a:codex:root', query });
+    const children = projectSessionCampaignChildren([parent, child], request);
+    const holedChildren = { ...children, itemCount: 2, items: withLeadingHole(children.items), sessionCount: 2 };
+    const parsedChildren = parseSessionCampaignChildrenResult(holedChildren, request);
+    expect(parsedChildren.items).toHaveLength(2);
+    expect(Object.hasOwn(parsedChildren.items, 0)).toBe(false);
+    expect(parsedChildren.items[1]).toBe(children.items[0] as never);
+  });
+
   test('queries neighbors over the full filtered sequence instead of a loaded page', () => {
     const rows = ['alpha', 'beta', 'charlie', 'delta'].map((label) => sourcedRow(label));
     const presentationRows = rows.map(enrichSessionPresentationRow);
@@ -1503,5 +1552,203 @@ describe('session query contracts', () => {
     };
 
     expect(() => parseSessionPageResult(oversizedResult, request)).toThrow('byte limit');
+  });
+});
+
+describe('the advanced Overview fast path', () => {
+  const { checkedRow, checkedSource, fullDecodeRow, uncheckedRow, uncheckedSource } = OVERVIEW_FAST_PATH_KEYS;
+  // With model segments when `segmented`: their totals pin the token counts and the cost state of the row.
+  const sound = (segmented = false): Record<string, unknown> => ({
+    ...enrichSessionPresentationRow(
+      sourcedRow('fast-path', {
+        ambiguous: false,
+        costQuota: 0.5,
+        ...(segmented
+          ? {
+              modelSegments: [
+                { costApprox: 1, costKnown: true, model: baseRow.model, tokCr: 3, tokCw: 2, tokIn: 10, tokOut: 5 },
+              ],
+            }
+          : {}),
+        origin: 'human',
+        partial: false,
+        rtkCommandCount: 1,
+        rtkInputTokens: 4,
+        rtkOutputTokens: 2,
+        rtkSavedTokens: 2,
+        usageUnavailable: false,
+      }),
+    ),
+  });
+  const decodes = (value: Record<string, unknown>): boolean => {
+    try {
+      parseSessionPresentationRow(value, 'row');
+      return true;
+    } catch (error) {
+      if (!(error instanceof SessionQueryValidationError)) {
+        throw error;
+      }
+      return false;
+    }
+  };
+  const derivedTotalsAgree = (value: Record<string, unknown>): boolean => {
+    try {
+      return hasValidSerializedUsageDerivedFields(value);
+    } catch {
+      return false;
+    }
+  };
+  // Wrong kinds, and values the derived-totals check reads as the sound value (`Number`, `String`).
+  const candidatesFor = (value: unknown): readonly unknown[] => [
+    42,
+    -1,
+    1.5,
+    'text',
+    '',
+    null,
+    true,
+    false,
+    {},
+    [],
+    undefined,
+    { toString: 1 },
+    String(value),
+    [value],
+    { toString: () => String(value), valueOf: () => value },
+    // A list of records with every number written as text.
+    ...(Array.isArray(value)
+      ? [
+          value.map((entry: unknown) =>
+            isRecord(entry)
+              ? Object.fromEntries(
+                  Object.entries(entry).map(([key, inner]) => [key, typeof inner === 'number' ? String(inner) : inner]),
+                )
+              : entry,
+          ),
+        ]
+      : []),
+  ];
+
+  test('classifies every key of the presentation-row schema and of its source exactly once', () => {
+    const rowKeys: readonly string[] = [...checkedRow, ...uncheckedRow, ...fullDecodeRow];
+    const sourceKeys: readonly string[] = [...checkedSource, ...uncheckedSource];
+    expect([...rowKeys].sort()).toEqual([...SESSION_PRESENTATION_ROW_KEYS].sort());
+    expect([...sourceKeys].sort()).toEqual([...SERIALIZED_SOURCE_KEYS].sort());
+  });
+
+  test('accepts a sound row', () => {
+    expect(decodes(sound())).toBe(true);
+    expect(isOverviewPresentationRow(sound())).toBe(true);
+  });
+
+  // A candidate the full decode refuses while the derived totals still agree can only be refused by the key's own
+  // rule, so the fast path must refuse it. A key with no such candidate is pinned by the derived-totals check.
+  // One token count at `Number.MAX_SAFE_INTEGER`, its totals recomputed in floating point: the derived totals still
+  // agree, and only the rules of the totals past 2^53 refuse the row.
+  const unsafeCountRows = (base: Record<string, unknown>): readonly Record<string, unknown>[] =>
+    (['tokCr', 'tokCw', 'tokIn', 'tokOut'] as const).map((count) => {
+      const unsafe = { ...base, [count]: Number.MAX_SAFE_INTEGER };
+      const fresh = Number(unsafe.tokIn) + Number(unsafe.tokOut) + Number(unsafe.tokCw);
+      // In the order the derived-totals check adds them.
+      const total = Number(unsafe.tokIn) + Number(unsafe.tokOut) + Number(unsafe.tokCr) + Number(unsafe.tokCw);
+      return { ...unsafe, freshTokens: fresh, tokenTotal: total };
+    });
+  const usageRules: Readonly<Record<string, (value: unknown) => boolean>> = SERIALIZED_USAGE_FIELD_RULES;
+  /** The checked keys whose shared rule refuses the row's value. */
+  const refusingRules = (candidate: Record<string, unknown>): readonly string[] =>
+    checkedRow.filter((key) => usageRules[key] !== undefined && !usageRules[key](candidate[key]));
+
+  test('applies the rule of every checked key, unless the derived-totals check pins the key', () => {
+    const unapplied: string[] = [];
+    const pinned: string[] = [];
+    for (const key of checkedRow) {
+      let isolated = false;
+      for (const base of [sound(), sound(true)]) {
+        const corruptedRows = [
+          ...candidatesFor(base[key]).map((candidate) => ({ ...base, [key]: candidate })),
+          // A row past 2^53 is a candidate of the one checked key whose rule alone refuses it.
+          ...unsafeCountRows(base).filter((unsafe) => refusingRules(unsafe).join() === key),
+        ];
+        for (const corrupted of corruptedRows) {
+          if (decodes(corrupted) || !derivedTotalsAgree(corrupted)) {
+            continue;
+          }
+          isolated = true;
+          if (isOverviewPresentationRow(corrupted)) {
+            unapplied.push(`${key}: ${String(JSON.stringify(corrupted[key]))}`);
+          }
+        }
+      }
+      if (!isolated) {
+        pinned.push(key);
+      }
+    }
+    expect(unapplied).toEqual([]);
+    expect(pinned).toEqual(['freshTokens', 'model', 'models']);
+  });
+
+  test('refuses a token count whose totals pass 2^53 although the derived totals agree', () => {
+    const accepted = unsafeCountRows(sound()).flatMap((unsafe) => {
+      expect(derivedTotalsAgree(unsafe)).toBe(true);
+      expect(decodes(unsafe)).toBe(false);
+      return isOverviewPresentationRow(unsafe) ? [refusingRules(unsafe).join()] : [];
+    });
+    expect(accepted).toEqual([]);
+  });
+
+  test('names in its key constant exactly the usage keys and the presentation schema fields', () => {
+    expect([...SESSION_PRESENTATION_ROW_KEYS].sort()).toEqual(
+      [...new Set([...SERIALIZED_USAGE_ROW_KEYS, ...SESSION_PRESENTATION_FIELD_KEYS])].sort(),
+    );
+  });
+
+  test('applies the rule of every checked source key', () => {
+    const unapplied: string[] = [];
+    for (const key of checkedSource) {
+      const base = sound();
+      const source = base.source as Record<string, unknown>;
+      const refused = candidatesFor(source[key]).filter(
+        (candidate) => !decodes({ ...base, source: { ...source, [key]: candidate } }),
+      );
+      expect(refused.length).toBeGreaterThan(0);
+      for (const candidate of refused) {
+        if (isOverviewPresentationRow({ ...base, source: { ...source, [key]: candidate } })) {
+          unapplied.push(`source.${key}: ${String(JSON.stringify(candidate))}`);
+        }
+      }
+    }
+    expect(unapplied).toEqual([]);
+  });
+
+  test('leaves a row with a key outside its lists to the full decode, even with a valid value', () => {
+    const base = sound();
+    const accepted = [...fullDecodeRow, 'unexpected'].filter((key) =>
+      isOverviewPresentationRow({ ...base, [key]: key === 'campaignKey' ? 'campaign:fast-path' : 1 }),
+    );
+    expect(accepted).toEqual([]);
+    expect(isOverviewPresentationRow({ ...base, source: { ...(base.source as object), unexpected: 'x' } })).toBe(false);
+  });
+
+  test('runs the derived-totals check on every row it accepts', () => {
+    expect(isOverviewPresentationRow({ ...sound(), freshTokens: 999 })).toBe(false);
+    expect(isOverviewPresentationRow({ ...sound(), sessionLabel: 'INJECTED' })).toBe(false);
+  });
+
+  test('never throws: a value it cannot read is left to the full decode', () => {
+    const base = sound();
+    const hostile = { toString: 1 };
+    for (const key of ['name', 'tokIn', 'linesAdded', 'costApprox']) {
+      expect(isOverviewPresentationRow({ ...base, [key]: hostile })).toBe(false);
+    }
+    const throwing = Object.defineProperty(sound(), 'tokIn', {
+      enumerable: true,
+      get: () => {
+        throw new Error('unreadable');
+      },
+    });
+    expect(isOverviewPresentationRow(throwing)).toBe(false);
+    const revoked = Proxy.revocable({}, {});
+    revoked.revoke();
+    expect(isOverviewPresentationRow(revoked.proxy)).toBe(false);
   });
 });

@@ -1166,12 +1166,34 @@ const holdCommands = async (
   });
   return { release, sent };
 };
-/** Reloads My work until `ready` is visible: another test may hold the seed it needs for a moment. */
-const openUntil = async (page: Page, ready: () => Promise<void>): Promise<void> => {
+/**
+ * Each disclosure step of one `openUntil` attempt (find, open, wait for the control); well below its
+ * budget, so a missing seed fails only that attempt. The page load before them keeps `open`'s own
+ * waits (no navigation limit, up to 15 s for hydration).
+ */
+const OPEN_UNTIL_STEP_MS = 2000;
+/**
+ * Ends before the 30 s test timeout: `toPass` stops the wait here even inside a slow page load. An
+ * exhausted wait reports the assertion of the last attempt that finished, followed by the timeout
+ * line; the generic `toPass` timeout appears alone only when no attempt finished at all. So a
+ * disclosure assertion at this deadline can also mean the last reload was still loading.
+ */
+const OPEN_UNTIL_BUDGET_MS = 20_000;
+/**
+ * Reloads My work until `disclosure` is on the page, opens it, and `ready` is enabled: another test
+ * may hold the seed it needs for a moment. The helper bounds each disclosure step itself, so no
+ * caller can leave an unbounded wait on a missing seed and turn the reload into a single test timeout.
+ */
+const openUntil = async (page: Page, disclosure: Locator, ready: Locator): Promise<void> => {
+  const summary = disclosure.locator('summary');
   await expect(async () => {
     await open(page);
-    await ready();
-  }).toPass({ timeout: 30_000 });
+    await expect(summary, 'My work shows the disclosure this row needs').toBeVisible({ timeout: OPEN_UNTIL_STEP_MS });
+    await summary.click({ timeout: OPEN_UNTIL_STEP_MS });
+    await expect(ready, 'the disclosure offers the enabled control this row needs').toBeEnabled({
+      timeout: OPEN_UNTIL_STEP_MS,
+    });
+  }).toPass({ timeout: OPEN_UNTIL_BUDGET_MS });
 };
 
 test('an action on a task keeps the pane busy until its command and the task read it triggers have landed', async ({
@@ -1227,12 +1249,7 @@ test('an action on a task keeps the pane busy until its command and the task rea
 test('a combine suggestion keeps its buttons disabled until its one command has answered', async ({ page }) => {
   const block = page.locator('details.wt-combine');
   const suggestion = block.locator('.wt-intake-item', { hasText: 'SHOP-3100' });
-  await openUntil(page, async () => {
-    await block.locator('summary').click();
-    await expect(suggestion.getByRole('button', { name: 'Combine 2 tasks', exact: true })).toBeEnabled({
-      timeout: 1000,
-    });
-  });
+  await openUntil(page, block, suggestion.getByRole('button', { name: 'Combine 2 tasks', exact: true }));
   const commands = await holdCommands(page, (input) => ({
     applied: true,
     followRevision: 2,
@@ -1256,10 +1273,7 @@ test('a combine suggestion keeps its buttons disabled until its one command has 
 test('the Jira intake keeps every choice disabled until the one it sent has answered', async ({ page }) => {
   const intake = page.locator('details.wt-jira-intake');
   const review = intake.locator('.wt-intake-item', { hasText: 'SHOP-3002' });
-  await openUntil(page, async () => {
-    await intake.locator('summary').click();
-    await expect(review.getByRole('button', { name: 'Dismiss', exact: true })).toBeEnabled({ timeout: 1000 });
-  });
+  await openUntil(page, intake, review.getByRole('button', { name: 'Dismiss', exact: true }));
   const commands = await holdCommands(page, () => ({ applied: true, followRevision: 1, ok: true, threadId: null }));
   await review.getByRole('button', { name: 'Dismiss', exact: true }).click();
   await expect.poll(() => commands.sent.length).toBe(1);
@@ -1522,10 +1536,7 @@ test('a second combine click in the same task as the first says combinations are
   const block = page.locator('details.wt-combine');
   const suggestion = block.locator('.wt-intake-item', { hasText: 'SHOP-3100' });
   const combineButton = suggestion.getByRole('button', { name: 'Combine 2 tasks', exact: true });
-  await openUntil(page, async () => {
-    await block.locator('summary').click();
-    await expect(combineButton).toBeEnabled({ timeout: 1000 });
-  });
+  await openUntil(page, block, combineButton);
   const commands = await holdCommands(page, (input) => ({
     applied: true,
     followRevision: 2,
@@ -1549,10 +1560,7 @@ test('a second Jira choice in the same task as the first says a choice is still 
   const BUSY = 'A choice is still being recorded.';
   const intake = page.locator('details.wt-jira-intake');
   const review = intake.locator('.wt-intake-item', { hasText: 'SHOP-3002' });
-  await openUntil(page, async () => {
-    await intake.locator('summary').click();
-    await expect(review.getByRole('button', { name: 'Dismiss', exact: true })).toBeEnabled({ timeout: 1000 });
-  });
+  await openUntil(page, intake, review.getByRole('button', { name: 'Dismiss', exact: true }));
   const commands = await holdCommands(page, () => ({ applied: true, followRevision: 1, ok: true, threadId: null }));
   await clickInOneTask(
     review.getByRole('button', { name: 'Dismiss', exact: true }),
@@ -1577,10 +1585,7 @@ test('a second Undo of a dismissed Jira ticket says a choice is still being reco
   const answer = () => ({ applied: true, followRevision: 1, ok: true, threadId: null });
   const intake = page.locator('details.wt-jira-intake');
   const review = intake.locator('.wt-intake-item', { hasText: 'SHOP-3002' });
-  await openUntil(page, async () => {
-    await intake.locator('summary').click();
-    await expect(review.getByRole('button', { name: 'Dismiss', exact: true })).toBeEnabled({ timeout: 1000 });
-  });
+  await openUntil(page, intake, review.getByRole('button', { name: 'Dismiss', exact: true }));
   const dismissing = await holdCommands(page, answer);
   dismissing.release();
   await review.getByRole('button', { name: 'Dismiss', exact: true }).click();

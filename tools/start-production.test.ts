@@ -499,6 +499,18 @@ describe('production environment', () => {
       }),
     ).toThrow('absolute');
   });
+
+  test('passes AI_USAGE_LOG_DIR through unchanged, so the engine and web readers give the one refusal', () => {
+    // The supervisor does not judge the log directory: a relative value reaches the engine, which
+    // refuses to start with `startupReason=log-dir-invalid`, as it does outside `bun run start`.
+    for (const value of ['/var/log/ai-usage-fixture', 'relative-logs']) {
+      const environment = createProductionEnvironment('/srv/ai-usage', {
+        AI_USAGE_LOG_DIR: value,
+        HOME: os.homedir(),
+      });
+      expect(environment.AI_USAGE_LOG_DIR).toBe(value);
+    }
+  });
 });
 
 describe('root start script', () => {

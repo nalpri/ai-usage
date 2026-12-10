@@ -26,7 +26,7 @@ import { ReportBootstrapUnavailableError } from '../../features/report/core/repo
 import type { ReportClient } from '../../rpc/report-client';
 import { finiteSwrKey, immutableRevisionKey } from '../keys';
 import { webQueryPolicies } from '../policies';
-import { currentReportAliasKeys } from '../publication';
+import { currentReportAliasKeys, reportActivityRangeKey } from '../publication';
 
 const reportExactFamily = 'report';
 
@@ -188,8 +188,14 @@ export const saveProjectGroupsMutationOptions = (
   mutationOptions({
     mutationFn: async (input: SaveProjectGroupsInput) => await client.saveProjectGroups(input),
     mutationKey: ['web', 'mutation', 'project-groups'],
+    // Every current alias except the activity range: groups relabel projects but never change sessions
+    // per day, and the publication that follows the save invalidates the range on its own.
     onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ['web', 'current-alias'] });
+      const activityRangeFamily = reportActivityRangeKey()[2];
+      await queryClient.invalidateQueries({
+        predicate: ({ queryKey }) =>
+          queryKey[0] === 'web' && queryKey[1] === 'current-alias' && queryKey[2] !== activityRangeFamily,
+      });
     },
     retry: false,
   });

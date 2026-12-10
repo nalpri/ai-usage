@@ -6,7 +6,9 @@ import {
 } from '@ai-usage/report-core/canonical-instant';
 import type { CheckoutStatusObservation, PullRequestObservation } from '@ai-usage/report-core/work-attention';
 import { branchLinkKey, sessionLinkKey, type WorkThreadLink } from '@ai-usage/report-core/work-thread';
+import { readWorkThread } from '@ai-usage/report-core/work-thread-situation';
 import type {
+  WorkThreadAssembledRow,
   WorkThreadLocalMarker,
   WorkThreadPullRequestMarker,
   WorkThreadRow,
@@ -146,6 +148,8 @@ const branchLink = (threadId: string, ref: string, detachedAt: CanonicalInstant 
   threadId,
 });
 
+/** A row as production serves it, read against this page's sources (none) and time. */
+const served = (row: WorkThreadAssembledRow): WorkThreadRow => ({ ...row, reading: readWorkThread(row, [], NOW) });
 const task = (
   threadId: string,
   input: {
@@ -155,46 +159,47 @@ const task = (
     readonly project?: string | null;
     readonly pullRequests?: readonly WorkThreadPullRequestMarker[];
   } = {},
-): WorkThreadRow => ({
-  afterDone: null,
-  combinedThreads: [],
-  delegatedSessionCount: 0,
-  firstActivityAt: daysAgo(50),
-  lastActivityAt: daysAgo(1),
-  links: input.links ?? [],
-  markers: { jiraIssues: [], local: input.local ?? [], pullRequests: input.pullRequests ?? [] },
-  marks: [],
-  nativeRequestCoverage: 'complete',
-  nativeRequests: [],
-  runningSessions: 0,
-  sessionCount: 0,
-  thread: {
-    createdAt: daysAgo(50),
-    doneAt: input.done ? daysAgo(2) : null,
-    doneReason: null,
-    followRevision: 1,
-    followState: input.done ? 'done' : 'following',
-    intent: null,
-    machineId: MACHINE,
-    note: null,
-    objective: null,
-    origin: 'user',
-    originKey: null,
-    projectLabel: input.project === undefined ? REPOSITORY : input.project,
-    threadId,
-    title: `Task ${threadId}`,
-    updatedAt: daysAgo(1),
-    waitingFor: null,
-    waitingOn: null,
-  },
-  volume: {
-    apiValue: { knownCost: 0, state: 'zero', unpricedFreshTokens: 0 },
-    coverage: 'complete',
-    measuredSessions: 0,
-    rootOwnedSessions: 0,
-    unmeasuredSessions: 0,
-  },
-});
+): WorkThreadRow =>
+  served({
+    afterDone: null,
+    combinedThreads: [],
+    delegatedSessionCount: 0,
+    firstActivityAt: daysAgo(50),
+    lastActivityAt: daysAgo(1),
+    links: input.links ?? [],
+    markers: { jiraIssues: [], local: input.local ?? [], pullRequests: input.pullRequests ?? [] },
+    marks: [],
+    nativeRequestCoverage: 'complete',
+    nativeRequests: [],
+    runningSessions: 0,
+    sessionCount: 0,
+    thread: {
+      createdAt: daysAgo(50),
+      doneAt: input.done ? daysAgo(2) : null,
+      doneReason: null,
+      followRevision: 1,
+      followState: input.done ? 'done' : 'following',
+      intent: null,
+      machineId: MACHINE,
+      note: null,
+      objective: null,
+      origin: 'user',
+      originKey: null,
+      projectLabel: input.project === undefined ? REPOSITORY : input.project,
+      threadId,
+      title: `Task ${threadId}`,
+      updatedAt: daysAgo(1),
+      waitingFor: null,
+      waitingOn: null,
+    },
+    volume: {
+      apiValue: { knownCost: 0, state: 'zero', unpricedFreshTokens: 0 },
+      coverage: 'complete',
+      measuredSessions: 0,
+      rootOwnedSessions: 0,
+      unmeasuredSessions: 0,
+    },
+  });
 
 const checkoutAt = (rows: readonly WorkThreadRow[], path: string): DiskCheckout => {
   const checkout = diskCheckoutsOf(rows).checkouts.find((candidate) => candidate.path === path);

@@ -5,13 +5,24 @@ import { chmodSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { DelegationQualification } from '@ai-usage/report-core/delegation-contracts';
+import type { FocusedReportSupport } from '@ai-usage/report-core/focused-report-query';
+import type { SerializedRow } from '@ai-usage/report-core/report-data';
 import { actualCost, normalizeUsageRow } from '@ai-usage/report-core/usage-row';
 import { REVIEW_ATTEMPT_BOUNDS } from '@ai-usage/report-core/work-attempts';
+import { WORK_THREAD_BOUNDS } from '@ai-usage/report-core/work-thread';
 import {
+  queryCurrentServedReportRevision,
+  queryCurrentServedReportRevisionBootstrap,
   queryLatestCheckoutStatusObservations,
   queryLatestJiraIssueObservations,
   queryLatestPullRequestObservations,
+  queryServedReportRevisionSupport,
+  queryServedRevisionData,
   querySkillObservations,
+  queryWorkThreadById,
+  queryWorkThreadEvents,
+  queryWorkThreadLinks,
+  queryWorkThreadsPage,
 } from '@ai-usage/usage-store/reader';
 import {
   importCheckoutStatusObservations,
@@ -20,12 +31,14 @@ import {
   importLocalRows,
   importPullRequestObservations,
   type NewDelegationJob,
+  publishServedReportRevision,
   queryClaudeDesktopSessions,
   queryClaudeDesktopTurnDeclarations,
   recordDelegationEvaluation,
   requestDelegationJob,
   requestReviewAttempt,
   transitionDelegationJob,
+  updateUsageMachineLabel,
   usageStorePath,
 } from '@ai-usage/usage-store/testing';
 import {
@@ -37,6 +50,7 @@ import {
 } from '@ai-usage/usage-store/writer';
 import { Effect } from 'effect';
 import { compareStoredGuards, countSkillObservations, writeParsedJson } from './compare-stored-guards';
+import { countWorkThreads } from './compare-stored-guards-work-threads';
 
 const machine = { id: 'synthetic-machine', label: 'Synthetic machine' };
 const homes: string[] = [];
@@ -1157,5 +1171,495 @@ describe('compare-stored-guards: work facts', () => {
       tablePresent: false,
       unreadable: 0,
     });
+  });
+});
+
+const servedRow = (sourceSessionId: string, rootSourceSessionId: string, minute: number): SerializedRow => ({
+  activeDate: `2026-10-20T08:${String(minute).padStart(2, '0')}:00.000Z`,
+  calls: 1,
+  costActual: 0.1,
+  costApprox: 0.1,
+  costKnown: true,
+  costQuota: 0,
+  date: `2026-10-20T08:${String(minute).padStart(2, '0')}:00.000Z`,
+  durationMs: 1000,
+  endDate: `2026-10-20T08:${String(minute).padStart(2, '0')}:00.000Z`,
+  freshTokens: 30,
+  harness: 'Claude Code',
+  lineDelta: 0,
+  linesAdded: 0,
+  linesDeleted: 0,
+  model: 'synthetic-model',
+  name: `Served ${sourceSessionId}`,
+  project: 'synthetic-project',
+  provider: 'Anthropic',
+  sessionLabel: `Served ${sourceSessionId}`,
+  source: {
+    harnessKey: 'claude',
+    machineId: machine.id,
+    machineLabel: machine.label,
+    rootSourceSessionId,
+    sourceSessionId,
+  },
+  tokCr: 0,
+  tokCw: 0,
+  tokIn: 10,
+  tokOut: 20,
+  tokenTotal: 30,
+  tools: 0,
+  turns: 1,
+});
+
+const servedSupport: FocusedReportSupport = {
+  analytics: {
+    averageDurationMs: null,
+    byHarness: [],
+    byModel: [],
+    byProvider: [],
+    costPer100Lines: null,
+    durationMs: 0,
+    durationRows: 0,
+    lineCount: 0,
+    linesA: 0,
+    linesD: 0,
+    meanCost: 0,
+    medianCost: 0,
+    pricedCount: 0,
+    recentSessions: 0,
+    sessionCount: 3,
+    tools: 0,
+    totalCost: 0,
+    turns: 0,
+    unpricedCount: 0,
+  },
+  filters: { limit: null, minTokens: 0, project: null, since: null, sort: 'date' },
+  generatedAt: '2026-10-21T21:10:00.000Z',
+  omittedRows: 0,
+  timeZone: 'UTC',
+};
+
+/**
+ * A disposable store with a published served revision: one campaign of two sessions and one plain session,
+ * then `extraRows`.
+ */
+const servedStore = async (
+  tamper: (db: Database) => void = () => undefined,
+  extraRows: readonly SerializedRow[] = [],
+): Promise<string> => {
+  const dbPath = await syntheticStore(() => undefined);
+  await Effect.runPromise(updateUsageMachineLabel({ dbPath, machine }));
+  await Effect.runPromise(
+    publishServedReportRevision({
+      assemble: () => ({
+        configFingerprint: 'c'.repeat(64),
+        generatedAt: servedSupport.generatedAt,
+        projectAliases: [],
+        projectGroupConfigs: [],
+        rows: [
+          servedRow('root', 'root', 1),
+          servedRow('child', 'root', 2),
+          servedRow('alone', 'alone', 3),
+          ...extraRows,
+        ],
+        sourceAuthorities: Array.from({ length: 3 + extraRows.length }, () => 'local-observed' as const),
+        support: servedSupport,
+      }),
+      dbPath,
+      now: Date.now(),
+      revision: 'revision-served',
+      ttlMs: 300_000,
+    }),
+  );
+  const db = new Database(dbPath);
+  try {
+    tamper(db);
+  } finally {
+    db.close();
+  }
+  return dbPath;
+};
+
+const succeeded = (count: number) => ({ failed: {}, succeeded: count });
+
+describe('compare-stored-guards served revision family', () => {
+  test('reads every page, campaign, anchor and lookup of the current revision and digests the results', async () => {
+    const dbPath = await servedStore();
+    const first = (await compareStoredGuards(dbPath)).servedRevision;
+    const second = (await compareStoredGuards(dbPath)).servedRevision;
+
+    expect(first.current).toBe('present');
+    expect(first.sessions).toMatchObject(succeeded(1));
+    expect(first.campaignChildren).toMatchObject(succeeded(1));
+    // Three distinct rows: the campaign (its root's identity) and the plain session on the page, and the
+    // campaign's other member among its children.
+    expect(first.sessionDetailAnchor).toMatchObject(succeeded(3));
+    expect(first.sessionLookup).toMatchObject(succeeded(3));
+    for (const kind of ['bootstrap', 'breakdown', 'overview', 'support'] as const) {
+      expect([kind, first[kind]]).toMatchObject([kind, succeeded(1)]);
+    }
+    expect(second).toEqual(first);
+    const text = JSON.stringify(first);
+    for (const secret of ['root', 'child', 'alone', 'synthetic', 'session-row-v1', path.dirname(dbPath)]) {
+      expect([secret, text.includes(secret)]).toEqual([secret, false]);
+    }
+  });
+
+  test('follows the cursor of every page of the sessions and of each campaign’s children', async () => {
+    // A third member, so the campaign's children (its members beside the root) span two pages too.
+    const dbPath = await servedStore(undefined, [servedRow('second', 'root', 4)]);
+    const paged = (await compareStoredGuards(dbPath, { servedPageSize: 1 })).servedRevision;
+    const whole = (await compareStoredGuards(dbPath)).servedRevision;
+
+    // One row a page: the campaign and the plain session make two pages of sessions, the campaign's two
+    // other members two pages of children; a whole page holds each.
+    expect(paged.sessions).toMatchObject(succeeded(2));
+    expect(paged.campaignChildren).toMatchObject(succeeded(2));
+    expect(whole.sessions).toMatchObject(succeeded(1));
+    expect(whole.campaignChildren).toMatchObject(succeeded(1));
+    // Every row is met, whatever page it was on: the root, its two other members and the plain session.
+    expect(paged.sessionDetailAnchor).toMatchObject(succeeded(4));
+    expect(paged.sessionDetailAnchor).toEqual(whole.sessionDetailAnchor);
+    expect(paged.sessionLookup).toEqual(whole.sessionLookup);
+    const text = JSON.stringify(paged);
+    for (const secret of ['root', 'child', 'alone', 'synthetic', 'session-row-v1', path.dirname(dbPath)]) {
+      expect([secret, text.includes(secret)]).toEqual([secret, false]);
+    }
+  });
+
+  test('counts a served read that a parser refuses by its error tag, reason and cause class', async () => {
+    const dbPath = await servedStore((db) => {
+      db.run(
+        "UPDATE served_report_rows SET row_json = json_set(row_json, '$.unknownField', 1) WHERE json_extract(row_json, '$.source.sourceSessionId') = 'alone'",
+      );
+    });
+    const comparison = (await compareStoredGuards(dbPath)).servedRevision;
+
+    expect(comparison.current).toBe('present');
+    expect(comparison.sessions.succeeded).toBe(0);
+    expect(Object.values(comparison.sessions.failed)).toEqual([1]);
+    expect(Object.keys(comparison.sessions.failed)[0]).toStartWith('UsageStoreError, ');
+    // The reader decodes each stored presentation row (plan 148, packet D2): the row with an unknown key
+    // is refused there, with the reader's plain `Error`, before any result parser sees the page.
+    expect(Object.keys(comparison.sessions.failed)[0]).toEndWith(', Error');
+    expect(comparison.sessionLookup).toMatchObject(succeeded(0));
+  });
+
+  test('prints under each single read kind the digest of that read’s own result', async () => {
+    const dbPath = await servedStore();
+    const first = (await compareStoredGuards(dbPath)).servedRevision;
+    const second = (await compareStoredGuards(dbPath)).servedRevision;
+
+    // The digest of one successful read: the sha256 of the line holding the sha256 of its JSON.
+    const digestOf = (value: unknown): string => sha256(sha256(JSON.stringify(value)));
+    const { revision } = await Effect.runPromise(queryCurrentServedReportRevision({ dbPath }));
+    const scope = {
+      filters: { fields: {}, harness: [], machine: [], origin: [], query: '' },
+      range: { from: null, to: null },
+      revision,
+    };
+    const expected = {
+      bootstrap: digestOf(await Effect.runPromise(queryCurrentServedReportRevisionBootstrap({ dbPath }))),
+      breakdown: digestOf(
+        await Effect.runPromise(
+          queryServedRevisionData({
+            dbPath,
+            kind: 'breakdown',
+            request: { includeObservatory: true, query: scope },
+            revision,
+          }),
+        ),
+      ),
+      overview: digestOf(
+        await Effect.runPromise(
+          queryServedRevisionData({
+            dbPath,
+            kind: 'overview',
+            request: { includeAdvanced: true, query: scope, timeline: { dimension: 'model', granularity: 'week' } },
+            revision,
+          }),
+        ),
+      ),
+      support: digestOf(await Effect.runPromise(queryServedReportRevisionSupport({ dbPath, revision }))),
+    };
+    for (const kind of ['bootstrap', 'breakdown', 'overview', 'support'] as const) {
+      expect([kind, first[kind].resultsSha256]).toEqual([kind, expected[kind]]);
+      expect([kind, second[kind].resultsSha256]).toEqual([kind, expected[kind]]);
+    }
+    // Every kind's digest is its own: no two kinds print the same one, and none is the digest of no read.
+    const digests = Object.values(first)
+      .filter((count) => typeof count === 'object')
+      .map((count) => count.resultsSha256);
+    expect(digests).toHaveLength(8);
+    expect(new Set(digests).size).toBe(8);
+    expect(digests).not.toContain(sha256(''));
+  });
+
+  test('counts a refused session detail anchor under the anchor read, beside the lookup that still succeeds', async () => {
+    // The plain session's stored source row carries a source-control context its parser refuses: only the
+    // anchor reads that row's source.
+    const dbPath = await servedStore((db) => {
+      db.run(
+        `UPDATE served_report_rows SET source_row_json = json_set(source_row_json, '$.source.vcs', json('{"bogus":1}')) WHERE json_extract(source_row_json, '$.source.sourceSessionId') = 'alone'`,
+      );
+    });
+    const comparison = (await compareStoredGuards(dbPath)).servedRevision;
+
+    expect(comparison.sessions).toMatchObject(succeeded(1));
+    expect(comparison.sessionDetailAnchor).toMatchObject({
+      failed: { 'UsageStoreError, corrupt, Error': 1 },
+      succeeded: 2,
+    });
+    expect(comparison.sessionLookup).toMatchObject(succeeded(3));
+    expect(comparison.sessionDetailAnchor.resultsSha256).not.toBe(comparison.sessionLookup.resultsSha256);
+  });
+
+  test('names a missing current revision and reads nothing else', async () => {
+    const dbPath = await syntheticStore(() => undefined);
+    const comparison = (await compareStoredGuards(dbPath)).servedRevision;
+
+    expect(comparison.current).toStartWith('UsageStoreError, ');
+    expect(comparison.sessions).toEqual({ failed: {}, resultsSha256: sha256(''), succeeded: 0 });
+  });
+});
+
+describe('compare-stored-guards: work threads', () => {
+  const threadId = (index: number): string => `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`;
+  const childId = (thread: number, index: number): string =>
+    `${String(thread).padStart(8, '0')}-0000-4000-9000-${String(index).padStart(12, '0')}`;
+  const at = (minute: number): string => new Date(Date.UTC(2026, 9, 24, 9, 0) + minute * 60_000).toISOString();
+
+  const insertThread = (db: Database, index: number, changes: Readonly<Record<string, unknown>> = {}): void => {
+    const row: Record<string, unknown> = {
+      created_at: at(0),
+      follow_revision: 1,
+      follow_state: 'following',
+      last_activity_at: at(index),
+      machine_id: machine.id,
+      origin: 'user',
+      thread_id: threadId(index),
+      title: `Synthetic task ${index}`,
+      updated_at: at(index),
+      ...changes,
+    };
+    const columns = Object.keys(row);
+    db.query(`INSERT INTO work_threads (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`).run(
+      ...(Object.values(row) as (string | number | null)[]),
+    );
+  };
+  const insertLink = (
+    db: Database,
+    thread: number,
+    index: number,
+    changes: { detached?: boolean; kind?: string } = {},
+  ) =>
+    db
+      .query(
+        `INSERT INTO work_thread_links (link_id, thread_id, kind, link_key, provenance, created_at, detached_at)
+         VALUES (?, ?, ?, ?, 'user', ?, ?)`,
+      )
+      .run(
+        childId(thread, index),
+        threadId(thread),
+        changes.kind ?? 'jira-issue',
+        `jira:default/SYN-${index}`,
+        at(index),
+        changes.detached === true ? at(index + 1) : null,
+      );
+  const insertEvent = (
+    db: Database,
+    thread: number,
+    index: number,
+    changes: Readonly<Record<string, unknown>> = {},
+  ) => {
+    const event = {
+      acknowledgedRemainders: [],
+      at: at(index),
+      eventId: childId(thread, index),
+      fromState: null,
+      kind: 'note',
+      linkKey: null,
+      reason: `Synthetic note ${index}`,
+      threadId: threadId(thread),
+      toState: null,
+      ...changes,
+    };
+    db.query('INSERT INTO work_thread_events (event_id, thread_id, at, event_json) VALUES (?, ?, ?, ?)').run(
+      event.eventId,
+      threadId(thread),
+      event.at,
+      JSON.stringify(event),
+    );
+  };
+
+  /** A store whose Work thread tables `plant` fills, the store's CHECK constraints set aside as a damaged store's. */
+  const workThreadStore = (plant: (db: Database) => void): Promise<string> =>
+    syntheticStore((db) => {
+      db.exec('PRAGMA ignore_check_constraints = ON');
+      db.exec('PRAGMA foreign_keys = OFF');
+      db.transaction(() => plant(db))();
+    });
+
+  test('reads every thread, link and event through the store, refused ones failing or skipped as the store does', async () => {
+    const dbPath = await workThreadStore((db) => {
+      insertThread(db, 1);
+      insertThread(db, 2, { done_at: at(30), follow_state: 'done' });
+      // Refused: an unknown intent fails each read of this thread, and the open tab's page that holds it.
+      insertThread(db, 3, { intent: 'maybe' });
+      insertThread(db, 4);
+      insertLink(db, 1, 1);
+      insertLink(db, 1, 2, { detached: true });
+      // Refused: a link kind the store's vocabulary does not hold fails its thread's link read.
+      insertLink(db, 4, 1, { kind: 'issue' });
+      insertLink(db, 4, 2);
+      insertEvent(db, 1, 1);
+      insertEvent(db, 1, 2, { extra: 1 });
+      insertEvent(db, 2, 1);
+      db.query('INSERT INTO work_thread_events (event_id, thread_id, at, event_json) VALUES (?, ?, ?, ?)').run(
+        childId(2, 2),
+        threadId(2),
+        at(2),
+        '{"kind":',
+      );
+    });
+    const count = await countWorkThreads(dbPath);
+    const direct = async <A>(read: Effect.Effect<A, unknown>): Promise<A> => await Effect.runPromise(read);
+    const keptThreads = await Promise.all(
+      [1, 2, 4].map((index) => direct(queryWorkThreadById({ dbPath, threadId: threadId(index) }))),
+    );
+    expect(count.tablesPresent).toBe(true);
+    expect(count.threads).toEqual({
+      readFailures: { 'UsageStoreError, corrupt': 1 },
+      returned: 3,
+      returnedSha256: sha256(JSON.stringify(keptThreads)),
+      rows: 4,
+    });
+    const linksOfOne = await direct(queryWorkThreadLinks({ dbPath, threadIds: [threadId(1)] }));
+    expect(count.links).toEqual({
+      readFailures: { 'UsageStoreError, corrupt': 1 },
+      reads: 4,
+      returned: 2,
+      returnedSha256: sha256(JSON.stringify(linksOfOne)),
+      rows: 4,
+      rowsInFailedReads: 2,
+      rowsNotQueryable: 0,
+      rowsNotReached: 0,
+      skipped: 0,
+      truncatedReads: 0,
+    });
+    const events = await Promise.all(
+      [1, 2, 3, 4].map((index) => direct(queryWorkThreadEvents({ dbPath, threadId: threadId(index) }))),
+    );
+    expect(count.events).toEqual({
+      readFailures: {},
+      reads: 4,
+      returned: 2,
+      returnedSha256: sha256(JSON.stringify(events.flatMap((read) => read.events))),
+      rows: 4,
+      rowsInFailedReads: 0,
+      rowsNotQueryable: 0,
+      rowsNotReached: 0,
+      skipped: 2,
+      truncatedReads: 0,
+    });
+    const donePage = await direct(
+      queryWorkThreadsPage({ dbPath, query: { cursor: null, limit: 100, project: null, search: null, tab: 'done' } }),
+    );
+    expect(count.tabs).toEqual({
+      done: { pages: 1, readFailures: {}, rows: 1, rowsSha256: sha256(JSON.stringify(donePage.rows)) },
+      open: { pages: 1, readFailures: { 'UsageStoreError, corrupt': 1 }, rows: 0, rowsSha256: sha256('[]') },
+    });
+    const printed = JSON.stringify(await compareStoredGuards(dbPath));
+    for (const secret of [
+      threadId(1),
+      childId(1, 1),
+      'Synthetic task',
+      'Synthetic note',
+      'SYN-1',
+      machine.id,
+      dbPath,
+    ]) {
+      expect(printed).not.toContain(secret);
+    }
+  });
+
+  test('follows the cursor of each tab, and counts a thread whose history passes the read bound as truncated', async () => {
+    const dbPath = await workThreadStore((db) => {
+      for (let index = 1; index <= 101; index += 1) {
+        insertThread(db, index);
+      }
+      for (let index = 1; index <= 501; index += 1) {
+        insertEvent(db, 1, index);
+      }
+      for (let index = 1; index <= 502; index += 1) {
+        insertLink(db, 2, index, { detached: true });
+      }
+      insertLink(db, 2, 1000);
+      // An event that names no stored thread.
+      db.query('INSERT INTO work_thread_events (event_id, thread_id, at, event_json) VALUES (?, ?, ?, ?)').run(
+        childId(999, 1),
+        threadId(999),
+        at(1),
+        '{}',
+      );
+    });
+    const count = await countWorkThreads(dbPath);
+    expect(count.tabs.open).toMatchObject({ pages: 2, readFailures: {}, rows: 101 });
+    expect(count.threads).toMatchObject({ readFailures: {}, returned: 101, rows: 101 });
+    expect(count.events).toMatchObject({
+      reads: 101,
+      returned: WORK_THREAD_BOUNDS.maxEventsPerThread,
+      rows: 502,
+      rowsNotQueryable: 0,
+      rowsNotReached: 2,
+      skipped: 0,
+      truncatedReads: 1,
+    });
+    expect(count.links).toMatchObject({
+      reads: 101,
+      returned: WORK_THREAD_BOUNDS.maxEventsPerThread + 1,
+      rows: 503,
+      rowsNotReached: 2,
+      truncatedReads: 1,
+    });
+  });
+
+  test('counts the links and events of a thread id the per-thread reads refuse as not queryable', async () => {
+    const dbPath = await workThreadStore((db) => {
+      insertThread(db, 1, { thread_id: 'synthetic-thread' });
+      db.query(
+        `INSERT INTO work_thread_links (link_id, thread_id, kind, link_key, provenance, created_at)
+         VALUES (?, 'synthetic-thread', 'jira-issue', 'jira:default/SYN-1', 'user', ?)`,
+      ).run(childId(1, 1), at(1));
+      db.query(
+        "INSERT INTO work_thread_events (event_id, thread_id, at, event_json) VALUES (?, 'synthetic-thread', ?, '{}')",
+      ).run(childId(1, 2), at(2));
+    });
+    const count = await countWorkThreads(dbPath);
+    // The thread itself is read by its id, and its guard refuses the id.
+    expect(count.threads).toMatchObject({ readFailures: { 'UsageStoreError, corrupt': 1 }, returned: 0, rows: 1 });
+    expect(count.links).toMatchObject({ reads: 0, rows: 1, rowsNotQueryable: 1, rowsNotReached: 0 });
+    expect(count.events).toMatchObject({ reads: 0, rows: 1, rowsNotQueryable: 1, rowsNotReached: 0 });
+  });
+
+  test('counts an empty store as present and empty, and a store without the tables as absent', async () => {
+    const empty = await countWorkThreads(await workThreadStore(() => undefined));
+    expect(empty).toEqual({
+      events: expect.objectContaining({ reads: 0, returned: 0, rows: 0 }),
+      links: expect.objectContaining({ reads: 0, returned: 0, rows: 0 }),
+      tablesPresent: true,
+      tabs: {
+        done: { pages: 1, readFailures: {}, rows: 0, rowsSha256: sha256('[]') },
+        open: { pages: 1, readFailures: {}, rows: 0, rowsSha256: sha256('[]') },
+      },
+      threads: { readFailures: {}, returned: 0, returnedSha256: sha256('[]'), rows: 0 },
+    });
+    const absent = await countWorkThreads(
+      await syntheticStore((db) => {
+        db.exec('DROP TABLE work_thread_events');
+      }),
+    );
+    expect(absent.tablesPresent).toBe(false);
+    expect(absent.threads.rows).toBe(0);
+    expect(absent.tabs.open.pages).toBe(0);
   });
 });

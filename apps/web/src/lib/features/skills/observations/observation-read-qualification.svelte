@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { meta } from '@ai-usage/design-system/report';
+  import { meta } from '@ai-usage/design-system/svelte';
   import { type SkillObservationsView, skillObservationReadQualifications } from './model';
 
   let { view }: { view: SkillObservationsView | undefined } = $props();

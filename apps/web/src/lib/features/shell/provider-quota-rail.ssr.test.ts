@@ -88,7 +88,7 @@ interface RenderedSlot {
 
 /**
  * Each compact-value element with its own classes and its own text. Scoping to the element matters:
- * the labelled `xl` value and the flyout repeat the same percentage later in the document, so a
+ * the flyout repeats the same percentage later in the document, so a
  * whole-document `toContain('71%')` would pass even if every compact span rendered empty.
  */
 const compactValueSlots = (html: string): RenderedSlot[] => {
@@ -169,17 +169,20 @@ describe('rendered provider quota rail', () => {
     expect(slots.map(({ text }) => text)).toContain('71%');
   });
 
-  test('swaps the compact percentage and the labelled one at exactly the xl boundary', () => {
+  test('draws only the compact percentage beside each ring, at every width the dock renders', () => {
     const html = renderRail(measuredEntries());
     const [compact] = compactValueSlots(html);
 
-    // The two are inverses: compact shows from `md` and stops at `xl`, where the labelled row with
-    // the provider name takes over. Asserted on the emitted atomic classes because the rail's own
-    // data query is gated to live mode and never renders under e2e.
-    expect(compact?.classes).toContain('md:d_block');
-    expect(compact?.classes).toContain('xl:d_none');
-    expect(html).toContain('md:d_none');
-    expect(html).toContain('xl:d_block');
+    // The dock is the rail's only home and it is 56px wide at every desktop width, so no breakpoint
+    // may hide the compact value, and no labelled row repeats the percentage beside it: the measured
+    // value appears once in the trigger, then in the flyout's provider line and its window.
+    // Shown unconditionally here: only the dock's compact tier around it draws it away, never a width
+    // breakpoint or a height threshold of the rail's own. The e2e short-viewport suite pins where
+    // each tier starts.
+    const classes = compact?.classes.split(' ') ?? [];
+    expect(classes).toContain('d_block');
+    expect(classes.some((atom) => atom.includes(':'))).toBe(false);
+    expect(html.split('71%').length - 1).toBe(3);
   });
 
   test('gives the compact value the same em dash and absent tone the labelled value uses', () => {

@@ -158,7 +158,7 @@ const readers = (overrides: Partial<DelegationServerReaders> = {}): DelegationSe
   readDeclarations: () => Promise.resolve(declared),
   readJob: () => Promise.resolve({ evaluations: [], job, kind: 'ok', skipped: 0 }),
   readJobs: () => Promise.resolve({ evaluations: [], jobs: [job], kind: 'ok', skipped: 1, truncated: false }),
-  readModelTally: () => Promise.resolve({ rows: [observedRow] }),
+  readModelTally: () => Promise.resolve({ omitted: 0, rows: [observedRow], skipped: 0 }),
   readObservations: () =>
     Promise.resolve([
       {
@@ -297,6 +297,7 @@ describe('delegation server: modes', () => {
         modelResolved: null,
       },
     ]);
+    expect(settings.data.omittedObservedModels).toBe(0);
 
     const jobs = await listDelegationJobsForServer({}, e2e);
     if (jobs.kind !== 'ok') {
@@ -425,6 +426,66 @@ describe('delegation server: live reads', () => {
         modelResolved: 'claude-opus-4-1-20260901',
       },
     ]);
+    expect(view.omittedObservedModels).toBe(0);
+  });
+
+  test('counts every observed model group it does not list: past the store bound, skipped, past the web bound', async () => {
+    const tallyOf = (count: number) =>
+      Array.from({ length: count }, (_entry, index) => ({
+        ...observedRow,
+        modelRequested: `model-${String(index).padStart(3, '0')}`,
+      }));
+    const settingsWith = async (tally: Awaited<ReturnType<DelegationServerReaders['readModelTally']>>) => {
+      const outcome = await getDelegationSettingsForServer({
+        mode: 'live',
+        readers: readers({ readModelTally: () => Promise.resolve(tally) }),
+      });
+      if (outcome.kind !== 'ok') {
+        throw new Error(`settings: ${outcome.kind}`);
+      }
+      return outcome.data;
+    };
+
+    const crowded = await settingsWith({ omitted: 3, rows: tallyOf(60), skipped: 2 });
+    expect(crowded.observedModels).toHaveLength(DELEGATION_WEB_BOUNDS.maxListLimit);
+    expect(crowded.observedModels.at(-1)?.modelRequested).toBe('model-049');
+    // 10 rows past the web bound of 50, 3 groups past the store bound, 2 groups with an unknown harness.
+    expect(crowded.omittedObservedModels).toBe(15);
+
+    const few = await settingsWith({ omitted: 0, rows: tallyOf(4), skipped: 0 });
+    expect(few.observedModels).toHaveLength(4);
+    expect(few.omittedObservedModels).toBe(0);
+
+    const allSkipped = await settingsWith({ omitted: 0, rows: [], skipped: 2 });
+    expect(allSkipped.observedModels).toEqual([]);
+    expect(allSkipped.omittedObservedModels).toBe(2);
+  });
+
+  test('a Codex route is billed to the openai provider', async () => {
+    const [claudeDeclaration] = declared.executors.declarations;
+    if (claudeDeclaration === undefined) {
+      throw new Error('fixture: one executor declaration');
+    }
+    const withCodex: DelegationDeclarationsRead = {
+      ...declared,
+      executors: {
+        ...declared.executors,
+        declarations: [
+          ...declared.executors.declarations,
+          { ...claudeDeclaration, accountScope: 'work', harness: 'codex', model: 'gpt-5.3-codex' },
+        ],
+      },
+    };
+    const outcome = await getDelegationSettingsForServer({
+      mode: 'live',
+      readers: readers({ readDeclarations: () => Promise.resolve(withCodex) }),
+    });
+    if (outcome.kind !== 'ok') {
+      throw new Error(`settings: ${outcome.kind}`);
+    }
+    const codexRoute = outcome.data.routes.find((route) => route.harness === 'codex');
+    expect(codexRoute).toMatchObject({ accountScope: 'work', harness: 'codex', provider: 'openai' });
+    expect(outcome.data.routes.find((route) => route.harness === 'claude-code')?.provider).toBe('anthropic');
   });
 
   test('counts observed models over every job from the tallies, not from a window of the newest jobs', async () => {
@@ -441,7 +502,11 @@ describe('delegation server: live reads', () => {
         // The newest-jobs list is not read for the settings: a list read of 50 cannot count 60.
         readJobs: () => Promise.reject(new Error('the settings view must not read the job list')),
         readModelTally: () =>
-          Promise.resolve({ rows: [{ ...observedRow, jobs: 60, lastSeenAt: '2026-10-25T09:59:00.000Z' }] }),
+          Promise.resolve({
+            omitted: 0,
+            rows: [{ ...observedRow, jobs: 60, lastSeenAt: '2026-10-25T09:59:00.000Z' }],
+            skipped: 0,
+          }),
       }),
     });
     if (outcome.kind !== 'ok') {
@@ -461,10 +526,13 @@ describe('delegation server: live reads', () => {
       mode: 'live',
       readers: readers({
         readCatalogTally: (entries) => Promise.resolve(entries.map(() => null)),
-        readModelTally: () => Promise.resolve({ rows: [] }),
+        readModelTally: () => Promise.resolve({ omitted: 0, rows: [], skipped: 0 }),
       }),
     });
-    expect(empty).toMatchObject({ data: { models: [{ observed: null }], observedModels: [] }, kind: 'ok' });
+    expect(empty).toMatchObject({
+      data: { models: [{ observed: null }], observedModels: [], omittedObservedModels: 0 },
+      kind: 'ok',
+    });
     const busy = await getDelegationSettingsForServer({
       mode: 'live',
       readers: readers({ readModelTally: () => Promise.reject(storeFailure('busy')) }),
@@ -490,7 +558,7 @@ describe('delegation server: live reads', () => {
         rendezvousPath: path.join(root, 'rendezvous.json'),
         stateDirectory: root,
       });
-      expect(await live.readModelTally()).toEqual({ rows: [] });
+      expect(await live.readModelTally()).toEqual({ omitted: 0, rows: [], skipped: 0 });
       expect(await live.readCatalogTally([{ alias: null, harnesses: ['codex'], nativeId: 'gpt-5.3-codex' }])).toEqual([
         null,
       ]);

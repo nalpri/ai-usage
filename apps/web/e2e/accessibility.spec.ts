@@ -99,10 +99,24 @@ const focusContrast = async (page: Page, target: Locator): Promise<number> => {
   });
   expect(focusStyle.style).toBe('solid');
   expect(Number.parseFloat(focusStyle.width)).toBeGreaterThanOrEqual(2);
+  // The page's effective background: the first ancestor of `main` that paints one. In the dark scheme
+  // `main` is transparent over the ridgeline scene and the canvas behind it; a transparent value read
+  // as a colour would compare the ring with black.
   const background = await page
     .locator('main')
     .first()
-    .evaluate((element) => getComputedStyle(element).backgroundColor);
+    .evaluate((element) => {
+      for (let node: Element | null = element; node; node = node.parentElement) {
+        const color = getComputedStyle(node).backgroundColor;
+        // Only an explicit zero alpha is transparent: `rgb(0, 0, 0)` (a forced black canvas) is not.
+        const transparent =
+          color === 'transparent' || (color.startsWith('rgba(') && color.endsWith(', 0)')) || color.endsWith('/ 0)');
+        if (!transparent) {
+          return color;
+        }
+      }
+      throw new Error('Expected an ancestor of main to paint a background');
+    });
   const foregroundLuminance = relativeLuminance(parseRgb(focusStyle.color));
   const backgroundLuminance = relativeLuminance(parseRgb(background));
   return (
@@ -206,7 +220,7 @@ for (const route of routes) {
         await expect(notice).toHaveCSS('display', 'grid');
         await expect(notice).toHaveCSS('padding', '10px 12px');
         await expect(notice).toHaveCSS('border-top-width', '1px');
-        await expect(notice).toHaveCSS('border-radius', '6px');
+        await expect(notice).toHaveCSS('border-radius', '8px');
         await expect(notice).toHaveCSS('font-size', '13px');
         const noticeBox = await notice.boundingBox();
         const fleetBox = await fleet.boundingBox();
@@ -214,7 +228,7 @@ for (const route of routes) {
         expect(fleetBox).not.toBeNull();
         expect(noticeBox?.x).toBe(fleetBox?.x);
         expect(noticeBox?.width).toBe(fleetBox?.width);
-        expect(fleetBox?.y).toBe((noticeBox?.y ?? 0) + (noticeBox?.height ?? 0) + 36);
+        expect(fleetBox?.y).toBe((noticeBox?.y ?? 0) + (noticeBox?.height ?? 0) + 16);
       } finally {
         await ssrContext.close();
       }

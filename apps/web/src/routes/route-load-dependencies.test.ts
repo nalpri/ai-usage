@@ -349,24 +349,12 @@ describe('server route loads', () => {
       request: new Request(PAGE_HREF),
     });
 
-    expect(await runLoad(load, probe)).toEqual({ quotaQueryState: emptyServerDelta(), runtimeMode: 'live' });
-    expect(probe.dependencies).toEqual(['ai-usage:provider-quota']);
-    expect(probe.accessed).not.toContain('url');
-  });
-
-  test('the root layout document load keeps an unavailable quota rail optional and never reads the URL', async () => {
-    const { load } = await import('./+layout.server');
-    const probe = probeLoadEvent({
-      isDataRequest: false,
-      locals: { quotaE2eFailure: true, runtimeMode: 'live' },
-      request: new Request(PAGE_HREF),
-    });
-
     expect(await runLoad(load, probe)).toEqual({
-      quotaE2eFailure: true,
+      activityRangeQueryState: emptyServerDelta(),
       quotaQueryState: emptyServerDelta(),
       runtimeMode: 'live',
     });
+    expect(probe.dependencies).toEqual(['ai-usage:provider-quota']);
     expect(probe.accessed).not.toContain('url');
   });
 
@@ -454,13 +442,17 @@ describe('server document acquisition', () => {
     ['demo', 0],
     ['live', 1],
   ] as const)(
-    'the root layout document load in %s mode returns that mode and reads the quota rail %i times',
+    'the root layout document load in %s mode returns that mode and opens the in-process client %i times',
     async (runtimeMode, quotaReads) => {
       const { load } = await import('./+layout.server');
       const request = new Request(PAGE_HREF);
       const probe = probeLoadEvent({ fetch: recordFetch, isDataRequest: false, locals: { runtimeMode }, request });
 
-      expect(await runLoad(load, probe)).toEqual({ quotaQueryState: emptyServerDelta(), runtimeMode });
+      expect(await runLoad(load, probe)).toEqual({
+        activityRangeQueryState: emptyServerDelta(),
+        quotaQueryState: emptyServerDelta(),
+        runtimeMode,
+      });
 
       expect(documentRecorder?.clientRequests).toHaveLength(quotaReads);
       expect(documentRecorder?.acquisitions).toEqual([]);
@@ -468,7 +460,28 @@ describe('server document acquisition', () => {
     },
   );
 
-  test('the root layout reads its quota rail through the in-process client of the document request', async () => {
+  // The activity range still reads through the in-process client here, so this runs under the recorder.
+  test('the root layout document load keeps an unavailable quota rail optional and never reads the URL', async () => {
+    const { load } = await import('./+layout.server');
+    const probe = probeLoadEvent({
+      fetch: recordFetch,
+      isDataRequest: false,
+      locals: { quotaE2eFailure: true, runtimeMode: 'live' },
+      request: new Request(PAGE_HREF),
+    });
+
+    expect(await runLoad(load, probe)).toEqual({
+      activityRangeQueryState: emptyServerDelta(),
+      quotaE2eFailure: true,
+      quotaQueryState: emptyServerDelta(),
+      runtimeMode: 'live',
+    });
+    expect(probe.accessed).not.toContain('url');
+    expect(documentRecorder?.clientRequests).toHaveLength(1);
+    expect(fetchCalls).toEqual([]);
+  });
+
+  test('the root layout reads its quota rail and activity range through one in-process client of the document request', async () => {
     const { load } = await import('./+layout.server');
     const request = new Request(PAGE_HREF);
     const probe = probeLoadEvent({
@@ -478,7 +491,11 @@ describe('server document acquisition', () => {
       request,
     });
 
-    expect(await runLoad(load, probe)).toEqual({ quotaQueryState: emptyServerDelta(), runtimeMode: 'live' });
+    expect(await runLoad(load, probe)).toEqual({
+      activityRangeQueryState: emptyServerDelta(),
+      quotaQueryState: emptyServerDelta(),
+      runtimeMode: 'live',
+    });
 
     expect(probe.accessed).not.toContain('url');
     expect(documentRecorder?.clientRequests).toHaveLength(1);

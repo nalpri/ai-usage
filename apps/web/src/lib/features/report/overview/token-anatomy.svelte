@@ -14,7 +14,7 @@
     panelTitle,
     passivePanel,
     rtkNote,
-  } from '@ai-usage/design-system/report';
+  } from '@ai-usage/design-system/svelte';
 
   const tokenSegmentClasses = {
     cacheRead: css({ bg: 'accent', opacity: 0.22 }),

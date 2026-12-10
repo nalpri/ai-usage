@@ -411,7 +411,7 @@ export const e2eDelegationSettings = async (): Promise<DelegationSettingsView> =
     declared,
     now: E2E_DELEGATION_NOW,
     observations: observationsAt(E2E_DELEGATION_NOW),
-    observedModels: fixtureModelTally(jobs),
+    observedModels: { omitted: 0, rows: fixtureModelTally(jobs), skipped: 0 },
     providers: providersAt(E2E_DELEGATION_NOW),
   });
 };

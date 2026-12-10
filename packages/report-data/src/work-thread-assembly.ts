@@ -22,8 +22,10 @@ import {
   type WorkThreadEvent,
   type WorkThreadLink,
 } from '@ai-usage/report-core/work-thread';
+import { readWorkThread } from '@ai-usage/report-core/work-thread-situation';
 import {
   WORK_THREAD_VIEW_BOUNDS,
+  type WorkThreadAssembledRow,
   type WorkThreadDetailDataset,
   type WorkThreadEpisode,
   type WorkThreadFact,
@@ -267,12 +269,12 @@ const factOf = <Value extends Observation>(
   latestSuccessful: item?.latest.outcome === 'observed' ? item.latest : (item?.latestObserved ?? null),
 });
 
-/** One assembled task: its row and what the detail and the source statuses read beside it. */
+/** One assembled task: its row, before its reading, and what the detail and the source statuses read beside it. */
 export interface WorkThreadRowRead {
   readonly episodes: readonly WorkThreadEpisode[];
   readonly evidence: WorkThreadSessionEvidence;
   readonly factEvents: readonly WorkThreadFactEvent[];
-  readonly row: WorkThreadRow;
+  readonly row: WorkThreadAssembledRow;
   readonly truncated: ReadonlySet<WorkThreadSourceStatus['source']>;
 }
 
@@ -905,6 +907,28 @@ export const assembleWorkThreadSources = (
   );
 };
 
+/** A row served with its reading, from the sources and the `generatedAt` of the page it is read in. */
+const served = (row: WorkThreadAssembledRow, sources: readonly WorkThreadSourceStatus[], now: CanonicalInstant) => ({
+  ...row,
+  reading: readWorkThread(row, sources, now),
+});
+
+/**
+ * A page of rows, in this order: the rows assembled without their reading (the scope's reads), the
+ * page's source statuses from those rows, then each row's reading from those sources and `generatedAt`.
+ * The sources never read a reading; the reading is computed per read and never stored.
+ */
+export const assembleWorkThreadPage = (
+  runStates: WorkThreadRunStates,
+  scope: WorkThreadSourcesScope,
+  machineId: string,
+  generatedAt: CanonicalInstant,
+): { readonly rows: WorkThreadRow[]; readonly sources: WorkThreadSourceStatus[] } => {
+  const sources = assembleWorkThreadSources(runStates, scope, machineId);
+  const rows = scope.kind === 'rows' ? scope.reads.map(({ row }) => served(row, sources, generatedAt)) : [];
+  return { rows, sources };
+};
+
 export interface WorkThreadDetailRecords {
   /** The kept task this one was combined into (ADR 0080); a member reads alone. */
   readonly combinedInto: WorkThreadReference | null;
@@ -922,7 +946,7 @@ const DETACHED_LINK_SOURCES = {
   session: 'sessions',
 } as const satisfies Record<WorkThreadLink['kind'], WorkThreadSourceStatus['source']>;
 
-/** One task's detail: its row, episodes, history and the newest detached links within the wire bound. */
+/** One task's detail: its row, read from its adjusted sources, episodes, history and the newest detached links. */
 export const assembleWorkThreadDetail = (
   records: WorkThreadDetailRecords,
   now: CanonicalInstant,
@@ -938,6 +962,19 @@ export const assembleWorkThreadDetail = (
   const omittedDetachedSources = new Set(
     detachedLinks.slice(WORK_THREAD_BOUNDS.maxLinksPerThread).map((link) => DETACHED_LINK_SOURCES[link.kind]),
   );
+  const sources = assembleWorkThreadSources(
+    records.runStates,
+    { kind: 'rows', reads: [read] },
+    scope.thread.machineId,
+  ).map((source) =>
+    omittedDetachedSources.has(source.source)
+      ? {
+          ...source,
+          state: source.state === 'ok' ? ('truncated' as const) : source.state,
+          message: [source.message, 'Older detached links are omitted from this history.'].filter(Boolean).join(' '),
+        }
+      : source,
+  );
   return {
     combinedInto: records.combinedInto,
     detachedLinks: detachedLinks.slice(0, WORK_THREAD_BOUNDS.maxLinksPerThread),
@@ -945,19 +982,8 @@ export const assembleWorkThreadDetail = (
     events: scope.events,
     factEvents: read.factEvents,
     generatedAt: now,
-    row: read.row,
+    row: served(read.row, sources, now),
     skippedEvents: records.skippedEvents,
-    sources: assembleWorkThreadSources(records.runStates, { kind: 'rows', reads: [read] }, scope.thread.machineId).map(
-      (source) =>
-        omittedDetachedSources.has(source.source)
-          ? {
-              ...source,
-              state: source.state === 'ok' ? ('truncated' as const) : source.state,
-              message: [source.message, 'Older detached links are omitted from this history.']
-                .filter(Boolean)
-                .join(' '),
-            }
-          : source,
-    ),
+    sources,
   };
 };

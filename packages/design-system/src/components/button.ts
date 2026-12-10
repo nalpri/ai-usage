@@ -80,6 +80,54 @@ export const ghostButtonStyle = css.raw({
 
 export const ghostButton = css(ghostButtonStyle);
 
+// Bordered toggle for view switches that keep button semantics
+// (aria-pressed): the ghost recipe with the pressed state built in, so
+// call sites never compose conditional raw styles.
+export const toggleButton = css(ghostButtonStyle, {
+  '&[aria-pressed="true"]': {
+    bg: 'accentTint',
+    borderColor: 'accent',
+    color: 'ink',
+  },
+});
+
+// Destructive actions stay quiet until confirmed: soft danger fill at rest,
+// solid danger on hover.
+const dangerButtonStyle = css.raw({
+  appearance: 'none',
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  border: '1px solid token(colors.status.danger)',
+  borderRadius: 'sm',
+  bg: 'status.dangerSoft',
+  color: 'status.danger',
+  minH: { base: '44px', md: '36px' },
+  px: '12px',
+  py: '5px',
+  fontSize: '12px',
+  fontWeight: 550,
+  cursor: 'pointer',
+  transition: 'border-color 0.15s, color 0.15s, background-color 0.15s',
+  _hover: {
+    bg: 'status.danger',
+    color: 'canvas',
+  },
+  '&:active:not(:disabled, [aria-disabled=true])': {
+    bg: 'status.danger',
+    color: 'canvas',
+  },
+  _focusVisible: {
+    outline: '2px solid token(colors.accent)',
+    outlineOffset: '2px',
+  },
+  _disabled: {
+    opacity: 0.45,
+    cursor: 'not-allowed',
+  },
+});
+export const dangerButton = css(dangerButtonStyle);
+
 export const themeToggleButton = css({
   display: 'inline-flex',
   alignItems: 'center',
