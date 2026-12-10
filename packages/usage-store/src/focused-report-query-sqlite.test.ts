@@ -37,6 +37,7 @@ import { executeFocusedReportQuery } from './focused-report-query-sqlite';
 import { createServedRevisionQueryDatabase } from './served-revision';
 import {
   assertSessionQueryDatabase,
+  parseServedOverviewPresentationRow,
   parseServedPresentationRow,
   resetSessionQueryTotalsCacheForTests,
   type SessionQuerySqliteDatabase,
@@ -974,24 +975,113 @@ describe('the advanced Overview read of every row of a served revision', () => {
     expect(invalidSamples).toEqual([]);
   });
 
-  test.each(targetKinds)('the fast path accepts every corrupted row of %s the full decode accepts', (kind) => {
+  /** What a reader made of one stored text: the row it returned, or the message it threw. */
+  const readerOutcome = (parse: (serialized: string) => unknown, serialized: string): string => {
+    try {
+      return `row ${JSON.stringify(parse(serialized))}`;
+    } catch (error) {
+      if (!(error instanceof Error)) {
+        throw error;
+      }
+      return `throws ${error.message}`;
+    }
+  };
+
+  /**
+   * Where a corrupted row's read is decided. The Overview reader hands a row its fast path refuses to the full
+   * decode, so that read's outcome is the full reader's by construction; a row the full decode accepts can only give
+   * an allowed outcome. Only a row the fast path accepts while the full decode refuses can answer wrongly: those go
+   * to SQLite under every request.
+   */
+  type CaseClass = 'decoded in full' | 'accepted by both' | 'accepted by the fast path only';
+
+  interface ClassifiedCase {
+    readonly class: CaseClass;
+    readonly corruption: StoredRowCorruption;
+    readonly failure: string | null;
+    readonly serialized: string;
+  }
+
+  const classifiedCases = new Map<TargetKind, readonly ClassifiedCase[]>();
+  const classifiedCasesOf = (kind: TargetKind): readonly ClassifiedCase[] => {
+    const known = classifiedCases.get(kind);
+    if (known) {
+      return known;
+    }
     const storedRow = targetRow(kind);
-    const stricter = [...corruptionsOfStoredRow(storedRow), ...additionsOfUncheckedKeys(storedRow)].flatMap(
-      (corruption) => {
-        const corrupted = structuredClone(storedRow);
-        corruption.apply(corrupted);
-        return fullReaderFailure(corrupted) === null && !isOverviewPresentationRow(corrupted) ? [corruption.case] : [];
-      },
-    );
-    expect(stricter).toEqual([]);
+    const classified = casesOf(storedRow).map((corruption): ClassifiedCase => {
+      const corrupted = structuredClone(storedRow);
+      corruption.apply(corrupted);
+      const serialized = JSON.stringify(corrupted);
+      const failure = fullReaderFailure(corrupted);
+      let caseClass: CaseClass = 'accepted by both';
+      if (!isOverviewPresentationRow(JSON.parse(serialized))) {
+        caseClass = 'decoded in full';
+      } else if (failure !== null) {
+        caseClass = 'accepted by the fast path only';
+      }
+      return { class: caseClass, corruption, failure, serialized };
+    });
+    classifiedCases.set(kind, classified);
+    return classified;
+  };
+
+  const countLine = (label: string, counts: Readonly<Record<string, number>>): string =>
+    `${label}: ${Object.entries(counts)
+      .map(([name, count]) => `${name} ${count}`)
+      .join(', ')}`;
+
+  // Set AI_USAGE_GUARD_TABLE_COUNTS to print the per-class and per-outcome counts of the table.
+  const reportCounts = (line: string): void => {
+    if (process.env.AI_USAGE_GUARD_TABLE_COUNTS) {
+      console.log(line);
+    }
+  };
+
+  /**
+   * The rows decided before any read: a row the fast path refuses gets exactly the full reader's outcome (row or
+   * message) from the Overview reader, a row the full decode accepts passes the fast path (never stricter), and a
+   * case that must be refused is refused by both.
+   */
+  test.each(targetKinds)('decides in memory every corrupted row of %s that no read can answer wrongly', (kind) => {
+    const cases = classifiedCasesOf(kind);
+    const counts: Record<CaseClass, number> = {
+      'accepted by both': 0,
+      'accepted by the fast path only': 0,
+      'decoded in full': 0,
+    };
+    const violations: string[] = [];
+    for (const { class: caseClass, corruption, failure, serialized } of cases) {
+      counts[caseClass] += 1;
+      const overview = readerOutcome(parseServedOverviewPresentationRow, serialized);
+      const full = readerOutcome(parseServedPresentationRow, serialized);
+      if (caseClass === 'decoded in full' && overview !== full) {
+        violations.push(`${corruption.case}: the Overview reader gave "${overview}", the full reader "${full}"`);
+      }
+      if (failure === null && caseClass !== 'accepted by both') {
+        violations.push(`${corruption.case}: the fast path refuses a row the full decode accepts`);
+      }
+      if (corruption.refused && caseClass !== 'decoded in full') {
+        violations.push(`${corruption.case}: ${caseClass}, not the full reader's refusal`);
+      }
+      if (corruption.refused && failure === null) {
+        violations.push(`${corruption.case}: the full decode accepts a case that must be refused`);
+      }
+    }
+    reportCounts(countLine(`classes of ${kind}`, counts));
+    expect(violations).toEqual([]);
+    expect(cases.length).toBeGreaterThan(150);
+    expect(counts['decoded in full']).toBeGreaterThan(0);
+    expect(counts['accepted by both']).toBeGreaterThan(0);
+    expect(counts['accepted by the fast path only']).toBeGreaterThan(0);
   });
 
   /**
-   * The read either refuses the corrupted row with the full reader's failure and reason, or answers as the
-   * uncorrupted revision does for that request, or answers with something the answer parser refuses (visible), or
-   * answers differently only when the full row decode accepts the corrupted row as well: a row corruption the full
-   * decode refuses never changes an Overview number silently, whatever the filter or the timeline dimension, and
-   * never fails in another way.
+   * The read of every row the fast path accepts while the full decode refuses either answers as the uncorrupted
+   * revision does for that request, or answers with something the answer parser refuses (visible): it never answers
+   * differently and never fails in another way, whatever the filter or the timeline dimension. A sample of the rows
+   * decided in memory (one decoded in full, two accepted by both, per request) is read too, to prove the store read
+   * applies the reader: a refusal with the full reader's failure and reason, and allowed outcomes only.
    */
   test.each(
     targetKinds.flatMap((kind) =>
@@ -1004,8 +1094,17 @@ describe('the advanced Overview read of every row of a served revision', () => {
     if (!entry) {
       throw new Error(`Missing the request ${name}`);
     }
-    const storedRow = JSON.parse(target.rowJson) as Record<string, unknown>;
-    const cases = casesOf(storedRow);
+    const classified = classifiedCasesOf(kind);
+    const ofClass = (caseClass: CaseClass) => classified.filter((candidate) => candidate.class === caseClass);
+    const requestIndex = requestNames.indexOf(name);
+    const decided = ofClass('decoded in full');
+    const acceptedByBoth = ofClass('accepted by both');
+    const sample = [
+      decided[requestIndex % decided.length],
+      acceptedByBoth[(2 * requestIndex) % acceptedByBoth.length],
+      acceptedByBoth[(2 * requestIndex + 1) % acceptedByBoth.length],
+    ].filter((candidate): candidate is ClassifiedCase => candidate !== undefined);
+    const cases = [...ofClass('accepted by the fast path only'), ...sample];
     const outcomes: Record<string, number> = {
       different: 0,
       'failed downstream': 0,
@@ -1015,11 +1114,8 @@ describe('the advanced Overview read of every row of a served revision', () => {
     };
     const violations: string[] = [];
     try {
-      for (const corruption of cases) {
-        const corrupted = structuredClone(storedRow);
-        corruption.apply(corrupted);
-        const failure = fullReaderFailure(corrupted);
-        write(JSON.stringify(corrupted), target.rowId);
+      for (const { corruption, failure, serialized } of cases) {
+        write(serialized, target.rowId);
         let outcome: string;
         try {
           const answer = read(entry.request);
@@ -1056,11 +1152,76 @@ describe('the advanced Overview read of every row of a served revision', () => {
     } finally {
       write(target.rowJson, target.rowId);
     }
+    reportCounts(countLine(`reads of ${kind}, ${name} (${cases.length})`, outcomes));
     expect(read(entry.request)).toBe(entry.sound);
     expect(violations).toEqual([]);
-    expect(cases.length).toBeGreaterThan(150);
     expect(outcomes.refused).toBeGreaterThan(0);
   });
+
+  // The limit of a fast path that does not check every key: a wrong value in an unchecked key, which makes the full
+  // decode refuse the row, does not stop a valid change of a checked key in the same row from reaching the answer.
+  // What holds is that the unchecked key changes no number: on a row the answer does not show (the plain session),
+  // the answer is exactly that of the checked change alone; on a shown row (the campaign root, whose stored fields
+  // the campaign row copies), the answer differs from it only by that copy, which the answer parser refuses.
+  const uncheckedBesideChecked = [
+    {
+      checked: { activeTime: 7 },
+      name: 'a date without milliseconds beside a changed activeTime',
+      unchecked: { date: '2026-06-04T10:00:00Z' },
+    },
+    {
+      checked: { durationMs: null },
+      name: 'a text subagent flag beside a removed duration',
+      unchecked: { subagent: '7' },
+    },
+  ] as const;
+  test.each(
+    uncheckedBesideChecked.flatMap((example) =>
+      (['a plain session', 'a campaign root'] as const).map((kind) => ({ ...example, kind })),
+    ),
+  )(
+    'lets a valid change of a checked key through beside a wrong unchecked key the full decode refuses, which changes no number: $name, on $kind',
+    ({ checked, kind, unchecked }) => {
+      const { read, targets, write } = guardState();
+      const target = targets[kind];
+      const checkedOnly = { ...targetRow(kind), ...checked };
+      const both = { ...checkedOnly, ...unchecked };
+      expect(fullReaderFailure(checkedOnly)).toBeNull();
+      expect(fullReaderFailure(both)).not.toBeNull();
+      const requests = [...target.requests.values()];
+      const answersOf = (stored: Record<string, unknown>): string[] => {
+        write(JSON.stringify(stored), target.rowId);
+        return requests.map(({ request }) => read(request));
+      };
+      try {
+        const checkedAnswers = answersOf(checkedOnly);
+        const bothAnswers = answersOf(both);
+        expect(checkedAnswers).not.toEqual(requests.map(({ sound }) => sound));
+        if (kind === 'a plain session') {
+          expect(bothAnswers).toEqual(checkedAnswers);
+        } else {
+          // Without the unchecked key wherever the answer holds it, the two answers are the same.
+          const withoutUnchecked = (answer: string): string =>
+            JSON.stringify(JSON.parse(answer, (key, value) => (Object.hasOwn(unchecked, key) ? undefined : value)));
+          expect(bothAnswers.map(withoutUnchecked)).toEqual(checkedAnswers.map(withoutUnchecked));
+          const unrefused = bothAnswers.flatMap((answer, index) => {
+            if (answer === checkedAnswers[index]) {
+              return [];
+            }
+            try {
+              parseFocusedReportQueryResult('overview', JSON.parse(answer), requests[index]!.request);
+              return [index];
+            } catch {
+              return [];
+            }
+          });
+          expect(unrefused).toEqual([]);
+        }
+      } finally {
+        write(target.rowJson, target.rowId);
+      }
+    },
+  );
 });
 describe('focused report SQLite queries', () => {
   test('matches pure Overview and Breakdown projections with bounded query counts', async () => {

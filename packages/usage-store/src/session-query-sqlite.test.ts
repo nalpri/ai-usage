@@ -230,22 +230,29 @@ const fixtureRow = (sourceSessionId: string): SerializedRow => {
   return target;
 };
 
-/** A published fixture revision whose one stored presentation row (`row_json`) holds `rowJson`. */
-const openFixtureWithRowJson = async (sourceSessionId: string, rowJson: string): Promise<TestQueryDatabase> => {
-  const published = await openFixtureDatabase();
-  published.database.close();
-  const writerDatabase = new Database(published.dbPath);
+/**
+ * Puts `rowJson` in the one stored presentation row (`row_json`) of `sourceSessionId` in a published fixture
+ * revision, and returns the text it replaced, so that the caller can put it back.
+ */
+const replaceRowJson = (dbPath: string, sourceSessionId: string, rowJson: string): string => {
+  const writerDatabase = new Database(dbPath);
   try {
+    const rowId = sessionRowIdentity(fixtureRow(sourceSessionId));
+    const stored = writerDatabase
+      .query<{ row_json: string }, [string, string]>(
+        'SELECT row_json FROM served_report_rows WHERE revision = ? AND row_id = ?',
+      )
+      .get('revision-a', rowId);
     const changed = writerDatabase
       .query('UPDATE served_report_rows SET row_json = ? WHERE revision = ? AND row_id = ?')
-      .run(rowJson, 'revision-a', sessionRowIdentity(fixtureRow(sourceSessionId)));
-    if (changed.changes !== 1) {
+      .run(rowJson, 'revision-a', rowId);
+    if (!stored || changed.changes !== 1) {
       throw new Error('Expected exactly one stored presentation row to replace');
     }
+    return stored.row_json;
   } finally {
     writerDatabase.close();
   }
-  return openServedDatabase(published.dbPath, 'revision-a');
 };
 
 // The reader's fixed prefix, then the row parser's refusal reason: which check or field, never the value.
@@ -588,21 +595,34 @@ describe('durable session query SQLite projections', () => {
           target: 'standalone-b',
         },
       ];
+      // One published revision for the case: each read corrupts its target row and puts it back, and the sound read
+      // before each corruption shows the previous one was put back.
+      const published = await openFixtureDatabase();
+      published.database.close();
       for (const { read, target } of reads) {
-        const sound = await openFixtureDatabase();
+        const sound = openServedDatabase(published.dbPath, 'revision-a');
         try {
-          expect(() => read(sound.database)).not.toThrow();
+          expect(() => read(sound)).not.toThrow();
         } finally {
-          sound.database.close();
+          sound.close();
           resetSessionQueryTotalsCacheForTests();
         }
-        const database = await openFixtureWithRowJson(target, malformed.rowJson);
+        const original = replaceRowJson(published.dbPath, target, malformed.rowJson);
+        const database = openServedDatabase(published.dbPath, 'revision-a');
         try {
           expect(readFailure(() => read(database), malformed.message)).toBe(expectedFailure(malformed.message));
         } finally {
           database.close();
           resetSessionQueryTotalsCacheForTests();
+          replaceRowJson(published.dbPath, target, original);
         }
+      }
+      const restored = openServedDatabase(published.dbPath, 'revision-a');
+      try {
+        expect(() => reads.map(({ read }) => read(restored))).not.toThrow();
+      } finally {
+        restored.close();
+        resetSessionQueryTotalsCacheForTests();
       }
     },
   );
