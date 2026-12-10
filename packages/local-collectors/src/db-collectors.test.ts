@@ -2400,9 +2400,12 @@ describe('a collection cache that cannot be read or saved', () => {
     },
   );
 
-  test('Claude lists the cache warning after the warnings that report lost usage', async () => {
+  test('Claude lists the cache warning after the warnings that report lost usage, before unrecognized records', async () => {
     const storage = storageAtDiskHome();
-    writeClaudeCacheFixture(storage);
+    const { project } = writeClaudeCacheFixture(storage);
+    const unknown = { type: 'future-kind', sessionId: 'future' };
+    storage.writeText(`${project}/future.jsonl`, jsonl(unknown, unknown));
+    storage.setMtime(`${project}/future.jsonl`, 1000);
     mkdirSync(path.join(storage.home, 'real-directory'));
     mkdirSync(path.join(storage.home, '.config'));
     symlinkSync(path.join(storage.home, 'real-directory'), cacheDirectory(storage));
@@ -2411,7 +2414,41 @@ describe('a collection cache that cannot be read or saved', () => {
     const operations = pass.warnings.map((warning) => warning.operation);
     expect(operations).toContain('metricValidation');
     expect(operations.indexOf('collectionCache.unwritable')).toBeGreaterThan(operations.indexOf('metricValidation'));
-    expect(operations.filter((operation) => operation !== 'claude.settings').at(-1)).toBe('collectionCache.unwritable');
+    expect(operations.filter((operation) => operation !== 'claude.settings').slice(-2)).toEqual([
+      'collectionCache.unwritable',
+      'unrecognizedRecordType',
+    ]);
+  });
+
+  test('OpenCode lists the cache warning after its metric warning and before unrecognized records', async () => {
+    const storage = storageAtDiskHome();
+    writeOpenCodeLegacyDatabase(storage, OPENCODE_DB, {
+      sessions: [
+        { id: 'open-session', title: 'Open session', directory: '/work', summary_additions: 0, summary_deletions: 0 },
+      ],
+      messages: [
+        assistantRow('invalid-message', 'open-session', { token_input: 'not a count' }),
+        assistantRow('valid-message', 'open-session', {
+          created: 1_793_000_000_000,
+          model_id: 'gpt-5.5',
+          provider_id: 'openai',
+          token_input: 10,
+          token_output: 5,
+        }),
+      ],
+      unrecognizedTypes: [{ n: 2, type: 'future-kind' }],
+    });
+    mkdirSync(path.join(storage.home, 'real-directory'));
+    mkdirSync(path.join(storage.home, '.config'));
+    symlinkSync(path.join(storage.home, 'real-directory'), cacheDirectory(storage));
+
+    const pass = await runWithFileCache(collectOpenCodeResult, storage);
+    expect(pass.rows).toHaveLength(1);
+    expect(pass.warnings.map((warning) => warning.operation)).toEqual([
+      'metricValidation',
+      'collectionCache.unwritable',
+      'unrecognizedRecordType',
+    ]);
   });
 
   test('Cursor lists the cache warning after its export and metric warnings, so the cap drops it first', async () => {

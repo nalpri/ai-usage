@@ -72,7 +72,7 @@ const collect = (result: CodexUsageSessionsResult) => {
 };
 
 describe('Codex collector warnings', () => {
-  test('state lost usage first, then validation, then skill evidence, then the session cache', async () => {
+  test('state lost usage first, then validation, then skill evidence, then the session cache, then unrecognized records', async () => {
     const collected = await collect(everyWarningResult());
     // The engine publishes at most eight warnings per source (ADR 0095), so what the pass could not
     // read or left out comes before what it read but rejected, then skill evidence, then a cache that
