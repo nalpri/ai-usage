@@ -9,9 +9,9 @@ import {
   type SessionLaunchEvidence,
 } from '@ai-usage/report-core/session-lineage';
 import { Effect } from 'effect';
-import { withUsageStoreReader, withUsageStoreWriter } from './connections';
+import { withinReadTransaction, withUsageStoreReader, withUsageStoreWriter } from './connections';
 import { UsageStoreError, usageStoreError, usageStoreReadError } from './errors';
-import { type SqliteDatabase, tableExists } from './sqlite-database';
+import { inTransaction, type SqliteDatabase, tableExists } from './sqlite-database';
 
 /** Parent sessions per import transaction; the engine slices a pass into batches of this size. */
 export const MAX_SESSION_LAUNCH_EVIDENCE_BATCH = 512;
@@ -175,8 +175,7 @@ export const importSessionLaunchEvidence = (
       try: () => {
         const counts: RowCounts = { inserted: 0, unchanged: 0, updated: 0 };
         let rejected = 0;
-        db.exec('BEGIN IMMEDIATE');
-        try {
+        inTransaction(db, () => {
           for (const candidate of input.evidence) {
             const evidence = parseSessionLaunchEvidence(candidate);
             if (evidence === null) {
@@ -188,11 +187,7 @@ export const importSessionLaunchEvidence = (
               upsertEdge(db, scope, edge, counts);
             }
           }
-          db.exec('COMMIT');
-        } catch (cause) {
-          db.exec('ROLLBACK');
-          throw cause;
-        }
+        });
         return { ...counts, rejected };
       },
       catch: (cause) => usageStoreError('importSessionLaunchEvidence', input.dbPath, cause, 'storage-failure'),
@@ -315,15 +310,7 @@ export const querySessionLaunchEdges = (
         }
         // One read transaction: the coverage and the edges come from one committed state, never a coverage
         // row of one capture beside the edges of the next.
-        db.exec('BEGIN');
-        try {
-          const result = readLaunchEvidenceRows(db, input.machineId, input.harnessKey, ids);
-          db.exec('COMMIT');
-          return result;
-        } catch (error) {
-          db.exec('ROLLBACK');
-          throw error;
-        }
+        return withinReadTransaction(db, () => readLaunchEvidenceRows(db, input.machineId, input.harnessKey, ids));
       },
       catch: (cause) =>
         cause instanceof UsageStoreError ? cause : usageStoreReadError('querySessionLaunchEdges', input.dbPath, cause),

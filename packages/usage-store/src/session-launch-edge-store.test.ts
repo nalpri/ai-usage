@@ -9,7 +9,7 @@ import {
   type SessionLaunchEvidence,
 } from '@ai-usage/report-core/session-lineage';
 import { Effect } from 'effect';
-import { querySessionLaunchEdges, queryUsageStoreGenerations } from './reader';
+import { querySessionLaunchEdges, queryUsageStoreGenerations, withUsageStoreReadSnapshot } from './reader';
 import { importSessionLaunchEvidence, initializeUsageStore } from './writer';
 
 const temporaryRoots: string[] = [];
@@ -332,5 +332,52 @@ test('a stored launch edge is re-read as the guard judges it, a refused edge cou
     sessions: [{ complete: true, firstObservedAt: OBSERVED_AT, parentSourceSessionId: 'parent' }],
     skipped: 5,
     truncated: false,
+  });
+});
+
+describe('session launch edges and the store transactions', () => {
+  test('an import SQLite already rolled back fails with that failure as its cause, and its coverage row is gone', async () => {
+    const dbPath = await createStore();
+    const raw = new Database(dbPath, { create: false, readwrite: true });
+    raw.exec(`CREATE TRIGGER refuse_launch_edge BEFORE INSERT ON session_launch_edges BEGIN
+        SELECT RAISE(ROLLBACK, 'the store refused the launch edge');
+      END`);
+    raw.close();
+
+    const failure = await Effect.runPromise(
+      Effect.flip(
+        importSessionLaunchEvidence({
+          dbPath,
+          evidence: [evidenceOf([edge()])],
+          harnessKey: 'claude',
+          machineId: MACHINE,
+          observedAt: OBSERVED_AT,
+        }),
+      ),
+    );
+    expect(failure.reason).toBe('storage-failure');
+    expect(failure.message).toContain('the store refused the launch edge');
+    expect(failure.message).not.toContain('no transaction is active');
+    expect(await query(dbPath)).toEqual({ edges: [], sessions: [], skipped: 0, truncated: false });
+  });
+
+  test('the edge read inside a read snapshot of the same store answers what it answers alone', async () => {
+    const dbPath = await createStore();
+    await importEvidence(dbPath, [evidenceOf([edge()])]);
+    const alone = await query(dbPath);
+    expect(alone.edges).toHaveLength(1);
+
+    const inSnapshot = await Effect.runPromise(
+      withUsageStoreReadSnapshot(
+        dbPath,
+        querySessionLaunchEdges({
+          dbPath,
+          harnessKey: 'claude',
+          machineId: MACHINE,
+          parentSourceSessionIds: ['parent'],
+        }),
+      ),
+    );
+    expect(inSnapshot).toEqual(alone);
   });
 });
