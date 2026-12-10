@@ -1,5 +1,23 @@
 import { css } from '@ai-usage/design-system/css';
 
+// Frosted glass for card-like panels, in the dark scheme only: a translucent fill, a backdrop blur
+// and a faint top sheen over the night canvas. Light keeps the opaque `surface` untouched. Where
+// translucency is unwanted or cannot render faithfully (reduced transparency, forced colours,
+// print) the panel falls back to the opaque `surface` without blur. Floating layers (popovers,
+// menus, dialogs, drawers) keep the opaque `surface` and never take this style. Longhands only, so
+// the panel's own `bg` shorthand stays the light rendering; Panda emits the `-webkit-` backdrop form.
+const opaqueSurface = { backgroundColor: 'surface', backgroundImage: 'none', backdropFilter: 'none' };
+export const glassPanelStyle = css.raw({
+  _darkScheme: {
+    backgroundColor: 'surfaceGlass',
+    backgroundImage: 'linear-gradient(180deg, rgba(255, 255, 255, 0.045), transparent 140px)',
+    backdropFilter: 'blur(18px) saturate(1.3)',
+    _reducedTransparency: opaqueSurface,
+    _highContrast: opaqueSurface,
+    _print: opaqueSurface,
+  },
+});
+
 export const panelStyle = css.raw({
   display: 'grid',
   gap: '14px',
@@ -10,6 +28,7 @@ export const panelStyle = css.raw({
   bg: 'surface',
   boxShadow: 'card',
   minW: 0,
+  ...glassPanelStyle,
 });
 export const panel = css(panelStyle);
 
@@ -53,13 +72,16 @@ export const panelSubStyle = css.raw({
 });
 export const panelSub = css(panelSubStyle);
 
-export const groupPanel = css({
-  border: '1px solid token(colors.line)',
-  borderRadius: 'md',
-  bg: 'surface',
-  boxShadow: 'card',
-  overflow: 'hidden',
-});
+export const groupPanel = css(
+  {
+    border: '1px solid token(colors.line)',
+    borderRadius: 'md',
+    bg: 'surface',
+    boxShadow: 'card',
+    overflow: 'hidden',
+  },
+  glassPanelStyle,
+);
 
 export const groupHeader = css({
   display: 'grid',
