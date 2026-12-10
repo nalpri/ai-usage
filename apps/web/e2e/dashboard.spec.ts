@@ -1501,6 +1501,67 @@ test('drops an armed merge preview after a sibling mutation invalidates its proo
   ).toBeVisible();
 });
 
+/**
+ * Keyboard equivalence (ADR 0013): no rename step drops focus to the page body, and a completed
+ * rename is announced, since the title it replaces is not where the focus lands.
+ */
+test('keeps focus on the machine rename controls and announces the new label', async ({ page }) => {
+  let failNextRename = false;
+  await page.route('**/rpc/sync/setMachineLabel', async (route) => {
+    if (failNextRename) {
+      failNextRename = false;
+      await route.fulfill({
+        body: encodeRpcResponseBody({
+          code: 'Unavailable',
+          data: {},
+          defined: true,
+          message: 'Renaming is unavailable.',
+          status: 500,
+        }),
+        contentType: 'application/json',
+        headers: { 'x-ai-usage-expected-error': 'shell-route' },
+        status: 500,
+      });
+      return;
+    }
+    await route.fulfill({
+      body: encodeRpcResponseBody({ machine: { id: 'e2e-current-machine', label: 'Renamed Machine' } }),
+      contentType: 'application/json',
+      status: 200,
+    });
+  });
+
+  await page.goto('/sync');
+  const rename = page.getByRole('button', { name: 'Rename' });
+  const editor = page.locator('[data-machine-label-editor="editing"]');
+  const field = page.getByRole('textbox', { name: 'Machine label' });
+  const save = editor.getByRole('button', { exact: true, name: 'Save' });
+  const announcement = page
+    .getByRole('article')
+    .filter({ hasText: 'Current machine' })
+    .locator('[data-machine-label-announcement]');
+  await expect(rename).toBeVisible();
+  await expect(announcement).toBeEmpty();
+
+  await rename.click();
+  await expect(field).toBeFocused();
+  await editor.getByRole('button', { name: 'Cancel' }).click();
+  await expect(rename).toBeFocused();
+
+  await rename.click();
+  await field.fill('Unreachable Machine');
+  failNextRename = true;
+  await save.click();
+  await expect(editor.getByText('The machine could not be renamed.')).toBeVisible();
+  await expect(field).toBeFocused();
+  await expect(announcement).toBeEmpty();
+
+  await field.fill('Renamed Machine');
+  await save.click();
+  await expect(rename).toBeFocused();
+  await expect(announcement).toHaveText('Machine renamed to Renamed Machine.');
+});
+
 const OVERVIEW_REGION = '[data-report-region="overview"]';
 const PANEL_REGION = '[data-report-region="panel"]';
 

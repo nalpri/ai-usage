@@ -57,6 +57,37 @@ const BROWSER_CHUNK_LOAD_ATTEMPTS = 2;
 
 const drawerFor = (page: Page): Locator => page.getByRole('dialog', { name: 'Session details', exact: true });
 
+/** Counts, in the page, every time a report region is marked stale (its request is not answered yet). */
+const countStaleMarks = (page: Page): Promise<void> =>
+  page.evaluate(() => {
+    const marks = { count: 0 };
+    Object.assign(window, { reportStaleMarks: marks });
+    new MutationObserver((records) => {
+      for (const record of records) {
+        if (record.target instanceof Element && record.target.getAttribute('data-report-stale') === 'true') {
+          marks.count += 1;
+        }
+      }
+    }).observe(document.body, { attributeFilter: ['data-report-stale'], subtree: true });
+  });
+const staleMarks = (page: Page): Promise<number> =>
+  page.evaluate(() => (window as unknown as { reportStaleMarks: { count: number } }).reportStaleMarks.count);
+
+/**
+ * Runs one report control and returns once the report committed the destination it asked for: the
+ * address moved, a region was marked stale (the visible commit did not answer the new request), and
+ * no region is stale or updating any more (the commit for that request landed). No wall time.
+ */
+const commitReportControl = async (page: Page, control: () => Promise<void>): Promise<void> => {
+  const address = page.url();
+  const marks = await staleMarks(page);
+  await control();
+  await expect.poll(() => page.url()).not.toBe(address);
+  await expect.poll(() => staleMarks(page)).toBeGreaterThan(marks);
+  await expect(page.locator('[data-report-stale]')).toHaveCount(0);
+  await expect(page.locator('[data-report-refresh-pending]')).toHaveCount(0);
+};
+
 const expectRounds = async (page: Page, title: string): Promise<void> => {
   const drawer = drawerFor(page);
   await expect(drawer).toBeVisible();
@@ -250,14 +281,35 @@ test('updates Overview automatically and resumes after closing a preserved detai
 }) => {
   await openHydratedReport(page, '/?range=all');
   const freshness = page.getByRole('region', { name: 'Report freshness' });
+  const updateAnnouncement = freshness.locator('[data-report-update-announcement]');
   await expect(page.locator('[data-source-summary]')).toHaveAttribute(
     'data-source-summary-phase',
     FROZEN_SUMMARY_PHASE,
   );
+  // Nothing is announced on the first render or at hydration.
+  await expect(updateAnnouncement).toBeEmpty();
+  // Every sentence written into the region, in order: two updates whose time shows the same minute
+  // must still each change the region, or the second one is not announced.
+  await updateAnnouncement.evaluate((region) => {
+    const written: string[] = [];
+    Object.assign(window, { reportUpdateAnnouncements: written });
+    new MutationObserver(() => {
+      const text = region.textContent ?? '';
+      if (text !== '') {
+        written.push(text);
+      }
+    }).observe(region, { characterData: true, childList: true, subtree: true });
+  });
+  const announcementsWritten = () =>
+    page.evaluate(
+      () => (window as unknown as { reportUpdateAnnouncements: string[] }).reportUpdateAnnouncements.length,
+    );
   const originalRevision = await reportRevision(page);
   await publishRevision(request, baseURL!, 'freshness-overview-auto');
   await expect.poll(() => reportRevision(page)).not.toBe(originalRevision);
   await expect(freshness).toHaveAttribute('data-freshness-revision', await reportRevision(page));
+  await expect(updateAnnouncement).toContainText('Report updated');
+  await expect.poll(announcementsWritten).toBe(1);
   await expect(page.locator('[data-session-revision-update]')).toHaveCount(0);
   await freezeSessionScrollCollectionSources(request, baseURL!);
   await expect(page.locator('[data-source-summary]')).toHaveAttribute(
@@ -277,6 +329,36 @@ test('updates Overview automatically and resumes after closing a preserved detai
   await expect(drawerFor(page)).toBeHidden();
   await expect.poll(() => reportRevision(page)).not.toBe(inspectedRevision);
   await expect(page.locator('[data-session-revision-update]')).toHaveCount(0);
+  await expect(freshness).toHaveAttribute('data-freshness-revision', await reportRevision(page));
+  await expect(updateAnnouncement).toContainText('Report updated');
+  await expect.poll(announcementsWritten).toBe(2);
+
+  // Only data at a newer revision is announced: a brush, a typed filter or a period preset changes the
+  // destination at the same revision, and each one's commit leaves the announcements where they were.
+  await countStaleMarks(page);
+  const explorer = page.getByRole('region', { name: 'Activity' }).locator('details[aria-label="Explore activity"]');
+  await explorer.locator('summary').click();
+  await expect(explorer).toHaveAttribute('open', '');
+  const brushStart = explorer.getByRole('slider', { name: 'Start date' });
+  await commitReportControl(page, async () => {
+    await brushStart.focus();
+    for (let key = 0; key < 3; key += 1) {
+      await page.keyboard.press('ArrowRight');
+    }
+  });
+  expect(await announcementsWritten(), 'a committed brush announces nothing').toBe(2);
+  await commitReportControl(page, async () => {
+    const filter = page.getByRole('textbox', {
+      name: 'Filter sessions by title, project, model, provider, or harness',
+    });
+    await filter.fill('continuity');
+    await filter.press('Enter');
+  });
+  expect(await announcementsWritten(), 'a typed filter announces nothing').toBe(2);
+  await commitReportControl(page, async () => {
+    await page.getByRole('region', { name: 'Report period' }).getByRole('button', { exact: true, name: '30d' }).click();
+  });
+  expect(await announcementsWritten(), 'a period preset announces nothing').toBe(2);
   await expect(freshness).toHaveAttribute('data-freshness-revision', await reportRevision(page));
 });
 

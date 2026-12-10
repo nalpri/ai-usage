@@ -1,9 +1,10 @@
 <script lang="ts">
-  import { css, cx } from '@ai-usage/design-system/css';
+  import { css } from '@ai-usage/design-system/css';
   import {
     actionRow,
     commandButton,
     ghostButton,
+    Notice,
     panelHeader,
     panelSub,
     panelTitle,
@@ -76,7 +77,6 @@
   });
   const dropZoneActive = css.raw({ bg: 'surfaceElevated', borderColor: 'accent' });
   const dropZoneCompact = css.raw({ minH: '140px' });
-  const errorPanel = css({ color: 'status.danger', borderColor: 'status.danger' });
   const operationPanelStyle = css.raw({
     bg: 'surface',
     border: '1px solid token(colors.line)',
@@ -85,7 +85,6 @@
     gap: '8px',
     p: '18px 20px',
   });
-  const operationPanel = css(operationPanelStyle);
   const previewPanel = css.raw({ borderLeft: '2px solid token(colors.accent)', bg: 'accentTint' });
   const cursorSection = css({
     borderTop: '1px solid token(colors.line)',
@@ -284,11 +283,7 @@
     <h2 class={panelTitle}>Manual transfer</h2>
     <div class={panelSub}>Export usage as a file or import a file from another machine.</div>
   </div>
-  {#if notice?.kind === 'error'}
-    <div class={cx(operationPanel, errorPanel)} role="alert">{notice.message}</div>
-  {:else if notice}
-    <div class={operationPanel} role="status">{notice.message}</div>
-  {/if}
+  <Notice message={notice?.message ?? null} tone={notice?.kind === 'error' ? 'error' : 'info'} />
   <div class={transferGrid}>
     <div class={exportSection}>
       <span class={sectionLabel}>Export</span>

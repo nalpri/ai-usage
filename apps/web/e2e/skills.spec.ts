@@ -396,7 +396,7 @@ test('preserves the exact local draft when SKILL.md changed on disk', async ({ p
   await editor.fill(draft);
   await drawer.getByRole('button', { exact: true, name: 'Save' }).click();
 
-  await expect(page.getByRole('alert')).toHaveText('Changed on disk');
+  await expect(drawer.getByRole('alert')).toHaveText('Changed on disk');
   await expect(editor).toHaveValue(draft);
   await expect(editor).toBeEditable();
   await expect(drawer.getByRole('button', { exact: true, name: 'Save' })).toBeDisabled();
@@ -416,7 +416,7 @@ test('preserves the exact local draft after another save failure', async ({ page
   await editor.fill(draft);
   await drawer.getByRole('button', { exact: true, name: 'Save' }).click();
 
-  await expect(page.getByRole('alert')).toHaveText('Storage unavailable');
+  await expect(drawer.getByRole('alert')).toHaveText('Storage unavailable');
   await expect(editor).toHaveValue(draft);
   await expect(editor).toBeEditable();
   await expect(drawer.getByRole('button', { exact: true, name: 'Save' })).toBeEnabled();
@@ -479,6 +479,20 @@ test('refreshes the skills snapshot from the page header once the drawer is clos
   await expect(refreshNotice).toHaveCSS('pointer-events', 'none');
   await page.clock.fastForward(SUCCESS_NOTICE_DISMISS_DELAY_MS);
   await expect(refreshNotice).toBeHidden();
+});
+
+test('shows the refresh confirmation again for a second refresh after the first one hid', async ({ page }) => {
+  await openHydratedSkills(page, '/skills');
+
+  const refreshButton = page.getByRole('button', { name: 'Refresh skills' });
+  const refreshNotice = page.getByRole('status').filter({ hasText: 'Skills refreshed.' });
+  await page.clock.install();
+  for (const round of ['first', 'second']) {
+    await refreshButton.click();
+    await expect(refreshNotice, `${round} refresh confirms itself`).toBeVisible();
+    await page.clock.fastForward(SUCCESS_NOTICE_DISMISS_DELAY_MS);
+    await expect(refreshNotice, `${round} confirmation hides by itself`).toBeHidden();
+  }
 });
 
 test('marks the header refresh busy while the snapshot is in flight', async ({ page }) => {

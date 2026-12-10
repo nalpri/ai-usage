@@ -1,6 +1,7 @@
 <script lang="ts">
   import { css } from '@ai-usage/design-system/css';
   import { ghostButton } from '@ai-usage/design-system/svelte';
+  import { tick } from 'svelte';
   import { reportFreshnessTime } from './report-view-model';
 
   let {
@@ -19,6 +20,26 @@
     onApply: () => Promise<void>;
   } = $props();
 
+  // A screen reader hears that the shown report changed only when it moved to another revision after
+  // the first render: nothing on the server render or at hydration. The region stays mounted and has
+  // no status role, so the report's page-wide status lookups keep meaning what they did.
+  // The time shows only the minute, so two updates can produce the same sentence: the region is
+  // emptied first and written after the next render, so it changes, and is announced, every time.
+  let renderedRevision: string | undefined;
+  let announcement = $state('');
+  $effect(() => {
+    const revision = displayedRevision;
+    if (renderedRevision !== undefined && revision !== renderedRevision) {
+      const sentence = `Report updated · data as of ${reportFreshnessTime(generatedAt)}.`;
+      announcement = '';
+      tick().then(() => {
+        announcement = sentence;
+      });
+    }
+    renderedRevision = revision;
+  });
+  const visuallyHidden = css({ srOnly: true });
+
   const meta = css({ mb: '16px', color: 'muted', fontSize: '12px', lineHeight: 1.5 });
   const update = css({
     display: 'flex',
@@ -35,6 +56,7 @@
   <span data-report-freshness title="When the report currently displayed was assembled from collected usage.">
     Data as of <time datetime={generatedAt}>{reportFreshnessTime(generatedAt)}</time>
   </span>
+  <span aria-live="polite" class={visuallyHidden} data-report-update-announcement>{announcement}</span>
   {#if updateAvailable}
     <div class={update} data-session-revision-update>
       <p aria-live="polite">

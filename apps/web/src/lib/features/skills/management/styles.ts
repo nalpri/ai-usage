@@ -86,21 +86,3 @@ export const switchButton = css({
   },
   _disabled: { opacity: 0.5, cursor: 'not-allowed' },
 });
-export const notice = css({
-  p: '12px 14px',
-  borderRadius: 'sm',
-  bg: 'accentTint',
-  fontSize: '12px',
-  borderLeft: '2px solid token(colors.accent)',
-});
-export const errorNotice = css({ color: 'status.danger' });
-export const operationNotice = css({
-  position: 'fixed',
-  zIndex: 50,
-  bottom: { base: '80px', lg: '16px' },
-  right: { base: '12px', sm: '16px' },
-  w: { base: 'calc(100vw - 24px)', sm: 'auto' },
-  maxW: '420px',
-  boxShadow: 'overlay',
-});
-export const passiveOperationNotice = css({ pointerEvents: 'none' });
