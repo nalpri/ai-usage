@@ -2004,7 +2004,8 @@ item `r9-148-E2-work-threads` of the 2026-12-06 campaign, after packet C4
   truncated, failed or left rows unread, and no stored row is newly
   rejected. The copy and the worktree were deleted.
 - **First load**: measured with `bun bundle/closure-delta.ts` against a
-  build of `e5bb4928`; see the report of the item for the bytes.
+  build of `e5bb4928`: gzip 352,779 B to 352,782 B (+3 B), brotli 307,982 B
+  to 308,083 B (+101 B), raw unchanged. No `Bundle-Growth:` line was needed.
 
 ### Execution note — packet D3, part 2: the CLI names the refused log setting (2026-12-09)
 

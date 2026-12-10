@@ -1328,3 +1328,43 @@ aggregate recomputed on every page, plus per-row evidence, facts and events; tha
 is a lower bound for the suggestions, intake and project reads on a real store; the steps can be reopened if a later
 measurement shows those reads becoming a real share. The tree also has a fourth consumer the plan did not know: the
 Disk lens reads the counts from its newest page, which can be a continuation page.
+
+### Packet C, activity once per lens: execution note (2026-12-09)
+
+Closed (measured), not implemented. No file changed.
+
+Step 0. Every symbol was where the item expected it on the base: the snapshot-only `source_activity` CTE and the
+per-task activity in `queryWorkThreadsPage`, one snapshot per list read in `queryWorkThreadList`, the timeline's ten
+pages per tab and the Disk lens's uncapped walk of both tabs. An uncommitted probe on the packet's measurement fixture
+timed the aggregate alone, the activity CTE of each tab, the page query, one whole list read, a timeline refresh, a
+Disk walk, and the page queries of each walk on their own. The aggregate is most of each page query and is recomputed
+on every page; the per-task activity is a small part. Together they sit right at the plan owner's 40 % threshold: above
+it for the timeline, on either side of it for the Disk walk depending on the run. Option A (one lens read on one
+snapshot, aggregate once per tab) would save well over the 25 % floor of a refresh, but its single held read
+transaction at the cap would last longer than the time it saves, which is the owner's second condition for closing.
+
+Step 1, decision with a second reader (a fresh session that read the code and edited nothing). Its verdict: D.
+- It agreed the aggregate is identical on every page and that the fixture under-represents a real store's pull-request
+  and Jira sources (which would favour A) while possibly over-representing its task count (which would not).
+- It found the held-transaction comparison the wrong measure: what a WAL reader costs is the age of its snapshot (frames
+  written after it cannot be checkpointed, the WAL cannot restart), not its duration; today a refresh already keeps a
+  reader open for longer in total, through many short snapshots. Taken: recorded here as the better wording for the
+  rule; the rule as written still applies, and on either reading A would make the oldest snapshot several times older.
+- A shorter-held A: ordering in one snapshot and filling rows in later ones brings back the mixed-state problem, so
+  rejected; one statement per tab, each tab in its own snapshot, through a larger page bound of the existing list read,
+  halves the snapshot age and keeps most of the saving without a new procedure. Taken: recorded below as the way to
+  reopen.
+- B: no stored column of the served rows carries the session id (the row id is a hash), the `strftime` is needed to
+  compare session times with the text instants of the other sources, and narrowing to linked sessions needs the JSON
+  first. Taken: B rejected.
+- C: a key read from SQLite's own data version inside the snapshot would not go stale, but every ingest commit
+  invalidates it and a reader cannot hold the cached aggregate except as a bound value it would have to parse again.
+  Taken: C rejected, for that reason.
+- Applied to the owner's rules, A is not justified: the Disk share does not clear 40 % in every run and the held
+  transaction exceeds the saving. Decision: D.
+
+Reopen when a measurement on a real store shows the aggregate clearly above 40 % of a Disk walk, or when a task lost
+or read twice across a page boundary during a refresh is seen in practice. The variant to try first: the lenses call
+the list read with a larger page bound, one snapshot per tab (a contract bound change, no new procedure), which gives
+up only the "both tabs in one snapshot" property. The fixture is the only evidence: no real store was opened, so the
+share of the aggregate on a store with pull-request and Jira observations and several machines is not established.
