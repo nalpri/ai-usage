@@ -59,10 +59,10 @@ was deleted.
 | [0012](0012-tanstack-query-browser-server-state-ownership.md) | TanStack Query owns browser server state | 2026-08-08 | Superseded by 0076 (2026-10-24); network-mode note 2026-12-07, restated in 0076 |
 | [0013](0013-direct-rhythm-day-controls.md) | Direct Rhythm day controls and compact-visual accessibility | 2026-08-01 | Accepted (formerly 0009); supersedes 0005 |
 | [0014](0014-effect-runtime-package-for-wide-events.md) | `@ai-usage/effect-runtime` owns wide-event primitives | 2026-07-21 | Accepted (formerly 0002); amended by 0008 and 0009, 2026-11-18 (recovering file circuit), 2026-12-05 (failure causes, `web.rpc`) and 2026-12-07 (log settings refused outside their vocabulary); holds the consolidated wide-event statement |
-| [0015](0015-api-value-is-a-legibility-proxy.md) | The API value is a legibility proxy, not a money claim | 2026-08-25 | Accepted |
-| [0016](0016-collect-everything-present-faithfully.md) | Collect everything, present partial data faithfully | 2026-08-25 | Accepted |
+| [0015](0015-api-value-is-a-legibility-proxy.md) | The API value is a legibility proxy, not a money claim | 2026-08-25 | Accepted; extended by 0118 |
+| [0016](0016-collect-everything-present-faithfully.md) | Collect everything, present partial data faithfully | 2026-08-25 | Accepted; extended by 0118 |
 | [0017](0017-absence-is-a-gap-not-a-category.md) | Absence is a gap, not a category; defaults never hide it | 2026-08-25 | Accepted |
-| [0018](0018-one-canonical-number-per-concept.md) | One canonical number per concept | 2026-08-25 | Accepted |
+| [0018](0018-one-canonical-number-per-concept.md) | One canonical number per concept | 2026-08-25 | Accepted; extended by 0118 |
 | [0019](0019-inclusive-period-semantics-and-readable-range-urls.md) | Inclusive period semantics and readable range URLs | 2026-08-25 | Accepted |
 | [0020](0020-bundle-ceiling-and-drift-guard.md) | Bundle ceiling and drift guard, no per-feature ledger | 2026-08-25 | Accepted; guard clauses superseded by 0105 |
 | [0021](0021-design-system-promotion-policy.md) | Design-system promotion requires a second consumer | 2026-08-25 | Retired 2026-10-24 |
@@ -150,6 +150,7 @@ was deleted.
 | [0114](0114-work-route-stylesheets.md) | The six Work route stylesheets are a bounded exception to Panda styling: they read the theme only through the `--wt-*` aliases, the exception does not grow, and a Work view converges on Panda only when it is reworked | 2026-12-07 | Accepted |
 | [0115](0115-design-token-scales.md) | The preset owns closed scales for spacing, type, radii, elevation, stacking and breakpoints; raw authored values are counted by `tools/check-design-token-usage.ts` and migrate to the scales | 2026-12-08 | Accepted, atmosphere narrowed to the light scheme by 0119 |
 | [0116](0116-project-groups-replaced-only-from-current-groups.md) | Project groups are replaced by reference only while the config still holds the groups of the revision the save read; otherwise `project-groups-stale`, the browser's probe is deleted | 2026-12-07 | Accepted; extends 0009, 0076 |
+| [0118](0118-sessions-without-token-counters-are-named-beside-the-total.md) | A total that includes unmeasured sessions names them beside it ("N of M sessions without token counters"); "≥" on a report total's API value means only tokens without a price | 2026-12-07 | Accepted; extends 0015, 0016, 0018 |
 | [0119](0119-floating-dock-and-ridgeline-scene.md) | The desktop navigation is one floating icon dock from `md`; the dark scheme takes a night palette with glass panels over an opaque `surface`, and a static ridgeline scene replaces the contour atmosphere there; the scene's green range is thirty days of sessions from the `report.activityRange` read | 2026-12-10 | Accepted |
 
 ADRs 0015–0021 were recorded on 2026-08-25 by extracting standing decisions

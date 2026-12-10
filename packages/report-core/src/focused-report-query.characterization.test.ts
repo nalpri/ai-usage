@@ -2322,8 +2322,8 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Report payload contains invalid required fields',
   'parseFocusedReportSupport | stored support: facets = null and machineFreshness + unknown key':
     'refused Error: Report payload contains invalid required fields',
-  'overview result | the overview': 'accepted efd236748acfe9e3b58bd40d',
-  'overview result | the empty overview': 'accepted b8e88b8f80d43e450dee9c74',
+  'overview result | the overview': 'accepted b3908f5a3cfa477ef6fad2a8',
+  'overview result | the empty overview': 'accepted 002b93dc494ce1322bf1fafb',
   'overview result | the basic overview':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | a wrong fingerprint':
@@ -2334,7 +2334,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview dateDomain.first must not be later than overview dateDomain.last',
   'overview result | a timeline of another dimension':
     'refused Error: overview timeline does not match the requested dimension and granularity',
-  'overview result | a null timeline': 'accepted cdc22b8706b7c5a4e6434b31',
+  'overview result | a null timeline': 'accepted cbf90beb6c2d837ca4b7c033',
   'overview result | advanced analyses in a basic overview':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | advanced flags not matching':
@@ -2370,7 +2370,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: focused report result has unknown or missing fields',
   'overview result | overview: (root) + own __proto__ key':
     'refused Error: focused report result has unknown or missing fields',
-  'overview result | overview: dateDomain = null': 'accepted e34cd2afb377e0e5bf4d57c0',
+  'overview result | overview: dateDomain = null': 'accepted f713866260947af146fe4c5c',
   'overview result | overview: dateDomain = undefined':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: dateDomain = -1': 'refused Error: overview dateDomain must be an object',
@@ -2439,7 +2439,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview metadata.filters has unknown or missing fields',
   'overview result | overview: metadata.filters + own __proto__ key':
     'refused Error: overview metadata.filters has unknown or missing fields',
-  'overview result | overview: metadata.filters.limit = null': 'accepted 2d45b6ef07bcee125402df1a',
+  'overview result | overview: metadata.filters.limit = null': 'accepted 96d4e3710b5a89d69fbe3e3e',
   'overview result | overview: metadata.filters.limit = undefined':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: metadata.filters.limit = -1':
@@ -2472,7 +2472,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview metadata.filters.project must be a string',
   'overview result | overview: metadata.filters.project = 1.5':
     'refused Error: overview metadata.filters.project must be a string',
-  'overview result | overview: metadata.filters.project = "x"': 'accepted 98b43a34ab69abd461d25370',
+  'overview result | overview: metadata.filters.project = "x"': 'accepted 62168a834f550f8e4e85befa',
   'overview result | overview: metadata.filters.project = an empty object':
     'refused Error: overview metadata.filters.project must be a string',
   'overview result | overview: metadata.filters.project removed':
@@ -2583,7 +2583,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: summary.actualCost = -1':
     'refused Error: overview summary.actualCost must be a finite number between 0 and Infinity',
-  'overview result | overview: summary.actualCost = 1.5': 'accepted dbf6e5343c12069799556b6f',
+  'overview result | overview: summary.actualCost = 1.5': 'accepted e2591865575e18bc34c9818f',
   'overview result | overview: summary.actualCost = "x"':
     'refused Error: overview summary.actualCost must be a finite number between 0 and Infinity',
   'overview result | overview: summary.actualCost = an empty object':
@@ -2596,7 +2596,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: summary.cacheRead = -1':
     'refused Error: overview summary.cacheRead must be a finite number between 0 and Infinity',
-  'overview result | overview: summary.cacheRead = 1.5': 'accepted 4be7da1b02b728b1fbb8b1e4',
+  'overview result | overview: summary.cacheRead = 1.5': 'accepted c4bb82cbae84afd9057ee0b0',
   'overview result | overview: summary.cacheRead = "x"':
     'refused Error: overview summary.cacheRead must be a finite number between 0 and Infinity',
   'overview result | overview: summary.cacheRead = an empty object':
@@ -2609,7 +2609,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: summary.cacheWrite = -1':
     'refused Error: overview summary.cacheWrite must be a finite number between 0 and Infinity',
-  'overview result | overview: summary.cacheWrite = 1.5': 'accepted 25cd89f7642a15e487cd1ddf',
+  'overview result | overview: summary.cacheWrite = 1.5': 'accepted 6a75de97de391e7715b15fa9',
   'overview result | overview: summary.cacheWrite = "x"':
     'refused Error: overview summary.cacheWrite must be a finite number between 0 and Infinity',
   'overview result | overview: summary.cacheWrite = an empty object':
@@ -2622,7 +2622,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: summary.costQuota = -1':
     'refused Error: overview summary.costQuota must be a finite number between 0 and Infinity',
-  'overview result | overview: summary.costQuota = 1.5': 'accepted 580bc5fe03514ac39755cf1e',
+  'overview result | overview: summary.costQuota = 1.5': 'accepted d2d473f8191ef3975a8250b9',
   'overview result | overview: summary.costQuota = "x"':
     'refused Error: overview summary.costQuota must be a finite number between 0 and Infinity',
   'overview result | overview: summary.costQuota = an empty object':
@@ -2635,7 +2635,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: summary.fresh = -1':
     'refused Error: overview summary.fresh must be a finite number between 0 and Infinity',
-  'overview result | overview: summary.fresh = 1.5': 'accepted 069b4e893bf1796f60513758',
+  'overview result | overview: summary.fresh = 1.5': 'accepted 23ecc235b0ef16cea757645a',
   'overview result | overview: summary.fresh = "x"':
     'refused Error: overview summary.fresh must be a finite number between 0 and Infinity',
   'overview result | overview: summary.fresh = an empty object':
@@ -2647,7 +2647,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: summary.meanCost = -1':
     'refused Error: overview summary.meanCost must be a finite number between 0 and Infinity',
-  'overview result | overview: summary.meanCost = 1.5': 'accepted 7af0dba277285aaa588b60da',
+  'overview result | overview: summary.meanCost = 1.5': 'accepted 7df8be56f97b108777c7ac5f',
   'overview result | overview: summary.meanCost = "x"':
     'refused Error: overview summary.meanCost must be a finite number between 0 and Infinity',
   'overview result | overview: summary.meanCost = an empty object':
@@ -2734,7 +2734,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: summary.rtkInput = -1':
     'refused Error: overview summary.rtkInput must be a finite number between 0 and Infinity',
-  'overview result | overview: summary.rtkInput = 1.5': 'accepted 98852796b0155cb8890832da',
+  'overview result | overview: summary.rtkInput = 1.5': 'accepted 44550409f513e101f92af81e',
   'overview result | overview: summary.rtkInput = "x"':
     'refused Error: overview summary.rtkInput must be a finite number between 0 and Infinity',
   'overview result | overview: summary.rtkInput = an empty object':
@@ -2747,7 +2747,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: summary.rtkOutput = -1':
     'refused Error: overview summary.rtkOutput must be a finite number between 0 and Infinity',
-  'overview result | overview: summary.rtkOutput = 1.5': 'accepted 532cb6d01044c42b829c5980',
+  'overview result | overview: summary.rtkOutput = 1.5': 'accepted a70c0a34c17b6c9355c854aa',
   'overview result | overview: summary.rtkOutput = "x"':
     'refused Error: overview summary.rtkOutput must be a finite number between 0 and Infinity',
   'overview result | overview: summary.rtkOutput = an empty object':
@@ -2760,7 +2760,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: summary.rtkSaved = -1':
     'refused Error: overview summary.rtkSaved must be a finite number between 0 and Infinity',
-  'overview result | overview: summary.rtkSaved = 1.5': 'accepted 1dca570daabcbe655761605a',
+  'overview result | overview: summary.rtkSaved = 1.5': 'accepted 6841cdb4c804414b779f8185',
   'overview result | overview: summary.rtkSaved = "x"':
     'refused Error: overview summary.rtkSaved must be a finite number between 0 and Infinity',
   'overview result | overview: summary.rtkSaved = an empty object':
@@ -2801,7 +2801,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: summary.tokIn = -1':
     'refused Error: overview summary.tokIn must be a finite number between 0 and Infinity',
-  'overview result | overview: summary.tokIn = 1.5': 'accepted 0d5c7f596569d8c992bee091',
+  'overview result | overview: summary.tokIn = 1.5': 'accepted 6734a85d34fb9c5fa0713f84',
   'overview result | overview: summary.tokIn = "x"':
     'refused Error: overview summary.tokIn must be a finite number between 0 and Infinity',
   'overview result | overview: summary.tokIn = an empty object':
@@ -2813,7 +2813,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: summary.tokOut = -1':
     'refused Error: overview summary.tokOut must be a finite number between 0 and Infinity',
-  'overview result | overview: summary.tokOut = 1.5': 'accepted 3a00395a9aa67b7e7ac86e44',
+  'overview result | overview: summary.tokOut = 1.5': 'accepted ffb0fa6cf9653821f1a7a137',
   'overview result | overview: summary.tokOut = "x"':
     'refused Error: overview summary.tokOut must be a finite number between 0 and Infinity',
   'overview result | overview: summary.tokOut = an empty object':
@@ -2825,7 +2825,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: summary.tools = -1':
     'refused Error: overview summary.tools must be a finite number between 0 and Infinity',
-  'overview result | overview: summary.tools = 1.5': 'accepted 6632df37cef10fb44946f5f5',
+  'overview result | overview: summary.tools = 1.5': 'accepted 5c26519a4775144714654724',
   'overview result | overview: summary.tools = "x"':
     'refused Error: overview summary.tools must be a finite number between 0 and Infinity',
   'overview result | overview: summary.tools = an empty object':
@@ -2851,7 +2851,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: summary.turns = -1':
     'refused Error: overview summary.turns must be a finite number between 0 and Infinity',
-  'overview result | overview: summary.turns = 1.5': 'accepted ffcd0e8d94f5c548f26c95e0',
+  'overview result | overview: summary.turns = 1.5': 'accepted a67b0dffc25ea28e02f53e31',
   'overview result | overview: summary.turns = "x"':
     'refused Error: overview summary.turns must be a finite number between 0 and Infinity',
   'overview result | overview: summary.turns = an empty object':
@@ -2871,7 +2871,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview summary.unknownActual must be a finite number between 0 and Infinity',
   'overview result | overview: summary.unknownActual removed':
     'refused Error: overview summary has unknown or missing fields',
-  'overview result | overview: timeline = null': 'accepted cdc22b8706b7c5a4e6434b31',
+  'overview result | overview: timeline = null': 'accepted cbf90beb6c2d837ca4b7c033',
   'overview result | overview: timeline = undefined':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: timeline = -1': 'refused Error: overview timeline must be an object',
@@ -2896,7 +2896,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview timeline has unknown or missing fields',
   'overview result | overview: timeline.buckets with a leading hole':
     'refused Error: overview timeline.buckets[0] must be an object',
-  'overview result | overview: timeline.buckets with its first element repeated': 'accepted 4146eddf96eebe5d0dc8175a',
+  'overview result | overview: timeline.buckets with its first element repeated': 'accepted 1c1d794bbd4e18921ca0720e',
   'overview result | overview: timeline.buckets.0 = null':
     'refused Error: overview timeline.buckets[0] must be an object',
   'overview result | overview: timeline.buckets.0 = undefined':
@@ -2923,7 +2923,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview timeline bucket.byKey must be an object',
   'overview result | overview: timeline.buckets.0.byKey = "x"':
     'refused Error: overview timeline bucket.byKey must be an object',
-  'overview result | overview: timeline.buckets.0.byKey = an empty object': 'accepted 3120a6a877d8b9e3696dc34c',
+  'overview result | overview: timeline.buckets.0.byKey = an empty object': 'accepted 6c90c3fc1fdb27d9d1c6c24f',
   'overview result | overview: timeline.buckets.0.byKey removed':
     'refused Error: overview timeline bucket has unknown or missing fields',
   'overview result | overview: timeline.buckets.0.byKey + unknown key':
@@ -3042,7 +3042,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview timeline bucket.byKey must be an object',
   'overview result | overview: timeline.buckets.3.byKey = "x"':
     'refused Error: overview timeline bucket.byKey must be an object',
-  'overview result | overview: timeline.buckets.3.byKey = an empty object': 'accepted 8f6e2f0578fd2ef3ea47726a',
+  'overview result | overview: timeline.buckets.3.byKey = an empty object': 'accepted ef82dac58fefdee022e2dcac',
   'overview result | overview: timeline.buckets.3.byKey removed':
     'refused Error: overview timeline bucket has unknown or missing fields',
   'overview result | overview: timeline.buckets.3.byKey + unknown key':
@@ -3266,7 +3266,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: timeline.maxBucketTotal = -1':
     'refused Error: overview timeline.maxBucketTotal must be a finite number between 0 and Infinity',
-  'overview result | overview: timeline.maxBucketTotal = 1.5': 'accepted ae3d576b7f7d2199cd831974',
+  'overview result | overview: timeline.maxBucketTotal = 1.5': 'accepted fdff6f37f65ee903f44b69d0',
   'overview result | overview: timeline.maxBucketTotal = "x"':
     'refused Error: overview timeline.maxBucketTotal must be a finite number between 0 and Infinity',
   'overview result | overview: timeline.maxBucketTotal = an empty object':
@@ -3333,7 +3333,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview timeline.priceMeasurement: API price measurement unpriced tokens must be a non-negative safe integer',
   'overview result | overview: timeline.priceMeasurement.unpricedFreshTokens removed':
     'refused Error: overview timeline.priceMeasurement: API price measurement contains unknown or missing fields',
-  'overview result | overview: timeline.rangeTotals = null': 'accepted f99d900a42daeb0116e58742',
+  'overview result | overview: timeline.rangeTotals = null': 'accepted 84036edb7115a7b61b407319',
   'overview result | overview: timeline.rangeTotals = undefined':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: timeline.rangeTotals = -1':
@@ -3360,7 +3360,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview timeline.rangeTotals.byKey must be an object',
   'overview result | overview: timeline.rangeTotals.byKey = "x"':
     'refused Error: overview timeline.rangeTotals.byKey must be an object',
-  'overview result | overview: timeline.rangeTotals.byKey = an empty object': 'accepted 29db2d0e2255b7fdf1b593c6',
+  'overview result | overview: timeline.rangeTotals.byKey = an empty object': 'accepted c88f7bed6e1897eccfb6a128',
   'overview result | overview: timeline.rangeTotals.byKey removed':
     'refused Error: overview timeline.rangeTotals has unknown or missing fields',
   'overview result | overview: timeline.rangeTotals.byKey + unknown key':
@@ -3379,7 +3379,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview timeline.rangeTotals.byKey.gpt-5.4 must be an object',
   'overview result | overview: timeline.rangeTotals.byKey.gpt-5.4 = an empty object':
     'refused Error: overview timeline.rangeTotals entry has unknown or missing fields',
-  'overview result | overview: timeline.rangeTotals.byKey.gpt-5.4 removed': 'accepted 92d0387cf0c95cc75e4f04e6',
+  'overview result | overview: timeline.rangeTotals.byKey.gpt-5.4 removed': 'accepted 595b70a88fb979745e5382bb',
   'overview result | overview: timeline.rangeTotals.byKey.gpt-5.4 + unknown key':
     'refused Error: overview timeline.rangeTotals entry has unknown or missing fields',
   'overview result | overview: timeline.rangeTotals.byKey.gpt-5.4 + own __proto__ key':
@@ -3396,7 +3396,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview timeline.rangeTotals.byKey.claude-opus-4-6 must be an object',
   'overview result | overview: timeline.rangeTotals.byKey.claude-opus-4-6 = an empty object':
     'refused Error: overview timeline.rangeTotals entry has unknown or missing fields',
-  'overview result | overview: timeline.rangeTotals.byKey.claude-opus-4-6 removed': 'accepted e956e86f0650c5335379e0e7',
+  'overview result | overview: timeline.rangeTotals.byKey.claude-opus-4-6 removed': 'accepted 15149345fcb5efd03078b6a7',
   'overview result | overview: timeline.rangeTotals.byKey.claude-opus-4-6 + unknown key':
     'refused Error: overview timeline.rangeTotals entry has unknown or missing fields',
   'overview result | overview: timeline.rangeTotals.byKey.claude-opus-4-6 + own __proto__ key':
@@ -3596,7 +3596,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview timeline series.label must be a string',
   'overview result | overview: timeline.series.0.label = 1.5':
     'refused Error: overview timeline series.label must be a string',
-  'overview result | overview: timeline.series.0.label = "x"': 'accepted 73ea84d0a077b0e9c0a2904b',
+  'overview result | overview: timeline.series.0.label = "x"': 'accepted 318a7bfea725c39aeec825b5',
   'overview result | overview: timeline.series.0.label = an empty object':
     'refused Error: overview timeline series.label must be a string',
   'overview result | overview: timeline.series.0.label removed':
@@ -3696,7 +3696,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview timeline series.label must be a string',
   'overview result | overview: timeline.series.1.label = 1.5':
     'refused Error: overview timeline series.label must be a string',
-  'overview result | overview: timeline.series.1.label = "x"': 'accepted 5773da7f93e8a4a687e0e196',
+  'overview result | overview: timeline.series.1.label = "x"': 'accepted aff70d3806abea87634e2cb5',
   'overview result | overview: timeline.series.1.label = an empty object':
     'refused Error: overview timeline series.label must be a string',
   'overview result | overview: timeline.series.1.label removed':
@@ -3836,7 +3836,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview advanced summary.summary must be a string',
   'overview result | overview: view.advancedSummary.summary = 1.5':
     'refused Error: overview advanced summary.summary must be a string',
-  'overview result | overview: view.advancedSummary.summary = "x"': 'accepted 74f8812ef7824ddfd11adb16',
+  'overview result | overview: view.advancedSummary.summary = "x"': 'accepted 614bbeb1464ec2e6dd821350',
   'overview result | overview: view.advancedSummary.summary = an empty object':
     'refused Error: overview advanced summary.summary must be a string',
   'overview result | overview: view.advancedSummary.summary removed':
@@ -3954,7 +3954,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview executive.models[1] has unknown or missing fields',
   'overview result | overview: view.executive.models.1 + own __proto__ key':
     'refused Error: overview executive.models[1] has unknown or missing fields',
-  'overview result | overview: view.heatmap = null': 'accepted cf8717e8eb2809b5fa50167a',
+  'overview result | overview: view.heatmap = null': 'accepted 48b8e2225c51a38540cf57ac',
   'overview result | overview: view.heatmap = undefined':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: view.heatmap = -1': 'refused Error: overview heatmap must be an object',
@@ -3993,7 +3993,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview heatmap.monthLabels must be a bounded string array',
   'overview result | overview: view.heatmap.monthLabels.0 = 1.5':
     'refused Error: overview heatmap.monthLabels must be a bounded string array',
-  'overview result | overview: view.heatmap.monthLabels.0 = "x"': 'accepted 9202f5010649b72fd9ae751d',
+  'overview result | overview: view.heatmap.monthLabels.0 = "x"': 'accepted 34f7ec5014ca94954e34bc5d',
   'overview result | overview: view.heatmap.monthLabels.0 = an empty object':
     'refused Error: overview heatmap.monthLabels must be a bounded string array',
   'overview result | overview: view.heatmap.todayKey = null':
@@ -4003,7 +4003,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
   'overview result | overview: view.heatmap.todayKey = -1': 'refused Error: overview heatmap.todayKey must be a string',
   'overview result | overview: view.heatmap.todayKey = 1.5':
     'refused Error: overview heatmap.todayKey must be a string',
-  'overview result | overview: view.heatmap.todayKey = "x"': 'accepted cb0ee825ed05e7acb25ac9ca',
+  'overview result | overview: view.heatmap.todayKey = "x"': 'accepted da7899fb2483d7e4d25d736d',
   'overview result | overview: view.heatmap.todayKey = an empty object':
     'refused Error: overview heatmap.todayKey must be a string',
   'overview result | overview: view.heatmap.todayKey removed':
@@ -4127,7 +4127,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview punchcard.maxSessions must be a non-negative safe integer',
   'overview result | overview: view.punchcard.maxSessions removed':
     'refused Error: overview punchcard has unknown or missing fields',
-  'overview result | overview: view.records = null': 'accepted 81ca892aee706643b4ea7eb3',
+  'overview result | overview: view.records = null': 'accepted 5d2b6167c478fad47872b729',
   'overview result | overview: view.records = undefined':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: view.records = -1': 'refused Error: overview records must be an object',
@@ -4140,7 +4140,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview records has unknown or missing fields',
   'overview result | overview: view.records + own __proto__ key':
     'refused Error: overview records has unknown or missing fields',
-  'overview result | overview: view.records.busiest = null': 'accepted f3879a2a04b5b4f4a9db46eb',
+  'overview result | overview: view.records.busiest = null': 'accepted 374e0b6984c23ec0cd791c0d',
   'overview result | overview: view.records.busiest = undefined':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: view.records.busiest = -1': 'refused Error: overview records.busiest must be an object',
@@ -4160,7 +4160,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: view.records.busiest.cost = -1':
     'refused Error: overview records.busiest.cost must be a finite number between 0 and Infinity',
-  'overview result | overview: view.records.busiest.cost = 1.5': 'accepted 4c2e2b836cf854075eb7b103',
+  'overview result | overview: view.records.busiest.cost = 1.5': 'accepted 9b2221fda7ef23f4db56150d',
   'overview result | overview: view.records.busiest.cost = "x"':
     'refused Error: overview records.busiest.cost must be a finite number between 0 and Infinity',
   'overview result | overview: view.records.busiest.cost = an empty object':
@@ -4195,7 +4195,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview records.busiest.sessions must be a positive safe integer',
   'overview result | overview: view.records.busiest.sessions removed':
     'refused Error: overview records.busiest has unknown or missing fields',
-  'overview result | overview: view.records.longest = null': 'accepted e6d32480b13303a7d0fefa97',
+  'overview result | overview: view.records.longest = null': 'accepted 4fbbffbd5b88cbb322ee57ca',
   'overview result | overview: view.records.longest = undefined':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: view.records.longest = -1': 'refused Error: overview records.longest must be an object',
@@ -4215,7 +4215,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: view.records.longest.costApprox = -1':
     'refused Error: overview records.longest.costApprox must be a finite number between 0 and Infinity',
-  'overview result | overview: view.records.longest.costApprox = 1.5': 'accepted 396650363bf3563f6b27b5cd',
+  'overview result | overview: view.records.longest.costApprox = 1.5': 'accepted 26cd7511002fe38258126a6c',
   'overview result | overview: view.records.longest.costApprox = "x"':
     'refused Error: overview records.longest.costApprox must be a finite number between 0 and Infinity',
   'overview result | overview: view.records.longest.costApprox = an empty object':
@@ -4236,12 +4236,12 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview records.longest.costKnown must be a boolean',
   'overview result | overview: view.records.longest.costKnown removed':
     'refused Error: overview records.longest has unknown or missing fields',
-  'overview result | overview: view.records.longest.durationMs = null': 'accepted 36cdf3951681fde4f73a1710',
+  'overview result | overview: view.records.longest.durationMs = null': 'accepted 297be181c3ef9f5473ab25a2',
   'overview result | overview: view.records.longest.durationMs = undefined':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: view.records.longest.durationMs = -1':
     'refused Error: overview records.longest.durationMs must be a finite number between 0 and Infinity',
-  'overview result | overview: view.records.longest.durationMs = 1.5': 'accepted a47641faadc61b38b5af9834',
+  'overview result | overview: view.records.longest.durationMs = 1.5': 'accepted 28df3c4af49ab2b35c87de2b',
   'overview result | overview: view.records.longest.durationMs = "x"':
     'refused Error: overview records.longest.durationMs must be a finite number between 0 and Infinity',
   'overview result | overview: view.records.longest.durationMs = an empty object':
@@ -4256,7 +4256,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview records.longest.harness must be a string',
   'overview result | overview: view.records.longest.harness = 1.5':
     'refused Error: overview records.longest.harness must be a string',
-  'overview result | overview: view.records.longest.harness = "x"': 'accepted 7c0e2e9556dde1488ec3a9a6',
+  'overview result | overview: view.records.longest.harness = "x"': 'accepted 5746883de8d9e8d15f58fe7a',
   'overview result | overview: view.records.longest.harness = an empty object':
     'refused Error: overview records.longest.harness must be a string',
   'overview result | overview: view.records.longest.harness removed':
@@ -4283,7 +4283,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview records.longest.label must be a string',
   'overview result | overview: view.records.longest.label = 1.5':
     'refused Error: overview records.longest.label must be a string',
-  'overview result | overview: view.records.longest.label = "x"': 'accepted a25f7e603633ffb2d39bba56',
+  'overview result | overview: view.records.longest.label = "x"': 'accepted 3eaba6b13c6a87c2fd9e66a7',
   'overview result | overview: view.records.longest.label = an empty object':
     'refused Error: overview records.longest.label must be a string',
   'overview result | overview: view.records.longest.label removed':
@@ -4334,7 +4334,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview records.streak must be a non-negative safe integer',
   'overview result | overview: view.records.streak removed':
     'refused Error: overview records has unknown or missing fields',
-  'overview result | overview: view.records.streakEnd = null': 'accepted c2fcbdfb91fa753720743f4d',
+  'overview result | overview: view.records.streakEnd = null': 'accepted 17d02b0dcecd2301877e063b',
   'overview result | overview: view.records.streakEnd = undefined':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: view.records.streakEnd = -1':
@@ -4347,7 +4347,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview records.streakEnd must be a strict ISO timestamp',
   'overview result | overview: view.records.streakEnd removed':
     'refused Error: overview records has unknown or missing fields',
-  'overview result | overview: view.records.topCost = null': 'accepted 9b3ec168cd21871fd7a96d3d',
+  'overview result | overview: view.records.topCost = null': 'accepted 49baa8d573fb6545015eefb5',
   'overview result | overview: view.records.topCost = undefined':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: view.records.topCost = -1': 'refused Error: overview records.topCost must be an object',
@@ -4367,7 +4367,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: view.records.topCost.costApprox = -1':
     'refused Error: overview records.topCost.costApprox must be a finite number between 0 and Infinity',
-  'overview result | overview: view.records.topCost.costApprox = 1.5': 'accepted 0c5c8f2f9e50d3574a11e605',
+  'overview result | overview: view.records.topCost.costApprox = 1.5': 'accepted 96e8f135d0b20f64b424d28d',
   'overview result | overview: view.records.topCost.costApprox = "x"':
     'refused Error: overview records.topCost.costApprox must be a finite number between 0 and Infinity',
   'overview result | overview: view.records.topCost.costApprox = an empty object':
@@ -4388,12 +4388,12 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview records.topCost.costKnown must be a boolean',
   'overview result | overview: view.records.topCost.costKnown removed':
     'refused Error: overview records.topCost has unknown or missing fields',
-  'overview result | overview: view.records.topCost.durationMs = null': 'accepted b16c1e81d778cb05664ed084',
+  'overview result | overview: view.records.topCost.durationMs = null': 'accepted e6dedf73d0237d276effefd4',
   'overview result | overview: view.records.topCost.durationMs = undefined':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: view.records.topCost.durationMs = -1':
     'refused Error: overview records.topCost.durationMs must be a finite number between 0 and Infinity',
-  'overview result | overview: view.records.topCost.durationMs = 1.5': 'accepted 1f0e5420870ea57b784fc2fa',
+  'overview result | overview: view.records.topCost.durationMs = 1.5': 'accepted bb1fe8e138de1349b348f6a5',
   'overview result | overview: view.records.topCost.durationMs = "x"':
     'refused Error: overview records.topCost.durationMs must be a finite number between 0 and Infinity',
   'overview result | overview: view.records.topCost.durationMs = an empty object':
@@ -4408,7 +4408,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview records.topCost.harness must be a string',
   'overview result | overview: view.records.topCost.harness = 1.5':
     'refused Error: overview records.topCost.harness must be a string',
-  'overview result | overview: view.records.topCost.harness = "x"': 'accepted c86218375d34421ec5f411dd',
+  'overview result | overview: view.records.topCost.harness = "x"': 'accepted 5cd48d1dfde6a28b804a9e1c',
   'overview result | overview: view.records.topCost.harness = an empty object':
     'refused Error: overview records.topCost.harness must be a string',
   'overview result | overview: view.records.topCost.harness removed':
@@ -4435,7 +4435,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview records.topCost.label must be a string',
   'overview result | overview: view.records.topCost.label = 1.5':
     'refused Error: overview records.topCost.label must be a string',
-  'overview result | overview: view.records.topCost.label = "x"': 'accepted 111e5eb08c6e452433e49aa2',
+  'overview result | overview: view.records.topCost.label = "x"': 'accepted 3cbf722a9b536f07af7f9c80',
   'overview result | overview: view.records.topCost.label = an empty object':
     'refused Error: overview records.topCost.label must be a string',
   'overview result | overview: view.records.topCost.label removed':
@@ -4503,7 +4503,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
   'overview result | overview: view.sessionShape.harnessSummaries with a leading hole':
     'refused Error: overview session shape harness summary must be an object',
   'overview result | overview: view.sessionShape.harnessSummaries with its first element repeated':
-    'accepted ccd8b970992056b44da0acea',
+    'accepted ab38c9a00b85c6c22c76c716',
   'overview result | overview: view.sessionShape.harnessSummaries.0 = null':
     'refused Error: overview session shape harness summary must be an object',
   'overview result | overview: view.sessionShape.harnessSummaries.0 = undefined':
@@ -4550,9 +4550,9 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview session shape.harnesses must be a bounded string array',
   'overview result | overview: view.sessionShape.harnesses removed':
     'refused Error: overview session shape has unknown or missing fields',
-  'overview result | overview: view.sessionShape.harnesses with a leading hole': 'accepted 39ccb22cf5a48cf04b33c5ea',
+  'overview result | overview: view.sessionShape.harnesses with a leading hole': 'accepted d8edec797863cde40b39389b',
   'overview result | overview: view.sessionShape.harnesses with its first element repeated':
-    'accepted bc96e020a2716cb0eabe1fa4',
+    'accepted 857140c479e0277edf3a39b2',
   'overview result | overview: view.sessionShape.harnesses.0 = null':
     'refused Error: overview session shape.harnesses must be a bounded string array',
   'overview result | overview: view.sessionShape.harnesses.0 = undefined':
@@ -4561,7 +4561,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview session shape.harnesses must be a bounded string array',
   'overview result | overview: view.sessionShape.harnesses.0 = 1.5':
     'refused Error: overview session shape.harnesses must be a bounded string array',
-  'overview result | overview: view.sessionShape.harnesses.0 = "x"': 'accepted 03bb6efeaaf7984093968193',
+  'overview result | overview: view.sessionShape.harnesses.0 = "x"': 'accepted 692b9e81c05c57d862b9430a',
   'overview result | overview: view.sessionShape.harnesses.0 = an empty object':
     'refused Error: overview session shape.harnesses must be a bounded string array',
   'overview result | overview: view.sessionShape.harnesses.1 = null':
@@ -4572,7 +4572,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview session shape.harnesses must be a bounded string array',
   'overview result | overview: view.sessionShape.harnesses.1 = 1.5':
     'refused Error: overview session shape.harnesses must be a bounded string array',
-  'overview result | overview: view.sessionShape.harnesses.1 = "x"': 'accepted 7ddaa41b1b94baaf08260fae',
+  'overview result | overview: view.sessionShape.harnesses.1 = "x"': 'accepted 2b7db284046a6fd77ccb93c3',
   'overview result | overview: view.sessionShape.harnesses.1 = an empty object':
     'refused Error: overview session shape.harnesses must be a bounded string array',
   'overview result | overview: view.sessionShape.outliers = null':
@@ -4592,7 +4592,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
   'overview result | overview: view.sessionShape.outliers with a leading hole':
     'refused Error: overview session shape outlier must be an object',
   'overview result | overview: view.sessionShape.outliers with its first element repeated':
-    'accepted beb600aede341eca3e752cc9',
+    'accepted 47588d8fc0cbb70e189178b9',
   'overview result | overview: view.sessionShape.outliers.0 = null':
     'refused Error: overview session shape outlier must be an object',
   'overview result | overview: view.sessionShape.outliers.0 = undefined':
@@ -4642,7 +4642,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
   'overview result | overview: view.sessionShape.points with a leading hole':
     'refused Error: overview session shape point must be an object',
   'overview result | overview: view.sessionShape.points with its first element repeated':
-    'accepted 39047084cc4a92402bb62e78',
+    'accepted f4213125b81d6d2a7c5e1d71',
   'overview result | overview: view.sessionShape.points.0 = null':
     'refused Error: overview session shape point must be an object',
   'overview result | overview: view.sessionShape.points.0 = undefined':
@@ -4725,8 +4725,8 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview session shape.xDomain.min must be a finite number between -Infinity and Infinity',
   'overview result | overview: view.sessionShape.xDomain.min = undefined':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
-  'overview result | overview: view.sessionShape.xDomain.min = -1': 'accepted 89a111c492c71dd393040370',
-  'overview result | overview: view.sessionShape.xDomain.min = 1.5': 'accepted 59f0632fb1fc7d3a3a689dcb',
+  'overview result | overview: view.sessionShape.xDomain.min = -1': 'accepted 4dc816bdce23af573a50191f',
+  'overview result | overview: view.sessionShape.xDomain.min = 1.5': 'accepted 92df344dee3341fb7f280204',
   'overview result | overview: view.sessionShape.xDomain.min = "x"':
     'refused Error: overview session shape.xDomain.min must be a finite number between -Infinity and Infinity',
   'overview result | overview: view.sessionShape.xDomain.min = an empty object':
@@ -4750,7 +4750,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
   'overview result | overview: view.sessionShape.xTicks with a leading hole':
     'refused Error: overview session shape.xTicks must be an object',
   'overview result | overview: view.sessionShape.xTicks with its first element repeated':
-    'accepted 19c80f28f7c6ecac16c06ced',
+    'accepted fb3662cbd6d7f5f26fc48c82',
   'overview result | overview: view.sessionShape.xTicks.0 = null':
     'refused Error: overview session shape.xTicks must be an object',
   'overview result | overview: view.sessionShape.xTicks.0 = undefined':
@@ -4791,7 +4791,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: view.sessionShape.yDomain.max = -1':
     'refused Error: overview session shape.yDomain minimum exceeds maximum',
-  'overview result | overview: view.sessionShape.yDomain.max = 1.5': 'accepted ef2e2ece18992c3d28d2cd26',
+  'overview result | overview: view.sessionShape.yDomain.max = 1.5': 'accepted d581ba153cb3fadda5d254f9',
   'overview result | overview: view.sessionShape.yDomain.max = "x"':
     'refused Error: overview session shape.yDomain.max must be a finite number between -Infinity and Infinity',
   'overview result | overview: view.sessionShape.yDomain.max = an empty object':
@@ -4802,7 +4802,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview session shape.yDomain.min must be a finite number between -Infinity and Infinity',
   'overview result | overview: view.sessionShape.yDomain.min = undefined':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
-  'overview result | overview: view.sessionShape.yDomain.min = -1': 'accepted ec5cc44a216360240957d868',
+  'overview result | overview: view.sessionShape.yDomain.min = -1': 'accepted 1cb068ef96d9f00128cd665a',
   'overview result | overview: view.sessionShape.yDomain.min = 1.5':
     'refused Error: overview session shape.yDomain minimum exceeds maximum',
   'overview result | overview: view.sessionShape.yDomain.min = "x"':
@@ -4828,7 +4828,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
   'overview result | overview: view.sessionShape.yTicks with a leading hole':
     'refused Error: overview session shape.yTicks must be an object',
   'overview result | overview: view.sessionShape.yTicks with its first element repeated':
-    'accepted d10c9317e999b2e45bf94cb9',
+    'accepted e3788293e4726a42bd2da5f6',
   'overview result | overview: view.sessionShape.yTicks.0 = null':
     'refused Error: overview session shape.yTicks must be an object',
   'overview result | overview: view.sessionShape.yTicks.0 = undefined':
@@ -4856,7 +4856,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
   'overview result | overview: view.topSessions removed': 'refused Error: overview view has unknown or missing fields',
   'overview result | overview: view.topSessions with a leading hole':
     'refused Error: overview top session must be an object',
-  'overview result | overview: view.topSessions with its first element repeated': 'accepted 9322d1e96ff0b104c6dbc9c4',
+  'overview result | overview: view.topSessions with its first element repeated': 'accepted 77719c8432177f41129aaa9c',
   'overview result | overview: view.topSessions.0 = null': 'refused Error: overview top session must be an object',
   'overview result | overview: view.topSessions.0 = undefined':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
@@ -4875,7 +4875,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: view.topSessions.0.costApprox = -1':
     'refused Error: overview top session.costApprox must be a finite number between 0 and Infinity',
-  'overview result | overview: view.topSessions.0.costApprox = 1.5': 'accepted 1bd516382c4bfc277c8a1440',
+  'overview result | overview: view.topSessions.0.costApprox = 1.5': 'accepted 5a92879db05614340b3fd15b',
   'overview result | overview: view.topSessions.0.costApprox = "x"':
     'refused Error: overview top session.costApprox must be a finite number between 0 and Infinity',
   'overview result | overview: view.topSessions.0.costApprox = an empty object':
@@ -4896,12 +4896,12 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview top session.costKnown must be a boolean',
   'overview result | overview: view.topSessions.0.costKnown removed':
     'refused Error: overview top session has unknown or missing fields',
-  'overview result | overview: view.topSessions.0.durationMs = null': 'accepted 4f3eedce8edad6968158178b',
+  'overview result | overview: view.topSessions.0.durationMs = null': 'accepted 1e3cf21c31e54ce1114b5fb6',
   'overview result | overview: view.topSessions.0.durationMs = undefined':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: view.topSessions.0.durationMs = -1':
     'refused Error: overview top session.durationMs must be a finite number between 0 and Infinity',
-  'overview result | overview: view.topSessions.0.durationMs = 1.5': 'accepted 65d123a4efc24a90435ff3b0',
+  'overview result | overview: view.topSessions.0.durationMs = 1.5': 'accepted a6d2d2922a8d810a345e2428',
   'overview result | overview: view.topSessions.0.durationMs = "x"':
     'refused Error: overview top session.durationMs must be a finite number between 0 and Infinity',
   'overview result | overview: view.topSessions.0.durationMs = an empty object':
@@ -4916,7 +4916,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview top session.harness must be a string',
   'overview result | overview: view.topSessions.0.harness = 1.5':
     'refused Error: overview top session.harness must be a string',
-  'overview result | overview: view.topSessions.0.harness = "x"': 'accepted c91442cd73bbb1b92d63af50',
+  'overview result | overview: view.topSessions.0.harness = "x"': 'accepted 1818b876bb98929eaca7c01e',
   'overview result | overview: view.topSessions.0.harness = an empty object':
     'refused Error: overview top session.harness must be a string',
   'overview result | overview: view.topSessions.0.harness removed':
@@ -4939,7 +4939,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview top session.label must be a string',
   'overview result | overview: view.topSessions.0.label = 1.5':
     'refused Error: overview top session.label must be a string',
-  'overview result | overview: view.topSessions.0.label = "x"': 'accepted 6f8099eedf040ad5d76c72d0',
+  'overview result | overview: view.topSessions.0.label = "x"': 'accepted 189bf1dcf7f0c1686d92ed69',
   'overview result | overview: view.topSessions.0.label = an empty object':
     'refused Error: overview top session.label must be a string',
   'overview result | overview: view.topSessions.0.label removed':
@@ -4994,7 +4994,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: view.topSessions.3.costApprox = -1':
     'refused Error: overview top session.costApprox must be a finite number between 0 and Infinity',
-  'overview result | overview: view.topSessions.3.costApprox = 1.5': 'accepted 3648ddf0502c700c394f70d9',
+  'overview result | overview: view.topSessions.3.costApprox = 1.5': 'accepted e738e3787a6773c6e6c572e4',
   'overview result | overview: view.topSessions.3.costApprox = "x"':
     'refused Error: overview top session.costApprox must be a finite number between 0 and Infinity',
   'overview result | overview: view.topSessions.3.costApprox = an empty object':
@@ -5015,12 +5015,12 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview top session.costKnown must be a boolean',
   'overview result | overview: view.topSessions.3.costKnown removed':
     'refused Error: overview top session has unknown or missing fields',
-  'overview result | overview: view.topSessions.3.durationMs = null': 'accepted cd21411ee78a433d50662f4d',
+  'overview result | overview: view.topSessions.3.durationMs = null': 'accepted 92c930fd3ba70bc049b2f2e2',
   'overview result | overview: view.topSessions.3.durationMs = undefined':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: view.topSessions.3.durationMs = -1':
     'refused Error: overview top session.durationMs must be a finite number between 0 and Infinity',
-  'overview result | overview: view.topSessions.3.durationMs = 1.5': 'accepted 6399d28d3ecc60c5ab64b1d5',
+  'overview result | overview: view.topSessions.3.durationMs = 1.5': 'accepted 12f6ef6616469887e89c7241',
   'overview result | overview: view.topSessions.3.durationMs = "x"':
     'refused Error: overview top session.durationMs must be a finite number between 0 and Infinity',
   'overview result | overview: view.topSessions.3.durationMs = an empty object':
@@ -5035,7 +5035,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview top session.harness must be a string',
   'overview result | overview: view.topSessions.3.harness = 1.5':
     'refused Error: overview top session.harness must be a string',
-  'overview result | overview: view.topSessions.3.harness = "x"': 'accepted 4e26ddbd7f64f7b9cd24a50c',
+  'overview result | overview: view.topSessions.3.harness = "x"': 'accepted 71f3ee2dc426b3394ecf6849',
   'overview result | overview: view.topSessions.3.harness = an empty object':
     'refused Error: overview top session.harness must be a string',
   'overview result | overview: view.topSessions.3.harness removed':
@@ -5058,7 +5058,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview top session.label must be a string',
   'overview result | overview: view.topSessions.3.label = 1.5':
     'refused Error: overview top session.label must be a string',
-  'overview result | overview: view.topSessions.3.label = "x"': 'accepted e8db42de2b920f1fc96ebda5',
+  'overview result | overview: view.topSessions.3.label = "x"': 'accepted cf860e328a90665dc263a8ea',
   'overview result | overview: view.topSessions.3.label = an empty object':
     'refused Error: overview top session.label must be a string',
   'overview result | overview: view.topSessions.3.label removed':
@@ -5157,7 +5157,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview summary.turns must be a finite number between 0 and Infinity',
   'overview result | overview: dateDomain = null and summary.unknownActual = null':
     'refused Error: overview summary.unknownActual must be a finite number between 0 and Infinity',
-  'overview result | overview: dateDomain = null and timeline = null': 'accepted 9e5e61246b835719b74ca440',
+  'overview result | overview: dateDomain = null and timeline = null': 'accepted 72725753941262249328492e',
   'overview result | overview: dateDomain = null and timeline + unknown key':
     'refused Error: overview timeline has unknown or missing fields',
   'overview result | overview: dateDomain = null and timeline.buckets = null':
@@ -5186,12 +5186,12 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview timeline.priceMeasurement: API price measurement must be an object',
   'overview result | overview: dateDomain = null and timeline.priceMeasurement + unknown key':
     'refused Error: overview timeline.priceMeasurement: API price measurement contains unknown or missing fields',
-  'overview result | overview: dateDomain = null and timeline.rangeTotals = null': 'accepted a7f5a2b28a59283b87003bef',
+  'overview result | overview: dateDomain = null and timeline.rangeTotals = null': 'accepted 35f177dffb0561340638aa8c',
   'overview result | overview: dateDomain = null and timeline.rangeTotals + unknown key':
     'refused Error: overview timeline.rangeTotals has unknown or missing fields',
   'overview result | overview: dateDomain = null and timeline.series = null':
     'refused Error: overview timeline.series exceeds its presentation bound',
-  'overview result | overview: dateDomain = null and timeline.unclassified = null': 'accepted e34cd2afb377e0e5bf4d57c0',
+  'overview result | overview: dateDomain = null and timeline.unclassified = null': 'accepted f713866260947af146fe4c5c',
   'overview result | overview: dateDomain = null and view = null': 'refused Error: overview view must be an object',
   'overview result | overview: dateDomain = null and view + unknown key':
     'refused Error: overview view has unknown or missing fields',
@@ -5203,15 +5203,15 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview executive must be an object',
   'overview result | overview: dateDomain = null and view.executive + unknown key':
     'refused Error: overview executive has unknown or missing fields',
-  'overview result | overview: dateDomain = null and view.heatmap = null': 'accepted 0d897cb597011190c8fb425e',
+  'overview result | overview: dateDomain = null and view.heatmap = null': 'accepted 034f26d3e81e3a08a6d3db35',
   'overview result | overview: dateDomain = null and view.heatmap + unknown key':
     'refused Error: overview heatmap has unknown or missing fields',
-  'overview result | overview: dateDomain = null and view.previousSummary = null': 'accepted e34cd2afb377e0e5bf4d57c0',
+  'overview result | overview: dateDomain = null and view.previousSummary = null': 'accepted f713866260947af146fe4c5c',
   'overview result | overview: dateDomain = null and view.punchcard = null':
     'refused Error: overview advanced summary flags do not match the included analyses',
   'overview result | overview: dateDomain = null and view.punchcard + unknown key':
     'refused Error: overview punchcard has unknown or missing fields',
-  'overview result | overview: dateDomain = null and view.records = null': 'accepted a9a4799727f3c5f921a851b0',
+  'overview result | overview: dateDomain = null and view.records = null': 'accepted 01ad5365cbb5b9dbcb66db26',
   'overview result | overview: dateDomain = null and view.records + unknown key':
     'refused Error: overview records has unknown or missing fields',
   'overview result | overview: dateDomain = null and view.sessionShape = null':
@@ -5488,7 +5488,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview dateDomain.last must be a strict ISO timestamp',
   'overview result | overview: metadata = null and requestFingerprint = null':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
-  'basic overview result | the basic overview': 'accepted 5134b73b746318165ff9f8a8',
+  'basic overview result | the basic overview': 'accepted dcf86b6324b71ff79f2d8d7a',
   'basic overview result | the advanced overview':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | the breakdown': 'accepted 6f5f99719b673a9bfe9bb8cd',
@@ -11431,6 +11431,105 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
   'focusedBreakdownFingerprint | keys in another order': 'accepted 3db176b5bd53a06d53bade8a',
   'focusedBreakdownFingerprint | with the full scope': 'accepted 2575cf1309cd3a5bc948bad6',
   'focusedRevisionFingerprint | the request': 'accepted dcdf3e9dd60441d322906685',
+  // Added with the unmeasured session count (ADR 0118), after the recording: the key of the summary and of
+  // each Overview session item, and the cases where it exceeds the session count beside it. The accepted
+  // Overview inputs above carry the key since then, so their digests were recomputed; no class or message changed.
+  'overview result | every session of the summary unmeasured': 'accepted 931ef9438820434f8639dc37',
+  'overview result | a summary with more unmeasured sessions than sessions':
+    'refused Error: overview summary.unmeasuredSessions exceeds its sessionCount',
+  'overview result | a previous summary': 'accepted 4e3a669c9d3d7555ea30afc3',
+  'overview result | a previous summary with more unmeasured sessions than sessions':
+    'refused Error: overview previous summary.unmeasuredSessions exceeds its sessionCount',
+  'overview result | a top session with more unmeasured sessions than sessions':
+    'refused Error: overview top session.unmeasuredSessions exceeds its sessionCount',
+  'overview result | a longest record with more unmeasured sessions than sessions':
+    'refused Error: overview records.longest.unmeasuredSessions exceeds its sessionCount',
+  'overview result | a top-cost record with more unmeasured sessions than sessions':
+    'refused Error: overview records.topCost.unmeasuredSessions exceeds its sessionCount',
+  'overview result | a first session shape outlier with more unmeasured sessions than sessions':
+    'refused Error: overview session shape outlier.unmeasuredSessions exceeds its sessionCount',
+  'overview result | a last session shape outlier with more unmeasured sessions than sessions':
+    'refused Error: overview session shape outlier.unmeasuredSessions exceeds its sessionCount',
+  'overview result | a session shape point with more unmeasured sessions than sessions':
+    'refused Error: overview session shape point.unmeasuredSessions exceeds its sessionCount',
+  'overview result | a session shape point with a fractional unmeasured count':
+    'refused Error: overview session shape point.unmeasuredSessions must be a non-negative safe integer',
+  'overview result | overview: summary.unmeasuredSessions = null':
+    'refused Error: overview summary.unmeasuredSessions must be a finite number between 0 and Infinity',
+  'overview result | overview: summary.unmeasuredSessions = undefined':
+    'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
+  'overview result | overview: summary.unmeasuredSessions = -1':
+    'refused Error: overview summary.unmeasuredSessions must be a finite number between 0 and Infinity',
+  'overview result | overview: summary.unmeasuredSessions = 1.5':
+    'refused Error: overview summary.unmeasuredSessions must be a non-negative safe integer',
+  'overview result | overview: summary.unmeasuredSessions = "x"':
+    'refused Error: overview summary.unmeasuredSessions must be a finite number between 0 and Infinity',
+  'overview result | overview: summary.unmeasuredSessions = an empty object':
+    'refused Error: overview summary.unmeasuredSessions must be a finite number between 0 and Infinity',
+  'overview result | overview: summary.unmeasuredSessions removed':
+    'refused Error: overview summary has unknown or missing fields',
+  'overview result | overview: view.records.longest.unmeasuredSessions = null':
+    'refused Error: overview records.longest.unmeasuredSessions must be a non-negative safe integer',
+  'overview result | overview: view.records.longest.unmeasuredSessions = undefined':
+    'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
+  'overview result | overview: view.records.longest.unmeasuredSessions = -1':
+    'refused Error: overview records.longest.unmeasuredSessions must be a non-negative safe integer',
+  'overview result | overview: view.records.longest.unmeasuredSessions = 1.5':
+    'refused Error: overview records.longest.unmeasuredSessions must be a non-negative safe integer',
+  'overview result | overview: view.records.longest.unmeasuredSessions = "x"':
+    'refused Error: overview records.longest.unmeasuredSessions must be a non-negative safe integer',
+  'overview result | overview: view.records.longest.unmeasuredSessions = an empty object':
+    'refused Error: overview records.longest.unmeasuredSessions must be a non-negative safe integer',
+  'overview result | overview: view.records.longest.unmeasuredSessions removed':
+    'refused Error: overview records.longest has unknown or missing fields',
+  'overview result | overview: view.records.topCost.unmeasuredSessions = null':
+    'refused Error: overview records.topCost.unmeasuredSessions must be a non-negative safe integer',
+  'overview result | overview: view.records.topCost.unmeasuredSessions = undefined':
+    'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
+  'overview result | overview: view.records.topCost.unmeasuredSessions = -1':
+    'refused Error: overview records.topCost.unmeasuredSessions must be a non-negative safe integer',
+  'overview result | overview: view.records.topCost.unmeasuredSessions = 1.5':
+    'refused Error: overview records.topCost.unmeasuredSessions must be a non-negative safe integer',
+  'overview result | overview: view.records.topCost.unmeasuredSessions = "x"':
+    'refused Error: overview records.topCost.unmeasuredSessions must be a non-negative safe integer',
+  'overview result | overview: view.records.topCost.unmeasuredSessions = an empty object':
+    'refused Error: overview records.topCost.unmeasuredSessions must be a non-negative safe integer',
+  'overview result | overview: view.records.topCost.unmeasuredSessions removed':
+    'refused Error: overview records.topCost has unknown or missing fields',
+  'overview result | overview: view.topSessions.0.unmeasuredSessions = null':
+    'refused Error: overview top session.unmeasuredSessions must be a non-negative safe integer',
+  'overview result | overview: view.topSessions.0.unmeasuredSessions = undefined':
+    'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
+  'overview result | overview: view.topSessions.0.unmeasuredSessions = -1':
+    'refused Error: overview top session.unmeasuredSessions must be a non-negative safe integer',
+  'overview result | overview: view.topSessions.0.unmeasuredSessions = 1.5':
+    'refused Error: overview top session.unmeasuredSessions must be a non-negative safe integer',
+  'overview result | overview: view.topSessions.0.unmeasuredSessions = "x"':
+    'refused Error: overview top session.unmeasuredSessions must be a non-negative safe integer',
+  'overview result | overview: view.topSessions.0.unmeasuredSessions = an empty object':
+    'refused Error: overview top session.unmeasuredSessions must be a non-negative safe integer',
+  'overview result | overview: view.topSessions.0.unmeasuredSessions removed':
+    'refused Error: overview top session has unknown or missing fields',
+  'overview result | overview: view.topSessions.3.unmeasuredSessions = null':
+    'refused Error: overview top session.unmeasuredSessions must be a non-negative safe integer',
+  'overview result | overview: view.topSessions.3.unmeasuredSessions = undefined':
+    'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
+  'overview result | overview: view.topSessions.3.unmeasuredSessions = -1':
+    'refused Error: overview top session.unmeasuredSessions must be a non-negative safe integer',
+  'overview result | overview: view.topSessions.3.unmeasuredSessions = 1.5':
+    'refused Error: overview top session.unmeasuredSessions must be a non-negative safe integer',
+  'overview result | overview: view.topSessions.3.unmeasuredSessions = "x"':
+    'refused Error: overview top session.unmeasuredSessions must be a non-negative safe integer',
+  'overview result | overview: view.topSessions.3.unmeasuredSessions = an empty object':
+    'refused Error: overview top session.unmeasuredSessions must be a non-negative safe integer',
+  'overview result | overview: view.topSessions.3.unmeasuredSessions removed':
+    'refused Error: overview top session has unknown or missing fields',
+  'overview result | overview: dateDomain = null and summary.unmeasuredSessions = null':
+    'refused Error: overview summary.unmeasuredSessions must be a finite number between 0 and Infinity',
+  'overview result | overview: dateDomain.first = null and summary.unmeasuredSessions = null':
+    'refused Error: overview dateDomain.first must be a strict ISO timestamp',
+  'overview result | overview: dateDomain.last = null and summary.unmeasuredSessions = null':
+    'refused Error: overview dateDomain.last must be a strict ISO timestamp',
 };
 
 describe('focused report query parsers (characterization recorded on 0833f005)', () => {

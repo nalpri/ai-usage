@@ -104,6 +104,26 @@ const segmentCostKnown = (segment: UsageModelSegment): boolean =>
   tokenTotal({ cr: segment.tokCr, cw: segment.tokCw, in: segment.tokIn, out: segment.tokOut }) === 0 ||
   segment.costKnown;
 
+/** What plan 150's test reads to tell that a Codex fork's usage is owned by its root (Work volume and report). */
+export interface CodexForkUsageFacts {
+  readonly costKnown: boolean;
+  /** The harness key (`source.harnessKey`), not the harness label. */
+  readonly harness: string;
+  /** `modelSegments` is present, whatever its length; only an absent key means none (`json_type IS NULL`). */
+  readonly hasModelSegments: boolean;
+  /** The session declares a parent (`source.parentSourceSessionId` is not null). */
+  readonly hasParent: boolean;
+  readonly usageUnavailable: boolean;
+}
+
+/**
+ * The row has the shape of a Codex fork whose usage its root owns: the collector writes such a fork with zero
+ * tokens, no model segments, a known zero cost and `usageUnavailable`, because its root's counters already hold
+ * its usage. Only a candidate: it is covered when its campaign root is a measured session of the same aggregate.
+ */
+export const codexForkUsageOwnedByRoot = (facts: CodexForkUsageFacts): boolean =>
+  facts.harness === 'codex' && facts.usageUnavailable && facts.costKnown && facts.hasParent && !facts.hasModelSegments;
+
 const combineModelSegments = (model: string, segments: readonly UsageModelSegment[]): UsageModelSegment => {
   const combined: UsageModelSegment = {
     costApprox: 0,

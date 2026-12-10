@@ -41,6 +41,7 @@ import {
   NormalizedSessionQueryFiltersSchema,
   parseSessionPresentationRow,
   parseSessionQueryRequest,
+  type SessionCampaignView,
   type SessionPresentationRow,
   SessionPresentationRowSchema,
   type SessionQueryFilters,
@@ -55,6 +56,7 @@ import {
 import { isReportTimeZone } from './time-zone';
 import { isOriginProvenanceKind, type OriginProvenanceKind } from './types';
 import {
+  codexForkUsageOwnedByRoot,
   usageModelSegmentApiPriceMeasurement,
   usageRowApiPriceMeasurement,
   usageRowModelApiPriceMeasurements,
@@ -159,6 +161,8 @@ export interface FocusedReportSummary {
   totalCost: number;
   turns: number;
   unknownActual: number;
+  /** Sessions among `sessionCount` without token counters, as `unmeasuredSessionCount` counts them (ADR 0118). */
+  unmeasuredSessions: number;
 }
 
 export interface FocusedTimelineBucketEntry {
@@ -321,6 +325,8 @@ export interface FocusedOverviewSessionItem {
   label: string;
   row: SessionPresentationRow;
   sessionCount: number;
+  /** Sessions among `sessionCount` without token counters, as `unmeasuredSessionCount` counts them (ADR 0118). */
+  unmeasuredSessions: number;
 }
 
 export interface FocusedSessionShape {
@@ -749,10 +755,86 @@ const emptySummary = (): FocusedReportSummary => ({
   totalCost: 0,
   turns: 0,
   unknownActual: 0,
+  unmeasuredSessions: 0,
 });
 
-export const buildFocusedReportSummary = (rows: readonly SessionPresentationRow[]): FocusedReportSummary => {
+/** One session of an aggregate, as the unmeasured count reads it (the SQLite engine reads the same served columns). */
+export interface UnmeasuredSessionFacts {
+  /** The served campaign of the session (`campaign_key`), or null when it has none. */
+  readonly campaignKey: string | null;
+  /** The session is its campaign's root (`campaign_root`), resolved over every row of the revision. */
+  readonly campaignRoot: boolean;
+  /** `codexForkUsageOwnedByRoot` holds for the session. */
+  readonly rootOwnedFork: boolean;
+  /** The harness recorded no token counters for the session (`usage_unavailable`). */
+  readonly usageUnavailable: boolean;
+}
+
+/**
+ * The sessions of one aggregate without token counters (ADR 0118): every usage-unavailable session, except a
+ * Codex fork whose usage its root owns when that campaign root is a session of the same aggregate and is
+ * measured. Its zeros mean "counted in the root", so it lowers nothing.
+ */
+export const unmeasuredSessionCount = (sessions: readonly UnmeasuredSessionFacts[]): number => {
+  const measuredRoots = new Set<string>();
+  for (const session of sessions) {
+    if (session.campaignRoot && !session.usageUnavailable && session.campaignKey !== null) {
+      measuredRoots.add(session.campaignKey);
+    }
+  }
+  let unmeasured = 0;
+  for (const session of sessions) {
+    const covered =
+      session.rootOwnedFork &&
+      !session.campaignRoot &&
+      session.campaignKey !== null &&
+      measuredRoots.has(session.campaignKey);
+    if (session.usageUnavailable && !covered) {
+      unmeasured++;
+    }
+  }
+  return unmeasured;
+};
+
+/** Each row's served campaign, keyed by row id, as the served revision writes `campaign_key` and `campaign_root`. */
+type CampaignMembership = ReadonlyMap<string, { readonly key: string; readonly root: boolean }>;
+
+const campaignMembership = (campaigns: readonly SessionCampaignView[]): CampaignMembership => {
+  const membership = new Map<string, { key: string; root: boolean }>();
+  for (const campaign of campaigns) {
+    for (const row of campaign.allRows) {
+      membership.set(row.rowId, { key: campaign.campaignKey, root: row === campaign.root });
+    }
+  }
+  return membership;
+};
+
+const unmeasuredSessionsIn = (rows: readonly SessionPresentationRow[], membership: CampaignMembership): number =>
+  unmeasuredSessionCount(
+    rows.map((row) => {
+      const campaign = membership.get(row.rowId);
+      const usageUnavailable = row.usageUnavailable === true;
+      return {
+        campaignKey: campaign?.key ?? null,
+        campaignRoot: campaign?.root ?? false,
+        rootOwnedFork: codexForkUsageOwnedByRoot({
+          costKnown: row.costKnown,
+          harness: row.source?.harnessKey ?? '',
+          hasModelSegments: row.modelSegments !== undefined,
+          hasParent: row.source?.parentSourceSessionId != null,
+          usageUnavailable,
+        }),
+        usageUnavailable,
+      };
+    }),
+  );
+
+export const buildFocusedReportSummary = (
+  rows: readonly SessionPresentationRow[],
+  membership: CampaignMembership,
+): FocusedReportSummary => {
   const summary = emptySummary();
+  summary.unmeasuredSessions = unmeasuredSessionsIn(rows, membership);
   const priceMeasurements: ApiPriceMeasurement[] = [];
   let fullyPricedCost = 0;
   for (const row of rows) {
@@ -1463,6 +1545,7 @@ const OVERVIEW_ITEM_SORT = [{ desc: true, id: 'date' }] as const;
 const overviewSessionItems = (
   rows: readonly SessionPresentationRow[],
   campaigns: ReturnType<typeof buildSessionCampaignViews>,
+  membership: CampaignMembership,
 ): FocusedOverviewSessionItem[] => {
   const campaignRows = new Set(campaigns.flatMap((campaign) => campaign.visibleRows.map((row) => row.rowId)));
   return [
@@ -1476,6 +1559,7 @@ const overviewSessionItems = (
         label: campaign.root.sessionLabel,
         row: sessionCampaignDisplayRow(campaign, OVERVIEW_ITEM_SORT, false),
         sessionCount: campaign.visibleCount,
+        unmeasuredSessions: unmeasuredSessionsIn(campaign.matchedRows, membership),
       }),
     ),
     ...rows
@@ -1490,6 +1574,7 @@ const overviewSessionItems = (
           label: row.sessionLabel,
           row,
           sessionCount: 1,
+          unmeasuredSessions: row.usageUnavailable === true ? 1 : 0,
         }),
       ),
   ];
@@ -1648,6 +1733,7 @@ const focusedOverviewRecordItem = (candidate: FocusedRecordCandidate | null): Fo
     label: candidate.sessionLabel,
     row: candidate,
     sessionCount: 1,
+    unmeasuredSessions: candidate.usageUnavailable === true ? 1 : 0,
   };
 };
 
@@ -1737,6 +1823,7 @@ const buildRecords = (
 };
 
 const previousPeriodSummary = (
+  allRows: SessionPresentationRow[],
   timelineRows: readonly SessionPresentationRow[],
   query: FocusedReportQueryScope,
   generatedAt: string,
@@ -1750,7 +1837,9 @@ const previousPeriodSummary = (
   const rows = timelineRows.filter(
     (row) => row.activeTime !== null && row.activeTime >= from - span && row.activeTime <= from - 1,
   );
-  return rows.length > 0 ? buildFocusedReportSummary(rows) : null;
+  return rows.length > 0
+    ? buildFocusedReportSummary(rows, campaignMembership(buildSessionCampaignViews(allRows, rows)))
+    : null;
 };
 
 export const projectFocusedOverviewFromPresentationRows = (
@@ -1763,7 +1852,8 @@ export const projectFocusedOverviewFromPresentationRows = (
   const timelineRows = allRows.filter((row) => matchesFocusedReportQuery(row, timelineQuery, support.timeZone));
   const visible = timelineRows.filter((row) => matchesFocusedReportQuery(row, request.query, support.timeZone));
   const campaigns = buildSessionCampaignViews(allRows, visible);
-  const sessionItems = overviewSessionItems(visible, campaigns);
+  const membership = campaignMembership(campaigns);
+  const sessionItems = overviewSessionItems(visible, campaigns, membership);
   const sessionShape = request.includeAdvanced ? buildSessionShape(sessionItems) : null;
   const punchcard = request.includeAdvanced ? buildPunchcard(visible, support.timeZone) : null;
   const availableAnalyses = [
@@ -1783,7 +1873,7 @@ export const projectFocusedOverviewFromPresentationRows = (
     },
     requestFingerprint: focusedOverviewFingerprint(request),
     revision: request.query.revision,
-    summary: buildFocusedReportSummary(visible),
+    summary: buildFocusedReportSummary(visible, membership),
     timeline: buildFocusedTimeline(timelineRows, request.timeline, allRows, request.query.range),
     view: {
       advancedSummary:
@@ -1796,7 +1886,7 @@ export const projectFocusedOverviewFromPresentationRows = (
             },
       executive: buildFocusedExecutiveOverview(visible),
       heatmap: buildHeatmap(timelineRows),
-      previousSummary: previousPeriodSummary(timelineRows, request.query, support.generatedAt),
+      previousSummary: previousPeriodSummary(allRows, timelineRows, request.query, support.generatedAt),
       punchcard,
       records: buildRecords(visible, timelineRows, sessionItems),
       sessionShape,
@@ -2170,7 +2260,14 @@ const FOCUSED_REPORT_SUMMARY_KEYS = [
   'totalCost',
   'turns',
   'unknownActual',
+  'unmeasuredSessions',
 ] as const;
+
+const requireAtMostSessionCount = (value: Record<string, unknown>, label: string): void => {
+  if (Number(value.unmeasuredSessions) > Number(value.sessionCount)) {
+    throw new Error(`${label}.unmeasuredSessions exceeds its sessionCount`);
+  }
+};
 
 const assertFocusedSummary = (value: unknown, label: string): void => {
   const summary = requireRecord(value, label);
@@ -2181,9 +2278,10 @@ const assertFocusedSummary = (value: unknown, label: string): void => {
     }
   }
   assertApiPriceMeasurement(summary.priceMeasurement, `${label}.priceMeasurement`, Number(summary.totalCost));
-  for (const key of ['pricedSessions', 'rtkSessions', 'sessionCount', 'unknownActual'] as const) {
+  for (const key of ['pricedSessions', 'rtkSessions', 'sessionCount', 'unknownActual', 'unmeasuredSessions'] as const) {
     requireNonNegativeSafeInteger(summary[key], `${label}.${key}`);
   }
+  requireAtMostSessionCount(summary, label);
 };
 
 const assertTimelineMemberSummaries = (value: unknown, label: string): void => {
@@ -2379,7 +2477,17 @@ const assertFocusedTimeline = (value: unknown, expected: FocusedOverviewRequest[
 
 const assertOverviewSessionItem = (value: unknown, label: string, requireAggregateCount = false): void => {
   const item = requireRecord(value, label);
-  const requiredKeys = ['costApprox', 'costKnown', 'durationMs', 'harness', 'kind', 'label', 'row', 'sessionCount'];
+  const requiredKeys = [
+    'costApprox',
+    'costKnown',
+    'durationMs',
+    'harness',
+    'kind',
+    'label',
+    'row',
+    'sessionCount',
+    'unmeasuredSessions',
+  ];
   assertExactKeys(item, requireAggregateCount ? [...requiredKeys, 'aggregateCount'] : requiredKeys, label);
   requireFiniteNumber(item.costApprox, `${label}.costApprox`);
   if (typeof item.costKnown !== 'boolean') {
@@ -2395,6 +2503,8 @@ const assertOverviewSessionItem = (value: unknown, label: string, requireAggrega
   }
   parseSessionPresentationRow(item.row, `${label}.row`);
   requirePositiveSafeInteger(item.sessionCount, `${label}.sessionCount`);
+  requireNonNegativeSafeInteger(item.unmeasuredSessions, `${label}.unmeasuredSessions`);
+  requireAtMostSessionCount(item, label);
   if (requireAggregateCount) {
     requirePositiveSafeInteger(item.aggregateCount, `${label}.aggregateCount`);
   }
@@ -3078,6 +3188,13 @@ const JsonValueSchema = Schema.declare((value: unknown): value is unknown => isJ
 const ReportTimeZoneSchema = Schema.declare(isReportTimeZone, { expected: 'a report time zone' });
 const UsageReportWarningsSchema = Schema.declare(isUsageReportWarnings, { expected: 'usage report warnings' });
 
+/** A count of unmeasured sessions that does not exceed the session count beside it (ADR 0118). */
+const unmeasuredWithinSessionCount = Schema.makeFilter(
+  ({ sessionCount, unmeasuredSessions }: { readonly sessionCount: number; readonly unmeasuredSessions: number }) =>
+    unmeasuredSessions <= sessionCount,
+  { expected: 'unmeasured sessions that do not exceed the session count' },
+);
+
 /** A measurement whose known cost is the aggregate cost beside it. */
 const pricedAt = <T>(cost: (value: T) => number, measurement: (value: T) => ApiPriceMeasurement) =>
   Schema.makeFilter((value: T) => measurement(value).knownCost === cost(value), {
@@ -3140,11 +3257,13 @@ const FocusedReportSummarySchema = Schema.Struct({
   totalCost: FiniteNonNegativeSchema,
   turns: FiniteNonNegativeSchema,
   unknownActual: NonNegativeSafeIntegerSchema,
+  unmeasuredSessions: NonNegativeSafeIntegerSchema,
 }).check(
   pricedAt(
     (summary) => summary.totalCost,
     (summary) => summary.priceMeasurement,
   ),
+  unmeasuredWithinSessionCount,
 );
 
 const TimelineMemberSummarySchema = Schema.Struct({
@@ -3300,12 +3419,13 @@ const overviewSessionItemFields = {
   label: Schema.String,
   row: SessionPresentationRowSchema,
   sessionCount: PositiveSafeIntegerSchema,
+  unmeasuredSessions: NonNegativeSafeIntegerSchema,
 };
-const OverviewSessionItemSchema = Schema.Struct(overviewSessionItemFields);
+const OverviewSessionItemSchema = Schema.Struct(overviewSessionItemFields).check(unmeasuredWithinSessionCount);
 const OverviewSessionPointSchema = Schema.Struct({
   ...overviewSessionItemFields,
   aggregateCount: PositiveSafeIntegerSchema,
-});
+}).check(unmeasuredWithinSessionCount);
 
 const HeatmapSchema = Schema.NullOr(
   Schema.Struct({

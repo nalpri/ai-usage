@@ -289,8 +289,86 @@ const overviewInputs = (): Input[] => [
     }),
   ],
   ['an axis domain reversed', at(overview, ['view', 'sessionShape', 'xDomain'], { max: 0, min: 1 })],
+  // ADR 0118: the unmeasured count of the summary and of each Overview session item is a non-negative
+  // integer that does not exceed the session count beside it (added with the key, after the recording).
+  [
+    'every session of the summary unmeasured',
+    at(overview, ['summary', 'unmeasuredSessions'], overview.summary.sessionCount),
+  ],
+  [
+    'a summary with more unmeasured sessions than sessions',
+    at(overview, ['summary', 'unmeasuredSessions'], overview.summary.sessionCount + 1),
+  ],
+  ['a previous summary', at(overview, ['view', 'previousSummary'], overview.summary)],
+  [
+    'a previous summary with more unmeasured sessions than sessions',
+    at(overview, ['view', 'previousSummary'], {
+      ...overview.summary,
+      unmeasuredSessions: overview.summary.sessionCount + 1,
+    }),
+  ],
+  [
+    'a top session with more unmeasured sessions than sessions',
+    at(
+      overview,
+      ['view', 'topSessions', 0, 'unmeasuredSessions'],
+      (overview.view.topSessions[0]?.sessionCount ?? 0) + 1,
+    ),
+  ],
+  [
+    'a longest record with more unmeasured sessions than sessions',
+    at(
+      overview,
+      ['view', 'records', 'longest', 'unmeasuredSessions'],
+      (overview.view.records?.longest?.sessionCount ?? 0) + 1,
+    ),
+  ],
+  [
+    'a top-cost record with more unmeasured sessions than sessions',
+    at(
+      overview,
+      ['view', 'records', 'topCost', 'unmeasuredSessions'],
+      (overview.view.records?.topCost?.sessionCount ?? 0) + 1,
+    ),
+  ],
+  [
+    'a first session shape outlier with more unmeasured sessions than sessions',
+    at(
+      overview,
+      ['view', 'sessionShape', 'outliers', 0, 'unmeasuredSessions'],
+      (overview.view.sessionShape?.outliers[0]?.sessionCount ?? 0) + 1,
+    ),
+  ],
+  [
+    'a last session shape outlier with more unmeasured sessions than sessions',
+    at(
+      overview,
+      [
+        'view',
+        'sessionShape',
+        'outliers',
+        (overview.view.sessionShape?.outliers.length ?? 1) - 1,
+        'unmeasuredSessions',
+      ],
+      (overview.view.sessionShape?.outliers.at(-1)?.sessionCount ?? 0) + 1,
+    ),
+  ],
+  [
+    'a session shape point with more unmeasured sessions than sessions',
+    at(
+      overview,
+      ['view', 'sessionShape', 'points', 0, 'unmeasuredSessions'],
+      (overview.view.sessionShape?.points[0]?.sessionCount ?? 0) + 1,
+    ),
+  ],
+  [
+    'a session shape point with a fractional unmeasured count',
+    at(overview, ['view', 'sessionShape', 'points', 0, 'unmeasuredSessions'], 0.5),
+  ],
   ...singleFaults('overview', overview, { maxDepth: 4, skip: insideRow, values: resultReplacementValues }),
-  ...pairedFaults('overview', overview, { limit: 200, maxDepth: 2 }),
+  // 203, not the recorded 200: the summary's unmeasured count (ADR 0118) is one more depth-2 path, and the
+  // pairs it forms come before the last recorded ones; 203 keeps every recorded pair.
+  ...pairedFaults('overview', overview, { limit: 203, maxDepth: 2 }),
 ];
 
 const breakdown = projectFocusedBreakdown(rows, support, breakdownRequest);

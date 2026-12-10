@@ -9,11 +9,22 @@ import {
 } from '@ai-usage/report-core/provenance';
 import { enrichSessionPresentationRow, type SessionPresentationRow } from '@ai-usage/report-core/session-query';
 import { usageRowApiPriceMeasurement } from '@ai-usage/report-core/usage-row';
-import { fmtCompact, fmtMoney } from './format';
+import { fmtCompact, fmtMoney, fmtNum } from './format';
 
 export const UNKNOWN_PRICE_HINT = 'No pricing data for this model';
 export const PARTIAL_PRICE_HINT = 'Known API-value subtotal; one or more model prices are unavailable';
 export const USAGE_UNAVAILABLE_HINT = 'Session found in prompt history; detailed local token counters are missing';
+
+/**
+ * The words a total carries beside it when some of its sessions have no token counters (ADR 0118): `missing` of
+ * the `sessions` the surface names for that total. `null` when none is missing.
+ */
+export const sessionsWithoutTokenCountersLabel = (missing: number, sessions: number): string | null =>
+  missing > 0 ? `${fmtNum(missing)} of ${fmtNum(sessions)} sessions without token counters` : null;
+
+/** A total none of whose sessions has token counters: it reads "—", never a zero it does not know (ADR 0118). */
+export const noMeasuredSession = (unmeasured: number, sessions: number): boolean =>
+  sessions > 0 && unmeasured === sessions;
 
 // Harnesses report the same upstream model under different ids and mode suffixes
 // (gpt-5.4 vs openai/gpt-5.4-high); group on the shared base model.
