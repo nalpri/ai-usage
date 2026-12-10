@@ -92,6 +92,16 @@ const endFollowUp = async (page: Page): Promise<void> => {
   await page.getByRole('button', { name: 'End follow-up', exact: true }).first().click();
 };
 const row = (page: Page, threadId: string) => page.locator(`[data-work-thread="${threadId}"]`);
+/** The task detail's confirmation notice: its text is in a live container, its Undo and dismiss beside it. */
+const workToast = (page: Page, text: string) => page.locator('[data-work-toast]').filter({ hasText: text });
+const HOLDS_TEXT = /\S/u;
+/** Alerts that hold text: the task detail's confirmation notice keeps an empty one mounted. */
+const spokenAlerts = (scope: Page | Locator) => scope.getByRole('alert').filter({ hasText: HOLDS_TEXT });
+const expectTargetSize = async (target: Locator): Promise<void> => {
+  const box = await target.boundingBox();
+  expect(box?.width ?? 0).toBeGreaterThanOrEqual(24);
+  expect(box?.height ?? 0).toBeGreaterThanOrEqual(24);
+};
 const assertAxe = async (page: Page): Promise<void> => {
   expect((await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21aa']).analyze()).violations).toEqual([]);
 };
@@ -172,9 +182,17 @@ test('ending despite remainders records the decision and Undo restores follow-up
   await expect(remaining.getByRole('heading', { name: 'These remainders will stay' })).toBeVisible();
   await expect(remaining).toContainText('2 review threads to address');
   await remaining.getByLabel('Reason (optional)').fill('Another person owns the remaining review');
+  // The confirmation's live container is in the page, empty, before the action it will announce.
+  const announcement = page.locator('[data-work-toast]').getByRole('status');
+  await expect(announcement).toHaveCount(1);
+  await expect(announcement).toHaveText('');
   await remaining.getByRole('button', { name: 'End anyway', exact: true }).click();
-  const toast = page.getByRole('status').filter({ hasText: 'Follow-up ended' });
+  await expect(announcement).toHaveText('Follow-up ended');
+  const toast = workToast(page, 'Follow-up ended');
   await expect(toast).toBeVisible();
+  await expectTargetSize(toast.getByRole('button', { name: 'Undo', exact: true }));
+  await expectTargetSize(toast.getByRole('button', { name: 'Dismiss notification', exact: true }));
+  await assertAxe(page);
   const ended = await detail(request, task.threadId);
   expect(ended.row.thread).toMatchObject({
     followState: 'done',
@@ -204,7 +222,7 @@ test('Undo after ending a waiting task restores its exact wait through two recor
   const waiting = (await detail(request, task.threadId)).row.thread;
   await endFollowUp(page);
   await page.getByRole('button', { name: 'End anyway', exact: true }).click();
-  const endedToast = page.getByRole('status').filter({ hasText: 'Follow-up ended' });
+  const endedToast = workToast(page, 'Follow-up ended');
   await expect(endedToast).toBeVisible();
   const ended = (await detail(request, task.threadId)).row.thread;
   await endedToast.getByRole('button', { name: 'Undo', exact: true }).click();
@@ -236,7 +254,7 @@ test('a waiting task can Resume following and Undo restores its wait expectation
   const waiting = (await detail(request, task.threadId)).row.thread;
   await expect(page.getByRole('button', { name: 'End follow-up', exact: true }).first()).toBeVisible();
   await page.getByRole('button', { name: 'Resume following', exact: true }).click();
-  const resumedToast = page.getByRole('status').filter({ hasText: 'Following resumed' });
+  const resumedToast = workToast(page, 'Following resumed');
   await expect(resumedToast).toBeVisible();
   await expect(page.locator('[data-follow-state="following"]')).toBeVisible();
   expect((await detail(request, task.threadId)).row.thread).toMatchObject({
@@ -275,7 +293,7 @@ test('Undo of Reopen restores the original closure reason and acknowledgements a
   await expect(page.getByRole('status').filter({ hasText: 'Resume note saved' })).toBeVisible();
   expect((await detail(request, task.threadId)).events.at(-1)?.kind).toBe('note');
   await page.getByRole('button', { name: 'Reopen', exact: true }).first().click();
-  const reopenedToast = page.getByRole('status').filter({ hasText: 'Follow-up reopened' });
+  const reopenedToast = workToast(page, 'Follow-up reopened');
   await expect(reopenedToast).toBeVisible();
   await reopenedToast.getByRole('button', { name: 'Undo', exact: true }).click();
   await expect(page.getByRole('status').filter({ hasText: 'Follow-up restored' })).toBeVisible();
@@ -362,7 +380,7 @@ test('a failed task read names its cause, and its Retry keeps focus until the ta
   await expect(detailPane.getByRole('alert')).toContainText('Tasks could not be read from the usage store.');
   releaseRetry?.();
   await expect(detailPane.getByRole('heading', { name: 'Understand a declined payment' })).toBeVisible();
-  await expect(detailPane.getByRole('alert')).toHaveCount(0);
+  await expect(spokenAlerts(detailPane)).toHaveCount(0);
 });
 
 const detailUnavailable = (message: string) => ({
@@ -782,11 +800,7 @@ test('links a recent served session of the project, detaches it, and can undo th
   const detached = await detail(request, task.threadId);
   expect(detached.detachedLinks).toHaveLength(1);
   expect(detached.events.at(-1)?.kind).toBe('link-detached');
-  await page
-    .getByRole('status')
-    .filter({ hasText: 'Session detached' })
-    .getByRole('button', { name: 'Undo', exact: true })
-    .click();
+  await workToast(page, 'Session detached').getByRole('button', { name: 'Undo', exact: true }).click();
   await expect(page.getByText('1 linked session · one task', { exact: true })).toBeVisible();
   expect((await detail(request, task.threadId)).detachedLinks).toHaveLength(1);
 });
@@ -812,7 +826,7 @@ test('a second tab receives a revision conflict and reloads without overwriting 
     failure: 'revision-conflict',
     currentRevision: 2,
   });
-  await expect(other.getByRole('alert')).toContainText('This task changed in another tab — reloaded');
+  await expect(spokenAlerts(other)).toContainText('This task changed in another tab — reloaded');
   await expect(other.locator('[data-follow-state="done"]')).toBeVisible();
   expect((await detail(request, task.threadId)).row.thread).toMatchObject({ followRevision: 2, followState: 'done' });
   await other.close();
@@ -1393,7 +1407,7 @@ test('Retry after an unanswered follow-up restore sends the same restore command
   const task = await createTask(request);
   await open(page, task.threadId);
   await endFollowUp(page);
-  const ended = page.getByRole('status').filter({ hasText: 'Follow-up ended' });
+  const ended = workToast(page, 'Follow-up ended');
   await expect(ended).toBeVisible();
   const commands = await failFirstCommand(page, browserFailureGate);
   await ended.getByRole('button', { name: 'Undo', exact: true }).click();
@@ -1471,11 +1485,11 @@ test('a second task action in the same task as the first says the first is still
     page.getByRole('button', { name: 'End follow-up', exact: true }).first(),
     page.getByRole('button', { name: 'End follow-up', exact: true }).last(),
   );
-  await expect(page.getByRole('alert')).toHaveText(DETAIL_BUSY);
+  await expect(spokenAlerts(page)).toHaveText(DETAIL_BUSY);
   await expect.poll(() => ending.sent.length).toBe(1);
   await assertAxe(page);
   ending.release();
-  const ended = page.getByRole('status').filter({ hasText: 'Follow-up ended' });
+  const ended = workToast(page, 'Follow-up ended');
   await expect(ended).toBeVisible();
   await expect(page.getByText(DETAIL_BUSY, { exact: true })).toHaveCount(0);
   expect(ending.sent).toHaveLength(1);
@@ -1488,7 +1502,7 @@ test('a second task action in the same task as the first says the first is still
     ended.getByRole('button', { name: 'Undo', exact: true }),
     page.getByRole('button', { name: 'Reopen', exact: true }).first(),
   );
-  await expect(page.getByRole('alert')).toHaveText(DETAIL_BUSY);
+  await expect(spokenAlerts(page)).toHaveText(DETAIL_BUSY);
   await expect.poll(() => restoring.sent.length).toBe(1);
   restoring.release();
   await expect(page.getByRole('status').filter({ hasText: 'Follow-up restored' })).toBeVisible();
@@ -1507,14 +1521,14 @@ test('a follow-up restore in the same task as a pending task action says the act
   const task = await createTask(request);
   await open(page, task.threadId);
   await endFollowUp(page);
-  const ended = page.getByRole('status').filter({ hasText: 'Follow-up ended' });
+  const ended = workToast(page, 'Follow-up ended');
   await expect(ended.getByRole('button', { name: 'Undo', exact: true })).toBeEnabled();
   const reopening = await holdCommands(page);
   await clickInOneTask(
     page.getByRole('button', { name: 'Reopen', exact: true }).first(),
     ended.getByRole('button', { name: 'Undo', exact: true }),
   );
-  await expect(page.getByRole('alert')).toHaveText(DETAIL_BUSY);
+  await expect(spokenAlerts(page)).toHaveText(DETAIL_BUSY);
   await expect.poll(() => reopening.sent.length).toBe(1);
   await assertAxe(page);
 

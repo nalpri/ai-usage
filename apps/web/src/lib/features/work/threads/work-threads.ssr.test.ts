@@ -741,6 +741,19 @@ describe('work thread SSR presentation', () => {
     expect(body).toContain('Resume following');
     expect(body).toContain('End follow-up');
   });
+  test('the confirmation notice is mounted before any action, with empty live containers and no controls', () => {
+    const body = html(Detail, { ...baseDetailProps, data: payments });
+    const start = body.indexOf('data-work-toast');
+    expect(start).toBeGreaterThan(-1);
+    const notice = body.slice(body.lastIndexOf('<div', start));
+    const liveContents = (role: 'alert' | 'status'): string[] =>
+      [...notice.matchAll(new RegExp(`<p [^>]*role="${role}"[^>]*>(.*?)</p>`, 'g'))].map(
+        ([, inner]) => inner?.trim() ?? '',
+      );
+    expect(liveContents('status')).toEqual(['']);
+    expect(liveContents('alert')).toEqual(['']);
+    expect(notice).not.toContain('<button');
+  });
   test('unreadable history entries are stated once in the page flow, above the history', () => {
     const one = html(Detail, { ...baseDetailProps, data: { ...payments, skippedEvents: 1 } });
     expect(one).toContain('<p>1 history entry could not be read and is not shown.</p>');
