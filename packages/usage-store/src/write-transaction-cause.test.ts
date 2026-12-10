@@ -190,17 +190,18 @@ describe('a usage-store write SQLite already rolled back fails with that failure
     expect(readStore(dbPath, 'SELECT cursor_key FROM provider_quota_source_state')).toEqual([]);
   });
 
-  test('a reproduced-row supersession, and the stored rows stay active', async () => {
+  test('a reproduced-row supersession, and the rows it superseded first stay active', async () => {
     const dbPath = await createStore();
-    const [reproduced, holder] = [cursorRow(2), cursorRow(4)];
-    await Effect.runPromise(importLocalRows({ dbPath, machine, rows: [reproduced, holder] }));
+    const [reproduced, alsoReproduced, holder] = [cursorRow(2), cursorRow(6), cursorRow(4)];
+    await Effect.runPromise(importLocalRows({ dbPath, machine, rows: [reproduced, alsoReproduced, holder] }));
+    // Refused at the generation step, which runs after both pairs were superseded in the same transaction.
     onStore(
       dbPath,
       refusal(
         'refuse_supersession',
-        'UPDATE ON usage_rows',
+        'UPDATE ON usage_store_metadata',
         'the store refused the supersession',
-        "WHEN NEW.status = 'superseded'",
+        "WHEN NEW.key = 'generation'",
       ),
     );
 
@@ -209,13 +210,20 @@ describe('a usage-store write SQLite already rolled back fails with that failure
         dbPath,
         harnessKey: 'cursor',
         machine,
-        pairs: [{ row: reproduced, supersededBy: holder }],
+        pairs: [
+          { row: reproduced, supersededBy: holder },
+          { row: alsoReproduced, supersededBy: holder },
+        ],
       }),
     );
     expect(failure.reason).toBe('storage-failure');
     expect(failure.message).toContain('the store refused the supersession');
     expect(failure.message).not.toContain('no transaction is active');
-    expect(readStore(dbPath, 'SELECT status FROM usage_rows')).toEqual([{ status: 'active' }, { status: 'active' }]);
+    expect(readStore(dbPath, 'SELECT status FROM usage_rows')).toEqual([
+      { status: 'active' },
+      { status: 'active' },
+      { status: 'active' },
+    ]);
   });
 
   test('a declared source-turn pass, and the row it imported first is gone', async () => {

@@ -1955,11 +1955,23 @@ describe('stored review attempt columns read through the converted guards (plan 
 });
 
 describe('marking review attempts lost after SQLite already rolled back', () => {
-  test('fails with that failure as its cause, and the attempt keeps its state', async () => {
+  test('fails with that failure as its cause, and the attempt marked lost first keeps its state', async () => {
     const dbPath = await createStore();
     await run(requestReviewAttempt({ attempt: newAttempt({ attemptId: 'attempt-live' }), dbPath }));
+    await run(
+      requestReviewAttempt({
+        attempt: newAttempt({
+          attemptId: 'attempt-later',
+          idempotencyKey: 'b'.repeat(64),
+          requestedAt: LATER,
+          reservation: reservationOf('2'),
+        }),
+        dbPath,
+      }),
+    );
     const raw = new Database(dbPath, { create: false, readwrite: true });
-    raw.exec(`CREATE TRIGGER refuse_lost BEFORE UPDATE ON review_attempts WHEN NEW.state = 'lost' BEGIN
+    raw.exec(`CREATE TRIGGER refuse_lost BEFORE UPDATE ON review_attempts
+        WHEN NEW.state = 'lost' AND OLD.attempt_id = 'attempt-later' BEGIN
         SELECT RAISE(ROLLBACK, 'the store refused to mark the attempt lost');
       END`);
     raw.close();
@@ -1971,7 +1983,12 @@ describe('marking review attempts lost after SQLite already rolled back', () => 
     expect(failure.message).toContain('the store refused to mark the attempt lost');
     expect(failure.message).not.toContain('no transaction is active');
     const stored = await run(queryReviewAttempts({ dbPath }));
-    expect(stored.attempts.map(({ attemptId, state }) => ({ attemptId, state }))).toEqual([
+    expect(
+      stored.attempts
+        .map(({ attemptId, state }) => ({ attemptId, state }))
+        .sort((a, b) => a.attemptId.localeCompare(b.attemptId)),
+    ).toEqual([
+      { attemptId: 'attempt-later', state: 'requested' },
       { attemptId: 'attempt-live', state: 'requested' },
     ]);
   });

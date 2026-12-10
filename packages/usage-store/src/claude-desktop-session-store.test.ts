@@ -739,10 +739,11 @@ describe('claude desktop stored guards (characterization recorded on d147103e)',
 });
 
 describe('a Claude Desktop import SQLite already rolled back', () => {
-  test('fails with that failure as its cause, and leaves no session row', async () => {
+  test('fails with that failure as its cause, and the session written first is gone', async () => {
     const dbPath = await createStore('desktop-rolled-back');
     const raw = new Database(dbPath, { create: false, readwrite: true });
-    raw.exec(`CREATE TRIGGER refuse_desktop_session BEFORE INSERT ON claude_desktop_sessions BEGIN
+    raw.exec(`CREATE TRIGGER refuse_desktop_session BEFORE INSERT ON claude_desktop_sessions
+        WHEN NEW.desktop_session_id = 'local_two' BEGIN
         SELECT RAISE(ROLLBACK, 'the store refused the Claude Desktop session row');
       END`);
     raw.close();
@@ -754,7 +755,7 @@ describe('a Claude Desktop import SQLite already rolled back', () => {
           completeness,
           dbPath,
           machineId: MACHINE,
-          observations: [observation()],
+          observations: [observation(), observation({ cliSessionId: 'cli-2', desktopSessionId: 'local_two' })],
         }),
       ),
     );

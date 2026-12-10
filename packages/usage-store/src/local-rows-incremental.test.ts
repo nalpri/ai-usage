@@ -211,8 +211,9 @@ describe('local row writes SQLite already rolled back', () => {
     expect(stored()).toEqual(keptOnly);
   });
 
-  test('a row retirement fails with that failure as its cause, and the row stays active', async () => {
-    refuse(`CREATE TRIGGER refuse_retirement BEFORE UPDATE ON usage_rows WHEN NEW.status = 'deleted' BEGIN
+  test('a row retirement fails with that failure as its cause, and the row it retired first stays active', async () => {
+    // Refused at the generation step, which runs after the row was retired in the same transaction.
+    refuse(`CREATE TRIGGER refuse_retirement BEFORE UPDATE ON usage_store_metadata WHEN NEW.key = 'generation' BEGIN
         SELECT RAISE(ROLLBACK, 'the store refused to retire the row');
       END`);
     const failure = await Effect.runPromise(
