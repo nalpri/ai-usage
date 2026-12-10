@@ -1996,3 +1996,12 @@ so it would have been read again without a raise. What the raise retires are the
 written at 19 and 10 for its own change: the new layout, with GPT-6.2 Sol rows unpriced because the branch did not
 have that price yet. The comments above `OPENCODE_DB_CACHE_VERSION` and `CURSOR_DB_CACHE_VERSION` and point 5 of
 "Claude sub-agent sidecars" in `docs/local-store-upgrade.md` now say so. The numbers do not change.
+
+### 2026-12-10 — "Seeded real home" in the packet F, first half note
+
+In "Packet F, first half", "a seeded real home" (the cold and warm pass that confirms what a hit dropped, and the
+Cursor warm warnings shown "on a seeded real home") and "two seeded real homes (the harness home and the OpenCode v2
+scenario)" mean synthetic homes: a new temporary directory seeded by the test fixtures `seedHarnessHome` (Claude,
+OpenCode and Cursor) and `seedOpenCodeV2Scenario` from `@ai-usage/local-machine/testing`, read through the on-disk
+history storage and file cache adapter rather than the memory adapter. "Real" meant on disk; no operator history
+was read.
