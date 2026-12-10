@@ -753,7 +753,6 @@ const UNCHECKED_SOURCE_SAMPLES: Readonly<Record<string, unknown>> = {
   artifactPath: '/synthetic/artifact.jsonl',
   delegatedSessions: [{ harness: 'codex', sourceSessionId: 'delegated-guard' }],
   launchMode: 'exec',
-  parentSourceSessionId: 'guard-00',
   sourcePath: '/synthetic/source',
   vcs: {
     branches: [
@@ -805,8 +804,10 @@ const CAMPAIGN_KEYS_NEVER_STORED: readonly unknown[] = [null, 7, '', ' padded ']
 
 /**
  * Keys the publisher never writes on a stored row (a price measurement, a campaign key, alone and beside a changed
- * total or label), an unknown key, wrong kinds of `usageUnavailable`, and objects where the row holds a string or
- * a number. A row with an object is refused with the full reader's failure.
+ * total or label), an unknown key, wrong kinds of `usageUnavailable`, a declared parent of a wrong kind added to a
+ * source without one (any parent makes a Codex session without token counters a fork its root owns, ADR 0118), and
+ * objects where the row holds a string or a number. A row with an object or such a parent is refused with the full
+ * reader's failure.
  */
 const additionsOfForeignValues = (stored: Record<string, unknown>): readonly StoredRowCorruption[] => {
   const shifted = (value: unknown): unknown =>
@@ -857,6 +858,16 @@ const additionsOfForeignValues = (stored: Record<string, unknown>): readonly Sto
     ...[1, 0, 'true', 'false', null, {}, []].map((value) =>
       storedCase(['usageUnavailable'], `set to ${JSON.stringify(value)}`, setAt(['usageUnavailable'], value)),
     ),
+    ...(Object.hasOwn(stored.source as Record<string, unknown>, 'parentSourceSessionId')
+      ? []
+      : [7, true].map((value) =>
+          storedCase(
+            ['source', 'parentSourceSessionId'],
+            `added as ${JSON.stringify(value)}`,
+            setAt(['source', 'parentSourceSessionId'], value),
+            true,
+          ),
+        )),
     ...hostilePaths.map((keys) => storedCase(keys, 'an object with a toString key', setAt(keys, hostile), true)),
   ];
 };
@@ -933,11 +944,35 @@ const guardRow = (index: number): SerializedRow => {
   };
 };
 
+/**
+ * A Codex session of the `guard-01` campaign without token counters (ADR 0118), joined through its root alone (no
+ * declared parent), with zero tokens, no model segments and a known zero cost: the unmeasured count names it, and a
+ * declared parent would make it a fork whose usage its measured root owns (`codexForkUsageOwnedByRoot`).
+ */
+const guardUnmeasuredRow = (): SerializedRow => {
+  const base = guardRow(43);
+  return {
+    ...base,
+    costActual: null,
+    costApprox: 0,
+    costKnown: true,
+    freshTokens: 0,
+    source: { ...base.source!, rootSourceSessionId: GUARD_ROOT },
+    tokCr: 0,
+    tokCw: 0,
+    tokIn: 0,
+    tokOut: 0,
+    tokenTotal: 0,
+    usageUnavailable: true,
+  };
+};
+
 describe('the advanced Overview read of every row of a served revision', () => {
   // The campaign root `guard-01` is stored after its children, so its campaign finds it by its source session id,
   // not as the campaign's first row.
   const guardRows: SerializedRow[] = [
     ...Array.from({ length: 40 }, (_, index) => guardRow(index)).filter(({ name }) => name !== GUARD_ROOT),
+    guardUnmeasuredRow(),
     guardRow(1),
   ];
   const guardSupport: FocusedReportSupport = {
@@ -995,10 +1030,15 @@ describe('the advanced Overview read of every row of a served revision', () => {
   };
 
   const requestNames = guardRequests(enrichSessionPresentationRow(guardRow(0))).map(({ name }) => name);
-  const targetKinds = ['a plain session', 'a campaign child', 'a campaign root'] as const;
+  const targetKinds = [
+    'a plain session',
+    'a campaign child',
+    'a campaign root',
+    'a campaign member without token counters',
+  ] as const;
   type TargetKind = (typeof targetKinds)[number];
   // A plain session is its own one-row campaign, which the answer shows, so it is read without the campaign filter
-  // (the campaign child covers that filter). The campaign root, shown in every answer, decides which row its campaign
+  // (the campaign child and the campaign member without token counters cover that filter). The campaign root, shown in every answer, decides which row its campaign
   // shows; the unfiltered requests read it.
   const requestApplies = (kind: TargetKind, name: string): boolean => {
     if (kind === 'a campaign root') {
@@ -1060,9 +1100,12 @@ describe('the advanced Overview read of every row of a served revision', () => {
       if (kind === 'a campaign child') {
         return presentation.source?.parentSourceSessionId !== undefined && presentation.modelSegments !== undefined;
       }
+      if (kind === 'a campaign member without token counters') {
+        return presentation.usageUnavailable === true;
+      }
       return presentation.modelSegments === undefined && presentation.source?.rootSourceSessionId === presentation.name;
     };
-    // A plain session or a campaign child is shown in no answer, and every filtered set holds it and at least one
+    // A plain session, a campaign child or a campaign member without token counters is shown in no answer, and every filtered set holds it and at least one
     // other row.
     const targetOf = (kind: TargetKind): GuardTarget => {
       for (const stored of storedRows) {
@@ -1093,6 +1136,7 @@ describe('the advanced Overview read of every row of a served revision', () => {
       reader,
       targets: {
         'a campaign child': targetOf('a campaign child'),
+        'a campaign member without token counters': targetOf('a campaign member without token counters'),
         'a campaign root': targetOf('a campaign root'),
         'a plain session': targetOf('a plain session'),
       },
