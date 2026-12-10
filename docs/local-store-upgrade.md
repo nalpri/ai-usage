@@ -652,20 +652,23 @@ no migration and no pre-migration snapshot. The first start does six things:
    because an earlier build of this change wrote such entries at 28.
 2. **Child rows gain their parent where only a sidecar proves it.** A
    sub-agent launched by a Workflow fan-out, or by a call whose result was not
-   recorded, gains its parent session, and the parent's `claude.lineage-partial`
-   warning drops accordingly. Those rows are rewritten as `updated`. A
-   sidecar never overrides a parent the child's own transcript records or a
-   launch the parent declares; a child that only the sidecars of two sessions
-   name (for example a sidecar copied under a second session) gets no parent
-   and is reported as a lineage conflict (`claude.lineage-conflict`), which
-   the older collector, reading no sidecar, could not raise for it. A
+   recorded, gains its parent session, and the parent's
+   `claude.lineage-partial` warning drops accordingly. Those rows are rewritten
+   as `updated`. A sidecar never overrides a parent the child's own transcript
+   records or a launch the parent declares; a child that only the sidecars of
+   two sessions name (for example a sidecar copied under a second session) gets
+   no parent and is reported as a lineage conflict (`claude.lineage-conflict`),
+   which the older collector, reading no sidecar, could not raise for it. A
    sub-agent whose own transcript records no parent can lose the parent the
    older collector gave it from a launch result. When a second session holds
-   the same launch without its result and a sidecar naming the child, both
-   sessions declare it: the row shows no parent and `claude.lineage-conflict`
-   counts it. When children that sidecars name come before the launch and fill
-   the parent's bound of 512 children, the row shows no parent and the parent
-   raises `claude.lineage-partial`.
+   the same launch without its result and a sidecar whose `toolUseId` names
+   that launch, both sessions declare the child: the row shows no parent and
+   `claude.lineage-conflict` counts it. When the children named by sidecars of
+   earlier calls (the agents of an earlier Workflow run, or a launch named only
+   through a sidecar's `toolUseId`), together with the parent's other earlier
+   children, fill its bound of 512 children before the launch, the launched
+   child is not retained: the row shows no parent and the parent raises
+   `claude.lineage-partial`.
 3. **Launch evidence changes in both directions.** A launch call whose result
    was not recorded gains its child when a sidecar's `toolUseId` names it; a
    child only a sidecar names (a Workflow fan-out's agents) gets its parent
@@ -687,10 +690,11 @@ no migration and no pre-migration snapshot. The first start does six things:
    used to emit the last copy in session order, which could be the shorter
    one. Such a row is rewritten once as `updated` when its kept copy changes,
    and the row takes the kept copy's whole reading (tokens, cost, rounds,
-   tools, dates, duration, model, title); it is a fidelity gain, not new usage. A child session of such a
-   session takes its parent's subscription and usage ownership from the kept
-   copy, so its row may be rewritten once with it. No other Codex row changes,
-   and the Codex row count does not change.
+   tools, dates, duration, model, title); it is a fidelity gain, not new
+   usage. A child session of such a session takes its parent's subscription
+   and usage ownership from the kept copy, so its row may be rewritten once
+   with it. No other Codex row changes, and the Codex row count does not
+   change.
 5. **One re-read of every OpenCode and Cursor database** (packet F). The
    OpenCode and Cursor collector caches move to one entry layout (OpenCode
    cache version 20, Cursor 11: one above the GPT-6.2 Sol raise to 19 and 10
@@ -720,9 +724,9 @@ no migration and no pre-migration snapshot. The first start does six things:
    and OpenCode now raise one warning, listed after their other warnings, when
    their history holds records of a type or layout the reader does not
    recognize; nothing collected depends on those records. A history that holds
-   such records shows that source's runs as degraded on every pass, a pass
-   served from the cache included, until the reader recognizes the type, as
-   Claude's already does.
+   such records shows that source as needing attention on every pass (a
+   `degraded` run outcome), a pass served from the cache included, for as long
+   as its history holds such records, as Claude's already does.
 
 Claude's tokens, calls and rounds do not change, nor its cost outside the
 GPT-6.2 Sol rows point 1 re-costs; Codex totals change only on the rows of
