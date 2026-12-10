@@ -1953,3 +1953,26 @@ describe('stored review attempt columns read through the converted guards (plan 
     });
   }
 });
+
+describe('marking review attempts lost after SQLite already rolled back', () => {
+  test('fails with that failure as its cause, and the attempt keeps its state', async () => {
+    const dbPath = await createStore();
+    await run(requestReviewAttempt({ attempt: newAttempt({ attemptId: 'attempt-live' }), dbPath }));
+    const raw = new Database(dbPath, { create: false, readwrite: true });
+    raw.exec(`CREATE TRIGGER refuse_lost BEFORE UPDATE ON review_attempts WHEN NEW.state = 'lost' BEGIN
+        SELECT RAISE(ROLLBACK, 'the store refused to mark the attempt lost');
+      END`);
+    raw.close();
+
+    const failure = await Effect.runPromise(
+      Effect.flip(markReviewAttemptsLost({ at: LATER, dbPath, machineId: MACHINE, reason: () => 'engine restarted' })),
+    );
+    expect(failure.reason).toBe('storage-failure');
+    expect(failure.message).toContain('the store refused to mark the attempt lost');
+    expect(failure.message).not.toContain('no transaction is active');
+    const stored = await run(queryReviewAttempts({ dbPath }));
+    expect(stored.attempts.map(({ attemptId, state }) => ({ attemptId, state }))).toEqual([
+      { attemptId: 'attempt-live', state: 'requested' },
+    ]);
+  });
+});

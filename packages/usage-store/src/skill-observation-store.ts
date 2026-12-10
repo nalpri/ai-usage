@@ -22,7 +22,7 @@ import { Effect } from 'effect';
 import { withUsageStoreReader, withUsageStoreWriter } from './connections';
 import { UsageStoreError, usageStoreError, usageStoreReadError } from './errors';
 import type { ServedRevisionQueryTrace } from './served-revision';
-import { booleanColumn, booleanFromColumn } from './sqlite-database';
+import { booleanColumn, booleanFromColumn, inTransaction } from './sqlite-database';
 
 export interface ImportSkillObservationsInput {
   /**
@@ -328,7 +328,6 @@ export const importSkillObservations = (
   }
   return withUsageStoreWriter(input.dbPath, (db) =>
     Effect.try({
-      // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
       try: () => {
         const result: SkillObservationImportResult = {
           inserted: 0,
@@ -340,8 +339,8 @@ export const importSkillObservations = (
         let exposureRejectedAtStore = 0;
         let invocationRejectedAtStore = 0;
         const importedAt = (input.importedAt ?? new Date()).toISOString();
-        db.exec('BEGIN IMMEDIATE');
-        try {
+        // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
+        inTransaction(db, () => {
           // The identity is checked before the write rather than inferred
           // from a RETURNING expression: two imports inside one batch share
           // an `importedAt`, which would make a first/last timestamp
@@ -479,11 +478,7 @@ export const importSkillObservations = (
           if (result.inserted > 0 || result.updated > 0 || result.stateChanged) {
             db.query("UPDATE usage_store_metadata SET value = value + 1 WHERE key = 'generation'").run();
           }
-          db.exec('COMMIT');
-        } catch (error) {
-          db.exec('ROLLBACK');
-          throw error;
-        }
+        });
         return result;
       },
       catch: (cause) =>
