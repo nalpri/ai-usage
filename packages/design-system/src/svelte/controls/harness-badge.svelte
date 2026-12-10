@@ -11,7 +11,8 @@
     whiteSpace: 'nowrap',
   });
   // Sizes share no atom with `badge`: `cx()` resolves conflicting atoms by stylesheet order, not call
-  // order. `md` keeps the footprint the dot had, so the badge still fits the 100px table column.
+  // order. `md` keeps the footprint the dot had, so the badge still fits the harness table column
+  // (124px): at 12px the longest label ("Claude Code") bleeds into the next column.
   const badgeSizes = {
     md: css({ gap: '5px', h: '22px', px: '8px', fontSize: '11px' }),
     lg: css({ gap: '7px', h: '30px', px: '12px', fontSize: '13px' }),

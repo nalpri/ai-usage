@@ -337,6 +337,11 @@ export const delegationSettingsViewSchema = contractSchema(
       }),
       DELEGATION_WEB_BOUNDS.maxListLimit,
     ),
+    /**
+     * Observed model groups the store counted that `observedModels` does not list: past the store's group
+     * bound, with a harness outside the executor vocabulary, or past the web list bound. Never dropped silently.
+     */
+    omittedObservedModels: countSchema,
     reviewTargets: Schema.Struct({
       issues: issuesSchema,
       targets: boundedArray(

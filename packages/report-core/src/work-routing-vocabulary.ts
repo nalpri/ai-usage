@@ -1,15 +1,18 @@
+import * as Result from 'effect/Result';
+import * as Schema from 'effect/Schema';
 import { isCanonicalInstant } from './canonical-instant';
-import { isRecord } from './datasets';
+import { decodeOwned } from './schema-boundary';
 import type { ExecutorHarness } from './work-executors';
 
 /**
  * The routing qualification as it crosses a process boundary (ADR 0057): the account fingerprint
  * shape, the identity states, the bounded decision and its strict parser, in a module whose only
- * import is the import-free canonical instant check. The usage-engine control contract parses the
- * `qualify-review-routing` completion and sits in the browser's first-load closure; reading the
- * parser from here keeps the routing policy and the executor parser out of that closure (the way
- * `work-attempts-vocabulary.ts` does for attempts). `work-routing.ts` and `work-executors.ts`
- * re-export what they share with it; this file must import nothing else at run time.
+ * imports are the import-free canonical instant check and the schema boundary (Effect Schema only).
+ * The usage-engine control contract parses the `qualify-review-routing` completion and sits in the
+ * browser's first-load closure; reading the parser from here keeps the routing policy and the
+ * executor parser out of that closure (the way `work-attempts-vocabulary.ts` does for attempts).
+ * `work-routing.ts` and `work-executors.ts` re-export what they share with it; this file must import
+ * nothing else at run time.
  */
 
 /** `accountFingerprint`: lowercase hexadecimal characters of the truncated SHA-256 (ADR 0057). */
@@ -140,162 +143,80 @@ export const serializedQualificationBytes = (value: unknown): number =>
 
 const isBoundedQualificationText = (value: unknown): value is string =>
   typeof value === 'string' && value.length > 0 && value.length <= ROUTING_QUALIFICATION_BOUNDS.maxText;
-const isQualificationList = (value: unknown): value is string[] =>
-  Array.isArray(value) &&
-  value.length <= ROUTING_QUALIFICATION_BOUNDS.maxEntries &&
-  value.every(isBoundedQualificationText);
-const isQualificationId = (value: unknown): value is string => typeof value === 'string' && isRoutingId(value);
-const hasExactly = (value: Record<string, unknown>, keys: readonly string[]): boolean =>
-  Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
-const isFingerprintOrNull = (value: unknown): value is string | null =>
-  value === null || isExecutorAccountFingerprint(value);
 
-const isOneOfValues = <const Values extends readonly string[]>(
-  values: Values,
-  value: unknown,
-): value is Values[number] => typeof value === 'string' && (values as readonly string[]).includes(value);
-
-const parseQualificationIdentity = (value: unknown): RoutingQualificationCandidate['identity'] | undefined => {
-  if (value === null) {
-    return null;
+/** Within the serialized byte bound; a value `JSON.stringify` cannot write is not. */
+const isWithinQualificationBytes = (value: unknown): boolean => {
+  try {
+    return serializedQualificationBytes(value) <= ROUTING_QUALIFICATION_BOUNDS.maxBytes;
+  } catch {
+    return false;
   }
-  if (!(isRecord(value) && hasExactly(value, ['declared', 'observed', 'observedAt', 'state']))) {
-    return;
-  }
-  const { declared, observed, observedAt, state } = value;
-  if (
-    !(
-      isFingerprintOrNull(declared) &&
-      isFingerprintOrNull(observed) &&
-      (observedAt === null || isCanonicalInstant(observedAt)) &&
-      isOneOfValues(CANDIDATE_IDENTITY_STATES, state)
-    )
-  ) {
-    return;
-  }
-  return { declared, observed, observedAt, state };
 };
 
-const parseQualificationCandidate = (value: unknown): RoutingQualificationCandidate | null => {
-  if (
-    !(
-      isRecord(value) &&
-      hasExactly(value, [
-        'accountScope',
-        'actions',
-        'candidateId',
-        'eligible',
-        'exclusionReasons',
-        'harness',
-        'identity',
-        'missingData',
-        'model',
-      ]) &&
-      (value.accountScope === null || isQualificationId(value.accountScope)) &&
-      isQualificationList(value.actions) &&
-      isQualificationId(value.candidateId) &&
-      typeof value.eligible === 'boolean' &&
-      isQualificationList(value.exclusionReasons) &&
-      (value.harness === 'claude-code' || value.harness === 'codex') &&
-      isQualificationList(value.missingData) &&
-      (value.model === null || isBoundedQualificationText(value.model))
-    )
-  ) {
-    return null;
-  }
-  const identity = parseQualificationIdentity(value.identity);
-  if (identity === undefined) {
-    return null;
-  }
-  return {
-    accountScope: value.accountScope,
-    actions: value.actions,
-    candidateId: value.candidateId,
-    eligible: value.eligible,
-    exclusionReasons: value.exclusionReasons,
-    harness: value.harness,
-    identity,
-    missingData: value.missingData,
-    model: value.model,
-  };
-};
+const QualificationText = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(ROUTING_QUALIFICATION_BOUNDS.maxText),
+);
+const QualificationId = Schema.String.check(Schema.makeFilter((value: string) => isRoutingId(value)));
+const Fingerprint = Schema.String.check(Schema.makeFilter((value: string) => isExecutorAccountFingerprint(value)));
+const Instant = Schema.String.check(Schema.makeFilter((value: string) => isCanonicalInstant(value)));
+/**
+ * A list of qualification texts, read as `Array.prototype.every` reads it: a hole is skipped, where
+ * `Schema.Array` would read it as `undefined` and refuse it. The decoded list is the given array.
+ */
+const QualificationList = Schema.declare(
+  (value: unknown): value is readonly string[] =>
+    Array.isArray(value) &&
+    value.length <= ROUTING_QUALIFICATION_BOUNDS.maxEntries &&
+    value.every(isBoundedQualificationText),
+  { expected: `at most ${ROUTING_QUALIFICATION_BOUNDS.maxEntries} non-empty qualification texts` },
+);
 
-/** Strict re-validation of a qualification crossing a process boundary; `null` when it does not conform. */
-const parseQualificationExecutors = (value: unknown): RoutingQualificationExecutors | null => {
-  if (!(isRecord(value) && hasExactly(value, ['outcome', 'refreshed']))) {
-    return null;
-  }
-  const { outcome, refreshed } = value;
-  return isOneOfValues(QUALIFICATION_EXECUTOR_OUTCOMES, outcome) && typeof refreshed === 'boolean'
-    ? { outcome, refreshed }
-    : null;
-};
+const RoutingQualificationIdentitySchema = Schema.Struct({
+  declared: Schema.NullOr(Fingerprint),
+  observed: Schema.NullOr(Fingerprint),
+  observedAt: Schema.NullOr(Instant),
+  state: Schema.Literals(CANDIDATE_IDENTITY_STATES),
+});
 
-const parseQualificationRecommendation = (value: unknown): ReviewRecommendation | null => {
-  if (!(isRecord(value) && hasExactly(value, ['candidateId', 'kind', 'missing']))) {
-    return null;
-  }
-  const { candidateId, kind, missing } = value;
-  return (candidateId === null || isQualificationId(candidateId)) &&
-    isOneOfValues(RECOMMENDATION_KINDS, kind) &&
-    (missing === null || isBoundedQualificationText(missing))
-    ? { candidateId, kind, missing }
-    : null;
-};
+const RoutingQualificationCandidateSchema = Schema.Struct({
+  accountScope: Schema.NullOr(QualificationId),
+  actions: QualificationList,
+  candidateId: QualificationId,
+  eligible: Schema.Boolean,
+  exclusionReasons: QualificationList,
+  harness: Schema.Literals(['claude-code', 'codex']),
+  identity: Schema.NullOr(RoutingQualificationIdentitySchema),
+  missingData: QualificationList,
+  model: Schema.NullOr(QualificationText),
+});
+
+const RoutingQualificationStruct = Schema.Struct({
+  candidates: Schema.Array(RoutingQualificationCandidateSchema).check(
+    Schema.isMaxLength(ROUTING_QUALIFICATION_BOUNDS.maxCandidates),
+  ),
+  chosenCandidateId: Schema.NullOr(QualificationId),
+  executors: Schema.Struct({ outcome: Schema.Literals(QUALIFICATION_EXECUTOR_OUTCOMES), refreshed: Schema.Boolean }),
+  omittedCandidates: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+  qualifiedAt: Instant,
+  reasons: QualificationList,
+  recommendation: Schema.Struct({
+    candidateId: Schema.NullOr(QualificationId),
+    kind: Schema.Literals(RECOMMENDATION_KINDS),
+    missing: Schema.NullOr(QualificationText),
+  }),
+});
+
+/** The qualification as it crosses a process boundary: the byte bound first, then the strict structure. */
+const RoutingQualificationSchema = Schema.declare(
+  (value: unknown): value is (typeof RoutingQualificationStruct)['Encoded'] => isWithinQualificationBytes(value),
+  { expected: `a qualification of at most ${ROUTING_QUALIFICATION_BOUNDS.maxBytes} serialized UTF-8 bytes` },
+).pipe(Schema.decodeTo(RoutingQualificationStruct));
+
+const decodeRoutingQualification = decodeOwned(RoutingQualificationSchema);
 
 /** Strict re-validation of a qualification crossing a process boundary; `null` when it does not conform. */
 export const parseRoutingQualification = (value: unknown): RoutingQualification | null => {
-  if (
-    !(
-      isRecord(value) &&
-      hasExactly(value, [
-        'candidates',
-        'chosenCandidateId',
-        'executors',
-        'omittedCandidates',
-        'qualifiedAt',
-        'reasons',
-        'recommendation',
-      ]) &&
-      serializedQualificationBytes(value) <= ROUTING_QUALIFICATION_BOUNDS.maxBytes
-    )
-  ) {
-    return null;
-  }
-  const { candidates, chosenCandidateId, omittedCandidates, qualifiedAt, reasons } = value;
-  const executors = parseQualificationExecutors(value.executors);
-  const recommendation = parseQualificationRecommendation(value.recommendation);
-  if (
-    !(
-      Array.isArray(candidates) &&
-      candidates.length <= ROUTING_QUALIFICATION_BOUNDS.maxCandidates &&
-      (chosenCandidateId === null || isQualificationId(chosenCandidateId)) &&
-      executors !== null &&
-      typeof omittedCandidates === 'number' &&
-      Number.isSafeInteger(omittedCandidates) &&
-      omittedCandidates >= 0 &&
-      isCanonicalInstant(qualifiedAt) &&
-      isQualificationList(reasons) &&
-      recommendation !== null
-    )
-  ) {
-    return null;
-  }
-  const parsed: RoutingQualificationCandidate[] = [];
-  for (const entry of candidates) {
-    const candidate = parseQualificationCandidate(entry);
-    if (candidate === null) {
-      return null;
-    }
-    parsed.push(candidate);
-  }
-  return {
-    candidates: parsed,
-    chosenCandidateId,
-    executors,
-    omittedCandidates,
-    qualifiedAt,
-    reasons,
-    recommendation,
-  };
+  const decoded = decodeRoutingQualification(value);
+  return Result.isSuccess(decoded) ? decoded.success : null;
 };

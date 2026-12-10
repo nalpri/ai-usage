@@ -1,22 +1,26 @@
-<script generics="Option extends string" lang="ts">
-  import { fieldError, fieldHint, fieldInput, fieldLabel } from './delegation-styles';
+<script lang="ts">
+  import { field, fieldError, fieldHint, fieldLabel } from '../../components/field';
 
   let {
+    disabled = false,
     hint = null,
     id,
+    inputmode,
     issues = [],
     label,
-    onchange,
-    options,
-    value = $bindable(),
+    list,
+    placeholder = '',
+    value = $bindable(''),
   }: {
+    disabled?: boolean;
     hint?: string | null;
     id: string;
+    inputmode?: 'numeric' | 'text' | undefined;
     issues?: readonly string[];
     label: string;
-    onchange?: (value: Option) => void;
-    options: readonly { readonly label: string; readonly value: Option }[];
-    value: Option;
+    list?: string | undefined;
+    placeholder?: string;
+    value: string;
   } = $props();
 
   const describedBy = $derived(
@@ -26,18 +30,18 @@
 
 <div class={fieldLabel}>
   <label for={id}>{label}</label>
-  <select
+  <input
     aria-describedby={describedBy}
     aria-invalid={issues.length > 0 ? 'true' : undefined}
-    class={fieldInput}
+    class={field}
+    {disabled}
     {id}
-    onchange={() => onchange?.(value)}
+    {inputmode}
+    {list}
+    {placeholder}
+    type="text"
     bind:value
   >
-    {#each options as option (option.value)}
-      <option value={option.value}>{option.label}</option>
-    {/each}
-  </select>
   {#if hint}
     <p class={fieldHint} id="{id}-hint">{hint}</p>
   {/if}

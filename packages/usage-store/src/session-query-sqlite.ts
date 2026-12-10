@@ -22,12 +22,15 @@ import type {
   SessionSortField,
 } from '@ai-usage/report-core/session-query';
 import {
+  isOverviewPresentationRow,
   parseSessionCampaignChildrenRequest,
   parseSessionLookupRequest,
   parseSessionNeighborRequest,
+  parseSessionPresentationRow,
   parseSessionQueryRequest,
   type SessionLookupRequest,
   type SessionLookupResult,
+  SessionQueryValidationError,
   sessionCampaignChildrenFingerprint,
   sessionCampaignCostFields,
   sessionLookupFingerprint,
@@ -487,14 +490,44 @@ const campaignItemCte = (useExactCostSort: boolean): string => `campaign_items A
   GROUP BY visible.campaign_key
 )`;
 
-const parsePresentationRow = (serialized: string): SessionPresentationRow =>
-  JSON.parse(serialized) as SessionPresentationRow;
+/**
+ * One stored presentation row (`row_json`) of the served revision, decoded at the read with
+ * `SessionPresentationRowSchema`. A row the schema refuses fails the whole read (a page or total silently
+ * missing a row would misreport usage) with this reader's plain `Error`, whose message carries the row
+ * parser's reason (which check or field, never the value); the next publication rewrites the revision.
+ */
+const decodeServedPresentationRow = (row: unknown): SessionPresentationRow => {
+  try {
+    return parseSessionPresentationRow(row, 'row_json');
+  } catch (error) {
+    if (!(error instanceof SessionQueryValidationError)) {
+      throw error;
+    }
+    throw new Error(`Report revision contains an invalid session presentation row: ${error.message}`, {
+      cause: error,
+    });
+  }
+};
+
+/** A stored `row_json` text, decoded in full. Text that is not JSON fails as `JSON.parse` always made it fail. */
+export const parseServedPresentationRow = (serialized: string): SessionPresentationRow =>
+  decodeServedPresentationRow(JSON.parse(serialized));
+
+/**
+ * One stored presentation row read by the advanced Overview, through the fast path `isOverviewPresentationRow`: a
+ * row it accepts is taken as stored. A row it refuses is decoded in full as `parseServedPresentationRow` decodes it,
+ * so a refusal costs one full decode and the read fails with that reader's `Error` and reason.
+ */
+export const parseServedOverviewPresentationRow = (serialized: string): SessionPresentationRow => {
+  const row: unknown = JSON.parse(serialized);
+  return isOverviewPresentationRow(row) ? (row as SessionPresentationRow) : decodeServedPresentationRow(row);
+};
 
 const campaignDisplayRow = (record: ItemRecord): SessionPresentationRow => {
   if (record.row_json === undefined) {
     throw new Error('Session query database omitted a paged campaign root');
   }
-  const root = parsePresentationRow(record.row_json);
+  const root = parseServedPresentationRow(record.row_json);
   const rootWithoutModelAttribution = { ...root };
   Reflect.deleteProperty(rootWithoutModelAttribution, 'modelSegments');
   Reflect.deleteProperty(rootWithoutModelAttribution, 'costQuota');
@@ -792,13 +825,13 @@ const runCampaignChildren = (
   return {
     campaignKey: request.campaignKey,
     itemCount: count.item_count,
-    items: rows.slice(0, request.query.pageSize).map(({ row_json }) => parsePresentationRow(row_json)),
+    items: rows.slice(0, request.query.pageSize).map(({ row_json }) => parseServedPresentationRow(row_json)),
     nextCursor: hasMore
       ? sessionQueryNextCursor(request.query, requestFingerprint, offset + request.query.pageSize)
       : null,
     requestFingerprint,
     revision: request.query.revision,
-    root: rootRecord ? parsePresentationRow(rootRecord.row_json) : null,
+    root: rootRecord ? parseServedPresentationRow(rootRecord.row_json) : null,
     sessionCount: count.session_count,
   };
 };
@@ -842,8 +875,8 @@ const runNeighbors = (
   );
   return {
     found: neighbor !== null,
-    next: neighbor?.next_json ? parsePresentationRow(neighbor.next_json) : null,
-    previous: neighbor?.previous_json ? parsePresentationRow(neighbor.previous_json) : null,
+    next: neighbor?.next_json ? parseServedPresentationRow(neighbor.next_json) : null,
+    previous: neighbor?.previous_json ? parseServedPresentationRow(neighbor.previous_json) : null,
     requestFingerprint,
     revision: request.query.revision,
   };
@@ -1054,7 +1087,7 @@ const runSessionLookup = (
     throw new Error('Report revision session row identity is not unique');
   }
   const record = records[0] ?? lookupBySourceSession(database, request, trace);
-  const row = record ? parsePresentationRow(record.row_json) : null;
+  const row = record ? parseServedPresentationRow(record.row_json) : null;
   return {
     found: row !== null,
     requestFingerprint: sessionLookupFingerprint(request),

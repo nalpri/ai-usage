@@ -1,7 +1,7 @@
 <!-- biome-ignore-all lint/a11y/noNoninteractiveTabindex lint/a11y/useSemanticElements: the active report region must remain keyboard-reachable after removing primary tabs -->
 <script lang="ts">
   import { css } from '@ai-usage/design-system/css';
-  import { section } from '@ai-usage/design-system/report';
+  import { section, unavailablePanel, unavailableText } from '@ai-usage/design-system/svelte';
   import { onMount, type Snippet } from 'svelte';
   import { useOptionalReportPendingIndicator } from '../../shell/report-pending-context';
   import ReportPendingSurface from './report-pending-surface.svelte';
@@ -29,8 +29,6 @@
   const indicator = useOptionalReportPendingIndicator();
   onMount(() => indicator?.observe(() => pending));
   const panel = css({ minW: 0, _focusVisible: { outline: '2px solid token(colors.accent)', outlineOffset: '4px' } });
-  const unavailablePanel = css({ border: '1px solid token(colors.line)', borderRadius: 'lg', p: '24px' });
-  const unavailableText = css({ color: 'muted', fontSize: '13px' });
   // A data Retry that held focus and answered hands it to the report results, as every report owner does.
   let resultsPanel = $state<HTMLElement>();
 </script>

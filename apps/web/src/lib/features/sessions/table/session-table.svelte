@@ -10,6 +10,7 @@
     ghostButton,
     HarnessBadge,
     highlightMark,
+    left,
     mobileSummarySurface,
     modelCell,
     muted,
@@ -21,6 +22,7 @@
     sessionCell,
     sessionPagingLoadMore,
     sessionSummaryCard,
+    sessionSummaryCardHeight,
     sessionSummaryDate,
     sessionSummaryFilter,
     sessionSummaryFilters,
@@ -31,18 +33,19 @@
     sessionSummaryMobileSortSelect,
     sessionSummaryOpen,
     sessionSummaryRow,
+    sessionSummaryRowHeight,
     sessionSummaryStats,
     sessionSummaryTitle,
     sessionSummaryValue,
     sessionSummaryViewport,
     sessionsTable,
     sessionViewportSurface,
-    sessionViewportSurfaceStyle,
     sortArrow,
     sortButton,
     table as tableClass,
     tableControls,
-    tableWrapStyle,
+    tableWrap,
+    toolbarStack,
   } from '@ai-usage/design-system/svelte';
   import type { SessionPresentationRow } from '@ai-usage/report-core/session-query';
   import type { ExpandedState } from '@tanstack/table-core';
@@ -282,6 +285,16 @@
     if (element.style.getPropertyValue('--session-surface-height') !== cssHeight) {
       element.style.setProperty('--session-surface-height', cssHeight);
     }
+    // Publish the scroller's scrollbar gutter so control rows above the surface can end where the
+    // table content ends, on any platform (overlay scrollbars measure 0).
+    const gutter = `${element.offsetWidth - element.clientWidth}px`;
+    const destination = element.closest('[data-sessions-destination]');
+    if (
+      destination instanceof HTMLElement &&
+      destination.style.getPropertyValue('--table-scrollbar-gutter') !== gutter
+    ) {
+      destination.style.setProperty('--table-scrollbar-gutter', gutter);
+    }
     scrollTop = element.scrollTop;
     viewportHeight = element.clientHeight || SESSION_VIEWPORT_FALLBACK_HEIGHT;
   };
@@ -289,6 +302,11 @@
   const updateViewport = (): void => {
     if (surfaceElement) {
       updateViewportFor(surfaceElement, activeMode);
+      return;
+    }
+    const destination = sessionRegionStartElement?.closest('[data-sessions-destination]');
+    if (destination instanceof HTMLElement) {
+      destination.style.setProperty('--table-scrollbar-gutter', '0px');
     }
   };
 
@@ -478,7 +496,7 @@
       return;
     }
     pendingFocusIndex = targetIndex;
-    surfaceElement?.scrollTo({ top: targetIndex * (activeMode === 'desktop' ? 43 : 188) });
+    surfaceElement?.scrollTo({ top: targetIndex * (activeMode === 'desktop' ? 43 : sessionSummaryRowHeight) });
   };
 
   $effect(() => {
@@ -518,7 +536,12 @@
     {/if}
   </div>
 {:else}
-  <section aria-label="Sessions" class={sessionTableOwner} data-session-mode={activeMode} data-session-table-owner>
+  <section
+    aria-label="Sessions"
+    class={cx(toolbarStack, sessionTableOwner)}
+    data-session-mode={activeMode}
+    data-session-table-owner
+  >
     {#if anchorNotice}
       <p aria-live="polite" role="status">{anchorNotice}</p>
     {/if}
@@ -593,7 +616,7 @@
 
     {#if activeMode === 'desktop'}
       <div
-        class={cx(css(tableWrapStyle, sessionViewportSurfaceStyle), desktopTableSurface)}
+        class={cx(tableWrap, sessionViewportSurface, desktopTableSurface)}
         data-session-surface="desktop"
         onscroll={updateViewport}
         bind:this={surfaceElement}
@@ -609,7 +632,7 @@
               {#each visibleColumns as entry (entry.id)}
                 <th
                   aria-sort={ariaSortFor(entry.id)}
-                  class={entry.meta.align === 'right' ? right : undefined}
+                  class={entry.meta.align === 'right' ? right : left}
                   scope="col"
                   title={entry.meta.title}
                   style:width={columnWidth(entry.meta.widthPx)}
@@ -715,14 +738,14 @@
             class={sessionSummaryRow}
             data-depth={virtualRow.row.depth}
             data-index={virtualRow.index}
-            data-session-row-height="188"
+            data-session-row-height={sessionSummaryRowHeight}
             data-session-row-id={virtualRow.row.id}
           >
             <article
               class={sessionSummaryCard}
               data-depth={virtualRow.row.depth}
               data-selected={selectedRowId === virtualRow.row.id}
-              data-session-card-height="180"
+              data-session-card-height={sessionSummaryCardHeight}
             >
               <header class={cx(sessionSummaryHeader, mobileSessionSummaryHeader)}>
                 <span class={sessionSummaryDate}>{fmtDate(virtualRow.row.original.activeDate)}</span>

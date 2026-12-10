@@ -1,6 +1,5 @@
 <script lang="ts">
-  import { css } from '@ai-usage/design-system/css';
-  import { page, shell } from '@ai-usage/design-system/svelte';
+  import { page, pageStack, panel, panelSub, shell } from '@ai-usage/design-system/svelte';
   import { useQueryClient } from '@tanstack/svelte-query';
   import { untrack } from 'svelte';
   import { browser } from '$app/env';
@@ -59,15 +58,6 @@
   const reload = async (): Promise<void> => {
     await invalidateDelegationSettings(queryClient);
   };
-
-  const pageStack = css({ display: 'grid', gap: '16px', maxW: '1280px', minW: 0 });
-  const panel = css({
-    p: '18px',
-    border: '1px solid token(colors.line)',
-    borderRadius: 'md',
-    bg: 'surfaceMuted',
-    color: 'muted',
-  });
 </script>
 
 <div class={shell} data-query-state={data.queryState.dehydratedState.queries.length > 0 ? 'hydrated' : 'deferred'}>
@@ -88,7 +78,7 @@
       {#if settings}
         <DelegationWorkbench {client} onReload={reload} onSectionChange={changeSection} {section} {settings} />
       {:else if failure === null}
-        <section aria-live="polite" class={panel}>Loading delegation settings…</section>
+        <section aria-live="polite" class={panel}><p class={panelSub}>Loading delegation settings…</p></section>
       {/if}
     </div>
   </main>

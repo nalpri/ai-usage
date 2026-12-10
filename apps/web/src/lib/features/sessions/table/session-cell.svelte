@@ -93,7 +93,7 @@
     {/if}
     {#if projection.campaignLabel}
       <span
-        class={css({ display: 'block', color: 'muted', fontSize: '11px', fontWeight: 400, lineHeight: 1.5 })}
+        class={css({ display: 'block', color: 'muted', fontSize: '12px', fontWeight: 500, lineHeight: 1.5 })}
         data-session-campaign-annotation
         title={projection.campaignLabel}
       >
@@ -102,7 +102,7 @@
     {/if}
     {#if projection.classifierLabel}
       <span
-        class={css({ color: 'muted', fontSize: '11px', fontWeight: 400 })}
+        class={css({ color: 'muted', fontSize: '12px', fontWeight: 500 })}
         data-campaign-classifier-rollup
         title={projection.classifierLabel}
       >
