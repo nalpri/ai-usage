@@ -11,7 +11,13 @@ import { writeMachineConfig } from '@ai-usage/local-machine/machine-config';
 import { FIXTURE_GIT_ENVIRONMENT } from '@ai-usage/local-machine/testing/curated-path';
 import type { ProviderQuotaObservation } from '@ai-usage/report-core/provider-quota';
 import type { UsageMachine } from '@ai-usage/report-core/snapshot';
-import type { ReviewAttempt, ReviewAttemptScope, ReviewHarnessGuarantee } from '@ai-usage/report-core/work-attempts';
+import {
+  REVIEW_ATTEMPT_ACTION,
+  type ReviewAttempt,
+  type ReviewAttemptScope,
+  type ReviewHarnessGuarantee,
+  reviewAttemptIdempotencyKey,
+} from '@ai-usage/report-core/work-attempts';
 import { parseClaudeDesktopSessionObservation } from '@ai-usage/report-core/work-attention';
 import type { ExecutorObservation } from '@ai-usage/report-core/work-executors';
 import type { UsageEngineCommand } from '@ai-usage/usage-engine-control';
@@ -22,6 +28,7 @@ import {
   initializeUsageStore,
   markReviewAttemptsLost,
   queryReviewAttempts,
+  releaseReviewAttemptReservation,
   requestReviewAttempt,
   transitionReviewAttempt,
   updateUsageMachineLabel,
@@ -1436,5 +1443,197 @@ describe('a stored review attempt that no longer parses', () => {
     expect(answer).toMatchObject({ evidence: null, pids: [4242], releasedAt: null, result: 'process-found' });
     expect(scanner.keys).toEqual([SESSION]);
     expect(storedRelease(fixture.dbPath, 'attempt-unreadable')).toMatchObject({ released_at: null, state: 'lost' });
+  });
+});
+
+describe('engine review answers name what the store holds', () => {
+  const SESSION = '7c8d9e0f-1a2b-4c3d-8e4f-5a6b7c8d9e0f';
+
+  const rawWrite = (dbPath: string, sql: string, ...values: string[]): void => {
+    const raw = new Database(dbPath);
+    try {
+      raw.query(sql).run(...values);
+    } finally {
+      raw.close();
+    }
+  };
+
+  test('a launch whose identity matches a reserving row the store cannot read is refused naming it, and the refusal is recorded', async () => {
+    const fixture = await createFixture();
+    // The row holds this launch's identity at another revision and in a Codex pool, so neither the
+    // admission's target check nor its pool count stops the launch before the store's own check.
+    const idempotencyKey = await reviewAttemptIdempotencyKey({
+      action: REVIEW_ATTEMPT_ACTION,
+      checkoutPath: fixture.checkout,
+      harness: 'claude',
+      machineId: machine.id,
+      sourceSessionId: 'cli-1',
+    });
+    await Effect.runPromise(
+      requestReviewAttempt({
+        attempt: {
+          attemptId: 'attempt-unreadable-identity',
+          candidateId: 'declared:other',
+          declaration: null,
+          executorHarness: 'codex',
+          idempotencyKey,
+          launchSessionId: SESSION,
+          machineId: machine.id,
+          requestedAt: NOW.toISOString(),
+          reservation: { baseSha: 'b'.repeat(40), headSha: 'f'.repeat(40), maxConcurrent: 8, poolId: 'declared:other' },
+          state: 'requested',
+          target: {
+            checkoutOrigin: 'desktop-cwd',
+            checkoutPath: fixture.checkout,
+            desktopSessionId: null,
+            harness: 'claude',
+            projectLabel: null,
+            sessionTitle: null,
+            sourceSessionId: 'cli-1',
+          },
+        },
+        dbPath: fixture.dbPath,
+      }),
+    );
+    rawWrite(
+      fixture.dbPath,
+      `UPDATE review_attempts SET scope_json = '{"x":1}' WHERE attempt_id = 'attempt-unreadable-identity'`,
+    );
+    const launcher = controlledLauncher();
+    const engine = createReviewAttemptService({
+      admission: admissionFor(fixture),
+      dbPath: fixture.dbPath,
+      findProcesses: async () => ({ kind: 'absent' }),
+      launcher: launcher.launcher,
+      machine: () => machine,
+      now: () => NOW,
+      storage: fixture.storage,
+    });
+
+    const refused = await engine.start(command());
+    expect(refused).toMatchObject({
+      attempt: { reused: false, state: 'refused' },
+      refusal: { reason: 'target-reserved' },
+    });
+    expect(refused.refusal?.message).toContain('review attempt attempt-unreadable-identity (requested)');
+    expect(launcher.calls).toEqual([]);
+    const read = await Effect.runPromise(queryReviewAttempts({ dbPath: fixture.dbPath, machineId: machine.id }));
+    expect(read.skipped).toBe(1);
+    expect(read.unreadable.map((row) => row.attemptId)).toEqual(['attempt-unreadable-identity']);
+    const refusedRow = read.attempts.find((attempt) => attempt.attemptId === refused.attempt.attemptId);
+    expect(refusedRow?.state).toBe('refused');
+    expect(refusedRow?.failureReason?.startsWith('target-reserved:')).toBe(true);
+  });
+
+  describe('the operator release answers the pair the store holds after the write', () => {
+    const SETTLED_AT = '2026-10-22T09:59:00.000Z';
+
+    /**
+     * A lost Claude attempt the engine cannot resolve at startup (no readable process table), and an
+     * engine whose next scan, made while the operator's release looks, runs `meanwhile` first.
+     */
+    const lostAttemptWithInterleavedScan = async (meanwhile: (dbPath: string) => Promise<void> | void) => {
+      const fixture = await createFixture();
+      await Effect.runPromise(
+        requestReviewAttempt({
+          attempt: {
+            attemptId: 'attempt-raced',
+            candidateId: CANDIDATE_ID,
+            declaration: null,
+            executorHarness: 'claude-code',
+            idempotencyKey: 'a'.repeat(64),
+            launchSessionId: SESSION,
+            machineId: machine.id,
+            requestedAt: NOW.toISOString(),
+            reservation: { baseSha: 'b'.repeat(40), headSha: 'a'.repeat(40), maxConcurrent: 8, poolId: CANDIDATE_ID },
+            state: 'requested',
+            target: {
+              checkoutOrigin: 'desktop-cwd',
+              checkoutPath: '/elsewhere',
+              desktopSessionId: null,
+              harness: 'claude',
+              projectLabel: null,
+              sessionTitle: null,
+              sourceSessionId: 'cli-1',
+            },
+          },
+          dbPath: fixture.dbPath,
+        }),
+      );
+      let interleave = false;
+      const engine = service(fixture, await fixture.executable(emit(INIT_LINE, RESULT_LINE)), {
+        findProcesses: async () => {
+          if (interleave) {
+            interleave = false;
+            await meanwhile(fixture.dbPath);
+          }
+          return { kind: 'unavailable', reason: 'no process table in this test' };
+        },
+      });
+      await engine.recoverLost();
+      interleave = true;
+      return { engine, fixture };
+    };
+
+    test('a release recorded by a settlement while the operator release looked answers not-held, and the store keeps it', async () => {
+      const { engine, fixture } = await lostAttemptWithInterleavedScan(async (dbPath) => {
+        await Effect.runPromise(
+          releaseReviewAttemptReservation({
+            at: SETTLED_AT,
+            attemptId: 'attempt-raced',
+            dbPath,
+            evidence: 'process-absent',
+          }),
+        );
+      });
+      // Held when the operator's release reads it: the startup could not look, so it left the row unreleased.
+      expect(await attemptById(fixture.dbPath, 'attempt-raced')).toMatchObject({ releasedAt: null, state: 'lost' });
+      const answer = await engine.releaseReservation({
+        attemptId: 'attempt-raced',
+        command: 'release-review-reservation',
+      });
+      expect(answer).toEqual({
+        attemptId: 'attempt-raced',
+        evidence: null,
+        kind: 'review-reservation-release',
+        pids: [],
+        releasedAt: null,
+        result: 'not-held',
+      });
+      expect(await attemptById(fixture.dbPath, 'attempt-raced')).toMatchObject({
+        releaseEvidence: 'process-absent',
+        releasedAt: SETTLED_AT,
+        state: 'lost',
+      });
+    });
+
+    test('a stored instant without evidence completed by the operator release answers released with the stored pair', async () => {
+      const { engine, fixture } = await lostAttemptWithInterleavedScan((dbPath) => {
+        rawWrite(
+          dbPath,
+          `UPDATE review_attempts SET released_at = ?, release_evidence = NULL WHERE attempt_id = 'attempt-raced'`,
+          SETTLED_AT,
+        );
+      });
+      // Held when the operator's release reads it: the startup could not look, so it left the row unreleased.
+      expect(await attemptById(fixture.dbPath, 'attempt-raced')).toMatchObject({ releasedAt: null, state: 'lost' });
+      const answer = await engine.releaseReservation({
+        attemptId: 'attempt-raced',
+        command: 'release-review-reservation',
+      });
+      expect(answer).toEqual({
+        attemptId: 'attempt-raced',
+        evidence: 'operator-declared-ended',
+        kind: 'review-reservation-release',
+        pids: [],
+        releasedAt: SETTLED_AT,
+        result: 'released',
+      });
+      expect(await attemptById(fixture.dbPath, 'attempt-raced')).toMatchObject({
+        releaseEvidence: 'operator-declared-ended',
+        releasedAt: SETTLED_AT,
+        state: 'lost',
+      });
+    });
   });
 });

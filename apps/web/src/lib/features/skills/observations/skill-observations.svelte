@@ -1,18 +1,16 @@
 <script lang="ts">
   import { css, cx } from '@ai-usage/design-system/css';
   import {
+    left,
     meta,
-    metaStyle,
     muted,
     panel,
     panelSub,
-    panelSubStyle,
     panelTitle,
     strongCell,
-    strongCellStyle,
     table,
-    tableWrapStyle,
-  } from '@ai-usage/design-system/report';
+    tableWrap,
+  } from '@ai-usage/design-system/svelte';
   import type { SkillsObservationPresentation, SkillsSelectedPresentation } from '../presentation';
   import {
     ADOPTION_GROUP_COPY,
@@ -92,7 +90,7 @@
   });
   // The shared table style renders every `th` as an uppercase column label. A skill name is data,
   // not a label, so the row header opts out rather than shouting the inventory back at the reader.
-  const skillRowHeader = css.raw({
+  const skillRowHeader = css({
     minW: 0,
     textTransform: 'none',
     letterSpacing: 'normal',
@@ -102,10 +100,10 @@
     overflowWrap: 'anywhere',
     whiteSpace: 'normal',
   });
-  const managedTag = css({ color: 'muted', fontSize: '11px', fontWeight: 500, textTransform: 'none' });
+  const managedTag = css({ color: 'muted', fontSize: '12px', fontWeight: 500, textTransform: 'none' });
   const observedAt = css({ whiteSpace: 'nowrap' });
   const candidateList = css({ display: 'grid', gap: '4px', m: 0, pl: '18px', fontSize: '13px' });
-  const pathText = css({ color: 'muted', fontFamily: 'mono', fontSize: '11px', overflowWrap: 'anywhere' });
+  const pathText = css({ color: 'muted', fontFamily: 'mono', fontSize: '12px', overflowWrap: 'anywhere' });
   const visuallyHidden = css({
     position: 'absolute',
     width: '1px',
@@ -118,7 +116,7 @@
     border: 0,
   });
   const emptyCellMark = css({ color: 'muted' });
-  const staleMark = css({ color: 'status.warn', fontSize: '11px', fontWeight: 650 });
+  const staleMark = css({ color: 'status.warn', fontSize: '12px', fontWeight: 600 });
   const subGroup = css({ display: 'grid', gap: '6px', pt: '10px', borderTop: '1px solid token(colors.line)' });
   const subGroupHeader = css({ display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', gap: '4px 8px' });
   const subGroupTitle = css({ fontSize: '13px', fontWeight: 700 });
@@ -146,7 +144,7 @@
   });
   // Tighter than the exposure matrix on purpose: six columns of short phrases fit the 1280 band
   // beside the tree, so the "not observable" column stays on screen instead of behind a scroll.
-  const observationsTableWrap = css.raw({
+  const observationsTableWrap = css({
     contain: 'inline-size paint',
     maxW: 'full',
     minH: 'auto',
@@ -289,15 +287,15 @@
          region: a keyboard user must be able to reach the columns a pointer user can drag to. -->
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -- a scrollable region must be keyboard-reachable -->
     <!-- biome-ignore lint/a11y/noNoninteractiveTabindex: axe requires a scrollable region to be keyboard-focusable -->
-    <section aria-label="Skill observations by harness" class={css(tableWrapStyle, observationsTableWrap)} tabindex="0">
+    <section aria-label="Skill observations by harness" class={cx(tableWrap, observationsTableWrap)} tabindex="0">
       <table class={table}>
         <thead>
           <tr>
-            <th scope="col">Skill</th>
+            <th class={left} scope="col">Skill</th>
             {#each view.observableHarnesses as harness (harness.harnessKey)}
-              <th scope="col">{harness.label}</th>
+              <th class={left} scope="col">{harness.label}</th>
             {/each}
-            <th scope="col">{signalLabel}</th>
+            <th class={left} scope="col">{signalLabel}</th>
           </tr>
         </thead>
         <tbody>
@@ -312,7 +310,7 @@
           {:else}
             {#each view.invocationRows as observationRow (observationRow.skillName)}
               <tr data-observation-verdict={observationRow.verdict}>
-                <th class={css(strongCellStyle, skillRowHeader)} scope="row">
+                <th class={cx(strongCell, skillRowHeader, left)} scope="row">
                   {observationRow.skillName}
                   <span class={managedTag}>{observationRow.managed ? ' managed' : ' unmanaged'}</span>
                 </th>
@@ -433,7 +431,7 @@
                   >{formatObservationCount(group.rows.length, view.invocationLowerBound)}</span
                 >
               </h4>
-              <p class={css(metaStyle, panelSubStyle)}>{ADOPTION_GROUP_COPY[group.residence].description}</p>
+              <p class={cx(meta, panelSub)}>{ADOPTION_GROUP_COPY[group.residence].description}</p>
             </div>
             <ul class={candidateList}>
               {#each group.rows as candidate (candidate.skillName)}

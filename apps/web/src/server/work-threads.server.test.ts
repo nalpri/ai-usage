@@ -9,6 +9,7 @@ import {
   parseWorkThreadLink,
   type WorkThreadCommand,
 } from '@ai-usage/report-core/work-thread';
+import { readWorkThread } from '@ai-usage/report-core/work-thread-situation';
 import type { WorkThreadListQuery } from '@ai-usage/report-core/work-thread-view';
 import {
   assembleWorkThreadDetail,
@@ -483,7 +484,12 @@ describe('synthetic task dataset', () => {
       if (!record) {
         throw new Error(`The synthetic row ${row.thread.threadId} has no seeded record.`);
       }
-      expect(assembleWorkThreadRows([scopeOf(record)], facts, list.generatedAt).map((read) => read.row)).toEqual([row]);
+      // The row is assembled from its records, then read with the page's sources and time.
+      const { reading, ...assembled } = row;
+      expect(assembleWorkThreadRows([scopeOf(record)], facts, list.generatedAt).map((read) => read.row)).toEqual([
+        assembled,
+      ]);
+      expect(reading).toEqual(readWorkThread(assembled, list.sources, list.generatedAt));
     }
     // One detail with sessions, a declared child and a branch checkout, read with the seeded run states.
     const payments = byId.get(WORK_THREADS_FIXTURE_IDS.payments);
@@ -573,7 +579,8 @@ describe('synthetic task dataset', () => {
     expect(detail.row).toMatchObject({ sessionCount: 1, delegatedSessionCount: 1 });
     // The session store never fails as a fact producer does: a linked session it cannot read truncates it.
     expect(detail.sources.find((source) => source.source === 'sessions')?.state).toBe('truncated');
-    const situation = threadSituationCopy(detail.row, detail.generatedAt, detail.sources);
+    // The served reading is read from the detail's own sources.
+    const situation = threadSituationCopy(detail.row);
     expect(situation.hint).toBe('undecided');
     expect(situation.remainders).toContainEqual(
       expect.objectContaining({ source: 'sessions', kind: 'source-unavailable', outcome: 'truncated' }),
@@ -581,6 +588,7 @@ describe('synthetic task dataset', () => {
     const list = await ports.readList({ ...query, search: input.title });
     expect(list.sources).toEqual(detail.sources);
     expect(list.rows).toHaveLength(1);
+    expect(list.rows[0]?.reading).toEqual(detail.row.reading);
     expect(
       (await ports.readDetail(WORK_THREADS_FIXTURE_IDS.payments))?.sources.find(
         (source) => source.source === 'sessions',

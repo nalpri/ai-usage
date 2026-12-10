@@ -3,14 +3,18 @@
   import type { HarnessKey } from '@ai-usage/report-core/harness-metadata';
   import type { ProviderQuotaSeverity } from './provider-quota-rail';
 
+  // The rail lives only in the desktop dock (`app-navigation.svelte`), so it is drawn in the dock's
+  // 56px column at every width it renders: each ring with its percentage under it, the provider
+  // names and the "Quota used" heading left to the flyout, which is the labelled detail surface. On
+  // short viewports the dock's compact tier draws the rings alone and tightens the separator; those
+  // rules live on the dock (`app-navigation.svelte`), so the rail switches exactly with it.
   const panel = css({
-    position: 'relative',
     mb: '10px',
     pt: '12px',
     borderTop: '1px solid token(colors.line)',
     // A pointer reveals the detail by hovering; the trigger below reveals it by click or keyboard.
     // The native `title` this replaces waits about a second, which is unusable when the ring is the
-    // only affordance at icon width — and the navigation links in this rail already label themselves
+    // only affordance at icon width — and the navigation links in this dock already label themselves
     // the same way, in CSS, with no tooltip machine mounted on every route.
     //
     // Both openings are descendant selectors rather than a toggled utility class: `display: none` and
@@ -20,7 +24,7 @@
   });
   const trigger = css({
     display: 'grid',
-    gap: { md: '6px', xl: '3px' },
+    gap: '6px',
     w: 'full',
     p: 0,
     border: 0,
@@ -30,52 +34,19 @@
     textAlign: 'start',
     _focusVisible: { outline: '2px solid token(colors.accent)', outlineOffset: '2px' },
   });
-  const groupLabel = css({
-    display: { md: 'none', xl: 'block' },
-    px: '10px',
-    pb: '5px',
-    color: 'muted',
-    fontSize: '10px',
-    fontWeight: 750,
-    letterSpacing: '0.08em',
-    textTransform: 'uppercase',
-  });
-  // In the 56px band the row stacks so the percentage can sit under its ring; at `xl` the labelled
-  // row is unchanged. Neither the rail's width nor the content offset that mirrors it is touched.
   const providerRow = css({
     display: 'flex',
     alignItems: 'center',
-    flexDirection: { md: 'column', xl: 'row' },
-    justifyContent: { md: 'center', xl: 'flex-start' },
-    gap: { md: '2px', xl: '9px' },
+    flexDirection: 'column',
+    justifyContent: 'center',
+    gap: '2px',
     minH: '30px',
-    px: { md: 0, xl: '10px' },
   });
-  const providerName = css({
-    display: { md: 'none', xl: 'block' },
-    flex: 1,
-    minW: 0,
-    color: 'ink',
-    fontSize: '12px',
-    fontWeight: 650,
-    overflow: 'hidden',
-    textOverflow: 'ellipsis',
-    whiteSpace: 'nowrap',
-  });
-  const providerValue = css.raw({
-    display: { md: 'none', xl: 'block' },
-    color: 'ink',
-    fontSize: '12px',
-    fontWeight: 700,
-    fontVariantNumeric: 'tabular-nums',
-  });
-  // The product's most glanceable number, restored to the band where the rail has no room for names.
-  // Only the number: the "Quota used" heading and the provider name stay at `xl`, and the flyout
-  // remains the labelled detail surface.
+  // The product's most glanceable number, kept beside its ring where the dock has no room for names.
   const providerValueCompact = css.raw({
-    display: { md: 'block', xl: 'none' },
+    display: 'block',
     color: 'ink',
-    fontSize: '9px',
+    fontSize: '12px',
     fontWeight: 700,
     fontVariantNumeric: 'tabular-nums',
     textAlign: 'center',
@@ -96,6 +67,13 @@
   // across the whole column while the dashed track carries "not measured" on its own.
   const markUnmeasured = css({ opacity: 0.5 });
 
+  // The panel is deliberately not positioned, so the flyout is placed against the dock itself: beside
+  // it, bottom-aligned with it (just under the rings, so a pointer crosses straight over), and never
+  // taller than the space from the dock's bottom up to 14px under the viewport's top. While the dock
+  // is fixed and vertically centred that space is half the viewport plus half the dock, so the whole
+  // flyout opens inside the viewport. When a short viewport lays the dock out in the document, the
+  // flyout is capped at the viewport minus its margins and the page scroll reaches the rest of the
+  // dock; a longer flyout scrolls inside itself.
   const flyout = css({
     position: 'absolute',
     insetInlineStart: '100%',
@@ -104,6 +82,8 @@
     display: 'none',
     gap: '13px',
     w: '286px',
+    maxH: 'min(50dvh + 50% - 14px, 100dvh - 28px)',
+    overflowY: 'auto',
     ml: '10px',
     p: '14px',
     border: '1px solid token(colors.lineStrong)',
@@ -114,8 +94,8 @@
   });
   const flyoutTitle = css({
     color: 'muted',
-    fontSize: '10px',
-    fontWeight: 750,
+    fontSize: '11px',
+    fontWeight: 700,
     letterSpacing: '0.08em',
     textTransform: 'uppercase',
   });
@@ -123,7 +103,7 @@
   const flyoutTop = css({ display: 'flex', alignItems: 'center', gap: '8px' });
   const flyoutName = css({ flex: 1, color: 'ink', fontSize: '13px', fontWeight: 700 });
   const flyoutHeadline = css({ color: 'ink', fontSize: '13px', fontWeight: 700, fontVariantNumeric: 'tabular-nums' });
-  const flyoutReason = css({ color: 'muted', fontSize: '11px' });
+  const flyoutReason = css({ color: 'muted', fontSize: '12px' });
   // Window labels run long — a per-model weekly cap is named after the model. Pinning the percentage
   // on the label's own line and dropping the reset time beneath it lets the name wrap without ever
   // colliding with its value, which is the same two-line shape the Overview panel uses.
@@ -174,17 +154,17 @@
     justifyContent: 'space-between',
     gap: '10px',
     color: 'muted',
-    fontSize: '11px',
+    fontSize: '12px',
   });
   const windowLabel = css({ minW: 0, overflowWrap: 'anywhere' });
   const windowValue = css({
     color: 'ink',
     flexShrink: 0,
-    fontWeight: 650,
+    fontWeight: 600,
     fontVariantNumeric: 'tabular-nums',
     whiteSpace: 'nowrap',
   });
-  const windowMeta = css({ color: 'faint', fontSize: '10px' });
+  const windowMeta = css({ color: 'faint', fontSize: '12px' });
   // The providers nothing measures are stated once, together. Three identical "No quota source"
   // blocks would spend the flyout's height repeating an absence the rings above already show.
   const unmeasuredGroup = css({
@@ -194,7 +174,7 @@
     borderTop: '1px solid token(colors.line)',
   });
   const unmeasuredMarks = css({ display: 'flex', alignItems: 'center', gap: '7px' });
-  const unmeasuredNote = css({ color: 'muted', fontSize: '11px' });
+  const unmeasuredNote = css({ color: 'muted', fontSize: '12px' });
 </script>
 
 <script lang="ts">
@@ -265,9 +245,6 @@
 {/snippet}
 
 {#snippet triggerBody()}
-  <!-- The direction belongs in the heading. Providers publish quota in both directions, and Codex's
-       own CLI shows what is left, so a bare percentage beside a ring is genuinely ambiguous. -->
-  <span aria-hidden="true" class={groupLabel}>Quota used</span>
   {#each entries as entry (entry.key)}
     <span aria-hidden="true" class={providerRow} data-provider-quota={entry.key}>
       {@render providerRing(entry, 26)}
@@ -275,10 +252,6 @@
         class={css(providerValueCompact, entry.usedPercent === null ? providerValueAbsent : undefined)}
         data-provider-quota-compact-value
       >
-        {headline(entry)}
-      </span>
-      <span class={providerName}>{entry.label}</span>
-      <span class={css(providerValue, entry.usedPercent === null ? providerValueAbsent : undefined)}>
         {headline(entry)}
       </span>
     </span>
@@ -318,6 +291,8 @@
     {/if}
 
     <div class={flyout} data-quota-flyout id={flyoutId}>
+      <!-- The direction belongs in the heading. Providers publish quota in both directions, and
+           Codex's own CLI shows what is left, so a bare percentage beside a ring is ambiguous. -->
       <div class={flyoutTitle}>Quota used</div>
       {#each reported as entry (entry.key)}
         <div class={flyoutProvider}>

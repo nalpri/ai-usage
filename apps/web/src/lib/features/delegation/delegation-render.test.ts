@@ -196,6 +196,30 @@ describe('Delegation models section', () => {
     expect(body).toContain('claude-opus-4-1-20250805');
     expect(conflictingAtoms(body)).toEqual([]);
   });
+
+  const OMITTED_NOTE = /data-delegation-observed-models-omitted[^>]*>([^<]*)</g;
+  const omittedNotes = (view: typeof settings): string[] =>
+    [...render(workbench, { props: { section: 'models', settings: view } }).body.matchAll(OMITTED_NOTE)].map(
+      (match) => match[1] ?? '',
+    );
+
+  test('states how many observed model groups the table does not show, and nothing when it shows them all', () => {
+    expect(omittedNotes({ ...settings, omittedObservedModels: 15 })).toEqual(['15 more model groups are not shown.']);
+    expect(omittedNotes({ ...settings, omittedObservedModels: 1 })).toEqual(['1 more model group is not shown.']);
+    expect(omittedNotes({ ...settings, omittedObservedModels: 0 })).toEqual([]);
+  });
+
+  test('an empty table with groups left out says so instead of claiming no run reported a model', () => {
+    const view = { ...settings, observedModels: [], omittedObservedModels: 2 };
+    const emptyBody = render(workbench, { props: { section: 'models', settings: view } }).body;
+    expect(emptyBody).not.toContain('No delegation run has reported a model yet.');
+    expect(omittedNotes(view)).toEqual(['2 model groups are not shown.']);
+    const nothing = render(workbench, {
+      props: { section: 'models', settings: { ...settings, observedModels: [], omittedObservedModels: 0 } },
+    }).body;
+    expect(nothing).toContain('No delegation run has reported a model yet.');
+    expect(omittedNotes({ ...settings, observedModels: [], omittedObservedModels: 0 })).toEqual([]);
+  });
 });
 
 describe('Delegation simulation result', () => {

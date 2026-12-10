@@ -128,18 +128,25 @@ describe('Work routing qualification contract (ADR 0057)', () => {
     },
   };
 
-  test('is one POST that answers the engine decision or a typed failure envelope', () => {
+  test('is one POST that answers the engine decision only; a failure is a declared error', () => {
     expect(workRoutingContract.qualify['~orpc'].route).toMatchObject({
       method: 'POST',
       path: '/work/routing-qualification',
     });
-    expect(parseWorkRoutingQualifyOutput({ data: qualification, ok: true })).toEqual({ data: qualification, ok: true });
-    expect(
-      parseWorkRoutingQualifyOutput({
-        error: { message: 'The engine is not running.', tag: 'Unavailable' },
-        ok: false,
-      }),
-    ).toMatchObject({ ok: false });
+    expect(parseWorkRoutingQualifyOutput(qualification)).toEqual(qualification);
+    // The old availability envelope and a wrapped answer are both refused (plan 137 D2).
+    for (const tag of ['ForbiddenDemo', 'Unavailable']) {
+      expect(() =>
+        parseWorkRoutingQualifyOutput({ error: { message: 'The engine is not running.', tag }, ok: false }),
+      ).toThrow();
+    }
+    expect(() => parseWorkRoutingQualifyOutput({ data: qualification, ok: true })).toThrow();
+    expect(Object.keys(workRoutingContract.qualify['~orpc'].errorMap ?? {}).sort()).toEqual([
+      'EngineUnavailable',
+      'Forbidden',
+      'ForbiddenDemo',
+      'InvalidInput',
+    ]);
   });
 
   test.each([
@@ -157,7 +164,7 @@ describe('Work routing qualification contract (ADR 0057)', () => {
     },
     { candidates: [{ ...qualification.candidates[0], windows: [] }] },
   ])('rejects %j', (override) => {
-    expect(() => parseWorkRoutingQualifyOutput({ data: { ...qualification, ...override }, ok: true })).toThrow();
+    expect(() => parseWorkRoutingQualifyOutput({ ...qualification, ...override })).toThrow();
   });
 });
 

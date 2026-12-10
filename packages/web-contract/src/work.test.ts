@@ -262,11 +262,11 @@ describe('Work contract', () => {
   });
 });
 
-// Plan 148 packet B4: recorded on the valibot schemas before the Effect Schema conversion. An
+// Plan 148 packet B4: recorded on the former schemas before the Effect Schema conversion. An
 // accepted case pins the whole decoded value; a refused one pins the faulty paths. The cases marked
 // "Effect Schema" changed with the conversion, each a malformed value still refused: unknown keys
-// are all reported (valibot stopped at the first), and an array is refused at the root (valibot
-// read it as an object).
+// are all reported (the former schemas stopped at the first), and an array is refused at the root
+// (the former schemas read it as an object).
 describe('Work attention contract characterization', () => {
   type Expected =
     | { readonly ok: true; readonly value: unknown }
@@ -287,7 +287,7 @@ describe('Work attention contract characterization', () => {
     ['a whole dataset', dataset(), same(dataset())],
     ['an empty dataset', dataset([]), same(dataset([]))],
     ['an extra key at the root', { ...dataset(), zz: 1 }, refused('zz')],
-    // Effect Schema: valibot answered `zy` only.
+    // Effect Schema: the former schema answered `zy` only.
     ['two extra keys at the root', { ...dataset(), zy: 1, zz: 1 }, refused('zy', 'zz')],
     ['an extra key inside a root', withRoot({ zz: 1 }), refused('roots.0.zz')],
     ['an extra key inside a fact', withRoot({ facts: [{ ...fact, zz: 1 }] }), refused('roots.0.facts.0.zz')],
@@ -336,13 +336,13 @@ describe('Work attention contract characterization', () => {
       refused('roots.0.facts.0.status'),
     ],
     ['two faulty fields', { ...dataset(), totalRoots: -1, truncated: 'no' }, refused('totalRoots', 'truncated')],
-    // Effect Schema: valibot read the array as an object, every required key missing and `0` extra.
+    // Effect Schema: the former schema read the array as an object, every required key missing and `0` extra.
     ['an array at the root', [dataset()], refused('')],
     ['null', null, refused('')],
     [
       'a failure envelope',
       { data: dataset(), ok: true },
-      // Effect Schema: valibot answered the six missing keys, then `data` only.
+      // Effect Schema: the former schema answered the six missing keys, then `data` only.
       refused('data', 'ok', 'coverage', 'generatedAt', 'machineId', 'roots', 'totalRoots', 'truncated'),
     ],
   ];
@@ -400,7 +400,7 @@ describe('Work attention contract characterization', () => {
     ['limit one over the bound', { limit: 201 }, refused('limit')],
     ['an empty machine id', { machineId: '' }, refused('machineId')],
     ['two faulty fields', { limit: 0, sinceDays: 0 }, refused('sinceDays', 'limit')],
-    // Effect Schema: valibot read the empty array as an empty object and accepted it as `{}`.
+    // Effect Schema: the former schema read the empty array as an empty object and accepted it as `{}`.
     ['an array at the root', [], refused('')],
   ];
   test.each(inputCases)('input: %s', (_name, value, expected) => {

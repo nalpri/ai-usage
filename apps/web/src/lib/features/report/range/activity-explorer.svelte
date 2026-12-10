@@ -14,7 +14,7 @@
   });
   const explorerContent = css({ display: 'grid', gap: '12px', pt: '12px' });
   const activityPanel = css({ display: 'grid', gap: '16px', minW: 0 });
-  const brushAxis = css({ position: 'relative', minH: '14px', color: 'muted', fontSize: '10px', lineHeight: 1 });
+  const brushAxis = css({ position: 'relative', minH: '14px', color: 'muted', fontSize: '12px', lineHeight: 1 });
   const brushTick = css({ position: 'absolute', top: 0, transform: 'translateX(-50%)', whiteSpace: 'nowrap' });
   const executiveMetricGroup = css({
     display: 'flex',
@@ -43,16 +43,10 @@
   const groupByField = css({ display: 'inline-flex', alignItems: 'center', gap: '8px', minW: 0 });
   const groupByLabel = css({ color: 'muted', fontSize: '12px', fontWeight: 600, whiteSpace: 'nowrap' });
   const groupBySelect = css({
-    h: { base: '44px', md: '32px' },
-    px: '10px',
-    border: '1px solid token(colors.lineStrong)',
-    borderRadius: 'sm',
-    bg: 'surface',
-    color: 'ink',
+    minH: { base: '44px', md: '32px' },
     fontSize: '12px',
     fontWeight: 600,
     cursor: 'pointer',
-    _focusVisible: { outline: '2px solid token(colors.accent)', outlineOffset: '2px' },
   });
   const executiveMetricButton = css({ minH: '44px' });
 </script>
@@ -60,6 +54,7 @@
 <script lang="ts">
   import { cx } from '@ai-usage/design-system/css';
   import {
+    field,
     monthGridline,
     panelSub,
     panelTitle,
@@ -675,7 +670,7 @@
       <span class={groupByLabel}>Group by</span>
       <select
         aria-label="Group by"
-        class={groupBySelect}
+        class={cx(field, groupBySelect)}
         data-activity-group-by
         onchange={(event) => changeDimension(event.currentTarget.value)}
         value={dimension}

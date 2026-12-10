@@ -17,7 +17,7 @@
     gap: '16px',
     '& > strong:first-child': { fontWeight: 500, overflowWrap: 'anywhere' },
   });
-  const axisRow = css({ display: 'flex', justifyContent: 'space-between', color: 'muted', fontSize: '11px' });
+  const axisRow = css({ display: 'flex', justifyContent: 'space-between', color: 'muted', fontSize: '12px' });
   const tableWrap = css({ overflowX: 'auto' });
   const srOnly = css({ srOnly: true });
   const CHART_WIDTH = 600;

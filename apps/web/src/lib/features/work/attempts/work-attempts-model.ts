@@ -5,16 +5,51 @@ import {
   type ReviewCheckoutOrigin,
   type ReviewReservationReleaseEvidence,
 } from '@ai-usage/report-core/work-attempts';
+import { executorHarnessLabel } from '@ai-usage/report-core/work-executors';
 import type { ReviewCandidate, ReviewRecommendation } from '@ai-usage/report-core/work-routing';
 import type {
   WorkAttemptGuaranteeWire,
   WorkAttemptScopeWire,
-  WorkAttemptsListOutput,
+  WorkAttemptsListData,
   WorkAttemptsReleaseOutput,
   WorkAttemptsStopOutput,
   WorkAttemptWire,
 } from '@ai-usage/web-contract/work-attempts';
+import { ORPCError } from '@orpc/client';
 import { fmtBytes } from '../../../foundation/presentation/format';
+import { WorkRequestError } from '../../../rpc/work-attempts-client';
+
+/** What a failed Work request says on the page: the declared code (or `Unavailable`) and its public message. */
+export interface WorkRequestFailure {
+  readonly message: string;
+  readonly tag: string;
+}
+
+/**
+ * Names a failed Work request (review attempts, routing): a declared oRPC error by its code, a
+ * client-side failure by its own tag (`WorkRequestError`), anything else as `Unavailable`. The message
+ * is always the error's own, which the server or the client already worded for the page.
+ */
+export const workRequestFailure = (error: Error): WorkRequestFailure => {
+  if (error instanceof ORPCError) {
+    return { message: error.message, tag: error.code };
+  }
+  const tag = 'tag' in error && typeof error.tag === 'string' ? error.tag : 'Unavailable';
+  return { message: error.message, tag };
+};
+
+/**
+ * Runs one Work engine command from a page action and answers what it got: the command's answer, or
+ * the failure it rejected with, so the page can say it and end its pending state. A rejection that is
+ * not an `Error` is kept as the cause of a `WorkRequestError` rather than dropped.
+ */
+export const commandOutcome = async <Output>(command: () => Promise<Output>): Promise<Output | Error> => {
+  try {
+    return await command();
+  } catch (error) {
+    return error instanceof Error ? error : new WorkRequestError('The request did not complete.', { cause: error });
+  }
+};
 
 /**
  * What the Work view says beside the launch button, and why the button is absent. The browser
@@ -25,12 +60,20 @@ import { fmtBytes } from '../../../foundation/presentation/format';
 export const DEMO_EXECUTION_TEXT = 'Execution is not available in the demo.';
 export const START_REVIEW_LABEL = 'Start read-only review (Claude Code)';
 export const startReviewLabel = (harness: ReviewCandidate['harness']): string =>
-  `Start read-only review (${harness === 'codex' ? 'Codex' : 'Claude Code'})`;
+  `Start read-only review (${executorHarnessLabel(harness)})`;
 
 export interface LaunchGateInput {
-  readonly attempts: WorkAttemptsListOutput | null;
+  /** The last list read; `null` while none has answered. */
+  readonly attempts: WorkAttemptsListData | null;
+  /** The failure of the list read, whether or not an earlier answer is still shown. */
+  readonly attemptsFailure?: Pick<WorkRequestFailure, 'tag'> | null;
   readonly attemptsPending: boolean;
   readonly chosen: ReviewCandidate | undefined;
+  /**
+   * The failure of the routing context read, whether or not an earlier context is still shown: the
+   * candidate and the declared review targets are built from that context.
+   */
+  readonly contextFailure?: Pick<WorkRequestFailure, 'tag'> | null;
   readonly recommendation: ReviewRecommendation | null;
   readonly reviewTargetsDeclared: number;
 }
@@ -39,8 +82,8 @@ export type LaunchGate =
   | { readonly kind: 'open'; readonly checkoutPath: string }
   | { readonly kind: 'closed'; readonly reason: string };
 
-export const liveAttemptOf = (attempts: WorkAttemptsListOutput | null): WorkAttemptWire | null =>
-  attempts?.ok ? (attempts.data.attempts.find((attempt) => isLiveReviewAttemptState(attempt.state)) ?? null) : null;
+export const liveAttemptOf = (attempts: WorkAttemptsListData | null): WorkAttemptWire | null =>
+  attempts?.attempts.find((attempt) => isLiveReviewAttemptState(attempt.state)) ?? null;
 
 /** Ordered like the engine's refusals, so the text here is the refusal the engine would answer. */
 export const launchGate = (input: LaunchGateInput): LaunchGate => {
@@ -60,6 +103,14 @@ export const launchGate = (input: LaunchGateInput): LaunchGate => {
       reason: 'Codex needs a confirmed account fingerprint and an explicit model before launch.',
     };
   }
+  // A failed read closes the gate even with its earlier answer kept on screen: the page could not confirm it.
+  // The context goes first: the candidate and the declared targets come from it.
+  if (input.contextFailure) {
+    return { kind: 'closed', reason: `routing context is unavailable (${input.contextFailure.tag}).` };
+  }
+  if (input.attemptsFailure) {
+    return { kind: 'closed', reason: `review attempts are unavailable (${input.attemptsFailure.tag}).` };
+  }
   const live = liveAttemptOf(input.attempts);
   if (live) {
     return { kind: 'closed', reason: `a review is already running (attempt ${live.attemptId}); wait for it to end.` };
@@ -67,10 +118,7 @@ export const launchGate = (input: LaunchGateInput): LaunchGate => {
   if (input.attemptsPending || input.attempts === null) {
     return { kind: 'closed', reason: 'the target checkout and existing attempts are still being read.' };
   }
-  if (!input.attempts.ok) {
-    return { kind: 'closed', reason: `review attempts are unavailable (${input.attempts.error.tag}).` };
-  }
-  const target = input.attempts.data.target;
+  const target = input.attempts.target;
   if (target === null || target.checkoutPath === null) {
     return {
       kind: 'closed',
@@ -125,18 +173,21 @@ const RELEASE_LABELS: Readonly<Record<ReviewReservationReleaseEvidence, string>>
 
 export { REVIEW_RESERVATION_RELEASE_ACTION } from '@ai-usage/report-core/work-attempts';
 
-/** What the engine did with an operator release (ADR 0055); it never stops anything. */
-export const releaseOutcomeText = (output: WorkAttemptsReleaseOutput): string => {
-  if (!output.ok) {
-    return `Not released: ${output.error.message}`;
+/**
+ * What the engine did with an operator release (ADR 0055); it never stops anything. A rejected
+ * command (the engine could not run it) is said with the failure's own message.
+ */
+export const releaseOutcomeText = (output: WorkAttemptsReleaseOutput | Error): string => {
+  if (output instanceof Error) {
+    return `Not released: ${output.message}`;
   }
-  switch (output.data.result) {
+  switch (output.result) {
     case 'released':
-      return output.data.evidence === 'process-absent'
+      return output.evidence === 'process-absent'
         ? 'Reservation released: no process carries its launch marker any more. A review can start again.'
         : 'Reservation released on your declaration; nothing was stopped. A review can start again.';
     case 'process-found':
-      return `Not released: a process still carries its launch marker (pid ${output.data.pids.slice(0, 4).join(', ')}). End that review in the harness first; nothing was stopped.`;
+      return `Not released: a process still carries its launch marker (pid ${output.pids.slice(0, 4).join(', ')}). End that review in the harness first; nothing was stopped.`;
     default:
       return 'Nothing to release: this attempt no longer reserves the target.';
   }
@@ -217,14 +268,15 @@ export const resultHeading = (
     .concat(':');
 };
 
-export const stopOutcomeText = (output: WorkAttemptsStopOutput): string => {
-  if (!output.ok) {
-    return `Stop unconfirmed: ${output.error.message}`;
+/** What the engine answered to a stop request; a rejected command is said with the failure's own message. */
+export const stopOutcomeText = (output: WorkAttemptsStopOutput | Error): string => {
+  if (output instanceof Error) {
+    return `Stop unconfirmed: ${output.message}`;
   }
-  if (output.data.result === 'requested') {
+  if (output.result === 'requested') {
     return 'Stop requested; waiting for native confirmation. Partial output is kept. Descendant processes are not confirmed stopped.';
   }
-  if (output.data.result === 'not-owned') {
+  if (output.result === 'not-owned') {
     return 'Stop unavailable: the engine no longer owns this attempt. Check its native session; no external session was stopped.';
   }
   return 'The attempt already ended; its recorded result is kept.';

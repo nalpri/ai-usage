@@ -568,7 +568,7 @@ export const skillNameInputSchema = contractSchema(jsonWire(Schema.Struct({ skil
 export const skillTargetInputSchema = contractSchema(jsonWire(Schema.Struct({ targetId: targetIdSchema })));
 
 export const knownSkillProjectPathsSchema = contractSchema(
-  // Mutable, as the valibot output was: the Skills capability types name these lists `T[]`.
+  // Mutable: the Skills capability types name these lists `T[]`.
   jsonWire(Schema.mutable(Schema.Array(knownSkillProjectPathSchema))).check(
     Schema.isMaxLength(MAX_COLLECTION_ITEMS),
     jsonWithinBytes(MAX_COLLECTION_BYTES, 'Known Skills project paths exceed their byte budget.'),

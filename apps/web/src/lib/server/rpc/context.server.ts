@@ -193,6 +193,11 @@ const createReportDependencies = (request: Request): WebRpcRouterDependencies['r
       const server = await import('../../../server/provider-quota-resolver.server');
       return await server.resolveProviderQuotaHistoryForServer(input, undefined, undefined, abortOptions(signal));
     }),
+  getReportActivityRange: async ({ signal }) =>
+    await phaseBound(signal, async () => {
+      const server = await import('../../../server/report-activity-range-resolver.server');
+      return await server.resolveReportActivityRangeForServer(undefined, undefined, abortOptions(signal));
+    }),
   getReportPerfEnabled: async ({ signal }) =>
     await phaseBound(signal, async () => {
       const server = await import('../../../server/report-payload.server');

@@ -15,6 +15,7 @@
     modelEntryIdentity,
     newModelEntryDraft,
     OBSERVED_MODELS_TEXT,
+    observedModelsOmittedText,
     preferencesDraftFrom,
     routeAnnotationDrafts,
     ruleDraftFrom,
@@ -64,6 +65,9 @@
   const issues = $derived<readonly DelegationConfigIssue[]>(issuesToShow(localIssues, episode.outcome));
   const observedFor = (draft: ModelEntryDraft) =>
     settings.models.find((model) => model.entry.id === draft.original?.id)?.observed ?? null;
+  const omittedObservedText = $derived(
+    observedModelsOmittedText(settings.omittedObservedModels, settings.observedModels.length),
+  );
 
   const add = (): void => {
     sync.markDirty();
@@ -173,7 +177,11 @@
       <p class={fixedText} data-delegation-observed-models-note>{OBSERVED_MODELS_TEXT}</p>
     </div>
     {#if settings.observedModels.length === 0}
-      <p aria-live="polite" class={workMuted}>No delegation run has reported a model yet.</p>
+      {#if omittedObservedText === null}
+        <p aria-live="polite" class={workMuted}>No delegation run has reported a model yet.</p>
+      {:else}
+        <p aria-live="polite" class={workMuted} data-delegation-observed-models-omitted>{omittedObservedText}</p>
+      {/if}
     {:else}
       <!-- svelte-ignore a11y_no_noninteractive_tabindex -- a horizontally scrollable region must be keyboard-reachable -->
       <!-- biome-ignore lint/a11y/noNoninteractiveTabindex: axe requires a scrollable region to be keyboard-focusable -->
@@ -201,6 +209,9 @@
           </tbody>
         </table>
       </section>
+      {#if omittedObservedText !== null}
+        <p class={workMuted} data-delegation-observed-models-omitted>{omittedObservedText}</p>
+      {/if}
     {/if}
   </section>
 </div>

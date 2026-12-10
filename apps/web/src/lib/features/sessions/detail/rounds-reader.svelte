@@ -46,7 +46,7 @@
   const railIndex = css({
     textStyle: 'numeric',
     color: 'muted',
-    fontSize: '11px',
+    fontSize: '12px',
     pt: '2px',
     _before: { content: 'attr(data-round-index)' },
   });
@@ -64,27 +64,13 @@
     alignItems: 'center',
     mt: '4px',
     color: 'muted',
-    fontSize: '10.5px',
+    fontSize: '12px',
     lineHeight: 1.4,
   });
-  const railCost = css({ textStyle: 'numeric', color: 'ink', fontSize: '11px', whiteSpace: 'nowrap', pt: '2px' });
-  const chip = css.raw({
-    display: 'inline-flex',
-    alignItems: 'center',
-    gap: '4px',
-    px: '6px',
-    py: '1px',
-    borderRadius: 'sm',
-    bg: 'surfaceMuted',
-    color: 'ink',
-    fontFamily: 'mono',
-    fontSize: '10px',
-    whiteSpace: 'nowrap',
-  });
-  const chipAgent = css.raw({ bg: 'accentTint', color: 'accent' });
+  const railCost = css({ textStyle: 'numeric', color: 'ink', fontSize: '12px', whiteSpace: 'nowrap', pt: '2px' });
   const pane = css({ display: 'grid', gap: '16px', minW: 0 });
   const paneHeader = css({ display: 'grid', gap: '4px' });
-  const paneTitle = css({ color: 'ink', fontSize: '15px', fontWeight: 650, lineHeight: 1.3, m: 0 });
+  const paneTitle = css({ color: 'ink', fontSize: '15px', fontWeight: 600, lineHeight: 1.3, m: 0 });
   const paneMeta = css({ color: 'muted', fontSize: '12px', lineHeight: 1.5 });
   const statsRow = css({
     display: 'flex',
@@ -126,17 +112,7 @@
     gap: '8px',
     alignItems: 'center',
     color: 'muted',
-    fontSize: '11px',
-  });
-  const pill = css({
-    px: '7px',
-    py: '1px',
-    borderRadius: 'full',
-    bg: 'status.warnSoft',
-    color: 'status.warn',
-    fontSize: '10px',
-    fontWeight: 700,
-    whiteSpace: 'nowrap',
+    fontSize: '12px',
   });
   const linkButton = css({
     appearance: 'none',
@@ -165,8 +141,8 @@
     borderRadius: 'sm',
     bg: 'surface',
   });
-  const interactionTitleClass = css({ color: 'ink', fontSize: '12.5px', fontWeight: 600, lineHeight: 1.35 });
-  const interactionMeta = css({ color: 'muted', fontSize: '11px', lineHeight: 1.45, mt: '2px' });
+  const interactionTitleClass = css({ color: 'ink', fontSize: '13px', fontWeight: 600, lineHeight: 1.35 });
+  const interactionMeta = css({ color: 'muted', fontSize: '12px', lineHeight: 1.45, mt: '2px' });
   const interactionValue = css({
     textStyle: 'numeric',
     color: 'ink',
@@ -174,7 +150,7 @@
     textAlign: { base: 'left', md: 'right' },
     whiteSpace: { base: 'normal', md: 'nowrap' },
   });
-  const idChip = css.raw({ whiteSpace: 'normal', overflowWrap: 'anywhere' });
+  const idChip = css({ whiteSpace: 'normal', overflowWrap: 'anywhere' });
   const scopeNote = css({ color: 'muted', fontSize: '12px', lineHeight: 1.5 });
   const preamble = css({ display: 'grid', gap: '10px', mb: '14px' });
   const unroundedBlock = css({
@@ -192,9 +168,9 @@
       cursor: 'pointer',
     },
   });
-  const interactionValueSub = css({ display: 'block', color: 'muted', fontSize: '10px' });
+  const interactionValueSub = css({ display: 'block', color: 'muted', fontSize: '12px' });
   const noteList = css({ display: 'grid', gap: '4px', m: 0, p: 0, listStyle: 'none' });
-  const note = css({ color: 'muted', fontSize: '11px', lineHeight: 1.45 });
+  const note = css({ color: 'muted', fontSize: '12px', lineHeight: 1.45 });
   const empty = css({
     p: '14px',
     border: '1px dashed token(colors.lineStrong)',
@@ -226,7 +202,7 @@
     color: 'ink',
     cursor: 'pointer',
     fontSize: '12px',
-    fontWeight: 650,
+    fontWeight: 600,
     _hover: { borderColor: 'accent', color: 'accent' },
     _focusVisible: { outline: '2px solid token(colors.accent)', outlineOffset: '2px' },
   });
@@ -235,6 +211,7 @@
 
 <script lang="ts">
   import { cx } from '@ai-usage/design-system/css';
+  import { monoChip, monoChipAccent, statusPill, statusPillWarn } from '@ai-usage/design-system/svelte';
   import type { SessionDetailUnavailableReason } from '@ai-usage/report-core/session-detail';
   import type { SessionPresentationRow } from '@ai-usage/report-core/session-query';
   import { tick } from 'svelte';
@@ -448,7 +425,7 @@
                   <div class={interactionTitleClass}>{childTitle(child)}</div>
                   <div class={interactionMeta}>
                     {child.agentType ?? 'child session'}
-                    · <span class={css(chip, idChip)}>{child.sourceSessionId}</span>
+                    · <span class={cx(monoChip, idChip)}>{child.sourceSessionId}</span>
                     {#if child.row && onOpenChild}
                       ·
                       <button class={linkButton} onclick={() => onOpenChild?.(child.row!)} type="button">
@@ -513,7 +490,7 @@
                   <span class={cx(railExcerpt, !round.excerpt && railExcerptMuted)}>{roundTitle(round)}</span>
                   <span class={railMeta}>
                     {#each round.interactions as interaction (interaction.toolUseId)}
-                      <span class={css(chip, chipAgent)}
+                      <span class={cx(monoChip, monoChipAccent)}
                         >{interaction.child?.agentType ?? (interaction.kind === 'spawn' ? 'agent' : 'message')}</span
                       >
                     {/each}
@@ -566,7 +543,9 @@
                 <div class={promptEntryMeta}>
                   <time datetime={prompt.timestamp}>{fmtDate(prompt.timestamp)}</time>
                   {#if prompt.truncated}
-                    <span class={pill}>{prompt.text.length === 0 ? 'Body not retained' : 'Truncated'}</span>
+                    <span class={cx(statusPill, statusPillWarn)}
+                      >{prompt.text.length === 0 ? 'Body not retained' : 'Truncated'}</span
+                    >
                   {/if}
                 </div>
                 {#if prompt.text.length > 0}
@@ -606,7 +585,7 @@
                       <div class={interactionMeta}>
                         {#if interaction.child}
                           {interaction.child.agentType ?? 'agent'}
-                          · <span class={css(chip, idChip)}>{interaction.child.sourceSessionId}</span>
+                          · <span class={cx(monoChip, idChip)}>{interaction.child.sourceSessionId}</span>
                           {#if interaction.child.row && onOpenChild}
                             ·
                             <button

@@ -223,6 +223,7 @@ export const SYNTHETIC_DELEGATION_SETTINGS: DelegationSettingsView = {
       modelResolved: null,
     },
   ],
+  omittedObservedModels: 0,
   revision: 'policy00000000a1',
   reviewTargets: { issues: [], targets: [{ checkoutPath: '/home/operator/src/ai-usage', label: 'ai-usage' }] },
   routes: [

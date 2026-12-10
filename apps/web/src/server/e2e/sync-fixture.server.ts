@@ -143,6 +143,7 @@ const unsupportedRead = (): Promise<never> => Promise.reject(new Error('E2E Sync
 
 const readModel: UsageReadModel = {
   queryRevision: unsupportedRead,
+  readCurrentActivityRange: unsupportedRead,
   readCurrentBootstrap: unsupportedRead,
   readCurrentLocalProjectSources: unsupportedRead,
   readCurrentManifest: unsupportedRead,

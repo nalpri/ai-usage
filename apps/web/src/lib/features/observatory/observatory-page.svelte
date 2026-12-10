@@ -1,7 +1,6 @@
 <script lang="ts">
   import { css } from '@ai-usage/design-system/css';
-  import { ghostButton } from '@ai-usage/design-system/report';
-  import { page as pageClass, shell } from '@ai-usage/design-system/svelte';
+  import { field, ghostButton, page as pageClass, shell } from '@ai-usage/design-system/svelte';
   import { createQuery } from '@tanstack/svelte-query';
   import { untrack } from 'svelte';
   import { browser } from '$app/env';
@@ -47,27 +46,23 @@
     gap: '12px',
     alignItems: 'end',
     '& label': { display: 'grid', gap: '6px', fontSize: '12px' },
-    '& input, & select': {
-      p: '8px',
-      maxW: 'full',
-      border: '1px solid token(colors.line)',
-      borderRadius: 'sm',
-      bg: 'surface',
-      color: 'ink',
-    },
   });
   const muted = css({ color: 'muted', fontSize: '13px', overflowWrap: 'anywhere' });
 </script>
 <main class={pageClass}>
   <div class={shell}>
-    <WorkspaceHeader description="Follow observed tokens across projects, models and sessions." heading="Observatory" />
+    <WorkspaceHeader
+      description="Follow observed tokens across projects, models and sessions."
+      eyebrow="Observed tokens"
+      heading="Observatory"
+    />
     <div class={content}>
       <form action="/observatory" class={controls} method="GET">
         {#each [...page.url.searchParams].filter(([key]) => key !== 'range' && key !== 'q') as [key, value]}
           <input name={key} type="hidden" {value}>
         {/each}
         <label
-          >Period<select name="range" value={page.url.searchParams.get('range') ?? '30d'}>
+          >Period<select class={field} name="range" value={page.url.searchParams.get('range') ?? '30d'}>
             <option value="today">Today</option>
             {#if page.url.searchParams.get('range')?.includes('..')}
               <option value={page.url.searchParams.get('range')!}>
@@ -80,7 +75,14 @@
             <option value="all">All history</option>
           </select></label
         >
-        <label>Search sessions<input name="q" type="search" value={page.url.searchParams.get('q') ?? ''}></label>
+        <label
+          >Search sessions<input
+            class={field}
+            name="q"
+            type="search"
+            value={page.url.searchParams.get('q') ?? ''}
+          ></label
+        >
         <button class={ghostButton} type="submit">Apply filters</button>
         <a class={ghostButton} href={`/campaigns${page.url.search}`}>Explore campaigns</a>
       </form>
