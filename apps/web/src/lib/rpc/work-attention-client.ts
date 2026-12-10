@@ -1,12 +1,6 @@
 import type { CanonicalInstant } from '@ai-usage/report-core/canonical-instant';
-import type { CodexWorkRequest } from '@ai-usage/report-core/codex-work-observation';
 import { decodeOwned } from '@ai-usage/report-core/schema-boundary';
-import {
-  WORK_ATTENTION_BOUNDS,
-  type WorkAttentionDataset,
-  type WorkFact,
-  type WorkRoot,
-} from '@ai-usage/report-core/work-attention';
+import { WORK_ATTENTION_BOUNDS, type WorkAttentionDataset } from '@ai-usage/report-core/work-attention';
 import type { WebContractClient } from '@ai-usage/web-contract';
 import { ownedParser } from '@ai-usage/web-contract/schema-conventions';
 import {
@@ -60,8 +54,6 @@ const DECLARED_ERROR_TAGS = new Set<WorkAttentionErrorTag>(['ForbiddenDemo', 'In
 const UNAVAILABLE_MESSAGE = 'Work attention observations are unavailable.';
 const MALFORMED_MESSAGE = 'The Work attention response did not match the shared contract.';
 
-const { maxDetailText, maxShortText } = WORK_ATTENTION_BOUNDS;
-
 const decodeWorkAttentionDataset = decodeOwned(workAttentionDatasetSchema);
 
 /** `T` with every `CanonicalInstant` read as the plain string the contract's dataset schema decodes. */
@@ -83,78 +75,17 @@ type WithPlainInstants<T> = T extends CanonicalInstant
 const withInstantBrand = (decoded: WithPlainInstants<WorkAttentionDataset>): WorkAttentionDataset =>
   decoded as WorkAttentionDataset;
 
-const isNonBlank = (value: string): boolean => value.trim().length > 0;
-
-/** The order of a Codex request's moments: nothing before it was asked, never both acknowledged and rejected. */
-const keepsCodexRequestOrder = (request: CodexWorkRequest): boolean =>
-  isNonBlank(request.callId) &&
-  (request.acknowledgedAt === null || request.acknowledgedAt >= request.askedAt) &&
-  (request.rejectedAt === null || (request.rejectedAt >= request.askedAt && request.acknowledgedAt === null)) &&
-  request.questions.every(
-    (question) =>
-      isNonBlank(question.text) &&
-      (question.answeredAt === null || (question.id !== null && question.answeredAt >= request.askedAt)),
-  );
-
-/** The texts of each fact kind that name something, so cannot be blank. */
-const factNamesKeepText = (fact: WorkFact): boolean => {
-  switch (fact.kind) {
-    case 'codex-user-request':
-      return isNonBlank(fact.sourceSessionId) && keepsCodexRequestOrder(fact.request);
-    case 'codex-session-context':
-      return isNonBlank(fact.sourceSessionId);
-    case 'declared-turn':
-    case 'spawned-from':
-      return isNonBlank(fact.desktopSessionId);
-    case 'declared-pull-request':
-      return isNonBlank(fact.host) && isNonBlank(fact.repository) && isNonBlank(fact.state);
-    case 'pull-request':
-      return isNonBlank(fact.host) && isNonBlank(fact.repository);
-    case 'checkout-status':
-      return isNonBlank(fact.checkoutPath);
-    case 'proposal':
-      return isNonBlank(fact.suggestionId) && isNonBlank(fact.title);
-    case 'written-branch':
-      return isNonBlank(fact.branch);
-    case 'side-session-note':
-      return isNonBlank(fact.sessionId);
-    default:
-      return true;
-  }
-};
-
-const rootKeepsBrowserRules = (root: WorkRoot): boolean =>
-  isNonBlank(root.key.harness) &&
-  isNonBlank(root.key.machineId) &&
-  isNonBlank(root.key.sourceSessionId) &&
-  (root.session === null || isNonBlank(root.session.rowId)) &&
-  root.project.label.length <= maxShortText &&
-  (root.project.servedLabel === null || root.project.servedLabel.length <= maxShortText) &&
-  root.facts.every((fact) => isNonBlank(fact.id) && isNonBlank(fact.provenance.machineId) && factNamesKeepText(fact)) &&
-  root.interpretations.every(
-    (interpretation) => interpretation.text.length <= maxDetailText && interpretation.evidence.every(isNonBlank),
-  );
-
 /**
- * What the browser has always refused beyond the contract's dataset schema, kept so a dataset the Work
- * page used to refuse is still refused: names that cannot be blank, the shorter project labels and
- * interpretation texts, the order of a Codex request's moments, and no more served roots than the total.
- */
-const keepsBrowserRules = (dataset: WorkAttentionDataset): boolean =>
-  dataset.totalRoots >= dataset.roots.length && dataset.roots.every(rootKeepsBrowserRules);
-
-/**
- * Decodes an untrusted value with the contract's own dataset schema (the one the server checks its
- * answer against), then the browser's rules above. Returns `undefined` for anything else; nothing is
- * defaulted or dropped silently.
+ * Decodes an untrusted value with the contract's own dataset schema, the one the server checks its answer
+ * against: the browser refuses exactly what the server may not send. Returns `undefined` for anything
+ * else; nothing is defaulted or dropped silently.
  */
 export const parseWorkAttentionDataset = (value: unknown): WorkAttentionDataset | undefined => {
   const decoded = decodeWorkAttentionDataset(value);
   if (isFailure(decoded)) {
     return;
   }
-  const dataset = withInstantBrand(decoded.success);
-  return keepsBrowserRules(dataset) ? dataset : undefined;
+  return withInstantBrand(decoded.success);
 };
 
 const isDeclaredErrorTag = (code: string): code is WorkAttentionErrorTag =>

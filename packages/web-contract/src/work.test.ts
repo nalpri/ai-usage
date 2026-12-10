@@ -233,6 +233,76 @@ describe('Work contract', () => {
     ).toBe(false);
   });
 
+  test('the server may not answer what the browser refuses: blank names, served roots past the total', () => {
+    // These rules were the browser's alone until plan 148 moved them into the contract the server checks
+    // its answer against; each value is non-blank or ordered by construction on the read path.
+    const accepts = (value: unknown) => standardValidate(workAttentionOutputSchema, value).ok;
+    const [turn, declaredPr, jira, proposal] = root().facts as [WorkFactWire, WorkFactWire, WorkFactWire, WorkFactWire];
+    const withFacts = (...facts: WorkFactWire[]) => dataset([root({ facts })]);
+    const blank = ' ';
+    expect(accepts({ ...dataset([root(), root()]), totalRoots: 1 })).toBe(false);
+    expect(accepts({ ...dataset([root()]), totalRoots: 2 })).toBe(true);
+    expect(accepts(dataset([root({ key: { ...root().key, harness: blank } })]))).toBe(false);
+    expect(accepts(dataset([root({ key: { ...root().key, machineId: blank } })]))).toBe(false);
+    expect(accepts(dataset([root({ key: { ...root().key, sourceSessionId: blank } })]))).toBe(false);
+    expect(accepts(withFacts({ ...turn, id: blank }))).toBe(false);
+    expect(accepts(withFacts({ ...turn, provenance: { ...turn.provenance, machineId: blank } }))).toBe(false);
+    expect(accepts(withFacts({ ...turn, desktopSessionId: blank } as WorkFactWire))).toBe(false);
+    for (const key of ['host', 'repository', 'state'] as const) {
+      expect(accepts(withFacts({ ...declaredPr, [key]: blank } as WorkFactWire))).toBe(false);
+    }
+    expect(accepts(withFacts(jira))).toBe(true);
+    expect(accepts(dataset([root({ interpretations: [{ ...root().interpretations[0]!, evidence: [blank] }] })]))).toBe(
+      false,
+    );
+    // What the read path can produce stays accepted: a blank resolved proposal id (its title is the id),
+    // a blank served row id, labels and interpretation texts longer than the browser used to allow.
+    expect(accepts(withFacts({ ...proposal, suggestionId: blank, title: blank } as WorkFactWire))).toBe(true);
+    expect(accepts(withFacts({ ...proposal, title: '' } as WorkFactWire))).toBe(false);
+    expect(accepts(dataset([root({ session: { campaignKey: null, rowId: blank } })]))).toBe(true);
+    expect(accepts(dataset([root({ project: { ...root().project, label: 'p'.repeat(257) } })]))).toBe(true);
+    expect(
+      accepts(dataset([root({ interpretations: [{ ...root().interpretations[0]!, text: 't'.repeat(513) }] })])),
+    ).toBe(true);
+  });
+
+  test('a Codex request keeps the order of its moments', () => {
+    const accepts = (value: unknown) => standardValidate(workAttentionOutputSchema, value).ok;
+    const request = {
+      acknowledgedAt: null,
+      askedAt: AT,
+      callId: 'call-1',
+      questions: [{ answeredAt: null, id: 'q-1', text: 'Which branch?', textTruncated: false }],
+      rejectedAt: null,
+      tool: 'request_user_input',
+    };
+    const asked = (patch: object, question: object = {}) =>
+      dataset([
+        root({
+          facts: [
+            {
+              id: 'codex:request',
+              kind: 'codex-user-request',
+              provenance: { coverage: 'complete', machineId: 'machine-a', observedAt: AT, source: 'codex-rollout' },
+              request: { ...request, ...patch, questions: [{ ...request.questions[0], ...question }] },
+              sourceSessionId: 'session-1',
+            } as WorkFactWire,
+          ],
+        }),
+      ]);
+    const before = '2026-10-20T11:00:00.000Z';
+    const after = '2026-10-20T13:00:00.000Z';
+    expect(accepts(asked({ acknowledgedAt: after }, { answeredAt: after }))).toBe(true);
+    expect(accepts(asked({ rejectedAt: after }))).toBe(true);
+    expect(accepts(asked({ acknowledgedAt: before }))).toBe(false);
+    expect(accepts(asked({ rejectedAt: before }))).toBe(false);
+    expect(accepts(asked({ acknowledgedAt: after, rejectedAt: after }))).toBe(false);
+    expect(accepts(asked({}, { answeredAt: before }))).toBe(false);
+    expect(accepts(asked({}, { answeredAt: after, id: null }))).toBe(false);
+    expect(accepts(asked({ callId: ' ' }))).toBe(false);
+    expect(accepts(asked({}, { text: ' ' }))).toBe(false);
+  });
+
   test('a Jira fact needs an issue key, a known outcome and a null url; coverage needs its jira section', () => {
     const accepts = (value: unknown) => standardValidate(workAttentionOutputSchema, value).ok;
     const jira = root().facts.find((fact) => fact.kind === 'jira-issue');
