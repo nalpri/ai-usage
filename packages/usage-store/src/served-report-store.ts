@@ -48,6 +48,7 @@ import {
   type ServedRevisionQueryTrace,
   type ServedRevisionReadDatabase,
 } from './served-revision';
+import { inTransaction } from './sqlite-database';
 import type { DeclaredWorkThreadSession } from './work-thread-seeding';
 
 export interface ServedReportRevisionManifest {
@@ -1652,17 +1653,7 @@ export const retainServedReportRevisions = (
 ): Effect.Effect<RetainServedReportRevisionsResult, UsageStoreError> =>
   withUsageStoreWriter(input.dbPath, (database) =>
     Effect.try({
-      try: () => {
-        database.exec('BEGIN IMMEDIATE');
-        try {
-          const result = retainServedReportRevisionsWithDatabase(database, input);
-          database.exec('COMMIT');
-          return result;
-        } catch (cause) {
-          database.exec('ROLLBACK');
-          throw cause;
-        }
-      },
+      try: () => inTransaction(database, () => retainServedReportRevisionsWithDatabase(database, input)),
       catch: (cause) => usageStoreError('retainServedReportRevisions', input.dbPath, cause, 'storage-failure'),
     }),
   );
