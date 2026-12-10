@@ -1962,3 +1962,27 @@ changed since the last pass" (the first start now reads every Codex rollout once
 sentences still hold" (Codex is 31); and the "Codex 30 on this branch" of "No cache version moved (Claude 28, Codex
 30 on this branch)" in "Follow-up: lost transcript lines named by cause" (Codex is 31 since this note). The packet
 F tests that write the version as a `30:` prefix now write `31:`, and the planted older version stays 29.
+
+### 2026-12-10 — Claude cache version 29 (entries written before GPT-6.2 Sol had a price)
+
+An earlier build of this branch wrote Claude cache entries at version 28 before main's GPT-6.2 Sol price reached the
+branch. Claude rows are priced when parsed and the cost is stored in the entry, so such an entry holds that model's
+rows without an API value, and the merged code served it as it was until the transcript changed (a synthetic probe
+showed it during the review of the merge with main). `CLAUDE_CACHE_VERSION` is therefore 29, raised once, with a
+comment naming this reason: the first start on this branch reads every Claude transcript once and re-costs those
+rows. Test: `claude-collector-cache.test.ts`, "does not serve a version 28 entry that holds a GPT-6.2 Sol row priced
+before that model had a price" (it failed before the raise: the transcript was not read again). The tests that pin
+the written version now say 29; `docs/local-store-upgrade.md` ("Claude sub-agent sidecars", points 1 and 5, the
+closing paragraph and the Rollback) says 29 and names the re-cost.
+
+This supersedes, without editing them: in "Packet A: interface decision and execution", "F must fold its Claude
+cache change into version 28 rather than raise it again" (F did; the version is 29 since this note); in "Packet F,
+first half", the table's layout cell "`{version 28, provider, …}`", "Claude stays at 28 (the assignment's rule: …)",
+"Claude stays 28 with its comment extended" and "the Claude cache change rides the re-read version 28 already
+announces"; in "Follow-up: lost transcript lines named by cause", the "Claude 28" of "No cache version moved (Claude
+28, Codex 30 on this branch)"; in "Merge with main (2026-12-10)", the table's Claude row ("Merged" 28, "main did not
+touch it": main did not touch the entry, but its price changed what a version 28 entry written before it holds),
+"every Claude transcript still on disk once (version 28)" and the "Claude 28" of "The Claude 28 and Codex 30
+sentences still hold"; and in "Follow-up: a collection cache that cannot be read or saved says so", "No cache version
+moved (Claude 28, Codex 30, OpenCode 20, Cursor 11)" (Claude is 29 since this note, and Codex 31 since the Codex
+cache version 31 note, which was written beside that note and does not name it).

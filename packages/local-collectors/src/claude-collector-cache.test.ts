@@ -263,7 +263,7 @@ describe('Claude per-file collector cache', () => {
     }
     await writeCache(cachePath, cache);
     expect(await run()).toEqual(cold);
-    expect((await readCache(cachePath)).version).toBe(28);
+    expect((await readCache(cachePath)).version).toBe(29);
     expect(reads).toEqual(
       new Map([
         [alpha, 2],
@@ -337,7 +337,7 @@ describe('Claude per-file collector cache', () => {
         { harness: 'codex', sourceSessionId: delegatedId(0) },
       ]);
       const cache = await readCache(cachePath);
-      expect(cache.version).toBe(28);
+      expect(cache.version).toBe(29);
       cache.version = version;
       const cachedRows = record(cache.files[alpha]).rows;
       if (!Array.isArray(cachedRows)) {
@@ -354,7 +354,7 @@ describe('Claude per-file collector cache', () => {
           [beta, 2],
         ]),
       );
-      expect((await readCache(cachePath)).version).toBe(28);
+      expect((await readCache(cachePath)).version).toBe(29);
       expect(await run()).toEqual(cold);
       expect(await run()).toEqual(cold);
       expect(reads).toEqual(
@@ -425,7 +425,7 @@ describe('Claude per-file collector cache', () => {
     reads.clear();
     expect(await run()).toEqual(cold);
     expect([...reads.keys()].sort()).toEqual([alpha, beta, child].sort());
-    expect((await readCache(cachePath)).version).toBe(28);
+    expect((await readCache(cachePath)).version).toBe(29);
   });
 
   test('keeps competing declarations unresolved on cold and warm scans, then rechecks the remaining evidence', async () => {
@@ -564,7 +564,7 @@ describe('Claude per-file collector cache', () => {
     );
     expect(result.rows).toHaveLength(2);
     const cache = await readCache(cachePath);
-    expect(cache.version).toBe(28);
+    expect(cache.version).toBe(29);
     expect(cache.provider).toBe('Claude sub');
     expect(Object.keys(cache.files)).toEqual([...reads.keys()]);
     expect(result.rows.map((row) => row.source?.sourceSessionId)).toEqual(
@@ -684,7 +684,7 @@ describe('Claude per-file collector cache', () => {
     expect(Object.keys((await readCache(cachePath)).files)).toEqual([beta]);
   });
 
-  test('ignores version 14 caches and rewrites them as version 28 after a full parse', async () => {
+  test('ignores version 14 caches and rewrites them as version 29 after a full parse', async () => {
     const { alpha, beta, cachePath, reads, run } = await fixture();
     const cold = await run();
     await writeFile(
@@ -700,8 +700,46 @@ describe('Claude per-file collector cache', () => {
       ]),
     );
     const cache = await readCache(cachePath);
-    expect(cache.version).toBe(28);
+    expect(cache.version).toBe(29);
     expect(Object.keys(cache.files)).toEqual([...reads.keys()]);
+  });
+
+  test('does not serve a version 28 entry that holds a GPT-6.2 Sol row priced before that model had a price', async () => {
+    const pricedModel = 'gpt-6.2-sol';
+    const { alpha, cachePath, reads, run } = await fixture();
+    const event = assistant('alpha');
+    await writeFile(alpha, jsonl({ ...event, message: { ...event.message, model: pricedModel } }));
+    const cold = await run();
+    const coldRow = cold.rows.find((row) => row.model === pricedModel);
+    expect(coldRow).toMatchObject({ costKnown: true });
+    expect(coldRow?.costApprox).toBeGreaterThan(0);
+
+    // An earlier build of this branch wrote version 28 before GPT-6.2 Sol had a price: Claude rows are
+    // priced when parsed and the cost is stored in the entry, so such an entry holds the row unpriced.
+    const cache = await readCache(cachePath);
+    const reading = record(cache.files[alpha]);
+    const rows = reading.rows as { costApprox: number; costKnown: boolean; model: string }[];
+    let unpriced = 0;
+    for (const row of rows) {
+      if (row.model === pricedModel) {
+        row.costApprox = 0;
+        row.costKnown = false;
+        for (const segment of (row as { modelSegments?: { costApprox: number; costKnown: boolean }[] }).modelSegments ??
+          []) {
+          segment.costApprox = 0;
+          segment.costKnown = false;
+        }
+        unpriced++;
+      }
+    }
+    expect(unpriced).toBe(1);
+    await writeCache(cachePath, { ...cache, version: 28 });
+    reads.clear();
+
+    const warm = await run();
+
+    expect(reads.get(alpha)).toBe(1);
+    expect(warm.rows.find((row) => row.model === pricedModel)).toEqual(coldRow);
   });
 
   test('re-parses all transcripts when the global pricing provider changes', async () => {

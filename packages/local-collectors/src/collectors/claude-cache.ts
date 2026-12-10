@@ -134,7 +134,10 @@ export interface ClaudeFileResult {
 // because packets A and F reach the operator together): the file is `{ version, scope, entries }`, the
 // scope is the pricing provider, an entry is `{ fingerprint, reading }` and the fingerprint is the
 // transcript's size and mtime from the walk's listing. A file in packet A's layout holds no `entries`.
-const CLAUDE_CACHE_VERSION = 28;
+// 29: retires the version 28 entries an earlier build of this branch wrote before GPT-6.2 Sol had a
+// price. Claude rows are priced when parsed and the cost is stored in the entry, so such an entry
+// holds that model's rows unpriced and would serve them so until the transcript changes.
+const CLAUDE_CACHE_VERSION = 29;
 const MAX_DECLARED_CLAUDE_CHILDREN = 512;
 const UNRECOGNIZED_TYPE_NAME = /^[a-zA-Z0-9._-]{1,64}$/;
 const SIDECAR_FINGERPRINT = /^(?:[0-9a-f]{64})?$/;

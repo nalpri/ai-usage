@@ -640,9 +640,13 @@ Usage stays at version 5: no table, column, row key or merge bundle change, so
 no migration and no pre-migration snapshot. The first start does six things:
 
 1. **One re-read of every Claude transcript.** The Claude collector cache
-   version rises to 28, so the first Claude pass parses every transcript still
+   version rises to 29, so the first Claude pass parses every transcript still
    on disk once, as the raise to 27 did. A later pass re-reads a transcript
-   when a sidecar of its session is added, changed or removed.
+   when a sidecar of its session is added, changed or removed. Version 29 also
+   retires the version 28 entries an earlier build of this branch wrote before
+   GPT-6.2 Sol had a price: Claude rows are priced when parsed and the cost is
+   stored in the entry, so such an entry held that model's rows without an API
+   value, and the re-read gives them one.
 2. **Child rows gain their parent where only a sidecar proves it.** A
    sub-agent launched by a Workflow fan-out, or by a call whose result was not
    recorded, gains its parent session, and the parent's `claude.lineage-partial`
@@ -684,7 +688,7 @@ no migration and no pre-migration snapshot. The first start does six things:
    once more, whichever of those versions the previous start wrote; when the
    GPT-6.2 Sol change arrives in the same update, this one re-read also gives
    its rows their API value. The Claude cache change rides the re-read
-   version 28 already announces. A pass that reuses the cache now reports the
+   version 29 already announces. A pass that reuses the cache now reports the
    same warnings as the pass that read the files (a Cursor pass served from its
    cache used to drop them). The OpenCode entry also carries the count of
    messages of a type the reader does not recognize (plan 159 packet D), under
@@ -703,11 +707,12 @@ no migration and no pre-migration snapshot. The first start does six things:
    their history holds records of a type or layout the reader does not
    recognize; nothing collected depends on those records.
 
-Claude's tokens, cost, calls and rounds do not change; Codex totals change only
+Claude's tokens, calls and rounds do not change, nor its cost outside the
+GPT-6.2 Sol rows point 1 re-costs; Codex totals change only
 on the rows of point 4 and their children; OpenCode and Cursor rows do not
 change.
 
-Rollback: an older binary ignores cache version 28 and re-reads every
+Rollback: an older binary ignores cache version 29 and re-reads every
 transcript. It stores the rows again without the sidecar links and loses no
 usage; the launch edges already stored stay. Coverage rows return to what the
 older reading finds: those the sidecars completed flip back to partial, and

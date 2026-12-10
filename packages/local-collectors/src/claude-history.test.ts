@@ -165,7 +165,7 @@ describe('readClaudeSessionAnalysis', () => {
     // for these unchanged files.
     await Bun.write(cachePath, JSON.stringify(withLegacyRows(cache, legacyRows, 12)));
     expect(await run(collectClaudeRows, home)).toEqual(freshRows);
-    expect((await Bun.file(cachePath).json()).version).toBe(28);
+    expect((await Bun.file(cachePath).json()).version).toBe(29);
     expect(await run(collectClaudeRows, home)).toEqual(freshRows);
   });
 
@@ -202,7 +202,7 @@ describe('readClaudeSessionAnalysis', () => {
     // these unchanged files.
     await Bun.write(cachePath, JSON.stringify(withLegacyRows(cache, legacyRows, 13)));
     expect(await run(collectClaudeRows, home)).toEqual(freshRows);
-    expect((await Bun.file(cachePath).json()).version).toBe(28);
+    expect((await Bun.file(cachePath).json()).version).toBe(29);
   });
 
   test('surfaces a typed failure for a no-follow unsafe transcript', async () => {
@@ -340,7 +340,7 @@ describe('readClaudeSessionAnalysis', () => {
       // Current fingerprints, inflated rows: what a version 26 cache holds for the unchanged files.
       await Bun.write(cachePath, JSON.stringify(withLegacyRows(cache, legacyRows, 26)));
       expect(await collectOnce(home)).toEqual(freshRows);
-      expect((await Bun.file(cachePath).json()).version).toBe(28);
+      expect((await Bun.file(cachePath).json()).version).toBe(29);
     });
 
     test("matches the fork's report row and reads only its own round", async () => {
