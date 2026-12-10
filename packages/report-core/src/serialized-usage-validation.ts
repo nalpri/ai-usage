@@ -101,11 +101,12 @@ export const hasOnlyKeys = (value: Record<string, unknown>, keys: ReadonlySet<st
 
 const isFiniteNumber = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
 
-const isNonNegativeFiniteNumber = (value: unknown): value is number => isFiniteNumber(value) && value >= 0;
+export const isNonNegativeFiniteNumber = (value: unknown): value is number => isFiniteNumber(value) && value >= 0;
 
-const isNonNegativeSafeInteger = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) >= 0;
+export const isNonNegativeSafeInteger = (value: unknown): value is number =>
+  Number.isSafeInteger(value) && Number(value) >= 0;
 
-const isNullableNonNegativeFiniteNumber = (value: unknown): value is number | null =>
+export const isNullableNonNegativeFiniteNumber = (value: unknown): value is number | null =>
   value === null || isNonNegativeFiniteNumber(value);
 
 const isNullableNonNegativeSafeInteger = (value: unknown): value is number | null =>

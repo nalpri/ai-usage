@@ -22,6 +22,7 @@ import type {
   SessionSortField,
 } from '@ai-usage/report-core/session-query';
 import {
+  isOverviewPresentationRow,
   parseSessionCampaignChildrenRequest,
   parseSessionLookupRequest,
   parseSessionNeighborRequest,
@@ -494,10 +495,8 @@ const campaignItemCte = (useExactCostSort: boolean): string => `campaign_items A
  * `SessionPresentationRowSchema`. A row the schema refuses fails the whole read (a page or total silently
  * missing a row would misreport usage) with this reader's plain `Error`, whose message carries the row
  * parser's reason (which check or field, never the value); the next publication rewrites the revision.
- * Text that is not JSON fails as `JSON.parse` always made it fail.
  */
-export const parseServedPresentationRow = (serialized: string): SessionPresentationRow => {
-  const row: unknown = JSON.parse(serialized);
+const decodeServedPresentationRow = (row: unknown): SessionPresentationRow => {
   try {
     return parseSessionPresentationRow(row, 'row_json');
   } catch (error) {
@@ -508,6 +507,21 @@ export const parseServedPresentationRow = (serialized: string): SessionPresentat
       cause: error,
     });
   }
+};
+
+/** A stored `row_json` text, decoded in full. Text that is not JSON fails as `JSON.parse` always made it fail. */
+export const parseServedPresentationRow = (serialized: string): SessionPresentationRow =>
+  decodeServedPresentationRow(JSON.parse(serialized));
+
+/**
+ * One stored presentation row read by the advanced Overview, checked with the narrow guard
+ * `isOverviewPresentationRow` instead of the full decode. Its other fields are taken as stored. A row the guard
+ * refuses is decoded in full as `parseServedPresentationRow` decodes it, so it fails with that reader's `Error`
+ * and reason.
+ */
+export const parseServedOverviewPresentationRow = (serialized: string): SessionPresentationRow => {
+  const row: unknown = JSON.parse(serialized);
+  return isOverviewPresentationRow(row) ? (row as SessionPresentationRow) : decodeServedPresentationRow(row);
 };
 
 const campaignDisplayRow = (record: ItemRecord): SessionPresentationRow => {

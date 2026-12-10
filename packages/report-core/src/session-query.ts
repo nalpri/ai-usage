@@ -14,6 +14,9 @@ import type { SerializedRow } from './report-data';
 import { type BoundaryIssue, boundaryFailureMessage, decodeOwned } from './schema-boundary';
 import {
   hasValidSerializedUsageDerivedFields,
+  isNonNegativeFiniteNumber,
+  isNonNegativeSafeInteger,
+  isNullableNonNegativeFiniteNumber,
   isSerializedUsageRowShape,
   isStrictIsoTimestamp,
   SERIALIZED_USAGE_ROW_KEYS,
@@ -1083,6 +1086,62 @@ export const SessionPresentationRowSchema = Schema.declare(isPresentationRowShap
 );
 
 const decodeSessionPresentationRow = decodeOwned(SessionPresentationRowSchema);
+
+const isPresentationActiveTime = Schema.is(SessionPresentationFieldsSchema.fields.activeTime);
+const isPresentationRowId = Schema.is(SessionPresentationFieldsSchema.fields.rowId);
+const isNonEmptyString = (value: unknown): boolean => typeof value === 'string' && value.length > 0;
+
+/**
+ * The fields of a presentation row whose wrong shape or value would silently change a number of the advanced
+ * Overview, each with the rule the full row check gives it: the predicates of `hasValidSerializedUsageFields` for
+ * the usage fields, `SessionPresentationFieldsSchema` for `activeTime` and `rowId`. Predicates rather than a struct
+ * schema: this guard runs on every row of the revision, and picking the fields out of each row for a struct costs
+ * several times the checks themselves.
+ */
+const OVERVIEW_PRESENTATION_FIELD_RULES: readonly (readonly [string, (value: unknown) => boolean])[] = [
+  ['activeTime', isPresentationActiveTime],
+  ['costActual', isNullableNonNegativeFiniteNumber],
+  ['costApprox', isNonNegativeFiniteNumber],
+  ['costKnown', (value) => typeof value === 'boolean'],
+  ['durationMs', isNullableNonNegativeFiniteNumber],
+  ['freshTokens', isNonNegativeSafeInteger],
+  ['harness', (value) => typeof value === 'string'],
+  ['model', isNonEmptyString],
+  ['rowId', isPresentationRowId],
+  ['tokCr', isNonNegativeSafeInteger],
+  ['tokCw', isNonNegativeSafeInteger],
+  ['tokenTotal', isNonNegativeSafeInteger],
+  ['tokIn', isNonNegativeSafeInteger],
+  ['tokOut', isNonNegativeSafeInteger],
+  ['tools', isNonNegativeSafeInteger],
+  ['turns', isNonNegativeSafeInteger],
+];
+
+/**
+ * The narrow guard of the advanced Overview read, which reads every row of a served revision: the fields of
+ * `OVERVIEW_PRESENTATION_FIELD_RULES`, then the derived totals exactly as `SessionPresentationRowSchema` checks
+ * them. Never stricter than that schema: each rule is one it applies too.
+ */
+const OverviewPresentationRowSchema = Schema.declare(isRecord, { expected: 'an object' }).check(
+  Schema.makeFilter(
+    (row: Record<string, unknown>) => OVERVIEW_PRESENTATION_FIELD_RULES.every(([key, rule]) => rule(row[key])),
+    { expected: 'valid Overview fields' },
+  ),
+  Schema.makeFilter(
+    (row: Record<string, unknown>) => row.campaignKey !== undefined || hasValidSerializedUsageDerivedFields(row),
+    { expected: 'consistent serialized usage totals' },
+  ),
+);
+
+const decodeOverviewPresentationRow = decodeOwned(OverviewPresentationRowSchema);
+
+/**
+ * Whether a stored presentation row passes the advanced Overview's narrow guard. Every row
+ * `parseSessionPresentationRow` accepts passes it; a row it refuses goes to `parseSessionPresentationRow`, which
+ * names the refusal.
+ */
+export const isOverviewPresentationRow = (value: unknown): boolean =>
+  Result.isSuccess(decodeOverviewPresentationRow(value));
 
 /** A declared list rather than `Schema.Array`: the result has always skipped holes (and kept them). */
 const presentList = <T>(decode: (value: unknown) => Result.Result<unknown, unknown>, expected: string) =>

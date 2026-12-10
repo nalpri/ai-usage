@@ -18,7 +18,12 @@ import {
   REPORT_AUDIT_FIXTURE_SEED,
 } from '@ai-usage/report-core/report-budgets';
 import type { SerializedRow } from '@ai-usage/report-core/report-data';
-import { enrichSessionPresentationRow, sessionRowIdentity } from '@ai-usage/report-core/session-query';
+import {
+  enrichSessionPresentationRow,
+  isOverviewPresentationRow,
+  parseSessionPresentationRow,
+  sessionRowIdentity,
+} from '@ai-usage/report-core/session-query';
 import { localTimeRowFields } from '@ai-usage/report-core/test-fixtures/local-time-row';
 import { Effect } from 'effect';
 import { executeFocusedReportQuery } from './focused-report-query-sqlite';
@@ -271,17 +276,20 @@ describe('malformed stored values of a served revision', () => {
   const rowReads = [
     {
       kind: 'advanced Overview',
+      narrowGuard: true,
       read: (database: TestQueryDatabase) => executeFocusedReportQuery(database, 'overview', overviewRequest),
       target: 'three',
     },
     {
       kind: 'Overview',
+      narrowGuard: false,
       read: (database: TestQueryDatabase) =>
         executeFocusedReportQuery(database, 'overview', { ...overviewRequest, includeAdvanced: false }),
       target: 'three',
     },
     {
       kind: 'support',
+      narrowGuard: false,
       read: (database: TestQueryDatabase) => executeFocusedReportQuery(database, 'support', { revision: 'revision-a' }),
       target: 'one',
     },
@@ -300,6 +308,7 @@ describe('malformed stored values of a served revision', () => {
     },
     {
       kind: 'a row missing a presentation field',
+      outsideNarrowGuard: true,
       message: invalidPresentationRow('row_json.modelLabel must be a string'),
       serialized: JSON.stringify(withoutModelLabel(enrichSessionPresentationRow(rows[0]!))),
     },
@@ -307,8 +316,9 @@ describe('malformed stored values of a served revision', () => {
     { kind: 'text that is not JSON', message: null, serialized: '{invalid' },
   ] as const;
 
-  for (const { kind: readKind, read, target } of rowReads) {
-    test.each(malformedRows)(`fails the ${readKind} read on $kind in a stored presentation row`, async (malformed) => {
+  for (const { kind: readKind, narrowGuard, read, target } of rowReads) {
+    const refusedRows = malformedRows.filter((malformed) => !(narrowGuard && 'outsideNarrowGuard' in malformed));
+    test.each(refusedRows)(`fails the ${readKind} read on $kind in a stored presentation row`, async (malformed) => {
       const { database: sound } = await fixture();
       try {
         expect(() => read(sound)).not.toThrow();
@@ -325,6 +335,33 @@ describe('malformed stored values of a served revision', () => {
       }
     });
   }
+
+  // The advanced Overview reads every row with the narrow guard, which does not check `modelLabel` (no Overview
+  // number reads it): the read answers. When the row is shown (`three` as itself is a top session), the answer
+  // parser refuses the answer (its JSON-value check meets the row first).
+  test('leaves a presentation field outside the narrow guard to the answer parser of the advanced Overview', async () => {
+    const malformed = malformedRows.find((candidate) => 'outsideNarrowGuard' in candidate);
+    if (!malformed) {
+      throw new Error('Missing the malformed row outside the narrow guard');
+    }
+    const three = rows.find(({ name }) => name === 'three')!;
+    const shown = JSON.stringify(withoutModelLabel(enrichSessionPresentationRow(three)));
+    for (const serialized of [malformed.serialized, shown]) {
+      const database = await fixtureWithStoredValue({ column: 'row_json', name: 'three' }, serialized);
+      try {
+        const answer = executeFocusedReportQuery(database, 'overview', overviewRequest);
+        const parse = () => parseFocusedReportQueryResult('overview', answer, overviewRequest);
+        if (serialized === shown) {
+          expect(parse).toThrow('Focused report result has an invalid revision, fingerprint, or JSON value');
+        } else {
+          expect(parse).not.toThrow();
+        }
+      } finally {
+        database.close();
+        resetSessionQueryTotalsCacheForTests();
+      }
+    }
+  });
 
   // The Overview reads a plain session's root itself; every writer-produced row is in a campaign, whose page
   // read would refuse the row first, so the target (`four`, the most expensive top session) is detached.
@@ -394,6 +431,132 @@ describe('malformed stored values of a served revision', () => {
       }
     });
   }
+});
+
+/** One way to corrupt one stored value: named, and applied to a copy of the stored row. */
+interface StoredRowCorruption {
+  readonly apply: (stored: Record<string, unknown>) => void;
+  readonly case: string;
+}
+
+/** Key deleted, null, wrong type, and for a number negative and ×10 (+1, so a zero changes too). */
+const corruptionsOfKey = (key: string, value: unknown): readonly StoredRowCorruption[] => {
+  const replace = (name: string, next: unknown): StoredRowCorruption => ({
+    apply: (stored) => {
+      stored[key] = next;
+    },
+    case: `${key}: ${name}`,
+  });
+  const corruptions: StoredRowCorruption[] = [
+    {
+      apply: (stored) => {
+        Reflect.deleteProperty(stored, key);
+      },
+      case: `${key}: deleted`,
+    },
+    replace('null', null),
+    replace('wrong type', typeof value === 'string' ? 7 : String(value)),
+  ];
+  if (typeof value === 'number') {
+    corruptions.push(replace('negative', -Math.abs(value) - 1), replace('×10', value * 10 + 1));
+  }
+  return corruptions;
+};
+
+describe('the advanced Overview read of every row of a served revision', () => {
+  // Thirty sessions inside the Overview range, each its own root, with spread costs and durations, so that most
+  // rows appear nowhere in the answer (not a top session, not the longest, not a session-shape representative).
+  const guardRows: SerializedRow[] = Array.from({ length: 30 }, (_, index) => ({
+    ...row(`guard-${String(index).padStart(2, '0')}`, 2 + (index % 3), 1 + (index % 10) / 10),
+    durationMs: (5 + (index % 10)) * 60_000,
+  }));
+  const guardSupport: FocusedReportSupport = {
+    ...support,
+    analytics: { ...support.analytics, sessionCount: guardRows.length },
+  };
+  const guardRevision = 'revision-guard';
+  const guardRequest: FocusedOverviewRequest = {
+    ...overviewRequest,
+    query: { ...overviewRequest.query, revision: guardRevision },
+  };
+
+  /**
+   * The read either refuses the corrupted row with the reader's failure, or answers as the uncorrupted revision
+   * does, or answers differently only when the full row decode accepts the corrupted row as well: a row
+   * corruption the full decode refuses never changes an Overview number silently. A failure other than the
+   * reader's refusal (the projection meeting a value it cannot read) is visible, so it is allowed.
+   */
+  test('never answers differently on a corrupted row the full decode refuses', async () => {
+    const revisionDirectory = await mkdtemp(path.join(tmpdir(), 'ai-usage-focused-guard-'));
+    temporaryDirectories.add(revisionDirectory);
+    const dbPath = await publishFixture(revisionDirectory, guardRows, guardSupport, guardRevision);
+    const writer = new Database(dbPath);
+    const reader = new Database(dbPath, { readonly: true });
+    // A served query database counts its statements, so each read gets its own, as each request does.
+    const read = (): string => {
+      resetSessionQueryTotalsCacheForTests();
+      const database = createServedRevisionQueryDatabase(reader, guardRevision) as SessionQuerySqliteDatabase;
+      return JSON.stringify(executeFocusedReportQuery(database, 'overview', guardRequest));
+    };
+    try {
+      const sound = read();
+      const storedRows = writer
+        .query<{ row_id: string; row_json: string }, [string]>(
+          'SELECT row_id, row_json FROM served_report_rows WHERE revision = ? ORDER BY ordinal',
+        )
+        .all(guardRevision);
+      const target = storedRows.find(({ row_id: rowId }) => !sound.includes(rowId));
+      if (!target) {
+        throw new Error('Every fixture row appears in the Overview answer');
+      }
+      const storedRow = JSON.parse(target.row_json) as Record<string, unknown>;
+      const write = writer.query<never, [string, string, string]>(
+        'UPDATE served_report_rows SET row_json = ? WHERE revision = ? AND row_id = ?',
+      );
+      const outcomes: Record<string, number> = { different: 0, 'failed downstream': 0, refused: 0, same: 0 };
+      const violations: string[] = [];
+      const cases = Object.entries(storedRow).flatMap(([key, value]) => corruptionsOfKey(key, value));
+      for (const corruption of cases) {
+        const corrupted = structuredClone(storedRow);
+        corruption.apply(corrupted);
+        let fullDecodeAccepts = true;
+        try {
+          parseSessionPresentationRow(corrupted, 'row_json');
+        } catch {
+          fullDecodeAccepts = false;
+        }
+        if (fullDecodeAccepts && !isOverviewPresentationRow(corrupted)) {
+          violations.push(`${corruption.case}: the narrow guard refuses a row the full decode accepts`);
+        }
+        write.run(JSON.stringify(corrupted), guardRevision, target.row_id);
+        let outcome: string;
+        try {
+          outcome = read() === sound ? 'same' : 'different';
+        } catch (error) {
+          if (!(error instanceof Error)) {
+            throw error;
+          }
+          outcome = error.message.startsWith(invalidPresentationRow('')) ? 'refused' : 'failed downstream';
+        }
+        outcomes[outcome] = (outcomes[outcome] ?? 0) + 1;
+        if (outcome === 'different' && !fullDecodeAccepts) {
+          violations.push(`${corruption.case}: a different answer on a row the full decode refuses`);
+        }
+        if (outcome === 'refused' && fullDecodeAccepts) {
+          violations.push(`${corruption.case}: refused a row the full decode accepts`);
+        }
+      }
+      write.run(target.row_json, guardRevision, target.row_id);
+      expect(read()).toBe(sound);
+      expect(violations).toEqual([]);
+      expect(cases.length).toBeGreaterThan(150);
+      expect(outcomes.refused).toBeGreaterThan(0);
+    } finally {
+      reader.close();
+      writer.close();
+      resetSessionQueryTotalsCacheForTests();
+    }
+  });
 });
 
 describe('focused report SQLite queries', () => {

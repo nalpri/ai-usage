@@ -544,65 +544,68 @@ describe('durable session query SQLite projections', () => {
     }
   });
 
-  test.each(malformedRowJsonCases)('fails every presentation row read on $kind in a stored row', async (malformed) => {
-    const { campaignKey } = sessionCampaignIdentityForRow(enrichSessionPresentationRow(fixtureRow('campaign-root')));
-    const pageRequest = queryRequest({ pageSize: 200 });
-    const childrenRequest = { campaignKey, query: pageRequest };
-    const neighborRequest = { query: pageRequest, rowId: sessionRowIdentity(fixtureRow('campaign-root')) };
-    const neighbor = projectSessionNeighbors(rows, neighborRequest);
-    // Both sides are read: a refused `previous` must not be the only path that fails the neighbors read.
-    const previousTarget = neighbor.previous?.source?.sourceSessionId;
-    const nextTarget = neighbor.next?.source?.sourceSessionId;
-    if (typeof previousTarget !== 'string' || typeof nextTarget !== 'string') {
-      throw new Error('Expected a previous and a next neighbor of the fixture row');
-    }
-    const reads: { read: (database: TestQueryDatabase) => unknown; target: string }[] = [
-      {
-        read: (database) => executeMaterializedSessionQuery(database, 'sessions', pageRequest),
-        target: 'standalone-a',
-      },
-      {
-        read: (database) => executeMaterializedSessionQuery(database, 'campaign-children', childrenRequest),
-        target: 'campaign-child-a',
-      },
-      {
-        read: (database) => executeMaterializedSessionQuery(database, 'campaign-children', childrenRequest),
-        target: 'campaign-root',
-      },
-      {
-        read: (database) => executeMaterializedSessionQuery(database, 'neighbors', neighborRequest),
-        target: previousTarget,
-      },
-      {
-        read: (database) => executeMaterializedSessionQuery(database, 'neighbors', neighborRequest),
-        target: nextTarget,
-      },
-      {
-        read: (database) =>
-          executeMaterializedSessionQuery(database, 'session-lookup', {
-            revision: 'revision-a',
-            rowId: sessionRowIdentity(fixtureRow('standalone-b')),
-          }),
-        target: 'standalone-b',
-      },
-    ];
-    for (const { read, target } of reads) {
-      const sound = await openFixtureDatabase();
-      try {
-        expect(() => read(sound.database)).not.toThrow();
-      } finally {
-        sound.database.close();
-        resetSessionQueryTotalsCacheForTests();
+  test.each(malformedRowJsonCases)(
+    'fails every session-query presentation row read on $kind in a stored row',
+    async (malformed) => {
+      const { campaignKey } = sessionCampaignIdentityForRow(enrichSessionPresentationRow(fixtureRow('campaign-root')));
+      const pageRequest = queryRequest({ pageSize: 200 });
+      const childrenRequest = { campaignKey, query: pageRequest };
+      const neighborRequest = { query: pageRequest, rowId: sessionRowIdentity(fixtureRow('campaign-root')) };
+      const neighbor = projectSessionNeighbors(rows, neighborRequest);
+      // Both sides are read: a refused `previous` must not be the only path that fails the neighbors read.
+      const previousTarget = neighbor.previous?.source?.sourceSessionId;
+      const nextTarget = neighbor.next?.source?.sourceSessionId;
+      if (typeof previousTarget !== 'string' || typeof nextTarget !== 'string') {
+        throw new Error('Expected a previous and a next neighbor of the fixture row');
       }
-      const database = await openFixtureWithRowJson(target, malformed.rowJson);
-      try {
-        expect(readFailure(() => read(database), malformed.message)).toBe(expectedFailure(malformed.message));
-      } finally {
-        database.close();
-        resetSessionQueryTotalsCacheForTests();
+      const reads: { read: (database: TestQueryDatabase) => unknown; target: string }[] = [
+        {
+          read: (database) => executeMaterializedSessionQuery(database, 'sessions', pageRequest),
+          target: 'standalone-a',
+        },
+        {
+          read: (database) => executeMaterializedSessionQuery(database, 'campaign-children', childrenRequest),
+          target: 'campaign-child-a',
+        },
+        {
+          read: (database) => executeMaterializedSessionQuery(database, 'campaign-children', childrenRequest),
+          target: 'campaign-root',
+        },
+        {
+          read: (database) => executeMaterializedSessionQuery(database, 'neighbors', neighborRequest),
+          target: previousTarget,
+        },
+        {
+          read: (database) => executeMaterializedSessionQuery(database, 'neighbors', neighborRequest),
+          target: nextTarget,
+        },
+        {
+          read: (database) =>
+            executeMaterializedSessionQuery(database, 'session-lookup', {
+              revision: 'revision-a',
+              rowId: sessionRowIdentity(fixtureRow('standalone-b')),
+            }),
+          target: 'standalone-b',
+        },
+      ];
+      for (const { read, target } of reads) {
+        const sound = await openFixtureDatabase();
+        try {
+          expect(() => read(sound.database)).not.toThrow();
+        } finally {
+          sound.database.close();
+          resetSessionQueryTotalsCacheForTests();
+        }
+        const database = await openFixtureWithRowJson(target, malformed.rowJson);
+        try {
+          expect(readFailure(() => read(database), malformed.message)).toBe(expectedFailure(malformed.message));
+        } finally {
+          database.close();
+          resetSessionQueryTotalsCacheForTests();
+        }
       }
-    }
-  });
+    },
+  );
 
   test('projects every derived sort field with pure projection parity', async () => {
     const { database: initialDatabase, dbPath } = await openFixtureDatabase();
