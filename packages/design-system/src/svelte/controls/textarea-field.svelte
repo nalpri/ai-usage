@@ -1,25 +1,17 @@
 <script lang="ts">
-  import { fieldError, fieldHint, fieldInput, fieldLabel } from './delegation-styles';
+  import { fieldError, fieldHint, fieldLabel, fieldTextarea } from '../../components/field';
 
   let {
-    disabled = false,
     hint = null,
     id,
-    inputmode,
     issues = [],
     label,
-    list,
-    placeholder = '',
     value = $bindable(''),
   }: {
-    disabled?: boolean;
     hint?: string | null;
     id: string;
-    inputmode?: 'numeric' | 'text' | undefined;
     issues?: readonly string[];
     label: string;
-    list?: string | undefined;
-    placeholder?: string;
     value: string;
   } = $props();
 
@@ -30,18 +22,14 @@
 
 <div class={fieldLabel}>
   <label for={id}>{label}</label>
-  <input
+  <textarea
     aria-describedby={describedBy}
     aria-invalid={issues.length > 0 ? 'true' : undefined}
-    class={fieldInput}
-    {disabled}
+    class={fieldTextarea}
     {id}
-    {inputmode}
-    {list}
-    {placeholder}
-    type="text"
+    rows="2"
     bind:value
-  >
+  ></textarea>
   {#if hint}
     <p class={fieldHint} id="{id}-hint">{hint}</p>
   {/if}

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { muted, tableControls } from '@ai-usage/design-system/svelte';
+  import { muted, tableControls, toolbarStack } from '@ai-usage/design-system/svelte';
   import type {
     SessionPageItem,
     SessionPresentationRow,
@@ -136,69 +136,71 @@
   {#snippet children(
     _rows,
   )}
-    <div class={tableControls} data-sessions-export>
-      <!-- The export serializes only loaded top-level campaign aggregates. Keep
+    <div class={toolbarStack} data-sessions-destination>
+      <div class={tableControls} data-sessions-export>
+        <!-- The export serializes only loaded top-level campaign aggregates. Keep
            campaign-row pagination and underlying session coverage as separate units. -->
-      <span class={muted} data-sessions-export-scope>
-        {sessionsExportScopeLabel(
-          _rows,
-          queryState?.itemCount ?? _rows.length,
-          queryState?.sessionCount ?? _rows.length,
-        )}
-      </span>
-      <ReportSharingActions
-        createExport={() => createSessionsExport(generatedAt ?? new Date().toISOString(), _rows)}
-        exportLabel={sessionsExportButtonLabel(_rows)}
+        <span class={muted} data-sessions-export-scope>
+          {sessionsExportScopeLabel(
+            _rows,
+            queryState?.itemCount ?? _rows.length,
+            queryState?.sessionCount ?? _rows.length,
+          )}
+        </span>
+        <ReportSharingActions
+          createExport={() => createSessionsExport(generatedAt ?? new Date().toISOString(), _rows)}
+          exportLabel={sessionsExportButtonLabel(_rows)}
+        />
+      </div>
+      <SessionTable
+        {...queryState?.campaignChildren === undefined ? {} : { campaignChildren: queryState.campaignChildren }}
+        {columnVisibility}
+        {emptyState}
+        hasMoreRows={Boolean(queryState?.nextCursor)}
+        initialWindowAnchor={initialSessionWindowAnchor}
+        loading={pending && !queryState}
+        loadingMoreRows={queryState?.loadingMore ?? false}
+        onClearFilters={() =>
+          navigate((current) => ({
+            ...current,
+            filters: {},
+            harness: [],
+            machine: [],
+            origin: [],
+            q: '',
+            range: { mode: '30d' },
+          }))}
+        onColumnVisibilityChange={(updater) => {
+          const next = applyStateUpdate(updater, columnVisibility);
+          const columnSearch = columnVisibilitySearchForVisibility(next);
+          navigate((current) => ({ ...current, ...columnSearch }), { replace: true });
+        }}
+        onFieldFilter={(key, value) =>
+          navigate((current) => ({ ...current, filters: { ...current.filters, [key]: value } }))}
+        onHarnessFilter={(value) =>
+          navigate((current) => ({
+            ...current,
+            harness: current.harness.includes(value)
+              ? current.harness.filter((item) => item !== value)
+              : [...current.harness, value],
+          }))}
+        onInitialWindowAnchor={onInitialSessionWindowAnchor}
+        onLoadCampaignChildren={(campaignKey) => onIncreaseQueryDepth('campaign-children', campaignKey)}
+        onLoadMoreRows={() => onIncreaseQueryDepth('top-level')}
+        onSelect={(row) => {
+          selectRow(row, queryState?.items ?? [], query, queryState?.sessionCount ?? _rows.length);
+        }}
+        onSortingChange={(updater) => {
+          const next = applyStateUpdate(updater, sorting);
+          navigate((current) => ({ ...current, sort: sortFromSortingState(next, current.sort) }));
+        }}
+        queryResetKey={resetKey}
+        rows={_rows}
+        searchQuery={query?.filters.query ?? ''}
+        {selectedRowId}
+        {sorting}
+        {...queryState?.itemCount === undefined ? {} : { totalRows: queryState.itemCount }}
       />
     </div>
-    <SessionTable
-      {...queryState?.campaignChildren === undefined ? {} : { campaignChildren: queryState.campaignChildren }}
-      {columnVisibility}
-      {emptyState}
-      hasMoreRows={Boolean(queryState?.nextCursor)}
-      initialWindowAnchor={initialSessionWindowAnchor}
-      loading={pending && !queryState}
-      loadingMoreRows={queryState?.loadingMore ?? false}
-      onClearFilters={() =>
-        navigate((current) => ({
-          ...current,
-          filters: {},
-          harness: [],
-          machine: [],
-          origin: [],
-          q: '',
-          range: { mode: '30d' },
-        }))}
-      onColumnVisibilityChange={(updater) => {
-        const next = applyStateUpdate(updater, columnVisibility);
-        const columnSearch = columnVisibilitySearchForVisibility(next);
-        navigate((current) => ({ ...current, ...columnSearch }), { replace: true });
-      }}
-      onFieldFilter={(key, value) =>
-        navigate((current) => ({ ...current, filters: { ...current.filters, [key]: value } }))}
-      onHarnessFilter={(value) =>
-        navigate((current) => ({
-          ...current,
-          harness: current.harness.includes(value)
-            ? current.harness.filter((item) => item !== value)
-            : [...current.harness, value],
-        }))}
-      onInitialWindowAnchor={onInitialSessionWindowAnchor}
-      onLoadCampaignChildren={(campaignKey) => onIncreaseQueryDepth('campaign-children', campaignKey)}
-      onLoadMoreRows={() => onIncreaseQueryDepth('top-level')}
-      onSelect={(row) => {
-        selectRow(row, queryState?.items ?? [], query, queryState?.sessionCount ?? _rows.length);
-      }}
-      onSortingChange={(updater) => {
-        const next = applyStateUpdate(updater, sorting);
-        navigate((current) => ({ ...current, sort: sortFromSortingState(next, current.sort) }));
-      }}
-      queryResetKey={resetKey}
-      rows={_rows}
-      searchQuery={query?.filters.query ?? ''}
-      {selectedRowId}
-      {sorting}
-      {...queryState?.itemCount === undefined ? {} : { totalRows: queryState.itemCount }}
-    />
   {/snippet}
 </SessionsDestinationState>

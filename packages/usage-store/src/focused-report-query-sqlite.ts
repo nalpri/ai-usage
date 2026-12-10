@@ -22,6 +22,7 @@ import {
   type FocusedReportQueryScope,
   type FocusedReportSummary,
   type FocusedReportSupport,
+  FocusedReportSupportSchema,
   type FocusedRevisionRequest,
   type FocusedSupportResult,
   type FocusedTimelineAggregate,
@@ -37,6 +38,8 @@ import {
 import { buildTokenFlow, type TokenFlowContribution } from '@ai-usage/report-core/observatory';
 import { MAX_PORTABLE_USAGE_ROWS } from '@ai-usage/report-core/portable-usage';
 import { type ApiPriceMeasurement, apiPriceMeasurement } from '@ai-usage/report-core/provenance';
+import { localDayKeyForTime } from '@ai-usage/report-core/report-activity-range';
+import { decodeOwned } from '@ai-usage/report-core/schema-boundary';
 import type {
   SessionPresentationRow,
   SessionQueryRequest,
@@ -44,10 +47,13 @@ import type {
 } from '@ai-usage/report-core/session-query';
 import { isSessionOrigin, sessionOriginLabel } from '@ai-usage/report-core/session-query';
 import { isOriginProvenanceKind } from '@ai-usage/report-core/types';
+import { Result } from 'effect';
 import type { SqliteQueryBinding } from './served-revision';
 import {
   buildSessionQuerySqlFilter,
   executeMaterializedSessionQuery,
+  parseServedOverviewPresentationRow,
+  parseServedPresentationRow,
   type SessionQuerySqliteDatabase,
   type SessionQuerySqliteTrace,
 } from './session-query-sqlite';
@@ -86,13 +92,19 @@ const sessionRequest = (
   sort,
 });
 
+const decodeSupport = decodeOwned(FocusedReportSupportSchema);
+
+/**
+ * The stored support context of the served revision, decoded at the read; the stored object itself is
+ * returned. A refused value keeps this reader's message; text that is not JSON fails as `JSON.parse` makes it.
+ */
 const readSupport = (database: SessionQuerySqliteDatabase, trace?: SessionQuerySqliteTrace): FocusedReportSupport => {
   const record = executeGet<{ support_json: string }>(database, 'SELECT support_json FROM metadata LIMIT 1', [], trace);
   if (!record) {
     throw new Error('Report revision session query database is missing support context');
   }
   const support: unknown = JSON.parse(record.support_json);
-  if (typeof support !== 'object' || support === null || Array.isArray(support) || Object.hasOwn(support, 'rows')) {
+  if (Result.isFailure(decodeSupport(support))) {
     throw new Error('Report revision session query database contains invalid support context');
   }
   return support as FocusedReportSupport;
@@ -187,9 +199,6 @@ interface TopSessionRootRecord {
 }
 
 type SqlFilter = ReturnType<typeof buildSessionQuerySqlFilter>;
-
-const parsePresentationRow = (serialized: string): SessionPresentationRow =>
-  JSON.parse(serialized) as SessionPresentationRow;
 
 const priceMeasurementFromSql = (
   knownCost: number,
@@ -716,6 +725,47 @@ const readDays = (
     time: timeForLocalDay(dayKey),
   }));
 
+/** The local day of an instant on the clock the day aggregate groups by (SQLite `localtime`). */
+export const readLocalDayKey = (database: SessionQuerySqliteDatabase, time: number): string => {
+  const record = executeGet<{ day_key: unknown }>(
+    database,
+    "SELECT strftime('%Y-%m-%d', ? / 1000, 'unixepoch', 'localtime') AS day_key",
+    [time],
+  );
+  if (typeof record?.day_key !== 'string') {
+    throw new Error('Report revision local day could not be resolved');
+  }
+  return record.day_key;
+};
+
+/**
+ * Two clocks can sit up to 26 hours apart (UTC-12 and UTC+14), and a local day lasts up to 25 hours, so
+ * three days on each side keep the instant range from ever cutting one of SQLite's local days short.
+ */
+const LOCAL_DAY_MARGIN_MS = 3 * 86_400_000;
+
+/**
+ * Unfiltered sessions per local day for the days `from`..`to`: the Overview's own day aggregate
+ * (ADR 0018), keyed back to the local day it grouped by. The instant range only narrows the scan; it
+ * is widened by a margin because the process clock behind the instants may differ from SQLite's, and
+ * the answer may therefore name a few days outside `from`..`to`.
+ */
+export const readSessionsByLocalDay = (
+  database: SessionQuerySqliteDatabase,
+  days: { readonly from: string; readonly to: string },
+  revision: string,
+  trace?: SessionQuerySqliteTrace,
+): Map<string, number> => {
+  const range = {
+    from: new Date(timeForLocalDay(days.from) - LOCAL_DAY_MARGIN_MS).toISOString(),
+    to: new Date(timeForLocalDay(days.to) + LOCAL_DAY_MARGIN_MS).toISOString(),
+  };
+  const filter = buildSessionQuerySqlFilter(
+    sessionRequest({ filters: { fields: {}, harness: [], machine: [], query: '' }, range, revision }),
+  );
+  return new Map(readDays(database, filter, trace).map(({ sessions, time }) => [localDayKeyForTime(time), sessions]));
+};
+
 const overviewSessionItemFromRecord = (
   record: OverviewSessionSelectionRecord,
   row: SessionPresentationRow,
@@ -889,7 +939,7 @@ const readOverviewSessionSelections = (
     if (rootJson === undefined) {
       throw new Error('Focused report query database omitted an Overview session-selection root');
     }
-    return overviewSessionItemFromRecord(record, parsePresentationRow(rootJson));
+    return overviewSessionItemFromRecord(record, parseServedPresentationRow(rootJson));
   };
   const topSessions = records.filter((record) => record.item_role === 'top-session').map(itemFromRecord);
   const longestRecord = records.find((record) => record.item_role === 'longest');
@@ -934,8 +984,12 @@ const runAdvancedOverview = (
   if (rowsWithSentinel.length > MAX_PORTABLE_USAGE_ROWS) {
     throw new Error(`Advanced Overview exceeds the ${MAX_PORTABLE_USAGE_ROWS}-row snapshot ceiling`);
   }
+  // A fast path before the full decode: this read takes every row of the revision on each Overview load. A row
+  // holding only keys the fast path knows, whose read keys pass their rules and whose derived totals agree, is taken
+  // as stored; any other row is decoded in full, so it fails as every other read fails. The keys the fast path
+  // leaves unchecked are not read here or fail visibly in the answer parser (`OVERVIEW_FAST_PATH_KEYS`).
   return projectFocusedOverviewFromPresentationRows(
-    rowsWithSentinel.map(({ row_json: rowJson }) => parsePresentationRow(rowJson)),
+    rowsWithSentinel.map(({ row_json: rowJson }) => parseServedOverviewPresentationRow(rowJson)),
     support,
     request,
   );
@@ -1386,7 +1440,7 @@ const runSupport = (
      LIMIT 100`,
     [],
     trace,
-  ).map(({ row_json }) => JSON.parse(row_json) as SessionPresentationRow);
+  ).map(({ row_json }) => parseServedPresentationRow(row_json));
   return projectFocusedSupport(
     readSupport(database, trace),
     {

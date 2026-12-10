@@ -11,7 +11,9 @@
   import '../../src/index.css';
 
   let { children, data }: LayoutProps = $props();
-  const hydrationState = $derived(mergeWebQueryHydrationStates(data.quotaQueryState, page.data.queryState));
+  const hydrationState = $derived(
+    mergeWebQueryHydrationStates(data.quotaQueryState, data.activityRangeQueryState, page.data.queryState),
+  );
   // onNavigate runs only after beforeNavigate guards have allowed the navigation.
   onNavigate(transitionNavigation);
 </script>

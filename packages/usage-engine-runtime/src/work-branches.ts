@@ -4,22 +4,28 @@ import {
   type ReconcileWorkBranchesResult,
   reconcileWorkBranches,
   type UsageStoreError,
+  type UsageStoreWriteTarget,
 } from '@ai-usage/usage-store/writer';
 import type { Effect } from 'effect';
 
 /**
  * Branch evidence (ADR 0081) with this machine's facts: `~/.ssh/config` host aliases (the config
- * may add or override some), the configured shared branches and each clone's `origin/HEAD`.
+ * may add or override some), the configured shared branches and each clone's `origin/HEAD`. The
+ * store is a path (one writer connection) or the write unit of a source run.
  */
-export const reconcileWorkBranchesFromHome = (input: {
-  readonly config: AiUsageConfig;
-  readonly dbPath: string;
-  readonly home: string;
-  readonly machineId: string;
-  readonly now: Date;
-}): Effect.Effect<ReconcileWorkBranchesResult, UsageStoreError> =>
+export const reconcileWorkBranchesFromHome = (
+  input: {
+    readonly config: AiUsageConfig;
+    readonly home: string;
+    readonly machineId: string;
+    readonly now: Date;
+  } & (
+    | { readonly dbPath: string; readonly store?: never }
+    | { readonly dbPath?: never; readonly store: UsageStoreWriteTarget }
+  ),
+): Effect.Effect<ReconcileWorkBranchesResult, UsageStoreError> =>
   reconcileWorkBranches({
-    dbPath: input.dbPath,
+    ...(input.store === undefined ? { dbPath: input.dbPath } : { store: input.store }),
     defaultBranchOf: readLocalDefaultBranch,
     hostAliases: { ...readSshHostAliases(input.home), ...input.config.github?.hostAliases },
     machineId: input.machineId,

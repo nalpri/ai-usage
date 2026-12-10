@@ -4,7 +4,9 @@ import { encodeRpcResponseBody } from './rpc-test-transport';
 import { afterAnimationFrame } from './session-scroll-driver';
 import { settleAnimations } from './settle-animations';
 
-test('the Work threads route has neither report header drift nor report progress', async ({ page }) => {
+// Decision 2026-12-08: the Work threads lanes header shares the workspace header, ambient
+// atmosphere included (as /work/sessions already did); report progress stays absent.
+test('the Work threads route keeps the ambient header but no report progress', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   await page.goto('/work');
   await expect(page.locator('main[data-work-hydrated="true"]')).toBeVisible();
@@ -14,8 +16,8 @@ test('the Work threads route has neither report header drift nor report progress
       .filter((animation) => animation.effect?.getTiming().iterations === Number.POSITIVE_INFINITY)
       .map((animation) => (animation instanceof CSSAnimation ? animation.animationName : 'not-css')),
   );
-  expect(motion).toEqual([]);
-  await expect(page.locator('[data-workspace-header]')).toHaveCount(0);
+  expect(motion.some((name) => name.includes('drift'))).toBe(true);
+  await expect(page.locator('[data-workspace-header]')).toHaveCount(1);
   await expect(page.locator('[data-report-progress]')).toHaveCount(0);
   await settleAnimations(page);
 });

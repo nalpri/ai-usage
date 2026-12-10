@@ -1,24 +1,23 @@
 import { describe, expect, test } from 'bun:test';
-import { decodeOwned } from '@ai-usage/report-core/schema-boundary';
+import { contractSchema, decodeOwned } from '@ai-usage/report-core/schema-boundary';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
 import {
   EmptyInput,
-  emptyInputSchema,
   handParserContract,
   isJsonWireValue,
   JsonWireValue,
   jsonWire,
-  jsonWireValueSchema,
   jsonWithinBytes,
   NonNegativeSafeInteger,
   ownedParser,
   PublicMessage,
   PublicReason,
-  publicMessageSchema,
-  publicReasonSchema,
 } from './schema-conventions';
 import { standardValidate } from './test-fixtures/standard-schema';
+
+const accepts = (schema: Schema.ConstraintDecoder<unknown>, value: unknown): boolean =>
+  Result.isSuccess(decodeOwned(schema)(value));
 
 describe('contract schema conventions', () => {
   test('accepts exact finite JSON values without changing their serialization', () => {
@@ -31,11 +30,11 @@ describe('contract schema conventions', () => {
       ],
     } as const;
 
-    const result = standardValidate(jsonWireValueSchema, value);
+    const decoded = decodeOwned(JsonWireValue)(value);
 
-    expect(result.ok).toBe(true);
-    if (result.ok) {
-      expect(JSON.stringify(result.value)).toBe(JSON.stringify(value));
+    expect(Result.isSuccess(decoded)).toBe(true);
+    if (Result.isSuccess(decoded)) {
+      expect(JSON.stringify(decoded.success)).toBe(JSON.stringify(value));
     }
     expect(isJsonWireValue(value)).toBe(true);
   });
@@ -60,7 +59,7 @@ describe('contract schema conventions', () => {
     ];
 
     for (const value of cases) {
-      expect(standardValidate(jsonWireValueSchema, value).ok).toBe(false);
+      expect(accepts(JsonWireValue, value)).toBe(false);
       expect(isJsonWireValue(value)).toBe(false);
     }
   });
@@ -84,34 +83,31 @@ describe('contract schema conventions', () => {
     });
     const symbolKeyed = { [Symbol('secret')]: 'private' };
 
-    expect(standardValidate(jsonWireValueSchema, accessor).ok).toBe(false);
-    expect(standardValidate(jsonWireValueSchema, arrayAccessor).ok).toBe(false);
-    expect(standardValidate(jsonWireValueSchema, symbolKeyed).ok).toBe(false);
+    expect(accepts(JsonWireValue, accessor)).toBe(false);
+    expect(accepts(JsonWireValue, arrayAccessor)).toBe(false);
+    expect(accepts(JsonWireValue, symbolKeyed)).toBe(false);
     expect(isJsonWireValue(arrayAccessor)).toBe(false);
     expect(reads).toBe(0);
   });
 
   test('keeps empty inputs closed and public text bounded', () => {
-    expect(standardValidate(emptyInputSchema, {}).ok).toBe(true);
-    expect(standardValidate(emptyInputSchema, { ignored: true }).ok).toBe(false);
-    expect(standardValidate(publicMessageSchema, 'A stable public message.').ok).toBe(true);
-    expect(standardValidate(publicMessageSchema, '').ok).toBe(false);
-    expect(standardValidate(publicMessageSchema, 'x'.repeat(513)).ok).toBe(false);
-    expect(standardValidate(publicReasonSchema, 'revision-expired').ok).toBe(true);
-    expect(standardValidate(publicReasonSchema, '/private/path').ok).toBe(false);
+    expect(standardValidate(EmptyInput, {}).ok).toBe(true);
+    expect(standardValidate(EmptyInput, { ignored: true }).ok).toBe(false);
+    expect(accepts(PublicMessage, 'A stable public message.')).toBe(true);
+    expect(accepts(PublicMessage, '')).toBe(false);
+    expect(accepts(PublicMessage, 'x'.repeat(513))).toBe(false);
+    expect(accepts(PublicReason, 'revision-expired')).toBe(true);
+    expect(accepts(PublicReason, '/private/path')).toBe(false);
   });
 
   test('reports a refusal through the Standard Schema seam with the path of each fault', () => {
-    expect(standardValidate(emptyInputSchema, {})).toEqual({ ok: true, value: {} });
-    expect(standardValidate(emptyInputSchema, { ignored: true })).toEqual({ ok: false, paths: ['ignored'] });
-    expect(standardValidate(publicMessageSchema, '')).toEqual({ ok: false, paths: [''] });
+    expect(standardValidate(EmptyInput, {})).toEqual({ ok: true, value: {} });
+    expect(standardValidate(EmptyInput, { ignored: true })).toEqual({ ok: false, paths: ['ignored'] });
+    expect(standardValidate(contractSchema(PublicMessage), '')).toEqual({ ok: false, paths: [''] });
   });
 });
 
-const accepts = (schema: Schema.ConstraintDecoder<unknown>, value: unknown): boolean =>
-  Result.isSuccess(decodeOwned(schema)(value));
-
-describe('Effect Schema twins of the contract conventions', () => {
+describe('the Effect Schema contract conventions', () => {
   test('JsonWireValue accepts exactly what the custom check accepts, without reading accessors', () => {
     const cyclic: Record<string, unknown> = {};
     cyclic.self = cyclic;
@@ -145,7 +141,6 @@ describe('Effect Schema twins of the contract conventions', () => {
 
     for (const value of cases) {
       expect(accepts(JsonWireValue, value)).toBe(isJsonWireValue(value));
-      expect(accepts(JsonWireValue, value)).toBe(standardValidate(jsonWireValueSchema, value).ok);
     }
     expect(reads).toBe(0);
     const value = { nested: [{ id: 'a', value: 1.5 }] };
@@ -160,29 +155,32 @@ describe('Effect Schema twins of the contract conventions', () => {
     }
   });
 
-  test('PublicMessage and PublicReason keep the valibot bounds and pattern', () => {
-    const messages = ['A stable public message.', '', 'x'.repeat(512), 'x'.repeat(513), 'é'.repeat(512), 1];
-    for (const value of messages) {
-      expect(accepts(PublicMessage, value)).toBe(standardValidate(publicMessageSchema, value).ok);
-    }
-    expect(accepts(PublicMessage, 'x'.repeat(512))).toBe(true);
-    expect(accepts(PublicMessage, 'x'.repeat(513))).toBe(false);
-
-    const reasons = [
-      'revision-expired',
-      '',
-      'a'.repeat(128),
-      'a'.repeat(129),
-      '/private/path',
-      'Upper',
-      '1-leading',
-      'a-1',
+  test('PublicMessage and PublicReason keep their character bounds and pattern', () => {
+    const messages: readonly (readonly [unknown, boolean])[] = [
+      ['A stable public message.', true],
+      ['', false],
+      ['x'.repeat(512), true],
+      ['x'.repeat(513), false],
+      ['é'.repeat(512), true],
+      [1, false],
     ];
-    for (const value of reasons) {
-      expect(accepts(PublicReason, value)).toBe(standardValidate(publicReasonSchema, value).ok);
+    for (const [value, accepted] of messages) {
+      expect(accepts(PublicMessage, value)).toBe(accepted);
     }
-    expect(accepts(PublicReason, 'a'.repeat(128))).toBe(true);
-    expect(accepts(PublicReason, 'a'.repeat(129))).toBe(false);
+
+    const reasons: readonly (readonly [unknown, boolean])[] = [
+      ['revision-expired', true],
+      ['', false],
+      ['a'.repeat(128), true],
+      ['a'.repeat(129), false],
+      ['/private/path', false],
+      ['Upper', false],
+      ['1-leading', false],
+      ['a-1', true],
+    ];
+    for (const [value, accepted] of reasons) {
+      expect(accepts(PublicReason, value)).toBe(accepted);
+    }
   });
 
   test('a refusal names the faulty path and never the refused value', () => {
@@ -212,7 +210,7 @@ describe('shared contract schema helpers', () => {
     expect(reads).toBe(0);
   });
 
-  test('NonNegativeSafeInteger accepts what valibot number, safeInteger and minValue(0) accept', () => {
+  test('NonNegativeSafeInteger accepts a non-negative safe integer and nothing else', () => {
     for (const value of [0, 1, Number.MAX_SAFE_INTEGER]) {
       expect(accepts(NonNegativeSafeInteger, value)).toBe(true);
     }

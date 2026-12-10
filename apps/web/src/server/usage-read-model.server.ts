@@ -1,8 +1,10 @@
 import type { FocusedSupportResult } from '@ai-usage/report-core/focused-report-query';
 import type { UsageMergeBundle } from '@ai-usage/report-core/merge-bundle';
 import { createProviderStatusDataset, type ProviderStatusDataset } from '@ai-usage/report-core/provider-status';
+import type { ReportActivityRange } from '@ai-usage/report-core/report-activity-range';
 import type { SkillObservationDataset } from '@ai-usage/report-core/skill-observation-summary';
 import { queryCurrentProviderQuotaHeads } from '@ai-usage/report-data/provider-quota-history';
+import { queryCurrentReportActivityRange } from '@ai-usage/report-data/report-activity-range';
 import {
   queryServedRevisionData,
   type ServedRevisionQueryError,
@@ -66,6 +68,11 @@ export interface UsageReadModel {
     input: UsageReadModelQuery,
     options?: UsageReadModelCallOptions,
   ) => Promise<ServedRevisionQueryResult>;
+  /**
+   * The shell's activity range of the current revision. Like `readLatestProviderQuota` it bypasses the
+   * bootstrap: every route draws it, and the support blob would make each of them pay for 30 numbers.
+   */
+  readonly readCurrentActivityRange: (options?: UsageReadModelCallOptions) => Promise<ReportActivityRange>;
   readonly readCurrentBootstrap: (options?: UsageReadModelCallOptions) => Promise<UsageReadModelBootstrap>;
   readonly readCurrentLocalProjectSources: (
     options?: UsageReadModelCallOptions,
@@ -168,6 +175,14 @@ export const createSqliteUsageReadModel = (options: SqliteUsageReadModelOptions)
         request: input.request,
         revision: input.revision,
         ...(input.trace === undefined ? {} : { trace: input.trace }),
+      }),
+      callOptions,
+    ),
+  readCurrentActivityRange: (callOptions) =>
+    runReadEffect(
+      queryCurrentReportActivityRange({
+        dbPath: options.dbPath,
+        ...optionalNow(options.now),
       }),
       callOptions,
     ),

@@ -9,20 +9,29 @@
  *
  * Families: `usageRows` (the stored usage rows), `delegation` (each stored delegation job, evaluation and
  * qualification read through the store's own reads, then each qualification through the engine's re-check),
- * `reviewAttempts` (the stored review attempts read through the store's own read, partition by partition) and
+ * `reviewAttempts` (the stored review attempts read through the store's own read, partition by partition),
  * `collectionFacts` (the Codex work observations, skill observations and session launch edges read through the
- * store's own queries, partition by partition).
+ * store's own queries, partition by partition), `servedRevision` (the current served report revision read
+ * the way the web server does, see `compare-stored-guards-served-revision.ts`), `workFacts` (the pull
+ * request, checkout and Jira issue observations, the Jira checkpoints, the Claude Desktop sessions and their
+ * turn declarations read through the store's own readers, partition by partition) and `workThreads` (the Work
+ * threads, their links and events read through the store's own reads thread by thread, and every page of both
+ * Work tabs, see `compare-stored-guards-work-threads.ts`).
  *
- * Read-only: the reads go through `@ai-usage/usage-store/reader` (`query_only`); the census, the id
- * enumeration and the partition listings open the file `readonly` with `query_only` set. The output holds
+ * Read-only: the reads go through `@ai-usage/usage-store/reader` (`query_only`; the Jira checkpoint read is
+ * exported from `@ai-usage/usage-store/writer` but opens a reader too); the census, the id enumeration and the
+ * partition listings open the file `readonly` with `query_only` set. The output holds
  * counts and sha256 digests only: no row content, no row key or id, no title, no path. It uses only exports that
  * existed before phase E, so the files run unchanged on the base commit.
  */
 import { type CollectionFactsCount, countCollectionFacts } from './compare-stored-guards-collection-facts';
 import { censusDelegation, type DelegationComparison } from './compare-stored-guards-delegation';
 import { countReviewAttempts, type ReviewAttemptsCount } from './compare-stored-guards-review-attempts';
+import { compareServedRevision, type ServedRevisionComparison } from './compare-stored-guards-served-revision';
 import { describeFailure, nonEmptyString } from './compare-stored-guards-shared';
 import { censusUsageRows, countReportRows, type UsageRowsComparison } from './compare-stored-guards-usage-rows';
+import { countWorkFacts, type WorkFactsCount } from './compare-stored-guards-work-facts';
+import { countWorkThreads, type WorkThreadsCount } from './compare-stored-guards-work-threads';
 
 export { countSkillObservations } from './compare-stored-guards-collection-facts';
 export { writeParsedJson } from './compare-stored-guards-usage-rows';
@@ -31,10 +40,24 @@ export interface StoredGuardComparison {
   readonly collectionFacts: CollectionFactsCount;
   readonly delegation: DelegationComparison;
   readonly reviewAttempts: ReviewAttemptsCount;
+  readonly servedRevision: ServedRevisionComparison;
   readonly usageRows: UsageRowsComparison;
+  readonly workFacts: WorkFactsCount;
+  readonly workThreads: WorkThreadsCount;
 }
 
-export const compareStoredGuards = async (dbPath: string): Promise<StoredGuardComparison> => {
+/** The page size of the paged served reads: the largest a Session query accepts. */
+const SERVED_PAGE_SIZE = 200;
+
+export interface StoredGuardOptions {
+  /** A smaller page size, so a test store of a few rows still spans several pages. */
+  readonly servedPageSize?: number;
+}
+
+export const compareStoredGuards = async (
+  dbPath: string,
+  { servedPageSize = SERVED_PAGE_SIZE }: StoredGuardOptions = {},
+): Promise<StoredGuardComparison> => {
   const usageRows = {
     census: censusUsageRows(dbPath),
     reportRows: await countReportRows(dbPath),
@@ -44,7 +67,10 @@ export const compareStoredGuards = async (dbPath: string): Promise<StoredGuardCo
     collectionFacts: await countCollectionFacts(dbPath),
     delegation: await censusDelegation(dbPath),
     reviewAttempts: await countReviewAttempts(dbPath),
+    servedRevision: await compareServedRevision(dbPath, servedPageSize),
     usageRows,
+    workFacts: await countWorkFacts(dbPath),
+    workThreads: await countWorkThreads(dbPath),
   };
 };
 

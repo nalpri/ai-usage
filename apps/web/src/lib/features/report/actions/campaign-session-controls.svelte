@@ -2,7 +2,7 @@
   import { css } from '@ai-usage/design-system/css';
 
   const drawerCompare = css({ color: 'muted', fontSize: '12px' });
-  const drawerTitle = css({ fontSize: '15px', fontWeight: 650, lineHeight: '1.35', overflowWrap: 'anywhere' });
+  const drawerTitle = css({ fontSize: '15px', fontWeight: 600, lineHeight: '1.35', overflowWrap: 'anywhere' });
   const drawerActions = css({ display: 'flex', flexWrap: 'wrap', gap: '8px' });
   const ghostButton = css({
     display: 'block',

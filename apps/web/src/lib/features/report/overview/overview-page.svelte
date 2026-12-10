@@ -10,7 +10,7 @@
     overviewGrid,
     sectionDivider,
     twoColumns,
-  } from '@ai-usage/design-system/report';
+  } from '@ai-usage/design-system/svelte';
 
   const investigation = css({
     display: 'grid',

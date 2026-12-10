@@ -4639,6 +4639,31 @@ describe('held source turn supersession', () => {
     });
   });
 
+  let current: import('bun:sqlite').Database | null = null;
+  /** Refuses the commit of the store operation under way: its transaction fails after every statement ran. */
+  let refuseCommit = false;
+  const route = <A>(_dbPath: string, use: (db: SqliteDatabase) => Effect.Effect<A, UsageStoreError>) => {
+    if (current === null) {
+      throw new Error('no sequence store is open');
+    }
+    const tracked = createTrackedSqliteDatabase(current as unknown as RawSqliteDatabase);
+    const db: SqliteDatabase = {
+      clearStatements: () => tracked.clearStatements(),
+      close: (throwOnError) => tracked.close(throwOnError),
+      exec: (sql) => {
+        if (refuseCommit && sql === 'COMMIT') {
+          throw new Error('the commit was refused');
+        }
+        return tracked.exec(sql);
+      },
+      get inTransaction() {
+        return tracked.inTransaction;
+      },
+      query: (sql) => tracked.query(sql),
+    };
+    return use(db).pipe(Effect.ensuring(Effect.sync(() => tracked.clearStatements())));
+  };
+
   /**
    * One import may hold several rows for one key. What it does to that key's source turn record is what
    * importing the same rows one at a time, in the same order, does: every sequence of one to three rewrites of
@@ -4668,17 +4693,54 @@ describe('held source turn supersession', () => {
     extend([]);
 
     /** C's row and record, `recorded_at` left out. */
-    const composerState = (dbPath: string) =>
-      withRaw(dbPath, (db) => ({
-        record: db
-          .query(
-            'SELECT row_key, turn_key_version, row_content_hash, turn_count, turn_keys, coverage_only FROM usage_row_source_turns WHERE row_key = ?',
-          )
-          .get(keyOf(session([t1, t2]))),
-        row: db
-          .query('SELECT row_key, content_hash, status, superseded_by, row_json FROM usage_rows WHERE row_key = ?')
-          .get(keyOf(session([t1, t2]))),
-      }));
+    const composerState = (db: import('bun:sqlite').Database) => ({
+      record: db
+        .query(
+          'SELECT row_key, turn_key_version, row_content_hash, turn_count, turn_keys, coverage_only FROM usage_row_source_turns WHERE row_key = ?',
+        )
+        .get(keyOf(session([t1, t2]))),
+      row: db
+        .query('SELECT row_key, content_hash, status, superseded_by, row_json FROM usage_rows WHERE row_key = ?')
+        .get(keyOf(session([t1, t2]))),
+    });
+
+    // Every case runs on in-memory copies of a store built once: what the table pins is the rows and records
+    // the store holds after the import, and a store file per case only added migrations and a disk sync at
+    // every connection close, which is where the cases stalled.
+    const REWRITES_DB_PATH = '/fixture/held-source-turn-rewrites.sqlite';
+    /**
+     * The shared route, then the check that the operation committed: a copy is never closed between
+     * operations, so an operation left inside its transaction would otherwise be read on its own connection,
+     * where a file store's close would have rolled it back.
+     */
+    const committedRoute = <A>(dbPath: string, use: (db: SqliteDatabase) => Effect.Effect<A, UsageStoreError>) =>
+      route(dbPath, use).pipe(
+        Effect.tap(() =>
+          Effect.sync(() => {
+            if (current?.inTransaction !== false) {
+              throw new Error('a store operation ended inside its transaction');
+            }
+          }),
+        ),
+      );
+    /** Runs `use` on a copy of `image` that the store's reader and writer of `REWRITES_DB_PATH` reach. */
+    const onCopy = async <Value>(image: Uint8Array, use: (db: import('bun:sqlite').Database) => Promise<Value>) => {
+      const { Database } = await import('bun:sqlite');
+      const copy = Database.deserialize(image);
+      copy.exec('PRAGMA foreign_keys = ON');
+      current = copy;
+      const dispose = setUsageStoreConnectionsForTesting(REWRITES_DB_PATH, {
+        withUsageStoreReader: committedRoute,
+        withUsageStoreWriter: committedRoute,
+      });
+      try {
+        return await use(copy);
+      } finally {
+        dispose();
+        current = null;
+        copy.close();
+      }
+    };
 
     const measuredTurn = sourceTurn(0, 77, 'gpt-5', { label: 'database measure' });
     const storeDecidingExportRecord = (dbPath: string) =>
@@ -4720,6 +4782,48 @@ describe('held source turn supersession', () => {
     type StartName = keyof typeof starts;
     const startNames = Object.keys(starts) as StartName[];
 
+    /** Each start's store image: one real store migrated once, then each start prepared on a copy of it. */
+    const buildStartImages = async () => {
+      const home = mkdtempSync(path.join(tmpdir(), 'ai-usage-store-held-turn-rewrites-'));
+      const { Database } = await import('bun:sqlite');
+      try {
+        const realPath = usageStorePath(home);
+        await Effect.runPromise(initializeUsageStore({ dbPath: realPath }));
+        // A WAL image cannot be written in memory: the disposable copy goes back to a rollback journal first.
+        const initial = new Database(realPath);
+        let migrated: Uint8Array;
+        try {
+          initial.exec('PRAGMA journal_mode = DELETE');
+          migrated = initial.serialize();
+        } finally {
+          initial.close();
+        }
+        const images = new Map<StartName, Uint8Array>();
+        for (const startName of startNames) {
+          images.set(
+            startName,
+            await onCopy(migrated, async (db) => {
+              await starts[startName].prepare(REWRITES_DB_PATH);
+              return db.serialize();
+            }),
+          );
+        }
+        return images;
+      } finally {
+        rmSync(home, { force: true, recursive: true });
+      }
+    };
+    // Built by the first case that needs it, not in a hook: the file's `bun:test` import has no `beforeAll`.
+    let startImages: Promise<Map<StartName, Uint8Array>> | undefined;
+    const startImage = async (startName: StartName) => {
+      startImages ??= buildStartImages();
+      const image = (await startImages).get(startName);
+      if (image === undefined) {
+        throw new Error(`no store image for the start ${startName}`);
+      }
+      return image;
+    };
+
     test('every rewrite is a row of C', () => {
       for (const rewrite of Object.values(rewrites)) {
         expect(keyOf(rewrite)).toBe(keyOf(session([t1, t2])));
@@ -4732,23 +4836,23 @@ describe('held source turn supersession', () => {
       ),
     )('from %s, one import of %s equals one import per row', async (startName, _label, sequence) => {
       const start = starts[startName];
+      const image = await startImage(startName);
       const rows = sequence.map((name) => rewrites[name]);
       const startRecords: unknown[] = [];
-      let together: Awaited<ReturnType<typeof composerState>> | undefined;
-      await withStore(async (dbPath) => {
-        await start.prepare(dbPath);
-        startRecords.push((await composerState(dbPath)).record);
+      const dbPath = REWRITES_DB_PATH;
+      let together: ReturnType<typeof composerState> | undefined;
+      await onCopy(image, async (db) => {
+        startRecords.push(composerState(db).record);
         await Effect.runPromise(importLocalRows({ dbPath, importedAt: PASS_AT, machine: machineA, rows }));
-        together = await composerState(dbPath);
+        together = composerState(db);
       });
-      let oneAtATime: Awaited<ReturnType<typeof composerState>> | undefined;
-      await withStore(async (dbPath) => {
-        await start.prepare(dbPath);
-        startRecords.push((await composerState(dbPath)).record);
+      let oneAtATime: ReturnType<typeof composerState> | undefined;
+      await onCopy(image, async (db) => {
+        startRecords.push(composerState(db).record);
         for (const row of rows) {
           await Effect.runPromise(importLocalRows({ dbPath, importedAt: PASS_AT, machine: machineA, rows: [row] }));
         }
-        oneAtATime = await composerState(dbPath);
+        oneAtATime = composerState(db);
       });
 
       for (const record of startRecords) {
@@ -4989,31 +5093,6 @@ describe('held source turn supersession', () => {
           exportSecond: exportRow === 'exportSecond',
         },
       };
-    };
-
-    let current: import('bun:sqlite').Database | null = null;
-    /** Refuses the commit of the store operation under way: its transaction fails after every statement ran. */
-    let refuseCommit = false;
-    const route = <A>(_dbPath: string, use: (db: SqliteDatabase) => Effect.Effect<A, UsageStoreError>) => {
-      if (current === null) {
-        throw new Error('no sequence store is open');
-      }
-      const tracked = createTrackedSqliteDatabase(current as unknown as RawSqliteDatabase);
-      const db: SqliteDatabase = {
-        clearStatements: () => tracked.clearStatements(),
-        close: (throwOnError) => tracked.close(throwOnError),
-        exec: (sql) => {
-          if (refuseCommit && sql === 'COMMIT') {
-            throw new Error('the commit was refused');
-          }
-          return tracked.exec(sql);
-        },
-        get inTransaction() {
-          return tracked.inTransaction;
-        },
-        query: (sql) => tracked.query(sql),
-      };
-      return use(db).pipe(Effect.ensuring(Effect.sync(() => tracked.clearStatements())));
     };
 
     const observe = (db: import('bun:sqlite').Database): Observed => {

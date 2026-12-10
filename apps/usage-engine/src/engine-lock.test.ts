@@ -2055,9 +2055,12 @@ describe('usage engine writer lock', () => {
       const lockArtefactsIn = async (directory: string): Promise<string[]> =>
         (await readdir(directory)).filter((entry) => LOCK_ARTIFACT_PATTERN.test(entry)).sort();
 
-      /** A temporary file's name carries no start time: only a PID with no process proves its owner dead. */
-      const temporaryOwnerIsAlive = (entry: string): boolean =>
-        entry.endsWith('.tmp') && entry.includes(`-${process.pid}-`);
+      /**
+       * A temporary file's name carries no start time: only a PID with no process proves its owner dead.
+       * The expectation comes from the planted owner, not from the name: it must not share the product's parsing.
+       */
+      const temporaryFileRemains = (owner: Owner, entry: string): boolean =>
+        entry.endsWith('.tmp') && owner.pid === process.pid;
 
       test.each(rows)('$name, owner $state', async (row) => {
         const { lockPath, stateDirectory, storeDirectory } = await staleStore();
@@ -2087,7 +2090,9 @@ describe('usage engine writer lock', () => {
         expect((await lstat(lockPath)).nlink).toBe(1);
         await lease.release();
         // A dead owner's files are gone; a temporary file whose PID is alive stays.
-        expect(await lockArtefactsIn(storeDirectory)).toEqual(planted.filter(temporaryOwnerIsAlive));
+        expect(await lockArtefactsIn(storeDirectory)).toEqual(
+          planted.filter((entry) => temporaryFileRemains(owner, entry)),
+        );
       });
 
       test.each([

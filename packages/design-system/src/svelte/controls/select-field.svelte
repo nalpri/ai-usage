@@ -1,18 +1,22 @@
-<script lang="ts">
-  import { fieldError, fieldHint, fieldLabel, fieldTextarea } from './delegation-styles';
+<script generics="Option extends string" lang="ts">
+  import { field, fieldError, fieldHint, fieldLabel } from '../../components/field';
 
   let {
     hint = null,
     id,
     issues = [],
     label,
-    value = $bindable(''),
+    onchange,
+    options,
+    value = $bindable(),
   }: {
     hint?: string | null;
     id: string;
     issues?: readonly string[];
     label: string;
-    value: string;
+    onchange?: (value: Option) => void;
+    options: readonly { readonly label: string; readonly value: Option }[];
+    value: Option;
   } = $props();
 
   const describedBy = $derived(
@@ -22,14 +26,18 @@
 
 <div class={fieldLabel}>
   <label for={id}>{label}</label>
-  <textarea
+  <select
     aria-describedby={describedBy}
     aria-invalid={issues.length > 0 ? 'true' : undefined}
-    class={fieldTextarea}
+    class={field}
     {id}
-    rows="2"
+    onchange={() => onchange?.(value)}
     bind:value
-  ></textarea>
+  >
+    {#each options as option (option.value)}
+      <option value={option.value}>{option.label}</option>
+    {/each}
+  </select>
   {#if hint}
     <p class={fieldHint} id="{id}-hint">{hint}</p>
   {/if}

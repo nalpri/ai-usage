@@ -177,8 +177,8 @@ test('the lanes view stays the default and links to the Pilot view', async ({ pa
   await expect(page.getByRole('heading', { level: 1, name: 'One thread per task.' })).toBeVisible();
   const views = page.getByRole('navigation', { name: 'Work views' });
   await expect(views.getByRole('link', { name: 'Lanes', exact: true })).toHaveAttribute('aria-current', 'page');
-  const lanesHead = page.locator('header.wt-page-head');
-  await expect(lanesHead.locator('.wt-eyebrow')).toHaveText('Work');
+  const lanesHead = page.locator('[data-workspace-header]');
+  await expect(lanesHead.getByText('Work', { exact: true })).toBeVisible();
   await expectInAppHeadLinks(lanesHead);
   await views.getByRole('link', { name: 'Pilot', exact: true }).click();
   await expect(page).toHaveURL(PILOT_VIEW_URL);

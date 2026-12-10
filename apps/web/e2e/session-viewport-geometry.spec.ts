@@ -96,8 +96,8 @@ const viewportCases = [
   },
   {
     height: 844,
-    maximumRowHeight: 188,
-    minimumRowHeight: 188,
+    maximumRowHeight: 228,
+    minimumRowHeight: 228,
     mode: 'mobile',
     rowSelector: 'li[data-index]',
     width: 390,

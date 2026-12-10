@@ -7,6 +7,9 @@ export const table = css({
   minW: '1040px',
   tableLayout: 'fixed',
   fontSize: '13px',
+  // No textAlign here: header alignment is owned by consumer atoms (`left`/`right`). A nested
+  // `& th` rule outranks those single-class atoms, which silently pinned numeric headers left
+  // while their cells aligned right; dropping it let the UA stylesheet centre headers instead.
   '& th': {
     position: 'sticky',
     top: 0,
@@ -14,7 +17,7 @@ export const table = css({
     bg: 'surface',
     textStyle: 'label',
     color: 'muted',
-    textAlign: 'left',
+    verticalAlign: 'bottom',
     py: '10px',
     px: '12px',
     borderBottom: '1px solid token(colors.line)',
@@ -127,9 +130,13 @@ export const tableControls = css({
   gap: '10px',
   alignItems: 'center',
   justifyContent: 'flex-end',
+  // Match the right edge of the table content below: the scroller's scrollbar gutter insets the
+  // table, and the owning composition publishes the measured gutter as --table-scrollbar-gutter.
+  paddingRight: 'var(--table-scrollbar-gutter, 0px)',
   _print: { display: 'none' },
 });
 
+export const left = css({ textAlign: 'left' });
 export const right = css({ textAlign: 'right' });
 export const muted = css({ color: 'muted' });
 export const strongCellStyle = css.raw({ fontWeight: 550, overflowWrap: 'anywhere' });
@@ -198,7 +205,7 @@ export const projectSummaryCost = css({
 
 export const projectSummarySessions = css({
   color: 'muted',
-  fontSize: '11px',
+  fontSize: '12px',
 });
 
 export const projectSummaryMetrics = css({
@@ -215,7 +222,7 @@ export const projectSummaryMetric = css({
   m: 0,
   '& dt': {
     color: 'faint',
-    fontSize: '9px',
+    fontSize: '11px',
     fontWeight: 700,
     letterSpacing: '0.06em',
     textTransform: 'uppercase',
@@ -224,7 +231,7 @@ export const projectSummaryMetric = css({
     textStyle: 'numeric',
     m: 0,
     color: 'muted',
-    fontSize: '11px',
+    fontSize: '12px',
     overflowWrap: 'anywhere',
   },
 });
@@ -247,7 +254,7 @@ export const sessionSummaryMobileSortField = css({
   minW: 0,
   flex: '1 1 auto',
   color: 'faint',
-  fontSize: '9px',
+  fontSize: '11px',
   fontWeight: 700,
   letterSpacing: '0.06em',
   textTransform: 'uppercase',
@@ -285,8 +292,14 @@ export const sessionSummaryViewport = css({
   listStyle: 'none',
 });
 
+// The mobile scroller is virtualized on a fixed row height, so the card must keep exactly the
+// height the virtualizer reserved. These two numbers are the single source of truth: the app's
+// row budgets and scroll anchors import them instead of repeating a pixel count.
+export const sessionSummaryRowHeight = 228;
+export const sessionSummaryCardHeight = 220;
+
 export const sessionSummaryRow = css({
-  h: '188px',
+  h: `${sessionSummaryRowHeight}px`,
   p: '0 0 8px',
 });
 
@@ -294,7 +307,7 @@ export const sessionSummaryCard = css({
   display: 'grid',
   gridTemplateRows: 'auto minmax(0, 1fr) auto',
   gap: '8px',
-  h: '180px',
+  h: `${sessionSummaryCardHeight}px`,
   p: '12px',
   border: '1px solid token(colors.line)',
   borderRadius: 'md',
@@ -320,7 +333,7 @@ export const sessionSummaryHeader = css({
 export const sessionSummaryDate = css({
   color: 'muted',
   fontFamily: 'mono',
-  fontSize: '10px',
+  fontSize: '12px',
 });
 
 export const sessionSummaryOpen = css({
@@ -367,8 +380,11 @@ export const sessionSummaryFooter = css({
 });
 
 export const sessionSummaryFilters = css({
-  display: 'grid',
-  gridTemplateColumns: 'repeat(auto-fit, minmax(78px, 1fr))',
+  // One row of equal-width chips at every viewport: an auto-fit grid wrapped to a second row
+  // below ~340px, which no fixed card height can absorb. Flex keeps the footer's height bounded
+  // by the line clamp instead of the viewport width.
+  display: 'flex',
+  flexWrap: 'nowrap',
   gap: '6px',
   minW: 0,
 });
@@ -376,6 +392,7 @@ export const sessionSummaryFilters = css({
 export const sessionSummaryFilter = css({
   appearance: 'none',
   display: 'block',
+  flex: '1 1 0',
   minW: 0,
   minH: '44px',
   px: '4px',
@@ -385,8 +402,11 @@ export const sessionSummaryFilter = css({
   color: 'muted',
   cursor: 'pointer',
   fontFamily: 'mono',
-  fontSize: '10.5px',
+  fontSize: '12px',
   lineHeight: 1.2,
+  // Four lines is the most the reserved card height can hold at 320px. The clamp is visual only:
+  // the DOM text stays whole, so the accessible name and the title still carry the full value.
+  lineClamp: 4,
   overflowWrap: 'anywhere',
   whiteSpace: 'normal',
   _hover: { borderColor: 'accent', color: 'accent' },
@@ -399,7 +419,7 @@ export const sessionSummaryFilter = css({
 export const sessionSummaryStats = css({
   textStyle: 'numeric',
   color: 'faint',
-  fontSize: '10px',
+  fontSize: '12px',
   whiteSpace: 'nowrap',
 });
 

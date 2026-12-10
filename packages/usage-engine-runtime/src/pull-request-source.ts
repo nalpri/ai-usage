@@ -23,6 +23,8 @@ import {
   queryWorkThreadWaitCandidates,
   recordWorkFactRun,
   seedWorkThreads,
+  type UsageStoreWriteTarget,
+  withUsageStoreUnit,
 } from '@ai-usage/usage-store/writer';
 import { Effect } from 'effect';
 import {
@@ -235,10 +237,14 @@ const pullRequestWaitWarnings = (wait: { truncated: boolean; unproven: number })
 ];
 
 /** New PRs and their head branches change which tasks hold which branches (ADR 0081). */
-const reconcilePullRequestBranches = (input: WorkFactSourceInput, config: AiUsageConfig) =>
+const reconcilePullRequestBranches = (
+  input: WorkFactSourceInput,
+  config: AiUsageConfig,
+  store: UsageStoreWriteTarget,
+) =>
   reconcileWorkBranchesFromHome({
     config,
-    dbPath: input.dbPath,
+    store,
     home: input.storage.home,
     machineId: input.machine.id,
     now: input.now(),
@@ -393,92 +399,99 @@ const runPullRequestSource = (
     const observations = yield* observeSelectedPullRequests(input, context, selected);
     yield* abortIfRequested(context.signal);
     yield* reportProgress(context, { completed: 0, phase: 'importing', total: observations.length });
-    yield* importPullRequestObservations({ dbPath: input.dbPath, observations }).pipe(
-      Effect.mapError((cause) => sourceFailure('github.pull-requests', cause)),
-    );
-    const waitResult =
-      waits.candidates.length === 0
-        ? { satisfied: 0, unchanged: 0, unproven: 0 }
-        : yield* applyWorkThreadWaitObservations({
-            dbPath: input.dbPath,
-            machineId: input.machine.id,
-            now: input.now().toISOString(),
-            candidates: waits.candidates,
-            pullRequests: observations,
-          }).pipe(Effect.mapError((cause) => sourceFailure('github.pull-requests', cause)));
-    const waitWarnings = pullRequestWaitWarnings({ truncated: waits.truncated, unproven: waitResult.unproven });
-    const declarations = [
-      ...new Map(
-        [...desktop.declarations, ...served.declarations].map((declaration) => [
-          JSON.stringify([declaration.pullRequestKey, declaration.sessionKey]),
-          declaration,
-        ]),
-      ).values(),
-    ];
-    // Candidate selection and PR attachment share the seed writer transaction.
-    const pullRequestSeeds = workThreadSeedsFromPullRequests(observations);
-    const seeded = yield* seedWorkThreads({
-      dbPath: input.dbPath,
-      machineId: input.machine.id,
-      now: input.now().toISOString(),
-      seeds: pullRequestSeeds,
-      observedPullRequestKeys: observations
-        .filter((observation) => observation.outcome === 'observed')
-        .map(workThreadPullRequestKey),
-      declarations,
-      declarationsTruncated: desktop.declarationsTruncated || served.truncated,
-    }).pipe(Effect.mapError((cause) => sourceFailure('github.pull-requests', cause)));
-    const attached =
-      declarations.length === 0
-        ? { truncated: false }
-        : yield* attachDeclaredWorkThreadSessions({
-            dbPath: input.dbPath,
-            machineId: input.machine.id,
-            now: input.now().toISOString(),
-            declarations,
-          }).pipe(Effect.mapError((cause) => sourceFailure('github.pull-requests', cause)));
-    const branches = yield* reconcilePullRequestBranches(input, config);
-    const identityWarnings = pullRequestIdentityWarnings(seeded.uncertain);
-    const declarationWarnings = pullRequestDeclarationWarnings(
-      attached.truncated || served.truncated || desktop.declarationsTruncated,
-    );
-    const observed = observations.filter(({ outcome }) => outcome === 'observed').length;
-    const failed =
-      discoveryFailures + observations.filter(({ outcome }) => outcome !== 'observed' && outcome !== 'disabled').length;
-    const truncation = truncated
-      ? `Observed ${String(links.length)} of ${String(unique.size)} candidate pull requests; additional search results may be omitted.`
-      : null;
-    const message = pullRequestRunMessage(
-      truncation,
-      discoveryWarnings,
-      waitWarnings,
-      declarationWarnings,
-      identityWarnings,
-    );
-    yield* recordWorkFactRun({
-      dbPath: input.dbPath,
-      disabled: false,
-      failed,
-      machineId: input.machine.id,
-      message,
-      observed,
-      ranAt: input.now(),
-      outcomeCode: discoveryUnauthenticated ? 'unauthenticated' : null,
-      sourceId: 'github.pull-requests',
-    }).pipe(Effect.mapError((cause) => sourceFailure('github.pull-requests', cause)));
-    return {
-      inputCount: links.length,
-      outputCount: observations.length,
-      warnings: pullRequestRunWarnings({
-        branches,
-        declaration: declarationWarnings,
-        desktop: desktop.warnings,
-        discovery: discoveryWarnings,
-        identity: identityWarnings,
-        truncation,
-        wait: waitWarnings,
+    // Every GitHub read and store read is done: the writes share one store connection, each in its own
+    // transaction, so a failure keeps what the earlier writes committed.
+    return yield* withUsageStoreUnit(input.dbPath, (store) =>
+      Effect.gen(function* () {
+        yield* importPullRequestObservations({ store, observations }).pipe(
+          Effect.mapError((cause) => sourceFailure('github.pull-requests', cause)),
+        );
+        const waitResult =
+          waits.candidates.length === 0
+            ? { satisfied: 0, unchanged: 0, unproven: 0 }
+            : yield* applyWorkThreadWaitObservations({
+                store,
+                machineId: input.machine.id,
+                now: input.now().toISOString(),
+                candidates: waits.candidates,
+                pullRequests: observations,
+              }).pipe(Effect.mapError((cause) => sourceFailure('github.pull-requests', cause)));
+        const waitWarnings = pullRequestWaitWarnings({ truncated: waits.truncated, unproven: waitResult.unproven });
+        const declarations = [
+          ...new Map(
+            [...desktop.declarations, ...served.declarations].map((declaration) => [
+              JSON.stringify([declaration.pullRequestKey, declaration.sessionKey]),
+              declaration,
+            ]),
+          ).values(),
+        ];
+        // Candidate selection and PR attachment share the seed writer transaction.
+        const pullRequestSeeds = workThreadSeedsFromPullRequests(observations);
+        const seeded = yield* seedWorkThreads({
+          store,
+          machineId: input.machine.id,
+          now: input.now().toISOString(),
+          seeds: pullRequestSeeds,
+          observedPullRequestKeys: observations
+            .filter((observation) => observation.outcome === 'observed')
+            .map(workThreadPullRequestKey),
+          declarations,
+          declarationsTruncated: desktop.declarationsTruncated || served.truncated,
+        }).pipe(Effect.mapError((cause) => sourceFailure('github.pull-requests', cause)));
+        const attached =
+          declarations.length === 0
+            ? { truncated: false }
+            : yield* attachDeclaredWorkThreadSessions({
+                store,
+                machineId: input.machine.id,
+                now: input.now().toISOString(),
+                declarations,
+              }).pipe(Effect.mapError((cause) => sourceFailure('github.pull-requests', cause)));
+        const branches = yield* reconcilePullRequestBranches(input, config, store);
+        const identityWarnings = pullRequestIdentityWarnings(seeded.uncertain);
+        const declarationWarnings = pullRequestDeclarationWarnings(
+          attached.truncated || served.truncated || desktop.declarationsTruncated,
+        );
+        const observed = observations.filter(({ outcome }) => outcome === 'observed').length;
+        const failed =
+          discoveryFailures +
+          observations.filter(({ outcome }) => outcome !== 'observed' && outcome !== 'disabled').length;
+        const truncation = truncated
+          ? `Observed ${String(links.length)} of ${String(unique.size)} candidate pull requests; additional search results may be omitted.`
+          : null;
+        const message = pullRequestRunMessage(
+          truncation,
+          discoveryWarnings,
+          waitWarnings,
+          declarationWarnings,
+          identityWarnings,
+        );
+        yield* recordWorkFactRun({
+          store,
+          disabled: false,
+          failed,
+          machineId: input.machine.id,
+          message,
+          observed,
+          ranAt: input.now(),
+          outcomeCode: discoveryUnauthenticated ? 'unauthenticated' : null,
+          sourceId: 'github.pull-requests',
+        }).pipe(Effect.mapError((cause) => sourceFailure('github.pull-requests', cause)));
+        return {
+          inputCount: links.length,
+          outputCount: observations.length,
+          warnings: pullRequestRunWarnings({
+            branches,
+            declaration: declarationWarnings,
+            desktop: desktop.warnings,
+            discovery: discoveryWarnings,
+            identity: identityWarnings,
+            truncation,
+            wait: waitWarnings,
+          }),
+        };
       }),
-    };
+    ).pipe(Effect.catchTag('UsageStoreError', (cause) => Effect.fail(sourceFailure('github.pull-requests', cause))));
   });
 
 export const createPullRequestSource = (input: WorkFactSourceInput): ScheduledSource =>

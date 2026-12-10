@@ -864,7 +864,12 @@ describe('review attempt store', () => {
           },
         }),
       ),
-    ).toEqual({ applied: true });
+    ).toEqual({
+      applied: true,
+      recorded: true,
+      releaseEvidence: 'outcome-recorded-late',
+      releasedAt: '2026-10-22T10:01:00.000Z',
+    });
     await run(
       releaseReviewAttemptReservation({
         at: '2026-10-22T10:02:00.000Z',
@@ -1479,12 +1484,273 @@ describe('a stored review attempt that decodes but fails its shape check', () =>
           await run(
             releaseReviewAttemptReservation({ at: RELEASED, attemptId: 'attempt-1', dbPath, evidence: DECLARED }),
           ),
-        ).toEqual({ applied: cell.applied });
+        ).toEqual(
+          cell.applied
+            ? {
+                applied: true,
+                // Recorded unless a complete pair stood; the answer is the pair the row holds after the write.
+                recorded: cell.planted.releasedAt === null || cell.planted.releaseEvidence === null,
+                releaseEvidence: cell.after.releaseEvidence,
+                releasedAt: cell.after.releasedAt,
+              }
+            : { applied: false },
+        );
         const { read, ...stored } = cell.after;
         expect(readStored(dbPath)).toEqual({ ...stored, state: cell.state });
         await expectRead(read, { releaseEvidence: stored.releaseEvidence, releasedAt: stored.releasedAt });
       });
     }
+  });
+});
+
+describe('a review store answer names what the store holds', () => {
+  const SESSION = '3a7b1c2d-4e5f-4a6b-8c7d-9e0f1a2b3c4d';
+  const UNREADABLE_SCOPE = 'scope_json = \'{"x":1}\'';
+
+  const rawWrite = (dbPath: string, sql: string, ...values: string[]): void => {
+    const raw = new Database(dbPath);
+    try {
+      raw.query(sql).run(...values);
+    } finally {
+      raw.close();
+    }
+  };
+  const storedIds = (dbPath: string): string[] => {
+    const raw = new Database(dbPath, { readonly: true });
+    try {
+      return (
+        raw.query('SELECT attempt_id FROM review_attempts ORDER BY attempt_id').all() as { attempt_id: string }[]
+      ).map((row) => row.attempt_id);
+    } finally {
+      raw.close();
+    }
+  };
+
+  describe('requestReviewAttempt', () => {
+    test('an insert whose row cannot be read back fails with the contract error as its cause and leaves no row', async () => {
+      const dbPath = await createStore();
+      // The row is spoiled inside the insert's own transaction, so the readback refuses it.
+      rawWrite(
+        dbPath,
+        `CREATE TRIGGER spoil_inserted_attempt AFTER INSERT ON review_attempts BEGIN
+           UPDATE review_attempts SET ${UNREADABLE_SCOPE} WHERE attempt_id = NEW.attempt_id;
+         END`,
+      );
+      const failure = await Effect.runPromise(
+        Effect.flip(requestReviewAttempt({ attempt: newAttempt({ attemptId: 'attempt-spoiled' }), dbPath })),
+      );
+      expect(failure.reason).toBe('storage-failure');
+      expect(failure.message).toContain(
+        'Review attempt attempt-spoiled does not satisfy its own contract after insert',
+      );
+      expect(failure.message).not.toContain('no transaction is active');
+      expect(storedIds(dbPath)).toEqual([]);
+    });
+
+    test('a store failure after which SQLite already rolled back fails with that failure as its cause', async () => {
+      // This pins the cause only. A launch writes a single statement in its transaction, so this seam cannot show an
+      // earlier write undone: the helper's own test in sqlite-database.test.ts does.
+      const dbPath = await createStore();
+      rawWrite(
+        dbPath,
+        `CREATE TRIGGER refuse_attempt BEFORE INSERT ON review_attempts BEGIN
+           SELECT RAISE(ROLLBACK, 'the store refused the attempt row');
+         END`,
+      );
+      const failure = await Effect.runPromise(
+        Effect.flip(requestReviewAttempt({ attempt: newAttempt({ attemptId: 'attempt-refused' }), dbPath })),
+      );
+      expect(failure.reason).toBe('storage-failure');
+      expect(failure.message).toContain('the store refused the attempt row');
+      expect(failure.message).not.toContain('no transaction is active');
+    });
+
+    test('a launch whose identity matches a reserving row the store cannot read is refused naming that row, and inserts nothing', async () => {
+      const dbPath = await createStore();
+      await run(
+        requestReviewAttempt({ attempt: newAttempt({ attemptId: 'attempt-held', launchSessionId: SESSION }), dbPath }),
+      );
+      rawWrite(dbPath, `UPDATE review_attempts SET ${UNREADABLE_SCOPE} WHERE attempt_id = 'attempt-held'`);
+
+      const answer = await run(requestReviewAttempt({ attempt: newAttempt({ attemptId: 'attempt-second' }), dbPath }));
+      expect(answer).toMatchObject({
+        holder: { family: 'review-attempt', id: 'attempt-held', state: 'requested' },
+        kind: 'target-reserved',
+        message: expect.stringContaining('review attempt attempt-held (requested) already reserves this review'),
+      });
+      expect(storedIds(dbPath)).toEqual(['attempt-held']);
+    });
+
+    test('a launch whose identity matches a reserving row whose JSON does not decode is refused naming that row', async () => {
+      const dbPath = await createStore();
+      await run(
+        requestReviewAttempt({ attempt: newAttempt({ attemptId: 'attempt-held', launchSessionId: SESSION }), dbPath }),
+      );
+      rawWrite(dbPath, "UPDATE review_attempts SET scope_json = 'not json' WHERE attempt_id = 'attempt-held'");
+
+      const answer = await run(requestReviewAttempt({ attempt: newAttempt({ attemptId: 'attempt-second' }), dbPath }));
+      expect(answer).toMatchObject({
+        holder: { family: 'review-attempt', id: 'attempt-held', state: 'requested' },
+        kind: 'target-reserved',
+        message: expect.stringContaining('review attempt attempt-held (requested)'),
+      });
+      expect(storedIds(dbPath)).toEqual(['attempt-held']);
+    });
+
+    test('the same identity at another revision is refused with the identity named, not the revision', async () => {
+      const dbPath = await createStore();
+      await run(requestReviewAttempt({ attempt: newAttempt({ attemptId: 'attempt-held' }), dbPath }));
+      rawWrite(dbPath, `UPDATE review_attempts SET ${UNREADABLE_SCOPE} WHERE attempt_id = 'attempt-held'`);
+
+      const answer = await run(
+        requestReviewAttempt({
+          attempt: newAttempt({ attemptId: 'attempt-second', reservation: reservationOf('c') }),
+          dbPath,
+        }),
+      );
+      expect(answer).toMatchObject({ holder: { id: 'attempt-held' }, kind: 'target-reserved' });
+      expect(answer.kind === 'target-reserved' ? answer.message : '').toContain(
+        'review attempt attempt-held (requested) already holds this review identity',
+      );
+      expect(answer.kind === 'target-reserved' ? answer.message : '').not.toContain('frozen revision)');
+      expect(storedIds(dbPath)).toEqual(['attempt-held']);
+    });
+
+    test('a same-identity row that is no holder of the machine fails as corrupt, naming the row', async () => {
+      const dbPath = await createStore();
+      await run(
+        requestReviewAttempt({
+          attempt: newAttempt({ attemptId: 'attempt-elsewhere', machineId: 'machine-other' }),
+          dbPath,
+        }),
+      );
+      rawWrite(dbPath, `UPDATE review_attempts SET ${UNREADABLE_SCOPE} WHERE attempt_id = 'attempt-elsewhere'`);
+
+      const failure = await Effect.runPromise(
+        Effect.flip(requestReviewAttempt({ attempt: newAttempt({ attemptId: 'attempt-second' }), dbPath })),
+      );
+      expect(failure.reason).toBe('corrupt');
+      expect(failure.message).toContain('attempt-elsewhere');
+      expect(failure.message).not.toContain('no transaction is active');
+      expect(storedIds(dbPath)).toEqual(['attempt-elsewhere']);
+    });
+  });
+
+  /** A lost, unreleased attempt at `NOW`: the row that holds the target's reservation. */
+  const plantHeldAttempt = async (dbPath: string, attemptId = 'attempt-held'): Promise<void> => {
+    await run(requestReviewAttempt({ attempt: newAttempt({ attemptId, launchSessionId: SESSION }), dbPath }));
+    await run(transitionReviewAttempt({ at: LATER, attemptId, dbPath, patch: { state: 'running' } }));
+    await run(markReviewAttemptsLost({ at: LATER, dbPath, machineId: MACHINE, reason: () => 'engine restarted' }));
+  };
+
+  describe('queryReviewAttempts', () => {
+    /** `count` refusals on the held row's target, each newer than the held row, newest last. */
+    const plantRefusals = async (dbPath: string, count: number): Promise<string[]> => {
+      const ids: string[] = [];
+      for (let index = 0; index < count; index++) {
+        const attemptId = `refused-${String(index).padStart(2, '0')}`;
+        await run(
+          requestReviewAttempt({
+            attempt: newRefusal({
+              attemptId,
+              failureReason: 'target-reserved: held',
+              requestedAt: `2026-10-22T10:01:${String(index).padStart(2, '0')}.000Z`,
+            }),
+            dbPath,
+          }),
+        );
+        ids.push(attemptId);
+      }
+      return ids;
+    };
+    const ofTarget = { harness: target.harness, sourceSessionId: target.sourceSessionId };
+
+    test('a held attempt stays listed however many newer refusals follow it, within the limit', async () => {
+      const dbPath = await createStore();
+      await plantHeldAttempt(dbPath);
+      const refusals = await plantRefusals(dbPath, 25);
+
+      const listed = await run(queryReviewAttempts({ dbPath, limit: 20, target: ofTarget }));
+      // The 19 newest refusals, newest first, then the held row in its place in the order.
+      expect(listed.attempts.map((attempt) => attempt.attemptId)).toEqual([
+        ...refusals.toReversed().slice(0, 19),
+        'attempt-held',
+      ]);
+      expect(listed).toMatchObject({ skipped: 0, truncated: true, unreadable: [] });
+    });
+
+    test('a held attempt the store cannot read stays listed among the unreadable rows, within the limit', async () => {
+      const dbPath = await createStore();
+      await plantHeldAttempt(dbPath);
+      rawWrite(dbPath, `UPDATE review_attempts SET ${UNREADABLE_SCOPE} WHERE attempt_id = 'attempt-held'`);
+      const refusals = await plantRefusals(dbPath, 25);
+
+      const listed = await run(queryReviewAttempts({ dbPath, limit: 20, target: ofTarget }));
+      expect(listed.attempts.map((attempt) => attempt.attemptId)).toEqual(refusals.toReversed().slice(0, 19));
+      expect(listed.unreadable.map((row) => row.attemptId)).toEqual(['attempt-held']);
+      expect(listed).toMatchObject({ skipped: 1, truncated: true });
+    });
+
+    test('without a reserving row the list is the newest page, as before', async () => {
+      const dbPath = await createStore();
+      const refusals = await plantRefusals(dbPath, 25);
+
+      const listed = await run(queryReviewAttempts({ dbPath, limit: 20, target: ofTarget }));
+      expect(listed.attempts.map((attempt) => attempt.attemptId)).toEqual(refusals.toReversed().slice(0, 20));
+      expect(listed).toMatchObject({ skipped: 0, truncated: true, unreadable: [] });
+    });
+  });
+
+  describe('releaseReviewAttemptReservation', () => {
+    const SETTLED_AT = '2026-10-22T10:01:00.000Z';
+    const DECLARED_AT = '2026-10-22T10:02:00.000Z';
+
+    test('the answer is the pair the row holds: an earlier complete pair stands and is answered as not recorded by this write', async () => {
+      const dbPath = await createStore();
+      await plantHeldAttempt(dbPath);
+
+      expect(
+        await run(
+          releaseReviewAttemptReservation({
+            at: SETTLED_AT,
+            attemptId: 'attempt-held',
+            dbPath,
+            evidence: 'process-absent',
+          }),
+        ),
+      ).toEqual({ applied: true, recorded: true, releaseEvidence: 'process-absent', releasedAt: SETTLED_AT });
+      expect(
+        await run(
+          releaseReviewAttemptReservation({
+            at: DECLARED_AT,
+            attemptId: 'attempt-held',
+            dbPath,
+            evidence: 'operator-declared-ended',
+          }),
+        ),
+      ).toEqual({ applied: true, recorded: false, releaseEvidence: 'process-absent', releasedAt: SETTLED_AT });
+    });
+
+    test('a stored instant without evidence is completed by this write and answered with the stored instant', async () => {
+      const dbPath = await createStore();
+      await plantHeldAttempt(dbPath);
+      rawWrite(
+        dbPath,
+        `UPDATE review_attempts SET released_at = ?, release_evidence = NULL WHERE attempt_id = 'attempt-held'`,
+        SETTLED_AT,
+      );
+
+      expect(
+        await run(
+          releaseReviewAttemptReservation({
+            at: DECLARED_AT,
+            attemptId: 'attempt-held',
+            dbPath,
+            evidence: 'operator-declared-ended',
+          }),
+        ),
+      ).toEqual({ applied: true, recorded: true, releaseEvidence: 'operator-declared-ended', releasedAt: SETTLED_AT });
+    });
   });
 });
 

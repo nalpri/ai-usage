@@ -22,6 +22,7 @@ import {
   printServerErrorLikeSvelteKit,
 } from './procedure-observation.server';
 import type { WebRpcRouterDependencies } from './router';
+import { WorkEngineCommandError } from './work-attempts';
 
 const PRIVATE_PATH = '/private/db.sqlite';
 const CREDENTIAL = 'Bearer private-token';
@@ -236,6 +237,18 @@ describe('web.rpc procedure events', () => {
       name: 'delegation settings',
       procedure: '/delegation/settings',
     },
+    {
+      body: '{"json":{"defined":true,"code":"Unavailable","status":500,"message":"Review routing context could not be read safely.","data":{"reason":"work-routing-context-unavailable"}}}',
+      call: (client) => client.workRouting.context({}),
+      dependencies: {
+        workRouting: services({
+          isDemo: () => Promise.resolve(false),
+          readContext: () => Promise.reject(storeRejection()),
+        }),
+      },
+      name: 'work-routing context',
+      procedure: '/workRouting/context',
+    },
   ];
 
   for (const read of storeRejectedReads) {
@@ -262,6 +275,52 @@ describe('web.rpc procedure events', () => {
       });
     });
   }
+
+  test('an engine command that cannot run answers EngineUnavailable and carries its projected cause', async () => {
+    const routerDependencies = dependencies({
+      workAttempts: services({
+        start: () =>
+          Promise.reject(
+            new WorkEngineCommandError(
+              'EngineUnavailable',
+              'The engine could not start the review; it may be stopped or busy.',
+              { cause: storeRejection() },
+            ),
+          ),
+      }),
+    });
+    await withProcessEvents(async (events) => {
+      const observed = httpClient(routerDependencies);
+      await settle(() =>
+        observed.client.workAttempts.start({
+          action: 'read-only-review',
+          candidateId: 'declared:["m","claude-code","a"]',
+          target: { harness: 'claude', sourceSessionId: 's' },
+        }),
+      );
+
+      expect(observed.responses).toEqual([
+        {
+          body: '{"json":{"defined":true,"code":"EngineUnavailable","status":500,"message":"The engine could not start the review; it may be stopped or busy.","data":{}}}',
+          status: 500,
+        },
+      ]);
+      expect(events()).toHaveLength(1);
+      expect(events()[0]).toMatchObject({
+        annotations: {
+          caller: 'http',
+          procedure: '/workAttempts/start',
+          rpcErrorCode: 'EngineUnavailable',
+          status: 500,
+          transport: 'mutation',
+        },
+        boundary: 'web.rpc',
+        error: { code: 'EngineUnavailable', tag: 'WorkEngineCommandError' },
+        outcome: 'degraded',
+      });
+      expect(leakedPrivateText(events())).toEqual([]);
+    });
+  });
 
   test('a declared error thrown without a cause names its code and public reason', async () => {
     const routerDependencies = dependencies({ workRouting: services({ isDemo: () => Promise.resolve(true) }) });

@@ -1,6 +1,17 @@
 <script lang="ts">
   import { css, cx } from '@ai-usage/design-system/css';
-  import { meta, page, panel, panelStyle, shell } from '@ai-usage/design-system/svelte';
+  import {
+    actionRow,
+    banner,
+    bannerError,
+    ghostButton,
+    meta,
+    page,
+    panel,
+    panelStyle,
+    shell,
+    statusPill,
+  } from '@ai-usage/design-system/svelte';
   import type { CollectionSourceGroup, SourceControlCommand } from '@ai-usage/report-core/source-control';
   import { onDestroy } from 'svelte';
   import { fmtDate, fmtNum } from '../../foundation/presentation/format';
@@ -27,7 +38,6 @@
   } from './publication-status';
   import SourceActions from './source-actions.svelte';
   import SourceCard from './source-card.svelte';
-  import { actionRow, banner, bannerError, ghostButton, statusPill } from './styles';
 
   const sourceControl = useSourceControl();
   const controlState = $derived(sourceControl.state());
@@ -79,8 +89,17 @@
     gridTemplateColumns: 'minmax(0, 1fr)',
     gap: 0,
   });
-  const sourceCard = css.raw({ display: 'grid', gap: '14px', minW: 0, p: { base: '18px', md: '22px 24px' } });
-  const publicationCard = css.raw({ borderLeft: '2px solid token(colors.accent)', bg: 'accentTint' });
+  const sourceCardStyle = css.raw({ display: 'grid', gap: '14px', minW: 0, p: { base: '18px', md: '22px 24px' } });
+  const sourceCard = css(sourceCardStyle);
+  // A publication that needs attention keeps its accent tint in every scheme: merged at the style
+  // level, its fill replaces the panel's frosted glass (and its reduced-transparency, forced-colour
+  // and print fallbacks) instead of competing with it as a second class.
+  const accentFill = { backgroundColor: 'accentTint', backgroundImage: 'none', backdropFilter: 'none' } as const;
+  const publicationCard = css(panelStyle, sourceCardStyle, {
+    borderLeft: '2px solid token(colors.accent)',
+    bg: 'accentTint',
+    _darkScheme: { ...accentFill, _reducedTransparency: accentFill, _highContrast: accentFill, _print: accentFill },
+  });
   const publicationCompact = css({
     display: 'flex',
     flexWrap: 'wrap',
@@ -110,10 +129,10 @@
     pt: '14px',
   });
   const axis = css({ display: 'grid', gap: '3px', minW: 0 });
-  const axisLabel = css({ color: 'muted', fontSize: '10px', fontWeight: 700, textTransform: 'uppercase' });
+  const axisLabel = css({ color: 'muted', fontSize: '11px', fontWeight: 700, textTransform: 'uppercase' });
   const axisValue = css({ fontSize: '12px', overflowWrap: 'anywhere' });
   const revisionValue = css({ display: 'flex', alignItems: 'center', gap: '6px', minW: 0 });
-  const revisionCode = css({ overflow: 'hidden', fontFamily: 'mono', fontSize: '11px', textOverflow: 'ellipsis' });
+  const revisionCode = css({ overflow: 'hidden', fontFamily: 'mono', fontSize: '12px', textOverflow: 'ellipsis' });
   const healthySummary = css({
     overflow: 'hidden',
     borderTop: '1px solid token(colors.line)',
@@ -139,10 +158,10 @@
     '& + &': { borderTop: '1px solid token(colors.line)' },
   });
   const healthyName = css({ display: 'grid', gap: '3px', minW: 0 });
-  const statusMeta = css({ color: 'muted', fontSize: '11px', lineHeight: 1.5 });
+  const statusMeta = css({ color: 'muted', fontSize: '12px', lineHeight: 1.5 });
   const sourceName = css({ fontSize: '14px', fontWeight: 700, overflowWrap: 'anywhere' });
-  const sourceId = css({ color: 'muted', fontFamily: 'mono', fontSize: '11px', overflowWrap: 'anywhere' });
-  const detailsSummary = css({ color: 'muted', fontSize: '12px', fontWeight: 650, cursor: 'pointer' });
+  const sourceId = css({ color: 'muted', fontFamily: 'mono', fontSize: '12px', overflowWrap: 'anywhere' });
+  const detailsSummary = css({ color: 'muted', fontSize: '12px', fontWeight: 600, cursor: 'pointer' });
 </script>
 
 <main class={page} data-hydrated={controlState.connection === 'stopped' ? 'false' : 'true'} data-route-shell="sources">
@@ -188,9 +207,7 @@
           <span>Snapshot {fmtDate(snapshot.generatedAt)}</span>
         </section>
         <section
-          class={publicationHealthy(snapshot.publication)
-            ? publicationCompact
-            : css(panelStyle, sourceCard, publicationCard)}
+          class={publicationHealthy(snapshot.publication) ? publicationCompact : publicationCard}
           data-publication-treatment={publicationHealthy(snapshot.publication) ? 'compact' : 'prominent'}
         >
           <h2 class={groupTitle}>Report publishing</h2>
@@ -246,7 +263,7 @@
           </details>
         </section>
         {#if firstRun}
-          <section class={css(panelStyle, sourceCard)} data-first-run-guidance>
+          <section class={cx(panel, sourceCard)} data-first-run-guidance>
             <h2 class={groupTitle}>No local history detected yet</h2>
             <p class={meta}>
               ai-usage reads the session history that installed coding tools write on this machine. Use one of these
