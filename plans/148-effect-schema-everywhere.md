@@ -2061,3 +2061,167 @@ Not covered, with the reason:
 - A store-only CLI read with an out-of-vocabulary `AI_USAGE_PERF`: not tested here; the CLI's own report
   assembly may read that flag, so the documentation only says store-only reads ignore `LOG_LEVEL` and
   `LOG_FORMAT`.
+
+## Execution note (2026-12-10): packet D2, served-revision JSON
+
+Executed on `plan-148-d2-served-revision-row-decoding`, on top of main
+`0025c356` (C2 merged as #210), as item `r9-148-D2` of the 2026-12-06
+campaign.
+
+- **Sites.** `session-query-sqlite.ts` had one cast decoder used for the page
+  items (campaign display roots), the campaign children and their root, the
+  neighbors (previous and next) and the lookup; `focused-report-query-sqlite.ts`
+  had its own copy (Overview session-selection roots and the advanced Overview
+  rows), a cast for the support provider rows, and `readSupport` (object, not
+  an array, no `rows` key). All now go through one exported
+  `parseServedPresentationRow` in `session-query-sqlite.ts`
+  (`decodeOwned(SessionPresentationRowSchema)`, the stored object returned
+  as it is), except the advanced Overview rows, which take the fast path
+  described below with this decoder as its fallback; and `readSupport` decodes with `decodeOwned(FocusedReportSupportSchema)`
+  (the schema C2 left private, now exported; the stored object is returned,
+  not `parseFocusedReportSupport`'s rebuilt value, so a sound revision reads
+  exactly as before).
+- **Failure policy.** A refused row fails the read with a plain `Error`,
+  "Report revision contains an invalid session presentation row: <reason>"
+  (the house form of these readers; the reason is the one
+  `parseSessionPresentationRow` gives, naming a check or field, never a
+  value); a refused support keeps "Report revision session
+  query database contains invalid support context". No read skips a row.
+  Text that is not JSON already failed every read (SQLite's "malformed JSON"
+  where a JSON function reads the row first, the runtime's JSON syntax error
+  otherwise) and is left as it was.
+- **Tests.** `session-query-sqlite.test.ts`: page, campaign children, campaign
+  root, neighbors and lookup each fail on a stored row that is an object of
+  the wrong shape, an array, a row with a wrongly typed total, or not JSON.
+  `focused-report-query-sqlite.test.ts`: the advanced Overview, the Overview
+  and the support read fail on the same four rows; the advanced Overview,
+  the Overview, the support and the Breakdown fail on a stored support that
+  is an array, an object with `rows`, an object missing `generatedAt`, an
+  object with an unknown key, or not JSON. Every wrong-shape case failed on
+  `0025c356` (the cast accepted it); the pre-existing array and `rows`
+  support cases and the non-JSON cases already passed there.
+  `tools/compare-stored-guards.test.ts` planted an unknown key in a stored
+  row and expected the page to be refused by the result parser
+  (`SessionQueryValidationError`); it now expects the reader's plain `Error`.
+  The tool itself is unchanged.
+  After review: a row missing a presentation field is a fifth row case (the
+  advanced Overview, on the fast path, answers on it: the missing field is
+  one it does not read, and a test shows the answer parser refuses such a
+  row when the answer shows it); the neighbors read is failed through the previous and the next row; the
+  Overview is also failed through its own root read of a plain session (a
+  row detached from its campaign by a direct write, since the writer always
+  sets one). Reverting any of these sites to the cast fails a test.
+- **Measure (step 0).** Local timing on synthetic inputs, indicative only:
+  the median over 20 runs of parsing and decoding a 200-row page of `row_json`
+  stayed far under the 20 ms threshold. The advanced Overview decodes every
+  row of the revision (up to the 50,000-row ceiling); its added cost grows
+  linearly with the row count.
+- **Store-copy comparison.** On a read-only `VACUUM INTO` copy of a real
+  store, `tools/compare-stored-guards.ts` (unchanged; its `servedRevision`
+  family walks every read kind, including the advanced Overview over every
+  row and the support read) gave byte-identical outputs on this branch and
+  on a detached worktree of `0025c356`, so no served read changes verdict.
+  The copy, the outputs and the worktree were deleted.
+- **Left open.** The comparison tool's repeated-cursor guard (C2 review
+  follow-up) is untouched: this item does not edit that module. Per-field
+  SQL reads of `row_json` (`json_extract`) are not decoded: the campaign
+  member values of `session-campaign-summaries-sqlite.ts` (`modelSegments`,
+  `date`, `endDate`, `costQuota` presence) and the Breakdown token flow's
+  `$.partial` count. They feed totals as on the base and are a follow-up
+  (decode them or move them to served columns, with a store-copy comparison).
+
+- **The advanced Overview read takes its rows through a fast path, not the full row decode.**
+  Decoding every `row_json` with `SessionPresentationRowSchema` made the advanced Overview, which
+  reads every row of the served revision on each load (the web always asks for it), cost about
+  3.5 µs more per row on synthetic revisions: +77 ms at 15,000 rows and +258 ms at 50,000 rows
+  (all dates) against main, which casts the rows. That one read now checks each row with
+  `isOverviewPresentationRow` (report-core `session-query.ts`) and decodes in full
+  (`parseServedOverviewPresentationRow`, usage-store `session-query-sqlite.ts`) every row it
+  refuses.
+
+  **Why a refusal is free.** A row the fast path refuses is decoded in full exactly as every other
+  read decodes it, so a refusal costs one full decode of that row and never changes an answer or a
+  failure: the read fails with the reader's `Error` and the full parser's reason. The fast path may
+  therefore refuse anything unusual; it only has to never accept a row whose wrong value would reach
+  an answer silently.
+
+  **Three lists, closed by construction** (`OVERVIEW_FAST_PATH_KEYS`):
+  - `checkedRow` / `checkedSource`: the keys the advanced Overview reads from a stored row. Each is
+    checked with the rule the full check gives it (`SERIALIZED_USAGE_FIELD_RULES`,
+    `SERIALIZED_SOURCE_FIELD_RULES`, `SessionPresentationFieldsSchema`), called by name. That
+    covers the usage counts and costs, `harness`, `model`, `models`, `modelSegments`, `name`,
+    `origin`, the flags (`usageUnavailable` included), the presentation keys `activeTime`,
+    `modelKey`, `projectKey`, `projectLabel`, `providerDisplay`, `rowId`, `searchText`, `sortDate`,
+    and in `source` `harnessKey`, `machineId`, `machineLabel`, `rootSourceSessionId`,
+    `sourceSessionId`.
+  - `uncheckedRow` / `uncheckedSource`: keys the publisher writes that the fast path allows without
+    a rule, with the reason per key in a comment. The dates, `lineDelta` and `sessionLabel` are
+    pinned by the derived-totals check, or reach an answer only through a shown row the answer
+    parser decodes. `modelLabel` and the sort keys are read on shown rows or by table sort columns
+    only. `project`, `projectGroupId`, `projectSourceId`, `rawProject` and `titleSource` are
+    enrichment inputs. `subagent` feeds a sort column only, and `provider` an analytics field the
+    executive groups drop. `originProvenance` is read only without an origin, and a wrong value
+    fails in the answer parser. In `source`: lineage, merge and identity keys, including the
+    source-control context, the costly part of the full check.
+  - `fullDecodeRow`: keys the publisher never writes on a stored row (`campaignKey`, the campaign
+    counts, `priceMeasurement`). A row holding one, or holding any key outside the lists, is decoded
+    in full.
+
+  The fast path judges a row as `JSON.parse` returns it (own enumerable string keys); the readers
+  always parse the stored text first.
+
+  **The accepted limit.** A wrong value in an unchecked key, beside a valid change of a checked key in
+  the same row, lets that change reach the answer although the full decode would refuse the row for
+  the unchecked key. The unchecked key itself changes no number: on a hidden row the answer is
+  exactly that of the checked change alone, and on a shown row it differs only by the copied
+  unchecked value in the shown copies of the root's campaign row (`.view.topSessions[].row`,
+  `.view.records.topCost.row`, `.view.records.longest.row`, `.view.sessionShape.points[].row`,
+  `.view.sessionShape.outliers[].row`), which the answer parser refuses; every other value, the
+  timeline, heatmap and busiest-day dates included, is equal. A store-seam test pins this with two examples
+  (a date without milliseconds beside a changed `activeTime`; a text `subagent` beside a null
+  `durationMs`).
+
+  In one pass that stops at the first failure, the fast path checks the key sets, then the checked
+  rules, then the derived totals (`hasValidSerializedUsageDerivedFields`, always run). It never
+  throws: a value that throws while being checked is a refusal. On synthetic revisions it costs about 0.8 to 1.0 µs per row
+  (full decode 3.2 to 3.8 µs). The read is +32 ms at 15,000 rows and +103 ms at 50,000 rows over
+  main, about 40 % of the full decode's cost.
+
+  **Tests.**
+  - Completeness (report-core `session-query.test.ts`): the three row lists together hold every key
+    of `SESSION_PRESENTATION_ROW_KEYS` exactly once, and the two source lists every key of
+    `SERIALIZED_SOURCE_KEYS`. A key later added to the schema fails until someone classifies it.
+  - Rule drift: each checked key's rule is proven applied, by values the full decode refuses while
+    the derived totals still agree, including a token count at `Number.MAX_SAFE_INTEGER` whose
+    floating-point totals agree (only the rules of the totals that pass 2^53
+    refuse it: `tokenTotal`, and `freshTokens` when the count is one of its terms). `freshTokens`, `model` and
+    `models` are pinned by the derived check. Tests also cover each count past 2^53, the never-throws
+    property and the refusal of foreign keys.
+  - Key constants against schemas: `SESSION_PRESENTATION_ROW_KEYS` equals the usage keys plus the
+    presentation schema's own fields (`SESSION_PRESENTATION_FIELD_KEYS`), `SERIALIZED_USAGE_ROW_KEYS`
+    the stored row schema's fields and the rule table, `SERIALIZED_SOURCE_KEYS` the schema's source
+    fields and the source rule table plus `delegatedSessions`.
+  - Store-seam table (`focused-report-query-sqlite.test.ts`), on one revision published once:
+    three target rows (a plain session, a campaign child with segments and every optional count,
+    and the campaign root stored after its children). Every stored key is deleted, nulled, given
+    the wrong type, made negative or multiplied by ten. Each absent unchecked key is added with a
+    valid value, null and a wrong kind. Further cases add `priceMeasurement`, add `campaignKey`
+    alone and beside a changed total, label or date, add an unknown key, give `usageUnavailable`
+    wrong kinds, and put `{"toString":1}` objects on read fields.
+  - The table first decides each case in memory: a row the fast path refuses gets exactly the full
+    reader's outcome from the Overview reader (row or message, compared), a row the full decode
+    accepts passes the fast path, and the cases that must be refused are refused by both. Only the
+    rows the fast path accepts while the full decode refuses can answer wrongly; they are read
+    through the requests that apply to the row (each timeline dimension, each filter paired with
+    one dimension, the text filter with a fixed string, and a date range: 40 requests), with a sample of one decoded-in-full and two accepted-by-both rows
+    per request proving the store read applies the reader. A read must refuse with the full
+    reader's exact failure, answer as the sound revision, or answer something the answer parser
+    refuses; it never answers differently on a row the full decode refuses.
+    `AI_USAGE_GUARD_TABLE_COUNTS=1` prints the counts: 878 cases (609 decoded in full, 117 accepted
+    by both, 152 accepted by the fast path only, per target 254 / 367 / 257), 2,144 reads, 0
+    violations.
+
+  Every other `row_json` read keeps the full decode. On a read-only copy of a real store, the
+  advanced Overview answers are byte-identical on main and on this branch (all dates and 30 days,
+  every timeline dimension, day, week and month, no filter), the full decode refuses no stored row,
+  and the fast path refuses no stored row, so none pays the fallback.
