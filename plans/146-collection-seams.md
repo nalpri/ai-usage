@@ -2054,3 +2054,44 @@ attempted and both reads warn. Tests in `db-collectors.test.ts` ("an OpenCode da
 absent", the database directory set to mode 000 and restored in a `finally`): two read failures, and with a refused
 cache also `collectionCache.unreadable` (both failed before the change, giving no warning); a missing database and a
 dangling link stay silent with a refused cache.
+
+### 2026-12-10 — The OpenCode existence check withdrawn; order tests pin every neighbour; two lineage cases pinned
+
+OpenCode existence check withdrawn. Supersedes the "OpenCode existence check" paragraph of "Closing the integration
+step 2 reviews". The check is removed and `collectors/opencode.ts` is back to its content at `d82e846a`, for two
+reasons. It regressed a healthy home: the collector probes the candidate paths of every platform
+(`resolvePathCandidates`), and a candidate path through a regular file (a file named `Library`, `AppData` or
+`.local` in the home) fails `lstat` with `ENOTDIR`, which has a system code and is not `ENOENT`, so the check
+answered "present" and a home with a working database gained two read-failure warnings and incomplete skill
+evidence. And it did not reach users: the engine runs the OpenCode source only after detection
+(`detectPathCandidates`, `firstExisting`, `existsSync`), which still takes a path it cannot check for absent. The
+limit stands as before this plan: an OpenCode database that exists but cannot be checked (for example under a
+directory without search permission) counts as absent for detection and for the collector, with no warning. The
+mode-000 tests are gone; a missing database and a dangling link still stay silent with a refused cache
+(`db-collectors.test.ts`, "an OpenCode database that is not there").
+
+Order tests. The previous note's Claude order test compared the cache warning with `metricValidation` and the last
+two entries only. Its "its list ends `collectionCache.unwritable`, `unrecognizedRecordType`" holds once
+`claude.settings` is removed: the collector lists that retention notice last and the engine's per-source cap moves
+it first, and the test removes it before comparing and says so. Both tests now compare the whole list. Claude:
+`unreadableHistoryFile`, `historyFileBudget`, `historyRecordBudget`, `metricValidation`,
+`skillObservationValidation`, `oversizedHistoryLine`, `skillObservationTruncated`, `claude.lineage-partial`,
+`collectionCache.unwritable`, `unrecognizedRecordType`. OpenCode: `metricValidation`, `skillObservationValidation`,
+`skillObservationTruncated` (a skill-part budget of one through `setOpenCodeSkillPartLimitForTesting`),
+`collectionCache.unwritable`, `unrecognizedRecordType`. Every warning `claudePassWarnings` and the OpenCode pass can
+place is produced except, for Claude, the other lineage warnings (`claude.lineage-unresolved`,
+`claude.lineage-conflict`), which come from the same list as `claude.lineage-partial` and sit in the same place,
+and, for OpenCode, the read-failure warnings of a database, which the pass adds while it reads, before all of
+these. Eight mutants each fail one of the two tests: Claude cache before oversized lines, before truncation,
+before lineage, after unrecognized; OpenCode cache before skill validation, before truncation, before
+`metricValidation`, after unrecognized.
+
+Two lineage cases pinned (`claude-history.test.ts`, no code changed). A sub-agent whose own transcript records no
+parent, launched by session `holder` whose result names it, while session `copy` holds the same launch without its
+result: without a sidecar the child's parent is `holder` and `copy` is `claude.lineage-partial`; with a sidecar in
+`copy` naming the child by `toolUseId`, both sessions declare it, the child gets no parent and
+`claude.lineage-conflict` counts it. And children named by sidecars count toward the 512-child bound: a parent whose
+Workflow run lists 512 agent sidecars before a Task launch whose result names agent e leaves e (recording no parent)
+without a parent, with `claude.lineage-partial` (1) and `claude.lineage-unresolved` (512, the agents without a
+transcript); without the sidecars e's parent is that session. Point 2 of "Claude sub-agent sidecars" in
+`docs/local-store-upgrade.md` now says this.
