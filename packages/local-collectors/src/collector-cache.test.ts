@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect, test } from 'bun:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -6,7 +6,13 @@ import { createLocalHistoryStorage } from '@ai-usage/local-machine/local-history
 import { TestMemoryStorage } from '@ai-usage/local-machine/testing/memory-storage';
 import { MAX_USAGE_MODEL_SEGMENTS } from '@ai-usage/report-core/usage-row';
 import { Effect } from 'effect';
-import { databaseFingerprint, fileCollectionCacheStore, reviveCollectorRowsResult } from './collector-cache';
+import {
+  collectionCacheWarning,
+  databaseFingerprint,
+  fileCollectionCacheStore,
+  openCollectionCache,
+  reviveCollectorRowsResult,
+} from './collector-cache';
 import type { CollectorRow } from './rtk-enrichment';
 
 const row = (date: string): CollectorRow => ({
@@ -230,6 +236,109 @@ describe('collection cache file adapter', () => {
     fs.mkdirSync(path.dirname(cachePath), { recursive: true });
     fs.writeFileSync(cachePath, '{"version":', { mode: 0o600 });
     expect(fileCollectionCacheStore.load(home, 'cursor-db-cache.json')).toEqual({ _tag: 'absent' });
+  });
+
+  describe('a cache that cannot be read or saved says so, and a pass never fails on it', () => {
+    const fileName = 'opencode-db-cache.json';
+    const options = { fileName, revive: (reading: unknown) => reading, version: 3 };
+    const homes: string[] = [];
+    const tempHome = (): string => {
+      const home = fs.mkdtempSync(path.join(os.tmpdir(), 'collector-cache-'));
+      homes.push(home);
+      return home;
+    };
+    afterAll(() => {
+      for (const home of homes) {
+        fs.rmSync(home, { force: true, recursive: true });
+      }
+    });
+    const cacheDirectory = (home: string): string => path.join(home, '.config', 'ai-usage');
+    /** One pass: open the cache, keep one fresh reading, persist. */
+    const passPersisting = (home: string, reading: unknown = { rows: [] }) =>
+      Effect.runSync(
+        Effect.gen(function* () {
+          const cache = yield* openCollectionCache({ home }, options);
+          cache.keep('input', '[1,2]', { cacheable: true, reading });
+          return yield* cache.persist;
+        }),
+      );
+    /** One pass that serves the stored reading when it holds one. */
+    const passResolving = (home: string) =>
+      Effect.runSync(
+        Effect.gen(function* () {
+          const cache = yield* openCollectionCache({ home }, options);
+          yield* cache.resolve(
+            'input',
+            Effect.succeed('[1,2]'),
+            Effect.succeed({ cacheable: true, reading: { rows: [] } }),
+          );
+          return yield* cache.persist;
+        }),
+      );
+
+    test('a cache file the private reader refuses is unreadable, and nothing is written through it', () => {
+      const home = tempHome();
+      fs.mkdirSync(cacheDirectory(home), { recursive: true });
+      const target = path.join(home, 'elsewhere.json');
+      fs.symlinkSync(target, path.join(cacheDirectory(home), fileName));
+      expect(passPersisting(home)).toBe('unreadable');
+      expect(fs.existsSync(target)).toBe(false);
+    });
+
+    test('a save that throws is unwritable, returned rather than thrown, and writes nothing', () => {
+      const home = tempHome();
+      const target = path.join(home, 'real-directory');
+      fs.mkdirSync(target);
+      fs.mkdirSync(path.join(home, '.config'));
+      fs.symlinkSync(target, cacheDirectory(home));
+      expect(passPersisting(home)).toBe('unwritable');
+      expect(fs.readdirSync(target)).toEqual([]);
+    });
+
+    test('the silent states: no cache location, no file, a file it replaces, a warm pass', () => {
+      const absent = path.join(tempHome(), 'absent');
+      expect(passPersisting(absent)).toBe('disabled');
+
+      const fresh = tempHome();
+      expect(passPersisting(fresh)).toBe('written');
+      expect(passResolving(fresh)).toBe('unchanged');
+
+      const otherVersion = tempHome();
+      fs.mkdirSync(cacheDirectory(otherVersion), { recursive: true });
+      fs.writeFileSync(path.join(cacheDirectory(otherVersion), fileName), '{"version":2,"entries":{}}', {
+        mode: 0o600,
+      });
+      expect(passPersisting(otherVersion)).toBe('written');
+
+      const unparseable = tempHome();
+      fs.mkdirSync(cacheDirectory(unparseable), { recursive: true });
+      fs.writeFileSync(path.join(cacheDirectory(unparseable), fileName), '{"version":', { mode: 0o600 });
+      expect(passPersisting(unparseable)).toBe('written');
+
+      const linked = tempHome();
+      fs.mkdirSync(cacheDirectory(linked), { recursive: true });
+      fs.writeFileSync(path.join(cacheDirectory(linked), fileName), '{"version":3,"entries":{}}', { mode: 0o600 });
+      fs.linkSync(path.join(cacheDirectory(linked), fileName), path.join(linked, 'alias.json'));
+      expect(passPersisting(linked)).toBe('written');
+
+      for (const persisted of ['disabled', 'written', 'unchanged'] as const) {
+        expect(collectionCacheWarning('opencode', persisted)).toBeNull();
+      }
+    });
+
+    test.each([
+      ['unreadable', 'collectionCache.unreadable'],
+      ['unwritable', 'collectionCache.unwritable'],
+      ['oversize', 'collectionCache.oversize'],
+    ] as const)('a %s cache gives one warning without a path or a count', (persisted, operation) => {
+      const home = tempHome();
+      const warning = collectionCacheWarning('cursor', persisted);
+      expect(warning).toMatchObject({ harness: 'cursor', operation });
+      expect(Object.keys(warning ?? {}).sort()).toEqual(['harness', 'message', 'operation']);
+      expect(warning?.message).not.toContain(home);
+      expect(warning?.message).not.toContain('.config');
+      expect(warning?.message).not.toContain(os.tmpdir());
+    });
   });
 });
 

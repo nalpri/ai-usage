@@ -47,7 +47,7 @@ import type { SessionOrigin } from '@ai-usage/report-core/types';
 import { actualCost, approximateApiCost } from '@ai-usage/report-core/usage-row';
 import { Context, Effect, Result } from 'effect';
 import type { CollectedSession } from './collected-session';
-import { homeOnDisk, reviveSkillObservationsResult } from './collector-cache';
+import { type CollectionCachePersistence, homeOnDisk, reviveSkillObservationsResult } from './collector-cache';
 import { parseNonNegativeSafeInteger } from './metric-validation';
 import { withPerfSpan } from './perf';
 import { preparePrivateSqliteFile } from './private-storage';
@@ -107,6 +107,8 @@ interface CodexSessionReadResult {
   bytes: number;
   cacheHits: number;
   cacheMisses: number;
+  /** What the pass's session cache did, on the collection cache contract (see `CodexUsageSessionsResult`). */
+  cachePersistence: CollectionCachePersistence;
   cacheReadMs: number;
   cacheWriteMs: number;
   files: number;
@@ -520,7 +522,7 @@ export interface CodexSessionCacheConnection {
 /**
  * Where the Codex session cache persists (plan 146 packet F): the SQLite database and its resident index stay
  * Codex's own (plan 126), and only where the database lives is a seam. `open` answers null when the home keeps
- * no cache this pass; a failure to open is the caller's best-effort miss, as before.
+ * no cache this pass; a failure to open is a miss the pass reports (`unreadable` for a load, `unwritable` for a write).
  */
 export interface CodexSessionCacheStore {
   readonly open: (home: string) => Promise<CodexSessionCacheConnection | null>;
@@ -723,6 +725,7 @@ interface CodexSessionReadPass {
   bytes: number;
   cacheHits: number;
   cacheMisses: number;
+  cachePersistence: CollectionCachePersistence;
   cacheReadMs: number;
   cacheWriteMs: number;
   // Set when an incremental pass cannot answer exactly; it is then redone as a complete one.
@@ -917,7 +920,7 @@ const writeCodexColdCache = (
   Effect.gen(function* () {
     const { index, keepUnlistedEntries, listIncomplete, unlistedDirectory } = context;
     const cacheWriteStartedAt = Date.now();
-    yield* Effect.try({
+    pass.cachePersistence = yield* Effect.try({
       try: () =>
         writeCodexSessionCache(
           sessionCache.db,
@@ -927,7 +930,10 @@ const writeCodexColdCache = (
           keepUnlistedEntries,
         ),
       catch: (error) => error,
-    }).pipe(Effect.ignore);
+    }).pipe(
+      Effect.as<CollectionCachePersistence>('written'),
+      Effect.catch(() => Effect.succeed<CollectionCachePersistence>('unwritable')),
+    );
     pass.cacheWriteMs = Date.now() - cacheWriteStartedAt;
     if (index) {
       // More observations than one import carries: the engine truncates the full list
@@ -992,6 +998,7 @@ const refreshResidentCodexIndex = (
         // A home that keeps no cache has none of the siblings' observations either.
         const connection = await store.open(storage.home);
         if (!connection) {
+          pass.cachePersistence = 'disabled';
           return null;
         }
         try {
@@ -1003,9 +1010,11 @@ const refreshResidentCodexIndex = (
               unlistedDirectory,
               keepUnlistedEntries,
             );
+            pass.cachePersistence = 'written';
           } catch {
             // The cache is for the next cold start. An entry left behind by a failed write
             // is older than the index, which the stat check of the read below refuses.
+            pass.cachePersistence = 'unwritable';
           }
           return readCachedCodexSkillObservations(connection.db, siblings);
         } finally {
@@ -1013,7 +1022,16 @@ const refreshResidentCodexIndex = (
         }
       },
       catch: (error) => error,
-    }).pipe(Effect.catch(() => Effect.succeed(null)));
+    }).pipe(
+      Effect.catch(() => {
+        // The open for the write failed: the cache is not saved this pass. A failed read of the siblings
+        // after a write refuses the incremental pass below instead (its complete pass answers for the cache).
+        if (pass.cachePersistence !== 'written') {
+          pass.cachePersistence = 'unwritable';
+        }
+        return Effect.succeed(null);
+      }),
+    );
     pass.cacheWriteMs = Date.now() - cacheWriteStartedAt;
     if (siblings.length === 0) {
       return;
@@ -1101,6 +1119,8 @@ const readCodexSessions = (
         bytes: 0,
         cacheHits: 0,
         cacheMisses: 0,
+        // A pass that neither loads nor writes the cache leaves it unchanged (an incremental pass with no change).
+        cachePersistence: 'unchanged',
         cacheReadMs: 0,
         cacheWriteMs: 0,
         incrementalRefused: false,
@@ -1148,11 +1168,24 @@ const readCodexSessions = (
           const hasSessions = yield* storage
             .exists(localCodexSessionsDir(storage))
             .pipe(Effect.catch(() => Effect.succeed(false)));
+          // A cache that cannot be opened or read is a miss for every rollout, and the pass says so.
           const sessionCache = hasSessions
             ? yield* Effect.tryPromise({
                 try: () => loadCodexSessionCache(context.store, storage.home),
                 catch: (error) => error,
-              }).pipe(Effect.catch(() => Effect.succeed(null)))
+              }).pipe(
+                Effect.map((loaded) => {
+                  if (!loaded) {
+                    // The home keeps no cache (not on disk).
+                    pass.cachePersistence = 'disabled';
+                  }
+                  return loaded;
+                }),
+                Effect.catch(() => {
+                  pass.cachePersistence = 'unreadable';
+                  return Effect.succeed(null);
+                }),
+              )
             : null;
           pass.cacheReadMs = Date.now() - cacheReadStartedAt;
           return sessionCache;
@@ -1179,6 +1212,7 @@ const readCodexSessions = (
         bytes: pass.bytes,
         cacheHits: pass.cacheHits,
         cacheMisses: pass.cacheMisses,
+        cachePersistence: pass.cachePersistence,
         cacheReadMs: pass.cacheReadMs,
         cacheWriteMs: pass.cacheWriteMs,
         files: files.length,
@@ -1204,6 +1238,7 @@ const readCodexSessions = (
       bytes: result.bytes,
       cacheHits: result.cacheHits,
       cacheMisses: result.cacheMisses,
+      cachePersistence: result.cachePersistence,
       cacheReadMs: result.cacheReadMs,
       cacheWriteMs: result.cacheWriteMs,
       files: result.files,
@@ -1229,6 +1264,12 @@ export interface CodexUsageSessionsResult {
    * `codex` warning.
    */
   archivedWalkFailure: LocalHistoryError | null;
+  /**
+   * What this pass's session cache did, on the collection cache contract: `unreadable` when it could not be
+   * opened or read for the load, `unwritable` when a write (or the open for it) failed. The collector turns
+   * those into one warning; a pass redone in full after a refused incremental one returns the full pass's value.
+   */
+  cachePersistence: CollectionCachePersistence;
   /** Rollout files listed this pass, one per rollout stem. */
   listedFiles: number;
   /**
@@ -1472,6 +1513,7 @@ export const readCodexUsageSessionsResultWith = (
       const { failure: threadMetadataFailure, metadata } = yield* readCodexThreadMetadata;
       const {
         archivedWalkFailure,
+        cachePersistence,
         files,
         malformedLines,
         observationCompleteness,
@@ -1530,6 +1572,7 @@ export const readCodexUsageSessionsResultWith = (
         ),
         metricWarningContext,
         archivedWalkFailure,
+        cachePersistence,
         listedFiles: files,
         malformedLines,
         observationCompleteness,

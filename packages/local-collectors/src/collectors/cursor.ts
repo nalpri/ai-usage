@@ -18,6 +18,7 @@ import { Effect } from 'effect';
 import { type CollectedSession, sessionToUsageRow } from '../collected-session';
 import {
   type CollectedDatabaseReading,
+  collectionCacheWarning,
   databaseFingerprint,
   openCollectionCache,
   reviveCollectedDatabaseReading,
@@ -605,8 +606,16 @@ const collectCursorRowsFromDb = (
       }),
     );
     const reading = yield* cache.resolve(dbPath, databaseFingerprint(storage, dbPath), read);
-    yield* withPerfSpan('aiUsage.collect.cursor.cache.write', cache.persist, (persisted) => ({ persisted }));
-    return { rejectedMetricRecords: reading.rejectedMetricRecords, rows: reading.rows, warnings: reading.warnings };
+    const persisted = yield* withPerfSpan('aiUsage.collect.cursor.cache.write', cache.persist, (value) => ({
+      persisted: value,
+    }));
+    // A pass-level fact, appended outside the reading: the reading's warnings are stored in the entry.
+    const cacheWarning = collectionCacheWarning('cursor', persisted);
+    return {
+      rejectedMetricRecords: reading.rejectedMetricRecords,
+      rows: reading.rows,
+      warnings: cacheWarning ? [...reading.warnings, cacheWarning] : reading.warnings,
+    };
   });
 
 const findCursorInputs = (storage: LocalHistoryStorageService) =>

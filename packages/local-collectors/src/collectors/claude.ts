@@ -28,7 +28,7 @@ import {
 import { actualCost, approximateApiCost } from '@ai-usage/report-core/usage-row';
 import { Effect, Result } from 'effect';
 import { type CollectedSession, sessionToUsageRow } from '../collected-session';
-import type { CollectionCache } from '../collector-cache';
+import { type CollectionCache, collectionCacheWarning } from '../collector-cache';
 import { SMALL_HISTORY_JSON_MAX_BYTES } from '../history-budgets';
 import {
   metricValidationWarning,
@@ -765,7 +765,8 @@ const addClaudeFileTotals = (totals: ClaudePassTotals, result: ClaudeFileResult)
 /**
  * Loss first, because the control plane keeps at most eight warnings per source (ADR 0095): files
  * not read, files left out, files read only up to the record budget; then record validation, then
- * lineage; then the informational count of records of an unknown type; last the retention notice,
+ * lineage; then a collection cache that could not be read or saved (once per pass); then the
+ * informational count of records of an unknown type; last the retention notice,
  * which the engine's per-source cap moves ahead of the collector's own warnings (`source-warnings.ts`).
  */
 const claudePassWarnings = (
@@ -774,6 +775,7 @@ const claudePassWarnings = (
   omitted: { files: number; budget: number },
   withheld: ClaudeWithholding<number>,
   lineageWarnings: readonly LocalHistoryWarning[],
+  cacheWarning: LocalHistoryWarning | null,
   retentionWarnings: readonly LocalHistoryWarning[],
 ): LocalHistoryWarning[] =>
   [
@@ -787,6 +789,7 @@ const claudePassWarnings = (
       ? skillObservationTruncationWarning('claude', MAX_SKILL_OBSERVATIONS_PER_SESSION)
       : null,
     ...lineageWarnings,
+    cacheWarning,
     unrecognizedHistoryRecordWarning('claude', totals.unrecognizedRecords, totals.unrecognizedTypes),
     ...retentionWarnings,
   ].filter((value) => value !== null);
@@ -930,7 +933,9 @@ export const collectClaudeResultWith = (options: { maxFiles?: number }) =>
       );
     }
 
-    yield* withPerfSpan('aiUsage.collect.claude.cache.write', cache.persist, (persisted) => ({ persisted }));
+    const persisted = yield* withPerfSpan('aiUsage.collect.claude.cache.write', cache.persist, (value) => ({
+      persisted: value,
+    }));
     const lineage = reconcileClaudeLineage(rows, declaredChildren);
     return {
       // An unread or omitted file may hold a Skill call, so it weakens the invocation tier like a
@@ -950,6 +955,7 @@ export const collectClaudeResultWith = (options: { maxFiles?: number }) =>
         { files: omittedFiles, budget: fileBudget },
         { omitted: parsedFiles.withheldOmitted, unreadable: parsedFiles.withheldUnreadable },
         lineage.warnings,
+        collectionCacheWarning('claude', persisted),
         yield* claudeRetentionWarnings,
       ),
     };

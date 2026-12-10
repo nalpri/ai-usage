@@ -1888,3 +1888,51 @@ for `docs/local-store-upgrade.md` ("OpenCode cache version 19, Cursor 10"). The 
 still hold. Tests: the branch's "ignores a … written at the version before …" cases now name 20 and 11; main's two
 GPT-6.2 Sol re-cost tests keep planting 18 and 9 (the versions before that model had a price, still older than the
 merged ones) and now edit the rows inside the entry's `reading`, the layout this branch introduced.
+
+### 2026-12-10 — Follow-up: a collection cache that cannot be read or saved says so
+
+Rule: a collection cache that cannot be read or written says so through the source's own warnings; it never turns
+itself off silently, and it never fails a collection pass that can still read the history. Reason: the repository
+forbids silent fallbacks, and a cache is disposable, so its failure costs time, never usage; failing the pass loses
+usage the history could still give. This supersedes the last sentences of "Packet F, first half", "Review fixes,
+round 1" ("so such a path costs a full Claude read every pass without a warning. Surfacing it … is outside this
+packet"): it now warns.
+
+| State | Where it arises | Before | After |
+|---|---|---|---|
+| No cache file | load `absent` | silent; read, then written | silent (normal) |
+| Home not on disk | load `disabled/home-absent` | silent, no cache | silent: there is no cache location (the in-memory test storage) |
+| File does not parse, invalid UTF-8, second hard link, over the bound on disk | load `absent` | replaced by the next save | silent: repaired in the same pass |
+| Other version, other scope, wrong shape, an entry that does not revive | no entries / a miss | read again, rewritten | silent (normal first pass after an upgrade) |
+| Refused by the private reader (symlink, not a regular file, EACCES, any other throw) | load `disabled/unreadable` | silent; never written; every pass cold | `collectionCache.unreadable`, every pass it holds |
+| Save throws (symlinked or non-directory cache folder, mkdir/write/rename error) | `persist` → `store.save` | the pass failed (a defect) | `collectionCache.unwritable`; the pass returns its rows |
+| Document over 128 MiB | `persist` `oversize` | silent; never written | `collectionCache.oversize` |
+| Codex: the SQLite cache cannot be opened or read for a pass's load | `loadCodexSessionCache` | silent miss | `collectionCache.unreadable` |
+| Codex: a write, or the open for a write, fails (cold or incremental) | `writeCodexColdCache`, `refreshResidentCodexIndex` | ignored | `collectionCache.unwritable` |
+
+One value per pass and per collector; a pass whose load was refused never saves, so at most one applies. Only a pass
+that tried to read or write its cache can warn: an incremental Codex pass that touches no cache says nothing, and a
+Codex pass refused for a sibling it cannot read back returns the value of the complete pass that answers for it.
+
+- `LC/collector-cache.ts`: `CollectionCachePersistence` gains `unreadable` and `unwritable`; `persist` returns
+  `unreadable` for a refused load (`disabled` now means home-absent only) and catches a throwing `save` as
+  `unwritable`. `collectionCacheWarning(harness, persisted)` (new export, beside the type it maps) gives the warning
+  for the three values and null otherwise: `operation` the code, `harness`, a fixed message without a path, no count.
+- Collectors: Claude puts it after the loss and lineage warnings and before the unrecognized-record count; OpenCode
+  after its pass warnings (one cache for every database); Cursor in `collectCursorRowsFromDb`'s returned warnings,
+  outside the stored reading; Codex last in its list (before `unrecognizedRecordType` once that lands), from a new
+  `cachePersistence` field of `CodexUsageSessionsResult`.
+- `usage-engine-runtime/src/source-warnings.ts`, three sentences (`label` is the source label):
+  - `collectionCache.unreadable`: "`label` could not read its collection cache, so this pass read all its history
+    again; usage is unaffected."
+  - `collectionCache.unwritable`: "`label` could not save its collection cache, so a later pass may read the same
+    history again; usage is unaffected."
+  - `collectionCache.oversize`: "`label` did not save its collection cache because it is over the cache size bound,
+    so a later pass may read the same history again; usage is unaffected."
+
+  "May": the Codex resident index keeps a running engine warm without the cache.
+
+No cache version moved (Claude 28, Codex 30, OpenCode 20, Cursor 11), no cached field or entry layout, no store
+schema and no control protocol: the warning is computed per pass and never stored, and a warning code is an open,
+pattern-bounded string on every surface. Residual: the `oversize` branch of `persist` is unchanged and reached by no
+collector test (reaching it needs a 128 MiB document); the mapping test covers its warning and its sentence.

@@ -16,6 +16,7 @@ import {
   readCodexUsageSessionsResult,
 } from '../codex-history';
 import { sessionToUsageRow } from '../collected-session';
+import { collectionCacheWarning } from '../collector-cache';
 import {
   deferredUsageOwnershipWarning,
   malformedHistoryLineWarning,
@@ -108,7 +109,7 @@ export const collectCodexResultWith = (
       rows: result.sessions.map(sessionToUsageRow),
       // Loss first (plan 159, design decision 2), because the control plane keeps at most eight
       // warnings per source (ADR 0095): what the pass could not read or left out, then the lines it
-      // dropped (malformed, oversized), then usage validation, then skill evidence.
+      // dropped (malformed, oversized), then usage validation, then skill evidence, then the session cache.
       warnings: [
         unreadableWarning,
         fileBudgetWarning,
@@ -120,6 +121,8 @@ export const collectCodexResultWith = (
         warning,
         observationWarning,
         truncationWarning,
+        // A session cache that could not be read or saved: it costs time, never usage.
+        collectionCacheWarning('codex', result.cachePersistence),
       ].filter((value) => value !== null),
     };
   });

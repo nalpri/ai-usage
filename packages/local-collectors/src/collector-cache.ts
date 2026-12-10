@@ -482,7 +482,10 @@ export type CollectionCacheLoad =
   | { readonly _tag: 'disabled'; readonly reason: 'home-absent' | 'unreadable' }
   | { readonly _tag: 'document'; readonly document: unknown };
 
-/** Where collection caches persist. A failing `save` throws, as an unsafe cache path does today: a defect. */
+/**
+ * Where collection caches persist. A failing `save` throws (an unsafe cache path, a write error); `persist`
+ * catches it and answers `unwritable`, so the pass keeps its rows and warns.
+ */
 export interface CollectionCacheStore {
   readonly load: (home: string, fileName: string) => CollectionCacheLoad;
   readonly save: (home: string, fileName: string, document: CollectionCacheDocument) => void;
@@ -491,7 +494,8 @@ export interface CollectionCacheStore {
 /**
  * The file adapter: `<home>/.config/ai-usage/<fileName>`, an owner-only file. A home that is not on disk keeps no
  * cache (the in-memory test storage). A file that does not parse is no document and is replaced; a file the
- * private reader refuses (a symlink, an unreadable path) disables the cache for the pass, never written through.
+ * private reader refuses (a symlink, an unreadable path) disables the cache for the pass, never written through,
+ * and `persist` answers `unreadable` for it, so the collector warns.
  */
 export const fileCollectionCacheStore: CollectionCacheStore = {
   load: (home, fileName) => {
@@ -548,8 +552,38 @@ export const CollectionCacheStore = Context.Reference<CollectionCacheStore>(
   },
 );
 
-/** What `persist` did: nothing to keep, nothing changed, written, or skipped because the document is too large. */
-export type CollectionCachePersistence = 'disabled' | 'oversize' | 'unchanged' | 'written';
+/**
+ * What `persist` did: `disabled` (the home keeps no cache), `unchanged`, `written`, or what kept the cache from
+ * doing its work: `unreadable` (the load was refused, so nothing was reused or written), `unwritable` (the save
+ * threw), `oversize` (the document is over the bound, so nothing was written).
+ */
+export type CollectionCachePersistence =
+  | 'disabled'
+  | 'oversize'
+  | 'unchanged'
+  | 'unreadable'
+  | 'unwritable'
+  | 'written';
+
+const collectionCacheWarningMessages: Readonly<Partial<Record<CollectionCachePersistence, string>>> = {
+  oversize:
+    'The collection cache is over its size bound and was not saved; a later pass may read the same history again.',
+  unreadable: 'The collection cache could not be read; this pass read all its history again.',
+  unwritable: 'The collection cache could not be saved; a later pass may read the same history again.',
+};
+
+/**
+ * The pass warning for a cache that could not do its work, null when it did (or the home keeps none). A cache is
+ * disposable, so its failure costs time, never usage: it is said, never silent, and never fails the pass. The
+ * message names no path: the location is fixed, and the only error text available is the path itself.
+ */
+export const collectionCacheWarning = (
+  harness: string,
+  persisted: CollectionCachePersistence,
+): LocalHistoryWarning | null => {
+  const message = collectionCacheWarningMessages[persisted];
+  return message === undefined ? null : { harness, operation: `collectionCache.${persisted}`, message };
+};
 
 export interface CollectionCache<Reading> {
   /** The reading a fresh read of `input` returned: stored under `fingerprint` when cacheable, served either way. */
@@ -649,8 +683,8 @@ export const openCollectionCache = <Reading>(
               );
             }),
       persist: Effect.sync((): CollectionCachePersistence => {
-        if (disabled) {
-          return 'disabled';
+        if (load._tag === 'disabled') {
+          return load.reason === 'unreadable' ? 'unreadable' : 'disabled';
         }
         const pruned = Object.keys(stored).some((input) => !next.has(input));
         if (!(changed || pruned)) {
@@ -664,7 +698,12 @@ export const openCollectionCache = <Reading>(
         if (Buffer.byteLength(JSON.stringify(document), 'utf8') > COLLECTOR_CACHE_MAX_BYTES) {
           return 'oversize';
         }
-        store.save(storage.home, options.fileName, document);
+        try {
+          store.save(storage.home, options.fileName, document);
+        } catch {
+          // The collector reports it through `collectionCacheWarning`; the error text is the cache path.
+          return 'unwritable';
+        }
         return 'written';
       }),
     };

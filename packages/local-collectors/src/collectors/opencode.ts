@@ -42,6 +42,7 @@ import { type CollectedSession, sessionToUsageRow } from '../collected-session';
 import {
   type CollectedDatabaseReading,
   type CollectionCache,
+  collectionCacheWarning,
   databaseFingerprint,
   openCollectionCache,
   reviveCollectedDatabaseReading,
@@ -781,7 +782,9 @@ export const collectOpenCodeResult: Effect.Effect<OpenCodeCollectionResult, neve
       }
     }
 
-    yield* withPerfSpan('aiUsage.collect.opencode.cache.write', cache.persist, (persisted) => ({ persisted }));
+    const persisted = yield* withPerfSpan('aiUsage.collect.opencode.cache.write', cache.persist, (value) => ({
+      persisted: value,
+    }));
 
     const metricWarning = metricValidationWarning('opencode', rejectedMetricRecords);
     if (metricWarning) {
@@ -793,6 +796,11 @@ export const collectOpenCodeResult: Effect.Effect<OpenCodeCollectionResult, neve
     }
     if (observationsTruncated) {
       warnings.push(skillObservationTruncationWarning('opencode', openCodeSkillPartLimit()));
+    }
+    // One cache for every database: one warning per pass when it could not be read or saved.
+    const cacheWarning = collectionCacheWarning('opencode', persisted);
+    if (cacheWarning) {
+      warnings.push(cacheWarning);
     }
     return {
       observationCompleteness: {

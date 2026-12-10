@@ -1,9 +1,20 @@
 import { Database } from 'bun:sqlite';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import type { LocalHistoryWarning } from '@ai-usage/local-machine/errors';
 import { createLocalHistoryStorage, LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
 import { OPENCODE_SCHEMA_SQL } from '@ai-usage/local-machine/opencode-schema';
 import { seedHarnessHome } from '@ai-usage/local-machine/testing/harness-home';
@@ -2221,6 +2232,145 @@ describe('one collection cache entry contract: a warm pass returns what the cold
     expect(again).toEqual(failed);
     // The state database was read on both passes: the first reading was not stored.
     expect(storage.takeReads().filter((read) => read.endsWith(CURSOR_DB))).toHaveLength(2);
+  });
+});
+
+describe('a collection cache that cannot be read or saved', () => {
+  const homes: string[] = [];
+  afterEach(() => {
+    for (const home of homes.splice(0)) {
+      rmSync(home, { force: true, recursive: true });
+    }
+  });
+  /** History in memory, the collection cache on disk under a real temporary home (the default file store). */
+  const storageAtDiskHome = (): CountingStorage => {
+    const home = mkdtempSync(path.join(tmpdir(), 'collection-cache-warning-'));
+    homes.push(home);
+    return new CountingStorage(home);
+  };
+  const runWithFileCache = <A, E>(collect: Effect.Effect<A, E, LocalHistoryStorage>, storage: TestMemoryStorage) =>
+    Effect.runPromise(collect.pipe(Effect.provideService(LocalHistoryStorage, storage)));
+  const cacheWarnings = (warnings: readonly LocalHistoryWarning[]) =>
+    warnings.filter((warning) => warning.operation.startsWith('collectionCache.'));
+  const cacheDirectory = (storage: TestMemoryStorage) => path.join(storage.home, '.config', 'ai-usage');
+
+  const harnesses: readonly {
+    readonly collect: Effect.Effect<
+      { readonly rows: readonly unknown[]; readonly warnings: readonly LocalHistoryWarning[] },
+      unknown,
+      LocalHistoryStorage
+    >;
+    readonly fileName: string;
+    readonly harness: string;
+    readonly write: (storage: TestMemoryStorage) => void;
+  }[] = [
+    {
+      collect: collectClaudeResult,
+      fileName: 'claude-cache.json',
+      harness: 'claude',
+      // Two transcripts: one cache warning per pass, never one per file.
+      write: (storage: TestMemoryStorage) => {
+        writeClaudeCacheFixture(storage);
+      },
+    },
+    {
+      collect: collectOpenCodeResult,
+      fileName: 'opencode-db-cache.json',
+      harness: 'opencode',
+      // A live and a stable database share one cache: one cache warning per pass.
+      write: (storage: TestMemoryStorage) => {
+        writeOpenCodeCacheFixture(storage);
+        writeOpenCodeLegacyDatabase(storage, OPENCODE_STABLE_DB, {
+          sessions: [
+            { id: 'stable-session', title: 'Stable', directory: '/work', summary_additions: 0, summary_deletions: 0 },
+          ],
+          messages: [
+            assistantRow('stable-message', 'stable-session', {
+              created: 1_793_000_000_000,
+              model_id: 'gpt-5.5',
+              provider_id: 'openai',
+              token_input: 3,
+              token_output: 1,
+            }),
+          ],
+        });
+      },
+    },
+    {
+      collect: collectCursorResult(),
+      fileName: 'cursor-db-cache.json',
+      harness: 'cursor',
+      write: (storage: TestMemoryStorage) => {
+        writeCursorCacheFixture(storage);
+      },
+    },
+  ];
+
+  test.each(harnesses)(
+    '$harness: a refused cache file warns once, the pass keeps its rows, and the next healthy passes are silent',
+    async ({ collect, fileName, harness, write }) => {
+      const storage = storageAtDiskHome();
+      write(storage);
+      const healthy = await passWithCache(collect, storage, createMemoryCollectionCacheStore());
+      const cachePath = path.join(cacheDirectory(storage), fileName);
+      mkdirSync(cacheDirectory(storage), { recursive: true });
+      symlinkSync(path.join(storage.home, 'elsewhere.json'), cachePath);
+      storage.takeReads();
+
+      const refused = await runWithFileCache(collect, storage);
+      expect(refused.rows).toEqual(healthy.rows);
+      expect(cacheWarnings(refused.warnings)).toEqual([
+        expect.objectContaining({ harness, operation: 'collectionCache.unreadable' }),
+      ]);
+      expect(existsSync(path.join(storage.home, 'elsewhere.json'))).toBe(false);
+
+      // Recovery: the link removed, the next pass writes the file and says nothing about the cache.
+      rmSync(cachePath);
+      const recovered = await runWithFileCache(collect, storage);
+      expect(cacheWarnings(recovered.warnings)).toEqual([]);
+      expect(lstatSync(cachePath).isFile()).toBe(true);
+      expect(recovered.rows).toEqual(healthy.rows);
+      storage.takeReads();
+
+      // The pass after it is a hit, and silent: the warning was never stored in a cached reading.
+      const warm = await runWithFileCache(collect, storage);
+      expect(storage.takeReads()).toEqual([]);
+      expect(warm).toEqual(recovered);
+    },
+  );
+
+  test.each(harnesses)(
+    '$harness: a cache folder that cannot be written warns once and the pass keeps its rows',
+    async ({ collect, harness, write }) => {
+      const storage = storageAtDiskHome();
+      write(storage);
+      const healthy = await passWithCache(collect, storage, createMemoryCollectionCacheStore());
+      const target = path.join(storage.home, 'real-directory');
+      mkdirSync(target);
+      mkdirSync(path.join(storage.home, '.config'));
+      symlinkSync(target, cacheDirectory(storage));
+
+      const unwritable = await runWithFileCache(collect, storage);
+      expect(unwritable.rows).toEqual(healthy.rows);
+      expect(cacheWarnings(unwritable.warnings)).toEqual([
+        expect.objectContaining({ harness, operation: 'collectionCache.unwritable' }),
+      ]);
+      expect(readdirSync(target)).toEqual([]);
+    },
+  );
+
+  test('Claude lists the cache warning after the warnings that report lost usage', async () => {
+    const storage = storageAtDiskHome();
+    writeClaudeCacheFixture(storage);
+    mkdirSync(path.join(storage.home, 'real-directory'));
+    mkdirSync(path.join(storage.home, '.config'));
+    symlinkSync(path.join(storage.home, 'real-directory'), cacheDirectory(storage));
+
+    const pass = await runWithFileCache(collectClaudeResult, storage);
+    const operations = pass.warnings.map((warning) => warning.operation);
+    expect(operations).toContain('metricValidation');
+    expect(operations.indexOf('collectionCache.unwritable')).toBeGreaterThan(operations.indexOf('metricValidation'));
+    expect(operations.filter((operation) => operation !== 'claude.settings').at(-1)).toBe('collectionCache.unwritable');
   });
 });
 

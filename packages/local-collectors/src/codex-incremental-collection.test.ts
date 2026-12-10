@@ -1,7 +1,17 @@
 import { Database } from 'bun:sqlite';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { chmodSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { readCodexSessionAnalysis } from '@ai-usage/local-machine/codex-session-analysis';
@@ -14,6 +24,7 @@ import {
 import { TestMemoryStorage } from '@ai-usage/local-machine/testing/memory-storage';
 import { Effect } from 'effect';
 import {
+  type CodexSessionCacheConnection,
   CodexSessionCacheStore,
   type CodexSessionCacheStore as CodexSessionCacheStoreService,
   createMemoryCodexSessionCacheStore,
@@ -258,6 +269,101 @@ describe('incremental Codex collection', () => {
     expect(observationKeys(full)).toEqual(['shared:exposed:delta', 'shared:exposed:gamma']);
     expect(observationKeys(secondChange)).toEqual(observationKeys(full));
     expect(comparable(secondChange)).toEqual(comparable(full));
+  });
+
+  const cacheDirectory = () => path.join(home, '.config', 'ai-usage');
+  const cacheWarnings = (result: CodexCollectionResult) =>
+    result.warnings.filter((warning) => warning.operation.startsWith('collectionCache.'));
+  /** The rows of the same history with a healthy cache. */
+  const healthyRows = async () => (await runOn(collectCodexResult, storage, createMemoryCodexSessionCacheStore())).rows;
+  /** Moves the cache folder aside and puts a symlink to an empty directory in its place; returns that directory. */
+  const symlinkCacheDirectory = () => {
+    const target = path.join(home, 'elsewhere-directory');
+    mkdirSync(target);
+    rmSync(cacheDirectory(), { force: true, recursive: true });
+    mkdirSync(path.dirname(cacheDirectory()), { recursive: true });
+    symlinkSync(target, cacheDirectory());
+    return target;
+  };
+
+  test.each([
+    [
+      'cache file',
+      () => symlinkSync(path.join(home, 'elsewhere.sqlite'), path.join(cacheDirectory(), 'codex-session-cache.sqlite')),
+    ],
+    ['cache folder', () => symlinkCacheDirectory()],
+  ] as const)('a cold pass whose %s is a symlink warns once that it could not read the cache', async (_, refuse) => {
+    writeRollout('rollout-one.jsonl', rollout({ id: 'one', minute: 1, skill: 'alpha', total: 100 }));
+    writeRollout('rollout-two.jsonl', rollout({ id: 'two', minute: 2, skill: 'beta', total: 200 }));
+    mkdirSync(cacheDirectory(), { recursive: true });
+    refuse();
+
+    const result = await run(collectCodexResult, storage);
+    expect(result.rows).toEqual(await healthyRows());
+    expect(cacheWarnings(result)).toEqual([
+      expect.objectContaining({ harness: 'codex', operation: 'collectionCache.unreadable' }),
+    ]);
+  });
+
+  test('a cold or incremental pass that opens the cache but cannot write it warns once that it could not save it', async () => {
+    const cachePath = path.join(cacheDirectory(), 'codex-session-cache.sqlite');
+    writeRollout('rollout-one.jsonl', rollout({ id: 'one', minute: 1, skill: 'alpha', total: 100 }));
+    const collect = createCodexIncrementalCollector();
+    expect(cacheWarnings(await run(collect({ complete: true }), storage))).toEqual([]);
+
+    // The cache database opened read-only: the load reads it, the write is refused.
+    const readOnly: CodexSessionCacheStoreService = {
+      open: () => {
+        const db = new Database(cachePath, { readonly: true });
+        return Promise.resolve({ db: db as CodexSessionCacheConnection['db'], release: () => db.close() });
+      },
+    };
+    writeRollout('rollout-two.jsonl', rollout({ id: 'two', minute: 2, skill: 'beta', total: 200 }));
+    for (const result of [
+      await runOn(collectCodexResult, storage, readOnly),
+      await runOn(collect({ complete: false }), storage, readOnly),
+    ]) {
+      expect(result.rows).toEqual(await healthyRows());
+      expect(cacheWarnings(result)).toEqual([
+        expect.objectContaining({ harness: 'codex', operation: 'collectionCache.unwritable' }),
+      ]);
+    }
+  });
+
+  test('an incremental pass whose cache folder became a symlink warns once that it could not save the cache', async () => {
+    writeRollout('rollout-one.jsonl', rollout({ id: 'one', minute: 1, skill: 'alpha', total: 100 }));
+    writeRollout('rollout-two.jsonl', rollout({ id: 'two', minute: 2, skill: 'beta', total: 200 }));
+    const collect = createCodexIncrementalCollector();
+    expect(cacheWarnings(await run(collect({ complete: true }), storage))).toEqual([]);
+
+    const target = symlinkCacheDirectory();
+    writeRollout('rollout-two.jsonl', rollout({ id: 'two', minute: 2, skill: 'beta', total: 250 }));
+    const changed = await run(collect({ complete: false }), storage);
+    expect(changed.rows).toEqual(await healthyRows());
+    expect(cacheWarnings(changed)).toEqual([
+      expect.objectContaining({ harness: 'codex', operation: 'collectionCache.unwritable' }),
+    ]);
+    expect(readdirSync(target)).toEqual([]);
+
+    // A pass that touches no cache says nothing about it.
+    expect(cacheWarnings(await run(collect({ complete: false }), storage))).toEqual([]);
+  });
+
+  test('an incremental pass refused for a sibling it cannot read back, redone in full, still warns once', async () => {
+    writeRollout('rollout-a-first.jsonl', rollout({ id: 'shared', minute: 1, skill: 'alpha', total: 900 }));
+    writeRollout('rollout-b-resumed.jsonl', rollout({ id: 'shared', minute: 5, skill: 'beta', total: 100 }));
+    const collect = createCodexIncrementalCollector();
+    await run(collect({ complete: true }), storage);
+
+    symlinkCacheDirectory();
+    writeRollout('rollout-a-first.jsonl', rollout({ id: 'shared', minute: 1, skill: 'gamma', total: 950 }));
+    const changed = await run(collect({ complete: false }), storage);
+    expect(changed.rows).toEqual(await healthyRows());
+    expect(observationKeys(changed)).toEqual(['shared:exposed:beta', 'shared:exposed:gamma']);
+    // The full pass that answered could not read the cache either: its value is the one returned.
+    expect(cacheWarnings(changed)).toEqual([
+      expect.objectContaining({ harness: 'codex', operation: 'collectionCache.unreadable' }),
+    ]);
   });
 
   const writeStateDatabase = () => {

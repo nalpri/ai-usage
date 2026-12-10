@@ -16,6 +16,7 @@ const everyWarningResult = (): CodexUsageSessionsResult => {
   observationCompleteness.invocation.truncated = true;
   return {
     archivedWalkFailure: failure('readDir', '/fixture/.codex/archived_sessions'),
+    cachePersistence: 'unwritable',
     listedFiles: 4,
     malformedLines: 2,
     metricWarningContext: { affectedSessions: 1 },
@@ -45,10 +46,11 @@ const collect = (result: CodexUsageSessionsResult) => {
 };
 
 describe('Codex collector warnings', () => {
-  test('state lost usage first, then validation, then skill evidence', async () => {
+  test('state lost usage first, then validation, then skill evidence, then the session cache', async () => {
     const collected = await collect(everyWarningResult());
     // The engine publishes at most eight warnings per source (ADR 0095), so what the pass could not
-    // read or left out comes before what it read but rejected, and skill evidence comes last.
+    // read or left out comes before what it read but rejected, then skill evidence, and a cache that
+    // could not be saved, which costs time and never usage, comes last.
     expect(collected.warnings.map(({ operation }) => operation)).toEqual([
       'unreadableHistoryFile',
       'historyFileBudget',
@@ -60,6 +62,7 @@ describe('Codex collector warnings', () => {
       'metricValidation',
       'skillObservationValidation',
       'skillObservationTruncated',
+      'collectionCache.unwritable',
     ]);
     expect(collected.warnings.every(({ harness }) => harness === 'codex')).toBe(true);
   });
@@ -79,6 +82,7 @@ describe('Codex collector warnings', () => {
       'oversizedHistoryLine',
       'metricValidation',
       'skillObservationTruncated',
+      'collectionCache.unwritable',
     ]);
   });
 });
