@@ -9,7 +9,7 @@ import { normalizeIsoTimestamp } from '@ai-usage/report-core/provider-status';
 import { Effect } from 'effect';
 import { withUsageStoreReader, withUsageStoreWriter } from './connections';
 import { UsageStoreError, usageStoreError, usageStoreReadError } from './errors';
-import { tableExists } from './sqlite-database';
+import { inTransaction, tableExists } from './sqlite-database';
 import { decodeStoredJson } from './stored-json';
 
 export const MAX_CODEX_WORK_BATCH = 10_000;
@@ -70,13 +70,12 @@ export const importCodexWorkObservations = (
   }
   return withUsageStoreWriter(input.dbPath, (db) =>
     Effect.try({
-      // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
       try: () => {
         let changed = 0;
         let unchanged = 0;
         let rejected = 0;
-        db.exec('BEGIN IMMEDIATE');
-        try {
+        // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
+        return inTransaction(db, () => {
           const collection = input.collection;
           if (collection?.phase === 'start') {
             db.query(`INSERT INTO codex_work_collection_coverage(machine_id, source_session_id, collection_id, complete)
@@ -142,12 +141,8 @@ export const importCodexWorkObservations = (
               "UPDATE codex_work_collection_coverage SET complete = 1 WHERE machine_id = ? AND source_session_id = '' AND collection_id = ?",
             ).run(input.machineId, collection.id);
           }
-          db.exec('COMMIT');
           return { changed, unchanged, rejected };
-        } catch (cause) {
-          db.exec('ROLLBACK');
-          throw cause;
-        }
+        });
       },
       catch: (cause) => usageStoreError('importCodexWorkObservations', input.dbPath, cause, 'storage-failure'),
     }),
