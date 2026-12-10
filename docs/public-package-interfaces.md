@@ -46,6 +46,10 @@ This package imports no other `@ai-usage/*` package.
 - `./provenance`: usage-row provenance.
 - `./provider-quota`: provider-neutral quota observations/history.
 - `./provider-status`: provider status windows and reset helpers.
+- `./report-activity-range`: the shell's activity range contract (sessions per
+  local day over the 30 days ending on the local day of a report's
+  `generatedAt`, dense): window arithmetic, assembly from day counts, and the
+  strict wire parser.
 - `./report-budgets`: frozen row/byte/query/import budgets.
 - `./report-capture-fingerprint`: semantic capture fingerprinting, and the one
   definition of what a fingerprint leaves out (the publication clocks).
@@ -180,6 +184,10 @@ not belong here.
 - `./portable-report`: pure snapshot merge and project-source assembly.
 - `./provider-quota-history`: bounded provider-quota history projection through
   the read-only store.
+- `./report-activity-range`: the shell's activity range of the current served
+  revision (sessions per local day, 30 dense days ending on the local day of
+  its `generatedAt`), counted by the Overview's day aggregate (ADR 0018)
+  through the read-only store; store failures stay typed.
 - `./skill-observation-read`: the one bounded read of durable skill
   observations, folded and clamped to the caller's response caps.
 - `./served-revision-query`: strict bounded support/focused/Session query
@@ -204,7 +212,8 @@ lease, or subprocess exports. Production `report-data` code may import only
   is restricted to `apps/web/src/hooks.server.ts`; it must never enter a client
   chunk or become a general report API.
 - `./reader`: compatible-schema inspection, current/exact served-revision
-  queries, stored report/quota/fleet reads, time-anchored skill-observation
+  queries (including the current revision's activity range),
+  stored report/quota/fleet reads, time-anchored skill-observation
   proof expiry, and typed read failures. Opens only an existing database
   read-only and query-only; never creates, migrates, checkpoints, changes
   journal mode, or writes.

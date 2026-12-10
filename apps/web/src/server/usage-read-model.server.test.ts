@@ -441,7 +441,20 @@ describe('SQLite usage read model', () => {
     const readModel = createSqliteUsageReadModel({ dbPath });
 
     await expect(readModel.readCurrentBootstrap()).rejects.toMatchObject({ reason: 'store-missing' });
+    await expect(readModel.readCurrentActivityRange()).rejects.toMatchObject({ reason: 'store-missing' });
     await expect(Bun.file(dbPath).exists()).resolves.toBe(false);
+  });
+
+  test('reads the current revision activity range as thirty dense days without an engine', async () => {
+    const dbPath = await fixture();
+    const readModel = createSqliteUsageReadModel({ dbPath, now: () => 3000 });
+
+    const range = await readModel.readCurrentActivityRange();
+
+    expect(range.revision).toBe('revision-b');
+    expect(range.days).toHaveLength(30);
+    expect(range.days.at(-1)?.date).toBe(range.to);
+    expect(range.days[0]?.date).toBe(range.from);
   });
 
   test('rejects an aborted read before opening the local store', async () => {

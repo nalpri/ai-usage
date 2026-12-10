@@ -99,10 +99,24 @@ const focusContrast = async (page: Page, target: Locator): Promise<number> => {
   });
   expect(focusStyle.style).toBe('solid');
   expect(Number.parseFloat(focusStyle.width)).toBeGreaterThanOrEqual(2);
+  // The page's effective background: the first ancestor of `main` that paints one. In the dark scheme
+  // `main` is transparent over the ridgeline scene and the canvas behind it; a transparent value read
+  // as a colour would compare the ring with black.
   const background = await page
     .locator('main')
     .first()
-    .evaluate((element) => getComputedStyle(element).backgroundColor);
+    .evaluate((element) => {
+      for (let node: Element | null = element; node; node = node.parentElement) {
+        const color = getComputedStyle(node).backgroundColor;
+        // Only an explicit zero alpha is transparent: `rgb(0, 0, 0)` (a forced black canvas) is not.
+        const transparent =
+          color === 'transparent' || (color.startsWith('rgba(') && color.endsWith(', 0)')) || color.endsWith('/ 0)');
+        if (!transparent) {
+          return color;
+        }
+      }
+      throw new Error('Expected an ancestor of main to paint a background');
+    });
   const foregroundLuminance = relativeLuminance(parseRgb(focusStyle.color));
   const backgroundLuminance = relativeLuminance(parseRgb(background));
   return (

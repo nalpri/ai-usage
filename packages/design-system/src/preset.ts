@@ -12,6 +12,13 @@ export const aiUsagePreset = definePreset({
     extend: {
       light: '[data-theme=light] &',
       dark: '[data-theme=dark] &',
+      // The dark scheme exactly as `dual()` tokens resolve it: the OS preference unless the page
+      // pins light, or an explicit dark pin. A bare `_dark` misses OS-dark users with no pin.
+      darkScheme: {
+        '@media (prefers-color-scheme: dark)': { ':root:not([data-theme=light]) &': '@slot' },
+        '[data-theme=dark] &': '@slot',
+      },
+      reducedTransparency: '@media (prefers-reduced-transparency: reduce)',
     },
   },
   globalCss: {
@@ -217,13 +224,18 @@ export const aiUsagePreset = definePreset({
       },
       semanticTokens: {
         colors: {
-          // Atelier surfaces: soft mineral paper and cool graphite.
+          // Atelier surfaces: soft mineral paper by day, a violet night in the dark scheme.
           // The accent belongs to navigation and interaction, not status or chart identity.
-          canvas: dual('#F2F0F6', '#111116'),
-          surface: dual('#FFFFFF', '#1B1B24'),
-          surfaceMuted: dual('#EEECF2', '#23222D'),
-          controlDefault: dual('#EEECF2', '#23222D'),
-          track: dual('#E5E1ED', '#302E3C'),
+          canvas: dual('#F2F0F6', '#07061A'),
+          surface: dual('#FFFFFF', '#131129'),
+          // Frosted card-like panels (`glassPanelStyle`): translucent over the night canvas, the
+          // plain opaque surface by day. Floating layers keep the opaque `surface`.
+          surfaceGlass: dual('#FFFFFF', 'rgba(22, 20, 50, 0.72)'),
+          surfaceMuted: dual('#EEECF2', '#231F4A'),
+          controlDefault: dual('#EEECF2', '#231F4A'),
+          // Dark track and line: the opaque equivalents of rgba(150, 140, 255, 0.15) and
+          // rgba(178, 168, 255, 0.15) over the night canvas.
+          track: dual('#E5E1ED', '#1C1A3C'),
 
           // Ink.
           ink: dual('#27232F', '#EAE8F1'),
@@ -232,7 +244,7 @@ export const aiUsagePreset = definePreset({
           faint: dual('#6A6273', '#A19DAF'),
 
           // Hairlines and control borders.
-          line: dual('#D5CFE0', '#3A3748'),
+          line: dual('#D5CFE0', '#211E3C'),
           lineStrong: dual('#8A8195', '#7E768C'),
 
           // Lavender is the Atelier interaction accent. Tinted surfaces stay quiet
@@ -302,11 +314,21 @@ export const aiUsagePreset = definePreset({
             danger: dual('#B3261E', '#E08A80'),
             dangerSoft: dual('#F6E1DD', '#3A1E1B'),
           },
+
+          // Decorative backdrop scene (ridgelines, crests, the activity range, the night glow).
+          // The scene renders in the dark scheme only today; the light values borrow the accent
+          // family so a light scene would start from the house palette. Never used for text.
+          scene: {
+            line: dual('#735095', '#8D7BFF'),
+            crest: dual('#EDE3F7', '#D4CBFF'),
+            range: dual('#2C7858', '#4DFFB0'),
+            glow: dual('#6A47C8', '#7662FA'),
+          },
         },
         shadows: {
           card: dual(
             '0 1px 2px rgba(39, 35, 47, 0.02)',
-            '0 1px 2px rgba(0, 0, 0, 0.4), 0 4px 12px rgba(0, 0, 0, 0.25)',
+            'inset 0 1px 0 rgba(255, 255, 255, 0.1), 0 1px 2px rgba(0, 0, 0, 0.5), 0 34px 60px -34px rgba(0, 0, 0, 0.95)',
           ),
           overlay: dual('-12px 0 32px rgba(31, 29, 25, 0.14)', '-12px 0 32px rgba(0, 0, 0, 0.55)'),
           popover: dual(

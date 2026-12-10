@@ -37,7 +37,12 @@
     '& svg': { w: 'full', h: 'full' },
     _print: { display: 'none' },
     _highContrast: { display: 'none' },
+    // The ridgeline scene behind the shell replaces the contours in the dark scheme.
+    _darkScheme: { display: 'none' },
   });
+  // Marks the page head the ridgeline scene stands on, without a box of its own: the header lays
+  // out exactly as before.
+  const sceneHead = css({ display: 'contents' });
   const contours = $derived(atmosphereContours(variant ?? heading));
   const draw = !atmosphereDrawn;
   onMount(() => {
@@ -63,7 +68,9 @@
   </div>
 {/snippet}
 
-<PageHeader {actions} {decoration} {description} {eyebrow} {heading} {meta} />
+<div class={sceneHead} data-scene-head>
+  <PageHeader {actions} {decoration} {description} {eyebrow} {heading} {meta} />
+</div>
 
 <style>
   [data-workspace-atmosphere] {

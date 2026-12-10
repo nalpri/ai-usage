@@ -1,4 +1,5 @@
 import { css } from '@ai-usage/design-system/css';
+import { glassPanelStyle } from './panel';
 
 export const overviewGrid = css({
   display: 'grid',
@@ -358,29 +359,32 @@ export const recordsGridTriple = css({
   gap: '10px',
 });
 
-export const recordCard = css({
-  appearance: 'none',
-  textAlign: 'left',
-  minH: '92px',
-  p: '14px 16px',
-  border: '1px solid token(colors.line)',
-  borderRadius: 'md',
-  bg: 'surface',
-  boxShadow: 'card',
-  display: 'grid',
-  alignContent: 'space-between',
-  gap: '8px',
-  minW: 0,
-  cursor: 'pointer',
-  transition: 'border-color 0.15s',
-  _hover: {
-    borderColor: 'accent',
+export const recordCard = css(
+  {
+    appearance: 'none',
+    textAlign: 'left',
+    minH: '92px',
+    p: '14px 16px',
+    border: '1px solid token(colors.line)',
+    borderRadius: 'md',
+    bg: 'surface',
+    boxShadow: 'card',
+    display: 'grid',
+    alignContent: 'space-between',
+    gap: '8px',
+    minW: 0,
+    cursor: 'pointer',
+    transition: 'border-color 0.15s',
+    _hover: {
+      borderColor: 'accent',
+    },
+    _focusVisible: {
+      outline: '2px solid token(colors.accent)',
+      outlineOffset: '2px',
+    },
   },
-  _focusVisible: {
-    outline: '2px solid token(colors.accent)',
-    outlineOffset: '2px',
-  },
-});
+  glassPanelStyle,
+);
 
 export const recordLabel = css({
   textStyle: 'label',

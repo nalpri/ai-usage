@@ -8,6 +8,7 @@ const UI_COMPONENT_CONTRAST = 3;
 const WCAG_MINIMUM_TARGET_SIZE_PX = 24;
 const HEX_COLOR_PATTERN = /^#[0-9a-f]{6}$/i;
 const RGBA_COLOR_PATTERN = /^rgba\(\d{1,3}, \d{1,3}, \d{1,3}, 0?\.\d+\)$/;
+const RGBA_COLOR_PARTS = /^rgba\((\d{1,3}), (\d{1,3}), (\d{1,3}), (0?\.\d+)\)$/;
 const RGB_CHANNEL_MAX = 255;
 const SRGB_LINEAR_THRESHOLD = 0.040_45;
 const SRGB_LINEAR_DIVISOR = 12.92;
@@ -120,6 +121,27 @@ const linearRgbToOklab = ([red, green, blue]: LinearRgb): LinearRgb => {
 const oklabDistance = (left: LinearRgb, right: LinearRgb): number =>
   Math.hypot(left[0] - right[0], left[1] - right[1], left[2] - right[2]);
 
+// What the eye sees where a translucent rgba token lies over an opaque hex one, composited in sRGB as
+// the browser does. An opaque hex foreground is returned unchanged. The opaque-token checks keep the
+// hex-only helpers, so a translucent value can never slip into a pair that assumes opacity.
+const compositeOver = (color: string, opaqueBackground: string): string => {
+  if (HEX_COLOR_PATTERN.test(color)) {
+    return color;
+  }
+  const parts = RGBA_COLOR_PARTS.exec(color);
+  if (!(parts && HEX_COLOR_PATTERN.test(opaqueBackground))) {
+    throw new Error(`Cannot composite ${color} over ${opaqueBackground}.`);
+  }
+  const alpha = Number(parts[4]);
+  return `#${[1, 2, 3]
+    .map((index) => {
+      const under = Number.parseInt(opaqueBackground.slice(index * 2 - 1, index * 2 + 1), 16);
+      const blended = Math.round(alpha * Number(parts[index]) + (1 - alpha) * under);
+      return blended.toString(16).padStart(2, '0');
+    })
+    .join('')}`;
+};
+
 const contrastRatio = (foreground: string, background: string): number => {
   const lighter = Math.max(relativeLuminance(foreground), relativeLuminance(background));
   const darker = Math.min(relativeLuminance(foreground), relativeLuminance(background));
@@ -165,6 +187,84 @@ describe('semantic color contrast', () => {
       }
     });
   }
+});
+
+// The frosted panel fill as it reads over the bare canvas. Over the night canvas this is the darkest
+// it gets; the decorative scene behind it only lightens the backdrop, and its line tokens are dimmed
+// on the scene itself, so text pairs are checked against this composite.
+const glassFill = (scheme: ColorScheme): string =>
+  compositeOver(colorFor('surfaceGlass', scheme), colorFor('canvas', scheme));
+
+const glassTextForegrounds = [
+  'ink',
+  'muted',
+  'faint',
+  'accent',
+  'status.ok',
+  'status.warn',
+  'status.danger',
+  'harness.claude.fg',
+];
+
+describe('frosted panel fill', () => {
+  test('the composite helper blends an rgba over an opaque colour and leaves hex untouched', () => {
+    expect(compositeOver('rgba(255, 255, 255, 0.5)', '#000000')).toBe('#808080');
+    expect(compositeOver('#123456', '#000000')).toBe('#123456');
+    expect(() => compositeOver('rgba(255, 255, 255, 0.5)', 'rgba(0, 0, 0, 0.5)')).toThrow();
+  });
+
+  test('dark glass is translucent and light glass is the opaque light surface', () => {
+    expect(colorFor('surfaceGlass', '_dark')).toMatch(RGBA_COLOR_PATTERN);
+    expect(colorFor('surfaceGlass', '_light')).toBe(colorFor('surface', '_light'));
+  });
+
+  for (const scheme of ['_light', '_dark'] as const) {
+    test(`${scheme.slice(1)} text over the glass fill on the canvas meets WCAG AA`, () => {
+      const background = glassFill(scheme);
+      for (const foreground of glassTextForegrounds) {
+        const ratio = contrastRatio(colorFor(foreground, scheme), background);
+        expect(ratio, `${foreground} on glass`).toBeGreaterThanOrEqual(NORMAL_TEXT_CONTRAST);
+      }
+    });
+
+    test(`${scheme.slice(1)} control boundaries over the glass fill meet non-text contrast`, () => {
+      const ratio = contrastRatio(colorFor('lineStrong', scheme), glassFill(scheme));
+      expect(ratio, 'lineStrong on glass').toBeGreaterThanOrEqual(UI_COMPONENT_CONTRAST);
+    });
+  }
+});
+
+describe('light theme pins', () => {
+  // The dark night material must never move the light theme: every token the night touched or
+  // added has its light value pinned here, so a later edit cannot drift light by accident.
+  const lightColors: Record<string, string> = {
+    canvas: '#F2F0F6',
+    surface: '#FFFFFF',
+    surfaceGlass: '#FFFFFF',
+    surfaceMuted: '#EEECF2',
+    controlDefault: '#EEECF2',
+    track: '#E5E1ED',
+    line: '#D5CFE0',
+    lineStrong: '#8A8195',
+    accentSoft: '#EDE3F7',
+    accentTint: '#F2ECF8',
+    'scene.line': '#735095',
+    'scene.crest': '#EDE3F7',
+    'scene.range': '#2C7858',
+    'scene.glow': '#6A47C8',
+  };
+
+  test('keeps the light value of every night-material colour token', () => {
+    for (const [path, value] of Object.entries(lightColors)) {
+      expect(colorFor(path, '_light'), path).toBe(value);
+    }
+  });
+
+  test('keeps the light card shadow', () => {
+    const card = aiUsagePreset.theme?.extend?.semanticTokens?.shadows?.card as { value: Record<string, string> };
+    expect(card.value._light).toBe('0 1px 2px rgba(39, 35, 47, 0.02)');
+    expect(card.value.base).toBe('0 1px 2px rgba(39, 35, 47, 0.02)');
+  });
 });
 
 describe('semantic palette roles', () => {
@@ -265,7 +365,7 @@ test('reserves a stable scrollbar gutter on the document scroll root', () => {
 
 test('preset preserves the exact global CSS, keyframes, tokens, and semantic values', () => {
   const presetHash = new Bun.CryptoHasher('sha256').update(JSON.stringify(aiUsagePreset)).digest('hex');
-  expect(presetHash).toBe('c282e71bcd1b9886b62e5c19c224cc2d772fa8241bd0d28bbbea84b10698c68c');
+  expect(presetHash).toBe('e0d33b0bb541e2561482ff18875969c45ff84c5978da94e9b613fb437b3d49eb');
 });
 
 test('punchcard controls meet the minimum interactive target size', () => {
