@@ -31,6 +31,8 @@ const STORED_SESSIONS_FACT_PATTERN = /<span[^>]*>\s*Stored sessions\s*<\/span>/u
 const BARE_SESSIONS_LABEL_PATTERN = /<(dt|span|th)[^>]*>\s*Sessions\s*<\/\1>/u;
 const SYNC_ENGINE_NOTICE_PATTERN =
   /<div[^>]*data-sync-engine-notice[^>]*>\s*<div[^>]*>\s*<p aria-live="polite"[^>]*role="status"[^>]*><\/p>\s*<p[^>]*role="alert"[^>]*><\/p>/u;
+const MANUAL_TRANSFER_NOTICE_PATTERN =
+  /Export usage as a file or import a file from another machine\.<\/div>\s*<\/div>\s*<div[^>]*data-notice="inline"[^>]*>\s*<div[^>]*>\s*<p aria-live="polite"[^>]*role="status"[^>]*><\/p>\s*<p[^>]*role="alert"[^>]*><\/p>/u;
 
 const fleet: SyncFleet = {
   currentMachine: { id: 'machine-a', label: 'Laptop' },
@@ -74,26 +76,31 @@ const transferProgress = componentFrom(progressModule, 'Manual transfer progress
 const machineLabelEditor = componentFrom(labelEditorModule, 'Machine label editor');
 const { render } = rendererFrom(serverModule);
 
+const loadFleetPageData = (onFleetRead: () => void = () => undefined) =>
+  loadSyncPageData(
+    {
+      rpc: createWebRpcClient({
+        fetch: () => Promise.reject(new Error('Injected Sync fixture owns this acquisition.')),
+        url: 'http://sync.invalid/rpc',
+      }),
+    },
+    {
+      createClient: () => ({
+        fleet: () => {
+          onFleetRead();
+          return Promise.resolve(fleet);
+        },
+      }),
+      now: () => Date.parse('2026-08-03T09:00:00.000Z'),
+    },
+  );
+
 describe('Sync rendered SSR parity', () => {
   it('renders meaningful SyncRoot fleet HTML from the awaited dehydrated query without a second acquisition', async () => {
     let fleetCalls = 0;
-    const data = await loadSyncPageData(
-      {
-        rpc: createWebRpcClient({
-          fetch: () => Promise.reject(new Error('Injected Sync fixture owns this acquisition.')),
-          url: 'http://sync.invalid/rpc',
-        }),
-      },
-      {
-        createClient: () => ({
-          fleet: () => {
-            fleetCalls += 1;
-            return Promise.resolve(fleet);
-          },
-        }),
-        now: () => Date.parse('2026-08-03T09:00:00.000Z'),
-      },
-    );
+    const data = await loadFleetPageData(() => {
+      fleetCalls += 1;
+    });
 
     const { body } = render(syncRoot, { props: { data } });
     expect(fleetCalls).toBe(1);
@@ -125,6 +132,13 @@ describe('Sync rendered SSR parity', () => {
     const { body } = render(syncRoot, { props: { data: deferredSyncPageData(() => 0) } });
     expect(body).not.toContain('Laptop');
     expect(body).toMatch(SYNC_ENGINE_NOTICE_PATTERN);
+  });
+
+  it('keeps the manual-transfer notice mounted, empty, before any export or import reports', async () => {
+    // Same rule for the transfer result: its live containers sit under the panel header before
+    // an export, a preview or an import writes into them.
+    const { body } = render(syncRoot, { props: { data: await loadFleetPageData() } });
+    expect(body).toMatch(MANUAL_TRANSFER_NOTICE_PATTERN);
   });
 
   it('renders accessible byte progress and processing elapsed time', () => {
