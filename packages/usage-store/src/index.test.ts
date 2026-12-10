@@ -35,7 +35,6 @@ import {
   type ImportResult,
   importLocalRows,
   retireLocalRows,
-  supersedeReproducedLocalRows,
   USAGE_ROW_FRESHNESS_HEARTBEAT_MS,
   updateUsageMachineLabel,
 } from './local-rows';
@@ -60,6 +59,7 @@ import {
   queryUsageStoreGeneration,
   queryUsageStoreGenerations,
 } from './report-rows';
+import { supersedeReproducedLocalRows } from './row-supersession';
 import { type SupersedeHeldSourceTurnRowsResult, supersedeHeldSourceTurnRows } from './source-turn-records';
 import { createTrackedSqliteDatabase, type RawSqliteDatabase, type SqliteDatabase } from './sqlite-database';
 
@@ -374,6 +374,7 @@ describe('usage-store public boundary', () => {
       deleted: preview.deleted,
       fleetChanged: preview.fleetChanged,
       inserted: preview.inserted,
+      reactivated: preview.reactivated,
       superseded: preview.superseded,
       unchanged: preview.unchanged,
       updated: preview.updated,
@@ -2518,6 +2519,8 @@ describe('usage-store public boundary', () => {
       deleted: serializedRows.filter((row) => row.status === 'deleted').length,
       fleetChanged: true,
       inserted: 0,
+      // Every stored row was active: an update brings nothing back to active.
+      reactivated: 0,
       superseded: serializedRows.filter((row) => row.status === 'superseded').length,
       unchanged: serializedRows.filter((row, index) => row.status === 'active' && index % 4 === 3).length,
       updated: serializedRows.filter((row, index) => row.status === 'active' && index % 4 === 2).length,
@@ -3411,9 +3414,97 @@ describe('merge bundles carry retirements', () => {
 
       const { preview, result } = await previewAndImport(b, machineB.id, bundle1);
 
-      expect(preview).toMatchObject({ deleted: 0, unchanged: 1, updated: 1 });
-      expect(result).toMatchObject({ deleted: 0, unchanged: 1, updated: 1 });
+      expect(preview).toMatchObject({ deleted: 0, reactivated: 1, unchanged: 1, updated: 1 });
+      expect(result).toMatchObject({ deleted: 0, reactivated: 1, unchanged: 1, updated: 1 });
       expect(await sessionIds(b)).toEqual(['machine-a:keep', 'machine-a:retire-me']);
+    });
+  });
+
+  test('an ordinary update of an active row is not counted as reactivated', async () => {
+    await withStores(async ({ b }) => {
+      const first = await Effect.runPromise(
+        importPeerMergeBundle({
+          bundle: makeBundle(machineA, [makeRow({ sourceSessionId: 'grow' })]),
+          dbPath: b,
+          localMachineId: machineB.id,
+        }),
+      );
+
+      const { preview, result } = await previewAndImport(
+        b,
+        machineB.id,
+        makeBundle(machineA, [makeRow({ sourceSessionId: 'grow', tokOut: 40 })]),
+      );
+
+      expect(first).toMatchObject({ inserted: 1, reactivated: 0 });
+      expect(preview).toMatchObject({ reactivated: 0, unchanged: 0, updated: 1 });
+      expect(result).toMatchObject({ reactivated: 0, unchanged: 0, updated: 1 });
+    });
+  });
+
+  test('a superseded row brought back by an older bundle is counted as reactivated', async () => {
+    await withStores(async ({ b, c }) => {
+      const active = makeBundle(machineA, [makeRow({ sourceSessionId: 'replaced' })]);
+      const superseded: UsageMergeBundle = {
+        ...makeBundle(machineA, []),
+        rows: [toSerializedMergeRow(makeRow({ sourceSessionId: 'replaced' }), machineA, 'superseded')],
+      };
+      for (const dbPath of [b, c]) {
+        await Effect.runPromise(importPeerMergeBundle({ bundle: active, dbPath, localMachineId: machineB.id }));
+        await Effect.runPromise(importPeerMergeBundle({ bundle: superseded, dbPath, localMachineId: machineB.id }));
+      }
+
+      const { preview, result } = await previewAndImport(b, machineB.id, active);
+      const imported = await Effect.runPromise(
+        importPeerMergeBundle({ bundle: active, dbPath: c, localMachineId: machineB.id }),
+      );
+
+      expect(preview).toMatchObject({ reactivated: 1, superseded: 0, updated: 1 });
+      expect(result).toMatchObject({ reactivated: 1, superseded: 0, updated: 1 });
+      expect(imported).toMatchObject({ reactivated: 1, superseded: 0, updated: 1 });
+      expect(await sessionIds(b)).toEqual(['machine-a:replaced']);
+    });
+  });
+
+  test('a bundle that repeats a row key counts a row reactivated only when the store held it retired and it ends active', async () => {
+    const bundleOf = (rows: UsageMergeBundle['rows']): UsageMergeBundle => ({ ...makeBundle(machineA, []), rows });
+    const active = (tokOut?: number) =>
+      toSerializedMergeRow(
+        makeRow({ sourceSessionId: 'twice', ...(tokOut === undefined ? {} : { tokOut }) }),
+        machineA,
+      );
+    const deleted = toSerializedMergeRow(makeRow({ sourceSessionId: 'twice' }), machineA, 'deleted');
+    await withStores(async ({ a, b, c }) => {
+      for (const dbPath of [a, b, c]) {
+        await Effect.runPromise(
+          importPeerMergeBundle({ bundle: bundleOf([active()]), dbPath, localMachineId: machineB.id }),
+        );
+      }
+      for (const dbPath of [b, c]) {
+        await Effect.runPromise(
+          importPeerMergeBundle({ bundle: bundleOf([deleted]), dbPath, localMachineId: machineB.id }),
+        );
+      }
+
+      // Stored active, retired then brought back inside the same bundle: nothing was retired here before.
+      const keptActive = await previewAndImport(a, machineB.id, bundleOf([deleted, active(40)]));
+      // Stored retired, brought back then retired again: the row does not end active.
+      const endsRetired = await previewAndImport(b, machineB.id, bundleOf([active(), deleted]));
+      // Stored retired, brought back twice: one row becomes active again.
+      const broughtBack = await previewAndImport(c, machineB.id, bundleOf([active(), active()]));
+
+      for (const counts of [keptActive.preview, keptActive.result]) {
+        expect(counts).toMatchObject({ deleted: 1, reactivated: 0, updated: 1 });
+      }
+      for (const counts of [endsRetired.preview, endsRetired.result]) {
+        expect(counts).toMatchObject({ deleted: 1, reactivated: 0, updated: 1 });
+      }
+      for (const counts of [broughtBack.preview, broughtBack.result]) {
+        expect(counts).toMatchObject({ reactivated: 1, updated: 1 });
+      }
+      expect(await sessionIds(a)).toEqual(['machine-a:twice']);
+      expect(await sessionIds(b)).toEqual([]);
+      expect(await sessionIds(c)).toEqual(['machine-a:twice']);
     });
   });
 });

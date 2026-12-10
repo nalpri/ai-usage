@@ -53,6 +53,8 @@
     /** The read a Retry asks again; without it (a supplied failure) the failure is said with no Retry. */
     reads?: () => readonly ObservedRead[];
   } = $props();
+  // The section that holds the attempts: where focus goes when the failure whose Retry held it leaves.
+  let sectionElement = $state<HTMLElement>();
   const failureMessage = $derived(failure ? `Review attempts unavailable (${failure.tag}: ${failure.message}).` : null);
   const FAILURE_CAVEAT = 'This does not establish that this session has no review attempt.';
   const STALE_CAVEAT = 'The review attempts below are the last answer read and may be out of date.';
@@ -111,13 +113,26 @@
   {/if}
 {/snippet}
 
-<section aria-labelledby="work-attempts-heading" class={workStack} data-work-attempts>
+<section
+  aria-labelledby="work-attempts-heading"
+  class={workStack}
+  data-work-attempts
+  tabindex="-1"
+  bind:this={sectionElement}
+>
   <h4 class={workHeading} id="work-attempts-heading">Review attempts</h4>
   <!-- One place for the failure, with or without a list kept below it, so a Retry keeps its region. -->
   {#if failureMessage !== null}
     {@const caveat = attempts === null ? FAILURE_CAVEAT : STALE_CAVEAT}
     {#if reads}
-      <WorkReadFailure {caveat} class={workMuted} label="Review attempts" message={failureMessage} {reads} />
+      <WorkReadFailure
+        {caveat}
+        class={workMuted}
+        label="Review attempts"
+        message={failureMessage}
+        {reads}
+        recoveredFocus={() => sectionElement ?? null}
+      />
     {:else}
       <p class={workMuted} role="status">{failureMessage} {caveat}</p>
     {/if}

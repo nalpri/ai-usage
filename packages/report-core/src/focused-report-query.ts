@@ -3713,7 +3713,7 @@ const isFocusedReportSupportShape = (value: unknown): value is Record<string, un
   );
 };
 
-const FocusedReportSupportSchema = Schema.declare(isFocusedReportSupportShape, {
+export const FocusedReportSupportSchema = Schema.declare(isFocusedReportSupportShape, {
   expected: 'a usage report payload without rows',
 }).check(
   Schema.makeFilter(

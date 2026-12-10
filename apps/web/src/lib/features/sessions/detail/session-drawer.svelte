@@ -6,7 +6,7 @@
   // visible on the left so j/k browsing keeps its context.
   const readingDrawer = css({ w: { base: 'full', md: 'min(960px, max(480px, calc(100vw - 360px)))' } });
   const sessionIdentity = css({ display: 'grid', gap: '6px', minW: 0 });
-  const sessionProject = css({ color: 'accent', fontSize: '11px', letterSpacing: '0.02em', overflowWrap: 'anywhere' });
+  const sessionProject = css({ color: 'accent', fontSize: '12px', letterSpacing: '0.02em', overflowWrap: 'anywhere' });
   // Four tiles when the panel is wide, two when it is not: labels never wrap.
   const statStrip = css({
     display: 'grid',

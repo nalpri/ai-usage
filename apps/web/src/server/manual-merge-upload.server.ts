@@ -189,6 +189,11 @@ const engineFailurePresentation = {
   'merge-self-merge': { message: () => 'The merge file belongs to this machine.', status: 409 },
   'merge-store-failed': { message: (words) => `The usage store could not apply the ${words.document}.`, status: 500 },
   'preview-stale': { message: () => 'The merge file changed after it was previewed.', status: 409 },
+  // Only a project group replacement produces it.
+  'project-groups-stale': {
+    message: (words) => `The usage engine rejected the ${words.operation} command.`,
+    status: 409,
+  },
   'protocol-mismatch': { message: () => 'The usage engine version is incompatible with the web app.', status: 409 },
   'request-too-large': { message: (words) => `The usage engine rejected the ${words.document} size.`, status: 413 },
   'response-too-large': {

@@ -56,6 +56,6 @@ export const executiveCaption = css({
 export const executiveEssentialLabel = css({
   textStyle: 'label',
   color: 'ink',
-  fontSize: '11px',
+  fontSize: '12px',
   lineHeight: 1.35,
 });

@@ -18,8 +18,8 @@ test('public design entrypoints keep framework runtimes explicit', async () => {
   expect(Object.keys(await import('@ai-usage/design-system'))).toEqual(['aiUsagePreset']);
 });
 
-test('the Report entrypoint exposes the executive editorial primitives', async () => {
-  const reportModule = await import('./report');
+test('the Svelte entrypoint exposes the executive editorial primitives', async () => {
+  const svelteModule = await import('./svelte');
 
   for (const name of [
     'editorialSection',
@@ -28,7 +28,7 @@ test('the Report entrypoint exposes the executive editorial primitives', async (
     'numericDisplay',
     'sectionDivider',
   ]) {
-    expect(reportModule, name).toHaveProperty(name);
+    expect(svelteModule, name).toHaveProperty(name);
   }
 });
 

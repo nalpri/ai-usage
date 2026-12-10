@@ -81,6 +81,8 @@
     /** The instant relative ages are measured from; defaults to now. */
     reference?: string;
   } = $props();
+  // The section that holds the jobs: where focus goes when the failure whose Retry held it leaves.
+  let sectionElement = $state<HTMLElement>();
 
   const rpc = useOptionalWebQueryRpcContext()?.rpc;
   const queryClient = useQueryClient();
@@ -148,7 +150,13 @@
   };
 </script>
 
-<section aria-labelledby="work-delegations-heading" class={workStack} data-work-delegations>
+<section
+  aria-labelledby="work-delegations-heading"
+  class={workStack}
+  data-work-delegations
+  tabindex="-1"
+  bind:this={sectionElement}
+>
   <h2 class={workHeading} id="work-delegations-heading">Delegations</h2>
   {#if shown.failure}
     <WorkReadFailure
@@ -157,6 +165,7 @@
       label={DELEGATIONS_READ_LABEL}
       message={shown.failure}
       reads={() => [jobsOptions]}
+      recoveredFocus={() => sectionElement ?? null}
     />
   {/if}
   {#if mode === 'demo'}

@@ -2,7 +2,12 @@ import { describe, expect, test } from 'bun:test';
 import { isSerializedMergeRow, toSerializedMergeRow, usageContentHash } from './merge-bundle';
 import { isSerializedUsageRowWithSource, UsageRowSchema } from './serialized-usage-row-schema';
 import {
+  isSerializedUsageRow,
+  isSerializedUsageRowShape,
   isSerializedUsageRowSource,
+  SERIALIZED_SOURCE_FIELD_RULES,
+  SERIALIZED_SOURCE_KEYS,
+  SERIALIZED_USAGE_FIELD_RULES,
   SERIALIZED_USAGE_ROW_KEYS,
   serializedUsageRowSourceValidationReason,
 } from './serialized-usage-validation';
@@ -98,10 +103,51 @@ describe('stored usage-row schema', () => {
     expect(Object.keys(UsageRowSchema.fields).sort()).toEqual([...SERIALIZED_USAGE_ROW_KEYS].sort());
   });
 
+  test('names exactly the source keys the hand-written source check lists', () => {
+    expect(Object.keys(UsageRowSchema.fields.source.fields).sort()).toEqual([...SERIALIZED_SOURCE_KEYS].sort());
+    expect([...Object.keys(SERIALIZED_SOURCE_FIELD_RULES), 'delegatedSessions'].sort()).toEqual(
+      [...SERIALIZED_SOURCE_KEYS].sort(),
+    );
+  });
+
   test('accepts a row whose optional fields are present but undefined, as the hand guard did', () => {
     const { contentHash: _c, rowKey: _r, sourceFingerprint: _s, status: _t, ...row } = serialized;
     expect(
       isSerializedUsageRowWithSource({ ...row, projectGroupId: undefined, source: { ...row.source, vcs: undefined } }),
     ).toBe(true);
+  });
+});
+
+describe('field rule tables', () => {
+  const { contentHash: _c, rowKey: _r, sourceFingerprint: _s, status: _t, ...usageRow } = serialized;
+  // Values that no rule of a table accepts all of: each rule refuses at least one.
+  const candidates: readonly unknown[] = [42, -1, 1.5, 'text', '', null, true, {}, [], undefined, { toString: 1 }];
+  const refusedBy = (rule: (value: unknown) => boolean): readonly unknown[] => {
+    const refused = candidates.filter((candidate) => !rule(candidate));
+    if (refused.length === 0) {
+      throw new Error('A field rule accepts every candidate');
+    }
+    return refused;
+  };
+
+  test('name every field of a serialized usage row', () => {
+    expect(Object.keys(SERIALIZED_USAGE_FIELD_RULES).sort()).toEqual([...SERIALIZED_USAGE_ROW_KEYS].sort());
+  });
+
+  // The field-only check, so that the derived-totals check cannot refuse a candidate in place of the field's rule.
+  test('are each applied by the full usage-row check', () => {
+    expect(isSerializedUsageRow(usageRow)).toBe(true);
+    const ignored = Object.entries(SERIALIZED_USAGE_FIELD_RULES).flatMap(([key, rule]) =>
+      refusedBy(rule).some((candidate) => isSerializedUsageRowShape({ ...usageRow, [key]: candidate })) ? [key] : [],
+    );
+    expect(ignored).toEqual([]);
+  });
+
+  test('are each applied by the full source check', () => {
+    expect(isSerializedUsageRowSource(source)).toBe(true);
+    const ignored = Object.entries(SERIALIZED_SOURCE_FIELD_RULES).flatMap(([key, rule]) =>
+      refusedBy(rule).some((candidate) => isSerializedUsageRowSource({ ...source, [key]: candidate })) ? [key] : [],
+    );
+    expect(ignored).toEqual([]);
   });
 });

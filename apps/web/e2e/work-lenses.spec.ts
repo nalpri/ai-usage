@@ -1,3 +1,4 @@
+import { isRecord } from '@ai-usage/report-core/datasets';
 import { ownedParser } from '@ai-usage/web-contract/schema-conventions';
 import { workThreadsListInputSchema } from '@ai-usage/web-contract/work-threads';
 import AxeBuilder from '@axe-core/playwright';
@@ -17,6 +18,7 @@ const ids = {
 const DAY_KEY = /^\d{4}-\d{2}-\d{2}$/;
 const EXAMPLE_SHOP = /Example shop/;
 const SOME_TEXT = /\S/;
+const UNREAD_HISTORY = /history entr(?:y|ies) could not be read/;
 const PRIMARY_CHECKOUT = '/synthetic/example-shop';
 const WORKTREE_CHECKOUT = '/synthetic/example-shop/.claude/worktrees/uploads';
 const OTHER_REPOSITORY_CHECKOUT = '/synthetic/ai-usage';
@@ -191,6 +193,39 @@ test('the Timeline lens draws project lanes and answers the keyboard', async ({ 
   await expect(toggle).toHaveAttribute('aria-expanded', 'true');
   expect({ from: param(page, 'from'), to: param(page, 'to'), open: param(page, 'open') }).toEqual(window);
   await expect(lensLink(page, 'Timeline')).toHaveAttribute('aria-current', 'page');
+});
+
+test('the Timeline states the history entries its pages could not read, as the list does', async ({ page }) => {
+  // The synthetic store reads every entry it wrote: its served pages are made to count some it could not.
+  await page.route('**/rpc/workThreads/list', async (route) => {
+    const input = parseListInput(decodeRpcResponseBody(route.request().postData() ?? '{}'));
+    const response = await route.fetch();
+    const served = decodeRpcResponseBody(await response.text());
+    if (!isRecord(served)) {
+      throw new Error('Expected a served task page.');
+    }
+    await route.fulfill({
+      body: encodeRpcResponseBody({ ...served, skippedEvents: input.tab === 'open' ? 2 : 1 }),
+      response,
+    });
+  });
+  await openWork(page, '?view=timeline');
+  await expect(timeline(page)).toBeVisible();
+  const main = page.getByRole('main');
+  // The timeline read both tabs: it counts what each of their pages skipped.
+  await expect(main.getByText('3 history entries could not be read and are not shown.', { exact: true })).toBeVisible();
+  await assertAxe(page);
+  // The list read the followed tasks only, and says so in the same words.
+  await lensLink(page, 'Lanes').click();
+  await expect(lanesRow(page, ids.payments)).toBeVisible();
+  await expect(main.getByText('2 history entries could not be read and are not shown.', { exact: true })).toBeVisible();
+  await expect(main.getByText('3 history entries could not be read', { exact: false })).toHaveCount(0);
+  // Back on the Timeline the list's pages are still held, but only the timeline's own count is stated.
+  await lensLink(page, 'Timeline').click();
+  await expect(timeline(page)).toBeVisible();
+  await expect(main.getByText('3 history entries could not be read and are not shown.', { exact: true })).toBeVisible();
+  await expect(main.getByText(UNREAD_HISTORY)).toHaveCount(1);
+  await expect(main.getByText('2 history entries could not be read', { exact: false })).toHaveCount(0);
 });
 
 test("one search's failed timeline is not shown while another search is read", async ({ page }) => {
@@ -518,4 +553,65 @@ test('a Disk Retry asks the pages the lens reads now: a page its chain dropped i
   // Asked once when it was read and once by the Retry, never again once the chain dropped it.
   await page.waitForTimeout(1500);
   expect(asked.dropped).toBe(2);
+});
+
+// A Retry that held focus hands it to the page that holds what came back when its failure leaves.
+test.describe('focus after a lens read failure leaves', () => {
+  const listUnavailable = {
+    body: encodeRpcResponseBody({
+      code: 'Unavailable',
+      data: {},
+      defined: true,
+      message: 'Tasks could not be read from the usage store.',
+      status: 500,
+    }),
+    contentType: 'application/json',
+    headers: { 'x-ai-usage-expected-error': 'shell-route' },
+    status: 500,
+  };
+  const threadsMain = (page: Page): Locator => page.locator('main[data-work-threads]');
+
+  test('a Disk read that answers on Retry puts focus on the page', async ({ page }) => {
+    let failing = true;
+    await page.route('**/rpc/workThreads/list', async (route) => {
+      const input = parseListInput(decodeRpcResponseBody(route.request().postData() ?? '{}'));
+      // The lens reads every page of both tabs (100 tasks a page); the lanes page is not its read.
+      if (failing && input.limit === 100) {
+        await route.fulfill(listUnavailable);
+        return;
+      }
+      await route.continue();
+    });
+    await openWork(page, '?view=disk');
+    const failure = threadsMain(page).locator('[data-work-read-failure]');
+    await expect(failure.getByRole('alert')).toContainText('Tasks could not be read from the usage store.');
+    failing = false;
+    await failure.getByRole('button', { name: 'Retry', exact: true }).focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator(`tr[data-disk-checkout="${PRIMARY_CHECKOUT}"]`)).toBeVisible();
+    await expect(failure).toHaveCount(0);
+    await expect(threadsMain(page)).toBeFocused();
+  });
+
+  test('a Timeline read that answers on Retry puts focus on the page', async ({ page }) => {
+    await openWork(page, '?view=timeline');
+    await expect(timeline(page)).toBeVisible();
+    let failing = true;
+    await page.route('**/rpc/workThreads/list', async (route) => {
+      const input = parseListInput(decodeRpcResponseBody(route.request().postData() ?? '{}'));
+      if (failing && input.search === 'refused search') {
+        await route.fulfill(listUnavailable);
+        return;
+      }
+      await route.continue();
+    });
+    await page.getByRole('searchbox', { name: 'Search tasks' }).fill('refused search');
+    const failure = threadsMain(page).locator('[data-work-read-failure]');
+    await expect(failure.getByRole('alert')).toContainText('Tasks could not be read from the usage store.');
+    failing = false;
+    await failure.getByRole('region', { name: 'The task timeline' }).getByRole('button', { name: 'Retry' }).focus();
+    await page.keyboard.press('Enter');
+    await expect(failure).toHaveCount(0);
+    await expect(threadsMain(page)).toBeFocused();
+  });
 });

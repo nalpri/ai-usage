@@ -4,6 +4,7 @@ import {
   focusedRevisionFingerprint,
   projectFocusedSupport,
 } from '@ai-usage/report-core/focused-report-query';
+import { buildReportActivityRange } from '@ai-usage/report-core/report-activity-range';
 import {
   parseUsageEngineCommandCompletion,
   parseUsageEngineCommandResult,
@@ -14,13 +15,16 @@ import type { UsageEngineControlClient } from '@ai-usage/usage-engine-control/cl
 import { type ServedReportRevisionManifest, UsageStoreError } from '@ai-usage/usage-store/reader';
 import { reportManifestRequestFingerprint } from '../lib/features/report/web-report-payload';
 import { demoReportPayload } from '../lib/foundation/report-data';
+import { ReportRpcServiceError } from '../lib/server/rpc/report';
 import {
+  getReportActivityRangeForServer,
   getReportRevisionBootstrapForServer,
   getReportRevisionManifestForServer,
   reportUnavailableReasonFor,
   saveProjectGroupsForServer,
   saveProjectGroupsFromRequestForServer,
 } from './report-payload.server';
+import { UsageEngineCommandCompletionError } from './usage-engine-command.server';
 import type { UsageReadModel } from './usage-read-model.server';
 
 const revision = 'revision-a';
@@ -50,6 +54,7 @@ const focusedSupport = () => {
 
 const readModelWith = (overrides: Partial<UsageReadModel> = {}): UsageReadModel => ({
   queryRevision: () => Promise.reject(new Error('Unexpected exact revision query')),
+  readCurrentActivityRange: () => Promise.reject(new Error('Unexpected activity range read')),
   readCurrentBootstrap: () => Promise.resolve({ manifest: storeManifest, support: focusedSupport() }),
   readCurrentLocalProjectSources: () => Promise.resolve({ revision, sources: [] }),
   readCurrentManifest: () => Promise.resolve(storeManifest),
@@ -182,6 +187,70 @@ test.each([
   },
 );
 
+test('answers the activity range from its own read, never through the bootstrap', async () => {
+  const range = buildReportActivityRange({
+    generatedAt: demoReportPayload.generatedAt,
+    revision,
+    sessionsByDay: new Map([['2026-06-11', 2]]),
+    to: '2026-06-11',
+  });
+  let reads = 0;
+  const result = await getReportActivityRangeForServer(
+    readModelWith({
+      readCurrentActivityRange: () => {
+        reads += 1;
+        return Promise.resolve(range);
+      },
+      readCurrentBootstrap: () => Promise.reject(new Error('The bootstrap must not be read.')),
+    }),
+  );
+
+  expect(reads).toBe(1);
+  expect(result).toEqual({ ok: true, range });
+});
+
+test.each([
+  ['store-missing', 'no-store'],
+  ['revision-unavailable', 'no-publication'],
+  ['schema-too-new', 'store-newer'],
+  ['busy', 'store-busy'],
+  ['storage-failure', 'read-failed'],
+] as const)(
+  'keeps the activity range store failure %s typed as the closed reason %s',
+  async (storeReason, expected) => {
+    const cause = new UsageStoreError({
+      message: 'read /private/store/usage.sqlite: failed',
+      operation: 'read',
+      reason: storeReason,
+    });
+    const result = await getReportActivityRangeForServer(
+      readModelWith({ readCurrentActivityRange: () => Promise.reject(cause) }),
+    );
+
+    expect(result).toEqual({
+      error: { message: 'Report data is unavailable.', reason: expected, tag: 'RevisionUnavailable' },
+      ok: false,
+    });
+    expect(JSON.stringify(result)).not.toContain('/private/');
+  },
+);
+
+test('propagates a cancelled activity range read instead of answering unavailable', async () => {
+  const controller = new AbortController();
+  const result = getReportActivityRangeForServer(
+    readModelWith({
+      readCurrentActivityRange: () => {
+        controller.abort();
+        return Promise.reject(new Error('aborted read'));
+      },
+    }),
+    undefined,
+    { signal: controller.signal },
+  );
+
+  await expect(result).rejects.toMatchObject({ name: 'AbortError' });
+});
+
 test('maps a failure that is not a store error to read-failed', () => {
   expect(reportUnavailableReasonFor(new Error('engine exploded'))).toBe('read-failed');
   expect(reportUnavailableReasonFor({ reason: 'not-a-store-reason' })).toBe('read-failed');
@@ -242,6 +311,52 @@ test('forwards only an opaque revision-keyed project group command to the engine
   ).toEqual({ accepted: true });
   expect(received).toEqual(command);
   expect(JSON.stringify(received)).not.toContain('/');
+});
+
+const failingProjectGroupSave = async (failure: UsageEngineCommandCompletionError): Promise<unknown> => {
+  const command = parseWebUsageEngineCommand({
+    command: 'replace-project-groups-by-reference',
+    projectGroups: [{ id: 'group-a', name: 'Group A', sources: [`project-source:${'a'.repeat(64)}`] }],
+    revision,
+  });
+  if (command.command !== 'replace-project-groups-by-reference') {
+    throw new Error('Expected a project group reference command fixture.');
+  }
+  const control: UsageEngineControlClient = {
+    cancelCommand: () => Promise.reject(new Error('Unexpected command cancellation')),
+    changes: () => ({
+      [Symbol.asyncIterator]: () => ({
+        next: () => Promise.reject(new Error('Unexpected event subscription')),
+      }),
+    }),
+    execute: () => Promise.reject(new Error('Unexpected command admission')),
+    getStatus: () => Promise.reject(new Error('Unexpected status read')),
+  };
+  try {
+    await saveProjectGroupsForServer(command, control, () => Promise.reject(failure));
+  } catch (error) {
+    return error;
+  }
+  throw new Error('Expected the project group save to fail.');
+};
+
+test('answers a project group replacement the engine refused as stale with a conflict and its sentence', async () => {
+  const error = await failingProjectGroupSave(
+    new UsageEngineCommandCompletionError('project-groups-stale', 'The project groups changed after they were read.'),
+  );
+  expect(error).toBeInstanceOf(ReportRpcServiceError);
+  expect(error).toMatchObject({
+    family: 'Conflict',
+    message: 'Project groups changed since this report was read. Save again once it shows the new data.',
+    reason: 'project-groups-stale',
+  });
+});
+
+test('passes every other engine failure of a project group save through unchanged', async () => {
+  for (const code of ['command-rejected', 'command-failed', 'engine-unavailable', 'preview-stale'] as const) {
+    const failure = new UsageEngineCommandCompletionError(code, 'Usage engine command failed.');
+    expect(await failingProjectGroupSave(failure)).toBe(failure);
+  }
 });
 
 test('rejects project group mutations from an untrusted Host before engine admission', async () => {

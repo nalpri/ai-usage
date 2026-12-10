@@ -234,7 +234,7 @@
     </section>
   {/if}
 
-  <section aria-labelledby="work-routing-heading" class={workStack}>
+  <section aria-labelledby="work-routing-heading" class={workStack} tabindex="-1">
     <h3 class={workHeading} id="work-routing-heading">Review this work</h3>
     {#if sessionRow}
       <p class={workMuted}>

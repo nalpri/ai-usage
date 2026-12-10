@@ -29,6 +29,7 @@
     onProjectFilter,
     onSave,
     payload,
+    revision,
   }: {
     disabled: boolean;
     emptyState?: ReportEmptyState | null;
@@ -39,6 +40,8 @@
     onProjectFilter: (value: string) => void;
     onSave: (projectGroups: readonly ProjectGroupConfig[]) => Promise<void>;
     payload: Pick<WebReportPayloadWithoutRows, 'projectGroupConfigs' | 'projectGroups'>;
+    /** The revision `payload`'s project groups were read at. */
+    revision: string;
   } = $props();
 
   let disclosure = $state<HTMLDetailsElement>();
@@ -100,6 +103,6 @@
   </section>
   <details class={disclosureClass} bind:this={disclosure}>
     <summary bind:this={summary}>Manage project groups</summary>
-    <ProjectGroupEditor {disabled} initialGroups={payload.projectGroupConfigs ?? []} {onSave} {sources} />
+    <ProjectGroupEditor {disabled} initialGroups={payload.projectGroupConfigs ?? []} {onSave} {revision} {sources} />
   </details>
 </section>

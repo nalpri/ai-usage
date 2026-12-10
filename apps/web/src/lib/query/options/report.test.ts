@@ -15,12 +15,14 @@ import type {
   ReportRevisionBootstrapResult,
   ReportRevisionManifestResult,
 } from '@ai-usage/web-contract/report';
+import { ORPCError } from '@orpc/client';
 import { isCancelledError, MutationObserver, QueryObserver } from '@tanstack/svelte-query';
 import { ReportBootstrapUnavailableError, ReportReadUnavailableError } from '../../features/report/core/report-errors';
 import { demoReportPayload } from '../../foundation/report-data';
 import { createHydratedWebQueryClient, createWebQueryClient, dehydrateWebQueryClient } from '../client';
 import { controlPlaneKey, finiteSwrKey } from '../keys';
 import { DEFAULT_BOUNDED_GC_TIME_MS, FINITE_SWR_STALE_TIME_MS } from '../policies';
+import { reportActivityRangeKey } from '../publication';
 import {
   campaignLabelOverridesKey,
   campaignLabelOverridesQueryOptions,
@@ -404,6 +406,151 @@ describe('Report Query options', () => {
     expect(queryClient.getQueryState(destinationKey)?.isInvalidated).toBe(true);
     expect(queryClient.getQueryState(skillsKey)?.isInvalidated).toBe(false);
     expect(queryClient.getQueryState(exactKey)?.isInvalidated).toBe(false);
+    queryClient.clear();
+  });
+
+  test('a project group save the engine refused as stale asks the current report again, not the activity range; another failure does not', async () => {
+    const destinationKey = ['web', 'current-alias', 'report-destination'] as const;
+    const exactKey = reportSupportKey({ revision });
+    const input = { command: 'replace-project-groups-by-reference', projectGroups: [], revision } as const;
+    const failedSave = async (failure: Error) => {
+      const queryClient = createWebQueryClient();
+      queryClient.setQueryData(destinationKey, { scope: 'destination' });
+      queryClient.setQueryData(exactKey, supportUnavailable);
+      queryClient.setQueryData(reportActivityRangeKey(), { seeded: true });
+      const client: Pick<ReportMutationClient, 'saveProjectGroups'> = {
+        saveProjectGroups: () => Promise.reject(failure),
+      };
+      const mutation = new MutationObserver(queryClient, saveProjectGroupsMutationOptions(client, queryClient));
+      await expect(mutation.mutate(input)).rejects.toBe(failure);
+      const states = {
+        activityRange: queryClient.getQueryState(reportActivityRangeKey())?.isInvalidated,
+        destination: queryClient.getQueryState(destinationKey)?.isInvalidated,
+        exact: queryClient.getQueryState(exactKey)?.isInvalidated,
+      };
+      queryClient.clear();
+      return states;
+    };
+
+    expect(
+      await failedSave(
+        new ORPCError('Conflict', {
+          data: { reason: 'project-groups-stale' },
+          defined: true,
+          message: 'Project groups changed since this report was read. Save again once it shows the new data.',
+        }),
+      ),
+    ).toEqual({ activityRange: false, destination: true, exact: false });
+    expect(
+      await failedSave(
+        new ORPCError('EngineUnavailable', {
+          data: {},
+          defined: true,
+          message: 'Project groups are temporarily unavailable.',
+        }),
+      ),
+    ).toEqual({ activityRange: false, destination: false, exact: false });
+    expect(await failedSave(new Error('network down'))).toEqual({
+      activityRange: false,
+      destination: false,
+      exact: false,
+    });
+  });
+
+  test('a project group save the engine refused as stale stays pending until the report read again has landed', async () => {
+    const queryClient = createWebQueryClient();
+    const destinationKey = ['web', 'current-alias', 'report-destination'] as const;
+    let destinationReads = 0;
+    let releaseRead: (value: { scope: string }) => void = () => undefined;
+    const destinationObserver = new QueryObserver(queryClient, {
+      queryFn: () => {
+        destinationReads += 1;
+        if (destinationReads === 1) {
+          return Promise.resolve({ scope: 'destination' });
+        }
+        return new Promise<{ scope: string }>((resolve) => {
+          releaseRead = resolve;
+        });
+      },
+      queryKey: destinationKey,
+    });
+    const unsubscribe = destinationObserver.subscribe(() => undefined);
+    await destinationObserver.refetch();
+    const stale = new ORPCError('Conflict', {
+      data: { reason: 'project-groups-stale' },
+      defined: true,
+      message: 'Project groups changed since this report was read. Save again once it shows the new data.',
+    });
+    const mutation = new MutationObserver(
+      queryClient,
+      saveProjectGroupsMutationOptions({ saveProjectGroups: () => Promise.reject(stale) }, queryClient),
+    );
+    let settled = false;
+    const saved = mutation.mutate({ command: 'replace-project-groups-by-reference', projectGroups: [], revision });
+    saved.then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      },
+    );
+
+    // A macrotask lets the refusal, its onError and the read it starts all run; the read is then held.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(destinationReads).toBe(2);
+    expect(settled).toBe(false);
+    expect(mutation.getCurrentResult().isPending).toBe(true);
+
+    releaseRead({ scope: 'destination-again' });
+    await expect(saved).rejects.toBe(stale);
+    expect(queryClient.getQueryData(destinationKey)).toEqual({ scope: 'destination-again' });
+    unsubscribe();
+    queryClient.clear();
+  });
+
+  test('a project-group save sweeps the report aliases but neither refetches nor awaits the activity range', async () => {
+    const queryClient = createWebQueryClient();
+    let manifestReads = 0;
+    let activityReads = 0;
+    let blockActivity = false;
+    const activityNeverAnswers = new Promise<never>(() => undefined);
+    const manifestObserver = new QueryObserver(queryClient, {
+      queryFn: () => {
+        manifestReads += 1;
+        return Promise.resolve(manifestAvailable);
+      },
+      queryKey: reportManifestKey(),
+    });
+    const activityObserver = new QueryObserver(queryClient, {
+      queryFn: () => {
+        activityReads += 1;
+        return blockActivity ? activityNeverAnswers : Promise.resolve({ seeded: true });
+      },
+      queryKey: reportActivityRangeKey(),
+    });
+    const unsubscribers = [manifestObserver.subscribe(() => undefined), activityObserver.subscribe(() => undefined)];
+    await manifestObserver.refetch();
+    await activityObserver.refetch();
+    blockActivity = true;
+    const manifestReadsBefore = manifestReads;
+    const activityReadsBefore = activityReads;
+
+    const projectMutation = new MutationObserver(
+      queryClient,
+      saveProjectGroupsMutationOptions({ saveProjectGroups: () => Promise.resolve({ accepted: true }) }, queryClient),
+    );
+    // Resolves even though a refetch of the range would never settle: the save does not await it.
+    await projectMutation.mutate({ command: 'replace-project-groups-by-reference', projectGroups: [], revision });
+
+    expect(queryClient.getQueryState(reportManifestKey())?.isInvalidated).toBe(false);
+    expect(manifestReads).toBe(manifestReadsBefore + 1);
+    expect(queryClient.getQueryState(reportActivityRangeKey())?.isInvalidated).toBe(false);
+    expect(activityReads).toBe(activityReadsBefore);
+    expect(queryClient.getQueryState(reportActivityRangeKey())?.fetchStatus).toBe('idle');
+    for (const unsubscribe of unsubscribers) {
+      unsubscribe();
+    }
     queryClient.clear();
   });
 

@@ -83,8 +83,8 @@ export type UsageEngineProjectSourceReference = typeof ProjectSourceReference.Ty
 
 // Protocol 4 removed the `replication-status` command that protocol 3 introduced. A version is never
 // reused: a long-running protocol-3 engine must fail closed instead of answering a command set that
-// no longer matches this contract.
-export const USAGE_ENGINE_PROTOCOL_VERSION = 4 as UsageEngineProtocolVersion;
+// no longer matches this contract. Protocol 5 adds `reactivated` to the merge preview result.
+export const USAGE_ENGINE_PROTOCOL_VERSION = 5 as UsageEngineProtocolVersion;
 
 const kibibyte = 1024;
 const maxOpaqueIdBytes = 160;
@@ -981,6 +981,7 @@ const USAGE_ENGINE_ERROR_CODES = [
   'merge-self-merge',
   'merge-store-failed',
   'preview-stale',
+  'project-groups-stale',
   'protocol-mismatch',
   'request-too-large',
   'response-too-large',
@@ -1085,6 +1086,8 @@ export interface UsageEngineMergeImportResult {
   readonly deleted: number;
   readonly fleetChanged: boolean;
   readonly inserted: number;
+  /** The part of `updated` whose stored row was retired or superseded: rows the merge brings back to active. */
+  readonly reactivated: number;
   readonly superseded: number;
   readonly unchanged: number;
   readonly updated: number;
@@ -1370,6 +1373,7 @@ const MergeImportResult = Schema.Struct({
   deleted: MergeCount,
   fleetChanged: Schema.Boolean,
   inserted: MergeCount,
+  reactivated: MergeCount,
   superseded: MergeCount,
   unchanged: MergeCount,
   updated: MergeCount,
@@ -1406,6 +1410,10 @@ const MergePreviewOutput = Schema.Struct({
     ...(result.deleted + result.inserted + result.superseded + result.unchanged + result.updated === rows
       ? []
       : [{ issue: 'Expected the classified counts to add up to the row count', path: ['rows'] }]),
+    // `reactivated` is a part of `updated`, not a sixth classification, so it stays out of the sum above.
+    ...(result.reactivated <= result.updated
+      ? []
+      : [{ issue: 'Expected no more reactivated rows than updated rows', path: ['result', 'reactivated'] }]),
     // The items are an excerpt of the counted warnings, so more excerpts than warnings is incoherent:
     // the panel would list rows its own summary denies exist.
     ...(warningItems.length <= warningCount
@@ -2060,6 +2068,7 @@ export const classifyUsageEngineRetry = (
     code === 'merge-self-merge' ||
     code === 'merge-store-failed' ||
     code === 'preview-stale' ||
+    code === 'project-groups-stale' ||
     code === 'protocol-mismatch' ||
     code === 'request-too-large' ||
     code === 'response-too-large'

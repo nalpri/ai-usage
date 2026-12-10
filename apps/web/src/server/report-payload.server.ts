@@ -6,7 +6,11 @@ import {
   type UsageStoreErrorReason,
   usageStoreErrorReasonFrom,
 } from '@ai-usage/usage-store/reader';
-import type { ReportUnavailableReason } from '@ai-usage/web-contract/report';
+import type {
+  ReportActivityRangeResult,
+  ReportUnavailableReason,
+  RevisionUnavailableError,
+} from '@ai-usage/web-contract/report';
 import {
   parseReportRevision,
   reportManifestRequestFingerprint,
@@ -14,10 +18,12 @@ import {
   type WebReportRevisionManifest,
   type WebReportRevisionManifestResult,
 } from '../lib/features/report/web-report-payload';
+import { ReportRpcServiceError } from '../lib/server/rpc/report';
 import { validateTrustedLocalRequest } from './local-request-trust.server';
 import {
   type ExecuteUsageEngineCommandOptions,
   executeUsageEngineCommandToCompletion,
+  UsageEngineCommandCompletionError,
 } from './usage-engine-command.server';
 import { resolveUsageEngineControlClientForServer } from './usage-engine-control-resolver.server';
 import type { UsageReadModel, UsageReadModelCallOptions } from './usage-read-model.server';
@@ -55,8 +61,14 @@ export const reportUnavailableReasonFor = (cause: unknown): ReportUnavailableRea
   return (storeReason === undefined ? undefined : usageStoreReportReasons[storeReason]) ?? 'read-failed';
 };
 
+const revisionUnavailableError = (cause: unknown): RevisionUnavailableError => ({
+  message: UNAVAILABLE_MESSAGE,
+  reason: reportUnavailableReasonFor(cause),
+  tag: 'RevisionUnavailable',
+});
+
 const revisionUnavailable = (cause: unknown): Extract<WebReportRevisionManifestResult, { readonly ok: false }> => ({
-  error: { message: UNAVAILABLE_MESSAGE, reason: reportUnavailableReasonFor(cause), tag: 'RevisionUnavailable' },
+  error: revisionUnavailableError(cause),
   ok: false,
   requestFingerprint: reportManifestRequestFingerprint,
 });
@@ -104,6 +116,27 @@ export const getReportRevisionBootstrapForServer = async (
   }
 };
 
+/**
+ * The shell's activity range of the current revision. A store that cannot answer is an answer with its
+ * closed reason, exactly like the manifest; only a cancellation propagates.
+ */
+export const getReportActivityRangeForServer = async (
+  readModel?: Pick<UsageReadModel, 'readCurrentActivityRange'>,
+  resolveReadModel: () => Promise<Pick<UsageReadModel, 'readCurrentActivityRange'>> = resolveUsageReadModelForServer,
+  options: UsageReadModelCallOptions = {},
+): Promise<ReportActivityRangeResult> => {
+  try {
+    options.signal?.throwIfAborted();
+    const activeReadModel = readModel ?? (await resolveReadModel());
+    const range = await activeReadModel.readCurrentActivityRange(options);
+    options.signal?.throwIfAborted();
+    return { ok: true, range };
+  } catch (cause) {
+    options.signal?.throwIfAborted();
+    return { error: revisionUnavailableError(cause), ok: false };
+  }
+};
+
 type ReplaceProjectGroupsByReferenceCommand = Extract<
   WebUsageEngineCommand,
   { readonly command: 'replace-project-groups-by-reference' }
@@ -124,7 +157,20 @@ export const saveProjectGroupsForServer = async (
     throw new Error('Expected a path-free project group reference command.');
   }
   const control = controlValue ?? (await resolveUsageEngineControlClientForServer());
-  await executeToCompletion(control, command, options);
+  try {
+    await executeToCompletion(control, command, options);
+  } catch (error) {
+    // The engine refuses a replacement read from groups that have changed since (ADR 0116): a conflict
+    // the reader can act on. Every other failure keeps the unavailable answer.
+    if (error instanceof UsageEngineCommandCompletionError && error.code === 'project-groups-stale') {
+      throw new ReportRpcServiceError(
+        'Conflict',
+        'Project groups changed since this report was read. Save again once it shows the new data.',
+        'project-groups-stale',
+      );
+    }
+    throw error;
+  }
   return { accepted: true };
 };
 

@@ -7,6 +7,7 @@
   import { createRetainedQueryFailure } from '../../../query/retained-failure.svelte';
   import type { WorkThreadsClient } from '../../../rpc/work-threads-client';
   import WorkReadFailure from '../work-read-failure.svelte';
+  import WorkSkippedHistory from '../work-skipped-history.svelte';
   import WorkTimelineBoard from './work-timeline-board.svelte';
   import { timelineDetailProgress, type WorkTimelineDataset } from './work-timeline-load';
   import {
@@ -35,11 +36,13 @@
     /** Called once, after the first render that has tasks to show. */
     onReady: () => void;
     query: WorkThreadListQuery;
+    /** The page's container of what replaces a failed read: focus goes there when the failure's Retry held it. */
+    recoveredFocus: () => HTMLElement | null;
     timeZone: string;
     url: URL;
   }
 
-  let { client, href, navigate, onFilter, onOpen, onReady, query, timeZone, url }: Props = $props();
+  let { client, href, navigate, onFilter, onOpen, onReady, query, recoveredFocus, timeZone, url }: Props = $props();
 
   const filter = $derived({ project: query.project, search: query.search });
   const timelineOptions = $derived(workThreadTimelineQueryOptions(client, filter, { browser, enabled: true }));
@@ -154,9 +157,11 @@
     label="The task timeline"
     message={readError}
     reads={() => [timelineOptions]}
+    {recoveredFocus}
   />
 {/if}
 {#if data && domain && frame}
+  <WorkSkippedHistory count={data.skippedEvents} />
   <WorkTimelineBoard
     {detail}
     {domain}

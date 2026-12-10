@@ -175,7 +175,9 @@ work on the operator's behalf: session review attempts (ADR 0053) and
 delegation jobs (ADR 0077), whose workers it spawns, tracks, cancels and marks
 lost after a restart, which pass one admission policy and share one target
 and pool reservation rule, and whose routing and delegation configuration it writes
-section by section on an expected revision. The unrelated Skills control plane
+section by section on an expected revision. It replaces the project groups by
+reference only while the config still holds the groups of the served revision
+the save read, and refuses otherwise (ADR 0116). The unrelated Skills control plane
 remains web-owned and may update only the `skills` field through a field-scoped
 config store that preserves unrelated configuration.
 

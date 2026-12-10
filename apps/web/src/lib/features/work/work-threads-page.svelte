@@ -28,6 +28,7 @@
   import { ssrUnavailableClient } from '../../rpc/ssr-placeholder';
   import { createWorkThreadsClient, type WorkThreadsClient } from '../../rpc/work-threads-client';
   import { useShellNavigationOwner } from '../shell/navigation-owner-context';
+  import WorkspaceHeader from '../shell/workspace-header.svelte';
   import WorkDiskView from './disk/work-disk-view.svelte';
   import WorkJiraSync from './jira/work-jira-sync.svelte';
   import WorkThreadDetail, { type HistoryLayout } from './threads/work-thread-detail.svelte';
@@ -37,6 +38,7 @@
   import WorkTimelineView from './timeline/work-timeline-view.svelte';
   import { combinedReadObservation } from './work-read-failure';
   import WorkReadFailure from './work-read-failure.svelte';
+  import WorkSkippedHistory from './work-skipped-history.svelte';
   import { createSyntheticWorkClient, WORK_DEMO_REVISION } from './work-synthetic';
   import type { ThreadPageData } from './work-thread-load';
   import {
@@ -223,6 +225,10 @@
   };
   const PANE_FOCUSABLE =
     'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])';
+  // Where focus goes when a failure whose Retry held it leaves: the surface that holds what came back.
+  const threadsFocus = (): HTMLElement | null => document.querySelector<HTMLElement>('[data-work-threads]');
+  const taskFocus = (presentation: 'page' | 'side'): HTMLElement | null =>
+    presentation === 'side' ? document.querySelector<HTMLElement>('[data-work-pane]') : threadsFocus();
   /** While the pane covers the list, Tab goes round inside it: nothing behind it is reachable. */
   const holdTab = (event: KeyboardEvent): void => {
     const pane = document.querySelector<HTMLElement>('[data-work-pane]');
@@ -511,6 +517,7 @@
         label="This task"
         message={detailFailure.current.message}
         reads={() => [detailOptions]}
+        recoveredFocus={() => taskFocus(presentation)}
       />
     {/if}
     {#key detail.row.thread.threadId}
@@ -550,6 +557,7 @@
         label="This task"
         message={detailFailure.current.message}
         reads={() => [detailOptions]}
+        recoveredFocus={() => taskFocus(presentation)}
       />
       {@render leaveTask(presentation)}
     </div>
@@ -584,10 +592,10 @@
     {#if taskId && !side}
       {@render task('page')}
     {:else if view === 'disk'}
-      <WorkDiskView {href} switcher={viewSwitch} threads={clients.threads} {timeZone} />
+      <WorkDiskView {href} recoveredFocus={threadsFocus} switcher={viewSwitch} threads={clients.threads} {timeZone} />
     {:else}
       {#if view === 'pilot'}
-        <header class="wt-pilot-head">
+        <header class="wt-pilot-head" data-scene-head>
           <h1>Work</h1>
           {@render viewSwitch()}
           <div class="wt-pilot-head-meta">
@@ -601,23 +609,24 @@
           </div>
         </header>
       {:else}
-        <header class="wt-page-head">
-          <div>
-            <p class="wt-eyebrow">Work</p>
-            <h1>One thread per task.</h1>
-            <p class="wt-subtitle">Sessions pass. The follow-up stays, until you end it.</p>
-          </div>
-          <div class="wt-page-meta">
-            {@render viewSwitch()}
-            {#if data.mode !== 'live'}
-              <span>Synthetic demo</span>
-            {/if}
-            <a class="wt-link" href="/work/sessions">Session intake&nbsp;<span aria-hidden="true">→</span></a>
-            <a class="wt-link" href="/work/sessions#work-delegations-heading"
-              >Delegation results&nbsp;<span aria-hidden="true">→</span></a
-            >
-          </div>
-        </header>
+        <WorkspaceHeader
+          description="Sessions pass. The follow-up stays, until you end it."
+          eyebrow="Work"
+          heading="One thread per task."
+        >
+          {#snippet actions()}
+            <div class="wt-head-actions">
+              {@render viewSwitch()}
+              {#if data.mode !== 'live'}
+                <span>Synthetic demo</span>
+              {/if}
+              <a class="wt-link" href="/work/sessions">Session intake&nbsp;<span aria-hidden="true">→</span></a>
+              <a class="wt-link" href="/work/sessions#work-delegations-heading"
+                >Delegation results&nbsp;<span aria-hidden="true">→</span></a
+              >
+            </div>
+          {/snippet}
+        </WorkspaceHeader>
       {/if}
       {#if listError && view !== 'timeline'}
         <WorkReadFailure
@@ -625,14 +634,12 @@
           label="The task list"
           message={listError}
           reads={() => listOptions}
+          recoveredFocus={threadsFocus}
         />
       {/if}
-      {#if dataset && view !== 'timeline' && skippedEvents > 0}
-        <p>
-          {skippedEvents}
-          {skippedEvents === 1 ? 'history entry could not be read and is' : 'history entries could not be read and are'}
-          not shown.
-        </p>
+      <!-- The timeline states the count of its own read, in the same words. -->
+      {#if dataset && view !== 'timeline'}
+        <WorkSkippedHistory count={skippedEvents} />
       {/if}
       {#if view === 'timeline'}
         <WorkTimelineView
@@ -643,6 +650,7 @@
           onOpen={openPage}
           onReady={restoreTimeline}
           {query}
+          recoveredFocus={threadsFocus}
           {timeZone}
           url={currentUrl}
         />

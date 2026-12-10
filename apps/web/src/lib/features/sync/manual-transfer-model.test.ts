@@ -13,6 +13,7 @@ import {
   machineLabelPresentation,
   machineLabelPresentationForSnapshot,
   manualTransferMutationAvailability,
+  mergeReactivationNotice,
   STALE_MACHINE_COLLECTION_GUIDANCE,
 } from './manual-transfer-model';
 import { buildSyncFleetComparisonRows } from './sync-machine-comparison-model';
@@ -78,6 +79,7 @@ test('summarizes changed and unchanged usage rows after a manual import', () => 
       deleted: 5,
       fleetChanged: false,
       inserted: 2,
+      reactivated: 0,
       superseded: 4,
       unchanged: 6,
       updated: 3,
@@ -89,6 +91,16 @@ test('summarizes changed and unchanged usage rows after a manual import', () => 
   };
 
   expect(formatManualImportSummary(result)).toBe('Imported usage: 14 changed, 6 unchanged.');
+});
+
+test('names the updated rows a merge brings back to active, and only when there are some', () => {
+  expect(mergeReactivationNotice(0)).toBeNull();
+  expect(mergeReactivationNotice(1)).toBe(
+    '1 of the updated rows was retired or superseded here and becomes active again. If this bundle is older than one you already merged, cancel.',
+  );
+  expect(mergeReactivationNotice(1200)).toBe(
+    '1,200 of the updated rows were retired or superseded here and become active again. If this bundle is older than one you already merged, cancel.',
+  );
 });
 
 test('builds a current-first fleet and marks machines outside the 30-day report window stale', () => {

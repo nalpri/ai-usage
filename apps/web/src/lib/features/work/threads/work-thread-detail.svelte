@@ -15,6 +15,7 @@
   } from '../../../rpc/work-threads-client';
   import { createWorkCommandEpisode } from '../work-command-episode.svelte';
   import WorkMilestoneGlyph from '../work-milestone-glyph.svelte';
+  import WorkSkippedHistory from '../work-skipped-history.svelte';
   import {
     acknowledgedRemainderCopy,
     episodeResumeText,
@@ -667,15 +668,7 @@
       >
     </div>
   </div>
-  {#if data.skippedEvents > 0}
-    <p>
-      {data.skippedEvents}
-      {data.skippedEvents === 1
-        ? 'history entry could not be read and is'
-        : 'history entries could not be read and are'}
-      not shown.
-    </p>
-  {/if}
+  <WorkSkippedHistory count={data.skippedEvents} />
   <div class="wt-journal" data-history-layout={historyLayout}>
     {#if history.length === 0}
       <p class="wt-empty">

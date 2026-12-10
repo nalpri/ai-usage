@@ -18,11 +18,14 @@
   let {
     threads,
     href,
+    recoveredFocus,
     switcher,
     timeZone,
   }: {
     threads: Pick<WorkThreadsClient, 'list'>;
     href: (threadId: string) => string;
+    /** The page's container of what replaces a failed read: focus goes there when the failure's Retry held it. */
+    recoveredFocus: () => HTMLElement | null;
     /** The page's lens switcher: the way to the other views. */
     switcher: Snippet;
     timeZone: string;
@@ -89,7 +92,7 @@
   const failure = $derived(retained.current?.message ?? null);
 </script>
 
-<header class="wt-page-head">
+<header class="wt-page-head" data-scene-head>
   <div>
     <p class="wt-eyebrow">Work · Disk</p>
     <h1>Checkouts on this machine</h1>
@@ -104,6 +107,7 @@
     label="The checkout list"
     message={failure}
     reads={() => pageOptions}
+    {recoveredFocus}
   />
 {/if}
 {#if newest}

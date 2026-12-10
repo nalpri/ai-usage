@@ -552,6 +552,8 @@
         disabled: true,
         onSave: () => Promise.reject(new Error('Synthetic project groups are read-only.')),
         payload: reportSupport,
+        // The synthetic report has one fixed revision, and its breakdown is projected from it.
+        revision,
       }}
     />
   {/if}

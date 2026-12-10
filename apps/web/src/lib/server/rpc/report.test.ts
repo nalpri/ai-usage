@@ -6,7 +6,13 @@ import {
   focusedOverviewFingerprint,
   focusedRevisionFingerprint,
 } from '@ai-usage/report-core/focused-report-query';
+import { buildReportActivityRange } from '@ai-usage/report-core/report-activity-range';
+import { parseWebUsageEngineCommand } from '@ai-usage/usage-engine-control';
+import type { UsageEngineControlClient } from '@ai-usage/usage-engine-control/client';
+import type { SaveProjectGroupsInput } from '@ai-usage/web-contract/report';
 import { call } from '@orpc/server';
+import { saveProjectGroupsForServer } from '../../../server/report-payload.server';
+import { UsageEngineCommandCompletionError } from '../../../server/usage-engine-command.server';
 import { createReportRpcRouter, ReportRpcServiceError, type ReportRpcServices } from './report';
 
 const revision = 'revision-a';
@@ -47,6 +53,16 @@ const bootstrapUnavailable = {
   requestFingerprint: 'report-manifest:v1:{}',
 } as const;
 
+const activityRange = {
+  ok: true,
+  range: buildReportActivityRange({
+    generatedAt: '2026-08-01T10:00:00.000Z',
+    revision,
+    sessionsByDay: new Map([['2026-08-01', 3]]),
+    to: '2026-08-01',
+  }),
+} as const;
+
 const quotaResult = {
   coverage: [],
   generatedAt: '2026-08-02T00:00:00.000Z',
@@ -74,6 +90,10 @@ const createServices = (
   getProviderQuotaHistory: (_input, { signal }) => {
     seen.push({ operation: 'quota.history', signal });
     return Promise.resolve(quotaResult);
+  },
+  getReportActivityRange: ({ signal }) => {
+    seen.push({ operation: 'report.activityRange', signal });
+    return Promise.resolve(activityRange);
   },
   getReportPerfEnabled: ({ signal }) => {
     seen.push({ operation: 'runtime.reportPerfEnabled', signal });
@@ -126,7 +146,7 @@ const caught = async (promise: Promise<unknown>): Promise<unknown> => {
 };
 
 describe('report RPC handler', () => {
-  test('dispatches all ten operations through injected services and forwards the request signal', async () => {
+  test('dispatches all eleven operations through injected services and forwards the request signal', async () => {
     const seen: Array<{ operation: string; signal: AbortSignal | undefined }> = [];
     const router = createReportRpcRouter(createServices(seen));
     const signal = new AbortController().signal;
@@ -149,6 +169,7 @@ describe('report RPC handler', () => {
       { signal },
     );
     await call(router.quota.history, quotaInput, { signal });
+    await call(router.report.activityRange, {}, { signal });
     await call(router.report.focusedBreakdown, breakdownInput, { signal });
     await call(router.report.focusedOverview, overviewInput, { signal });
     await call(router.report.focusedSupport, { revision }, { signal });
@@ -161,6 +182,7 @@ describe('report RPC handler', () => {
       'campaign.setLabelOverride',
       'projectGroup.save',
       'quota.history',
+      'report.activityRange',
       'report.focusedBreakdown',
       'report.focusedOverview',
       'report.focusedSupport',
@@ -202,6 +224,71 @@ describe('report RPC handler', () => {
       code: 'Unavailable',
       data: { reason: 'warming' },
       message: 'Revision cache is warming.',
+    });
+  });
+
+  describe('a project group save the engine refuses', () => {
+    const saveInput: SaveProjectGroupsInput = {
+      command: 'replace-project-groups-by-reference',
+      projectGroups: [{ id: 'group-a', name: 'Group A', sources: [`project-source:${'a'.repeat(64)}`] }],
+      revision: 'publication-a',
+    };
+    const unusedControl: UsageEngineControlClient = {
+      cancelCommand: () => Promise.reject(new Error('Unexpected command cancellation')),
+      changes: () => ({
+        [Symbol.asyncIterator]: () => ({
+          next: () => Promise.reject(new Error('Unexpected event subscription')),
+        }),
+      }),
+      execute: () => Promise.reject(new Error('Unexpected command admission')),
+      getStatus: () => Promise.reject(new Error('Unexpected status read')),
+    };
+    /** The public error a save gets when the engine fails its command with `code`, through the server's save. */
+    const publicErrorFor = async (code: UsageEngineCommandCompletionError['code']): Promise<unknown> => {
+      const router = createReportRpcRouter({
+        ...createServices(),
+        saveProjectGroups: async (input) => {
+          const command = parseWebUsageEngineCommand(input);
+          if (command.command !== 'replace-project-groups-by-reference') {
+            throw new Error('Expected a project group reference command.');
+          }
+          await saveProjectGroupsForServer(command, unusedControl, () =>
+            Promise.reject(new UsageEngineCommandCompletionError(code, 'Usage engine command failed.')),
+          );
+          return { accepted: true as const };
+        },
+      });
+      const error = await caught(call(router.projectGroup.save, saveInput));
+      if (!(typeof error === 'object' && error !== null && 'toJSON' in error && typeof error.toJSON === 'function')) {
+        throw new Error('Expected a public error.');
+      }
+      return JSON.stringify(error.toJSON());
+    };
+
+    test('as stale is a conflict that says what changed and when to save again', async () => {
+      expect(await publicErrorFor('project-groups-stale')).toBe(
+        JSON.stringify({
+          defined: true,
+          code: 'Conflict',
+          status: 500,
+          message: 'Project groups changed since this report was read. Save again once it shows the new data.',
+          data: { reason: 'project-groups-stale' },
+        }),
+      );
+    });
+
+    test('for any other reason keeps the unavailable answer', async () => {
+      for (const code of ['command-rejected', 'command-failed', 'engine-unavailable', 'timeout'] as const) {
+        expect(await publicErrorFor(code)).toBe(
+          JSON.stringify({
+            defined: true,
+            code: 'EngineUnavailable',
+            status: 500,
+            message: 'Project groups are temporarily unavailable.',
+            data: {},
+          }),
+        );
+      }
     });
   });
 
@@ -280,6 +367,55 @@ describe('report RPC handler', () => {
 
     expect(error).toBeInstanceOf(Error);
     expect(error).toMatchObject({ cause: reason, message: 'The report operation was cancelled.' });
+  });
+
+  test('answers the activity range and its closed unavailable reason as values', async () => {
+    const unavailable = {
+      error: { message: 'Report data is unavailable.', reason: 'no-store', tag: 'RevisionUnavailable' },
+      ok: false,
+    } as const;
+    const available = createReportRpcRouter(createServices());
+    const missing = createReportRpcRouter({
+      ...createServices(),
+      getReportActivityRange: () => Promise.resolve(unavailable),
+    });
+
+    expect(await call(available.report.activityRange, {})).toEqual(activityRange);
+    expect(await call(missing.report.activityRange, {})).toEqual(unavailable);
+  });
+
+  test('maps activity range failures to typed public errors without leaking their detail', async () => {
+    const typed = createReportRpcRouter({
+      ...createServices(),
+      getReportActivityRange: () => {
+        throw new ReportRpcServiceError('IncompatibleStore', 'The store is newer than this version.', 'schema-too-new');
+      },
+    });
+    expect(await caught(call(typed.report.activityRange, {}))).toMatchObject({
+      code: 'IncompatibleStore',
+      data: { reason: 'schema-too-new' },
+    });
+
+    const raw = createReportRpcRouter({
+      ...createServices(),
+      getReportActivityRange: () => Promise.reject(new Error('read failed at /private/usage.sqlite')),
+    });
+    const error = await caught(call(raw.report.activityRange, {}));
+    expect(error).toMatchObject({
+      code: 'Unavailable',
+      data: {},
+      message: 'The activity range is temporarily unavailable.',
+    });
+    expect(JSON.stringify(error)).not.toContain('/private/');
+
+    const malformed = createReportRpcRouter({
+      ...createServices(),
+      getReportActivityRange: () =>
+        Promise.resolve({ ok: true, range: { ...activityRange.range, days: activityRange.range.days.slice(1) } }),
+    });
+    expect(await caught(call(malformed.report.activityRange, {}))).toMatchObject({
+      message: 'Output validation failed',
+    });
   });
 
   test('never exposes raw unknown service failures', async () => {
