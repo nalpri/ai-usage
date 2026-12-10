@@ -457,6 +457,58 @@ describe('Report Query options', () => {
     });
   });
 
+  test('a project group save the engine refused as stale stays pending until the report read again has landed', async () => {
+    const queryClient = createWebQueryClient();
+    const destinationKey = ['web', 'current-alias', 'report-destination'] as const;
+    let destinationReads = 0;
+    let releaseRead: (value: { scope: string }) => void = () => undefined;
+    const destinationObserver = new QueryObserver(queryClient, {
+      queryFn: () => {
+        destinationReads += 1;
+        if (destinationReads === 1) {
+          return Promise.resolve({ scope: 'destination' });
+        }
+        return new Promise<{ scope: string }>((resolve) => {
+          releaseRead = resolve;
+        });
+      },
+      queryKey: destinationKey,
+    });
+    const unsubscribe = destinationObserver.subscribe(() => undefined);
+    await destinationObserver.refetch();
+    const stale = new ORPCError('Conflict', {
+      data: { reason: 'project-groups-stale' },
+      defined: true,
+      message: 'Project groups changed since this report was read. Save again once it shows the new data.',
+    });
+    const mutation = new MutationObserver(
+      queryClient,
+      saveProjectGroupsMutationOptions({ saveProjectGroups: () => Promise.reject(stale) }, queryClient),
+    );
+    let settled = false;
+    const saved = mutation.mutate({ command: 'replace-project-groups-by-reference', projectGroups: [], revision });
+    saved.then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      },
+    );
+
+    // A macrotask lets the refusal, its onError and the read it starts all run; the read is then held.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(destinationReads).toBe(2);
+    expect(settled).toBe(false);
+    expect(mutation.getCurrentResult().isPending).toBe(true);
+
+    releaseRead({ scope: 'destination-again' });
+    await expect(saved).rejects.toBe(stale);
+    expect(queryClient.getQueryData(destinationKey)).toEqual({ scope: 'destination-again' });
+    unsubscribe();
+    queryClient.clear();
+  });
+
   test('a project-group save sweeps the report aliases but neither refetches nor awaits the activity range', async () => {
     const queryClient = createWebQueryClient();
     let manifestReads = 0;
