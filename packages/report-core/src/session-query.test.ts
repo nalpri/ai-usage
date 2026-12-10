@@ -1624,10 +1624,10 @@ describe('the advanced Overview fast path', () => {
   ];
 
   test('classifies every key of the presentation-row schema and of its source exactly once', () => {
-    expect([...checkedRow, ...uncheckedRow, ...fullDecodeRow].sort()).toEqual(
-      [...SESSION_PRESENTATION_ROW_KEYS].sort(),
-    );
-    expect([...checkedSource, ...uncheckedSource].sort()).toEqual([...SERIALIZED_SOURCE_KEYS].sort());
+    const rowKeys: readonly string[] = [...checkedRow, ...uncheckedRow, ...fullDecodeRow];
+    const sourceKeys: readonly string[] = [...checkedSource, ...uncheckedSource];
+    expect([...rowKeys].sort()).toEqual([...SESSION_PRESENTATION_ROW_KEYS].sort());
+    expect([...sourceKeys].sort()).toEqual([...SERIALIZED_SOURCE_KEYS].sort());
   });
 
   test('accepts a sound row', () => {
