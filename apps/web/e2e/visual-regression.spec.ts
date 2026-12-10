@@ -274,6 +274,9 @@ test('matches the initial narrow dark Overview at 390x844', async ({ page }) => 
   await expect(page).toHaveScreenshot('overview-narrow.png', {
     ...screenshotOptions,
     maxDiffPixels: NARROW_MAX_DIFF_PIXELS,
+    // Dark-on-dark changes stay under Playwright's default per-pixel threshold (0.2): a whole
+    // palette change once differed by at most 0.173 and passed. Half of it sees them.
+    threshold: 0.1,
   });
 });
 
