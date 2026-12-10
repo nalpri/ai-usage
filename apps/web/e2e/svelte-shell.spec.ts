@@ -742,6 +742,37 @@ test.describe('the shell follows the page the router matched', () => {
     await expect(currentRailItems(page)).toHaveText(['Skills']);
   });
 
+  // The encoded letter sits in the destination's own segment, so the typed text names no destination:
+  // only the routed reading can mark the dock item.
+  test('marks the dock item of a destination whose own segment is written with an encoded letter', async ({ page }) => {
+    for (const [address, title, destination] of [
+      ['/%6Fbservatory', 'Observatory · ai-usage', 'Observatory'],
+      ['/w%6Frk/sessions', 'Session intake · ai-usage', 'Work'],
+    ] as const) {
+      await page.goto(address);
+      await waitForHydratedNavigation(page);
+
+      await expect(page).toHaveTitle(title);
+      await expect(currentRailItems(page)).toHaveText([destination]);
+    }
+  });
+
+  test('marks Manage in the mobile bar, and Observatory inside it, on an encoded Observatory address', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ height: 812, width: 375 });
+    await page.goto('/%6Fbservatory');
+    const mobileBar = page.locator('[data-app-navigation="mobile"][data-hydrated="true"]');
+    await expect(mobileBar).toBeVisible();
+
+    const manage = mobileBar.getByRole('button', { exact: true, name: 'Manage' });
+    await expect(mobileBar.locator('[aria-current="page"]')).toHaveCount(1);
+    await expect(manage).toHaveAttribute('aria-current', 'page');
+
+    await manage.click();
+    await expect(page.locator('#app-manage-navigation a[aria-current="page"]')).toHaveText(['Observatory']);
+  });
+
   const sessionDialogOf = (page: Page): Locator => page.getByRole('dialog', { name: 'Session details' });
   // The fixture's sessions sit in one campaign: a campaign row opens the campaign panel, a session
   // row below it opens that session. Returns that session's address with its first letter encoded.
@@ -868,5 +899,9 @@ test.describe('the shell follows the page the router matched', () => {
     expect(head).toContain('<title>Not found · ai-usage</title>');
     expect(html).toContain('data-app-navigation="desktop"');
     expect(html).not.toContain('aria-current="page"');
+    // The mobile bar is in the same document (CSS alone hides it above `md`): its Manage button,
+    // which stands for the management destinations, is not marked either.
+    const mobileBar = html.slice(html.indexOf('data-app-navigation="mobile"'));
+    expect(mobileBar.slice(0, mobileBar.indexOf('</nav>'))).toContain('Manage');
   });
 });
