@@ -16,6 +16,7 @@ import {
   resolveUsageRuntimePaths,
   usageEngineTargetIdFor,
 } from '@ai-usage/usage-engine-control/node';
+import { parseUsageEngineStartupDiagnostic } from '@ai-usage/usage-engine-control/startup-diagnostic';
 import { createInMemoryUsageEngineControlClient } from '@ai-usage/usage-engine-control/testing';
 import { defineUsageEngineRuntimeFactory } from '@ai-usage/usage-engine-runtime';
 import { queryReportRows } from '@ai-usage/usage-store/reader';
@@ -37,6 +38,7 @@ describe('usage engine public package exports', () => {
     expect(assertUsageEngineRendezvousTarget).toBeFunction();
     expect(readOpenedFileBounded).toBeFunction();
     expect(resolveUsageRuntimePaths).toBeFunction();
+    expect(parseUsageEngineStartupDiagnostic).toBeFunction();
     expect(createInMemoryUsageEngineControlClient).toBeFunction();
     expect(defineUsageEngineRuntimeFactory).toBeFunction();
     expect(queryReportRows).toBeFunction();
