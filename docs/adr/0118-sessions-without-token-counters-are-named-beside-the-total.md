@@ -10,7 +10,8 @@ Some collected sessions have no token counters. The Claude collector emits a
 session known only from prompt history (model `usage unavailable`,
 `packages/local-collectors/src/collectors/claude.ts`), and the Cursor collector
 emits a composer without usage (`collectors/cursor.ts`). Both rows carry
-`usageUnavailable: true`, zero tokens and `costKnown: false`.
+`usageUnavailable: true` and zero tokens; the Claude row, and a Cursor row
+whose model has no price, also carry `costKnown: false`.
 
 The two report engines disagreed about them in the Overview summary and
 campaign items. The pure engine (report-core) already read a model segment
@@ -76,31 +77,35 @@ by itself.
 - The Overview totals carry it now: the headline value, its previous-period
   explanation, the Top sessions campaign rows and the Top session card. A
   headline with no measured session reads "—" and its comparison gives no
-  percentage ("No percentage: no session in this period has token counters.").
+  percentage ("No percentage: no session in this period has token counters."),
+  unless an earlier reason applies, such as no previous period or a previous
+  period that is only partly recorded.
 - The harness, provider, project and model groups, the Breakdown CSV exports
   and the CLI report follow (item `r9-report-partial-price-one-rule`) with the
   same count, so the Models table's number may change where Codex forks are
-  covered. The Work task volume follows (item `r9-150-6-7`). Until that item
-  lands, the rule of the Decision's second paragraph does not yet hold there:
-  an Overview harness group whose only unpriced sessions have no token counters
-  still reads "partially measured" on both engines, and the Breakdown still
-  counts such a session among its unpriced sessions, because both count a
-  session by its own price flag. The same item takes the Overview and Sessions
-  values that still print a zero for sessions without token counters, with no
-  mention beside them: the Busiest day card reads `$0.00` for a day made only
-  of such sessions, even beside a headline that reads "—" for the same range;
-  a Punchcard or calendar heatmap cell holding only such sessions reads `$0.00`
-  in its tooltip; the session drawer of a campaign made only of such sessions,
-  a one-session campaign included, reads "API value $0.00" beside "Usage data:
-  Unavailable". The Overview's Pricing coverage counts a session without token
-  counters whose own row has no price, such as a Claude session known only
-  from prompt history, as not fully priced, because it too counts a session by
-  its own price flag.
+  covered. The Work task volume follows (item `r9-150-6-7`). Until item
+  `r9-report-partial-price-one-rule` lands, the rule of the Decision's second
+  paragraph does not yet hold for those groups: an Overview harness group
+  whose only unpriced sessions have no token counters still reads "partially
+  measured" on both engines, and the Breakdown still counts such a session
+  among its unpriced sessions, because both count a session by its own price
+  flag. Item `r9-report-partial-price-one-rule` also takes the Overview and
+  Sessions values that still print a zero for sessions without token counters,
+  with no mention beside them: the Busiest day card reads `$0.00` for a day
+  made only of such sessions, even beside a headline that reads "—" for the
+  same range; a Punchcard or calendar heatmap cell holding only such sessions
+  reads `$0.00` in its tooltip; the session drawer of a campaign made only of
+  such sessions, a one-session campaign included, reads "API value $0.00"
+  beside "Usage data: Unavailable". That item also takes the Overview's
+  Pricing coverage, which counts a session without token counters whose own
+  row has no price, such as a Claude session known only from prompt history,
+  as not fully priced, because it too counts a session by its own price flag.
 - Known boundary, older than this decision: an automated review that the
   filters or the range hide still adds to its campaign's value, but not to its
-  session count, so it is in neither N nor M. A campaign whose sessions all
-  lack token counters can therefore show that review's measured value in Top
-  sessions while the headline reads "—" for the same range.
+  session count, so it is in neither N nor M. A campaign whose counted
+  sessions all lack token counters can therefore show that review's measured
+  value in Top sessions, the Top session card and its Sessions row and drawer,
+  while the headline reads "—" for the same range.
 - One predicate carries the root-owned fork test:
   `codexForkUsageOwnedByRoot` in `packages/report-core/src/usage-row.ts`, used
   by the Work volume (`packages/usage-store/src/work-thread-session-evidence.ts`)
