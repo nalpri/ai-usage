@@ -30,6 +30,25 @@ export type StandardValidation<Output> =
 const pathText = (path: StandardIssue['path']): string =>
   (path ?? []).map((segment) => String(typeof segment === 'object' ? segment.key : segment)).join('.');
 
+/** A validation with every issue's path and message: the issue list oRPC answers a refused input with. */
+export type StandardOutcome<Output> =
+  | { readonly ok: true; readonly value: Output }
+  | { readonly issues: readonly { readonly message: string; readonly path: string }[]; readonly ok: false };
+
+/** Like `standardValidate`, keeping each issue's message beside its path. */
+export const standardOutcome = <Output>(
+  schema: StandardSchemaLike<Output>,
+  value: unknown,
+): StandardOutcome<Output> => {
+  const result = schema['~standard'].validate(value);
+  if (result instanceof Promise) {
+    throw new Error('Contract schemas must validate synchronously.');
+  }
+  return result.issues === undefined
+    ? { ok: true, value: result.value }
+    : { issues: result.issues.map((issue) => ({ message: issue.message, path: pathText(issue.path) })), ok: false };
+};
+
 /** Runs `schema['~standard'].validate(value)`; fails the test on an asynchronous result. */
 export const standardValidate = <Output>(
   schema: StandardSchemaLike<Output>,
