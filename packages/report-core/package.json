@@ -33,6 +33,7 @@
     "./merge-proof": "./src/merge-proof.ts",
     "./perf-flag": "./src/perf-flag.ts",
     "./report-data": "./src/report-data.ts",
+    "./report-activity-range": "./src/report-activity-range.ts",
     "./report-budgets": "./src/report-budgets.ts",
     "./report-capture-fingerprint": "./src/report-capture-fingerprint.ts",
     "./session-query": "./src/session-query.ts",

@@ -6,6 +6,7 @@ import {
   focusedOverviewFingerprint,
   focusedRevisionFingerprint,
 } from '@ai-usage/report-core/focused-report-query';
+import { buildReportActivityRange } from '@ai-usage/report-core/report-activity-range';
 import { call } from '@orpc/server';
 import { createReportRpcRouter, ReportRpcServiceError, type ReportRpcServices } from './report';
 
@@ -47,6 +48,16 @@ const bootstrapUnavailable = {
   requestFingerprint: 'report-manifest:v1:{}',
 } as const;
 
+const activityRange = {
+  ok: true,
+  range: buildReportActivityRange({
+    generatedAt: '2026-08-01T10:00:00.000Z',
+    revision,
+    sessionsByDay: new Map([['2026-08-01', 3]]),
+    to: '2026-08-01',
+  }),
+} as const;
+
 const quotaResult = {
   coverage: [],
   generatedAt: '2026-08-02T00:00:00.000Z',
@@ -74,6 +85,10 @@ const createServices = (
   getProviderQuotaHistory: (_input, { signal }) => {
     seen.push({ operation: 'quota.history', signal });
     return Promise.resolve(quotaResult);
+  },
+  getReportActivityRange: ({ signal }) => {
+    seen.push({ operation: 'report.activityRange', signal });
+    return Promise.resolve(activityRange);
   },
   getReportPerfEnabled: ({ signal }) => {
     seen.push({ operation: 'runtime.reportPerfEnabled', signal });
@@ -126,7 +141,7 @@ const caught = async (promise: Promise<unknown>): Promise<unknown> => {
 };
 
 describe('report RPC handler', () => {
-  test('dispatches all ten operations through injected services and forwards the request signal', async () => {
+  test('dispatches all eleven operations through injected services and forwards the request signal', async () => {
     const seen: Array<{ operation: string; signal: AbortSignal | undefined }> = [];
     const router = createReportRpcRouter(createServices(seen));
     const signal = new AbortController().signal;
@@ -149,6 +164,7 @@ describe('report RPC handler', () => {
       { signal },
     );
     await call(router.quota.history, quotaInput, { signal });
+    await call(router.report.activityRange, {}, { signal });
     await call(router.report.focusedBreakdown, breakdownInput, { signal });
     await call(router.report.focusedOverview, overviewInput, { signal });
     await call(router.report.focusedSupport, { revision }, { signal });
@@ -161,6 +177,7 @@ describe('report RPC handler', () => {
       'campaign.setLabelOverride',
       'projectGroup.save',
       'quota.history',
+      'report.activityRange',
       'report.focusedBreakdown',
       'report.focusedOverview',
       'report.focusedSupport',
@@ -280,6 +297,55 @@ describe('report RPC handler', () => {
 
     expect(error).toBeInstanceOf(Error);
     expect(error).toMatchObject({ cause: reason, message: 'The report operation was cancelled.' });
+  });
+
+  test('answers the activity range and its closed unavailable reason as values', async () => {
+    const unavailable = {
+      error: { message: 'Report data is unavailable.', reason: 'no-store', tag: 'RevisionUnavailable' },
+      ok: false,
+    } as const;
+    const available = createReportRpcRouter(createServices());
+    const missing = createReportRpcRouter({
+      ...createServices(),
+      getReportActivityRange: () => Promise.resolve(unavailable),
+    });
+
+    expect(await call(available.report.activityRange, {})).toEqual(activityRange);
+    expect(await call(missing.report.activityRange, {})).toEqual(unavailable);
+  });
+
+  test('maps activity range failures to typed public errors without leaking their detail', async () => {
+    const typed = createReportRpcRouter({
+      ...createServices(),
+      getReportActivityRange: () => {
+        throw new ReportRpcServiceError('IncompatibleStore', 'The store is newer than this version.', 'schema-too-new');
+      },
+    });
+    expect(await caught(call(typed.report.activityRange, {}))).toMatchObject({
+      code: 'IncompatibleStore',
+      data: { reason: 'schema-too-new' },
+    });
+
+    const raw = createReportRpcRouter({
+      ...createServices(),
+      getReportActivityRange: () => Promise.reject(new Error('read failed at /private/usage.sqlite')),
+    });
+    const error = await caught(call(raw.report.activityRange, {}));
+    expect(error).toMatchObject({
+      code: 'Unavailable',
+      data: {},
+      message: 'The activity range is temporarily unavailable.',
+    });
+    expect(JSON.stringify(error)).not.toContain('/private/');
+
+    const malformed = createReportRpcRouter({
+      ...createServices(),
+      getReportActivityRange: () =>
+        Promise.resolve({ ok: true, range: { ...activityRange.range, days: activityRange.range.days.slice(1) } }),
+    });
+    expect(await caught(call(malformed.report.activityRange, {}))).toMatchObject({
+      message: 'Output validation failed',
+    });
   });
 
   test('never exposes raw unknown service failures', async () => {

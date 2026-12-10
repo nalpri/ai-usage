@@ -26,6 +26,7 @@ import {
   parseProviderQuotaHistoryRequest,
   parseProviderQuotaHistoryResult,
 } from '@ai-usage/report-core/provider-quota';
+import { parseReportActivityRange, type ReportActivityRange } from '@ai-usage/report-core/report-activity-range';
 import {
   MAX_BREAKDOWN_REFRESH_BYTES,
   MAX_OVERVIEW_REFRESH_BYTES,
@@ -219,6 +220,30 @@ const parseReportRevisionManifestResult = (value: unknown): ReportRevisionManife
   }
   assertExactKeys(value, ['error', 'ok', 'requestFingerprint'], 'report manifest result');
   return { error: parseRevisionUnavailable(value.error), ok: false, requestFingerprint: REPORT_MANIFEST_FINGERPRINT };
+};
+
+/**
+ * The shell's activity range, or why the current revision cannot answer it. Like the manifest it is a
+ * current-alias read: an unavailable report is an answer with its closed reason, not a thrown error.
+ */
+export type ReportActivityRangeResult =
+  | { readonly ok: true; readonly range: ReportActivityRange }
+  | { readonly error: RevisionUnavailableError; readonly ok: false };
+
+const parseReportActivityRangeResult = (value: unknown): ReportActivityRangeResult => {
+  assertBoundedJson(value, MAX_SERVED_BOOTSTRAP_BYTES, 'report activity range result');
+  if (!isRecord(value)) {
+    throw new Error('Invalid report activity range result.');
+  }
+  if (value.ok === true) {
+    assertExactKeys(value, ['ok', 'range'], 'report activity range result');
+    return { ok: true, range: parseReportActivityRange(value.range) };
+  }
+  if (value.ok !== false) {
+    throw new Error('Invalid report activity range result status.');
+  }
+  assertExactKeys(value, ['error', 'ok'], 'report activity range result');
+  return { error: parseRevisionUnavailable(value.error), ok: false };
 };
 
 const parseReportRevisionBootstrapResult = (value: unknown): ReportRevisionBootstrapResult => {
@@ -528,6 +553,9 @@ export const reportContract = {
       .output(providerQuotaResultSchema),
   },
   report: {
+    activityRange: rpcProcedure({ ...currentReportRead, errors: reportReadErrors })
+      .input(EmptyInput)
+      .output(parsedSchema('report activity range result', parseReportActivityRangeResult)),
     focusedBreakdown: rpcProcedure({ ...exactReportQuery, errors: exactReportErrors })
       .input(focusedBreakdownRequestSchema)
       .output(focusedBreakdownOutputSchema),
@@ -568,3 +596,4 @@ export type {
   FocusedSupportResult,
 } from '@ai-usage/report-core/focused-report-query';
 export type { ProviderQuotaHistoryRequest, ProviderQuotaHistoryResult } from '@ai-usage/report-core/provider-quota';
+export type { ReportActivityDay, ReportActivityRange } from '@ai-usage/report-core/report-activity-range';

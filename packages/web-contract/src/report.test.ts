@@ -6,6 +6,7 @@ import {
   focusedOverviewFingerprint,
   focusedRevisionFingerprint,
 } from '@ai-usage/report-core/focused-report-query';
+import { buildReportActivityRange } from '@ai-usage/report-core/report-activity-range';
 import {
   parseFocusedBreakdownServerResult,
   parseFocusedOverviewServerResult,
@@ -30,12 +31,13 @@ const overviewRequest: FocusedOverviewRequest = {
 const breakdownRequest: FocusedBreakdownRequest = { query };
 
 describe('report contract', () => {
-  test('declares the ten frozen operations with their exact methods', () => {
+  test('declares the eleven frozen operations with their exact methods', () => {
     expect({
       campaignLabelOverrides: reportContract.campaign.labelOverrides['~orpc'].route.method,
       campaignSetLabelOverride: reportContract.campaign.setLabelOverride['~orpc'].route.method,
       projectGroupSave: reportContract.projectGroup.save['~orpc'].route.method,
       quotaHistory: reportContract.quota.history['~orpc'].route.method,
+      reportActivityRange: reportContract.report.activityRange['~orpc'].route.method,
       reportFocusedBreakdown: reportContract.report.focusedBreakdown['~orpc'].route.method,
       reportFocusedOverview: reportContract.report.focusedOverview['~orpc'].route.method,
       reportFocusedSupport: reportContract.report.focusedSupport['~orpc'].route.method,
@@ -47,6 +49,7 @@ describe('report contract', () => {
       campaignSetLabelOverride: 'POST',
       projectGroupSave: 'POST',
       quotaHistory: 'POST',
+      reportActivityRange: 'GET',
       reportFocusedBreakdown: 'POST',
       reportFocusedOverview: 'POST',
       reportFocusedSupport: 'POST',
@@ -80,6 +83,7 @@ describe('report contract', () => {
     const focusedErrors = ['ForbiddenDemo', 'IncompatibleStore', 'InvalidInput', 'RevisionExpired'];
     expect(Object.keys(reportContract.report.revisionManifest['~orpc'].errorMap).sort()).toEqual(reportReadErrors);
     expect(Object.keys(reportContract.report.revisionBootstrap['~orpc'].errorMap).sort()).toEqual(reportReadErrors);
+    expect(Object.keys(reportContract.report.activityRange['~orpc'].errorMap).sort()).toEqual(reportReadErrors);
     expect(Object.keys(reportContract.report.focusedOverview['~orpc'].errorMap).sort()).toEqual(focusedErrors);
     expect(Object.keys(reportContract.report.focusedBreakdown['~orpc'].errorMap).sort()).toEqual(focusedErrors);
     expect(Object.keys(reportContract.campaign.labelOverrides['~orpc'].errorMap).sort()).toEqual([
@@ -245,6 +249,44 @@ describe('report contract', () => {
     expect(standardValidate(manifestOutput, unavailable('unknown')).ok).toBe(false);
     const { reason: _reason, ...withoutReason } = unavailable('read-failed').error;
     expect(standardValidate(bootstrapOutput, { ...unavailable('read-failed'), error: withoutReason }).ok).toBe(false);
+  });
+
+  test('keeps the activity range input empty and its output a dense range or a closed unavailable answer', () => {
+    const procedure = reportContract.report.activityRange['~orpc'];
+    expect(procedure.route.method).toBe('GET');
+    expect(standardValidate(procedure.inputSchema!, {}).ok).toBe(true);
+    expect(standardValidate(procedure.inputSchema!, { days: 90 }).ok).toBe(false);
+
+    const range = buildReportActivityRange({
+      generatedAt: '2026-08-01T10:00:00.000Z',
+      revision: 'revision-a',
+      sessionsByDay: new Map([['2026-07-31', 4]]),
+      to: '2026-08-01',
+    });
+    const available = { ok: true, range: JSON.parse(JSON.stringify(range)) as unknown };
+    expect<unknown>(standardValidate(procedure.outputSchema!, available)).toEqual({
+      ok: true,
+      value: { ok: true, range },
+    });
+    const unavailable = {
+      error: { message: 'Report data is unavailable.', reason: 'no-publication', tag: 'RevisionUnavailable' },
+      ok: false,
+    };
+    expect<unknown>(standardValidate(procedure.outputSchema!, unavailable)).toEqual({ ok: true, value: unavailable });
+
+    const refused = [
+      { ...available, extra: true },
+      { ok: true, range: { ...range, days: range.days.slice(1) } },
+      { ok: true, range: { ...range, days: [{ date: range.from, sessions: -1 }, ...range.days.slice(1)] } },
+      { ok: true, range: { ...range, revision: '../private' } },
+      { ok: true },
+      { ...unavailable, error: { ...unavailable.error, reason: 'store-missing' } },
+      { ...unavailable, requestFingerprint: 'report-manifest:v1:{}' },
+      { error: unavailable.error, ok: 'maybe' },
+    ];
+    for (const value of refused) {
+      expect(standardValidate(procedure.outputSchema!, value).ok).toBe(false);
+    }
   });
 
   test('the perf flag output is a boolean and nothing else', () => {
