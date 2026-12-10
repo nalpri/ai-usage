@@ -30,10 +30,35 @@ const everyWarningResult = (): CodexUsageSessionsResult => {
     retiredSourceSessionIds: [],
     sessions: [],
     threadMetadataFailure: failure('openDatabase', '/fixture/.codex/state.sqlite'),
+    unrecognizedRecords: 2,
+    unrecognizedTypes: ['future_kind'],
     withheldSessions: { omitted: 0, unreadable: 0 },
     workObservations: [],
   };
 };
+
+/** A Codex read result that raises no warning. */
+const quietResult = (): CodexUsageSessionsResult => ({
+  archivedWalkFailure: null,
+  listedFiles: 1,
+  malformedLines: 0,
+  metricWarningContext: { affectedSessions: 0 },
+  observationCompleteness: completeSkillObservationCollection(),
+  observations: [],
+  omittedFiles: 0,
+  oversizedLines: 0,
+  ownershipDeferredSessions: 0,
+  readFailures: [],
+  rejectedMetricRecords: 0,
+  rejectedSkillObservationRecords: 0,
+  retiredSourceSessionIds: [],
+  sessions: [],
+  threadMetadataFailure: null,
+  unrecognizedRecords: 0,
+  unrecognizedTypes: [],
+  withheldSessions: { omitted: 0, unreadable: 0 },
+  workObservations: [],
+});
 
 const collect = (result: CodexUsageSessionsResult) => {
   const storage = new TestMemoryStorage();
@@ -60,6 +85,7 @@ describe('Codex collector warnings', () => {
       'metricValidation',
       'skillObservationValidation',
       'skillObservationTruncated',
+      'unrecognizedRecordType',
     ]);
     expect(collected.warnings.every(({ harness }) => harness === 'codex')).toBe(true);
   });
@@ -79,6 +105,33 @@ describe('Codex collector warnings', () => {
       'oversizedHistoryLine',
       'metricValidation',
       'skillObservationTruncated',
+      'unrecognizedRecordType',
+    ]);
+  });
+
+  test('names the unrecognized record types it kept, and says type or layout', async () => {
+    const collected = await collect({ ...quietResult(), unrecognizedRecords: 2, unrecognizedTypes: ['future_kind'] });
+    expect(collected.warnings).toEqual([
+      {
+        harness: 'codex',
+        operation: 'unrecognizedRecordType',
+        message:
+          'Ignored 2 codex history record(s) of a type or layout this reader does not recognize (types: future_kind); nothing collected depends on them.',
+        rejectedRecords: 2,
+      },
+    ]);
+  });
+
+  test('leaves the type list out when only a line of another layout was counted', async () => {
+    const collected = await collect({ ...quietResult(), unrecognizedRecords: 1, unrecognizedTypes: [] });
+    expect(collected.warnings).toEqual([
+      {
+        harness: 'codex',
+        operation: 'unrecognizedRecordType',
+        message:
+          'Ignored 1 codex history record(s) of a type or layout this reader does not recognize; nothing collected depends on them.',
+        rejectedRecords: 1,
+      },
     ]);
   });
 });

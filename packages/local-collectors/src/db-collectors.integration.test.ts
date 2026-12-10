@@ -1,14 +1,19 @@
 import { Database } from 'bun:sqlite';
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { createLocalHistoryStorage, LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
 import { seedHarnessHome } from '@ai-usage/local-machine/testing/harness-home';
 import {
   createOpenCodeUnknownSchemaDatabase,
+  createOpenCodeV2Database,
+  insertV2Message,
+  insertV2Session,
+  OPENCODE_DATABASE_RELATIVE_PATH,
   OPENCODE_V2_FIXTURE_SKILL_DIR,
   seedOpenCodeV2Scenario,
+  v2AssistantData,
 } from '@ai-usage/local-machine/testing/opencode-v2-database';
 import { Effect } from 'effect';
 import { collectCursorResult } from './collectors/cursor';
@@ -266,6 +271,133 @@ describe('real SQLite harness collectors', () => {
     expect(result.warnings[0]).toMatchObject({ harness: 'opencode', operation: 'opencode.schema', path: databasePath });
     expect(result.warnings[0]?.message).toContain('session_v2');
     expect(result.warnings[0]?.message).toContain('kv');
+  });
+
+  describe('records of a type or role the reader does not know (plan 159 packet D)', () => {
+    const startMs = Date.parse('2026-11-20T09:00:00.000Z');
+    const legacyTables = `
+      CREATE TABLE session (
+        id TEXT PRIMARY KEY, parent_id TEXT, title TEXT, directory TEXT, summary_additions INTEGER,
+        summary_deletions INTEGER, time_created INTEGER, time_updated INTEGER
+      );
+      CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT);
+      CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT, session_id TEXT, time_created INTEGER, data TEXT);
+    `;
+    const legacyMessage = (role: string, at: number) =>
+      JSON.stringify({
+        cost: 0,
+        modelID: 'gpt-5.5',
+        parentID: null,
+        providerID: 'openai',
+        role,
+        time: { completed: at + 5000, created: at },
+        tokens: { input: 20, output: 4 },
+      });
+
+    /** One OpenCode database with the schemas asked for; `unknown` adds one unknown record per schema. */
+    const seedDatabase = async (home: string, schemas: { legacy: boolean; v2: boolean }, unknown: boolean) => {
+      const database = schemas.v2
+        ? await createOpenCodeV2Database(home, { legacy: schemas.legacy })
+        : await (async () => {
+            const databasePath = join(home, OPENCODE_DATABASE_RELATIVE_PATH);
+            await mkdir(dirname(databasePath), { recursive: true });
+            const legacyOnly = new Database(databasePath, { create: true });
+            legacyOnly.exec(legacyTables);
+            return legacyOnly;
+          })();
+      try {
+        if (schemas.legacy) {
+          database
+            .prepare('INSERT INTO session VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+            .run('legacy-session', null, 'Legacy session', '/work/fixture', 1, 0, startMs, startMs + 60_000);
+          database
+            .prepare('INSERT INTO message VALUES (?, ?, ?, ?)')
+            .run('legacy-assistant', 'legacy-session', startMs + 1000, legacyMessage('assistant', startMs + 1000));
+          if (unknown) {
+            database
+              .prepare('INSERT INTO message VALUES (?, ?, ?, ?)')
+              .run('legacy-unknown', 'legacy-session', startMs + 2000, legacyMessage('narrator', startMs + 2000));
+          }
+        }
+        if (schemas.v2) {
+          insertV2Session(database, { directory: '/work/fixture', id: 'v2-session', title: 'V2 session' }, startMs);
+          const message = (id: string, seq: number, type: string, data: string) =>
+            insertV2Message(database, { data, id, seq, sessionId: 'v2-session', type }, startMs + seq * 1000);
+          const usage = (tokens: { input: number; output: number }, seq: number) =>
+            v2AssistantData({ id: 'gpt-6.1-sol', providerID: 'openai' }, tokens, { created: startMs + seq * 1000 }, []);
+          message('v2-user', 1, 'user', JSON.stringify({ text: 'Start', time: { created: startMs + 1000 } }));
+          message('v2-assistant', 2, 'assistant', usage({ input: 30, output: 6 }, 2));
+          // Known types this collector does not read: never counted, whatever they carry.
+          message('v2-compaction', 3, 'compaction', usage({ input: 9, output: 3 }, 3));
+          message('v2-idle', 4, 'idle', JSON.stringify({ time: { created: startMs + 4000 } }));
+          if (unknown) {
+            message('v2-unknown', 5, 'future-kind', usage({ input: 50, output: 10 }, 5));
+          }
+        }
+      } finally {
+        database.close();
+      }
+    };
+
+    const driftWarning = (records: number, types: string) => ({
+      harness: 'opencode',
+      operation: 'unrecognizedRecordType',
+      message: `Ignored ${records} opencode history record(s) of a type or layout this reader does not recognize (types: ${types}); nothing collected depends on them.`,
+      rejectedRecords: records,
+    });
+
+    test.each([
+      { records: 2, schemas: { legacy: true, v2: true }, types: 'narrator, future-kind' },
+      { records: 1, schemas: { legacy: true, v2: false }, types: 'narrator' },
+      { records: 1, schemas: { legacy: false, v2: true }, types: 'future-kind' },
+    ])(
+      'legacy $schemas.legacy, session_v2 $schemas.v2: the same rows, and one warning naming them last',
+      async ({ records, schemas, types }) => {
+        const plainHome = await makeHome();
+        const driftHome = await makeHome();
+        await seedDatabase(plainHome, schemas, false);
+        await seedDatabase(driftHome, schemas, true);
+
+        const plain = await runAtHome(plainHome, collectOpenCodeResult);
+        const cold = await runAtHome(driftHome, collectOpenCodeResult);
+        const warm = await runAtHome(driftHome, collectOpenCodeResult);
+
+        expect(plain.rows.length).toBe(Number(schemas.legacy) + Number(schemas.v2));
+        expect(plain.warnings).toEqual([]);
+        expect(cold.rows).toEqual(plain.rows);
+        expect(cold.retiredSourceSessionIds).toEqual(plain.retiredSourceSessionIds);
+        expect(cold.warnings).toEqual([driftWarning(records, types)]);
+        // The warm pass is served by the cache entry, which carries both counts.
+        const cache = JSON.parse(
+          await readFile(join(driftHome, '.config', 'ai-usage', 'opencode-db-cache.json'), 'utf8'),
+        );
+        expect(Object.values(cache.entries)).toEqual([
+          expect.objectContaining({
+            reading: expect.objectContaining({ unrecognizedRecords: records, unrecognizedTypes: types.split(', ') }),
+          }),
+        ]);
+        expect(warm).toEqual(cold);
+      },
+    );
+
+    test('names an unknown record after every other warning of the pass', async () => {
+      const home = await makeHome();
+      await seedDatabase(home, { legacy: false, v2: true }, true);
+      const database = new Database(join(home, OPENCODE_DATABASE_RELATIVE_PATH));
+      insertV2Message(
+        database,
+        { data: '{invalid', id: 'v2-malformed', seq: 6, sessionId: 'v2-session', type: 'assistant' },
+        startMs + 6000,
+      );
+      database.close();
+
+      const result = await runAtHome(home, collectOpenCodeResult);
+
+      expect(result.warnings.map((warning) => warning.operation)).toEqual([
+        'metricValidation',
+        'unrecognizedRecordType',
+      ]);
+    });
   });
 
   test('collects partial Cursor composer tokens through a real state database', async () => {

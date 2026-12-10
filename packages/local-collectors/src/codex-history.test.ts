@@ -40,7 +40,7 @@ import {
   readCodexUsageSessionsResultWith,
 } from './codex-history';
 import { sessionToUsageRow } from './collected-session';
-import { collectCodexResult, collectCodexResultWith } from './collectors/codex';
+import { collectCodexResult, collectCodexResultWith, createCodexIncrementalCollector } from './collectors/codex';
 
 const SIMULATED_LARGE_SESSION_BYTES = 600 * 1024 * 1024;
 
@@ -3026,6 +3026,115 @@ Preserve the existing aggregation semantics.`,
       harness: 'codex',
       rejectedRecords: 1,
     });
+  });
+
+  /**
+   * Format drift (plan 159 packet D): a line the prefix gate drops is counted when its type is not
+   * one the reader knows or its prefix does not follow the layout, and it never changes a row. A
+   * line the gate admits is parsed and collected as before, whatever its key order.
+   */
+  test('counts the records it drops without recognizing them and collects the same rows', async () => {
+    const sessionMeta = {
+      timestamp: '2026-01-01T00:00:00.000Z',
+      type: 'session_meta',
+      payload: { id: 'drift-thread', cwd: '/work/drift-project' },
+    };
+    const turnStart = {
+      timestamp: '2026-01-01T00:01:00.000Z',
+      type: 'event_msg',
+      payload: { type: 'task_started', turn_id: 'drift-turn' },
+    };
+    const turnContext = {
+      timestamp: '2026-01-01T00:01:01.000Z',
+      type: 'turn_context',
+      payload: { model: 'gpt-6-astra', turn_id: 'drift-turn' },
+    };
+    const tokenPayload = {
+      type: 'token_count',
+      info: { total_token_usage: { total_tokens: 40, input_tokens: 30, cached_input_tokens: 10, output_tokens: 10 } },
+    };
+    const turnEnd = {
+      timestamp: '2026-01-01T00:03:00.000Z',
+      type: 'event_msg',
+      payload: { type: 'task_complete', turn_id: 'drift-turn' },
+    };
+    // Lines Codex writes today that the reader knows and drops: they are never counted.
+    const knownDropped = [
+      { timestamp: '2026-01-01T00:01:02.000Z', ordinal: 7, type: 'world_state', payload: { state: {} } },
+      { timestamp: '2026-01-01T00:01:03.000Z', type: 'compacted', payload: { message: 'summary' } },
+    ];
+    const tokenLine = { timestamp: '2026-01-01T00:02:00.000Z', type: 'event_msg', payload: tokenPayload };
+    const plain = jsonl(sessionMeta, turnStart, turnContext, ...knownDropped, tokenLine, turnEnd);
+    const drifted = jsonl(
+      sessionMeta,
+      turnStart,
+      turnContext,
+      ...knownDropped,
+      { timestamp: '2026-01-01T00:01:30.000Z', ordinal: 8, type: 'future_kind', payload: { note: 'new' } },
+      // An assistant message with its keys reordered: no gate word in its prefix, so it is dropped unparsed.
+      {
+        type: 'response_item',
+        timestamp: '2026-01-01T00:01:40.000Z',
+        payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'done' }] },
+      },
+      // The token count with its keys reordered: the gate admits it, so its usage is collected and not counted.
+      { payload: tokenPayload, type: 'event_msg', timestamp: '2026-01-01T00:02:00.000Z' },
+      turnEnd,
+    );
+    const rolloutPath = path.join('.codex', 'sessions', '2026', '01', '01', 'rollout-2026-01-01T00-00-00-drift.jsonl');
+    const homeWith = (content: string) => {
+      const home = mkdtempSync(path.join(tmpdir(), 'ai-usage-codex-drift-'));
+      mkdirSync(path.dirname(path.join(home, rolloutPath)), { recursive: true });
+      writeFileSync(path.join(home, rolloutPath), content);
+      return home;
+    };
+    const plainHome = homeWith(plain);
+    const driftHome = homeWith(drifted);
+    try {
+      const expected = await runWithRealStorage(readCodexUsageSessionsResult, plainHome);
+      const expectedRows = (await runWithRealStorage(collectCodexResult, plainHome)).rows;
+      expect(expectedRows).toHaveLength(1);
+      expect(expectedRows[0]?.tokOut).toBe(10);
+      expect(expected).toMatchObject({ unrecognizedRecords: 0, unrecognizedTypes: [] });
+
+      const cold = await runWithRealStorage(readCodexUsageSessionsResult, driftHome);
+      const coldCollected = await runWithRealStorage(collectCodexResult, driftHome);
+      const warm = await runWithRealStorage(readCodexUsageSessionsResult, driftHome);
+      // A new collector after a restart answers its first pass from the session cache on disk.
+      const restarted = createCodexIncrementalCollector();
+      const restartedComplete = await runWithRealStorage(restarted({ complete: true }), driftHome);
+      const restartedIncremental = await runWithRealStorage(restarted({ complete: false }), driftHome);
+
+      for (const read of [cold, warm]) {
+        expect(read).toMatchObject({ malformedLines: 0, unrecognizedRecords: 2, unrecognizedTypes: ['future_kind'] });
+      }
+      const driftWarning = {
+        harness: 'codex',
+        operation: 'unrecognizedRecordType',
+        message:
+          'Ignored 2 codex history record(s) of a type or layout this reader does not recognize (types: future_kind); nothing collected depends on them.',
+        rejectedRecords: 2,
+      };
+      for (const collected of [coldCollected, restartedComplete, restartedIncremental]) {
+        expect(collected.rows).toEqual(expectedRows);
+        expect(collected.warnings).toEqual([driftWarning]);
+      }
+      // The warm read and the restarted collector were served by this entry, which carries both counts.
+      const db = new Database(path.join(driftHome, '.config', 'ai-usage', 'codex-session-cache.sqlite'), {
+        readonly: true,
+      });
+      try {
+        const entries = db.query('SELECT session_json FROM codex_session_cache').all() as { session_json: string }[];
+        expect(entries.map(({ session_json }) => JSON.parse(session_json) as unknown)).toEqual([
+          expect.objectContaining({ unrecognizedRecords: 2, unrecognizedTypes: ['future_kind'] }),
+        ]);
+      } finally {
+        db.close();
+      }
+    } finally {
+      rmSync(plainHome, { recursive: true, force: true });
+      rmSync(driftHome, { recursive: true, force: true });
+    }
   });
 });
 

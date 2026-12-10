@@ -394,6 +394,58 @@ export const reviveCollectedDatabaseReading = (value: unknown): CollectedDatabas
   };
 };
 
+/** The shape of a record type name a reader keeps for its unrecognized-record warning, as Claude's. */
+const UNRECOGNIZED_TYPE_NAME = /^[a-zA-Z0-9._-]{1,64}$/;
+
+/** A cached list of unrecognized record type names: at most `max` distinct bounded names, or null. */
+export const parseUnrecognizedTypeNames = (value: unknown, max: number): string[] | null =>
+  Array.isArray(value) &&
+  value.length <= max &&
+  new Set(value).size === value.length &&
+  value.every((name: unknown) => typeof name === 'string' && UNRECOGNIZED_TYPE_NAME.test(name))
+    ? value
+    : null;
+
+/** Adds `names` to `kept` in order of first sight, keeping at most `max` distinct names. */
+export const keepUnrecognizedTypeNames = (kept: string[], names: readonly string[], max: number): void => {
+  for (const name of names) {
+    if (kept.length >= max) {
+      return;
+    }
+    if (!kept.includes(name)) {
+      kept.push(name);
+    }
+  }
+};
+
+/** Distinct unrecognized type names a database reading keeps, and a collection pass over its databases. */
+export const MAX_UNRECOGNIZED_DATABASE_TYPES = 8;
+
+/**
+ * A database reading that also counts the records its reader could not place (OpenCode). Cursor has no
+ * such counter (plan 159 design decision 4), so its entries stay `CollectedDatabaseReading`.
+ */
+export interface CountedDatabaseReading extends CollectedDatabaseReading {
+  /** Records of a type (or role) the reader does not know; nothing collected depends on them. */
+  unrecognizedRecords: number;
+  /** Their reduced type names, at most `MAX_UNRECOGNIZED_DATABASE_TYPES`. */
+  unrecognizedTypes: string[];
+}
+
+/** A stored counted reading, or null when any part of it, the two counts included, is invalid. */
+export const reviveCountedDatabaseReading = (value: unknown): CountedDatabaseReading | null => {
+  const reading = reviveCollectedDatabaseReading(value);
+  if (!(reading && isRecord(value))) {
+    return null;
+  }
+  const unrecognizedRecords = parseNonNegativeSafeInteger(value.unrecognizedRecords);
+  const unrecognizedTypes = parseUnrecognizedTypeNames(value.unrecognizedTypes, MAX_UNRECOGNIZED_DATABASE_TYPES);
+  if (!(unrecognizedRecords.ok && unrecognizedTypes !== null)) {
+    return null;
+  }
+  return { ...reading, unrecognizedRecords: unrecognizedRecords.value, unrecognizedTypes };
+};
+
 /**
  * The metadata of a database's `-wal` file, null when there is none. Asking `exists` first keeps the common
  * case, a database without a `-wal`, free of a failed read; a `-wal` removed between the two calls is absent too.

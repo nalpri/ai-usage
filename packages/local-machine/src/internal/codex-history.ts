@@ -130,6 +130,14 @@ export interface CodexSession {
   readonly tools: number;
   readonly tout: number;
   readonly turns: number;
+  /**
+   * Lines the prefix gate dropped that this reader cannot place: a declared type outside
+   * `CODEX_KNOWN_RECORD_TYPES`, or a prefix that does not follow Codex's line layout. Nothing
+   * collected depended on them; the count makes a Codex format change visible (plan 159 packet D).
+   */
+  readonly unrecognizedRecords: number;
+  /** Their type names, at most `MAX_UNRECOGNIZED_CODEX_TYPES`, in order of first sight; a line of another layout has none. */
+  readonly unrecognizedTypes: readonly string[];
   readonly vcs?: SessionVcsContext;
   readonly workObservation: CodexWorkObservation | null;
 }
@@ -147,11 +155,12 @@ export interface CodexSessionPhase {
 /** The session the parser accumulates while it reads; it leaves the parser as a `CodexSession`. */
 type ParsingCodexSession = Omit<
   { -readonly [Field in keyof CodexSession]: CodexSession[Field] },
-  'models' | 'phases' | 'skillObservationCompleteness'
+  'models' | 'phases' | 'skillObservationCompleteness' | 'unrecognizedTypes'
 > & {
   models: string[];
   phases: ParsingCodexSessionPhase[];
   skillObservationCompleteness: SkillObservationCollectionCompleteness;
+  unrecognizedTypes: string[];
 };
 
 type ParsingCodexSessionPhase = { -readonly [Field in keyof CodexSessionPhase]: CodexSessionPhase[Field] };
@@ -666,6 +675,8 @@ const emptySession = (): ParsingCodexSession => ({
   tout: 0,
   hasTokenUsage: false,
   importedTasks: 0,
+  unrecognizedRecords: 0,
+  unrecognizedTypes: [],
 });
 
 const emptyDetailTokens = (): SessionDetailTokenCounts => ({
@@ -759,6 +770,57 @@ const userTextFromPayload = (payload: Record<string, unknown>): string | null =>
 };
 
 const codexLinePrefix = (line: string) => (line.length > 300 ? line.slice(0, 300) : line);
+
+/**
+ * Every top-level record `type` this reader knows, the most frequent first (the known-prefix test tries
+ * them in this order). A line the prefix gate drops with another type, or of another layout, is
+ * counted and named as unrecognized; a line the gate admits never is.
+ */
+const CODEX_KNOWN_RECORD_TYPES: readonly string[] = [
+  // Consulted by this parser.
+  'response_item',
+  'event_msg',
+  'turn_context',
+  // Not read: it repeats per response the usage `token_count` gives, except the compaction response's, which no
+  // `token_count` reports (the record whose `response_id` a later `compacted` names): that usage is not collected.
+  'token_usage_record',
+  // Not read: agent-to-agent message metadata, without model usage or cost.
+  'inter_agent_communication_metadata',
+  // Not read: a snapshot of the session's state, without model usage or cost.
+  'world_state',
+  // Consulted by this parser.
+  'session_meta',
+  // The replacement history of a context compaction; its usage is not in it.
+  'compacted',
+];
+
+/** Distinct unrecognized type names kept per session and per collection pass. */
+export const MAX_UNRECOGNIZED_CODEX_TYPES = 8;
+
+/**
+ * The record type of a Codex line, read from the prefix without a parse (plan 159 design decision
+ * 3): Codex writes `{"timestamp":"…",`, an `"ordinal":N,` in most rollouts, then `"type":"<t>"`. A
+ * line of another layout, or a type outside this name shape, has no readable type.
+ */
+const CODEX_RECORD_PREFIX = /^\{"timestamp":"[^"]*",(?:"ordinal":[0-9]{1,16},)?"type":"([A-Za-z0-9._-]{1,64})"/;
+
+/**
+ * The same layout with one of the known types: one anchored test answers nearly every dropped line,
+ * and only a line it rejects pays for reading the type name. The names hold no pattern character.
+ */
+const CODEX_KNOWN_RECORD_PREFIX = new RegExp(
+  `^\\{"timestamp":"[^"]*",(?:"ordinal":[0-9]{1,16},)?"type":"(?:${CODEX_KNOWN_RECORD_TYPES.join('|')})"`,
+);
+
+/** What the prefix of a line the gate dropped says: a type this reader knows, or not (with the type's name when readable). */
+type CodexDroppedLine = { readonly kind: 'known' } | { readonly kind: 'unrecognized'; readonly name: string | null };
+
+const KNOWN_DROPPED_LINE: CodexDroppedLine = { kind: 'known' };
+
+const classifyCodexDroppedLine = (prefix: string): CodexDroppedLine =>
+  CODEX_KNOWN_RECORD_PREFIX.test(prefix)
+    ? KNOWN_DROPPED_LINE
+    : { kind: 'unrecognized', name: CODEX_RECORD_PREFIX.exec(prefix)?.[1] ?? null };
 
 const isCodexToolCallPrefix = (prefix: string) =>
   prefix.includes('"type":"function_call"') ||
@@ -1414,6 +1476,22 @@ export const createCodexSessionParser = (captureDetail = false, evidenceOnly = f
     }
   };
 
+  /** A line the prefix gate dropped: counted when its prefix names no type this reader knows. */
+  const noteDroppedLine = (prefix: string): void => {
+    const line = classifyCodexDroppedLine(prefix);
+    if (line.kind === 'known') {
+      return;
+    }
+    session.unrecognizedRecords++;
+    if (
+      line.name !== null &&
+      session.unrecognizedTypes.length < MAX_UNRECOGNIZED_CODEX_TYPES &&
+      !session.unrecognizedTypes.includes(line.name)
+    ) {
+      session.unrecognizedTypes.push(line.name);
+    }
+  };
+
   const recordUndatedEvent = (
     event: Record<string, unknown>,
     payload: Record<string, unknown>,
@@ -1761,7 +1839,8 @@ export const createCodexSessionParser = (captureDetail = false, evidenceOnly = f
     // parse: on a full history sweep that parse is the dominant cost, and a
     // rejected line is not skill evidence to begin with. What a line that is
     // admitted and then fails to parse costs, and to which channel, is decided
-    // by shape rather than by admission (`recordUnparseableLine`).
+    // by shape rather than by admission (`recordUnparseableLine`). Only a dropped line can be
+    // counted as unrecognized, so nothing collected ever depends on a counted line.
     if (
       !(
         shouldParseCodexPrefix(prefix) ||
@@ -1771,6 +1850,7 @@ export const createCodexSessionParser = (captureDetail = false, evidenceOnly = f
       )
     ) {
       skippedLines++;
+      noteDroppedLine(prefix);
       return;
     }
     parsedLines++;

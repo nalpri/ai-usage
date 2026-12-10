@@ -153,7 +153,7 @@ export const recordBudgetHistoryFileWarning = (
     : null;
 
 /**
- * Records of a declared type the parser does not know. They change nothing it collected; the
+ * Records of a type or layout the parser does not recognize. They change nothing it collected; the
  * warning makes a harness format change visible and names the types (at most eight) locally.
  */
 export const unrecognizedHistoryRecordWarning = (
@@ -165,7 +165,7 @@ export const unrecognizedHistoryRecordWarning = (
     ? {
         harness,
         operation: 'unrecognizedRecordType',
-        message: `Ignored ${records} ${harness} history record(s) of a type this reader does not know (${types.join(', ')}); nothing collected depends on them.`,
+        message: `Ignored ${records} ${harness} history record(s) of a type or layout this reader does not recognize${types.length > 0 ? ` (types: ${types.join(', ')})` : ''}; nothing collected depends on them.`,
         rejectedRecords: records,
       }
     : null;

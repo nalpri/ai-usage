@@ -6,7 +6,13 @@ import { createLocalHistoryStorage } from '@ai-usage/local-machine/local-history
 import { TestMemoryStorage } from '@ai-usage/local-machine/testing/memory-storage';
 import { MAX_USAGE_MODEL_SEGMENTS } from '@ai-usage/report-core/usage-row';
 import { Effect } from 'effect';
-import { databaseFingerprint, fileCollectionCacheStore, reviveCollectorRowsResult } from './collector-cache';
+import {
+  databaseFingerprint,
+  fileCollectionCacheStore,
+  MAX_UNRECOGNIZED_DATABASE_TYPES,
+  reviveCollectorRowsResult,
+  reviveCountedDatabaseReading,
+} from './collector-cache';
 import type { CollectorRow } from './rtk-enrichment';
 
 const row = (date: string): CollectorRow => ({
@@ -172,6 +178,38 @@ describe('shared collector row cache', () => {
       rows: [],
       valid: true,
     });
+  });
+});
+
+describe('counted database reading', () => {
+  const reading = {
+    observations: [],
+    rejected: 0,
+    rejectedMetricRecords: 0,
+    retiredSourceSessionIds: [],
+    rows: [],
+    truncated: false,
+    unrecognizedRecords: 3,
+    unrecognizedTypes: ['future-kind', 'narrator'],
+    warnings: [],
+  };
+
+  test('reads back the counts of the records its reader could not place', () => {
+    expect(reviveCountedDatabaseReading(JSON.parse(JSON.stringify(reading)))).toEqual(reading);
+  });
+
+  test.each([
+    ['without the counts', { unrecognizedRecords: undefined, unrecognizedTypes: undefined }],
+    ['with a negative count', { unrecognizedRecords: -1 }],
+    ['with a type list that is not a list', { unrecognizedTypes: 'future-kind' }],
+    ['with a type name outside the bounded shape', { unrecognizedTypes: ['future kind'] }],
+    ['with a repeated type name', { unrecognizedTypes: ['future-kind', 'future-kind'] }],
+    [
+      'with more type names than a reading keeps',
+      { unrecognizedTypes: Array.from({ length: MAX_UNRECOGNIZED_DATABASE_TYPES + 1 }, (_, index) => `type-${index}`) },
+    ],
+  ])('refuses an entry %s, so the database is read again', (_, change) => {
+    expect(reviveCountedDatabaseReading({ ...reading, ...change })).toBeNull();
   });
 });
 

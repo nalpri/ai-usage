@@ -27,11 +27,13 @@ import {
   OPENCODE_LEGACY_SESSION_SQL,
   OPENCODE_LEGACY_TOOL_COUNT_SQL,
   OPENCODE_LEGACY_TURN_SQL,
+  OPENCODE_LEGACY_UNRECOGNIZED_ROLE_SQL,
   OPENCODE_V2_MALFORMED_ASSISTANT_SQL,
   OPENCODE_V2_MESSAGE_SQL,
   OPENCODE_V2_SESSION_SQL,
   OPENCODE_V2_TOOL_COUNT_SQL,
   OPENCODE_V2_TURN_SQL,
+  OPENCODE_V2_UNRECOGNIZED_TYPE_SQL,
   openCodeLegacySkillPartSql,
   openCodeV2SkillPartSql,
 } from './collectors/opencode';
@@ -104,6 +106,8 @@ interface OpenCodeTableFixture {
   skillParts?: Array<{ data: string; id?: string; message_id: string; session_id: string; time_created?: number }>;
   tools?: Array<{ message_id: string; n: number; session_id: string }>;
   turns?: Array<{ message_id: string; session_id: string }>;
+  /** Grouped counts of message rows of a type (legacy: role) the collector does not know. */
+  unrecognizedTypes?: Array<{ n: unknown; type: unknown }>;
 }
 
 /** Which of the known OpenCode tables the fixture database declares. */
@@ -121,6 +125,7 @@ const writeOpenCodeLegacyTables = (storage: TestMemoryStorage, dbPath: string, f
   storage.writeDatabaseRows(dbPath, OPENCODE_LEGACY_TURN_SQL, fixture.turns ?? []);
   storage.writeDatabaseRows(dbPath, OPENCODE_LEGACY_MESSAGE_SQL, fixture.messages);
   storage.writeDatabaseRows(dbPath, OPENCODE_LEGACY_MALFORMED_MESSAGE_SQL, fixture.malformedAssistantRows ?? []);
+  storage.writeDatabaseRows(dbPath, OPENCODE_LEGACY_UNRECOGNIZED_ROLE_SQL, fixture.unrecognizedTypes ?? []);
   storage.writeDatabaseRows(dbPath, openCodeLegacySkillPartSql(MAX_OPENCODE_SKILL_PARTS), fixture.skillParts ?? []);
 };
 
@@ -130,6 +135,7 @@ const writeOpenCodeV2Tables = (storage: TestMemoryStorage, dbPath: string, fixtu
   storage.writeDatabaseRows(dbPath, OPENCODE_V2_TURN_SQL, fixture.turns ?? []);
   storage.writeDatabaseRows(dbPath, OPENCODE_V2_MESSAGE_SQL, fixture.messages);
   storage.writeDatabaseRows(dbPath, OPENCODE_V2_MALFORMED_ASSISTANT_SQL, fixture.malformedAssistantRows ?? []);
+  storage.writeDatabaseRows(dbPath, OPENCODE_V2_UNRECOGNIZED_TYPE_SQL, fixture.unrecognizedTypes ?? []);
   storage.writeDatabaseRows(dbPath, openCodeV2SkillPartSql(MAX_OPENCODE_SKILL_PARTS), fixture.skillParts ?? []);
 };
 
@@ -1136,6 +1142,40 @@ describe('DB-backed Harness collectors', () => {
     expect(result.retiredSourceSessionIds).toEqual(['claude-only']);
     expect(result.warnings.map((warning) => [warning.operation, warning.rejectedRecords])).toEqual([
       ['metricValidation', 1],
+    ]);
+  });
+
+  test('counts unknown OpenCode message types under bounded names, an unreadable count as one record', () => {
+    const storage = new TestMemoryStorage();
+    writeOpenCodeLegacyDatabase(storage, OPENCODE_DB, {
+      sessions: [{ id: 'kept', title: 'Kept', directory: '/work', summary_additions: 0, summary_deletions: 0 }],
+      messages: [
+        assistantRow('kept-1', 'kept', {
+          created: 1_793_000_000_000,
+          model_id: 'gpt-5.5',
+          provider_id: 'openai',
+          token_input: 5,
+          token_output: 1,
+        }),
+      ],
+      unrecognizedTypes: [
+        { n: 2, type: 'odd role/v2' },
+        { n: 'not a count', type: 'x'.repeat(80) },
+        { n: 1, type: null },
+        { n: 1, type: 7 },
+      ],
+    });
+
+    const result = runWithStorage(collectOpenCodeResult, storage);
+
+    expect(result.rows).toHaveLength(1);
+    expect(result.warnings).toEqual([
+      {
+        harness: 'opencode',
+        operation: 'unrecognizedRecordType',
+        message: `Ignored 5 opencode history record(s) of a type or layout this reader does not recognize (types: odd-role-v2, ${'x'.repeat(64)}); nothing collected depends on them.`,
+        rejectedRecords: 5,
+      },
     ]);
   });
 
