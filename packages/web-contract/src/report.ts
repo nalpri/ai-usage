@@ -84,11 +84,15 @@ const parsedSchema = <Output>(label: string, parser: (value: unknown) => Output)
  * `schema`, refusing with one issue at the root that reads `Invalid <label>.` whichever of its checks
  * fails. These procedures have always answered a refusal that way (plan 148 decision 9): a caller, and the
  * `InvalidInput` answer of a refused request, see the same refusal as before the hand parsers went.
+ * `Public` is the procedure's published type, which the schema's own type must fit.
  */
-const refusedAsOneIssue = <S extends Schema.Top & Schema.ConstraintDecoder<unknown>>(schema: S, label: string) => {
+const refusedAsOneIssue = <Public>(
+  schema: Schema.Top & Schema.ConstraintDecoder<unknown> & { readonly Type: Public },
+  label: string,
+) => {
   const decode = Schema.decodeUnknownResult(schema);
   const message = `Invalid ${label}.`;
-  return Schema.declareConstructor<S['Type'], S['Encoded']>()([], () => (input, _self, options) => {
+  return Schema.declareConstructor<Public, Public>()([], () => (input, _self, options) => {
     const decoded = decode(input, options);
     return Result.isSuccess(decoded)
       ? Exit.succeed(decoded.success)
@@ -196,12 +200,18 @@ const revisionUnavailableSchema = Schema.Struct({
 const manifestFingerprintSchema = Schema.Literal(REPORT_MANIFEST_FINGERPRINT);
 
 /** A current-alias answer: its JSON value within the served bootstrap budget, then `Invalid <label>.` for any refusal. */
-const currentReadOutputSchema = <S extends Schema.Top & Schema.ConstraintDecoder<unknown>>(schema: S, label: string) =>
+const currentReadOutputSchema = <Public>(
+  schema: Schema.Top & Schema.ConstraintDecoder<unknown> & { readonly Type: Public },
+  label: string,
+) =>
   contractSchema(
-    refusedAsOneIssue(jsonWire(schema).check(jsonWithinBytes(MAX_SERVED_BOOTSTRAP_BYTES, `Invalid ${label}.`)), label),
+    refusedAsOneIssue<Public>(
+      jsonWire(schema).check(jsonWithinBytes(MAX_SERVED_BOOTSTRAP_BYTES, `Invalid ${label}.`)),
+      label,
+    ),
   );
 
-const reportManifestOutputSchema = currentReadOutputSchema(
+const reportManifestOutputSchema = currentReadOutputSchema<ReportRevisionManifestResult>(
   Schema.Union([
     Schema.Struct({
       manifest: reportManifestSchema,
@@ -235,7 +245,7 @@ const reportActivityRangeSchema = Schema.declare((value: unknown): value is Repo
   }
 });
 
-const reportActivityRangeOutputSchema = currentReadOutputSchema(
+const reportActivityRangeOutputSchema = currentReadOutputSchema<ReportActivityRangeResult>(
   Schema.Union([
     Schema.Struct({ ok: Schema.Literal(true), range: reportActivityRangeSchema }),
     Schema.Struct({ error: revisionUnavailableSchema, ok: Schema.Literal(false) }),
@@ -253,7 +263,7 @@ const answersSupportOf = (bootstrap: unknown, revision: string): boolean => {
   }
 };
 
-const reportBootstrapOutputSchema = currentReadOutputSchema(
+const reportBootstrapOutputSchema = currentReadOutputSchema<ReportRevisionBootstrapResult>(
   Schema.Union([
     Schema.Struct({
       bootstrap: Schema.declare((value: unknown): value is FocusedSupportResult => isRecord(value)),
@@ -382,7 +392,7 @@ const focusedBreakdownRequestSchema = contractSchema(FocusedBreakdownRequestSche
 const focusedOutputSchema = <Result>(label: string, maximumBytes: number) => {
   const requestFingerprint = boundedText(1, 512);
   return contractSchema(
-    refusedAsOneIssue(
+    refusedAsOneIssue<FocusedReportServerResult<Result>>(
       jsonWire(
         Schema.Union([
           Schema.Struct({
@@ -450,7 +460,7 @@ const hasNoRepeat = <Item>(items: readonly Item[]): boolean => new Set(items).si
  * unique sources within a group. The whole command is bounded once serialized.
  */
 const saveProjectGroupsInputSchema = contractSchema(
-  refusedAsOneIssue(
+  refusedAsOneIssue<SaveProjectGroupsInput>(
     jsonWire(
       Schema.Struct({
         command: Schema.Literal('replace-project-groups-by-reference'),
