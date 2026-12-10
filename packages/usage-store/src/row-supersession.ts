@@ -11,7 +11,7 @@ import { withUsageStoreWriter } from './connections';
 import { UsageStoreError, usageStoreError } from './errors';
 import { prepareMergeRow } from './local-rows';
 import { rebuildUsageMachineFleetOrder, usageMachineFleetOrderChanged } from './machine-fleet-order';
-import type { SqliteDatabase, SqliteStatement } from './sqlite-database';
+import { inTransaction, type SqliteDatabase, type SqliteStatement } from './sqlite-database';
 import { anyJsonValue, decodeStoredJson } from './stored-json';
 
 /** One row a collector rebuilt from turns read this pass, with the emitted row now holding those turns. */
@@ -214,8 +214,7 @@ export const supersedeReproducedLocalRows = (
         const supersededAt = (input.supersededAt ?? new Date()).toISOString();
         const statements = prepareSupersessionStatements(db);
         const result = { skipped: 0, superseded: 0, unmatched: 0 };
-        db.exec('BEGIN IMMEDIATE');
-        try {
+        inTransaction(db, () => {
           for (const pair of input.pairs) {
             result[supersedeOnePair(statements, input, pair, supersededAt)]++;
           }
@@ -226,11 +225,7 @@ export const supersedeReproducedLocalRows = (
             db.query("UPDATE usage_store_metadata SET value = value + 1 WHERE key = 'generation'").run();
             db.query("UPDATE usage_store_metadata SET value = value + 1 WHERE key = 'machine_fleet_generation'").run();
           }
-          db.exec('COMMIT');
-        } catch (cause) {
-          db.exec('ROLLBACK');
-          throw cause;
-        }
+        });
         return result;
       },
       catch: (cause) =>

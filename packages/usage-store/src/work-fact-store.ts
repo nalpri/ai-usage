@@ -23,7 +23,7 @@ import {
   withUsageStoreWriteTarget,
 } from './connections';
 import { type UsageStoreError, usageStoreError, usageStoreReadError } from './errors';
-import { booleanColumn, booleanFromColumn } from './sqlite-database';
+import { booleanColumn, booleanFromColumn, inTransaction } from './sqlite-database';
 import { anyJsonValue, decodeNullableStoredJson, decodeStoredJson } from './stored-json';
 
 export type ImportPullRequestObservationsInput = UsageStoreWriteInput & {
@@ -661,12 +661,11 @@ export const importPullRequestObservations = (
   }
   return withUsageStoreWriteTarget(target, 'importPullRequestObservations', (db) =>
     Effect.try({
-      // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
       try: () => {
         const result = { inserted: 0, pruned: 0, rejected: 0, unchanged: 0 };
         const touched = new Map<string, Pick<PullRequestObservation, 'host' | 'machineId' | 'number' | 'repository'>>();
-        db.exec('BEGIN IMMEDIATE');
-        try {
+        // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
+        inTransaction(db, () => {
           const insert = db.query(`
               INSERT OR IGNORE INTO pull_request_observations (
                 machine_id, host, repository, number, observed_at, outcome, outcome_message, account_label,
@@ -722,11 +721,7 @@ export const importPullRequestObservations = (
           for (const key of touched.values()) {
             result.pruned += retainPullRequest(db, key);
           }
-          db.exec('COMMIT');
-        } catch (cause) {
-          db.exec('ROLLBACK');
-          throw cause;
-        }
+        });
         return result;
       },
       catch: (cause) => usageStoreError('importPullRequestObservations', target.dbPath, cause, 'storage-failure'),
@@ -749,15 +744,14 @@ export const importCheckoutStatusObservations = (
   }
   return withUsageStoreWriter(input.dbPath, (db) =>
     Effect.try({
-      // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
       try: () => {
         const result = { inserted: 0, pruned: 0, rejected: 0, unchanged: 0 };
         const touched = new Map<
           string,
           Pick<CheckoutStatusObservation, 'checkoutPath' | 'machineId'> & { baselineId: number | null }
         >();
-        db.exec('BEGIN IMMEDIATE');
-        try {
+        // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
+        inTransaction(db, () => {
           const insert = db.query(`
               INSERT OR IGNORE INTO checkout_status_observations (
                 machine_id, checkout_path, observed_at, outcome, branch, head_sha, upstream, ahead, behind,
@@ -805,11 +799,7 @@ export const importCheckoutStatusObservations = (
             updateCheckoutCountChanges(db, key, key.baselineId);
             result.pruned += retainCheckout(db, key);
           }
-          db.exec('COMMIT');
-        } catch (cause) {
-          db.exec('ROLLBACK');
-          throw cause;
-        }
+        });
         return result;
       },
       catch: (cause) => usageStoreError('importCheckoutStatusObservations', input.dbPath, cause, 'storage-failure'),
@@ -832,12 +822,11 @@ export const importJiraIssueObservations = (
   }
   return withUsageStoreWriter(input.dbPath, (db) =>
     Effect.try({
-      // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
       try: () => {
         const result = { inserted: 0, pruned: 0, rejected: 0, unchanged: 0 };
         const touched = new Map<string, Pick<JiraIssueObservation, 'key' | 'machineId'>>();
-        db.exec('BEGIN IMMEDIATE');
-        try {
+        // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
+        inTransaction(db, () => {
           const insert = db.query(`
               INSERT OR IGNORE INTO jira_issue_observations (
                 machine_id, issue_key, observed_at, outcome, outcome_message, status, status_category, summary,
@@ -878,11 +867,7 @@ export const importJiraIssueObservations = (
           for (const key of touched.values()) {
             result.pruned += retainJiraIssue(db, key);
           }
-          db.exec('COMMIT');
-        } catch (cause) {
-          db.exec('ROLLBACK');
-          throw cause;
-        }
+        });
         return result;
       },
       catch: (cause) => usageStoreError('importJiraIssueObservations', input.dbPath, cause, 'storage-failure'),

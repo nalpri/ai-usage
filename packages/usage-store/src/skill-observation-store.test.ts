@@ -1167,3 +1167,29 @@ test('a stored skill observation is re-read as the guard judges it, each refusal
     observation({ observationKey: 'kept', observedAt: '2026-08-01T09:00:00.000Z', tier: 'declared' }),
   ]);
 });
+
+describe('a skill observation import SQLite already rolled back', () => {
+  test('fails with that failure as its cause, and the observation it wrote first is gone', async () => {
+    const dbPath = await createStore('skill-rolled-back');
+    await Effect.runPromise(initializeUsageStore({ dbPath }));
+    const raw = new Database(dbPath, { create: false, readwrite: true });
+    raw.exec(`CREATE TRIGGER refuse_second_skill BEFORE INSERT ON skill_observations WHEN NEW.observation_key = 'second' BEGIN
+        SELECT RAISE(ROLLBACK, 'the store refused the second skill observation');
+      END`);
+    raw.close();
+
+    const failure = await Effect.runPromise(
+      Effect.flip(
+        importSkillObservations({
+          dbPath,
+          machineId: MACHINE,
+          observations: [observation({ observationKey: 'first' }), observation({ observationKey: 'second' })],
+        }),
+      ),
+    );
+    expect(failure.reason).toBe('storage-failure');
+    expect(failure.message).toContain('the store refused the second skill observation');
+    expect(failure.message).not.toContain('no transaction is active');
+    expect((await Effect.runPromise(querySkillObservations({ dbPath }))).observations).toEqual([]);
+  });
+});

@@ -19,7 +19,7 @@ import {
   executorKey,
   observationFromRecord,
 } from './executor-observation-schema';
-import { type SqliteDatabase, tableColumns, tableExists } from './sqlite-database';
+import { inTransaction, type SqliteDatabase, tableColumns, tableExists } from './sqlite-database';
 
 /**
  * Durable storage for executor observations (which harness CLIs a machine can run and whether
@@ -151,8 +151,7 @@ export const importExecutorObservations = (
         let inserted = 0;
         let rejected = 0;
         let pruned = 0;
-        db.exec('BEGIN IMMEDIATE');
-        try {
+        inTransaction(db, () => {
           const insert = db.query(`
               INSERT INTO executor_observations (
                 machine_id, harness, observed_at, binary_path, version, auth_state, auth_evidence, auth_method,
@@ -201,11 +200,7 @@ export const importExecutorObservations = (
             prune.run(machineId, harness, machineId, harness, EXECUTOR_BOUNDS.maxRetainedPerExecutor);
             pruned += (countChanges.get() as { changed: number }).changed;
           }
-          db.exec('COMMIT');
-        } catch (error) {
-          db.exec('ROLLBACK');
-          throw error;
-        }
+        });
         return { inserted, pruned, rejected };
       },
       catch: (cause) =>

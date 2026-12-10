@@ -20,7 +20,7 @@ import {
 } from './local-rows';
 import type { UsageStoreGenerationRecord } from './migration';
 import { revalidatePrivateStoreForConfirmation } from './private-storage';
-import type { SqliteDatabase } from './sqlite-database';
+import { inTransaction, type SqliteDatabase } from './sqlite-database';
 
 export interface ImportPeerMergeBundleInput {
   bundle: UsageMergeBundle;
@@ -103,15 +103,7 @@ export const importPeerMergeBundle = (
       try: () => {
         const now = (input.importedAt ?? new Date()).toISOString();
         const preparedRows = bundle.rows.map(prepareMergeRow);
-        db.exec('BEGIN IMMEDIATE');
-        try {
-          const result = writePeerRowsInTransaction(db, preparedRows, now);
-          db.exec('COMMIT');
-          return result;
-        } catch (error) {
-          db.exec('ROLLBACK');
-          throw error;
-        }
+        return inTransaction(db, () => writePeerRowsInTransaction(db, preparedRows, now));
       },
       catch: (cause) => usageStoreError('importMergeRows', input.dbPath, cause, 'storage-failure'),
     }),

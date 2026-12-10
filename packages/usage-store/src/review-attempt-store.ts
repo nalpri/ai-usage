@@ -673,9 +673,8 @@ export const markReviewAttemptsLost = (
 ): Effect.Effect<MarkReviewAttemptsLostResult, UsageStoreError> =>
   withUsageStoreWriter(input.dbPath, (db) =>
     Effect.try({
-      try: () => {
-        db.exec('BEGIN IMMEDIATE');
-        try {
+      try: () =>
+        inTransaction(db, () => {
           const live = db
             .query(
               `SELECT attempt_id, pid, state FROM review_attempts WHERE machine_id = ? AND state IN ('requested', 'starting', 'running') ORDER BY requested_at`,
@@ -694,13 +693,8 @@ export const markReviewAttemptsLost = (
             update.run(input.at, input.at, reason, row.attempt_id);
             lost.push(row.attempt_id);
           }
-          db.exec('COMMIT');
           return { lost };
-        } catch (error) {
-          db.exec('ROLLBACK');
-          throw error;
-        }
-      },
+        }),
       catch: (cause) => usageStoreError('markReviewAttemptsLost', input.dbPath, cause, 'storage-failure'),
     }),
   );

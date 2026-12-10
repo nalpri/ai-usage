@@ -17,7 +17,7 @@ import {
 import { Effect } from 'effect';
 import { withUsageStoreReader, withUsageStoreWriter } from './connections';
 import { UsageStoreError, usageStoreError, usageStoreReadError } from './errors';
-import { booleanColumn, booleanFromColumn, tableExists } from './sqlite-database';
+import { booleanColumn, booleanFromColumn, inTransaction, tableExists } from './sqlite-database';
 import { anyJsonValue, decodeStoredJson } from './stored-json';
 import { validWorkSessionReadScope, type WorkSessionReadScope, workSessionScopeSql } from './work-session-scope';
 
@@ -426,12 +426,11 @@ export const importClaudeDesktopSessions = (
   }
   return withUsageStoreWriter(input.dbPath, (db) =>
     Effect.try({
-      // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
       try: () => {
         const result = { inserted: 0, skipped: 0, titleIdentityChanged: false, unchanged: 0, updated: 0 };
         const importedAt = (input.collectedAt ?? new Date()).toISOString();
-        db.exec('BEGIN IMMEDIATE');
-        try {
+        // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
+        inTransaction(db, () => {
           const titlesBefore = readClaudeDesktopTitlesWithDatabase(db).titles;
           const existing = db.query(`
               SELECT file_modified_at, content_hash
@@ -685,11 +684,7 @@ export const importClaudeDesktopSessions = (
             // The served revision names id-titled Claude Sessions with these titles: it is stale now.
             db.query("UPDATE usage_store_metadata SET value = value + 1 WHERE key = 'generation'").run();
           }
-          db.exec('COMMIT');
-        } catch (error) {
-          db.exec('ROLLBACK');
-          throw error;
-        }
+        });
         return result;
       },
       catch: (cause) =>

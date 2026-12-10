@@ -20,7 +20,7 @@ import {
   storedFormOf,
 } from './row-supersession';
 import { parseRecordKeys, SOURCE_TURN_KEY, type StoredRecord } from './source-turn-coverage';
-import type { SqliteDatabase, SqliteStatement } from './sqlite-database';
+import { inTransaction, type SqliteDatabase, type SqliteStatement } from './sqlite-database';
 import { anyJsonValue, decodeStoredJson } from './stored-json';
 
 /**
@@ -663,17 +663,7 @@ const reactivateUncountedRows = (context: PassContext): void => {
 const inImmediateTransaction = <A>(dbPath: string, operation: string, run: (db: SqliteDatabase) => A) =>
   withUsageStoreWriter(dbPath, (db) =>
     Effect.try({
-      try: () => {
-        db.exec('BEGIN IMMEDIATE');
-        try {
-          const result = run(db);
-          db.exec('COMMIT');
-          return result;
-        } catch (cause) {
-          db.exec('ROLLBACK');
-          throw cause;
-        }
-      },
+      try: () => inTransaction(db, () => run(db)),
       catch: (cause) =>
         cause instanceof UsageStoreError ? cause : usageStoreError(operation, dbPath, cause, 'storage-failure'),
     }),

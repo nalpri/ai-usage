@@ -1476,3 +1476,93 @@ const JIRA_SYNC_STATE_RECORDS: Record<string, string> = {
   'pendingKeys with only a hole': 'recorded',
   'pendingKeys with an undefined entry': 'invalid-input',
 };
+
+describe('a work fact import SQLite already rolled back', () => {
+  const refuse = (dbPath: string, table: string, sentence: string, when = ''): void => {
+    const raw = new Database(dbPath, { create: false, readwrite: true });
+    raw.exec(`CREATE TRIGGER refuse_${table} BEFORE INSERT ON ${table} ${when} BEGIN
+        SELECT RAISE(ROLLBACK, '${sentence}');
+      END`);
+    raw.close();
+  };
+
+  test('a pull request import fails with that failure as its cause, and the observation written first is gone', async () => {
+    const dbPath = await createStore('pull-request-rolled-back');
+    refuse(
+      dbPath,
+      'pull_request_observations',
+      'the store refused the pull request observation',
+      'WHEN NEW.number = 67',
+    );
+    const failure = await Effect.runPromise(
+      Effect.flip(
+        importPullRequestObservations({ dbPath, observations: [pullRequest(), pullRequest({ number: 67 })] }),
+      ),
+    );
+    expect(failure.reason).toBe('storage-failure');
+    expect(failure.message).toContain('the store refused the pull request observation');
+    expect(failure.message).not.toContain('no transaction is active');
+    expect((await Effect.runPromise(queryLatestPullRequestObservations({ dbPath }))).items).toEqual([]);
+  });
+
+  test('a pull request import in a write unit fails with that cause, leaves nothing of it, and the unit runs its next write', async () => {
+    const dbPath = await createStore('pull-request-unit-rolled-back');
+    refuse(dbPath, 'pull_request_observations', 'the store refused pull request 67', 'WHEN NEW.number = 67');
+    const outcome = await Effect.runPromise(
+      withUsageStoreUnit(dbPath, (store) =>
+        Effect.gen(function* () {
+          const failure = yield* Effect.flip(
+            importPullRequestObservations({ store, observations: [pullRequest(), pullRequest({ number: 67 })] }),
+          );
+          const next = yield* importPullRequestObservations({ store, observations: [pullRequest({ number: 68 })] });
+          return { failure, next };
+        }),
+      ),
+    );
+    expect(outcome.failure.reason).toBe('storage-failure');
+    expect(outcome.failure.message).toContain('the store refused pull request 67');
+    expect(outcome.failure.message).not.toContain('no transaction is active');
+    expect(outcome.next).toEqual({ inserted: 1, pruned: 0, rejected: 0, unchanged: 0 });
+    const stored = await Effect.runPromise(queryLatestPullRequestObservations({ dbPath }));
+    expect(stored.items.map(({ latest }) => latest.number)).toEqual([68]);
+  });
+
+  test('a checkout status import fails with that failure as its cause, and the observation written first is gone', async () => {
+    const dbPath = await createStore('checkout-rolled-back');
+    refuse(
+      dbPath,
+      'checkout_status_observations',
+      'the store refused the checkout status observation',
+      "WHEN NEW.checkout_path = '/home/alex/projects/second'",
+    );
+    const failure = await Effect.runPromise(
+      Effect.flip(
+        importCheckoutStatusObservations({
+          dbPath,
+          observations: [checkout(), checkout({ checkoutPath: '/home/alex/projects/second' })],
+        }),
+      ),
+    );
+    expect(failure.reason).toBe('storage-failure');
+    expect(failure.message).toContain('the store refused the checkout status observation');
+    expect(failure.message).not.toContain('no transaction is active');
+    expect((await Effect.runPromise(queryLatestCheckoutStatusObservations({ dbPath }))).items).toEqual([]);
+  });
+
+  test('a Jira issue import fails with that failure as its cause, and the observation written first is gone', async () => {
+    const dbPath = await createStore('jira-rolled-back');
+    refuse(
+      dbPath,
+      'jira_issue_observations',
+      'the store refused the Jira issue observation',
+      "WHEN NEW.issue_key = 'FIX-2'",
+    );
+    const failure = await Effect.runPromise(
+      Effect.flip(importJiraIssueObservations({ dbPath, observations: [jiraIssue(), jiraIssue({ key: 'FIX-2' })] })),
+    );
+    expect(failure.reason).toBe('storage-failure');
+    expect(failure.message).toContain('the store refused the Jira issue observation');
+    expect(failure.message).not.toContain('no transaction is active');
+    expect((await Effect.runPromise(queryLatestJiraIssueObservations({ dbPath }))).items).toEqual([]);
+  });
+});

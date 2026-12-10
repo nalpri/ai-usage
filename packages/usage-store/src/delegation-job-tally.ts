@@ -5,10 +5,9 @@ import {
   type DelegationExecutorHarness,
 } from '@ai-usage/report-core/delegation-vocabulary';
 import { Effect } from 'effect';
-import { withUsageStoreReader } from './connections';
+import { withinReadTransaction, withUsageStoreReader } from './connections';
 import { assertDelegationTables } from './delegation-store';
 import { type UsageStoreError, usageStoreError, usageStoreReadError } from './errors';
-import type { SqliteDatabase } from './sqlite-database';
 
 /**
  * Counts over every recorded delegation job, computed in SQL through the query-only reader (ADR
@@ -58,22 +57,6 @@ export interface DelegationCatalogObservation {
   readonly modelResolved: string;
 }
 
-/**
- * Runs every statement of one tally in one read transaction, so a job the engine commits between two of
- * them cannot make one answer mix two database states (a count from one, the rows from the next).
- */
-const inOneSnapshot = <Value>(db: SqliteDatabase, read: () => Value): Value => {
-  db.exec('BEGIN');
-  try {
-    const value = read();
-    db.exec('COMMIT');
-    return value;
-  } catch (cause) {
-    db.exec('ROLLBACK');
-    throw cause;
-  }
-};
-
 const isExecutorHarness = (value: string): value is DelegationExecutorHarness =>
   (DELEGATION_EXECUTOR_HARNESSES as readonly string[]).includes(value);
 
@@ -97,8 +80,9 @@ export const queryDelegationModelTally = (input: {
 }): Effect.Effect<DelegationModelTally, UsageStoreError> =>
   withUsageStoreReader(input.dbPath, (db) =>
     Effect.try({
+      // One read transaction: a job the engine commits between two statements cannot mix two database states.
       try: () =>
-        inOneSnapshot(db, () => {
+        withinReadTransaction(db, () => {
           assertDelegationTables(db, (message) =>
             usageStoreError('queryDelegationModelTally', input.dbPath, message, 'schema-too-old'),
           );
@@ -162,8 +146,9 @@ export const queryDelegationCatalogTally = (input: {
   }
   return withUsageStoreReader(input.dbPath, (db) =>
     Effect.try({
+      // One read transaction: a job the engine commits between two statements cannot mix two database states.
       try: () =>
-        inOneSnapshot(db, () => {
+        withinReadTransaction(db, () => {
           assertDelegationTables(db, (message) =>
             usageStoreError('queryDelegationCatalogTally', input.dbPath, message, 'schema-too-old'),
           );

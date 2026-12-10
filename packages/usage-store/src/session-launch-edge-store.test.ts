@@ -1,4 +1,4 @@
-import { Database } from 'bun:sqlite';
+import { Database, type SQLQueryBindings } from 'bun:sqlite';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -9,7 +9,9 @@ import {
   type SessionLaunchEvidence,
 } from '@ai-usage/report-core/session-lineage';
 import { Effect } from 'effect';
-import { querySessionLaunchEdges, queryUsageStoreGenerations } from './reader';
+import { setUsageStoreConnectionsForTesting } from './connections';
+import { querySessionLaunchEdges, queryUsageStoreGenerations, withUsageStoreReadSnapshot } from './reader';
+import type { SqliteDatabase } from './sqlite-database';
 import { importSessionLaunchEvidence, initializeUsageStore } from './writer';
 
 const temporaryRoots: string[] = [];
@@ -332,5 +334,114 @@ test('a stored launch edge is re-read as the guard judges it, a refused edge cou
     sessions: [{ complete: true, firstObservedAt: OBSERVED_AT, parentSourceSessionId: 'parent' }],
     skipped: 5,
     truncated: false,
+  });
+});
+
+/**
+ * Routes the store's reader for `dbPath` through a read-only connection on which another connection commits
+ * `write` right after the first statement whose SQL contains `marker` has read: a write landing between
+ * two statements of one read.
+ */
+const writeBetweenStatements = (dbPath: string, marker: string, write: () => void): (() => void) =>
+  setUsageStoreConnectionsForTesting(dbPath, {
+    withUsageStoreReader: (_path, use) =>
+      Effect.acquireUseRelease(
+        Effect.sync(() => new Database(dbPath, { readonly: true })),
+        (raw) => {
+          let pending = true;
+          const afterRead = <Result>(sql: string, result: Result): Result => {
+            if (pending && sql.includes(marker)) {
+              pending = false;
+              write();
+            }
+            return result;
+          };
+          const reader: SqliteDatabase = {
+            clearStatements: () => raw.clearQueryCache(),
+            close: (throwOnError) => raw.close(throwOnError),
+            exec: (sql) => raw.exec(sql),
+            get inTransaction() {
+              return raw.inTransaction;
+            },
+            query: (sql) => {
+              const statement = raw.query(sql);
+              const bindings = (params: unknown[]): SQLQueryBindings[] => params as SQLQueryBindings[];
+              return {
+                all: (...params) => afterRead(sql, statement.all(...bindings(params))),
+                finalize: () => statement.finalize(),
+                get: (...params) => afterRead(sql, statement.get(...bindings(params))),
+                iterate: (...params) => statement.iterate(...bindings(params)),
+                run: (...params) => statement.run(...bindings(params)),
+              };
+            },
+          };
+          return use(reader);
+        },
+        (raw) => Effect.sync(() => raw.close()),
+      ),
+  });
+
+describe('session launch edges and the store transactions', () => {
+  test('an import SQLite already rolled back fails with that failure as its cause, and its coverage row is gone', async () => {
+    const dbPath = await createStore();
+    const raw = new Database(dbPath, { create: false, readwrite: true });
+    raw.exec(`CREATE TRIGGER refuse_launch_edge BEFORE INSERT ON session_launch_edges BEGIN
+        SELECT RAISE(ROLLBACK, 'the store refused the launch edge');
+      END`);
+    raw.close();
+
+    const failure = await Effect.runPromise(
+      Effect.flip(
+        importSessionLaunchEvidence({
+          dbPath,
+          evidence: [evidenceOf([edge()])],
+          harnessKey: 'claude',
+          machineId: MACHINE,
+          observedAt: OBSERVED_AT,
+        }),
+      ),
+    );
+    expect(failure.reason).toBe('storage-failure');
+    expect(failure.message).toContain('the store refused the launch edge');
+    expect(failure.message).not.toContain('no transaction is active');
+    expect(await query(dbPath)).toEqual({ edges: [], sessions: [], skipped: 0, truncated: false });
+  });
+
+  test('the edge read inside a read snapshot of the same store answers what it answers alone', async () => {
+    const dbPath = await createStore();
+    await importEvidence(dbPath, [evidenceOf([edge()])]);
+    const alone = await query(dbPath);
+    expect(alone.edges).toHaveLength(1);
+
+    const inSnapshot = await Effect.runPromise(
+      withUsageStoreReadSnapshot(
+        dbPath,
+        querySessionLaunchEdges({
+          dbPath,
+          harnessKey: 'claude',
+          machineId: MACHINE,
+          parentSourceSessionIds: ['parent'],
+        }),
+      ),
+    );
+    expect(inSnapshot).toEqual(alone);
+  });
+
+  test('reads the coverage and the edges from one snapshot when a write lands between them', async () => {
+    const dbPath = await createStore();
+    await importEvidence(dbPath, [evidenceOf([edge()])]);
+    const dispose = writeBetweenStatements(dbPath, 'FROM session_launch_edge_sessions', () => {
+      const writer = new Database(dbPath, { create: false, readwrite: true });
+      try {
+        writer.exec('DELETE FROM session_launch_edges');
+      } finally {
+        writer.close();
+      }
+    });
+    try {
+      expect((await query(dbPath)).edges).toHaveLength(1);
+    } finally {
+      dispose();
+    }
   });
 });

@@ -21,7 +21,7 @@ import {
   withUsageStoreWriteTarget,
 } from './connections';
 import { UsageStoreError, usageStoreError, usageStoreReadError } from './errors';
-import { missingTables } from './sqlite-database';
+import { inTransaction, missingTables } from './sqlite-database';
 import { anyJsonValue, decodeNullableStoredJson, storedJsonOrFail } from './stored-json';
 import { WORK_THREAD_TABLES } from './work-thread-schema';
 
@@ -265,18 +265,6 @@ export const notCombinedMemberSql = (alias: string): string =>
   `NOT EXISTS (SELECT 1 FROM work_thread_combinations combination
     WHERE combination.member_thread_id = ${alias}.thread_id AND combination.separated_at IS NULL)`;
 
-const immediate = <Value>(db: SqliteDatabase, use: () => Value): Value => {
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    const result = use();
-    db.exec('COMMIT');
-    return result;
-  } catch (cause) {
-    db.exec('ROLLBACK');
-    throw cause;
-  }
-};
-
 export const hasKnownWorkThreadLink = (db: SqliteDatabase, kind: WorkThreadLinkKind, key: string): boolean =>
   db
     .query(`SELECT 1 FROM work_threads WHERE ${kind === 'pull-request' ? 'lower(origin_key)' : 'origin_key'} = ?`)
@@ -301,7 +289,7 @@ export const write = <Value>(
   const target = typeof store === 'string' ? usageStoreAt(store) : store;
   return withUsageStoreWriteTarget(target, operation, (db) =>
     Effect.try({
-      try: () => immediate(db, () => use(db)),
+      try: () => inTransaction(db, () => use(db)),
       catch: (cause) =>
         cause instanceof UsageStoreError ? cause : usageStoreError(operation, target.dbPath, cause, 'storage-failure'),
     }),

@@ -19,7 +19,7 @@ import {
 import { servedReportSchemaSql } from './served-revision';
 import { SESSION_LAUNCH_EDGE_TABLES, sessionLaunchEdgeSchemaSql } from './session-launch-edge-schema';
 import { migrateSourceTurnRecords, SOURCE_TURN_TABLES } from './source-turn-schema';
-import { type SqliteDatabase, tableColumns, tableExists } from './sqlite-database';
+import { inTransaction, type SqliteDatabase, tableColumns, tableExists } from './sqlite-database';
 import type { StoredUsageRowStatus } from './stored-usage-row';
 import {
   migrateWorkFactSchema,
@@ -880,8 +880,7 @@ export const migrate = (db: SqliteDatabase, options: MigrateOptions = {}): boole
   const beforeChange = options.beforeChange !== undefined && storeHasTables(db) ? options.beforeChange : undefined;
   const probe = probeStore(db);
   const changedSteps: string[] = [];
-  db.exec('BEGIN IMMEDIATE');
-  try {
+  return inTransaction(db, () => {
     for (const [name, step] of Object.entries(MIGRATION_STEPS)) {
       if (step(db, probe)) {
         changedSteps.push(name);
@@ -892,10 +891,6 @@ export const migrate = (db: SqliteDatabase, options: MigrateOptions = {}): boole
       beforeChange?.({ steps: changedSteps });
     }
     db.exec(`PRAGMA user_version = ${USAGE_STORE_SCHEMA_VERSION}`);
-    db.exec('COMMIT');
     return schemaChanged;
-  } catch (error) {
-    db.exec('ROLLBACK');
-    throw error;
-  }
+  });
 };

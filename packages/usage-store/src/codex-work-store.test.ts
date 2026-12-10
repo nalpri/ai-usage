@@ -310,3 +310,35 @@ test('a stored observation is re-read as the guard judges it: refused rows are c
     store.db.close();
   }
 });
+
+test('an import SQLite already rolled back fails with that failure as its cause, and the coverage row it wrote first is gone', async () => {
+  const store = fixture();
+  const base = { dbPath: ':memory:', machineId: 'a', observedAt: at(10) };
+  try {
+    await Effect.runPromise(
+      store.importCodexWorkObservations({ ...base, collection: { id: 'c1', phase: 'start' }, observations: [] }),
+    );
+    store.db.exec(`CREATE TRIGGER refuse_codex_observation BEFORE INSERT ON codex_work_observations BEGIN
+        SELECT RAISE(ROLLBACK, 'the store refused the Codex work observation');
+      END`);
+
+    const failure = await Effect.runPromise(
+      Effect.flip(
+        store.importCodexWorkObservations({
+          ...base,
+          collection: { id: 'c1', phase: 'observations' },
+          observations: [observation()],
+        }),
+      ),
+    );
+    expect(failure.reason).toBe('storage-failure');
+    expect(failure.message).toContain('the store refused the Codex work observation');
+    expect(failure.message).not.toContain('no transaction is active');
+    expect(store.db.query('SELECT source_session_id FROM codex_work_collection_coverage ORDER BY 1').all()).toEqual([
+      { source_session_id: '' },
+    ]);
+    expect(store.db.inTransaction).toBe(false);
+  } finally {
+    store.db.close();
+  }
+});

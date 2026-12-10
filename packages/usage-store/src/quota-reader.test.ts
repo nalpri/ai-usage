@@ -1,4 +1,4 @@
-import { Database } from 'bun:sqlite';
+import { Database, type SQLQueryBindings } from 'bun:sqlite';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -9,6 +9,7 @@ import {
   projectLatestProviderQuotaObservation,
 } from '@ai-usage/report-core/provider-quota';
 import { Effect } from 'effect';
+import { setUsageStoreConnectionsForTesting } from './connections';
 import {
   queryLatestLocalProviderQuotaObservations,
   queryLatestProviderQuotaObservations,
@@ -16,7 +17,9 @@ import {
   queryProviderQuotaSourceStates,
   type ServedRevisionQueryTrace,
   type UsageStoreError,
+  withUsageStoreReadSnapshot,
 } from './reader';
+import type { SqliteDatabase } from './sqlite-database';
 import {
   clearProviderQuotaCursors,
   importProviderQuotaBatch,
@@ -607,5 +610,82 @@ describe('superseded unscoped quota heads', () => {
     expect(two.truncated).toBe(false);
     expect(heads(one).map(([, accountScope]) => accountScope)).toEqual([CODEX_FINGERPRINT]);
     expect(one.truncated).toBe(true);
+  });
+});
+
+/**
+ * Routes the store's reader for `dbPath` through a read-only connection on which another connection commits
+ * `write` right after the first statement whose SQL contains `marker` has read: a write landing between
+ * two statements of one read.
+ */
+const writeBetweenStatements = (dbPath: string, marker: string, write: () => void): (() => void) =>
+  setUsageStoreConnectionsForTesting(dbPath, {
+    withUsageStoreReader: (_path, use) =>
+      Effect.acquireUseRelease(
+        Effect.sync(() => new Database(dbPath, { readonly: true })),
+        (raw) => {
+          let pending = true;
+          const afterRead = <Result>(sql: string, result: Result): Result => {
+            if (pending && sql.includes(marker)) {
+              pending = false;
+              write();
+            }
+            return result;
+          };
+          const reader: SqliteDatabase = {
+            clearStatements: () => raw.clearQueryCache(),
+            close: (throwOnError) => raw.close(throwOnError),
+            exec: (sql) => raw.exec(sql),
+            get inTransaction() {
+              return raw.inTransaction;
+            },
+            query: (sql) => {
+              const statement = raw.query(sql);
+              const bindings = (params: unknown[]): SQLQueryBindings[] => params as SQLQueryBindings[];
+              return {
+                all: (...params) => afterRead(sql, statement.all(...bindings(params))),
+                finalize: () => statement.finalize(),
+                get: (...params) => afterRead(sql, statement.get(...bindings(params))),
+                iterate: (...params) => statement.iterate(...bindings(params)),
+                run: (...params) => statement.run(...bindings(params)),
+              };
+            },
+          };
+          return use(reader);
+        },
+        (raw) => Effect.sync(() => raw.close()),
+      ),
+  });
+
+describe('the local quota heads inside a read snapshot', () => {
+  test('answer inside a read snapshot of the same store what they answer alone', async () => {
+    const dbPath = await createStore();
+    await Effect.runPromise(updateUsageMachineLabel({ dbPath, machine: { id: 'machine-a', label: 'Machine A' } }));
+    const alone = await Effect.runPromise(queryLatestLocalProviderQuotaObservations({ dbPath }));
+    expect(alone.observations).toHaveLength(3);
+
+    const inSnapshot = await Effect.runPromise(
+      withUsageStoreReadSnapshot(dbPath, queryLatestLocalProviderQuotaObservations({ dbPath })),
+    );
+    expect(inSnapshot).toEqual(alone);
+  });
+
+  test('read the local machine and its heads from one snapshot when a write lands between them', async () => {
+    const dbPath = await createStore();
+    await Effect.runPromise(updateUsageMachineLabel({ dbPath, machine: { id: 'machine-a', label: 'Machine A' } }));
+    const dispose = writeBetweenStatements(dbPath, 'FROM usage_local_machine', () => {
+      const writer = new Database(dbPath, { create: false, readwrite: true });
+      try {
+        writer.exec('DELETE FROM provider_quota_latest_heads');
+      } finally {
+        writer.close();
+      }
+    });
+    try {
+      const latest = await Effect.runPromise(queryLatestLocalProviderQuotaObservations({ dbPath }));
+      expect(latest.observations).toHaveLength(3);
+    } finally {
+      dispose();
+    }
   });
 });

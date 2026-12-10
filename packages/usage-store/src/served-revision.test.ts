@@ -1,3 +1,5 @@
+// Aliased: several tests below bind their own `Database` from a dynamic import.
+import { Database as StoreFile } from 'bun:sqlite';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawn } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -1324,5 +1326,40 @@ describe('a served revision written by another projection version', () => {
 
     expect(failure.reason).toBe('corrupt');
     expect(failure.cause).not.toBeInstanceOf(ServedRevisionProjectionMismatchError);
+  });
+});
+
+describe('served report retention after SQLite already rolled back', () => {
+  test('fails with that failure as its cause, and the expiry it wrote first is gone', async () => {
+    const dbPath = await createStore();
+    for (const [index, revision] of ['revision-a', 'revision-b'].entries()) {
+      await Effect.runPromise(
+        publishServedReportRevision(
+          publication(dbPath, revision, [row(revision, index + 1)], { now: 1000 + index, ttlMs: 100_000 }),
+        ),
+      );
+    }
+    const expiries = (): unknown[] => {
+      const read = new StoreFile(dbPath, { readonly: true });
+      try {
+        return read.query('SELECT revision, expires_at FROM served_report_revisions ORDER BY revision').all();
+      } finally {
+        read.close();
+      }
+    };
+    const before = expiries();
+    const raw = new StoreFile(dbPath, { create: false, readwrite: true });
+    raw.exec(`CREATE TRIGGER refuse_revision_delete BEFORE DELETE ON served_report_revisions BEGIN
+        SELECT RAISE(ROLLBACK, 'the store refused to delete the revision');
+      END`);
+    raw.close();
+
+    const failure = await Effect.runPromise(
+      Effect.flip(retainServedReportRevisions({ dbPath, maximumRevisions: 1, now: 5000 })),
+    );
+    expect(failure.reason).toBe('storage-failure');
+    expect(failure.message).toContain('the store refused to delete the revision');
+    expect(failure.message).not.toContain('no transaction is active');
+    expect(expiries()).toEqual(before);
   });
 });
