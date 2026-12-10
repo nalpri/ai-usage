@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import AxeBuilder from '@axe-core/playwright';
 import type { Page } from '@playwright/test';
 import {
   FOCUSED_REPORT_E2E_CONTROL_KEY,
@@ -146,7 +147,11 @@ test('locks definitive output while a focused filter response is pending', async
       await page.locator('[data-workspace-topbar]').evaluate((element) => element.getBoundingClientRect().height),
     ).toBe(topbarHeight);
     await expect(changedRegion).toHaveCSS('transition-delay', '0.18s');
-    // The bar waits the same 180 ms as the dimming before it shows, and keeps the wait under
+    // The section animates nothing itself: the frame its ::after paints is what waits.
+    expect(await changedRegion.evaluate((element) => getComputedStyle(element, '::after').transitionDelay)).toBe(
+      '0.18s',
+    );
+    // The bar waits the same 180 ms as the stale frame before it shows, and keeps the wait under
     // reduced motion: a delay is not motion.
     await expect(page.locator('[data-report-progress]')).toHaveCSS('animation-delay', '0.18s');
     await page.emulateMedia({ reducedMotion: 'reduce' });
@@ -1474,3 +1479,271 @@ test('drops an armed merge preview after a sibling mutation invalidates its proo
     page.getByText('Import staged as cursor-import.csv. Collection picks it up automatically.'),
   ).toBeVisible();
 });
+
+const OVERVIEW_REGION = '[data-report-region="overview"]';
+const PANEL_REGION = '[data-report-region="panel"]';
+
+/**
+ * The region's frame (its ::after border) as painted: its style, its alpha (0 when no frame shows) and
+ * its contrast against the page canvas. Chrome reports a transitioned colour in oklab or oklch, so a
+ * 1×1 canvas paints it to sRGB.
+ */
+const regionFrame = (
+  page: Page,
+  regionSelector = OVERVIEW_REGION,
+): Promise<{ alpha: number; contrast: number; style: string }> =>
+  page.locator(regionSelector).evaluate((element) => {
+    const context = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+    if (!context) {
+      throw new Error('A 2D canvas is unavailable');
+    }
+    const painted = (color: string): number[] => {
+      context.clearRect(0, 0, 1, 1);
+      context.fillStyle = color;
+      context.fillRect(0, 0, 1, 1);
+      return [...context.getImageData(0, 0, 1, 1).data];
+    };
+    const luminance = (rgba: number[]): number => {
+      const [red = 0, green = 0, blue = 0] = rgba.slice(0, 3).map((value) => {
+        const normalized = value / 255;
+        return normalized <= 0.040_45 ? normalized / 12.92 : ((normalized + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+    };
+    const frameStyle = getComputedStyle(element, '::after');
+    const frame = painted(frameStyle.borderTopColor);
+    const canvas = luminance(painted(getComputedStyle(document.body).backgroundColor));
+    const frameLuminance = luminance(frame);
+    return {
+      alpha: ((frame[3] ?? 0) / 255) * Number(frameStyle.opacity),
+      contrast: (Math.max(frameLuminance, canvas) + 0.05) / (Math.min(frameLuminance, canvas) + 0.05),
+      style: frameStyle.borderTopStyle,
+    };
+  });
+
+/**
+ * Watches the region turn stale and reads its frame (the ::after that paints the cue) in that same
+ * task, before the browser renders a frame: the frame's own opacity transition must still be waiting
+ * out its delay, so a fast filter change never flashes the frame. Returns a reader for the record.
+ */
+const watchFrameOnset = async (
+  page: Page,
+  regionSelector = OVERVIEW_REGION,
+): Promise<() => Promise<{ delays: number[]; opacity: string; waiting: boolean[] } | null>> => {
+  const recordKey = `__frameOnset:${regionSelector}`;
+  await page.locator(regionSelector).evaluate((element, key) => {
+    const observer = new MutationObserver(() => {
+      if (!element.hasAttribute('data-report-stale')) {
+        return;
+      }
+      observer.disconnect();
+      // getAnimations() flushes the stale style, so the frame's transition is already listed.
+      const frameTransitions = element
+        .getAnimations({ subtree: true })
+        .flatMap(({ effect }) =>
+          effect instanceof KeyframeEffect && effect.target === element && effect.pseudoElement === '::after'
+            ? [effect]
+            : [],
+        );
+      Reflect.set(globalThis, key, {
+        delays: frameTransitions.map((effect) => Number(effect.getTiming().delay)),
+        opacity: getComputedStyle(element, '::after').opacity,
+        // A transition still in its delay has not reached its start: its local time is before the delay.
+        waiting: frameTransitions.map(
+          (effect) => Number(effect.getComputedTiming().localTime ?? 0) < Number(effect.getTiming().delay),
+        ),
+      });
+    });
+    observer.observe(element, { attributeFilter: ['data-report-stale'], attributes: true });
+  }, recordKey);
+  return () => page.evaluate((key) => Reflect.get(globalThis, key) ?? null, recordKey);
+};
+
+const expectFrameWaitedAtOnset = async (
+  readOnset: Awaited<ReturnType<typeof watchFrameOnset>>,
+  page: Page,
+  regionSelector = OVERVIEW_REGION,
+): Promise<void> => {
+  expect(await readOnset()).toEqual({ delays: [180], opacity: '0', waiting: [true] });
+  expect(
+    await page.locator(regionSelector).evaluate((element) => getComputedStyle(element, '::after').transitionDelay),
+  ).toBe('0.18s');
+};
+
+/**
+ * Once the request lands and the region is current again, the frame leaves at once: the 180 ms wait
+ * belongs to the stale state only, so fresh figures are never framed as stale.
+ */
+const expectFrameLeavesAtOnce = async (page: Page, regionSelector = OVERVIEW_REGION): Promise<void> => {
+  const region = page.locator(regionSelector);
+  await expect(region).not.toHaveAttribute('data-report-stale');
+  // A fade-out transition takes its delay from the current (after-change) style, so this computed
+  // value is the fade-out's delay; it is a style state, not a timing sample, so it cannot race.
+  expect(await region.evaluate((element) => getComputedStyle(element, '::after').transitionDelay)).toBe('0s');
+  // With the duration pinned no timing function can keep the frame longer, so the curve is not pinned.
+  expect(await region.evaluate((element) => getComputedStyle(element, '::after').transitionDuration)).toBe('0.12s');
+};
+
+/**
+ * Where the overview's frame sits, in CSS pixels: its clearance below the chip row's lowest control
+ * (the controls end where the region begins), its clearance above the region's first line of text,
+ * its offsets from the region's bottom and sides, and how many chip-row controls were measured.
+ */
+const overviewFrameGeometry = (
+  page: Page,
+): Promise<{
+  aboveFirstLine: number;
+  belowControls: number;
+  bottom: number;
+  controls: number;
+  left: number;
+  right: number;
+}> =>
+  page.locator(OVERVIEW_REGION).evaluate((element) => {
+    const region = element.getBoundingClientRect();
+    const frame = getComputedStyle(element, '::after');
+    const frameTop = region.top + Number.parseFloat(frame.top);
+    const controls = [...document.querySelectorAll('[data-active-filters] button')];
+    const controlsBottom = Math.max(...controls.map((control) => control.getBoundingClientRect().bottom));
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    let firstLine = Number.POSITIVE_INFINITY;
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const parent = node.parentElement;
+      if (!(node.textContent?.trim() && parent) || getComputedStyle(parent).position === 'absolute') {
+        continue;
+      }
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      const box = range.getBoundingClientRect();
+      if (box.height > 0) {
+        firstLine = Math.min(firstLine, box.top);
+      }
+    }
+    return {
+      aboveFirstLine: firstLine - (frameTop + Number.parseFloat(frame.borderTopWidth)),
+      belowControls: frameTop - controlsBottom,
+      bottom: Number.parseFloat(frame.bottom),
+      controls: controls.length,
+      left: Number.parseFloat(frame.left),
+      right: Number.parseFloat(frame.right),
+    };
+  });
+
+/**
+ * A stale region keeps the figures the person goes on reading while a request is held or after it
+ * failed, so its text keeps the contrast it has when current, and a dashed frame that stands out
+ * from the canvas (WCAG 1.4.11, 3:1) marks it instead. Waits for the delayed transition to settle,
+ * then scans the region for contrast and the whole page for every rule.
+ */
+const expectStaleRegionReadable = async (page: Page, regionSelector = OVERVIEW_REGION): Promise<void> => {
+  const region = page.locator(regionSelector);
+  await expect(region).toHaveAttribute('data-report-stale', 'true');
+  await region.evaluate(async (element) => {
+    // getAnimations() flushes pending style first, so the delayed transition is already listed.
+    await Promise.all(element.getAnimations({ subtree: true }).map((animation) => animation.finished));
+    await document.fonts.ready;
+  });
+  const violationsOf = (results: Awaited<ReturnType<AxeBuilder['analyze']>>) =>
+    results.violations.map((violation) => ({
+      id: violation.id,
+      nodes: violation.nodes.length,
+      targets: violation.nodes.slice(0, 3).flatMap((node) => node.target),
+    }));
+  const regionScan = await new AxeBuilder({ page }).include(regionSelector).withRules(['color-contrast']).analyze();
+  expect(violationsOf(regionScan)).toEqual([]);
+  expect(violationsOf(await new AxeBuilder({ page }).analyze())).toEqual([]);
+  const frame = await regionFrame(page, regionSelector);
+  expect(frame.style).toBe('dashed');
+  expect(frame.alpha).toBe(1);
+  expect(frame.contrast).toBeGreaterThanOrEqual(3);
+};
+
+for (const colorScheme of ['light', 'dark'] as const) {
+  test(`a held filter request keeps the stale overview's text contrast in ${colorScheme} mode`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme });
+    await page.addInitScript((key) => Reflect.set(globalThis, key, true), FOCUSED_REPORT_E2E_ENABLED_KEY);
+    await openHydratedReport(page);
+    await expect(page.getByText('5 / 6 sessions', { exact: true })).toBeVisible();
+    const region = page.locator(OVERVIEW_REGION);
+    expect((await regionFrame(page)).alpha).toBe(0);
+    // Forced colours repaint authored colours, so a current region must hide its frame by other means.
+    await page.emulateMedia({ colorScheme, forcedColors: 'active' });
+    expect((await regionFrame(page)).alpha).toBe(0);
+    await page.emulateMedia({ colorScheme, forcedColors: 'none' });
+    const readOnset = await watchFrameOnset(page);
+    await controlFocusedResponse(page, 'arm');
+    try {
+      await page
+        .getByRole('textbox', { name: 'Filter sessions by title, project, model, provider, or harness' })
+        .fill('held-filter');
+      await controlFocusedResponse(page, 'waitUntilBlocked');
+      await expect(region).toHaveAttribute('aria-busy', 'true');
+      await expectFrameWaitedAtOnset(readOnset, page);
+      await expectStaleRegionReadable(page);
+      // The frame clears the chip row above and the first line below without moving either.
+      const geometry = await overviewFrameGeometry(page);
+      // The chip row shows "Query: … ×" and "Clear all"; with no control the clearance would be infinite.
+      expect(geometry.controls).toBeGreaterThan(0);
+      expect(geometry.belowControls).toBeGreaterThanOrEqual(4);
+      expect(geometry.aboveFirstLine).toBeGreaterThan(0);
+      expect({ bottom: geometry.bottom, left: geometry.left, right: geometry.right }).toEqual({
+        bottom: 0,
+        left: -8,
+        right: -8,
+      });
+    } finally {
+      await controlFocusedResponse(page, 'release');
+    }
+    await expectFrameLeavesAtOnce(page);
+    await expect.poll(async () => (await regionFrame(page)).alpha).toBe(0);
+  });
+
+  test(`a failed filter request keeps the stale overview's text contrast in ${colorScheme} mode`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme });
+    await page.addInitScript((key) => Reflect.set(globalThis, key, true), FOCUSED_REPORT_E2E_ENABLED_KEY);
+    await openHydratedReport(page);
+    await page.evaluate((key) => Reflect.set(globalThis, key, true), FOCUSED_REPORT_E2E_FAILURE_KEY);
+    const readOnset = await watchFrameOnset(page);
+    await page
+      .getByRole('textbox', { name: 'Filter sessions by title, project, model, provider, or harness' })
+      .fill('failure-filter');
+    await expect(page.locator('[data-report-refresh-error]')).toContainText(
+      'The report request is temporarily unavailable.',
+    );
+    await expect(page.locator(OVERVIEW_REGION)).toHaveAttribute('aria-busy', 'false');
+    await expectFrameWaitedAtOnset(readOnset, page);
+    await expectStaleRegionReadable(page);
+  });
+
+  // The Sessions table and the Analysis panel share one panel region and the same stale treatment.
+  for (const { destination, url } of [
+    { destination: 'Sessions table', url: '/?tab=sessions' },
+    { destination: 'Analysis panel', url: '/?tab=models' },
+  ] as const) {
+    test(`a held filter request keeps the stale ${destination}'s text contrast in ${colorScheme} mode`, async ({
+      page,
+    }) => {
+      await page.emulateMedia({ colorScheme });
+      await page.addInitScript((key) => Reflect.set(globalThis, key, true), FOCUSED_REPORT_E2E_ENABLED_KEY);
+      await openHydratedReport(page, url);
+      const region = page.locator(PANEL_REGION);
+      await expect(region).toBeVisible();
+      expect((await regionFrame(page, PANEL_REGION)).alpha).toBe(0);
+      const readOnset = await watchFrameOnset(page, PANEL_REGION);
+      await controlFocusedResponse(page, 'arm');
+      try {
+        await page
+          .getByRole('textbox', { name: 'Filter sessions by title, project, model, provider, or harness' })
+          .fill('held-filter');
+        await controlFocusedResponse(page, 'waitUntilBlocked');
+        await expect(region).toHaveAttribute('aria-busy', 'true');
+        await expectFrameWaitedAtOnset(readOnset, page, PANEL_REGION);
+        await expectStaleRegionReadable(page, PANEL_REGION);
+      } finally {
+        await controlFocusedResponse(page, 'release');
+      }
+      await expectFrameLeavesAtOnce(page, PANEL_REGION);
+      await expect.poll(async () => (await regionFrame(page, PANEL_REGION)).alpha).toBe(0);
+    });
+  }
+}
