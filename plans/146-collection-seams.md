@@ -2019,3 +2019,38 @@ cache is still opened and persisted as before; only the warning depends on the i
 `db-collectors.test.ts`: on a home whose only content is `.config/ai-usage` as a regular file, OpenCode gives no
 warning and Claude only `claude.settings` (both failed before the change); with one transcript or one database and
 the same refused cache, each still gives one `collectionCache.unreadable`.
+
+### 2026-12-10 — Closing the integration step 2 reviews: warning order, Codex cache condition, OpenCode check
+
+Warning order (tests only). Nothing pinned the OpenCode order: moving its cache warning after the unrecognized-record
+warning, or ahead of `metricValidation`, left every test green, and the per-source cap of eight could then drop a
+warning that reports lost usage while keeping the cache one. `db-collectors.test.ts` gains an OpenCode order test (a
+metric rejection, a refused cache folder and an unrecognized record give exactly `metricValidation`,
+`collectionCache.unwritable`, `unrecognizedRecordType`), and the Claude order test gains an unrecognized record, so
+its list ends `collectionCache.unwritable`, `unrecognizedRecordType`. Each of the three mutants (OpenCode cache after
+unrecognized, OpenCode cache before `metricValidation`, Claude cache after unrecognized) fails one of these tests. The
+Codex order test's title now names the unrecognized-record warning its list ends with.
+
+Codex cache condition. Refines, in "Follow-up: no cache warning on a home that never used the harness", "Codex (its
+history guards) were already silent in that state": true for a home without `.codex/sessions`, but an empty sessions
+directory with a refused cache warned `collectionCache.unreadable` and marked the source degraded. The Codex collector
+now gives its cache warning (`unreadable`, `unwritable` or `oversize`) only when the pass listed at least one rollout
+(`listedFiles > 0`). Tests: `codex-collector-warnings.test.ts` (each of the three values, silent with no rollout
+listed, warned with one), `codex-incremental-collection.test.ts` (an empty sessions directory with a refused cache
+file or folder is silent on a full and an incremental pass; one rollout with the same refusal warns), and the
+no-history probe in `db-collectors.test.ts` now covers Codex with no sessions directory and with an empty one; all
+but the no-directory case failed before the change.
+
+OpenCode existence check. Supersedes, in the note above, "OpenCode at least one database present" as far as it took
+a database that cannot be checked for absent. The check used `storage.exists` (false on a permission error) and also
+took any failure as false, so a database under a directory without search permission was skipped without a word,
+even with a refused cache. Absent is now no such file (`ENOENT`) or a symbolic link that leads nowhere (`exists`
+false while `readFileMetadata`, which does not follow links, answers that it is not a regular file, with no system
+error code). Any other failure to check counts as present: the read is attempted and its read-failure warning given,
+plus the cache warning when the cache is refused. This uses the storage's existing `exists` and `readFileMetadata`;
+no storage method was added or changed. A symbolic link whose target cannot be reached still counts as absent. With
+the database directory unreachable, the stable database beside it cannot be told absent either, so both are
+attempted and both reads warn. Tests in `db-collectors.test.ts` ("an OpenCode database that cannot be checked is not
+absent", the database directory set to mode 000 and restored in a `finally`): two read failures, and with a refused
+cache also `collectionCache.unreadable` (both failed before the change, giving no warning); a missing database and a
+dangling link stay silent with a refused cache.
