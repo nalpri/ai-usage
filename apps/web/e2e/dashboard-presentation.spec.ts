@@ -1,6 +1,8 @@
-import type { Page } from '@playwright/test';
+import AxeBuilder from '@axe-core/playwright';
+import type { Locator, Page } from '@playwright/test';
 import {
   FOCUSED_REPORT_E2E_ENABLED_KEY,
+  FOCUSED_REPORT_E2E_MISSING_TOKEN_COUNTERS_KEY,
   FOCUSED_REPORT_E2E_MODEL_TAIL_KEY,
   FOCUSED_REPORT_E2E_NO_LOCAL_DATA_KEY,
   FOCUSED_REPORT_E2E_SESSION_SHAPE_KEY,
@@ -624,6 +626,44 @@ test('never orphans a record tile: three tiles are 3-up from md and 1-up below',
   expect(widths.cards.every((width) => Math.abs(width - widths.grid) < 1)).toBe(true);
 });
 
+/**
+ * Each way an element's text is cut off on screen: its own box holds more than it shows (a line clamp, an ellipsis),
+ * or a clipping ancestor (overflow other than visible) cuts its box. Empty when the whole text is readable.
+ */
+const clippedParts = (locator: Locator): Promise<string[]> =>
+  locator.evaluate((element) => {
+    element.scrollIntoView({ block: 'center' });
+    const parts: string[] = [];
+    if (element.scrollHeight > element.clientHeight + 1 || element.scrollWidth > element.clientWidth + 1) {
+      parts.push(
+        `own box shows ${element.clientWidth}x${element.clientHeight} of ${element.scrollWidth}x${element.scrollHeight}`,
+      );
+    }
+    const box = element.getBoundingClientRect();
+    for (
+      let ancestor = element.parentElement;
+      ancestor && ancestor !== document.body;
+      ancestor = ancestor.parentElement
+    ) {
+      const style = getComputedStyle(ancestor);
+      if (style.overflowX === 'visible' && style.overflowY === 'visible') {
+        continue;
+      }
+      const clip = ancestor.getBoundingClientRect();
+      const top = clip.top + ancestor.clientTop;
+      const left = clip.left + ancestor.clientLeft;
+      if (
+        box.top < top - 1 ||
+        box.left < left - 1 ||
+        box.bottom > top + ancestor.clientHeight + 1 ||
+        box.right > left + ancestor.clientWidth + 1
+      ) {
+        parts.push(`cut by a ${ancestor.tagName.toLowerCase()} with overflow ${style.overflowX}/${style.overflowY}`);
+      }
+    }
+    return parts;
+  });
+
 /** Tick labels the timeline keeps visible that sit below the boundary dates or cross one horizontally. */
 const intersectingTimelineLabels = async (page: Page): Promise<string[]> => {
   const tickRow = page.locator('[data-timeline-tick-row]');
@@ -845,3 +885,57 @@ for (const scenario of FIRST_READ_SCENARIOS) {
     }
   });
 }
+
+test('names the sessions without token counters beside the Overview totals that hold them', async ({ page }) => {
+  await page.addInitScript(
+    ({ enabledKey, missingKey }) => {
+      Reflect.set(globalThis, enabledKey, true);
+      Reflect.set(globalThis, missingKey, true);
+    },
+    { enabledKey: FOCUSED_REPORT_E2E_ENABLED_KEY, missingKey: FOCUSED_REPORT_E2E_MISSING_TOKEN_COUNTERS_KEY },
+  );
+  await openHydratedReport(page);
+  await waitForFocusedReportSettled(page);
+
+  // The prompt-history session and the session-owned child are unmeasured; the fork whose usage its measured
+  // root owns is not counted (ADR 0118).
+  await expect(page.getByRole('region', { name: 'Estimated API-equivalent value' })).toContainText(
+    '2 of 8 sessions without token counters',
+  );
+  const topSessions = page
+    .getByRole('heading', { level: 3, name: 'Top sessions' })
+    .locator('xpath=ancestor::section[1]');
+  await expect(
+    topSessions.getByRole('button', { name: 'Campaign · 5 sessions · 1 of 5 sessions without token counters' }),
+  ).toBeVisible();
+
+  // A line clamp hid most of the campaign line below 1024 px while the button's name stayed whole: check what is
+  // on screen, at every width the row can take.
+  const campaignLine = topSessions.locator('[data-campaign-line]', {
+    hasText: '1 of 5 sessions without token counters',
+  });
+  const headlineMention = page
+    .getByRole('region', { name: 'Estimated API-equivalent value' })
+    .locator('p', { hasText: '2 of 8 sessions without token counters' });
+  const viewport = page.viewportSize();
+  for (const width of [320, 375, 768, 1024, 1440]) {
+    await page.setViewportSize({ height: 900, width });
+    expect({
+      campaignLine: await clippedParts(campaignLine),
+      headline: await clippedParts(headlineMention),
+      width,
+    }).toEqual({
+      campaignLine: [],
+      headline: [],
+      width,
+    });
+  }
+  if (viewport) {
+    await page.setViewportSize(viewport);
+  }
+
+  const results = await new AxeBuilder({ page }).analyze();
+  expect(results.violations.map(({ id, nodes }) => ({ id, targets: nodes.flatMap((node) => node.target) }))).toEqual(
+    [],
+  );
+});

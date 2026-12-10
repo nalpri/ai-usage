@@ -8,6 +8,8 @@ import {
   type ApiValuePresentation,
   aggregateApiValueMarkerFacts,
   aggregateApiValuePresentation,
+  noMeasuredSession,
+  sessionsWithoutTokenCountersLabel,
   USAGE_UNAVAILABLE_HINT,
 } from '../../../foundation/presentation/report-value';
 import {
@@ -52,7 +54,7 @@ export interface ModelAnalysisRowView {
 }
 
 const usageUnavailableOnly = (group: AnalyticsGroup): boolean =>
-  group.sessions > 0 && group.usageUnavailable === group.sessions;
+  noMeasuredSession(group.usageUnavailable, group.sessions);
 
 const missingCounterSubtotalTitle = (): string => `Known API-value subtotal. ${USAGE_UNAVAILABLE_HINT}`;
 
@@ -180,12 +182,8 @@ const modelValuePerMillion = (group: AnalyticsGroup, processedTokens: number): A
   };
 };
 
-const unavailableCounterQualification = (group: AnalyticsGroup): string | null => {
-  if (group.usageUnavailable <= 0) {
-    return null;
-  }
-  return `${fmtNum(group.usageUnavailable)} of ${fmtNum(group.sessions)} sessions without token counters`;
-};
+const unavailableCounterQualification = (group: AnalyticsGroup): string | null =>
+  sessionsWithoutTokenCountersLabel(group.usageUnavailable, group.sessions);
 
 const pricingCoveragePresentation = (
   group: AnalyticsGroup,

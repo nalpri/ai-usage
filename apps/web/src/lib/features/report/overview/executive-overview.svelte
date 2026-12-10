@@ -155,11 +155,6 @@
   });
   const previewAttributes = $derived(draggedWindowPreview === null ? {} : ({ 'aria-busy': 'true' } as const));
   const primaryComparison = $derived(model.primary.comparison);
-  const primaryQualification = $derived.by((): string => {
-    const periodSentence = `This estimate covers work ${model.primary.periodScope}.`;
-    const provenance = model.primary.provenance?.description;
-    return provenance ? `${provenance} ${periodSentence}` : `Standard API-price estimate. ${periodSentence}`;
-  });
   const openModels = (event: MouseEvent): void => {
     if (event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
       return;
@@ -218,7 +213,10 @@
             <strong class={numericDisplay} style:--hero-chars={displayedValue.length}>{displayedValue}</strong>
             <ProvenanceMarker facts={model.primary.provenance === null ? [] : [model.primary.provenance]} />
           </span>
-          <p class={qualification}>{primaryQualification}</p>
+          <p class={qualification}>{model.primary.qualification}</p>
+          {#if model.primary.missingCounters}
+            <p class={qualification}>{model.primary.missingCounters}</p>
+          {/if}
           <p
             class={cx(primaryComparison.figure ? comparison : qualification, balancedLines)}
             data-period-comparison={primaryComparison.outcome.kind}

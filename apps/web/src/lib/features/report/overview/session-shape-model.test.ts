@@ -11,6 +11,7 @@ const item = (label: string): FocusedOverviewSessionItem => ({
   label,
   row: { rowId: label } as FocusedOverviewSessionItem['row'],
   sessionCount: 2,
+  unmeasuredSessions: 0,
 });
 
 const shape = (): FocusedSessionShape => ({
