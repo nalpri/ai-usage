@@ -155,4 +155,33 @@ describe('inTransaction', () => {
       expect(ids(database)).toEqual([]);
     });
   });
+
+  test('a ROLLBACK that fails while the transaction is still open leaves with the original error', () => {
+    withTable((database) => {
+      // Every call reaches the real connection except `ROLLBACK`, which fails and leaves the transaction open.
+      const refusingRollback: SqliteDatabase = {
+        clearStatements: () => database.clearStatements(),
+        close: (throwOnError) => database.close(throwOnError),
+        exec: (sql) => {
+          if (sql === 'ROLLBACK') {
+            throw new Error('the injected ROLLBACK failure');
+          }
+          return database.exec(sql);
+        },
+        get inTransaction() {
+          return database.inTransaction;
+        },
+        query: (sql) => database.query(sql),
+      };
+      const cause = new Error('the work failed first');
+
+      expect(() =>
+        inTransaction(refusingRollback, () => {
+          database.query("INSERT INTO rows (id) VALUES ('pending')").run();
+          throw cause;
+        }),
+      ).toThrow(cause);
+      expect(database.inTransaction).toBe(true);
+    });
+  });
 });
