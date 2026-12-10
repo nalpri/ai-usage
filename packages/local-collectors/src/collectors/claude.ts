@@ -478,7 +478,7 @@ const claudeSidecarDeclarations = (
     }
     for (const childId of evidence.sidecarChildSourceSessionIds) {
       const childKey = claudeLineageIdentity(parent, childId);
-      if (childKey === null || childKey === parentKey) {
+      if (childKey === null) {
         continue;
       }
       if (byIdentity.has(childKey)) {
