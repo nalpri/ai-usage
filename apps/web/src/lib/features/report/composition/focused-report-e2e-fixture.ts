@@ -42,6 +42,13 @@ export const FOCUSED_REPORT_E2E_MODEL_TAIL_KEY = '__aiUsageE2EModelTail';
  * Punchcard alone. This appends three roots inside the default period and touches nothing else.
  */
 export const FOCUSED_REPORT_E2E_SESSION_SHAPE_KEY = '__aiUsageE2ESessionShape';
+/**
+ * Opt-in only. No shared row lacks token counters, so no Overview total names such sessions (ADR 0118). This
+ * appends, inside the default report period and touching nothing else, one Claude session known only from
+ * prompt history, and two Codex children of the shared campaign: one whose usage its measured root owns (not
+ * counted) and one session-owned child without token usage (counted).
+ */
+export const FOCUSED_REPORT_E2E_MISSING_TOKEN_COUNTERS_KEY = '__aiUsageE2EMissingTokenCounters';
 
 interface FocusedReportSource {
   readonly getBootstrap: (options?: { readonly signal?: AbortSignal }) => Promise<WebReportRevisionBootstrapResult>;
@@ -253,6 +260,85 @@ const withSessionShape = (rows: typeof demoReportPayload.rows): typeof demoRepor
   ];
 };
 
+/** The shared campaign whose root is priced above zero and which Top sessions lists. */
+const MISSING_COUNTERS_CAMPAIGN_ROOT = 'campaign-root';
+
+const withMissingTokenCounters = (rows: typeof demoReportPayload.rows): typeof demoReportPayload.rows => {
+  const template = rows[0];
+  if (!template) {
+    return rows;
+  }
+  const withoutUsage = {
+    ...template,
+    calls: 0,
+    costActual: 0,
+    costApprox: 0,
+    freshTokens: 0,
+    linesAdded: null,
+    linesDeleted: null,
+    lineDelta: null,
+    tokCr: 0,
+    tokCw: 0,
+    tokenTotal: 0,
+    tokIn: 0,
+    tokOut: 0,
+    tools: 0,
+    turns: 0,
+    usageUnavailable: true,
+  };
+  const codexChild = (id: string, day: string) => ({
+    ...withoutUsage,
+    activeDate: `2026-06-${day}T11:00:00.000Z`,
+    costKnown: true,
+    date: `2026-06-${day}T10:00:00.000Z`,
+    endDate: `2026-06-${day}T11:00:00.000Z`,
+    name: id,
+    origin: 'subagent' as const,
+    sessionLabel: id,
+    source: {
+      harnessKey: 'codex',
+      machineId: 'fixture-machine',
+      machineLabel: 'Fixture Machine',
+      parentSourceSessionId: MISSING_COUNTERS_CAMPAIGN_ROOT,
+      rootSourceSessionId: MISSING_COUNTERS_CAMPAIGN_ROOT,
+      sourceSessionId: id,
+    },
+  });
+  return [
+    ...rows,
+    {
+      ...withoutUsage,
+      activeDate: '2026-06-08T09:00:00.000Z',
+      costActual: null,
+      costKnown: false,
+      date: '2026-06-08T09:00:00.000Z',
+      endDate: '2026-06-08T09:00:00.000Z',
+      harness: 'Claude',
+      model: 'usage unavailable',
+      name: 'Prompt history fixture',
+      provider: 'Claude sub',
+      sessionLabel: 'Prompt history fixture',
+      source: {
+        harnessKey: 'claude',
+        machineId: 'fixture-machine',
+        machineLabel: 'Fixture Machine',
+        rootSourceSessionId: 'prompt-history-fixture',
+        sourceSessionId: 'prompt-history-fixture',
+      },
+    },
+    // Its usage is in the root's counters: no model segments, a known zero cost (not counted).
+    codexChild('root-owned-fork-fixture', '07'),
+    // A session-owned child without token usage keeps its one zero-token model segment, as the collector writes
+    // it (counted).
+    {
+      ...codexChild('session-owned-child-fixture', '06'),
+      modelSegments: [
+        { costApprox: 0, costKnown: true, model: template.model, tokCr: 0, tokCw: 0, tokIn: 0, tokOut: 0 },
+      ],
+    },
+  ];
+};
+
 const focusedOverviewRows = (): typeof demoReportPayload.rows => {
   const rows =
     Reflect.get(globalThis, FOCUSED_REPORT_E2E_VISIBLE_TREND_KEY) === true
@@ -273,8 +359,12 @@ const focusedOverviewRows = (): typeof demoReportPayload.rows => {
         )
       : demoReportPayload.rows;
   const widened = Reflect.get(globalThis, FOCUSED_REPORT_E2E_MODEL_TAIL_KEY) === true ? withModelTail(rows) : rows;
-  const shaped =
+  const withShape =
     Reflect.get(globalThis, FOCUSED_REPORT_E2E_SESSION_SHAPE_KEY) === true ? withSessionShape(widened) : widened;
+  const shaped =
+    Reflect.get(globalThis, FOCUSED_REPORT_E2E_MISSING_TOKEN_COUNTERS_KEY) === true
+      ? withMissingTokenCounters(withShape)
+      : withShape;
   if (Reflect.get(globalThis, FOCUSED_REPORT_E2E_NINETY_DAY_COMPARISON_KEY) !== true) {
     return shaped;
   }

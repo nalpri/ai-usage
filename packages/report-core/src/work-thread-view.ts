@@ -148,9 +148,9 @@ export interface WorkThreadSessionVolume {
   /** The harness recorded the session's counters only in part. */
   readonly partial: boolean;
   /**
-   * The row has the shape of a Codex fork whose usage its root owns: Codex harness, usage unavailable,
-   * cost known, a declared parent and no model segments. Only a candidate: the assembly confirms it
-   * against a measured campaign root in the same task.
+   * The row has the shape of a Codex fork whose usage its root owns, as `codexForkUsageOwnedByRoot`
+   * (`usage-row.ts`) tells it. Only a candidate: the assembly confirms it against a measured campaign root
+   * in the same task.
    */
   readonly rootOwnedCandidate: boolean;
   /** The harness recorded no usage counters for the session: its zeros are not a measured zero. */

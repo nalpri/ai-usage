@@ -773,3 +773,78 @@ describe('U02 — one API-value total per harness across Overview and Analysis',
     expect(heroMarkup(exact)).not.toMatch(HERO_VALUE_TITLE_PATTERN);
   });
 });
+
+describe('sessions without token counters beside the Overview totals (ADR 0118)', () => {
+  const MENTION = 'sessions without token counters';
+  const textOf = (markup: string): string => markup.replaceAll(TAG_PATTERN, ' ').replaceAll(/\s+/gu, ' ').trim();
+  const headlineSection = (body: string): string => {
+    const start = body.indexOf('data-executive-kpi');
+    return body.slice(start, body.indexOf('</section>', start));
+  };
+
+  test('names them in the headline section, and nowhere without them', () => {
+    const result = focusedOverview();
+    const counted = { ...result, summary: { ...result.summary, unmeasuredSessions: 2 } };
+    const sessions = result.summary.sessionCount.toLocaleString('en');
+    const body = render(fixture, { props: { result: counted } }).body;
+    expect(textOf(headlineSection(body))).toContain(`2 of ${sessions} ${MENTION}`);
+    expect(render(fixture, { props: { result } }).body).not.toContain(MENTION);
+  });
+
+  test('reads a headline without any measured session as an em dash beside the mention', () => {
+    const result = focusedOverview();
+    const sessionCount = result.summary.sessionCount;
+    const unmeasured = {
+      ...result,
+      summary: {
+        ...result.summary,
+        priceMeasurement: { knownCost: 0, state: 'zero' as const, unpricedFreshTokens: 0 },
+        totalCost: 0,
+        unmeasuredSessions: sessionCount,
+      },
+    };
+    const headline = textOf(headlineSection(render(fixture, { props: { result: unmeasured } }).body));
+    expect(headline).toContain('Estimated API-equivalent value — ');
+    expect(headline).not.toContain('$0.00');
+    expect(headline).not.toContain('Standard API-price estimate');
+    expect(headline).toContain(
+      `${sessionCount.toLocaleString('en')} of ${sessionCount.toLocaleString('en')} ${MENTION}`,
+    );
+  });
+
+  test('names them inside the Top sessions campaign button and the Top session card', () => {
+    const item = (unmeasuredSessions: number) => ({
+      costApprox: 2,
+      costKnown: true,
+      durationMs: 60_000,
+      harness: 'Codex',
+      kind: 'campaign',
+      label: 'Synthetic campaign',
+      row: { date: '2026-08-04T00:00:00.000Z', projectLabel: 'synthetic-project', rowId: 'campaign-root' },
+      sessionCount: 4,
+      unmeasuredSessions,
+    });
+    const recordsWith = (unmeasuredSessions: number) =>
+      render(records, {
+        props: {
+          records: {
+            busiest: null,
+            longest: null,
+            streak: 0,
+            streakEnd: null,
+            topCost: { ...item(unmeasuredSessions), row: { ...item(0).row, rowId: 'other-root' } },
+          },
+          topSessions: [item(unmeasuredSessions)],
+        },
+      }).body;
+    const buttons = recordsWith(1)
+      .split('<button')
+      .slice(1)
+      .map((button) => textOf(`<button${button.slice(0, button.indexOf('</button>'))}`));
+    expect(buttons).toHaveLength(2);
+    expect(buttons[0]).toContain('Top session');
+    expect(buttons[0]).toContain(`1 of 4 ${MENTION}`);
+    expect(buttons[1]).toContain(`Campaign · 4 sessions · 1 of 4 ${MENTION}`);
+    expect(recordsWith(0)).not.toContain(MENTION);
+  });
+});

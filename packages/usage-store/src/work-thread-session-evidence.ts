@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { CanonicalInstant } from '@ai-usage/report-core/canonical-instant';
 import { apiPriceMeasurement } from '@ai-usage/report-core/provenance';
 import { normalizeIsoTimestamp } from '@ai-usage/report-core/provider-status';
+import { codexForkUsageOwnedByRoot } from '@ai-usage/report-core/usage-row';
 import {
   isWorkThreadId,
   parseWorkThreadLink,
@@ -224,8 +225,13 @@ const sessionVolumeOf = (row: Record<string, unknown>, harness: string): WorkThr
       }),
       partial,
       usageUnavailable,
-      rootOwnedCandidate:
-        harness === 'codex' && usageUnavailable && costKnown && row.parent_session_id != null && noModelSegments,
+      rootOwnedCandidate: codexForkUsageOwnedByRoot({
+        costKnown,
+        harness,
+        hasModelSegments: !noModelSegments,
+        hasParent: row.parent_session_id != null,
+        usageUnavailable,
+      }),
     };
   } catch {
     return null;

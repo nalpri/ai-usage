@@ -125,7 +125,9 @@ describe('executive period of the result on screen', () => {
       kind: 'history-shorter-than-window',
       previousPeriod: 'partly-recorded',
     });
-    expect(model.primary.periodScope).toBe('in the last 30 days');
+    expect(model.primary.qualification).toBe(
+      'Standard API-price estimate. This estimate covers work in the last 30 days.',
+    );
   });
 
   test('marks a result whose period extends past its generation instant as in progress', () => {
