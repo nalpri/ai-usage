@@ -800,6 +800,25 @@ test.describe('the shell follows the page the router matched', () => {
     await expect(dialog).toHaveCount(0);
   });
 
+  // The shell's heading is built on the canonical address of the panel the router opened, so the
+  // report's filter links start from `/sessions/<id>`, not from the typed text.
+  test('a filter change on a session address written with an encoded letter lands on its canonical address', async ({
+    page,
+  }) => {
+    const { encoded } = await openFixtureSession(page);
+    const canonicalPathname = new URL(encoded, 'http://localhost').pathname.replace('/%73essions/', '/sessions/');
+    await page.goto(encoded);
+    await waitForHydratedReport(page);
+    const dialog = sessionDialogOf(page);
+    await expect(dialog).toBeVisible();
+
+    await page.getByRole('region', { name: 'Report period' }).getByRole('button', { exact: true, name: '7d' }).click();
+
+    await expect.poll(() => new URL(page.url()).searchParams.get('range')).toBe('7d');
+    expect(new URL(page.url()).pathname).toBe(canonicalPathname);
+    await expect(dialog).toBeVisible();
+  });
+
   test('closing the panel of a session address written with an encoded letter stays on the mounted report', async ({
     page,
   }) => {
