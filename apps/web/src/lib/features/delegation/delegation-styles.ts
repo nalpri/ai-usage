@@ -12,7 +12,7 @@ export const fixedText = css({
   borderLeft: '2px solid token(colors.lineStrong)',
   overflowWrap: 'anywhere',
 });
-export const monoText = css({ fontFamily: 'mono', fontSize: '11px', color: 'muted', overflowWrap: 'anywhere' });
+export const monoText = css({ fontFamily: 'mono', fontSize: '12px', color: 'muted', overflowWrap: 'anywhere' });
 
 // --- Forms --------------------------------------------------------------------------------------
 
@@ -21,66 +21,6 @@ export const fieldGrid = css({
   gridTemplateColumns: { base: 'minmax(0, 1fr)', sm: 'repeat(auto-fit, minmax(200px, 1fr))' },
   gap: '12px',
   minW: 0,
-});
-export const fieldLabel = css({
-  display: 'grid',
-  gap: '4px',
-  minW: 0,
-  color: 'muted',
-  fontSize: '12px',
-  fontWeight: 600,
-});
-export const fieldInput = css({
-  minH: '44px',
-  w: 'full',
-  minW: 0,
-  px: '10px',
-  border: '1px solid token(colors.lineStrong)',
-  borderRadius: 'sm',
-  bg: 'surface',
-  color: 'ink',
-  fontSize: '13px',
-  fontWeight: 400,
-  _focusVisible: { outline: '2px solid token(colors.accent)', outlineOffset: '2px' },
-  _disabled: { opacity: 0.6 },
-});
-export const fieldTextarea = css({
-  minH: '72px',
-  w: 'full',
-  minW: 0,
-  p: '10px',
-  border: '1px solid token(colors.lineStrong)',
-  borderRadius: 'sm',
-  bg: 'surface',
-  color: 'ink',
-  fontSize: '13px',
-  fontWeight: 400,
-  resize: 'vertical',
-  _focusVisible: { outline: '2px solid token(colors.accent)', outlineOffset: '2px' },
-});
-export const fieldHint = css({ color: 'faint', fontSize: '11px', fontWeight: 400, lineHeight: 1.5 });
-export const fieldError = css({ color: 'status.danger', fontSize: '12px', fontWeight: 400, lineHeight: 1.5 });
-export const fieldsetFrame = css({
-  display: 'grid',
-  gap: '10px',
-  minW: 0,
-  m: 0,
-  p: '12px',
-  border: '1px solid token(colors.line)',
-  borderRadius: 'sm',
-});
-export const fieldsetLegend = css({ color: 'muted', fontSize: '12px', fontWeight: 600, px: '4px' });
-export const checkRow = css({ display: 'flex', flexWrap: 'wrap', gap: '4px 14px', minW: 0 });
-export const checkItem = css({
-  display: 'inline-flex',
-  alignItems: 'center',
-  gap: '6px',
-  minH: '44px',
-  color: 'ink',
-  fontSize: '13px',
-  fontWeight: 400,
-  cursor: 'pointer',
-  '& input': { w: '16px', h: '16px', m: 0, accentColor: 'token(colors.accent)' },
 });
 export const formActions = css({ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px', minW: 0 });
 export const primaryButton = css({
@@ -91,7 +31,7 @@ export const primaryButton = css({
   bg: 'accentTint',
   color: 'accent',
   fontSize: '12px',
-  fontWeight: 650,
+  fontWeight: 600,
   cursor: 'pointer',
   _hover: { bg: 'accentSoft' },
   _focusVisible: { outline: '2px solid token(colors.accent)', outlineOffset: '2px' },
@@ -179,13 +119,13 @@ export const tableFrameAlways = css({
 });
 export const cardList = css({ display: { base: 'grid', lg: 'none' }, gap: '12px', minW: 0 });
 export const factList = css({ display: 'grid', gap: '8px', m: 0, p: 0, minW: 0 });
-export const factTerm = css({ color: 'muted', fontSize: '11px', fontWeight: 600, letterSpacing: '0.04em' });
-export const factValue = css({ m: 0, color: 'ink', fontSize: '12px', lineHeight: 1.5, overflowWrap: 'anywhere' });
+export const factTerm = css({ color: 'muted', fontSize: '12px', fontWeight: 600, letterSpacing: '0.04em' });
+export const factValue = css({ m: 0, color: 'ink', fontSize: '13px', lineHeight: 1.5, overflowWrap: 'anywhere' });
 /** A monospaced fact value, complete on its own: atoms that conflict resolve by stylesheet order. */
 export const factMono = css({
   m: 0,
   fontFamily: 'mono',
-  fontSize: '11px',
+  fontSize: '12px',
   lineHeight: 1.5,
   color: 'muted',
   overflowWrap: 'anywhere',
@@ -194,8 +134,8 @@ export const factMono = css({
 export const cellMono = css({
   display: 'block',
   fontFamily: 'mono',
-  fontSize: '11px',
-  fontWeight: 400,
+  fontSize: '12px',
+  fontWeight: 500,
   color: 'muted',
   overflowWrap: 'anywhere',
 });

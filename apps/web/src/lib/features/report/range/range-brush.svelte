@@ -2,7 +2,7 @@
 <script lang="ts" module>
   import { css } from '@ai-usage/design-system/css';
 
-  const brushAxis = css({ position: 'relative', minH: '14px', color: 'muted', fontSize: '10px', lineHeight: 1 });
+  const brushAxis = css({ position: 'relative', minH: '14px', color: 'muted', fontSize: '12px', lineHeight: 1 });
   const brushTick = css({ position: 'absolute', top: 0, transform: 'translateX(-50%)', whiteSpace: 'nowrap' });
 </script>
 

@@ -31,6 +31,10 @@ ADR 0096 is unused: plan 131 recorded its decision as a dated amendment to 0014
 instead of a new record. ADR 0099 is reserved for plan 157 (counting each Claude
 call once), which names it in its body; its file lands with that plan.
 
+ADRs 0116 and 0118 belong to concurrent branches (project groups; sessions
+without token counters) and 0117 is left to them. The floating dock and
+ridgeline scene therefore take 0119.
+
 On 2026-10-24 the set was reviewed critically for plan 120. A record is
 **Superseded** when a newer ADR replaces it, **Retired** when its rule no
 longer earns a place and nothing replaces it (the file's header says why), and
@@ -144,7 +148,9 @@ was deleted.
 | [0110](0110-launch-mode-is-each-harness-declaration.md) | Launch mode is each harness's own declaration: Claude maps only the `entrypoint` values whose meaning Claude Code fixes; an exec session creates no Work task | 2026-12-06 | Accepted; extends 0016, 0017, 0081 |
 | [0111](0111-lineage-evidence-that-outlives-the-transcript.md) | Claude launch instants are stored at collection and outlive the transcript; declared cross-session lineage is a relation between campaigns, not membership | 2026-12-06 | Accepted; extends 0040, 0050, 0075, 0089 |
 | [0114](0114-work-route-stylesheets.md) | The six Work route stylesheets are a bounded exception to Panda styling: they read the theme only through the `--wt-*` aliases, the exception does not grow, and a Work view converges on Panda only when it is reworked | 2026-12-07 | Accepted |
+| [0115](0115-design-token-scales.md) | The preset owns closed scales for spacing, type, radii, elevation, stacking and breakpoints; raw authored values are counted by `tools/check-design-token-usage.ts` and migrate to the scales | 2026-12-08 | Accepted, atmosphere narrowed to the light scheme by 0119 |
 | [0118](0118-sessions-without-token-counters-are-named-beside-the-total.md) | A total that includes unmeasured sessions names them beside it ("N of M sessions without token counters"); "≥" on a report total's API value means only tokens without a price | 2026-12-07 | Accepted; extends 0015, 0016, 0018 |
+| [0119](0119-floating-dock-and-ridgeline-scene.md) | The desktop navigation is one floating icon dock from `md`; the dark scheme takes a night palette with glass panels over an opaque `surface`, and a static ridgeline scene replaces the contour atmosphere there; the scene's green range is thirty days of sessions from the `report.activityRange` read | 2026-12-10 | Accepted |
 
 ADRs 0015–0021 were recorded on 2026-08-25 by extracting standing decisions
 from executed plans (048/049, 053, 064, 088, 089), merged PRs (#41), and the

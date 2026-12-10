@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from 'bun:test';
-import { heatCellToday } from '@ai-usage/design-system/report';
+import { heatCellToday } from '@ai-usage/design-system/svelte';
 import { projectFocusedBreakdown, projectFocusedOverview } from '@ai-usage/report-core/focused-report-query';
 import type { ProviderLimitWindow } from '@ai-usage/report-core/provider-status';
 import { svelte } from '@sveltejs/vite-plugin-svelte';

@@ -1,8 +1,9 @@
+import { sessionSummaryRowHeight } from '@ai-usage/design-system/svelte';
 import { calculateSessionRowWindow } from '../session-row-window';
 
 export const sessionVirtualBudgets = {
   desktop: { maxRows: 300, overscanRows: 4, prefetchRows: 12, rowHeight: 43 },
-  mobile: { maxRows: 600, overscanRows: 4, prefetchRows: 3, rowHeight: 188 },
+  mobile: { maxRows: 600, overscanRows: 4, prefetchRows: 3, rowHeight: sessionSummaryRowHeight },
 } as const;
 
 export interface SessionVirtualProjection<Row> {

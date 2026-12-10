@@ -13,7 +13,7 @@
 
 <script lang="ts">
   import { css, cx } from '@ai-usage/design-system/css';
-  import { ghostButton } from '@ai-usage/design-system/report';
+  import { ghostButton } from '@ai-usage/design-system/svelte';
 
   let {
     onRetry = () => Promise.resolve(),

@@ -63,7 +63,8 @@ interface FocusedReportSource {
 }
 
 const FIXTURE_CAPTURE_FINGERPRINT = 'e'.repeat(64);
-const FIXTURE_REVISION = 'focused-e2e-revision';
+/** The one revision every e2e report fixture names. */
+export const FOCUSED_REPORT_E2E_REVISION = 'focused-e2e-revision';
 
 interface FocusedResponseGate {
   arm: () => void;
@@ -407,7 +408,7 @@ export const createFocusedReportE2EFixture = (): FocusedReportE2EFixture | undef
       machine: noLocalData ? [] : [{ label: 'Fixture Machine', value: 'fixture-machine' }],
       truncated: false,
     },
-    { revision: FIXTURE_REVISION },
+    { revision: FOCUSED_REPORT_E2E_REVISION },
   );
   const manifest: WebReportRevisionManifestResult = {
     manifest: {
@@ -415,7 +416,7 @@ export const createFocusedReportE2EFixture = (): FocusedReportE2EFixture | undef
       expiresAt: Date.parse('2030-01-01T00:00:00.000Z'),
       generatedAt: demoReportPayload.generatedAt,
       publishedAt: Date.parse(demoReportPayload.generatedAt),
-      revision: parseReportRevision(FIXTURE_REVISION),
+      revision: parseReportRevision(FOCUSED_REPORT_E2E_REVISION),
       rowsBytes: 1,
       supportBytes: 1,
     },

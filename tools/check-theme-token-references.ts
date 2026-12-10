@@ -37,6 +37,7 @@ export const APP_LOCAL_CUSTOM_PROPERTIES: ReadonlySet<string> = new Set([
   '--ai-usage-table-min-height',
   '--session-members-height',
   '--session-surface-height',
+  '--table-scrollbar-gutter',
   // Per-element chart and figure values.
   '--hero-chars',
   '--mark-strength',

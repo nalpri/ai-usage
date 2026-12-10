@@ -1,6 +1,7 @@
 <script lang="ts">
   import { css, cx } from '@ai-usage/design-system/css';
   import {
+    HarnessBadge,
     panel,
     panelHeader,
     panelSub,
@@ -16,8 +17,7 @@
     topRank,
     topRow,
     topTitle,
-  } from '@ai-usage/design-system/report';
-  import { HarnessBadge } from '@ai-usage/design-system/svelte';
+  } from '@ai-usage/design-system/svelte';
   import type { FocusedOverviewRecords, FocusedOverviewSessionItem } from '@ai-usage/report-core/focused-report-query';
   import { fmtCount, fmtDateOnly, fmtDuration, fmtMoney, fmtNum } from '../../../foundation/presentation/format';
   import {
@@ -43,8 +43,8 @@
   const sessionContext = css({
     display: 'block',
     color: 'muted',
-    fontSize: '11px',
-    fontWeight: 400,
+    fontSize: '12px',
+    fontWeight: 500,
     lineHeight: 1.6,
     mt: '4px',
     overflow: 'hidden',
@@ -198,7 +198,7 @@
             <span class={sessionContext}>{item.row.projectLabel} · {fmtDateOnly(item.row.date)}</span>
             {#if item.kind === 'campaign'}
               <span
-                class={css({ display: 'block', color: 'muted', fontSize: '11px', fontWeight: 400, lineHeight: 1.5 })}
+                class={css({ display: 'block', color: 'muted', fontSize: '12px', fontWeight: 500, lineHeight: 1.5 })}
                 >{campaignLine(item)}</span
               >
             {/if}

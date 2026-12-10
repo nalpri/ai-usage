@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { SelectField, TextField } from '@ai-usage/design-system/svelte';
   import { useQueryClient } from '@tanstack/svelte-query';
   import type { DelegationConfigIssue, DelegationPageClient, DelegationSettingsView } from './delegation-contract';
   import { createDraftSync, createSaveEpisode } from './delegation-draft.svelte';
@@ -32,8 +33,6 @@
     workStack,
   } from './delegation-styles';
   import SaveNotice from './save-notice.svelte';
-  import SelectField from './select-field.svelte';
-  import TextField from './text-field.svelte';
 
   let {
     client,

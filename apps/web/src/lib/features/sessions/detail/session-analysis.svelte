@@ -6,11 +6,11 @@
   const header = css({ display: 'grid', gap: '5px' });
   const heading = css({ color: 'ink', fontSize: '22px', fontWeight: 500, lineHeight: 1.25, m: 0 });
   const sectionHeading = css({ color: 'ink', fontSize: '14px', fontWeight: 700, lineHeight: 1.3, m: 0 });
-  const muted = css({ color: 'muted', fontSize: '12px', lineHeight: 1.5 });
+  const muted = css({ color: 'muted', fontSize: '13px', lineHeight: 1.5 });
   const numeric = css({ fontFamily: 'mono', fontVariantNumeric: 'tabular-nums' });
   const section = css({ display: 'grid', gap: '16px', minW: 0, borderTop: '1px solid token(colors.line)', pt: '24px' });
   const sectionHeader = css({ display: 'grid', gap: '3px' });
-  const durationCaption = css({ display: 'flex', flexWrap: 'wrap', gap: '4px 8px', color: 'muted', fontSize: '11px' });
+  const durationCaption = css({ display: 'flex', flexWrap: 'wrap', gap: '4px 8px', color: 'muted', fontSize: '12px' });
   const durationCaptionPart = css({ whiteSpace: 'nowrap' });
   const notice = css({
     display: 'grid',
@@ -43,7 +43,7 @@
     gap: '10px',
     color: 'faint',
     fontFamily: 'mono',
-    fontSize: '10px',
+    fontSize: '12px',
     fontVariantNumeric: 'tabular-nums',
   });
   const axisTrack = css({ display: 'grid', gap: '2px', minW: 0 });
@@ -51,8 +51,8 @@
   const axisTokenHeading = css({
     display: { base: 'none', md: 'block' },
     color: 'faint',
-    fontSize: '10px',
-    fontWeight: 650,
+    fontSize: '12px',
+    fontWeight: 600,
   });
   const scaleBreakClass = css({
     position: 'absolute',
@@ -79,10 +79,10 @@
     minW: 0,
     color: 'ink',
     fontSize: '12px',
-    fontWeight: 650,
+    fontWeight: 600,
   });
   const timelineLabelText = css({ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' });
-  const timelineMeta = css({ color: 'muted', fontSize: '10px', lineHeight: 1.4, overflowWrap: 'anywhere' });
+  const timelineMeta = css({ color: 'muted', fontSize: '12px', lineHeight: 1.4, overflowWrap: 'anywhere' });
   const timelineTrack = css({
     position: 'relative',
     h: '20px',
@@ -153,7 +153,7 @@
     bg: 'surface',
     color: 'ink',
     fontFamily: 'mono',
-    fontSize: '11px',
+    fontSize: '12px',
     lineHeight: 1.6,
     overflowWrap: 'anywhere',
     whiteSpace: 'pre-wrap',
@@ -164,16 +164,6 @@
     '& + &': { borderTop: '1px solid token(colors.line)', mt: '10px', pt: '10px' },
   });
   const promptEntryMeta = css({ display: 'flex', flexWrap: 'wrap', gap: '7px', alignItems: 'center' });
-  const pill = css({
-    px: '7px',
-    py: '2px',
-    borderRadius: 'full',
-    bg: 'status.warnSoft',
-    color: 'status.warn',
-    fontSize: '10px',
-    fontWeight: 700,
-    whiteSpace: 'nowrap',
-  });
   const tokenCell = css({ display: { base: 'none', md: 'flex' }, gap: '7px', alignItems: 'center', minW: 0 });
   const tokenTrack = css({ flex: '1 1 auto', h: '6px', overflow: 'hidden', borderRadius: 'sm', bg: 'track' });
   const tokenBar = css({ display: 'block', h: 'full', bg: 'accent' });
@@ -181,7 +171,7 @@
     flex: '0 0 auto',
     color: 'ink',
     fontFamily: 'mono',
-    fontSize: '10px',
+    fontSize: '12px',
     fontVariantNumeric: 'tabular-nums',
   });
   const phaseLegend = css({ display: 'flex', flexWrap: 'wrap', gap: '6px', alignItems: 'center' });
@@ -194,8 +184,8 @@
     bg: 'surface',
     color: 'ink',
     cursor: 'pointer',
-    fontSize: '11px',
-    fontWeight: 650,
+    fontSize: '12px',
+    fontWeight: 600,
     _hover: { borderColor: 'accent', color: 'accent' },
     _focusVisible: { outline: '2px solid token(colors.accent)', outlineOffset: '2px' },
   });
@@ -222,7 +212,7 @@
     color: 'ink',
     cursor: 'pointer',
     fontSize: '12px',
-    fontWeight: 650,
+    fontWeight: 600,
     _hover: { borderColor: 'accent', color: 'accent' },
     _focusVisible: { outline: '2px solid token(colors.accent)', outlineOffset: '2px' },
   });
@@ -230,6 +220,7 @@
 
 <script lang="ts">
   import { cx } from '@ai-usage/design-system/css';
+  import { statusPill, statusPillWarn } from '@ai-usage/design-system/svelte';
   import type { SessionDetailPhase, SessionDetailResponse } from '@ai-usage/report-core/session-detail';
   import { fmtMeasuredDuration } from '../../../foundation/presentation/format';
   import {
@@ -623,7 +614,7 @@
                             <div class={promptEntryMeta}>
                               <time class={muted} datetime={prompt.timestamp}>{fmtDateTime(prompt.timestamp)}</time>
                               {#if prompt.truncated}
-                                <span class={pill}>Truncated</span>
+                                <span class={cx(statusPill, statusPillWarn)}>Truncated</span>
                               {/if}
                             </div>
                             <span>{prompt.text}</span>
@@ -684,7 +675,7 @@
                               >{fmtDateTime(row.prompt.timestamp)}</time
                             >
                             {#if row.prompt.truncated}
-                              <span class={pill}>Truncated</span>
+                              <span class={cx(statusPill, statusPillWarn)}>Truncated</span>
                             {/if}
                           </div>
                           <span>{row.prompt.text}</span>
