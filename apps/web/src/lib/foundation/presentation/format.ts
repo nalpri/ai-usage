@@ -108,7 +108,8 @@ const SIZE_UNITS = ['KB', 'MB', 'GB', 'TB'] as const;
 /**
  * Exact bytes below one kibibyte, otherwise the largest unit up to TB, to one decimal with a
  * trailing `.0` dropped. The value is rounded before the unit is chosen, so it never reads
- * "1024 KB": a size that rounds to 1024 of a unit moves up to the next one.
+ * "1024 KB": below TB, a size that rounds to 1024 of a unit moves up to the next one. TB is the
+ * largest unit, so larger sizes stay in TB ("2560 TB").
  */
 export const fmtBytes = (bytes: number): string => {
   if (bytes < BYTES_PER_UNIT) {

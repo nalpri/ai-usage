@@ -198,6 +198,24 @@ describe('Sync rendered SSR parity', () => {
     expect(importingCursor).toContain('Collection reads it afterwards.');
   });
 
+  it('prints upload sizes in the app notation, a whole size without a trailing .0', () => {
+    const uploading = render(transferProgress, {
+      props: {
+        now: 12_000,
+        operation: 'preview',
+        progress: {
+          fileName: 'peer.json',
+          fileSize: 2 * 1024 ** 2,
+          loaded: 1536,
+          phase: 'uploading',
+          total: 2 * 1024 ** 2,
+        },
+      },
+    }).body;
+    expect(uploading).toContain('peer.json · 2 MB');
+    expect(uploading).toContain('Uploading 1.5 KB / 2 MB');
+  });
+
   it('offers the rename affordance only for the machine the engine command can label', () => {
     const rename = (label: string): Promise<string | null> => Promise.resolve(label);
     const editable = render(machineLabelEditor, { props: { editable: true, label: 'Laptop', onRename: rename } }).body;
