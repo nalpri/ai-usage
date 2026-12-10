@@ -178,9 +178,10 @@ const CODEX_COUNTER_PATHS = CODEX_USAGE_PATHS.flatMap((usagePath) =>
 // Codex names the turns it generates itself; the parser tells them apart by these shapes.
 const CODEX_GENERATED_TURN_IDS = [/^rollout-\d+$/u, /^external-import-turn-\d+$/u] as const;
 
-// From packages/local-machine/src/internal/codex-history.ts and codex-session-analysis.ts (and the
-// launch mode packages/local-collectors/src/codex-history.ts derives). Tool arguments, rate limits
-// and free text are listed as keys only, so their contents are scrubbed.
+// From packages/local-machine/src/internal/codex-history.ts (public through codex-session-reading.ts)
+// and codex-session-analysis.ts (and the launch mode packages/local-collectors/src/codex-history.ts
+// derives). Tool arguments, rate limits and free text are listed as keys only, so their contents are
+// scrubbed.
 const CODEX_RULES: ShapeRules = {
   epochMillis: new Set<string>(),
   epochSeconds: new Set(['payload.completed_at', 'payload.started_at']),

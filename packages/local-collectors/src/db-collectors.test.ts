@@ -1,16 +1,35 @@
 import { Database } from 'bun:sqlite';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { MAX_CLAUDE_RECORDS } from '@ai-usage/local-machine/claude-session-facts';
+import { LocalHistoryError, type LocalHistoryWarning } from '@ai-usage/local-machine/errors';
 import { createLocalHistoryStorage, LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
 import { OPENCODE_SCHEMA_SQL } from '@ai-usage/local-machine/opencode-schema';
 import { seedHarnessHome } from '@ai-usage/local-machine/testing/harness-home';
 import { TestMemoryStorage } from '@ai-usage/local-machine/testing/memory-storage';
+import { MAX_SKILL_OBSERVATIONS_PER_SESSION } from '@ai-usage/report-core/skill-observation';
 import { Effect } from 'effect';
+import {
+  CollectionCacheStore,
+  createMemoryCollectionCacheStore,
+  type MemoryCollectionCacheStore,
+} from './collector-cache';
 import { HARNESS_ADAPTERS, type HarnessSelection, selectedHarnessAdapters } from './collectors';
-import { collectClaudeResult } from './collectors/claude';
+import { collectClaudeResult, collectClaudeResultWith } from './collectors/claude';
+import { collectCodexResult } from './collectors/codex';
 import { collectCursorResult } from './collectors/cursor';
 import { collectCursorCsvTurnsResult, cursorCsvTurnKey, declareCursorSourceTurns } from './collectors/cursor-csv';
 import {
@@ -22,13 +41,16 @@ import {
   OPENCODE_LEGACY_SESSION_SQL,
   OPENCODE_LEGACY_TOOL_COUNT_SQL,
   OPENCODE_LEGACY_TURN_SQL,
+  OPENCODE_LEGACY_UNRECOGNIZED_ROLE_SQL,
   OPENCODE_V2_MALFORMED_ASSISTANT_SQL,
   OPENCODE_V2_MESSAGE_SQL,
   OPENCODE_V2_SESSION_SQL,
   OPENCODE_V2_TOOL_COUNT_SQL,
   OPENCODE_V2_TURN_SQL,
+  OPENCODE_V2_UNRECOGNIZED_TYPE_SQL,
   openCodeLegacySkillPartSql,
   openCodeV2SkillPartSql,
+  setOpenCodeSkillPartLimitForTesting,
 } from './collectors/opencode';
 
 const runWithStorage = <A, E>(effect: Effect.Effect<A, E, LocalHistoryStorage>, storage: TestMemoryStorage) =>
@@ -99,6 +121,8 @@ interface OpenCodeTableFixture {
   skillParts?: Array<{ data: string; id?: string; message_id: string; session_id: string; time_created?: number }>;
   tools?: Array<{ message_id: string; n: number; session_id: string }>;
   turns?: Array<{ message_id: string; session_id: string }>;
+  /** Grouped counts of message rows of a type (legacy: role) the collector does not know. */
+  unrecognizedTypes?: Array<{ n: unknown; type: unknown }>;
 }
 
 /** Which of the known OpenCode tables the fixture database declares. */
@@ -116,6 +140,7 @@ const writeOpenCodeLegacyTables = (storage: TestMemoryStorage, dbPath: string, f
   storage.writeDatabaseRows(dbPath, OPENCODE_LEGACY_TURN_SQL, fixture.turns ?? []);
   storage.writeDatabaseRows(dbPath, OPENCODE_LEGACY_MESSAGE_SQL, fixture.messages);
   storage.writeDatabaseRows(dbPath, OPENCODE_LEGACY_MALFORMED_MESSAGE_SQL, fixture.malformedAssistantRows ?? []);
+  storage.writeDatabaseRows(dbPath, OPENCODE_LEGACY_UNRECOGNIZED_ROLE_SQL, fixture.unrecognizedTypes ?? []);
   storage.writeDatabaseRows(dbPath, openCodeLegacySkillPartSql(MAX_OPENCODE_SKILL_PARTS), fixture.skillParts ?? []);
 };
 
@@ -125,6 +150,7 @@ const writeOpenCodeV2Tables = (storage: TestMemoryStorage, dbPath: string, fixtu
   storage.writeDatabaseRows(dbPath, OPENCODE_V2_TURN_SQL, fixture.turns ?? []);
   storage.writeDatabaseRows(dbPath, OPENCODE_V2_MESSAGE_SQL, fixture.messages);
   storage.writeDatabaseRows(dbPath, OPENCODE_V2_MALFORMED_ASSISTANT_SQL, fixture.malformedAssistantRows ?? []);
+  storage.writeDatabaseRows(dbPath, OPENCODE_V2_UNRECOGNIZED_TYPE_SQL, fixture.unrecognizedTypes ?? []);
   storage.writeDatabaseRows(dbPath, openCodeV2SkillPartSql(MAX_OPENCODE_SKILL_PARTS), fixture.skillParts ?? []);
 };
 
@@ -1134,6 +1160,40 @@ describe('DB-backed Harness collectors', () => {
     ]);
   });
 
+  test('counts unknown OpenCode message types under bounded names, an unreadable count as one record', () => {
+    const storage = new TestMemoryStorage();
+    writeOpenCodeLegacyDatabase(storage, OPENCODE_DB, {
+      sessions: [{ id: 'kept', title: 'Kept', directory: '/work', summary_additions: 0, summary_deletions: 0 }],
+      messages: [
+        assistantRow('kept-1', 'kept', {
+          created: 1_793_000_000_000,
+          model_id: 'gpt-5.5',
+          provider_id: 'openai',
+          token_input: 5,
+          token_output: 1,
+        }),
+      ],
+      unrecognizedTypes: [
+        { n: 2, type: 'odd role/v2' },
+        { n: 'not a count', type: 'x'.repeat(80) },
+        { n: 1, type: null },
+        { n: 1, type: 7 },
+      ],
+    });
+
+    const result = runWithStorage(collectOpenCodeResult, storage);
+
+    expect(result.rows).toHaveLength(1);
+    expect(result.warnings).toEqual([
+      {
+        harness: 'opencode',
+        operation: 'unrecognizedRecordType',
+        message: `Ignored 5 opencode history record(s) of a type or layout this reader does not recognize (types: odd-role-v2, ${'x'.repeat(64)}); nothing collected depends on them.`,
+        rejectedRecords: 5,
+      },
+    ]);
+  });
+
   test('reads session_v2 and the legacy session table once per session and once per message', () => {
     const storage = new TestMemoryStorage();
     writeOpenCodeSchema(storage, OPENCODE_DB, [...OPENCODE_LEGACY_TABLES, ...OPENCODE_V2_TABLES]);
@@ -1901,6 +1961,707 @@ describe('Cursor declares held source turns', () => {
   });
 });
 
+/** A memory storage that records every history file read and database open, so a test can tell a hit from a read. */
+class CountingStorage extends TestMemoryStorage {
+  readonly reads: string[] = [];
+
+  override openDatabase(dbPath: string) {
+    this.reads.push(dbPath);
+    return super.openDatabase(dbPath);
+  }
+
+  override readLines(
+    filePath: string,
+    visit: (line: string) => void,
+    limits?: { maxBytes?: number; maxLineBytes?: number },
+  ) {
+    this.reads.push(filePath);
+    return super.readLines(filePath, visit, limits);
+  }
+
+  /** The reads since the last call. */
+  takeReads(): string[] {
+    return this.reads.splice(0);
+  }
+}
+
+/** One pass of an adapter over `storage`, its collection cache kept in `store` (the memory adapter). */
+const passWithCache = <A, E>(
+  adapter: Effect.Effect<A, E, LocalHistoryStorage>,
+  storage: TestMemoryStorage,
+  store: MemoryCollectionCacheStore,
+) =>
+  Effect.runPromise(
+    adapter.pipe(
+      Effect.provideService(LocalHistoryStorage, storage),
+      Effect.provideService(CollectionCacheStore, store),
+    ),
+  );
+
+/** A Claude history whose read yields a row, an observation, a retirement and loss counts. */
+const writeClaudeCacheFixture = (storage: TestMemoryStorage) => {
+  const project = '.claude/projects/-work-ai-usage';
+  storage.writeText(
+    `${project}/alpha.jsonl`,
+    `${jsonl(
+      {
+        type: 'assistant',
+        timestamp: '2026-04-25T08:00:00.000Z',
+        requestId: 'alpha-1',
+        message: {
+          id: 'alpha-1',
+          model: 'claude-sonnet-4-6',
+          content: [{ type: 'tool_use', id: 'skill-1', name: 'Skill', input: { skill: 'review' } }],
+          usage: { input_tokens: 10, output_tokens: 5 },
+        },
+      },
+      {
+        type: 'assistant',
+        timestamp: '2026-04-25T08:01:00.000Z',
+        requestId: 'invalid',
+        message: { id: 'invalid', usage: { input_tokens: 'not a count' } },
+      },
+    )}{"torn line\n`,
+  );
+  storage.setMtime(`${project}/alpha.jsonl`, 1000);
+  storage.writeText(
+    `${project}/housekeeping.jsonl`,
+    jsonl(
+      { type: 'mode', mode: 'normal', sessionId: 'housekeeping' },
+      { type: 'permission-mode', permissionMode: 'default', sessionId: 'housekeeping' },
+      {
+        type: 'system',
+        subtype: 'local_command',
+        timestamp: '2026-04-25T08:00:00.000Z',
+        uuid: 'system-housekeeping',
+        parentUuid: null,
+        isSidechain: false,
+        content: '<command-name>/resume</command-name>',
+      },
+      { type: 'last-prompt', leafUuid: 'system-housekeeping', sessionId: 'housekeeping' },
+    ),
+  );
+  storage.setMtime(`${project}/housekeeping.jsonl`, 1000);
+  return { alpha: `${storage.home}/${project}/alpha.jsonl`, project };
+};
+
+/** A legacy OpenCode database whose read yields a row, a retirement, a rejected record and a rejected skill part. */
+const writeOpenCodeCacheFixture = (storage: TestMemoryStorage, inputTokens = 10) =>
+  writeOpenCodeLegacyDatabase(storage, OPENCODE_DB, {
+    sessions: [
+      { id: 'open-session', title: 'Open session', directory: '/work', summary_additions: 0, summary_deletions: 0 },
+      { id: 'claude-only', title: 'Claude only', directory: '/work', summary_additions: 0, summary_deletions: 0 },
+    ],
+    messages: [
+      assistantRow('invalid-message', 'open-session', { token_input: 'not a count' }),
+      assistantRow('valid-message', 'open-session', {
+        created: 1_793_000_000_000,
+        model_id: 'gpt-5.5',
+        provider_id: 'openai',
+        token_input: inputTokens,
+        token_output: 5,
+      }),
+      assistantRow('claude-message', 'claude-only', {
+        created: 1_793_000_000_000,
+        model_id: 'opus',
+        provider_id: 'claude-agent',
+        token_input: 5,
+        token_output: 1,
+      }),
+    ],
+    skillParts: [{ data: 'not json', message_id: 'valid-message', session_id: 'open-session' }],
+  });
+
+/** A Cursor state database and more workspaces than attribution reads, so a read warns. */
+const writeCursorCacheFixture = (storage: TestMemoryStorage, inputTokens = 10) => {
+  storage.writeDatabaseRows(CURSOR_DB, CURSOR_COMPOSER_SQL, [
+    { key: 'composerData:composer-1', value: JSON.stringify({ name: 'Fix UI', createdAt: 1 }) },
+  ]);
+  storage.writeDatabaseRows(CURSOR_DB, CURSOR_TOKEN_SQL, [
+    {
+      key: 'bubbleId:composer-1:assistant-1',
+      value: JSON.stringify({ tokenCount: { inputTokens, outputTokens: 5 } }),
+    },
+  ]);
+  storage.writeDatabaseRows(CURSOR_DB, CURSOR_USER_SQL, []);
+  for (let index = 0; index < 513; index += 1) {
+    storage.writeText(`${CURSOR_WORKSPACES}/hash-${String(index).padStart(3, '0')}/marker`, '');
+  }
+};
+
+describe('one collection cache entry contract: a warm pass returns what the cold pass returned (plan 146 packet F)', () => {
+  test('Claude: a warm pass returns the cold pass whole and reads no transcript; a changed transcript is read again', async () => {
+    const storage = new CountingStorage();
+    const store = createMemoryCollectionCacheStore();
+    const { alpha, project } = writeClaudeCacheFixture(storage);
+
+    const cold = await passWithCache(collectClaudeResult, storage, store);
+    expect(cold.rows).toHaveLength(1);
+    expect(cold.observations).toHaveLength(1);
+    expect(cold.retiredSourceSessionIds).toEqual(['housekeeping']);
+    expect(cold.warnings.map((warning) => warning.operation)).toEqual(
+      expect.arrayContaining(['metricValidation', 'skillObservationValidation']),
+    );
+    expect(storage.takeReads()).toHaveLength(2);
+
+    const warm = await passWithCache(collectClaudeResult, storage, store);
+    expect(warm).toEqual(cold);
+    expect(storage.takeReads()).toEqual([]);
+
+    storage.writeText(
+      `${project}/alpha.jsonl`,
+      jsonl({
+        type: 'assistant',
+        timestamp: '2026-04-25T08:00:00.000Z',
+        requestId: 'alpha-1',
+        message: { id: 'alpha-1', model: 'claude-sonnet-4-6', usage: { input_tokens: 40, output_tokens: 5 } },
+      }),
+    );
+    storage.setMtime(`${project}/alpha.jsonl`, 2000);
+    const changed = await passWithCache(collectClaudeResult, storage, store);
+    expect(storage.takeReads()).toEqual([alpha]);
+    expect(changed.rows[0]?.tokIn).toBe(40);
+    expect(changed).toEqual(await passWithCache(collectClaudeResult, storage, createMemoryCollectionCacheStore()));
+  });
+
+  test('OpenCode: a warm pass returns the cold pass whole and opens no database; a changed database is read again', async () => {
+    const storage = new CountingStorage();
+    const store = createMemoryCollectionCacheStore();
+    writeOpenCodeCacheFixture(storage);
+
+    const cold = await passWithCache(collectOpenCodeResult, storage, store);
+    expect(cold.rows).toHaveLength(1);
+    expect(cold.retiredSourceSessionIds).toEqual(['claude-only']);
+    expect(cold.warnings.map((warning) => warning.operation)).toEqual([
+      'metricValidation',
+      'skillObservationValidation',
+    ]);
+    expect(storage.takeReads()).toEqual([`${storage.home}/${OPENCODE_DB}`]);
+
+    const warm = await passWithCache(collectOpenCodeResult, storage, store);
+    expect(warm).toEqual(cold);
+    expect(storage.takeReads()).toEqual([]);
+
+    writeOpenCodeCacheFixture(storage, 70);
+    storage.setMtime(OPENCODE_DB, 2000);
+    const changed = await passWithCache(collectOpenCodeResult, storage, store);
+    expect(storage.takeReads()).toEqual([`${storage.home}/${OPENCODE_DB}`]);
+    expect(changed.rows[0]?.tokIn).toBe(70);
+  });
+
+  test("OpenCode: the database's -wal file is part of its fingerprint, its -shm file is not", async () => {
+    const storage = new CountingStorage();
+    const store = createMemoryCollectionCacheStore();
+    writeOpenCodeCacheFixture(storage);
+    storage.writeText(`${OPENCODE_DB}-wal`, 'wal-one');
+    await passWithCache(collectOpenCodeResult, storage, store);
+    storage.takeReads();
+
+    storage.writeText(`${OPENCODE_DB}-shm`, 'coordination');
+    await passWithCache(collectOpenCodeResult, storage, store);
+    expect(storage.takeReads()).toEqual([]);
+
+    storage.writeText(`${OPENCODE_DB}-wal`, 'wal-one-changed');
+    await passWithCache(collectOpenCodeResult, storage, store);
+    expect(storage.takeReads()).toEqual([`${storage.home}/${OPENCODE_DB}`]);
+  });
+
+  test('Cursor: a warm pass returns the cold pass whole, warnings included, and opens no state database', async () => {
+    const storage = new CountingStorage();
+    const store = createMemoryCollectionCacheStore();
+    writeCursorCacheFixture(storage);
+
+    const cold = await passWithCache(collectCursorResult(), storage, store);
+    expect(cold.rows).toHaveLength(1);
+    expect(cold.warnings).toEqual([expect.objectContaining({ operation: 'cursor.workspaceStorage' })]);
+    expect(storage.takeReads()).toEqual([`${storage.home}/${CURSOR_DB}`]);
+
+    const warm = await passWithCache(collectCursorResult(), storage, store);
+    // A Cursor hit returned no warning before plan 146 packet F; it now returns the read's.
+    expect(warm).toEqual(cold);
+    expect(storage.takeReads()).toEqual([]);
+
+    writeCursorCacheFixture(storage, 70);
+    storage.setMtime(CURSOR_DB, 2000);
+    const changed = await passWithCache(collectCursorResult(), storage, store);
+    expect(storage.takeReads()).toEqual([`${storage.home}/${CURSOR_DB}`]);
+    expect(changed.rows[0]?.tokIn).toBe(70);
+  });
+
+  test('OpenCode: a warm pass writes nothing; an entry that does not revive is read again and replaced', async () => {
+    const storage = new CountingStorage();
+    const memory = createMemoryCollectionCacheStore();
+    let saves = 0;
+    const store: MemoryCollectionCacheStore = {
+      ...memory,
+      save: (home, fileName, document) => {
+        saves += 1;
+        memory.save(home, fileName, document);
+      },
+    };
+    writeOpenCodeCacheFixture(storage);
+    const cold = await passWithCache(collectOpenCodeResult, storage, store);
+    expect(await passWithCache(collectOpenCodeResult, storage, store)).toEqual(cold);
+    expect(saves).toBe(1);
+    storage.takeReads();
+    const stored = structuredClone(memory.document(storage.home, 'opencode-db-cache.json'));
+    const plant = (edit: (reading: Record<string, unknown>) => void) => {
+      const document = structuredClone(stored) as { entries: Record<string, { reading: Record<string, unknown> }> };
+      const entry = document.entries[`${storage.home}/${OPENCODE_DB}`];
+      if (!entry) {
+        throw new Error('Expected the database entry');
+      }
+      edit(entry.reading);
+      memory.put(storage.home, 'opencode-db-cache.json', document);
+    };
+
+    for (const edit of [
+      (reading: Record<string, unknown>) => {
+        reading.retiredSourceSessionIds = 'claude-only';
+      },
+      (reading: Record<string, unknown>) => {
+        reading.retiredSourceSessionIds = [1];
+      },
+      (reading: Record<string, unknown>) => {
+        reading.retiredSourceSessionIds = undefined;
+      },
+      (reading: Record<string, unknown>) => {
+        (reading.rows as Record<string, unknown>[])[0] = { ...(reading.rows as object[])[0], tokIn: -1 };
+      },
+      (reading: Record<string, unknown>) => {
+        reading.warnings = [{ message: 'unexpected', operation: 'fixture', extra: true }];
+      },
+    ]) {
+      plant(edit);
+      expect(await passWithCache(collectOpenCodeResult, storage, store)).toEqual(cold);
+      expect(storage.takeReads()).toEqual([`${storage.home}/${OPENCODE_DB}`]);
+      expect(memory.document(storage.home, 'opencode-db-cache.json')).toEqual(stored);
+    }
+  });
+
+  test.each([
+    { collect: collectOpenCodeResult, fileName: 'opencode-db-cache.json', input: OPENCODE_DB, version: 20 },
+    { collect: collectCursorResult(), fileName: 'cursor-db-cache.json', input: CURSOR_DB, version: 11 },
+  ])(
+    'ignores a $fileName written at the version before $version and replaces it',
+    async ({ collect, fileName, input, version }) => {
+      const storage = new CountingStorage();
+      const store = createMemoryCollectionCacheStore();
+      writeOpenCodeCacheFixture(storage);
+      writeCursorCacheFixture(storage);
+      const cold = await passWithCache(collect, storage, store);
+      const current = store.document(storage.home, fileName) as { version: number };
+      expect(current.version).toBe(version);
+      store.put(storage.home, fileName, { ...current, version: version - 1 });
+      storage.takeReads();
+
+      expect(await passWithCache(collect, storage, store)).toEqual(cold);
+      expect(storage.takeReads()).toEqual([`${storage.home}/${input}`]);
+      expect(store.document(storage.home, fileName)).toEqual(current);
+    },
+  );
+
+  test('Cursor: a reading made while a workspace read failed is served once and never stored', async () => {
+    const storage = new CountingStorage();
+    const store = createMemoryCollectionCacheStore();
+    writeCursorCacheFixture(storage);
+    storage.writeText(`${CURSOR_WORKSPACES}/hash-000/workspace.json`, JSON.stringify({ folder: 'file:///work/beta' }));
+    storage.writeText(`${CURSOR_WORKSPACES}/hash-000/state.vscdb`, '');
+
+    const failed = await passWithCache(collectCursorResult(), storage, store);
+    expect(failed.warnings.map((warning) => warning.message)).toEqual(
+      expect.arrayContaining([expect.stringContaining('Failed to read a Cursor workspace database')]),
+    );
+    const again = await passWithCache(collectCursorResult(), storage, store);
+    expect(again).toEqual(failed);
+    // The state database was read on both passes: the first reading was not stored.
+    expect(storage.takeReads().filter((read) => read.endsWith(CURSOR_DB))).toHaveLength(2);
+  });
+});
+
+describe('a collection cache that cannot be read or saved', () => {
+  const homes: string[] = [];
+  afterEach(() => {
+    for (const home of homes.splice(0)) {
+      rmSync(home, { force: true, recursive: true });
+    }
+  });
+  /** History in memory, the collection cache on disk under a real temporary home (the default file store). */
+  const storageAtDiskHome = (): CountingStorage => {
+    const home = mkdtempSync(path.join(tmpdir(), 'collection-cache-warning-'));
+    homes.push(home);
+    return new CountingStorage(home);
+  };
+  const runWithFileCache = <A, E>(collect: Effect.Effect<A, E, LocalHistoryStorage>, storage: TestMemoryStorage) =>
+    Effect.runPromise(collect.pipe(Effect.provideService(LocalHistoryStorage, storage)));
+  const cacheWarnings = (warnings: readonly LocalHistoryWarning[]) =>
+    warnings.filter((warning) => warning.operation.startsWith('collectionCache.'));
+  const cacheDirectory = (storage: TestMemoryStorage) => path.join(storage.home, '.config', 'ai-usage');
+
+  const harnesses: readonly {
+    readonly collect: Effect.Effect<
+      { readonly rows: readonly unknown[]; readonly warnings: readonly LocalHistoryWarning[] },
+      unknown,
+      LocalHistoryStorage
+    >;
+    readonly fileName: string;
+    readonly harness: string;
+    readonly write: (storage: TestMemoryStorage) => void;
+  }[] = [
+    {
+      collect: collectClaudeResult,
+      fileName: 'claude-cache.json',
+      harness: 'claude',
+      // Two transcripts: one cache warning per pass, never one per file.
+      write: (storage: TestMemoryStorage) => {
+        writeClaudeCacheFixture(storage);
+      },
+    },
+    {
+      collect: collectOpenCodeResult,
+      fileName: 'opencode-db-cache.json',
+      harness: 'opencode',
+      // A live and a stable database share one cache: one cache warning per pass.
+      write: (storage: TestMemoryStorage) => {
+        writeOpenCodeCacheFixture(storage);
+        writeOpenCodeLegacyDatabase(storage, OPENCODE_STABLE_DB, {
+          sessions: [
+            { id: 'stable-session', title: 'Stable', directory: '/work', summary_additions: 0, summary_deletions: 0 },
+          ],
+          messages: [
+            assistantRow('stable-message', 'stable-session', {
+              created: 1_793_000_000_000,
+              model_id: 'gpt-5.5',
+              provider_id: 'openai',
+              token_input: 3,
+              token_output: 1,
+            }),
+          ],
+        });
+      },
+    },
+    {
+      collect: collectCursorResult(),
+      fileName: 'cursor-db-cache.json',
+      harness: 'cursor',
+      write: (storage: TestMemoryStorage) => {
+        writeCursorCacheFixture(storage);
+      },
+    },
+  ];
+
+  test.each(harnesses)(
+    '$harness: a refused cache file warns once, the pass keeps its rows, and the next healthy passes are silent',
+    async ({ collect, fileName, harness, write }) => {
+      const storage = storageAtDiskHome();
+      write(storage);
+      const healthy = await passWithCache(collect, storage, createMemoryCollectionCacheStore());
+      const cachePath = path.join(cacheDirectory(storage), fileName);
+      mkdirSync(cacheDirectory(storage), { recursive: true });
+      symlinkSync(path.join(storage.home, 'elsewhere.json'), cachePath);
+      storage.takeReads();
+
+      const refused = await runWithFileCache(collect, storage);
+      expect(refused.rows).toEqual(healthy.rows);
+      expect(cacheWarnings(refused.warnings)).toEqual([
+        expect.objectContaining({ harness, operation: 'collectionCache.unreadable' }),
+      ]);
+      expect(existsSync(path.join(storage.home, 'elsewhere.json'))).toBe(false);
+
+      // Recovery: the link removed, the next pass writes the file and says nothing about the cache.
+      rmSync(cachePath);
+      const recovered = await runWithFileCache(collect, storage);
+      expect(cacheWarnings(recovered.warnings)).toEqual([]);
+      expect(lstatSync(cachePath).isFile()).toBe(true);
+      expect(recovered.rows).toEqual(healthy.rows);
+      storage.takeReads();
+
+      // The pass after it is a hit, and silent. (This does not prove where the warning is placed: a pass that
+      // warns never writes an entry here; the warning comes from `persist`, after the reading was kept.)
+      const warm = await runWithFileCache(collect, storage);
+      expect(storage.takeReads()).toEqual([]);
+      expect(warm).toEqual(recovered);
+    },
+  );
+
+  test.each(harnesses)(
+    '$harness: a cache folder that cannot be written warns once and the pass keeps its rows',
+    async ({ collect, harness, write }) => {
+      const storage = storageAtDiskHome();
+      write(storage);
+      const healthy = await passWithCache(collect, storage, createMemoryCollectionCacheStore());
+      const target = path.join(storage.home, 'real-directory');
+      mkdirSync(target);
+      mkdirSync(path.join(storage.home, '.config'));
+      symlinkSync(target, cacheDirectory(storage));
+
+      const unwritable = await runWithFileCache(collect, storage);
+      expect(unwritable.rows).toEqual(healthy.rows);
+      expect(cacheWarnings(unwritable.warnings)).toEqual([
+        expect.objectContaining({ harness, operation: 'collectionCache.unwritable' }),
+      ]);
+      expect(readdirSync(target)).toEqual([]);
+    },
+  );
+
+  test('Claude lists the cache warning after every warning that reports lost usage, skill evidence or lineage, before unrecognized records', async () => {
+    const storage = storageAtDiskHome();
+    // alpha: a rejected usage record and a rejected skill observation (`metricValidation`, `skillObservationValidation`).
+    const { project } = writeClaudeCacheFixture(storage);
+    const transcript = (name: string, content: string, mtime = 1000) => {
+      storage.writeText(`${project}/${name}.jsonl`, content);
+      storage.setMtime(`${project}/${name}.jsonl`, mtime);
+      return `${storage.home}/${project}/${name}.jsonl`;
+    };
+    const usage = (id: string) => ({
+      type: 'assistant',
+      timestamp: '2026-04-25T08:00:00.000Z',
+      requestId: id,
+      message: { id, model: 'claude-sonnet-4-6', usage: { input_tokens: 10, output_tokens: 5 } },
+    });
+    // The oldest file, left out by a budget one file short (`historyFileBudget`).
+    transcript('omitted', jsonl(usage('omitted')), 1);
+    // A file whose read fails (`unreadableHistoryFile`).
+    const unreadable = transcript('unreadable', jsonl(usage('unreadable')));
+    // A file past the record budget (`historyRecordBudget`).
+    const filler = `${JSON.stringify({ type: 'system', timestamp: '2026-04-25T08:00:01.000Z' })}\n`;
+    transcript('long', `${jsonl(usage('long'))}${filler.repeat(MAX_CLAUDE_RECORDS)}`);
+    // A line over a 1 KiB line bound this storage gives the file (`oversizedHistoryLine`).
+    const oversized = transcript('oversized', jsonl(usage('oversized'), { type: 'system', padding: 'x'.repeat(2048) }));
+    // More skill calls than one session keeps (`skillObservationTruncated`).
+    transcript(
+      'skills',
+      jsonl({
+        ...usage('skills'),
+        message: {
+          ...usage('skills').message,
+          content: Array.from({ length: MAX_SKILL_OBSERVATIONS_PER_SESSION + 1 }, (_, index) => ({
+            type: 'tool_use',
+            id: `skill-many-${index}`,
+            name: 'Skill',
+            input: { skill: 'review' },
+          })),
+        },
+      }),
+    );
+    // A launch whose result was not recorded (`claude.lineage-partial`).
+    transcript(
+      'launcher',
+      jsonl({
+        ...usage('launcher'),
+        message: {
+          ...usage('launcher').message,
+          content: [{ type: 'tool_use', id: 'launch-lost', name: 'Agent', input: { description: 'Review fixture' } }],
+        },
+      }),
+    );
+    // Records of a type the reader does not know (`unrecognizedRecordType`).
+    const unknown = { type: 'future-kind', sessionId: 'future' };
+    transcript('future', jsonl(unknown, unknown));
+    const readLines = storage.readLines.bind(storage);
+    storage.readLines = (filePath, visit, limits) => {
+      if (filePath === unreadable) {
+        return Effect.fail(
+          new LocalHistoryError({ operation: 'readLines', path: filePath, cause: new Error('fixture') }),
+        );
+      }
+      return readLines(filePath, visit, filePath === oversized ? { ...limits, maxLineBytes: 1024 } : limits);
+    };
+    mkdirSync(path.join(storage.home, 'real-directory'));
+    mkdirSync(path.join(storage.home, '.config'));
+    symlinkSync(path.join(storage.home, 'real-directory'), cacheDirectory(storage));
+
+    const pass = await runWithFileCache(collectClaudeResultWith({ maxFiles: 8 }), storage);
+    const operations = pass.warnings.map((warning) => warning.operation);
+    // `claude.settings` (this home has no settings file) is the collector's last warning, a retention notice the
+    // engine's per-source cap moves ahead of the others (`source-warnings.ts`); it is removed here, not hidden.
+    expect(operations.at(-1)).toBe('claude.settings');
+    expect(operations.filter((operation) => operation !== 'claude.settings')).toEqual([
+      'unreadableHistoryFile',
+      'historyFileBudget',
+      'historyRecordBudget',
+      'metricValidation',
+      'skillObservationValidation',
+      'oversizedHistoryLine',
+      'skillObservationTruncated',
+      'claude.lineage-partial',
+      'collectionCache.unwritable',
+      'unrecognizedRecordType',
+    ]);
+  });
+
+  test('OpenCode lists the cache warning after its metric and skill evidence warnings, before unrecognized records', async () => {
+    const storage = storageAtDiskHome();
+    writeOpenCodeLegacyDatabase(storage, OPENCODE_DB, {
+      sessions: [
+        { id: 'open-session', title: 'Open session', directory: '/work', summary_additions: 0, summary_deletions: 0 },
+      ],
+      messages: [
+        assistantRow('invalid-message', 'open-session', { token_input: 'not a count' }),
+        assistantRow('valid-message', 'open-session', {
+          created: 1_793_000_000_000,
+          model_id: 'gpt-5.5',
+          provider_id: 'openai',
+          token_input: 10,
+          token_output: 5,
+        }),
+      ],
+      unrecognizedTypes: [{ n: 2, type: 'future-kind' }],
+    });
+    // A skill-part budget of one with two parts in the window: the first is rejected
+    // (`skillObservationValidation`) and the second shows the read hit its bound (`skillObservationTruncated`).
+    const parts = ['first', 'second'].map((id) => ({
+      data: 'not json',
+      id,
+      message_id: 'valid-message',
+      session_id: 'open-session',
+    }));
+    storage.writeDatabaseRows(OPENCODE_DB, openCodeLegacySkillPartSql(1), parts);
+    mkdirSync(path.join(storage.home, 'real-directory'));
+    mkdirSync(path.join(storage.home, '.config'));
+    symlinkSync(path.join(storage.home, 'real-directory'), cacheDirectory(storage));
+
+    setOpenCodeSkillPartLimitForTesting(1);
+    try {
+      const pass = await runWithFileCache(collectOpenCodeResult, storage);
+      expect(pass.rows).toHaveLength(1);
+      expect(pass.warnings.map((warning) => warning.operation)).toEqual([
+        'metricValidation',
+        'skillObservationValidation',
+        'skillObservationTruncated',
+        'collectionCache.unwritable',
+        'unrecognizedRecordType',
+      ]);
+    } finally {
+      setOpenCodeSkillPartLimitForTesting(null);
+    }
+  });
+
+  test('Cursor lists the cache warning after its export and metric warnings, so the cap drops it first', async () => {
+    const storage = storageAtDiskHome();
+    writeCursorCacheFixture(storage, -3);
+    mkdirSync(path.join(storage.home, 'real-directory'));
+    mkdirSync(path.join(storage.home, '.config'));
+    symlinkSync(path.join(storage.home, 'real-directory'), cacheDirectory(storage));
+
+    const pass = await runWithFileCache(
+      collectCursorResult({ usageExportPaths: [`${storage.home}/gone.csv`] }),
+      storage,
+    );
+    expect(pass.warnings.map((warning) => warning.operation)).toEqual([
+      'cursor.workspaceStorage',
+      'cursorCsv.input',
+      'metricValidation',
+      'collectionCache.unwritable',
+    ]);
+  });
+
+  // A home that never used the harness has no history to read again, so a refused cache costs nothing there
+  // and is not worth a degraded source. Cursor (no database path, no persistence) and Codex (its history
+  // guards) were already silent in that state. Codex is also silent with an empty sessions directory: it
+  // warns about its cache only when a rollout was listed.
+  const withoutInput = [
+    { collect: collectClaudeResult, directories: [], expected: ['claude.settings'], harness: 'claude' },
+    { collect: collectOpenCodeResult, directories: [], expected: [], harness: 'opencode' },
+    { collect: collectCodexResult, directories: [], expected: [], harness: 'codex' },
+    {
+      collect: collectCodexResult,
+      directories: ['.codex/sessions'],
+      expected: [],
+      harness: 'codex (empty sessions directory)',
+    },
+  ] as const;
+
+  test.each(withoutInput)(
+    '$harness: a refused cache on a home with no history of the harness says nothing about the cache',
+    async ({ collect, directories, expected }) => {
+      // The reviewer's probe: the home's only content is `.config/ai-usage` as a regular file.
+      const home = mkdtempSync(path.join(tmpdir(), 'collection-cache-no-input-'));
+      homes.push(home);
+      mkdirSync(path.join(home, '.config'));
+      writeFileSync(path.join(home, '.config', 'ai-usage'), '');
+      for (const directory of directories) {
+        mkdirSync(path.join(home, directory), { recursive: true });
+      }
+
+      const pass = await Effect.runPromise(
+        collect.pipe(Effect.provideService(LocalHistoryStorage, createLocalHistoryStorage(home))),
+      );
+
+      expect(pass.rows).toEqual([]);
+      expect(pass.warnings.map((warning) => warning.operation)).toEqual([...expected]);
+    },
+  );
+
+  const withOneInput = [
+    {
+      collect: collectClaudeResult,
+      harness: 'claude',
+      write: (storage: TestMemoryStorage) =>
+        storage.writeText(
+          '.claude/projects/-work-ai-usage/only.jsonl',
+          jsonl({
+            type: 'assistant',
+            timestamp: '2026-04-25T08:00:00.000Z',
+            requestId: 'only-1',
+            message: { id: 'only-1', model: 'claude-sonnet-4-6', usage: { input_tokens: 10, output_tokens: 5 } },
+          }),
+        ),
+    },
+    { collect: collectOpenCodeResult, harness: 'opencode', write: writeOpenCodeCacheFixture },
+  ] as const;
+
+  test.each(withOneInput)(
+    '$harness: the same refused cache still warns once when one input is there to read',
+    async ({ collect, harness, write }) => {
+      const storage = storageAtDiskHome();
+      write(storage);
+      mkdirSync(path.join(storage.home, '.config'));
+      writeFileSync(cacheDirectory(storage), '');
+
+      const pass = await runWithFileCache(collect, storage);
+
+      expect(pass.rows).not.toEqual([]);
+      expect(cacheWarnings(pass.warnings)).toEqual([
+        expect.objectContaining({ harness, operation: 'collectionCache.unreadable' }),
+      ]);
+    },
+  );
+});
+
+describe('an OpenCode database that is not there', () => {
+  const homes: string[] = [];
+  afterEach(() => {
+    for (const home of homes.splice(0)) {
+      rmSync(home, { force: true, recursive: true });
+    }
+  });
+
+  // The OpenCode directory exists, and `.config/ai-usage` is a regular file, so the cache can be neither read nor
+  // saved: with no database to read again, the pass says nothing (the no-history probe has no OpenCode directory).
+  test.each([
+    ['a missing database', (_home: string): void => undefined],
+    [
+      'a dangling symbolic link',
+      (home: string): void => symlinkSync(path.join(home, 'gone.db'), path.join(home, OPENCODE_DB)),
+    ],
+  ] as const)('%s stays silent, even with a refused cache', async (_, place) => {
+    const home = mkdtempSync(path.join(tmpdir(), 'opencode-absent-'));
+    homes.push(home);
+    mkdirSync(path.dirname(path.join(home, OPENCODE_DB)), { recursive: true });
+    place(home);
+    mkdirSync(path.join(home, '.config'));
+    writeFileSync(path.join(home, '.config', 'ai-usage'), '');
+
+    const pass = await Effect.runPromise(
+      collectOpenCodeResult.pipe(Effect.provideService(LocalHistoryStorage, createLocalHistoryStorage(home))),
+    );
+
+    expect(pass.rows).toEqual([]);
+    expect(pass.warnings).toEqual([]);
+  });
+});
+
 describe('a newly priced model reaches the rows a database cache already holds', () => {
   const PRICED_MODEL = 'gpt-6.2-sol';
   const homes: string[] = [];
@@ -1919,19 +2680,21 @@ describe('a newly priced model reaches the rows a database cache already holds',
     modelSegments?: { costApprox: number; costKnown: boolean; model: string }[];
   }
   /**
-   * Rewrites the cache the collector just wrote as the last version before GPT-6.2 Sol had a price
-   * wrote it: under that version number, with the model's rows and segments unpriced. Pinned on
-   * purpose: a pass that served this entry would keep the model unpriced until the database changes.
-   * Returns the number of rows it unpriced.
+   * Rewrites the cache the collector just wrote as a version one behind it would hold it, whatever the
+   * current version is: under the written version minus one, with the model's rows and segments unpriced,
+   * as an entry written before GPT-6.2 Sol had a price holds them. A pass that served this entry would keep
+   * the model unpriced until the database changes. Returns the number of rows it unpriced. The entry keeps
+   * the current layout (`{ fingerprint, reading }`, plan 146 packet F), so only its version stands between
+   * the pass and the unpriced rows.
    */
-  const rewriteAsUnpricedEntryOf = (cachePath: string, unpricedVersion: number): number => {
+  const rewriteAsUnpricedEntryOf = (cachePath: string): number => {
     const cache = JSON.parse(readFileSync(cachePath, 'utf8')) as {
-      entries: Record<string, { rows: CachedRow[] }>;
+      entries: Record<string, { reading: { rows: CachedRow[] } }>;
       version: number;
     };
     let unpriced = 0;
     for (const entry of Object.values(cache.entries)) {
-      for (const row of entry.rows) {
+      for (const row of entry.reading.rows) {
         if (!row.model.endsWith(PRICED_MODEL)) {
           continue;
         }
@@ -1944,7 +2707,7 @@ describe('a newly priced model reaches the rows a database cache already holds',
         unpriced++;
       }
     }
-    cache.version = unpricedVersion;
+    cache.version -= 1;
     writeFileSync(cachePath, JSON.stringify(cache));
     return unpriced;
   };
@@ -1993,8 +2756,8 @@ describe('a newly priced model reaches the rows a database cache already holds',
       database.close();
     }
     await runAtHome(home, collectOpenCodeResult);
-    // OpenCode cache version 18 held rows priced before GPT-6.2 Sol had a rate.
-    expect(rewriteAsUnpricedEntryOf(path.join(home, '.config', 'ai-usage', 'opencode-db-cache.json'), 18)).toBe(1);
+    // An OpenCode cache entry one version behind, holding the row priced before GPT-6.2 Sol had a rate.
+    expect(rewriteAsUnpricedEntryOf(path.join(home, '.config', 'ai-usage', 'opencode-db-cache.json'))).toBe(1);
 
     const warm = await runAtHome(home, collectOpenCodeResult);
 
@@ -2033,8 +2796,8 @@ describe('a newly priced model reaches the rows a database cache already holds',
       database.close();
     }
     await runAtHome(home, collectCursorResult());
-    // Cursor cache version 9 held rows priced before GPT-6.2 Sol had a rate.
-    expect(rewriteAsUnpricedEntryOf(path.join(home, '.config', 'ai-usage', 'cursor-db-cache.json'), 9)).toBe(1);
+    // A Cursor cache entry one version behind, holding the row priced before GPT-6.2 Sol had a rate.
+    expect(rewriteAsUnpricedEntryOf(path.join(home, '.config', 'ai-usage', 'cursor-db-cache.json'))).toBe(1);
 
     const warm = await runAtHome(home, collectCursorResult());
 

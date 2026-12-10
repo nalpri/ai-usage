@@ -117,12 +117,13 @@ not name, such as `Intl`, which `systemReportTimeZone` reads on purpose,
 - `./claude-session-analysis`: bounded exact-session Claude reader.
 - `./claude-session-facts`: pure Claude semantic facts.
 - `./codex-session-analysis`: bounded exact-session Codex reader.
+- `./codex-session-reading`: the Codex session reading shared by collection
+  and the exact reader: one rollout read, the copy rule, the state-database
+  metadata and the usage ownership decision.
 - `./codex-skill-observation`: pure Codex catalogue and `SKILL.md` read
   observation extractors.
 - `./errors`: local-history error/warning contracts.
 - `./history-budgets`: shared local-history budgets.
-- `./internal/codex-history`: shared Codex parser/projection core for the
-  collector and exact reader; application code must not use this subpath.
 - `./local-git`: bounded local Git metadata helpers.
 - `./local-history`: injected hardened local-history storage.
 - `./machine-config`: shared machine/config read and serialized transaction

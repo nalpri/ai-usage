@@ -1,21 +1,21 @@
-import { describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect, test } from 'bun:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
+import { createLocalHistoryStorage } from '@ai-usage/local-machine/local-history';
+import { TestMemoryStorage } from '@ai-usage/local-machine/testing/memory-storage';
 import { MAX_USAGE_MODEL_SEGMENTS } from '@ai-usage/report-core/usage-row';
+import { Effect } from 'effect';
 import {
-  cachedDbCollection,
-  cachedDbRows,
-  dbStat,
-  readDbRowCache,
+  collectionCacheWarning,
+  databaseFingerprint,
+  fileCollectionCacheStore,
+  MAX_UNRECOGNIZED_DATABASE_TYPES,
+  openCollectionCache,
   reviveCollectorRowsResult,
-  storeDbRows,
-  writeDbRowCache,
+  reviveCountedDatabaseReading,
 } from './collector-cache';
 import type { CollectorRow } from './rtk-enrichment';
-
-const storageAt = (home: string) => ({ home }) as unknown as LocalHistoryStorage;
 
 const row = (date: string): CollectorRow => ({
   calls: 1,
@@ -119,149 +119,14 @@ describe('shared collector row cache', () => {
     ).toMatchObject({ rejectedMetricRecords: 3, rows: [], valid: true });
   });
 
-  test('round-trips rows by db path, reviving dates and serving fresh hits', () => {
-    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'collector-cache-'));
-    const dbPath = path.join(home, 'history.db');
-    fs.writeFileSync(dbPath, 'db-bytes');
-    const storage = storageAt(home);
-
-    const cache = readDbRowCache(storage, 'opencode-db-cache.json', 1);
-    expect(cache).toEqual({ dirty: false, entries: {}, version: 1 });
-
-    const stat = dbStat(dbPath);
-    expect(cachedDbRows(cache, dbPath, stat)).toBeNull(); // empty cache, no hit yet
-
-    storeDbRows(cache, dbPath, stat, [row('2026-06-01T00:00:00.000Z')], 2, undefined, ['retired-session']);
-    expect(cache?.dirty).toBe(true);
-    expect(writeDbRowCache(storage, 'opencode-db-cache.json', 1, cache)).toBe(true);
-    expect(cache?.dirty).toBe(false);
-
-    const reloaded = readDbRowCache(storage, 'opencode-db-cache.json', 1);
-    const revived = reloaded?.entries[dbPath]?.rows[0];
-    expect(revived?.date).toBeInstanceOf(Date);
-    expect(cachedDbRows(reloaded, dbPath, dbStat(dbPath))?.[0]?.name).toBe('fixture');
-    const collection = cachedDbCollection(reloaded, dbPath, dbStat(dbPath));
-    expect(collection?.rejectedMetricRecords).toBe(2);
-    // The retirements declared with the rows are served with them (ADR 0089).
-    expect(collection?.retiredSourceSessionIds).toEqual(['retired-session']);
-    if (process.platform !== 'win32') {
-      const cachePath = path.join(home, '.config', 'ai-usage', 'opencode-db-cache.json');
-      expect(fs.lstatSync(cachePath).mode % 0o1000).toBe(0o600);
-      expect(fs.lstatSync(path.dirname(cachePath)).mode % 0o1000).toBe(0o700);
-    }
-  });
-
-  test('replaces a multiply-linked disposable cache without changing its alias', () => {
-    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'collector-cache-'));
-    const storage = storageAt(home);
-    const cachePath = path.join(home, '.config', 'ai-usage', 'cursor-db-cache.json');
-    fs.mkdirSync(path.dirname(cachePath), { recursive: true });
-    fs.writeFileSync(cachePath, '{"version":1,"entries":{}}\n', { mode: 0o644 });
-    const aliasPath = path.join(home, 'cache-alias.json');
-    fs.linkSync(cachePath, aliasPath);
-
-    const cache = readDbRowCache(storage, 'cursor-db-cache.json', 1);
-    expect(cache?.entries).toEqual({});
-    if (cache) {
-      cache.dirty = true;
-    }
-    expect(writeDbRowCache(storage, 'cursor-db-cache.json', 1, cache)).toBe(true);
-    expect(fs.lstatSync(cachePath).nlink).toBe(1);
-    expect(fs.readFileSync(aliasPath, 'utf8')).toBe('{"version":1,"entries":{}}\n');
-    if (process.platform !== 'win32') {
-      expect(fs.lstatSync(aliasPath).mode % 0o1000).toBe(0o644);
-      expect(fs.lstatSync(cachePath).mode % 0o1000).toBe(0o600);
-    }
-  });
-
-  test('discards an entry whose retirement list is missing or not a list of session ids', () => {
-    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'collector-cache-'));
-    const dbPath = path.join(home, 'history.db');
-    fs.writeFileSync(dbPath, 'db-bytes');
-    const storage = storageAt(home);
-    const cache = readDbRowCache(storage, 'opencode-db-cache.json', 1);
-    storeDbRows(cache, dbPath, dbStat(dbPath), [row('2026-06-01T00:00:00.000Z')]);
-    writeDbRowCache(storage, 'opencode-db-cache.json', 1, cache);
-    const cachePath = path.join(home, '.config', 'ai-usage', 'opencode-db-cache.json');
-    const written = fs.readFileSync(cachePath, 'utf8');
-    expect(written).toContain('"retiredSourceSessionIds":[]');
-
-    for (const malformed of ['"retiredSourceSessionIds":"x"', '"retiredSourceSessionIds":[1]', '']) {
-      fs.writeFileSync(cachePath, written.replace('"retiredSourceSessionIds":[]', malformed || '"unrelated":1'));
-      expect(readDbRowCache(storage, 'opencode-db-cache.json', 1)?.entries).toEqual({});
-    }
-  });
-
-  test('discards entries written under a different cache version', () => {
-    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'collector-cache-'));
-    const dbPath = path.join(home, 'history.db');
-    fs.writeFileSync(dbPath, 'db-bytes');
-    const storage = storageAt(home);
-
-    const cache = readDbRowCache(storage, 'cursor-db-cache.json', 1);
-    storeDbRows(cache, dbPath, dbStat(dbPath), [row('2026-06-01T00:00:00.000Z')]);
-    writeDbRowCache(storage, 'cursor-db-cache.json', 1, cache);
-
-    const bumped = readDbRowCache(storage, 'cursor-db-cache.json', 2);
-    expect(bumped?.entries).toEqual({});
-  });
-
-  test('drops cached rows with invalid metrics or dates', () => {
-    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'collector-cache-'));
-    const dbPath = path.join(home, 'history.db');
-    fs.writeFileSync(dbPath, 'db-bytes');
-    const storage = storageAt(home);
-    const cache = readDbRowCache(storage, 'cursor-db-cache.json', 1);
-    storeDbRows(cache, dbPath, dbStat(dbPath), [row('2026-06-01T00:00:00.000Z')]);
-    writeDbRowCache(storage, 'cursor-db-cache.json', 1, cache);
-    const cachePath = path.join(home, '.config', 'ai-usage', 'cursor-db-cache.json');
-    const serialized = JSON.parse(fs.readFileSync(cachePath, 'utf8')) as {
-      entries: Record<string, { rows: Record<string, unknown>[] }>;
+  test('rejects cached rows whose model segments do not reconcile with row totals', () => {
+    const segmented = {
+      ...row('2026-06-01T00:00:00.000Z'),
+      modelSegments: [
+        { model: 'fixture-model', tokCr: 0, tokCw: 0, tokIn: 2, tokOut: 0, costApprox: 0, costKnown: true },
+      ],
     };
-    const cachedRow = serialized.entries[dbPath]?.rows[0];
-    if (!cachedRow) {
-      throw new Error('Expected cached fixture row');
-    }
-    cachedRow.tokIn = -1;
-    fs.writeFileSync(cachePath, JSON.stringify(serialized), { mode: 0o600 });
-    const reloaded = readDbRowCache(storage, 'cursor-db-cache.json', 1);
-    expect(reloaded?.entries[dbPath]).toBeUndefined();
-    expect(cachedDbCollection(reloaded, dbPath, dbStat(dbPath))).toBeNull();
-  });
-
-  test('drops cached rows whose model segments do not reconcile with row totals', () => {
-    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'collector-cache-'));
-    const dbPath = path.join(home, 'history.db');
-    fs.writeFileSync(dbPath, 'db-bytes');
-    const storage = storageAt(home);
-    const cache = readDbRowCache(storage, 'cursor-db-cache.json', 1);
-    storeDbRows(cache, dbPath, dbStat(dbPath), [row('2026-06-01T00:00:00.000Z')]);
-    writeDbRowCache(storage, 'cursor-db-cache.json', 1, cache);
-    const cachePath = path.join(home, '.config', 'ai-usage', 'cursor-db-cache.json');
-    const serialized = JSON.parse(fs.readFileSync(cachePath, 'utf8')) as {
-      entries: Record<string, { rows: Record<string, unknown>[] }>;
-    };
-    const cachedRow = serialized.entries[dbPath]?.rows[0];
-    if (!cachedRow) {
-      throw new Error('Expected cached fixture row');
-    }
-    cachedRow.modelSegments = [
-      {
-        model: 'fixture-model',
-        tokCr: 0,
-        tokCw: 0,
-        tokIn: 2,
-        tokOut: 0,
-        costApprox: 0,
-        costKnown: true,
-      },
-    ];
-    fs.writeFileSync(cachePath, JSON.stringify(serialized), { mode: 0o600 });
-
-    const reloaded = readDbRowCache(storage, 'cursor-db-cache.json', 1);
-
-    expect(reloaded?.entries[dbPath]).toBeUndefined();
-    expect(cachedDbCollection(reloaded, dbPath, dbStat(dbPath))).toBeNull();
+    expect(reviveCollectorRowsResult([segmented])).toEqual({ rejectedMetricRecords: 1, rows: [], valid: true });
   });
 
   test('rejects cached model attribution beyond the shared limit or without its dominant model', () => {
@@ -316,20 +181,274 @@ describe('shared collector row cache', () => {
       valid: true,
     });
   });
+});
 
-  test('invalidates on WAL changes but ignores SHM churn', () => {
+describe('counted database reading', () => {
+  const reading = {
+    observations: [],
+    rejected: 0,
+    rejectedMetricRecords: 0,
+    retiredSourceSessionIds: [],
+    rows: [],
+    truncated: false,
+    unrecognizedRecords: 3,
+    unrecognizedTypes: ['future-kind', 'narrator'],
+    warnings: [],
+  };
+
+  test('reads back the counts of the records its reader could not place', () => {
+    expect(reviveCountedDatabaseReading(JSON.parse(JSON.stringify(reading)))).toEqual(reading);
+  });
+
+  test.each([
+    ['without the counts', { unrecognizedRecords: undefined, unrecognizedTypes: undefined }],
+    ['with a negative count', { unrecognizedRecords: -1 }],
+    ['with a type list that is not a list', { unrecognizedTypes: 'future-kind' }],
+    ['with a type name outside the bounded shape', { unrecognizedTypes: ['future kind'] }],
+    ['with a repeated type name', { unrecognizedTypes: ['future-kind', 'future-kind'] }],
+    [
+      'with more type names than a reading keeps',
+      { unrecognizedTypes: Array.from({ length: MAX_UNRECOGNIZED_DATABASE_TYPES + 1 }, (_, index) => `type-${index}`) },
+    ],
+  ])('refuses an entry %s, so the database is read again', (_, change) => {
+    expect(reviveCountedDatabaseReading({ ...reading, ...change })).toBeNull();
+  });
+});
+
+describe('collection cache file adapter', () => {
+  const document = { version: 1, scope: null, entries: { input: { fingerprint: '[1,2]', reading: { rows: [] } } } };
+
+  test('writes an owner-only file in an owner-only directory and loads what it wrote', () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'collector-cache-'));
+    expect(fileCollectionCacheStore.load(home, 'opencode-db-cache.json')).toEqual({ _tag: 'absent' });
+    fileCollectionCacheStore.save(home, 'opencode-db-cache.json', document);
+    expect(fileCollectionCacheStore.load(home, 'opencode-db-cache.json')).toEqual({ _tag: 'document', document });
+    if (process.platform !== 'win32') {
+      const cachePath = path.join(home, '.config', 'ai-usage', 'opencode-db-cache.json');
+      expect(fs.lstatSync(cachePath).mode % 0o1000).toBe(0o600);
+      expect(fs.lstatSync(path.dirname(cachePath)).mode % 0o1000).toBe(0o700);
+    }
+  });
+
+  test('replaces a multiply-linked disposable cache without changing its alias', () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'collector-cache-'));
+    const cachePath = path.join(home, '.config', 'ai-usage', 'cursor-db-cache.json');
+    fs.mkdirSync(path.dirname(cachePath), { recursive: true });
+    fs.writeFileSync(cachePath, '{"version":1,"entries":{}}\n', { mode: 0o644 });
+    const aliasPath = path.join(home, 'cache-alias.json');
+    fs.linkSync(cachePath, aliasPath);
+
+    // A file with a second link is not read as a document, and the write replaces it rather than writing through.
+    expect(fileCollectionCacheStore.load(home, 'cursor-db-cache.json')).toEqual({ _tag: 'absent' });
+    fileCollectionCacheStore.save(home, 'cursor-db-cache.json', document);
+    expect(fs.lstatSync(cachePath).nlink).toBe(1);
+    expect(fs.readFileSync(aliasPath, 'utf8')).toBe('{"version":1,"entries":{}}\n');
+    if (process.platform !== 'win32') {
+      expect(fs.lstatSync(aliasPath).mode % 0o1000).toBe(0o644);
+      expect(fs.lstatSync(cachePath).mode % 0o1000).toBe(0o600);
+    }
+  });
+
+  test('keeps no cache for a home that is not on disk, and none through a path it cannot read safely', () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'collector-cache-'));
+    expect(fileCollectionCacheStore.load(path.join(home, 'absent'), 'claude-cache.json')).toEqual({
+      _tag: 'disabled',
+      reason: 'home-absent',
+    });
+    const cachePath = path.join(home, '.config', 'ai-usage', 'claude-cache.json');
+    fs.mkdirSync(path.dirname(cachePath), { recursive: true });
+    fs.symlinkSync(path.join(home, 'elsewhere.json'), cachePath);
+    expect(fileCollectionCacheStore.load(home, 'claude-cache.json')).toEqual({
+      _tag: 'disabled',
+      reason: 'unreadable',
+    });
+  });
+
+  test('loads a file that does not parse as no document, so the next write replaces it', () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'collector-cache-'));
+    const cachePath = path.join(home, '.config', 'ai-usage', 'cursor-db-cache.json');
+    fs.mkdirSync(path.dirname(cachePath), { recursive: true });
+    fs.writeFileSync(cachePath, '{"version":', { mode: 0o600 });
+    expect(fileCollectionCacheStore.load(home, 'cursor-db-cache.json')).toEqual({ _tag: 'absent' });
+  });
+
+  describe('a cache that cannot be read or saved says so, and a pass never fails on it', () => {
+    const fileName = 'opencode-db-cache.json';
+    const options = { fileName, revive: (reading: unknown) => reading, version: 3 };
+    const homes: string[] = [];
+    const tempHome = (): string => {
+      const home = fs.mkdtempSync(path.join(os.tmpdir(), 'collector-cache-'));
+      homes.push(home);
+      return home;
+    };
+    afterAll(() => {
+      for (const home of homes) {
+        fs.rmSync(home, { force: true, recursive: true });
+      }
+    });
+    const cacheDirectory = (home: string): string => path.join(home, '.config', 'ai-usage');
+    /** One pass: open the cache, keep one fresh reading, persist. */
+    const passPersisting = (home: string, reading: unknown = { rows: [] }) =>
+      Effect.runSync(
+        Effect.gen(function* () {
+          const cache = yield* openCollectionCache({ home }, options);
+          cache.keep('input', '[1,2]', { cacheable: true, reading });
+          return yield* cache.persist;
+        }),
+      );
+    /** One pass that serves the stored reading when it holds one. */
+    const passResolving = (home: string) =>
+      Effect.runSync(
+        Effect.gen(function* () {
+          const cache = yield* openCollectionCache({ home }, options);
+          yield* cache.resolve(
+            'input',
+            Effect.succeed('[1,2]'),
+            Effect.succeed({ cacheable: true, reading: { rows: [] } }),
+          );
+          return yield* cache.persist;
+        }),
+      );
+
+    test('a cache file the private reader refuses is unreadable, and nothing is written through it', () => {
+      const home = tempHome();
+      fs.mkdirSync(cacheDirectory(home), { recursive: true });
+      const target = path.join(home, 'elsewhere.json');
+      fs.symlinkSync(target, path.join(cacheDirectory(home), fileName));
+      expect(passPersisting(home)).toBe('unreadable');
+      expect(fs.existsSync(target)).toBe(false);
+    });
+
+    test('a save that throws is unwritable, returned rather than thrown, and writes nothing', () => {
+      const home = tempHome();
+      const target = path.join(home, 'real-directory');
+      fs.mkdirSync(target);
+      fs.mkdirSync(path.join(home, '.config'));
+      fs.symlinkSync(target, cacheDirectory(home));
+      expect(passPersisting(home)).toBe('unwritable');
+      expect(fs.readdirSync(target)).toEqual([]);
+    });
+
+    test('the silent states: no cache location, no file, a file it replaces, a warm pass', () => {
+      const absent = path.join(tempHome(), 'absent');
+      expect(passPersisting(absent)).toBe('disabled');
+
+      const fresh = tempHome();
+      expect(passPersisting(fresh)).toBe('written');
+      expect(passResolving(fresh)).toBe('unchanged');
+
+      const otherVersion = tempHome();
+      fs.mkdirSync(cacheDirectory(otherVersion), { recursive: true });
+      fs.writeFileSync(path.join(cacheDirectory(otherVersion), fileName), '{"version":2,"entries":{}}', {
+        mode: 0o600,
+      });
+      expect(passPersisting(otherVersion)).toBe('written');
+
+      const unparseable = tempHome();
+      fs.mkdirSync(cacheDirectory(unparseable), { recursive: true });
+      fs.writeFileSync(path.join(cacheDirectory(unparseable), fileName), '{"version":', { mode: 0o600 });
+      expect(passPersisting(unparseable)).toBe('written');
+
+      const linked = tempHome();
+      fs.mkdirSync(cacheDirectory(linked), { recursive: true });
+      fs.writeFileSync(path.join(cacheDirectory(linked), fileName), '{"version":3,"entries":{}}', { mode: 0o600 });
+      fs.linkSync(path.join(cacheDirectory(linked), fileName), path.join(linked, 'alias.json'));
+      expect(passPersisting(linked)).toBe('written');
+
+      for (const persisted of ['disabled', 'written', 'unchanged'] as const) {
+        expect(collectionCacheWarning('opencode', persisted)).toBeNull();
+      }
+    });
+
+    test.each([
+      ['unreadable', 'collectionCache.unreadable'],
+      ['unwritable', 'collectionCache.unwritable'],
+      ['oversize', 'collectionCache.oversize'],
+    ] as const)('a %s cache gives one warning without a path or a count', (persisted, operation) => {
+      const home = tempHome();
+      const warning = collectionCacheWarning('cursor', persisted);
+      expect(warning).toMatchObject({ harness: 'cursor', operation });
+      expect(Object.keys(warning ?? {}).sort()).toEqual(['harness', 'message', 'operation']);
+      expect(warning?.message).not.toContain(home);
+      expect(warning?.message).not.toContain('.config');
+      expect(warning?.message).not.toContain(os.tmpdir());
+    });
+  });
+});
+
+describe('database fingerprint', () => {
+  test('names the database and its -wal file by identity, size and mtime, and refuses a -wal that is not a file', async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'collector-cache-'));
     const dbPath = path.join(home, 'history.db');
     fs.writeFileSync(dbPath, 'db-bytes');
-    fs.writeFileSync(`${dbPath}-wal`, 'wal-one');
-    const storage = storageAt(home);
-    const cache = readDbRowCache(storage, 'cursor-db-cache.json', 3);
-    storeDbRows(cache, dbPath, dbStat(dbPath), [row('2026-06-01T00:00:00.000Z')]);
-    writeDbRowCache(storage, 'cursor-db-cache.json', 3, cache);
-    const reloaded = readDbRowCache(storage, 'cursor-db-cache.json', 3);
+    const storage = createLocalHistoryStorage(home);
+    const fingerprint = () => Effect.runPromise(databaseFingerprint(storage, dbPath));
+    const first = await fingerprint();
+    expect(first).not.toBeNull();
+
     fs.writeFileSync(`${dbPath}-shm`, 'coordination');
-    expect(cachedDbRows(reloaded, dbPath, dbStat(dbPath))).toHaveLength(1);
-    fs.appendFileSync(`${dbPath}-wal`, '-changed');
-    expect(cachedDbRows(reloaded, dbPath, dbStat(dbPath))).toBeNull();
+    expect(await fingerprint()).toBe(first);
+
+    // Replaced by a file of the same size and modification time: only its inode tells it apart.
+    const { atime, mtimeMs } = fs.statSync(dbPath);
+    fs.writeFileSync(`${dbPath}.next`, 'db-bytes');
+    fs.renameSync(`${dbPath}.next`, dbPath);
+    fs.utimesSync(dbPath, atime, mtimeMs / 1000);
+    expect(fs.lstatSync(dbPath).mtimeMs).toBe(mtimeMs);
+    const replaced = await fingerprint();
+    expect(replaced).not.toBe(first);
+
+    fs.writeFileSync(`${dbPath}-wal`, 'wal');
+    expect(await fingerprint()).not.toBe(replaced);
+    fs.rmSync(`${dbPath}-wal`);
+    // A dangling symlink holds nothing SQLite can read: absent. Once it has a target, it is refused.
+    fs.symlinkSync(path.join(home, 'elsewhere'), `${dbPath}-wal`);
+    expect(await fingerprint()).toBe(replaced);
+    fs.writeFileSync(path.join(home, 'elsewhere'), 'wal');
+    expect(await fingerprint()).toBeNull();
+  });
+
+  test('tells a database or a -wal replaced by the same bytes at the same mtime apart by its inode alone', () => {
+    const storage = new TestMemoryStorage();
+    const dbPath = path.join(storage.home, 'history.db');
+    storage.writeDatabaseRows('history.db', 'SELECT 1', [{ value: 1 }]);
+    storage.setMtime('history.db', 1000);
+    const fingerprint = () => Effect.runSync(databaseFingerprint(storage, dbPath));
+    const first = fingerprint();
+    expect(first).not.toBeNull();
+
+    storage.remove('history.db');
+    storage.writeDatabaseRows('history.db', 'SELECT 1', [{ value: 1 }]);
+    storage.setMtime('history.db', 1000);
+    const replaced = fingerprint();
+    expect(replaced).not.toBe(first);
+
+    storage.writeText('history.db-wal', 'wal-bytes');
+    storage.setMtime('history.db-wal', 2000);
+    const withWal = fingerprint();
+    expect(withWal).not.toBe(replaced);
+    storage.remove('history.db-wal');
+    storage.writeText('history.db-wal', 'wal-bytes');
+    storage.setMtime('history.db-wal', 2000);
+    expect(fingerprint()).not.toBe(withWal);
+  });
+
+  test('asks for no metadata of a -wal that is not there', () => {
+    const failedReads: string[] = [];
+    class CountingStorage extends TestMemoryStorage {
+      override readFileMetadata(filePath: string) {
+        return super.readFileMetadata(filePath).pipe(
+          Effect.tapError(() =>
+            Effect.sync(() => {
+              failedReads.push(path.basename(filePath));
+            }),
+          ),
+        );
+      }
+    }
+    const storage = new CountingStorage();
+    storage.writeDatabaseRows('history.db', 'SELECT 1', [{ value: 1 }]);
+    expect(Effect.runSync(databaseFingerprint(storage, path.join(storage.home, 'history.db')))).not.toBeNull();
+    expect(failedReads).toEqual([]);
   });
 });

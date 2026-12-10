@@ -1,36 +1,31 @@
 import path from 'node:path';
 import type { LocalSessionAnalysis } from '@ai-usage/report-core/session-detail';
-import { Effect } from 'effect';
+import { Effect, Result } from 'effect';
+import {
+  type CodexRolloutReading,
+  type CodexStateDatabase,
+  codexChildLinksUnreadable,
+  decideCodexUsageOwnership,
+  mergeCodexThreadMetadata,
+  pickCodexReading,
+  readCodexChildLinks,
+  readCodexRollout,
+  readCodexThreadMetadataForId,
+  withCodexStateDatabase,
+} from './codex-session-reading';
 import type { LocalHistoryError } from './errors';
 import {
   CODEX_LINEAGE_MAX_DEPTH,
   type CodexChildLinks,
   type CodexSession,
   type CodexThreadMetadata,
-  type CodexThreadMetadataRow,
-  type CodexThreadSpawnEdgeRow,
   type CodexUsageOwnership,
-  codexChildLinksFromEdges,
-  codexChildLinksWithoutDatabase,
-  codexParentsFromEdges,
   codexRolloutListFailure,
   codexRolloutSessionIdCandidates,
-  codexStateDbCandidates,
-  codexThreadMetadataFromRow,
-  createCodexSessionParser,
   isCodexRolloutFileName,
-  isCodexUsageOwnedByRoot,
   listCodexRolloutFiles,
-  mergeMetadata,
-  readCodexRolloutWithFallback,
-  THREAD_METADATA_SQL,
 } from './internal/codex-history';
-import {
-  type LocalHistoryDatabase,
-  LocalHistoryStorage,
-  type LocalHistoryStorage as LocalHistoryStorageService,
-} from './local-history';
-import { firstExisting } from './platform-paths';
+import type { LocalHistoryDatabase, LocalHistoryStorage as LocalHistoryStorageService } from './local-history';
 
 /**
  * The Codex skill extractors live in their own module because
@@ -48,66 +43,13 @@ export {
   extractCodexSkillExecObservation,
 } from './codex-skill-observation';
 
-const CODEX_DETAIL_MAX_TOTAL_BYTES = 128 * 1024 * 1024;
-
-const CODEX_DETAIL_MAX_LINE_BYTES = 8 * 1024 * 1024;
+/**
+ * What a drawer click may read for the ancestors of the session it shows, after that session itself,
+ * which is read with the collection budgets.
+ */
+const CODEX_DETAIL_ANCESTOR_MAX_BYTES = 128 * 1024 * 1024;
 
 const SAFE_CODEX_SESSION_ID = /^[a-z\d][a-z\d-]{0,127}$/i;
-
-const THREAD_METADATA_FOR_ID_SQL = `${THREAD_METADATA_SQL.trim()}
-where id = ?
-limit 2`;
-
-const THREAD_PARENT_FOR_CHILD_SQL = `select distinct
-  parent_thread_id as parent,
-  child_thread_id as child
-from thread_spawn_edges
-where child_thread_id = ?
-limit 2`;
-
-const CODEX_DETAIL_MAX_CHILDREN = 512;
-
-const THREAD_CHILDREN_FOR_PARENT_SQL = `select distinct
-  parent_thread_id as parent,
-  child_thread_id as child
-from thread_spawn_edges
-where parent_thread_id = ?
-limit ${CODEX_DETAIL_MAX_CHILDREN + 1}`;
-
-const readCodexChildLinksForSession = (
-  database: LocalHistoryDatabase,
-  sourceSessionId: string,
-): Effect.Effect<CodexChildLinks> =>
-  Effect.gen(function* () {
-    const edges = yield* database.all<CodexThreadSpawnEdgeRow>(THREAD_CHILDREN_FOR_PARENT_SQL, [sourceSessionId]);
-    const nicknames = new Map<string, string | null>();
-    for (const edge of edges) {
-      const child = edge.child;
-      if (!child || nicknames.has(child) || nicknames.size >= CODEX_DETAIL_MAX_CHILDREN) {
-        continue;
-      }
-      const rows = yield* database.all<CodexThreadMetadataRow>(THREAD_METADATA_FOR_ID_SQL, [child]);
-      const row = rows[0];
-      const metadata = rows.length === 1 && row ? codexThreadMetadataFromRow(row, sourceSessionId) : null;
-      nicknames.set(child, metadata?.agentNickname ?? null);
-    }
-    return codexChildLinksFromEdges(sourceSessionId, edges, nicknames, CODEX_DETAIL_MAX_CHILDREN);
-  }).pipe(Effect.catch(() => Effect.succeed(codexChildLinksWithoutDatabase())));
-
-const readCodexThreadMetadataForSession = (
-  database: LocalHistoryDatabase,
-  sourceSessionId: string,
-): Effect.Effect<CodexThreadMetadata | null> =>
-  Effect.gen(function* () {
-    const rows = yield* database.all<CodexThreadMetadataRow>(THREAD_METADATA_FOR_ID_SQL, [sourceSessionId]);
-    const row = rows[0];
-    if (rows.length !== 1 || !row) {
-      return null;
-    }
-    const edges = yield* database.all<CodexThreadSpawnEdgeRow>(THREAD_PARENT_FOR_CHILD_SQL, [sourceSessionId]);
-    const parent = codexParentsFromEdges(edges).get(sourceSessionId) ?? null;
-    return codexThreadMetadataFromRow(row, parent);
-  }).pipe(Effect.catch(() => Effect.succeed(null)));
 
 const indexCodexRolloutFiles = (files: readonly string[]): ReadonlyMap<string, readonly string[]> => {
   const filesBySessionId = new Map<string, string[]>();
@@ -116,24 +58,135 @@ const indexCodexRolloutFiles = (files: readonly string[]): ReadonlyMap<string, r
     if (!isCodexRolloutFileName(fileName)) {
       continue;
     }
-    for (const [index, candidate] of codexRolloutSessionIdCandidates(fileName).entries()) {
+    for (const candidate of codexRolloutSessionIdCandidates(fileName)) {
       if (!SAFE_CODEX_SESSION_ID.test(candidate)) {
         continue;
       }
-      const candidateFiles = filesBySessionId.get(candidate) ?? [];
-      if (candidateFiles.includes(filePath)) {
-        continue;
-      }
-      if (index === 0) {
-        candidateFiles.unshift(filePath);
-      } else {
+      const candidateFiles = filesBySessionId.getOrInsertComputed(candidate, () => []);
+      if (!candidateFiles.includes(filePath)) {
         candidateFiles.push(filePath);
       }
-      filesBySessionId.set(candidate, candidateFiles);
     }
   }
   return filesBySessionId;
 };
+
+/**
+ * The state database's metadata for the sessions one detail reads, through one lease. The first
+ * query that fails ends every later lookup: the detail then says the metadata could not be read
+ * instead of showing a session without it as if there were none.
+ */
+const codexDetailMetadata = (state: CodexStateDatabase) => {
+  let unreadable = state.kind === 'unreadable';
+  const lookup = <A>(query: (database: LocalHistoryDatabase) => Effect.Effect<A, LocalHistoryError>) =>
+    Effect.gen(function* () {
+      if (unreadable || state.kind !== 'open') {
+        return null;
+      }
+      const result = yield* Effect.result(query(state.database));
+      if (Result.isFailure(result)) {
+        unreadable = true;
+        return null;
+      }
+      return result.success;
+    });
+  return {
+    childLinks: (sessionId: string): Effect.Effect<CodexChildLinks | undefined> =>
+      lookup((database) => readCodexChildLinks(database, sessionId)).pipe(
+        Effect.map((links) => {
+          if (unreadable) {
+            return codexChildLinksUnreadable();
+          }
+          // No database: the parser's own answer, that Codex left no child evidence.
+          return links ?? undefined;
+        }),
+      ),
+    thread: (sessionId: string): Effect.Effect<CodexThreadMetadata | undefined> =>
+      lookup((database) => readCodexThreadMetadataForId(database, sessionId)).pipe(
+        Effect.map((metadata) => metadata ?? undefined),
+      ),
+  };
+};
+
+/** Every listed copy of one session, read in turn; the copy rule picks among those carrying its id. */
+const readCodexSessionCopies = (
+  files: readonly string[],
+  sessionId: string,
+  options: { readonly captureDetail: boolean; readonly maxBytes?: number },
+) =>
+  Effect.gen(function* () {
+    const readings: CodexRolloutReading[] = [];
+    let bytes = 0;
+    for (const filePath of files) {
+      const maxBytes = options.maxBytes === undefined ? undefined : Math.max(0, options.maxBytes - bytes);
+      const reading = yield* readCodexRollout(filePath, {
+        captureDetail: options.captureDetail,
+        ...(maxBytes === undefined ? {} : { maxBytes }),
+      });
+      bytes += reading.bytes;
+      if (reading.session.id === sessionId) {
+        readings.push(reading);
+      }
+    }
+    return { bytes, reading: pickCodexReading(readings) };
+  });
+
+/**
+ * The copy of the detail's session that collection keeps, with its detail. With several copies, each
+ * is read for its counter alone and only the kept one is read again with every line, so a drawer holds
+ * the detail of one copy at a time, however many copies Codex wrote.
+ */
+const readCodexDetailTarget = (files: readonly string[], sessionId: string) =>
+  Effect.gen(function* () {
+    if (files.length <= 1) {
+      return (yield* readCodexSessionCopies(files, sessionId, { captureDetail: true })).reading;
+    }
+    const { reading: kept } = yield* readCodexSessionCopies(files, sessionId, { captureDetail: false });
+    if (!kept) {
+      return;
+    }
+    const reading = yield* readCodexRollout(kept.filePath, { captureDetail: true });
+    return reading.session.id === sessionId ? pickCodexReading([reading]) : undefined;
+  });
+
+/**
+ * The ancestors of a detail's session, each copy read and picked as collection does, sharing the
+ * detail's ancestor budget. An ancestor that cannot be read within it is unreadable: the root's totals
+ * are then unknown, as collection defers a child whose ancestor it could not read.
+ */
+const readCodexDetailAncestors = (
+  target: CodexSession,
+  filesBySessionId: ReadonlyMap<string, readonly string[]>,
+  metadata: ReturnType<typeof codexDetailMetadata>,
+) =>
+  Effect.gen(function* () {
+    const sessionsById = new Map<string, CodexSession>(target.id ? [[target.id, target]] : []);
+    const unreadableIds = new Set<string>();
+    let remainingBytes = CODEX_DETAIL_ANCESTOR_MAX_BYTES;
+    let ancestorId = target.parent;
+    for (let depth = 0; ancestorId && depth < CODEX_LINEAGE_MAX_DEPTH; depth += 1) {
+      const files = filesBySessionId.get(ancestorId);
+      if (sessionsById.has(ancestorId) || !files) {
+        break;
+      }
+      const read = yield* Effect.result(
+        readCodexSessionCopies(files, ancestorId, { captureDetail: false, maxBytes: remainingBytes }),
+      );
+      if (Result.isFailure(read)) {
+        unreadableIds.add(ancestorId);
+        break;
+      }
+      remainingBytes = Math.max(0, remainingBytes - read.success.bytes);
+      const reading = read.success.reading;
+      if (!reading) {
+        break;
+      }
+      const ancestor = mergeCodexThreadMetadata(reading.session, yield* metadata.thread(ancestorId));
+      sessionsById.set(ancestorId, ancestor);
+      ancestorId = ancestor.parent;
+    }
+    return { sessionsById, unreadableIds };
+  });
 
 export const readCodexSessionAnalysis = (
   sourceSessionId: string,
@@ -142,35 +195,23 @@ export const readCodexSessionAnalysis = (
     if (!SAFE_CODEX_SESSION_ID.test(sourceSessionId)) {
       return null;
     }
-    const storage = yield* LocalHistoryStorage;
     const list = yield* listCodexRolloutFiles;
     // Why the list may lack a rollout: the archived directory unlisted, or rollouts past the file budget.
     const listFailure = codexRolloutListFailure(list);
     const filesBySessionId = indexCodexRolloutFiles(list.files);
-    const readIndexedSession = (sessionId: string, captureDetail: boolean, maximumBytes: number) =>
-      Effect.gen(function* () {
-        let bytes = 0;
-        for (const filePath of filesBySessionId.get(sessionId) ?? []) {
-          const read = yield* readCodexRolloutWithFallback(storage, filePath, (candidatePath) => {
-            const parser = createCodexSessionParser(captureDetail);
-            return storage
-              .readLines(candidatePath, parser.visit, {
-                maxBytes: Math.max(0, maximumBytes - bytes),
-                maxLineBytes: CODEX_DETAIL_MAX_LINE_BYTES,
-              })
-              .pipe(Effect.map((result) => ({ bytes: result.bytes, parser })));
-          });
-          bytes += read.value.bytes;
-          const parser = read.value.parser;
-          const session = parser.finish().session;
-          if (session.id === sessionId) {
-            return { bytes, parser, session } as const;
-          }
-        }
-        return { bytes, parser: null, session: null } as const;
-      });
-    const targetRead = yield* readIndexedSession(sourceSessionId, true, CODEX_DETAIL_MAX_TOTAL_BYTES);
-    if (!(targetRead.parser && targetRead.session)) {
+
+    // A copy left out past the file budget may be the one collection keeps; collection then holds the
+    // row back (ADR 0095), so the detail cannot answer with another copy either.
+    const omittedCopy = [...list.omittedStems].some((stem) =>
+      codexRolloutSessionIdCandidates(stem).includes(sourceSessionId),
+    );
+    if (listFailure && omittedCopy) {
+      return yield* Effect.fail(listFailure);
+    }
+    // Every listed copy of the session is read as collection reads it, and collection's copy rule
+    // picks the one shown. A copy that cannot be read fails the detail: it may be the one collection keeps.
+    const target = yield* readCodexDetailTarget(filesBySessionId.get(sourceSessionId) ?? [], sourceSessionId);
+    if (!target?.analysis) {
       // Not found is only an answer when every rollout was listed; with the
       // archived directory unlisted or rollouts left out, the session may be there.
       if (listFailure) {
@@ -178,74 +219,21 @@ export const readCodexSessionAnalysis = (
       }
       return null;
     }
-    const parser = targetRead.parser;
-    const parsedSession = targetRead.session;
-    const initialRemainingBytes = Math.max(0, CODEX_DETAIL_MAX_TOTAL_BYTES - targetRead.bytes);
-    const analyzeWithMetadata = (historyDatabase: LocalHistoryDatabase | null) =>
-      // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
+    const { analysis } = target;
+
+    return yield* withCodexStateDatabase((state) =>
       Effect.gen(function* () {
-        let remainingBytes = initialRemainingBytes;
-        const metadata = historyDatabase
-          ? yield* readCodexThreadMetadataForSession(historyDatabase, sourceSessionId)
-          : null;
-        mergeMetadata(parsedSession, metadata ?? undefined);
-
-        const sessionsById = new Map<string, CodexSession>([[sourceSessionId, parsedSession]]);
-        const seen = new Set([sourceSessionId]);
-        let lineageBudgetTruncated = false;
-        let ancestorId = parsedSession.parent;
-        for (let depth = 0; ancestorId && depth < CODEX_LINEAGE_MAX_DEPTH; depth += 1) {
-          const currentAncestorId = ancestorId;
-          if (seen.has(currentAncestorId)) {
-            break;
-          }
-          seen.add(currentAncestorId);
-          if (!filesBySessionId.has(currentAncestorId)) {
-            // An ancestor absent from a partial listing may be an unlisted
-            // rollout, so the root's totals are unknown rather than absent.
-            lineageBudgetTruncated ||= listFailure !== null;
-            break;
-          }
-          const ancestorRead = yield* readIndexedSession(currentAncestorId, false, remainingBytes).pipe(
-            Effect.map((result) => ({ ok: true as const, result })),
-            Effect.catch(() => Effect.succeed({ ok: false as const })),
-          );
-          if (!ancestorRead.ok) {
-            lineageBudgetTruncated = true;
-            break;
-          }
-          remainingBytes = Math.max(0, remainingBytes - ancestorRead.result.bytes);
-          const ancestor = ancestorRead.result.session;
-          if (!ancestor) {
-            break;
-          }
-          const ancestorMetadata = historyDatabase
-            ? yield* readCodexThreadMetadataForSession(historyDatabase, currentAncestorId)
-            : null;
-          mergeMetadata(ancestor, ancestorMetadata ?? undefined);
-          sessionsById.set(currentAncestorId, ancestor);
-          ancestorId = ancestor.parent;
-        }
-
-        let usageOwnership: CodexUsageOwnership = 'session';
-        if (lineageBudgetTruncated) {
-          usageOwnership = 'unknown';
-        } else if (isCodexUsageOwnedByRoot(parsedSession, sessionsById)) {
-          usageOwnership = 'root';
-        }
-        const links = historyDatabase
-          ? yield* readCodexChildLinksForSession(historyDatabase, sourceSessionId)
-          : undefined;
-        return parser.analysis(usageOwnership, links);
-      });
-
-    const dbPath = yield* firstExisting(storage, ...codexStateDbCandidates(storage));
-    if (!dbPath) {
-      return yield* analyzeWithMetadata(null);
-    }
-    const database = yield* storage.openDatabase(dbPath).pipe(Effect.catch(() => Effect.succeed(null)));
-    if (!database) {
-      return yield* analyzeWithMetadata(null);
-    }
-    return yield* analyzeWithMetadata(database).pipe(Effect.ensuring(database.close));
+        const metadata = codexDetailMetadata(state);
+        const session = mergeCodexThreadMetadata(target.session, yield* metadata.thread(sourceSessionId));
+        const { sessionsById, unreadableIds } = yield* readCodexDetailAncestors(session, filesBySessionId, metadata);
+        // An ancestor absent from a partial listing may be an unlisted rollout.
+        const decision = decideCodexUsageOwnership(
+          session,
+          sessionsById,
+          (sessionId) => listFailure !== null || unreadableIds.has(sessionId),
+        );
+        const ownership: CodexUsageOwnership = decision === 'deferred' ? 'unknown' : decision;
+        return analysis(session, ownership, yield* metadata.childLinks(sourceSessionId));
+      }),
+    );
   });

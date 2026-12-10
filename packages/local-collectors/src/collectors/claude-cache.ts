@@ -1,28 +1,33 @@
-import fs from 'node:fs';
+import path from 'node:path';
+import type { ClaudeSidecarDirectory } from '@ai-usage/local-machine/claude-session-analysis';
 import { MAX_CLAUDE_SOURCE_PATHS, MAX_UNRECOGNIZED_CLAUDE_TYPES } from '@ai-usage/local-machine/claude-session-facts';
-import type { LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
+import { type LocalHistoryDirEntry, LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
 import { isRecord } from '@ai-usage/report-core/datasets';
 import { parseSessionLaunchEvidence, type SessionLaunchEvidence } from '@ai-usage/report-core/session-lineage';
 import type { SkillObservation } from '@ai-usage/report-core/skill-observation';
-import { collectorCachePath, reviveCollectorRowsResult, reviveSkillObservationsResult } from '../collector-cache';
-import { COLLECTOR_CACHE_MAX_BYTES } from '../history-budgets';
+import { Effect } from 'effect';
+import {
+  type CollectionCache,
+  historyFileFingerprint,
+  openCollectionCache,
+  reviveCollectorRowsResult,
+  reviveSkillObservationsResult,
+} from '../collector-cache';
 import { parseNonNegativeSafeInteger } from '../metric-validation';
-import { readPrivateJson, writePrivateJson } from '../private-storage';
 import type { CollectorRow } from '../rtk-enrichment';
 
 /**
- * The Claude collector's per-history-file cache: entries keyed by path and
- * fingerprinted by size and mtime, with the pricing provider shared by the
- * whole cache. Module-internal to the Claude collector.
+ * The Claude collector's per-history-file cache: one collection cache entry per transcript, keyed by path and
+ * fingerprinted by its size and mtime, with the pricing provider as the scope every entry shares.
+ * Module-internal to the Claude collector.
  */
-export interface FileFingerprint {
-  mtimeMs: number;
-  size: number;
-}
 export type ClaudeProvider = 'Claude sub' | 'Claude API';
 
 export interface ClaudeFileResult {
-  /** Explicit launches only: a SendMessage recipient does not establish parentage. */
+  /**
+   * Explicit launches only, each naming its child by the tool result or a sidecar's `toolUseId`: a
+   * SendMessage recipient does not establish parentage.
+   */
   declaredChildSourceSessionIds: string[];
   /**
    * The dated launches and messages of a transcript the parser read (ADR 0111); null when it yielded no
@@ -60,18 +65,22 @@ export interface ClaudeFileResult {
   repositoryKey: string | null;
   repositorySourcePath: string | null;
   rows: CollectorRow[];
+  /**
+   * The other children this session's own `subagents` sidecars name (a Workflow fan-out's agents, a
+   * child only messaged): weaker evidence, used only for a child with no other parent evidence.
+   */
+  sidecarChildSourceSessionIds: string[];
+  /**
+   * The session's sub-agent sidecars are outside the transcript's size+mtime key: a hit re-lists
+   * them (`readClaudeSidecarFingerprint`) and re-parses when they changed. `''` for none.
+   */
+  sidecarFingerprint: string;
   /** The session's distinct working folders in order of first observation; the first is the launch folder. */
   sourcePaths: string[];
   /** Records of a type the parser does not know; cached so a warm pass reports the same warning. */
   unrecognizedRecords: number;
   /** Their reduced type names, at most `MAX_UNRECOGNIZED_CLAUDE_TYPES`. */
   unrecognizedTypes: readonly string[];
-}
-export interface ClaudeCacheEntry extends FileFingerprint, ClaudeFileResult {}
-interface ClaudeCache {
-  files: Record<string, unknown>;
-  provider: ClaudeProvider;
-  version: number;
 }
 // Bumped to 10 because version 9 silently discarded malformed JSONL records.
 // Reusing one could certify invocation absence even though an incomplete final
@@ -115,61 +124,48 @@ interface ClaudeCache {
 //   `entrypoint` declares; version 26 entries hold no Claude `launchMode`.
 // - Launch evidence (plan 154, ADR 0111): an entry holds the session's `launchEvidence`; an entry
 //   without it is not revived, so its transcript is parsed once more.
-const CLAUDE_CACHE_VERSION = 27;
+// 28: one reading for collection and the session detail (plan 146 packet A). Each transcript is
+// parsed once, with its `subagents` sidecars (`agent-*.meta.json`): a launch whose result was lost
+// names its child through a sidecar's `toolUseId`, the agents a Workflow fan-out's sidecars list no
+// longer mark the parent's lineage partial, and the children only a sidecar names are kept apart
+// (`sidecarChildSourceSessionIds`) as evidence weaker than a recorded parent or an explicit launch.
+// An entry holds the `sidecarFingerprint` its hit is checked against; an entry without it is not revived.
+// The same version carries the one collection cache entry contract (plan 146 packet F, which rides 28
+// because packets A and F reach the operator together): the file is `{ version, scope, entries }`, the
+// scope is the pricing provider, an entry is `{ fingerprint, reading }` and the fingerprint is the
+// transcript's size and mtime from the walk's listing. A file in packet A's layout holds no `entries`.
+// 29: retires the version 28 entries an earlier build of this branch wrote before GPT-6.2 Sol had a
+// price. Claude rows are priced when parsed and the cost is stored in the entry, so such an entry
+// holds that model's rows unpriced and would serve them so until something forces a re-parse: the
+// transcript's size or mtime, its session's sidecar fingerprint, its resolved origin repository or its
+// project root changing, or another pricing provider (the scope every entry shares).
+const CLAUDE_CACHE_VERSION = 29;
 const MAX_DECLARED_CLAUDE_CHILDREN = 512;
 const UNRECOGNIZED_TYPE_NAME = /^[a-zA-Z0-9._-]{1,64}$/;
-const claudeCachePath = (storage: LocalHistoryStorage) => collectorCachePath(storage, 'claude-cache.json');
+const SIDECAR_FINGERPRINT = /^(?:[0-9a-f]{64})?$/;
 
-export const readClaudeCache = (storage: LocalHistoryStorage): ClaudeCache | null => {
-  try {
-    if (!fs.existsSync(storage.home)) {
-      return null;
-    }
-    const parsed = readPrivateJson(claudeCachePath(storage), COLLECTOR_CACHE_MAX_BYTES);
-    if (
-      !(
-        isRecord(parsed) &&
-        parsed.version === CLAUDE_CACHE_VERSION &&
-        (parsed.provider === 'Claude sub' || parsed.provider === 'Claude API') &&
-        isRecord(parsed.files)
-      )
-    ) {
-      return null;
-    }
-    return {
-      files: parsed.files,
-      provider: parsed.provider,
-      version: CLAUDE_CACHE_VERSION,
-    };
-  } catch {
-    return null;
-  }
-};
-
-export const reviveClaudeCacheEntry = (value: unknown, provider: ClaudeProvider): ClaudeCacheEntry | null => {
+/** A stored reading of one transcript, or null when any part of it is invalid (the transcript is then read again). */
+const reviveClaudeReading = (value: unknown, provider: ClaudeProvider): ClaudeFileResult | null => {
   if (!isRecord(value)) {
     return null;
   }
   const revived = reviveCollectorRowsResult(value.rows);
   const observations = reviveSkillObservationsResult(value.observations);
   const launchEvidence = value.launchEvidence === null ? null : parseSessionLaunchEvidence(value.launchEvidence);
-  const size = parseNonNegativeSafeInteger(value.size);
   const oversizedLines = parseNonNegativeSafeInteger(value.oversizedLines);
   const rejectedMetricRecords = parseNonNegativeSafeInteger(value.rejectedMetricRecords);
   const rejectedObservations = parseNonNegativeSafeInteger(value.rejectedObservations);
   const unrecognizedRecords = parseNonNegativeSafeInteger(value.unrecognizedRecords);
-  const { projectRoot, repositoryKey, repositorySourcePath, sourcePaths, unrecognizedTypes } = value;
+  const { projectRoot, repositoryKey, repositorySourcePath, sidecarFingerprint, sourcePaths, unrecognizedTypes } =
+    value;
   if (
     !(
-      size.ok &&
       Array.isArray(sourcePaths) &&
       sourcePaths.length <= MAX_CLAUDE_SOURCE_PATHS &&
       sourcePaths.every((folder: unknown) => typeof folder === 'string' && folder.length > 0) &&
       typeof value.parsedWithoutUsage === 'boolean' &&
       typeof value.recordBudgetTruncated === 'boolean' &&
       (projectRoot === null || typeof projectRoot === 'string') &&
-      typeof value.mtimeMs === 'number' &&
-      Number.isFinite(value.mtimeMs) &&
       oversizedLines.ok &&
       rejectedMetricRecords.ok &&
       rejectedObservations.ok &&
@@ -184,19 +180,22 @@ export const reviveClaudeCacheEntry = (value: unknown, provider: ClaudeProvider)
       Array.isArray(value.declaredChildSourceSessionIds) &&
       value.declaredChildSourceSessionIds.length <= MAX_DECLARED_CLAUDE_CHILDREN &&
       value.declaredChildSourceSessionIds.every((id: unknown) => typeof id === 'string' && id.length > 0) &&
+      Array.isArray(value.sidecarChildSourceSessionIds) &&
+      value.sidecarChildSourceSessionIds.length <= MAX_DECLARED_CLAUDE_CHILDREN &&
+      value.sidecarChildSourceSessionIds.every((id: unknown) => typeof id === 'string' && id.length > 0) &&
       typeof value.lineageIncomplete === 'boolean' &&
       (value.launchEvidence === null || launchEvidence !== null) &&
       observations.valid &&
       typeof value.observationsTruncated === 'boolean' &&
       (repositoryKey === null || typeof repositoryKey === 'string') &&
-      (repositorySourcePath === null || typeof repositorySourcePath === 'string')
+      (repositorySourcePath === null || typeof repositorySourcePath === 'string') &&
+      typeof sidecarFingerprint === 'string' &&
+      SIDECAR_FINGERPRINT.test(sidecarFingerprint)
     )
   ) {
     return null;
   }
   return {
-    mtimeMs: value.mtimeMs,
-    size: size.value,
     declaredChildSourceSessionIds: value.declaredChildSourceSessionIds,
     launchEvidence,
     lineageIncomplete: value.lineageIncomplete,
@@ -211,41 +210,125 @@ export const reviveClaudeCacheEntry = (value: unknown, provider: ClaudeProvider)
     repositoryKey,
     repositorySourcePath,
     rows: revived.rows,
+    sidecarChildSourceSessionIds: value.sidecarChildSourceSessionIds,
+    sidecarFingerprint,
     sourcePaths,
     unrecognizedRecords: unrecognizedRecords.value,
     unrecognizedTypes,
   };
 };
 
-export const writeClaudeCache = (
+/** The pass's Claude cache, scoped to its pricing provider: an entry written under another provider is a miss. */
+export const openClaudeCache = (
   storage: LocalHistoryStorage,
   provider: ClaudeProvider,
-  files: Record<string, ClaudeCacheEntry>,
-): boolean => {
-  if (!fs.existsSync(storage.home)) {
-    return false;
-  }
-  const cachePath = claudeCachePath(storage);
-  const value = {
-    files,
-    provider,
+): Effect.Effect<CollectionCache<ClaudeFileResult>> =>
+  openCollectionCache(storage, {
+    fileName: 'claude-cache.json',
+    revive: (reading) => reviveClaudeReading(reading, provider),
+    scope: provider,
     version: CLAUDE_CACHE_VERSION,
-  };
-  if (Buffer.byteLength(JSON.stringify(value), 'utf8') > COLLECTOR_CACHE_MAX_BYTES) {
-    return false;
+  });
+
+/**
+ * A transcript's fingerprint: from the walk's listing of its directory when the walk listed it (no call per
+ * file), otherwise from the storage; `null` when it is not a regular file or cannot be inspected.
+ */
+export const claudeFileFingerprint = (
+  walked: WalkedListings,
+  filePath: string,
+): string | null | Effect.Effect<string | null, never, LocalHistoryStorage> => {
+  const listed = walked.entry(filePath);
+  if (listed !== undefined) {
+    return listed === null ? null : historyFileFingerprint(listed);
   }
-  writePrivateJson(cachePath, value);
-  return true;
+  return Effect.gen(function* () {
+    const storage = yield* LocalHistoryStorage;
+    return yield* storage.readFileMetadata(filePath).pipe(
+      Effect.map(historyFileFingerprint),
+      Effect.catch(() => Effect.succeed(null)),
+    );
+  });
 };
 
-export const fileFingerprint = (filePath: string): FileFingerprint | null => {
-  try {
-    const stat = fs.lstatSync(filePath);
-    if (stat.isSymbolicLink() || !stat.isFile()) {
-      return null;
+/** The directory listings one pass's walk made, and a storage that replays them. */
+export interface WalkedListings {
+  /**
+   * A file's entry in the walk's listing of its directory; `null` when that listing does not name it,
+   * `undefined` when the walk did not list the directory.
+   */
+  readonly entry: (filePath: string) => LocalHistoryDirEntry | null | undefined;
+  /**
+   * A directory as the walk saw it: its entries, `'missing'` when the nearest listed directory above
+   * it does not name the next folder down, `undefined` when the walk did not list it.
+   */
+  readonly listed: (directory: string) => ClaudeSidecarDirectory | undefined;
+  /**
+   * The pass's storage: a directory the walk listed is not listed again, and a path in a listed
+   * directory exists exactly when that listing names it. Everything else goes to the storage.
+   */
+  readonly storage: LocalHistoryStorage;
+}
+
+/**
+ * Record the listings a pass's walk makes. The walk lists every session's `subagents` directory, so
+ * checking a cached transcript's sidecars lists nothing twice; a sidecar written after the walk is
+ * seen by the next pass.
+ */
+export const recordWalkedListings = (storage: LocalHistoryStorage): WalkedListings => {
+  const listings = new Map<string, LocalHistoryDirEntry[]>();
+  const names = new Map<string, ReadonlyMap<string, LocalHistoryDirEntry>>();
+  const listedNames = (directory: string): ReadonlyMap<string, LocalHistoryDirEntry> | undefined => {
+    const listing = listings.get(directory);
+    return listing && names.getOrInsertComputed(directory, () => new Map(listing.map((entry) => [entry.name, entry])));
+  };
+  /**
+   * Whether `target` exists by the walk's listings: its listed parent names it, or the nearest listed
+   * directory above it lacks the next folder down. `undefined` when the listings cannot tell.
+   */
+  const namedByListing = (target: string): boolean | undefined => {
+    for (
+      let child = target, parent = path.dirname(target);
+      parent !== child;
+      child = parent, parent = path.dirname(parent)
+    ) {
+      const siblings = listedNames(parent);
+      if (siblings) {
+        if (!siblings.has(path.basename(child))) {
+          return false;
+        }
+        // A folder its parent names but the walk did not list (not a directory to the walk) is unknown.
+        return child === target ? true : undefined;
+      }
     }
-    return { mtimeMs: stat.mtimeMs, size: stat.size };
-  } catch {
-    return null;
-  }
+    return undefined;
+  };
+  return {
+    entry: (filePath) =>
+      listedNames(path.dirname(filePath))?.get(path.basename(filePath)) ??
+      (listings.has(path.dirname(filePath)) ? null : undefined),
+    listed: (directory) => listings.get(directory) ?? (namedByListing(directory) === false ? 'missing' : undefined),
+    storage: {
+      home: storage.home,
+      exists: (filePath) => {
+        const named = namedByListing(filePath);
+        return named === undefined ? storage.exists(filePath) : Effect.succeed(named);
+      },
+      openDatabase: (dbPath) => storage.openDatabase(dbPath),
+      readConfigText: (filePath, maxBytes) => storage.readConfigText(filePath, maxBytes),
+      readDir: (dirPath) => {
+        const listing = listings.get(dirPath);
+        return listing
+          ? Effect.succeed(listing)
+          : Effect.map(storage.readDir(dirPath), (entries) => {
+              listings.set(dirPath, entries);
+              return entries;
+            });
+      },
+      readFileMetadata: (filePath) => storage.readFileMetadata(filePath),
+      readLines: (filePath, visit, limits) => storage.readLines(filePath, visit, limits),
+      readText: (filePath, maxBytes) => storage.readText(filePath, maxBytes),
+      readTextRange: (filePath, offset, maximumBytes) => storage.readTextRange(filePath, offset, maximumBytes),
+    },
+  };
 };

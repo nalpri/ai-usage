@@ -158,6 +158,21 @@ describe('source warning publication boundary', () => {
       },
       {
         expected:
+          'Codex sessions could not read its collection cache, so this pass read all its history again; usage is unaffected.',
+        warning: uncounted('collectionCache.unreadable'),
+      },
+      {
+        expected:
+          'Codex sessions could not save its collection cache, so a later pass may read the same history again; usage is unaffected.',
+        warning: uncounted('collectionCache.unwritable'),
+      },
+      {
+        expected:
+          'Codex sessions did not save its collection cache because it is over the cache size bound, so a later pass may read the same history again; usage is unaffected.',
+        warning: uncounted('collectionCache.oversize'),
+      },
+      {
+        expected:
           'Codex sessions could not read its thread metadata; parent, model, origin and title are missing this pass.',
         warning: uncounted('codex.threadMetadata'),
       },

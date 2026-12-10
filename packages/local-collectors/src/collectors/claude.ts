@@ -2,12 +2,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { scheduler } from 'node:timers/promises';
 import {
+  claudeSidecarFingerprintFrom,
+  readClaudeSessionFile,
+  readClaudeSidecarFingerprint,
+} from '@ai-usage/local-machine/claude-session-analysis';
+import {
   type ClaudeTranscriptParseResult,
-  extractClaudeSkillObservations,
   MAX_CLAUDE_RECORDS,
   MAX_UNRECOGNIZED_CLAUDE_TYPES,
-  parseClaudeSessionFacts,
-  parseClaudeTranscript,
 } from '@ai-usage/local-machine/claude-session-facts';
 import type { LocalHistoryError, LocalHistoryWarning } from '@ai-usage/local-machine/errors';
 import { HISTORY_SCAN_MAX_FILES } from '@ai-usage/local-machine/history-budgets';
@@ -15,6 +17,7 @@ import { readLocalGitRepository } from '@ai-usage/local-machine/local-git';
 import { LocalHistoryStorage, readRegularFileText, walkNewestFiles } from '@ai-usage/local-machine/local-history';
 import { type HarnessPaths, resolvePaths } from '@ai-usage/local-machine/platform-paths';
 import { base, safeJSON, usablePrompt } from '@ai-usage/local-machine/text';
+import type { SessionDetail } from '@ai-usage/report-core/session-detail';
 import { claudeLaunchEvidenceFromDetail, type SessionLaunchEvidence } from '@ai-usage/report-core/session-lineage';
 import type { SessionVcsRepository } from '@ai-usage/report-core/session-vcs';
 import {
@@ -25,6 +28,7 @@ import {
 import { actualCost, approximateApiCost } from '@ai-usage/report-core/usage-row';
 import { Effect, Result } from 'effect';
 import { type CollectedSession, sessionToUsageRow } from '../collected-session';
+import { type CollectionCache, collectionCacheWarning } from '../collector-cache';
 import { SMALL_HISTORY_JSON_MAX_BYTES } from '../history-budgets';
 import {
   metricValidationWarning,
@@ -39,14 +43,12 @@ import {
 import { withPerfSpan } from '../perf';
 import type { CollectorRow } from '../rtk-enrichment';
 import {
-  type ClaudeCacheEntry,
   type ClaudeFileResult,
   type ClaudeProvider,
-  type FileFingerprint,
-  fileFingerprint,
-  readClaudeCache,
-  reviveClaudeCacheEntry,
-  writeClaudeCache,
+  claudeFileFingerprint,
+  openClaudeCache,
+  recordWalkedListings,
+  type WalkedListings,
 } from './claude-cache';
 import {
   type ClaudeParsedFile,
@@ -325,54 +327,61 @@ const claudeUnrecognizedRecords = (
   return { unrecognizedRecords, unrecognizedTypes };
 };
 
+/**
+ * The children a parent declares. Explicit: its launches that name their child (by the tool result,
+ * or by a sidecar's `toolUseId`). Sidecar-only: the other children its own `subagents` sidecars name,
+ * among the children the reading retained, such as a Workflow fan-out's agents. A message recipient
+ * alone declares nothing (its `to` may be a name, not an agent id).
+ */
+const claudeDeclaredChildren = (
+  detail: SessionDetail,
+  sidecarChildren: readonly string[],
+): Pick<ClaudeFileResult, 'declaredChildSourceSessionIds' | 'sidecarChildSourceSessionIds'> => {
+  const explicit = new Set<string>();
+  for (const interaction of detail.interactions) {
+    if (interaction.kind === 'spawn' && interaction.childSourceSessionId !== null) {
+      explicit.add(interaction.childSourceSessionId);
+    }
+  }
+  const named = new Set(sidecarChildren);
+  return {
+    declaredChildSourceSessionIds: [...explicit],
+    sidecarChildSourceSessionIds: detail.children.flatMap(({ sourceSessionId }) =>
+      named.has(sourceSessionId) && !explicit.has(sourceSessionId) ? [sourceSessionId] : [],
+    ),
+  };
+};
+
+/** Convert one reading of a history file (`readClaudeSessionFile`) into its cache entry content and row. */
 const parseClaudeFile = (
-  storage: LocalHistoryStorage,
   filePath: string,
   provider: ClaudeProvider,
   resolveRepository: ClaudeRepositoryResolver,
   resolveProjectRoot: ClaudeProjectRootResolver,
-): Effect.Effect<{ lines: number; result: ClaudeFileResult }, LocalHistoryError> =>
-  // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
+): Effect.Effect<{ lines: number; result: ClaudeFileResult }, LocalHistoryError, LocalHistoryStorage> =>
   Effect.gen(function* () {
     const sourceSessionId = path.basename(filePath, '.jsonl');
-    const isAgentFile = path.basename(filePath).startsWith('agent-');
-    const records: unknown[] = [];
-    let lines = 0;
-    let rejectedLines = 0;
-    const transcriptRead = yield* storage.readLines(filePath, (line) => {
-      if (!line) {
-        return;
-      }
-      lines++;
-      const event = safeJSON(line);
-      if (event) {
-        records.push(event);
-      } else {
-        // A live JSONL file can expose its final record while Claude Code is
-        // still appending it. It may be a Skill call, so dropping it cannot
-        // support an exact invocation-absence claim.
-        rejectedLines++;
-      }
-    });
-    // Extract independently: a transcript can record a skill invocation without
-    // producing a usage row, and that invocation remains a fact about the skill.
-    const extraction = extractClaudeSkillObservations({ isAgentFile, records, sourceSessionId });
-    const parsed = parseClaudeTranscript({ isAgentFile, records, repository: null, sourceSessionId });
+    const reading = yield* readClaudeSessionFile(filePath, { resolveRepository });
+    const { lines, oversizedLines, parse: parsed, skillExtraction: extraction, unparseableLines } = reading;
     const result: ClaudeFileResult = {
       declaredChildSourceSessionIds: [],
       launchEvidence: null,
       lineageIncomplete: false,
       observations: extraction.observations,
       observationsTruncated: extraction.truncated,
-      oversizedLines: transcriptRead.oversizedLines,
+      oversizedLines,
       parsedWithoutUsage: false,
       projectRoot: null,
       recordBudgetTruncated: claudeRecordBudgetTruncated(parsed),
       rejectedMetricRecords: 0,
-      rejectedObservations: rejectedLines + extraction.rejected,
+      // A line that failed to parse may be a Skill call (a live JSONL file can expose its final record
+      // while Claude Code is still appending it), so it cannot support an exact invocation-absence claim.
+      rejectedObservations: unparseableLines + extraction.rejected,
       repositoryKey: null,
       repositorySourcePath: null,
       rows: [],
+      sidecarChildSourceSessionIds: [],
+      sidecarFingerprint: reading.sidecars.fingerprint,
       sourcePaths: [],
       ...claudeUnrecognizedRecords(parsed),
     };
@@ -382,41 +391,24 @@ const parseClaudeFile = (
       // size may be the usage. A rejected transcript (no timestamps, a reply whose
       // usage was malformed or missing, over budget) is not a "no usage" observation,
       // and its rejected usage records are still reported.
-      result.parsedWithoutUsage = parsed.kind === 'empty' && rejectedLines === 0 && transcriptRead.oversizedLines === 0;
+      result.parsedWithoutUsage = parsed.kind === 'empty' && unparseableLines === 0 && oversizedLines === 0;
       if (parsed.kind === 'rejected') {
         result.rejectedMetricRecords = parsed.rejectedMetricRecords;
       }
       return { lines, result };
     }
-    const initialFacts = parsed.facts;
-    const repository = resolveRepository(initialFacts.source.sourcePath);
-    result.repositoryKey = repositoryCacheKey(repository);
-    result.repositorySourcePath = initialFacts.source.sourcePath;
-    result.sourcePaths = [...initialFacts.source.sourcePaths];
+    const facts = parsed.facts;
+    // The parse resolved the repository of this folder already; the memoised resolver answers again for the cache key.
+    result.repositoryKey = repositoryCacheKey(resolveRepository(facts.source.sourcePath));
+    result.repositorySourcePath = facts.source.sourcePath;
+    result.sourcePaths = [...facts.source.sourcePaths];
     result.projectRoot = claudeProjectRootFor(result.sourcePaths, resolveProjectRoot);
-    const facts = repository
-      ? (parseClaudeSessionFacts({
-          isAgentFile,
-          records,
-          repository,
-          sourcePathRepository: resolveRepository,
-          sourceSessionId,
-        }) ?? initialFacts)
-      : initialFacts;
     const { projection, report, source } = facts;
-    result.declaredChildSourceSessionIds = [
-      ...new Set(
-        facts.detailFacts.interactions.flatMap((interaction) =>
-          interaction.kind === 'spawn' && interaction.childSourceSessionId !== null
-            ? [interaction.childSourceSessionId]
-            : [],
-        ),
-      ),
-    ];
+    Object.assign(result, claudeDeclaredChildren(facts.detailFacts, reading.sidecars.childSourceSessionIds));
     result.lineageIncomplete =
       facts.detailFacts.coverage.childDiscovery.status !== 'complete' ||
       facts.detailFacts.coverage.interactionAttribution.reasons.includes('interaction-budget');
-    const unread = rejectedLines + transcriptRead.oversizedLines + report.omittedRecords + report.unreadableRecords;
+    const unread = unparseableLines + oversizedLines + report.omittedRecords + report.unreadableRecords;
     const launchUnread = unread + report.unkeyedLaunchCalls;
     result.launchEvidence = claudeLaunchEvidenceFromDetail(sourceSessionId, facts.detailFacts, launchUnread);
     result.rejectedMetricRecords = report.rejectedMetricRecords;
@@ -461,13 +453,48 @@ const parseClaudeFile = (
 const claudeLineageIdentity = (row: CollectorRow, sessionId = row.source?.sourceSessionId): string | null =>
   row.source?.harnessKey === 'claude' && sessionId ? JSON.stringify([row.source.machineId ?? null, sessionId]) : null;
 
+type ClaudeLineageEvidence = Pick<
+  ClaudeFileResult,
+  'declaredChildSourceSessionIds' | 'lineageIncomplete' | 'sidecarChildSourceSessionIds'
+>;
+
+/**
+ * The parents whose own `subagents` sidecars name each collected child, by child identity. Weaker
+ * than an explicit launch: a forked or resumed parent may hold a copy of its origin's sidecars, so
+ * this evidence is used only for a child with neither a recorded direct parent nor an explicit
+ * launch, and never contests either. A child that only sidecars name, under two parents, is a
+ * conflict and gets no parent. A child it names that was not collected is unresolved.
+ */
+const claudeSidecarDeclarations = (
+  declaredChildren: ReadonlyMap<CollectorRow, ClaudeLineageEvidence>,
+  byIdentity: ReadonlyMap<string, readonly CollectorRow[]>,
+  unresolved: Set<string>,
+): Map<string, Set<string>> => {
+  const declarations = new Map<string, Set<string>>();
+  for (const [parent, evidence] of declaredChildren) {
+    const parentKey = evidence.sidecarChildSourceSessionIds.length > 0 ? claudeLineageIdentity(parent) : null;
+    if (parentKey === null || byIdentity.get(parentKey)?.length !== 1) {
+      continue;
+    }
+    for (const childId of evidence.sidecarChildSourceSessionIds) {
+      const childKey = claudeLineageIdentity(parent, childId);
+      if (childKey === null) {
+        continue;
+      }
+      if (byIdentity.has(childKey)) {
+        declarations.getOrInsertComputed(childKey, () => new Set<string>()).add(parentKey);
+      } else {
+        unresolved.add(childKey);
+      }
+    }
+  }
+  return declarations;
+};
+
 /** Compose current evidence after the scan; never persist derived parents in per-file caches. */
 const reconcileClaudeLineage = (
   rows: CollectorRow[],
-  declaredChildren: ReadonlyMap<
-    CollectorRow,
-    Pick<ClaudeFileResult, 'declaredChildSourceSessionIds' | 'lineageIncomplete'>
-  >,
+  declaredChildren: ReadonlyMap<CollectorRow, ClaudeLineageEvidence>,
   // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
 ): { rows: CollectorRow[]; warnings: LocalHistoryWarning[] } => {
   const byIdentity = new Map<string, CollectorRow[]>();
@@ -507,6 +534,7 @@ const reconcileClaudeLineage = (
       }
     }
   }
+  const sidecarDeclarations = claudeSidecarDeclarations(declaredChildren, byIdentity, unresolved);
   const supplements = new Map<string, string>();
   const parentKeys = new Map<string, string>();
   for (const [key, matching] of byIdentity) {
@@ -515,8 +543,8 @@ const reconcileClaudeLineage = (
       conflicts.add(key);
       continue;
     }
-    const declared = declarations.get(key) ?? new Set<string>();
     const direct = row.source?.parentSourceSessionId;
+    const declared = declarations.get(key) ?? (direct ? undefined : sidecarDeclarations.get(key)) ?? new Set<string>();
     const directKey = direct ? claudeLineageIdentity(row, direct) : null;
     if (directKey !== null) {
       parentKeys.set(key, directKey);
@@ -608,14 +636,16 @@ const unreadClaudeFileResult = (): ClaudeFileResult => ({
   repositoryKey: null,
   repositorySourcePath: null,
   rows: [],
+  sidecarChildSourceSessionIds: [],
+  sidecarFingerprint: '',
   sourcePaths: [],
   unrecognizedRecords: 0,
   unrecognizedTypes: [],
 });
 
 interface ClaudeParsePass {
+  readonly cache: CollectionCache<ClaudeFileResult>;
   lines: number;
-  readonly nextFiles: Record<string, ClaudeCacheEntry>;
   parsed: number;
   readonly readFailures: LocalHistoryError[];
   /** Sessions with a copy this pass did not read: their rows are withheld (see `withholdClaudeSessions`). */
@@ -626,19 +656,20 @@ interface ClaudeParsePass {
  * Read one history file that missed the cache. A read failure costs only that file (ADR 0095,
  * generalizing ADR 0047 decision 4): it is kept as a typed failure, gets no cache entry so the next
  * pass retries it, and enters copy selection as a result with no row. Defects are not caught.
+ * Every parse after the pass's first yields to the host first; a cache hit never does.
  */
 const readClaudeFileOrFailure = (
-  storage: LocalHistoryStorage,
   filePath: string,
-  fingerprint: FileFingerprint | null,
+  fingerprint: string | null,
   provider: ClaudeProvider,
   resolvers: { repository: ClaudeRepositoryResolver; projectRoot: ClaudeProjectRootResolver },
   pass: ClaudeParsePass,
-): Effect.Effect<ClaudeFileResult> =>
+): Effect.Effect<ClaudeFileResult, never, LocalHistoryStorage> =>
   Effect.gen(function* () {
-    const read = yield* Effect.result(
-      parseClaudeFile(storage, filePath, provider, resolvers.repository, resolvers.projectRoot),
-    );
+    if (pass.parsed > 0) {
+      yield* Effect.promise(() => scheduler.yield());
+    }
+    const read = yield* Effect.result(parseClaudeFile(filePath, provider, resolvers.repository, resolvers.projectRoot));
     pass.parsed++;
     if (Result.isFailure(read)) {
       pass.readFailures.push(read.failure);
@@ -646,33 +677,62 @@ const readClaudeFileOrFailure = (
       return unreadClaudeFileResult();
     }
     pass.lines += read.success.lines;
-    if (fingerprint) {
-      pass.nextFiles[filePath] = { ...fingerprint, ...read.success.result };
-    }
-    return read.success.result;
+    // The fingerprint was taken before the read: a write during it leaves the next pass a mismatch.
+    return pass.cache.keep(filePath, fingerprint, { cacheable: true, reading: read.success.result });
   });
 
 /**
- * The cache entry of a history file whose size and mtime are unchanged and whose origin repository
- * and checkout root, both outside that key, still resolve as cached; `null` when the file must be read.
+ * The cached reading of a history file whose size and mtime are unchanged and whose origin repository,
+ * checkout root and sub-agent sidecars, all outside that key, are still as cached; `null` when the
+ * file must be read. The sidecars are listed only once every other check passed. The answer is
+ * immediate unless the walk did not list a directory the sidecar check needs: only then is it an
+ * Effect that asks the storage, so a warm pass runs no Effect per file.
  */
 const claudeCacheHit = (
-  cache: ReturnType<typeof readClaudeCache>,
+  cache: CollectionCache<ClaudeFileResult>,
   filePath: string,
-  fingerprint: FileFingerprint | null,
-  provider: ClaudeProvider,
+  fingerprint: string | null,
   resolvers: { repository: ClaudeRepositoryResolver; projectRoot: ClaudeProjectRootResolver },
-): ClaudeCacheEntry | null => {
-  const cached =
-    fingerprint && cache?.provider === provider ? reviveClaudeCacheEntry(cache.files[filePath], provider) : null;
-  return cached &&
-    fingerprint &&
-    cached.size === fingerprint.size &&
-    cached.mtimeMs === fingerprint.mtimeMs &&
+  walked: WalkedListings,
+): ClaudeFileResult | null | Effect.Effect<ClaudeFileResult | null, never, LocalHistoryStorage> => {
+  const cached = cache.lookup(filePath, fingerprint);
+  const unchanged =
+    cached !== undefined &&
     cached.repositoryKey === repositoryCacheKey(resolvers.repository(cached.repositorySourcePath)) &&
-    cached.projectRoot === claudeProjectRootFor(cached.sourcePaths, resolvers.projectRoot)
-    ? cached
-    : null;
+    cached.projectRoot === claudeProjectRootFor(cached.sourcePaths, resolvers.projectRoot);
+  if (!unchanged) {
+    return null;
+  }
+  const same = (sidecars: string) => (sidecars === cached.sidecarFingerprint ? cached : null);
+  // The walk listed the session's directories already; the storage answers only what it did not list.
+  const replayed = claudeSidecarFingerprintFrom(filePath, walked.listed);
+  return replayed === undefined ? Effect.map(readClaudeSidecarFingerprint(filePath), same) : same(replayed);
+};
+
+interface ClaudeFileLookup {
+  readonly cached: ClaudeFileResult | null;
+  readonly fingerprint: string | null;
+}
+
+/** A history file's fingerprint and cache hit; immediate when the walk listed what both need, as on a warm pass. */
+const lookupClaudeFile = (
+  cache: CollectionCache<ClaudeFileResult>,
+  filePath: string,
+  resolvers: { repository: ClaudeRepositoryResolver; projectRoot: ClaudeProjectRootResolver },
+  walked: WalkedListings,
+): ClaudeFileLookup | Effect.Effect<ClaudeFileLookup, never, LocalHistoryStorage> => {
+  const withFingerprint = (fingerprint: string | null) => {
+    const hit = claudeCacheHit(cache, filePath, fingerprint, resolvers, walked);
+    return Effect.isEffect(hit) ? Effect.map(hit, (cached) => ({ cached, fingerprint })) : { cached: hit, fingerprint };
+  };
+  const listed = claudeFileFingerprint(walked, filePath);
+  if (!Effect.isEffect(listed)) {
+    return withFingerprint(listed);
+  }
+  return Effect.flatMap(listed, (asked) => {
+    const lookup = withFingerprint(asked);
+    return Effect.isEffect(lookup) ? lookup : Effect.succeed(lookup);
+  });
 };
 
 const claudeSessionIdOf = (fileName: string): string => path.basename(fileName, '.jsonl');
@@ -705,7 +765,8 @@ const addClaudeFileTotals = (totals: ClaudePassTotals, result: ClaudeFileResult)
 /**
  * Loss first, because the control plane keeps at most eight warnings per source (ADR 0095): files
  * not read, files left out, files read only up to the record budget; then record validation, then
- * lineage; then the informational count of records of an unknown type; last the retention notice,
+ * lineage; then a collection cache that could not be read or saved (once per pass); then the
+ * informational count of records of an unknown type; last the retention notice,
  * which the engine's per-source cap moves ahead of the collector's own warnings (`source-warnings.ts`).
  */
 const claudePassWarnings = (
@@ -714,6 +775,7 @@ const claudePassWarnings = (
   omitted: { files: number; budget: number },
   withheld: ClaudeWithholding<number>,
   lineageWarnings: readonly LocalHistoryWarning[],
+  cacheWarning: LocalHistoryWarning | null,
   retentionWarnings: readonly LocalHistoryWarning[],
 ): LocalHistoryWarning[] =>
   [
@@ -727,6 +789,7 @@ const claudePassWarnings = (
       ? skillObservationTruncationWarning('claude', MAX_SKILL_OBSERVATIONS_PER_SESSION)
       : null,
     ...lineageWarnings,
+    cacheWarning,
     unrecognizedHistoryRecordWarning('claude', totals.unrecognizedRecords, totals.unrecognizedTypes),
     ...retentionWarnings,
   ].filter((value) => value !== null);
@@ -740,22 +803,19 @@ const claudePassWarnings = (
 export const collectClaudeResultWith = (options: { maxFiles?: number }) =>
   Effect.gen(function* () {
     const storage = yield* LocalHistoryStorage;
+    // The walk lists every session's `subagents` directory; the sidecar reads replay those listings.
+    const walkListings = recordWalkedListings(storage);
     const paths = resolvePaths(storage);
     const dir = paths.claude.projectsDir;
     const fileBudget = options.maxFiles ?? HISTORY_SCAN_MAX_FILES;
     const walked = yield* withPerfSpan(
       'aiUsage.collect.claude.walkFiles',
-      walkNewestFiles(storage, dir, (fileName) => fileName.endsWith('.jsonl'), claudeSessionIdOf, {
+      walkNewestFiles(walkListings.storage, dir, (fileName) => fileName.endsWith('.jsonl'), claudeSessionIdOf, {
         maxFiles: fileBudget,
       }),
       (value) => ({ files: value.files.length, omitted: value.omittedFiles }),
     );
     const { files, omittedFiles } = walked;
-    const cache = yield* withPerfSpan(
-      'aiUsage.collect.claude.cache.read',
-      Effect.sync(() => readClaudeCache(storage)),
-      (value) => ({ entries: Object.keys(value?.files ?? {}).length }),
-    );
 
     let provider: ClaudeProvider = 'Claude sub';
     const cfg = paths.claude.configFile;
@@ -767,11 +827,18 @@ export const collectClaudeResultWith = (options: { maxFiles?: number }) =>
         provider = 'Claude API';
       }
     }
+    // Entries are priced for one provider: a cache written under the other one holds no hit.
+    const cache = yield* withPerfSpan(
+      'aiUsage.collect.claude.cache.read',
+      openClaudeCache(storage, provider),
+      (value) => ({
+        entries: value.loaded ?? 0,
+      }),
+    );
 
     const rows: CollectorRow[] = [];
     const declaredChildren = new Map<CollectorRow, ClaudeFileResult>();
-    const pass: ClaudeParsePass = { lines: 0, nextFiles: {}, parsed: 0, readFailures: [], unreadSessionIds: new Set() };
-    const { nextFiles } = pass;
+    const pass: ClaudeParsePass = { cache, lines: 0, parsed: 0, readFailures: [], unreadSessionIds: new Set() };
     const observations: SkillObservation[] = [];
     const launchEvidence: SessionLaunchEvidence[] = [];
     const retiredSourceSessionIds: string[] = [];
@@ -796,18 +863,15 @@ export const collectClaudeResultWith = (options: { maxFiles?: number }) =>
         };
         const transcripts: ClaudeParsedFile[] = [];
         for (const filePath of files) {
-          const fingerprint = fileFingerprint(filePath);
-          const cached = claudeCacheHit(cache, filePath, fingerprint, provider, resolvers);
+          const lookup = lookupClaudeFile(cache, filePath, resolvers, walkListings);
+          const { cached, fingerprint } = Effect.isEffect(lookup) ? yield* lookup : lookup;
           let result: ClaudeFileResult;
           if (cached) {
             result = cached;
-            nextFiles[filePath] = cached;
+            cache.retain(filePath);
             hits++;
           } else {
-            if (pass.parsed > 0) {
-              yield* Effect.promise(() => scheduler.yield());
-            }
-            result = yield* readClaudeFileOrFailure(storage, filePath, fingerprint, provider, resolvers, pass);
+            result = yield* readClaudeFileOrFailure(filePath, fingerprint, provider, resolvers, pass);
           }
           transcripts.push({ filePath, result });
         }
@@ -826,12 +890,10 @@ export const collectClaudeResultWith = (options: { maxFiles?: number }) =>
         }
         launchEvidence.push(...withholding.evidence);
         retiredSourceSessionIds.push(...claudeRetirements(selected.retiredSourceSessionIds, omittedFiles));
-        const pruned = Object.keys(cache?.files ?? {}).filter((filePath) => !Object.hasOwn(nextFiles, filePath)).length;
         return {
           files: files.length,
           parsed: pass.parsed,
           hits,
-          pruned,
           unreadable: pass.readFailures.length,
           withheldOmitted: withholding.withheld.omitted,
           withheldUnreadable: withholding.withheld.unreadable,
@@ -841,7 +903,7 @@ export const collectClaudeResultWith = (options: { maxFiles?: number }) =>
           retired: retiredSourceSessionIds.length,
           sessions: rows.length,
         };
-      }),
+      }).pipe(Effect.provideService(LocalHistoryStorage, walkListings.storage)),
       (result) => result,
     );
 
@@ -871,13 +933,9 @@ export const collectClaudeResultWith = (options: { maxFiles?: number }) =>
       );
     }
 
-    if (parsedFiles.parsed > 0 || parsedFiles.pruned > 0) {
-      yield* withPerfSpan(
-        'aiUsage.collect.claude.cache.write',
-        Effect.sync(() => writeClaudeCache(storage, provider, nextFiles)),
-        (wrote) => ({ wrote }),
-      );
-    }
+    const persisted = yield* withPerfSpan('aiUsage.collect.claude.cache.write', cache.persist, (value) => ({
+      persisted: value,
+    }));
     const lineage = reconcileClaudeLineage(rows, declaredChildren);
     return {
       // An unread or omitted file may hold a Skill call, so it weakens the invocation tier like a
@@ -897,6 +955,8 @@ export const collectClaudeResultWith = (options: { maxFiles?: number }) =>
         { files: omittedFiles, budget: fileBudget },
         { omitted: parsedFiles.withheldOmitted, unreadable: parsedFiles.withheldUnreadable },
         lineage.warnings,
+        // A pass with no transcript had nothing to read again: a refused cache costs it nothing.
+        files.length > 0 ? collectionCacheWarning('claude', persisted) : null,
         yield* claudeRetentionWarnings,
       ),
     };

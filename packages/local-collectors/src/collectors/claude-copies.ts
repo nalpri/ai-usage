@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { type ClaudeSessionCopyUsage, orderClaudeSessionCopies } from '@ai-usage/local-machine/claude-session-analysis';
 import { mergeSessionLaunchEvidence, type SessionLaunchEvidence } from '@ai-usage/report-core/session-lineage';
 import type { CollectorRow } from '../rtk-enrichment';
 import type { ClaudeFileResult } from './claude-cache';
@@ -15,21 +16,23 @@ export interface ClaudeParsedFile {
 const rowTokenTotal = (row: CollectorRow): number => row.tokIn + row.tokOut + row.tokCr + row.tokCw;
 const rowEndTime = (row: CollectorRow): number => (row.endDate ?? row.date)?.getTime() ?? 0;
 
-/** Negative when `left` is the more complete copy of one session; the path breaks exact ties. */
-const compareClaudeCopies = (left: ClaudeParsedFile, right: ClaudeParsedFile): number => {
-  const leftRow = left.result.rows[0];
-  const rightRow = right.result.rows[0];
-  if (!(leftRow && rightRow)) {
-    return (
-      Number(rightRow !== undefined) - Number(leftRow !== undefined) || left.filePath.localeCompare(right.filePath)
-    );
-  }
-  return (
-    rowTokenTotal(rightRow) - rowTokenTotal(leftRow) ||
-    rowEndTime(rightRow) - rowEndTime(leftRow) ||
-    left.filePath.localeCompare(right.filePath)
-  );
-};
+/**
+ * The copy rule's key (`orderClaudeSessionCopies`) for a copy already converted to a row, which a
+ * cache hit holds instead of a parse: the row's tokens and last event are the parsed facts'.
+ */
+export const claudeRowCopyUsage = (row: CollectorRow | undefined): ClaudeSessionCopyUsage | null =>
+  row ? { endedAtMs: rowEndTime(row), tokens: rowTokenTotal(row) } : null;
+
+/**
+ * The copies of one session, most complete first, by the reading module's one copy rule. Most
+ * sessions have one copy, which needs no key: a warm pass orders every session.
+ */
+const orderClaudeCopies = (copies: readonly ClaudeParsedFile[]): readonly ClaudeParsedFile[] =>
+  copies.length < 2
+    ? copies
+    : orderClaudeSessionCopies(
+        copies.map((file) => ({ file, filePath: file.filePath, usage: claudeRowCopyUsage(file.result.rows[0]) })),
+      ).map(({ file }) => file);
 
 /**
  * One transcript per session. A sub-agent transcript is copied under every parent that forked or
@@ -53,7 +56,7 @@ export const selectClaudeTranscripts = (
   const retiredSourceSessionIds: string[] = [];
   let duplicates = 0;
   for (const [sourceSessionId, copies] of copiesBySession) {
-    const [winner, ...others] = [...copies].sort(compareClaudeCopies);
+    const [winner, ...others] = orderClaudeCopies(copies);
     if (!winner) {
       continue;
     }

@@ -16,6 +16,7 @@ import {
   readCodexUsageSessionsResult,
 } from '../codex-history';
 import { sessionToUsageRow } from '../collected-session';
+import { collectionCacheWarning } from '../collector-cache';
 import {
   deferredUsageOwnershipWarning,
   malformedHistoryLineWarning,
@@ -27,6 +28,7 @@ import {
   unlistedHistoryDirectoryWarning,
   unreadableHistoryFileWarning,
   unreadableThreadMetadataWarning,
+  unrecognizedHistoryRecordWarning,
 } from '../metric-validation';
 
 export interface CodexCollectionResult {
@@ -106,17 +108,25 @@ export const collectCodexResultWith = (
       observations: result.observations,
       retiredSourceSessionIds: result.retiredSourceSessionIds,
       rows: result.sessions.map(sessionToUsageRow),
+      // Loss first (plan 159, design decision 2), because the control plane keeps at most eight
+      // warnings per source (ADR 0095): what the pass could not read or left out, then the lines it
+      // dropped (malformed, oversized), then usage validation, then skill evidence, then the session
+      // cache, and last the records it could not place, on which nothing collected depends.
       warnings: [
-        warning,
-        observationWarning,
-        oversizedWarning,
-        malformedWarning,
-        truncationWarning,
         unreadableWarning,
         fileBudgetWarning,
         unlistedWarning,
         deferredWarning,
         metadataWarning,
+        malformedWarning,
+        oversizedWarning,
+        warning,
+        observationWarning,
+        truncationWarning,
+        // A session cache that could not be read or saved: it costs time, never usage, and only when at
+        // least one rollout was listed to read again.
+        result.listedFiles > 0 ? collectionCacheWarning('codex', result.cachePersistence) : null,
+        unrecognizedHistoryRecordWarning('codex', result.unrecognizedRecords, result.unrecognizedTypes),
       ].filter((value) => value !== null),
     };
   });

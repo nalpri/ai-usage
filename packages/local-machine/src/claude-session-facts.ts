@@ -154,11 +154,13 @@ export interface ClaudeSessionInput {
   agentMetasUnreadable?: number;
   isAgentFile?: boolean;
   records: readonly unknown[];
+  /** The session's repository; when null, the parse resolves it with `sourcePathRepository`, if given. */
   repository: SessionVcsRepository | null;
   /**
-   * Resolves each recorded `cwd` to its checkout's repository. When every `cwd` resolves to
-   * `repository` (a `cd` into a subdirectory or a worktree of the same clone), several folders are
-   * not ambiguous; without it, any second folder marks the context partial.
+   * Resolves each recorded `cwd` to its checkout's repository. With a null `repository`, the
+   * session's repository is the one it resolves for the last recorded `cwd` (`sourcePath`). When
+   * every `cwd` resolves to that repository (a `cd` into a subdirectory or a worktree of the same
+   * clone), several folders are not ambiguous; without it, any second folder marks the context partial.
    */
   sourcePathRepository?: (sourcePath: string) => SessionVcsRepository | null;
   sourceSessionId: string;
@@ -1994,8 +1996,12 @@ const collectClaudeMetadata = (events: readonly ClaudeEvent[], input: ClaudeSess
       }
     }
   }
-  const repositoryKey = input.repository ? sessionVcsRepositoryAliasKey(input.repository) : null;
   const resolveSourcePath = input.sourcePathRepository;
+  // Resolved inside the one parse from the last folder the records named (plan 146 decision 5): a
+  // caller with a resolver passes no repository, and the result equals parsing with the resolved one.
+  const sessionRepository =
+    input.repository ?? (sourcePath !== null && resolveSourcePath ? resolveSourcePath(sourcePath) : null);
+  const repositoryKey = sessionRepository ? sessionVcsRepositoryAliasKey(sessionRepository) : null;
   const hasMultipleSourcePaths =
     observedSourcePaths.size > 1 &&
     !(
@@ -2009,11 +2015,11 @@ const collectClaudeMetadata = (events: readonly ClaudeEvent[], input: ClaudeSess
   const compactedBranches = compactSessionVcsBranchObservations(
     branchObservations,
     'harness-recorded',
-    hasMultipleSourcePaths ? null : input.repository,
+    hasMultipleSourcePaths ? null : sessionRepository,
   );
   const normalizedPullRequests = normalizeSessionVcsPullRequests(pullRequestCandidates);
   const hasVcs = Boolean(
-    input.repository || branchObservations.length > 0 || pullRequestCandidates.length > 0 || invalidVcs,
+    sessionRepository || branchObservations.length > 0 || pullRequestCandidates.length > 0 || invalidVcs,
   );
   const vcs = hasVcs
     ? parseSessionVcsContext({
@@ -2021,7 +2027,7 @@ const collectClaudeMetadata = (events: readonly ClaudeEvent[], input: ClaudeSess
         headCommit: null,
         partial: invalidVcs || hasMultipleSourcePaths || compactedBranches.partial || normalizedPullRequests.partial,
         pullRequests: normalizedPullRequests.pullRequests,
-        repository: input.repository,
+        repository: sessionRepository,
       })
     : undefined;
   return {

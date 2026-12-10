@@ -1,42 +1,37 @@
 // biome-ignore-all lint/style/noExcessiveLinesPerFile: legacy, plan 127
-import fs from 'node:fs';
 import path from 'node:path';
-import { isMissingHistoryFileError, type LocalHistoryError } from '@ai-usage/local-machine/errors';
 import {
   CODEX_DETAIL_MAX_PHASES,
   type CodexRecordedRateLimits,
   type CodexRolloutFileList,
+  type CodexRolloutReading,
   type CodexSession,
   type CodexSessionPhase,
   type CodexSubagentKind,
   type CodexThreadMetadata,
-  type CodexThreadMetadataRow,
-  type CodexThreadSpawnEdgeRow,
+  type CodexThreadMetadataRead,
   codexArchivedSessionsDir,
   codexModelSegments,
-  codexParentsFromEdges,
   codexRolloutListFailure,
   codexRolloutListIncomplete,
   codexRolloutSessionIdCandidates,
-  codexStateDbCandidates,
-  codexThreadMetadataFromRow,
-  createCodexSessionParser,
+  decideCodexUsageOwnership,
   decodeCodexRateLimitLine,
   isCodexExternalImport,
-  isCodexUsageOwnedByRoot,
-  isCodexUsageOwnershipUndecided,
   listCodexRolloutFilesWith,
   codexSessionsDir as localCodexSessionsDir,
-  mergeMetadata,
-  nonEmpty,
+  MAX_UNRECOGNIZED_CODEX_TYPES,
+  mergeCodexThreadMetadata,
+  pickCodexReadingsById,
+  readCodexRollout,
   readCodexRolloutWithFallback,
-  THREAD_METADATA_SQL,
-} from '@ai-usage/local-machine/internal/codex-history';
+  readCodexThreadMetadata as readCodexStateThreadMetadata,
+} from '@ai-usage/local-machine/codex-session-reading';
+import { isMissingHistoryFileError, type LocalHistoryError } from '@ai-usage/local-machine/errors';
 import {
   LocalHistoryStorage,
   type LocalHistoryStorage as LocalHistoryStorageService,
 } from '@ai-usage/local-machine/local-history';
-import { firstExisting } from '@ai-usage/local-machine/platform-paths';
 import { base } from '@ai-usage/local-machine/text';
 import { type CodexWorkObservation, parseCodexWorkObservation } from '@ai-usage/report-core/codex-work-observation';
 import { isRecord } from '@ai-usage/report-core/datasets';
@@ -51,9 +46,15 @@ import {
 } from '@ai-usage/report-core/skill-observation';
 import type { SessionOrigin } from '@ai-usage/report-core/types';
 import { actualCost, approximateApiCost } from '@ai-usage/report-core/usage-row';
-import { Effect, Result } from 'effect';
+import { Context, Effect, Result } from 'effect';
 import type { CollectedSession } from './collected-session';
-import { reviveSkillObservationsResult } from './collector-cache';
+import {
+  type CollectionCachePersistence,
+  homeOnDisk,
+  keepUnrecognizedTypeNames,
+  parseUnrecognizedTypeNames,
+  reviveSkillObservationsResult,
+} from './collector-cache';
 import { parseNonNegativeSafeInteger } from './metric-validation';
 import { withPerfSpan } from './perf';
 import { preparePrivateSqliteFile } from './private-storage';
@@ -62,7 +63,7 @@ export {
   codexSessionsDir,
   hasCodexHistory,
   listCodexSessionFiles,
-} from '@ai-usage/local-machine/internal/codex-history';
+} from '@ai-usage/local-machine/codex-session-reading';
 
 /** A file budget per rollout directory other than the default; only tests pass one. */
 interface CodexListBudgets {
@@ -113,6 +114,8 @@ interface CodexSessionReadResult {
   bytes: number;
   cacheHits: number;
   cacheMisses: number;
+  /** What the pass's session cache did, on the collection cache contract (see `CodexUsageSessionsResult`). */
+  cachePersistence: CollectionCachePersistence;
   cacheReadMs: number;
   cacheWriteMs: number;
   files: number;
@@ -133,9 +136,19 @@ interface CodexSessionReadResult {
   readMs: number;
   rejectedMetricRecords: number;
   rejectedSkillObservationRecords: number;
-  sessions: CodexSession[];
+  /** Every session read this pass, with the listed rollout it came from, in session order. */
+  sessions: CodexListedSession[];
   skippedLines: number;
   unreadableFiles: number;
+  /** Dropped lines the reader could not place, summed over the sessions, and their first type names. */
+  unrecognizedRecords: number;
+  unrecognizedTypes: string[];
+}
+
+/** A session with the listed rollout it was read from: the copy rule needs the file. */
+interface CodexListedSession {
+  readonly filePath: string;
+  readonly session: CodexSession;
 }
 
 interface CodexSessionFileStat {
@@ -233,7 +246,9 @@ interface SqliteDatabase {
 // imported from another harness are retired instead of emitted as empty rows.
 // 30: sessions carry `malformedLines` (admitted lines that did not parse or had no
 // timestamp), which a version 29 entry cannot report and which blocks retirement.
-const CODEX_SESSION_CACHE_VERSION = 30;
+// 31: sessions carry `unrecognizedRecords` and `unrecognizedTypes` (dropped lines the
+// reader cannot place, plan 159 packet D), which a version 30 entry cannot report.
+const CODEX_SESSION_CACHE_VERSION = 31;
 
 // The runtime's op-count yielding cannot split one long synchronous
 // decompress-and-parse, and a cold pass over thousands of rollouts chains many
@@ -245,106 +260,15 @@ const CODEX_SESSION_CACHE_VERSION = 30;
 // `Effect.runSync` fixture over it, while a cold pass still yields regularly.
 const CODEX_PARSE_YIELD_SLICE_MS = 50;
 
-const THREAD_SPAWN_EDGES_SQL = `
-select parent_thread_id as parent, child_thread_id as child
-from thread_spawn_edges
-`;
-
-// Codex writes its state database while it runs. The read-only open refuses a database whose
-// identity moves under it, so a pass that meets a write used to fall back to no metadata at all:
-// every row that takes its parent, model or origin from the database was rewritten without them and
-// rewritten again on the next pass. The check is retried before giving up.
-const CODEX_METADATA_READ_ATTEMPTS = 3;
-const CODEX_METADATA_RETRY_DELAY_MS = 100;
-
-interface CodexThreadMetadataRead {
-  /**
-   * Why the state database gave no metadata although it exists. The sessions of the pass are then
-   * built from their rollouts alone; the caller reports it rather than let the rows change quietly.
-   */
-  failure: LocalHistoryError | null;
-  metadata: Map<string, CodexThreadMetadata>;
-}
-
-const readCodexThreadMetadata: Effect.Effect<CodexThreadMetadataRead, LocalHistoryError, LocalHistoryStorageService> =
-  withPerfSpan(
-    'aiUsage.collect.codex.threadMetadata',
-    Effect.gen(function* () {
-      const storage = yield* LocalHistoryStorage;
-      const dbPath = yield* firstExisting(storage, ...codexStateDbCandidates(storage));
-      if (!dbPath) {
-        return { failure: null, metadata: new Map<string, CodexThreadMetadata>() };
-      }
-
-      const read = Effect.acquireUseRelease(
-        // Suspended so each attempt opens the database again.
-        withPerfSpan(
-          'aiUsage.collect.codex.threadMetadata.open',
-          Effect.suspend(() => storage.openDatabase(dbPath)),
-        ),
-        (db) =>
-          Effect.gen(function* () {
-            const rows = yield* withPerfSpan(
-              'aiUsage.collect.codex.threadMetadata.threads',
-              db.all<CodexThreadMetadataRow>(THREAD_METADATA_SQL),
-              (value) => ({ rows: value.length }),
-            );
-            const edges = yield* withPerfSpan(
-              'aiUsage.collect.codex.threadMetadata.edges',
-              db.all<CodexThreadSpawnEdgeRow>(THREAD_SPAWN_EDGES_SQL),
-              (value) => ({ rows: value.length }),
-            );
-
-            const parents = codexParentsFromEdges(edges);
-
-            const metadata = new Map<string, CodexThreadMetadata>();
-            for (const row of rows) {
-              const id = nonEmpty(row.id);
-              if (!id) {
-                continue;
-              }
-              const threadMetadata = codexThreadMetadataFromRow(row, parents.get(id) ?? null);
-              if (threadMetadata) {
-                metadata.set(id, threadMetadata);
-              }
-            }
-
-            return metadata;
-          }),
-        (db) => db.close,
-      );
-      for (let attempt = 1; ; attempt++) {
-        const result = yield* Effect.result(read);
-        if (Result.isSuccess(result)) {
-          return { failure: null, metadata: result.success };
-        }
-        if (attempt >= CODEX_METADATA_READ_ATTEMPTS || result.failure.operation !== 'sqlite.identityChanged') {
-          return { failure: result.failure, metadata: new Map<string, CodexThreadMetadata>() };
-        }
-        yield* Effect.sleep(CODEX_METADATA_RETRY_DELAY_MS);
-      }
-    }),
-    (read) => ({ failed: read.failure !== null, rows: read.metadata.size }),
-  );
-
-const cloneCodexSession = (session: CodexSession): CodexSession => ({
-  ...session,
-  workObservation: session.workObservation === null ? null : parseCodexWorkObservation(session.workObservation),
-  end: session.end ? new Date(session.end) : null,
-  models: [...session.models],
-  skillObservations: session.skillObservations.map((observation) => ({ ...observation })),
-  skillObservationCompleteness: {
-    exposure: { ...session.skillObservationCompleteness.exposure },
-    invocation: { ...session.skillObservationCompleteness.invocation },
-  },
-  phases: session.phases.map((phase) => ({
-    ...phase,
-    end: new Date(phase.end),
-    start: new Date(phase.start),
-  })),
-  start: session.start ? new Date(session.start) : null,
-  ...(session.vcs ? { vcs: parseSessionVcsContext(JSON.parse(JSON.stringify(session.vcs))) } : {}),
-});
+/** The state database's thread metadata, read once per pass with its retry (see `codex-session-reading`). */
+const readCodexThreadMetadata: Effect.Effect<CodexThreadMetadataRead, never, LocalHistoryStorageService> = withPerfSpan(
+  'aiUsage.collect.codex.threadMetadata',
+  readCodexStateThreadMetadata,
+  (read) => ({
+    failed: read.failure !== null,
+    rows: read.metadata.size,
+  }),
+);
 
 const residentCodexRollout = (stat: CodexSessionFileStat, session: CodexSession): ResidentCodexRollout => ({
   ...stat,
@@ -353,32 +277,18 @@ const residentCodexRollout = (stat: CodexSessionFileStat, session: CodexSession)
 });
 
 /**
- * A copy `mergeMetadata` may write to. It reassigns scalar fields and `models` and rewrites each
- * phase's model, so those are copied; dates, the VCS context and the work observation are never
- * written after parsing and stay shared with the resident session.
+ * A rollout's cache key through the storage seam (ADR 0047 decision 5): the size and mtime of the file at the
+ * listed path, its own `lstat`. Null for anything but a regular file, which the read refuses too; the listing
+ * never returns a symlink, so for every listed rollout this equals the `stat` the cache was keyed on before.
  */
-const residentCodexSessionCopy = (session: CodexSession): CodexSession => ({
-  ...session,
-  models: [...session.models],
-  phases: session.phases.map((phase) => ({ ...phase })),
-  skillObservations: [],
-  skillObservationCompleteness: {
-    exposure: { ...session.skillObservationCompleteness.exposure },
-    invocation: { ...session.skillObservationCompleteness.invocation },
-  },
-});
-
-const codexSessionCachePath = (storage: LocalHistoryStorageService) =>
-  path.join(storage.home, '.config', 'ai-usage', 'codex-session-cache.sqlite');
-
-const codexFileStat = (filePath: string): CodexSessionFileStat | null => {
-  try {
-    const stat = fs.statSync(filePath);
-    return { mtimeMs: stat.mtimeMs, size: stat.size };
-  } catch {
-    return null;
-  }
-};
+const codexRolloutFingerprint = (
+  storage: LocalHistoryStorageService,
+  filePath: string,
+): Effect.Effect<CodexSessionFileStat | null> =>
+  storage.readFileMetadata(filePath).pipe(
+    Effect.map(({ mtimeMs, size }): CodexSessionFileStat | null => ({ mtimeMs, size })),
+    Effect.catch(() => Effect.succeed(null)),
+  );
 
 const reviveDate = (value: unknown): Date | null => {
   if (value == null) {
@@ -475,7 +385,9 @@ const reviveCachedSession = (json: string): CodexSession | null => {
       value.oversizedLines,
       value.importedTasks,
       value.malformedLines,
+      value.unrecognizedRecords,
     ].map(parseNonNegativeSafeInteger);
+    const unrecognizedTypes = parseUnrecognizedTypeNames(value.unrecognizedTypes, MAX_UNRECOGNIZED_CODEX_TYPES);
     const start = reviveDate(value.start);
     const end = reviveDate(value.end);
     const activeDuration = value.activeDurationMs === null ? null : parseNonNegativeSafeInteger(value.activeDurationMs);
@@ -516,6 +428,7 @@ const reviveCachedSession = (json: string): CodexSession | null => {
       phases === null ||
       !skillObservations.valid ||
       skillObservationCompleteness === null ||
+      unrecognizedTypes === null ||
       (value.workObservation !== null && workObservation === null)
     ) {
       return null;
@@ -532,11 +445,15 @@ const reviveCachedSession = (json: string): CodexSession | null => {
       oversizedLines,
       importedTasks,
       malformedLines,
+      unrecognizedRecords,
     ] = counters;
     if (!(turns?.ok && tools?.ok && maxTotal?.ok && tin?.ok && tcr?.ok && tout?.ok && rejectedMetricRecords?.ok)) {
       return null;
     }
     if (!(rejectedSkillObservationRecords?.ok && oversizedLines?.ok && importedTasks?.ok && malformedLines?.ok)) {
+      return null;
+    }
+    if (!unrecognizedRecords?.ok) {
       return null;
     }
     return {
@@ -573,6 +490,8 @@ const reviveCachedSession = (json: string): CodexSession | null => {
       malformedLines: malformedLines.value,
       hasTokenUsage: value.hasTokenUsage,
       importedTasks: importedTasks.value,
+      unrecognizedRecords: unrecognizedRecords.value,
+      unrecognizedTypes,
       skillObservations: skillObservations.observations,
       skillObservationCompleteness,
       ...(vcs ? { vcs } : {}),
@@ -582,13 +501,15 @@ const reviveCachedSession = (json: string): CodexSession | null => {
   }
 };
 
-const openCodexSessionCache = async (storage: LocalHistoryStorageService): Promise<SqliteDatabase> => {
+/** The cache database at `dbPath`, or an in-memory one for `null` (the memory adapter). */
+const openCodexSessionCache = async (dbPath: string | null): Promise<SqliteDatabase> => {
   const { Database } = await import('bun:sqlite');
-  const dbPath = codexSessionCachePath(storage);
-  // Owner-only before SQLite opens it (SQLite creates its journal with the file's mode); a symlink,
-  // a non-regular file or a second hard link is refused, and every caller treats the cache as best-effort.
-  preparePrivateSqliteFile(dbPath);
-  const db = new Database(dbPath) as SqliteDatabase;
+  if (dbPath !== null) {
+    // Owner-only before SQLite opens it (SQLite creates its journal with the file's mode); a symlink,
+    // a non-regular file or a second hard link is refused, and every caller treats the cache as best-effort.
+    preparePrivateSqliteFile(dbPath);
+  }
+  const db = new Database(dbPath ?? ':memory:') as SqliteDatabase;
   try {
     db.exec('PRAGMA busy_timeout = 5000');
     db.exec(`
@@ -613,12 +534,55 @@ const openCodexSessionCache = async (storage: LocalHistoryStorageService): Promi
   }
 };
 
-const loadCodexSessionCache = async (storage: LocalHistoryStorageService) => {
-  if (!fs.existsSync(localCodexSessionsDir(storage))) {
+/** One pass's use of the Codex cache database; `release` ends it (the file adapter closes the database). */
+export interface CodexSessionCacheConnection {
+  readonly db: SqliteDatabase;
+  readonly release: () => void;
+}
+
+/**
+ * Where the Codex session cache persists (plan 146 packet F): the SQLite database and its resident index stay
+ * Codex's own (plan 126), and only where the database lives is a seam. `open` answers null when the home keeps
+ * no cache this pass; a failure to open is a miss the pass reports (`unreadable` for a load, `unwritable` for a write).
+ */
+export interface CodexSessionCacheStore {
+  readonly open: (home: string) => Promise<CodexSessionCacheConnection | null>;
+}
+
+/** The file adapter: `<home>/.config/ai-usage/codex-session-cache.sqlite`, owner-only; none for a home not on disk. */
+export const fileCodexSessionCacheStore: CodexSessionCacheStore = {
+  open: async (home) => {
+    if (!homeOnDisk(home)) {
+      return null;
+    }
+    const db = await openCodexSessionCache(path.join(home, '.config', 'ai-usage', 'codex-session-cache.sqlite'));
+    return { db, release: () => db.close() };
+  },
+};
+
+/** A memory adapter for tests: one in-memory database per home, the same schema and statements as the file. */
+export const createMemoryCodexSessionCacheStore = (): CodexSessionCacheStore => {
+  const databases = new Map<string, Promise<SqliteDatabase>>();
+  return {
+    open: async (home) => ({
+      db: await databases.getOrInsertComputed(home, () => openCodexSessionCache(null)),
+      release: () => undefined,
+    }),
+  };
+};
+
+/** The store the Codex cache uses: the file adapter unless a test provides another. */
+export const CodexSessionCacheStore = Context.Reference<CodexSessionCacheStore>(
+  '@ai-usage/local-collectors/CodexSessionCacheStore',
+  { defaultValue: () => fileCodexSessionCacheStore },
+);
+
+const loadCodexSessionCache = async (store: CodexSessionCacheStore, home: string) => {
+  const connection = await store.open(home);
+  if (!connection) {
     return null;
   }
-
-  const db = await openCodexSessionCache(storage);
+  const { db } = connection;
   try {
     const entries = new Map<string, CachedCodexSessionRecord>();
     for (const row of db
@@ -631,10 +595,10 @@ const loadCodexSessionCache = async (storage: LocalHistoryStorageService) => {
       entries.set(row.file_path, { mtimeMs: row.mtime_ms, session, size: row.size });
     }
 
-    return { db, entries };
+    return { db, entries, release: connection.release };
   } catch (error) {
     try {
-      db.close();
+      connection.release();
     } catch {
       // Preserve the initialization error; there is no usable cache to return.
     }
@@ -651,11 +615,11 @@ const loadCodexSessionCache = async (storage: LocalHistoryStorageService) => {
 const readCachedCodexSkillObservations = (
   db: SqliteDatabase,
   rollouts: readonly { filePath: string; stat: CodexSessionFileStat }[],
-): Map<string, SkillObservation[]> | null => {
+): Map<string, readonly SkillObservation[]> | null => {
   const select = db.query(
     'SELECT size, mtime_ms, session_json FROM codex_session_cache WHERE file_path = ? AND version = ?',
   );
-  const observations = new Map<string, SkillObservation[]>();
+  const observations = new Map<string, readonly SkillObservation[]>();
   for (const { filePath, stat } of rollouts) {
     const row = select.get(filePath, CODEX_SESSION_CACHE_VERSION) as Omit<CodexSessionCacheRow, 'file_path'> | null;
     // The entry must be the parse the index holds: a cache write that failed leaves an older one.
@@ -754,12 +718,6 @@ const codexTitleSource = (session: CodexSession, isSubagent: boolean) => {
   return session.firstUser ? 'first-prompt' : 'id';
 };
 
-/** What one rollout read yields: the parser that visited its lines and the reader's own counts. */
-interface CodexRolloutParse {
-  parser: ReturnType<typeof createCodexSessionParser>;
-  result: { bytes: number; oversizedLines: number };
-}
-
 interface CodexListedRollout {
   filePath: string;
   session: CodexSession;
@@ -776,9 +734,10 @@ interface CodexSessionReadContext {
   readonly keepUnlistedEntries: boolean;
   /** The list may lack a rollout (see `codexRolloutListIncomplete`). */
   readonly listIncomplete: boolean;
-  readonly metadata: Map<string, CodexThreadMetadata>;
+  readonly metadata: ReadonlyMap<string, CodexThreadMetadata>;
   readonly resident: Map<string, ResidentCodexRollout> | null;
   readonly storage: LocalHistoryStorageService;
+  readonly store: CodexSessionCacheStore;
   readonly unlistedDirectory: string | null;
 }
 
@@ -787,6 +746,7 @@ interface CodexSessionReadPass {
   bytes: number;
   cacheHits: number;
   cacheMisses: number;
+  cachePersistence: CollectionCachePersistence;
   cacheReadMs: number;
   cacheWriteMs: number;
   // Set when an incremental pass cannot answer exactly; it is then redone as a complete one.
@@ -807,11 +767,19 @@ interface CodexSessionReadPass {
   rejectedMetricRecords: number;
   rejectedSkillObservationRecords: number;
   readonly residentHits: CodexListedRollout[];
-  readonly sessions: CodexSession[];
+  readonly sessions: CodexListedSession[];
   skippedLines: number;
   unreadableFiles: number;
   readonly unreadablePaths: Set<string>;
+  unrecognizedRecords: number;
+  readonly unrecognizedTypes: string[];
 }
+
+/** The dropped lines a session's rollout could not place join the pass, cached or read. */
+const countUnrecognizedRecords = (pass: CodexSessionReadPass, session: CodexSession): void => {
+  pass.unrecognizedRecords += session.unrecognizedRecords;
+  keepUnrecognizedTypeNames(pass.unrecognizedTypes, session.unrecognizedTypes, MAX_UNRECOGNIZED_CODEX_TYPES);
+};
 
 const mergeObservationCompleteness = (
   observationCompleteness: SkillObservationCollectionCompleteness,
@@ -836,20 +804,22 @@ const takeCachedCodexRollout = (
   pass.rejectedSkillObservationRecords += cachedSession.rejectedSkillObservationRecords;
   pass.oversizedLines += cachedSession.oversizedLines;
   pass.malformedLines += cachedSession.malformedLines;
+  countUnrecognizedRecords(pass, cachedSession);
   mergeObservationCompleteness(pass.observationCompleteness, cachedSession.skillObservationCompleteness);
-  let session: CodexSession;
+  // A new session: the cached one, shared with the cache entry or the resident index, stays unmerged.
+  const session = mergeCodexThreadMetadata(
+    cachedSession,
+    cachedSession.id ? metadata.get(cachedSession.id) : undefined,
+  );
   if (resident) {
-    session = residentCodexSessionCopy(cachedSession);
     pass.observationCount += resident.get(filePath)?.observationCount ?? 0;
     pass.residentHits.push({ filePath, session, stat });
   } else {
-    session = cloneCodexSession(cachedSession);
-    pass.observationCount += session.skillObservations.length;
+    pass.observationCount += cachedSession.skillObservations.length;
     pass.nextRollouts.set(filePath, residentCodexRollout(stat, cachedSession));
   }
-  mergeMetadata(session, session.id ? metadata.get(session.id) : undefined);
   if (session.id || session.start) {
-    pass.sessions.push(session);
+    pass.sessions.push({ filePath, session });
   }
 };
 
@@ -887,39 +857,40 @@ const takeParsedCodexRollout = (
   context: CodexSessionReadContext,
   filePath: string,
   stat: CodexSessionFileStat | null,
-  read: { readonly path: string; readonly value: CodexRolloutParse },
+  reading: CodexRolloutReading,
+  statAfterRead: CodexSessionFileStat | null,
 ): void => {
-  const { parser, result: readResult } = read.value;
-  pass.bytes += readResult.bytes;
-
-  const parsed = parser.finish();
-  // The reader dropped these before the parser could see them, so
-  // the count is attached here rather than produced by `finish`.
-  parsed.session.oversizedLines = readResult.oversizedLines;
-  pass.oversizedLines += readResult.oversizedLines;
-  pass.malformedLines += parsed.session.malformedLines;
-  pass.lines += parsed.lines;
-  pass.parseMs += parsed.parseMs;
-  pass.parsedLines += parsed.parsedLines;
-  pass.rejectedMetricRecords += parsed.rejectedMetricRecords;
-  pass.rejectedSkillObservationRecords += parsed.session.rejectedSkillObservationRecords;
-  pass.skippedLines += parsed.skippedLines;
-  const session = parsed.session;
-  pass.observationCount += session.skillObservations.length;
-  mergeObservationCompleteness(pass.observationCompleteness, session.skillObservationCompleteness);
-  // A rollout read under another path is cached under that path
-  // by the next pass, which lists it there.
-  if (stat && read.path === filePath) {
-    const unmerged = cloneCodexSession(session);
-    pass.parsedForCache.push({ filePath, session: unmerged, stat });
-    pass.nextRollouts.set(filePath, residentCodexRollout(stat, unmerged));
+  pass.bytes += reading.bytes;
+  pass.oversizedLines += reading.oversizedLines;
+  pass.malformedLines += reading.malformedLines;
+  countUnrecognizedRecords(pass, reading.session);
+  pass.lines += reading.lines;
+  pass.parseMs += reading.parseMs;
+  pass.parsedLines += reading.parsedLines;
+  pass.rejectedMetricRecords += reading.rejectedMetricRecords;
+  pass.rejectedSkillObservationRecords += reading.session.rejectedSkillObservationRecords;
+  pass.skippedLines += reading.skippedLines;
+  pass.observationCount += reading.session.skillObservations.length;
+  mergeObservationCompleteness(pass.observationCompleteness, reading.session.skillObservationCompleteness);
+  // A rollout read under another path is uncacheable: the next pass lists it there and caches it under that
+  // path (ADR 0047 decisions 3 and 5). The cache keeps a reading only when the rollout's key is the same after the
+  // read as before it (the collection cache contract); the index keeps the key taken before the read, which a
+  // changed rollout never matches again, and the session id it read. Both keep the session as read.
+  if (stat && reading.path === filePath) {
+    if (statAfterRead?.size === stat.size && statAfterRead.mtimeMs === stat.mtimeMs) {
+      pass.parsedForCache.push({ filePath, session: reading.session, stat });
+    }
+    pass.nextRollouts.set(filePath, residentCodexRollout(stat, reading.session));
   }
-  mergeMetadata(session, session.id ? context.metadata.get(session.id) : undefined);
+  const session = mergeCodexThreadMetadata(
+    reading.session,
+    reading.session.id ? context.metadata.get(reading.session.id) : undefined,
+  );
   if (session.id) {
     pass.movedSessionIds.add(session.id);
   }
   if (session.id || session.start) {
-    pass.sessions.push(session);
+    pass.sessions.push({ filePath, session });
   }
 };
 
@@ -931,22 +902,17 @@ const readMissedCodexRollout = (
   stat: CodexSessionFileStat | null,
 ) =>
   Effect.gen(function* () {
-    const { storage } = context;
     countCodexCacheMiss(pass, context, filePath);
     const readStartedAt = Date.now();
     // Codex may compress or archive the rollout after it was listed;
     // the read follows it to its next form with a fresh parser.
-    const read = yield* Effect.result(
-      readCodexRolloutWithFallback(storage, filePath, (candidatePath) => {
-        const parser = createCodexSessionParser();
-        return storage.readLines(candidatePath, parser.visit).pipe(Effect.map((result) => ({ parser, result })));
-      }),
-    );
+    const read = yield* Effect.result(readCodexRollout(filePath, { captureDetail: false }));
     pass.readMs += Date.now() - readStartedAt;
     if (Result.isFailure(read)) {
       recordUnreadableCodexRollout(pass, filePath, read.failure);
     } else {
-      takeParsedCodexRollout(pass, context, filePath, stat, read.success);
+      const statAfterRead = stat ? yield* codexRolloutFingerprint(context.storage, filePath) : null;
+      takeParsedCodexRollout(pass, context, filePath, stat, read.success, statAfterRead);
     }
     return Date.now() - readStartedAt;
   });
@@ -957,10 +923,10 @@ const readListedCodexRollouts = (
   sessionCache: LoadedCodexSessionCache | null,
 ) =>
   Effect.gen(function* () {
-    const { files, resident } = context;
+    const { files, resident, storage } = context;
     let sliceWorkMs = 0;
     for (const filePath of files) {
-      const stat = sessionCache || resident ? codexFileStat(filePath) : null;
+      const stat = sessionCache || resident ? yield* codexRolloutFingerprint(storage, filePath) : null;
       const cached = stat ? (resident?.get(filePath) ?? sessionCache?.entries.get(filePath)) : null;
       if (cached && cached.size === stat?.size && cached.mtimeMs === stat.mtimeMs) {
         takeCachedCodexRollout(pass, context, filePath, stat, cached.session);
@@ -985,7 +951,7 @@ const writeCodexColdCache = (
   Effect.gen(function* () {
     const { index, keepUnlistedEntries, listIncomplete, unlistedDirectory } = context;
     const cacheWriteStartedAt = Date.now();
-    yield* Effect.try({
+    pass.cachePersistence = yield* Effect.try({
       try: () =>
         writeCodexSessionCache(
           sessionCache.db,
@@ -995,7 +961,10 @@ const writeCodexColdCache = (
           keepUnlistedEntries,
         ),
       catch: (error) => error,
-    }).pipe(Effect.ignore);
+    }).pipe(
+      Effect.as<CollectionCachePersistence>('written'),
+      Effect.catch(() => Effect.succeed<CollectionCachePersistence>('unwritable')),
+    );
     pass.cacheWriteMs = Date.now() - cacheWriteStartedAt;
     if (index) {
       // More observations than one import carries: the engine truncates the full list
@@ -1035,7 +1004,7 @@ const refreshResidentCodexIndex = (
   retainedFiles: string[],
 ) =>
   Effect.gen(function* () {
-    const { files, index, keepUnlistedEntries, storage, unlistedDirectory } = context;
+    const { files, index, keepUnlistedEntries, storage, store, unlistedDirectory } = context;
     const removed = pruneResidentCodexRollouts(pass, files, resident);
     for (const [filePath, rollout] of pass.nextRollouts) {
       resident.set(filePath, rollout);
@@ -1057,21 +1026,43 @@ const refreshResidentCodexIndex = (
     const cacheWriteStartedAt = Date.now();
     const siblingObservations = yield* Effect.tryPromise({
       try: async () => {
-        const db = await openCodexSessionCache(storage);
+        // A home that keeps no cache has none of the siblings' observations either.
+        const connection = await store.open(storage.home);
+        if (!connection) {
+          pass.cachePersistence = 'disabled';
+          return null;
+        }
         try {
           try {
-            writeCodexSessionCache(db, retainedFiles, pass.parsedForCache, unlistedDirectory, keepUnlistedEntries);
+            writeCodexSessionCache(
+              connection.db,
+              retainedFiles,
+              pass.parsedForCache,
+              unlistedDirectory,
+              keepUnlistedEntries,
+            );
+            pass.cachePersistence = 'written';
           } catch {
             // The cache is for the next cold start. An entry left behind by a failed write
             // is older than the index, which the stat check of the read below refuses.
+            pass.cachePersistence = 'unwritable';
           }
-          return readCachedCodexSkillObservations(db, siblings);
+          return readCachedCodexSkillObservations(connection.db, siblings);
         } finally {
-          db.close();
+          connection.release();
         }
       },
       catch: (error) => error,
-    }).pipe(Effect.catch(() => Effect.succeed(null)));
+    }).pipe(
+      Effect.catch(() => {
+        // The open for the write failed: the cache is not saved this pass. A failed read of the siblings
+        // after a write refuses the incremental pass below instead (its complete pass answers for the cache).
+        if (pass.cachePersistence !== 'written') {
+          pass.cachePersistence = 'unwritable';
+        }
+        return Effect.succeed(null);
+      }),
+    );
     pass.cacheWriteMs = Date.now() - cacheWriteStartedAt;
     if (siblings.length === 0) {
       return;
@@ -1080,8 +1071,16 @@ const refreshResidentCodexIndex = (
       pass.incrementalRefused = true;
       return;
     }
-    for (const { filePath, session } of siblings) {
-      session.skillObservations = siblingObservations.get(filePath) ?? [];
+    // The resident copies hold no observations: each sibling's emitted session is replaced by one
+    // that carries the observations its cache entry holds.
+    const siblingFiles = new Set(siblings.map(({ filePath }) => filePath));
+    for (const [position, { filePath, session }] of pass.sessions.entries()) {
+      if (siblingFiles.has(filePath)) {
+        pass.sessions[position] = {
+          filePath,
+          session: { ...session, skillObservations: siblingObservations.get(filePath) ?? [] },
+        };
+      }
     }
   });
 
@@ -1121,7 +1120,7 @@ const weakenForUnlistedRollouts = (
 };
 
 const readCodexSessions = (
-  metadata: Map<string, CodexThreadMetadata>,
+  metadata: ReadonlyMap<string, CodexThreadMetadata>,
   incremental?: CodexIncrementalRead,
   budgets: CodexListBudgets = {},
 ): Effect.Effect<CodexSessionReadResult, LocalHistoryError, LocalHistoryStorageService> =>
@@ -1151,6 +1150,8 @@ const readCodexSessions = (
         bytes: 0,
         cacheHits: 0,
         cacheMisses: 0,
+        // A pass that neither loads nor writes the cache leaves it unchanged (an incremental pass with no change).
+        cachePersistence: 'unchanged',
         cacheReadMs: 0,
         cacheWriteMs: 0,
         incrementalRefused: false,
@@ -1173,6 +1174,8 @@ const readCodexSessions = (
         skippedLines: 0,
         unreadableFiles: 0,
         unreadablePaths: new Set<string>(),
+        unrecognizedRecords: 0,
+        unrecognizedTypes: [],
       };
       const { observationCompleteness } = pass;
       weakenForUnlistedRollouts(observationCompleteness, list);
@@ -1184,6 +1187,7 @@ const readCodexSessions = (
         metadata,
         resident,
         storage,
+        store: yield* CodexSessionCacheStore,
         unlistedDirectory: archivedWalkFailure ? codexArchivedSessionsDir(storage) : null,
       };
 
@@ -1193,11 +1197,28 @@ const readCodexSessions = (
             return null;
           }
           const cacheReadStartedAt = Date.now();
-          const sessionCache = fs.existsSync(localCodexSessionsDir(storage))
+          // No cache without a `sessions` directory (ADR 0047), asked through the storage like the listing.
+          const hasSessions = yield* storage
+            .exists(localCodexSessionsDir(storage))
+            .pipe(Effect.catch(() => Effect.succeed(false)));
+          // A cache that cannot be opened or read is a miss for every rollout, and the pass says so.
+          const sessionCache = hasSessions
             ? yield* Effect.tryPromise({
-                try: () => loadCodexSessionCache(storage),
+                try: () => loadCodexSessionCache(context.store, storage.home),
                 catch: (error) => error,
-              }).pipe(Effect.catch(() => Effect.succeed(null)))
+              }).pipe(
+                Effect.map((loaded) => {
+                  if (!loaded) {
+                    // The home keeps no cache (not on disk).
+                    pass.cachePersistence = 'disabled';
+                  }
+                  return loaded;
+                }),
+                Effect.catch(() => {
+                  pass.cachePersistence = 'unreadable';
+                  return Effect.succeed(null);
+                }),
+              )
             : null;
           pass.cacheReadMs = Date.now() - cacheReadStartedAt;
           return sessionCache;
@@ -1206,7 +1227,7 @@ const readCodexSessions = (
         (sessionCache) =>
           sessionCache
             ? Effect.try({
-                try: () => sessionCache.db.close(),
+                try: () => sessionCache.release(),
                 catch: (error) => error,
               }).pipe(Effect.ignore)
             : Effect.succeed(undefined),
@@ -1218,12 +1239,13 @@ const readCodexSessions = (
       }
 
       const { sessions } = pass;
-      sessions.sort((a, b) => (a.start?.getTime() ?? 0) - (b.start?.getTime() ?? 0));
+      sessions.sort((a, b) => (a.session.start?.getTime() ?? 0) - (b.session.start?.getTime() ?? 0));
       return {
         archivedWalkFailure,
         bytes: pass.bytes,
         cacheHits: pass.cacheHits,
         cacheMisses: pass.cacheMisses,
+        cachePersistence: pass.cachePersistence,
         cacheReadMs: pass.cacheReadMs,
         cacheWriteMs: pass.cacheWriteMs,
         files: files.length,
@@ -1243,12 +1265,15 @@ const readCodexSessions = (
         sessions,
         skippedLines: pass.skippedLines,
         unreadableFiles: pass.unreadableFiles,
+        unrecognizedRecords: pass.unrecognizedRecords,
+        unrecognizedTypes: pass.unrecognizedTypes,
       };
     }),
     (result) => ({
       bytes: result.bytes,
       cacheHits: result.cacheHits,
       cacheMisses: result.cacheMisses,
+      cachePersistence: result.cachePersistence,
       cacheReadMs: result.cacheReadMs,
       cacheWriteMs: result.cacheWriteMs,
       files: result.files,
@@ -1264,6 +1289,7 @@ const readCodexSessions = (
       sessions: result.sessions.length,
       skippedLines: result.skippedLines,
       unreadableFiles: result.unreadableFiles,
+      unrecognizedRecords: result.unrecognizedRecords,
     }),
   );
 
@@ -1274,6 +1300,12 @@ export interface CodexUsageSessionsResult {
    * `codex` warning.
    */
   archivedWalkFailure: LocalHistoryError | null;
+  /**
+   * What this pass's session cache did, on the collection cache contract: `unreadable` when it could not be
+   * opened or read for the load, `unwritable` when a write (or the open for it) failed. The collector turns
+   * those into one warning; a pass redone in full after a refused incremental one returns the full pass's value.
+   */
+  cachePersistence: CollectionCachePersistence;
   /** Rollout files listed this pass, one per rollout stem. */
   listedFiles: number;
   /**
@@ -1331,6 +1363,14 @@ export interface CodexUsageSessionsResult {
    */
   threadMetadataFailure: LocalHistoryError | null;
   /**
+   * Lines the prefix gate dropped whose type this reader does not know or whose layout it does
+   * not recognize, over every rollout read or served from the cache this pass. Nothing collected
+   * depends on them; the collector names them in one warning, emitted last.
+   */
+  unrecognizedRecords: number;
+  /** Their type names, at most `MAX_UNRECOGNIZED_CODEX_TYPES`, in order of first sight. */
+  unrecognizedTypes: readonly string[];
+  /**
    * Sessions held back because a copy of them may sit in a rollout this pass did not read (named
    * by its file name): one left out past the file budget, or one that could not be read. The
    * collector keeps the fuller copy of a session, so emitting the copy read could overwrite a
@@ -1370,10 +1410,10 @@ const createCodexSessionWithholding = (unreadable: ReadonlySet<string>, omitted:
  * store can retire the row an earlier pass emitted for it.
  */
 const separateCodexExternalImports = (
-  readSessions: CodexSession[],
-): { retiredSourceSessionIds: string[]; sessions: CodexSession[] } => {
+  readSessions: CodexListedSession[],
+): { retiredSourceSessionIds: string[]; sessions: CodexListedSession[] } => {
   const importedSessionIds = new Set<string>();
-  const sessions = readSessions.filter((session) => {
+  const sessions = readSessions.filter(({ session }) => {
     if (!isCodexExternalImport(session)) {
       return true;
     }
@@ -1385,21 +1425,9 @@ const separateCodexExternalImports = (
   // Classified per rollout; an id is retired only when no rollout kept it as a
   // Codex session, so an import copy never retires the native thread it shares
   // an id with (whether that thread is emitted or deferred this pass).
-  const keptSessionIds = new Set(sessions.flatMap((session) => (session.id ? [session.id] : [])));
+  const keptSessionIds = new Set(sessions.flatMap(({ session }) => (session.id ? [session.id] : [])));
   const retiredSourceSessionIds = [...importedSessionIds].filter((id) => !keptSessionIds.has(id));
   return { retiredSourceSessionIds, sessions };
-};
-
-const codexSessionsById = (sessions: CodexSession[]): Map<string, CodexSession> => {
-  const byId = new Map<string, CodexSession>();
-  for (const session of sessions) {
-    // A rollout and its resumed continuation share an id; the one with the
-    // larger cumulative counter is the more complete reading of the thread.
-    if (session.id && (byId.get(session.id)?.maxTotal ?? -1) < session.maxTotal) {
-      byId.set(session.id, session);
-    }
-  }
-  return byId;
 };
 
 const codexChildrenByParent = (
@@ -1435,6 +1463,7 @@ const codexCollectedSession = (
   session: CodexSession,
   byId: Map<string, CodexSession>,
   children: Map<string, CodexSession[]>,
+  usageOwnedByRoot: boolean,
 ): CodexCollectedSession => {
   const kids = (session.id && children.get(session.id)) || [];
   const tokens = {
@@ -1448,7 +1477,6 @@ const codexCollectedSession = (
   const classifierRootSourceSessionId = origin === 'classifier' ? session.classifierParent : null;
   const parentSession = session.parent ? byId.get(session.parent) : undefined;
   const subscription = session.subscription || Boolean(parentSession?.subscription);
-  const usageOwnedByRoot = isCodexUsageOwnedByRoot(session, byId);
   const modelSegments = codexModelSegments(session);
   const costApprox = modelSegments.reduce((total, segment) => total + segment.costApprox, 0);
   const costKnown = modelSegments.every((segment) => segment.costKnown);
@@ -1460,7 +1488,7 @@ const codexCollectedSession = (
     provider: subscription ? 'Codex sub' : 'Codex API',
     model: session.model,
     ...(usageOwnedByRoot ? {} : { modelSegments }),
-    models: session.models,
+    models: [...session.models],
     name: codexSessionName(session),
     ...(origin === undefined ? { originProvenance: 'origin-absent' as const } : { origin }),
     titleSource: codexTitleSource(session, isSubagent),
@@ -1479,26 +1507,6 @@ const codexCollectedSession = (
     subagent: isSubagent || kids.length > 0,
     usageUnavailable: usageOwnedByRoot || !session.hasTokenUsage,
   };
-};
-
-/**
- * Two rollouts can carry one session id (a thread and the rollout it was resumed into). Both
- * became a row under one row key, so every pass rewrote the stored row twice, the first copy
- * over the second and back, and reported a change that was none. Only the copy the store kept
- * is emitted: the last one in session order.
- */
-const lastEmittedCodexSessions = (usageSessions: CodexCollectedSession[]): CodexCollectedSession[] => {
-  const lastEmittedById = new Map<string, CodexCollectedSession>();
-  for (const session of usageSessions) {
-    const sessionId = session.source.sourceSessionId;
-    if (sessionId) {
-      lastEmittedById.set(sessionId, session);
-    }
-  }
-  return usageSessions.filter((session) => {
-    const sessionId = session.source.sourceSessionId;
-    return !sessionId || lastEmittedById.get(sessionId) === session;
-  });
 };
 
 /**
@@ -1549,6 +1557,7 @@ export const readCodexUsageSessionsResultWith = (
       const { failure: threadMetadataFailure, metadata } = yield* readCodexThreadMetadata;
       const {
         archivedWalkFailure,
+        cachePersistence,
         files,
         malformedLines,
         observationCompleteness,
@@ -1560,10 +1569,16 @@ export const readCodexUsageSessionsResultWith = (
         rejectedMetricRecords,
         rejectedSkillObservationRecords,
         sessions: readSessions,
+        unrecognizedRecords,
+        unrecognizedTypes,
       } = yield* readCodexSessions(metadata, incremental, budgets);
       const imports = separateCodexExternalImports(readSessions);
-      const { sessions } = imports;
-      const byId = codexSessionsById(sessions);
+      const readings = imports.sessions;
+      const sessions = readings.map(({ session }) => session);
+      // A rollout and its resumed continuation share an id; one copy stands for the session in the
+      // ownership map and in the rows (`pickCodexReading`, the rule the session detail applies too).
+      const pickedById = pickCodexReadingsById(readings);
+      const byId = new Map([...pickedById].map(([id, reading]) => [id, reading.session]));
       const children = codexChildrenByParent(sessions, byId);
 
       // Session ids the unread rollouts may hold, from their file names. With
@@ -1577,18 +1592,24 @@ export const readCodexUsageSessionsResultWith = (
 
       const usageSessions: CodexCollectedSession[] = [];
       let ownershipDeferredSessions = 0;
-      for (const session of sessions) {
+      for (const reading of readings) {
+        const { session } = reading;
+        // Both copies would be a row under one row key: only the kept copy is emitted, so a pass
+        // never rewrites the stored row with the other one and back.
+        if (session.id && pickedById.get(session.id) !== reading) {
+          continue;
+        }
         if (withholding.holds(session)) {
           continue;
         }
-        if (isCodexUsageOwnershipUndecided(session, byId, isUnreadableSession)) {
+        const ownership = decideCodexUsageOwnership(session, byId, isUnreadableSession);
+        if (ownership === 'deferred') {
           ownershipDeferredSessions++;
           continue;
         }
-        usageSessions.push(codexCollectedSession(session, byId, children));
+        usageSessions.push(codexCollectedSession(session, byId, children, ownership === 'root'));
       }
 
-      const emittedSessions = lastEmittedCodexSessions(usageSessions);
       const observations = distinctCodexSkillObservations(sessions);
       const metricWarningContext = codexMetricWarningContext(sessions);
       return {
@@ -1597,6 +1618,7 @@ export const readCodexUsageSessionsResultWith = (
         ),
         metricWarningContext,
         archivedWalkFailure,
+        cachePersistence,
         listedFiles: files,
         malformedLines,
         observationCompleteness,
@@ -1611,8 +1633,10 @@ export const readCodexUsageSessionsResultWith = (
         // An omitted file is indistinguishable from a pruned one: an import copy kept beside an
         // omitted native rollout would otherwise retire the native row (ADR 0095).
         retiredSourceSessionIds: omittedFiles > 0 ? [] : imports.retiredSourceSessionIds,
-        sessions: emittedSessions,
+        sessions: usageSessions,
         threadMetadataFailure,
+        unrecognizedRecords,
+        unrecognizedTypes,
         withheldSessions: withholding.counts(),
       };
     }),
@@ -1627,6 +1651,7 @@ export const readCodexUsageSessionsResultWith = (
       retiredSourceSessions: result.retiredSourceSessionIds.length,
       sessions: result.sessions.length,
       unreadableFiles: result.readFailures.length,
+      unrecognizedRecords: result.unrecognizedRecords,
     }),
   );
 

@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, setSystemTime, test } from 'bun:test';
 import {
   CLAUDE_SYNTHETIC_MODEL,
   extractClaudeSkillObservations,
@@ -653,6 +653,86 @@ describe('parseClaudeSessionFacts', () => {
       sourceSessionId: 'two-clones',
     });
     expect(mixed?.source.vcs?.partial).toBe(true);
+  });
+
+  describe('resolves the repository inside its one parse (plan 146 decision 5)', () => {
+    const repository = normalizeSessionVcsRepository('git@github.com:owner/repository.git', 'local-derived');
+    const other = normalizeSessionVcsRepository('git@github.com:owner/other.git', 'local-derived');
+    const records = (secondFolder: string) => [
+      event({
+        type: 'user',
+        timestamp: '2026-07-01T15:00:00.000Z',
+        uuid: 'user-1',
+        cwd: '/clone',
+        gitBranch: 'feat/one',
+        message: { content: 'Start at the root' },
+      }),
+      event({
+        type: 'assistant',
+        timestamp: '2026-07-01T15:00:30.000Z',
+        uuid: 'assistant-1',
+        parentUuid: 'user-1',
+        requestId: 'request-1',
+        cwd: '/clone',
+        message: { id: 'message-1', model: 'claude-sonnet-4-6', usage: { input_tokens: 10, output_tokens: 2 } },
+      }),
+      event({
+        type: 'user',
+        timestamp: '2026-07-01T15:01:00.000Z',
+        uuid: 'user-2',
+        parentUuid: 'assistant-1',
+        cwd: secondFolder,
+        gitBranch: 'feat/one',
+        message: { content: 'Continue elsewhere' },
+      }),
+    ];
+    type Resolver = (sourcePath: string) => ReturnType<typeof normalizeSessionVcsRepository> | null;
+    const oneClone: Resolver = (sourcePath) => (sourcePath.startsWith('/clone') ? repository : null);
+    const resolvers: Record<string, Resolver> = {
+      'every folder in one clone': oneClone,
+      'the last folder in another clone': (sourcePath) => (sourcePath.startsWith('/clone') ? repository : other),
+      'no folder in a clone': () => null,
+    };
+
+    afterEach(() => {
+      setSystemTime();
+    });
+
+    test.each(['/clone/packages/app', '/elsewhere/app'])(
+      'equals the two-step parse for every resolver, second folder %s',
+      (secondFolder) => {
+        setSystemTime(new Date('2026-07-02T00:00:00.000Z'));
+        for (const resolve of Object.values(resolvers)) {
+          const input = { records: records(secondFolder), sourceSessionId: 'one-parse' };
+          const initial = parseClaudeSessionFacts({ ...input, repository: null });
+          const resolved = initial?.source.sourcePath ? resolve(initial.source.sourcePath) : null;
+          const twoStep = resolved
+            ? parseClaudeSessionFacts({ ...input, repository: resolved, sourcePathRepository: resolve })
+            : initial;
+          const onePass = parseClaudeSessionFacts({ ...input, repository: null, sourcePathRepository: resolve });
+          expect(onePass).not.toBeNull();
+          expect(onePass).toEqual(twoStep);
+        }
+      },
+    );
+
+    test('takes the repository of the last recorded folder', () => {
+      const facts = parseClaudeSessionFacts({
+        records: records('/clone/packages/app'),
+        repository: null,
+        sourcePathRepository: oneClone,
+        sourceSessionId: 'one-parse',
+      });
+      expect(facts?.source.vcs).toMatchObject({ partial: false, repository });
+      const elsewhere = parseClaudeSessionFacts({
+        records: records('/elsewhere/app'),
+        repository: null,
+        sourcePathRepository: oneClone,
+        sourceSessionId: 'one-parse',
+      });
+      // The last folder lies in no clone: no repository, and the branch from two folders is partial.
+      expect(elsewhere?.source.vcs).toMatchObject({ partial: true, repository: null });
+    });
   });
 
   test('keeps one round per prompt across deep ancestry and broken chains, with observed bounds', () => {

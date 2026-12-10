@@ -636,6 +636,29 @@ describe('session detail contract', () => {
     }));
   });
 
+  test('accepts lost transcript lines named by cause, apart or together, and refuses an unknown reason', () => {
+    const withGrouping = (grouping: unknown): unknown => ({
+      consistency: fullConsistency,
+      detail: { ...detail, coverage: { ...detail.coverage, grouping } },
+      revision: 'revision-1',
+      status: 'available',
+    });
+    const groupingOf = (grouping: SessionDetailCoverageFact): SessionDetailCoverageFact | null => {
+      const parsed = parseSessionDetailResponse(withGrouping(grouping));
+      return parsed.status === 'available' ? parsed.detail.coverage.grouping : null;
+    };
+    for (const grouping of [
+      { omittedCount: 1, reasons: ['record-malformed'], status: 'partial' },
+      { omittedCount: 1, reasons: ['record-oversized'], status: 'partial' },
+      { omittedCount: 2, reasons: ['record-malformed', 'record-oversized'], status: 'partial' },
+    ] satisfies SessionDetailCoverageFact[]) {
+      expect(groupingOf(grouping)).toEqual(grouping);
+    }
+    expect(() =>
+      parseSessionDetailResponse(withGrouping({ omittedCount: 1, reasons: ['record-unreadable'], status: 'partial' })),
+    ).toThrow(SessionDetailValidationError);
+  });
+
   test('derives one round per turn and keeps unattributed activity and interactions attached', () => {
     const rounds = deriveSessionRounds({
       interactions: [

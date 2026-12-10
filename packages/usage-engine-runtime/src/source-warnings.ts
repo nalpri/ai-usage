@@ -115,6 +115,14 @@ const operationMessages: Readonly<Record<string, WarningSentence | EngineAddedSe
     () =>
       'Claude Desktop sessions could not be read back after the import; every work fact producer was asked to read them itself.',
   ),
+  // A collection cache is disposable: its failure costs a pass time, never usage, and the collector says so
+  // rather than falling back silently. "May": the Codex resident index keeps a running engine warm without it.
+  'collectionCache.oversize': (label) =>
+    `${label} did not save its collection cache because it is over the cache size bound, so a later pass may read the same history again; usage is unaffected.`,
+  'collectionCache.unreadable': (label) =>
+    `${label} could not read its collection cache, so this pass read all its history again; usage is unaffected.`,
+  'collectionCache.unwritable': (label) =>
+    `${label} could not save its collection cache, so a later pass may read the same history again; usage is unaffected.`,
   'cursor.workspaceStorage': (label) =>
     `${label} read only part of the workspace storage; some sessions carry no project.`,
   'cursorCsv.deferred': (label) =>
