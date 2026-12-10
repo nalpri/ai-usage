@@ -101,12 +101,11 @@ export const hasOnlyKeys = (value: Record<string, unknown>, keys: ReadonlySet<st
 
 const isFiniteNumber = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
 
-export const isNonNegativeFiniteNumber = (value: unknown): value is number => isFiniteNumber(value) && value >= 0;
+const isNonNegativeFiniteNumber = (value: unknown): value is number => isFiniteNumber(value) && value >= 0;
 
-export const isNonNegativeSafeInteger = (value: unknown): value is number =>
-  Number.isSafeInteger(value) && Number(value) >= 0;
+const isNonNegativeSafeInteger = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) >= 0;
 
-export const isNullableNonNegativeFiniteNumber = (value: unknown): value is number | null =>
+const isNullableNonNegativeFiniteNumber = (value: unknown): value is number | null =>
   value === null || isNonNegativeFiniteNumber(value);
 
 const isNullableNonNegativeSafeInteger = (value: unknown): value is number | null =>
@@ -145,30 +144,31 @@ export const isUsageMachine = (value: unknown): value is { id: string; label: st
   );
 };
 
-const hasValidSerializedSourceFields = (value: unknown): value is Record<string, unknown> => {
-  if (!isRecord(value)) {
-    return false;
-  }
-  return (
-    hasOnlyKeys(value, SERIALIZED_SOURCE_KEYS) &&
-    (value.artifactPath === undefined || value.artifactPath === null || typeof value.artifactPath === 'string') &&
-    typeof value.harnessKey === 'string' &&
-    value.harnessKey.length > 0 &&
-    (value.launchMode === undefined || value.launchMode === 'exec' || value.launchMode === 'interactive') &&
-    (value.sourceSessionId === null || typeof value.sourceSessionId === 'string') &&
-    (value.parentSourceSessionId === undefined ||
-      value.parentSourceSessionId === null ||
-      typeof value.parentSourceSessionId === 'string') &&
-    (value.rootSourceSessionId === undefined ||
-      value.rootSourceSessionId === null ||
-      typeof value.rootSourceSessionId === 'string') &&
-    (value.sourcePath === undefined || value.sourcePath === null || typeof value.sourcePath === 'string') &&
-    typeof value.machineId === 'string' &&
-    value.machineId.length > 0 &&
-    typeof value.machineLabel === 'string' &&
-    (value.vcs === undefined || isSessionVcsContext(value.vcs))
-  );
+const isNonEmptyString = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
+
+const isOptionalNullableString = (value: unknown): boolean =>
+  value === undefined || value === null || typeof value === 'string';
+
+/** The rule of each field of a serialized row source but `delegatedSessions` (read apart, with its own reason). */
+export const SERIALIZED_SOURCE_FIELD_RULES: Readonly<Record<string, (value: unknown) => boolean>> = {
+  artifactPath: isOptionalNullableString,
+  harnessKey: isNonEmptyString,
+  launchMode: (value) => value === undefined || value === 'exec' || value === 'interactive',
+  machineId: isNonEmptyString,
+  machineLabel: (value) => typeof value === 'string',
+  parentSourceSessionId: isOptionalNullableString,
+  rootSourceSessionId: isOptionalNullableString,
+  sourcePath: isOptionalNullableString,
+  sourceSessionId: (value) => value === null || typeof value === 'string',
+  vcs: (value) => value === undefined || isSessionVcsContext(value),
 };
+
+const SERIALIZED_SOURCE_FIELD_RULE_ENTRIES = Object.entries(SERIALIZED_SOURCE_FIELD_RULES);
+
+const hasValidSerializedSourceFields = (value: unknown): value is Record<string, unknown> =>
+  isRecord(value) &&
+  hasOnlyKeys(value, SERIALIZED_SOURCE_KEYS) &&
+  SERIALIZED_SOURCE_FIELD_RULE_ENTRIES.every(([key, rule]) => rule(value[key]));
 
 export type SerializedUsageRowSourceValidationReason = 'invalid-source' | 'invalid-delegated-sessions';
 
@@ -257,54 +257,63 @@ const isTitleSource = (value: unknown): boolean =>
   value === 'id' ||
   value === 'desktop';
 
+/**
+ * The rule of each field of a serialized usage row, alone. `hasValidSerializedUsageFields` applies every rule and
+ * the one rule across fields (an origin provenance only without an origin).
+ */
+export const SERIALIZED_USAGE_FIELD_RULES: Readonly<Record<string, (value: unknown) => boolean>> = {
+  activeDate: isNullableIsoTimestamp,
+  ambiguous: isOptionalBoolean,
+  calls: isNonNegativeSafeInteger,
+  costActual: isNullableNonNegativeFiniteNumber,
+  costApprox: isNonNegativeFiniteNumber,
+  costKnown: (value) => typeof value === 'boolean',
+  costQuota: isOptionalNullableNonNegativeFiniteNumber,
+  date: isNullableIsoTimestamp,
+  durationMs: isNullableNonNegativeFiniteNumber,
+  endDate: isNullableIsoTimestamp,
+  freshTokens: isNonNegativeSafeInteger,
+  harness: (value) => typeof value === 'string',
+  lineDelta: isNullableNonNegativeSafeInteger,
+  linesAdded: isNullableNonNegativeSafeInteger,
+  linesDeleted: isNullableNonNegativeSafeInteger,
+  model: isNonEmptyString,
+  modelSegments: isOptionalUsageModelSegments,
+  models: isOptionalStringArray,
+  name: (value) => typeof value === 'string',
+  origin: (value) => value === undefined || isSessionOrigin(value),
+  originProvenance: (value) => value === undefined || isOriginProvenanceKind(value),
+  partial: isOptionalBoolean,
+  project: (value) => typeof value === 'string',
+  projectGroupId: isOptionalString,
+  projectSourceId: isOptionalString,
+  provider: (value) => typeof value === 'string',
+  rawProject: isOptionalString,
+  rtkCommandCount: isOptionalNonNegativeSafeInteger,
+  rtkInputTokens: isOptionalNonNegativeSafeInteger,
+  rtkOutputTokens: isOptionalNonNegativeSafeInteger,
+  rtkSavedTokens: isOptionalNonNegativeSafeInteger,
+  sessionLabel: (value) => typeof value === 'string',
+  source: (value) => value === undefined || isSerializedUsageRowSource(value),
+  subagent: isOptionalBoolean,
+  titleSource: isTitleSource,
+  tokCr: isNonNegativeSafeInteger,
+  tokCw: isNonNegativeSafeInteger,
+  tokIn: isNonNegativeSafeInteger,
+  tokOut: isNonNegativeSafeInteger,
+  tokenTotal: isNonNegativeSafeInteger,
+  tools: isNonNegativeSafeInteger,
+  turns: isNonNegativeSafeInteger,
+  usageUnavailable: isOptionalBoolean,
+};
+
+const SERIALIZED_USAGE_FIELD_RULE_ENTRIES = Object.entries(SERIALIZED_USAGE_FIELD_RULES);
+
 const hasValidSerializedUsageFields = (
   value: Record<string, unknown>,
 ): value is Record<string, unknown> & SerializedUsageRowWithSource =>
-  isNullableIsoTimestamp(value.activeDate) &&
-  isOptionalBoolean(value.ambiguous) &&
-  isNonNegativeSafeInteger(value.calls) &&
-  isNullableNonNegativeFiniteNumber(value.costActual) &&
-  isNonNegativeFiniteNumber(value.costApprox) &&
-  typeof value.costKnown === 'boolean' &&
-  isOptionalNullableNonNegativeFiniteNumber(value.costQuota) &&
-  isNullableIsoTimestamp(value.date) &&
-  isNullableNonNegativeFiniteNumber(value.durationMs) &&
-  isNullableIsoTimestamp(value.endDate) &&
-  isNonNegativeSafeInteger(value.freshTokens) &&
-  typeof value.harness === 'string' &&
-  isNullableNonNegativeSafeInteger(value.lineDelta) &&
-  isNullableNonNegativeSafeInteger(value.linesAdded) &&
-  isNullableNonNegativeSafeInteger(value.linesDeleted) &&
-  typeof value.model === 'string' &&
-  isOptionalUsageModelSegments(value.modelSegments) &&
-  value.model.length > 0 &&
-  isOptionalStringArray(value.models) &&
-  typeof value.name === 'string' &&
-  (value.origin === undefined || isSessionOrigin(value.origin)) &&
-  (value.originProvenance === undefined ||
-    (value.origin === undefined && isOriginProvenanceKind(value.originProvenance))) &&
-  isOptionalBoolean(value.partial) &&
-  typeof value.project === 'string' &&
-  isOptionalString(value.projectGroupId) &&
-  isOptionalString(value.projectSourceId) &&
-  typeof value.provider === 'string' &&
-  isOptionalString(value.rawProject) &&
-  isOptionalNonNegativeSafeInteger(value.rtkCommandCount) &&
-  isOptionalNonNegativeSafeInteger(value.rtkInputTokens) &&
-  isOptionalNonNegativeSafeInteger(value.rtkOutputTokens) &&
-  isOptionalNonNegativeSafeInteger(value.rtkSavedTokens) &&
-  typeof value.sessionLabel === 'string' &&
-  isOptionalBoolean(value.subagent) &&
-  isTitleSource(value.titleSource) &&
-  isNonNegativeSafeInteger(value.tokCr) &&
-  isNonNegativeSafeInteger(value.tokCw) &&
-  isNonNegativeSafeInteger(value.tokIn) &&
-  isNonNegativeSafeInteger(value.tokOut) &&
-  isNonNegativeSafeInteger(value.tokenTotal) &&
-  isNonNegativeSafeInteger(value.tools) &&
-  isNonNegativeSafeInteger(value.turns) &&
-  isOptionalBoolean(value.usageUnavailable) &&
-  (value.source === undefined || isSerializedUsageRowSource(value.source));
+  SERIALIZED_USAGE_FIELD_RULE_ENTRIES.every(([key, rule]) => rule(value[key])) &&
+  (value.originProvenance === undefined || value.origin === undefined);
 
 const legacySessionLabel = (value: Record<string, unknown>): string =>
   `${String(value.name)}${value.partial === true ? ' ~' : ''}${value.subagent === true ? ' ↳' : ''}${

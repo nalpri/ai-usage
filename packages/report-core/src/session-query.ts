@@ -14,11 +14,10 @@ import type { SerializedRow } from './report-data';
 import { type BoundaryIssue, boundaryFailureMessage, decodeOwned } from './schema-boundary';
 import {
   hasValidSerializedUsageDerivedFields,
-  isNonNegativeFiniteNumber,
-  isNonNegativeSafeInteger,
-  isNullableNonNegativeFiniteNumber,
   isSerializedUsageRowShape,
   isStrictIsoTimestamp,
+  SERIALIZED_SOURCE_FIELD_RULES,
+  SERIALIZED_USAGE_FIELD_RULES,
   SERIALIZED_USAGE_ROW_KEYS,
 } from './serialized-usage-validation';
 import { isServedRevision, parseServedRevision } from './served-revision';
@@ -1087,34 +1086,80 @@ export const SessionPresentationRowSchema = Schema.declare(isPresentationRowShap
 
 const decodeSessionPresentationRow = decodeOwned(SessionPresentationRowSchema);
 
-const isPresentationActiveTime = Schema.is(SessionPresentationFieldsSchema.fields.activeTime);
-const isPresentationRowId = Schema.is(SessionPresentationFieldsSchema.fields.rowId);
-const isNonEmptyString = (value: unknown): boolean => typeof value === 'string' && value.length > 0;
+type FieldRule = readonly [key: string, rule: (value: unknown) => boolean];
+
+const rulesOf = (
+  table: Readonly<Record<string, (value: unknown) => boolean>>,
+  keys: readonly string[],
+): readonly FieldRule[] =>
+  keys.map((key) => {
+    const rule = table[key];
+    if (rule === undefined) {
+      throw new Error(`No field rule for ${key}`);
+    }
+    return [key, rule];
+  });
+
+const OVERVIEW_SOURCE_RULES = rulesOf(SERIALIZED_SOURCE_FIELD_RULES, [
+  'harnessKey',
+  'machineId',
+  'machineLabel',
+  'rootSourceSessionId',
+  'sourceSessionId',
+]);
+
+const presentationFieldRules = SessionPresentationFieldsSchema.fields;
 
 /**
  * The fields of a presentation row whose wrong shape or value would silently change a number of the advanced
- * Overview, each with the rule the full row check gives it: the predicates of `hasValidSerializedUsageFields` for
- * the usage fields, `SessionPresentationFieldsSchema` for `activeTime` and `rowId`. Predicates rather than a struct
- * schema: this guard runs on every row of the revision, and picking the fields out of each row for a struct costs
- * several times the checks themselves.
+ * Overview under some filter or timeline dimension, each with the rule the full row check gives it:
+ * `SERIALIZED_USAGE_FIELD_RULES` for the usage fields, `SERIALIZED_SOURCE_FIELD_RULES` for the members of `source`
+ * the Overview reads (never its source-control context, the costly part of the full check),
+ * `SessionPresentationFieldsSchema` for the presentation fields.
  */
-const OVERVIEW_PRESENTATION_FIELD_RULES: readonly (readonly [string, (value: unknown) => boolean])[] = [
-  ['activeTime', isPresentationActiveTime],
-  ['costActual', isNullableNonNegativeFiniteNumber],
-  ['costApprox', isNonNegativeFiniteNumber],
-  ['costKnown', (value) => typeof value === 'boolean'],
-  ['durationMs', isNullableNonNegativeFiniteNumber],
-  ['freshTokens', isNonNegativeSafeInteger],
-  ['harness', (value) => typeof value === 'string'],
-  ['model', isNonEmptyString],
-  ['rowId', isPresentationRowId],
-  ['tokCr', isNonNegativeSafeInteger],
-  ['tokCw', isNonNegativeSafeInteger],
-  ['tokenTotal', isNonNegativeSafeInteger],
-  ['tokIn', isNonNegativeSafeInteger],
-  ['tokOut', isNonNegativeSafeInteger],
-  ['tools', isNonNegativeSafeInteger],
-  ['turns', isNonNegativeSafeInteger],
+const OVERVIEW_PRESENTATION_FIELD_RULES: readonly FieldRule[] = [
+  ...rulesOf(SERIALIZED_USAGE_FIELD_RULES, [
+    'ambiguous',
+    'calls',
+    'costActual',
+    'costApprox',
+    'costKnown',
+    'costQuota',
+    'durationMs',
+    'freshTokens',
+    'harness',
+    'linesAdded',
+    'linesDeleted',
+    'model',
+    'modelSegments',
+    'models',
+    'origin',
+    'partial',
+    'rtkCommandCount',
+    'rtkInputTokens',
+    'rtkOutputTokens',
+    'rtkSavedTokens',
+    'tokCr',
+    'tokCw',
+    'tokIn',
+    'tokOut',
+    'tokenTotal',
+    'tools',
+    'turns',
+  ]),
+  [
+    'source',
+    (value) =>
+      value === undefined || (isRecord(value) && OVERVIEW_SOURCE_RULES.every(([key, rule]) => rule(value[key]))),
+  ],
+  ['activeTime', Schema.is(presentationFieldRules.activeTime)],
+  ['modelKey', Schema.is(presentationFieldRules.modelKey)],
+  ['projectKey', Schema.is(presentationFieldRules.projectKey)],
+  ['projectLabel', Schema.is(presentationFieldRules.projectLabel)],
+  ['providerDisplay', Schema.is(presentationFieldRules.providerDisplay)],
+  ['rowId', Schema.is(presentationFieldRules.rowId)],
+  ['searchText', Schema.is(presentationFieldRules.searchText)],
+  ['sortDate', Schema.is(presentationFieldRules.sortDate)],
 ];
 
 /**

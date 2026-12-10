@@ -1,5 +1,5 @@
 import { Database } from 'bun:sqlite';
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -7,6 +7,8 @@ import { harnessProviderAnalyticsKey } from '@ai-usage/report-core/analytics';
 import {
   type FocusedOverviewRequest,
   type FocusedReportSupport,
+  type FocusedTimelineDimension,
+  focusedTimelineDimensions,
   parseFocusedReportQueryResult,
   projectFocusedBreakdown,
   projectFocusedOverview,
@@ -21,7 +23,12 @@ import type { SerializedRow } from '@ai-usage/report-core/report-data';
 import {
   enrichSessionPresentationRow,
   isOverviewPresentationRow,
+  localTimeCellForTimestamp,
   parseSessionPresentationRow,
+  type SessionPresentationRow,
+  type SessionQueryFilters,
+  type SessionQueryRange,
+  sessionCampaignIdentityForRow,
   sessionRowIdentity,
 } from '@ai-usage/report-core/session-query';
 import { localTimeRowFields } from '@ai-usage/report-core/test-fixtures/local-time-row';
@@ -436,23 +443,53 @@ describe('malformed stored values of a served revision', () => {
 /** One way to corrupt one stored value: named, and applied to a copy of the stored row. */
 interface StoredRowCorruption {
   readonly apply: (stored: Record<string, unknown>) => void;
+  /** The corrupted path (`source.machineId`, `modelSegments.0.tokIn`), then the corruption. */
   readonly case: string;
+  readonly path: string;
 }
 
-/** Key deleted, null, wrong type, and for a number negative and ×10 (+1, so a zero changes too). */
-const corruptionsOfKey = (key: string, value: unknown): readonly StoredRowCorruption[] => {
-  const replace = (name: string, next: unknown): StoredRowCorruption => ({
+type StoredContainer = Record<string, unknown> | unknown[];
+
+const isStoredContainer = (value: unknown): value is StoredContainer => typeof value === 'object' && value !== null;
+
+/** The container that holds the last key of `keys`, inside a copy of the stored row. */
+const parentAt = (stored: Record<string, unknown>, keys: readonly (string | number)[]): StoredContainer => {
+  let current: unknown = stored;
+  for (const key of keys.slice(0, -1)) {
+    current = (current as Record<string | number, unknown>)[key];
+  }
+  if (!isStoredContainer(current)) {
+    throw new Error(`No container at ${keys.join('.')}`);
+  }
+  return current;
+};
+
+/**
+ * Key deleted (an array element removed), null, wrong type, and for a number negative and ×10 (+1, so a zero
+ * changes too), at one path of the stored row.
+ */
+const corruptionsAt = (keys: readonly (string | number)[], value: unknown): readonly StoredRowCorruption[] => {
+  const last = keys.at(-1)!;
+  const name = keys.join('.');
+  const replace = (corruption: string, next: unknown): StoredRowCorruption => ({
     apply: (stored) => {
-      stored[key] = next;
+      (parentAt(stored, keys) as Record<string | number, unknown>)[last] = next;
     },
-    case: `${key}: ${name}`,
+    case: `${name}: ${corruption}`,
+    path: name,
   });
   const corruptions: StoredRowCorruption[] = [
     {
       apply: (stored) => {
-        Reflect.deleteProperty(stored, key);
+        const parent = parentAt(stored, keys);
+        if (Array.isArray(parent)) {
+          parent.splice(Number(last), 1);
+        } else {
+          Reflect.deleteProperty(parent, last);
+        }
       },
-      case: `${key}: deleted`,
+      case: `${name}: deleted`,
+      path: name,
     },
     replace('null', null),
     replace('wrong type', typeof value === 'string' ? 7 : String(value)),
@@ -463,75 +500,301 @@ const corruptionsOfKey = (key: string, value: unknown): readonly StoredRowCorrup
   return corruptions;
 };
 
+/** Every top-level key of a stored row, every key of an object inside it, and every element of a list inside it. */
+const corruptionsOfStoredRow = (stored: Record<string, unknown>): readonly StoredRowCorruption[] =>
+  Object.entries(stored).flatMap(([key, value]) => [
+    ...corruptionsAt([key], value),
+    ...(Array.isArray(value)
+      ? value.flatMap((element, index) =>
+          isStoredContainer(element) && !Array.isArray(element)
+            ? Object.entries(element).flatMap(([inner, innerValue]) => corruptionsAt([key, index, inner], innerValue))
+            : corruptionsAt([key, index], element),
+        )
+      : []),
+    ...(isStoredContainer(value) && !Array.isArray(value)
+      ? Object.entries(value).flatMap(([inner, innerValue]) => corruptionsAt([key, inner], innerValue))
+      : []),
+  ]);
+
+const GUARD_FIRST_DAY = Date.parse('2026-06-04T00:00:00.000Z');
+const GUARD_ROOT = 'guard-01';
+
+/**
+ * Forty sessions: a main group (Codex) and every fourth row in another (Claude Code), all on Thursdays at 10:00
+ * or 11:00 UTC. The trait rows (`index % 5 === 2` in the main group) are children of the `guard-01` campaign,
+ * carry two model segments, an origin, a subscription value, RTK counts and the optional flags, so every filter of the Overview can hold one of them with other rows.
+ */
+const guardRow = (index: number): SerializedRow => {
+  const name = `guard-${String(index).padStart(2, '0')}`;
+  const tokens = 1 + (index % 4);
+  const cost = 1 + (index % 10) / 10;
+  const other = index % 4 === 0;
+  const trait = !other && index % 5 === 2;
+  const start = GUARD_FIRST_DAY + 7 * (index % 5) * 86_400_000 + (index % 3 === 0 ? 11 : 10) * 3_600_000;
+  const durationMs = (5 + (index % 10)) * 60_000;
+  const end = new Date(start + durationMs).toISOString();
+  const base = row(name, tokens, cost);
+  const model = other ? 'claude-opus-4-6' : 'gpt-5.4';
+  return {
+    ...base,
+    activeDate: end,
+    date: new Date(start).toISOString(),
+    durationMs,
+    endDate: end,
+    harness: other ? 'Claude Code' : 'Codex',
+    model,
+    project: other ? 'Other — Machine A' : 'AI Usage — Machine A',
+    projectGroupId: other ? 'group:other' : 'group:ai-usage',
+    provider: other ? 'Anthropic' : 'Codex API',
+    rawProject: other ? 'other' : 'ai-usage',
+    source: {
+      harnessKey: 'codex',
+      machineId: 'machine-a',
+      machineLabel: 'Machine A',
+      ...(trait ? { parentSourceSessionId: GUARD_ROOT } : {}),
+      rootSourceSessionId: trait ? GUARD_ROOT : name,
+      sourceSessionId: name,
+    },
+    ...(index % 3 === 1 ? { origin: 'subagent' as const } : {}),
+    ...(trait
+      ? {
+          ambiguous: false,
+          costKnown: false,
+          costQuota: cost / 4,
+          modelSegments: [
+            {
+              costApprox: cost,
+              costKnown: true,
+              model,
+              tokCr: tokens,
+              tokCw: tokens,
+              tokIn: tokens,
+              tokOut: tokens - 1,
+            },
+            { costApprox: 0, costKnown: false, model: 'unpriced-model', tokCr: 0, tokCw: 0, tokIn: 0, tokOut: 1 },
+          ],
+          models: [model, 'unpriced-model'],
+          origin: 'human' as const,
+          partial: false,
+          rtkCommandCount: 2,
+          rtkInputTokens: 10,
+          rtkOutputTokens: 4,
+          rtkSavedTokens: 6,
+          subagent: false,
+          usageUnavailable: false,
+        }
+      : {}),
+  };
+};
+
 describe('the advanced Overview read of every row of a served revision', () => {
-  // Thirty sessions inside the Overview range, each its own root, with spread costs and durations, so that most
-  // rows appear nowhere in the answer (not a top session, not the longest, not a session-shape representative).
-  const guardRows: SerializedRow[] = Array.from({ length: 30 }, (_, index) => ({
-    ...row(`guard-${String(index).padStart(2, '0')}`, 2 + (index % 3), 1 + (index % 10) / 10),
-    durationMs: (5 + (index % 10)) * 60_000,
-  }));
+  const guardRows: SerializedRow[] = Array.from({ length: 40 }, (_, index) => guardRow(index));
   const guardSupport: FocusedReportSupport = {
     ...support,
     analytics: { ...support.analytics, sessionCount: guardRows.length },
   };
   const guardRevision = 'revision-guard';
-  const guardRequest: FocusedOverviewRequest = {
-    ...overviewRequest,
-    query: { ...overviewRequest.query, revision: guardRevision },
+
+  /** The Overview requests of the table, each named by its filter and its timeline dimension. */
+  const guardRequests = (
+    target: SessionPresentationRow,
+  ): readonly { name: string; request: FocusedOverviewRequest }[] => {
+    const activeTime = target.activeTime ?? 0;
+    const filters: readonly [string, Partial<SessionQueryFilters>][] = [
+      ['text query', { query: 'guard' }],
+      ['harness', { harness: [target.harness] }],
+      ['machine', { machine: [target.source?.machineId ?? ''] }],
+      ['local time cell', { localTimeCell: localTimeCellForTimestamp(activeTime, 'UTC') }],
+      ['origin', { origin: target.origin === undefined ? [] : [target.origin] }],
+      ['campaign', { fields: { campaign: sessionCampaignIdentityForRow(target).campaignKey } }],
+      ['provider', { fields: { provider: target.providerDisplay } }],
+      ['model', { fields: { model: target.modelKey } }],
+      ['project', { fields: { project: target.projectKey } }],
+    ];
+    const request = (
+      filter: Partial<SessionQueryFilters>,
+      dimension: FocusedTimelineDimension,
+      range: SessionQueryRange = { from: null, to: null },
+    ): FocusedOverviewRequest => ({
+      includeAdvanced: true,
+      query: {
+        filters: { fields: {}, harness: [], machine: [], query: '', ...filter },
+        range,
+        revision: guardRevision,
+      },
+      timeline: { dimension, granularity: 'day' },
+    });
+    return [
+      ...focusedTimelineDimensions.map((dimension) => ({
+        name: `no filter, ${dimension}`,
+        request: request({}, dimension),
+      })),
+      ...filters.map(([name, filter], index) => {
+        const dimension = focusedTimelineDimensions[index % focusedTimelineDimensions.length]!;
+        return { name: `${name}, ${dimension}`, request: request(filter, dimension) };
+      }),
+      {
+        name: 'range, campaign',
+        request: request({}, 'campaign', {
+          from: new Date(activeTime - 86_400_000).toISOString(),
+          to: new Date(activeTime + 86_400_000).toISOString(),
+        }),
+      },
+    ];
   };
 
-  /**
-   * The read either refuses the corrupted row with the reader's failure, or answers as the uncorrupted revision
-   * does, or answers differently only when the full row decode accepts the corrupted row as well: a row
-   * corruption the full decode refuses never changes an Overview number silently. A failure other than the
-   * reader's refusal (the projection meeting a value it cannot read) is visible, so it is allowed.
-   */
-  test('never answers differently on a corrupted row the full decode refuses', async () => {
-    const revisionDirectory = await mkdtemp(path.join(tmpdir(), 'ai-usage-focused-guard-'));
-    temporaryDirectories.add(revisionDirectory);
-    const dbPath = await publishFixture(revisionDirectory, guardRows, guardSupport, guardRevision);
+  const requestNames = guardRequests(enrichSessionPresentationRow(guardRow(0))).map(({ name }) => name);
+  const targetKinds = ['a plain session', 'a campaign child'] as const;
+  type TargetKind = (typeof targetKinds)[number];
+  const requestApplies = (kind: TargetKind, name: string): boolean =>
+    !(kind === 'a plain session' && name.startsWith('campaign,'));
+
+  interface GuardTarget {
+    readonly requests: ReadonlyMap<string, { readonly request: FocusedOverviewRequest; readonly sound: string }>;
+    readonly rowId: string;
+    readonly rowJson: string;
+  }
+
+  interface GuardState {
+    readonly directory: string;
+    readonly read: (request: FocusedOverviewRequest) => string;
+    readonly reader: Database;
+    readonly targets: Readonly<Record<TargetKind, GuardTarget>>;
+    readonly write: (rowJson: string, rowId: string) => void;
+    readonly writer: Database;
+  }
+
+  let state: GuardState | undefined;
+
+  const guardState = (): GuardState => {
+    if (!state) {
+      throw new Error('The guard revision was not published');
+    }
+    return state;
+  };
+
+  // One revision, published once for the table; each case rewrites one stored row and puts it back.
+  beforeAll(async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'ai-usage-focused-guard-'));
+    const dbPath = await publishFixture(directory, guardRows, guardSupport, guardRevision);
     const writer = new Database(dbPath);
+    // A disposable file: the table rewrites one row thousands of times, so it does not wait for the disk.
+    writer.run('PRAGMA synchronous = OFF');
     const reader = new Database(dbPath, { readonly: true });
     // A served query database counts its statements, so each read gets its own, as each request does.
-    const read = (): string => {
+    const read = (request: FocusedOverviewRequest): string => {
       resetSessionQueryTotalsCacheForTests();
       const database = createServedRevisionQueryDatabase(reader, guardRevision) as SessionQuerySqliteDatabase;
-      return JSON.stringify(executeFocusedReportQuery(database, 'overview', guardRequest));
+      return JSON.stringify(executeFocusedReportQuery(database, 'overview', request));
     };
-    try {
-      const sound = read();
-      const storedRows = writer
-        .query<{ row_id: string; row_json: string }, [string]>(
-          'SELECT row_id, row_json FROM served_report_rows WHERE revision = ? ORDER BY ordinal',
-        )
-        .all(guardRevision);
-      const target = storedRows.find(({ row_id: rowId }) => !sound.includes(rowId));
-      if (!target) {
-        throw new Error('Every fixture row appears in the Overview answer');
+    const update = writer.query<never, [string, string, string]>(
+      'UPDATE served_report_rows SET row_json = ? WHERE revision = ? AND row_id = ?',
+    );
+    const storedRows = writer
+      .query<{ row_id: string; row_json: string }, [string]>(
+        'SELECT row_id, row_json FROM served_report_rows WHERE revision = ? ORDER BY ordinal',
+      )
+      .all(guardRevision);
+    // A target is shown in no answer, and every filtered set holds it and at least one other row. A plain session
+    // is its own one-row campaign, which the answer shows, so it is read without the campaign filter (the campaign
+    // child covers that filter).
+    const targetOf = (kind: TargetKind): GuardTarget => {
+      for (const stored of storedRows) {
+        const presentation = JSON.parse(stored.row_json) as SessionPresentationRow;
+        const campaignChild = presentation.source?.parentSourceSessionId !== undefined;
+        const plain =
+          presentation.modelSegments === undefined && presentation.source?.rootSourceSessionId === presentation.name;
+        if (!(kind === 'a campaign child' ? campaignChild && presentation.modelSegments !== undefined : plain)) {
+          continue;
+        }
+        const requests = guardRequests(presentation)
+          .filter(({ name }) => requestApplies(kind, name))
+          .map((entry) => ({ ...entry, sound: read(entry.request) }));
+        const shown = requests.some(({ sound }) => sound.includes(stored.row_id));
+        const crowded = requests.every(
+          ({ sound }) => (JSON.parse(sound) as { summary: { sessionCount: number } }).summary.sessionCount >= 2,
+        );
+        if (!shown && crowded) {
+          return {
+            requests: new Map(requests.map(({ name, request, sound }) => [name, { request, sound }])),
+            rowId: stored.row_id,
+            rowJson: stored.row_json,
+          };
+        }
       }
-      const storedRow = JSON.parse(target.row_json) as Record<string, unknown>;
-      const write = writer.query<never, [string, string, string]>(
-        'UPDATE served_report_rows SET row_json = ? WHERE revision = ? AND row_id = ?',
-      );
-      const outcomes: Record<string, number> = { different: 0, 'failed downstream': 0, refused: 0, same: 0 };
-      const violations: string[] = [];
-      const cases = Object.entries(storedRow).flatMap(([key, value]) => corruptionsOfKey(key, value));
+      throw new Error(`No fixture row is ${kind} absent from every Overview answer`);
+    };
+    state = {
+      directory,
+      read,
+      reader,
+      targets: { 'a campaign child': targetOf('a campaign child'), 'a plain session': targetOf('a plain session') },
+      write: (rowJson, rowId) => {
+        update.run(rowJson, guardRevision, rowId);
+      },
+      writer,
+    };
+  });
+
+  afterAll(async () => {
+    state?.reader.close();
+    state?.writer.close();
+    resetSessionQueryTotalsCacheForTests();
+    if (state) {
+      await rm(state.directory, { force: true, recursive: true });
+    }
+  });
+
+  const fullDecodeAccepts = (stored: Record<string, unknown>): boolean => {
+    try {
+      parseSessionPresentationRow(stored, 'row_json');
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  test.each(targetKinds)('the narrow guard accepts every corrupted row of %s the full decode accepts', (kind) => {
+    const storedRow = JSON.parse(guardState().targets[kind].rowJson) as Record<string, unknown>;
+    const stricter = corruptionsOfStoredRow(storedRow).flatMap((corruption) => {
+      const corrupted = structuredClone(storedRow);
+      corruption.apply(corrupted);
+      return fullDecodeAccepts(corrupted) && !isOverviewPresentationRow(corrupted) ? [corruption.case] : [];
+    });
+    expect(stricter).toEqual([]);
+  });
+
+  /**
+   * The read either refuses the corrupted row with the reader's failure, or answers as the uncorrupted revision does
+   * for that request, or answers differently only when the full row decode accepts the corrupted row as well: a row
+   * corruption the full decode refuses never changes an Overview number silently, whatever the filter or the
+   * timeline dimension. A failure other than the reader's refusal (the projection meeting a value it cannot read) is
+   * visible, so it is allowed.
+   */
+  test.each(
+    targetKinds.flatMap((kind) =>
+      requestNames.filter((name) => requestApplies(kind, name)).map((name) => [kind, name] as const),
+    ),
+  )('never answers differently on a corrupted row of %s the full decode refuses: %s', (kind, name) => {
+    const { read, targets, write } = guardState();
+    const target = targets[kind];
+    const entry = target.requests.get(name);
+    if (!entry) {
+      throw new Error(`Missing the request ${name}`);
+    }
+    const storedRow = JSON.parse(target.rowJson) as Record<string, unknown>;
+    const cases = corruptionsOfStoredRow(storedRow);
+    const outcomes: Record<string, number> = { different: 0, 'failed downstream': 0, refused: 0, same: 0 };
+    const violations: string[] = [];
+    try {
       for (const corruption of cases) {
         const corrupted = structuredClone(storedRow);
         corruption.apply(corrupted);
-        let fullDecodeAccepts = true;
-        try {
-          parseSessionPresentationRow(corrupted, 'row_json');
-        } catch {
-          fullDecodeAccepts = false;
-        }
-        if (fullDecodeAccepts && !isOverviewPresentationRow(corrupted)) {
-          violations.push(`${corruption.case}: the narrow guard refuses a row the full decode accepts`);
-        }
-        write.run(JSON.stringify(corrupted), guardRevision, target.row_id);
+        const accepted = fullDecodeAccepts(corrupted);
+        write(JSON.stringify(corrupted), target.rowId);
         let outcome: string;
         try {
-          outcome = read() === sound ? 'same' : 'different';
+          outcome = read(entry.request) === entry.sound ? 'same' : 'different';
         } catch (error) {
           if (!(error instanceof Error)) {
             throw error;
@@ -539,26 +802,22 @@ describe('the advanced Overview read of every row of a served revision', () => {
           outcome = error.message.startsWith(invalidPresentationRow('')) ? 'refused' : 'failed downstream';
         }
         outcomes[outcome] = (outcomes[outcome] ?? 0) + 1;
-        if (outcome === 'different' && !fullDecodeAccepts) {
+        if (outcome === 'different' && !accepted) {
           violations.push(`${corruption.case}: a different answer on a row the full decode refuses`);
         }
-        if (outcome === 'refused' && fullDecodeAccepts) {
+        if (outcome === 'refused' && accepted) {
           violations.push(`${corruption.case}: refused a row the full decode accepts`);
         }
       }
-      write.run(target.row_json, guardRevision, target.row_id);
-      expect(read()).toBe(sound);
-      expect(violations).toEqual([]);
-      expect(cases.length).toBeGreaterThan(150);
-      expect(outcomes.refused).toBeGreaterThan(0);
     } finally {
-      reader.close();
-      writer.close();
-      resetSessionQueryTotalsCacheForTests();
+      write(target.rowJson, target.rowId);
     }
+    expect(read(entry.request)).toBe(entry.sound);
+    expect(violations).toEqual([]);
+    expect(cases.length).toBeGreaterThan(150);
+    expect(outcomes.refused).toBeGreaterThan(0);
   });
 });
-
 describe('focused report SQLite queries', () => {
   test('matches pure Overview and Breakdown projections with bounded query counts', async () => {
     const { database } = await fixture();
