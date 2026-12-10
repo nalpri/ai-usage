@@ -2452,13 +2452,14 @@ describe('a newly priced model reaches the rows a database cache already holds',
     modelSegments?: { costApprox: number; costKnown: boolean; model: string }[];
   }
   /**
-   * Rewrites the cache the collector just wrote as the last version before GPT-6.2 Sol had a price
-   * wrote it: under that version number, with the model's rows and segments unpriced. Pinned on
-   * purpose: a pass that served this entry would keep the model unpriced until the database changes.
-   * Returns the number of rows it unpriced. The entry keeps the current layout (`{ fingerprint, reading }`,
-   * plan 146 packet F), so only its version stands between the pass and the unpriced rows.
+   * Rewrites the cache the collector just wrote as a version one behind it would hold it, whatever the
+   * current version is: under the written version minus one, with the model's rows and segments unpriced,
+   * as an entry written before GPT-6.2 Sol had a price holds them. A pass that served this entry would keep
+   * the model unpriced until the database changes. Returns the number of rows it unpriced. The entry keeps
+   * the current layout (`{ fingerprint, reading }`, plan 146 packet F), so only its version stands between
+   * the pass and the unpriced rows.
    */
-  const rewriteAsUnpricedEntryOf = (cachePath: string, unpricedVersion: number): number => {
+  const rewriteAsUnpricedEntryOf = (cachePath: string): number => {
     const cache = JSON.parse(readFileSync(cachePath, 'utf8')) as {
       entries: Record<string, { reading: { rows: CachedRow[] } }>;
       version: number;
@@ -2478,7 +2479,7 @@ describe('a newly priced model reaches the rows a database cache already holds',
         unpriced++;
       }
     }
-    cache.version = unpricedVersion;
+    cache.version -= 1;
     writeFileSync(cachePath, JSON.stringify(cache));
     return unpriced;
   };
@@ -2527,8 +2528,8 @@ describe('a newly priced model reaches the rows a database cache already holds',
       database.close();
     }
     await runAtHome(home, collectOpenCodeResult);
-    // OpenCode cache version 18 held rows priced before GPT-6.2 Sol had a rate.
-    expect(rewriteAsUnpricedEntryOf(path.join(home, '.config', 'ai-usage', 'opencode-db-cache.json'), 18)).toBe(1);
+    // An OpenCode cache entry one version behind, holding the row priced before GPT-6.2 Sol had a rate.
+    expect(rewriteAsUnpricedEntryOf(path.join(home, '.config', 'ai-usage', 'opencode-db-cache.json'))).toBe(1);
 
     const warm = await runAtHome(home, collectOpenCodeResult);
 
@@ -2567,8 +2568,8 @@ describe('a newly priced model reaches the rows a database cache already holds',
       database.close();
     }
     await runAtHome(home, collectCursorResult());
-    // Cursor cache version 9 held rows priced before GPT-6.2 Sol had a rate.
-    expect(rewriteAsUnpricedEntryOf(path.join(home, '.config', 'ai-usage', 'cursor-db-cache.json'), 9)).toBe(1);
+    // A Cursor cache entry one version behind, holding the row priced before GPT-6.2 Sol had a rate.
+    expect(rewriteAsUnpricedEntryOf(path.join(home, '.config', 'ai-usage', 'cursor-db-cache.json'))).toBe(1);
 
     const warm = await runAtHome(home, collectCursorResult());
 
