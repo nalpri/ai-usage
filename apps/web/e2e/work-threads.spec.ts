@@ -208,6 +208,32 @@ test('ending despite remainders records the decision and Undo restores follow-up
   expect((await detail(request, task.threadId)).row.thread.followRevision).toBe(3);
 });
 
+test('on a narrow screen the confirmation keeps Undo and its dismiss on one row, inside the viewport', async ({
+  page,
+  request,
+}) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  const task = await createTask(request);
+  await open(page, task.threadId);
+  await endFollowUp(page);
+  const ended = workToast(page, 'Follow-up ended');
+  const undo = ended.getByRole('button', { name: 'Undo', exact: true });
+  await expect(undo).toBeVisible();
+  const undoBox = await undo.boundingBox();
+  const dismissBox = await ended.getByRole('button', { name: 'Dismiss notification', exact: true }).boundingBox();
+  expect(Math.abs((undoBox?.y ?? 0) - (dismissBox?.y ?? Number.POSITIVE_INFINITY))).toBeLessThanOrEqual(1);
+  const noticeBox = await ended.boundingBox();
+  const clientWidth = await page.evaluate(() => document.documentElement.clientWidth);
+  expect(noticeBox?.x ?? -1).toBeGreaterThanOrEqual(0);
+  expect((noticeBox?.x ?? 0) + (noticeBox?.width ?? Number.POSITIVE_INFINITY)).toBeLessThanOrEqual(clientWidth);
+  await undo.click();
+  // The restored confirmation has no Undo: its dismiss is the reference size.
+  const restored = workToast(page, 'Follow-up restored');
+  await expect(restored.getByRole('button', { name: 'Undo', exact: true })).toHaveCount(0);
+  const aloneBox = await restored.getByRole('button', { name: 'Dismiss notification', exact: true }).boundingBox();
+  expect(dismissBox?.width ?? Number.POSITIVE_INFINITY).toBeLessThanOrEqual((aloneBox?.width ?? 0) + 1);
+});
+
 test('Undo after ending a waiting task restores its exact wait through two recorded transitions', async ({
   page,
   request,
