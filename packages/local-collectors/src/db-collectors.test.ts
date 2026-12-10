@@ -2,6 +2,7 @@ import { Database } from 'bun:sqlite';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import {
+  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -2542,6 +2543,83 @@ describe('a collection cache that cannot be read or saved', () => {
       ]);
     },
   );
+});
+
+describe('an OpenCode database that cannot be checked is not absent', () => {
+  const homes: string[] = [];
+  afterEach(() => {
+    for (const home of homes.splice(0)) {
+      rmSync(home, { force: true, recursive: true });
+    }
+  });
+  const diskHome = () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'opencode-unreachable-'));
+    homes.push(home);
+    mkdirSync(path.dirname(path.join(home, OPENCODE_DB)), { recursive: true });
+    return home;
+  };
+  /** A `.config/ai-usage` that is a regular file: the collection cache can be neither read nor saved. */
+  const refuseCache = (home: string) => {
+    mkdirSync(path.join(home, '.config'));
+    writeFileSync(path.join(home, '.config', 'ai-usage'), '');
+  };
+  const collect = (home: string) =>
+    Effect.runPromise(
+      collectOpenCodeResult.pipe(Effect.provideService(LocalHistoryStorage, createLocalHistoryStorage(home))),
+    );
+  /** The database directory without any permission while `run` runs, restored after it so the home can be removed. */
+  const withUnreachableDatabaseDirectory = async <A>(home: string, run: () => Promise<A>): Promise<A> => {
+    const directory = path.dirname(path.join(home, OPENCODE_DB));
+    chmodSync(directory, 0o000);
+    try {
+      return await run();
+    } finally {
+      chmodSync(directory, 0o755);
+    }
+  };
+  const readFailures = ['Failed to read OpenCode live database', 'Failed to read OpenCode stable database'];
+
+  test.each([
+    ['a usable cache', false, readFailures],
+    ['a refused cache', true, [...readFailures, 'collectionCache.unreadable']],
+  ] as const)(
+    'a database under a directory that cannot be searched is read and its failure stated, with %s',
+    async (_, refused, expected) => {
+      const home = diskHome();
+      new Database(path.join(home, OPENCODE_DB)).close();
+      if (refused) {
+        refuseCache(home);
+      }
+
+      const pass = await withUnreachableDatabaseDirectory(home, () => collect(home));
+
+      expect(pass.rows).toEqual([]);
+      // The directory hides whether the stable database is there too, so it is attempted as well.
+      expect(
+        pass.warnings.map((warning) =>
+          warning.operation.startsWith('collectionCache.') ? warning.operation : warning.message.split(':')[0],
+        ),
+      ).toEqual([...expected]);
+      expect(pass.warnings.every((warning) => warning.harness === 'opencode')).toBe(true);
+    },
+  );
+
+  test.each([
+    ['a missing database', (_home: string) => undefined],
+    [
+      'a dangling symbolic link',
+      (home: string) => symlinkSync(path.join(home, 'gone.db'), path.join(home, OPENCODE_DB)),
+    ],
+  ] as const)('%s stays silent, even with a refused cache', async (_, place) => {
+    const home = diskHome();
+    place(home);
+    refuseCache(home);
+
+    const pass = await collect(home);
+
+    expect(pass.rows).toEqual([]);
+    expect(pass.warnings).toEqual([]);
+  });
 });
 
 describe('a newly priced model reaches the rows a database cache already holds', () => {
