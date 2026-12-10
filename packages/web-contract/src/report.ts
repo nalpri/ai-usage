@@ -36,13 +36,23 @@ import {
   MAX_SERVED_BOOTSTRAP_BYTES,
 } from '@ai-usage/report-core/report-budgets';
 import { contractSchema } from '@ai-usage/report-core/schema-boundary';
-import { parseServedRevision } from '@ai-usage/report-core/served-revision';
+import { isServedRevision, parseServedRevision } from '@ai-usage/report-core/served-revision';
 import type { SessionQueryServerResult } from '@ai-usage/report-core/session-query';
 import type { ContractRouterClient } from '@orpc/contract';
+import * as Exit from 'effect/Exit';
+import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
+import * as SchemaIssue from 'effect/SchemaIssue';
 import { publicErrorMap } from './errors';
 import { rpcProcedure } from './rpc-procedure';
-import { EmptyInput, handParserContract, isJsonWireValue, jsonWire, jsonWithinBytes } from './schema-conventions';
+import {
+  boundedText,
+  EmptyInput,
+  handParserContract,
+  isJsonWireValue,
+  jsonWire,
+  jsonWithinBytes,
+} from './schema-conventions';
 
 const PROJECT_SOURCE_REFERENCE_PATTERN = /^project-source:[a-f0-9]{64}$/u;
 const REPORT_MANIFEST_FINGERPRINT = 'report-manifest:v1:{}';
@@ -80,6 +90,25 @@ const assertBoundedJson = (value: unknown, maximumBytes: number, label: string):
 /** A contract schema over a hand parser not converted yet: one issue, `Invalid <label>.` */
 const parsedSchema = <Output>(label: string, parser: (value: unknown) => Output) =>
   handParserContract(parser, `Invalid ${label}.`);
+
+/**
+ * `schema`, refusing with one issue at the root that reads `Invalid <label>.` whichever of its checks
+ * fails. These procedures have always answered a refusal that way (plan 148 decision 9): a caller, and the
+ * `InvalidInput` answer of a refused request, see the same refusal as before the hand parsers went.
+ */
+const refusedAsOneIssue = <S extends Schema.Top & Schema.ConstraintDecoder<unknown>>(schema: S, label: string) => {
+  const decode = Schema.decodeUnknownResult(schema);
+  const message = `Invalid ${label}.`;
+  return Schema.declareConstructor<S['Type'], S['Encoded']>()([], () => (input, _self, options) => {
+    const decoded = decode(input, options);
+    return Result.isSuccess(decoded)
+      ? Exit.succeed(decoded.success)
+      : Exit.fail(new SchemaIssue.InvalidValue({ message }));
+  });
+};
+
+/** A served revision: `parseServedRevision`'s rule, as a string check. */
+const servedRevisionSchema = Schema.String.check(Schema.makeFilter((value: string) => isServedRevision(value)));
 
 const parseNonEmptyText = (value: unknown, label: string, maximum = MAX_PROJECT_GROUP_TEXT_CHARACTERS): string => {
   if (typeof value !== 'string' || value.length === 0 || value.length > maximum) {
@@ -379,17 +408,51 @@ export const parseFocusedBreakdownServerResult = (
 const focusedRevisionRequestSchema = contractSchema(FocusedRevisionRequestSchema.annotate({}));
 const focusedOverviewRequestSchema = contractSchema(FocusedOverviewRequestSchema.annotate({}));
 const focusedBreakdownRequestSchema = contractSchema(FocusedBreakdownRequestSchema.annotate({}));
-const focusedSupportOutputSchema = parsedSchema<FocusedReportServerResult<FocusedSupportResult>>(
+/**
+ * The envelope of a focused answer, as the server returns it: the data stays the record it is (the
+ * browser's `parseFocused*ServerResult` checks it against the request), a failure names the revision of
+ * the envelope, and the whole answer fits `maximumBytes` once serialized.
+ */
+const focusedOutputSchema = <Result>(label: string, maximumBytes: number) => {
+  const requestFingerprint = boundedText(1, 512);
+  return contractSchema(
+    refusedAsOneIssue(
+      jsonWire(
+        Schema.Union([
+          Schema.Struct({
+            data: Schema.declare((value: unknown): value is Result => isRecord(value)),
+            ok: Schema.Literal(true),
+            requestFingerprint,
+            revision: servedRevisionSchema,
+          }),
+          Schema.Struct({
+            error: Schema.Struct({
+              message: Schema.String.check(Schema.isMinLength(1)),
+              revision: Schema.String,
+              tag: Schema.Literals(['QueryFailed', 'RevisionExpired']),
+            }),
+            ok: Schema.Literal(false),
+            requestFingerprint,
+            revision: servedRevisionSchema,
+          }).check(Schema.makeFilter((failure) => failure.error.revision === failure.revision)),
+        ]),
+      ).check(jsonWithinBytes(maximumBytes, `Invalid ${label}.`)),
+      label,
+    ),
+  );
+};
+
+const focusedSupportOutputSchema = focusedOutputSchema<FocusedSupportResult>(
   'focused support result',
-  (value) => parseFocusedEnvelopeShape(value, MAX_SERVED_BOOTSTRAP_BYTES),
+  MAX_SERVED_BOOTSTRAP_BYTES,
 );
-const focusedOverviewOutputSchema = parsedSchema<FocusedReportServerResult<FocusedOverviewResult>>(
+const focusedOverviewOutputSchema = focusedOutputSchema<FocusedOverviewResult>(
   'focused overview result',
-  (value) => parseFocusedEnvelopeShape(value, MAX_OVERVIEW_REFRESH_BYTES),
+  MAX_OVERVIEW_REFRESH_BYTES,
 );
-const focusedBreakdownOutputSchema = parsedSchema<FocusedReportServerResult<FocusedBreakdownResult>>(
+const focusedBreakdownOutputSchema = focusedOutputSchema<FocusedBreakdownResult>(
   'focused breakdown result',
-  (value) => parseFocusedEnvelopeShape(value, MAX_BREAKDOWN_REFRESH_BYTES),
+  MAX_BREAKDOWN_REFRESH_BYTES,
 );
 export interface ProjectGroupReference {
   readonly id: string;
