@@ -626,7 +626,6 @@ test('never orphans a record tile: three tiles are 3-up from md and 1-up below',
   expect(widths.cards.every((width) => Math.abs(width - widths.grid) < 1)).toBe(true);
 });
 
-/** Tick labels the timeline keeps visible that sit below the boundary dates or cross one horizontally. */
 /**
  * Each way an element's text is cut off on screen: its own box holds more than it shows (a line clamp, an ellipsis),
  * or a clipping ancestor (overflow other than visible) cuts its box. Empty when the whole text is readable.
@@ -665,6 +664,7 @@ const clippedParts = (locator: Locator): Promise<string[]> =>
     return parts;
   });
 
+/** Tick labels the timeline keeps visible that sit below the boundary dates or cross one horizontally. */
 const intersectingTimelineLabels = async (page: Page): Promise<string[]> => {
   const tickRow = page.locator('[data-timeline-tick-row]');
   const boundaryRow = page.locator('[data-timeline-boundary-row]');
