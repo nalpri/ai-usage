@@ -718,7 +718,9 @@ const guardRow = (index: number): SerializedRow => {
           ambiguous: false,
           costKnown: false,
           costQuota: cost / 4,
+          // The row's own model is the second segment, so a session's model series is chosen by its `modelKey`.
           modelSegments: [
+            { costApprox: 0, costKnown: false, model: 'unpriced-model', tokCr: 0, tokCw: 0, tokIn: 0, tokOut: 1 },
             {
               costApprox: cost,
               costKnown: true,
@@ -728,9 +730,8 @@ const guardRow = (index: number): SerializedRow => {
               tokIn: tokens,
               tokOut: tokens - 1,
             },
-            { costApprox: 0, costKnown: false, model: 'unpriced-model', tokCr: 0, tokCw: 0, tokIn: 0, tokOut: 1 },
           ],
-          models: [model, 'unpriced-model'],
+          models: ['unpriced-model', model],
           origin: 'human' as const,
           partial: false,
           rtkCommandCount: 2,
