@@ -2113,14 +2113,16 @@ campaign.
   sets one). Reverting any of these sites to the cast fails a test.
 - **Measure (step 0).** Local timing on synthetic inputs, indicative only:
   the median over 20 runs of parsing and decoding a 200-row page of `row_json`
-  stayed far under the 20 ms threshold. The advanced Overview decodes every
-  row of the revision (up to the 50,000-row ceiling); its added cost grows
-  linearly with the row count.
+  stayed far under the 20 ms threshold. In this first version the advanced
+  Overview decoded every row of the revision in full (up to the 50,000-row
+  ceiling), so its added cost grew linearly with the row count; the fast path
+  below replaced that for this one read.
 - **Store-copy comparison.** On a read-only `VACUUM INTO` copy of a real
   store, `tools/compare-stored-guards.ts` (unchanged; its `servedRevision`
   family walks every read kind, including the advanced Overview over every
-  row and the support read) gave byte-identical outputs on this branch and
-  on a detached worktree of `0025c356`, so no served read changes verdict.
+  row and the support read) gave byte-identical outputs on this branch before
+  the fast path and on a detached worktree of `0025c356`, so no served read
+  changed verdict; the fast path's own comparison is at the end of this note.
   The copy, the outputs and the worktree were deleted.
 - **Left open.** The comparison tool's repeated-cursor guard (C2 review
   follow-up) is untouched: this item does not edit that module. Per-field
@@ -2130,11 +2132,13 @@ campaign.
   `$.partial` count. They feed totals as on the base and are a follow-up
   (decode them or move them to served columns, with a store-copy comparison).
 
+### After review: the advanced Overview fast path
+
 - **The advanced Overview read takes its rows through a fast path, not the full row decode.**
   Decoding every `row_json` with `SessionPresentationRowSchema` made the advanced Overview, which
-  reads every row of the served revision on each load (the web always asks for it), cost about
-  3.5 µs more per row on synthetic revisions: +77 ms at 15,000 rows and +258 ms at 50,000 rows
-  (all dates) against main, which casts the rows. That one read now checks each row with
+  reads every row of the served revision on each load (the web always asks for it), cost +77 ms
+  at 15,000 rows and +258 ms at 50,000 rows on synthetic revisions (about 5 µs per row of read
+  time) (all dates) against main, which casts the rows. That one read now checks each row with
   `isOverviewPresentationRow` (report-core `session-query.ts`) and decodes in full
   (`parseServedOverviewPresentationRow`, usage-store `session-query-sqlite.ts`) every row it
   refuses.
@@ -2183,9 +2187,10 @@ campaign.
 
   In one pass that stops at the first failure, the fast path checks the key sets, then the checked
   rules, then the derived totals (`hasValidSerializedUsageDerivedFields`, always run). It never
-  throws: a value that throws while being checked is a refusal. On synthetic revisions it costs about 0.8 to 1.0 µs per row
-  (full decode 3.2 to 3.8 µs). The read is +32 ms at 15,000 rows and +103 ms at 50,000 rows over
-  main, about 40 % of the full decode's cost.
+  throws: a value that throws while being checked is a refusal. On synthetic revisions,
+  measured alone, the check costs about 0.8 to 1.0 µs per row against 3.2 to 3.8 µs for the full
+  decode; in the read it adds +32 ms at 15,000 rows and +103 ms at 50,000 rows over main, about
+  40 % of what the full decode adds.
 
   **Tests.**
   - Completeness (report-core `session-query.test.ts`): the three row lists together hold every key

@@ -1332,9 +1332,10 @@ Disk lens reads the counts from its newest page, which can be a continuation pag
 
 ### Packet C, activity once per lens: execution note (2026-12-09)
 
-The item's rules: option A only if the served-session activity aggregate and the per-task activity together exceed
-40 % of a timeline refresh and of a Disk walk; close the item (option D) when options A or B would save less than 25 %
-of a timeline refresh, or when A's read transaction held at the lens cap exceeds the time the refresh saves. The four
+The item's recommendation, to test against the numbers: option A if the served-session activity aggregate and the
+per-task activity together exceed 40 % of a timeline refresh and of a Disk walk, otherwise D; D (close) is recommended
+when options A or B would save less than 25 % of a timeline refresh, or when A's read transaction held at the lens cap
+exceeds the time the refresh saves. The four
 options: A, one lens read on one snapshot, with the aggregate computed once per tab; B, a cheaper aggregate with
 identical results, with no index and no schema change; C, a cache of the aggregate across requests in the web server,
 keyed by store state; D, close: not worth a branch.
