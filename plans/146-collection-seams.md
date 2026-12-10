@@ -1902,5 +1902,7 @@ point 6 and the Rollback) says so.
 This supersedes, without editing them: in "Packet F, second half", the "**Cache version.** Kept at 30" paragraph and
 "no Codex rollout is re-read by this change" under "Census and first-start estimate" (true of that packet alone); in
 "Merge with main (2026-12-10)", the table's Codex row ("After the merge" 30) and "no Codex rollout beyond those that
-changed since the last pass" (the first start now reads every Codex rollout once). The packet F tests that write the
+changed since the last pass" (the first start now reads every Codex rollout once) and "The Claude 28 and Codex 30
+sentences still hold" (Codex is 31); and the "Codex 30 on this branch" of "No cache version moved (Claude 28, Codex
+30 on this branch)" in "Follow-up: lost transcript lines named by cause" (Codex is 31 since this note). The packet F tests that write the
 version as a `30:` prefix now write `31:`, and the planted older version stays 29.
