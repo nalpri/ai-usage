@@ -1,7 +1,11 @@
 import { expect, test } from 'bun:test';
-import { LogEnvironmentError } from '@ai-usage/effect-runtime/node';
+import { LogEnvironmentError, type LogEnvironmentVariable } from '@ai-usage/effect-runtime/node';
 import { PerfFlagError } from '@ai-usage/report-core/perf-flag';
-import { UsageEngineStartupError } from '@ai-usage/usage-engine-runtime';
+import {
+  formatUsageEngineStartupDiagnostic,
+  parseUsageEngineStartupDiagnostic,
+} from '@ai-usage/usage-engine-control/startup-diagnostic';
+import { UsageEngineStartupError, type UsageEngineStartupPhase } from '@ai-usage/usage-engine-runtime';
 import { SourceControlStartupError } from '@ai-usage/usage-engine-runtime/source-control';
 import { UsageStoreError } from '@ai-usage/usage-store/reader';
 import { UsageEngineWriterLockContendedError } from './engine-lock';
@@ -152,4 +156,68 @@ test('stops at a bounded, cycle-safe cause depth', () => {
     nested = new Error('wrapper', { cause: nested });
   }
   expect(usageEngineStartupDiagnostic(nested)).toEqual({ kind: 'startup-failure' });
+});
+
+// Keyed by the closed unions, so a phase, store reason or log variable added later fails to
+// compile here until it is listed, and then must pass the CLI's parser below.
+const STARTUP_PHASES: Readonly<Record<UsageEngineStartupPhase, true>> = {
+  'config-validation': true,
+  'initial-publication': true,
+  recovery: true,
+  'source-control-start': true,
+  'store-initialization': true,
+  'writer-lease': true,
+};
+const STORE_REASONS: Readonly<Record<UsageStoreError['reason'], true>> = {
+  busy: true,
+  corrupt: true,
+  'invalid-input': true,
+  'machine-unavailable': true,
+  'migration-failure': true,
+  'preview-stale': true,
+  'preview-unavailable': true,
+  'revision-expired': true,
+  'revision-unavailable': true,
+  'schema-too-new': true,
+  'schema-too-old': true,
+  'self-import': true,
+  'storage-failure': true,
+  'store-missing': true,
+};
+const SOURCE_CONTROL_REASONS: Readonly<Record<SourceControlStartupError['reason'], true>> = {
+  'policy-unreadable': true,
+};
+const LOG_VARIABLES: Readonly<Record<LogEnvironmentVariable, true>> = {
+  AI_USAGE_LOG_DIR: true,
+  LOG_FORMAT: true,
+  LOG_LEVEL: true,
+};
+
+const keysOf = <Key extends string>(table: Readonly<Record<Key, true>>): readonly Key[] =>
+  Object.keys(table).filter((key): key is Key => Object.hasOwn(table, key));
+
+const storeError = (reason: UsageStoreError['reason']): UsageStoreError =>
+  new UsageStoreError({ cause: new Error('x'), message: 'x', operation: 'x', reason });
+
+test('every diagnostic the engine can name survives the closed line grammar the CLI parses', () => {
+  const failures: unknown[] = [
+    new UsageEngineWriterLockContendedError('x'),
+    new UsageEngineCommandError(new Error('x')),
+    new PerfFlagError([]),
+    ...keysOf(LOG_VARIABLES).map((variable) => new LogEnvironmentError(variable, 'x', [])),
+    ...keysOf(STORE_REASONS).map((reason) => new UsageEngineCommandError(storeError(reason))),
+    ...keysOf(STARTUP_PHASES).flatMap((phase) => [
+      new UsageEngineStartupError(phase, { cause: new Error('x') }),
+      ...keysOf(STORE_REASONS).map((reason) => new UsageEngineStartupError(phase, { cause: storeError(reason) })),
+      ...keysOf(SOURCE_CONTROL_REASONS).map(
+        (reason) =>
+          new UsageEngineStartupError(phase, { cause: new SourceControlStartupError({ cause: 'x', reason }) }),
+      ),
+    ]),
+  ];
+
+  for (const failure of failures) {
+    const diagnostic = usageEngineStartupDiagnostic(failure);
+    expect(parseUsageEngineStartupDiagnostic(formatUsageEngineStartupDiagnostic(diagnostic))).toEqual(diagnostic);
+  }
 });

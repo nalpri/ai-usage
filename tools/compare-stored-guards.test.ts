@@ -9,6 +9,7 @@ import type { FocusedReportSupport } from '@ai-usage/report-core/focused-report-
 import type { SerializedRow } from '@ai-usage/report-core/report-data';
 import { actualCost, normalizeUsageRow } from '@ai-usage/report-core/usage-row';
 import { REVIEW_ATTEMPT_BOUNDS } from '@ai-usage/report-core/work-attempts';
+import { WORK_THREAD_BOUNDS } from '@ai-usage/report-core/work-thread';
 import {
   queryCurrentServedReportRevision,
   queryCurrentServedReportRevisionBootstrap,
@@ -18,6 +19,10 @@ import {
   queryServedReportRevisionSupport,
   queryServedRevisionData,
   querySkillObservations,
+  queryWorkThreadById,
+  queryWorkThreadEvents,
+  queryWorkThreadLinks,
+  queryWorkThreadsPage,
 } from '@ai-usage/usage-store/reader';
 import {
   importCheckoutStatusObservations,
@@ -45,6 +50,7 @@ import {
 } from '@ai-usage/usage-store/writer';
 import { Effect } from 'effect';
 import { compareStoredGuards, countSkillObservations, writeParsedJson } from './compare-stored-guards';
+import { countWorkThreads } from './compare-stored-guards-work-threads';
 
 const machine = { id: 'synthetic-machine', label: 'Synthetic machine' };
 const homes: string[] = [];
@@ -1332,7 +1338,9 @@ describe('compare-stored-guards served revision family', () => {
     expect(comparison.sessions.succeeded).toBe(0);
     expect(Object.values(comparison.sessions.failed)).toEqual([1]);
     expect(Object.keys(comparison.sessions.failed)[0]).toStartWith('UsageStoreError, ');
-    expect(Object.keys(comparison.sessions.failed)[0]).toEndWith(', SessionQueryValidationError');
+    // The reader decodes each stored presentation row (plan 148, packet D2): the row with an unknown key
+    // is refused there, with the reader's plain `Error`, before any result parser sees the page.
+    expect(Object.keys(comparison.sessions.failed)[0]).toEndWith(', Error');
     expect(comparison.sessionLookup).toMatchObject(succeeded(0));
   });
 
@@ -1411,5 +1419,247 @@ describe('compare-stored-guards served revision family', () => {
 
     expect(comparison.current).toStartWith('UsageStoreError, ');
     expect(comparison.sessions).toEqual({ failed: {}, resultsSha256: sha256(''), succeeded: 0 });
+  });
+});
+
+describe('compare-stored-guards: work threads', () => {
+  const threadId = (index: number): string => `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`;
+  const childId = (thread: number, index: number): string =>
+    `${String(thread).padStart(8, '0')}-0000-4000-9000-${String(index).padStart(12, '0')}`;
+  const at = (minute: number): string => new Date(Date.UTC(2026, 9, 24, 9, 0) + minute * 60_000).toISOString();
+
+  const insertThread = (db: Database, index: number, changes: Readonly<Record<string, unknown>> = {}): void => {
+    const row: Record<string, unknown> = {
+      created_at: at(0),
+      follow_revision: 1,
+      follow_state: 'following',
+      last_activity_at: at(index),
+      machine_id: machine.id,
+      origin: 'user',
+      thread_id: threadId(index),
+      title: `Synthetic task ${index}`,
+      updated_at: at(index),
+      ...changes,
+    };
+    const columns = Object.keys(row);
+    db.query(`INSERT INTO work_threads (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`).run(
+      ...(Object.values(row) as (string | number | null)[]),
+    );
+  };
+  const insertLink = (
+    db: Database,
+    thread: number,
+    index: number,
+    changes: { detached?: boolean; kind?: string } = {},
+  ) =>
+    db
+      .query(
+        `INSERT INTO work_thread_links (link_id, thread_id, kind, link_key, provenance, created_at, detached_at)
+         VALUES (?, ?, ?, ?, 'user', ?, ?)`,
+      )
+      .run(
+        childId(thread, index),
+        threadId(thread),
+        changes.kind ?? 'jira-issue',
+        `jira:default/SYN-${index}`,
+        at(index),
+        changes.detached === true ? at(index + 1) : null,
+      );
+  const insertEvent = (
+    db: Database,
+    thread: number,
+    index: number,
+    changes: Readonly<Record<string, unknown>> = {},
+  ) => {
+    const event = {
+      acknowledgedRemainders: [],
+      at: at(index),
+      eventId: childId(thread, index),
+      fromState: null,
+      kind: 'note',
+      linkKey: null,
+      reason: `Synthetic note ${index}`,
+      threadId: threadId(thread),
+      toState: null,
+      ...changes,
+    };
+    db.query('INSERT INTO work_thread_events (event_id, thread_id, at, event_json) VALUES (?, ?, ?, ?)').run(
+      event.eventId,
+      threadId(thread),
+      event.at,
+      JSON.stringify(event),
+    );
+  };
+
+  /** A store whose Work thread tables `plant` fills, the store's CHECK constraints set aside as a damaged store's. */
+  const workThreadStore = (plant: (db: Database) => void): Promise<string> =>
+    syntheticStore((db) => {
+      db.exec('PRAGMA ignore_check_constraints = ON');
+      db.exec('PRAGMA foreign_keys = OFF');
+      db.transaction(() => plant(db))();
+    });
+
+  test('reads every thread, link and event through the store, refused ones failing or skipped as the store does', async () => {
+    const dbPath = await workThreadStore((db) => {
+      insertThread(db, 1);
+      insertThread(db, 2, { done_at: at(30), follow_state: 'done' });
+      // Refused: an unknown intent fails each read of this thread, and the open tab's page that holds it.
+      insertThread(db, 3, { intent: 'maybe' });
+      insertThread(db, 4);
+      insertLink(db, 1, 1);
+      insertLink(db, 1, 2, { detached: true });
+      // Refused: a link kind the store's vocabulary does not hold fails its thread's link read.
+      insertLink(db, 4, 1, { kind: 'issue' });
+      insertLink(db, 4, 2);
+      insertEvent(db, 1, 1);
+      insertEvent(db, 1, 2, { extra: 1 });
+      insertEvent(db, 2, 1);
+      db.query('INSERT INTO work_thread_events (event_id, thread_id, at, event_json) VALUES (?, ?, ?, ?)').run(
+        childId(2, 2),
+        threadId(2),
+        at(2),
+        '{"kind":',
+      );
+    });
+    const count = await countWorkThreads(dbPath);
+    const direct = async <A>(read: Effect.Effect<A, unknown>): Promise<A> => await Effect.runPromise(read);
+    const keptThreads = await Promise.all(
+      [1, 2, 4].map((index) => direct(queryWorkThreadById({ dbPath, threadId: threadId(index) }))),
+    );
+    expect(count.tablesPresent).toBe(true);
+    expect(count.threads).toEqual({
+      readFailures: { 'UsageStoreError, corrupt': 1 },
+      returned: 3,
+      returnedSha256: sha256(JSON.stringify(keptThreads)),
+      rows: 4,
+    });
+    const linksOfOne = await direct(queryWorkThreadLinks({ dbPath, threadIds: [threadId(1)] }));
+    expect(count.links).toEqual({
+      readFailures: { 'UsageStoreError, corrupt': 1 },
+      reads: 4,
+      returned: 2,
+      returnedSha256: sha256(JSON.stringify(linksOfOne)),
+      rows: 4,
+      rowsInFailedReads: 2,
+      rowsNotQueryable: 0,
+      rowsNotReached: 0,
+      skipped: 0,
+      truncatedReads: 0,
+    });
+    const events = await Promise.all(
+      [1, 2, 3, 4].map((index) => direct(queryWorkThreadEvents({ dbPath, threadId: threadId(index) }))),
+    );
+    expect(count.events).toEqual({
+      readFailures: {},
+      reads: 4,
+      returned: 2,
+      returnedSha256: sha256(JSON.stringify(events.flatMap((read) => read.events))),
+      rows: 4,
+      rowsInFailedReads: 0,
+      rowsNotQueryable: 0,
+      rowsNotReached: 0,
+      skipped: 2,
+      truncatedReads: 0,
+    });
+    const donePage = await direct(
+      queryWorkThreadsPage({ dbPath, query: { cursor: null, limit: 100, project: null, search: null, tab: 'done' } }),
+    );
+    expect(count.tabs).toEqual({
+      done: { pages: 1, readFailures: {}, rows: 1, rowsSha256: sha256(JSON.stringify(donePage.rows)) },
+      open: { pages: 1, readFailures: { 'UsageStoreError, corrupt': 1 }, rows: 0, rowsSha256: sha256('[]') },
+    });
+    const printed = JSON.stringify(await compareStoredGuards(dbPath));
+    for (const secret of [
+      threadId(1),
+      childId(1, 1),
+      'Synthetic task',
+      'Synthetic note',
+      'SYN-1',
+      machine.id,
+      dbPath,
+    ]) {
+      expect(printed).not.toContain(secret);
+    }
+  });
+
+  test('follows the cursor of each tab, and counts a thread whose history passes the read bound as truncated', async () => {
+    const dbPath = await workThreadStore((db) => {
+      for (let index = 1; index <= 101; index += 1) {
+        insertThread(db, index);
+      }
+      for (let index = 1; index <= 501; index += 1) {
+        insertEvent(db, 1, index);
+      }
+      for (let index = 1; index <= 502; index += 1) {
+        insertLink(db, 2, index, { detached: true });
+      }
+      insertLink(db, 2, 1000);
+      // An event that names no stored thread.
+      db.query('INSERT INTO work_thread_events (event_id, thread_id, at, event_json) VALUES (?, ?, ?, ?)').run(
+        childId(999, 1),
+        threadId(999),
+        at(1),
+        '{}',
+      );
+    });
+    const count = await countWorkThreads(dbPath);
+    expect(count.tabs.open).toMatchObject({ pages: 2, readFailures: {}, rows: 101 });
+    expect(count.threads).toMatchObject({ readFailures: {}, returned: 101, rows: 101 });
+    expect(count.events).toMatchObject({
+      reads: 101,
+      returned: WORK_THREAD_BOUNDS.maxEventsPerThread,
+      rows: 502,
+      rowsNotQueryable: 0,
+      rowsNotReached: 2,
+      skipped: 0,
+      truncatedReads: 1,
+    });
+    expect(count.links).toMatchObject({
+      reads: 101,
+      returned: WORK_THREAD_BOUNDS.maxEventsPerThread + 1,
+      rows: 503,
+      rowsNotReached: 2,
+      truncatedReads: 1,
+    });
+  });
+
+  test('counts the links and events of a thread id the per-thread reads refuse as not queryable', async () => {
+    const dbPath = await workThreadStore((db) => {
+      insertThread(db, 1, { thread_id: 'synthetic-thread' });
+      db.query(
+        `INSERT INTO work_thread_links (link_id, thread_id, kind, link_key, provenance, created_at)
+         VALUES (?, 'synthetic-thread', 'jira-issue', 'jira:default/SYN-1', 'user', ?)`,
+      ).run(childId(1, 1), at(1));
+      db.query(
+        "INSERT INTO work_thread_events (event_id, thread_id, at, event_json) VALUES (?, 'synthetic-thread', ?, '{}')",
+      ).run(childId(1, 2), at(2));
+    });
+    const count = await countWorkThreads(dbPath);
+    // The thread itself is read by its id, and its guard refuses the id.
+    expect(count.threads).toMatchObject({ readFailures: { 'UsageStoreError, corrupt': 1 }, returned: 0, rows: 1 });
+    expect(count.links).toMatchObject({ reads: 0, rows: 1, rowsNotQueryable: 1, rowsNotReached: 0 });
+    expect(count.events).toMatchObject({ reads: 0, rows: 1, rowsNotQueryable: 1, rowsNotReached: 0 });
+  });
+
+  test('counts an empty store as present and empty, and a store without the tables as absent', async () => {
+    const empty = await countWorkThreads(await workThreadStore(() => undefined));
+    expect(empty).toEqual({
+      events: expect.objectContaining({ reads: 0, returned: 0, rows: 0 }),
+      links: expect.objectContaining({ reads: 0, returned: 0, rows: 0 }),
+      tablesPresent: true,
+      tabs: {
+        done: { pages: 1, readFailures: {}, rows: 0, rowsSha256: sha256('[]') },
+        open: { pages: 1, readFailures: {}, rows: 0, rowsSha256: sha256('[]') },
+      },
+      threads: { readFailures: {}, returned: 0, returnedSha256: sha256('[]'), rows: 0 },
+    });
+    const absent = await countWorkThreads(
+      await syntheticStore((db) => {
+        db.exec('DROP TABLE work_thread_events');
+      }),
+    );
+    expect(absent.tablesPresent).toBe(false);
+    expect(absent.threads.rows).toBe(0);
+    expect(absent.tabs.open.pages).toBe(0);
   });
 });

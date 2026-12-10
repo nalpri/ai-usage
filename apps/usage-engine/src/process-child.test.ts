@@ -150,40 +150,57 @@ const statusRequest = (rendezvous: UsageEngineRendezvous, token?: string): Promi
     },
   });
 
+// Two refused values that differ in every character and in length: a refusal that carried any part
+// of the value would differ between them.
+const REFUSED_VALUES = ['lower/case', 'UPPER_CASE_VALUE'] as const;
+
+/** One refused start of the engine for each of the two values. */
+const refusedRunsOf = async (fixture: EngineFixture, variable: string) => {
+  const runs: Awaited<ReturnType<typeof finishChild>>[] = [];
+  for (const value of REFUSED_VALUES) {
+    runs.push(
+      await finishChild(
+        spawnEngine({ ...fixture, env: { ...fixture.env, [variable]: value } }, ['serve', '--port', '0']),
+      ),
+    );
+  }
+  return runs;
+};
+
 describe('usage engine real process lifecycle', () => {
   test('refuses to start with an unrecognised AI_USAGE_PERF before it touches the store', async () => {
     const fixture = await createFixture();
-    const refused = await finishChild(
-      spawnEngine({ ...fixture, env: { ...fixture.env, AI_USAGE_PERF: 'yes' } }, ['serve', '--port', '0']),
-    );
-
-    expect(refused.exitCode).toBe(1);
-    expect(refused.stderr.trimEnd().split('\n').slice(-2)).toEqual([
-      'Usage engine failed to start or complete its command.',
-      'usage-engine startupFailureKind=startup-failure startupReason=perf-flag-invalid',
-    ]);
-    expect(refused.stderr).not.toContain('yes');
+    const runs = await refusedRunsOf(fixture, 'AI_USAGE_PERF');
+    // The whole stderr is the same for both values, so it cannot carry either.
+    expect(runs[0]?.stderr).toBe(runs[1]?.stderr ?? '');
+    for (const refused of runs) {
+      expect(refused.exitCode).toBe(1);
+      expect(refused.stderr.trimEnd().split('\n').slice(-2)).toEqual([
+        'Usage engine failed to start or complete its command.',
+        'usage-engine startupFailureKind=startup-failure startupReason=perf-flag-invalid',
+      ]);
+    }
     await expect(lstat(fixture.databasePath)).rejects.toMatchObject({ code: 'ENOENT' });
     await expect(lstat(fixture.stateDirectory)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
   test('refuses to start with a log setting outside its vocabulary before it touches the store', async () => {
     const fixture = await createFixture();
-    for (const [name, value, reason] of [
-      ['LOG_LEVEL', 'verbose', 'log-level-invalid'],
-      ['LOG_FORMAT', 'JSON', 'log-format-invalid'],
-      ['AI_USAGE_LOG_DIR', 'relative-logs', 'log-dir-invalid'],
+    for (const [name, reason] of [
+      ['LOG_LEVEL', 'log-level-invalid'],
+      ['LOG_FORMAT', 'log-format-invalid'],
+      ['AI_USAGE_LOG_DIR', 'log-dir-invalid'],
     ] as const) {
-      const refused = await finishChild(
-        spawnEngine({ ...fixture, env: { ...fixture.env, [name]: value } }, ['serve', '--port', '0']),
-      );
-
-      expect(refused.exitCode).toBe(1);
-      expect(refused.stderr.trimEnd().split('\n').slice(-2)).toEqual([
-        'Usage engine failed to start or complete its command.',
-        `usage-engine startupFailureKind=startup-failure startupReason=${reason}`,
-      ]);
-      expect(refused.stderr).not.toContain(value);
+      const runs = await refusedRunsOf(fixture, name);
+      // The whole stderr is the same for both values, so it cannot carry either.
+      expect(runs[0]?.stderr).toBe(runs[1]?.stderr ?? '');
+      for (const refused of runs) {
+        expect(refused.exitCode).toBe(1);
+        expect(refused.stderr.trimEnd().split('\n').slice(-2)).toEqual([
+          'Usage engine failed to start or complete its command.',
+          `usage-engine startupFailureKind=startup-failure startupReason=${reason}`,
+        ]);
+      }
     }
     await expect(lstat(fixture.databasePath)).rejects.toMatchObject({ code: 'ENOENT' });
     await expect(lstat(fixture.stateDirectory)).rejects.toMatchObject({ code: 'ENOENT' });

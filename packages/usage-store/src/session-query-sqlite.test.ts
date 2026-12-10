@@ -222,6 +222,89 @@ const openRowsDatabase = async (
 const openFixtureDatabase = async (): Promise<{ database: TestQueryDatabase; dbPath: string }> =>
   openRowsDatabase(rows);
 
+const fixtureRow = (sourceSessionId: string): SerializedRow => {
+  const target = rows.find((candidate) => candidate.source?.sourceSessionId === sourceSessionId);
+  if (!target) {
+    throw new Error(`Missing fixture row ${sourceSessionId}`);
+  }
+  return target;
+};
+
+/**
+ * Puts `rowJson` in the one stored presentation row (`row_json`) of `sourceSessionId` in a published fixture
+ * revision, and returns the text it replaced, so that the caller can put it back.
+ */
+const replaceRowJson = (dbPath: string, sourceSessionId: string, rowJson: string): string => {
+  const writerDatabase = new Database(dbPath);
+  try {
+    const rowId = sessionRowIdentity(fixtureRow(sourceSessionId));
+    const stored = writerDatabase
+      .query<{ row_json: string }, [string, string]>(
+        'SELECT row_json FROM served_report_rows WHERE revision = ? AND row_id = ?',
+      )
+      .get('revision-a', rowId);
+    const changed = writerDatabase
+      .query('UPDATE served_report_rows SET row_json = ? WHERE revision = ? AND row_id = ?')
+      .run(rowJson, 'revision-a', rowId);
+    if (!stored || changed.changes !== 1) {
+      throw new Error('Expected exactly one stored presentation row to replace');
+    }
+    return stored.row_json;
+  } finally {
+    writerDatabase.close();
+  }
+};
+
+// The reader's fixed prefix, then the row parser's refusal reason: which check or field, never the value.
+const invalidPresentationRow = (reason: string): string =>
+  `Report revision contains an invalid session presentation row: ${reason}`;
+
+const rowWithoutModelLabel = (sourceSessionId: string): Record<string, unknown> => {
+  const { modelLabel: _modelLabel, ...rest } = enrichSessionPresentationRow(fixtureRow(sourceSessionId));
+  return rest;
+};
+
+const malformedRowJsonCases: readonly { kind: string; message: string | null; rowJson: string }[] = [
+  {
+    kind: 'an object of the wrong shape',
+    message: invalidPresentationRow('row_json contains an invalid serialized usage row'),
+    rowJson: '{"unexpected":true}',
+  },
+  { kind: 'an array', message: invalidPresentationRow('row_json must be an object'), rowJson: '[]' },
+  {
+    kind: 'a row with a wrongly typed total',
+    message: invalidPresentationRow('row_json contains an invalid serialized usage row'),
+    rowJson: JSON.stringify({ ...enrichSessionPresentationRow(fixtureRow('standalone-a')), tokenTotal: 'many' }),
+  },
+  {
+    kind: 'a row missing a presentation field',
+    message: invalidPresentationRow('row_json.modelLabel must be a string'),
+    rowJson: JSON.stringify(rowWithoutModelLabel('standalone-a')),
+  },
+  // Text that is not JSON already failed every read, with SQLite's "malformed JSON" where a JSON function
+  // reads the row first or the runtime's JSON syntax error otherwise; that failure is kept as it is.
+  { kind: 'text that is not JSON', message: null, rowJson: '{invalid' },
+];
+
+/**
+ * What a read threw: `<class name>: <message>` when the message is pinned (a decoded refusal is the
+ * reader's plain `Error`), `an Error` when only the failure is pinned.
+ */
+const readFailure = (read: () => unknown, pinnedMessage: string | null): string => {
+  try {
+    read();
+  } catch (error) {
+    if (!(error instanceof Error)) {
+      return 'not an Error';
+    }
+    return pinnedMessage === null ? 'an Error' : `${error.constructor.name}: ${error.message}`;
+  }
+  return 'no failure';
+};
+
+const expectedFailure = (pinnedMessage: string | null): string =>
+  pinnedMessage === null ? 'an Error' : `Error: ${pinnedMessage}`;
+
 describe('durable session query SQLite projections', () => {
   test('hydrates full chronology in the existing batch while preserving filtered costs and classifier rollups', async () => {
     const instant = (minute: number) => new Date(Date.UTC(2026, 6, 1, 10, minute)).toISOString();
@@ -467,6 +550,82 @@ describe('durable session query SQLite projections', () => {
       database.close();
     }
   });
+
+  test.each(malformedRowJsonCases)(
+    'fails every session-query presentation row read on $kind in a stored row',
+    async (malformed) => {
+      const { campaignKey } = sessionCampaignIdentityForRow(enrichSessionPresentationRow(fixtureRow('campaign-root')));
+      const pageRequest = queryRequest({ pageSize: 200 });
+      const childrenRequest = { campaignKey, query: pageRequest };
+      const neighborRequest = { query: pageRequest, rowId: sessionRowIdentity(fixtureRow('campaign-root')) };
+      const neighbor = projectSessionNeighbors(rows, neighborRequest);
+      // Both sides are read: a refused `previous` must not be the only path that fails the neighbors read.
+      const previousTarget = neighbor.previous?.source?.sourceSessionId;
+      const nextTarget = neighbor.next?.source?.sourceSessionId;
+      if (typeof previousTarget !== 'string' || typeof nextTarget !== 'string') {
+        throw new Error('Expected a previous and a next neighbor of the fixture row');
+      }
+      const reads: { read: (database: TestQueryDatabase) => unknown; target: string }[] = [
+        {
+          read: (database) => executeMaterializedSessionQuery(database, 'sessions', pageRequest),
+          target: 'standalone-a',
+        },
+        {
+          read: (database) => executeMaterializedSessionQuery(database, 'campaign-children', childrenRequest),
+          target: 'campaign-child-a',
+        },
+        {
+          read: (database) => executeMaterializedSessionQuery(database, 'campaign-children', childrenRequest),
+          target: 'campaign-root',
+        },
+        {
+          read: (database) => executeMaterializedSessionQuery(database, 'neighbors', neighborRequest),
+          target: previousTarget,
+        },
+        {
+          read: (database) => executeMaterializedSessionQuery(database, 'neighbors', neighborRequest),
+          target: nextTarget,
+        },
+        {
+          read: (database) =>
+            executeMaterializedSessionQuery(database, 'session-lookup', {
+              revision: 'revision-a',
+              rowId: sessionRowIdentity(fixtureRow('standalone-b')),
+            }),
+          target: 'standalone-b',
+        },
+      ];
+      // One published revision for the case: each read corrupts its target row and puts it back, and the sound read
+      // before each corruption shows the previous one was put back.
+      const published = await openFixtureDatabase();
+      published.database.close();
+      for (const { read, target } of reads) {
+        const sound = openServedDatabase(published.dbPath, 'revision-a');
+        try {
+          expect(() => read(sound)).not.toThrow();
+        } finally {
+          sound.close();
+          resetSessionQueryTotalsCacheForTests();
+        }
+        const original = replaceRowJson(published.dbPath, target, malformed.rowJson);
+        const database = openServedDatabase(published.dbPath, 'revision-a');
+        try {
+          expect(readFailure(() => read(database), malformed.message)).toBe(expectedFailure(malformed.message));
+        } finally {
+          database.close();
+          resetSessionQueryTotalsCacheForTests();
+          replaceRowJson(published.dbPath, target, original);
+        }
+      }
+      const restored = openServedDatabase(published.dbPath, 'revision-a');
+      try {
+        expect(() => reads.map(({ read }) => read(restored))).not.toThrow();
+      } finally {
+        restored.close();
+        resetSessionQueryTotalsCacheForTests();
+      }
+    },
+  );
 
   test('projects every derived sort field with pure projection parity', async () => {
     const { database: initialDatabase, dbPath } = await openFixtureDatabase();

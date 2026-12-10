@@ -11,8 +11,14 @@ import {
 import { type UsageEngineControlClient, UsageEngineControlError } from '@ai-usage/usage-engine-control/client';
 import { usageEngineCommandCompletionCeilingMs } from '@ai-usage/usage-engine-control/completion';
 import { usageEngineTargetIdFor } from '@ai-usage/usage-engine-control/node';
+import { USAGE_ENGINE_STARTUP_DIAGNOSTIC_MAX_LENGTH } from '@ai-usage/usage-engine-control/startup-diagnostic';
 import { USAGE_STORE_SCHEMA_VERSION } from '@ai-usage/usage-store/reader';
-import { type CliUsageEngineExecution, createCliUsageEngine, createLiveCliUsageEngine } from './usage-engine';
+import {
+  type CliUsageEngineExecution,
+  createCliUsageEngine,
+  createLiveCliUsageEngine,
+  createStartupDiagnosticWatcher,
+} from './usage-engine';
 import type { CliUsagePaths } from './usage-paths';
 
 const status = {
@@ -497,6 +503,156 @@ test('maps a foreground process crash without a control outcome to engine unavai
   } finally {
     await rm(fixture.root, { force: true, recursive: true });
   }
+});
+
+const UNCHANGED_FOREGROUND_FAILURE = 'Usage engine foreground process failed.';
+
+/**
+ * Runs a fake engine whose body writes `stderrWrites` (each awaited, so each is its own chunk), then
+ * prints `stdout` and exits with `exitCode`; returns the foreground error and the diagnostics drained.
+ */
+const foregroundFailureOf = async (input: {
+  readonly exitCode: number;
+  readonly stderrWrites: readonly string[];
+  readonly stdout?: 'completed';
+}): Promise<{ readonly diagnostics: string; readonly error: unknown }> => {
+  const fixture = await createForegroundFixture();
+  const entrypoint = path.join(fixture.root, 'diagnostic-engine.ts');
+  const completed = `
+const request = JSON.parse(Bun.argv.at(-1) ?? '{}');
+process.stdout.write(JSON.stringify({
+  completion: {
+    command: request.command.command,
+    commandId: request.commandId,
+    completedAt: '2026-07-30T10:00:02.000Z',
+    output: { kind: 'publication', publication: { publishedAt: '2026-07-30T10:00:00.000Z', revision: 'revision-a' } },
+    state: 'succeeded',
+  },
+  instanceId: ${JSON.stringify(foregroundStatus.instanceId)},
+  kind: 'command-completed',
+  protocolVersion: ${USAGE_ENGINE_PROTOCOL_VERSION},
+  status: ${JSON.stringify(foregroundStatus)},
+}));
+`;
+  const script = `
+for (const text of ${JSON.stringify(input.stderrWrites)}) {
+  await new Promise((resolve, reject) => process.stderr.write(text, (error) => error ? reject(error) : resolve()));
+  await Bun.sleep(5);
+}
+${input.stdout === 'completed' ? completed : ''}
+process.exitCode = ${input.exitCode};
+`;
+  await writeFile(entrypoint, script);
+  let diagnostics = '';
+  try {
+    const engine = createLiveCliUsageEngine({
+      engineEntrypoint: entrypoint,
+      paths: fixture.paths,
+      writeDiagnostics: (bytes) => {
+        diagnostics += new TextDecoder().decode(bytes);
+        return Promise.resolve();
+      },
+    });
+    const error = await engine.execute({ command: 'publish' }).then(
+      () => undefined,
+      (failure: unknown) => failure,
+    );
+    return { diagnostics, error };
+  } finally {
+    await rm(fixture.root, { force: true, recursive: true });
+  }
+};
+
+const NOISE = 'wide-event noise /private/path/sentinel-noise\n';
+
+test('a foreground engine that fails with its closed startup line names that line, and nothing else of its stderr', async () => {
+  const stderrWrites = [
+    NOISE,
+    'Usage engine failed to start or complete its command.\n',
+    'usage-engine startupFailureKind=startup-failure startupReason=log-level-invalid\n',
+  ];
+  const { diagnostics, error } = await foregroundFailureOf({ exitCode: 1, stderrWrites });
+
+  expect(error).toMatchObject({
+    code: 'engine-unavailable',
+    message:
+      'Usage engine foreground process failed (startupFailureKind=startup-failure startupReason=log-level-invalid).',
+  });
+  // Every byte still reaches the diagnostics writer unchanged.
+  expect(diagnostics).toBe(stderrWrites.join(''));
+  expect(Bun.inspect(error)).not.toContain('sentinel-noise');
+  expect(JSON.stringify(error)).not.toContain('sentinel-noise');
+});
+
+test('a closed startup line split across two writes, with a phase and no final newline, still parses', async () => {
+  const { error } = await foregroundFailureOf({
+    exitCode: 1,
+    stderrWrites: [NOISE, 'usage-engine startupFailureKind=startup-fai', 'lure startupPhase=writer-lease'],
+  });
+
+  expect(error).toMatchObject({
+    code: 'engine-unavailable',
+    message: 'Usage engine foreground process failed (startupFailureKind=startup-failure startupPhase=writer-lease).',
+  });
+});
+
+test('a closed startup line after a stderr line longer than one MiB still parses', async () => {
+  const { diagnostics, error } = await foregroundFailureOf({
+    exitCode: 1,
+    stderrWrites: ['y'.repeat(1024 * 1024 + 17), '\nusage-engine startupFailureKind=writer-lock-contended\n'],
+  });
+
+  expect(diagnostics.length).toBe(1024 * 1024 + 17 + 55);
+  expect(error).toMatchObject({
+    code: 'engine-unavailable',
+    message: 'Usage engine foreground process failed (startupFailureKind=writer-lock-contended).',
+  });
+});
+
+test('the startup line watcher holds at most one bounded partial line, however long a stderr line runs', () => {
+  const watcher = createStartupDiagnosticWatcher();
+  const encoder = new TextEncoder();
+  const chunk = encoder.encode('y'.repeat(64 * 1024));
+  for (let written = 0; written < 1024 * 1024; written += chunk.length) {
+    watcher.push(chunk);
+    expect(watcher.retainedCharacters()).toBeLessThanOrEqual(USAGE_ENGINE_STARTUP_DIAGNOSTIC_MAX_LENGTH);
+  }
+  watcher.push(encoder.encode('\nusage-engine startupFailureKind=writer-lock-contended'));
+  expect(watcher.retainedCharacters()).toBeLessThanOrEqual(USAGE_ENGINE_STARTUP_DIAGNOSTIC_MAX_LENGTH);
+  watcher.finish();
+
+  expect(watcher.retainedCharacters()).toBe(0);
+  expect(watcher.last()).toEqual({ kind: 'writer-lock-contended' });
+});
+
+test.each([
+  ['a path as its reason', 'usage-engine startupFailureKind=startup-failure startupReason=/home/x\n'],
+  ['an uppercase reason', 'usage-engine startupFailureKind=startup-failure startupReason=Verbose\n'],
+  ['a prefix before the line', `${'x'.repeat(4096)}usage-engine startupFailureKind=startup-failure\n`],
+  ['no closed line at all', NOISE],
+])('a foreground engine whose stderr carries %s keeps the unchanged failure message', async (_label, line) => {
+  const { error } = await foregroundFailureOf({ exitCode: 1, stderrWrites: [line] });
+
+  expect(error).toMatchObject({ code: 'engine-unavailable', message: UNCHANGED_FOREGROUND_FAILURE });
+});
+
+test('a parsed outcome with a non-zero exit and a closed startup line names that line', async () => {
+  const { error } = await foregroundFailureOf({
+    exitCode: 3,
+    stderrWrites: ['usage-engine startupFailureKind=command-failure startupReason=busy\n', NOISE],
+    stdout: 'completed',
+  });
+
+  expect(error).toMatchObject({
+    code: 'engine-unavailable',
+    message: 'Usage engine foreground process failed (startupFailureKind=command-failure startupReason=busy).',
+  });
+});
+
+test('a parsed outcome with a non-zero exit and no closed startup line keeps the unchanged failure message', async () => {
+  const { error } = await foregroundFailureOf({ exitCode: 3, stderrWrites: [NOISE], stdout: 'completed' });
+
+  expect(error).toMatchObject({ code: 'engine-unavailable', message: UNCHANGED_FOREGROUND_FAILURE });
 });
 
 test('a foreground engine started from a project ignores its bunfig.toml preload', async () => {

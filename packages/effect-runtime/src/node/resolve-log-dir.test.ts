@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { LogEnvironmentError } from './log-environment';
-import { valueTracesInRefusal } from './log-refusal.test-helper';
+import { DISTINCT_REFUSED_VALUES, differencesBetweenRefusals } from './log-refusal.test-helper';
 import { resolveWideEventLogDirectory } from './resolve-log-dir';
 
 const withWorkspace = async (run: (root: string) => Promise<void>): Promise<void> => {
@@ -47,15 +47,21 @@ describe('wide-event log directory', () => {
         expect(error.variable).toBe('AI_USAGE_LOG_DIR');
         expect(error.message).toBe('AI_USAGE_LOG_DIR must be unset or an absolute path.');
         expect(error.issues.length).toBeGreaterThan(0);
-        if (value === sentinel) {
-          expect(valueTracesInRefusal(error, sentinel)).toEqual([]);
-        }
         texts.push(JSON.stringify({ issues: error.issues, message: error.message }));
       }
       // The refusal is the same whatever the value, so it cannot carry it.
       expect(new Set(texts).size).toBe(1);
       expect(texts[0]).not.toContain('sentinel');
       expect(texts[0]).not.toContain('relative');
+      const [first, second] = await Promise.all(
+        DISTINCT_REFUSED_VALUES.map((value) =>
+          resolveWideEventLogDirectory({ AI_USAGE_LOG_DIR: value }, root).then(
+            () => undefined,
+            (failure: unknown) => failure,
+          ),
+        ),
+      );
+      expect(differencesBetweenRefusals(first, second)).toEqual([]);
     });
   });
 });

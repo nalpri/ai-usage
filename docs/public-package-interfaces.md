@@ -254,6 +254,9 @@ errors, never the store ([Local MCP server](mcp.md)).
   `loadStaleUsageEngineRendezvousOwner`, for the engine's stale-lock recovery
   only, returns the owner of a rendezvous of any protocol version and nothing
   a client could connect with.
+- `./startup-diagnostic`: the engine's closed startup-failure stderr line, its
+  formatter for the engine and its strict, length-bounded parser for the CLI
+  that launched it.
 - `./testing`: parser-backed in-memory client for tests/fixtures only.
 
 The protocol surface carries commands, status, and bounded events only. It must

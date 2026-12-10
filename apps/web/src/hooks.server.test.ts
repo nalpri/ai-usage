@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { LogEnvironmentError } from '@ai-usage/effect-runtime/node';
 import { PerfFlagError } from '@ai-usage/report-core/perf-flag';
 import { init } from './hooks.server.ts';
-import { valueTracesInRefusal } from './log-refusal.test-helper.ts';
+import { DISTINCT_REFUSED_VALUES, differencesBetweenRefusals } from './log-refusal.test-helper.ts';
 
 const STARTUP_VARIABLES = ['AI_USAGE_PERF', 'LOG_LEVEL', 'LOG_FORMAT', 'AI_USAGE_LOG_DIR'] as const;
 type StartupVariable = (typeof STARTUP_VARIABLES)[number];
@@ -45,25 +45,27 @@ describe('server init hook', () => {
     }
   });
 
-  test.each([
-    ['LOG_LEVEL', 'verbose-sentinel-value'],
-    ['LOG_FORMAT', 'pretty-sentinel-value'],
-    ['AI_USAGE_LOG_DIR', 'relative-sentinel-value/logs'],
-  ] as const)('refuses to start with the typed log error when %s holds a refused value', async (variable, value) => {
-    process.env[variable] = value;
+  test.each(['LOG_LEVEL', 'LOG_FORMAT', 'AI_USAGE_LOG_DIR'] as const)(
+    'refuses to start with the typed log error when %s holds a refused value',
+    async (variable) => {
+      const failureFor = async (value: string): Promise<unknown> => {
+        process.env[variable] = value;
+        return await Promise.resolve()
+          .then(init)
+          .then(
+            () => undefined,
+            (error: unknown) => error,
+          );
+      };
+      const first = await failureFor(DISTINCT_REFUSED_VALUES[0]);
+      const second = await failureFor(DISTINCT_REFUSED_VALUES[1]);
 
-    const failure: unknown = await Promise.resolve()
-      .then(init)
-      .then(
-        () => undefined,
-        (error: unknown) => error,
-      );
-
-    expect(failure).toBeInstanceOf(LogEnvironmentError);
-    expect(failure).toMatchObject({ variable });
-    expect(String((failure as Error).message)).toContain(variable);
-    expect(valueTracesInRefusal(failure, 'sentinel')).toEqual([]);
-  });
+      expect(first).toBeInstanceOf(LogEnvironmentError);
+      expect(first).toMatchObject({ variable });
+      expect(String((first as Error).message)).toContain(variable);
+      expect(differencesBetweenRefusals(first, second)).toEqual([]);
+    },
+  );
 
   test('starts when the log settings are unset or hold accepted values', async () => {
     await expect(Promise.resolve().then(init)).resolves.toBeUndefined();

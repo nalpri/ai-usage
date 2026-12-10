@@ -178,7 +178,7 @@ const guardedSources = async (
 // The closure starts at every production source and follows each resolved relative import, whatever its name or
 // extension, so a fixture or `.mts` module reached from production is checked too; a test source may not be reached.
 const webContractPackage = '@ai-usage/web-contract';
-const webContractAllowedExternalPackages = ['@ai-usage/report-core', '@orpc/contract', 'valibot'] as const;
+const webContractAllowedExternalPackages = ['@ai-usage/report-core', '@orpc/contract'] as const;
 // The validation modules of Effect (ADR 0106): never the `effect` barrel or a runtime module.
 const webContractAllowedExactSpecifiers = new Set([
   '@ai-usage/skills/config',
@@ -210,7 +210,7 @@ const webContractTarget = async (
       ? { status: 'ok' }
       : {
           reason:
-            'web-contract production code may import only report-core, @orpc/contract, valibot and the reviewed Skills contract entrypoints.',
+            'web-contract production code may import only report-core, @orpc/contract, the Effect Schema validation modules and the reviewed Skills contract entrypoints.',
           status: 'reject',
         };
   }
@@ -390,6 +390,7 @@ const reviewedPackageExports = new Map<string, Readonly<Record<string, string>>>
       './delegation-operations': './src/delegation-operations.ts',
       './handoff': './src/handoff.ts',
       './node': './src/rendezvous.ts',
+      './startup-diagnostic': './src/startup-diagnostic.ts',
       './testing': './src/testing.ts',
     },
   ],

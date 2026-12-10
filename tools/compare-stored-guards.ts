@@ -12,9 +12,11 @@
  * `reviewAttempts` (the stored review attempts read through the store's own read, partition by partition),
  * `collectionFacts` (the Codex work observations, skill observations and session launch edges read through the
  * store's own queries, partition by partition), `servedRevision` (the current served report revision read
- * the way the web server does, see `compare-stored-guards-served-revision.ts`) and `workFacts` (the pull
+ * the way the web server does, see `compare-stored-guards-served-revision.ts`), `workFacts` (the pull
  * request, checkout and Jira issue observations, the Jira checkpoints, the Claude Desktop sessions and their
- * turn declarations read through the store's own readers, partition by partition).
+ * turn declarations read through the store's own readers, partition by partition) and `workThreads` (the Work
+ * threads, their links and events read through the store's own reads thread by thread, and every page of both
+ * Work tabs, see `compare-stored-guards-work-threads.ts`).
  *
  * Read-only: the reads go through `@ai-usage/usage-store/reader` (`query_only`; the Jira checkpoint read is
  * exported from `@ai-usage/usage-store/writer` but opens a reader too); the census, the id enumeration and the
@@ -29,6 +31,7 @@ import { compareServedRevision, type ServedRevisionComparison } from './compare-
 import { describeFailure, nonEmptyString } from './compare-stored-guards-shared';
 import { censusUsageRows, countReportRows, type UsageRowsComparison } from './compare-stored-guards-usage-rows';
 import { countWorkFacts, type WorkFactsCount } from './compare-stored-guards-work-facts';
+import { countWorkThreads, type WorkThreadsCount } from './compare-stored-guards-work-threads';
 
 export { countSkillObservations } from './compare-stored-guards-collection-facts';
 export { writeParsedJson } from './compare-stored-guards-usage-rows';
@@ -40,6 +43,7 @@ export interface StoredGuardComparison {
   readonly servedRevision: ServedRevisionComparison;
   readonly usageRows: UsageRowsComparison;
   readonly workFacts: WorkFactsCount;
+  readonly workThreads: WorkThreadsCount;
 }
 
 /** The page size of the paged served reads: the largest a Session query accepts. */
@@ -66,6 +70,7 @@ export const compareStoredGuards = async (
     servedRevision: await compareServedRevision(dbPath, servedPageSize),
     usageRows,
     workFacts: await countWorkFacts(dbPath),
+    workThreads: await countWorkThreads(dbPath),
   };
 };
 
