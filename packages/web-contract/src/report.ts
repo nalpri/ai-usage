@@ -3,7 +3,7 @@ import {
   CampaignLabelOverridesSchema,
   type CampaignLabelOverride as CoreCampaignLabelOverride,
 } from '@ai-usage/report-core/campaign-label';
-import { parseCanonicalInstant } from '@ai-usage/report-core/canonical-instant';
+import { isCanonicalInstant } from '@ai-usage/report-core/canonical-instant';
 import { isRecord } from '@ai-usage/report-core/datasets';
 import {
   type FocusedBreakdownRequest,
@@ -52,6 +52,7 @@ import {
   isJsonWireValue,
   jsonWire,
   jsonWithinBytes,
+  NonNegativeSafeInteger,
 } from './schema-conventions';
 
 const PROJECT_SOURCE_REFERENCE_PATTERN = /^project-source:[a-f0-9]{64}$/u;
@@ -65,18 +66,6 @@ const textEncoder = new TextEncoder();
 const assertExactKeys = (record: Record<string, unknown>, keys: readonly string[], label: string): void => {
   const expected = new Set(keys);
   if (Object.keys(record).length !== keys.length || Object.keys(record).some((key) => !expected.has(key))) {
-    throw new Error(`Invalid ${label}.`);
-  }
-};
-
-const assertAllowedKeys = (
-  record: Record<string, unknown>,
-  required: readonly string[],
-  optional: readonly string[],
-  label: string,
-): void => {
-  const allowed = new Set([...required, ...optional]);
-  if (required.some((key) => !Object.hasOwn(record, key)) || Object.keys(record).some((key) => !allowed.has(key))) {
     throw new Error(`Invalid ${label}.`);
   }
 };
@@ -122,13 +111,6 @@ const parseNonEmptyProtocolMessage = (value: unknown): string => {
     throw new Error('Invalid focused report error message.');
   }
   return value;
-};
-
-const parseNonNegativeSafeInteger = (value: unknown, label: string): number => {
-  if (!(Number.isSafeInteger(value) && Number(value) >= 0)) {
-    throw new Error(`Invalid ${label}.`);
-  }
-  return Number(value);
 };
 
 const parseReportRevision = (value: unknown): string => {
@@ -194,65 +176,46 @@ export type ReportRevisionBootstrapResult =
     }
   | Extract<ReportRevisionManifestResult, { readonly ok: false }>;
 
-const parseManifest = (value: unknown): ReportRevisionManifest => {
-  if (!isRecord(value)) {
-    throw new Error('Invalid report manifest.');
-  }
-  assertAllowedKeys(
-    value,
-    ['captureFingerprint', 'expiresAt', 'generatedAt', 'publishedAt', 'revision', 'rowsBytes', 'supportBytes'],
-    ['sessionQueryBytes'],
-    'report manifest',
+const reportManifestSchema = Schema.Struct({
+  captureFingerprint: boundedText(1, 512),
+  expiresAt: NonNegativeSafeInteger,
+  generatedAt: Schema.String.check(Schema.makeFilter((value: string) => isCanonicalInstant(value))),
+  publishedAt: NonNegativeSafeInteger,
+  revision: servedRevisionSchema,
+  rowsBytes: NonNegativeSafeInteger,
+  sessionQueryBytes: Schema.optionalKey(NonNegativeSafeInteger),
+  supportBytes: NonNegativeSafeInteger,
+});
+
+const revisionUnavailableSchema = Schema.Struct({
+  message: boundedText(1, MAX_PUBLIC_ERROR_MESSAGE_CHARACTERS),
+  reason: Schema.Literals(reportUnavailableReasons),
+  tag: Schema.Literal('RevisionUnavailable'),
+});
+
+const manifestFingerprintSchema = Schema.Literal(REPORT_MANIFEST_FINGERPRINT);
+
+/** A current-alias answer: its JSON value within the served bootstrap budget, then `Invalid <label>.` for any refusal. */
+const currentReadOutputSchema = <S extends Schema.Top & Schema.ConstraintDecoder<unknown>>(schema: S, label: string) =>
+  contractSchema(
+    refusedAsOneIssue(jsonWire(schema).check(jsonWithinBytes(MAX_SERVED_BOOTSTRAP_BYTES, `Invalid ${label}.`)), label),
   );
-  const captureFingerprint = parseNonEmptyText(value.captureFingerprint, 'capture fingerprint', 512);
-  const generatedAt = parseCanonicalInstant(value.generatedAt, 'generated timestamp');
-  return {
-    captureFingerprint,
-    expiresAt: parseNonNegativeSafeInteger(value.expiresAt, 'manifest expiry'),
-    generatedAt,
-    publishedAt: parseNonNegativeSafeInteger(value.publishedAt, 'manifest publication'),
-    revision: parseReportRevision(value.revision),
-    rowsBytes: parseNonNegativeSafeInteger(value.rowsBytes, 'manifest rows bytes'),
-    ...(value.sessionQueryBytes === undefined
-      ? {}
-      : { sessionQueryBytes: parseNonNegativeSafeInteger(value.sessionQueryBytes, 'manifest Session bytes') }),
-    supportBytes: parseNonNegativeSafeInteger(value.supportBytes, 'manifest support bytes'),
-  };
-};
 
-const parseRevisionUnavailable = (value: unknown): RevisionUnavailableError => {
-  if (!isRecord(value)) {
-    throw new Error('Invalid revision unavailable error.');
-  }
-  assertExactKeys(value, ['message', 'reason', 'tag'], 'revision unavailable error');
-  if (value.tag !== 'RevisionUnavailable') {
-    throw new Error('Invalid revision unavailable tag.');
-  }
-  if (!isReportUnavailableReason(value.reason)) {
-    throw new Error('Invalid revision unavailable reason.');
-  }
-  return {
-    message: parseNonEmptyText(value.message, 'revision unavailable message', MAX_PUBLIC_ERROR_MESSAGE_CHARACTERS),
-    reason: value.reason,
-    tag: value.tag,
-  };
-};
-
-const parseReportRevisionManifestResult = (value: unknown): ReportRevisionManifestResult => {
-  assertBoundedJson(value, MAX_SERVED_BOOTSTRAP_BYTES, 'report manifest result');
-  if (!isRecord(value) || value.requestFingerprint !== REPORT_MANIFEST_FINGERPRINT) {
-    throw new Error('Invalid report manifest result.');
-  }
-  if (value.ok === true) {
-    assertExactKeys(value, ['manifest', 'ok', 'requestFingerprint'], 'report manifest result');
-    return { manifest: parseManifest(value.manifest), ok: true, requestFingerprint: REPORT_MANIFEST_FINGERPRINT };
-  }
-  if (value.ok !== false) {
-    throw new Error('Invalid report manifest result status.');
-  }
-  assertExactKeys(value, ['error', 'ok', 'requestFingerprint'], 'report manifest result');
-  return { error: parseRevisionUnavailable(value.error), ok: false, requestFingerprint: REPORT_MANIFEST_FINGERPRINT };
-};
+const reportManifestOutputSchema = currentReadOutputSchema(
+  Schema.Union([
+    Schema.Struct({
+      manifest: reportManifestSchema,
+      ok: Schema.Literal(true),
+      requestFingerprint: manifestFingerprintSchema,
+    }),
+    Schema.Struct({
+      error: revisionUnavailableSchema,
+      ok: Schema.Literal(false),
+      requestFingerprint: manifestFingerprintSchema,
+    }),
+  ]),
+  'report manifest result',
+);
 
 /**
  * The shell's activity range, or why the current revision cannot answer it. Like the manifest it is a
@@ -262,47 +225,50 @@ export type ReportActivityRangeResult =
   | { readonly ok: true; readonly range: ReportActivityRange }
   | { readonly error: RevisionUnavailableError; readonly ok: false };
 
-const parseReportActivityRangeResult = (value: unknown): ReportActivityRangeResult => {
-  assertBoundedJson(value, MAX_SERVED_BOOTSTRAP_BYTES, 'report activity range result');
-  if (!isRecord(value)) {
-    throw new Error('Invalid report activity range result.');
+/** Report-core's activity range rule (a dense window ending on a local day of its generated time), embedded as the check. */
+const reportActivityRangeSchema = Schema.declare((value: unknown): value is ReportActivityRange => {
+  try {
+    parseReportActivityRange(value);
+    return true;
+  } catch {
+    return false;
   }
-  if (value.ok === true) {
-    assertExactKeys(value, ['ok', 'range'], 'report activity range result');
-    return { ok: true, range: parseReportActivityRange(value.range) };
+});
+
+const reportActivityRangeOutputSchema = currentReadOutputSchema(
+  Schema.Union([
+    Schema.Struct({ ok: Schema.Literal(true), range: reportActivityRangeSchema }),
+    Schema.Struct({ error: revisionUnavailableSchema, ok: Schema.Literal(false) }),
+  ]),
+  'report activity range result',
+);
+
+/** Report-core's support answer for the manifest's revision, embedded as the check (the served revision family). */
+const answersSupportOf = (bootstrap: unknown, revision: string): boolean => {
+  try {
+    parseFocusedReportQueryResult('support', bootstrap, { revision });
+    return true;
+  } catch {
+    return false;
   }
-  if (value.ok !== false) {
-    throw new Error('Invalid report activity range result status.');
-  }
-  assertExactKeys(value, ['error', 'ok'], 'report activity range result');
-  return { error: parseRevisionUnavailable(value.error), ok: false };
 };
 
-const parseReportRevisionBootstrapResult = (value: unknown): ReportRevisionBootstrapResult => {
-  assertBoundedJson(value, MAX_SERVED_BOOTSTRAP_BYTES, 'report bootstrap result');
-  if (!(isRecord(value) && value.requestFingerprint === REPORT_MANIFEST_FINGERPRINT)) {
-    throw new Error('Invalid report bootstrap result.');
-  }
-  if (value.ok !== true) {
-    if (value.ok !== false) {
-      throw new Error('Invalid report bootstrap result status.');
-    }
-    assertExactKeys(value, ['error', 'ok', 'requestFingerprint'], 'report bootstrap result');
-    return {
-      error: parseRevisionUnavailable(value.error),
-      ok: false,
-      requestFingerprint: REPORT_MANIFEST_FINGERPRINT,
-    };
-  }
-  assertExactKeys(value, ['bootstrap', 'manifest', 'ok', 'requestFingerprint'], 'report bootstrap result');
-  const manifest = parseManifest(value.manifest);
-  return {
-    bootstrap: parseFocusedReportQueryResult('support', value.bootstrap, { revision: manifest.revision }),
-    manifest,
-    ok: true,
-    requestFingerprint: REPORT_MANIFEST_FINGERPRINT,
-  };
-};
+const reportBootstrapOutputSchema = currentReadOutputSchema(
+  Schema.Union([
+    Schema.Struct({
+      bootstrap: Schema.declare((value: unknown): value is FocusedSupportResult => isRecord(value)),
+      manifest: reportManifestSchema,
+      ok: Schema.Literal(true),
+      requestFingerprint: manifestFingerprintSchema,
+    }).check(Schema.makeFilter((answer) => answersSupportOf(answer.bootstrap, answer.manifest.revision))),
+    Schema.Struct({
+      error: revisionUnavailableSchema,
+      ok: Schema.Literal(false),
+      requestFingerprint: manifestFingerprintSchema,
+    }),
+  ]),
+  'report bootstrap result',
+);
 
 export type FocusedReportServerResult<Result> = SessionQueryServerResult<Result>;
 
@@ -609,7 +575,7 @@ export const reportContract = {
   report: {
     activityRange: rpcProcedure({ ...currentReportRead, errors: reportReadErrors })
       .input(EmptyInput)
-      .output(parsedSchema('report activity range result', parseReportActivityRangeResult)),
+      .output(reportActivityRangeOutputSchema),
     focusedBreakdown: rpcProcedure({ ...exactReportQuery, errors: exactReportErrors })
       .input(focusedBreakdownRequestSchema)
       .output(focusedBreakdownOutputSchema),
@@ -621,10 +587,10 @@ export const reportContract = {
       .output(focusedSupportOutputSchema),
     revisionBootstrap: rpcProcedure({ ...currentReportRead, errors: reportReadErrors })
       .input(EmptyInput)
-      .output(parsedSchema('report bootstrap result', parseReportRevisionBootstrapResult)),
+      .output(reportBootstrapOutputSchema),
     revisionManifest: rpcProcedure({ ...currentReportRead, errors: reportReadErrors })
       .input(EmptyInput)
-      .output(parsedSchema('report manifest result', parseReportRevisionManifestResult)),
+      .output(reportManifestOutputSchema),
   },
   runtime: {
     reportPerfEnabled: rpcProcedure({
