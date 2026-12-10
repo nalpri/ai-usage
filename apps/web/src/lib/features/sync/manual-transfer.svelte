@@ -11,12 +11,13 @@
   } from '@ai-usage/design-system/svelte';
   import type { UsageEngineMergePreviewOutput } from '@ai-usage/usage-engine-control';
   import { onDestroy } from 'svelte';
+  import { fmtBytes } from '../../foundation/presentation/format';
   import {
     createManualTransferClient,
     type ManualTransferOperation,
     type ManualUploadProgress,
   } from './manual-transfer-client';
-  import { formatManualImportSummary, formatTransferBytes, mergeReactivationNotice } from './manual-transfer-model';
+  import { formatManualImportSummary, mergeReactivationNotice } from './manual-transfer-model';
   import ManualTransferProgress from './manual-transfer-progress.svelte';
   import { strongCell } from './styles';
 
@@ -174,7 +175,7 @@
       }
       notice = {
         kind: 'status',
-        message: `Exported ${download.filename}: ${download.rows.toLocaleString()} rows, ${formatTransferBytes(blob.size)}.`,
+        message: `Exported ${download.filename}: ${download.rows.toLocaleString()} rows, ${fmtBytes(blob.size)}.`,
       };
     } catch {
       showUnexpectedFailure(signal);
@@ -332,10 +333,7 @@
     {@const reactivationNotice = mergeReactivationNotice(preview.data.result.reactivated)}
     <div class={css(operationPanelStyle, previewPanel)} data-merge-import-preview role="status">
       <div class={strongCell}>Review merge import</div>
-      <div>
-        {preview.file.name}
-        · {preview.data.rows.toLocaleString()} rows · {formatTransferBytes(preview.data.bytes)}
-      </div>
+      <div>{preview.file.name} · {preview.data.rows.toLocaleString()} rows · {fmtBytes(preview.data.bytes)}</div>
       <div class={panelSub}>
         From {preview.data.bundle.machineLabel} · generated {formatBundleGeneratedAt(preview.data.bundle.generatedAt)}
       </div>

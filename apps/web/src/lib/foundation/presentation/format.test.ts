@@ -81,12 +81,24 @@ describe('framework-neutral presentation formatting', () => {
     expect(fmtAge(4 * 24 * 3_600_000 + 3_600_000)).toBe('4d ago');
   });
 
-  test('writes bytes below one kibibyte exactly and kibibytes to one decimal', () => {
+  test('writes bytes below one kibibyte exactly and larger sizes in the largest unit to one decimal', () => {
     expect(fmtBytes(0)).toBe('0 B');
     expect(fmtBytes(1023)).toBe('1023 B');
     expect(fmtBytes(1024)).toBe('1 KB');
     expect(fmtBytes(1536)).toBe('1.5 KB');
     expect(fmtBytes(10_291)).toBe('10 KB');
+    expect(fmtBytes(1_572_864)).toBe('1.5 MB');
+    expect(fmtBytes(2 * 1024 ** 2)).toBe('2 MB');
+    expect(fmtBytes(1.5 * 1024 ** 3)).toBe('1.5 GB');
+    expect(fmtBytes(1024 ** 4)).toBe('1 TB');
+    expect(fmtBytes(2.5 * 1024 ** 5)).toBe('2560 TB');
+  });
+
+  test('rounds within a unit before choosing it, so a size never reads 1024 of a smaller unit', () => {
+    expect(fmtBytes(1_048_575)).toBe('1 MB');
+    expect(fmtBytes(1024 ** 2 - 52)).toBe('1023.9 KB');
+    expect(fmtBytes(1024 ** 3 - 1)).toBe('1 GB');
+    expect(fmtBytes(1024 ** 4 - 1)).toBe('1 TB');
   });
 
   test('uses one compact notation down comparable token columns', () => {

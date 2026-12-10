@@ -102,8 +102,26 @@ export const fmtAge = (elapsedMs: number): string => {
   return `${Math.floor(elapsedMs / DAY_MS)}d ago`;
 };
 
-export const fmtBytes = (bytes: number): string =>
-  bytes < 1024 ? `${bytes} B` : `${Math.round((bytes / 1024) * 10) / 10} KB`;
+const BYTES_PER_UNIT = 1024;
+const SIZE_UNITS = ['KB', 'MB', 'GB', 'TB'] as const;
+
+/**
+ * Exact bytes below one kibibyte, otherwise the largest unit up to TB, to one decimal with a
+ * trailing `.0` dropped. The value is rounded before the unit is chosen, so it never reads
+ * "1024 KB": a size that rounds to 1024 of a unit moves up to the next one.
+ */
+export const fmtBytes = (bytes: number): string => {
+  if (bytes < BYTES_PER_UNIT) {
+    return `${bytes} B`;
+  }
+  let value = bytes / BYTES_PER_UNIT;
+  let unitIndex = 0;
+  while (Math.round(value * 10) / 10 >= BYTES_PER_UNIT && unitIndex < SIZE_UNITS.length - 1) {
+    value /= BYTES_PER_UNIT;
+    unitIndex += 1;
+  }
+  return `${Math.round(value * 10) / 10} ${SIZE_UNITS[unitIndex]}`;
+};
 
 export const median = (values: readonly number[]): number => {
   if (values.length === 0) {
