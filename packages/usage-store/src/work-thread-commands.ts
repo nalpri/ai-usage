@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { CanonicalInstant } from '@ai-usage/report-core/canonical-instant';
 import { isRecord } from '@ai-usage/report-core/datasets';
+import { storedGuard } from '@ai-usage/report-core/schema-boundary';
 import {
   isWorkThreadId,
   parseWorkThreadCommand,
@@ -11,9 +12,11 @@ import {
   type WorkThread,
   type WorkThreadCommand,
   type WorkThreadCommandResult,
+  WorkThreadIdSchema,
+  WorkThreadRevisionSchema,
   type WorkThreadTaskCommand,
 } from '@ai-usage/report-core/work-thread';
-import type { Effect } from 'effect';
+import { type Effect, Schema } from 'effect';
 import type { UsageStoreError } from './errors';
 import { anyJsonValue, decodeStoredJson, storedJsonOrFail } from './stored-json';
 import {
@@ -65,6 +68,29 @@ const failure = (
   currentRevision: number | null = null,
 ): WorkThreadCommandResult => ({ currentRevision, failure: kind, message, ok: false });
 
+// A recorded command result is a stored fact (plan 148 packet E2, decision 6): each shape is a yes/no guard that
+// accepts exactly what the hand check it replaced accepted, pinned by `work-thread-stored-guards.test.ts`. That
+// check read named fields only, so unknown keys stay tolerated (a rest record), and the replay is built from the
+// original values.
+const RecordedResult = <const Fields extends Schema.Struct.Fields>(fields: Fields) =>
+  Schema.StructWithRest(Schema.Struct(fields), [Schema.Record(Schema.String, Schema.Unknown)]);
+const isRecordedSuccess = storedGuard(
+  RecordedResult({
+    applied: Schema.Boolean,
+    followRevision: WorkThreadRevisionSchema,
+    ok: Schema.Literal(true),
+    threadId: Schema.NullOr(WorkThreadIdSchema),
+  }),
+);
+const isRecordedFailure = storedGuard(
+  RecordedResult({
+    currentRevision: Schema.NullOr(WorkThreadRevisionSchema),
+    failure: Schema.Literals(WORK_THREAD_COMMAND_FAILURES),
+    message: Schema.String,
+    ok: Schema.Literal(false),
+  }),
+);
+
 const replayResult = (value: unknown): WorkThreadCommandResult | WorkIntakeCommandResult => {
   const result = record(
     storedJsonOrFail(
@@ -72,30 +98,13 @@ const replayResult = (value: unknown): WorkThreadCommandResult | WorkIntakeComma
       'work-thread',
     ),
   );
-  if (
-    result.ok === true &&
-    typeof result.applied === 'boolean' &&
-    (result.threadId === null || isWorkThreadId(result.threadId)) &&
-    typeof result.followRevision === 'number' &&
-    Number.isSafeInteger(result.followRevision) &&
-    result.followRevision >= 1
-  ) {
-    return isWorkThreadId(result.threadId)
-      ? { applied: false, followRevision: result.followRevision, ok: true, threadId: result.threadId }
-      : { applied: false, followRevision: INTAKE_RESULT_REVISION, ok: true, threadId: null };
+  if (isRecordedSuccess(result)) {
+    return result.threadId === null
+      ? { applied: false, followRevision: INTAKE_RESULT_REVISION, ok: true, threadId: null }
+      : { applied: false, followRevision: result.followRevision, ok: true, threadId: result.threadId };
   }
-  if (
-    result.ok === false &&
-    typeof result.message === 'string' &&
-    (result.currentRevision === null ||
-      (typeof result.currentRevision === 'number' &&
-        Number.isSafeInteger(result.currentRevision) &&
-        result.currentRevision >= 1))
-  ) {
-    const kind = WORK_THREAD_COMMAND_FAILURES.find((entry) => entry === result.failure);
-    if (kind) {
-      return failure(kind, result.message, result.currentRevision);
-    }
+  if (isRecordedFailure(result)) {
+    return failure(result.failure, result.message, result.currentRevision);
   }
   return validated<WorkThreadCommandResult>(null, 'command result');
 };
