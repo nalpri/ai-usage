@@ -683,8 +683,10 @@ no migration and no pre-migration snapshot. The first start does six things:
 5. **One re-read of every OpenCode and Cursor database** (packet F). The
    OpenCode and Cursor collector caches move to one entry layout (OpenCode
    cache version 20, Cursor 11: one above the GPT-6.2 Sol raise to 19 and 10
-   in the section above, because an entry written at those versions has the
-   older layout), so the first start reads every OpenCode and Cursor database
+   in the section above, because an earlier build of this change wrote entries
+   at 19 and 10 in the new layout before GPT-6.2 Sol had a price, and the raise
+   retires them; an entry the GPT-6.2 Sol change wrote at 19 or 10 has the
+   older layout and is never served), so the first start reads every OpenCode and Cursor database
    once more, whichever of those versions the previous start wrote; when the
    GPT-6.2 Sol change arrives in the same update, this one re-read also gives
    its rows their API value. The Claude cache change rides the re-read

@@ -74,8 +74,10 @@ const MAX_CURSOR_WORKSPACES = 512;
 // Bumped to 10: GPT-6.2 Sol now has a price, and an entry written by version 9 holds its rows unpriced.
 // Bumped to 11 for the one collection cache entry contract (plan 146 packet F): an entry is
 // `{ fingerprint, reading }` and the reading holds the read's warnings, so a hit reports what the read
-// reported (older entries hold none); the fingerprint is read through the history storage. Version 10
-// already meant the GPT-6.2 Sol re-cost on main, so an entry written there has the older layout.
+// reported (older entries hold none); the fingerprint is read through the history storage. This branch
+// first took 10 for that layout, and main took 10 for the GPT-6.2 Sol re-cost; 11 retires the version 10
+// entries this branch wrote, which hold the new layout with that model's rows unpriced (an entry main
+// wrote at 10 has the older layout and never revives as a hit).
 const CURSOR_DB_CACHE_VERSION = 11;
 const CURSOR_DB_CACHE_FILE = 'cursor-db-cache.json';
 
