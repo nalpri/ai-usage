@@ -1,5 +1,6 @@
 <!-- biome-ignore-all lint/a11y/useValidAriaValues: Svelte emits closed true/false ARIA states; SSR and browser regressions assert their values. -->
 <script lang="ts">
+  import { Notice } from '@ai-usage/design-system/svelte';
   import type {
     WorkThreadCommandResult,
     WorkThreadFollowState,
@@ -812,21 +813,15 @@
     ><button class="wt-button" disabled={busy} type="submit">Save note</button>
   </form>
 </details>
-{#if toast}
-  <div class="wt-toast" role="status">
-    <span>{toast}</span>
-    {#if undo}
-      <button disabled={busy} onclick={undo} type="button">Undo</button>
-    {/if}
-    <button
-      aria-label="Dismiss notification"
-      onclick={() => {
-        toast = null;
-        undo = null;
-      }}
-      type="button"
-    >
-      ×
-    </button>
-  </div>
-{/if}
+<!-- One notice for every confirmation, mounted before any: its live container announces each message. -->
+<Notice
+  action={undo === null ? undefined : { label: 'Undo', onAction: undo, disabled: busy }}
+  data-work-toast
+  message={toast}
+  onDismiss={() => {
+    toast = null;
+    undo = null;
+  }}
+  placement="floating"
+  tone="info"
+/>

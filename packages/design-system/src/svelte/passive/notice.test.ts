@@ -34,6 +34,9 @@ const html = render(fixture).body.replaceAll(/<!--[^>]*-->/g, '');
 const TEST_ID_PATTERN = /data-testid="([^"]+)"/g;
 const ACTION_BUTTON_PATTERN = /<button[^>]*>Undo synthetic change<\/button>/;
 const DISMISS_BUTTON_PATTERN = /<button[^>]*aria-label="Dismiss notification"[^>]*>/;
+/** One element holding the action, then the dismiss button, and nothing else. */
+const CONTROL_GROUP_PATTERN =
+  /<div [^>]*>\s*<button[^>]*>\s*Undo synthetic change\s*<\/button>\s*<button[^>]*aria-label="Dismiss notification"[^>]*>\s*<span aria-hidden="true">×<\/span>\s*<\/button>\s*<\/div>/;
 const sections = new Map<string, string>();
 const testIds = [...html.matchAll(TEST_ID_PATTERN)];
 for (const [index, match] of testIds.entries()) {
@@ -87,6 +90,10 @@ describe('Notice during SSR', () => {
     expect(controls).toMatch(ACTION_BUTTON_PATTERN);
     expect(controls).toMatch(DISMISS_BUTTON_PATTERN);
     expect(controls).toContain('<li>Synthetic detail</li>');
+  });
+
+  test('the action and the dismiss button form one control group', () => {
+    expect(section('notice-controls')).toMatch(CONTROL_GROUP_PATTERN);
   });
 
   test('a notice that hides by itself and a floating notice keep empty containers while there is nothing to say', () => {

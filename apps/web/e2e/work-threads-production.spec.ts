@@ -518,7 +518,9 @@ test('production Work threads survive source refresh, follow-up transitions and 
         currentRevision: before.row.thread.followRevision + 1,
       });
       releaseReads?.();
-      await expect(second.getByRole('alert')).toContainText('This task changed in another tab — reloaded');
+      await expect(second.locator('[role="alert"]:not([data-work-toast] *)')).toContainText(
+        'This task changed in another tab — reloaded',
+      );
       await expect(second.locator('[data-follow-state="done"]')).toBeVisible();
       const after = await readDetail(request, analysisId);
       expect(after.row.thread).toMatchObject({
