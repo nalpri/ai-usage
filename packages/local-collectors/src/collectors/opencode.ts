@@ -715,7 +715,7 @@ const readOpenCodeDatabase = (
         warnings: [],
       };
     }),
-    (result) => ({ db: source, observations: result.observations.length, rows: result.rows.length }),
+    (result) => ({ db: source, observations: result?.observations.length ?? 0, rows: result?.rows.length ?? 0 }),
   );
 
 /**
@@ -727,7 +727,7 @@ const collectFromDb = (
   storage: LocalHistoryStorage,
   source: 'live' | 'stable',
   cache: CollectionCache<CountedDatabaseReading>,
-): Effect.Effect<CountedDatabaseReading, LocalHistoryError, never> =>
+): Effect.Effect<CountedDatabaseReading | null, LocalHistoryError, never> =>
   withPerfSpan(
     'aiUsage.collect.opencode.db',
     Effect.gen(function* () {
@@ -736,18 +736,9 @@ const collectFromDb = (
         storage.exists(dbPath).pipe(Effect.catch(() => Effect.succeed(false))),
         (value) => ({ db: source, exists: value }),
       );
+      // No database at this path: nothing to read, which the pass tells apart from an empty reading.
       if (!exists) {
-        return {
-          observations: [],
-          rejected: 0,
-          rejectedMetricRecords: 0,
-          retiredSourceSessionIds: [],
-          rows: [],
-          truncated: false,
-          unrecognizedRecords: 0,
-          unrecognizedTypes: [],
-          warnings: [],
-        };
+        return null;
       }
       return yield* cache.resolve(
         dbPath,
@@ -755,7 +746,7 @@ const collectFromDb = (
         Effect.map(readOpenCodeDatabase(dbPath, storage, source), (reading) => ({ cacheable: true, reading })),
       );
     }),
-    (result) => ({ db: source, observations: result.observations.length, rows: result.rows.length }),
+    (result) => ({ db: source, observations: result?.observations.length ?? 0, rows: result?.rows.length ?? 0 }),
   );
 
 export const classifyOpenCodeTitle = (
@@ -800,6 +791,8 @@ export const collectOpenCodeResult: Effect.Effect<OpenCodeCollectionResult, neve
     let rejectedMetricRecords = 0;
     let rejectedObservations = 0;
     let databaseReadIncomplete = false;
+    // Whether any database was there to read: without one, a refused cache costs the pass nothing.
+    let databasesPresent = false;
     let observationsTruncated = false;
     let unrecognizedRecords = 0;
     const unrecognizedTypes: string[] = [];
@@ -842,6 +835,7 @@ export const collectOpenCodeResult: Effect.Effect<OpenCodeCollectionResult, neve
         }),
       );
       if (result._tag === 'failure') {
+        databasesPresent = true;
         databaseReadIncomplete = true;
         warnings.push(
           localHistoryWarningFromError(result.error, {
@@ -849,7 +843,8 @@ export const collectOpenCodeResult: Effect.Effect<OpenCodeCollectionResult, neve
             message: 'Failed to read OpenCode live database',
           }),
         );
-      } else {
+      } else if (result.result !== null) {
+        databasesPresent = true;
         appendRows(liveRows, result.result);
       }
     }
@@ -863,6 +858,7 @@ export const collectOpenCodeResult: Effect.Effect<OpenCodeCollectionResult, neve
         }),
       );
       if (result._tag === 'failure') {
+        databasesPresent = true;
         databaseReadIncomplete = true;
         warnings.push(
           localHistoryWarningFromError(result.error, {
@@ -870,7 +866,8 @@ export const collectOpenCodeResult: Effect.Effect<OpenCodeCollectionResult, neve
             message: 'Failed to read OpenCode stable database',
           }),
         );
-      } else {
+      } else if (result.result !== null) {
+        databasesPresent = true;
         appendRows(stableRows, result.result);
       }
     }
@@ -890,8 +887,9 @@ export const collectOpenCodeResult: Effect.Effect<OpenCodeCollectionResult, neve
     if (observationsTruncated) {
       warnings.push(skillObservationTruncationWarning('opencode', openCodeSkillPartLimit()));
     }
-    // One cache for every database: one warning per pass when it could not be read or saved.
-    const cacheWarning = collectionCacheWarning('opencode', persisted);
+    // One cache for every database: one warning per pass when it could not be read or saved, and only
+    // when a database was there to read again.
+    const cacheWarning = databasesPresent ? collectionCacheWarning('opencode', persisted) : null;
     if (cacheWarning) {
       warnings.push(cacheWarning);
     }

@@ -2005,3 +2005,17 @@ scenario)" mean synthetic homes: a new temporary directory seeded by the test fi
 OpenCode and Cursor) and `seedOpenCodeV2Scenario` from `@ai-usage/local-machine/testing`, read through the on-disk
 history storage and file cache adapter rather than the memory adapter. "Real" meant on disk; no operator history
 was read.
+
+### 2026-12-10 — Follow-up: no cache warning on a home that never used the harness
+
+Refines, in "Follow-up: a collection cache that cannot be read or saved says so", "Only a pass that tried to read or
+write its cache can warn". Claude and OpenCode open and persist their cache on every pass, also on a home with no
+history of theirs, so a refused cache (for example `.config/ai-usage` a regular file) warned
+`collectionCache.unreadable` there: the source showed as degraded, and the sentence claimed the pass "read all its
+history again" when there was none. Now a pass warns about its cache only when it had input to read: Claude at least
+one transcript listed, OpenCode at least one database present (a database that exists but fails to read counts).
+Cursor (no database path, no persistence) and Codex (its history guards) were already silent in that state. The
+cache is still opened and persisted as before; only the warning depends on the input. Tests in
+`db-collectors.test.ts`: on a home whose only content is `.config/ai-usage` as a regular file, OpenCode gives no
+warning and Claude only `claude.settings` (both failed before the change); with one transcript or one database and
+the same refused cache, each still gives one `collectionCache.unreadable`.

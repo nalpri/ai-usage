@@ -2432,6 +2432,67 @@ describe('a collection cache that cannot be read or saved', () => {
       'collectionCache.unwritable',
     ]);
   });
+
+  // A home that never used the harness has no history to read again, so a refused cache costs nothing there
+  // and is not worth a degraded source. Cursor (no database path, no persistence) and Codex (its history
+  // guards) were already silent in that state.
+  const withoutInput = [
+    { collect: collectClaudeResult, expected: ['claude.settings'], harness: 'claude' },
+    { collect: collectOpenCodeResult, expected: [], harness: 'opencode' },
+  ] as const;
+
+  test.each(withoutInput)(
+    '$harness: a refused cache on a home with no history of the harness says nothing about the cache',
+    async ({ collect, expected }) => {
+      // The reviewer's probe: the home's only content is `.config/ai-usage` as a regular file.
+      const home = mkdtempSync(path.join(tmpdir(), 'collection-cache-no-input-'));
+      homes.push(home);
+      mkdirSync(path.join(home, '.config'));
+      writeFileSync(path.join(home, '.config', 'ai-usage'), '');
+
+      const pass = await Effect.runPromise(
+        collect.pipe(Effect.provideService(LocalHistoryStorage, createLocalHistoryStorage(home))),
+      );
+
+      expect(pass.rows).toEqual([]);
+      expect(pass.warnings.map((warning) => warning.operation)).toEqual([...expected]);
+    },
+  );
+
+  const withOneInput = [
+    {
+      collect: collectClaudeResult,
+      harness: 'claude',
+      write: (storage: TestMemoryStorage) =>
+        storage.writeText(
+          '.claude/projects/-work-ai-usage/only.jsonl',
+          jsonl({
+            type: 'assistant',
+            timestamp: '2026-04-25T08:00:00.000Z',
+            requestId: 'only-1',
+            message: { id: 'only-1', model: 'claude-sonnet-4-6', usage: { input_tokens: 10, output_tokens: 5 } },
+          }),
+        ),
+    },
+    { collect: collectOpenCodeResult, harness: 'opencode', write: writeOpenCodeCacheFixture },
+  ] as const;
+
+  test.each(withOneInput)(
+    '$harness: the same refused cache still warns once when one input is there to read',
+    async ({ collect, harness, write }) => {
+      const storage = storageAtDiskHome();
+      write(storage);
+      mkdirSync(path.join(storage.home, '.config'));
+      writeFileSync(cacheDirectory(storage), '');
+
+      const pass = await runWithFileCache(collect, storage);
+
+      expect(pass.rows).not.toEqual([]);
+      expect(cacheWarnings(pass.warnings)).toEqual([
+        expect.objectContaining({ harness, operation: 'collectionCache.unreadable' }),
+      ]);
+    },
+  );
 });
 
 describe('a newly priced model reaches the rows a database cache already holds', () => {

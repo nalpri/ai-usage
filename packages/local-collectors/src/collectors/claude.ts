@@ -955,7 +955,8 @@ export const collectClaudeResultWith = (options: { maxFiles?: number }) =>
         { files: omittedFiles, budget: fileBudget },
         { omitted: parsedFiles.withheldOmitted, unreadable: parsedFiles.withheldUnreadable },
         lineage.warnings,
-        collectionCacheWarning('claude', persisted),
+        // A pass with no transcript had nothing to read again: a refused cache costs it nothing.
+        files.length > 0 ? collectionCacheWarning('claude', persisted) : null,
         yield* claudeRetentionWarnings,
       ),
     };
