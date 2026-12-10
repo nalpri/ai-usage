@@ -466,44 +466,6 @@ export interface SaveProjectGroupsInput {
   readonly revision: string;
 }
 
-const parseSaveProjectGroupsInput = (value: unknown): SaveProjectGroupsInput => {
-  assertBoundedJson(value, MAX_PROJECT_GROUP_COMMAND_BYTES, 'project group command');
-  if (!isRecord(value)) {
-    throw new Error('Invalid project group command.');
-  }
-  assertExactKeys(value, ['command', 'projectGroups', 'revision'], 'project group command');
-  if (
-    value.command !== 'replace-project-groups-by-reference' ||
-    !Array.isArray(value.projectGroups) ||
-    value.projectGroups.length > MAX_PROJECT_GROUPS
-  ) {
-    throw new Error('Invalid project group command.');
-  }
-  const groupIds = new Set<string>();
-  const projectGroups = value.projectGroups.map((entry): ProjectGroupReference => {
-    if (!isRecord(entry)) {
-      throw new Error('Invalid project group reference.');
-    }
-    assertExactKeys(entry, ['id', 'name', 'sources'], 'project group reference');
-    const id = parseNonEmptyText(entry.id, 'project group ID');
-    if (groupIds.has(id) || !Array.isArray(entry.sources) || entry.sources.length === 0) {
-      throw new Error('Invalid project group reference.');
-    }
-    groupIds.add(id);
-    const sources = entry.sources.map((source) => {
-      if (typeof source !== 'string' || !PROJECT_SOURCE_REFERENCE_PATTERN.test(source)) {
-        throw new Error('Invalid project source reference.');
-      }
-      return source;
-    });
-    if (new Set(sources).size !== sources.length) {
-      throw new Error('Duplicate project source reference.');
-    }
-    return { id, name: parseNonEmptyText(entry.name, 'project group name'), sources };
-  });
-  return { command: value.command, projectGroups, revision: parseReportRevision(value.revision) };
-};
-
 // Copies of the report-core schemas: `contractSchema` writes its Standard Schema interface onto its argument.
 const campaignMutationSchema = contractSchema(CampaignLabelOverrideMutationSchema.annotate({}));
 export interface CampaignLabelOverridesResult {
@@ -515,7 +477,36 @@ const campaignOverridesResultSchema = contractSchema(
     jsonWithinBytes(MAX_SERVED_BOOTSTRAP_BYTES, 'Invalid campaign label overrides result.'),
   ),
 );
-const saveProjectGroupsInputSchema = parsedSchema('project group command', parseSaveProjectGroupsInput);
+const projectGroupTextSchema = boundedText(1, MAX_PROJECT_GROUP_TEXT_CHARACTERS);
+const hasNoRepeat = <Item>(items: readonly Item[]): boolean => new Set(items).size === items.length;
+/**
+ * Replaces every project group by its opaque source references, never by a path: unique group ids, and
+ * unique sources within a group. The whole command is bounded once serialized.
+ */
+const saveProjectGroupsInputSchema = contractSchema(
+  refusedAsOneIssue(
+    jsonWire(
+      Schema.Struct({
+        command: Schema.Literal('replace-project-groups-by-reference'),
+        projectGroups: Schema.Array(
+          Schema.Struct({
+            id: projectGroupTextSchema,
+            name: projectGroupTextSchema,
+            sources: Schema.Array(Schema.String.check(Schema.isPattern(PROJECT_SOURCE_REFERENCE_PATTERN))).check(
+              Schema.isMinLength(1),
+              Schema.makeFilter(hasNoRepeat),
+            ),
+          }),
+        ).check(
+          Schema.isMaxLength(MAX_PROJECT_GROUPS),
+          Schema.makeFilter((groups) => hasNoRepeat(groups.map((group) => group.id))),
+        ),
+        revision: servedRevisionSchema,
+      }),
+    ).check(jsonWithinBytes(MAX_PROJECT_GROUP_COMMAND_BYTES, 'Invalid project group command.')),
+    'project group command',
+  ),
+);
 const acceptedOutputSchema = contractSchema(Schema.Struct({ accepted: Schema.Literal(true) }));
 // A copy of `Schema.Boolean`: `contractSchema` writes onto its argument, never onto the shared primitive.
 const reportPerfEnabledOutputSchema = contractSchema(Schema.Boolean.annotate({}));
