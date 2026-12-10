@@ -18,6 +18,7 @@ import { Effect } from 'effect';
 import { type CollectedSession, sessionToUsageRow } from '../collected-session';
 import {
   type CollectedDatabaseReading,
+  type CollectionCachePersistence,
   collectionCacheWarning,
   databaseFingerprint,
   openCollectionCache,
@@ -99,6 +100,8 @@ export interface CursorCollectionResult {
 }
 
 interface CursorDbRowsResult {
+  /** What the pass's collection cache did: a pass-level fact, kept outside the cached reading. */
+  cachePersistence: CollectionCachePersistence;
   rejectedMetricRecords: number;
   rows: CollectorRow[];
   warnings: LocalHistoryWarning[];
@@ -609,12 +612,11 @@ const collectCursorRowsFromDb = (
     const persisted = yield* withPerfSpan('aiUsage.collect.cursor.cache.write', cache.persist, (value) => ({
       persisted: value,
     }));
-    // A pass-level fact, appended outside the reading: the reading's warnings are stored in the entry.
-    const cacheWarning = collectionCacheWarning('cursor', persisted);
     return {
+      cachePersistence: persisted,
       rejectedMetricRecords: reading.rejectedMetricRecords,
       rows: reading.rows,
-      warnings: cacheWarning ? [...reading.warnings, cacheWarning] : reading.warnings,
+      warnings: reading.warnings,
     };
   });
 
@@ -858,6 +860,7 @@ export const collectCursorResult = (
       let dbRows: CollectorRow[] = [];
       let dbReadFailed = false;
       let rejectedMetricRecords = 0;
+      let cachePersistence: CollectionCachePersistence | null = null;
 
       if (dbPath) {
         const dbResult = yield* collectCursorRowsFromDb(storage, dbPath, workspaceStorageDir).pipe(matchFailure());
@@ -871,6 +874,7 @@ export const collectCursorResult = (
           );
         } else {
           dbRows = dbResult.value.rows;
+          cachePersistence = dbResult.value.cachePersistence;
           rejectedMetricRecords += dbResult.value.rejectedMetricRecords;
           warnings.push(...dbResult.value.warnings);
         }
@@ -888,6 +892,11 @@ export const collectCursorResult = (
       const metricWarning = metricValidationWarning('cursor', rejectedMetricRecords);
       if (metricWarning) {
         warnings.push(metricWarning);
+      }
+      // Last: a cache fault costs time, never usage, so the per-source cap drops it before any loss warning.
+      const cacheWarning = cachePersistence === null ? null : collectionCacheWarning('cursor', cachePersistence);
+      if (cacheWarning) {
+        warnings.push(cacheWarning);
       }
       return {
         retiredSourceSessionIds: [],

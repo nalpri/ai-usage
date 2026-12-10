@@ -2332,7 +2332,8 @@ describe('a collection cache that cannot be read or saved', () => {
       expect(recovered.rows).toEqual(healthy.rows);
       storage.takeReads();
 
-      // The pass after it is a hit, and silent: the warning was never stored in a cached reading.
+      // The pass after it is a hit, and silent. (This does not prove where the warning is placed: a pass that
+      // warns never writes an entry here; the warning comes from `persist`, after the reading was kept.)
       const warm = await runWithFileCache(collect, storage);
       expect(storage.takeReads()).toEqual([]);
       expect(warm).toEqual(recovered);
@@ -2371,6 +2372,25 @@ describe('a collection cache that cannot be read or saved', () => {
     expect(operations).toContain('metricValidation');
     expect(operations.indexOf('collectionCache.unwritable')).toBeGreaterThan(operations.indexOf('metricValidation'));
     expect(operations.filter((operation) => operation !== 'claude.settings').at(-1)).toBe('collectionCache.unwritable');
+  });
+
+  test('Cursor lists the cache warning after its export and metric warnings, so the cap drops it first', async () => {
+    const storage = storageAtDiskHome();
+    writeCursorCacheFixture(storage, -3);
+    mkdirSync(path.join(storage.home, 'real-directory'));
+    mkdirSync(path.join(storage.home, '.config'));
+    symlinkSync(path.join(storage.home, 'real-directory'), cacheDirectory(storage));
+
+    const pass = await runWithFileCache(
+      collectCursorResult({ usageExportPaths: [`${storage.home}/gone.csv`] }),
+      storage,
+    );
+    expect(pass.warnings.map((warning) => warning.operation)).toEqual([
+      'cursor.workspaceStorage',
+      'cursorCsv.input',
+      'metricValidation',
+      'collectionCache.unwritable',
+    ]);
   });
 });
 
