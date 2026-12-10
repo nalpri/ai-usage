@@ -1,5 +1,4 @@
 import {
-  isMissingHistoryFileError,
   type LocalHistoryError,
   type LocalHistoryWarning,
   localHistoryWarningFromError,
@@ -719,33 +718,6 @@ const readOpenCodeDatabase = (
     (result) => ({ db: source, observations: result?.observations.length ?? 0, rows: result?.rows.length ?? 0 }),
   );
 
-const carriesSystemErrorCode = (error: LocalHistoryError): boolean => {
-  const { cause } = error;
-  return typeof cause === 'object' && cause !== null && 'code' in cause && typeof cause.code === 'string';
-};
-
-/**
- * Whether the pass should try to read a database at `dbPath`. Absent is no such file (`ENOENT`) or a symbolic
- * link that leads nowhere: `exists` follows it and finds nothing, while `lstat` answers, so the metadata read
- * refuses it as not a regular file with no system error code. Any other failure to check (a directory without
- * search permission) counts as present: the read is attempted and its failure stated.
- */
-const openCodeDatabaseMayBePresent = (
-  storage: LocalHistoryStorage,
-  dbPath: string,
-): Effect.Effect<boolean, never, never> =>
-  storage.exists(dbPath).pipe(
-    Effect.flatMap((exists) =>
-      exists
-        ? Effect.succeed(true)
-        : storage.readFileMetadata(dbPath).pipe(
-            Effect.as(true),
-            Effect.catch((error) => Effect.succeed(!isMissingHistoryFileError(error) && carriesSystemErrorCode(error))),
-          ),
-    ),
-    Effect.catch(() => Effect.succeed(true)),
-  );
-
 /**
  * One OpenCode database through the collection cache. A hit carries the retirements declared with its rows:
  * the store retirement is idempotent, and re-declaring them covers a first pass whose import never reached it.
@@ -761,7 +733,7 @@ const collectFromDb = (
     Effect.gen(function* () {
       const exists = yield* withPerfSpan(
         'aiUsage.collect.opencode.db.exists',
-        openCodeDatabaseMayBePresent(storage, dbPath),
+        storage.exists(dbPath).pipe(Effect.catch(() => Effect.succeed(false))),
         (value) => ({ db: source, exists: value }),
       );
       // No database at this path: nothing to read, which the pass tells apart from an empty reading.
