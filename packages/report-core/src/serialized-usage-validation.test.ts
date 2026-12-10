@@ -2,7 +2,10 @@ import { describe, expect, test } from 'bun:test';
 import { isSerializedMergeRow, toSerializedMergeRow, usageContentHash } from './merge-bundle';
 import { isSerializedUsageRowWithSource, UsageRowSchema } from './serialized-usage-row-schema';
 import {
+  isSerializedUsageRow,
   isSerializedUsageRowSource,
+  SERIALIZED_SOURCE_FIELD_RULES,
+  SERIALIZED_USAGE_FIELD_RULES,
   SERIALIZED_USAGE_ROW_KEYS,
   serializedUsageRowSourceValidationReason,
 } from './serialized-usage-validation';
@@ -103,5 +106,38 @@ describe('stored usage-row schema', () => {
     expect(
       isSerializedUsageRowWithSource({ ...row, projectGroupId: undefined, source: { ...row.source, vcs: undefined } }),
     ).toBe(true);
+  });
+});
+
+describe('field rule tables', () => {
+  const { contentHash: _c, rowKey: _r, sourceFingerprint: _s, status: _t, ...usageRow } = serialized;
+  // Values that no rule of a table accepts all of: each rule refuses at least one.
+  const candidates: readonly unknown[] = [42, -1, 'text', '', null, true, {}, [], undefined];
+  const refusedBy = (rule: (value: unknown) => boolean): unknown => {
+    const refused = candidates.find((candidate) => !rule(candidate));
+    if (refused === undefined && rule(undefined)) {
+      throw new Error('A field rule accepts every candidate');
+    }
+    return refused;
+  };
+
+  test('name every field of a serialized usage row', () => {
+    expect(Object.keys(SERIALIZED_USAGE_FIELD_RULES).sort()).toEqual([...SERIALIZED_USAGE_ROW_KEYS].sort());
+  });
+
+  test('are each applied by the full usage-row check', () => {
+    expect(isSerializedUsageRow(usageRow)).toBe(true);
+    const ignored = Object.entries(SERIALIZED_USAGE_FIELD_RULES).flatMap(([key, rule]) =>
+      isSerializedUsageRow({ ...usageRow, [key]: refusedBy(rule) }) ? [key] : [],
+    );
+    expect(ignored).toEqual([]);
+  });
+
+  test('are each applied by the full source check', () => {
+    expect(isSerializedUsageRowSource(source)).toBe(true);
+    const ignored = Object.entries(SERIALIZED_SOURCE_FIELD_RULES).flatMap(([key, rule]) =>
+      isSerializedUsageRowSource({ ...source, [key]: refusedBy(rule) }) ? [key] : [],
+    );
+    expect(ignored).toEqual([]);
   });
 });

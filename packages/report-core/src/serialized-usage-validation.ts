@@ -149,8 +149,13 @@ const isNonEmptyString = (value: unknown): value is string => typeof value === '
 const isOptionalNullableString = (value: unknown): boolean =>
   value === undefined || value === null || typeof value === 'string';
 
-/** The rule of each field of a serialized row source but `delegatedSessions` (read apart, with its own reason). */
-export const SERIALIZED_SOURCE_FIELD_RULES: Readonly<Record<string, (value: unknown) => boolean>> = {
+type FieldRules = Readonly<Record<string, (value: unknown) => boolean>>;
+
+/**
+ * The rule of each field of a serialized row source but `delegatedSessions` (read apart, with its own reason). The
+ * source check names each field (a property read by name is several times faster than a loop over this table).
+ */
+export const SERIALIZED_SOURCE_FIELD_RULES = {
   artifactPath: isOptionalNullableString,
   harnessKey: isNonEmptyString,
   launchMode: (value) => value === undefined || value === 'exec' || value === 'interactive',
@@ -161,14 +166,23 @@ export const SERIALIZED_SOURCE_FIELD_RULES: Readonly<Record<string, (value: unkn
   sourcePath: isOptionalNullableString,
   sourceSessionId: (value) => value === null || typeof value === 'string',
   vcs: (value) => value === undefined || isSessionVcsContext(value),
-};
+} as const satisfies FieldRules;
 
-const SERIALIZED_SOURCE_FIELD_RULE_ENTRIES = Object.entries(SERIALIZED_SOURCE_FIELD_RULES);
+const source = SERIALIZED_SOURCE_FIELD_RULES;
 
 const hasValidSerializedSourceFields = (value: unknown): value is Record<string, unknown> =>
   isRecord(value) &&
   hasOnlyKeys(value, SERIALIZED_SOURCE_KEYS) &&
-  SERIALIZED_SOURCE_FIELD_RULE_ENTRIES.every(([key, rule]) => rule(value[key]));
+  source.artifactPath(value.artifactPath) &&
+  source.harnessKey(value.harnessKey) &&
+  source.launchMode(value.launchMode) &&
+  source.sourceSessionId(value.sourceSessionId) &&
+  source.parentSourceSessionId(value.parentSourceSessionId) &&
+  source.rootSourceSessionId(value.rootSourceSessionId) &&
+  source.sourcePath(value.sourcePath) &&
+  source.machineId(value.machineId) &&
+  source.machineLabel(value.machineLabel) &&
+  source.vcs(value.vcs);
 
 export type SerializedUsageRowSourceValidationReason = 'invalid-source' | 'invalid-delegated-sessions';
 
@@ -258,10 +272,10 @@ const isTitleSource = (value: unknown): boolean =>
   value === 'desktop';
 
 /**
- * The rule of each field of a serialized usage row, alone. `hasValidSerializedUsageFields` applies every rule and
- * the one rule across fields (an origin provenance only without an origin).
+ * The rule of each field of a serialized usage row, alone. `hasValidSerializedUsageFields` applies every rule, each
+ * field by name, and the one rule across fields (an origin provenance only without an origin).
  */
-export const SERIALIZED_USAGE_FIELD_RULES: Readonly<Record<string, (value: unknown) => boolean>> = {
+export const SERIALIZED_USAGE_FIELD_RULES = {
   activeDate: isNullableIsoTimestamp,
   ambiguous: isOptionalBoolean,
   calls: isNonNegativeSafeInteger,
@@ -305,15 +319,57 @@ export const SERIALIZED_USAGE_FIELD_RULES: Readonly<Record<string, (value: unkno
   tools: isNonNegativeSafeInteger,
   turns: isNonNegativeSafeInteger,
   usageUnavailable: isOptionalBoolean,
-};
+} as const satisfies FieldRules;
 
-const SERIALIZED_USAGE_FIELD_RULE_ENTRIES = Object.entries(SERIALIZED_USAGE_FIELD_RULES);
+const usage = SERIALIZED_USAGE_FIELD_RULES;
 
 const hasValidSerializedUsageFields = (
   value: Record<string, unknown>,
 ): value is Record<string, unknown> & SerializedUsageRowWithSource =>
-  SERIALIZED_USAGE_FIELD_RULE_ENTRIES.every(([key, rule]) => rule(value[key])) &&
-  (value.originProvenance === undefined || value.origin === undefined);
+  usage.activeDate(value.activeDate) &&
+  usage.ambiguous(value.ambiguous) &&
+  usage.calls(value.calls) &&
+  usage.costActual(value.costActual) &&
+  usage.costApprox(value.costApprox) &&
+  usage.costKnown(value.costKnown) &&
+  usage.costQuota(value.costQuota) &&
+  usage.date(value.date) &&
+  usage.durationMs(value.durationMs) &&
+  usage.endDate(value.endDate) &&
+  usage.freshTokens(value.freshTokens) &&
+  usage.harness(value.harness) &&
+  usage.lineDelta(value.lineDelta) &&
+  usage.linesAdded(value.linesAdded) &&
+  usage.linesDeleted(value.linesDeleted) &&
+  usage.model(value.model) &&
+  usage.modelSegments(value.modelSegments) &&
+  usage.models(value.models) &&
+  usage.name(value.name) &&
+  usage.origin(value.origin) &&
+  usage.originProvenance(value.originProvenance) &&
+  (value.originProvenance === undefined || value.origin === undefined) &&
+  usage.partial(value.partial) &&
+  usage.project(value.project) &&
+  usage.projectGroupId(value.projectGroupId) &&
+  usage.projectSourceId(value.projectSourceId) &&
+  usage.provider(value.provider) &&
+  usage.rawProject(value.rawProject) &&
+  usage.rtkCommandCount(value.rtkCommandCount) &&
+  usage.rtkInputTokens(value.rtkInputTokens) &&
+  usage.rtkOutputTokens(value.rtkOutputTokens) &&
+  usage.rtkSavedTokens(value.rtkSavedTokens) &&
+  usage.sessionLabel(value.sessionLabel) &&
+  usage.subagent(value.subagent) &&
+  usage.titleSource(value.titleSource) &&
+  usage.tokCr(value.tokCr) &&
+  usage.tokCw(value.tokCw) &&
+  usage.tokIn(value.tokIn) &&
+  usage.tokOut(value.tokOut) &&
+  usage.tokenTotal(value.tokenTotal) &&
+  usage.tools(value.tools) &&
+  usage.turns(value.turns) &&
+  usage.usageUnavailable(value.usageUnavailable) &&
+  usage.source(value.source);
 
 const legacySessionLabel = (value: Record<string, unknown>): string =>
   `${String(value.name)}${value.partial === true ? ' ~' : ''}${value.subagent === true ? ' ↳' : ''}${

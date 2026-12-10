@@ -1088,17 +1088,11 @@ const decodeSessionPresentationRow = decodeOwned(SessionPresentationRowSchema);
 
 type FieldRule = readonly [key: string, rule: (value: unknown) => boolean];
 
-const rulesOf = (
-  table: Readonly<Record<string, (value: unknown) => boolean>>,
-  keys: readonly string[],
-): readonly FieldRule[] =>
-  keys.map((key) => {
-    const rule = table[key];
-    if (rule === undefined) {
-      throw new Error(`No field rule for ${key}`);
-    }
-    return [key, rule];
-  });
+/** The named fields of a rule table, with their rules. */
+const rulesOf = <Key extends string>(
+  table: Readonly<Record<Key, (value: unknown) => boolean>>,
+  keys: readonly Key[],
+): readonly FieldRule[] => keys.map((key) => [key, table[key]]);
 
 const OVERVIEW_SOURCE_RULES = rulesOf(SERIALIZED_SOURCE_FIELD_RULES, [
   'harnessKey',
