@@ -1,4 +1,4 @@
-import { contractSchema, handParser, utf8MaxBytes } from '@ai-usage/report-core/schema-boundary';
+import { contractSchema, utf8MaxBytes } from '@ai-usage/report-core/schema-boundary';
 import { isPrintableSkillObservationText } from '@ai-usage/report-core/skill-observation';
 import { SKILL_OBSERVATION_TIERS as skillObservationTiers } from '@ai-usage/report-core/skill-observation-evidence';
 import { parseSkillConfigInput } from '@ai-usage/skills/config';
@@ -59,7 +59,9 @@ const MAX_COLLECTION_ITEMS = 4096;
 const fitsJsonBytes = (value: unknown, maximumBytes: number): boolean =>
   textEncoder.encode(JSON.stringify(value)).byteLength <= maximumBytes;
 
-const configPathsAreBounded = (config: ReturnType<typeof parseSkillConfigInput>): boolean => {
+type ParsedSkillConfig = ReturnType<typeof parseSkillConfigInput>;
+
+const configPathsAreBounded = (config: ParsedSkillConfig): boolean => {
   const paths = [
     config.projectsRootPath,
     config.sourceRepoPath,
@@ -69,7 +71,7 @@ const configPathsAreBounded = (config: ReturnType<typeof parseSkillConfigInput>)
   return paths.every((path) => path === undefined || path.length <= MAX_PATH_CHARACTERS);
 };
 
-const configCollectionsAreBounded = (config: ReturnType<typeof parseSkillConfigInput>): boolean => {
+const configCollectionsAreBounded = (config: ParsedSkillConfig): boolean => {
   const connectors = Object.values(config.connectors ?? {});
   return (
     (config.projectPaths?.length ?? 0) <= MAX_COLLECTION_ITEMS &&
@@ -96,18 +98,45 @@ const diagnosticSchema = Schema.Struct({
   ),
 });
 
-const parseBoundedSkillConfig = (value: unknown) => {
-  const config = parseSkillConfigInput(value);
-  if (
-    !(configPathsAreBounded(config) && configCollectionsAreBounded(config) && fitsJsonBytes(config, MAX_CONFIG_BYTES))
-  ) {
-    throw new Error('Skills config exceeds its public bounds.');
+const SKILL_CONFIG_REFUSAL = 'Expected an exact bounded Skills config.';
+
+/**
+ * `parseSkillConfigInput`'s decision. The Skills package owns that reader, which also reads the persisted
+ * config and drops unknown keys at every level (plan 148 C6), and exports no schema for it.
+ */
+const isSkillConfig = (value: unknown): value is ParsedSkillConfig => {
+  try {
+    parseSkillConfigInput(value);
+    return true;
+  } catch {
+    return false;
   }
-  return config;
 };
 
+/**
+ * A Skills config: accepted when the Skills reader accepts it, decoded to what that reader returns (unknown
+ * keys dropped, targets in their written key order), then held to the public bounds the browser may send
+ * and the server may answer. Every refusal but a non-JSON value reads `SKILL_CONFIG_REFUSAL`.
+ */
 export const skillManagementConfigSchema = contractSchema(
-  jsonWire(handParser(parseBoundedSkillConfig, 'Expected an exact bounded Skills config.')),
+  jsonWire(
+    Schema.declare(isSkillConfig, { message: SKILL_CONFIG_REFUSAL })
+      .pipe(
+        Schema.decodeTo(
+          Schema.declare((value: unknown): value is ParsedSkillConfig => typeof value === 'object' && value !== null),
+          SchemaTransformation.transform({ decode: parseSkillConfigInput, encode: (config) => config }),
+        ),
+      )
+      .check(
+        Schema.makeFilter(
+          (config: ParsedSkillConfig) =>
+            configPathsAreBounded(config) &&
+            configCollectionsAreBounded(config) &&
+            fitsJsonBytes(config, MAX_CONFIG_BYTES),
+          { message: SKILL_CONFIG_REFUSAL },
+        ),
+      ),
+  ),
 );
 
 const manifestSchema = Schema.Struct({
