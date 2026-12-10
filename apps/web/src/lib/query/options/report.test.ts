@@ -409,7 +409,7 @@ describe('Report Query options', () => {
     queryClient.clear();
   });
 
-  test('a project group save the engine refused as stale asks the current report again; another failure does not', async () => {
+  test('a project group save the engine refused as stale asks the current report again, not the activity range; another failure does not', async () => {
     const destinationKey = ['web', 'current-alias', 'report-destination'] as const;
     const exactKey = reportSupportKey({ revision });
     const input = { command: 'replace-project-groups-by-reference', projectGroups: [], revision } as const;
@@ -417,12 +417,14 @@ describe('Report Query options', () => {
       const queryClient = createWebQueryClient();
       queryClient.setQueryData(destinationKey, { scope: 'destination' });
       queryClient.setQueryData(exactKey, supportUnavailable);
+      queryClient.setQueryData(reportActivityRangeKey(), { seeded: true });
       const client: Pick<ReportMutationClient, 'saveProjectGroups'> = {
         saveProjectGroups: () => Promise.reject(failure),
       };
       const mutation = new MutationObserver(queryClient, saveProjectGroupsMutationOptions(client, queryClient));
       await expect(mutation.mutate(input)).rejects.toBe(failure);
       const states = {
+        activityRange: queryClient.getQueryState(reportActivityRangeKey())?.isInvalidated,
         destination: queryClient.getQueryState(destinationKey)?.isInvalidated,
         exact: queryClient.getQueryState(exactKey)?.isInvalidated,
       };
@@ -438,7 +440,7 @@ describe('Report Query options', () => {
           message: 'Project groups changed since this report was read. Save again once it shows the new data.',
         }),
       ),
-    ).toEqual({ destination: true, exact: false });
+    ).toEqual({ activityRange: false, destination: true, exact: false });
     expect(
       await failedSave(
         new ORPCError('EngineUnavailable', {
@@ -447,8 +449,12 @@ describe('Report Query options', () => {
           message: 'Project groups are temporarily unavailable.',
         }),
       ),
-    ).toEqual({ destination: false, exact: false });
-    expect(await failedSave(new Error('network down'))).toEqual({ destination: false, exact: false });
+    ).toEqual({ activityRange: false, destination: false, exact: false });
+    expect(await failedSave(new Error('network down'))).toEqual({
+      activityRange: false,
+      destination: false,
+      exact: false,
+    });
   });
 
   test('a project-group save sweeps the report aliases but neither refetches nor awaits the activity range', async () => {
