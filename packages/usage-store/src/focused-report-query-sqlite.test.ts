@@ -1200,9 +1200,33 @@ describe('the advanced Overview read of every row of a served revision', () => {
         if (kind === 'a plain session') {
           expect(bothAnswers).toEqual(checkedAnswers);
         } else {
-          // Without the unchecked key wherever the answer holds it, the two answers are the same.
-          const withoutUnchecked = (answer: string): string =>
-            JSON.stringify(JSON.parse(answer, (key, value) => (Object.hasOwn(unchecked, key) ? undefined : value)));
+          // Without the unchecked key in the shown rows that copy the root's stored fields (the root's campaign row
+          // as a top session, a record and a session-shape point or outlier), the two answers are the same: every
+          // other value, the dates of the timeline, heatmap and busiest day included, is compared as it is.
+          const withoutUnchecked = (answer: string): string => {
+            const parsed = JSON.parse(answer) as {
+              view: {
+                records: Record<'longest' | 'topCost', { row: Record<string, unknown> } | null>;
+                sessionShape: Record<'outliers' | 'points', { row: Record<string, unknown> }[]>;
+                topSessions: { row: Record<string, unknown> }[];
+              };
+            };
+            const { records, sessionShape, topSessions } = parsed.view;
+            const shownRows = [
+              ...topSessions,
+              records.topCost,
+              records.longest,
+              ...sessionShape.points,
+              ...sessionShape.outliers,
+            ].flatMap((item) => (item?.row.rowId === target.rowId ? [item.row] : []));
+            expect(shownRows.length).toBeGreaterThan(0);
+            for (const shownRow of shownRows) {
+              for (const key of Object.keys(unchecked)) {
+                Reflect.deleteProperty(shownRow, key);
+              }
+            }
+            return JSON.stringify(parsed);
+          };
           expect(bothAnswers.map(withoutUnchecked)).toEqual(checkedAnswers.map(withoutUnchecked));
           const unrefused = bothAnswers.flatMap((answer, index) => {
             if (answer === checkedAnswers[index]) {
