@@ -49,13 +49,15 @@
   };
 
   // Insets rather than a width computed from `100vw`, which counts a classic scrollbar and pushed
-  // the box past the left edge of a narrow viewport.
+  // the box past the left edge of a narrow viewport. Once the box reaches its cap the two insets
+  // cannot both hold: the automatic left margin takes the slack, so the box stays at the right.
   const floatingBox = css({
     position: 'fixed',
     zIndex: 50,
     bottom: { base: '80px', lg: '16px' },
     left: { base: '12px', sm: 'auto' },
     right: { base: '12px', sm: '16px' },
+    marginLeft: 'auto',
     maxW: '420px',
     boxShadow: 'overlay',
   });
