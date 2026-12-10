@@ -187,9 +187,10 @@ engine fails ends its error with that engine's closed startup fields, for
 example "Usage engine foreground process failed
 (startupFailureKind=startup-failure startupReason=log-level-invalid)." The
 grammar of the engine's line has one owner, `startup-diagnostic.ts` of
-`@ai-usage/usage-engine-control` (exported through its `./node` entry), which
-formats it for the engine and parses it strictly for the CLI; the CLI relays
-only the parsed fields and still discards the rest of the engine's stderr.
+`@ai-usage/usage-engine-control` (exported through its own
+`./startup-diagnostic` entry), which formats it for the engine and parses it
+strictly for the CLI; the CLI relays only the parsed fields and still discards
+the rest of the engine's stderr.
 Nothing is newly refused, and exit codes are unchanged.
 
 ## Context
