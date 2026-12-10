@@ -230,6 +230,127 @@ const readFilesUnder = async (directory: string): Promise<Buffer[]> => {
   return files;
 };
 
+/** Claude transcripts and sidecars under one fixture project, written as the harness lays them out. */
+const claudeSidecarHome = async () => {
+  const home = await makeTemporaryDirectory('ai-usage-claude-sidecar-home-');
+  const storage = createLocalHistoryStorage(home);
+  await Effect.runPromise(writeMachineConfig(FIXED_MACHINE).pipe(Effect.provideService(LocalHistoryStorage, storage)));
+  await Bun.write(path.join(home, '.claude', 'settings.json'), JSON.stringify({ cleanupPeriodDays: 3650 }));
+  const projects = path.join(home, '.claude', 'projects', '-fixture-project');
+  const at = (second: number) => `2026-07-03T10:00:${String(second).padStart(2, '0')}.000Z`;
+  const jsonLines = (records: readonly unknown[]) => `${records.map((entry) => JSON.stringify(entry)).join('\n')}\n`;
+  const reply = (id: string, second: number, content: unknown[], fields: Record<string, unknown> = {}) => ({
+    type: 'assistant',
+    timestamp: at(second),
+    uuid: `${id}-assistant-${second}`,
+    requestId: `${id}-request-${second}`,
+    cwd: '/fixture/project',
+    message: {
+      id: `${id}-message-${second}`,
+      model: 'claude-sonnet-4-6',
+      content,
+      usage: { input_tokens: 40 + second, output_tokens: 7 },
+    },
+    ...fields,
+  });
+  const write = (relative: string, text: string) => Bun.write(path.join(projects, relative), text);
+  return {
+    dbPath: usageStorePath(home),
+    storage,
+    /** A root session; `launch` adds a Task call whose tool result was never recorded. */
+    parent: (id: string, launch: string | null = null) =>
+      write(
+        `${id}.jsonl`,
+        jsonLines([
+          {
+            type: 'user',
+            timestamp: at(0),
+            uuid: `${id}-user-0`,
+            cwd: '/fixture/project',
+            message: { role: 'user', content: 'Synthetic prompt' },
+          },
+          reply(
+            id,
+            1,
+            launch === null
+              ? []
+              : [{ type: 'tool_use', id: launch, name: 'Task', input: { description: 'Synthetic task' } }],
+          ),
+        ]),
+      ),
+    /** A sub-agent transcript and its sidecar in the `subagents` directory of `parentDirectory`. */
+    subagent: async (parentDirectory: string, agentId: string, sidecar: Record<string, unknown>) => {
+      await write(`${parentDirectory}/subagents/agent-${agentId}.meta.json`, JSON.stringify(sidecar));
+      await write(
+        `${parentDirectory}/subagents/agent-${agentId}.jsonl`,
+        jsonLines([reply(`agent-${agentId}`, 6, [], { isSidechain: true })]),
+      );
+    },
+  };
+};
+
+const collectAndPublishClaude = async (
+  home: Awaited<ReturnType<typeof claudeSidecarHome>>,
+  revision: string,
+  options: typeof reportOptions = reportOptions,
+) => {
+  const registry = await Effect.runPromise(
+    createScheduledSourceRegistry({ ...isolatedSourceOptions, machine: FIXED_MACHINE }).pipe(
+      Effect.provideService(LocalHistoryStorage, home.storage),
+    ),
+  );
+  const claudeSource = registry.get('claude.sessions');
+  if (!claudeSource) {
+    throw new Error('Missing fixture source claude.sessions');
+  }
+  const run = await Effect.runPromise(claudeSource.run(sourceContext));
+  const { rows: stored } = await Effect.runPromise(queryReportRows({ dbPath: home.dbPath }));
+  const capture = await Effect.runPromise(
+    createStoredReportCapture({
+      config: {},
+      dbPath: home.dbPath,
+      generatedAt: GENERATED_AT,
+      harness: 'claude',
+      includeCursor: false,
+      machine: FIXED_MACHINE,
+      options,
+    }),
+  );
+  await publishPayload({
+    dbPath: home.dbPath,
+    now: FIRST_PUBLICATION_TIME,
+    payload: capture.payload,
+    revision,
+    sourceAuthorities: capture.rowSourceAuthorities,
+  });
+  const storedParents = Object.fromEntries(
+    stored.map((row) => [row.source?.sourceSessionId, row.source?.parentSourceSessionId ?? null]),
+  );
+  return { run, storedParents };
+};
+
+/** The advanced Overview, which reads every stored row of the revision through its fast path. */
+const readAdvancedOverview = async (dbPath: string, sessionRequest: SessionQueryRequest) => {
+  const overviewRequest = {
+    includeAdvanced: true,
+    query: { filters: sessionRequest.filters, range: sessionRequest.range, revision: sessionRequest.revision },
+    timeline: { dimension: 'harness', granularity: 'day' },
+  } as const;
+  return parseFocusedReportQueryResult(
+    'overview',
+    await Effect.runPromise(
+      queryServedRevisionData({
+        dbPath,
+        kind: 'overview',
+        now: QUERY_TIME,
+        request: overviewRequest,
+        revision: sessionRequest.revision,
+      }),
+    ),
+    overviewRequest,
+  );
+};
+
 describe('session report pipeline', () => {
   test('publishes a classifier campaign declared through a delegated parent', async () => {
     const storeDirectory = await makeTemporaryDirectory('ai-usage-classifier-campaign-store-');
@@ -936,89 +1057,22 @@ describe('session report pipeline', () => {
   });
 
   test('publishes a Claude sub-agent whose parent only a sidecar proves and reads it back through the checked reads', async () => {
-    const home = await makeTemporaryDirectory('ai-usage-claude-sidecar-home-');
-    const dbPath = usageStorePath(home);
-    const storage = createLocalHistoryStorage(home);
-    await Effect.runPromise(
-      writeMachineConfig(FIXED_MACHINE).pipe(Effect.provideService(LocalHistoryStorage, storage)),
-    );
     // A Task launch whose tool result was never recorded: only the sub-agent's sidecar, through its `toolUseId`,
     // proves which session launched it.
-    const projects = path.join(home, '.claude', 'projects', '-fixture-project');
-    const at = (second: number) => `2026-07-03T10:00:${String(second).padStart(2, '0')}.000Z`;
-    const jsonLines = (records: readonly unknown[]) => `${records.map((entry) => JSON.stringify(entry)).join('\n')}\n`;
-    const reply = (id: string, second: number, content: unknown[], fields: Record<string, unknown> = {}) => ({
-      type: 'assistant',
-      timestamp: at(second),
-      uuid: `${id}-assistant-${second}`,
-      requestId: `${id}-request-${second}`,
-      cwd: '/fixture/project',
-      message: {
-        id: `${id}-message-${second}`,
-        model: 'claude-sonnet-4-6',
-        content,
-        usage: { input_tokens: 40 + second, output_tokens: 7 },
-      },
-      ...fields,
+    const home = await claudeSidecarHome();
+    await home.parent('task-parent', 'toolu_task');
+    await home.subagent('task-parent', 't1', {
+      agentType: 'Explore',
+      description: 'Synthetic task',
+      toolUseId: 'toolu_task',
     });
-    await Bun.write(path.join(home, '.claude', 'settings.json'), JSON.stringify({ cleanupPeriodDays: 3650 }));
-    await Bun.write(
-      path.join(projects, 'task-parent.jsonl'),
-      jsonLines([
-        {
-          type: 'user',
-          timestamp: at(0),
-          uuid: 'task-parent-user-0',
-          cwd: '/fixture/project',
-          message: { role: 'user', content: 'Synthetic prompt' },
-        },
-        reply('task-parent', 1, [
-          { type: 'tool_use', id: 'toolu_task', name: 'Task', input: { description: 'Synthetic task' } },
-        ]),
-      ]),
-    );
-    await Bun.write(
-      path.join(projects, 'task-parent', 'subagents', 'agent-t1.meta.json'),
-      JSON.stringify({ agentType: 'Explore', description: 'Synthetic task', toolUseId: 'toolu_task' }),
-    );
-    await Bun.write(
-      path.join(projects, 'task-parent', 'subagents', 'agent-t1.jsonl'),
-      jsonLines([reply('agent-t1', 6, [], { isSidechain: true })]),
-    );
-    const registry = await Effect.runPromise(
-      createScheduledSourceRegistry({ ...isolatedSourceOptions, machine: FIXED_MACHINE }).pipe(
-        Effect.provideService(LocalHistoryStorage, storage),
-      ),
-    );
-    const claudeSource = registry.get('claude.sessions');
-    if (!claudeSource) {
-      throw new Error('Missing fixture source claude.sessions');
-    }
-    await Effect.runPromise(claudeSource.run(sourceContext));
-
-    const capture = await Effect.runPromise(
-      createStoredReportCapture({
-        config: {},
-        dbPath,
-        generatedAt: GENERATED_AT,
-        harness: 'claude',
-        includeCursor: false,
-        machine: FIXED_MACHINE,
-        options: reportOptions,
-      }),
-    );
     const sessionRequest = request({ revision: 'fixture-claude-sidecar-025' });
-    await publishPayload({
-      dbPath,
-      now: FIRST_PUBLICATION_TIME,
-      payload: capture.payload,
-      revision: sessionRequest.revision,
-      sourceAuthorities: capture.rowSourceAuthorities,
-    });
+    const { storedParents } = await collectAndPublishClaude(home, sessionRequest.revision);
+    expect(storedParents).toEqual({ 'agent-t1': 'task-parent', 'task-parent': null });
 
     // The Sessions page decodes every stored row in full: the child sits in the campaign of the parent its sidecar
     // names.
-    const page = await readSessionPage(dbPath, sessionRequest);
+    const page = await readSessionPage(home.dbPath, sessionRequest);
     expect(page.sessionCount).toBe(2);
     expect(page.items.map((item) => [item.row.source?.sourceSessionId, item.row.campaignTotalCount])).toEqual([
       ['task-parent', 2],
@@ -1029,7 +1083,7 @@ describe('session report pipeline', () => {
     }
     const children = await Effect.runPromise(
       queryServedRevisionData({
-        dbPath,
+        dbPath: home.dbPath,
         kind: 'campaign-children',
         now: QUERY_TIME,
         request: { campaignKey: campaign.campaignKey, query: sessionRequest },
@@ -1052,41 +1106,113 @@ describe('session report pipeline', () => {
 
     // The advanced Overview reads every stored row through its fast path; both stored rows (the campaign read returns
     // them as stored, without the campaign fields the page adds) pass it as they are, so neither pays the full-decode
-    // fallback, and its answer counts the child inside the parent's campaign.
+    // fallback. Its answer counts the child inside the parent's campaign, and both sessions carry token counters, so
+    // neither is a session without token counters (ADR 0118).
     for (const row of [children.root, child]) {
       expect(isOverviewPresentationRow(row)).toBe(true);
+      expect(row.usageUnavailable ?? false).toBe(false);
     }
-    const overviewRequest = {
-      includeAdvanced: true,
-      query: { filters: sessionRequest.filters, range: sessionRequest.range, revision: sessionRequest.revision },
-      timeline: { dimension: 'harness', granularity: 'day' },
-    } as const;
-    const overview = parseFocusedReportQueryResult(
-      'overview',
-      await Effect.runPromise(
-        queryServedRevisionData({
-          dbPath,
-          kind: 'overview',
-          now: QUERY_TIME,
-          request: overviewRequest,
-          revision: sessionRequest.revision,
-        }),
-      ),
-      overviewRequest,
-    );
-    expect(overview.summary.sessionCount).toBe(2);
+    const overview = await readAdvancedOverview(home.dbPath, sessionRequest);
+    expect([overview.summary.sessionCount, overview.summary.unmeasuredSessions]).toEqual([2, 0]);
     expect(
-      overview.view.topSessions.map((item) => [item.kind, item.row.source?.sourceSessionId, item.sessionCount]),
-    ).toEqual([['campaign', 'task-parent', 2]]);
+      overview.view.topSessions.map((item) => [
+        item.kind,
+        item.row.source?.sourceSessionId,
+        item.sessionCount,
+        item.unmeasuredSessions,
+      ]),
+    ).toEqual([['campaign', 'task-parent', 2, 0]]);
 
     // The shared reader gives the session detail the same reading collection stored.
-    const anchor = (await readSessionAnchor(dbPath, sessionRequest.revision, child.rowId)).anchor;
+    const anchor = (await readSessionAnchor(home.dbPath, sessionRequest.revision, child.rowId)).anchor;
     const analysis = await Effect.runPromise(
-      readClaudeSessionAnalysis('agent-t1').pipe(Effect.provideService(LocalHistoryStorage, storage)),
+      readClaudeSessionAnalysis('agent-t1').pipe(Effect.provideService(LocalHistoryStorage, home.storage)),
     );
     if (!(anchor && analysis)) {
       throw new Error('Missing the sidecar child anchor or analysis');
     }
     expect(compareSessionProjectionFacts(anchor.projection, analysis.projection).status).toBe('matches-report');
+  });
+
+  test('stores a sidecar parent only as a collected session id, and the checked reads answer for every edge', async () => {
+    const home = await claudeSidecarHome();
+    // A sidecar whose `toolUseId` is of the wrong kind or empty: the parent comes from the directory it lies in.
+    await home.parent('typed-parent', 'toolu_typed');
+    await home.subagent('typed-parent', 'wrong-kind', { toolUseId: 5 });
+    await home.subagent('typed-parent', 'empty-id', { toolUseId: '' });
+    // A sidecar under a session that names that session itself: its sub-agent transcript carries the parent's own id.
+    await home.parent('agent-self');
+    await home.subagent('agent-self', 'self', { toolUseId: 'toolu_none' });
+    // A sidecar under a directory whose own transcript is absent from history.
+    await home.subagent('ghost-parent', 'orphan', { toolUseId: 'toolu_ghost' });
+    const sessionRequest = request({ revision: 'fixture-claude-sidecar-edges-025' });
+    const { run, storedParents } = await collectAndPublishClaude(home, sessionRequest.revision);
+    // The parent a sidecar gives is always the id of one collected session other than the child: never the sidecar's
+    // own content, never the session itself, never a session absent from history.
+    expect(storedParents).toEqual({
+      'agent-empty-id': 'typed-parent',
+      'agent-orphan': null,
+      'agent-self': null,
+      'agent-wrong-kind': 'typed-parent',
+      'typed-parent': null,
+    });
+    // The launch no result and no sidecar attributes leaves its parent partial.
+    expect(run.warnings.map(({ code }) => code)).toEqual(['claude.lineage-partial']);
+    const page = await readSessionPage(home.dbPath, sessionRequest);
+    // The Sessions page (full decode) and the advanced Overview (fast path) answer; nothing is refused.
+    expect(page.sessionCount).toBe(5);
+    expect(
+      page.items.map((item) => [
+        item.row.source?.sourceSessionId,
+        item.row.source?.rootSourceSessionId,
+        item.row.campaignTotalCount,
+      ]),
+    ).toEqual([
+      ['agent-orphan', 'agent-orphan', 1],
+      ['agent-self', 'agent-self', 1],
+      ['typed-parent', 'typed-parent', 3],
+    ]);
+    const overview = await readAdvancedOverview(home.dbPath, sessionRequest);
+    expect([overview.summary.sessionCount, overview.summary.unmeasuredSessions]).toEqual([5, 0]);
+    expect(
+      overview.view.topSessions.map((item) => [
+        item.row.source?.sourceSessionId,
+        item.sessionCount,
+        item.unmeasuredSessions,
+      ]),
+    ).toEqual([
+      ['typed-parent', 3, 0],
+      ['agent-orphan', 1, 0],
+      ['agent-self', 1, 0],
+    ]);
+  });
+
+  test('a sidecar parent left out of the revision leaves its child readable through the checked reads', async () => {
+    const home = await claudeSidecarHome();
+    await home.parent('kept-parent', 'toolu_kept');
+    await home.subagent('kept-parent', 'k1', { toolUseId: 'toolu_kept' });
+    const sessionRequest = request({ revision: 'fixture-claude-sidecar-left-out-025' });
+    const { storedParents } = await collectAndPublishClaude(home, sessionRequest.revision, {
+      ...reportOptions,
+      minTokens: 50,
+    });
+    // The child keeps the parent collection proved; the parent, under the token floor, is not in the revision.
+    expect(storedParents).toEqual({ 'agent-k1': 'kept-parent', 'kept-parent': null });
+    const page = await readSessionPage(home.dbPath, sessionRequest);
+    expect(page.sessionCount).toBe(1);
+    expect(
+      page.items.map((item) => [
+        item.row.source?.sourceSessionId,
+        item.row.source?.parentSourceSessionId,
+        item.row.source?.rootSourceSessionId,
+      ]),
+    ).toEqual([['agent-k1', 'kept-parent', 'kept-parent']]);
+    const overview = await readAdvancedOverview(home.dbPath, sessionRequest);
+    // A Claude parent never makes a session root-owned (that rule is Codex-only), so the count of sessions without
+    // token counters does not move.
+    expect([overview.summary.sessionCount, overview.summary.unmeasuredSessions]).toEqual([1, 0]);
+    expect(
+      overview.view.topSessions.map((item) => [item.kind, item.row.source?.sourceSessionId, item.sessionCount]),
+    ).toEqual([['campaign', 'agent-k1', 1]]);
   });
 });
