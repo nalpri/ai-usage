@@ -174,6 +174,42 @@ describe('Work attempts RPC server adapter', () => {
     }
   });
 
+  // Plan 148 packet B4: recorded before the Effect Schema conversion; the public answer stays equal.
+  test('an invalid input and a refused answer keep their status, code and public message', async () => {
+    const invalid = await rejection(call(router({}).list, { limit: 0 }));
+    expect([invalid.status, invalid.code, invalid.defined, invalid.message]).toEqual([
+      400,
+      'BAD_REQUEST',
+      false,
+      'Input validation failed',
+    ]);
+    const invalidStart = await rejection(call(router({}).start, { ...startInput, force: true } as never));
+    expect([invalidStart.status, invalidStart.code, invalidStart.defined, invalidStart.message]).toEqual([
+      400,
+      'BAD_REQUEST',
+      false,
+      'Input validation failed',
+    ]);
+    const refusedList = await rejection(
+      call(router({ list: () => Promise.resolve({ ...emptyList, unreadable: [{ attemptId: 'x' }] }) }).list, {}),
+    );
+    expect([refusedList.status, refusedList.code, refusedList.defined, refusedList.message]).toEqual([
+      500,
+      'Unavailable',
+      true,
+      'Review attempts are unavailable.',
+    ]);
+    const refusedStart = await rejection(
+      call(router({ start: () => Promise.resolve({ data: { attemptId: 'a' }, ok: true }) }).start, startInput),
+    );
+    expect([refusedStart.status, refusedStart.code, refusedStart.defined, refusedStart.message]).toEqual([
+      500,
+      'EngineUnavailable',
+      true,
+      'The review could not be started.',
+    ]);
+  });
+
   test('rejects malformed inputs at the contract and re-throws cancellation', async () => {
     const routes = router({});
     await expect(call(routes.list, { limit: 0 })).rejects.toThrow();

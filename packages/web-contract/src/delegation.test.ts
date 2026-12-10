@@ -132,6 +132,7 @@ const settingsFixture: DelegationSettingsView = {
       modelResolved: 'claude-opus-4-1-20260901',
     },
   ],
+  omittedObservedModels: 0,
   reviewTargets: { issues: [], targets: [{ checkoutPath: '/home/operator/src', label: 'src' }] },
   revision: 'fedcba9876543210',
   routes: [
@@ -956,6 +957,17 @@ describe('delegation web contract', () => {
         skipped: 0,
       }),
     ).toThrow();
+  });
+
+  test('the settings view states how many observed model groups it leaves out, as a required count', () => {
+    expect(parseDelegationSettingsView({ ...settingsFixture, omittedObservedModels: 15 }).omittedObservedModels).toBe(
+      15,
+    );
+    const { omittedObservedModels: _omitted, ...withoutCount } = settingsFixture;
+    expect(() => parseDelegationSettingsView(withoutCount)).toThrow();
+    expect(() => parseDelegationSettingsView({ ...settingsFixture, omittedObservedModels: -1 })).toThrow();
+    expect(() => parseDelegationSettingsView({ ...settingsFixture, omittedObservedModels: 1.5 })).toThrow();
+    expect(() => parseDelegationSettingsView({ ...settingsFixture, omittedObservedModels: '3' })).toThrow();
   });
 
   test('bounds every input and keeps revisions, scopes and verdicts within the vocabulary', () => {

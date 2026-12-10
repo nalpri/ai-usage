@@ -10,7 +10,6 @@ import * as Exit from 'effect/Exit';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
 import * as SchemaIssue from 'effect/SchemaIssue';
-import { custom, maxLength, minLength, pipe, regex, strictObject, string } from 'valibot';
 
 const MAX_PUBLIC_MESSAGE_CHARACTERS = 512;
 const MAX_PUBLIC_REASON_CHARACTERS = 128;
@@ -79,29 +78,8 @@ const isJsonWireValueInternal = (value: unknown, ancestors: ReadonlySet<object>)
 
 export const isJsonWireValue = (value: unknown): value is JsonWireValue => isJsonWireValueInternal(value, new Set());
 
-export const jsonWireValueSchema = custom<JsonWireValue>(
-  isJsonWireValue,
-  'Expected a finite, acyclic JSON value without files, streams, dates, class instances, or accessors.',
-);
-
-export const emptyInputSchema = strictObject({});
-
-export const publicMessageSchema = pipe(
-  string(),
-  minLength(1, 'Public error messages must not be empty.'),
-  maxLength(MAX_PUBLIC_MESSAGE_CHARACTERS, 'Public error messages exceed the character limit.'),
-);
-
-export const publicReasonSchema = pipe(
-  string(),
-  minLength(1, 'Public error reasons must not be empty.'),
-  maxLength(MAX_PUBLIC_REASON_CHARACTERS, 'Public error reasons exceed the character limit.'),
-  regex(SAFE_PUBLIC_REASON_PATTERN, 'Public error reasons must be stable lowercase tokens.'),
-);
-
-// Effect Schema twins (ADR 0106). The valibot schemas above stay until every family is converted
-// (plan 148 packet B5); nested sub-schemas are raw, only exported contract schemas go through
-// `contractSchema`.
+// Contract schemas are Effect Schema (ADR 0106): nested sub-schemas are raw, only exported contract
+// schemas go through `contractSchema`.
 
 const JSON_WIRE_VALUE_MESSAGE =
   'Expected a finite, acyclic JSON value without files, streams, dates, class instances, or accessors.';
@@ -152,7 +130,7 @@ const jsonEncoder = new TextEncoder();
 export const jsonWithinBytes = <T>(maximum: number, message: string) =>
   Schema.makeFilter<T>((value) => jsonEncoder.encode(JSON.stringify(value)).byteLength <= maximum, { message });
 
-/** A string of `minimum` to `maximum` UTF-16 code units (valibot `minLength` and `maxLength` count the same). */
+/** A string of `minimum` to `maximum` UTF-16 code units. */
 export const boundedText = (minimum: number, maximum: number) =>
   Schema.String.check(Schema.isMinLength(minimum), Schema.isMaxLength(maximum));
 
@@ -180,10 +158,9 @@ type TaggedMember<Tag extends string> = Schema.Struct<
 >;
 
 /**
- * A union discriminated by its `tag` field, read the way valibot `variant` reads it: the tag is
- * decoded first, so an unknown or missing tag is one issue at the tag's own path (`Schema.Union`
- * reports it at the union's path instead), then only the member that tag names decodes the value,
- * with the caller's parse options.
+ * A union discriminated by its `tag` field: the tag is decoded first, so an unknown or missing tag
+ * is one issue at the tag's own path (`Schema.Union` reports it at the union's path instead), then
+ * only the member that tag names decodes the value, with the caller's parse options.
  */
 export const taggedUnion = <const Tag extends string, const Members extends readonly TaggedMember<Tag>[]>(
   tag: Tag,
