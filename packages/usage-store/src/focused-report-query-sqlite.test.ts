@@ -24,7 +24,7 @@ import {
   enrichSessionPresentationRow,
   isOverviewPresentationRow,
   localTimeCellForTimestamp,
-  parseSessionPresentationRow,
+  OVERVIEW_FAST_PATH_KEYS,
   type SessionPresentationRow,
   type SessionQueryFilters,
   type SessionQueryRange,
@@ -37,6 +37,7 @@ import { executeFocusedReportQuery } from './focused-report-query-sqlite';
 import { createServedRevisionQueryDatabase } from './served-revision';
 import {
   assertSessionQueryDatabase,
+  parseServedPresentationRow,
   resetSessionQueryTotalsCacheForTests,
   type SessionQuerySqliteDatabase,
 } from './session-query-sqlite';
@@ -446,6 +447,8 @@ interface StoredRowCorruption {
   /** The corrupted path (`source.machineId`, `modelSegments.0.tokIn`), then the corruption. */
   readonly case: string;
   readonly path: string;
+  /** The read must refuse the row with the full reader's failure (no answer, no other failure). */
+  readonly refused?: true;
 }
 
 type StoredContainer = Record<string, unknown> | unknown[];
@@ -515,6 +518,160 @@ const corruptionsOfStoredRow = (stored: Record<string, unknown>): readonly Store
       ? Object.entries(value).flatMap(([inner, innerValue]) => corruptionsAt([key, inner], innerValue))
       : []),
   ]);
+
+const setAt =
+  (keys: readonly (string | number)[], value: unknown) =>
+  (stored: Record<string, unknown>): void => {
+    (parentAt(stored, keys) as Record<string | number, unknown>)[keys.at(-1)!] = value;
+  };
+
+const storedCase = (
+  keys: readonly (string | number)[],
+  label: string,
+  apply: (stored: Record<string, unknown>) => void,
+  refused?: true,
+): StoredRowCorruption => ({
+  apply,
+  case: `${keys.join('.')}: ${label}`,
+  path: keys.join('.'),
+  ...(refused ? { refused } : {}),
+});
+
+/** A valid value of each key the fast path leaves unchecked, added to a stored row that lacks the key. */
+const UNCHECKED_SAMPLES: Readonly<Record<string, unknown>> = {
+  activeDate: '2026-06-04T10:00:00.000Z',
+  date: '2026-06-04T09:00:00.000Z',
+  endDate: '2026-06-04T10:00:00.000Z',
+  lineDelta: 1,
+  modelLabel: 'gpt-5.4',
+  originProvenance: 'origin-absent',
+  project: 'AI Usage — Machine A',
+  projectGroupId: 'group:ai-usage',
+  projectSourceId: 'source:guard',
+  provider: 'Codex API',
+  rawProject: 'ai-usage',
+  sessionLabel: 'guard',
+  sortHarness: 'codex',
+  sortMachine: 'machine a',
+  sortModel: 'gpt-5.4',
+  sortProject: 'ai usage — machine a',
+  sortProvider: 'codex api',
+  sortSession: 'guard',
+  subagent: true,
+  titleSource: 'ai',
+};
+
+const UNCHECKED_SOURCE_SAMPLES: Readonly<Record<string, unknown>> = {
+  artifactPath: '/synthetic/artifact.jsonl',
+  delegatedSessions: [{ harness: 'codex', sourceSessionId: 'delegated-guard' }],
+  launchMode: 'exec',
+  parentSourceSessionId: 'guard-00',
+  sourcePath: '/synthetic/source',
+  vcs: {
+    branches: [
+      {
+        firstObservedAt: '2026-06-04T09:00:00.000Z',
+        lastObservedAt: '2026-06-04T10:00:00.000Z',
+        name: 'feature/guard',
+        provenance: 'harness-recorded',
+        webUrl: 'https://github.com/example/guard/tree/feature/guard',
+      },
+    ],
+    headCommit: {
+      hash: '0123456789abcdef0123456789abcdef01234567',
+      observedAt: '2026-06-04T10:00:00.000Z',
+      provenance: 'local-derived',
+      webUrl: 'https://github.com/example/guard/commit/0123456789abcdef0123456789abcdef01234567',
+    },
+    partial: false,
+    pullRequests: [],
+    repository: {
+      host: 'github.com',
+      ownerPath: 'example/guard',
+      provenance: 'harness-recorded',
+      webUrl: 'https://github.com/example/guard',
+    },
+  },
+};
+
+/** Each unchecked key the stored row lacks, added with its valid sample, then with null and with a wrong kind. */
+const additionsOfUncheckedKeys = (stored: Record<string, unknown>): readonly StoredRowCorruption[] => {
+  const source = stored.source as Record<string, unknown>;
+  const added = (keys: readonly (string | number)[], sample: unknown): readonly StoredRowCorruption[] =>
+    [
+      ['added', sample],
+      ['added as null', null],
+      ['added as a wrong kind', typeof sample === 'string' ? 7 : 'text'],
+    ].map(([label, value]) => storedCase(keys, String(label), setAt(keys, value)));
+  return [
+    ...OVERVIEW_FAST_PATH_KEYS.uncheckedRow
+      .filter((key) => !Object.hasOwn(stored, key))
+      .flatMap((key) => added([key], UNCHECKED_SAMPLES[key])),
+    ...OVERVIEW_FAST_PATH_KEYS.uncheckedSource
+      .filter((key) => !Object.hasOwn(source, key))
+      .flatMap((key) => added(['source', key], UNCHECKED_SOURCE_SAMPLES[key])),
+  ];
+};
+
+const CAMPAIGN_KEYS_NEVER_STORED: readonly unknown[] = [null, 7, '', ' padded '];
+
+/**
+ * Keys the publisher never writes on a stored row (a price measurement, a campaign key, alone and beside a changed
+ * total or label), an unknown key, wrong kinds of `usageUnavailable`, and objects where the row holds a string or
+ * a number. A row with an object is refused with the full reader's failure.
+ */
+const additionsOfForeignValues = (stored: Record<string, unknown>): readonly StoredRowCorruption[] => {
+  const shifted = (value: unknown): unknown =>
+    typeof value === 'number' ? value * 10 + 1 : new Date(Date.parse(String(value)) + 3_600_000).toISOString();
+  const paired: readonly [string, unknown][] = [
+    ['tokenTotal', shifted(stored.tokenTotal)],
+    ['freshTokens', 999],
+    ['lineDelta', shifted(stored.lineDelta)],
+    ['sessionLabel', 'INJECTED'],
+    ['activeDate', shifted(stored.activeDate)],
+    ['costApprox', shifted(stored.costApprox)],
+    ['tokIn', shifted(stored.tokIn)],
+  ];
+  const hostile = { toString: 1 };
+  const hostilePaths: readonly (readonly (string | number)[])[] = [
+    ['name'],
+    ['tokIn'],
+    ['linesAdded'],
+    ...(Array.isArray(stored.modelSegments)
+      ? [
+          ['modelSegments', 0, 'tokOut'],
+          ['modelSegments', 0, 'costApprox'],
+        ]
+      : []),
+  ];
+  return [
+    ...[
+      { unpricedFreshTokens: 999 },
+      { unpricedFreshTokens: 0 },
+      { knownCost: 2, state: 'partially measured', unpricedFreshTokens: 999_999 },
+    ].map((value) =>
+      storedCase(['priceMeasurement'], `added ${JSON.stringify(value)}`, setAt(['priceMeasurement'], value)),
+    ),
+    ...CAMPAIGN_KEYS_NEVER_STORED.flatMap((campaignKey) => [
+      storedCase(['campaignKey'], `added ${JSON.stringify(campaignKey)}`, setAt(['campaignKey'], campaignKey)),
+      ...paired.map(([key, value]) =>
+        storedCase(
+          ['campaignKey'],
+          `added ${JSON.stringify(campaignKey)} with ${key} ${String(value)}`,
+          (corrupted) => {
+            corrupted.campaignKey = campaignKey;
+            corrupted[key] = value;
+          },
+        ),
+      ),
+    ]),
+    storedCase(['unexpected'], 'added', setAt(['unexpected'], true)),
+    ...[1, 0, 'true', 'false', null, {}, []].map((value) =>
+      storedCase(['usageUnavailable'], `set to ${JSON.stringify(value)}`, setAt(['usageUnavailable'], value)),
+    ),
+    ...hostilePaths.map((keys) => storedCase(keys, 'an object with a toString key', setAt(keys, hostile), true)),
+  ];
+};
 
 const GUARD_FIRST_DAY = Date.parse('2026-06-04T00:00:00.000Z');
 const GUARD_ROOT = 'guard-01';
@@ -588,7 +745,12 @@ const guardRow = (index: number): SerializedRow => {
 };
 
 describe('the advanced Overview read of every row of a served revision', () => {
-  const guardRows: SerializedRow[] = Array.from({ length: 40 }, (_, index) => guardRow(index));
+  // The campaign root `guard-01` is stored after its children, so its campaign finds it by its source session id,
+  // not as the campaign's first row.
+  const guardRows: SerializedRow[] = [
+    ...Array.from({ length: 40 }, (_, index) => guardRow(index)).filter(({ name }) => name !== GUARD_ROOT),
+    guardRow(1),
+  ];
   const guardSupport: FocusedReportSupport = {
     ...support,
     analytics: { ...support.analytics, sessionCount: guardRows.length },
@@ -644,10 +806,17 @@ describe('the advanced Overview read of every row of a served revision', () => {
   };
 
   const requestNames = guardRequests(enrichSessionPresentationRow(guardRow(0))).map(({ name }) => name);
-  const targetKinds = ['a plain session', 'a campaign child'] as const;
+  const targetKinds = ['a plain session', 'a campaign child', 'a campaign root'] as const;
   type TargetKind = (typeof targetKinds)[number];
-  const requestApplies = (kind: TargetKind, name: string): boolean =>
-    !(kind === 'a plain session' && name.startsWith('campaign,'));
+  // A plain session is its own one-row campaign, which the answer shows, so it is read without the campaign filter
+  // (the campaign child covers that filter). The campaign root, shown in every answer, decides which row its campaign
+  // shows; the unfiltered requests read it.
+  const requestApplies = (kind: TargetKind, name: string): boolean => {
+    if (kind === 'a campaign root') {
+      return name.startsWith('no filter,');
+    }
+    return !(kind === 'a plain session' && name.startsWith('campaign,'));
+  };
 
   interface GuardTarget {
     readonly requests: ReadonlyMap<string, { readonly request: FocusedOverviewRequest; readonly sound: string }>;
@@ -695,16 +864,21 @@ describe('the advanced Overview read of every row of a served revision', () => {
         'SELECT row_id, row_json FROM served_report_rows WHERE revision = ? ORDER BY ordinal',
       )
       .all(guardRevision);
-    // A target is shown in no answer, and every filtered set holds it and at least one other row. A plain session
-    // is its own one-row campaign, which the answer shows, so it is read without the campaign filter (the campaign
-    // child covers that filter).
+    const isKind = (kind: TargetKind, presentation: SessionPresentationRow): boolean => {
+      if (kind === 'a campaign root') {
+        return presentation.name === GUARD_ROOT;
+      }
+      if (kind === 'a campaign child') {
+        return presentation.source?.parentSourceSessionId !== undefined && presentation.modelSegments !== undefined;
+      }
+      return presentation.modelSegments === undefined && presentation.source?.rootSourceSessionId === presentation.name;
+    };
+    // A plain session or a campaign child is shown in no answer, and every filtered set holds it and at least one
+    // other row.
     const targetOf = (kind: TargetKind): GuardTarget => {
       for (const stored of storedRows) {
         const presentation = JSON.parse(stored.row_json) as SessionPresentationRow;
-        const campaignChild = presentation.source?.parentSourceSessionId !== undefined;
-        const plain =
-          presentation.modelSegments === undefined && presentation.source?.rootSourceSessionId === presentation.name;
-        if (!(kind === 'a campaign child' ? campaignChild && presentation.modelSegments !== undefined : plain)) {
+        if (!isKind(kind, presentation)) {
           continue;
         }
         const requests = guardRequests(presentation)
@@ -714,7 +888,7 @@ describe('the advanced Overview read of every row of a served revision', () => {
         const crowded = requests.every(
           ({ sound }) => (JSON.parse(sound) as { summary: { sessionCount: number } }).summary.sessionCount >= 2,
         );
-        if (!shown && crowded) {
+        if (kind === 'a campaign root' || (!shown && crowded)) {
           return {
             requests: new Map(requests.map(({ name, request, sound }) => [name, { request, sound }])),
             rowId: stored.row_id,
@@ -728,9 +902,15 @@ describe('the advanced Overview read of every row of a served revision', () => {
       directory,
       read,
       reader,
-      targets: { 'a campaign child': targetOf('a campaign child'), 'a plain session': targetOf('a plain session') },
+      targets: {
+        'a campaign child': targetOf('a campaign child'),
+        'a campaign root': targetOf('a campaign root'),
+        'a plain session': targetOf('a plain session'),
+      },
       write: (rowJson, rowId) => {
-        update.run(rowJson, guardRevision, rowId);
+        if (update.run(rowJson, guardRevision, rowId).changes !== 1) {
+          throw new Error(`Expected to rewrite exactly the stored row ${rowId}`);
+        }
       },
       writer,
     };
@@ -745,31 +925,72 @@ describe('the advanced Overview read of every row of a served revision', () => {
     }
   });
 
-  const fullDecodeAccepts = (stored: Record<string, unknown>): boolean => {
+  /** The full reader's failure on a row, or null when it accepts the row. */
+  const fullReaderFailure = (stored: Record<string, unknown>): string | null => {
     try {
-      parseSessionPresentationRow(stored, 'row_json');
-      return true;
-    } catch {
-      return false;
+      parseServedPresentationRow(JSON.stringify(stored));
+      return null;
+    } catch (error) {
+      if (!(error instanceof Error)) {
+        throw error;
+      }
+      return error.message;
     }
   };
 
-  test.each(targetKinds)('the narrow guard accepts every corrupted row of %s the full decode accepts', (kind) => {
-    const storedRow = JSON.parse(guardState().targets[kind].rowJson) as Record<string, unknown>;
-    const stricter = corruptionsOfStoredRow(storedRow).flatMap((corruption) => {
-      const corrupted = structuredClone(storedRow);
-      corruption.apply(corrupted);
-      return fullDecodeAccepts(corrupted) && !isOverviewPresentationRow(corrupted) ? [corruption.case] : [];
-    });
+  const targetRow = (kind: TargetKind): Record<string, unknown> =>
+    JSON.parse(guardState().targets[kind].rowJson) as Record<string, unknown>;
+
+  /** Every case of the table on a target row: its stored values corrupted, then keys and values added. */
+  const casesOf = (storedRow: Record<string, unknown>): readonly StoredRowCorruption[] => [
+    ...corruptionsOfStoredRow(storedRow),
+    ...additionsOfUncheckedKeys(storedRow),
+    ...additionsOfForeignValues(storedRow),
+  ];
+
+  test.each(targetKinds)('reaches every unchecked key of %s, stored or added with a valid value', (kind) => {
+    const storedRow = targetRow(kind);
+    const source = storedRow.source as Record<string, unknown>;
+    const invalidSamples = [
+      ...OVERVIEW_FAST_PATH_KEYS.uncheckedRow
+        .filter((key) => !Object.hasOwn(storedRow, key))
+        .filter((key) => {
+          // An origin provenance stands only beside an absent origin.
+          const { origin: _origin, ...withoutOrigin } = storedRow;
+          const sample = UNCHECKED_SAMPLES[key];
+          return sample === undefined || fullReaderFailure({ ...withoutOrigin, [key]: sample }) !== null;
+        }),
+      ...OVERVIEW_FAST_PATH_KEYS.uncheckedSource
+        .filter((key) => !Object.hasOwn(source, key))
+        .filter((key) => {
+          const sample = UNCHECKED_SOURCE_SAMPLES[key];
+          return (
+            sample === undefined || fullReaderFailure({ ...storedRow, source: { ...source, [key]: sample } }) !== null
+          );
+        })
+        .map((key) => `source.${key}`),
+    ];
+    expect(invalidSamples).toEqual([]);
+  });
+
+  test.each(targetKinds)('the fast path accepts every corrupted row of %s the full decode accepts', (kind) => {
+    const storedRow = targetRow(kind);
+    const stricter = [...corruptionsOfStoredRow(storedRow), ...additionsOfUncheckedKeys(storedRow)].flatMap(
+      (corruption) => {
+        const corrupted = structuredClone(storedRow);
+        corruption.apply(corrupted);
+        return fullReaderFailure(corrupted) === null && !isOverviewPresentationRow(corrupted) ? [corruption.case] : [];
+      },
+    );
     expect(stricter).toEqual([]);
   });
 
   /**
-   * The read either refuses the corrupted row with the reader's failure, or answers as the uncorrupted revision does
-   * for that request, or answers differently only when the full row decode accepts the corrupted row as well: a row
-   * corruption the full decode refuses never changes an Overview number silently, whatever the filter or the
-   * timeline dimension. A failure other than the reader's refusal (the projection meeting a value it cannot read) is
-   * visible, so it is allowed.
+   * The read either refuses the corrupted row with the full reader's failure and reason, or answers as the
+   * uncorrupted revision does for that request, or answers with something the answer parser refuses (visible), or
+   * answers differently only when the full row decode accepts the corrupted row as well: a row corruption the full
+   * decode refuses never changes an Overview number silently, whatever the filter or the timeline dimension, and
+   * never fails in another way.
    */
   test.each(
     targetKinds.flatMap((kind) =>
@@ -783,30 +1004,52 @@ describe('the advanced Overview read of every row of a served revision', () => {
       throw new Error(`Missing the request ${name}`);
     }
     const storedRow = JSON.parse(target.rowJson) as Record<string, unknown>;
-    const cases = corruptionsOfStoredRow(storedRow);
-    const outcomes: Record<string, number> = { different: 0, 'failed downstream': 0, refused: 0, same: 0 };
+    const cases = casesOf(storedRow);
+    const outcomes: Record<string, number> = {
+      different: 0,
+      'failed downstream': 0,
+      'refused by the answer parser': 0,
+      refused: 0,
+      same: 0,
+    };
     const violations: string[] = [];
     try {
       for (const corruption of cases) {
         const corrupted = structuredClone(storedRow);
         corruption.apply(corrupted);
-        const accepted = fullDecodeAccepts(corrupted);
+        const failure = fullReaderFailure(corrupted);
         write(JSON.stringify(corrupted), target.rowId);
         let outcome: string;
         try {
-          outcome = read(entry.request) === entry.sound ? 'same' : 'different';
+          const answer = read(entry.request);
+          if (answer === entry.sound) {
+            outcome = 'same';
+          } else {
+            try {
+              parseFocusedReportQueryResult('overview', JSON.parse(answer), entry.request);
+              outcome = 'different';
+            } catch {
+              outcome = 'refused by the answer parser';
+            }
+          }
         } catch (error) {
           if (!(error instanceof Error)) {
             throw error;
           }
           outcome = error.message.startsWith(invalidPresentationRow('')) ? 'refused' : 'failed downstream';
+          if (outcome === 'refused' && error.message !== failure) {
+            violations.push(`${corruption.case}: refused with "${error.message}", not "${failure}"`);
+          }
         }
         outcomes[outcome] = (outcomes[outcome] ?? 0) + 1;
-        if (outcome === 'different' && !accepted) {
-          violations.push(`${corruption.case}: a different answer on a row the full decode refuses`);
+        if (failure !== null && (outcome === 'different' || outcome === 'failed downstream')) {
+          violations.push(`${corruption.case}: ${outcome} on a row the full decode refuses`);
         }
-        if (outcome === 'refused' && accepted) {
+        if (outcome === 'refused' && failure === null) {
           violations.push(`${corruption.case}: refused a row the full decode accepts`);
+        }
+        if (corruption.refused && outcome !== 'refused') {
+          violations.push(`${corruption.case}: ${outcome}, not the full reader's refusal`);
         }
       }
     } finally {

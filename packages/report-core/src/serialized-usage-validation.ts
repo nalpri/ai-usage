@@ -62,7 +62,7 @@ export const SERIALIZED_USAGE_ROW_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 const MACHINE_KEYS = new Set(['id', 'label']);
-const SERIALIZED_SOURCE_KEYS = new Set([
+export const SERIALIZED_SOURCE_KEYS: ReadonlySet<string> = new Set([
   'artifactPath',
   'delegatedSessions',
   'harnessKey',

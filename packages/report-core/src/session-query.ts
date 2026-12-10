@@ -13,6 +13,7 @@ import { MAX_SESSION_QUERY_PAGE_SIZE, MAX_SESSION_QUERY_RESULT_BYTES } from './r
 import type { SerializedRow } from './report-data';
 import { type BoundaryIssue, boundaryFailureMessage, decodeOwned } from './schema-boundary';
 import {
+  hasOnlyKeys,
   hasValidSerializedUsageDerivedFields,
   isSerializedUsageRowShape,
   isStrictIsoTimestamp,
@@ -373,7 +374,8 @@ export type SessionQueryServerResult<Result> =
 
 const sessionSortFieldSet = new Set<string>(sessionSortFields);
 const sessionFieldFilterKeySet = new Set<string>(sessionFieldFilterKeys);
-const SESSION_PRESENTATION_ROW_KEYS = new Set([
+/** Every key a presentation row may hold: its serialized usage row's, then the presentation fields. */
+export const SESSION_PRESENTATION_ROW_KEYS: ReadonlySet<string> = new Set([
   ...SERIALIZED_USAGE_ROW_KEYS,
   'activeTime',
   'campaignActualUnknownCount',
@@ -1086,33 +1088,22 @@ export const SessionPresentationRowSchema = Schema.declare(isPresentationRowShap
 
 const decodeSessionPresentationRow = decodeOwned(SessionPresentationRowSchema);
 
-type FieldRule = readonly [key: string, rule: (value: unknown) => boolean];
-
-/** The named fields of a rule table, with their rules. */
-const rulesOf = <Key extends string>(
-  table: Readonly<Record<Key, (value: unknown) => boolean>>,
-  keys: readonly Key[],
-): readonly FieldRule[] => keys.map((key) => [key, table[key]]);
-
-const OVERVIEW_SOURCE_RULES = rulesOf(SERIALIZED_SOURCE_FIELD_RULES, [
-  'harnessKey',
-  'machineId',
-  'machineLabel',
-  'rootSourceSessionId',
-  'sourceSessionId',
-]);
-
-const presentationFieldRules = SessionPresentationFieldsSchema.fields;
-
 /**
- * The fields of a presentation row whose wrong shape or value would silently change a number of the advanced
- * Overview under some filter or timeline dimension, each with the rule the full row check gives it:
- * `SERIALIZED_USAGE_FIELD_RULES` for the usage fields, `SERIALIZED_SOURCE_FIELD_RULES` for the members of `source`
- * the Overview reads (never its source-control context, the costly part of the full check),
- * `SessionPresentationFieldsSchema` for the presentation fields.
+ * The keys of a stored presentation row (and of its `source`) the advanced Overview's fast path knows, in lists that
+ * together hold every key of `SESSION_PRESENTATION_ROW_KEYS` (and of `SERIALIZED_SOURCE_KEYS`) exactly once:
+ *
+ * - `checkedRow`, `checkedSource`: keys the advanced Overview reads from a stored row; the fast path applies the rule
+ *   the full check gives each one.
+ * - `uncheckedRow`, `uncheckedSource`: keys the fast path allows without a rule, because the advanced Overview does
+ *   not read them from a stored row, or reads them only where a wrong value fails visibly (the reason per key).
+ * - `fullDecodeRow`: keys the publisher never writes on a stored row (`enrichSessionPresentationRow` adds none of
+ *   them); a row that holds one is decoded in full.
+ *
+ * Any other key, or a key of `fullDecodeRow`, sends the row to the full decode.
  */
-const OVERVIEW_PRESENTATION_FIELD_RULES: readonly FieldRule[] = [
-  ...rulesOf(SERIALIZED_USAGE_FIELD_RULES, [
+export const OVERVIEW_FAST_PATH_KEYS = {
+  checkedRow: [
+    'activeTime',
     'ambiguous',
     'calls',
     'costActual',
@@ -1125,14 +1116,23 @@ const OVERVIEW_PRESENTATION_FIELD_RULES: readonly FieldRule[] = [
     'linesAdded',
     'linesDeleted',
     'model',
+    'modelKey',
     'modelSegments',
     'models',
+    'name',
     'origin',
     'partial',
+    'projectKey',
+    'projectLabel',
+    'providerDisplay',
+    'rowId',
     'rtkCommandCount',
     'rtkInputTokens',
     'rtkOutputTokens',
     'rtkSavedTokens',
+    'searchText',
+    'sortDate',
+    'source',
     'tokCr',
     'tokCw',
     'tokIn',
@@ -1140,47 +1140,159 @@ const OVERVIEW_PRESENTATION_FIELD_RULES: readonly FieldRule[] = [
     'tokenTotal',
     'tools',
     'turns',
-  ]),
-  [
-    'source',
-    (value) =>
-      value === undefined || (isRecord(value) && OVERVIEW_SOURCE_RULES.every(([key, rule]) => rule(value[key]))),
+    'usageUnavailable',
   ],
-  ['activeTime', Schema.is(presentationFieldRules.activeTime)],
-  ['modelKey', Schema.is(presentationFieldRules.modelKey)],
-  ['projectKey', Schema.is(presentationFieldRules.projectKey)],
-  ['projectLabel', Schema.is(presentationFieldRules.projectLabel)],
-  ['providerDisplay', Schema.is(presentationFieldRules.providerDisplay)],
-  ['rowId', Schema.is(presentationFieldRules.rowId)],
-  ['searchText', Schema.is(presentationFieldRules.searchText)],
-  ['sortDate', Schema.is(presentationFieldRules.sortDate)],
-];
+  checkedSource: ['harnessKey', 'machineId', 'machineLabel', 'rootSourceSessionId', 'sourceSessionId'],
+  fullDecodeRow: [
+    'campaignActualUnknownCount',
+    'campaignClassifierCount',
+    'campaignClassifierFreshTokens',
+    'campaignKey',
+    'campaignQuotaUnknownCount',
+    'campaignTotalCount',
+    'campaignVisibleCount',
+    'priceMeasurement',
+  ],
+  uncheckedRow: [
+    // Pinned by the derived-totals check, which always runs: `activeDate` equals `endDate ?? date`, `lineDelta` the
+    // checked line counts, `sessionLabel` the checked `name` (or its legacy label). The dates reach an answer only
+    // through a shown campaign row (its `activeDate` and the root's spread fields), which the answer parser decodes
+    // in full.
+    'activeDate',
+    'date',
+    'endDate',
+    'lineDelta',
+    'sessionLabel',
+    // Read on a shown row only (the campaign row's `modelLabel` and `sortModel` come from its root), which the answer
+    // parser decodes in full; the other sort keys serve only the session table's sort columns.
+    'modelLabel',
+    'sortHarness',
+    'sortMachine',
+    'sortModel',
+    'sortProject',
+    'sortProvider',
+    'sortSession',
+    // Inputs of the presentation fields, read when the row was enriched, not by the Overview: the checked
+    // `projectKey`, `projectLabel`, `providerDisplay` and `searchText` carry them.
+    'project',
+    'projectGroupId',
+    'projectSourceId',
+    'rawProject',
+    'titleSource',
+    // Read only by the session table's `subagent` sort column.
+    'subagent',
+    // Copied into an analytics field the executive groups do not output.
+    'provider',
+    // The cause of an unclassified origin group, read only when `origin` is absent; a wrong value reaches the
+    // answer's origin causes, which the answer parser refuses.
+    'originProvenance',
+  ],
+  uncheckedSource: [
+    // Read by session lineage, merge and the row identity, never by the Overview.
+    'artifactPath',
+    'delegatedSessions',
+    'launchMode',
+    'parentSourceSessionId',
+    'sourcePath',
+    'vcs',
+  ],
+} as const satisfies Readonly<Record<string, readonly string[]>>;
+
+const OVERVIEW_ROW_KEYS: ReadonlySet<string> = new Set([
+  ...OVERVIEW_FAST_PATH_KEYS.checkedRow,
+  ...OVERVIEW_FAST_PATH_KEYS.uncheckedRow,
+]);
+const OVERVIEW_SOURCE_KEYS: ReadonlySet<string> = new Set([
+  ...OVERVIEW_FAST_PATH_KEYS.checkedSource,
+  ...OVERVIEW_FAST_PATH_KEYS.uncheckedSource,
+]);
+
+// The rules of the checked keys, each the one the full check gives the field. The checks below name every field
+// (a property read by name is several times faster than a loop over a list of keys).
+const usageRule = SERIALIZED_USAGE_FIELD_RULES;
+const sourceRule = SERIALIZED_SOURCE_FIELD_RULES;
+const presentationField = SessionPresentationFieldsSchema.fields;
+const isActiveTime = Schema.is(presentationField.activeTime);
+const isModelKey = Schema.is(presentationField.modelKey);
+const isProjectKey = Schema.is(presentationField.projectKey);
+const isProjectLabel = Schema.is(presentationField.projectLabel);
+const isProviderDisplay = Schema.is(presentationField.providerDisplay);
+const isRowId = Schema.is(presentationField.rowId);
+const isSearchText = Schema.is(presentationField.searchText);
+const isSortDate = Schema.is(presentationField.sortDate);
+
+/** `OVERVIEW_FAST_PATH_KEYS.checkedSource`, each with its rule, in a source that holds no key outside its lists. */
+const isOverviewSource = (value: unknown): boolean =>
+  value === undefined ||
+  (isRecord(value) &&
+    hasOnlyKeys(value, OVERVIEW_SOURCE_KEYS) &&
+    sourceRule.harnessKey(value.harnessKey) &&
+    sourceRule.machineId(value.machineId) &&
+    sourceRule.machineLabel(value.machineLabel) &&
+    sourceRule.rootSourceSessionId(value.rootSourceSessionId) &&
+    sourceRule.sourceSessionId(value.sourceSessionId));
+
+/** `OVERVIEW_FAST_PATH_KEYS.checkedRow`, each with its rule. */
+const hasValidOverviewFields = (row: Record<string, unknown>): boolean =>
+  isActiveTime(row.activeTime) &&
+  usageRule.ambiguous(row.ambiguous) &&
+  usageRule.calls(row.calls) &&
+  usageRule.costActual(row.costActual) &&
+  usageRule.costApprox(row.costApprox) &&
+  usageRule.costKnown(row.costKnown) &&
+  usageRule.costQuota(row.costQuota) &&
+  usageRule.durationMs(row.durationMs) &&
+  usageRule.freshTokens(row.freshTokens) &&
+  usageRule.harness(row.harness) &&
+  usageRule.linesAdded(row.linesAdded) &&
+  usageRule.linesDeleted(row.linesDeleted) &&
+  usageRule.model(row.model) &&
+  isModelKey(row.modelKey) &&
+  usageRule.modelSegments(row.modelSegments) &&
+  usageRule.models(row.models) &&
+  usageRule.name(row.name) &&
+  usageRule.origin(row.origin) &&
+  usageRule.partial(row.partial) &&
+  isProjectKey(row.projectKey) &&
+  isProjectLabel(row.projectLabel) &&
+  isProviderDisplay(row.providerDisplay) &&
+  isRowId(row.rowId) &&
+  usageRule.rtkCommandCount(row.rtkCommandCount) &&
+  usageRule.rtkInputTokens(row.rtkInputTokens) &&
+  usageRule.rtkOutputTokens(row.rtkOutputTokens) &&
+  usageRule.rtkSavedTokens(row.rtkSavedTokens) &&
+  isSearchText(row.searchText) &&
+  isSortDate(row.sortDate) &&
+  isOverviewSource(row.source) &&
+  usageRule.tokCr(row.tokCr) &&
+  usageRule.tokCw(row.tokCw) &&
+  usageRule.tokIn(row.tokIn) &&
+  usageRule.tokOut(row.tokOut) &&
+  usageRule.tokenTotal(row.tokenTotal) &&
+  usageRule.tools(row.tools) &&
+  usageRule.turns(row.turns) &&
+  usageRule.usageUnavailable(row.usageUnavailable);
 
 /**
- * The narrow guard of the advanced Overview read, which reads every row of a served revision: the fields of
- * `OVERVIEW_PRESENTATION_FIELD_RULES`, then the derived totals exactly as `SessionPresentationRowSchema` checks
- * them. Never stricter than that schema: each rule is one it applies too.
+ * The fast path of the advanced Overview read, which reads every row of a served revision: whether a stored
+ * presentation row holds only keys of `OVERVIEW_FAST_PATH_KEYS`' checked and unchecked lists, its checked keys pass
+ * their rules, and its derived totals agree, in one pass that stops at the first failure. A row it refuses is decoded
+ * in full by the caller, so a refusal costs one full decode and never changes an answer or a failure: the fast path
+ * may refuse anything unusual. It never throws: a value it cannot read (one that throws while it is checked) is a
+ * refusal, so the full decode names the failure.
  */
-const OverviewPresentationRowSchema = Schema.declare(isRecord, { expected: 'an object' }).check(
-  Schema.makeFilter(
-    (row: Record<string, unknown>) => OVERVIEW_PRESENTATION_FIELD_RULES.every(([key, rule]) => rule(row[key])),
-    { expected: 'valid Overview fields' },
-  ),
-  Schema.makeFilter(
-    (row: Record<string, unknown>) => row.campaignKey !== undefined || hasValidSerializedUsageDerivedFields(row),
-    { expected: 'consistent serialized usage totals' },
-  ),
-);
-
-const decodeOverviewPresentationRow = decodeOwned(OverviewPresentationRowSchema);
-
-/**
- * Whether a stored presentation row passes the advanced Overview's narrow guard. Every row
- * `parseSessionPresentationRow` accepts passes it; a row it refuses goes to `parseSessionPresentationRow`, which
- * names the refusal.
- */
-export const isOverviewPresentationRow = (value: unknown): boolean =>
-  Result.isSuccess(decodeOverviewPresentationRow(value));
+export const isOverviewPresentationRow = (value: unknown): boolean => {
+  try {
+    return (
+      isRecord(value) &&
+      hasOnlyKeys(value, OVERVIEW_ROW_KEYS) &&
+      hasValidOverviewFields(value) &&
+      hasValidSerializedUsageDerivedFields(value)
+    );
+  } catch {
+    return false;
+  }
+};
 
 /** A declared list rather than `Schema.Array`: the result has always skipped holes (and kept them). */
 const presentList = <T>(decode: (value: unknown) => Result.Result<unknown, unknown>, expected: string) =>

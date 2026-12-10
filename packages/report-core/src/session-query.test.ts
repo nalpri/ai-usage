@@ -1,7 +1,9 @@
 import { describe, expect, test } from 'bun:test';
+import { isRecord } from './datasets';
 import { localTimeRowFields } from './local-time-row.test-fixture';
 import { MAX_SESSION_QUERY_RESULT_BYTES } from './report-budgets';
 import type { SerializedRow } from './report-data';
+import { hasValidSerializedUsageDerivedFields, SERIALIZED_SOURCE_KEYS } from './serialized-usage-validation';
 import { parseSessionDetailRequest } from './session-detail';
 import {
   buildSessionCampaignViews,
@@ -9,8 +11,10 @@ import {
   classifierRollupLabelForSessionRow,
   compareSessionPresentationRows,
   enrichSessionPresentationRow,
+  isOverviewPresentationRow,
   localTimeCellForTimestamp,
   MAX_SESSION_QUERY_PAGE_SIZE,
+  OVERVIEW_FAST_PATH_KEYS,
   parseSessionCampaignChildrenRequest,
   parseSessionCampaignChildrenResult,
   parseSessionCampaignChildrenServerResult,
@@ -22,11 +26,13 @@ import {
   parseSessionNeighborServerResult,
   parseSessionPageResult,
   parseSessionPageServerResult,
+  parseSessionPresentationRow,
   parseSessionQueryRequest,
   projectSessionCampaignChildren,
   projectSessionLookup,
   projectSessionNeighbors,
   projectSessionPage,
+  SESSION_PRESENTATION_ROW_KEYS,
   SessionQueryCursorError,
   type SessionQueryRequest,
   SessionQueryValidationError,
@@ -1540,5 +1546,169 @@ describe('session query contracts', () => {
     };
 
     expect(() => parseSessionPageResult(oversizedResult, request)).toThrow('byte limit');
+  });
+});
+
+describe('the advanced Overview fast path', () => {
+  const { checkedRow, checkedSource, fullDecodeRow, uncheckedRow, uncheckedSource } = OVERVIEW_FAST_PATH_KEYS;
+  // With model segments when `segmented`: their totals pin the token counts and the cost state of the row.
+  const sound = (segmented = false): Record<string, unknown> => ({
+    ...enrichSessionPresentationRow(
+      sourcedRow('fast-path', {
+        ambiguous: false,
+        costQuota: 0.5,
+        ...(segmented
+          ? {
+              modelSegments: [
+                { costApprox: 1, costKnown: true, model: baseRow.model, tokCr: 3, tokCw: 2, tokIn: 10, tokOut: 5 },
+              ],
+            }
+          : {}),
+        origin: 'human',
+        partial: false,
+        rtkCommandCount: 1,
+        rtkInputTokens: 4,
+        rtkOutputTokens: 2,
+        rtkSavedTokens: 2,
+        usageUnavailable: false,
+      }),
+    ),
+  });
+  const decodes = (value: Record<string, unknown>): boolean => {
+    try {
+      parseSessionPresentationRow(value, 'row');
+      return true;
+    } catch (error) {
+      if (!(error instanceof SessionQueryValidationError)) {
+        throw error;
+      }
+      return false;
+    }
+  };
+  const derivedTotalsAgree = (value: Record<string, unknown>): boolean => {
+    try {
+      return hasValidSerializedUsageDerivedFields(value);
+    } catch {
+      return false;
+    }
+  };
+  // Wrong kinds, and values the derived-totals check reads as the sound value (`Number`, `String`).
+  const candidatesFor = (value: unknown): readonly unknown[] => [
+    42,
+    -1,
+    1.5,
+    'text',
+    '',
+    null,
+    true,
+    false,
+    {},
+    [],
+    undefined,
+    { toString: 1 },
+    String(value),
+    [value],
+    { toString: () => String(value), valueOf: () => value },
+    // A list of records with every number written as text.
+    ...(Array.isArray(value)
+      ? [
+          value.map((entry: unknown) =>
+            isRecord(entry)
+              ? Object.fromEntries(
+                  Object.entries(entry).map(([key, inner]) => [key, typeof inner === 'number' ? String(inner) : inner]),
+                )
+              : entry,
+          ),
+        ]
+      : []),
+  ];
+
+  test('classifies every key of the presentation-row schema and of its source exactly once', () => {
+    expect([...checkedRow, ...uncheckedRow, ...fullDecodeRow].sort()).toEqual(
+      [...SESSION_PRESENTATION_ROW_KEYS].sort(),
+    );
+    expect([...checkedSource, ...uncheckedSource].sort()).toEqual([...SERIALIZED_SOURCE_KEYS].sort());
+  });
+
+  test('accepts a sound row', () => {
+    expect(decodes(sound())).toBe(true);
+    expect(isOverviewPresentationRow(sound())).toBe(true);
+  });
+
+  // A candidate the full decode refuses while the derived totals still agree can only be refused by the key's own
+  // rule, so the fast path must refuse it. A key with no such candidate is pinned by the derived-totals check.
+  test('applies the rule of every checked key, unless the derived-totals check pins the key', () => {
+    const unapplied: string[] = [];
+    const pinned: string[] = [];
+    for (const key of checkedRow) {
+      let isolated = false;
+      for (const base of [sound(), sound(true)]) {
+        for (const candidate of candidatesFor(base[key])) {
+          const corrupted = { ...base, [key]: candidate };
+          if (decodes(corrupted) || !derivedTotalsAgree(corrupted)) {
+            continue;
+          }
+          isolated = true;
+          if (isOverviewPresentationRow(corrupted)) {
+            unapplied.push(`${key}: ${String(JSON.stringify(candidate))}`);
+          }
+        }
+      }
+      if (!isolated) {
+        pinned.push(key);
+      }
+    }
+    expect(unapplied).toEqual([]);
+    expect(pinned).toEqual(['freshTokens', 'model', 'models', 'tokenTotal']);
+  });
+
+  test('applies the rule of every checked source key', () => {
+    const unapplied: string[] = [];
+    for (const key of checkedSource) {
+      const base = sound();
+      const source = base.source as Record<string, unknown>;
+      const refused = candidatesFor(source[key]).filter(
+        (candidate) => !decodes({ ...base, source: { ...source, [key]: candidate } }),
+      );
+      expect(refused.length).toBeGreaterThan(0);
+      for (const candidate of refused) {
+        if (isOverviewPresentationRow({ ...base, source: { ...source, [key]: candidate } })) {
+          unapplied.push(`source.${key}: ${String(JSON.stringify(candidate))}`);
+        }
+      }
+    }
+    expect(unapplied).toEqual([]);
+  });
+
+  test('leaves a row with a key outside its lists to the full decode, even with a valid value', () => {
+    const base = sound();
+    const accepted = [...fullDecodeRow, 'unexpected'].filter((key) =>
+      isOverviewPresentationRow({ ...base, [key]: key === 'campaignKey' ? 'campaign:fast-path' : 1 }),
+    );
+    expect(accepted).toEqual([]);
+    expect(isOverviewPresentationRow({ ...base, source: { ...(base.source as object), unexpected: 'x' } })).toBe(false);
+  });
+
+  test('runs the derived-totals check on every row it accepts', () => {
+    expect(isOverviewPresentationRow({ ...sound(), freshTokens: 999 })).toBe(false);
+    expect(isOverviewPresentationRow({ ...sound(), sessionLabel: 'INJECTED' })).toBe(false);
+  });
+
+  test('never throws: a value it cannot read is left to the full decode', () => {
+    const base = sound();
+    const hostile = { toString: 1 };
+    for (const key of ['name', 'tokIn', 'linesAdded', 'costApprox']) {
+      expect(isOverviewPresentationRow({ ...base, [key]: hostile })).toBe(false);
+    }
+    const throwing = Object.defineProperty(sound(), 'tokIn', {
+      enumerable: true,
+      get: () => {
+        throw new Error('unreadable');
+      },
+    });
+    expect(isOverviewPresentationRow(throwing)).toBe(false);
+    const revoked = Proxy.revocable({}, {});
+    revoked.revoke();
+    expect(isOverviewPresentationRow(revoked.proxy)).toBe(false);
   });
 });
