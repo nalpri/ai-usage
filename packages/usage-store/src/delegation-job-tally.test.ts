@@ -7,7 +7,12 @@ import { Effect } from 'effect';
 import { setUsageStoreConnectionsForTesting } from './connections';
 import type { NewDelegationJob } from './delegation-store';
 import type { UsageStoreError } from './errors';
-import { DELEGATION_TALLY_BOUNDS, queryDelegationCatalogTally, queryDelegationModelTally } from './reader';
+import {
+  DELEGATION_TALLY_BOUNDS,
+  queryDelegationCatalogTally,
+  queryDelegationModelTally,
+  withUsageStoreReadSnapshot,
+} from './reader';
 import { createTrackedSqliteDatabase, type RawSqliteDatabase } from './sqlite-database';
 import { initializeUsageStore, requestDelegationJob } from './writer';
 
@@ -363,5 +368,22 @@ describe('queryDelegationCatalogTally', () => {
     expect(await Effect.runPromise(Effect.flip(queryDelegationCatalogTally({ dbPath, entries })))).toMatchObject({
       reason: 'invalid-input',
     });
+  });
+});
+
+describe('the tallies inside a read snapshot', () => {
+  test('answer inside a read snapshot of the same store what they answer alone', async () => {
+    const dbPath = await storeWith([{ requestedAt: instant(1) }, { requestedAt: instant(2) }]);
+    const tallies = Effect.all({
+      catalog: queryDelegationCatalogTally({
+        dbPath,
+        entries: [{ alias: null, harnesses: ['claude-code'], nativeId: 'claude-opus-4-1' }],
+      }),
+      model: queryDelegationModelTally({ dbPath }),
+    });
+    const alone = await run(tallies);
+    expect(alone.model.rows).toHaveLength(1);
+
+    expect(await run(withUsageStoreReadSnapshot(dbPath, tallies))).toEqual(alone);
   });
 });
