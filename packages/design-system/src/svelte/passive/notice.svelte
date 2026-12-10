@@ -12,6 +12,8 @@
    * The box (border, padding, and the floating position and shadow) is drawn on the smallest element
    * that holds the message and its controls: the live container itself when there are none, the
    * notice element when there are. An empty notice draws nothing and takes no space in its parent.
+   * The action and the dismiss button form one control group, the box's second column, so they stay
+   * on one row at their own size.
    */
   let {
     action,
@@ -46,12 +48,14 @@
     success: bannerOk,
   };
 
+  // Insets rather than a width computed from `100vw`, which counts a classic scrollbar and pushed
+  // the box past the left edge of a narrow viewport.
   const floatingBox = css({
     position: 'fixed',
     zIndex: 50,
     bottom: { base: '80px', lg: '16px' },
+    left: { base: '12px', sm: 'auto' },
     right: { base: '12px', sm: '16px' },
-    w: { base: 'calc(100vw - 24px)', sm: 'auto' },
     maxW: '420px',
     boxShadow: 'overlay',
   });
@@ -61,6 +65,7 @@
   const contents = css({ display: 'contents' });
   const textCell = css({ minW: 0 });
   const control = css({ minW: '24px' });
+  const controlGroup = css({ display: 'flex', alignItems: 'center', gap: '2', justifySelf: 'end' });
 
   const visible = $derived(message !== null && !hidden);
   const hasControls = $derived(action !== undefined || onDismiss !== undefined || details !== undefined);
@@ -102,14 +107,18 @@
   {#if visible && details}
     {@render details()}
   {/if}
-  {#if visible && action}
-    <button class={cx(ghostButton, control)} disabled={action.disabled} onclick={action.onAction} type="button">
-      {action.label}
-    </button>
-  {/if}
-  {#if visible && onDismiss}
-    <button aria-label="Dismiss notification" class={cx(ghostButton, control)} onclick={onDismiss} type="button">
-      <span aria-hidden="true">×</span>
-    </button>
+  {#if visible && (action || onDismiss)}
+    <div class={controlGroup}>
+      {#if action}
+        <button class={cx(ghostButton, control)} disabled={action.disabled} onclick={action.onAction} type="button">
+          {action.label}
+        </button>
+      {/if}
+      {#if onDismiss}
+        <button aria-label="Dismiss notification" class={cx(ghostButton, control)} onclick={onDismiss} type="button">
+          <span aria-hidden="true">×</span>
+        </button>
+      {/if}
+    </div>
   {/if}
 </div>
