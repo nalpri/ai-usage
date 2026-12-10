@@ -51,6 +51,21 @@
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
   });
+  /**
+   * The row's title cell. Only the name and its context line sit in the two-line clamp of `topTitle`; the campaign
+   * line stays outside it, so its count and its sessions without token counters (ADR 0118) are never cut off.
+   */
+  const topTitleCell = css({ display: 'grid', minW: 0 });
+  /** The Top session card's line for sessions without token counters: `recordSub`'s look without its two-line clamp. */
+  const recordMention = css({ color: 'muted', fontSize: '12px', overflowWrap: 'anywhere' });
+  const campaignContext = css({
+    display: 'block',
+    color: 'muted',
+    fontSize: '12px',
+    fontWeight: 500,
+    lineHeight: 1.5,
+    overflowWrap: 'anywhere',
+  });
 
   const unchangedItem = (item: FocusedOverviewSessionItem): FocusedOverviewSessionItem => item;
   let {
@@ -133,7 +148,7 @@
         <span class={recordValue}>{apiValuePresentation(presentedRecords.topCost).label}</span>
         <span class={recordSub}>{presentedRecords.topCost.label}</span>
         {#if missingCounters(presentedRecords.topCost)}
-          <span class={recordSub}>{missingCounters(presentedRecords.topCost)}</span>
+          <span class={recordMention} data-record-mention>{missingCounters(presentedRecords.topCost)}</span>
         {/if}
       </button>
     {/if}
@@ -193,14 +208,13 @@
         <button class={topRow} onclick={() => onSelectSession(item)} type="button">
           <span class={srOnly}>Open details for {item.label}. {valueExplanation(item)}</span>
           <span class={topRank}>{index + 1}</span>
-          <span class={topTitle}>
-            {item.label}
-            <span class={sessionContext}>{item.row.projectLabel} · {fmtDateOnly(item.row.date)}</span>
+          <span class={topTitleCell}>
+            <span class={topTitle}>
+              {item.label}
+              <span class={sessionContext}>{item.row.projectLabel} · {fmtDateOnly(item.row.date)}</span>
+            </span>
             {#if item.kind === 'campaign'}
-              <span
-                class={css({ display: 'block', color: 'muted', fontSize: '12px', fontWeight: 500, lineHeight: 1.5 })}
-                >{campaignLine(item)}</span
-              >
+              <span class={campaignContext} data-campaign-line>{campaignLine(item)}</span>
             {/if}
           </span>
           <HarnessBadge name={item.harness} />
