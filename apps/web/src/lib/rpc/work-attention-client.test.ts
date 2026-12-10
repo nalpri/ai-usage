@@ -247,6 +247,13 @@ describe('Work attention client outcomes (characterization)', () => {
   type Json = Record<string, unknown>;
   type Expected = 'malformed' | 'same' | { readonly dataset: unknown };
   const refusedByContract = (_handNarrowing: { readonly dataset: unknown }): Expected => 'malformed';
+  /**
+   * An answer the browser refused after the contract decode and now shows (plan 148): the server's read
+   * path can produce it (a served row id or label the store does not check, a declared question quoted in
+   * a longer sentence, a resolved proposal whose registry key is blank), so the rule did not join the
+   * contract and the browser no longer holds it alone.
+   */
+  const shownSinceTheServerMaySendIt = (_before: 'malformed'): Expected => 'same';
   const answer = (): Json => JSON.parse(JSON.stringify(dataset)) as Json;
   const rootsOf = (value: Json): Json[] => value.roots as Json[];
   const changed = (change: (value: Json) => void): Json => {
@@ -437,7 +444,7 @@ describe('Work attention client outcomes (characterization)', () => {
       changed((v) => Object.assign(v, { generatedAt: Date.parse('2026-10-24T10:00:00.000Z') })),
       refusedByContract({ dataset: { ...dataset, generatedAt: '2026-10-24T10:00:00.000Z' } }),
     ],
-    // Values the contract accepts and the browser has always refused.
+    // Values the browser has always refused: the contract now refuses them too, the server never sends them.
     ['fewer total roots than served roots', changed((v) => Object.assign(v, { totalRoots: 1 })), 'malformed'],
     ['a blank declared pull request host', changed((v) => Object.assign(fact(v, 2, 1), { host: ' ' })), 'malformed'],
     ['an empty pull request repository', changed((v) => Object.assign(fact(v, 2, 2), { repository: '' })), 'malformed'],
@@ -463,7 +470,7 @@ describe('Work attention client outcomes (characterization)', () => {
       changed((v) =>
         Object.assign(root(v, 0).project as Json, { label: 'p'.repeat(WORK_ATTENTION_BOUNDS.maxShortText + 1) }),
       ),
-      'malformed',
+      shownSinceTheServerMaySendIt('malformed'),
     ],
     [
       `an interpretation of ${WORK_ATTENTION_BOUNDS.maxDetailText + 1} characters`,
@@ -472,7 +479,7 @@ describe('Work attention client outcomes (characterization)', () => {
           text: 't'.repeat(WORK_ATTENTION_BOUNDS.maxDetailText + 1),
         }),
       ),
-      'malformed',
+      shownSinceTheServerMaySendIt('malformed'),
     ],
     [
       'an answered Codex question without an id',
@@ -530,7 +537,11 @@ describe('Work attention client outcomes (characterization)', () => {
     ],
     ['a blank written branch', changed((v) => Object.assign(fact(v, 0, 2), { branch: ' ' })), 'malformed'],
     ['an empty proposal title', changed((v) => Object.assign(fact(v, 9, 1), { title: '' })), 'malformed'],
-    ['a blank proposal suggestion', changed((v) => Object.assign(fact(v, 9, 1), { suggestionId: ' ' })), 'malformed'],
+    [
+      'a blank proposal suggestion',
+      changed((v) => Object.assign(fact(v, 9, 1), { suggestionId: ' ' })),
+      shownSinceTheServerMaySendIt('malformed'),
+    ],
     ['a blank side note session', changed((v) => Object.assign(fact(v, 24, 1), { sessionId: ' ' })), 'malformed'],
     [
       'a blank declared pull request repository',
@@ -548,14 +559,14 @@ describe('Work attention client outcomes (characterization)', () => {
     [
       'a blank session row',
       changed((v) => Object.assign(root(v, 0), { session: { campaignKey: null, rowId: ' ' } })),
-      'malformed',
+      shownSinceTheServerMaySendIt('malformed'),
     ],
     [
       `a served label of ${WORK_ATTENTION_BOUNDS.maxShortText + 1} characters`,
       changed((v) =>
         Object.assign(root(v, 0).project as Json, { servedLabel: 's'.repeat(WORK_ATTENTION_BOUNDS.maxShortText + 1) }),
       ),
-      'malformed',
+      shownSinceTheServerMaySendIt('malformed'),
     ],
     [
       `a project label of ${WORK_ATTENTION_BOUNDS.maxShortText} characters`,

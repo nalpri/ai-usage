@@ -64,20 +64,35 @@ const pathTextSchema = boundedText(0, maxPath);
 const countSchema = NonNegativeSafeInteger;
 const jiraKeySchema = boundedText(0, maxShortText).check(Schema.isPattern(JIRA_ISSUE_KEY_PATTERN));
 const positiveIntegerSchema = Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1));
+/**
+ * A text that names something, so is never blank. Each field it guards is non-blank by construction or by
+ * the stored guard its value is read through, so the server never answers a blank one; the browser
+ * refused one before these rules joined the contract (plan 148).
+ */
+const nonBlank = Schema.makeFilter((value: string) => value.trim().length > 0, {
+  message: 'Expected a non-blank text.',
+});
+const nameSchema = identifierSchema.check(nonBlank);
+const shortNameSchema = shortTextSchema.check(nonBlank);
 
 const provenanceSchema = Schema.Struct({
   coverage: Schema.Literals(['complete', 'partial']),
-  machineId: identifierSchema,
+  machineId: nameSchema,
   observedAt: instantSchema,
   source: Schema.Literals(WORK_FACT_SOURCES),
 });
 
-const factBase = { id: identifierSchema, provenance: provenanceSchema } as const;
+const factBase = { id: nameSchema, provenance: provenanceSchema } as const;
 
 const codexTextSchema = boundedText(1, CODEX_WORK_BOUNDS.maxText);
 const codexIdSchema = boundedText(1, CODEX_WORK_BOUNDS.maxId);
+const codexNameSchema = codexIdSchema.check(nonBlank);
+/**
+ * The order of a Codex request's moments, as its stored guard holds it: nothing before it was asked, never
+ * both acknowledged and rejected, an answer only to a question with an id.
+ */
 const codexRequestSchema = Schema.Struct({
-  callId: codexIdSchema,
+  callId: codexNameSchema,
   tool: Schema.Literals(['request_user_input', 'request_user_input_async']),
   askedAt: instantSchema,
   acknowledgedAt: Schema.NullOr(instantSchema),
@@ -85,24 +100,34 @@ const codexRequestSchema = Schema.Struct({
   questions: Schema.Array(
     Schema.Struct({
       id: Schema.NullOr(codexIdSchema),
-      text: codexTextSchema,
+      text: codexTextSchema.check(nonBlank),
       textTruncated: Schema.Boolean,
       answeredAt: Schema.NullOr(instantSchema),
     }),
   ).check(Schema.isMinLength(1), Schema.isMaxLength(CODEX_WORK_BOUNDS.maxQuestions)),
-});
+}).check(
+  Schema.makeFilter(
+    (request) =>
+      (request.acknowledgedAt === null || request.acknowledgedAt >= request.askedAt) &&
+      (request.rejectedAt === null || (request.rejectedAt >= request.askedAt && request.acknowledgedAt === null)) &&
+      request.questions.every(
+        (question) => question.answeredAt === null || (question.id !== null && question.answeredAt >= request.askedAt),
+      ),
+    { message: 'A Codex request keeps the order of its moments.' },
+  ),
+);
 
 export const workFactSchema = taggedUnion('kind', [
   Schema.Struct({
     ...factBase,
     kind: Schema.Literal('codex-user-request'),
-    sourceSessionId: codexIdSchema,
+    sourceSessionId: codexNameSchema,
     request: codexRequestSchema,
   }),
   Schema.Struct({
     ...factBase,
     kind: Schema.Literal('codex-session-context'),
-    sourceSessionId: codexIdSchema,
+    sourceSessionId: codexNameSchema,
     originator: Schema.NullOr(codexIdSchema),
     executionSource: Schema.NullOr(codexIdSchema),
     threadSource: Schema.NullOr(codexIdSchema),
@@ -111,7 +136,7 @@ export const workFactSchema = taggedUnion('kind', [
   Schema.Struct({
     ...factBase,
     declaredAt: instantSchema,
-    desktopSessionId: identifierSchema,
+    desktopSessionId: nameSchema,
     detail: detailTextSchema,
     kind: Schema.Literal('declared-turn'),
     needsAction: Schema.NullOr(detailTextSchema),
@@ -121,12 +146,12 @@ export const workFactSchema = taggedUnion('kind', [
     ...factBase,
     branch: Schema.NullOr(shortTextSchema),
     declaredBy: Schema.Literals(['root', 'child']),
-    host: shortTextSchema,
+    host: shortNameSchema,
     kind: Schema.Literal('declared-pull-request'),
     lastActivityAt: instantSchema,
     number: positiveIntegerSchema,
-    repository: shortTextSchema,
-    state: shortTextSchema,
+    repository: shortNameSchema,
+    state: shortNameSchema,
     url: Schema.NullOr(pathTextSchema),
   }),
   Schema.Struct({
@@ -134,12 +159,12 @@ export const workFactSchema = taggedUnion('kind', [
     accountLabel: Schema.NullOr(shortTextSchema),
     checksRollup: Schema.NullOr(Schema.Literals(PULL_REQUEST_CHECK_ROLLUPS)),
     draft: Schema.NullOr(Schema.Boolean),
-    host: shortTextSchema,
+    host: shortNameSchema,
     kind: Schema.Literal('pull-request'),
     mergedAt: Schema.NullOr(instantSchema),
     number: positiveIntegerSchema,
     outcome: Schema.Literals(PULL_REQUEST_OBSERVATION_OUTCOMES),
-    repository: shortTextSchema,
+    repository: shortNameSchema,
     reviewDecision: Schema.NullOr(shortTextSchema),
     state: Schema.NullOr(Schema.Literals(PULL_REQUEST_STATES)),
     updatedAt: Schema.NullOr(instantSchema),
@@ -150,7 +175,7 @@ export const workFactSchema = taggedUnion('kind', [
     ahead: Schema.NullOr(countSchema),
     behind: Schema.NullOr(countSchema),
     branch: Schema.NullOr(shortTextSchema),
-    checkoutPath: pathTextSchema,
+    checkoutPath: pathTextSchema.check(nonBlank),
     dirty: Schema.NullOr(Schema.Boolean),
     kind: Schema.Literal('checkout-status'),
     lastCommitAt: Schema.NullOr(instantSchema),
@@ -177,16 +202,18 @@ export const workFactSchema = taggedUnion('kind', [
     createdAt: Schema.NullOr(instantSchema),
     kind: Schema.Literal('proposal'),
     resolution: Schema.Literals(['open', ...CLAUDE_DESKTOP_SUGGESTION_RESOLUTIONS]),
+    // A resolved proposal's id, and so its title, may be blank: the registry key's guard admits any
+    // non-empty id. Never empty, though.
     suggestionId: identifierSchema,
-    title: shortTextSchema,
+    title: boundedText(1, maxShortText),
     tldr: Schema.NullOr(detailTextSchema),
   }),
   Schema.Struct({ ...factBase, at: instantSchema, kind: Schema.Literal('wrap-up'), text: reportTextSchema }),
   Schema.Struct({ ...factBase, at: instantSchema, kind: Schema.Literal('turn-report'), text: reportTextSchema }),
-  Schema.Struct({ ...factBase, branch: shortTextSchema, kind: Schema.Literal('written-branch') }),
+  Schema.Struct({ ...factBase, branch: shortNameSchema, kind: Schema.Literal('written-branch') }),
   Schema.Struct({
     ...factBase,
-    desktopSessionId: identifierSchema,
+    desktopSessionId: nameSchema,
     kind: Schema.Literal('spawned-from'),
     taskId: Schema.NullOr(identifierSchema),
     title: Schema.NullOr(shortTextSchema),
@@ -196,13 +223,13 @@ export const workFactSchema = taggedUnion('kind', [
     at: instantSchema,
     kind: Schema.Literal('side-session-note'),
     report: reportTextSchema,
-    sessionId: identifierSchema,
+    sessionId: nameSchema,
     title: shortTextSchema,
   }),
 ]);
 
 export const workInterpretationSchema = Schema.Struct({
-  evidence: boundedArray(identifierSchema, maxFacts),
+  evidence: boundedArray(nameSchema, maxFacts),
   kind: Schema.Literals(WORK_INTERPRETATION_KINDS),
   text: boundedText(1, MAX_INTERPRETATION_TEXT),
   uncertainty: boundedText(1, maxDetailText),
@@ -235,7 +262,7 @@ export const workRootSchema = Schema.Struct({
   desktopSessionId: Schema.NullOr(identifierSchema),
   facts: boundedArray(workFactSchema, maxFacts),
   interpretations: boundedArray(workInterpretationSchema, maxInterpretations),
-  key: Schema.Struct({ harness: shortTextSchema, machineId: identifierSchema, sourceSessionId: identifierSchema }),
+  key: Schema.Struct({ harness: shortNameSchema, machineId: nameSchema, sourceSessionId: nameSchema }),
   project: Schema.Struct({
     branch: Schema.NullOr(shortTextSchema),
     checkoutPath: Schema.NullOr(pathTextSchema),
@@ -291,7 +318,11 @@ export const workAttentionDatasetSchema = Schema.Struct({
   roots: boundedArray(workRootSchema, maxRoots),
   totalRoots: countSchema,
   truncated: Schema.Boolean,
-});
+}).check(
+  Schema.makeFilter((dataset) => dataset.totalRoots >= dataset.roots.length, {
+    message: 'The served roots never outnumber the total.',
+  }),
+);
 
 export const workAttentionErrorTags = ['ForbiddenDemo', 'IncompatibleStore', 'Unavailable'] as const;
 export type WorkAttentionErrorTag = (typeof workAttentionErrorTags)[number];
