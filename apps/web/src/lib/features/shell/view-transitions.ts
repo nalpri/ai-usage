@@ -1,41 +1,95 @@
-import { isReportPathname } from '../sessions/detail/session-route';
-import { activeReportTab, shellManagementDestinations } from './navigation';
+import {
+  isManagementPath,
+  type NavigationEnd,
+  type ShellPage,
+  shellManagementDestinations,
+  shellPageFor,
+} from './navigation';
 
-const managementSection = (url: URL): string | undefined =>
-  shellManagementDestinations.find(({ href }) => url.pathname === href || url.pathname.startsWith(`${href}/`))?.href;
+/**
+ * Where each end of a navigation is: the page the router matched (`navigation.from` is the page on
+ * screen). An end the router did not match (a not-found address) has only its address, read as a
+ * non-report address: by its path, as a destination prefix or as a page of its own.
+ */
+type NavigationPlace = { readonly kind: 'address'; readonly pathname: string } | ShellPage;
 
-export const shouldTransitionNavigation = (from: URL | null, to: URL | null, reducedMotion: boolean): boolean => {
+const placeOf = (end: NavigationEnd): NavigationPlace =>
+  end.route.id === null ? { kind: 'address', pathname: end.url.pathname } : shellPageFor(end);
+
+const pathSection = (pathname: string): string | undefined =>
+  shellManagementDestinations.find(({ href }) => pathname === href || pathname.startsWith(`${href}/`))?.href;
+
+/** The management destination whose layout owns the place, if any. */
+const managementSection = (place: NavigationPlace): string | undefined => {
+  switch (place.kind) {
+    case 'address':
+      return pathSection(place.pathname);
+    case 'destination':
+      return isManagementPath(place.href) ? place.href : undefined;
+    default:
+      return undefined;
+  }
+};
+
+/** Two places are one page when the router matched the same route with the same parameters. */
+const placeIdentity = (end: NavigationEnd): string =>
+  end.route.id === null ? `address ${end.url.pathname}` : `route ${end.route.id} ${JSON.stringify(end.params ?? {})}`;
+
+export const shouldTransitionNavigation = (
+  from: NavigationEnd | null,
+  to: NavigationEnd | null,
+  reducedMotion: boolean,
+): boolean => {
   if (reducedMotion || from === null || to === null) {
     return false;
   }
-  if (isReportPathname(from.pathname) && isReportPathname(to.pathname)) {
-    return activeReportTab(from) !== activeReportTab(to);
+  const fromPlace = placeOf(from);
+  const toPlace = placeOf(to);
+  if (fromPlace.kind === 'report' && toPlace.kind === 'report') {
+    return fromPlace.tab !== toPlace.tab;
   }
   // The Skills layout owns the worktable/header; all its child routes select panels over it.
-  const section = managementSection(from);
-  if (section !== undefined && section === managementSection(to)) {
+  const section = managementSection(fromPlace);
+  if (section !== undefined && section === managementSection(toPlace)) {
     return false;
   }
-  return from.pathname !== to.pathname;
+  return placeIdentity(from) !== placeIdentity(to);
 };
 
-const destinationIndex = (url: URL): number => {
-  if (url.pathname === '/work' || url.pathname.startsWith('/work/')) {
+const LAST_INDEX = 5 + shellManagementDestinations.length;
+
+const pathIndex = (pathname: string): number => {
+  if (pathname === '/work' || pathname.startsWith('/work/')) {
     return 0;
   }
-  if (isReportPathname(url.pathname)) {
-    return { overview: 1, sessions: 2, breakdown: 3 }[activeReportTab(url)];
-  }
-  if (url.pathname === '/campaigns') {
+  if (pathname === '/campaigns') {
     return 4;
   }
   const managementIndex = shellManagementDestinations.findIndex(
-    ({ href }) => url.pathname === href || url.pathname.startsWith(`${href}/`),
+    ({ href }) => pathname === href || pathname.startsWith(`${href}/`),
   );
-  return managementIndex === -1 ? 5 + shellManagementDestinations.length : 5 + managementIndex;
+  return managementIndex === -1 ? LAST_INDEX : 5 + managementIndex;
 };
 
-export const transitionDirection = (from: URL, to: URL, historyDelta?: number): 'forwards' | 'backwards' =>
+const destinationIndex = (end: NavigationEnd): number => {
+  const place = placeOf(end);
+  switch (place.kind) {
+    case 'report':
+      return { overview: 1, sessions: 2, breakdown: 3 }[place.tab];
+    case 'address':
+      return pathIndex(place.pathname);
+    case 'destination':
+      return pathIndex(place.href);
+    default:
+      return LAST_INDEX;
+  }
+};
+
+export const transitionDirection = (
+  from: NavigationEnd,
+  to: NavigationEnd,
+  historyDelta?: number,
+): 'forwards' | 'backwards' =>
   (historyDelta === undefined ? destinationIndex(to) - destinationIndex(from) : historyDelta) < 0
     ? 'backwards'
     : 'forwards';
@@ -113,16 +167,16 @@ const holdDestinationPreloads = (destination: URL, settled: Promise<unknown>): v
 /** Navigation remains authoritative: animation failure must never strand an update. */
 export const transitionNavigation = (navigation: {
   complete: Promise<void>;
-  from: { url: URL } | null;
-  to: { url: URL } | null;
+  from: NavigationEnd | null;
+  to: NavigationEnd | null;
   type: string;
   delta?: number;
 }): Promise<void> | undefined => {
   if (
     typeof document.startViewTransition !== 'function' ||
     !shouldTransitionNavigation(
-      navigation.from?.url ?? null,
-      navigation.to?.url ?? null,
+      navigation.from,
+      navigation.to,
       matchMedia('(prefers-reduced-motion: reduce)').matches,
     ) ||
     !navigation.from ||
@@ -131,8 +185,8 @@ export const transitionNavigation = (navigation: {
     return;
   }
   const direction = transitionDirection(
-    navigation.from.url,
-    navigation.to.url,
+    navigation.from,
+    navigation.to,
     navigation.type === 'popstate' ? navigation.delta : undefined,
   );
   holdDestinationPreloads(navigation.to.url, navigation.complete);

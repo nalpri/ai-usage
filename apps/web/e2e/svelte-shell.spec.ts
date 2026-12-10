@@ -723,3 +723,185 @@ test('redirects Svelte demo routes before protected acquisition', async ({ conte
     expect((await protectedResponse.body()).byteLength).toBe(0);
   }
 });
+
+// The router decodes an address before it matches it, so `/skills/%67lobal/…` renders the Skills page
+// and `/%73essions/<id>` the session panel. The tab title, the breadcrumb, the rail and the panel read
+// that one match, never the address text: an address written with encoded letters is named, marked and
+// opened as the page on screen, and a not-found page below a destination marks none.
+test.describe('the shell follows the page the router matched', () => {
+  const breadcrumbOf = (page: Page): Locator => page.locator('[data-workspace-topbar] [data-shell-breadcrumb]');
+  const currentRailItems = (page: Page): Locator =>
+    page.locator('[data-app-navigation="desktop"][data-hydrated="true"] a[aria-current="page"]');
+
+  test('names Skills and marks it on a Skills address written with an encoded letter', async ({ page }) => {
+    await page.goto('/skills/%67lobal/alpha-skill');
+    await waitForHydratedSkills(page);
+
+    await expect(page).toHaveTitle('Skills · ai-usage');
+    await expect(breadcrumbOf(page)).toHaveText('ai-usage / Skills');
+    await expect(currentRailItems(page)).toHaveText(['Skills']);
+  });
+
+  // The encoded letter sits in the destination's own segment, so the typed text names no destination:
+  // only the routed reading can mark the dock item.
+  test('marks the dock item of a destination whose own segment is written with an encoded letter', async ({ page }) => {
+    for (const [address, title, destination] of [
+      ['/%6Fbservatory', 'Observatory · ai-usage', 'Observatory'],
+      ['/w%6Frk/sessions', 'Session intake · ai-usage', 'Work'],
+    ] as const) {
+      await page.goto(address);
+      await waitForHydratedNavigation(page);
+
+      await expect(page).toHaveTitle(title);
+      await expect(currentRailItems(page)).toHaveText([destination]);
+    }
+  });
+
+  test('marks Manage in the mobile bar, and Observatory inside it, on an encoded Observatory address', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ height: 812, width: 375 });
+    await page.goto('/%6Fbservatory');
+    const mobileBar = page.locator('[data-app-navigation="mobile"][data-hydrated="true"]');
+    await expect(mobileBar).toBeVisible();
+
+    const manage = mobileBar.getByRole('button', { exact: true, name: 'Manage' });
+    await expect(mobileBar.locator('[aria-current="page"]')).toHaveCount(1);
+    await expect(manage).toHaveAttribute('aria-current', 'page');
+
+    await manage.click();
+    await expect(page.locator('#app-manage-navigation a[aria-current="page"]')).toHaveText(['Observatory']);
+  });
+
+  const sessionDialogOf = (page: Page): Locator => page.getByRole('dialog', { name: 'Session details' });
+  // The fixture's sessions sit in one campaign: a campaign row opens the campaign panel, a session
+  // row below it opens that session. Returns that session's address with its first letter encoded.
+  const openFixtureSession = async (page: Page): Promise<{ encoded: string; sessionTitle: string | null }> => {
+    await page.goto('/?tab=sessions');
+    await waitForHydratedReport(page);
+    await page.getByRole('button', { name: 'Expand campaign Build report UI' }).click();
+    await page.locator('tbody tr[data-depth="1"]').first().locator('td').first().click();
+    const dialog = sessionDialogOf(page);
+    await expect(dialog).toBeVisible();
+    const canonical = new URL(page.url());
+    expect(canonical.pathname.startsWith('/sessions/'), canonical.pathname).toBe(true);
+    const details = dialog.getByRole('region', { name: 'Session details region' });
+    const sessionTitle = await details.locator('[title]').first().getAttribute('title');
+    expect(sessionTitle).toBeTruthy();
+    return {
+      encoded: `/%73essions/${canonical.pathname.slice('/sessions/'.length)}${canonical.search}`,
+      sessionTitle,
+    };
+  };
+
+  test('names the session and opens its panel on a session address written with an encoded letter', async ({
+    page,
+  }) => {
+    const { encoded, sessionTitle } = await openFixtureSession(page);
+    const dialog = sessionDialogOf(page);
+    const details = dialog.getByRole('region', { name: 'Session details region' });
+
+    await page.goto(encoded);
+    await waitForHydratedReport(page);
+
+    await expect(page).toHaveTitle('Session · ai-usage');
+    await expect(breadcrumbOf(page)).toHaveText('ai-usage / Sessions / Session');
+    await expect(dialog).toBeVisible();
+    await expect(details.getByTitle(sessionTitle ?? '', { exact: true }).first()).toBeVisible();
+    await expect(currentRailItems(page)).toHaveText(['Sessions']);
+  });
+
+  test('closing the panel of a session address written with an encoded letter replaces its entry', async ({ page }) => {
+    const { encoded } = await openFixtureSession(page);
+    await page.goto('/observatory');
+    await expect(page).toHaveTitle('Observatory · ai-usage');
+    await page.goto(encoded);
+    await waitForHydratedReport(page);
+    const dialog = sessionDialogOf(page);
+    await expect(dialog).toBeVisible();
+
+    await dialog.getByRole('button', { name: 'Close session details', exact: true }).click();
+    await expect(dialog).toBeHidden();
+    await expect.poll(() => new URL(page.url()).pathname).toBe('/');
+
+    // A direct detail has no list entry to return to: closing replaced it, so Back leaves the report
+    // instead of reopening the panel, as it does on the canonical address.
+    await page.goBack();
+    await expect.poll(() => new URL(page.url()).pathname).toBe('/observatory');
+    await expect(dialog).toHaveCount(0);
+  });
+
+  // The shell's heading is built on the canonical address of the panel the router opened, so the
+  // report's filter links start from `/sessions/<id>`, not from the typed text.
+  test('a filter change on a session address written with an encoded letter lands on its canonical address', async ({
+    page,
+  }) => {
+    const { encoded } = await openFixtureSession(page);
+    const canonicalPathname = new URL(encoded, 'http://localhost').pathname.replace('/%73essions/', '/sessions/');
+    await page.goto(encoded);
+    await waitForHydratedReport(page);
+    const dialog = sessionDialogOf(page);
+    await expect(dialog).toBeVisible();
+
+    await page.getByRole('region', { name: 'Report period' }).getByRole('button', { exact: true, name: '7d' }).click();
+
+    await expect.poll(() => new URL(page.url()).searchParams.get('range')).toBe('7d');
+    expect(new URL(page.url()).pathname).toBe(canonicalPathname);
+    await expect(dialog).toBeVisible();
+  });
+
+  test('closing the panel of a session address written with an encoded letter stays on the mounted report', async ({
+    page,
+  }) => {
+    const { encoded } = await openFixtureSession(page);
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    // Counts the view transitions the document starts; a report move starts none.
+    await page.addInitScript(() => {
+      const original = document.startViewTransition.bind(document);
+      document.startViewTransition = (update) => {
+        const root = document.documentElement;
+        root.dataset.transitionCount = String(Number(root.dataset.transitionCount ?? 0) + 1);
+        return original(update);
+      };
+    });
+    await page.goto(encoded);
+    await waitForHydratedReport(page);
+    const dialog = sessionDialogOf(page);
+    await expect(dialog).toBeVisible();
+
+    await dialog.getByRole('button', { name: 'Close session details', exact: true }).click();
+    await expect(dialog).toBeHidden();
+    await expect.poll(() => new URL(page.url()).pathname).toBe('/');
+
+    // As from the canonical address: closing the panel is a move inside the report, not a change
+    // of destination, so no cross-destination transition plays over the mounted report.
+    await expect(page.locator('html')).not.toHaveAttribute('data-transition-count');
+
+    // Positive control: leaving the report for a management destination through the desktop rail
+    // must transition, so the counter above is live and its silence on Close is not vacuous.
+    await page
+      .locator('[data-app-navigation="desktop"][data-hydrated="true"]')
+      .getByRole('link', { name: 'Sources', exact: true })
+      .click();
+    await expect(page.getByRole('heading', { level: 1, name: 'Sources' })).toBeVisible();
+    await expect(page.locator('html')).toHaveAttribute('data-transition-count', '1');
+  });
+
+  // The browser failure gate refuses an unannounced document 404 and only the server marks its own
+  // not-found fixture, so this row reads the server-rendered shell: the rail and the title the
+  // document carries before hydration, from the same routed reading.
+  test('marks no destination on a not-found address below Skills', async ({ request }) => {
+    const response = await request.get('/skills/a/b/c/d');
+    expect(response.status()).toBe(404);
+    const html = await response.text();
+    const head = html.slice(html.indexOf('<head'), html.indexOf('</head>'));
+
+    expect(head).toContain('<title>Not found · ai-usage</title>');
+    expect(html).toContain('data-app-navigation="desktop"');
+    expect(html).not.toContain('aria-current="page"');
+    // The mobile bar is in the same document (CSS alone hides it above `md`): its Manage button,
+    // which stands for the management destinations, is not marked either.
+    const mobileBar = html.slice(html.indexOf('data-app-navigation="mobile"'));
+    expect(mobileBar.slice(0, mobileBar.indexOf('</nav>'))).toContain('Manage');
+  });
+});

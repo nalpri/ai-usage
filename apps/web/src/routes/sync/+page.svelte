@@ -10,5 +10,5 @@
   const connection = $derived(sourceControl.state().connection);
 </script>
 
-<svelte:head><title>{shellLocationFor(page.url).documentTitle}</title></svelte:head>
+<svelte:head><title>{shellLocationFor(page).documentTitle}</title></svelte:head>
 <SyncRoot {connection} {data} />

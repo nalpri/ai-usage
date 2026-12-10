@@ -7,7 +7,7 @@
   import type { RuntimeMode } from '../../foundation/runtime-mode';
   import AppNavigation from './app-navigation.svelte';
   import { createDirtyGuardRegistry, provideDirtyGuardRegistry } from './dirty-navigation-context';
-  import { PRODUCT_NAME, shellLocationFor } from './navigation';
+  import { PRODUCT_NAME, routedPageUrl, shellLocationFor } from './navigation';
   import { createShellNavigationOwner, provideShellNavigationOwner } from './navigation-owner-context';
   import { createPageStateWriter, providePageStateWriter } from './page-state-writer';
   import ProductMark from './product-mark.svelte';
@@ -30,8 +30,9 @@
     runtimeMode: RuntimeMode;
     sourceControlSummary?: Snippet;
   } = $props();
-  // SvelteKit 3 types `page.url` as read-only; the shared URL helpers take a URL.
-  const pageUrl = $derived(new URL(page.url.href));
+  // The page on screen, with the canonical path of the panel the router opened: the heading and
+  // every report address are built on it.
+  const pageUrl = $derived(routedPageUrl(page));
   let visibleReportPending = $state.raw<(() => boolean) | undefined>();
   provideReportPendingIndicator({
     observe: (read) => {
@@ -85,7 +86,7 @@
     }),
   );
 
-  const breadcrumb = $derived(shellLocationFor(page.url).breadcrumb);
+  const breadcrumb = $derived(shellLocationFor(page).breadcrumb);
   // An address no destination owns is named by the product alone; it is not repeated after itself.
   const breadcrumbParents = $derived(breadcrumb.slice(0, -1));
   const breadcrumbCurrent = $derived(breadcrumb.at(-1) ?? PRODUCT_NAME);
