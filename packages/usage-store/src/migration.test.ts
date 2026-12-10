@@ -1606,3 +1606,35 @@ describe('a failed writer open carries a typed reason', () => {
     });
   });
 });
+
+describe('a store upgrade SQLite already rolled back', () => {
+  test('fails the writer open with migration-failure naming that failure, and leaves the marker unset', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'usage-store-writer-migration-rolled-back-'));
+    temporaryRoots.push(root);
+    const dbPath = path.join(root, 'usage-store.sqlite');
+    await Effect.runPromise(initializeUsageStore({ dbPath }));
+    const marker = 'migration.rtk-contributions-v1';
+    const store = new Database(dbPath, { create: false, readwrite: true });
+    store.query('UPDATE usage_store_metadata SET value = 0 WHERE key = ?').run(marker);
+    store.exec(`CREATE TRIGGER refuse_marker BEFORE UPDATE ON usage_store_metadata WHEN NEW.key = '${marker}' BEGIN
+        SELECT RAISE(ROLLBACK, 'the store refused the migration marker');
+      END`);
+    store.close(true);
+
+    const failed = await Effect.runPromise(Effect.flip(initializeUsageStore({ dbPath })));
+    expect(failed).toMatchObject({
+      _tag: 'UsageStoreError',
+      operation: 'openUsageStoreWriter',
+      reason: 'migration-failure',
+    });
+    expect(failed.message).toContain('the store refused the migration marker');
+    expect(failed.message).not.toContain('no transaction is active');
+    const after = new Database(dbPath, { readonly: true });
+    try {
+      expect(readMetadata(after).find(({ key }) => key === marker)?.value).toBe(0);
+      expect(readUserVersion(after)).toBe(USAGE_STORE_SCHEMA_VERSION);
+    } finally {
+      after.close();
+    }
+  });
+});
