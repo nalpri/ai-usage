@@ -94,9 +94,28 @@ const endFollowUp = async (page: Page): Promise<void> => {
 const row = (page: Page, threadId: string) => page.locator(`[data-work-thread="${threadId}"]`);
 /** The task detail's confirmation notice: its text is in a live container, its Undo and dismiss beside it. */
 const workToast = (page: Page, text: string) => page.locator('[data-work-toast]').filter({ hasText: text });
-const HOLDS_TEXT = /\S/u;
-/** Alerts that hold text: the task detail's confirmation notice keeps an empty one mounted. */
-const spokenAlerts = (scope: Page | Locator) => scope.getByRole('alert').filter({ hasText: HOLDS_TEXT });
+/** Every alert but the confirmation notice's own region, which stays mounted, empty, between messages. */
+const alertsOutsideToast = (scope: Page | Locator) => scope.locator('[role="alert"]:not([data-work-toast] *)');
+/**
+ * The box's distance from each side of the area a fixed element can use, and its width. That area is
+ * measured with a fixed probe: the root keeps a stable scrollbar gutter, which
+ * `document.documentElement.clientWidth` still counts.
+ */
+const horizontalInsets = async (page: Page, target: Locator) => {
+  const box = await target.boundingBox();
+  const fixedWidth = await page.evaluate(() => {
+    const probe = document.createElement('div');
+    probe.style.cssText = 'position: fixed; inset: 0 0 auto 0; height: 1px; visibility: hidden';
+    document.body.append(probe);
+    const width = probe.getBoundingClientRect().width;
+    probe.remove();
+    return width;
+  });
+  if (box === null) {
+    throw new Error('The notice has no box.');
+  }
+  return { left: box.x, right: fixedWidth - box.x - box.width, width: box.width };
+};
 const expectTargetSize = async (target: Locator): Promise<void> => {
   const box = await target.boundingBox();
   expect(box?.width ?? 0).toBeGreaterThanOrEqual(24);
@@ -222,16 +241,31 @@ test('on a narrow screen the confirmation keeps Undo and its dismiss on one row,
   const undoBox = await undo.boundingBox();
   const dismissBox = await ended.getByRole('button', { name: 'Dismiss notification', exact: true }).boundingBox();
   expect(Math.abs((undoBox?.y ?? 0) - (dismissBox?.y ?? Number.POSITIVE_INFINITY))).toBeLessThanOrEqual(1);
-  const noticeBox = await ended.boundingBox();
-  const clientWidth = await page.evaluate(() => document.documentElement.clientWidth);
-  expect(noticeBox?.x ?? -1).toBeGreaterThanOrEqual(0);
-  expect((noticeBox?.x ?? 0) + (noticeBox?.width ?? Number.POSITIVE_INFINITY)).toBeLessThanOrEqual(clientWidth);
+  // Inside the viewport and spanning it, 12 px from each side.
+  const insets = await horizontalInsets(page, ended);
+  expect(Math.abs(insets.left - 12)).toBeLessThanOrEqual(1);
+  expect(Math.abs(insets.right - 12)).toBeLessThanOrEqual(1);
   await undo.click();
   // The restored confirmation has no Undo: its dismiss is the reference size.
   const restored = workToast(page, 'Follow-up restored');
   await expect(restored.getByRole('button', { name: 'Undo', exact: true })).toHaveCount(0);
   const aloneBox = await restored.getByRole('button', { name: 'Dismiss notification', exact: true }).boundingBox();
   expect(dismissBox?.width ?? Number.POSITIVE_INFINITY).toBeLessThanOrEqual((aloneBox?.width ?? 0) + 1);
+});
+
+test('between the phone width and the sm breakpoint the confirmation keeps to the right at its width cap', async ({
+  page,
+  request,
+}) => {
+  await page.setViewportSize({ width: 600, height: 812 });
+  const task = await createTask(request);
+  await open(page, task.threadId);
+  await endFollowUp(page);
+  const ended = workToast(page, 'Follow-up ended');
+  await expect(ended.getByRole('button', { name: 'Undo', exact: true })).toBeVisible();
+  const insets = await horizontalInsets(page, ended);
+  expect(Math.abs(insets.right - 12)).toBeLessThanOrEqual(1);
+  expect(Math.abs(insets.width - 420)).toBeLessThanOrEqual(1);
 });
 
 test('Undo after ending a waiting task restores its exact wait through two recorded transitions', async ({
@@ -406,7 +440,7 @@ test('a failed task read names its cause, and its Retry keeps focus until the ta
   await expect(detailPane.getByRole('alert')).toContainText('Tasks could not be read from the usage store.');
   releaseRetry?.();
   await expect(detailPane.getByRole('heading', { name: 'Understand a declined payment' })).toBeVisible();
-  await expect(spokenAlerts(detailPane)).toHaveCount(0);
+  await expect(alertsOutsideToast(detailPane)).toHaveCount(0);
 });
 
 const detailUnavailable = (message: string) => ({
@@ -852,7 +886,7 @@ test('a second tab receives a revision conflict and reloads without overwriting 
     failure: 'revision-conflict',
     currentRevision: 2,
   });
-  await expect(spokenAlerts(other)).toContainText('This task changed in another tab — reloaded');
+  await expect(alertsOutsideToast(other)).toContainText('This task changed in another tab — reloaded');
   await expect(other.locator('[data-follow-state="done"]')).toBeVisible();
   expect((await detail(request, task.threadId)).row.thread).toMatchObject({ followRevision: 2, followState: 'done' });
   await other.close();
@@ -1511,7 +1545,7 @@ test('a second task action in the same task as the first says the first is still
     page.getByRole('button', { name: 'End follow-up', exact: true }).first(),
     page.getByRole('button', { name: 'End follow-up', exact: true }).last(),
   );
-  await expect(spokenAlerts(page)).toHaveText(DETAIL_BUSY);
+  await expect(alertsOutsideToast(page)).toHaveText(DETAIL_BUSY);
   await expect.poll(() => ending.sent.length).toBe(1);
   await assertAxe(page);
   ending.release();
@@ -1528,7 +1562,7 @@ test('a second task action in the same task as the first says the first is still
     ended.getByRole('button', { name: 'Undo', exact: true }),
     page.getByRole('button', { name: 'Reopen', exact: true }).first(),
   );
-  await expect(spokenAlerts(page)).toHaveText(DETAIL_BUSY);
+  await expect(alertsOutsideToast(page)).toHaveText(DETAIL_BUSY);
   await expect.poll(() => restoring.sent.length).toBe(1);
   restoring.release();
   await expect(page.getByRole('status').filter({ hasText: 'Follow-up restored' })).toBeVisible();
@@ -1554,7 +1588,7 @@ test('a follow-up restore in the same task as a pending task action says the act
     page.getByRole('button', { name: 'Reopen', exact: true }).first(),
     ended.getByRole('button', { name: 'Undo', exact: true }),
   );
-  await expect(spokenAlerts(page)).toHaveText(DETAIL_BUSY);
+  await expect(alertsOutsideToast(page)).toHaveText(DETAIL_BUSY);
   await expect.poll(() => reopening.sent.length).toBe(1);
   await assertAxe(page);
 

@@ -37,8 +37,6 @@ const SOURCE_ID = 'github.pull-requests';
 const COLLECTION_TIMEOUT_MS = 60_000;
 const MAX_SERVED_PAGES = 12;
 const DONE_TAB = /^Done /;
-/** An alert that holds text: the task detail's confirmation notice keeps an empty one mounted. */
-const HOLDS_TEXT = /\S/u;
 const API_PULL_REQUEST_READ = /^repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pulls\/\d+$/;
 // A query (never a mutation) reading review-thread resolution and the bounded status history of one pull request.
 const PULL_REQUEST_DETAIL_READ =
@@ -520,7 +518,7 @@ test('production Work threads survive source refresh, follow-up transitions and 
         currentRevision: before.row.thread.followRevision + 1,
       });
       releaseReads?.();
-      await expect(second.getByRole('alert').filter({ hasText: HOLDS_TEXT })).toContainText(
+      await expect(second.locator('[role="alert"]:not([data-work-toast] *)')).toContainText(
         'This task changed in another tab — reloaded',
       );
       await expect(second.locator('[data-follow-state="done"]')).toBeVisible();
