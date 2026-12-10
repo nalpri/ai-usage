@@ -1,16 +1,19 @@
 import {
+  CampaignLabelOverrideMutationSchema,
+  CampaignLabelOverridesSchema,
   type CampaignLabelOverride as CoreCampaignLabelOverride,
-  parseCampaignLabelOverrideMutation,
-  parseCampaignLabelOverrides,
 } from '@ai-usage/report-core/campaign-label';
 import { parseCanonicalInstant } from '@ai-usage/report-core/canonical-instant';
 import { isRecord } from '@ai-usage/report-core/datasets';
 import {
   type FocusedBreakdownRequest,
+  FocusedBreakdownRequestSchema,
   type FocusedBreakdownResult,
   type FocusedOverviewRequest,
+  FocusedOverviewRequestSchema,
   type FocusedOverviewResult,
   type FocusedRevisionRequest,
+  FocusedRevisionRequestSchema,
   type FocusedSupportResult,
   focusedBreakdownFingerprint,
   focusedOverviewFingerprint,
@@ -39,7 +42,7 @@ import type { ContractRouterClient } from '@orpc/contract';
 import * as Schema from 'effect/Schema';
 import { publicErrorMap } from './errors';
 import { rpcProcedure } from './rpc-procedure';
-import { EmptyInput, handParserContract, isJsonWireValue } from './schema-conventions';
+import { EmptyInput, handParserContract, isJsonWireValue, jsonWire, jsonWithinBytes } from './schema-conventions';
 
 const PROJECT_SOURCE_REFERENCE_PATTERN = /^project-source:[a-f0-9]{64}$/u;
 const REPORT_MANIFEST_FINGERPRINT = 'report-manifest:v1:{}';
@@ -371,9 +374,11 @@ export const parseFocusedBreakdownServerResult = (
   );
 };
 
-const focusedRevisionRequestSchema = parsedSchema('focused revision request', parseFocusedRevisionRequest);
-const focusedOverviewRequestSchema = parsedSchema('focused overview request', parseFocusedOverviewRequest);
-const focusedBreakdownRequestSchema = parsedSchema('focused breakdown request', parseFocusedBreakdownRequest);
+// The report-core schemas decide these inputs and return what their parsers return, through copies
+// (`annotate({})`) because contractSchema writes onto its argument.
+const focusedRevisionRequestSchema = contractSchema(FocusedRevisionRequestSchema.annotate({}));
+const focusedOverviewRequestSchema = contractSchema(FocusedOverviewRequestSchema.annotate({}));
+const focusedBreakdownRequestSchema = contractSchema(FocusedBreakdownRequestSchema.annotate({}));
 const focusedSupportOutputSchema = parsedSchema<FocusedReportServerResult<FocusedSupportResult>>(
   'focused support result',
   (value) => parseFocusedEnvelopeShape(value, MAX_SERVED_BOOTSTRAP_BYTES),
@@ -436,21 +441,16 @@ const parseSaveProjectGroupsInput = (value: unknown): SaveProjectGroupsInput => 
   return { command: value.command, projectGroups, revision: parseReportRevision(value.revision) };
 };
 
-const campaignMutationSchema = parsedSchema('campaign label mutation', parseCampaignLabelOverrideMutation);
+// Copies of the report-core schemas: `contractSchema` writes its Standard Schema interface onto its argument.
+const campaignMutationSchema = contractSchema(CampaignLabelOverrideMutationSchema.annotate({}));
 export interface CampaignLabelOverridesResult {
   readonly campaignLabelOverrides: CoreCampaignLabelOverride[];
 }
 
-const campaignOverridesResultSchema = parsedSchema<CampaignLabelOverridesResult>(
-  'campaign label overrides result',
-  (value) => {
-    assertBoundedJson(value, MAX_SERVED_BOOTSTRAP_BYTES, 'campaign label overrides result');
-    if (!isRecord(value)) {
-      throw new Error('Invalid campaign label overrides result.');
-    }
-    assertExactKeys(value, ['campaignLabelOverrides'], 'campaign label overrides result');
-    return { campaignLabelOverrides: parseCampaignLabelOverrides(value.campaignLabelOverrides) };
-  },
+const campaignOverridesResultSchema = contractSchema(
+  jsonWire(Schema.Struct({ campaignLabelOverrides: CampaignLabelOverridesSchema })).check(
+    jsonWithinBytes(MAX_SERVED_BOOTSTRAP_BYTES, 'Invalid campaign label overrides result.'),
+  ),
 );
 const saveProjectGroupsInputSchema = parsedSchema('project group command', parseSaveProjectGroupsInput);
 const acceptedOutputSchema = contractSchema(Schema.Struct({ accepted: Schema.Literal(true) }));

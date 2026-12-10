@@ -1,4 +1,6 @@
 // biome-ignore-all lint/style/noExcessiveLinesPerFile: legacy, plan 127
+import * as Result from 'effect/Result';
+import * as Schema from 'effect/Schema';
 import { isRecord } from './datasets';
 import type {
   DelegationEvaluation,
@@ -14,7 +16,7 @@ import type {
   DelegationUsage,
   FrozenDelegationScope,
 } from './delegation-contracts';
-import { parseDelegationSelection } from './delegation-request';
+import { acceptedBy, BoundedList, BoundedText, parseDelegationSelection } from './delegation-request';
 import { DELEGATION_RESULT_BOUNDS, parseDelegationReviewResult } from './delegation-result';
 import {
   DELEGATION_ACCEPTANCE_VERDICTS,
@@ -42,7 +44,7 @@ import {
   isLiveDelegationState,
 } from './delegation-vocabulary';
 import { normalizeIsoTimestamp } from './provider-status';
-import { isPrintableSkillObservationText } from './skill-observation';
+import { decodeOwned, storedGuard } from './schema-boundary';
 
 /**
  * The stored delegation job and its evaluations: strict re-validation on the way out of the store
@@ -72,24 +74,6 @@ export const DELEGATION_JOB_BOUNDS = {
 const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 const SHA256_HEX = /^[0-9a-f]{64}$/u;
 
-const isOneOf = <const Values extends readonly string[]>(values: Values, value: unknown): value is Values[number] =>
-  typeof value === 'string' && (values as readonly string[]).includes(value);
-
-const hasOnlyKeys = (record: Record<string, unknown>, keys: ReadonlySet<string>): boolean =>
-  Object.keys(record).every((key) => keys.has(key));
-
-const hasEveryKey = (record: Record<string, unknown>, keys: ReadonlySet<string>): boolean => {
-  for (const key of keys) {
-    if (!(key in record)) {
-      return false;
-    }
-  }
-  return true;
-};
-
-const hasExactKeys = (record: Record<string, unknown>, keys: ReadonlySet<string>): boolean =>
-  hasOnlyKeys(record, keys) && hasEveryKey(record, keys);
-
 const isRenderableMultilineText = (value: string): boolean => {
   for (const character of value) {
     const codePoint = character.codePointAt(0) ?? 0;
@@ -103,129 +87,223 @@ const isRenderableMultilineText = (value: string): boolean => {
   return true;
 };
 
-const isLineText = (value: unknown, maximum: number): value is string =>
-  typeof value === 'string' &&
-  value.trim().length > 0 &&
-  value.length <= maximum &&
-  isPrintableSkillObservationText(value);
-
-const isNonNegativeInteger = (value: unknown): value is number =>
-  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
-const isPositiveInteger = (value: unknown): value is number => isNonNegativeInteger(value) && value > 0;
-
-/** `undefined` marks an invalid value; `null` is a valid absence. */
-const optionalLine = (value: unknown, maximum: number): string | null | undefined => {
-  if (value === null) {
-    return null;
-  }
-  return isLineText(value, maximum) ? value : undefined;
-};
-const optionalMultiline = (value: unknown, maximum: number): string | null | undefined => {
-  if (value === null) {
-    return null;
-  }
-  return typeof value === 'string' && value.length <= maximum && isRenderableMultilineText(value) ? value : undefined;
-};
-const optionalInstant = (value: unknown): string | null | undefined => {
-  if (value === null) {
-    return null;
-  }
-  const instant = typeof value === 'string' ? normalizeIsoTimestamp(value) : null;
-  return instant === null ? undefined : instant;
-};
-const optionalCount = (value: unknown): number | null | undefined => {
-  if (value === null) {
-    return null;
-  }
-  return isNonNegativeInteger(value) ? value : undefined;
-};
-const optionalInteger = (value: unknown): number | null | undefined => {
-  if (value === null) {
-    return null;
-  }
-  return typeof value === 'number' && Number.isSafeInteger(value) ? value : undefined;
-};
-const optionalOneOf = <const Values extends readonly string[]>(
-  values: Values,
-  value: unknown,
-): Values[number] | null | undefined => {
-  if (value === null) {
-    return null;
-  }
-  return isOneOf(values, value) ? value : undefined;
-};
-const optionalParsed = <Value>(value: unknown, parse: (input: unknown) => Value | null): Value | null | undefined => {
-  if (value === null) {
-    return null;
-  }
-  return parse(value) ?? undefined;
-};
-
-const parseLineList = (value: unknown, maxItems: number, maxCharacters: number): readonly string[] | null => {
-  if (!Array.isArray(value) || value.length > maxItems) {
-    return null;
-  }
-  const entries: string[] = [];
-  for (const entry of value) {
-    if (!isLineText(entry, maxCharacters)) {
-      return null;
-    }
-    entries.push(entry);
-  }
-  return entries;
-};
-
 // ---------------------------------------------------------------------------------------------
 // Nested facts
 // ---------------------------------------------------------------------------------------------
 
-const CLIENT_KEYS = ['correlationId', 'name', 'sessionRef'] as const;
+// Stored-fact schemas (plan 148 decision 6): each one is a yes or no through `storedGuard`, accepting exactly
+// what the hand guard it replaced accepted; the parsers build their results from the original values.
 
-const parseStoredScopeRequest = (value: unknown): DelegationScopeRequest | null => {
-  if (!(isRecord(value) && typeof value.kind === 'string')) {
+/** Renderable text, non-blank, at most `maximum` UTF-16 units: the stored line check. */
+const LineText = BoundedText;
+/** Renderable text that may span lines (tab, line feed and carriage return allowed), possibly empty. */
+const MultilineText = (maximum: number) =>
+  Schema.String.check(Schema.isMaxLength(maximum), Schema.makeFilter(isRenderableMultilineText));
+/**
+ * At most `maxEntries` entries, each decoded with `entry` (a hole reads as `undefined`). Not C3's `BoundedList`:
+ * its bound sits on the encoded side, which `storedGuard` does not decode.
+ */
+const StoredList = <Entry extends Schema.Top>(entry: Entry, maxEntries: number) =>
+  Schema.Array(entry).check(Schema.isMaxLength(maxEntries));
+const LineList = (maxEntries: number, maxCharacters: number) => StoredList(LineText(maxCharacters), maxEntries);
+/** A safe integer, zero or more. */
+const Count = Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0));
+/** A safe integer above zero. */
+const PositiveCount = Schema.Number.check(Schema.isInt(), Schema.isGreaterThan(0));
+
+const FrozenDelegationScopeSchema = Schema.Struct({
+  base: Schema.Literals(['empty-tree', 'first-parent', 'range-base']),
+  baseRef: Schema.NullOr(LineText(DELEGATION_BOUNDS.maxRevisionCharacters)),
+  baseSha: Schema.String.check(Schema.isPattern(OBJECT_ID)),
+  commitCount: PositiveCount,
+  headRef: LineText(DELEGATION_BOUNDS.maxRevisionCharacters),
+  headSha: Schema.String.check(Schema.isPattern(OBJECT_ID)),
+  kind: Schema.Literals(DELEGATION_SCOPE_KINDS),
+}).check(
+  Schema.makeFilter(
+    (scope) =>
+      (scope.kind === 'commit' ? scope.base !== 'range-base' : scope.base === 'range-base') &&
+      scope.baseSha.length === scope.headSha.length,
+  ),
+);
+const isFrozenDelegationScope = storedGuard(FrozenDelegationScopeSchema);
+
+/** Strict re-validation of a frozen scope: object ids of one format, a base consistent with the kind. */
+export const parseFrozenDelegationScope = (value: unknown): FrozenDelegationScope | null => {
+  if (!isFrozenDelegationScope(value)) {
     return null;
   }
-  // A refused decision keeps the request it refused, so a reserved kind stays readable as its name.
-  if (value.kind === 'commit' && isLineText(value.commit, DELEGATION_BOUNDS.maxRevisionCharacters)) {
-    return { commit: value.commit, kind: 'commit' };
-  }
-  if (
-    value.kind === 'range' &&
-    isLineText(value.base, DELEGATION_BOUNDS.maxRevisionCharacters) &&
-    isLineText(value.head, DELEGATION_BOUNDS.maxRevisionCharacters)
-  ) {
-    return { base: value.base, head: value.head, kind: 'range' };
-  }
-  if (isLineText(value.kind, DELEGATION_JOB_BOUNDS.maxTextCharacters) && !isOneOf(DELEGATION_SCOPE_KINDS, value.kind)) {
-    return { kind: value.kind } as unknown as DelegationScopeRequest;
-  }
-  return null;
+  const { base, baseRef, baseSha, commitCount, headRef, headSha, kind } = value;
+  return { base, baseRef, baseSha, commitCount, headRef, headSha, kind };
 };
 
-const parseStoredClient = (value: unknown): DelegationRequest['client'] | null | undefined => {
-  if (value === undefined) {
-    return undefined;
-  }
-  if (!isRecord(value)) {
+const FILE_COVERAGES = ['binary', 'complete', 'omitted', 'partial'] as const;
+
+const DelegationExecutedScopeSchema = Schema.Struct({
+  fileCount: Count,
+  files: StoredList(
+    Schema.Struct({
+      coverage: Schema.Literals(FILE_COVERAGES),
+      path: LineText(DELEGATION_JOB_BOUNDS.maxScopePathCharacters),
+    }),
+    DELEGATION_JOB_BOUNDS.maxScopeFiles,
+  ),
+  includedBytes: Count,
+  patchBytes: Count,
+  patchSha256: Schema.String.check(Schema.isPattern(SHA256_HEX)),
+  truncated: Schema.Boolean,
+  workingTreeDirty: Schema.Boolean,
+}).check(
+  Schema.makeFilter(
+    (scope) =>
+      scope.includedBytes <= scope.patchBytes &&
+      (scope.includedBytes === scope.patchBytes || scope.truncated) &&
+      scope.files.length <= scope.fileCount,
+  ),
+);
+const isDelegationExecutedScope = storedGuard(DelegationExecutedScopeSchema);
+
+/** Strict re-validation of the scope a worker actually received; a patch cut short is always declared truncated. */
+export const parseDelegationExecutedScope = (value: unknown): DelegationExecutedScope | null => {
+  if (!isDelegationExecutedScope(value)) {
     return null;
   }
-  const client: { correlationId?: string; name?: string; sessionRef?: string } = {};
-  const bounds = {
-    correlationId: DELEGATION_BOUNDS.maxClientCorrelationCharacters,
-    name: DELEGATION_BOUNDS.maxClientNameCharacters,
-    sessionRef: DELEGATION_BOUNDS.maxClientSessionRefCharacters,
-  } as const;
-  for (const key of CLIENT_KEYS) {
-    const entry = value[key];
-    if (entry === undefined) {
-      continue;
-    }
-    if (!isLineText(entry, bounds[key])) {
-      return null;
-    }
-    client[key] = entry;
+  const { fileCount, files, includedBytes, patchBytes, patchSha256, truncated, workingTreeDirty } = value;
+  return {
+    fileCount,
+    files: files.map((entry) => ({ coverage: entry.coverage, path: entry.path })),
+    includedBytes,
+    patchBytes,
+    patchSha256,
+    truncated,
+    workingTreeDirty,
+  };
+};
+
+const DelegationHarnessGuaranteeSchema = Schema.Struct({
+  cliVersion: LineText(DELEGATION_JOB_BOUNDS.maxTextCharacters),
+  controls: LineList(DELEGATION_JOB_BOUNDS.maxGuaranteeEntries, DELEGATION_JOB_BOUNDS.maxGuaranteeEntryCharacters),
+  effort: Schema.NullOr(LineText(DELEGATION_JOB_BOUNDS.maxTextCharacters)),
+  harness: Schema.Literals(DELEGATION_EXECUTOR_HARNESSES),
+  limits: LineList(DELEGATION_JOB_BOUNDS.maxGuaranteeEntries, DELEGATION_JOB_BOUNDS.maxGuaranteeEntryCharacters),
+  model: Schema.NullOr(LineText(DELEGATION_JOB_BOUNDS.maxTextCharacters)),
+});
+const isDelegationHarnessGuarantee = storedGuard(DelegationHarnessGuaranteeSchema);
+
+/** Strict re-validation of the launched harness's guarantee: what it was allowed to do, and what that does not cover. */
+export const parseDelegationHarnessGuarantee = (value: unknown): DelegationHarnessGuarantee | null => {
+  if (!isDelegationHarnessGuarantee(value)) {
+    return null;
   }
-  return client;
+  const { cliVersion, controls, effort, harness, limits, model } = value;
+  return { cliVersion, controls: [...controls], effort, harness, limits: [...limits], model };
+};
+
+const DelegationUsageSchema = Schema.Struct({
+  cachedInputTokens: Schema.NullOr(Count),
+  inputTokens: Schema.NullOr(Count),
+  outputTokens: Schema.NullOr(Count),
+  source: Schema.Literal('harness-reported'),
+});
+const isDelegationUsage = storedGuard(DelegationUsageSchema);
+
+const parseDelegationUsage = (value: unknown): DelegationUsage | null => {
+  if (!isDelegationUsage(value)) {
+    return null;
+  }
+  const { cachedInputTokens, inputTokens, outputTokens } = value;
+  return { cachedInputTokens, inputTokens, outputTokens, source: 'harness-reported' };
+};
+
+/** C3's review parser, embedded as it is: a stored review is re-read with the parser that admitted it. */
+const DelegationReviewResultSchema = Schema.declare(
+  (value: unknown): value is DelegationReviewResult => parseDelegationReviewResult(value) !== null,
+);
+
+const DelegationJobResultSchema = Schema.Struct({
+  excerpt: Schema.NullOr(MultilineText(DELEGATION_RESULT_BOUNDS.maxExcerptCharacters)),
+  kind: Schema.Literals(DELEGATION_RESULT_KINDS),
+  review: Schema.NullOr(DelegationReviewResultSchema),
+}).check(Schema.makeFilter((result) => (result.kind === 'review') === (result.review !== null)));
+const isDelegationJobResult = storedGuard(DelegationJobResultSchema);
+
+/** Strict re-validation of a stored result: a `review` kind carries the parsed review, every other kind carries none. */
+export const parseDelegationJobResult = (value: unknown): DelegationJobResult | null => {
+  if (!isDelegationJobResult(value)) {
+    return null;
+  }
+  const { excerpt, kind, review } = value;
+  return { excerpt, kind, review: review === null ? null : parseDelegationReviewResult(review) };
+};
+
+// ---------------------------------------------------------------------------------------------
+// The job
+// ---------------------------------------------------------------------------------------------
+
+/** Keys this version does not know: kept by the schema, dropped by the parser that builds the result. */
+const UnknownKeys = Schema.Record(Schema.String, Schema.Unknown);
+const withUnknownKeys = <Fields extends Schema.Struct.Fields>(fields: Fields) =>
+  Schema.StructWithRest(Schema.Struct(fields), [UnknownKeys]);
+
+const CheckoutPathText = LineText(DELEGATION_BOUNDS.maxCheckoutPathCharacters).check(
+  Schema.makeFilter((path: string) => path.startsWith('/')),
+);
+
+const CommitScopeRequestSchema = withUnknownKeys({
+  commit: LineText(DELEGATION_BOUNDS.maxRevisionCharacters),
+  kind: Schema.Literal('commit'),
+});
+const RangeScopeRequestSchema = withUnknownKeys({
+  base: LineText(DELEGATION_BOUNDS.maxRevisionCharacters),
+  head: LineText(DELEGATION_BOUNDS.maxRevisionCharacters),
+  kind: Schema.Literal('range'),
+});
+const isCommitScopeRequest = storedGuard(CommitScopeRequestSchema);
+const isRangeScopeRequest = storedGuard(RangeScopeRequestSchema);
+
+/** A refused decision keeps the request it refused, so a reserved scope kind stays readable as its name. */
+const StoredScopeRequestSchema = Schema.Union([
+  CommitScopeRequestSchema,
+  RangeScopeRequestSchema,
+  withUnknownKeys({
+    kind: LineText(DELEGATION_JOB_BOUNDS.maxTextCharacters).check(
+      Schema.makeFilter((kind: string) => !(DELEGATION_SCOPE_KINDS as readonly string[]).includes(kind)),
+    ),
+  }),
+]);
+
+const StoredDelegationRequestSchema = withUnknownKeys({
+  action: LineText(DELEGATION_JOB_BOUNDS.maxTextCharacters),
+  checkout: withUnknownKeys({ path: CheckoutPathText }),
+  client: Schema.optional(
+    withUnknownKeys({
+      correlationId: Schema.optional(LineText(DELEGATION_BOUNDS.maxClientCorrelationCharacters)),
+      name: Schema.optional(LineText(DELEGATION_BOUNDS.maxClientNameCharacters)),
+      sessionRef: Schema.optional(LineText(DELEGATION_BOUNDS.maxClientSessionRefCharacters)),
+    }),
+  ),
+  constraints: LineList(DELEGATION_BOUNDS.maxConstraints, DELEGATION_BOUNDS.maxConstraintCharacters),
+  criteria: LineList(DELEGATION_BOUNDS.maxCriteria, DELEGATION_BOUNDS.maxCriterionCharacters),
+  objective: MultilineText(DELEGATION_BOUNDS.maxObjectiveCharacters).check(
+    Schema.makeFilter((objective: string) => objective.trim().length > 0),
+  ),
+  retryOf: Schema.optional(LineText(DELEGATION_JOB_BOUNDS.maxIdCharacters)),
+  schemaVersion: Schema.Literal(1),
+  scope: StoredScopeRequestSchema,
+  taskCategory: LineText(DELEGATION_JOB_BOUNDS.maxTextCharacters),
+});
+type StoredDelegationRequest = typeof StoredDelegationRequestSchema.Type;
+
+const CLIENT_KEYS = ['correlationId', 'name', 'sessionRef'] as const;
+
+const storedScopeRequest = (scope: StoredDelegationRequest['scope']): DelegationScopeRequest => {
+  if (isCommitScopeRequest(scope)) {
+    return { commit: scope.commit, kind: 'commit' };
+  }
+  if (isRangeScopeRequest(scope)) {
+    return { base: scope.base, head: scope.head, kind: 'range' };
+  }
+  return { kind: scope.kind } as unknown as DelegationScopeRequest;
 };
 
 /**
@@ -233,307 +311,113 @@ const parseStoredClient = (value: unknown): DelegationRequest['client'] | null |
  * support) was the producer's job before the row existed, and a refused row must keep the request
  * it refused, reserved action or scope kind included. Keys this version does not know are dropped.
  */
-const parseStoredDelegationRequest = (value: unknown): DelegationRequest | null => {
-  if (!isRecord(value) || value.schemaVersion !== 1) {
-    return null;
-  }
-  const scope = parseStoredScopeRequest(value.scope);
-  const criteria = parseLineList(
-    value.criteria,
-    DELEGATION_BOUNDS.maxCriteria,
-    DELEGATION_BOUNDS.maxCriterionCharacters,
-  );
-  const constraints = parseLineList(
-    value.constraints,
-    DELEGATION_BOUNDS.maxConstraints,
-    DELEGATION_BOUNDS.maxConstraintCharacters,
-  );
-  const client = parseStoredClient(value.client);
-  let retryOf: string | undefined;
-  let retryOfValid = true;
-  if (value.retryOf !== undefined) {
-    if (isLineText(value.retryOf, DELEGATION_JOB_BOUNDS.maxIdCharacters)) {
-      retryOf = value.retryOf;
-    } else {
-      retryOfValid = false;
+const storedDelegationRequest = (value: StoredDelegationRequest): DelegationRequest => {
+  let client: { correlationId?: string; name?: string; sessionRef?: string } | undefined;
+  if (value.client !== undefined) {
+    client = {};
+    for (const key of CLIENT_KEYS) {
+      const entry = value.client[key];
+      if (entry !== undefined) {
+        client[key] = entry;
+      }
     }
   }
-  if (
-    !(
-      isLineText(value.action, DELEGATION_JOB_BOUNDS.maxTextCharacters) &&
-      isLineText(value.taskCategory, DELEGATION_JOB_BOUNDS.maxTextCharacters) &&
-      typeof value.objective === 'string' &&
-      value.objective.trim().length > 0 &&
-      value.objective.length <= DELEGATION_BOUNDS.maxObjectiveCharacters &&
-      isRenderableMultilineText(value.objective) &&
-      isRecord(value.checkout) &&
-      isLineText(value.checkout.path, DELEGATION_BOUNDS.maxCheckoutPathCharacters) &&
-      value.checkout.path.startsWith('/')
-    ) ||
-    scope === null ||
-    criteria === null ||
-    constraints === null ||
-    client === null ||
-    !retryOfValid
-  ) {
-    return null;
-  }
-  const request: DelegationRequest = {
+  return {
     action: value.action as DelegationRequest['action'],
     checkout: { path: value.checkout.path },
-    constraints,
-    criteria,
+    constraints: [...value.constraints],
+    criteria: [...value.criteria],
     objective: value.objective,
     schemaVersion: 1,
-    scope,
+    scope: storedScopeRequest(value.scope),
     taskCategory: value.taskCategory as DelegationRequest['taskCategory'],
     ...(client === undefined ? {} : { client }),
-    ...(retryOf === undefined ? {} : { retryOf }),
+    ...(value.retryOf === undefined ? {} : { retryOf: value.retryOf }),
   };
-  return request;
 };
 
 /** The qualification snapshot is kept opaque beyond its version and id; the qualifier re-validates it. */
-const parseStoredQualification = (value: unknown): DelegationQualification | null => {
-  if (
-    !(
-      isRecord(value) &&
-      value.schemaVersion === 1 &&
-      isLineText(value.qualificationId, DELEGATION_JOB_BOUNDS.maxIdCharacters)
-    )
-  ) {
-    return null;
-  }
-  return value as unknown as DelegationQualification;
-};
+const StoredQualificationSchema = withUnknownKeys({
+  qualificationId: LineText(DELEGATION_JOB_BOUNDS.maxIdCharacters),
+  schemaVersion: Schema.Literal(1),
+});
 
 /**
- * A stored selection is re-validated with the same parser that admitted it at the edge
- * (`delegation-request.ts`), so a read never accepts what a write would have refused.
+ * A stored selection is re-validated with the same parser that admitted it at the edge (C3's
+ * `parseDelegationSelection`, embedded as it is), so a read never accepts what a write would have refused.
  */
-const parseStoredSelection = (value: unknown): DelegationSelection | null => {
+const StoredSelectionSchema = Schema.declare(
+  (value: unknown): value is DelegationSelection => parseDelegationSelection(value).kind === 'ok',
+);
+
+const storedSelection = (value: DelegationSelection): DelegationSelection | null => {
   const parsed = parseDelegationSelection(value);
   return parsed.kind === 'ok' ? parsed.selection : null;
 };
 
-const FROZEN_SCOPE_KEYS: ReadonlySet<string> = new Set([
-  'base',
-  'baseRef',
-  'baseSha',
-  'commitCount',
-  'headRef',
-  'headSha',
-  'kind',
-]);
+/** A canonical-able instant (`normalizeIsoTimestamp` reads it); the parser keeps the normalized form. */
+const InstantText = Schema.String.check(Schema.makeFilter((value: string) => normalizeIsoTimestamp(value) !== null));
+const nullableInstant = (value: string | null): string | null => (value === null ? null : normalizeIsoTimestamp(value));
 
-/** Strict re-validation of a frozen scope: object ids of one format, a base consistent with the kind. */
-export const parseFrozenDelegationScope = (value: unknown): FrozenDelegationScope | null => {
-  if (!(isRecord(value) && hasExactKeys(value, FROZEN_SCOPE_KEYS))) {
-    return null;
-  }
-  const { base, baseRef, baseSha, commitCount, headRef, headSha, kind } = value;
-  const baseConsistent =
-    kind === 'commit' ? base === 'empty-tree' || base === 'first-parent' : kind === 'range' && base === 'range-base';
-  const parsedBaseRef = optionalLine(baseRef, DELEGATION_BOUNDS.maxRevisionCharacters);
-  if (
-    !(
-      isOneOf(DELEGATION_SCOPE_KINDS, kind) &&
-      baseConsistent &&
-      typeof baseSha === 'string' &&
-      OBJECT_ID.test(baseSha) &&
-      typeof headSha === 'string' &&
-      OBJECT_ID.test(headSha) &&
-      baseSha.length === headSha.length &&
-      isPositiveInteger(commitCount) &&
-      isLineText(headRef, DELEGATION_BOUNDS.maxRevisionCharacters)
-    ) ||
-    parsedBaseRef === undefined
-  ) {
-    return null;
-  }
-  return {
-    base: base as FrozenDelegationScope['base'],
-    baseRef: parsedBaseRef,
-    baseSha,
-    commitCount,
-    headRef,
-    headSha,
-    kind,
-  };
-};
+const JobId = LineText(DELEGATION_JOB_BOUNDS.maxIdCharacters);
+const JobState = Schema.Literals(DELEGATION_JOB_STATES);
+const NullableId = Schema.NullOr(LineText(DELEGATION_JOB_BOUNDS.maxIdCharacters));
+const NullableText = Schema.NullOr(LineText(DELEGATION_JOB_BOUNDS.maxTextCharacters));
+const NullableInstant = Schema.NullOr(InstantText);
+const nullableFact = <S extends Schema.Top>(schema: S) => Schema.NullOr(schema);
 
-const EXECUTED_SCOPE_KEYS: ReadonlySet<string> = new Set([
-  'fileCount',
-  'files',
-  'includedBytes',
-  'patchBytes',
-  'patchSha256',
-  'truncated',
-  'workingTreeDirty',
-]);
-const EXECUTED_FILE_KEYS: ReadonlySet<string> = new Set(['coverage', 'path']);
-const FILE_COVERAGES = ['binary', 'complete', 'omitted', 'partial'] as const;
-
-/** Strict re-validation of the scope a worker actually received; a patch cut short is always declared truncated. */
-export const parseDelegationExecutedScope = (value: unknown): DelegationExecutedScope | null => {
-  if (!(isRecord(value) && hasExactKeys(value, EXECUTED_SCOPE_KEYS))) {
-    return null;
-  }
-  const { fileCount, files, includedBytes, patchBytes, patchSha256, truncated, workingTreeDirty } = value;
-  if (
-    !(
-      isNonNegativeInteger(fileCount) &&
-      isNonNegativeInteger(includedBytes) &&
-      isNonNegativeInteger(patchBytes) &&
-      includedBytes <= patchBytes &&
-      typeof truncated === 'boolean' &&
-      (includedBytes === patchBytes || truncated) &&
-      typeof workingTreeDirty === 'boolean' &&
-      typeof patchSha256 === 'string' &&
-      SHA256_HEX.test(patchSha256) &&
-      Array.isArray(files) &&
-      files.length <= DELEGATION_JOB_BOUNDS.maxScopeFiles &&
-      files.length <= fileCount
-    )
-  ) {
-    return null;
-  }
-  const parsedFiles: { coverage: DelegationExecutedScope['files'][number]['coverage']; path: string }[] = [];
-  for (const entry of files) {
-    if (
-      !(
-        isRecord(entry) &&
-        hasExactKeys(entry, EXECUTED_FILE_KEYS) &&
-        isOneOf(FILE_COVERAGES, entry.coverage) &&
-        isLineText(entry.path, DELEGATION_JOB_BOUNDS.maxScopePathCharacters)
-      )
-    ) {
-      return null;
-    }
-    parsedFiles.push({ coverage: entry.coverage, path: entry.path });
-  }
-  return { fileCount, files: parsedFiles, includedBytes, patchBytes, patchSha256, truncated, workingTreeDirty };
-};
-
-const GUARANTEE_KEYS: ReadonlySet<string> = new Set(['cliVersion', 'controls', 'effort', 'harness', 'limits', 'model']);
-
-/** Strict re-validation of the launched harness's guarantee: what it was allowed to do, and what that does not cover. */
-export const parseDelegationHarnessGuarantee = (value: unknown): DelegationHarnessGuarantee | null => {
-  if (!(isRecord(value) && hasExactKeys(value, GUARANTEE_KEYS))) {
-    return null;
-  }
-  const controls = parseLineList(
-    value.controls,
-    DELEGATION_JOB_BOUNDS.maxGuaranteeEntries,
-    DELEGATION_JOB_BOUNDS.maxGuaranteeEntryCharacters,
-  );
-  const limits = parseLineList(
-    value.limits,
-    DELEGATION_JOB_BOUNDS.maxGuaranteeEntries,
-    DELEGATION_JOB_BOUNDS.maxGuaranteeEntryCharacters,
-  );
-  const effort = optionalLine(value.effort, DELEGATION_JOB_BOUNDS.maxTextCharacters);
-  const model = optionalLine(value.model, DELEGATION_JOB_BOUNDS.maxTextCharacters);
-  if (
-    !(
-      isLineText(value.cliVersion, DELEGATION_JOB_BOUNDS.maxTextCharacters) &&
-      isOneOf(DELEGATION_EXECUTOR_HARNESSES, value.harness)
-    ) ||
-    controls === null ||
-    limits === null ||
-    effort === undefined ||
-    model === undefined
-  ) {
-    return null;
-  }
-  return { cliVersion: value.cliVersion, controls, effort, harness: value.harness, limits, model };
-};
-
-const USAGE_KEYS: ReadonlySet<string> = new Set(['cachedInputTokens', 'inputTokens', 'outputTokens', 'source']);
-
-const parseDelegationUsage = (value: unknown): DelegationUsage | null => {
-  if (!(isRecord(value) && hasExactKeys(value, USAGE_KEYS)) || value.source !== 'harness-reported') {
-    return null;
-  }
-  const cachedInputTokens = optionalCount(value.cachedInputTokens);
-  const inputTokens = optionalCount(value.inputTokens);
-  const outputTokens = optionalCount(value.outputTokens);
-  if (cachedInputTokens === undefined || inputTokens === undefined || outputTokens === undefined) {
-    return null;
-  }
-  return { cachedInputTokens, inputTokens, outputTokens, source: 'harness-reported' };
-};
-
-const RESULT_KEYS: ReadonlySet<string> = new Set(['excerpt', 'kind', 'review']);
-
-/** Strict re-validation of a stored result: a `review` kind carries the parsed review, every other kind carries none. */
-export const parseDelegationJobResult = (value: unknown): DelegationJobResult | null => {
-  if (!(isRecord(value) && hasExactKeys(value, RESULT_KEYS) && isOneOf(DELEGATION_RESULT_KINDS, value.kind))) {
-    return null;
-  }
-  const excerpt = optionalMultiline(value.excerpt, DELEGATION_RESULT_BOUNDS.maxExcerptCharacters);
-  const review = optionalParsed(value.review, parseDelegationReviewResult);
-  if (excerpt === undefined || review === undefined || (value.kind === 'review') !== (review !== null)) {
-    return null;
-  }
-  return { excerpt, kind: value.kind, review };
-};
-
-// ---------------------------------------------------------------------------------------------
-// The job
-// ---------------------------------------------------------------------------------------------
-
-const JOB_KEYS: ReadonlySet<string> = new Set([
-  'accountScope',
-  'action',
-  'attemptNumber',
-  'cancelRequestedAt',
-  'checkoutPath',
-  'context',
-  'effort',
-  'endedAt',
-  'executedScope',
-  'executorHarness',
-  'exitCode',
-  'failureReason',
-  'guarantee',
-  'harnessVersion',
-  'idempotencyKey',
-  'jobId',
-  'launchMarker',
-  'machineId',
-  'modelRequested',
-  'modelResolved',
-  'nativeSessionId',
-  'pid',
-  'poolId',
-  'qualification',
-  'qualificationId',
-  'refusalReason',
-  'releasedAt',
-  'releaseEvidence',
-  'request',
-  'requestDigest',
-  'requestedAt',
-  'result',
-  'retryOf',
-  'routeId',
-  'scope',
-  'selection',
-  'startedAt',
-  'state',
-  'taskCategory',
-  'traceVersion',
-  'updatedAt',
-  'usage',
-]);
-
-const optionalCheckoutPath = (value: unknown): string | null | undefined => {
-  if (value === null) {
-    return null;
-  }
-  return isLineText(value, DELEGATION_BOUNDS.maxCheckoutPathCharacters) && value.startsWith('/') ? value : undefined;
-};
+const DelegationJobSchema = Schema.Struct({
+  accountScope: NullableText,
+  action: LineText(DELEGATION_JOB_BOUNDS.maxTextCharacters),
+  attemptNumber: PositiveCount,
+  cancelRequestedAt: NullableInstant,
+  checkoutPath: Schema.NullOr(CheckoutPathText),
+  context: Schema.NullOr(Schema.Literals(DELEGATION_CONTEXTS)),
+  effort: NullableText,
+  endedAt: NullableInstant,
+  executedScope: nullableFact(DelegationExecutedScopeSchema),
+  executorHarness: Schema.NullOr(Schema.Literals(DELEGATION_EXECUTOR_HARNESSES)),
+  exitCode: Schema.NullOr(Schema.Number.check(Schema.isInt())),
+  failureReason: Schema.NullOr(MultilineText(DELEGATION_JOB_BOUNDS.maxFailureReasonCharacters)),
+  guarantee: nullableFact(DelegationHarnessGuaranteeSchema),
+  harnessVersion: NullableText,
+  idempotencyKey: Schema.String.check(Schema.isPattern(DELEGATION_IDEMPOTENCY_KEY_PATTERN)),
+  jobId: JobId,
+  launchMarker: NullableId,
+  machineId: LineText(DELEGATION_JOB_BOUNDS.maxTextCharacters),
+  modelRequested: NullableText,
+  modelResolved: NullableText,
+  nativeSessionId: NullableId,
+  pid: Schema.NullOr(Count),
+  poolId: NullableId,
+  qualification: nullableFact(StoredQualificationSchema),
+  qualificationId: NullableId,
+  refusalReason: Schema.NullOr(Schema.Literals(DELEGATION_REFUSAL_REASONS)),
+  releasedAt: NullableInstant,
+  releaseEvidence: Schema.NullOr(Schema.Literals(DELEGATION_RELEASE_EVIDENCE)),
+  request: StoredDelegationRequestSchema,
+  requestDigest: LineText(DELEGATION_JOB_BOUNDS.maxIdCharacters),
+  requestedAt: InstantText,
+  result: nullableFact(DelegationJobResultSchema),
+  retryOf: NullableId,
+  routeId: NullableId,
+  scope: nullableFact(FrozenDelegationScopeSchema),
+  selection: nullableFact(StoredSelectionSchema),
+  startedAt: NullableInstant,
+  state: JobState,
+  taskCategory: LineText(DELEGATION_JOB_BOUNDS.maxTextCharacters),
+  traceVersion: PositiveCount,
+  updatedAt: InstantText,
+  usage: nullableFact(DelegationUsageSchema),
+}).check(
+  Schema.makeFilter(
+    (job) =>
+      (job.refusalReason === null) === (job.state !== 'refused') &&
+      (job.releasedAt === null) === (job.releaseEvidence === null) &&
+      (job.releasedAt === null || job.state === 'lost'),
+  ),
+);
+const isDelegationJob = storedGuard(DelegationJobSchema);
 
 /** What the release of a stored job that no longer parses needs, each field cleaned by the parser's own check. */
 export interface UnreadableDelegationJob {
@@ -543,6 +427,14 @@ export interface UnreadableDelegationJob {
   readonly releasedAt: string | null;
   readonly state: DelegationJobState;
 }
+
+const UnreadableDelegationJobSchema = Schema.Struct({
+  jobId: JobId,
+  releasedAt: NullableInstant,
+  state: JobState,
+}).check(Schema.makeFilter((columns) => columns.releasedAt === null || columns.state === 'lost'));
+const isUnreadableDelegationJob = storedGuard(UnreadableDelegationJobSchema);
+const isLaunchMarker = storedGuard(LineText(DELEGATION_JOB_BOUNDS.maxIdCharacters));
 
 /**
  * The plain columns of a stored job that `parseDelegationJob` refuses, as its reservation's release
@@ -556,20 +448,16 @@ export const unreadableDelegationJobFromColumns = (columns: {
   readonly releasedAt: unknown;
   readonly state: unknown;
 }): UnreadableDelegationJob | null => {
-  const { jobId, state } = columns;
-  const releasedAt = optionalInstant(columns.releasedAt);
-  if (
-    !(isLineText(jobId, DELEGATION_JOB_BOUNDS.maxIdCharacters) && isOneOf(DELEGATION_JOB_STATES, state)) ||
-    releasedAt === undefined ||
-    (releasedAt !== null && state !== 'lost')
-  ) {
+  const { jobId, launchMarker, releasedAt, state } = columns;
+  const checked = { jobId, releasedAt, state };
+  if (!isUnreadableDelegationJob(checked)) {
     return null;
   }
   return {
-    jobId,
-    launchMarker: optionalLine(columns.launchMarker, DELEGATION_JOB_BOUNDS.maxIdCharacters) ?? null,
-    releasedAt,
-    state,
+    jobId: checked.jobId,
+    launchMarker: isLaunchMarker(launchMarker) ? launchMarker : null,
+    releasedAt: nullableInstant(checked.releasedAt),
+    state: checked.state,
   };
 };
 
@@ -580,139 +468,59 @@ export const unreadableDelegationJobFromColumns = (columns: {
  * bounds, the qualification snapshot for its version and id; their deep validation is the producer's.
  */
 export const parseDelegationJob = (value: unknown): DelegationJob | null => {
-  if (!(isRecord(value) && hasExactKeys(value, JOB_KEYS))) {
+  if (!isDelegationJob(value)) {
     return null;
   }
-  const state = value.state;
-  if (!isOneOf(DELEGATION_JOB_STATES, state)) {
-    return null;
-  }
-  const request = parseStoredDelegationRequest(value.request);
-  const qualification = optionalParsed(value.qualification, parseStoredQualification);
-  const selection = optionalParsed(value.selection, parseStoredSelection);
-  const scope = optionalParsed(value.scope, parseFrozenDelegationScope);
-  const executedScope = optionalParsed(value.executedScope, parseDelegationExecutedScope);
-  const guarantee = optionalParsed(value.guarantee, parseDelegationHarnessGuarantee);
-  const usage = optionalParsed(value.usage, parseDelegationUsage);
-  const result = optionalParsed(value.result, parseDelegationJobResult);
-  const requestedAt = optionalInstant(value.requestedAt);
-  const updatedAt = optionalInstant(value.updatedAt);
-  const startedAt = optionalInstant(value.startedAt);
-  const endedAt = optionalInstant(value.endedAt);
-  const cancelRequestedAt = optionalInstant(value.cancelRequestedAt);
-  const releasedAt = optionalInstant(value.releasedAt);
-  const releaseEvidence = optionalOneOf(DELEGATION_RELEASE_EVIDENCE, value.releaseEvidence);
-  const refusalReason = optionalOneOf(DELEGATION_REFUSAL_REASONS, value.refusalReason);
-  const context = optionalOneOf(DELEGATION_CONTEXTS, value.context);
-  const executorHarness = optionalOneOf(DELEGATION_EXECUTOR_HARNESSES, value.executorHarness);
-  const checkoutPath = optionalCheckoutPath(value.checkoutPath);
-  const accountScope = optionalLine(value.accountScope, DELEGATION_JOB_BOUNDS.maxTextCharacters);
-  const effort = optionalLine(value.effort, DELEGATION_JOB_BOUNDS.maxTextCharacters);
-  const modelRequested = optionalLine(value.modelRequested, DELEGATION_JOB_BOUNDS.maxTextCharacters);
-  const modelResolved = optionalLine(value.modelResolved, DELEGATION_JOB_BOUNDS.maxTextCharacters);
-  const harnessVersion = optionalLine(value.harnessVersion, DELEGATION_JOB_BOUNDS.maxTextCharacters);
-  const launchMarker = optionalLine(value.launchMarker, DELEGATION_JOB_BOUNDS.maxIdCharacters);
-  const nativeSessionId = optionalLine(value.nativeSessionId, DELEGATION_JOB_BOUNDS.maxIdCharacters);
-  const poolId = optionalLine(value.poolId, DELEGATION_JOB_BOUNDS.maxIdCharacters);
-  const qualificationId = optionalLine(value.qualificationId, DELEGATION_JOB_BOUNDS.maxIdCharacters);
-  const retryOf = optionalLine(value.retryOf, DELEGATION_JOB_BOUNDS.maxIdCharacters);
-  const routeId = optionalLine(value.routeId, DELEGATION_JOB_BOUNDS.maxIdCharacters);
-  const failureReason = optionalMultiline(value.failureReason, DELEGATION_JOB_BOUNDS.maxFailureReasonCharacters);
-  const exitCode = optionalInteger(value.exitCode);
-  const pid = optionalCount(value.pid);
-  if (
-    request === null ||
-    qualification === undefined ||
-    selection === undefined ||
-    scope === undefined ||
-    executedScope === undefined ||
-    guarantee === undefined ||
-    usage === undefined ||
-    result === undefined ||
-    requestedAt === null ||
-    requestedAt === undefined ||
-    updatedAt === null ||
-    updatedAt === undefined ||
-    startedAt === undefined ||
-    endedAt === undefined ||
-    cancelRequestedAt === undefined ||
-    releasedAt === undefined ||
-    releaseEvidence === undefined ||
-    refusalReason === undefined ||
-    context === undefined ||
-    executorHarness === undefined ||
-    checkoutPath === undefined ||
-    accountScope === undefined ||
-    effort === undefined ||
-    modelRequested === undefined ||
-    modelResolved === undefined ||
-    harnessVersion === undefined ||
-    launchMarker === undefined ||
-    nativeSessionId === undefined ||
-    poolId === undefined ||
-    qualificationId === undefined ||
-    retryOf === undefined ||
-    routeId === undefined ||
-    failureReason === undefined ||
-    exitCode === undefined ||
-    pid === undefined ||
-    !isLineText(value.jobId, DELEGATION_JOB_BOUNDS.maxIdCharacters) ||
-    !isLineText(value.machineId, DELEGATION_JOB_BOUNDS.maxTextCharacters) ||
-    !(typeof value.idempotencyKey === 'string' && DELEGATION_IDEMPOTENCY_KEY_PATTERN.test(value.idempotencyKey)) ||
-    !isLineText(value.requestDigest, DELEGATION_JOB_BOUNDS.maxIdCharacters) ||
-    !isLineText(value.action, DELEGATION_JOB_BOUNDS.maxTextCharacters) ||
-    !isLineText(value.taskCategory, DELEGATION_JOB_BOUNDS.maxTextCharacters) ||
-    !isPositiveInteger(value.attemptNumber) ||
-    !isPositiveInteger(value.traceVersion) ||
-    (refusalReason === null) !== (state !== 'refused') ||
-    (releasedAt === null) !== (releaseEvidence === null) ||
-    (releasedAt !== null && state !== 'lost')
-  ) {
+  const { executedScope, guarantee, qualification, result, scope, selection, usage } = value;
+  const requestedAt = normalizeIsoTimestamp(value.requestedAt);
+  const updatedAt = normalizeIsoTimestamp(value.updatedAt);
+  if (requestedAt === null || updatedAt === null) {
     return null;
   }
   return {
-    accountScope,
+    accountScope: value.accountScope,
     action: value.action,
     attemptNumber: value.attemptNumber,
-    cancelRequestedAt,
-    checkoutPath,
-    context,
-    effort,
-    endedAt,
-    executedScope,
-    executorHarness,
-    exitCode,
-    failureReason,
-    guarantee,
-    harnessVersion,
+    cancelRequestedAt: nullableInstant(value.cancelRequestedAt),
+    checkoutPath: value.checkoutPath,
+    context: value.context,
+    effort: value.effort,
+    endedAt: nullableInstant(value.endedAt),
+    executedScope: executedScope === null ? null : parseDelegationExecutedScope(executedScope),
+    executorHarness: value.executorHarness,
+    exitCode: value.exitCode,
+    failureReason: value.failureReason,
+    guarantee: guarantee === null ? null : parseDelegationHarnessGuarantee(guarantee),
+    harnessVersion: value.harnessVersion,
     idempotencyKey: value.idempotencyKey,
     jobId: value.jobId,
-    launchMarker,
+    launchMarker: value.launchMarker,
     machineId: value.machineId,
-    modelRequested,
-    modelResolved,
-    nativeSessionId,
-    pid,
-    poolId,
-    qualification,
-    qualificationId,
-    refusalReason,
-    releasedAt,
-    releaseEvidence,
-    request,
+    modelRequested: value.modelRequested,
+    modelResolved: value.modelResolved,
+    nativeSessionId: value.nativeSessionId,
+    pid: value.pid,
+    poolId: value.poolId,
+    // The snapshot itself, as stored: the qualifier re-validates it.
+    qualification: qualification as unknown as DelegationQualification | null,
+    qualificationId: value.qualificationId,
+    refusalReason: value.refusalReason,
+    releasedAt: nullableInstant(value.releasedAt),
+    releaseEvidence: value.releaseEvidence,
+    request: storedDelegationRequest(value.request),
     requestDigest: value.requestDigest,
     requestedAt,
-    result,
-    retryOf,
-    routeId,
-    scope,
-    selection,
-    startedAt,
-    state,
+    result: result === null ? null : parseDelegationJobResult(result),
+    retryOf: value.retryOf,
+    routeId: value.routeId,
+    scope: scope === null ? null : parseFrozenDelegationScope(scope),
+    selection: selection === null ? null : storedSelection(selection),
+    startedAt: nullableInstant(value.startedAt),
+    state: value.state,
     taskCategory: value.taskCategory,
     traceVersion: value.traceVersion,
     updatedAt,
-    usage,
+    usage: usage === null ? null : parseDelegationUsage(usage),
   };
 };
 
@@ -720,68 +528,48 @@ export const parseDelegationJob = (value: unknown): DelegationJob | null => {
 // Evaluations
 // ---------------------------------------------------------------------------------------------
 
-const EVALUATION_KEYS: ReadonlySet<string> = new Set([
-  'author',
-  'authorLabel',
-  'checks',
-  'evaluationId',
-  'jobId',
-  'kind',
-  'note',
-  'recordedAt',
-  'verdict',
-]);
+const isVerificationVerdict = storedGuard(Schema.Literals(DELEGATION_VERIFICATION_VERDICTS));
+const isAcceptanceVerdict = storedGuard(Schema.Literals(DELEGATION_ACCEPTANCE_VERDICTS));
 
 /** A verification verdict only with `verification`, an acceptance verdict only with `acceptance`. */
 export const isDelegationVerdictForKind = (
   kind: DelegationEvaluationKind,
   verdict: unknown,
 ): verdict is DelegationEvaluation['verdict'] =>
-  kind === 'verification'
-    ? isOneOf(DELEGATION_VERIFICATION_VERDICTS, verdict)
-    : isOneOf(DELEGATION_ACCEPTANCE_VERDICTS, verdict);
+  kind === 'verification' ? isVerificationVerdict(verdict) : isAcceptanceVerdict(verdict);
+
+const EvaluationChecks = LineList(
+  DELEGATION_BOUNDS.maxEvaluationChecks,
+  DELEGATION_BOUNDS.maxEvaluationCheckCharacters,
+);
+const EvaluationNote = MultilineText(DELEGATION_BOUNDS.maxEvaluationNoteCharacters);
+const EvaluationKind = Schema.Literals(DELEGATION_EVALUATION_KINDS);
+const EvaluationVerdict = Schema.Literals([...DELEGATION_VERIFICATION_VERDICTS, ...DELEGATION_ACCEPTANCE_VERDICTS]);
+
+const DelegationEvaluationSchema = Schema.Struct({
+  author: Schema.Literals(DELEGATION_EVALUATION_AUTHORS),
+  authorLabel: NullableText,
+  checks: EvaluationChecks,
+  evaluationId: LineText(DELEGATION_JOB_BOUNDS.maxIdCharacters),
+  jobId: JobId,
+  kind: EvaluationKind,
+  note: Schema.NullOr(EvaluationNote),
+  recordedAt: InstantText,
+  verdict: EvaluationVerdict,
+}).check(Schema.makeFilter((evaluation) => isDelegationVerdictForKind(evaluation.kind, evaluation.verdict)));
+const isDelegationEvaluation = storedGuard(DelegationEvaluationSchema);
 
 /** Strict re-validation of one stored evaluation. */
 export const parseDelegationEvaluation = (value: unknown): DelegationEvaluation | null => {
-  if (!(isRecord(value) && hasExactKeys(value, EVALUATION_KEYS))) {
+  if (!isDelegationEvaluation(value)) {
     return null;
   }
-  const { author, authorLabel: label, checks, evaluationId, jobId, kind, note, recordedAt, verdict } = value;
-  const authorLabel = optionalLine(label, DELEGATION_JOB_BOUNDS.maxTextCharacters);
-  const parsedNote = optionalMultiline(note, DELEGATION_BOUNDS.maxEvaluationNoteCharacters);
-  const parsedChecks = parseLineList(
-    checks,
-    DELEGATION_BOUNDS.maxEvaluationChecks,
-    DELEGATION_BOUNDS.maxEvaluationCheckCharacters,
-  );
-  const instant = optionalInstant(recordedAt);
-  if (
-    !(
-      isOneOf(DELEGATION_EVALUATION_AUTHORS, author) &&
-      isOneOf(DELEGATION_EVALUATION_KINDS, kind) &&
-      isDelegationVerdictForKind(kind, verdict) &&
-      isLineText(evaluationId, DELEGATION_JOB_BOUNDS.maxIdCharacters) &&
-      isLineText(jobId, DELEGATION_JOB_BOUNDS.maxIdCharacters)
-    ) ||
-    authorLabel === undefined ||
-    parsedNote === undefined ||
-    parsedChecks === null ||
-    instant === null ||
-    instant === undefined
-  ) {
+  const { author, authorLabel, checks, evaluationId, jobId, kind, note, verdict } = value;
+  const recordedAt = normalizeIsoTimestamp(value.recordedAt);
+  if (recordedAt === null) {
     return null;
   }
-  return {
-    author,
-    authorLabel,
-    checks: parsedChecks,
-    evaluationId,
-    jobId,
-    kind,
-    note: parsedNote,
-    recordedAt: instant,
-    verdict,
-  };
+  return { author, authorLabel, checks: [...checks], evaluationId, jobId, kind, note, recordedAt, verdict };
 };
 
 /** What an edge records for a job: the payload's judgment, the edge's author. */
@@ -800,19 +588,38 @@ export type DelegationEvaluationInputResult =
 
 const EVALUATION_INPUT_KEYS: ReadonlySet<string> = new Set(['checks', 'kind', 'note', 'verdict']);
 
+/** The wire form of `checks`: C3's `BoundedList` counts the entries before reading any (`decodeOwned` decodes it). */
+const EvaluationInputChecks = BoundedList(
+  LineText(DELEGATION_BOUNDS.maxEvaluationCheckCharacters),
+  DELEGATION_BOUNDS.maxEvaluationChecks,
+);
+
+const isEvaluationKind = acceptedBy(EvaluationKind);
+const isEvaluationInputNote = acceptedBy(Schema.NullOr(EvaluationNote));
+const isEvaluationInputChecks = acceptedBy(EvaluationInputChecks);
+
 /**
- * Validates a caller's evaluation payload (`kind`, `verdict`, optional `note` and `checks`). The
- * author and its label come from the edge that received the payload, never from the payload: a
- * payload naming an author is invalid, so a model cannot record an acceptance as the operator's.
+ * A caller's evaluation payload, decoded with unknown keys refused (`decodeOwned`). It decides acceptance;
+ * `evaluationInputIssues` names every issue with the same field schemas.
  */
-export const parseDelegationEvaluationInput = (
-  value: unknown,
-  edge: { readonly author: DelegationEvaluationAuthor; readonly authorLabel: string | null },
-  // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
-): DelegationEvaluationInputResult => {
-  if (!isRecord(value)) {
-    return { issues: ['evaluation must be an object with kind and verdict'], kind: 'invalid' };
-  }
+const DelegationEvaluationInputSchema = Schema.Union([
+  Schema.Struct({
+    checks: Schema.optional(EvaluationInputChecks),
+    kind: Schema.Literal('verification'),
+    note: Schema.optional(Schema.NullOr(EvaluationNote)),
+    verdict: Schema.Literals(DELEGATION_VERIFICATION_VERDICTS),
+  }),
+  Schema.Struct({
+    checks: Schema.optional(EvaluationInputChecks),
+    kind: Schema.Literal('acceptance'),
+    note: Schema.optional(Schema.NullOr(EvaluationNote)),
+    verdict: Schema.Literals(DELEGATION_ACCEPTANCE_VERDICTS),
+  }),
+]);
+const decodeEvaluationInput = decodeOwned(DelegationEvaluationInputSchema);
+
+/** Every issue of an evaluation payload, in a fixed order; values are never echoed. */
+const evaluationInputIssues = (value: Record<string, unknown>): string[] => {
   const issues: string[] = [];
   for (const key of Object.keys(value)) {
     if (key === 'author' || key === 'authorLabel') {
@@ -822,36 +629,49 @@ export const parseDelegationEvaluationInput = (
     }
   }
   const { checks, kind, note, verdict } = value;
-  if (!isOneOf(DELEGATION_EVALUATION_KINDS, kind)) {
+  if (!isEvaluationKind(kind)) {
     issues.push(`kind must be one of ${DELEGATION_EVALUATION_KINDS.join(', ')}`);
   } else if (!isDelegationVerdictForKind(kind, verdict)) {
     const verdicts = kind === 'verification' ? DELEGATION_VERIFICATION_VERDICTS : DELEGATION_ACCEPTANCE_VERDICTS;
     issues.push(`verdict must be one of ${verdicts.join(', ')} for a ${kind}`);
   }
-  const parsedNote = note === undefined ? null : optionalMultiline(note, DELEGATION_BOUNDS.maxEvaluationNoteCharacters);
-  if (parsedNote === undefined) {
+  if (note !== undefined && !isEvaluationInputNote(note)) {
     issues.push(`note must be text of at most ${DELEGATION_BOUNDS.maxEvaluationNoteCharacters} characters`);
   }
-  const parsedChecks =
-    checks === undefined
-      ? []
-      : parseLineList(checks, DELEGATION_BOUNDS.maxEvaluationChecks, DELEGATION_BOUNDS.maxEvaluationCheckCharacters);
-  if (parsedChecks === null) {
+  if (checks !== undefined && !isEvaluationInputChecks(checks)) {
     issues.push(
       `checks must be at most ${DELEGATION_BOUNDS.maxEvaluationChecks} lines of at most ${DELEGATION_BOUNDS.maxEvaluationCheckCharacters} characters`,
     );
   }
-  if (issues.length > 0 || !isOneOf(DELEGATION_EVALUATION_KINDS, kind) || !isDelegationVerdictForKind(kind, verdict)) {
+  return issues;
+};
+
+/**
+ * Validates a caller's evaluation payload (`kind`, `verdict`, optional `note` and `checks`). The
+ * author and its label come from the edge that received the payload, never from the payload: a
+ * payload naming an author is invalid, so a model cannot record an acceptance as the operator's.
+ */
+export const parseDelegationEvaluationInput = (
+  value: unknown,
+  edge: { readonly author: DelegationEvaluationAuthor; readonly authorLabel: string | null },
+): DelegationEvaluationInputResult => {
+  if (!isRecord(value)) {
+    return { issues: ['evaluation must be an object with kind and verdict'], kind: 'invalid' };
+  }
+  const issues = evaluationInputIssues(value);
+  const decoded = decodeEvaluationInput(value);
+  if (issues.length > 0 || Result.isFailure(decoded)) {
     return { issues, kind: 'invalid' };
   }
+  const { checks, kind, note, verdict } = decoded.success;
   const label = edge.authorLabel?.replace(/\s+/gu, ' ').trim() ?? '';
   return {
     evaluation: {
       author: edge.author,
       authorLabel: label.length === 0 ? null : label.slice(0, DELEGATION_JOB_BOUNDS.maxTextCharacters),
-      checks: parsedChecks ?? [],
+      checks: checks === undefined ? [] : [...checks],
       kind,
-      note: parsedNote ?? null,
+      note: note ?? null,
       verdict,
     },
     kind: 'ok',

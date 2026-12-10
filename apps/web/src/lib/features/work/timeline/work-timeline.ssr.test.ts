@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import { fileURLToPath } from 'node:url';
+import { readWorkThread } from '@ai-usage/report-core/work-thread-situation';
 import {
   WORK_THREAD_VIEW_BOUNDS,
   type WorkThreadMark,
@@ -94,7 +95,13 @@ const frame = (options: {
   );
   const windowIndexes = resolveTimelineWindow(domain, options.window ?? view.window);
   const scale = timelineScale(domain.slice(windowIndexes.fromIndex, windowIndexes.toIndex + 1), now, 'UTC');
-  const lanes = timelineLanes({ grouping: view.grouping, now, rows, scale, sourcesOf: () => list.sources });
+  // A row the test made is read as production reads the page's rows: with its sources and time.
+  const lanes = timelineLanes({
+    grouping: view.grouping,
+    now,
+    rows: rows.map((row) => ({ ...row, reading: readWorkThread(row, list.sources, now) })),
+    scale,
+  });
   return { domain, lanes, scale, view, windowIndexes };
 };
 const sessionStart: WorkThreadMark = {

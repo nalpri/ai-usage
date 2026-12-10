@@ -13,6 +13,12 @@ export const WORK_THREAD_TABLES = [
   'work_branch_reconciliation',
 ] as const;
 
+/**
+ * `work_threads.last_activity_at` is the latest write of the task row (its creation, an operator command, or a
+ * seed, wait or branch update through `saveThread`), not the task's activity: lists derive activity from
+ * sources and events at read time (ADR 0078), and nothing reads this column. The comment lives here, not in
+ * the DDL, because the stored schema text feeds the schema digest (ADR 0094).
+ */
 export const workThreadSchemaSql = `
   CREATE TABLE IF NOT EXISTS work_threads (
     thread_id TEXT PRIMARY KEY,

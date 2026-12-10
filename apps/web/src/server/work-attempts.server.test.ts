@@ -1,12 +1,29 @@
 import { describe, expect, test } from 'bun:test';
+import { collectionSourceDefinitions, parseSourceControlSnapshot } from '@ai-usage/report-core/source-control';
 import type { ReviewAttempt } from '@ai-usage/report-core/work-attempts';
-import type { UsageEngineCommandCompletion, UsageEngineCommandId } from '@ai-usage/usage-engine-control';
-import { UsageStoreError } from '@ai-usage/usage-store/reader';
+import {
+  parseUsageEngineCommandResult,
+  parseUsageEngineStatus,
+  USAGE_ENGINE_PROTOCOL_VERSION,
+  type UsageEngineCommand,
+  type UsageEngineCommandCompletion,
+  type UsageEngineCommandId,
+} from '@ai-usage/usage-engine-control';
+import { createInMemoryUsageEngineControlClient } from '@ai-usage/usage-engine-control/testing';
+import { USAGE_STORE_SCHEMA_VERSION, UsageStoreError } from '@ai-usage/usage-store/reader';
+import { WorkAttemptsReadError, WorkEngineCommandError } from '../lib/server/rpc/work-attempts';
+import {
+  type ExecuteUsageEngineCommandOptions,
+  executeUsageEngineCommandToCompletion,
+} from './usage-engine-command.server';
 import {
   listWorkAttemptsForServer,
   releaseWorkAttemptReservationForServer,
+  releaseWorkAttemptReservationFromRequestForServer,
   startWorkAttemptForServer,
+  startWorkAttemptFromRequestForServer,
   stopWorkAttemptForServer,
+  stopWorkAttemptFromRequestForServer,
   toWorkAttemptWire,
   type WorkAttemptsServerReaders,
 } from './work-attempts.server';
@@ -124,6 +141,138 @@ const completion = (output: unknown): UsageEngineCommandCompletion =>
     state: 'succeeded',
   }) as UsageEngineCommandCompletion;
 
+const failureOf = async (operation: Promise<unknown>): Promise<Error> => {
+  try {
+    await operation;
+  } catch (error) {
+    if (error instanceof Error) {
+      return error;
+    }
+    throw error;
+  }
+  throw new Error('Expected the call to reject.');
+};
+
+/** The typed failure a command met: its class, declared code and public message, the cause kept. */
+const commandFailure = async (operation: Promise<unknown>) => {
+  const failure = await failureOf(operation);
+  if (!(failure instanceof WorkEngineCommandError)) {
+    throw new Error(`Expected a WorkEngineCommandError, got ${failure.name}.`);
+  }
+  const { cause, message, tag } = failure;
+  return { cause, message, tag };
+};
+
+const listFailure = async (operation: Promise<unknown>) => {
+  const failure = await failureOf(operation);
+  if (!(failure instanceof WorkAttemptsReadError)) {
+    throw new Error(`Expected a WorkAttemptsReadError, got ${failure.name}.`);
+  }
+  const { cause, message, tag } = failure;
+  return { cause, message, tag };
+};
+
+type ListReader = 'readAttempts' | 'readRouting' | 'resolveSessionRows' | 'resolveTarget';
+const LIST_TARGET = { harness: 'claude', sourceSessionId: 'session-a' } as const;
+const START_INPUT = {
+  action: 'read-only-review',
+  candidateId: 'declared:["machine-a","claude-code","personal"]',
+  target: { harness: 'claude', sourceSessionId: 'session-a' },
+} as const;
+/** An engine command that the request's cancellation interrupts: it aborts the signal, then rejects. */
+type AbortingExecute = () => Promise<never>;
+
+const ENGINE_INSTANCE_ID = 'work-attempts-engine';
+/** How long a cancelled request may take to reach the engine before the case fails instead of hanging. */
+const CANCELLATION_BOUND_MS = 2000;
+const TRUSTED_HOST = '127.0.0.1:4312';
+
+/** A ready engine at the web's store schema version (copied from `usage-engine-command.server.test.ts`). */
+const readyEngineStatus = () => {
+  const sourceControl = parseSourceControlSnapshot({
+    generatedAt: '2026-10-22T10:00:00.000Z',
+    generation: 1,
+    instanceId: ENGINE_INSTANCE_ID,
+    publication: {
+      acknowledgedRequestGeneration: 1,
+      dirty: false,
+      dirtyGeneration: 1,
+      lastOutcome: 'success',
+      lastPublishedAt: '2026-10-22T10:00:00.000Z',
+      pendingDemand: false,
+      publishedGeneration: 1,
+      queued: false,
+      requestedGeneration: 1,
+      revision: 'revision-a',
+      rtkCompletedGeneration: 1,
+      rtkRequiredGeneration: 1,
+      running: false,
+    },
+    queueDepth: 0,
+    runningCount: 0,
+    sources: collectionSourceDefinitions.map((definition) => ({
+      availability: 'detected',
+      cadenceMs: definition.cadenceMs,
+      id: definition.id,
+      label: definition.label,
+      lastOutcome: 'success',
+      lifecycle: 'scheduled',
+      policy: 'enabled',
+      reason: { code: 'none' },
+      warnings: [],
+    })),
+  });
+  return parseUsageEngineStatus({
+    currentPublication: { publishedAt: '2026-10-22T10:00:00.000Z', revision: 'revision-a' },
+    degradedReason: null,
+    generatedAt: '2026-10-22T10:00:00.000Z',
+    generation: 1,
+    instanceId: ENGINE_INSTANCE_ID,
+    protocolVersion: USAGE_ENGINE_PROTOCOL_VERSION,
+    readiness: 'ready',
+    sourceControl,
+    storeSchemaVersion: USAGE_STORE_SCHEMA_VERSION,
+  });
+};
+
+/** The engine command helper the live port runs, given whatever options the port passes. */
+type EngineExecute = (
+  command: UsageEngineCommand,
+  options?: ExecuteUsageEngineCommandOptions,
+) => Promise<UsageEngineCommandCompletion>;
+
+const trustedRequest = (operation: string, signal: AbortSignal): Request =>
+  new Request(`http://${TRUSTED_HOST}/rpc/workAttempts/${operation}`, {
+    headers: { host: TRUSTED_HOST },
+    method: 'POST',
+    signal,
+  });
+
+type SettledWithin =
+  | { readonly kind: 'pending' }
+  | { readonly kind: 'rejected'; readonly error: unknown }
+  | {
+      readonly kind: 'resolved';
+    };
+
+/** How `operation` settled within the bound; the timer is cleared either way. */
+const settledWithin = async (operation: Promise<unknown>, boundMs: number): Promise<SettledWithin> => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      operation.then(
+        (): SettledWithin => ({ kind: 'resolved' }),
+        (error: unknown): SettledWithin => ({ error, kind: 'rejected' }),
+      ),
+      new Promise<SettledWithin>((resolve) => {
+        timer = setTimeout(() => resolve({ kind: 'pending' }), boundMs);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
 describe('Work attempts server', () => {
   test('preserves Codex native identity and actual controls in the result wire', () => {
     const guarantee = {
@@ -173,26 +322,34 @@ describe('Work attempts server', () => {
     expect(calls).toEqual([
       { command: { command: 'stop-review-attempt', attemptId: 'attempt-1' }, signal: controller.signal },
     ]);
-    expect(output).toEqual({ data: { attemptId: 'attempt-1', result: 'requested' }, ok: true });
+    expect(output).toEqual({ attemptId: 'attempt-1', result: 'requested' });
     let executions = 0;
+    const private_ = new Error('private failure');
     const execute = () => {
       executions += 1;
-      return Promise.reject(new Error('private failure'));
+      return Promise.reject(private_);
     };
-    expect(await stopWorkAttemptForServer({ attemptId: 'a' }, execute, { mode: 'demo' })).toMatchObject({
-      error: { tag: 'ForbiddenDemo' },
+    expect(await commandFailure(stopWorkAttemptForServer({ attemptId: 'a' }, execute, { mode: 'demo' }))).toEqual({
+      cause: undefined,
+      message: 'Execution is not available in the demo.',
+      tag: 'ForbiddenDemo',
     });
-    expect(await stopWorkAttemptForServer({ attemptId: 'a' }, execute, { mode: 'e2e' })).toMatchObject({
-      error: { tag: 'Unavailable' },
+    expect(await commandFailure(stopWorkAttemptForServer({ attemptId: 'a' }, execute, { mode: 'e2e' }))).toEqual({
+      cause: undefined,
+      message: 'Execution is not available in this runtime.',
+      tag: 'EngineUnavailable',
     });
     expect(executions).toBe(0);
-    expect(await stopWorkAttemptForServer({ attemptId: 'a' }, execute, { mode: 'live' })).toEqual({
-      error: {
-        tag: 'Unavailable',
-        message: 'The stop request did not complete; check the attempt before trying again.',
-      },
-      ok: false,
+    expect(await commandFailure(stopWorkAttemptForServer({ attemptId: 'a' }, execute, { mode: 'live' }))).toEqual({
+      cause: private_,
+      message: 'The stop request did not complete; check the attempt before trying again.',
+      tag: 'EngineUnavailable',
     });
+    expect(
+      await commandFailure(
+        stopWorkAttemptForServer({ attemptId: 'a' }, () => Promise.resolve(completion({})), { mode: 'live' }),
+      ),
+    ).toMatchObject({ message: 'The engine did not complete the stop request.', tag: 'EngineUnavailable' });
     controller.abort();
     await expect(
       stopWorkAttemptForServer({ attemptId: 'a' }, execute, { mode: 'live', signal: controller.signal }),
@@ -244,21 +401,18 @@ describe('Work attempts server', () => {
       { limit: 10, machineId: 'machine-a', target: { harness: 'claude', sourceSessionId: 'session-a' } },
     ]);
     expect(output).toEqual({
-      data: {
-        attempts: [wire],
-        generatedAt: NOW.toISOString(),
-        skipped: 1,
-        target: {
-          admitted: true,
-          checkoutOrigin: 'desktop-cwd',
-          checkoutPath: '/home/operator/src/ai-usage',
-          harness: 'claude',
-          sourceSessionId: 'session-a',
-        },
-        truncated: true,
-        unreadable: [],
+      attempts: [wire],
+      generatedAt: NOW.toISOString(),
+      skipped: 1,
+      target: {
+        admitted: true,
+        checkoutOrigin: 'desktop-cwd',
+        checkoutPath: '/home/operator/src/ai-usage',
+        harness: 'claude',
+        sourceSessionId: 'session-a',
       },
-      ok: true,
+      truncated: true,
+      unreadable: [],
     });
 
     const outside = await listWorkAttemptsForServer(
@@ -268,7 +422,7 @@ describe('Work attempts server', () => {
         readers: readers({ readRouting: () => Promise.resolve({ machineId: 'machine-a', reviewTargets: [] }) }),
       },
     );
-    expect(outside.ok && outside.data.target).toMatchObject({
+    expect(outside.target).toMatchObject({
       admitted: false,
       checkoutPath: '/home/operator/src/ai-usage',
     });
@@ -277,14 +431,14 @@ describe('Work attempts server', () => {
       { target: { harness: 'codex', sourceSessionId: 'x' } },
       { mode: 'live', readers: readers({ resolveTarget: () => Promise.resolve({ desktop: null, session: null }) }) },
     );
-    expect(unresolved.ok && unresolved.data.target).toMatchObject({
+    expect(unresolved.target).toMatchObject({
       admitted: false,
       checkoutOrigin: null,
       checkoutPath: null,
     });
 
     const untargeted = await listWorkAttemptsForServer({}, { mode: 'live', readers: readers() });
-    expect(untargeted.ok && untargeted.data.target).toBeNull();
+    expect(untargeted.target).toBeNull();
   });
 
   test('lists the cleaned unreadable rows the engine command can release, beside the parsed ones', async () => {
@@ -339,60 +493,77 @@ describe('Work attempts server', () => {
       },
     );
     expect(output).toEqual({
-      data: {
-        attempts: [toWorkAttemptWire(attempt, 'row-native-1')],
-        generatedAt: NOW.toISOString(),
-        skipped: 4,
-        target: null,
-        truncated: false,
-        unreadable: [
-          { attemptId: 'attempt-codex-held', endedAt: lostAt, reservationHeld: true, state: 'lost' },
-          { attemptId: 'attempt-codex-unknown-end', endedAt: null, reservationHeld: true, state: 'lost' },
-          { attemptId: 'attempt-refused', endedAt: null, reservationHeld: false, state: 'refused' },
-        ],
-      },
-      ok: true,
+      attempts: [toWorkAttemptWire(attempt, 'row-native-1')],
+      generatedAt: NOW.toISOString(),
+      skipped: 4,
+      target: null,
+      truncated: false,
+      unreadable: [
+        { attemptId: 'attempt-codex-held', endedAt: lostAt, reservationHeld: true, state: 'lost' },
+        { attemptId: 'attempt-codex-unknown-end', endedAt: null, reservationHeld: true, state: 'lost' },
+        { attemptId: 'attempt-refused', endedAt: null, reservationHeld: false, state: 'refused' },
+      ],
     });
   });
 
   test('keeps demo closed, answers the synthetic e2e runtime empty and classifies store failures', async () => {
-    expect(await listWorkAttemptsForServer({}, { mode: 'demo', readers: readers() })).toEqual({
-      error: { message: 'Execution is not available in the demo.', tag: 'ForbiddenDemo' },
-      ok: false,
+    expect(await listFailure(listWorkAttemptsForServer({}, { mode: 'demo', readers: readers() }))).toEqual({
+      cause: undefined,
+      message: 'Execution is not available in the demo.',
+      tag: 'ForbiddenDemo',
     });
     expect(await listWorkAttemptsForServer({}, { mode: 'e2e', readers: readers() })).toMatchObject({
-      data: { attempts: [], target: null },
-      ok: true,
+      attempts: [],
+      target: null,
     });
     const incompatible = new UsageStoreError({ message: 'schema', operation: 'read', reason: 'schema-too-new' });
     expect(
-      await listWorkAttemptsForServer(
-        {},
-        { mode: 'live', readers: readers({ readAttempts: () => Promise.reject(incompatible) }) },
+      await listFailure(
+        listWorkAttemptsForServer(
+          {},
+          { mode: 'live', readers: readers({ readAttempts: () => Promise.reject(incompatible) }) },
+        ),
       ),
-    ).toMatchObject({ error: { tag: 'IncompatibleStore' }, ok: false });
+    ).toEqual({
+      cause: incompatible,
+      message: 'The usage store is not compatible with this version of the application.',
+      tag: 'IncompatibleStore',
+    });
     // Not yet upgraded by the engine: typed, and it says what upgrades it.
     const older = new UsageStoreError({ message: 'columns', operation: 'read', reason: 'schema-too-old' });
     expect(
-      await listWorkAttemptsForServer(
-        {},
-        { mode: 'live', readers: readers({ readAttempts: () => Promise.reject(older) }) },
+      await listFailure(
+        listWorkAttemptsForServer(
+          {},
+          { mode: 'live', readers: readers({ readAttempts: () => Promise.reject(older) }) },
+        ),
       ),
     ).toEqual({
-      error: {
-        message:
-          'The usage store has not been upgraded for this version yet; the engine upgrades it when it next starts.',
-        tag: 'IncompatibleStore',
-      },
-      ok: false,
+      cause: older,
+      message:
+        'The usage store has not been upgraded for this version yet; the engine upgrades it when it next starts.',
+      tag: 'IncompatibleStore',
     });
     const privatePath = '/private/usage.sqlite';
-    const failed = await listWorkAttemptsForServer(
-      {},
-      { mode: 'live', readers: readers({ readRouting: () => Promise.reject(new Error(`config at ${privatePath}`)) }) },
+    const unreadable = new Error(`config at ${privatePath}`);
+    const failed = await listFailure(
+      listWorkAttemptsForServer(
+        {},
+        { mode: 'live', readers: readers({ readRouting: () => Promise.reject(unreadable) }) },
+      ),
     );
-    expect(failed).toMatchObject({ error: { tag: 'Unavailable' }, ok: false });
-    expect(JSON.stringify(failed)).not.toContain(privatePath);
+    expect(failed).toEqual({
+      cause: unreadable,
+      message: 'Review attempts could not be read from the usage store.',
+      tag: 'Unavailable',
+    });
+    expect(failed.message).not.toContain(privatePath);
+    const controller = new AbortController();
+    controller.abort();
+    const aborted = await failureOf(
+      listWorkAttemptsForServer({}, { mode: 'live', readers: readers(), signal: controller.signal }),
+    );
+    expect(aborted).not.toBeInstanceOf(WorkAttemptsReadError);
   });
 
   test('forwards one engine command, relays a refusal as data and never starts anything in demo or e2e', async () => {
@@ -450,21 +621,40 @@ describe('Work attempts server', () => {
       ok: false,
     });
 
-    const down = await startWorkAttemptForServer(input, () => Promise.reject(new Error('engine-unavailable')), {
-      mode: 'live',
+    const engineDown = new Error('engine-unavailable');
+    expect(
+      await commandFailure(startWorkAttemptForServer(input, () => Promise.reject(engineDown), { mode: 'live' })),
+    ).toEqual({
+      cause: engineDown,
+      message: 'The engine could not start the review; it may be stopped or busy.',
+      tag: 'EngineUnavailable',
     });
-    expect(down).toMatchObject({ error: { reason: null, tag: 'Unavailable' }, ok: false });
+    expect(
+      await commandFailure(
+        startWorkAttemptForServer(
+          input,
+          () => Promise.resolve({ ...completion({}), command: 'work-thread' } as never),
+          {
+            mode: 'live',
+          },
+        ),
+      ),
+    ).toMatchObject({ message: 'The engine did not complete the review command.', tag: 'EngineUnavailable' });
 
     let executions = 0;
     const execute = () => {
       executions += 1;
       return Promise.reject(new Error('must not execute'));
     };
-    expect(await startWorkAttemptForServer(input, execute, { mode: 'demo' })).toMatchObject({
-      error: { tag: 'ForbiddenDemo' },
+    expect(await commandFailure(startWorkAttemptForServer(input, execute, { mode: 'demo' }))).toEqual({
+      cause: undefined,
+      message: 'Execution is not available in the demo.',
+      tag: 'ForbiddenDemo',
     });
-    expect(await startWorkAttemptForServer(input, execute, { mode: 'e2e' })).toMatchObject({
-      error: { tag: 'Unavailable' },
+    expect(await commandFailure(startWorkAttemptForServer(input, execute, { mode: 'e2e' }))).toEqual({
+      cause: undefined,
+      message: 'Execution is not available in this runtime.',
+      tag: 'EngineUnavailable',
     });
     expect(executions).toBe(0);
   });
@@ -494,31 +684,268 @@ describe('Work attempts server', () => {
     );
     expect(commands).toEqual([{ attemptId: 'attempt-lost', command: 'release-review-reservation' }]);
     expect(released).toEqual({
-      data: {
-        attemptId: 'attempt-lost',
-        evidence: 'operator-declared-ended',
-        pids: [],
-        releasedAt: NOW.toISOString(),
-        result: 'released',
-      },
-      ok: true,
+      attemptId: 'attempt-lost',
+      evidence: 'operator-declared-ended',
+      pids: [],
+      releasedAt: NOW.toISOString(),
+      result: 'released',
     });
     let executions = 0;
     const execute = () => {
       executions += 1;
       return Promise.reject(new Error('must not execute'));
     };
-    expect(await releaseWorkAttemptReservationForServer({ attemptId: 'a' }, execute, { mode: 'demo' })).toMatchObject({
-      error: { tag: 'ForbiddenDemo' },
-    });
-    expect(await releaseWorkAttemptReservationForServer({ attemptId: 'a' }, execute, { mode: 'e2e' })).toMatchObject({
-      error: { tag: 'Unavailable' },
-    });
-    expect(executions).toBe(0);
     expect(
-      await releaseWorkAttemptReservationForServer({ attemptId: 'a' }, () => Promise.reject(new Error('down')), {
-        mode: 'live',
-      }),
-    ).toMatchObject({ error: { tag: 'Unavailable' }, ok: false });
+      await commandFailure(releaseWorkAttemptReservationForServer({ attemptId: 'a' }, execute, { mode: 'demo' })),
+    ).toEqual({ cause: undefined, message: 'Execution is not available in the demo.', tag: 'ForbiddenDemo' });
+    expect(
+      await commandFailure(releaseWorkAttemptReservationForServer({ attemptId: 'a' }, execute, { mode: 'e2e' })),
+    ).toEqual({ cause: undefined, message: 'Execution is not available in this runtime.', tag: 'EngineUnavailable' });
+    expect(executions).toBe(0);
+    const down = new Error('down');
+    expect(
+      await commandFailure(
+        releaseWorkAttemptReservationForServer({ attemptId: 'a' }, () => Promise.reject(down), { mode: 'live' }),
+      ),
+    ).toEqual({
+      cause: down,
+      message: 'The engine could not record the release; it may be stopped or busy.',
+      tag: 'EngineUnavailable',
+    });
+    expect(
+      await commandFailure(
+        releaseWorkAttemptReservationForServer({ attemptId: 'a' }, () => Promise.resolve(completion({})), {
+          mode: 'live',
+        }),
+      ),
+    ).toMatchObject({ message: 'The engine did not complete the release command.', tag: 'EngineUnavailable' });
   });
+
+  test.each(['demo', 'e2e', 'live'] as const)(
+    'throws an aborted request first in %s, in every operation',
+    async (mode) => {
+      const controller = new AbortController();
+      controller.abort();
+      const options = { mode, signal: controller.signal } as const;
+      let executions = 0;
+      const execute = () => {
+        executions += 1;
+        return Promise.reject(new Error('must not execute'));
+      };
+      const failures = await Promise.all([
+        failureOf(listWorkAttemptsForServer({}, { ...options, readers: readers() })),
+        failureOf(
+          startWorkAttemptForServer(
+            {
+              action: 'read-only-review',
+              candidateId: 'declared:["machine-a","claude-code","personal"]',
+              target: { harness: 'claude', sourceSessionId: 'session-a' },
+            },
+            execute,
+            options,
+          ),
+        ),
+        failureOf(releaseWorkAttemptReservationForServer({ attemptId: 'a' }, execute, options)),
+        failureOf(stopWorkAttemptForServer({ attemptId: 'a' }, execute, options)),
+      ]);
+      expect(failures.map((failure) => failure.name)).toEqual(['AbortError', 'AbortError', 'AbortError', 'AbortError']);
+      expect(executions).toBe(0);
+    },
+  );
+
+  test('answers the synthetic e2e list empty, dated by the injected clock', async () => {
+    expect(await listWorkAttemptsForServer({}, { mode: 'e2e', readers: readers() })).toEqual({
+      attempts: [],
+      generatedAt: NOW.toISOString(),
+      skipped: 0,
+      target: null,
+      truncated: false,
+      unreadable: [],
+    });
+  });
+
+  test('reports a live list aborted while a reader is pending as aborted, not as a store failure', async () => {
+    const controller = new AbortController();
+    const failure = await failureOf(
+      listWorkAttemptsForServer(
+        {},
+        {
+          mode: 'live',
+          readers: readers({
+            readAttempts: () => {
+              controller.abort();
+              return Promise.reject(new Error('reader interrupted'));
+            },
+          }),
+          signal: controller.signal,
+        },
+      ),
+    );
+    expect(failure).not.toBeInstanceOf(WorkAttemptsReadError);
+    expect(failure.name).toBe('AbortError');
+  });
+
+  // Each case reaches one reader last before an abort check: the routing has no machine id when the
+  // attempts read is the one aborted, and no target is asked when the session rows read is.
+  test.each([
+    { input: { target: LIST_TARGET }, machineId: 'machine-a', reader: 'readRouting' },
+    { input: {}, machineId: null, reader: 'readAttempts' },
+    { input: {}, machineId: 'machine-a', reader: 'resolveSessionRows' },
+    { input: { target: LIST_TARGET }, machineId: 'machine-a', reader: 'resolveTarget' },
+  ] as const)(
+    'rejects a live list aborted while $reader is pending, even when the reader then resolves',
+    async ({ input, machineId, reader }) => {
+      const controller = new AbortController();
+      const calledAfterAbort: ListReader[] = [];
+      const answer = <T>(name: ListReader, value: () => Promise<T>): Promise<T> => {
+        if (controller.signal.aborted) {
+          calledAfterAbort.push(name);
+        }
+        if (name === reader) {
+          controller.abort();
+        }
+        return value();
+      };
+      const base = readers();
+      const failure = await failureOf(
+        listWorkAttemptsForServer(input, {
+          mode: 'live',
+          readers: {
+            ...base,
+            readAttempts: (query) => answer('readAttempts', () => base.readAttempts(query)),
+            readRouting: () =>
+              answer('readRouting', () =>
+                Promise.resolve({ machineId, reviewTargets: [{ checkoutPath: '/home/operator/src', label: null }] }),
+              ),
+            resolveSessionRows: (query) => answer('resolveSessionRows', () => base.resolveSessionRows(query)),
+            resolveTarget: (query) => answer('resolveTarget', () => base.resolveTarget(query)),
+          },
+          signal: controller.signal,
+        }),
+      );
+      expect(controller.signal.aborted).toBe(true);
+      expect(failure).not.toBeInstanceOf(WorkAttemptsReadError);
+      expect(failure.name).toBe('AbortError');
+      // No store read starts once the request is cancelled.
+      expect(calledAfterAbort).toEqual([]);
+    },
+  );
+
+  test.each([
+    {
+      operation: 'start',
+      run: (execute: AbortingExecute, signal: AbortSignal) =>
+        startWorkAttemptForServer(START_INPUT, execute, { mode: 'live', signal }),
+    },
+    {
+      operation: 'release',
+      run: (execute: AbortingExecute, signal: AbortSignal) =>
+        releaseWorkAttemptReservationForServer({ attemptId: 'a' }, execute, { mode: 'live', signal }),
+    },
+    {
+      operation: 'stop',
+      run: (execute: AbortingExecute, signal: AbortSignal) =>
+        stopWorkAttemptForServer({ attemptId: 'a' }, execute, { mode: 'live', signal }),
+    },
+  ])(
+    'reports a live $operation aborted while the engine command runs as aborted, not as an engine failure',
+    async ({ run }) => {
+      const controller = new AbortController();
+      let executions = 0;
+      const execute: AbortingExecute = () => {
+        executions += 1;
+        controller.abort();
+        return Promise.reject(new Error('connection reset'));
+      };
+      const failure = await failureOf(run(execute, controller.signal));
+      expect(executions).toBe(1);
+      expect(failure).not.toBeInstanceOf(WorkEngineCommandError);
+      expect(failure.name).toBe('AbortError');
+    },
+  );
+
+  // A request dropped while the engine holds its command (queued behind a collection run, say) must
+  // reach the engine as a cancel of that exact command, through the entry point, the live port and
+  // the engine command helper: a queued command the engine drops never runs.
+  test.each([
+    {
+      expected: {
+        action: 'read-only-review',
+        candidateId: START_INPUT.candidateId,
+        command: 'start-review-attempt',
+        target: { desktopSessionId: null, harness: 'claude', sourceSessionId: 'session-a' },
+      },
+      operation: 'start',
+      run: (request: Request, execute: EngineExecute) =>
+        startWorkAttemptFromRequestForServer(request, START_INPUT, execute, 'live'),
+    },
+    {
+      expected: { attemptId: 'attempt-lost', command: 'release-review-reservation' },
+      operation: 'release',
+      run: (request: Request, execute: EngineExecute) =>
+        releaseWorkAttemptReservationFromRequestForServer(request, { attemptId: 'attempt-lost' }, execute, 'live'),
+    },
+    {
+      expected: { attemptId: 'attempt-1', command: 'stop-review-attempt' },
+      operation: 'stop',
+      run: (request: Request, execute: EngineExecute) =>
+        stopWorkAttemptFromRequestForServer(request, { attemptId: 'attempt-1' }, execute, 'live'),
+    },
+  ] as const)(
+    'cancels the engine $operation command it was waiting on when the request is cancelled',
+    async ({ expected, operation, run }) => {
+      const admittedIds: string[] = [];
+      let signalAdmitted: () => void = () => undefined;
+      const admitted = new Promise<void>((resolve) => {
+        signalAdmitted = resolve;
+      });
+      // Accepts the command and never completes it, like an engine busy with another command.
+      const adapter = createInMemoryUsageEngineControlClient({
+        execute: (_command, commandId) => {
+          admittedIds.push(commandId);
+          signalAdmitted();
+          return parseUsageEngineCommandResult({
+            admission: 'accepted',
+            commandId,
+            instanceId: ENGINE_INSTANCE_ID,
+            ok: true,
+            protocolVersion: USAGE_ENGINE_PROTOCOL_VERSION,
+          });
+        },
+        status: readyEngineStatus(),
+      });
+      try {
+        const controller = new AbortController();
+        const pending = run(trustedRequest(operation, controller.signal), (command, options) =>
+          executeUsageEngineCommandToCompletion(adapter.client, command, options),
+        );
+        // A call that settles before the engine admits its command fails here with its own outcome,
+        // and one that never reaches the engine fails at the bound instead of hanging.
+        const admission = await settledWithin(
+          Promise.race([
+            admitted,
+            pending.then(() => {
+              throw new Error(`The ${operation} call resolved before the engine admitted its command.`);
+            }),
+          ]),
+          CANCELLATION_BOUND_MS,
+        );
+        expect(admission).toEqual({ kind: 'resolved' });
+        controller.abort();
+        const outcome = await settledWithin(pending, CANCELLATION_BOUND_MS);
+        expect(outcome.kind).toBe('rejected');
+        const failure = outcome.kind === 'rejected' ? outcome.error : undefined;
+        if (!(failure instanceof Error)) {
+          throw new Error(`Expected the ${operation} call to reject with an Error.`);
+        }
+        expect(failure).not.toBeInstanceOf(WorkEngineCommandError);
+        expect(failure.name).toBe('AbortError');
+        expect(adapter.commands as unknown).toEqual([expected]);
+        expect(admittedIds).toHaveLength(1);
+        expect(adapter.cancellations).toEqual(admittedIds);
+      } finally {
+        adapter.dispose();
+      }
+    },
+  );
 });

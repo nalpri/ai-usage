@@ -7,6 +7,7 @@ import {
   focusedRevisionFingerprint,
 } from '@ai-usage/report-core/focused-report-query';
 import { buildReportActivityRange } from '@ai-usage/report-core/report-activity-range';
+import { MAX_SERVED_BOOTSTRAP_BYTES } from '@ai-usage/report-core/report-budgets';
 import {
   parseFocusedBreakdownServerResult,
   parseFocusedOverviewServerResult,
@@ -298,5 +299,89 @@ describe('report contract', () => {
     expect(standardValidate(reportContract.projectGroup.save['~orpc'].outputSchema!, { accepted: false }).ok).toBe(
       false,
     );
+  });
+
+  test('the campaign label result is bounded at the served bootstrap budget', () => {
+    const outputSchema = reportContract.campaign.labelOverrides['~orpc'].outputSchema!;
+    const resultOfBytes = (bytes: number) => {
+      const campaignLabelOverrides: { campaignKey: string; label: string }[] = [];
+      for (let index = 0; ; index += 1) {
+        campaignLabelOverrides.push({ campaignKey: `${index}:`, label: 'x' });
+        const remaining = bytes - new TextEncoder().encode(JSON.stringify({ campaignLabelOverrides })).byteLength;
+        if (remaining <= 60_000) {
+          campaignLabelOverrides[index] = { campaignKey: `${index}:${'k'.repeat(remaining)}`, label: 'x' };
+          return { campaignLabelOverrides };
+        }
+        campaignLabelOverrides[index] = { campaignKey: `${index}:${'k'.repeat(60_000)}`, label: 'x' };
+      }
+    };
+    const atLimit = resultOfBytes(MAX_SERVED_BOOTSTRAP_BYTES);
+    const overLimit = resultOfBytes(MAX_SERVED_BOOTSTRAP_BYTES + 1);
+    expect(new TextEncoder().encode(JSON.stringify(atLimit)).byteLength).toBe(MAX_SERVED_BOOTSTRAP_BYTES);
+    expect(new TextEncoder().encode(JSON.stringify(overLimit)).byteLength).toBe(MAX_SERVED_BOOTSTRAP_BYTES + 1);
+    expect(standardValidate(outputSchema, atLimit)).toEqual({ ok: true, value: atLimit });
+    expect(standardValidate(outputSchema, overLimit).ok).toBe(false);
+  });
+
+  test('the campaign procedures answer every refusal as one issue at the root', () => {
+    // The public answer the hand-parser bridges gave (plan 148 C5): a refused mutation or result is one
+    // issue at the root whichever check fails; an accepted one is the parser's value.
+    const inputSchema = reportContract.campaign.setLabelOverride['~orpc'].inputSchema!;
+    const outputSchema = reportContract.campaign.labelOverrides['~orpc'].outputSchema!;
+    const refusedInputs: unknown[] = [
+      'campaign',
+      null,
+      [],
+      {},
+      { campaignKey: 'campaign-a' },
+      { campaignKey: 'campaign-a', label: 'Alpha', zzExtra: 1 },
+      { campaignKey: '', label: 'Alpha' },
+      { campaignKey: 'k'.repeat(64 * 1024 + 1), label: 'Alpha' },
+      { campaignKey: 'campaign-a', label: '   ' },
+      { campaignKey: 'campaign-a', label: 'x'.repeat(257) },
+      { campaignKey: 'campaign-a', label: 1 },
+      { campaignKey: 1, label: 1 },
+    ];
+    for (const input of refusedInputs) {
+      expect(standardValidate(inputSchema, input)).toEqual({ ok: false, paths: [''] });
+    }
+    expect(standardValidate(inputSchema, { campaignKey: 'campaign-a', label: null })).toEqual({
+      ok: true,
+      value: { campaignKey: 'campaign-a', label: null },
+    });
+
+    const refusedOutputs: unknown[] = [
+      null,
+      { campaignLabelOverrides: [], zzExtra: 1 },
+      {},
+      { campaignLabelOverrides: {} },
+      { campaignLabelOverrides: [{ campaignKey: 'campaign-a', label: ' Alpha' }] },
+      {
+        campaignLabelOverrides: [
+          { campaignKey: 'campaign-a', label: 'Alpha' },
+          { campaignKey: 'campaign-a', label: 'Beta' },
+        ],
+      },
+      { campaignLabelOverrides: [{ campaignKey: 'campaign-a', label: 'Alpha', zzExtra: 1 }] },
+    ];
+    for (const output of refusedOutputs) {
+      expect(standardValidate(outputSchema, output).ok).toBe(false);
+    }
+    expect(
+      standardValidate(outputSchema, {
+        campaignLabelOverrides: [
+          { label: 'Alpha', campaignKey: 'campaign-a' },
+          { campaignKey: 'campaign-b', label: 'Alpha' },
+        ],
+      }),
+    ).toEqual({
+      ok: true,
+      value: {
+        campaignLabelOverrides: [
+          { campaignKey: 'campaign-a', label: 'Alpha' },
+          { campaignKey: 'campaign-b', label: 'Alpha' },
+        ],
+      },
+    });
   });
 });

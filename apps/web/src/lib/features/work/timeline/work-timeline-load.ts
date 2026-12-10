@@ -19,12 +19,10 @@ export interface WorkTimelineDataset {
   readonly loaded: { readonly done: number; readonly open: number };
   readonly projects: readonly string[];
   /**
-   * threadId → the source statuses of the page that row was kept from. A task's situation is
-   * qualified by these, as the task list does, never by the merged `sources`: one page that could
-   * not read a source says nothing about the tasks of the other pages.
+   * Followed tasks then ended follow-ups, deduplicated by threadId. Each row carries its reading, read
+   * with the sources of the page it was kept from, never with the merged `sources`: one page that
+   * could not read a source says nothing about the tasks of the other pages.
    */
-  readonly rowSources: ReadonlyMap<string, readonly WorkThreadSourceStatus[]>;
-  /** Followed tasks then ended follow-ups, deduplicated by threadId. */
   readonly rows: readonly WorkThreadRow[];
   /**
    * For display. Per source: the first page's status, replaced by a later page's when that one is
@@ -44,7 +42,6 @@ export const readWorkTimeline = async (
   // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
 ): Promise<WorkTimelineDataset> => {
   const rows = new Map<string, WorkThreadRow>();
-  const rowSources = new Map<string, readonly WorkThreadSourceStatus[]>();
   const sources = new Map<WorkThreadSourceStatus['source'], WorkThreadSourceStatus>();
   const loaded = { done: 0, open: 0 };
   let first: Pick<WorkTimelineDataset, 'counts' | 'generatedAt' | 'projects'> | null = null;
@@ -62,7 +59,6 @@ export const readWorkTimeline = async (
       for (const row of data.rows) {
         if (!rows.has(row.thread.threadId)) {
           rows.set(row.thread.threadId, row);
-          rowSources.set(row.thread.threadId, data.sources);
           loaded[tab] += 1;
         }
       }
@@ -84,7 +80,7 @@ export const readWorkTimeline = async (
   if (first === null) {
     throw new RangeError('The task timeline read no page.');
   }
-  return { ...first, complete, loaded, rows: [...rows.values()], rowSources, sources: [...sources.values()] };
+  return { ...first, complete, loaded, rows: [...rows.values()], sources: [...sources.values()] };
 };
 
 /**

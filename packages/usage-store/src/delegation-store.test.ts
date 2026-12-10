@@ -1011,6 +1011,72 @@ describe('a stored job that decodes but fails its shape check', () => {
   });
 });
 
+describe('stored job shapes the read accepts or refuses (characterization, plan 148 packet E2)', () => {
+  const MARKER = '2f6a0c4e-5d7b-4a9c-8e1f-2b3c4d5e6f70';
+
+  /** A finished job, then one stored column rewritten as given. */
+  const plantFinishedJob = async (assignment: string, value: string): Promise<string> => {
+    const dbPath = await createStore();
+    await request(dbPath, { jobId: 'job-1', launchMarker: MARKER });
+    await finish(dbPath, 'job-1');
+    const raw = new Database(dbPath);
+    try {
+      raw.exec('PRAGMA ignore_check_constraints = ON');
+      raw.query(`UPDATE delegation_jobs SET ${assignment} = ? WHERE job_id = 'job-1'`).run(value);
+    } finally {
+      raw.close();
+    }
+    return dbPath;
+  };
+
+  const refused = { jobId: 'job-1', launchMarker: MARKER, releasedAt: null, state: 'finished' } as const;
+
+  test('a result whose indexed kind disagrees with its stored review is skipped and offered for release', async () => {
+    const dbPath = await plantFinishedJob('result_kind', 'error');
+    expect(await run(queryDelegationJobs({ dbPath, machineId: MACHINE }))).toEqual({
+      jobs: [],
+      skipped: 1,
+      truncated: false,
+      unreadable: [refused],
+    });
+  });
+
+  test('an extra key in a strict nested fact is skipped and offered for release', async () => {
+    for (const [column, value] of [
+      [
+        'usage_json',
+        JSON.stringify({ cachedInputTokens: 1, extra: 1, inputTokens: 2, outputTokens: 3, source: 'harness-reported' }),
+      ],
+      ['scope_json', JSON.stringify({ ...scope, extra: 1 })],
+      ['result_json', JSON.stringify({ excerpt: null, extra: 1, kind: 'review', review })],
+    ] as const) {
+      const dbPath = await plantFinishedJob(column, value);
+      expect(await run(queryDelegationJobs({ dbPath, machineId: MACHINE }))).toEqual({
+        jobs: [],
+        skipped: 1,
+        truncated: false,
+        unreadable: [refused],
+      });
+    }
+  });
+
+  test('a qualification snapshot with only its version and id reads as stored', async () => {
+    const snapshot = { qualificationId: QUALIFICATION_ID, schemaVersion: 1 };
+    const dbPath = await plantFinishedJob('qualification_json', JSON.stringify(snapshot));
+    const read = await run(queryDelegationJobs({ dbPath, machineId: MACHINE }));
+    expect(read).toMatchObject({ skipped: 0, unreadable: [] });
+    expect(read.jobs.map((job): unknown => job.qualification)).toEqual([snapshot]);
+  });
+
+  test('a stored request keeps reading when it carries a key this version does not know, without that key', async () => {
+    const stored = { ...newJob().request, futureKey: 'kept out' };
+    const dbPath = await plantFinishedJob('request_json', JSON.stringify(stored));
+    const read = await run(queryDelegationJobs({ dbPath, machineId: MACHINE }));
+    expect(read).toMatchObject({ skipped: 0, unreadable: [] });
+    expect(read.jobs.map((job) => job.request)).toEqual([newJob().request]);
+  });
+});
+
 describe('evaluations', () => {
   const evaluation = (jobId: string, overrides: Record<string, unknown> = {}) => ({
     author: 'calling-model' as const,
@@ -1418,5 +1484,49 @@ describe('read-only edge reads', () => {
     const dbPath = await createStore();
     await Bun.write(dbPath, 'not a database at all');
     expect(await Effect.runPromise(readDelegationJobs({ dbPath }))).toMatchObject({ kind: 'incompatible-store' });
+  });
+});
+
+describe('a request matched to a stored job the store cannot read', () => {
+  test('fails as corrupt naming the job, inserts nothing and leaves the stored row as it was', async () => {
+    const dbPath = await createStore();
+    await request(dbPath, { jobId: 'job-held' });
+    const raw = new Database(dbPath);
+    try {
+      raw.query(`UPDATE delegation_jobs SET request_json = '{"x":1}' WHERE job_id = 'job-held'`).run();
+    } finally {
+      raw.close();
+    }
+
+    const failure = await Effect.runPromise(
+      Effect.flip(requestDelegationJob({ dbPath, job: newJob({ jobId: 'job-second' }), limits })),
+    );
+    expect(failure.reason).toBe('corrupt');
+    expect(failure.message).toContain('job-held');
+    const stored = new Database(dbPath, { readonly: true });
+    try {
+      expect(stored.query('SELECT job_id, state, request_json FROM delegation_jobs').all()).toEqual([
+        { job_id: 'job-held', request_json: '{"x":1}', state: 'requested' },
+      ]);
+    } finally {
+      stored.close();
+    }
+  });
+
+  test('a stored JSON column that does not decode also fails as corrupt naming the job', async () => {
+    const dbPath = await createStore();
+    await request(dbPath, { jobId: 'job-held' });
+    const raw = new Database(dbPath);
+    try {
+      raw.query(`UPDATE delegation_jobs SET result_json = 'not json' WHERE job_id = 'job-held'`).run();
+    } finally {
+      raw.close();
+    }
+
+    const failure = await Effect.runPromise(
+      Effect.flip(requestDelegationJob({ dbPath, job: newJob({ jobId: 'job-second' }), limits })),
+    );
+    expect(failure.reason).toBe('corrupt');
+    expect(failure.message).toContain('job-held');
   });
 });

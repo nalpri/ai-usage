@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { safeParse } from 'valibot';
+import { standardValidate } from './test-fixtures/standard-schema';
 import {
   parseWorkAttentionOutput,
   type WorkAttentionDatasetWire,
@@ -137,13 +137,13 @@ describe('Work contract', () => {
     const value: WorkAttentionOutput = dataset([root({ declared: null, desktopSessionId: null, facts: [fact] })]);
     expect(parseWorkAttentionOutput(value)).toEqual(value);
     expect(
-      safeParse(workAttentionOutputSchema, {
+      standardValidate(workAttentionOutputSchema, {
         ...value,
         roots: [{ ...value.roots[0], facts: [{ ...fact, request: { ...fact.request, answer: 'private content' } }] }],
-      }).success,
+      }).ok,
     ).toBe(false);
     expect(
-      safeParse(workAttentionOutputSchema, {
+      standardValidate(workAttentionOutputSchema, {
         ...value,
         roots: [
           {
@@ -156,27 +156,27 @@ describe('Work contract', () => {
             ],
           },
         ],
-      }).success,
+      }).ok,
     ).toBe(false);
   });
   test('admits bounded explicit project history and rejects accidental unbounded reads', () => {
     expect(
-      safeParse(workAttentionInputSchema, {
+      standardValidate(workAttentionInputSchema, {
         scope: { kind: 'checkouts', checkoutPaths: ['/src/repo', '/src/repo-review'] },
         sinceDays: 180,
-      }).success,
+      }).ok,
     ).toBe(true);
     expect(
-      safeParse(workAttentionInputSchema, { scope: { kind: 'project-label', projectLabel: 'ai-usage' } }).success,
+      standardValidate(workAttentionInputSchema, { scope: { kind: 'project-label', projectLabel: 'ai-usage' } }).ok,
     ).toBe(true);
     for (const scope of [
       { kind: 'checkouts', checkoutPaths: ['relative'] },
       { kind: 'checkouts', checkoutPaths: Array.from({ length: 11 }, (_, i) => `/src/${i}`) },
       { kind: 'project-label', projectLabel: '/repo' },
     ]) {
-      expect(safeParse(workAttentionInputSchema, { scope }).success).toBe(false);
+      expect(standardValidate(workAttentionInputSchema, { scope }).ok).toBe(false);
     }
-    expect(safeParse(workAttentionInputSchema, { sinceDays: 3651 }).success).toBe(false);
+    expect(standardValidate(workAttentionInputSchema, { sinceDays: 3651 }).ok).toBe(false);
   });
   test('declares one POST procedure', () => {
     expect(workContract.attention['~orpc'].route).toEqual({ method: 'POST', path: '/work/attention' });
@@ -186,10 +186,10 @@ describe('Work contract', () => {
     expect(parseWorkAttentionOutput(dataset())).toEqual(dataset());
     for (const tag of ['ForbiddenDemo', 'IncompatibleStore', 'Unavailable'] as const) {
       const failure = { error: { message: 'Work attention is unavailable.', tag }, ok: false };
-      expect(safeParse(workAttentionOutputSchema, failure).success).toBe(false);
+      expect(standardValidate(workAttentionOutputSchema, failure).ok).toBe(false);
       expect(Object.keys(workContract.attention['~orpc'].errorMap)).toContain(tag);
     }
-    expect(safeParse(workAttentionOutputSchema, { data: dataset(), ok: true }).success).toBe(false);
+    expect(standardValidate(workAttentionOutputSchema, { data: dataset(), ok: true }).ok).toBe(false);
   });
 
   test('carries a Codex root whose attention is not observable and the Codex campaign counts (ADR 0059)', () => {
@@ -201,13 +201,13 @@ describe('Work contract', () => {
     };
     expect(parseWorkAttentionOutput(ok)).toEqual(ok);
     const unknownKind = dataset([{ ...codex, attention: 'unknown' as never }]);
-    expect(safeParse(workAttentionOutputSchema, unknownKind).success).toBe(false);
+    expect(standardValidate(workAttentionOutputSchema, unknownKind).ok).toBe(false);
     const { codexSessions: _codexSessions, ...withoutCodex } = base.coverage;
-    expect(safeParse(workAttentionOutputSchema, { ...base, coverage: withoutCodex }).success).toBe(false);
+    expect(standardValidate(workAttentionOutputSchema, { ...base, coverage: withoutCodex }).ok).toBe(false);
   });
 
   test('refuses unknown keys, non-canonical instants and out-of-bound collections', () => {
-    const accepts = (value: unknown) => safeParse(workAttentionOutputSchema, value).success;
+    const accepts = (value: unknown) => standardValidate(workAttentionOutputSchema, value).ok;
     expect(accepts(dataset())).toBe(true);
     expect(accepts({ ...dataset(), extra: 1 })).toBe(false);
     expect(accepts(dataset([root({ generatedAt: AT } as never)]))).toBe(false);
@@ -234,7 +234,7 @@ describe('Work contract', () => {
   });
 
   test('a Jira fact needs an issue key, a known outcome and a null url; coverage needs its jira section', () => {
-    const accepts = (value: unknown) => safeParse(workAttentionOutputSchema, value).success;
+    const accepts = (value: unknown) => standardValidate(workAttentionOutputSchema, value).ok;
     const jira = root().facts.find((fact) => fact.kind === 'jira-issue');
     if (jira === undefined || jira.kind !== 'jira-issue') {
       throw new Error('fixture root must carry a Jira fact');
@@ -251,13 +251,236 @@ describe('Work contract', () => {
   });
 
   test('bounds the input and refuses unknown fields', () => {
-    expect(safeParse(workAttentionInputSchema, {}).success).toBe(true);
-    expect(safeParse(workAttentionInputSchema, { limit: 200, machineId: null }).success).toBe(true);
-    expect(safeParse(workAttentionInputSchema, { limit: 1, machineId: 'machine-a' }).success).toBe(true);
-    expect(safeParse(workAttentionInputSchema, { limit: 0 }).success).toBe(false);
-    expect(safeParse(workAttentionInputSchema, { limit: 201 }).success).toBe(false);
-    expect(safeParse(workAttentionInputSchema, { limit: 1.5 }).success).toBe(false);
-    expect(safeParse(workAttentionInputSchema, { machineId: '' }).success).toBe(false);
-    expect(safeParse(workAttentionInputSchema, { unknownField: 30 }).success).toBe(false);
+    expect(standardValidate(workAttentionInputSchema, {}).ok).toBe(true);
+    expect(standardValidate(workAttentionInputSchema, { limit: 200, machineId: null }).ok).toBe(true);
+    expect(standardValidate(workAttentionInputSchema, { limit: 1, machineId: 'machine-a' }).ok).toBe(true);
+    expect(standardValidate(workAttentionInputSchema, { limit: 0 }).ok).toBe(false);
+    expect(standardValidate(workAttentionInputSchema, { limit: 201 }).ok).toBe(false);
+    expect(standardValidate(workAttentionInputSchema, { limit: 1.5 }).ok).toBe(false);
+    expect(standardValidate(workAttentionInputSchema, { machineId: '' }).ok).toBe(false);
+    expect(standardValidate(workAttentionInputSchema, { unknownField: 30 }).ok).toBe(false);
   });
 });
+
+// Plan 148 packet B4: recorded on the former schemas before the Effect Schema conversion. An
+// accepted case pins the whole decoded value; a refused one pins the faulty paths. The cases marked
+// "Effect Schema" changed with the conversion, each a malformed value still refused: unknown keys
+// are all reported (the former schemas stopped at the first), and an array is refused at the root
+// (the former schemas read it as an object).
+describe('Work attention contract characterization', () => {
+  type Expected =
+    | { readonly ok: true; readonly value: unknown }
+    | { readonly ok: false; readonly paths: readonly string[] };
+  const same = (value: unknown): Expected => ({ ok: true, value });
+  const refused = (...paths: string[]): Expected => ({ ok: false, paths });
+  const fact = root().facts[0];
+  const interpretation = root().interpretations[0];
+  if (fact === undefined || interpretation === undefined) {
+    throw new Error('fixture root must carry a fact and an interpretation');
+  }
+  const withRoot = (patch: Record<string, unknown>) => ({ ...dataset(), roots: [{ ...root(), ...patch }] });
+  const withCoverage = (patch: Record<string, unknown>) => ({
+    ...dataset(),
+    coverage: { ...dataset().coverage, ...patch },
+  });
+  const outputCases: readonly (readonly [string, unknown, Expected])[] = [
+    ['a whole dataset', dataset(), same(dataset())],
+    ['an empty dataset', dataset([]), same(dataset([]))],
+    ['an extra key at the root', { ...dataset(), zz: 1 }, refused('zz')],
+    // Effect Schema: the former schema answered `zy` only.
+    ['two extra keys at the root', { ...dataset(), zy: 1, zz: 1 }, refused('zy', 'zz')],
+    ['an extra key inside a root', withRoot({ zz: 1 }), refused('roots.0.zz')],
+    ['an extra key inside a fact', withRoot({ facts: [{ ...fact, zz: 1 }] }), refused('roots.0.facts.0.zz')],
+    [
+      'an extra key inside a fact provenance',
+      withRoot({ facts: [{ ...fact, provenance: { ...fact.provenance, zz: 1 } }] }),
+      refused('roots.0.facts.0.provenance.zz'),
+    ],
+    [
+      'an extra key inside an interpretation',
+      withRoot({ interpretations: [{ ...interpretation, zz: 1 }] }),
+      refused('roots.0.interpretations.0.zz'),
+    ],
+    [
+      'an extra key inside a coverage block',
+      withCoverage({ jira: { ...dataset().coverage.jira, zz: 1 } }),
+      refused('coverage.jira.zz'),
+    ],
+    ['an extra key inside the coverage', withCoverage({ zz: 1 }), refused('coverage.zz')],
+    ['roots one over the bound', dataset(Array.from({ length: 201 }, () => root())), refused('roots')],
+    ['facts one over the bound', withRoot({ facts: Array.from({ length: 65 }, () => fact) }), refused('roots.0.facts')],
+    [
+      'interpretations one over the bound',
+      withRoot({ interpretations: Array.from({ length: 17 }, () => interpretation) }),
+      refused('roots.0.interpretations'),
+    ],
+    [
+      'child titles one over the bound',
+      withRoot({ children: { ...root().children, titles: ['a', 'b', 'c', 'd', 'e', 'f'] } }),
+      refused('roots.0.children.titles'),
+    ],
+    ['a non-canonical instant', { ...dataset(), generatedAt: '2026-10-20T12:00:00Z' }, refused('generatedAt')],
+    ['an infinite count', { ...dataset(), totalRoots: Number.POSITIVE_INFINITY }, refused('')],
+    ['a NaN deep inside a root', withRoot({ children: { ...root().children, count: Number.NaN } }), refused('')],
+    ['a fractional count', { ...dataset(), totalRoots: 1.5 }, refused('totalRoots')],
+    ['an unknown fact kind', withRoot({ facts: [{ ...fact, kind: 'zz-kind' }] }), refused('roots.0.facts.0.kind')],
+    ['a missing fact kind', withRoot({ facts: [{ ...fact, kind: undefined }] }), refused('')],
+    [
+      'a fact without a kind',
+      withRoot({ facts: [{ ...fact, kind: null }].map(({ kind: _kind, ...rest }) => rest) }),
+      refused('roots.0.facts.0.kind'),
+    ],
+    [
+      'a known fact kind with a faulty field',
+      withRoot({ facts: [{ ...fact, status: 'zz' }] }),
+      refused('roots.0.facts.0.status'),
+    ],
+    ['two faulty fields', { ...dataset(), totalRoots: -1, truncated: 'no' }, refused('totalRoots', 'truncated')],
+    // Effect Schema: the former schema read the array as an object, every required key missing and `0` extra.
+    ['an array at the root', [dataset()], refused('')],
+    ['null', null, refused('')],
+    [
+      'a failure envelope',
+      { data: dataset(), ok: true },
+      // Effect Schema: the former schema answered the six missing keys, then `data` only.
+      refused('data', 'ok', 'coverage', 'generatedAt', 'machineId', 'roots', 'totalRoots', 'truncated'),
+    ],
+  ];
+  test.each(outputCases)('output: %s', (_name, value, expected) => {
+    expect<unknown>(standardValidate(workAttentionOutputSchema, value)).toEqual(expected);
+  });
+  test('parseWorkAttentionOutput returns the whole dataset and throws on a refused one', () => {
+    expect(parseWorkAttentionOutput(dataset())).toEqual(dataset());
+    expect(() => parseWorkAttentionOutput({ ...dataset(), zz: 1 })).toThrow();
+  });
+
+  const checkouts = { kind: 'checkouts', checkoutPaths: ['/src/repo'] };
+  const inputCases: readonly (readonly [string, unknown, Expected])[] = [
+    ['an empty input', {}, same({})],
+    [
+      'every field',
+      { limit: 200, machineId: null, scope: checkouts, sinceDays: 3650 },
+      same({ limit: 200, machineId: null, scope: checkouts, sinceDays: 3650 }),
+    ],
+    [
+      'a project label scope',
+      { scope: { kind: 'project-label', projectLabel: 'p' } },
+      same({ scope: { kind: 'project-label', projectLabel: 'p' } }),
+    ],
+    ['an extra key at the root', { zz: 1 }, refused('zz')],
+    ['an extra key inside the scope', { scope: { ...checkouts, zz: 1 } }, refused('scope.zz')],
+    ['an unknown scope kind', { scope: { kind: 'zz' } }, refused('scope.kind')],
+    ['a scope without a kind', { scope: { checkoutPaths: ['/src/repo'] } }, refused('scope.kind')],
+    ['a scope that is not an object', { scope: 'checkouts' }, refused('scope')],
+    [
+      'a scope with a faulty field',
+      { scope: { kind: 'checkouts', checkoutPaths: '/src/repo' } },
+      refused('scope.checkoutPaths'),
+    ],
+    [
+      'a relative checkout path',
+      { scope: { kind: 'checkouts', checkoutPaths: ['relative'] } },
+      refused('scope.checkoutPaths.0'),
+    ],
+    [
+      'checkout paths one over the bound',
+      { scope: { kind: 'checkouts', checkoutPaths: Array.from({ length: 11 }, (_, i) => `/src/${i}`) } },
+      refused('scope.checkoutPaths'),
+    ],
+    ['no checkout path', { scope: { kind: 'checkouts', checkoutPaths: [] } }, refused('scope.checkoutPaths')],
+    [
+      'a project label with a slash',
+      { scope: { kind: 'project-label', projectLabel: '/repo' } },
+      refused('scope.projectLabel'),
+    ],
+    ['a dot project label', { scope: { kind: 'project-label', projectLabel: '..' } }, refused('scope.projectLabel')],
+    ['sinceDays one over the bound', { sinceDays: 3651 }, refused('sinceDays')],
+    ['a fractional limit', { limit: 1.5 }, refused('limit')],
+    ['a zero limit', { limit: 0 }, refused('limit')],
+    ['limit one over the bound', { limit: 201 }, refused('limit')],
+    ['an empty machine id', { machineId: '' }, refused('machineId')],
+    ['two faulty fields', { limit: 0, sinceDays: 0 }, refused('sinceDays', 'limit')],
+    // Effect Schema: the former schema read the empty array as an empty object and accepted it as `{}`.
+    ['an array at the root', [], refused('')],
+  ];
+  test.each(inputCases)('input: %s', (_name, value, expected) => {
+    expect<unknown>(standardValidate(workAttentionInputSchema, value)).toEqual(expected);
+  });
+  test('the scope refusals keep their messages', () => {
+    const messages = (value: unknown) => {
+      const result = workAttentionInputSchema['~standard'].validate(value);
+      if (result instanceof Promise) {
+        throw new Error('Contract schemas must validate synchronously.');
+      }
+      return (result.issues ?? []).map((issue) => issue.message);
+    };
+    expect(messages({ scope: { kind: 'checkouts', checkoutPaths: ['relative'] } })).toEqual([
+      'An absolute checkout path is required.',
+    ]);
+    expect(messages({ scope: { kind: 'project-label', projectLabel: '/repo' } })).toEqual([
+      'Use an exact project label.',
+    ]);
+  });
+
+  // Every object of an accepted value refuses a key it does not declare, at that key's path.
+  const codexQuestion: WorkFactWire = {
+    id: 'codex-question',
+    kind: 'codex-user-request',
+    provenance: { coverage: 'complete', machineId: 'machine-a', observedAt: AT, source: 'codex-rollout' },
+    request: {
+      acknowledgedAt: AT,
+      askedAt: AT,
+      callId: 'call-1',
+      questions: [{ answeredAt: null, id: null, text: 'Keep the current branch?', textTruncated: false }],
+      rejectedAt: null,
+      tool: 'request_user_input_async',
+    },
+    sourceSessionId: 'native-thread',
+  };
+  const walked: readonly (readonly [
+    string,
+    typeof workAttentionOutputSchema | typeof workAttentionInputSchema,
+    unknown,
+  ])[] = [
+    ['output', workAttentionOutputSchema, dataset([root({ facts: [...root().facts, codexQuestion] })])],
+    [
+      'input with checkouts',
+      workAttentionInputSchema,
+      { limit: 200, machineId: null, scope: checkouts, sinceDays: 30 },
+    ],
+    ['input with a project label', workAttentionInputSchema, { scope: { kind: 'project-label', projectLabel: 'p' } }],
+  ];
+  test.each(walked)('%s: every object refuses an undeclared key at its path', (_name, schema, value) => {
+    expect(standardValidate(schema, value).ok).toBe(true);
+    const answers = objectPaths(value).map((path) => {
+      const result = standardValidate(schema, withExtraKey(value, path));
+      return [path.join('.'), result.ok ? 'accepted' : result.paths] as const;
+    });
+    expect(answers.length).toBeGreaterThan(1);
+    expect<unknown>(answers).toEqual(answers.map(([at]) => [at, [at === '' ? 'zz' : `${at}.zz`]]));
+  });
+});
+
+type ObjectPath = readonly (string | number)[];
+/** Every plain-object path of a JSON value, the root included (`[]`). */
+const objectPaths = (value: unknown, path: ObjectPath = []): ObjectPath[] => {
+  if (typeof value !== 'object' || value === null) {
+    return [];
+  }
+  if (Array.isArray(value)) {
+    return value.flatMap((item, index) => objectPaths(item, [...path, index]));
+  }
+  return [path, ...Object.entries(value).flatMap(([key, item]) => objectPaths(item, [...path, key]))];
+};
+/** A copy of `value` whose object at `path` carries the undeclared key `zz`. */
+const withExtraKey = (value: unknown, path: ObjectPath): unknown => {
+  const [head, ...rest] = path;
+  if (head === undefined) {
+    return { ...(value as object), zz: 1 };
+  }
+  if (Array.isArray(value)) {
+    return value.map((item: unknown, index) => (index === head ? withExtraKey(item, rest) : item));
+  }
+  const record = value as Record<string, unknown>;
+  return { ...record, [head]: withExtraKey(record[head], rest) };
+};

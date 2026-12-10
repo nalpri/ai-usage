@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import type { UsageEngineCommandCompletion, UsageEngineCommandId } from '@ai-usage/usage-engine-control';
 import { UsageStoreError } from '@ai-usage/usage-store/reader';
 import type { ExecutorDeclarationWire, WorkRoutingQualification } from '@ai-usage/web-contract/work-routing';
+import { WorkEngineCommandError } from '../lib/server/rpc/work-attempts';
 import {
   e2eWorkRoutingContext,
   getWorkRoutingContextForServer,
@@ -164,16 +165,32 @@ describe('Work routing qualification server relay (ADR 0057)', () => {
         target: { desktopSessionId: null, harness: 'claude', sourceSessionId: 'session-a' },
       },
     ]);
-    expect(answered).toEqual({ data: qualification, ok: true });
+    expect(answered).toEqual(qualification);
   });
 
-  test('reports an absent or failing engine as Unavailable data and never contacts it in demo or e2e', async () => {
-    expect(await qualifyWorkRoutingForServer(input, () => Promise.reject(new Error('down')), { mode: 'live' })).toEqual(
-      {
-        error: { message: 'The engine could not qualify the routing; it may be stopped or busy.', tag: 'Unavailable' },
-        ok: false,
+  const commandFailure = async (operation: Promise<unknown>) => {
+    const failure = await operation.then(
+      () => {
+        throw new Error('Expected the qualification to reject.');
       },
+      (error: unknown) => error,
     );
+    if (!(failure instanceof WorkEngineCommandError)) {
+      throw new Error('Expected a WorkEngineCommandError.');
+    }
+    const { cause, message, tag } = failure;
+    return { cause, message, tag };
+  };
+
+  test('rejects an absent or failing engine as EngineUnavailable and never contacts it in demo or e2e', async () => {
+    const down = new Error('down');
+    expect(
+      await commandFailure(qualifyWorkRoutingForServer(input, () => Promise.reject(down), { mode: 'live' })),
+    ).toEqual({
+      cause: down,
+      message: 'The engine could not qualify the routing; it may be stopped or busy.',
+      tag: 'EngineUnavailable',
+    });
     const failed = {
       command: 'qualify-review-routing',
       commandId: 'command-1' as UsageEngineCommandId,
@@ -181,25 +198,31 @@ describe('Work routing qualification server relay (ADR 0057)', () => {
       error: { code: 'command-failed', message: 'x' },
       state: 'failed',
     } as UsageEngineCommandCompletion;
-    expect(await qualifyWorkRoutingForServer(input, () => Promise.resolve(failed), { mode: 'live' })).toMatchObject({
-      error: { tag: 'Unavailable' },
-      ok: false,
+    expect(
+      await commandFailure(qualifyWorkRoutingForServer(input, () => Promise.resolve(failed), { mode: 'live' })),
+    ).toEqual({
+      cause: undefined,
+      message: 'The engine did not complete the routing qualification.',
+      tag: 'EngineUnavailable',
     });
     const never = () => Promise.reject(new Error('the engine must not be contacted'));
-    expect(await qualifyWorkRoutingForServer(input, never, { mode: 'demo' })).toEqual({
-      error: { message: 'Routing qualification is not available in the demo.', tag: 'ForbiddenDemo' },
-      ok: false,
+    expect(await commandFailure(qualifyWorkRoutingForServer(input, never, { mode: 'demo' }))).toEqual({
+      cause: undefined,
+      message: 'Routing qualification is not available in the demo.',
+      tag: 'ForbiddenDemo',
     });
     const e2e = await qualifyWorkRoutingForServer(input, never, {
       mode: 'e2e',
       now: () => new Date('2026-06-11T09:05:00.000Z'),
     });
-    expect(e2e.ok).toBe(true);
-    if (e2e.ok) {
-      // The fixture route is declared and signed in but has no quota: never a real recommendation.
-      expect(e2e.data.executors).toEqual({ outcome: 'not-run', refreshed: false });
-      expect(e2e.data.recommendation.kind).toBe('conditional');
-      expect(e2e.data.recommendation.missing).toBe('quota observation');
-    }
+    // The fixture route is declared and signed in but has no quota: never a real recommendation.
+    expect(e2e.executors).toEqual({ outcome: 'not-run', refreshed: false });
+    expect(e2e.recommendation.kind).toBe('conditional');
+    expect(e2e.recommendation.missing).toBe('quota observation');
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      qualifyWorkRoutingForServer(input, never, { mode: 'live', signal: controller.signal }),
+    ).rejects.not.toBeInstanceOf(WorkEngineCommandError);
   });
 });

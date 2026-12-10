@@ -1,15 +1,20 @@
 // biome-ignore-all lint/style/noExcessiveLinesPerFile: legacy, plan 127
+import * as Result from 'effect/Result';
+import * as Schema from 'effect/Schema';
+import * as SchemaTransformation from 'effect/SchemaTransformation';
 import { isRecord } from './datasets';
+import type { HarnessKey } from './harness-metadata';
 import type { SerializedUsageRow } from './report-data';
-import { isSerializedUsageRow } from './serialized-usage-validation';
-import { parseServedRevision } from './served-revision';
+import { type BoundaryIssue, boundaryFailureMessage, decodeOwned } from './schema-boundary';
+import { isSerializedUsageRow, isStrictIsoTimestamp } from './serialized-usage-validation';
+import { isServedRevision, parseServedRevision } from './served-revision';
 import {
   parseSessionDetailRequest,
   type SessionDetailRequest,
   SessionDetailValidationError,
   sessionDetailRequestFingerprint,
 } from './session-detail-request';
-import { parseSessionVcsContext, type SessionVcsContext } from './session-vcs';
+import { parseSessionVcsContext, type SessionVcsContext, SessionVcsContextSchema } from './session-vcs';
 
 export {
   parseSessionDetailRequest,
@@ -34,7 +39,7 @@ const MAX_CHILDREN = 512;
 const MAX_INTERACTIONS = 2048;
 const MAX_COVERAGE_REASONS = 16;
 
-export const sessionDetailHarnessKeys = ['claude', 'codex', 'opencode'] as const;
+export const sessionDetailHarnessKeys = ['claude', 'codex', 'opencode'] as const satisfies readonly HarnessKey[];
 export type SessionDetailHarnessKey = (typeof sessionDetailHarnessKeys)[number];
 
 export const supportsSessionDetailHarness = (value: string): value is SessionDetailHarnessKey =>
@@ -685,28 +690,11 @@ const intervalUnionDuration = (intervals: readonly SessionDetailInterval[]): num
   return duration + currentEnd - currentStart;
 };
 
-const assertContainedInterval = (
-  startAt: string,
-  endAt: string,
-  sessionStartMs: number,
-  sessionEndMs: number,
-  label: string,
-): void => {
-  const startMs = Date.parse(startAt);
-  const endMs = Date.parse(endAt);
-  if (endMs < startMs) {
-    throw new SessionDetailValidationError(`${label} ends before it starts`);
-  }
-  if (startMs < sessionStartMs || endMs > sessionEndMs) {
-    throw new SessionDetailValidationError(`${label} falls outside its enclosing interval`);
-  }
-};
-
-export const parseSessionDetailAnchorResult = (
+const refuseSessionDetailAnchorResult = (
   value: unknown,
-  input: SessionDetailRequest,
-): SessionDetailAnchorResult => {
-  const request = parseSessionDetailRequest(input);
+  request: SessionDetailRequest,
+  issues: readonly BoundaryIssue[],
+): never => {
   if (!isRecord(value)) {
     throw new SessionDetailValidationError('Session detail anchor result must be an object');
   }
@@ -721,7 +709,7 @@ export const parseSessionDetailAnchorResult = (
     throw new SessionDetailValidationError('Session detail anchor result does not match its request');
   }
   if (value.anchor === null) {
-    return { anchor: null, requestFingerprint, revision };
+    throw new SessionDetailValidationError(boundaryFailureMessage('Session detail anchor result', issues));
   }
   if (!isRecord(value.anchor)) {
     throw new SessionDetailValidationError('Session detail anchor result.anchor must be an object or null');
@@ -736,25 +724,34 @@ export const parseSessionDetailAnchorResult = (
   if (!sourceAuthority) {
     throw new SessionDetailValidationError('Session detail anchor result.anchor.sourceAuthority is invalid');
   }
+  requireNullableString(anchor.harnessKey, 'Session detail anchor result.anchor.harnessKey');
+  requireNullableString(anchor.machineId, 'Session detail anchor result.anchor.machineId', MAX_ID_LENGTH);
+  parseProjectionFacts(anchor.projection, 'Session detail anchor result.anchor.projection');
+  requireNullableString(anchor.sourceSessionId, 'Session detail anchor result.anchor.sourceSessionId', MAX_ID_LENGTH);
+  if (anchor.vcs !== null) {
+    parseSessionVcsContext(anchor.vcs);
+  }
+  throw new SessionDetailValidationError(boundaryFailureMessage('Session detail anchor result', issues));
+};
+
+export const parseSessionDetailAnchorResult = (
+  value: unknown,
+  input: SessionDetailRequest,
+): SessionDetailAnchorResult => {
+  const request = parseSessionDetailRequest(input);
+  const decoded = decodeSessionDetailAnchorResult(value);
+  if (Result.isFailure(decoded)) {
+    return refuseSessionDetailAnchorResult(value, request, decoded.failure);
+  }
+  const { revision, requestFingerprint } = decoded.success;
+  if (revision !== request.revision || requestFingerprint !== sessionDetailRequestFingerprint(request)) {
+    return refuseSessionDetailAnchorResult(value, request, UNANSWERED_REQUEST);
+  }
+  const result = value as SessionDetailAnchorResult;
   return {
-    anchor: {
-      harnessKey: requireNullableString(anchor.harnessKey, 'Session detail anchor result.anchor.harnessKey'),
-      machineId: requireNullableString(
-        anchor.machineId,
-        'Session detail anchor result.anchor.machineId',
-        MAX_ID_LENGTH,
-      ),
-      projection: parseProjectionFacts(anchor.projection, 'Session detail anchor result.anchor.projection'),
-      sourceAuthority,
-      sourceSessionId: requireNullableString(
-        anchor.sourceSessionId,
-        'Session detail anchor result.anchor.sourceSessionId',
-        MAX_ID_LENGTH,
-      ),
-      vcs: anchor.vcs === null ? null : parseSessionVcsContext(anchor.vcs),
-    },
-    requestFingerprint,
-    revision,
+    anchor: result.anchor === null ? null : sessionDetailReportAnchorFrom(result.anchor),
+    requestFingerprint: result.requestFingerprint,
+    revision: result.revision,
   };
 };
 
@@ -898,8 +895,670 @@ const parseCoverage = (value: unknown): SessionDetailCoverage => {
   };
 };
 
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
-export const parseSessionDetail = (value: unknown): SessionDetail => {
+// ---------------------------------------------------------------------------------------------------
+// Schemas. They decide whether an anchor, a detail or a response is valid; the parsers then build the
+// value from the one they were given, as the hand parsers always built it. A refused value keeps its
+// message: the checks above run in the order they always have, after the schema refused it (the
+// fallback, never reached while the two agree, names the first schema issue).
+// ---------------------------------------------------------------------------------------------------
+
+/** The issue of an answer the schema accepts but that answers another request (never a message on its own). */
+const UNANSWERED_REQUEST: readonly BoundaryIssue[] = [{ message: 'does not answer its request', path: '' }];
+
+const boundedString = (maximumLength: number) =>
+  Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(maximumLength));
+const LabelSchema = boundedString(MAX_LABEL_LENGTH);
+const IdSchema = boundedString(MAX_ID_LENGTH);
+const TimestampSchema = Schema.declare(isStrictIsoTimestamp, { expected: 'an ISO timestamp' });
+const NonNegativeNumberSchema = Schema.Number.check(
+  Schema.makeFilter((value: number) => Number.isFinite(value) && value >= 0, {
+    expected: 'a non-negative finite number',
+  }),
+);
+const NonNegativeIntegerSchema = Schema.Number.check(
+  Schema.makeFilter((value: number) => Number.isSafeInteger(value) && value >= 0, {
+    expected: 'a non-negative safe integer',
+  }),
+);
+const CostKindSchema = Schema.Literals(['approximate', 'reported', 'unknown']);
+const EffortKindSchema = Schema.Literals(['default', 'recorded', 'unavailable']);
+const decodeLabel = decodeOwned(LabelSchema);
+
+/**
+ * A bounded list of labels. A declared list rather than `Schema.Array`: the list has always been read with
+ * `.map`, which skips holes (and keeps them).
+ */
+const presentLabelList = (maximumItems: number) =>
+  Schema.declare(
+    (value: unknown): value is readonly string[] =>
+      Array.isArray(value) &&
+      value.length <= maximumItems &&
+      value.every((item) => Result.isSuccess(decodeLabel(item))),
+    { expected: `a list of at most ${maximumItems} non-empty bounded strings` },
+  );
+
+const costMatchesKind = Schema.makeFilter(
+  ({ cost, costKind }: { readonly cost: number | null; readonly costKind: SessionDetailCostKind }) =>
+    (costKind === 'unknown') === (cost === null),
+  { expected: 'a cost that is null exactly when its kind is unknown' },
+);
+const effortMatchesKind = Schema.makeFilter(
+  ({ effort, effortKind }: { readonly effort: string | null; readonly effortKind: SessionDetailEffortKind }) =>
+    (effortKind === 'recorded') === (effort !== null),
+  { expected: 'an effort that is present exactly when it was recorded' },
+);
+
+const SessionDetailTokenCountsSchema = Schema.Struct({
+  cacheRead: NonNegativeIntegerSchema,
+  cacheWrite: NonNegativeIntegerSchema,
+  input: NonNegativeIntegerSchema,
+  output: NonNegativeIntegerSchema,
+  total: NonNegativeIntegerSchema,
+}).check(
+  Schema.makeFilter((tokens) => tokens.total === tokens.input + tokens.output + tokens.cacheRead + tokens.cacheWrite, {
+    expected: 'a total that matches its token parts',
+  }),
+);
+
+const tokenCountsFrom = (tokens: SessionDetailTokenCounts): SessionDetailTokenCounts => ({
+  cacheRead: tokens.cacheRead,
+  cacheWrite: tokens.cacheWrite,
+  input: tokens.input,
+  output: tokens.output,
+  total: tokens.total,
+});
+
+const decodeModelSegment = decodeOwned(Schema.Struct({ model: LabelSchema, tokens: SessionDetailTokenCountsSchema }));
+
+/**
+ * At most one segment per model, in canonical order. Declared: the segments have always been read with
+ * `.map` and then compared pairwise, so a lone hole is accepted (and kept) while a hole beside a segment
+ * is not.
+ */
+const isModelSegmentList = (value: unknown): value is readonly SessionProjectionModelFacts[] => {
+  if (!Array.isArray(value) || value.length > MAX_PHASES) {
+    return false;
+  }
+  if (!value.every((segment) => Result.isSuccess(decodeModelSegment(segment)))) {
+    return false;
+  }
+  if (value.length < 2) {
+    return true;
+  }
+  const segments = [...value] as (SessionProjectionModelFacts | undefined)[];
+  return segments.every((segment, index) => {
+    const previous = segments[index - 1];
+    return (
+      segment !== undefined &&
+      (index === 0 || (previous !== undefined && previous.model.localeCompare(segment.model) < 0))
+    );
+  });
+};
+
+const SessionProjectionFactsSchema = Schema.Struct({
+  calls: NonNegativeIntegerSchema,
+  durationMs: Schema.NullOr(NonNegativeNumberSchema),
+  modelSegments: Schema.NullOr(
+    Schema.declare(isModelSegmentList, { expected: 'canonically ordered, unique model segments' }),
+  ),
+  partial: Schema.Boolean,
+  tokens: Schema.NullOr(SessionDetailTokenCountsSchema),
+  tools: NonNegativeIntegerSchema,
+  turns: NonNegativeIntegerSchema,
+});
+
+const projectionFactsFrom = (facts: SessionProjectionFacts): SessionProjectionFacts => ({
+  calls: facts.calls,
+  durationMs: facts.durationMs,
+  modelSegments:
+    facts.modelSegments === null
+      ? null
+      : facts.modelSegments.map((segment) => ({ model: segment.model, tokens: tokenCountsFrom(segment.tokens) })),
+  partial: facts.partial,
+  tokens: facts.tokens === null ? null : tokenCountsFrom(facts.tokens),
+  tools: facts.tools,
+  turns: facts.turns,
+});
+
+const SessionDetailAnchorResultSchema = Schema.Struct({
+  anchor: Schema.NullOr(
+    Schema.Struct({
+      harnessKey: Schema.NullOr(LabelSchema),
+      machineId: Schema.NullOr(IdSchema),
+      projection: SessionProjectionFactsSchema,
+      sourceAuthority: Schema.Literals(sessionDetailSourceAuthorities),
+      sourceSessionId: Schema.NullOr(IdSchema),
+      vcs: Schema.NullOr(SessionVcsContextSchema),
+    }),
+  ),
+  requestFingerprint: IdSchema,
+  revision: IdSchema,
+});
+
+const decodeSessionDetailAnchorResult = decodeOwned(SessionDetailAnchorResultSchema);
+
+const sessionDetailReportAnchorFrom = (anchor: SessionDetailReportAnchor): SessionDetailReportAnchor => ({
+  harnessKey: anchor.harnessKey,
+  machineId: anchor.machineId,
+  projection: projectionFactsFrom(anchor.projection),
+  sourceAuthority: anchor.sourceAuthority,
+  sourceSessionId: anchor.sourceSessionId,
+  vcs: anchor.vcs === null ? null : parseSessionVcsContext(anchor.vcs),
+});
+
+const SessionDetailPhaseSchema = Schema.Struct({
+  cost: Schema.NullOr(NonNegativeNumberSchema),
+  costKind: CostKindSchema,
+  effort: Schema.NullOr(LabelSchema),
+  effortKind: EffortKindSchema,
+  endAt: TimestampSchema,
+  model: LabelSchema,
+  startAt: TimestampSchema,
+  tokens: SessionDetailTokenCountsSchema,
+}).check(costMatchesKind, effortMatchesKind);
+
+const decodeSessionDetailPrompt = decodeOwned(
+  Schema.Struct({
+    id: IdSchema,
+    text: Schema.String.check(Schema.isMaxLength(MAX_PROMPT_TEXT_LENGTH)),
+    timestamp: TimestampSchema,
+    truncated: Schema.Boolean,
+  }).check(
+    // An empty body is a prompt whose identity was kept for grouping while its
+    // text fell outside the body budget; it must say so through `truncated`.
+    Schema.makeFilter(({ text, truncated }) => text.length > 0 || truncated, {
+      expected: 'a text that is empty only when its body was not retained',
+    }),
+  ),
+);
+
+/** The prompts, read with `.map` as they always have been: holes are skipped (and kept). */
+const SessionDetailPromptListSchema = Schema.declare(
+  (value: unknown): value is readonly SessionDetailPrompt[] =>
+    Array.isArray(value) &&
+    value.length <= MAX_PROMPTS &&
+    value.every((prompt) => Result.isSuccess(decodeSessionDetailPrompt(prompt))),
+  { expected: `at most ${MAX_PROMPTS} prompts` },
+);
+
+const SessionDetailTurnSchema = Schema.Struct({
+  calls: Schema.NullOr(NonNegativeIntegerSchema),
+  cost: Schema.NullOr(NonNegativeNumberSchema),
+  costKind: CostKindSchema,
+  durationMs: Schema.NullOr(NonNegativeNumberSchema),
+  effort: Schema.NullOr(LabelSchema),
+  effortKind: EffortKindSchema,
+  endAt: TimestampSchema,
+  index: NonNegativeIntegerSchema,
+  intervals: Schema.Array(Schema.Struct({ endAt: TimestampSchema, startAt: TimestampSchema })).check(
+    Schema.isMaxLength(MAX_TURN_INTERVALS),
+  ),
+  model: LabelSchema,
+  promptIds: presentLabelList(MAX_PROMPTS),
+  startAt: TimestampSchema,
+  timingStatus: Schema.Literals(['recorded', 'unavailable']),
+  tokens: SessionDetailTokenCountsSchema,
+  tools: NonNegativeIntegerSchema,
+}).check(
+  costMatchesKind,
+  effortMatchesKind,
+  Schema.makeFilter(
+    ({ durationMs, intervals, timingStatus }) =>
+      timingStatus === 'recorded'
+        ? durationMs !== null && intervals.length > 0
+        : durationMs === null && intervals.length === 0,
+    { expected: 'a duration and intervals exactly when timing was recorded' },
+  ),
+);
+
+const SessionDetailChildLinkSchema = Schema.Struct({
+  agentType: Schema.NullOr(LabelSchema),
+  evidence: Schema.Literals(sessionDetailChildEvidences),
+  label: Schema.NullOr(LabelSchema),
+  sourceSessionId: IdSchema,
+  spawnTurnIndex: Schema.NullOr(NonNegativeIntegerSchema),
+});
+
+const SessionDetailInteractionSchema = Schema.Struct({
+  at: TimestampSchema,
+  childSourceSessionId: Schema.NullOr(IdSchema),
+  kind: Schema.Literals(['message', 'spawn']),
+  label: Schema.NullOr(LabelSchema),
+  toolUseId: IdSchema,
+  turnIndex: Schema.NullOr(NonNegativeIntegerSchema),
+});
+
+const decodeCoverageReason = decodeOwned(Schema.Literals(sessionDetailCoverageReasons));
+
+/**
+ * Known, unique coverage reasons. Declared: the reasons have always been read with `.map`, so a hole is
+ * skipped (and kept), and uniqueness is judged over the list as a set, where a hole counts once.
+ */
+const isCoverageReasonList = (value: unknown): value is readonly SessionDetailCoverageReason[] =>
+  Array.isArray(value) &&
+  value.length <= MAX_COVERAGE_REASONS &&
+  value.every((reason) => Result.isSuccess(decodeCoverageReason(reason))) &&
+  new Set(value).size === value.length;
+
+const SessionDetailCoverageFactSchema = Schema.Struct({
+  omittedCount: Schema.NullOr(NonNegativeIntegerSchema),
+  reasons: Schema.declare(isCoverageReasonList, { expected: 'known, unique coverage reasons' }),
+  status: Schema.Literals(['complete', 'partial', 'unavailable']),
+}).check(
+  Schema.makeFilter(
+    ({ omittedCount, reasons, status }) =>
+      status === 'complete' ? reasons.length === 0 && omittedCount === 0 : reasons.length > 0,
+    { expected: 'complete coverage without reasons or omissions, incomplete coverage with a reason' },
+  ),
+);
+
+const SessionDetailCoverageSchema = Schema.Struct({
+  childDiscovery: SessionDetailCoverageFactSchema,
+  grouping: SessionDetailCoverageFactSchema,
+  interactionAttribution: SessionDetailCoverageFactSchema,
+  promptBodies: SessionDetailCoverageFactSchema,
+  recordedTiming: SessionDetailCoverageFactSchema,
+});
+
+const sessionDetailResultBytes = (value: unknown): number | null => {
+  try {
+    return new TextEncoder().encode(JSON.stringify(value)).byteLength;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * One session's native detail: within its result budget (checked on the value as given, before its
+ * structure), its item budgets, and its cross-field rules.
+ */
+const SessionDetailSchema = Schema.declare(
+  (value: unknown): value is SessionDetail => {
+    const bytes = sessionDetailResultBytes(value);
+    return bytes !== null && bytes <= MAX_RESULT_BYTES;
+  },
+  { expected: `a detail of at most ${MAX_RESULT_BYTES} bytes` },
+).pipe(
+  Schema.decodeTo(
+    Schema.Struct({
+      activeDurationMs: Schema.NullOr(NonNegativeNumberSchema),
+      children: Schema.Array(SessionDetailChildLinkSchema).check(Schema.isMaxLength(MAX_CHILDREN)),
+      coverage: SessionDetailCoverageSchema,
+      durationStatus: Schema.Literals(sessionDetailTimingStatuses),
+      efforts: presentLabelList(MAX_PHASES),
+      elapsedDurationMs: NonNegativeNumberSchema,
+      endedAt: TimestampSchema,
+      idleDurationMs: Schema.NullOr(NonNegativeNumberSchema),
+      interactions: Schema.Array(SessionDetailInteractionSchema).check(Schema.isMaxLength(MAX_INTERACTIONS)),
+      models: presentLabelList(MAX_PHASES),
+      observedAt: TimestampSchema,
+      phases: Schema.Array(SessionDetailPhaseSchema).check(Schema.isMaxLength(MAX_PHASES)),
+      prompts: SessionDetailPromptListSchema,
+      promptsTruncated: Schema.Boolean,
+      sourceSessionId: IdSchema,
+      startedAt: TimestampSchema,
+      turns: Schema.Array(SessionDetailTurnSchema).check(Schema.isMaxLength(MAX_TURNS)),
+      turnsStatus: Schema.Literals(['partial', 'recorded']),
+    }).check(
+      Schema.makeFilter((detail) => sessionDetailFault(detail as SessionDetail) === null, {
+        expected: 'a detail whose prompts, turns, links and timing agree',
+      }),
+    ),
+  ),
+);
+
+const decodeSessionDetail = decodeOwned(SessionDetailSchema);
+
+const coverageFactFrom = (fact: SessionDetailCoverageFact): SessionDetailCoverageFact => ({
+  omittedCount: fact.omittedCount,
+  reasons: fact.reasons.map((reason) => reason),
+  status: fact.status,
+});
+
+/** The detail as the parser returns it: new records in their fixed key order, holes the lists kept kept. */
+const sessionDetailFrom = (detail: SessionDetail): SessionDetail => ({
+  activeDurationMs: detail.activeDurationMs,
+  children: detail.children.map((child) => ({
+    agentType: child.agentType,
+    evidence: child.evidence,
+    label: child.label,
+    sourceSessionId: child.sourceSessionId,
+    spawnTurnIndex: child.spawnTurnIndex,
+  })),
+  coverage: {
+    childDiscovery: coverageFactFrom(detail.coverage.childDiscovery),
+    grouping: coverageFactFrom(detail.coverage.grouping),
+    interactionAttribution: coverageFactFrom(detail.coverage.interactionAttribution),
+    promptBodies: coverageFactFrom(detail.coverage.promptBodies),
+    recordedTiming: coverageFactFrom(detail.coverage.recordedTiming),
+  },
+  durationStatus: detail.durationStatus,
+  efforts: detail.efforts.map((effort) => effort),
+  elapsedDurationMs: detail.elapsedDurationMs,
+  endedAt: detail.endedAt,
+  idleDurationMs: detail.idleDurationMs,
+  interactions: detail.interactions.map((interaction) => ({
+    at: interaction.at,
+    childSourceSessionId: interaction.childSourceSessionId,
+    kind: interaction.kind,
+    label: interaction.label,
+    toolUseId: interaction.toolUseId,
+    turnIndex: interaction.turnIndex,
+  })),
+  models: detail.models.map((model) => model),
+  observedAt: detail.observedAt,
+  phases: detail.phases.map((phase) => ({
+    cost: phase.cost,
+    costKind: phase.costKind,
+    effort: phase.effort,
+    effortKind: phase.effortKind,
+    endAt: phase.endAt,
+    model: phase.model,
+    startAt: phase.startAt,
+    tokens: tokenCountsFrom(phase.tokens),
+  })),
+  prompts: detail.prompts.map((prompt) => ({
+    id: prompt.id,
+    text: prompt.text,
+    timestamp: prompt.timestamp,
+    truncated: prompt.truncated,
+  })),
+  promptsTruncated: detail.promptsTruncated,
+  sourceSessionId: detail.sourceSessionId,
+  startedAt: detail.startedAt,
+  turns: detail.turns.map((turn) => ({
+    calls: turn.calls,
+    cost: turn.cost,
+    costKind: turn.costKind,
+    durationMs: turn.durationMs,
+    effort: turn.effort,
+    effortKind: turn.effortKind,
+    endAt: turn.endAt,
+    index: turn.index,
+    intervals: turn.intervals.map((interval) => ({ endAt: interval.endAt, startAt: interval.startAt })),
+    model: turn.model,
+    promptIds: turn.promptIds.map((promptId) => promptId),
+    startAt: turn.startAt,
+    timingStatus: turn.timingStatus,
+    tokens: tokenCountsFrom(turn.tokens),
+    tools: turn.tools,
+  })),
+  turnsStatus: detail.turnsStatus,
+});
+
+const comparableFields: readonly SessionDetailComparableField[] = [
+  'calls',
+  'duration',
+  'model-attribution',
+  'coverage',
+  'tokens',
+  'tools',
+  'turns',
+];
+
+/**
+ * Comparable fields once each, in their deterministic order. Declared: the list has always been read with
+ * `.map` and judged with `every` and a set, so holes are skipped there and counted once by the set.
+ */
+const isComparableFieldList = (value: unknown): value is readonly SessionDetailComparableField[] => {
+  if (
+    !(
+      Array.isArray(value) &&
+      value.every(
+        (field) => typeof field === 'string' && comparableFields.includes(field as SessionDetailComparableField),
+      )
+    )
+  ) {
+    return false;
+  }
+  const expected = comparableFields.filter((field) => value.includes(field));
+  return new Set(value).size === value.length && value.every((field, index) => field === expected[index]);
+};
+
+const ComparableFieldsSchema = Schema.declare(isComparableFieldList, {
+  expected: 'comparable fields in deterministic order without duplicates',
+});
+
+const SessionDetailConsistencySchema = Schema.Union([
+  Schema.Struct({ checkedFields: ComparableFieldsSchema, status: Schema.Literal('matches-report') }),
+  Schema.Struct({
+    checkedFields: ComparableFieldsSchema,
+    differingFields: ComparableFieldsSchema,
+    status: Schema.Literal('differs-from-report'),
+  }).check(
+    Schema.makeFilter(
+      ({ checkedFields, differingFields }) =>
+        !differingFields.some((field) => !checkedFields.includes(field)) && differingFields.length > 0,
+      { expected: 'differing fields among the checked fields' },
+    ),
+  ),
+  Schema.Struct({
+    checkedFields: ComparableFieldsSchema,
+    reason: Schema.Literal('insufficient-comparable-facts'),
+    status: Schema.Literal('cannot-compare'),
+  }),
+]);
+
+const sessionDetailConsistencyFrom = (consistency: SessionDetailConsistency): SessionDetailConsistency => {
+  const checkedFields = consistency.checkedFields.map((field) => field);
+  if (consistency.status === 'differs-from-report') {
+    return {
+      checkedFields,
+      differingFields: consistency.differingFields.map((field) => field),
+      status: 'differs-from-report',
+    };
+  }
+  return consistency.status === 'matches-report'
+    ? { checkedFields, status: 'matches-report' }
+    : { checkedFields, reason: consistency.reason, status: 'cannot-compare' };
+};
+
+const sessionDetailUnavailableReasons = [
+  'history-unavailable',
+  'not-found',
+  'not-local',
+  'report-provenance-unavailable',
+  'report-row-not-found',
+  'revision-expired',
+  'unsupported',
+] as const satisfies readonly SessionDetailUnavailableReason[];
+
+/** A session detail response as it arrives: an available detail with its consistency, or why it is unavailable. */
+const SessionDetailResponseInputSchema = Schema.Union([
+  Schema.Struct({
+    consistency: SessionDetailConsistencySchema,
+    detail: SessionDetailSchema,
+    revision: Schema.declare((value: unknown): value is string => isServedRevision(value), {
+      expected: 'a canonical opaque identifier',
+    }),
+    status: Schema.Literal('available'),
+  }),
+  Schema.Struct({
+    lastReadFromLocalHistoryAt: Schema.optional(TimestampSchema),
+    message: boundedString(1024),
+    reason: Schema.Literals(sessionDetailUnavailableReasons),
+    status: Schema.Literal('unavailable'),
+  }).check(
+    // The last-read date is a fact about a stored row whose local history was not found, and nothing else.
+    Schema.makeFilter(
+      ({ lastReadFromLocalHistoryAt, reason }) => lastReadFromLocalHistoryAt === undefined || reason === 'not-found',
+      { expected: 'a last-read date only beside not-found' },
+    ),
+  ),
+]);
+
+const decodeSessionDetailResponse = decodeOwned(SessionDetailResponseInputSchema);
+
+// The cross-field rules of a session detail, in the order they have always been checked. Each returns the
+// message of the first fault, or null. They read a detail exactly as the parser built it, so a hole the
+// parser kept in a list it does not read with `.map` fails here as it always has.
+
+const promptIdentityFault = (detail: SessionDetail): string | null => {
+  const promptIds = new Set(detail.prompts.map(({ id }) => id));
+  if (promptIds.size !== detail.prompts.length) {
+    return 'Session detail.prompts must have unique identities';
+  }
+  const turnIndexes = new Set<number>();
+  const ownedPrompts = new Set<string>();
+  for (const [index, turn] of detail.turns.entries()) {
+    if (turnIndexes.has(turn.index)) {
+      return `Session detail.turns[${index}] repeats a turn index`;
+    }
+    turnIndexes.add(turn.index);
+    for (const promptId of turn.promptIds) {
+      if (!promptIds.has(promptId)) {
+        return `Session detail.turns[${index}] references an unknown prompt`;
+      }
+      // A prompt opens exactly one round; a second owner would derive two rounds with one identity.
+      if (ownedPrompts.has(promptId)) {
+        return `Session detail.turns[${index}] re-owns prompt ${promptId}`;
+      }
+      ownedPrompts.add(promptId);
+    }
+  }
+  return null;
+};
+
+const linkFault = (detail: SessionDetail, sessionStartMs: number, sessionEndMs: number): string | null => {
+  const turnIndexes = new Set(detail.turns.map(({ index }) => index));
+  const childIds = new Set<string>();
+  for (const [index, child] of detail.children.entries()) {
+    if (childIds.has(child.sourceSessionId)) {
+      return `Session detail.children[${index}] repeats a child session`;
+    }
+    childIds.add(child.sourceSessionId);
+    if (child.spawnTurnIndex !== null && !turnIndexes.has(child.spawnTurnIndex)) {
+      return `Session detail.children[${index}] names an unknown spawning turn`;
+    }
+  }
+  for (const [index, interaction] of detail.interactions.entries()) {
+    const atMs = Date.parse(interaction.at);
+    if (atMs < sessionStartMs || atMs > sessionEndMs) {
+      return `Session detail.interactions[${index}] falls outside the session`;
+    }
+    if (interaction.turnIndex !== null && !turnIndexes.has(interaction.turnIndex)) {
+      return `Session detail.interactions[${index}] names an unknown turn`;
+    }
+    if (interaction.childSourceSessionId !== null && !childIds.has(interaction.childSourceSessionId)) {
+      return `Session detail.interactions[${index}] names an unlisted child`;
+    }
+  }
+  return null;
+};
+
+const containedIntervalFault = (
+  startAt: string,
+  endAt: string,
+  enclosingStartMs: number,
+  enclosingEndMs: number,
+  label: string,
+): string | null => {
+  const startMs = Date.parse(startAt);
+  const endMs = Date.parse(endAt);
+  if (endMs < startMs) {
+    return `${label} ends before it starts`;
+  }
+  if (startMs < enclosingStartMs || endMs > enclosingEndMs) {
+    return `${label} falls outside its enclosing interval`;
+  }
+  return null;
+};
+
+const containmentFault = (detail: SessionDetail, sessionStartMs: number, sessionEndMs: number): string | null => {
+  for (const [index, phase] of detail.phases.entries()) {
+    const fault = containedIntervalFault(
+      phase.startAt,
+      phase.endAt,
+      sessionStartMs,
+      sessionEndMs,
+      `Session detail.phases[${index}]`,
+    );
+    if (fault !== null) {
+      return fault;
+    }
+  }
+  for (const [index, turn] of detail.turns.entries()) {
+    const turnFault = containedIntervalFault(
+      turn.startAt,
+      turn.endAt,
+      sessionStartMs,
+      sessionEndMs,
+      `Session detail.turns[${index}]`,
+    );
+    if (turnFault !== null) {
+      return turnFault;
+    }
+    const turnStartMs = Date.parse(turn.startAt);
+    const turnEndMs = Date.parse(turn.endAt);
+    for (const [intervalIndex, interval] of turn.intervals.entries()) {
+      const intervalFault = containedIntervalFault(
+        interval.startAt,
+        interval.endAt,
+        turnStartMs,
+        turnEndMs,
+        `Session detail.turns[${index}].intervals[${intervalIndex}]`,
+      );
+      if (intervalFault !== null) {
+        return intervalFault;
+      }
+    }
+    if (turn.timingStatus === 'recorded' && intervalUnionDuration(turn.intervals) !== turn.durationMs) {
+      return `Session detail.turns[${index}] duration does not match its intervals`;
+    }
+  }
+  return null;
+};
+
+const timingFault = (detail: SessionDetail): string | null => {
+  const recordedTurns = detail.turns.filter((turn) => turn.timingStatus === 'recorded');
+  const unavailableTurns = detail.turns.filter((turn) => turn.timingStatus === 'unavailable');
+  if (detail.durationStatus === 'unavailable') {
+    return detail.activeDurationMs !== null || detail.idleDurationMs !== null || recordedTurns.length > 0
+      ? 'Session detail unavailable timing must not claim active or idle time'
+      : null;
+  }
+  if (detail.activeDurationMs === null || detail.idleDurationMs === null) {
+    return 'Session detail recorded or partial timing requires active and idle time';
+  }
+  if (
+    detail.activeDurationMs > detail.elapsedDurationMs ||
+    detail.idleDurationMs > detail.elapsedDurationMs ||
+    detail.activeDurationMs + detail.idleDurationMs !== detail.elapsedDurationMs
+  ) {
+    return 'Session detail active and idle durations do not match elapsed duration';
+  }
+  const recordedActiveDuration = intervalUnionDuration(recordedTurns.flatMap((turn) => turn.intervals));
+  if (recordedActiveDuration !== detail.activeDurationMs) {
+    return 'Session detail active duration does not match its recorded intervals';
+  }
+  if (detail.durationStatus === 'recorded' && unavailableTurns.length > 0) {
+    return 'Session detail recorded timing requires every turn to be recorded';
+  }
+  if (detail.durationStatus === 'partial' && (recordedTurns.length === 0 || detail.idleDurationMs === 0)) {
+    return 'Session detail partial timing requires recorded activity and an outside bound';
+  }
+  return null;
+};
+
+/** The first cross-field fault of a structurally valid session detail, or null. */
+const sessionDetailFault = (detail: SessionDetail): string | null => {
+  const sessionStartMs = Date.parse(detail.startedAt);
+  const sessionEndMs = Date.parse(detail.endedAt);
+  if (sessionEndMs < sessionStartMs) {
+    return 'Session detail ends before it starts';
+  }
+  if (detail.elapsedDurationMs !== sessionEndMs - sessionStartMs) {
+    return 'Session detail elapsed duration does not match its timestamps';
+  }
+  return (
+    promptIdentityFault(detail) ??
+    linkFault(detail, sessionStartMs, sessionEndMs) ??
+    containmentFault(detail, sessionStartMs, sessionEndMs) ??
+    timingFault(detail)
+  );
+};
+
+const refuseSessionDetail = (value: unknown, issues: readonly BoundaryIssue[]): never => {
   if (!isRecord(value)) {
     throw new SessionDetailValidationError('Session detail must be an object');
   }
@@ -968,116 +1627,56 @@ export const parseSessionDetail = (value: unknown): SessionDetail => {
     turns: value.turns.map(parseTurn),
     turnsStatus: parseCoverageStatus(value.turnsStatus, 'Session detail.turnsStatus'),
   };
-  const sessionStartMs = Date.parse(detail.startedAt);
-  const sessionEndMs = Date.parse(detail.endedAt);
-  if (sessionEndMs < sessionStartMs) {
-    throw new SessionDetailValidationError('Session detail ends before it starts');
+  const fault = sessionDetailFault(detail);
+  if (fault !== null) {
+    throw new SessionDetailValidationError(fault);
   }
-  if (detail.elapsedDurationMs !== sessionEndMs - sessionStartMs) {
-    throw new SessionDetailValidationError('Session detail elapsed duration does not match its timestamps');
-  }
-  const promptIds = new Set(detail.prompts.map(({ id }) => id));
-  if (promptIds.size !== detail.prompts.length) {
-    throw new SessionDetailValidationError('Session detail.prompts must have unique identities');
-  }
-  const turnIndexes = new Set<number>();
-  const ownedPrompts = new Set<string>();
-  for (const [index, turn] of detail.turns.entries()) {
-    if (turnIndexes.has(turn.index)) {
-      throw new SessionDetailValidationError(`Session detail.turns[${index}] repeats a turn index`);
-    }
-    turnIndexes.add(turn.index);
-    for (const promptId of turn.promptIds) {
-      if (!promptIds.has(promptId)) {
-        throw new SessionDetailValidationError(`Session detail.turns[${index}] references an unknown prompt`);
-      }
-      // A prompt opens exactly one round; a second owner would derive two rounds with one identity.
-      if (ownedPrompts.has(promptId)) {
-        throw new SessionDetailValidationError(`Session detail.turns[${index}] re-owns prompt ${promptId}`);
-      }
-      ownedPrompts.add(promptId);
-    }
-  }
-  const childIds = new Set<string>();
-  for (const [index, child] of detail.children.entries()) {
-    if (childIds.has(child.sourceSessionId)) {
-      throw new SessionDetailValidationError(`Session detail.children[${index}] repeats a child session`);
-    }
-    childIds.add(child.sourceSessionId);
-    if (child.spawnTurnIndex !== null && !turnIndexes.has(child.spawnTurnIndex)) {
-      throw new SessionDetailValidationError(`Session detail.children[${index}] names an unknown spawning turn`);
-    }
-  }
-  for (const [index, interaction] of detail.interactions.entries()) {
-    const atMs = Date.parse(interaction.at);
-    if (atMs < sessionStartMs || atMs > sessionEndMs) {
-      throw new SessionDetailValidationError(`Session detail.interactions[${index}] falls outside the session`);
-    }
-    if (interaction.turnIndex !== null && !turnIndexes.has(interaction.turnIndex)) {
-      throw new SessionDetailValidationError(`Session detail.interactions[${index}] names an unknown turn`);
-    }
-    if (interaction.childSourceSessionId !== null && !childIds.has(interaction.childSourceSessionId)) {
-      throw new SessionDetailValidationError(`Session detail.interactions[${index}] names an unlisted child`);
-    }
-  }
-  for (const [index, phase] of detail.phases.entries()) {
-    assertContainedInterval(
-      phase.startAt,
-      phase.endAt,
-      sessionStartMs,
-      sessionEndMs,
-      `Session detail.phases[${index}]`,
-    );
-  }
-  for (const [index, turn] of detail.turns.entries()) {
-    assertContainedInterval(turn.startAt, turn.endAt, sessionStartMs, sessionEndMs, `Session detail.turns[${index}]`);
-    const turnStartMs = Date.parse(turn.startAt);
-    const turnEndMs = Date.parse(turn.endAt);
-    for (const [intervalIndex, interval] of turn.intervals.entries()) {
-      assertContainedInterval(
-        interval.startAt,
-        interval.endAt,
-        turnStartMs,
-        turnEndMs,
-        `Session detail.turns[${index}].intervals[${intervalIndex}]`,
-      );
-    }
-    if (turn.timingStatus === 'recorded' && intervalUnionDuration(turn.intervals) !== turn.durationMs) {
-      throw new SessionDetailValidationError(`Session detail.turns[${index}] duration does not match its intervals`);
-    }
-  }
-  const recordedTurns = detail.turns.filter((turn) => turn.timingStatus === 'recorded');
-  const unavailableTurns = detail.turns.filter((turn) => turn.timingStatus === 'unavailable');
-  if (detail.durationStatus === 'unavailable') {
-    if (detail.activeDurationMs !== null || detail.idleDurationMs !== null || recordedTurns.length > 0) {
-      throw new SessionDetailValidationError('Session detail unavailable timing must not claim active or idle time');
-    }
-  } else {
-    if (detail.activeDurationMs === null || detail.idleDurationMs === null) {
-      throw new SessionDetailValidationError('Session detail recorded or partial timing requires active and idle time');
-    }
-    if (
-      detail.activeDurationMs > detail.elapsedDurationMs ||
-      detail.idleDurationMs > detail.elapsedDurationMs ||
-      detail.activeDurationMs + detail.idleDurationMs !== detail.elapsedDurationMs
-    ) {
-      throw new SessionDetailValidationError('Session detail active and idle durations do not match elapsed duration');
-    }
-    const recordedActiveDuration = intervalUnionDuration(recordedTurns.flatMap((turn) => turn.intervals));
-    if (recordedActiveDuration !== detail.activeDurationMs) {
-      throw new SessionDetailValidationError('Session detail active duration does not match its recorded intervals');
-    }
-    if (detail.durationStatus === 'recorded' && unavailableTurns.length > 0) {
-      throw new SessionDetailValidationError('Session detail recorded timing requires every turn to be recorded');
-    }
-    if (detail.durationStatus === 'partial' && (recordedTurns.length === 0 || detail.idleDurationMs === 0)) {
-      throw new SessionDetailValidationError(
-        'Session detail partial timing requires recorded activity and an outside bound',
-      );
-    }
-  }
-  return detail;
+  throw new SessionDetailValidationError(boundaryFailureMessage('Session detail', issues));
 };
+
+export const parseSessionDetail = (value: unknown): SessionDetail => {
+  const decoded = decodeSessionDetail(value);
+  if (Result.isFailure(decoded)) {
+    return refuseSessionDetail(value, decoded.failure);
+  }
+  return sessionDetailFrom(value as SessionDetail);
+};
+
+type SessionDetailResponseInput = (typeof SessionDetailResponseInputSchema)['Type'];
+
+/** The response as the parser returns it: new records, and no last-read key when it carries no date. */
+const buildSessionDetailResponse = (response: SessionDetailResponse): SessionDetailResponse => {
+  if (response.status === 'available') {
+    return {
+      consistency: sessionDetailConsistencyFrom(response.consistency),
+      detail: sessionDetailFrom(response.detail),
+      revision: response.revision,
+      status: 'available',
+    };
+  }
+  return {
+    ...(response.lastReadFromLocalHistoryAt === undefined
+      ? {}
+      : { lastReadFromLocalHistoryAt: response.lastReadFromLocalHistoryAt }),
+    message: response.message,
+    reason: response.reason,
+    status: 'unavailable',
+  };
+};
+
+/**
+ * A session detail response as `parseSessionDetailResponse` returns it: decided by the same schema, built
+ * by the same function. Exported for the web contract's output schema.
+ */
+export const SessionDetailResponseSchema = SessionDetailResponseInputSchema.pipe(
+  Schema.decode(
+    SchemaTransformation.transform<SessionDetailResponseInput, SessionDetailResponseInput>({
+      // The decoded input differs from the parser type only by `readonly`.
+      decode: (response) => buildSessionDetailResponse(response as SessionDetailResponse),
+      encode: (response) => response,
+    }),
+  ),
+);
 
 /** The last-read date is a fact about a stored row whose local history was not found, and nothing else. */
 const parseLastReadFromLocalHistoryAt = (
@@ -1093,7 +1692,7 @@ const parseLastReadFromLocalHistoryAt = (
   return { lastReadFromLocalHistoryAt: requireTimestamp(value, 'Session detail response.lastReadFromLocalHistoryAt') };
 };
 
-export const parseSessionDetailResponse = (value: unknown): SessionDetailResponse => {
+const refuseSessionDetailResponse = (value: unknown, issues: readonly BoundaryIssue[]): never => {
   if (!isRecord(value)) {
     throw new SessionDetailValidationError('Session detail response must be an object');
   }
@@ -1102,13 +1701,10 @@ export const parseSessionDetailResponse = (value: unknown): SessionDetailRespons
     if (!isRecord(value.consistency)) {
       throw new SessionDetailValidationError('Session detail response.consistency must be an object');
     }
-    const consistency = parseSessionDetailConsistency(value.consistency);
-    return {
-      consistency,
-      detail: parseSessionDetail(value.detail),
-      revision: parseServedRevision(value.revision, 'Session detail response.revision'),
-      status: 'available',
-    };
+    parseSessionDetailConsistency(value.consistency);
+    parseSessionDetail(value.detail);
+    parseServedRevision(value.revision, 'Session detail response.revision');
+    throw new SessionDetailValidationError(boundaryFailureMessage('Session detail response', issues));
   }
   if (value.status === 'unavailable') {
     assertExactKeys(value, ['lastReadFromLocalHistoryAt', 'message', 'reason', 'status'], 'Session detail response');
@@ -1123,14 +1719,19 @@ export const parseSessionDetailResponse = (value: unknown): SessionDetailRespons
     ) {
       throw new SessionDetailValidationError('Session detail response.reason is invalid');
     }
-    return {
-      ...parseLastReadFromLocalHistoryAt(value.lastReadFromLocalHistoryAt, value.reason),
-      message: requireString(value.message, 'Session detail response.message', 1024),
-      reason: value.reason,
-      status: 'unavailable',
-    };
+    parseLastReadFromLocalHistoryAt(value.lastReadFromLocalHistoryAt, value.reason);
+    requireString(value.message, 'Session detail response.message', 1024);
+    throw new SessionDetailValidationError(boundaryFailureMessage('Session detail response', issues));
   }
   throw new SessionDetailValidationError('Session detail response.status is invalid');
+};
+
+export const parseSessionDetailResponse = (value: unknown): SessionDetailResponse => {
+  const decoded = decodeSessionDetailResponse(value);
+  if (Result.isFailure(decoded)) {
+    return refuseSessionDetailResponse(value, decoded.failure);
+  }
+  return buildSessionDetailResponse(value as SessionDetailResponse);
 };
 
 const parseComparableFields = (value: unknown, label: string): SessionDetailComparableField[] => {

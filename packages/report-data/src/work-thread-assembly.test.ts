@@ -1,10 +1,17 @@
 import { describe, expect, test } from 'bun:test';
 import { type CanonicalInstant, parseCanonicalInstant } from '@ai-usage/report-core/canonical-instant';
 import type { PullRequestObservation } from '@ai-usage/report-core/work-attention';
-import { pullRequestLinkKey, type WorkThread, type WorkThreadLink } from '@ai-usage/report-core/work-thread';
+import {
+  pullRequestLinkKey,
+  sessionLinkKey,
+  type WorkThread,
+  type WorkThreadLink,
+} from '@ai-usage/report-core/work-thread';
+import { deriveWorkThreadSituation, readWorkThread } from '@ai-usage/report-core/work-thread-situation';
 import type { WorkThreadSessionEvidence } from '@ai-usage/usage-store/reader';
 import {
   assembleWorkThreadDetail,
+  assembleWorkThreadPage,
   assembleWorkThreadRows,
   assembleWorkThreadSources,
   mergeWorkThreadLinks,
@@ -216,5 +223,84 @@ describe('work thread assembly', () => {
       state: 'truncated',
     });
     expect(detail.sources.find((source) => source.source === 'jira')?.state).toBe('ok');
+  });
+});
+
+describe('a page serves each row with its reading', () => {
+  const SESSION = sessionLinkKey({ harness: 'codex', machineId: MACHINE, sessionId: 'one' });
+  const withSession = scope({ links: [link(SESSION, { kind: 'session' })], evidence: evidence({ truncated: true }) });
+  const withoutSession = scope({ thread: thread(MEMBER) });
+
+  test('the sources come first and never read the reading', () => {
+    const reads = assembleWorkThreadRows([withSession, withoutSession], facts(), NOW);
+    const sources = assembleWorkThreadSources(RUN_STATES, { kind: 'rows', reads }, MACHINE);
+    const page = assembleWorkThreadPage(RUN_STATES, { kind: 'rows', reads }, MACHINE, NOW);
+    expect(page.sources).toEqual(sources);
+    // The same rows with their readings attached measure the same sources.
+    const served = reads.map((read, index) => ({ ...read, row: page.rows[index] ?? read.row }));
+    expect(assembleWorkThreadSources(RUN_STATES, { kind: 'rows', reads: served }, MACHINE)).toEqual(sources);
+    expect(page.rows.map((row) => row.thread.threadId)).toEqual([KEPT, MEMBER]);
+  });
+
+  test("a served row's situation is the row's own with the sessions remainder of the page's sources", () => {
+    const reads = assembleWorkThreadRows([withSession, withoutSession], facts(), NOW);
+    const page = assembleWorkThreadPage(RUN_STATES, { kind: 'rows', reads }, MACHINE, NOW);
+    expect(page.sources.find((source) => source.source === 'sessions')?.state).toBe('truncated');
+    const [sessionRow, plainRow] = page.rows;
+    const [sessionRead, plainRead] = reads;
+    if (!(sessionRow && plainRow && sessionRead && plainRead)) {
+      throw new Error('Expected two served rows');
+    }
+    const sessionsRemainder = {
+      key: SESSION,
+      observedAt: null,
+      source: 'sessions' as const,
+      kind: 'source-unavailable' as const,
+      outcome: 'truncated',
+    };
+    expect(sessionRow.reading.situation).toEqual(deriveWorkThreadSituation(sessionRead.row, NOW, [sessionsRemainder]));
+    expect(sessionRow.reading.situation.remainders).toContainEqual(sessionsRemainder);
+    // The truncated sessions source is on the rows that have sessions only.
+    expect(plainRow.reading.situation).toEqual(deriveWorkThreadSituation(plainRead.row, NOW));
+    expect(plainRow.reading.situation.remainders.some((item) => item.source === 'sessions')).toBe(false);
+    expect(plainRow.reading).toEqual(readWorkThread(plainRead.row, page.sources, NOW));
+  });
+
+  test('an empty page has no rows, and its sources say whether a served revision exists', () => {
+    const generatedAt = instant('2026-10-24T10:00:00.000Z');
+    const page = assembleWorkThreadPage(
+      RUN_STATES,
+      { kind: 'empty-page', evidence: evidence({ generatedAt, revision: 'revision-1' }) },
+      MACHINE,
+      NOW,
+    );
+    expect(page.rows).toEqual([]);
+    expect(page.sources.find((source) => source.source === 'sessions')).toMatchObject({ state: 'ok' });
+  });
+
+  test('the detail reads its row from its sources after the omitted detached links are counted', () => {
+    const revision = { generatedAt: instant('2026-10-24T11:00:00.000Z'), revision: 'revision-1' };
+    const detached = Array.from({ length: 65 }, (_, index) =>
+      link(sessionLinkKey({ harness: 'codex', machineId: MACHINE, sessionId: `old-${index}` }), {
+        detachedAt: instant(`2026-10-22T09:${String(index % 60).padStart(2, '0')}:00.000Z`),
+        kind: 'session',
+        linkId: `detached-${String(index).padStart(2, '0')}`,
+      }),
+    );
+    const detail = assembleWorkThreadDetail(
+      {
+        combinedInto: null,
+        facts: facts(),
+        runStates: RUN_STATES,
+        scope: scope({ links: [link(SESSION, { kind: 'session' }), ...detached], evidence: evidence(revision) }),
+        skippedEvents: 0,
+      },
+      NOW,
+    );
+    expect(detail.sources.find((source) => source.source === 'sessions')?.state).toBe('truncated');
+    expect(detail.row.reading).toEqual(readWorkThread(detail.row, detail.sources, NOW));
+    expect(detail.row.reading.situation.remainders).toContainEqual(
+      expect.objectContaining({ key: SESSION, source: 'sessions', kind: 'source-unavailable', outcome: 'truncated' }),
+    );
   });
 });

@@ -40,85 +40,83 @@ export interface WorkAttemptsClient {
   ) => Promise<WorkAttemptsStopOutput>;
 }
 
-const listFallback: WorkAttemptsListOutput = {
-  error: { message: 'Review attempts are unavailable.', tag: 'Unavailable' },
-  ok: false,
-};
-const releaseFallback: WorkAttemptsReleaseOutput = {
-  error: { message: 'The release could not be recorded.', tag: 'Unavailable' },
-  ok: false,
-};
-const stopFallback: WorkAttemptsStopOutput = {
-  error: { message: 'The stop request did not complete.', tag: 'Unavailable' },
-  ok: false,
-};
-const startFallback: WorkAttemptsStartOutput = {
-  error: { message: 'The review could not be started.', reason: null, tag: 'Unavailable' },
-  ok: false,
+/**
+ * A Work request (review attempts, routing) that failed before the server could answer with one of
+ * the procedure's declared errors: an undeclared error, an unreachable server, or an answer the
+ * contract refuses. Its message is the request's fixed public text; the original error stays its cause.
+ */
+export class WorkRequestError extends Error {
+  override readonly name = 'WorkRequestError';
+  readonly tag = 'Unavailable';
+}
+
+/**
+ * Answers the request's data; every failure rejects, so Query or the caller owns it (ADR 0076). A
+ * defined oRPC error is the server's own answer and passes through with its code and message; anything
+ * else is a `WorkRequestError` with `fallback`. Cancellation is re-thrown.
+ */
+export const workRequest = async <Output>(
+  request: () => Promise<unknown>,
+  parse: (value: unknown) => Output,
+  fallback: string,
+  signal: AbortSignal | undefined,
+): Promise<Output> => {
+  let answer: unknown;
+  try {
+    signal?.throwIfAborted();
+    answer = await request();
+    signal?.throwIfAborted();
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (error instanceof DOMException && error.name === 'AbortError') {
+      throw error;
+    }
+    if (error instanceof ORPCError && error.defined) {
+      throw error;
+    }
+    throw new WorkRequestError(fallback, { cause: error });
+  }
+  try {
+    return parse(answer);
+  } catch (error) {
+    throw new WorkRequestError(fallback, { cause: error });
+  }
 };
 
 const callOptions = (options: WorkAttemptsClientCallOptions) =>
   options.signal === undefined ? undefined : { signal: options.signal };
 
 /**
- * The browser-side client: both answers are envelopes the Work view renders. A defined oRPC error
- * (demo boundary) keeps its tag; anything else is `Unavailable`; cancellation is re-thrown.
+ * The browser-side client: each call answers its data (and `start` the engine's refusal); a failure
+ * rejects with the procedure's declared error or a `WorkRequestError`; cancellation is re-thrown.
  */
 export const createWorkAttemptsClient = (transport: WorkAttemptsRpcTransport): WorkAttemptsClient => ({
-  stop: async (input, options = {}) => {
-    try {
-      options.signal?.throwIfAborted();
-      const result = await transport.stop(input, callOptions(options));
-      options.signal?.throwIfAborted();
-      return parseWorkAttemptsStopOutput(result);
-    } catch (error) {
-      options.signal?.throwIfAborted();
-      if (error instanceof ORPCError && error.defined && error.code === 'ForbiddenDemo') {
-        return { error: { message: error.message, tag: 'ForbiddenDemo' }, ok: false };
-      }
-      return stopFallback;
-    }
-  },
-  list: async (input, options = {}) => {
-    try {
-      options.signal?.throwIfAborted();
-      const result = await transport.list(input, callOptions(options));
-      options.signal?.throwIfAborted();
-      return parseWorkAttemptsListOutput(result);
-    } catch (error) {
-      options.signal?.throwIfAborted();
-      if (error instanceof ORPCError && error.defined && error.code === 'ForbiddenDemo') {
-        return { error: { message: error.message, tag: 'ForbiddenDemo' }, ok: false };
-      }
-      return listFallback;
-    }
-  },
-  release: async (input, options = {}) => {
-    try {
-      options.signal?.throwIfAborted();
-      const result = await transport.release(input, callOptions(options));
-      options.signal?.throwIfAborted();
-      return parseWorkAttemptsReleaseOutput(result);
-    } catch (error) {
-      options.signal?.throwIfAborted();
-      if (error instanceof ORPCError && error.defined && error.code === 'ForbiddenDemo') {
-        return { error: { message: error.message, tag: 'ForbiddenDemo' }, ok: false };
-      }
-      return releaseFallback;
-    }
-  },
-  start: async (input, options = {}) => {
-    try {
-      options.signal?.throwIfAborted();
-      const result = await transport.start(input, callOptions(options));
-      options.signal?.throwIfAborted();
-      return parseWorkAttemptsStartOutput(result);
-    } catch (error) {
-      options.signal?.throwIfAborted();
-      if (error instanceof ORPCError && error.defined && error.code === 'ForbiddenDemo') {
-        return { error: { message: error.message, reason: null, tag: 'ForbiddenDemo' }, ok: false };
-      }
-      return startFallback;
-    }
-  },
+  stop: (input, options = {}) =>
+    workRequest(
+      () => transport.stop(input, callOptions(options)),
+      parseWorkAttemptsStopOutput,
+      'The stop request did not complete.',
+      options.signal,
+    ),
+  list: (input, options = {}) =>
+    workRequest(
+      () => transport.list(input, callOptions(options)),
+      parseWorkAttemptsListOutput,
+      'Review attempts are unavailable.',
+      options.signal,
+    ),
+  release: (input, options = {}) =>
+    workRequest(
+      () => transport.release(input, callOptions(options)),
+      parseWorkAttemptsReleaseOutput,
+      'The release could not be recorded.',
+      options.signal,
+    ),
+  start: (input, options = {}) =>
+    workRequest(
+      () => transport.start(input, callOptions(options)),
+      parseWorkAttemptsStartOutput,
+      'The review could not be started.',
+      options.signal,
+    ),
 });

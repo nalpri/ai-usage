@@ -1,4 +1,9 @@
 import {
+  resolveWideEventLogDirectory,
+  selectConsoleLogFormat,
+  selectConsoleLogLevel,
+} from '@ai-usage/effect-runtime/node';
+import {
   isSessionQueryPerformanceCaptureEnabled,
   readSessionQueryPerformanceCapture,
   resetSessionQueryPerformanceCapture,
@@ -33,12 +38,17 @@ const sessionQueryPerfCapture: SessionQueryPerfCapture = {
 };
 
 /**
- * Reads `AI_USAGE_PERF` once before the first request: under the production adapter an unrecognised
- * value stops the server with the typed `PerfFlagError`. The Vite dev server catches an `init`
- * failure itself and answers every request with it instead.
+ * Reads `AI_USAGE_PERF` and the log settings (`LOG_LEVEL`, `LOG_FORMAT`, `AI_USAGE_LOG_DIR`) once
+ * before the first request: under the production adapter a value outside its vocabulary stops the
+ * server with the typed `PerfFlagError` or `LogEnvironmentError`, instead of failing every request
+ * when the observability layer is first built. The Vite dev server catches an `init` failure itself
+ * and answers every request with it instead.
  */
-export const init: ServerInit = () => {
+export const init: ServerInit = async () => {
   isSessionQueryPerformanceCaptureEnabled();
+  selectConsoleLogLevel();
+  selectConsoleLogFormat();
+  await resolveWideEventLogDirectory();
 };
 
 process.once('sveltekit:shutdown', async () => {
