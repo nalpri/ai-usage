@@ -11,6 +11,11 @@
   import { untrack } from 'svelte';
   import { button, field, item, list, muted, panel, panelHeader, row, stack, title } from '../breakdown/styles';
   import { moveProjectSourcesToGroup } from '../project-group-actions';
+  import {
+    projectGroupEditorListAfterSave,
+    projectGroupEditorListAfterView,
+    projectGroupEditorListFrom,
+  } from './project-group-editor-list';
   import { createProjectGroupSave } from './project-group-save';
 
   let {
@@ -18,24 +23,34 @@
     disabled = false,
     initialGroups,
     onSave,
+    revision,
     sources,
   }: {
     createGroupId?: () => string;
     disabled?: boolean;
     initialGroups: readonly ProjectGroupConfig[];
     onSave: (groups: readonly ProjectGroupConfig[]) => Promise<void>;
+    /** The revision `initialGroups` were read at: the one the editor's next save names. */
+    revision: string;
     sources: readonly UsageReportProjectSource[];
   } = $props();
 
-  let configs = $state<ProjectGroupConfig[]>(untrack(() => [...initialGroups]));
+  let editorList = $state(untrack(() => projectGroupEditorListFrom({ groups: initialGroups, revision })));
+  const configs = $derived(editorList.groups);
   let selectedIds = $state<string[]>([]);
   let draftName = $state('');
   let renames = $state<Record<string, string>>({});
   const save = createProjectGroupSave({ onSave: (groups) => onSave(groups), queryClient: useQueryClient() });
   const saving = $derived(save.saving);
   let status = $state<string | null>(null);
+  // The list is read again from the view when the revision on screen or its groups change. Only the list:
+  // the name being typed, the selected sources, the renames being typed and the focus stay.
   $effect(() => {
-    configs = [...initialGroups];
+    const view = { groups: initialGroups, revision };
+    editorList = projectGroupEditorListAfterView(
+      untrack(() => editorList),
+      view,
+    );
   });
 
   const sortedSources = $derived(
@@ -54,13 +69,17 @@
   /** Saves `next` and says what happened; true only when the groups were saved. */
   const persist = async (next: readonly ProjectGroupConfig[], message: string): Promise<boolean> => {
     status = null;
+    // The revision this save names, read before it is sent: the prop may change while the save is pending.
+    const savedAt = revision;
     const result = await save.save(next);
     // A refusal (another project group save in flight) or a failure, said in the same status line.
     if (result.kind !== 'saved') {
       status = result.message;
       return false;
     }
-    configs = [...next];
+    // Its own write only while the list is still the one read at that revision; once the view has moved,
+    // the list it gave stays (ADR 0116).
+    editorList = projectGroupEditorListAfterSave(editorList, next, savedAt);
     status = message;
     return true;
   };
@@ -72,7 +91,7 @@
     const next = moveProjectSourcesToGroup({
       createGroupId: createGroupId(),
       groupName: name,
-      projectGroups: configs,
+      projectGroups: [...configs],
       projectSources: [...sources],
       selectedSources,
     });

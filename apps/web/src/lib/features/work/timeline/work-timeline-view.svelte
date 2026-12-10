@@ -7,6 +7,7 @@
   import { createRetainedQueryFailure } from '../../../query/retained-failure.svelte';
   import type { WorkThreadsClient } from '../../../rpc/work-threads-client';
   import WorkReadFailure from '../work-read-failure.svelte';
+  import WorkSkippedHistory from '../work-skipped-history.svelte';
   import WorkTimelineBoard from './work-timeline-board.svelte';
   import { timelineDetailProgress, type WorkTimelineDataset } from './work-timeline-load';
   import {
@@ -157,6 +158,7 @@
   />
 {/if}
 {#if data && domain && frame}
+  <WorkSkippedHistory count={data.skippedEvents} />
   <WorkTimelineBoard
     {detail}
     {domain}

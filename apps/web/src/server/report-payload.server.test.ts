@@ -15,6 +15,7 @@ import type { UsageEngineControlClient } from '@ai-usage/usage-engine-control/cl
 import { type ServedReportRevisionManifest, UsageStoreError } from '@ai-usage/usage-store/reader';
 import { reportManifestRequestFingerprint } from '../lib/features/report/web-report-payload';
 import { demoReportPayload } from '../lib/foundation/report-data';
+import { ReportRpcServiceError } from '../lib/server/rpc/report';
 import {
   getReportActivityRangeForServer,
   getReportRevisionBootstrapForServer,
@@ -23,6 +24,7 @@ import {
   saveProjectGroupsForServer,
   saveProjectGroupsFromRequestForServer,
 } from './report-payload.server';
+import { UsageEngineCommandCompletionError } from './usage-engine-command.server';
 import type { UsageReadModel } from './usage-read-model.server';
 
 const revision = 'revision-a';
@@ -309,6 +311,52 @@ test('forwards only an opaque revision-keyed project group command to the engine
   ).toEqual({ accepted: true });
   expect(received).toEqual(command);
   expect(JSON.stringify(received)).not.toContain('/');
+});
+
+const failingProjectGroupSave = async (failure: UsageEngineCommandCompletionError): Promise<unknown> => {
+  const command = parseWebUsageEngineCommand({
+    command: 'replace-project-groups-by-reference',
+    projectGroups: [{ id: 'group-a', name: 'Group A', sources: [`project-source:${'a'.repeat(64)}`] }],
+    revision,
+  });
+  if (command.command !== 'replace-project-groups-by-reference') {
+    throw new Error('Expected a project group reference command fixture.');
+  }
+  const control: UsageEngineControlClient = {
+    cancelCommand: () => Promise.reject(new Error('Unexpected command cancellation')),
+    changes: () => ({
+      [Symbol.asyncIterator]: () => ({
+        next: () => Promise.reject(new Error('Unexpected event subscription')),
+      }),
+    }),
+    execute: () => Promise.reject(new Error('Unexpected command admission')),
+    getStatus: () => Promise.reject(new Error('Unexpected status read')),
+  };
+  try {
+    await saveProjectGroupsForServer(command, control, () => Promise.reject(failure));
+  } catch (error) {
+    return error;
+  }
+  throw new Error('Expected the project group save to fail.');
+};
+
+test('answers a project group replacement the engine refused as stale with a conflict and its sentence', async () => {
+  const error = await failingProjectGroupSave(
+    new UsageEngineCommandCompletionError('project-groups-stale', 'The project groups changed after they were read.'),
+  );
+  expect(error).toBeInstanceOf(ReportRpcServiceError);
+  expect(error).toMatchObject({
+    family: 'Conflict',
+    message: 'Project groups changed since this report was read. Save again once it shows the new data.',
+    reason: 'project-groups-stale',
+  });
+});
+
+test('passes every other engine failure of a project group save through unchanged', async () => {
+  for (const code of ['command-rejected', 'command-failed', 'engine-unavailable', 'preview-stale'] as const) {
+    const failure = new UsageEngineCommandCompletionError(code, 'Usage engine command failed.');
+    expect(await failingProjectGroupSave(failure)).toBe(failure);
+  }
 });
 
 test('rejects project group mutations from an untrusted Host before engine admission', async () => {

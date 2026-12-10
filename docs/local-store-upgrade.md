@@ -631,6 +631,15 @@ API value again, losing no data. Back up the usage
 store first (see [Backup](#backup)). This change was validated on disposable
 stores only.
 
+## Reactivated rows in the merge preview (2026-12-07, plan 159)
+
+No store change: no schema, migration or row changes. The merge preview and
+the import count the updated rows they bring back to active from `deleted` or
+`superseded` (`reactivated`), and `/sync` names them before confirmation.
+The engine control protocol moves from 4 to 5 for that new count, so a Web or
+CLI process from an earlier revision fails closed against the new engine and
+the whole supervised stack restarts together.
+
 ## Backup
 
 1. Back up before updating the checkout, with the revision that last wrote the

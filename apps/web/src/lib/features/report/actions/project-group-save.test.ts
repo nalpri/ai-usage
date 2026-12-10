@@ -2,16 +2,14 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import type { ProjectGroupConfig } from '@ai-usage/report-core/project-group';
 import type { UsageReportWarning } from '@ai-usage/report-core/report-data';
 import type { SaveProjectGroupsInput } from '@ai-usage/web-contract/report';
+import { ORPCError } from '@orpc/client';
 import { MutationObserver, onlineManager, QueryObserver } from '@tanstack/svelte-query';
 import { createWebQueryClient } from '../../../query/client';
 import { saveProjectGroupsMutationOptions } from '../../../query/options/report';
-import {
-  reportDestinationKey,
-  reportDestinationReadSinceInvalidation,
-} from '../../../query/options/report-destination';
+import { reportDestinationKey } from '../../../query/options/report-destination';
 import { queryPolicy } from '../../../query/policies';
 import { buildProjectGroupReferenceCommand } from '../project-group-control';
-import { projectGroupsAfterWarningCleanup, type ReportGroupsRead, saveProjectGroupsAtRevision } from './project';
+import { createEditorProjectGroupPersist, projectGroupsAfterWarningCleanup } from './project';
 import { createProjectGroupSave, createProjectWarningCleanup, type ProjectGroupSaveResult } from './project-group-save';
 
 // A test that times out must not leave the process offline for the next one.
@@ -139,14 +137,22 @@ describe('createProjectGroupSave', () => {
     readonly revision: string;
   }
 
+  /** What the web answers when the engine refuses groups that changed after they were read (ADR 0116). */
+  const STALE_SENTENCE = 'Project groups changed since this report was read. Save again once it shows the new data.';
+  const staleRefusal = () =>
+    new ORPCError('Conflict', { data: { reason: 'project-groups-stale' }, defined: true, message: STALE_SENTENCE });
+
   /**
-   * As the live report composes the editor's save: `onSave` runs `saveProjectGroupsAtRevision` with
-   * the report's revision probe, builds the reference command and runs the report's project group
-   * mutation (real options) while the report destination query (real key and policy) is mounted.
-   * The mutation's success invalidates the current report aliases, the family of that query, and
-   * waits for it to be read again. Each destination read answers at once, unless the test holds it.
-   * Each accepted save publishes a new revision, as the engine does before it completes the command.
-   * A destination read answers at that publication, or at the revision shown while an open session
+   * As the live report composes the editor's save: `onSave` builds the reference command at the revision
+   * its groups were read at and runs the report's project group mutation (real options) while the report
+   * destination query (real key and policy) is mounted. The mutation's success, and the engine's stale
+   * refusal, invalidate the current report aliases, the family of that query, and wait for it to be read
+   * again. Each destination read answers at once, unless the test holds it.
+   *
+   * The engine double applies the engine's rule: it replaces the groups only while they equal those of
+   * the revision the command names, and otherwise refuses with the stale conflict, writing nothing. Each
+   * accepted save publishes a new revision, as the engine does before it completes the command. A
+   * destination read answers at the current publication, or at the revision shown while an open session
    * detail preserves it.
    */
   const liveReport = () => {
@@ -157,16 +163,24 @@ describe('createProjectGroupSave', () => {
     let hold = false;
     let failNext = false;
     let preserve = false;
-    let detailOpen = false;
-    let publication = 1;
     let holdCommands = false;
     let failNextCommand = false;
     const heldCommands: (() => void)[] = [];
-    // The engine checks no revision: the last command it accepts replaces the list.
     let engineGroupIds: readonly string[] = ['base'];
-    const accept = (input: SaveProjectGroupsInput): void => {
-      engineGroupIds = input.projectGroups.map((group) => group.id);
+    let publication = 1;
+    const publishedGroupIds = new Map<string, readonly string[]>([['revision-1', engineGroupIds]]);
+    const publish = (groupIds: readonly string[]): void => {
+      engineGroupIds = groupIds;
       publication += 1;
+      publishedGroupIds.set(`revision-${publication}`, groupIds);
+    };
+    /** The engine's rule, decided when the command is applied: the groups read must still be the current ones. */
+    const apply = (input: SaveProjectGroupsInput): Promise<{ accepted: true }> => {
+      if (publishedGroupIds.get(input.revision)?.join('\n') !== engineGroupIds.join('\n')) {
+        return Promise.reject(staleRefusal());
+      }
+      publish(input.projectGroups.map((group) => group.id));
+      return Promise.resolve({ accepted: true });
     };
     const transport = new MutationObserver(
       queryClient,
@@ -176,16 +190,14 @@ describe('createProjectGroupSave', () => {
             sent.push(input);
             if (failNextCommand) {
               failNextCommand = false;
-              return Promise.reject(new Error('The engine refused the project groups.'));
+              return Promise.reject(new Error('The engine could not be reached.'));
             }
             if (!holdCommands) {
-              accept(input);
-              return Promise.resolve({ accepted: true });
+              return apply(input);
             }
-            return new Promise((resolve) => {
+            return new Promise((resolve, reject) => {
               heldCommands.push(() => {
-                accept(input);
-                resolve({ accepted: true });
+                apply(input).then(resolve, reject);
               });
             });
           },
@@ -211,28 +223,15 @@ describe('createProjectGroupSave', () => {
     });
     const unsubscribe = destination.subscribe(() => undefined);
     const currentRevision = (): string => destination.getCurrentResult().data?.revision ?? 'revision-1';
-    // The component's `newerSessionRevision`: a preserved read answers at a revision the engine has
-    // published past.
-    const newerSessionRevision = (): boolean => preserve && currentRevision() !== `revision-${publication}`;
-    // The report's probe, as the component writes it: older than the publication while a preserved
-    // read keeps a revision the engine has published past, not read again while the destination is
-    // invalidated.
-    const readRevision = (): ReportGroupsRead => {
-      if (newerSessionRevision()) {
-        return { kind: 'older-than-publication', detailOpen };
-      }
-      return reportDestinationReadSinceInvalidation(queryClient)
-        ? { kind: 'read', revision: currentRevision() }
-        : { kind: 'not-read-again' };
-    };
     /** The report's `persistProjectGroups`, shared by the editor and the warning cleanup. */
-    const persist = async (next: readonly ProjectGroupConfig[], revision = currentRevision()): Promise<void> => {
-      await saveProjectGroupsAtRevision(next, revision, readRevision, async (groupsToSend, current) => {
-        await transport.mutate(await buildProjectGroupReferenceCommand(groupsToSend, current));
-      });
+    const persist = async (next: readonly ProjectGroupConfig[], revision: string): Promise<void> => {
+      await transport.mutate(await buildProjectGroupReferenceCommand(next, revision));
     };
+    /** The editor's save, as the report composes it once for every editor it mounts. */
+    const editorPersist = createEditorProjectGroupPersist(persist);
     /** One mounted editor: each call is a new `createProjectGroupSave`, as a remount makes. */
-    const editor = () => createProjectGroupSave({ onSave: (next) => persist(next), queryClient });
+    const editor = () =>
+      createProjectGroupSave({ onSave: (next) => editorPersist(next, currentRevision()), queryClient });
     /**
      * The report's warning cleanup, through the same save guard as the editor: the shown groups less the
      * warning's selectors, saved at the revision they were read at. The save's success reads the
@@ -264,7 +263,7 @@ describe('createProjectGroupSave', () => {
       get engineGroupIds(): readonly string[] {
         return engineGroupIds;
       },
-      /** The next command the engine receives is refused. */
+      /** The next command fails before the engine decides anything. */
       failNextCommand: () => {
         failNextCommand = true;
       },
@@ -281,12 +280,26 @@ describe('createProjectGroupSave', () => {
         failNext = true;
       },
       /**
+       * A publication that writes no project group, as a collection cycle makes: the report hears of it
+       * and reads its destination again (at the preserved revision while a detail is open).
+       */
+      publishWithoutGroupChange: async () => {
+        publish(engineGroupIds);
+        await queryClient.invalidateQueries({ exact: true, queryKey: reportDestinationKey() });
+      },
+      /** Another tab, a cleanup elsewhere or a config edit replaces the groups; this report has not heard yet. */
+      replaceGroupsElsewhere: (groupIds: readonly string[]) => {
+        publish(groupIds);
+      },
+      /**
        * Reads keep the shown revision (`true`) or follow the publication (`false`). A session detail
        * keeps it while open; Sessions keeps it after its detail closed, until the new data is applied.
        */
-      preserveRevision: (next: boolean, detail: 'closed' | 'open' = 'open') => {
+      preserveRevision: (next: boolean) => {
         preserve = next;
-        detailOpen = next && detail === 'open';
+      },
+      get publication(): string {
+        return `revision-${publication}`;
       },
       /** Destination reads from now on wait for `release`. */
       holdReads: () => {
@@ -303,20 +316,7 @@ describe('createProjectGroupSave', () => {
 
   type LiveReport = ReturnType<typeof liveReport>;
 
-  const notReadAgain = {
-    kind: 'failed',
-    message: 'Project groups can be saved again once the report has been read again.',
-  } as const;
-
-  const olderWithDetailOpen = {
-    kind: 'failed',
-    message: 'Project groups can be saved once the report shows the new data: close the session detail.',
-  } as const;
-
-  const olderUntilApplied = {
-    kind: 'failed',
-    message: 'Project groups can be saved once the report shows the new data: apply the new session data.',
-  } as const;
+  const refusedAsStale = { kind: 'failed', message: STALE_SENTENCE } as const;
 
   /** Save B, from an editor mounted now or from a warning cleanup; each sends `['group-1']`'s id list. */
   const saveB = {
@@ -325,12 +325,17 @@ describe('createProjectGroupSave', () => {
   } as const;
 
   interface SequenceRow {
-    /** Runs save A and leaves the destination read in the row's state; resolves to what lands it. */
+    /** Runs save A and leaves the report in the row's state; resolves to what brings it the current groups. */
     readonly act: (live: LiveReport) => Promise<() => Promise<void>>;
-    /** What happens to the destination read after save A, which `act` runs. */
+    /** What happens after save A, which `act` runs. */
     readonly name: string;
-    /** What B answers while the read has not landed, per path. */
-    readonly refused: Record<keyof typeof saveB, ProjectGroupSaveResult>;
+    /**
+     * Who refuses save B, per sender: the client's one-save-at-a-time guard, which sends nothing with
+     * the busy sentence; the editor's base guard, which sends nothing with the stale sentence while the
+     * view still shows the revision save A was built on (the editor shows A's groups, which that
+     * revision does not hold); or the engine, which receives B, writes nothing and refuses it as stale.
+     */
+    readonly refusedBy: Readonly<Record<keyof typeof saveB, 'busy guard' | 'editor base' | 'engine'>>;
   }
 
   /** Throws unless a save ended saved: the sequence's setup, not what a row asserts. */
@@ -356,7 +361,7 @@ describe('createProjectGroupSave', () => {
         };
       },
       name: 'its own read again is in flight, so save A still runs',
-      refused: { cleanup: alreadySaving, editor: alreadySaving },
+      refusedBy: { cleanup: 'busy guard', editor: 'busy guard' },
     },
     {
       act: async (live) => {
@@ -372,7 +377,7 @@ describe('createProjectGroupSave', () => {
         };
       },
       name: 'a read that superseded its own is in flight, and save A waits for it',
-      refused: { cleanup: alreadySaving, editor: alreadySaving },
+      refusedBy: { cleanup: 'busy guard', editor: 'busy guard' },
     },
     {
       act: async (live) => {
@@ -385,23 +390,8 @@ describe('createProjectGroupSave', () => {
           await live.destination.refetch();
         };
       },
-      name: 'the read failed; a later read succeeds',
-      refused: { cleanup: notReadAgain, editor: notReadAgain },
-    },
-    {
-      act: async (live) => {
-        await savedA(live);
-        live.holdReads();
-        // A new publication: the report invalidates its destination and reads it again.
-        live.queryClient.invalidateQueries({ exact: true, queryKey: reportDestinationKey() }).catch(() => undefined);
-        await until(() => live.destinationReads === 2);
-        return async () => {
-          live.release(1);
-          await until(() => live.destination.getCurrentResult().fetchStatus === 'idle');
-        };
-      },
-      name: 'the destination was invalidated by a new publication and is in flight',
-      refused: { cleanup: notReadAgain, editor: notReadAgain },
+      name: 'the read failed, so the report still shows the groups read before A',
+      refusedBy: { cleanup: 'engine', editor: 'editor base' },
     },
     {
       act: async (live) => {
@@ -417,13 +407,13 @@ describe('createProjectGroupSave', () => {
         };
       },
       name: 'an open session detail kept the read at the revision shown before it',
-      refused: { cleanup: olderWithDetailOpen, editor: olderWithDetailOpen },
+      refusedBy: { cleanup: 'engine', editor: 'editor base' },
     },
     {
       act: async (live) => {
         // Sessions keeps the shown revision after its detail closes, until the new session data is
         // applied (the component's `pendingRevisionApply`): preservation outlives the detail.
-        live.preserveRevision(true, 'closed');
+        live.preserveRevision(true);
         await savedA(live);
         if (live.destination.getCurrentResult().data?.revision !== 'revision-1') {
           throw new Error('The read after save A did not keep the preserved revision.');
@@ -435,7 +425,17 @@ describe('createProjectGroupSave', () => {
         };
       },
       name: 'the session detail closed but Sessions keeps the revision shown before it until the new data is applied',
-      refused: { cleanup: olderUntilApplied, editor: olderUntilApplied },
+      refusedBy: { cleanup: 'engine', editor: 'editor base' },
+    },
+    {
+      act: async (live) => {
+        await savedA(live);
+        live.replaceGroupsElsewhere(['group-elsewhere']);
+        // The refusal reads the destination again, which brings the groups written elsewhere.
+        return async () => undefined;
+      },
+      name: 'another writer replaced the groups before the report heard of it',
+      refusedBy: { cleanup: 'engine', editor: 'engine' },
     },
   ];
 
@@ -453,24 +453,81 @@ describe('createProjectGroupSave', () => {
       }
     });
 
+    test(`with a session detail open, a publication that wrote no group: save B from the ${path} is accepted`, async () => {
+      const live = liveReport();
+      try {
+        live.preserveRevision(true);
+        await live.publishWithoutGroupChange();
+        expect(live.destination.getCurrentResult().data?.revision).toBe('revision-1');
+        expect(live.publication).toBe('revision-2');
+        expect(await saveB[path](live)).toEqual({ kind: 'saved' });
+        expect(live.engineGroupIds).toEqual(['group-1']);
+      } finally {
+        live.dispose();
+      }
+    });
+
     for (const row of sequence) {
-      test(`after save A, ${row.name}: save B from the ${path} is refused until the read lands`, async () => {
+      test(`after save A, ${row.name}: save B from the ${path} is refused by the ${row.refusedBy[path]} until the report reads the current groups`, async () => {
         const live = liveReport();
         try {
           const land = await row.act(live);
           const sentBefore = live.sentGroupIds().length;
-          expect(await saveB[path](live)).toEqual(row.refused[path]);
-          expect(live.sentGroupIds()).toHaveLength(sentBefore);
+          const readsBefore = live.destinationReads;
+          const groupsBefore = live.engineGroupIds;
+          if (row.refusedBy[path] === 'busy guard') {
+            expect(await saveB[path](live)).toEqual(alreadySaving);
+            expect(live.sentGroupIds()).toHaveLength(sentBefore);
+          } else if (row.refusedBy[path] === 'editor base') {
+            expect(await saveB[path](live)).toEqual(refusedAsStale);
+            // Nothing sent, nothing written.
+            expect(live.sentGroupIds()).toHaveLength(sentBefore);
+            expect(live.engineGroupIds).toBe(groupsBefore);
+          } else {
+            expect(await saveB[path](live)).toEqual(refusedAsStale);
+            // Sent, refused, nothing written; the refusal asked the report again.
+            expect(live.sentGroupIds()).toHaveLength(sentBefore + 1);
+            expect(live.engineGroupIds).toBe(groupsBefore);
+            expect(live.destinationReads).toBe(readsBefore + 1);
+          }
 
           await land();
           expect(await saveB[path](live)).toEqual({ kind: 'saved' });
           expect(live.sentGroupIds().at(-1)).toEqual(['group-1']);
+          expect(live.engineGroupIds).toEqual(['group-1']);
         } finally {
           live.dispose();
         }
       });
     }
   }
+
+  // After its own accepted save the editor shows the groups it wrote, which no revision the view has
+  // read holds. With a detail open the view keeps the older revision, whose groups another writer can put
+  // back: a save from the editor's groups at that revision would then pass the engine's comparison and
+  // undo that writer's change (ADR 0116, decision 6).
+  test('with a session detail open, after its own accepted save and another writer putting the groups back, an editor save is refused and the engine keeps them', async () => {
+    const live = liveReport();
+    try {
+      live.preserveRevision(true);
+      await savedA(live);
+      expect(live.destination.getCurrentResult().data?.revision).toBe('revision-1');
+      live.replaceGroupsElsewhere(['base']);
+      const sentBefore = live.sentGroupIds().length;
+      // The editor's groups are those save A wrote, plus a new group.
+      expect(await live.editor().save([...liveGroups('group-a'), ...liveGroups('group-x')])).toEqual(refusedAsStale);
+      expect(live.sentGroupIds()).toHaveLength(sentBefore);
+      expect(live.engineGroupIds).toEqual(['base']);
+
+      // The detail closes: the view reads the current groups, and a save from them is accepted.
+      live.preserveRevision(false);
+      await live.destination.refetch();
+      expect(await saveB.editor(live)).toEqual({ kind: 'saved' });
+      expect(live.engineGroupIds).toEqual(['group-1']);
+    } finally {
+      live.dispose();
+    }
+  });
 
   // One project group save at a time on this client, whoever sends it: while a save is unanswered (or
   // its read again has not landed), a second one from the editor or from a warning cleanup is refused
@@ -589,7 +646,7 @@ describe('createProjectGroupSave', () => {
       try {
         live.failNextCommand();
         const a = first === 'editor' ? live.editor().save(liveGroups('group-a')) : live.cleanupWarning();
-        expect(await a).toEqual({ kind: 'failed', message: 'The engine refused the project groups.' });
+        expect(await a).toEqual({ kind: 'failed', message: 'The engine could not be reached.' });
         expect(await saveB[second](live)).toEqual({ kind: 'saved' });
         expect(live.sentGroupIds()).toHaveLength(2);
         expect(live.engineGroupIds).toEqual(['group-1']);

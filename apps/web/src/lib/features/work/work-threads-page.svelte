@@ -38,6 +38,7 @@
   import WorkTimelineView from './timeline/work-timeline-view.svelte';
   import { combinedReadObservation } from './work-read-failure';
   import WorkReadFailure from './work-read-failure.svelte';
+  import WorkSkippedHistory from './work-skipped-history.svelte';
   import { createSyntheticWorkClient, WORK_DEMO_REVISION } from './work-synthetic';
   import type { ThreadPageData } from './work-thread-load';
   import {
@@ -629,12 +630,9 @@
           reads={() => listOptions}
         />
       {/if}
-      {#if dataset && view !== 'timeline' && skippedEvents > 0}
-        <p>
-          {skippedEvents}
-          {skippedEvents === 1 ? 'history entry could not be read and is' : 'history entries could not be read and are'}
-          not shown.
-        </p>
+      <!-- The timeline states the count of its own read, in the same words. -->
+      {#if dataset && view !== 'timeline'}
+        <WorkSkippedHistory count={skippedEvents} />
       {/if}
       {#if view === 'timeline'}
         <WorkTimelineView

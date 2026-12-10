@@ -11,17 +11,14 @@ import type { HeldSourceTurns, SourceTurn, UsageRowWithOptionalSource } from '@a
 import { Effect } from 'effect';
 import { withUsageStoreWriter } from './connections';
 import { UsageStoreError, usageStoreError } from './errors';
+import { chunkRows, type ImportResult, prepareMergeRow, writeMergeRowsInTransaction } from './local-rows';
+import { rebuildUsageMachineFleetOrder, usageMachineFleetOrderChanged } from './machine-fleet-order';
 import {
-  chunkRows,
-  type ImportResult,
-  prepareMergeRow,
   prepareSupersedeStatements,
   rewriteActiveRowAsSuperseded,
   type SupersedeStatements,
   storedFormOf,
-  writeMergeRowsInTransaction,
-} from './local-rows';
-import { rebuildUsageMachineFleetOrder, usageMachineFleetOrderChanged } from './machine-fleet-order';
+} from './row-supersession';
 import { parseRecordKeys, SOURCE_TURN_KEY, type StoredRecord } from './source-turn-coverage';
 import type { SqliteDatabase, SqliteStatement } from './sqlite-database';
 import { anyJsonValue, decodeStoredJson } from './stored-json';

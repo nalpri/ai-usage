@@ -174,6 +174,7 @@ describe('responsive Models analysis', () => {
           disabled: false,
           onSave: () => Promise.resolve(),
           payload: { projectGroupConfigs: [], projectGroups: [] },
+          revision: 'revision-1',
         },
       },
     });
