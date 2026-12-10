@@ -1376,7 +1376,9 @@ test('keeps sync limited to explicit file transfers', async ({ page }) => {
   await expect(page.getByText('Review merge import')).toBeVisible();
   await expect(page.getByText('From Peer MacBook · generated Jul 30, 2026, 12:00')).toBeVisible();
   // Rows the merge brings back to active are named inside the preview, before Confirm, and the
-  // sentence wraps inside the panel at this narrow width instead of widening it.
+  // sentence wraps at this narrow width instead of widening the panel past the viewport. The panel
+  // sits in a grid track that grows with its content, so its own scroll width cannot show overflow:
+  // the page's scroll width and the panel's right edge can.
   const previewPanel = page.locator('[data-merge-import-preview]');
   await expect(
     previewPanel.getByText(
@@ -1384,7 +1386,14 @@ test('keeps sync limited to explicit file transfers', async ({ page }) => {
       { exact: true },
     ),
   ).toBeVisible();
-  expect(await previewPanel.evaluate((panel) => panel.scrollWidth <= panel.clientWidth)).toBe(true);
+  const previewGeometry = await previewPanel.evaluate((panel) => ({
+    pageClientWidth: document.documentElement.clientWidth,
+    pageScrollWidth: document.documentElement.scrollWidth,
+    panelRight: panel.getBoundingClientRect().right,
+    viewportWidth: window.innerWidth,
+  }));
+  expect(previewGeometry.pageScrollWidth).toBeLessThanOrEqual(previewGeometry.pageClientWidth);
+  expect(previewGeometry.panelRight).toBeLessThanOrEqual(previewGeometry.viewportWidth);
   const warningSummary = page.locator('summary', { hasText: '3 warnings' });
   await expect(warningSummary).toBeVisible();
   await expect(page.getByText('A row was skipped.', { exact: true })).toBeHidden();
