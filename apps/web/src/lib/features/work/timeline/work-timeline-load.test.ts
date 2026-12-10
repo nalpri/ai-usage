@@ -71,6 +71,7 @@ interface PageInput {
   readonly nextCursor?: string | null;
   readonly projects?: readonly string[];
   readonly rows?: readonly WorkThreadAssembledRow[];
+  readonly skippedEvents?: number;
   readonly sources?: readonly WorkThreadSourceStatus[];
 }
 /**
@@ -87,6 +88,7 @@ const page = (input: PageInput = {}): WorkThreadsListOutput => {
     nextCursor: input.nextCursor ?? null,
     projects: input.projects ?? [],
     rows: (input.rows ?? []).map((item) => ({ ...item, reading: readWorkThread(item, sources, generatedAt) })),
+    skippedEvents: input.skippedEvents ?? 0,
     sources,
   });
 };
@@ -166,6 +168,28 @@ describe('reading the whole task timeline', () => {
     expect(ids(result.rows)).toEqual(ids([1, 2, 3, 4].map(row)));
     expect(result.loaded).toEqual({ done: 1, open: 3 });
   });
+  test('the history entries the pages could not read are added up over the pages of both tabs', async () => {
+    // A page counts the entries of its own rows, and of their combined members, that no longer decode.
+    const { client } = scripted({
+      'open:': page({ nextCursor: 'open-2', rows: [row(1)], skippedEvents: 2 }),
+      'open:open-2': page({ rows: [row(2)] }),
+      'done:': page({ rows: [row(3)], skippedEvents: 3 }),
+    });
+    expect((await readWorkTimeline(client, unfiltered)).skippedEvents).toBe(5);
+    const clean = scripted({ 'open:': page({ rows: [row(1)] }), 'done:': page() });
+    expect((await readWorkTimeline(clean.client, unfiltered)).skippedEvents).toBe(0);
+  });
+  test('a task repeated across pages is kept once, but each page that carries it counts its unread entries again', async () => {
+    // A page states one total for its rows, not one per row, so the read cannot take a repeated task's share out.
+    const { client } = scripted({
+      'open:': page({ nextCursor: 'open-2', rows: [row(1)], skippedEvents: 4 }),
+      'open:open-2': page({ rows: [row(1)], skippedEvents: 4 }),
+      'done:': page({ rows: [row(1)], skippedEvents: 4 }),
+    });
+    const result = await readWorkTimeline(client, unfiltered);
+    expect(ids(result.rows)).toEqual(ids([row(1)]));
+    expect(result.skippedEvents).toBe(12);
+  });
   test('both tabs can be empty: that is a complete read of nothing', async () => {
     const { calls, client } = scripted({ 'open:': page(), 'done:': page() });
     const result = await readWorkTimeline(client, unfiltered);
@@ -175,6 +199,7 @@ describe('reading the whole task timeline', () => {
       counts: { done: 0, open: 0 },
       loaded: { done: 0, open: 0 },
       rows: [],
+      skippedEvents: 0,
       sources: [],
     });
   });
