@@ -15,6 +15,7 @@
     label,
     message,
     reads,
+    recoveredFocus,
   }: {
     /** What the failure does not establish (that there is nothing to show). */
     caveat: string;
@@ -27,6 +28,11 @@
      * the Retry (`refetchAll`). A failed Retry is announced, not thrown.
      */
     reads: () => readonly ObservedRead[];
+    /**
+     * The named container of what replaces this failure, at its place: focus goes there when the parent
+     * removes the failure while its Retry holds focus (`UnavailableRegion`).
+     */
+    recoveredFocus: () => HTMLElement | null;
   } = $props();
   const client = useQueryClient();
   let retryFailed = $state(false);
@@ -54,5 +60,6 @@
         retrying = false;
       }
     }}
+    {recoveredFocus}
   />
 </div>

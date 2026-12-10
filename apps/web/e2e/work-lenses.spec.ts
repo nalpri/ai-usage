@@ -554,3 +554,64 @@ test('a Disk Retry asks the pages the lens reads now: a page its chain dropped i
   await page.waitForTimeout(1500);
   expect(asked.dropped).toBe(2);
 });
+
+// A Retry that held focus hands it to the page that holds what came back when its failure leaves.
+test.describe('focus after a lens read failure leaves', () => {
+  const listUnavailable = {
+    body: encodeRpcResponseBody({
+      code: 'Unavailable',
+      data: {},
+      defined: true,
+      message: 'Tasks could not be read from the usage store.',
+      status: 500,
+    }),
+    contentType: 'application/json',
+    headers: { 'x-ai-usage-expected-error': 'shell-route' },
+    status: 500,
+  };
+  const threadsMain = (page: Page): Locator => page.locator('main[data-work-threads]');
+
+  test('a Disk read that answers on Retry puts focus on the page', async ({ page }) => {
+    let failing = true;
+    await page.route('**/rpc/workThreads/list', async (route) => {
+      const input = parseListInput(decodeRpcResponseBody(route.request().postData() ?? '{}'));
+      // The lens reads every page of both tabs (100 tasks a page); the lanes page is not its read.
+      if (failing && input.limit === 100) {
+        await route.fulfill(listUnavailable);
+        return;
+      }
+      await route.continue();
+    });
+    await openWork(page, '?view=disk');
+    const failure = threadsMain(page).locator('[data-work-read-failure]');
+    await expect(failure.getByRole('alert')).toContainText('Tasks could not be read from the usage store.');
+    failing = false;
+    await failure.getByRole('button', { name: 'Retry', exact: true }).focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator(`tr[data-disk-checkout="${PRIMARY_CHECKOUT}"]`)).toBeVisible();
+    await expect(failure).toHaveCount(0);
+    await expect(threadsMain(page)).toBeFocused();
+  });
+
+  test('a Timeline read that answers on Retry puts focus on the page', async ({ page }) => {
+    await openWork(page, '?view=timeline');
+    await expect(timeline(page)).toBeVisible();
+    let failing = true;
+    await page.route('**/rpc/workThreads/list', async (route) => {
+      const input = parseListInput(decodeRpcResponseBody(route.request().postData() ?? '{}'));
+      if (failing && input.search === 'refused search') {
+        await route.fulfill(listUnavailable);
+        return;
+      }
+      await route.continue();
+    });
+    await page.getByRole('searchbox', { name: 'Search tasks' }).fill('refused search');
+    const failure = threadsMain(page).locator('[data-work-read-failure]');
+    await expect(failure.getByRole('alert')).toContainText('Tasks could not be read from the usage store.');
+    failing = false;
+    await failure.getByRole('region', { name: 'The task timeline' }).getByRole('button', { name: 'Retry' }).focus();
+    await page.keyboard.press('Enter');
+    await expect(failure).toHaveCount(0);
+    await expect(threadsMain(page)).toBeFocused();
+  });
+});

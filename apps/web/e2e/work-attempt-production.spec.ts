@@ -281,11 +281,13 @@ test('a routing context the server cannot read says so with a Retry that keeps f
   await expect(retry).toBeFocused();
   await expectAxeClean(page);
 
-  // With the server answering again, the Retry reads the context and the routing summary returns.
+  // With the server answering again, the Retry reads the context and the routing summary returns, and the
+  // focus the Retry held goes to the section that holds it.
   answer = 'pass';
   await page.keyboard.press('Enter');
   await expect(aside.locator('[data-work-read-failure]').filter({ hasText: 'Routing context' })).toHaveCount(0);
   await expect(aside.getByText('Routing qualification on this machine', { exact: true })).toBeVisible();
+  await expect(aside.getByRole('region', { name: 'Review this work', exact: true })).toBeFocused();
 });
 
 test('a failed refresh keeps the attempts and routing read, says they may be out of date and closes the launch', async ({
@@ -375,12 +377,17 @@ test('a failed refresh keeps the attempts and routing read, says they may be out
   await expect(aside.getByText('Routing qualification on this machine', { exact: true })).toBeVisible();
   await expectAxeClean(page);
 
-  // With the reads answering again, each Retry asks its read and the failure goes; the launch reopens.
+  // With the reads answering again, each Retry asks its read and the failure goes; the launch reopens. The
+  // focus each Retry held goes to the section that holds what came back.
   failReads = false;
-  await contextFailure.getByRole('region', { name: 'Routing context' }).getByRole('button', { name: 'Retry' }).click();
+  await contextFailure.getByRole('region', { name: 'Routing context' }).getByRole('button', { name: 'Retry' }).focus();
+  await page.keyboard.press('Enter');
   await expect(contextFailure).toHaveCount(0);
-  await attemptsFailure.getByRole('region', { name: 'Review attempts' }).getByRole('button', { name: 'Retry' }).click();
+  await expect(aside.getByRole('region', { name: 'Review this work', exact: true })).toBeFocused();
+  await attemptsFailure.getByRole('region', { name: 'Review attempts' }).getByRole('button', { name: 'Retry' }).focus();
+  await page.keyboard.press('Enter');
   await expect(attemptsFailure).toHaveCount(0);
+  await expect(attempts).toBeFocused();
   // The failed qualification dropped the simulation; simulated again, the launch is offered again.
   await aside.getByRole('button', { name: 'Run simulation', exact: true }).click();
   await expect(start).toBeVisible();

@@ -56,6 +56,9 @@
 
   const QUERY_DEBOUNCE_MS = 150;
   let host = $state<HTMLElement>();
+  let boardElement = $state<HTMLElement>();
+  /** The ranking itself: where focus goes when a failure that held it leaves the page. */
+  export const rankingElement = (): HTMLElement | null => boardElement ?? null;
   let queryDraft = $state(untrack(() => search.query));
   let lastSubmittedQuery = untrack(() => search.query);
   const queryCommit = createDebouncedCommit((value: string) => {
@@ -172,7 +175,13 @@
 
 <svelte:window onpopstate={dropPendingQuery} />
 
-<div class={workStack} data-work-board>
+<section
+  aria-label="Declared outcomes ranking"
+  class={workStack}
+  data-work-board
+  tabindex="-1"
+  bind:this={boardElement}
+>
   <search class={workFilterBar}>
     <label class={workMuted} for="work-search">Search title, project, question, branch or PR</label>
     <input
@@ -331,4 +340,4 @@
       </p>
     {/if}
   </div>
-</div>
+</section>

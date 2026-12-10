@@ -19,14 +19,51 @@
     announce?: boolean;
     focusOnMount?: boolean;
     onFailure?: () => void;
-    /** Where focus goes when a Retry that held it succeeds and its owner removes this region. */
+    /**
+     * Where focus goes when its owner removes this region while the Retry holds focus: after a Retry that
+     * succeeded, or after another read of the same data answered.
+     */
     recoveredFocus?: () => HTMLElement | null;
   } = $props();
   let retryButtonElement = $state<HTMLButtonElement>();
   let regionElement = $state<HTMLElement>();
   let alive = true;
+  // Whether the Retry holds focus, kept by its own focus events: Svelte removes a destroyed block's DOM
+  // before its teardown runs, so `document.activeElement` is already the body in `onDestroy`.
+  let retryHoldsFocus = false;
+  let focusHandedOn = false;
+  const focusOnNothing = (): boolean => document.activeElement === null || document.activeElement === document.body;
+  const canTakeFocus = (target: HTMLElement): boolean =>
+    target.isConnected && target.closest('[inert]') === null && target.checkVisibility();
+  // The focus the Retry held goes to what came back, once, unless the reader moved it elsewhere meanwhile.
+  const handOnFocus = (): void => {
+    const target = focusHandedOn || !focusOnNothing() ? null : recoveredFocus?.();
+    if (target && canTakeFocus(target)) {
+      focusHandedOn = true;
+      target.focus({ preventScroll: true });
+    }
+  };
+  const releaseFocus = (event: FocusEvent): void => {
+    if (event.relatedTarget !== null) {
+      retryHoldsFocus = false;
+      return;
+    }
+    // No relatedTarget: the reader moved focus to nothing, the window lost focus, or the button was
+    // removed while focused. A removed button never handed focus back to the reader, and after a window
+    // blur the button is still the document's active element.
+    const button = event.currentTarget;
+    queueMicrotask(() => {
+      if (button instanceof Node && button.isConnected && document.activeElement !== button) {
+        retryHoldsFocus = false;
+      }
+    });
+  };
   onDestroy(() => {
     alive = false;
+    if (retryHoldsFocus && recoveredFocus) {
+      // What came back is rendered by the flush that removed this region.
+      tick().then(handOnFocus);
+    }
   });
   onMount(() => {
     if (focusOnMount) {
@@ -41,7 +78,6 @@
   const compactPanel = css({ p: { md: '2px' }, minW: 0, gap: { md: 0 } });
   const compactText = css({ srOnly: { md: true } });
   const compactMark = css({ display: { base: 'none', md: 'inline' } });
-  const focusOnNothing = (): boolean => document.activeElement === null || document.activeElement === document.body;
   // Focus the reader left with this region, or that fell to nothing: a failed Retry may take it back.
   const focusStayedHere = (): boolean => focusOnNothing() || regionElement?.contains(document.activeElement) === true;
   const retry = async (): Promise<void> => {
@@ -67,8 +103,8 @@
       }
       // The Retry succeeded and its owner removed the region: the focus it held goes where the reader
       // recovered, unless the reader moved it elsewhere meanwhile.
-      if (!(alive || failed) && heldFocus && focusOnNothing()) {
-        recoveredFocus?.()?.focus({ preventScroll: true });
+      if (!(alive || failed) && heldFocus) {
+        handOnFocus();
       }
     }
   };
@@ -90,7 +126,11 @@
     aria-disabled={pending}
     aria-label={compact ? `${label} unavailable. Retry` : undefined}
     class={cx(ghostButton, retryButton)}
+    onblur={releaseFocus}
     onclick={retry}
+    onfocus={() => {
+      retryHoldsFocus = true;
+    }}
     title={compact ? `${label} is unavailable. Retry.` : undefined}
     type="button"
     bind:this={retryButtonElement}

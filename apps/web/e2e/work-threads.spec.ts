@@ -1639,3 +1639,103 @@ test('a second Create task in the same task as the first says the task is still 
   await expect(session.getByText(BUSY, { exact: true })).toHaveCount(0);
   expect(commands.sent).toHaveLength(1);
 });
+
+// A Retry that held focus hands it to the surface that holds what came back when its failure leaves the page;
+// focus the reader moved elsewhere stays there.
+test.describe('focus after a task read failure leaves', () => {
+  const threadsMain = (page: Page) => page.locator('main[data-work-threads]');
+  /** The first read of a task opened beside the list fails; with `hold`, the read after the release waits. */
+  const failTaskBeside = async (page: Page) => {
+    await open(page);
+    let failing = true;
+    let releaseHeld: (() => void) | undefined;
+    const held = new Promise<void>((resolve) => {
+      releaseHeld = resolve;
+    });
+    await page.route('**/rpc/workThreads/detail', async (route) => {
+      if (failing) {
+        failing = false;
+        await route.fulfill(detailUnavailable('Tasks could not be read from the usage store.'));
+        return;
+      }
+      await held;
+      await route.continue();
+    });
+    await row(page, ids.analysis).locator(':is(.wt-task-title, .wt-row-title)').first().click();
+    const detailPane = pane(page);
+    await expect(detailPane.getByRole('heading', { level: 2, name: 'Task unavailable', exact: true })).toBeVisible();
+    const retry = detailPane.getByRole('region', { name: 'This task' }).getByRole('button', { name: 'Retry' });
+    return { answer: () => releaseHeld?.(), detailPane, retry };
+  };
+
+  test('a task beside the list that answers on Retry puts focus on the task pane', async ({ page }) => {
+    const { answer, detailPane, retry } = await failTaskBeside(page);
+    await retry.focus();
+    await page.keyboard.press('Enter');
+    answer();
+    await expect(detailPane.getByRole('heading', { name: 'Understand a declined payment' })).toBeVisible();
+    await expect(detailPane).toBeFocused();
+    await assertAxe(page);
+  });
+
+  test('a task beside the list that answers on Retry leaves focus where the reader moved it meanwhile', async ({
+    page,
+  }) => {
+    const { answer, detailPane, retry } = await failTaskBeside(page);
+    await retry.focus();
+    await page.keyboard.press('Enter');
+    await expect(retry).toHaveAttribute('aria-disabled', 'true');
+    const search = page.getByRole('searchbox', { name: 'Search tasks' });
+    await search.focus();
+    answer();
+    await expect(detailPane.getByRole('heading', { name: 'Understand a declined payment' })).toBeVisible();
+    await expect(search).toBeFocused();
+  });
+
+  test('a full-page task whose refresh answers on Retry puts focus on the page', async ({ page }) => {
+    await page.clock.install();
+    await open(page, ids.analysis);
+    const main = threadsMain(page);
+    await expect(main.getByRole('heading', { name: 'Understand a declined payment' })).toBeVisible();
+    let failing = true;
+    await page.route('**/rpc/workThreads/detail', async (route) => {
+      if (failing) {
+        await route.fulfill(detailUnavailable('Tasks could not be read from the usage store.'));
+        return;
+      }
+      await route.continue();
+    });
+    // The collection-facts policy asks the task again once a minute.
+    await page.clock.fastForward('01:05');
+    const failure = main.locator('[data-work-read-failure]');
+    await expect(failure.getByRole('alert')).toContainText('Tasks could not be read from the usage store.');
+    failing = false;
+    await failure.getByRole('region', { name: 'This task' }).getByRole('button', { name: 'Retry' }).focus();
+    await page.keyboard.press('Enter');
+    await expect(failure).toHaveCount(0);
+    await expect(main).toBeFocused();
+  });
+
+  test('a task list that answers on Retry puts focus on the page', async ({ page }) => {
+    await open(page);
+    let failing = true;
+    await page.route('**/rpc/workThreads/list', async (route) => {
+      const input = decodeRpcResponseBody(route.request().postData() ?? '{}');
+      const search = typeof input === 'object' && input !== null && 'search' in input ? input.search : null;
+      if (failing && search === 'refused search') {
+        await route.fulfill(detailUnavailable('Tasks could not be read from the usage store.'));
+        return;
+      }
+      await route.continue();
+    });
+    await page.getByRole('searchbox', { name: 'Search tasks' }).fill('refused search');
+    const main = threadsMain(page);
+    const failure = main.locator('[data-work-read-failure]');
+    await expect(failure.getByRole('alert')).toContainText('Tasks could not be read from the usage store.');
+    failing = false;
+    await failure.getByRole('region', { name: 'The task list' }).getByRole('button', { name: 'Retry' }).focus();
+    await page.keyboard.press('Enter');
+    await expect(failure).toHaveCount(0);
+    await expect(main).toBeFocused();
+  });
+});
