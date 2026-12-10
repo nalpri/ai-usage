@@ -1986,3 +1986,13 @@ touch it": main did not touch the entry, but its price changed what a version 28
 sentences still hold"; and in "Follow-up: a collection cache that cannot be read or saved says so", "No cache version
 moved (Claude 28, Codex 30, OpenCode 20, Cursor 11)" (Claude is 29 since this note, and Codex 31 since the Codex
 cache version 31 note, which was written beside that note and does not name it).
+
+### 2026-12-10 — Why OpenCode 20 and Cursor 11 (the reason corrected)
+
+Supersedes, in "Merge with main (2026-12-10)", "a cache that main's code wrote at 19 (or 10) still has the old layout.
+So the merge raises each once more", and the table's OpenCode and Cursor "Why" cells as a reason for the raise. An
+entry main's code wrote at 19 or 10 has the older layout, which carries no `fingerprint` and never revives as a hit,
+so it would have been read again without a raise. What the raise retires are the entries this branch had already
+written at 19 and 10 for its own change: the new layout, with GPT-6.2 Sol rows unpriced because the branch did not
+have that price yet. The comments above `OPENCODE_DB_CACHE_VERSION` and `CURSOR_DB_CACHE_VERSION` and point 5 of
+"Claude sub-agent sidecars" in `docs/local-store-upgrade.md` now say so. The numbers do not change.
