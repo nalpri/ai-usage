@@ -1,6 +1,14 @@
 <script lang="ts">
   import { css } from '@ai-usage/design-system/css';
-  import { commandButton, Notice, panelSub, panelTitle } from '@ai-usage/design-system/svelte';
+  import {
+    actionRow,
+    commandButton,
+    ghostButton,
+    Notice,
+    panelHeader,
+    panelSub,
+    panelTitle,
+  } from '@ai-usage/design-system/svelte';
   import type { UsageEngineMergePreviewOutput } from '@ai-usage/usage-engine-control';
   import { onDestroy } from 'svelte';
   import {
@@ -10,7 +18,7 @@
   } from './manual-transfer-client';
   import { formatManualImportSummary, formatTransferBytes } from './manual-transfer-model';
   import ManualTransferProgress from './manual-transfer-progress.svelte';
-  import { actionRow, ghostButton, panelHeader, strongCell } from './styles';
+  import { strongCell } from './styles';
 
   let { mutationAvailable, onCompleted }: { mutationAvailable: boolean; onCompleted?: () => Promise<void> | void } =
     $props();
@@ -46,7 +54,7 @@
   });
   const sectionLabel = css({
     color: 'muted',
-    fontSize: '10px',
+    fontSize: '11px',
     letterSpacing: '0.12em',
     textTransform: 'uppercase',
     fontWeight: 600,

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Notice, page, shell } from '@ai-usage/design-system/svelte';
+  import { Notice, page, pageStack, shell, unavailablePanel, unavailableText } from '@ai-usage/design-system/svelte';
   import { useQueryClient } from '@tanstack/svelte-query';
   import { browser } from '$app/env';
   import type { SourceControlConnectionState } from '../../foundation/source-control-client';
@@ -10,7 +10,6 @@
   import MachineFleet from './machine-fleet.svelte';
   import ManualTransfer from './manual-transfer.svelte';
   import { buildSyncFleetMachineViews, manualTransferMutationAvailability } from './manual-transfer-model';
-  import { pageStack, unavailablePanel, unavailableText } from './styles';
   import type { SyncPageData } from './sync-load';
   import { buildSyncFleetComparisonRows } from './sync-machine-comparison-model';
   import { createHydratedSyncFleetQuery, createSyncMachineRenamer } from './sync-query.svelte';

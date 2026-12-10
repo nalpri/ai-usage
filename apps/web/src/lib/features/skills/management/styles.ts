@@ -4,21 +4,7 @@ export const stack = css({ display: 'grid', gap: '12px' });
 export const compactStack = css({ display: 'grid', gap: '7px' });
 export const heading = css({ fontSize: '14px', fontWeight: 600, letterSpacing: '-0.02em' });
 export const muted = css({ color: 'muted', fontSize: '12px' });
-export const pathText = css({ fontFamily: 'mono', fontSize: '11px', color: 'muted', overflowWrap: 'anywhere' });
-export const pill = css.raw({
-  display: 'inline-flex',
-  alignItems: 'center',
-  w: 'fit-content',
-  px: '7px',
-  py: '2px',
-  borderRadius: 'full',
-  bg: 'surfaceMuted',
-  color: 'muted',
-  fontSize: '10px',
-  fontWeight: 700,
-  textTransform: 'uppercase',
-});
-export const infoPill = css.raw({ bg: 'accentTint', color: 'accent' });
+export const pathText = css({ fontFamily: 'mono', fontSize: '12px', color: 'muted', overflowWrap: 'anywhere' });
 export const buttonStyle = css.raw({
   appearance: 'none',
   border: '1px solid token(colors.lineStrong)',
@@ -40,7 +26,7 @@ export const primaryButton = css.raw({
   color: 'accent',
   borderColor: 'line',
   justifySelf: 'start',
-  fontWeight: 650,
+  fontWeight: 600,
   _hover: { bg: 'accentSoft', borderColor: 'accent' },
 });
 export const diagnosticRow = css({
@@ -91,7 +77,7 @@ export const switchButton = css({
       justifyContent: 'center',
       color: 'accent',
       fontSize: '13px',
-      fontWeight: 800,
+      fontWeight: 700,
       lineHeight: 1,
     },
     _after: {

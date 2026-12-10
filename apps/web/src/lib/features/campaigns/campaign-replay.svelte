@@ -1,6 +1,6 @@
 <script lang="ts">
   import { css, cx } from '@ai-usage/design-system/css';
-  import { ghostButton } from '@ai-usage/design-system/report';
+  import { ghostButton } from '@ai-usage/design-system/svelte';
   import type { CampaignMap } from '@ai-usage/report-core/campaign-map';
   import type { SessionPresentationRow } from '@ai-usage/report-core/session-query';
   import { createQuery } from '@tanstack/svelte-query';

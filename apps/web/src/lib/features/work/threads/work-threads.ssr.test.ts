@@ -1,6 +1,13 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import { fileURLToPath } from 'node:url';
 import { parseCanonicalInstant } from '@ai-usage/report-core/canonical-instant';
+import { readWorkThread } from '@ai-usage/report-core/work-thread-situation';
+import type {
+  WorkThreadAssembledRow,
+  WorkThreadMark,
+  WorkThreadRow,
+  WorkThreadSourceStatus,
+} from '@ai-usage/report-core/work-thread-view';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { type Component, createRawSnippet } from 'svelte';
 import { createServer } from 'vite';
@@ -81,6 +88,15 @@ const detail = async (id: string) => {
   return data;
 };
 const payments = await detail(WORK_THREADS_FIXTURE_IDS.payments);
+/**
+ * A row as production serves it on a page with these sources and this time: a test that changes a
+ * row, or the sources of its page, reads it again.
+ */
+const served = (
+  row: WorkThreadAssembledRow,
+  sources: readonly WorkThreadSourceStatus[] = list.sources,
+  now: string = list.generatedAt,
+): WorkThreadRow => ({ ...row, reading: readWorkThread(row, sources, now) });
 const analysis = await detail(WORK_THREADS_FIXTURE_IDS.analysis);
 // The journal is the layout these tests were written for; the cascade has its own block below.
 const baseDetailProps = {
@@ -96,7 +112,7 @@ const baseDetailProps = {
 
 describe('work thread SSR presentation', () => {
   test('availability is collapsed below the filters and keeps diagnostics out of its summary', () => {
-    const sources = [
+    const sources: WorkThreadSourceStatus[] = [
       { source: 'github', state: 'failed', message: 'Private diagnostic detail', lastRunAt: list.generatedAt },
       {
         source: 'sessions',
@@ -107,7 +123,7 @@ describe('work thread SSR presentation', () => {
     ];
     const body = html(List, {
       dataset: { ...list, sources },
-      rows: list.rows,
+      rows: list.rows.map((row) => served(row, sources)),
       query,
       timeZone: 'UTC',
       href: () => '/work',
@@ -129,14 +145,18 @@ describe('work thread SSR presentation', () => {
     expect(partial.match(SUMMARY_CONTENT)?.[1]?.trim()).toBe('<span>Source details</span>');
   });
   test('the task source line keeps relevant unread evidence while the list retains global source failures', async () => {
-    const sources = [
+    const sources: readonly WorkThreadSourceStatus[] = [
       { source: 'github', state: 'unauthenticated', message: 'Relevant GitHub diagnostic', lastRunAt: null },
       { source: 'jira', state: 'disabled', message: 'Unrelated Jira diagnostic', lastRunAt: null },
       { source: 'checkouts', state: 'failed', message: 'Unrelated checkout diagnostic', lastRunAt: null },
       { source: 'sessions', state: 'truncated', message: 'Partial session diagnostic', lastRunAt: null },
     ];
     const prOnly = await detail(WORK_THREADS_FIXTURE_IDS.review);
-    const row = { ...prOnly.row, markers: { local: [], jiraIssues: [], pullRequests: [] } };
+    const row = served(
+      { ...prOnly.row, markers: { local: [], jiraIssues: [], pullRequests: [] } },
+      sources,
+      prOnly.generatedAt,
+    );
     const prBody = html(Detail, { ...baseDetailProps, data: { ...prOnly, row, sources } });
     expect(prBody.match(SUMMARY_CONTENT)?.[1]).toContain('GitHub sign-in required');
     expect(prBody).toContain('Relevant GitHub diagnostic');
@@ -144,7 +164,10 @@ describe('work thread SSR presentation', () => {
     expect(prBody).not.toContain('Unrelated Jira diagnostic');
     expect(prBody).not.toContain('Unrelated checkout diagnostic');
     expect(prBody).not.toContain('Partial session diagnostic');
-    const analysisBody = html(Detail, { ...baseDetailProps, data: { ...analysis, sources } });
+    const analysisBody = html(Detail, {
+      ...baseDetailProps,
+      data: { ...analysis, row: served(analysis.row, sources, analysis.generatedAt), sources },
+    });
     expect(analysisBody.match(SUMMARY_CONTENT)?.[1]).toContain('Source details');
     expect(analysisBody).toContain('Partial session diagnostic');
     expect(analysisBody).not.toContain('Relevant GitHub diagnostic');
@@ -152,7 +175,7 @@ describe('work thread SSR presentation', () => {
     expect(analysisBody).not.toContain('Unrelated checkout diagnostic');
     const listBody = html(List, {
       dataset: { ...list, sources },
-      rows: list.rows,
+      rows: list.rows.map((listed) => served(listed, sources)),
       query,
       timeZone: 'UTC',
       href: () => '/work',
@@ -176,7 +199,7 @@ describe('work thread SSR presentation', () => {
     const title =
       'Improve the synthetic report with a sufficiently long task title that needs to wrap while remaining completely accessible';
     const source = { key: 'github.com/acme/app#67', label: 'PR #67' };
-    const marks = [
+    const marks: WorkThreadMark[] = [
       {
         at: list.generatedAt,
         fact: null,
@@ -213,7 +236,7 @@ describe('work thread SSR presentation', () => {
     ];
     const body = html(List, {
       dataset: list,
-      rows: [{ ...payments.row, thread: { ...payments.row.thread, title }, marks }],
+      rows: [served({ ...payments.row, thread: { ...payments.row.thread, title }, marks })],
       query,
       timeZone: 'UTC',
       href: () => '/work',
@@ -235,14 +258,21 @@ describe('work thread SSR presentation', () => {
   });
   test('a row leads with its short project and reaches back past the week, without source captions', () => {
     const old = new Date(Date.parse(list.generatedAt) - 40 * 86_400_000).toISOString();
-    const row = {
+    const row = served({
       ...payments.row,
       thread: { ...payments.row.thread, projectLabel: 'acmecorp/Meridian' },
-      firstActivityAt: old,
+      firstActivityAt: parseCanonicalInstant(old),
       marks: [
-        { at: old, fact: null, harness: 'codex', kind: 'session' as const, label: 'Old exploration', source: null },
+        {
+          at: parseCanonicalInstant(old),
+          fact: null,
+          harness: 'codex',
+          kind: 'session' as const,
+          label: 'Old exploration',
+          source: null,
+        },
       ],
-    };
+    });
     const body = html(List, {
       dataset: list,
       rows: [row],
@@ -475,7 +505,11 @@ describe('work thread SSR presentation', () => {
     expect(body).not.toContain('Human review decision');
   });
   test('list and task footer keep delegated counts separate and omit a zero delegated count', () => {
-    const row = { ...payments.row, sessionCount: 1, delegatedSessionCount: 20 };
+    const row = served(
+      { ...payments.row, sessionCount: 1, delegatedSessionCount: 20 },
+      payments.sources,
+      payments.generatedAt,
+    );
     const listBody = html(List, {
       dataset: list,
       rows: [row],
@@ -492,7 +526,13 @@ describe('work thread SSR presentation', () => {
       '1 linked session · 20 delegated · one task',
     );
     expect(
-      html(Detail, { ...baseDetailProps, data: { ...payments, row: { ...row, delegatedSessionCount: 0 } } }),
+      html(Detail, {
+        ...baseDetailProps,
+        data: {
+          ...payments,
+          row: served({ ...row, delegatedSessionCount: 0 }, payments.sources, payments.generatedAt),
+        },
+      }),
     ).toContain('1 linked session · one task');
   });
   test('truncated sessions stay visible while failing PR checks remain the task and list headline', () => {
@@ -500,19 +540,7 @@ describe('work thread SSR presentation', () => {
     if (!marker?.latest) {
       throw new Error('Expected a PR observation');
     }
-    const row = {
-      ...payments.row,
-      markers: {
-        ...payments.row.markers,
-        pullRequests: [
-          {
-            ...marker,
-            latest: { ...marker.latest, checksRollup: 'failure', reviewDecision: null, unresolvedReviewThreads: null },
-          },
-        ],
-      },
-    };
-    const sources = [
+    const sources: readonly WorkThreadSourceStatus[] = [
       {
         source: 'sessions',
         state: 'truncated',
@@ -520,6 +548,27 @@ describe('work thread SSR presentation', () => {
         message: 'Session read limit reached',
       },
     ];
+    const row = served(
+      {
+        ...payments.row,
+        markers: {
+          ...payments.row.markers,
+          pullRequests: [
+            {
+              ...marker,
+              latest: {
+                ...marker.latest,
+                checksRollup: 'failure',
+                reviewDecision: null,
+                unresolvedReviewThreads: null,
+              },
+            },
+          ],
+        },
+      },
+      sources,
+      payments.generatedAt,
+    );
     expect(html(Detail, { ...baseDetailProps, data: { ...payments, row, sources } })).toMatch(FAILING_CHECKS_HEADING);
     expect(
       html(List, {

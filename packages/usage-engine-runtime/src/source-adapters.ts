@@ -7,6 +7,7 @@ import {
 } from '@ai-usage/local-machine/local-history';
 import { ensureMachineConfig, readMergedAiUsageConfigFrom } from '@ai-usage/local-machine/machine-config';
 import { firstExisting, resolvePathCandidates } from '@ai-usage/local-machine/platform-paths';
+import type { HarnessKey } from '@ai-usage/report-core/harness-metadata';
 import type { CollectionSourceId, SourceDetectionResult } from '@ai-usage/report-core/source-control';
 import { collectionSourceDefinitions } from '@ai-usage/report-core/source-control';
 import { usageStorePath } from '@ai-usage/usage-store/writer';
@@ -118,10 +119,17 @@ const cursorOptions = (
     Effect.mapError((cause) => configFailure('cursor.sessions', cause)),
   );
 
+/** The harness each session source collects: both sides are checked against the source and harness tables. */
+const SESSION_SOURCE_HARNESS = {
+  'claude.sessions': 'claude',
+  'codex.sessions': 'codex',
+  'opencode.sessions': 'opencode',
+} as const satisfies Partial<Record<CollectionSourceId, HarnessKey>>;
+
 const harnessAdapter = (
-  sourceId: 'claude.sessions' | 'codex.sessions' | 'opencode.sessions',
+  sourceId: keyof typeof SESSION_SOURCE_HARNESS,
 ): Effect.Effect<HarnessAdapter, SourceRunError> => {
-  const harness = sourceId.split('.')[0] as 'claude' | 'codex' | 'opencode';
+  const harness = SESSION_SOURCE_HARNESS[sourceId];
   const adapter = selectedHarnessAdapters({ harness, includeCursor: true })[0];
   return adapter ? Effect.succeed(adapter) : Effect.fail(sourceFailure(sourceId, new Error('Missing harness adapter')));
 };

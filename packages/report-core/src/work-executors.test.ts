@@ -1,12 +1,15 @@
 import { describe, expect, test } from 'bun:test';
 import {
   EXECUTOR_BOUNDS,
+  EXECUTOR_HARNESS_PROFILES,
+  EXECUTOR_HARNESSES,
   type ExecutorDeclaration,
   type ExecutorObservation,
   executorAuthMethodIndicatesApiKey,
   executorDeclarationKey,
   executorHarnessFamily,
   executorHarnessForFamily,
+  executorHarnessLabel,
   isRoutingConfigShape,
   parseExecutorDeclarations,
   parseExecutorObservation,
@@ -198,6 +201,30 @@ describe('executor declarations', () => {
     expect(executorHarnessForFamily('claude')).toBe('claude-code');
     expect(executorHarnessForFamily('codex')).toBe('codex');
     expect(executorHarnessForFamily('cursor')).toBeNull();
+  });
+
+  test('reads every executor harness name, command, provider and family from one profile table', () => {
+    for (const harness of EXECUTOR_HARNESSES) {
+      expect(EXECUTOR_HARNESS_PROFILES[harness]).toBeDefined();
+      expect(executorHarnessForFamily(EXECUTOR_HARNESS_PROFILES[harness].family)).toBe(harness);
+      expect(executorHarnessFamily(harness)).toBe(EXECUTOR_HARNESS_PROFILES[harness].family);
+    }
+    expect(executorHarnessLabel('claude-code')).toBe('Claude Code');
+    expect(executorHarnessLabel('codex')).toBe('Codex');
+    expect(EXECUTOR_HARNESS_PROFILES['claude-code']).toEqual({
+      authStatusCommand: 'auth status',
+      command: 'claude',
+      family: 'claude',
+      loginCommand: 'auth login',
+      provider: 'anthropic',
+    });
+    expect(EXECUTOR_HARNESS_PROFILES.codex).toEqual({
+      authStatusCommand: 'login status',
+      command: 'codex',
+      family: 'codex',
+      loginCommand: 'login',
+      provider: 'openai',
+    });
   });
 });
 

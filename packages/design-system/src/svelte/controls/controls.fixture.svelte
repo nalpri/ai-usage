@@ -4,6 +4,9 @@
   import HarnessBadge from './harness-badge.svelte';
   import MetricTile from './metric-tile.svelte';
   import SegmentBar from './segment-bar.svelte';
+  import SelectField from './select-field.svelte';
+  import TextField from './text-field.svelte';
+  import TextareaField from './textarea-field.svelte';
   import Toggle from './toggle.svelte';
 
   let badgeActive = $state(false);
@@ -12,6 +15,8 @@
   let checked = $state(true);
   let checkboxChanges = $state(0);
   let disabledCheckboxChanges = $state(0);
+  let fixtureChoice = $state('alpha');
+  let fixtureText = $state('fixture text');
   let pressed = $state(false);
   let toggleChanges = $state(0);
   let toggleOrder = $state('');
@@ -90,6 +95,20 @@
       ]}
     />
     <SegmentBar ariaLabel="Empty proportions" segments={[]} />
+  </div>
+
+  <div data-testid="field-fixture">
+    <TextField hint="Fixture hint" id="fixture-text" label="Fixture text" bind:value={fixtureText} />
+    <SelectField
+      id="fixture-choice"
+      label="Fixture choice"
+      options={[
+        { label: 'Alpha', value: 'alpha' },
+        { label: 'Beta', value: 'beta' },
+      ]}
+      bind:value={fixtureChoice}
+    />
+    <TextareaField id="fixture-notes" label="Fixture notes" value="Fixture notes body" />
   </div>
 
   <div data-testid="metric-fixture">

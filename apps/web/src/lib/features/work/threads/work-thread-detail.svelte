@@ -93,7 +93,7 @@
   } = $props();
   const row = $derived(data.row);
   const thread = $derived(row.thread);
-  const situation = $derived(threadSituationCopy(row, data.generatedAt, data.sources, timeZone));
+  const situation = $derived(threadSituationCopy(row, timeZone));
   const linkedKeys = $derived(
     row.links.filter((link) => link.kind === 'session' && link.detachedAt === null).map((link) => link.key),
   );

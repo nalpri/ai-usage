@@ -1,5 +1,6 @@
 <script lang="ts">
   import { cx } from '@ai-usage/design-system/css';
+  import { fieldsetFrame, fieldsetLegend, SelectField, TextField } from '@ai-usage/design-system/svelte';
   import { useQueryClient } from '@tanstack/svelte-query';
   import type { DelegationConfigIssue, DelegationPageClient, DelegationSettingsView } from './delegation-contract';
   import { createDraftSync, createSaveEpisode } from './delegation-draft.svelte';
@@ -27,8 +28,6 @@
   import {
     entryList,
     fieldGrid,
-    fieldsetFrame,
-    fieldsetLegend,
     fixedText,
     formActions,
     primaryButton,
@@ -42,8 +41,6 @@
   import PolicySimulator from './policy-simulator.svelte';
   import RuleEditor from './rule-editor.svelte';
   import SaveNotice from './save-notice.svelte';
-  import SelectField from './select-field.svelte';
-  import TextField from './text-field.svelte';
 
   let {
     client,

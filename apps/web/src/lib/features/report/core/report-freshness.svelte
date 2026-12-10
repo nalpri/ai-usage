@@ -1,6 +1,6 @@
 <script lang="ts">
   import { css } from '@ai-usage/design-system/css';
-  import { ghostButton } from '@ai-usage/design-system/report';
+  import { ghostButton } from '@ai-usage/design-system/svelte';
   import { tick } from 'svelte';
   import { reportFreshnessTime } from './report-view-model';
 
@@ -40,7 +40,7 @@
   });
   const visuallyHidden = css({ srOnly: true });
 
-  const meta = css({ mb: '16px', color: 'muted', fontSize: '11px', lineHeight: 1.5 });
+  const meta = css({ mb: '16px', color: 'muted', fontSize: '12px', lineHeight: 1.5 });
   const update = css({
     display: 'flex',
     alignItems: 'center',

@@ -31,7 +31,7 @@ import {
   type WorkThreadLinkInput,
   type WorkThreadTaskCommand,
 } from '@ai-usage/report-core/work-thread';
-import { deriveWorkThreadSituation } from '@ai-usage/report-core/work-thread-situation';
+import { deriveWorkThreadSituation, readWorkThread } from '@ai-usage/report-core/work-thread-situation';
 import { WORK_THREAD_VIEW_BOUNDS, type WorkThreadListQuery } from '@ai-usage/report-core/work-thread-view';
 import {
   queryServedSessionPullRequestLinks,
@@ -3862,5 +3862,27 @@ describe('Work thread volume evidence (characterization)', () => {
       const list = await run(queryWorkThreadList({ dbPath, query: QUERY, now: NOW }));
       expect(list.rows.find((listed) => listed.thread.threadId === threadId)?.volume).toEqual(row.volume);
     });
+  });
+});
+
+describe('a served row carries its reading (plan 137 packet F)', () => {
+  test('the list and the detail read each row with the sources and the time of their own read', async () => {
+    const dbPath = await fixture();
+    const threadId = await create(dbPath, [{ kind: 'pull-request', key: 'github.com/fixture/repo#7' }]);
+    const list = await run(queryWorkThreadList({ dbPath, query: QUERY, now: NOW }));
+    const listed = list.rows.find((row) => row.thread.threadId === threadId);
+    if (listed === undefined) {
+      throw new Error('Missing the listed task');
+    }
+    const { reading, ...assembled } = listed;
+    expect(reading).toEqual(readWorkThread(assembled, list.sources, list.generatedAt));
+    // A linked pull request never read: what it says is unknown, so no end is suggested.
+    expect(reading.situation).toMatchObject({ hint: 'undecided', reason: 'source-unknown' });
+    const detail = await run(queryWorkThreadDetail({ dbPath, threadId, now: NOW }));
+    if (detail === null) {
+      throw new Error('Missing the task detail');
+    }
+    const { reading: detailReading, ...detailRow } = detail.row;
+    expect(detailReading).toEqual(readWorkThread(detailRow, detail.sources, detail.generatedAt));
   });
 });

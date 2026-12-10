@@ -2,6 +2,8 @@ import type { CanonicalInstant } from './canonical-instant';
 import { type ApiPriceMeasurement, combineApiPriceMeasurements } from './provenance';
 import type { CheckoutStatusObservation, JiraIssueObservation, PullRequestObservation } from './work-attention';
 import type { WorkThread, WorkThreadEvent, WorkThreadLink } from './work-thread';
+// Type-only: the reading is interpreted in the situation module, which reads the assembled row from here.
+import type { WorkThreadReading } from './work-thread-situation';
 
 /**
  * The read model of the Work view (plan 123): what the reader assembles for one Work thread from
@@ -209,7 +211,11 @@ export const workThreadVolumeOf = (input: {
   };
 };
 
-export interface WorkThreadRow {
+/**
+ * A row as the reader assembles it from records, before its reading: what `readWorkThread`
+ * interprets, and what the page's source statuses are computed from.
+ */
+export interface WorkThreadAssembledRow {
   /** Facts newer than `doneAt` on a Done thread: shown, never reopening it silently (plan 123 decision 3). */
   readonly afterDone: { readonly count: number; readonly latestAt: CanonicalInstant } | null;
   /** Tasks combined into this one (ADR 0080); their links and history read as this task's. */
@@ -240,6 +246,11 @@ export interface WorkThreadRow {
    * tasks, since a session may be linked to several.
    */
   readonly volume: WorkThreadVolume;
+}
+
+/** A served row: the assembled row with its reading, computed per read in the page it was read in, never stored. */
+export interface WorkThreadRow extends WorkThreadAssembledRow {
+  readonly reading: WorkThreadReading;
 }
 
 export interface WorkThreadReference {

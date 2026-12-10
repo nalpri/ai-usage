@@ -108,10 +108,8 @@ const resolveProductionRuntimePaths = (
       'Production database path',
     ),
     homeDirectory,
-    logDirectory: absolutePath(
-      environment.AI_USAGE_LOG_DIR ?? path.join(rootDirectory, 'logs'),
-      'Production log directory',
-    ),
+    // Not judged here: the engine and web readers own the one refusal of a value that is not absolute.
+    logDirectory: environment.AI_USAGE_LOG_DIR ?? path.join(rootDirectory, 'logs'),
     rendezvousPath: path.join(stateDirectory, 'rendezvous.json'),
     stateDirectory,
     temporaryRoot: absolutePath(

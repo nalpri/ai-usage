@@ -1,3 +1,4 @@
+import { EXECUTOR_HARNESS_PROFILES, executorHarnessLabel } from '@ai-usage/report-core/work-executors';
 import type { ReviewCandidate, ReviewTarget } from '@ai-usage/report-core/work-routing';
 import { WORK_DEMO_TIME } from '../work-synthetic';
 import type { WorkEvidence } from './work-evidence';
@@ -33,8 +34,8 @@ export const demoReviewCandidates = (target: ReviewTarget): readonly ReviewCandi
     quota: {
       accountLabel: `demo-${harness}-subscription`,
       generatedAt: WORK_DEMO_TIME,
-      key: `${harness === 'claude-code' ? 'claude' : 'codex'}:demo-${harness}-subscription`,
-      label: harness === 'claude-code' ? 'Claude Code demo' : 'Codex demo',
+      key: `${EXECUTOR_HARNESS_PROFILES[harness].family}:demo-${harness}-subscription`,
+      label: `${executorHarnessLabel(harness)} demo`,
       machineId: target.machineId,
       machineLabel: 'Synthetic workstation',
       plan: 'Synthetic subscription',

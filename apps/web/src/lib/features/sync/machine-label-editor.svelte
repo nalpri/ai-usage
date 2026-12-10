@@ -1,6 +1,6 @@
 <script lang="ts">
   import { css } from '@ai-usage/design-system/css';
-  import { searchInput } from '@ai-usage/design-system/svelte';
+  import { actionRow, ghostButton, searchInput } from '@ai-usage/design-system/svelte';
   import { tick } from 'svelte';
   import {
     editingMachineLabel,
@@ -11,7 +11,6 @@
     savingMachineLabel,
     viewingMachineLabel,
   } from './machine-label-editor-model';
-  import { actionRow, ghostButton } from './styles';
 
   // Only the local machine is editable: the engine command renames *this* machine, and labels for
   // peers travel with their merge bundles.

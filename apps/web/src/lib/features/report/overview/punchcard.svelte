@@ -15,7 +15,7 @@
     punchHourLabel,
     punchIntensityKey,
     punchIntensityKeyCell,
-  } from '@ai-usage/design-system/report';
+  } from '@ai-usage/design-system/svelte';
 
   const srOnly = css({ srOnly: true });
   const legendLevels = [0.05, 0.3, 0.6, 1];
@@ -36,8 +36,8 @@
     zIndex: 70,
     _open: { animation: 'fadeIn 0.12s ease-out' },
   });
-  const tooltipDetail = css({ color: 'muted', fontSize: '11px' });
-  const tooltipCount = css({ fontSize: '14px', fontWeight: 650, fontVariantNumeric: 'tabular-nums' });
+  const tooltipDetail = css({ color: 'muted', fontSize: '12px' });
+  const tooltipCount = css({ fontSize: '14px', fontWeight: 600, fontVariantNumeric: 'tabular-nums' });
 </script>
 
 <script lang="ts">

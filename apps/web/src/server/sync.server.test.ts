@@ -14,6 +14,7 @@ const bundle: UsageMergeBundle = {
 
 const readModel = (overrides: Partial<UsageReadModel>): UsageReadModel => ({
   queryRevision: () => Promise.reject(new Error('Unexpected revision query')),
+  readCurrentActivityRange: () => Promise.reject(new Error('Unexpected activity range query')),
   readCurrentBootstrap: () => Promise.reject(new Error('Unexpected bootstrap query')),
   readCurrentLocalProjectSources: () => Promise.reject(new Error('Unexpected source query')),
   readCurrentManifest: () => Promise.reject(new Error('Unexpected manifest query')),

@@ -50,6 +50,8 @@ export const webFailureCauseRules: FailureCauseRules = new Map([
   ['ORPCError', { reasonField: 'code' }],
   ['WorkThreadServiceUnavailableError', {}],
   ['WorkAttentionReadError', { reasonField: 'tag' }],
+  ['WorkAttemptsReadError', { reasonField: 'tag' }],
+  ['WorkEngineCommandError', { reasonField: 'tag' }],
   ...BUILTIN_ERROR_NAMES.map((name) => [name, {}] as const),
 ]);
 

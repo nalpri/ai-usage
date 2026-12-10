@@ -243,3 +243,70 @@ test('read-only legacy stores without coverage preserve evidence and report unkn
     store.db.close();
   }
 });
+
+test('a stored observation is re-read as the guard judges it: refused rows are counted, accepted ones normalized', async () => {
+  const store = fixture();
+  try {
+    const stored = (sourceSessionId: string, value: unknown, observedAt = at(30)) =>
+      store.db
+        .query(`INSERT INTO codex_work_observations
+          (machine_id, source_session_id, observed_at, last_event_at, content_hash, observation_json)
+          VALUES ('a', ?, ?, ?, 'hash', ?)`)
+        .run(sourceSessionId, observedAt, at(5), typeof value === 'string' ? value : JSON.stringify(value));
+    const base = observation();
+    const request = base.requests[0];
+    if (request === undefined) {
+      throw new Error('the fixture has one request');
+    }
+    stored('kept', { ...base, sourceSessionId: 'kept' });
+    stored('respelled', {
+      ...base,
+      sourceSessionId: 'respelled',
+      lastEventAt: '2026-10-22T10:05:00Z',
+      requests: [{ ...request, askedAt: '2026-10-22T12:01:00+02:00' }],
+    });
+    stored('padded', { ...base, sourceSessionId: 'padded', originator: '  Codex Desktop  ' });
+    stored('extra-key', { ...base, sourceSessionId: 'extra-key', extra: 1 });
+    stored('nested-extra-key', {
+      ...base,
+      sourceSessionId: 'nested-extra-key',
+      requests: [{ ...request, questions: [{ ...request.questions[0], extra: 1 }] }],
+    });
+    stored('unsafe-count', { ...base, sourceSessionId: 'unsafe-count', omittedRequests: 2 ** 53 });
+    stored('bad-instant', { ...base, sourceSessionId: 'bad-instant', lastEventAt: 'not an instant' });
+    stored('other-session', { ...base, sourceSessionId: 'someone-else' });
+    stored('after-observed', { ...base, sourceSessionId: 'after-observed' }, at(4));
+    stored('not-json', '{not json');
+
+    const ids = [
+      'kept',
+      'respelled',
+      'padded',
+      'extra-key',
+      'nested-extra-key',
+      'unsafe-count',
+      'bad-instant',
+      'other-session',
+      'after-observed',
+      'not-json',
+    ];
+    const result = await Effect.runPromise(
+      store.queryCodexWorkObservations({ dbPath: ':memory:', machineId: 'a', sourceSessionIds: ids }),
+    );
+
+    expect(result.skipped).toBe(7);
+    expect(result.observations).toEqual([
+      { ...base, sourceSessionId: 'kept', machineId: 'a', observedAt: at(30) },
+      { ...base, sourceSessionId: 'padded', originator: '  Codex Desktop  ', machineId: 'a', observedAt: at(30) },
+      {
+        ...base,
+        sourceSessionId: 'respelled',
+        requests: [{ ...request, askedAt: at(1) }],
+        machineId: 'a',
+        observedAt: at(30),
+      },
+    ]);
+  } finally {
+    store.db.close();
+  }
+});

@@ -6,6 +6,7 @@ const MOBILE_CHART_OPTIONS_SUMMARY_MIN_HEIGHT = '73px';
 export const presetGroup = css({
   display: 'flex',
   flexWrap: 'wrap',
+  alignItems: 'center',
   gap: '2px',
   justifyContent: 'flex-start',
   minW: 0,
@@ -24,7 +25,7 @@ export const presetGroupShell = css({
 
 export const presetGroupLabel = css({
   color: 'muted',
-  fontSize: '9px',
+  fontSize: '11px',
   fontWeight: 700,
   letterSpacing: '0.08em',
   lineHeight: 1,
@@ -66,7 +67,7 @@ export const timeChartOptionsSummary = css({
   color: 'ink',
   cursor: 'pointer',
   fontSize: '12px',
-  fontWeight: 650,
+  fontWeight: 600,
   listStyle: 'none',
   _focusVisible: {
     outline: '2px solid token(colors.ink)',
@@ -93,7 +94,7 @@ export const timeChartOptionsTitle = css({
 export const timeChartOptionsCurrent = css({
   minW: { base: 'max-content', sm: 'auto' },
   color: 'muted',
-  fontSize: '11px',
+  fontSize: '12px',
   fontWeight: 600,
   marginInlineStart: 'auto',
   whiteSpace: { base: 'nowrap', sm: 'normal' },

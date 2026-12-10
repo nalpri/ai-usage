@@ -12,6 +12,7 @@ import {
 } from '@ai-usage/report-core/work-thread';
 import type { Effect } from 'effect';
 import { readClaudeDesktopTitlesWithDatabase } from './claude-desktop-session-store';
+import { type UsageStoreWriteInput, usageStoreWriteTargetOf } from './connections';
 import type { UsageStoreError } from './errors';
 import { readWorkSessionDelegations } from './work-session-join';
 import { effectiveThread, jiraKeyFollowers } from './work-thread-combination';
@@ -45,8 +46,7 @@ const MAX_BRANCH_TASKS_PER_RUN = 25;
 const MAX_HEAD_BRANCH_LINKS = 500;
 const MAX_BRANCH_CANDIDATES = 500;
 
-export interface ReconcileWorkBranchesInput {
-  readonly dbPath: string;
+export type ReconcileWorkBranchesInput = UsageStoreWriteInput & {
   /** Resolves the default branch a checkout's `origin` names (`refs/remotes/origin/HEAD`), if known. */
   readonly defaultBranchOf?: (sourcePath: string) => string | null;
   /** SSH host alias → host, so `github-perso.com` remotes compare with `github.com` pull requests. */
@@ -55,7 +55,7 @@ export interface ReconcileWorkBranchesInput {
   readonly now: string;
   /** Branch names the operator's config declares shared, besides the conventional ones. */
   readonly sharedBranches?: readonly string[];
-}
+};
 
 export interface ReconcileWorkBranchesResult {
   /** Branch links added to existing tasks: from a PR's head branch, or a ticket the branch names. */
@@ -213,7 +213,7 @@ export const reconcileWorkBranches = (
   input: ReconcileWorkBranchesInput,
 ): Effect.Effect<ReconcileWorkBranchesResult, UsageStoreError> =>
   // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
-  write(input.dbPath, 'reconcileWorkBranches', (db) => {
+  write(usageStoreWriteTargetOf(input), 'reconcileWorkBranches', (db) => {
     const now = instant(input.now);
     const aliases: Record<string, string> = {};
     for (const [alias, host] of Object.entries(input.hostAliases ?? {})) {

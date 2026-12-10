@@ -777,3 +777,27 @@ No test reads a source file's text. No `.only` / `.skip`.
 - If a third executor harness becomes supported (`DELEGATION_EXECUTOR_HARNESSES`), `COLLECTED_HARNESS_KEY` fails to typecheck until mapped: intended.
 - If plan 148 replaces valibot in `web-contract`, the new schemas move with the rest; the field names are the contract.
 - Review focus: the SQL in Packet B must match `projectDelegationJobView`'s status rule; the model test is what guarantees it, so a reviewer should check that test builds its expectation from the projection and not from a copy of the SQL logic.
+
+### Follow-up to packet C: observed model groups left out are stated (2026-12-09)
+
+- The Delegation settings view carries a required `omittedObservedModels`
+  count (`packages/web-contract/src/delegation.ts`, `countSchema`): a producer
+  that forgets it fails the parse instead of showing a list that looks complete.
+- `apps/web/src/server/delegation.server.ts`: `readModelTally` returns the
+  store's whole `DelegationModelTally` (`omitted`, `rows`, `skipped`); a missing
+  store answers `{ omitted: 0, rows: [], skipped: 0 }`. `talliesOf` keeps the
+  tally whole, and `assembleDelegationSettings` takes it as `observedModels`,
+  lists the first 50 rows (`DELEGATION_WEB_BOUNDS.maxListLimit`) and counts
+  `omitted + skipped + rows past the web bound`. The three terms are disjoint:
+  `omitted` is the groups past the store's group bound, `skipped` the returned
+  groups whose harness is outside the executor vocabulary, the last term the
+  shown-able rows the web bound cuts.
+- The models section states the count under the table ("N more model groups
+  are not shown.", "1 more model group is not shown."); with no listable group
+  and a non-zero count it says "N model groups are not shown." in place of
+  "No delegation run has reported a model yet." The sentence comes from
+  `observedModelsOmittedText` in `delegation-model.ts`.
+- The e2e fixture and the synthetic view carry the field at 0.
+- Not changed: the issue cut (`maxIssues`) and the route cut (`maxRoutes`) in
+  the same assembly; a configuration does not reach the issue bound and the
+  routes are already bounded by the qualification.

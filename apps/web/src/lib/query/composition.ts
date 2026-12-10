@@ -36,6 +36,7 @@ export interface WebQueryOwnership {
     | 'delegation-settings'
     | 'quota-history'
     | 'quota-rail'
+    | 'report-activity-range'
     | 'report-current'
     | 'report-exact'
     | 'session'
@@ -76,6 +77,15 @@ export const webQueryOwnership = [
   },
   {
     family: 'report-current',
+    policy: 'current-alias-swr',
+    publication: 'invalidate-current-alias',
+    rendering: 'ssr-awaited',
+  },
+  {
+    // The shell's activity range is read from the current served revision, like the report aliases:
+    // it shares their policy and the publication sweep (a new revision moves its `generatedAt` anchor).
+    // Optional decoration, prefetched by the root layout and absent when the read fails.
+    family: 'report-activity-range',
     policy: 'current-alias-swr',
     publication: 'invalidate-current-alias',
     rendering: 'ssr-awaited',

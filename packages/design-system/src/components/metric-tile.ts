@@ -1,15 +1,20 @@
 import { css } from '@ai-usage/design-system/css';
+import { glassPanelStyle } from './panel';
 
-export const metricTile = css({
-  minH: '88px',
-  p: '14px 16px',
-  border: '1px solid token(colors.line)',
-  borderRadius: 'md',
-  bg: 'surface',
-  display: 'grid',
-  alignContent: 'start',
-  gap: '10px',
-});
+export const metricTile = css(
+  {
+    minH: '88px',
+    p: '14px 16px',
+    border: '1px solid token(colors.line)',
+    borderRadius: 'md',
+    bg: 'surface',
+    boxShadow: 'card',
+    display: 'grid',
+    alignContent: 'start',
+    gap: '10px',
+  },
+  glassPanelStyle,
+);
 
 export const metricLabel = css({
   textStyle: 'label',
@@ -26,7 +31,7 @@ export const metricValue = css({
 export const metricDelta = css({
   textStyle: 'numeric',
   mt: '7px',
-  fontSize: '11px',
+  fontSize: '12px',
   color: 'muted',
 });
 

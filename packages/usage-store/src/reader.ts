@@ -152,6 +152,7 @@ export type {
 } from './served-report-store';
 export {
   queryCurrentServedLocalProjectSources,
+  queryCurrentServedReportActivityRange,
   queryCurrentServedReportRevision,
   queryCurrentServedReportRevisionBootstrap,
   queryServedReportRevisionLocalSnapshot,

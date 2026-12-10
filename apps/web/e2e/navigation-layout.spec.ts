@@ -132,8 +132,10 @@ for (const width of [320, 375, 390]) {
   });
 }
 
-for (const width of [768, 1024, 1279]) {
-  test(`icon rail keeps Work reachable, 44px targets and readable keyboard and hover labels at ${width}px`, async ({
+// The icon dock is the desktop navigation at every width from `md` up, including the 1280 and 1440
+// widths where a labelled rail used to take over.
+for (const width of [768, 1024, 1279, 1280, 1440]) {
+  test(`icon dock keeps Work reachable, 44px targets and readable keyboard and hover labels at ${width}px`, async ({
     page,
   }) => {
     await page.setViewportSize({ width, height: 900 });

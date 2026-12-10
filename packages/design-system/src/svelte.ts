@@ -1,6 +1,7 @@
 export {
   commandButton,
   commandButtonStyle,
+  dangerButton,
   drawerClose,
   filterTextButton,
   ghostButton,
@@ -8,6 +9,8 @@ export {
   presetButton,
   sortButton,
   themeToggleButton,
+  toggleButton,
+  topRow,
 } from './components/button';
 export {
   accentFill,
@@ -22,9 +25,26 @@ export {
   sortArrow,
   stableSeriesColor,
 } from './components/chart';
-export { empty, emptyActions, unavailableText } from './components/empty-state';
-export { searchInput } from './components/field';
-
+export { empty, emptyActions, emptyPanel, unavailablePanel, unavailableText } from './components/empty-state';
+export {
+  editorialSection,
+  executiveCaption,
+  executiveEssentialLabel,
+  numericDisplay,
+  sectionDivider,
+} from './components/executive-overview';
+export {
+  checkItem,
+  checkRow,
+  field,
+  fieldError,
+  fieldHint,
+  fieldLabel,
+  fieldsetFrame,
+  fieldsetLegend,
+  fieldTextarea,
+  searchInput,
+} from './components/field';
 export {
   actionRow,
   activeFilters,
@@ -32,14 +52,68 @@ export {
   filterSummary,
   header,
   headerActions,
-  headerTop,
   meta,
+  metaStyle,
   page,
+  pageStack,
+  section,
   shell,
   summaryPill,
   title,
+  toolbarStack,
 } from './components/layout';
-
+// Report-app surfaces (overview, executive summary, skills disclosures).
+// These lived behind the former `./report` entrypoint; there is one public
+// Svelte surface now.
+export {
+  advancedAnalysis,
+  advancedAnalysisContent,
+  advancedAnalysisHeader,
+  advancedAnalysisHeaderText,
+  anatomyHeadline,
+  anatomyLegend,
+  anatomyLegendItem,
+  anatomyLegendLabel,
+  anatomyLegendPercentage,
+  anatomyLegendSwatch,
+  anatomyLegendValue,
+  anatomyLegendValues,
+  heatBody,
+  heatCell,
+  heatCellToday,
+  heatCellZero,
+  heatDayControl,
+  heatDayDetail,
+  heatGrid,
+  heatLegend,
+  heatLegendCell,
+  heatMonths,
+  heatScroll,
+  heatWeekColumn,
+  heatWeekdays,
+  intensityFill,
+  overviewGrid,
+  punchCell,
+  punchCellButton,
+  punchDayLabel,
+  punchDot,
+  punchGrid,
+  punchHourLabel,
+  punchIntensityKey,
+  punchIntensityKeyCell,
+  recordCard,
+  recordLabel,
+  recordSub,
+  recordsGrid,
+  recordsGridTriple,
+  recordValue,
+  rtkNote,
+  topList,
+  topMoney,
+  topRank,
+  topTitle,
+  twoColumns,
+} from './components/overview';
 export {
   groupCount,
   groupHeader,
@@ -52,15 +126,31 @@ export {
   groupTitle,
   groupValue,
   panel,
+  panelHeader,
+  panelLg,
+  panelLgStyle,
   panelStyle,
   panelSub,
+  panelSubStyle,
   panelTitle,
+  passivePanel,
 } from './components/panel';
 export { barFill, barTrack } from './components/segment-bar';
+export {
+  skillsDisclosurePanel,
+  skillsDisclosureSummary,
+  skillsPathText,
+  skillsReconcilePlanList,
+} from './components/skills';
 export {
   banner,
   bannerError,
   bannerOk,
+  filterChip,
+  microTag,
+  microTagAccent,
+  monoChip,
+  monoChipAccent,
   statusPill,
   statusPillDanger,
   statusPillInfo,
@@ -72,6 +162,7 @@ export {
   dateCell,
   desktopTableSurface,
   groupKeyButton,
+  left,
   mobileSummarySurface,
   modelCell,
   muted,
@@ -80,6 +171,7 @@ export {
   sessionCell,
   sessionPagingLoadMore,
   sessionSummaryCard,
+  sessionSummaryCardHeight,
   sessionSummaryDate,
   sessionSummaryFilter,
   sessionSummaryFilters,
@@ -90,6 +182,7 @@ export {
   sessionSummaryMobileSortSelect,
   sessionSummaryOpen,
   sessionSummaryRow,
+  sessionSummaryRowHeight,
   sessionSummaryStats,
   sessionSummaryTitle,
   sessionSummaryValue,
@@ -99,6 +192,7 @@ export {
   sessionViewportSurface,
   sessionViewportSurfaceStyle,
   strongCell,
+  strongCellStyle,
   table,
   tableControls,
   tableWrap,
@@ -121,6 +215,8 @@ export {
   timeSliderRangeDrag,
   timeSliderThumb,
 } from './components/time-slider';
+export type { PageHeaderProps } from './svelte/compound/page-header';
+export { default as PageHeader } from './svelte/compound/page-header.svelte';
 export { default as SegmentedControl } from './svelte/compound/segmented-control.svelte';
 export type { TabItem, TabsProps } from './svelte/compound/tabs';
 export { default as Tabs } from './svelte/compound/tabs.svelte';
@@ -129,6 +225,9 @@ export { default as HarnessBadge } from './svelte/controls/harness-badge.svelte'
 export { default as MetricTile } from './svelte/controls/metric-tile.svelte';
 export type { BarSegment } from './svelte/controls/segment-bar';
 export { default as SegmentBar } from './svelte/controls/segment-bar.svelte';
+export { default as SelectField } from './svelte/controls/select-field.svelte';
+export { default as TextField } from './svelte/controls/text-field.svelte';
+export { default as TextareaField } from './svelte/controls/textarea-field.svelte';
 export { default as Toggle } from './svelte/controls/toggle.svelte';
 export { default as CellWithProvenance } from './svelte/overlays/cell-with-provenance.svelte';
 export { default as Drawer } from './svelte/overlays/drawer.svelte';
