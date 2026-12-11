@@ -933,14 +933,17 @@ const buildProviderQuotaHistoryRequest = (request: ProviderQuotaHistoryRequestIn
 
 const decodeProviderQuotaHistoryRequest = decodeOwned(ProviderQuotaHistoryRequestInputSchema);
 
+/**
+ * The decoded side of a wire schema below: the value its transformation builds from an input the input schema
+ * accepted. A plain record guard, so a read decodes its input once and not the built value a second time.
+ */
+const BuiltRecord = <T>(expected: string) =>
+  Schema.declare((value: unknown): value is T => isRecord(value), { expected });
+
 /** A quota history request as `parseProviderQuotaHistoryRequest` returns it. Exported for the web contract. */
 export const ProviderQuotaHistoryRequestSchema = ProviderQuotaHistoryRequestInputSchema.pipe(
   Schema.decodeTo(
-    Schema.declare(
-      (value: unknown): value is ProviderQuotaHistoryRequest =>
-        Result.isSuccess(decodeProviderQuotaHistoryRequest(value)),
-      { expected: 'a normalized quota history request' },
-    ),
+    BuiltRecord<ProviderQuotaHistoryRequest>('a normalized quota history request'),
     SchemaTransformation.transform<ProviderQuotaHistoryRequest, ProviderQuotaHistoryRequestInput>({
       decode: buildProviderQuotaHistoryRequest,
       // Never run by a decode; a plain copy, since an interface carries no symbol index.
@@ -1061,11 +1064,7 @@ const decodeProviderQuotaHistoryResult = decodeOwned(ProviderQuotaHistoryResultI
 /** A quota history result as `parseProviderQuotaHistoryResult` returns it. Exported for the web contract. */
 export const ProviderQuotaHistoryResultSchema = ProviderQuotaHistoryResultInputSchema.pipe(
   Schema.decodeTo(
-    Schema.declare(
-      (value: unknown): value is ProviderQuotaHistoryResult =>
-        Result.isSuccess(decodeProviderQuotaHistoryResult(value)),
-      { expected: 'a quota history result' },
-    ),
+    BuiltRecord<ProviderQuotaHistoryResult>('a quota history result'),
     SchemaTransformation.transform<ProviderQuotaHistoryResult, ProviderQuotaHistoryResultInput>({
       decode: buildProviderQuotaHistoryResult,
       // Never run by a decode; plain copies, since an interface carries no symbol index.

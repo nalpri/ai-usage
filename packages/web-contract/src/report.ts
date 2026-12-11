@@ -487,11 +487,16 @@ const providerQuotaRequestSchema = contractSchema(
     'provider quota history request',
   ),
 );
+// The byte bound runs on the wire value before the decode, as the hand parser bridge measured it first: an
+// oversized result is refused without being decoded. One serialization, no second parse.
 const providerQuotaResultSchema = contractSchema(
   refusedAsOneIssue<CoreProviderQuotaHistoryResult>(
-    jsonWire(ProviderQuotaHistoryResultSchema).check(
-      jsonWithinBytes(MAX_OVERVIEW_REFRESH_BYTES, 'Invalid provider quota history result.'),
-    ),
+    Schema.declare(
+      (input: unknown): input is (typeof ProviderQuotaHistoryResultSchema)['Encoded'] => isJsonWireValue(input),
+      { message: 'Invalid provider quota history result.' },
+    )
+      .check(jsonWithinBytes(MAX_OVERVIEW_REFRESH_BYTES, 'Invalid provider quota history result.'))
+      .pipe(Schema.decodeTo(ProviderQuotaHistoryResultSchema)),
     'provider quota history result',
   ),
 );
