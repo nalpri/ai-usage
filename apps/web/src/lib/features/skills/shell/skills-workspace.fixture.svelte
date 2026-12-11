@@ -74,6 +74,7 @@
 <SkillsWorkspace
   {editorSlot}
   {healthSlot}
+  linkTo={(destination) => destination}
   {management}
   {presentation}
   {selectedDocument}

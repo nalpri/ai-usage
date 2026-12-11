@@ -7,5 +7,5 @@
 </script>
 
 <WebQueryProvider hydrationState={data.queryState}>
-  <DelegationPage {data} />
+  <DelegationPage {data} linkTo={(destination) => destination} />
 </WebQueryProvider>

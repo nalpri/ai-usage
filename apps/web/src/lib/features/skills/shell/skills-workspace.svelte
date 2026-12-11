@@ -18,6 +18,7 @@
     editorSlot,
     healthSlot,
     hydrated = false,
+    linkTo,
     management,
     onSourceChange,
     presentation,
@@ -29,6 +30,8 @@
     editorSlot?: Snippet<[SkillsShellSlotContext]>;
     healthSlot?: Snippet<[SkillsShellSlotContext]>;
     hydrated?: boolean;
+    /** The address of a page of the app as a link on this page writes it (`destinationHref`). */
+    linkTo: (destination: string) => string;
     management: SkillsManagementOperationEpisodePort;
     onSourceChange?: (source: string) => void;
     presentation: SkillsPresentationProjection;
@@ -50,7 +53,7 @@
   const worktable = $derived(createSkillsWorktableModel({ presentation, view }));
   const closeDrawer = async (): Promise<void> => {
     // Keeps the worktable scroll position; the closing drawer hands focus back to its trigger.
-    await goto('/skills', { reset: false });
+    await goto(linkTo('/skills'), { reset: false });
   };
 
   const page = css({ display: 'grid', gap: '20px', minW: 0 });
@@ -71,7 +74,7 @@
     <div data-skills-page-actions>{@render healthSlot(slotContext)}</div>
   {/if}
 
-  <SkillsWorktable {management} model={worktable} {presentation} selectedName={presentation.selected.name} />
+  <SkillsWorktable {linkTo} {management} model={worktable} {presentation} selectedName={presentation.selected.name} />
 
   <!-- Two folds, not a second page: the runtime copies this product has never adopted, and the
        configuration that decides where the source repository is. Neither is a decision the table

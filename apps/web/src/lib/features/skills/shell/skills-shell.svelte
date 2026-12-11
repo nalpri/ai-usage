@@ -38,6 +38,7 @@
     editorSlot,
     healthSlot,
     hydrationState,
+    linkTo,
     navigationState,
     onSourceChange,
     pathname,
@@ -46,6 +47,8 @@
     editorSlot?: Snippet<[SkillsShellSlotContext]>;
     healthSlot?: Snippet<[SkillsShellSlotContext]>;
     hydrationState: WebQueryHydrationState;
+    /** The address of a page of the app as a link on this page writes it (`destinationHref`). */
+    linkTo: (destination: string) => string;
     navigationState: App.PageState;
     onSourceChange?: (source: string) => void;
     pathname: string;
@@ -330,6 +333,7 @@
     {...editorSlot === undefined ? {} : { editorSlot }}
     {...healthSlot === undefined ? {} : { healthSlot }}
     {hydrated}
+    {linkTo}
     {management}
     {presentation}
     {selectedDocument}
