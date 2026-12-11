@@ -2750,8 +2750,9 @@ this note states each amendment.
 - **Four searches fail only as written.** Each one's remaining matches, and its amendment:
   - `toStandardSchemaV1` in packages and apps: besides `packages/report-core/src/schema-boundary.ts`, the MCP
     adapter's tool inputs (`packages/mcp-adapter/src/tool-input.ts`, a call and its comment; plan 149, ADR 0107)
-    and one test of the schema boundary (`packages/report-core/src/schema-boundary.test.ts`). Amended criterion,
-    for this search and for the phase B "Done" line, as the packets B4b and B5 note asks: outside tests,
+    and one test of the schema boundary (`packages/report-core/src/schema-boundary.test.ts`). The packet B4 (Work
+    attempts) and B5 note of 2026-12-09 records that the phase B "Done" line did not hold before that packet
+    either. Amended criterion, for this search and for the phase B "Done" line: outside tests,
     `toStandardSchemaV1` appears only in `packages/report-core/src/schema-boundary.ts` and
     `packages/mcp-adapter/src/tool-input.ts`.
   - `onExcessProperty|errors: 'all'` outside tests: besides `schema-boundary.ts`,
@@ -2781,4 +2782,13 @@ this note states each amendment.
   `packages/web-contract/src/report.ts`, the activity range (over `parseReportActivityRange`) and
   `answersSupportOf` for the bootstrap (over `parseFocusedReportQueryResult`); in
   `packages/web-contract/src/skills.ts`, `isSkillConfig` (over `parseSkillConfigInput`).
+- **Corrections to the notes above** (they stay as written; these sentences are no longer true):
+  - The packet E2 note's bundle bullet says the contract-bridges packet (#229) has no note in the plan file: it has
+    one, "Execution note (2026-12-10): the remaining contract bridges and the Work attention browser rules", which
+    records a first load of −209 B gzip; the note of the Work contract bridges (#235) records +187 B gzip.
+  - The packet E2 note says `handParser` is still in use, its last bridges "in flight", and the `handParser(`
+    search "owned by" another item: #235 (`045d0c65`) deleted `handParser` and the seven `frozenSchema` bridges,
+    and the `handParser(` search now passes.
+  - The table of the Work contract bridges note gives criterion 13 (the `plans/README.md` row) as open: the row is
+    written (IN PROGRESS) on 2026-12-11.
 - **Status.** The plan stays IN PROGRESS in `plans/README.md`, with the remainder above.

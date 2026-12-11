@@ -1322,4 +1322,4 @@ Left open (limits, none changed by a test of this item unless said):
 - No Sync spec ran (the Atelier management spec opens `/sync`); the rest of the production browser suite
   and the full browser suite were not run locally.
 
-2026-12-11, on main at `045d0c65`: packet E's done criterion holds; `rg -n "wt-toast|SUCCESS_MESSAGE_DURATION_MS" apps/web/src` gives no match (exit 1).
+2026-12-11, on main at `045d0c65`, packet E's three done criteria, run as written: `rg -n "wt-toast|SUCCESS_MESSAGE_DURATION_MS" apps/web/src` gives no match (exit 1); the `role="status"|role="alert"` search gives one match, `apps/web/src/lib/features/sync/manual-transfer.svelte:334`, the merge preview panel, which the packet E part a note (2026-12-07) names as not an operation notice; `bun run lint` exits 0, and `bun run test:web-bundle` passes (38 tests) after `bun run build`.

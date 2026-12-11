@@ -985,14 +985,15 @@ before and after interleaved, under machine load.
 
 ### 2026-12-07 — packet C stopped at the measured variant (operator decision 1, option (a))
 
-Packet C ran after plan 137 packet A (#147) and is not merged. Measurements on disposable synthetic stores only.
+Packet C ran after plan 137 packet A (#147) and is not merged. The figures come from disposable synthetic stores, measured on a
+branch that was not published.
 
 - **Before the indexes**: at 10,000 served rows, the Work session evidence read took 132 ms and the attention join
-  69 ms, so the packet's threshold was met.
+  69 ms, so packet C's step C0 threshold to continue was met.
 - **With the two expression indexes**: the evidence read took 25–33 ms and the join about 1 ms.
-- **Publication cost**: the indexes add 8–12 % to the publication's insert step, against the packet's 10 % limit, in
-  measurements dominated by noise; the cost is not demonstrably within the limit.
-- **Without the indexes**, the query form the indexes need took 8.7 s to 19.9 s for the same evidence read (an
+- **Publication cost**: what the indexes add to the publication's insert step is not demonstrably within the packet's
+  10 % limit, in measurements dominated by noise.
+- **Without the indexes**, the query form the indexes need took 8.7 s on short rows for the same evidence read (an
   unmigrated store, or one after the documented undo), so a reader would have to choose between two query shapes.
 - An expression index makes SQLite refuse a write of malformed JSON, which two existing tests outside the packet's
   write scope do on purpose.

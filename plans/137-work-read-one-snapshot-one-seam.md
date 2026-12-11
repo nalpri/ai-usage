@@ -1377,3 +1377,5 @@ or read twice across a page boundary during a refresh is seen in practice. The v
 the list read with a larger page bound, one snapshot per tab (a contract bound change, no new procedure), which gives
 up only the "both tabs in one snapshot" property. The fixture is the only evidence: no real store was opened, so the
 share of the aggregate on a store with pull-request and Jira observations and several machines is not established.
+
+2026-12-11, on main at `045d0c65`: packet F's second done search, `rg -n "export const threadBand|export const threadWaitSince" apps/web/src`, fails only as written: it matches `threadBandFilter`, `threadBandCounts` and `threadWaitSinceLabel` by prefix, while the functions it names are gone (`threadBand` is now `deriveWorkThreadBand`, packet F note). Amended search, word-bounded: `rg -n "export const (threadBand|threadWaitSince)\b" apps/web/src` gives no match (exit 1).
