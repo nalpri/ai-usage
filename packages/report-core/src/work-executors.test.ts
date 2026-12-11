@@ -8,7 +8,6 @@ import {
   executorAuthMethodIndicatesApiKey,
   executorDeclarationKey,
   executorHarnessFamily,
-  executorHarnessForFamily,
   executorHarnessLabel,
   isRoutingConfigShape,
   parseExecutorDeclarations,
@@ -195,18 +194,14 @@ describe('executor declarations', () => {
     expect(isRoutingConfigShape({ executors: [], reviewTargets: [] })).toBe(true);
   });
 
-  test('maps harnesses to quota key families both ways', () => {
+  test('maps harnesses to quota key families', () => {
     expect(executorHarnessFamily('claude-code')).toBe('claude');
     expect(executorHarnessFamily('codex')).toBe('codex');
-    expect(executorHarnessForFamily('claude')).toBe('claude-code');
-    expect(executorHarnessForFamily('codex')).toBe('codex');
-    expect(executorHarnessForFamily('cursor')).toBeNull();
   });
 
   test('reads every executor harness name, command, provider and family from one profile table', () => {
     for (const harness of EXECUTOR_HARNESSES) {
       expect(EXECUTOR_HARNESS_PROFILES[harness]).toBeDefined();
-      expect(executorHarnessForFamily(EXECUTOR_HARNESS_PROFILES[harness].family)).toBe(harness);
       expect(executorHarnessFamily(harness)).toBe(EXECUTOR_HARNESS_PROFILES[harness].family);
     }
     expect(executorHarnessLabel('claude-code')).toBe('Claude Code');

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import {
-  observedReviewCandidates,
+  qualifyReviewCandidates,
   type ReviewTarget,
   simulateWorkReviewRouting,
 } from '@ai-usage/report-core/work-routing';
@@ -40,9 +40,13 @@ describe('Work routing demonstration inputs', () => {
     ).toBe('demo-codex');
   });
   test('passing quota observations through the real projection never imports demo qualification', () => {
-    const candidates = observedReviewCandidates(
-      demoReviewCandidates(target).flatMap((candidate) => (candidate.quota ? [candidate.quota] : [])),
-    );
+    const candidates = qualifyReviewCandidates({
+      declarations: [],
+      executorObservations: [],
+      now: new Date().toISOString(),
+      providers: demoReviewCandidates(target).flatMap((candidate) => (candidate.quota ? [candidate.quota] : [])),
+      target: null,
+    });
     const result = simulateWorkReviewRouting({ request, candidates, policy, referenceTime: WORK_DEMO_TIME });
     expect(candidates).toHaveLength(2);
     expect(candidates.every((candidate) => candidate.authorization === 'unknown')).toBe(true);

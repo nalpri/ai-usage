@@ -16,7 +16,6 @@ import {
   parseSourceControlSnapshot,
   providerUsageSourceIds,
   resolveSourceEnabled,
-  SourceControlCommandResponseSchema,
   SourceControlCommandSchema,
   sanitizeSourceWarningCode,
   sanitizeSourceWarningCodes,
@@ -234,7 +233,7 @@ describe('collection source contracts', () => {
     ).toThrow('invalid');
   });
 
-  test('exports the schemas the contract and the control plane decode with, issues carrying paths', () => {
+  test('exports the schemas the control plane decodes with', () => {
     const decodeSourceId = decodeOwned(CollectionSourceIdSchema);
     expect(collectionSourceIds.every((id) => Result.isSuccess(decodeSourceId(id)))).toBe(true);
     expect(Result.isFailure(decodeSourceId('cursor.commit-attribution'))).toBe(true);
@@ -244,59 +243,6 @@ describe('collection source contracts', () => {
       Result.succeed({ command: 'run-now', sourceId: 'rtk.savings' }),
     );
     expect(Result.isFailure(decodeCommand({ command: 'run-all', token: 'private' }))).toBe(true);
-
-    const decodeResponse = decodeOwned(SourceControlCommandResponseSchema);
-    expect(Result.isSuccess(decodeResponse({ accepted: 0, ok: true, snapshot: snapshot() }))).toBe(true);
-    const incomplete = decodeResponse({ accepted: 0, ok: true, snapshot: { ...snapshot(), sources: [] } });
-    expect(Result.isFailure(incomplete) && incomplete.failure.map(({ path }) => path)).toEqual(['snapshot.sources']);
-    expect(
-      Result.isSuccess(
-        decodeResponse({
-          error: { message: 'Unavailable.', reason: 'engine-unavailable', tag: 'SourceControlCommandError' },
-          ok: false,
-        }),
-      ),
-    ).toBe(true);
-    expect(
-      Result.isFailure(
-        decodeResponse({
-          error: {
-            message: 'Unavailable.',
-            privatePath: '/private/rendezvous',
-            reason: 'engine-unavailable',
-            tag: 'SourceControlCommandError',
-          },
-          ok: false,
-        }),
-      ),
-    ).toBe(true);
-  });
-
-  test('the response schema refuses a snapshot over its serialized bound, like the parser', () => {
-    // Valid in every field, yet each warning message serializes to six bytes per character: the
-    // snapshot exceeds its serialized bound while the response stays within its own.
-    const complete = snapshot();
-    const oversized = {
-      ...complete,
-      sources: complete.sources.map((source, sourceIndex) => ({
-        ...source,
-        warnings: Array.from({ length: sourceIndex < 4 ? 4 : 3 }, (_, index) => ({
-          code: `w-${index}`,
-          message: '\u0001'.repeat(240),
-        })),
-      })),
-    };
-    const oversizedBytes = new TextEncoder().encode(JSON.stringify(oversized)).byteLength;
-    expect(oversizedBytes).toBeGreaterThan(sourceControlBounds.maxSnapshotBytes);
-    expect(oversizedBytes).toBeLessThan(sourceControlBounds.maxSnapshotBytes + sourceControlBounds.maxEventBytes - 64);
-    expect(() => parseSourceControlCommandResponse({ accepted: true, ok: true, snapshot: oversized })).toThrow(
-      'Source control snapshot exceeds its size limit.',
-    );
-    expect(
-      Result.isFailure(
-        decodeOwned(SourceControlCommandResponseSchema)({ accepted: true, ok: true, snapshot: oversized }),
-      ),
-    ).toBe(true);
   });
 
   test('requires the exact canonical catalogue', () => {

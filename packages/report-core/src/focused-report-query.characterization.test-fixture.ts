@@ -10,7 +10,6 @@ import {
   type FocusedReportQueryScope,
   type FocusedReportSupport,
   type FocusedRevisionRequest,
-  focusedAdvancedAnalysisFingerprint,
   focusedBreakdownFingerprint,
   focusedOverviewFingerprint,
   focusedRevisionFingerprint,
@@ -558,11 +557,6 @@ export const focusedReportQueryCharacterizationCases = (): CharacterizationCase[
   ...casesFor(
     'focusedOverviewFingerprint',
     (input) => focusedOverviewFingerprint(input as FocusedOverviewRequest),
-    fingerprintInputs(),
-  ),
-  ...casesFor(
-    'focusedAdvancedAnalysisFingerprint',
-    (input) => focusedAdvancedAnalysisFingerprint((input as FocusedOverviewRequest).query),
     fingerprintInputs(),
   ),
   ...casesFor(

@@ -719,9 +719,6 @@ export const focusedOverviewFingerprint = (input: FocusedOverviewRequest): strin
   });
 };
 
-export const focusedAdvancedAnalysisFingerprint = (input: FocusedReportQueryScope): string =>
-  `focused-advanced-analysis-v1:${fnv1a64(JSON.stringify(canonicalFocusedScope(parseFocusedReportQueryScope(input))))}`;
-
 export const focusedBreakdownFingerprint = (input: FocusedBreakdownRequest): string => {
   const request = parseFocusedBreakdownRequest(input);
   return fingerprint('breakdown', {

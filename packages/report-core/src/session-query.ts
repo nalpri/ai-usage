@@ -253,8 +253,6 @@ export const sessionOriginLabels = {
   subagent: 'Delegated',
 } as const satisfies Record<SessionOrigin, string>;
 
-export const UNDECLARED_ORIGIN_DESCRIPTION = 'Undeclared — this harness did not state how the session was started.';
-
 export const sessionOriginLabel = (origin: SessionOrigin): string => sessionOriginLabels[origin];
 
 export interface SessionCampaignTotals {
@@ -2564,16 +2562,6 @@ export const sessionCampaignDisplayRow = (
     usageUnavailable: campaign.visibleRows.every((row) => row.usageUnavailable),
   };
 };
-
-export const buildSessionCampaignTableRows = (
-  allRows: SessionPresentationRow[],
-  visibleRows: SessionPresentationRow[],
-  sorting: readonly { desc: boolean; id: string }[],
-  preparedCampaigns?: SessionCampaignView[],
-): SessionPresentationRow[] =>
-  buildSessionCampaignTableItems(allRows, visibleRows, sorting, preparedCampaigns).map((item) =>
-    sessionCampaignDisplayRow(item.campaign, sorting),
-  );
 
 export const campaignBadgeLabelForSessionRow = (row: SessionPresentationRow): string | null => {
   if (!row.campaignKey || row.campaignTotalCount == null || row.campaignVisibleCount == null) {

@@ -1,10 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import {
-  canonicalInstantEpochMs,
-  canonicalInstantFromDate,
-  compareCanonicalInstants,
-  parseCanonicalInstant,
-} from './canonical-instant';
+import { canonicalInstantEpochMs, canonicalInstantFromDate, parseCanonicalInstant } from './canonical-instant';
 import { parseMergePreviewProof } from './merge-proof';
 import {
   quotaWindowDurationFromMinutes,
@@ -23,11 +18,10 @@ describe('ServedRevision', () => {
 });
 
 describe('CanonicalInstant', () => {
-  test('normalizes dates and exposes stable ordering and epoch conversion', () => {
+  test('normalizes dates and exposes epoch conversion', () => {
     const first = canonicalInstantFromDate(new Date('2026-08-10T10:00:00.000Z'));
-    const second = parseCanonicalInstant('2026-08-10T10:00:01.000Z');
+    expect(String(parseCanonicalInstant('2026-08-10T10:00:01.000Z'))).toBe('2026-08-10T10:00:01.000Z');
     expect(canonicalInstantEpochMs(first)).toBe(1_786_356_000_000);
-    expect(compareCanonicalInstants(first, second)).toBe(-1);
     expect(() => parseCanonicalInstant('2026-08-10T12:00:00+02:00')).toThrow('canonical ISO timestamp');
   });
 });

@@ -50,7 +50,6 @@ import {
   sessionRowIdentity,
   sessionSortFields,
   sortValueForSessionColumn,
-  UNDECLARED_ORIGIN_DESCRIPTION,
 } from './session-query';
 
 const MINUTE_MS = 60_000;
@@ -223,7 +222,6 @@ describe('session query contracts', () => {
       human: 'Human',
       subagent: 'Delegated',
     });
-    expect(UNDECLARED_ORIGIN_DESCRIPTION).toBe('Undeclared — this harness did not state how the session was started.');
     expect(sessionSortFields.map((field) => sortValueForSessionColumn(presentation, field))).toEqual([
       presentation.sortDate,
       'sort fixture',
