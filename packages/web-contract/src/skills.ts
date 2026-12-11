@@ -803,7 +803,6 @@ export type SkillManagementConfig = typeof skillManagementConfigSchema.Type;
 export type SkillManagementSnapshot = typeof skillManagementSnapshotSchema.Type;
 export type SkillMarkdownDocument = typeof skillMarkdownDocumentSchema.Type;
 export type SkillMarkdownSaveResult = typeof skillMarkdownSaveResultSchema.Type;
-export type SkillNameInput = typeof skillNameInputSchema.Type;
 export type SkillObservations = typeof skillObservationsSchema.Type;
 export type SkillObservationHarnessIncompleteness = typeof skillObservationHarnessIncompletenessSchema.Type;
 export type ObservedSkill = typeof observedSkillSchema.Type;

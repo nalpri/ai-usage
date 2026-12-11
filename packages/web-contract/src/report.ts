@@ -147,11 +147,6 @@ export const reportUnavailableReasons = [
 
 export type ReportUnavailableReason = (typeof reportUnavailableReasons)[number];
 
-const reportUnavailableReasonSet = new Set<string>(reportUnavailableReasons);
-
-export const isReportUnavailableReason = (value: unknown): value is ReportUnavailableReason =>
-  typeof value === 'string' && reportUnavailableReasonSet.has(value);
-
 export interface RevisionUnavailableError {
   readonly message: string;
   readonly reason: ReportUnavailableReason;
