@@ -33,7 +33,7 @@ call once), which names it in its body; its file lands with that plan.
 
 ADRs 0116 and 0118 belong to concurrent branches (project groups; sessions
 without token counters) and 0117 is left to them. The floating dock and
-ridgeline scene therefore take 0119.
+ridgeline scene therefore take 0119. Plan 150's Work task volume took 0117.
 
 On 2026-10-24 the set was reviewed critically for plan 120. A record is
 **Superseded** when a newer ADR replaces it, **Retired** when its rule no
@@ -107,7 +107,7 @@ was deleted.
 | [0060](0060-attribute-work-responses-to-their-requests.md) | Attribute Work responses to their requests | 2026-10-22 | Accepted; amends 0056 |
 | [0061](0061-local-codex-request-observations.md) | Keep native Codex request observations local and attributable | 2026-10-22 | Accepted; amends 0059; extends 0050, 0060 |
 | [0062](0062-owned-codex-review-through-app-server.md) | Run owned Codex reviews through the subscription app-server | 2026-10-22 | Accepted; amends 0053, 0055; extends 0057; amended 2026-12-06 (no project instruction files) |
-| [0063](0063-durable-work-threads-and-personal-follow-up.md) | Durable Work threads carry the operator's follow-up | 2026-10-24 | Accepted; extends 0050, 0051, 0054; amended 2026-12-05 (outbox clause), 2026-12-06 (the CLI and the MCP server read candidate Work threads through the Work context, 0108; the web remains the only reader of the Work thread view) |
+| [0063](0063-durable-work-threads-and-personal-follow-up.md) | Durable Work threads carry the operator's follow-up | 2026-10-24 | Accepted; extends 0050, 0051, 0054; amended 2026-12-05 (outbox clause), 2026-12-06 (the CLI and the MCP server read candidate Work threads through the Work context, 0108; the web remains the only reader of the Work thread view); amended by 0117 (a task's volume) |
 | [0070](0070-bun-1-4-runtime.md) | Run on the Bun 1.4 line, pinned once in `packageManager` | 2026-10-22 | Accepted; extends 0011; amended 2026-10-24, 2026-10-28 (Bun 1.4.4) |
 | [0071](0071-effect-4.md) | Run every Effect surface on Effect 4 | 2026-10-22 | Accepted; amends 0001; amended 2026-10-24 |
 | [0072](0072-sveltekit-3-official-bun-adapter.md) | Run SvelteKit 3 on the official `@sveltejs/adapter-bun` | 2026-10-22 | Accepted; amends 0011; amended 2026-10-24 |
@@ -150,6 +150,7 @@ was deleted.
 | [0114](0114-work-route-stylesheets.md) | The six Work route stylesheets are a bounded exception to Panda styling: they read the theme only through the `--wt-*` aliases, the exception does not grow, and a Work view converges on Panda only when it is reworked | 2026-12-07 | Accepted |
 | [0115](0115-design-token-scales.md) | The preset owns closed scales for spacing, type, radii, elevation, stacking and breakpoints; raw authored values are counted by `tools/check-design-token-usage.ts` and migrate to the scales | 2026-12-08 | Accepted, atmosphere narrowed to the light scheme by 0119 |
 | [0116](0116-project-groups-replaced-only-from-current-groups.md) | Project groups are replaced by reference only while the config still holds the groups of the revision the save read; otherwise `project-groups-stale`, the browser's probe is deleted | 2026-12-07 | Accepted; extends 0009, 0076 |
+| [0117](0117-work-thread-volume-is-read-not-stored.md) | A Work task's volume is the API value of the sessions it counts, read on request from the served revision and never stored or summed across tasks; sessions without token counters are named in words (0118), and "≥" marks a missing price, bounded or unread evidence, or partial counters | 2026-12-11 | Accepted; extends 0015, 0016, 0018, 0063 |
 | [0118](0118-sessions-without-token-counters-are-named-beside-the-total.md) | A total that includes unmeasured sessions names them beside it ("N of M sessions without token counters"); "≥" on a report total's API value means only tokens without a price | 2026-12-07 | Accepted; extends 0015, 0016, 0018 |
 | [0119](0119-floating-dock-and-ridgeline-scene.md) | The desktop navigation is one floating icon dock from `md`; the dark scheme takes a night palette with glass panels over an opaque `surface`, and a static ridgeline scene replaces the contour atmosphere there; the scene's green range is thirty days of sessions from the `report.activityRange` read | 2026-12-10 | Accepted |
 
