@@ -1,6 +1,6 @@
 import { isCanonicalInstant } from '@ai-usage/report-core/canonical-instant';
-import { type ApiPriceMeasurement, parseApiPriceMeasurement } from '@ai-usage/report-core/provenance';
-import { contractSchema, decodeOwned, handParser } from '@ai-usage/report-core/schema-boundary';
+import { ApiPriceMeasurementSchema } from '@ai-usage/report-core/provenance';
+import { contractSchema, decodeOwned } from '@ai-usage/report-core/schema-boundary';
 import {
   CheckoutStatusObservationReadSchema,
   JiraIssueObservationReadSchema,
@@ -55,10 +55,10 @@ import {
   taggedUnion,
 } from './schema-conventions';
 
-const FROZEN_VALUE_MESSAGE = 'Invalid Work thread value.';
+const WORK_VALUE_REFUSAL = 'Invalid Work thread value.';
 /**
- * A value report-core's schema decides and normalizes (a stored Work fact, a thread and its links and
- * events). The answer reports a refusal as one issue at the value's path, whatever field the schema
+ * A value report-core's schema decides and normalizes as its parser does (a thread, its links and events,
+ * a Work fact, an API value). A refusal is one issue at the value's path, whatever field the schema
  * refused: the Work pages read only that the value is invalid, never which of its fields was.
  */
 const workValue = <S extends Schema.Top & Schema.ConstraintDecoder<unknown>>(schema: S) => {
@@ -67,21 +67,9 @@ const workValue = <S extends Schema.Top & Schema.ConstraintDecoder<unknown>>(sch
     const decoded = decode(input);
     return Result.isSuccess(decoded)
       ? Exit.succeed(decoded.success)
-      : Exit.fail(new SchemaIssue.InvalidValue({ message: FROZEN_VALUE_MESSAGE }));
+      : Exit.fail(new SchemaIssue.InvalidValue({ message: WORK_VALUE_REFUSAL }));
   });
 };
-/**
- * Frozen domain parsers remain the authority; normalize their accepted wire values once. A parser
- * answers `null` for a value it refuses, which `handParser` (a throw bridge) reads as a throw.
- */
-const frozenSchema = <T>(parser: (value: unknown) => T | null) =>
-  handParser((value: unknown): T => {
-    const parsed = parser(value);
-    if (parsed === null) {
-      throw new Error(FROZEN_VALUE_MESSAGE);
-    }
-    return parsed;
-  }, FROZEN_VALUE_MESSAGE);
 const instant = Schema.declare(isCanonicalInstant, { message: 'Expected a canonical ISO timestamp.' });
 const id = Schema.declare(isWorkThreadId, { message: 'Expected a UUID.' });
 const text = boundedText(1, WORK_THREAD_BOUNDS.maxKey);
@@ -150,14 +138,6 @@ const nativeRequest = Schema.Struct({
   detail: PublicMessage,
 });
 const nativeRequests = boundedArray(nativeRequest, WORK_THREAD_VIEW_BOUNDS.maxNativeRequests);
-/** The domain parser stays the authority on a measurement; a refused one is `null` for `frozenSchema`. */
-const apiValue = (value: unknown): ApiPriceMeasurement | null => {
-  try {
-    return parseApiPriceMeasurement(value);
-  } catch {
-    return null;
-  }
-};
 /*
  * The most remainders one row can produce (`deriveWorkThreadSituation` plus the page's sessions
  * remainder): one per native request it serves; per linked or reached source, at most 5 for a
@@ -240,7 +220,7 @@ export const workThreadRowSchema = Schema.Struct({
   sessionCount: count,
   thread,
   volume: Schema.Struct({
-    apiValue: frozenSchema(apiValue),
+    apiValue: workValue(ApiPriceMeasurementSchema),
     coverage: Schema.Literals(['complete', 'partial']),
     incomplete: Schema.Boolean,
     measuredSessions: count,
