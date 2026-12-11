@@ -5,7 +5,10 @@
  * the Standard Schema seam oRPC calls; the table must pass unchanged after the conversion.
  */
 import { describe, expect, test } from 'bun:test';
+import { createHash } from 'node:crypto';
 import { providerQuotaContractOutcomes } from './provider-quota-contract.characterization.test-fixture';
+
+const digest = (text: string): string => createHash('sha256').update(text).digest('hex').slice(0, 24);
 
 // recorded on 1ebce183, 2026-12-11
 const PROVIDER_QUOTA_CONTRACT_OUTCOMES: Readonly<Record<string, string>> = {
@@ -70,6 +73,6 @@ const PROVIDER_QUOTA_CONTRACT_OUTCOMES: Readonly<Record<string, string>> = {
 
 describe('the provider quota history procedure', () => {
   test('answers each request and result as recorded', () => {
-    expect(providerQuotaContractOutcomes()).toEqual(PROVIDER_QUOTA_CONTRACT_OUTCOMES);
+    expect(providerQuotaContractOutcomes(digest)).toEqual(PROVIDER_QUOTA_CONTRACT_OUTCOMES);
   });
 });

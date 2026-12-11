@@ -4,7 +4,6 @@
  * value, key order, `undefined` keys and holes included) or `refused <issues>` (the whole issue list, path
  * and message: oRPC answers a refused input with it).
  */
-import { createHash } from 'node:crypto';
 import { MAX_OVERVIEW_REFRESH_BYTES } from '@ai-usage/report-core/report-budgets';
 import { reportContract } from './report';
 import { type StandardSchemaLike, standardOutcome } from './test-fixtures/standard-schema';
@@ -61,13 +60,13 @@ const sortedKeys = (value: unknown): unknown => {
   return value;
 };
 
-const outcomeOf = (schema: StandardSchemaLike, value: unknown): string => {
+/** The digest of an accepted value's text; the test passes it in (`node:crypto` stays out of package code). */
+export type OutcomeDigest = (text: string) => string;
+
+const outcomeOf = (digest: OutcomeDigest, schema: StandardSchemaLike, value: unknown): string => {
   const outcome = standardOutcome(schema, value);
   if (outcome.ok) {
-    return `accepted ${createHash('sha256')
-      .update(describeValue(sortedKeys(outcome.value)))
-      .digest('hex')
-      .slice(0, 24)}`;
+    return `accepted ${digest(describeValue(sortedKeys(outcome.value)))}`;
   }
   return `refused ${JSON.stringify(outcome.issues)}`;
 };
@@ -227,10 +226,10 @@ const schemas = () => {
 };
 
 /** The outcome of every case by name. */
-export const providerQuotaContractOutcomes = (): Record<string, string> => {
+export const providerQuotaContractOutcomes = (digest: OutcomeDigest): Record<string, string> => {
   const { input, output } = schemas();
   return Object.fromEntries([
-    ...requestCases().map(([name, value]) => [`request | ${name}`, outcomeOf(input, value)]),
-    ...resultCases().map(([name, value]) => [`result | ${name}`, outcomeOf(output, value)]),
+    ...requestCases().map(([name, value]) => [`request | ${name}`, outcomeOf(digest, input, value)]),
+    ...resultCases().map(([name, value]) => [`result | ${name}`, outcomeOf(digest, output, value)]),
   ]);
 };
