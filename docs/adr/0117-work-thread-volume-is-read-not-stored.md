@@ -75,7 +75,9 @@ outside the served revision (ADR 0050).
   (`packages/report-data/src/work-thread-session-tally.ts`) when the evidence
   is truncated (a linked session that resolves to no served row or to several,
   more than 20 direct children, a child without exactly one served row, more
-  than 20 checkouts of a branch, or more than 60 branch sessions), when the
+  than 20 checkouts of a branch, more than 60 branch sessions, or a Claude
+  session whose list of delegated sessions is too large or cannot be decoded),
+  when the
   assembly leaves sessions out (an episode it cannot build, a parent past its 20
   children, a lineage cycle, a delegated or linked session left unplaced, more
   than 100 top-level sessions), or when a campaign root has more members than
