@@ -654,6 +654,33 @@ test('accepts a regular SQLite main without a WAL and rejects unsafe identities'
   }
 });
 
+test('reads a WAL-mode database whose last writer closed cleanly, although the open creates an empty WAL', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'local-history-sqlite-clean-wal-'));
+  try {
+    const storage = createLocalHistoryStorage(root);
+    const dbPath = path.join(root, 'history.sqlite');
+    const writer = new Database(dbPath, { create: true });
+    writer.exec('PRAGMA journal_mode = WAL');
+    writer.exec('CREATE TABLE events (id TEXT PRIMARY KEY)');
+    writer.query('INSERT INTO events (id) VALUES (?)').run('wal-mode-row');
+    writer.close();
+    // The last connection's clean close checkpoints and removes the WAL.
+    expect(fs.existsSync(`${dbPath}-wal`)).toBe(false);
+
+    const database = await Effect.runPromise(storage.openDatabase(dbPath));
+    try {
+      const rows = await Effect.runPromise(database.all<{ id: string }>('SELECT id FROM events'));
+      expect(rows).toEqual([{ id: 'wal-mode-row' }]);
+    } finally {
+      await Effect.runPromise(database.close);
+    }
+    // The read-only open created the WAL, empty: this is the transition the identity check accepts.
+    expect(fs.lstatSync(`${dbPath}-wal`).size).toBe(0);
+  } finally {
+    fs.rmSync(root, { force: true, recursive: true });
+  }
+});
+
 test('rejects a main identity replacement after BEGIN and closes the opened database', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'local-history-sqlite-replacement-'));
   const dbPath = path.join(root, 'history.sqlite');
