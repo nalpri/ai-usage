@@ -86,6 +86,7 @@ const project = (
   sessions: totalSessions,
   tools: 0,
   turns: 0,
+  unmeasuredSessions: 0,
 });
 
 const fixtureASource = source('fixture-a|/home/alex/fixture-app', 'fixture-a', 'Fixture Machine', 'fixture-app');
@@ -167,6 +168,43 @@ describe('Projects breakdown render', () => {
     expect(body).toContain('data-project-lines="unknown"');
     expect(body.match(/data-project-lines-coverage/g)).toHaveLength(2);
     expect(body).not.toMatch(LEGACY_MEASUREMENT_PATTERN);
+  });
+
+  test('names the sessions without token counters of a project in both layouts, "—" where none is measured', () => {
+    const mixed = { ...project(catalogue[0]!.id, catalogue[0]!.name, 1, 9, 0, 0), cost: 4, unmeasuredSessions: 2 };
+    const mixedMeasurement = { ...mixed.priceMeasurement, knownCost: 4, state: 'measured' as const };
+    const unmeasured = {
+      ...project(catalogue[1]!.id, catalogue[1]!.name, 0, 3, 0, 0),
+      priced: 0,
+      unmeasuredSessions: 3,
+    };
+    const unmeasuredMeasurement = { ...unmeasured.priceMeasurement, state: 'zero' as const };
+    const exact = project(catalogue[2]!.id, catalogue[2]!.name, 0, 4, 0, 0);
+    const renderWith = (unmeasuredSessions: number) =>
+      render(component, {
+        props: {
+          ...props,
+          groups: [
+            { ...mixed, priceMeasurement: mixedMeasurement },
+            { ...unmeasured, priceMeasurement: unmeasuredMeasurement, unmeasuredSessions },
+            exact,
+          ],
+        },
+      }).body;
+    const body = renderWith(3);
+
+    // The table's sessions cell carries the bare mention; the summary list puts it after "N sessions".
+    expect(body.match(/data-missing-counters="">2 of 9 sessions without token counters</g)).toHaveLength(1);
+    expect(body).toContain('9 sessions · 2 of 9 sessions without token counters');
+    expect(body.match(/data-missing-counters="">3 of 3 sessions without token counters</g)).toHaveLength(1);
+    expect(body).toContain('3 sessions · 3 of 3 sessions without token counters');
+    expect(body.match(/sessions without token counters/g)).toHaveLength(4);
+    // A project with no measured session reads "—" in both layouts where a measured one would read $0.00.
+    expect(body.match(/\$4\.00/g)).toHaveLength(2);
+    const measured = renderWith(0);
+    expect(measured).not.toContain('3 of 3 sessions without token counters');
+    expect((body.match(/\$0\.00/g) ?? []).length).toBe((measured.match(/\$0\.00/g) ?? []).length - 2);
+    expect((body.match(/>—</g) ?? []).length).toBe((measured.match(/>—</g) ?? []).length + 2);
   });
 
   test('keeps the shared empty status in desktop and mobile representations', () => {

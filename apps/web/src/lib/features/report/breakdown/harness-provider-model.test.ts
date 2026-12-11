@@ -3,14 +3,18 @@ import type { AnalyticsGroup } from '@ai-usage/report-core/analytics';
 import type { FocusedBreakdownGroup } from '@ai-usage/report-core/focused-report-query';
 import { apiPriceMeasurement } from '@ai-usage/report-core/provenance';
 
-/** A Breakdown group measured as its fixture figures say: partial when a session is unpriced (they have tokens). */
-const measuredGroup = (figures: AnalyticsGroup): FocusedBreakdownGroup => ({
+/**
+ * A Breakdown group measured as its fixture figures say: partial when a session is unpriced (they have tokens), and
+ * every usage-unavailable session without token counters unless the fixture says some are covered forks.
+ */
+const measuredGroup = (figures: AnalyticsGroup & { readonly unmeasuredSessions?: number }): FocusedBreakdownGroup => ({
   ...figures,
   priceMeasurement: apiPriceMeasurement({
     costKnown: figures.unpriced === 0,
     freshTokens: figures.unpricedFreshTokens,
     knownCost: figures.costSum,
   }),
+  unmeasuredSessions: figures.unmeasuredSessions ?? figures.usageUnavailable,
 });
 
 import { harnessProviderView, providerDisclosureId } from './harness-provider-model';

@@ -296,6 +296,15 @@ const breakdownStates = (breakdown: FocusedBreakdownResult) =>
     ]),
   );
 
+/** Each Breakdown list's groups by key: the group's sessions without token counters (ADR 0118). */
+const breakdownUnmeasured = (breakdown: FocusedBreakdownResult) =>
+  Object.fromEntries(
+    BREAKDOWN_LISTS.map((list) => [
+      list,
+      Object.fromEntries(breakdown.groups[list].map((group) => [group.key, group.unmeasuredSessions] as const)),
+    ]),
+  );
+
 /** The counts and figures of each Breakdown group: they count a session by its own model's price. */
 const breakdownFigures = (breakdown: FocusedBreakdownResult) => ({
   ...Object.fromEntries(
@@ -1673,6 +1682,7 @@ describe('focused report SQLite queries', () => {
             processedTokens: 24,
             sessions: 2,
             total: 6,
+            unmeasuredSessions: 0,
           },
           {
             key: 'Codex',
@@ -1681,6 +1691,7 @@ describe('focused report SQLite queries', () => {
             processedTokens: 12,
             sessions: 1,
             total: 3,
+            unmeasuredSessions: 0,
           },
         ],
         models: [
@@ -1691,6 +1702,7 @@ describe('focused report SQLite queries', () => {
             processedTokens: 19,
             sessions: 2,
             total: 6,
+            unmeasuredSessions: 0,
           },
           {
             key: 'gpt-5.4',
@@ -1699,6 +1711,7 @@ describe('focused report SQLite queries', () => {
             processedTokens: 12,
             sessions: 1,
             total: 3,
+            unmeasuredSessions: 0,
           },
           {
             key: 'unpriced-model',
@@ -1707,6 +1720,7 @@ describe('focused report SQLite queries', () => {
             processedTokens: 5,
             sessions: 1,
             total: 0,
+            unmeasuredSessions: 0,
           },
         ],
       });
@@ -1721,7 +1735,11 @@ describe('focused report SQLite queries', () => {
       );
       expect(breakdown).toEqual(projectFocusedBreakdown(rows, support, breakdownRequest));
       expect(breakdownTrace).toHaveLength(3);
-      expect(breakdownTrace.some((sql) => sql.includes('source_row_json') || sql.includes('row_json'))).toBe(false);
+      // Gate G1 (ADR 0118): the Breakdown reads no presentation row, and a stored source row only inside the
+      // root-owned fork candidate guard that its group counts share.
+      const breakdownCandidateSql = rootOwnedForkCandidateSql();
+      expect(breakdownTrace.some((sql) => sql.includes(breakdownCandidateSql))).toBe(true);
+      expect(breakdownTrace.some((sql) => sql.split(breakdownCandidateSql).join('').includes('row_json'))).toBe(false);
       expect(breakdownTrace.every((sql) => !sql.includes('SELECT * FROM session_rows'))).toBe(true);
     } finally {
       database.close();
@@ -2279,6 +2297,7 @@ describe('focused report SQLite queries', () => {
             processedTokens: 110,
             sessions: 1,
             total: 6,
+            unmeasuredSessions: 0,
           },
         ],
         models: [
@@ -2289,6 +2308,7 @@ describe('focused report SQLite queries', () => {
             processedTokens: 100,
             sessions: 1,
             total: 4,
+            unmeasuredSessions: 0,
           },
           {
             key: 'gpt-5.4',
@@ -2297,6 +2317,7 @@ describe('focused report SQLite queries', () => {
             processedTokens: 10,
             sessions: 1,
             total: 2,
+            unmeasuredSessions: 0,
           },
         ],
       });
@@ -2487,6 +2508,7 @@ describe('focused report SQLite queries', () => {
             processedTokens: 2,
             sessions: 1,
             total: 2,
+            unmeasuredSessions: 0,
           },
         ],
         models: [
@@ -2497,6 +2519,7 @@ describe('focused report SQLite queries', () => {
             processedTokens: 2,
             sessions: 1,
             total: 2,
+            unmeasuredSessions: 0,
           },
         ],
       });
@@ -2530,6 +2553,42 @@ describe('focused report SQLite queries', () => {
         unpriced: 1,
       });
       expect('groups' in breakdown ? breakdown.groups.projects[0] : null).toMatchObject({ cost: 2, priced: 0 });
+    } finally {
+      database.close();
+    }
+  });
+
+  test('never covers a fork by its measured root from another group of the same list', async () => {
+    // The fork sits in another provider and model than its root: only the harness and project groups hold both.
+    const strayFork = collectedRow({
+      cost: approximateApiCost,
+      costApprox: 0,
+      costKnown: true,
+      day: 4,
+      harness: 'Codex',
+      harnessKey: 'codex',
+      model: 'gpt-5.4-mini',
+      name: 'codex-stray-fork',
+      parentSourceSessionId: 'codex-campaign-root',
+      provider: 'Other API',
+      tokens: NO_TOKENS,
+      usageUnavailable: true,
+    });
+    const fixtureRows = [codexCampaignRoot, strayFork];
+    const revisionDirectory = await mkdtemp(path.join(tmpdir(), 'ai-usage-focused-stray-fork-'));
+    temporaryDirectories.add(revisionDirectory);
+    const database = openServedFixture(await publishFixture(revisionDirectory, fixtureRows, support), 'revision-a');
+    try {
+      const request = { query: { ...overviewRequest.query, range: { from: null, to: null } } };
+      const breakdown = breakdownOf(executeFocusedReportQuery(database, 'breakdown', request));
+      expect(breakdown).toEqual(projectFocusedBreakdown(fixtureRows, support, request));
+      expect(breakdownUnmeasured(breakdown)).toEqual({
+        harnesses: { Codex: 0 },
+        harnessProviders: { '["Codex","Codex API"]': 0, '["Codex","Other API"]': 1 },
+        models: { 'gpt-5.4': 0, 'gpt-5.4-mini': 1 },
+        projects: { 'ai usage machine a': 0 },
+        providers: { 'Codex API': 0, 'Other API': 1 },
+      });
     } finally {
       database.close();
     }
@@ -2644,6 +2703,44 @@ describe('focused report SQLite queries', () => {
         );
         // The counts and figures keep counting a session by its own model's price, as before the rule moved.
         expect(breakdownFigures(breakdown)).toEqual(BREAKDOWN_FIGURES[label]);
+        // Each group counts its own sessions without token counters: the root-owned fork is covered by its measured
+        // root in every group holding both, the session-owned child without usage counts, and a range that leaves the
+        // root out leaves the fork uncovered in every group kind.
+        const laterBreakdownRequest = { query: requestFor('model', laterRange).query };
+        const laterBreakdown = breakdownOf(executeFocusedReportQuery(database, 'breakdown', laterBreakdownRequest));
+        expect(laterBreakdown).toEqual(projectFocusedBreakdown([...fixtureRows], support, laterBreakdownRequest));
+        // The full dataset adds the classifier review, one more Codex session without token usage.
+        const codex = label === 'all' ? 1 : 0;
+        const unpricedModel = label === 'all' ? { 'unpriced-model': 0 } : {};
+        expect(breakdownUnmeasured(breakdown)).toEqual({
+          harnesses: { 'Claude Code': 1, Codex: 1 + codex, Cursor: 1 },
+          harnessProviders: {
+            '["Claude Code","Anthropic"]': 1,
+            '["Codex","Codex API"]': 1 + codex,
+            '["Cursor","Cursor sub"]': 1,
+          },
+          models: { 'gpt-5.4': 1 + codex, 'unpriced-cursor-model': 1, 'usage unavailable': 1, ...unpricedModel },
+          projects: { 'ai usage machine a': 3 + codex, 'group:ai-usage': 0 },
+          providers: { Anthropic: 1, 'Codex API': 1 + codex, 'Cursor sub': 1 },
+        });
+        expect(breakdownUnmeasured(laterBreakdown)).toEqual({
+          harnesses: { Codex: 2 + codex, Cursor: 1 },
+          harnessProviders: { '["Codex","Codex API"]': 2 + codex, '["Cursor","Cursor sub"]': 1 },
+          models: { 'gpt-5.4': 2 + codex, 'unpriced-cursor-model': 1, ...unpricedModel },
+          projects: { 'ai usage machine a': 3 + codex },
+          providers: { 'Codex API': 2 + codex, 'Cursor sub': 1 },
+        });
+        // The SQLite Overview's executive groups count the same sessions as the Breakdown groups of the same key.
+        for (const [range, counted] of [
+          [undefined, breakdown],
+          [laterRange, laterBreakdown],
+        ] as const) {
+          const { executive } = overviewOf(requestFor('model', range)).view;
+          const byKey = (groups: readonly { key: string; unmeasuredSessions: number }[]) =>
+            Object.fromEntries(groups.map(({ key, unmeasuredSessions }) => [key, unmeasuredSessions]));
+          expect(byKey(executive.harnesses)).toEqual(byKey(counted.groups.harnesses));
+          expect(byKey(executive.models)).toEqual(byKey(counted.groups.models));
+        }
         const overview = overviewOf(requestFor('model', laterRange));
         expect(overview.view.previousSummary?.priceMeasurement.state).toBe('measured');
         expect(groupStates(overview.view.executive.harnesses)).toEqual(
@@ -3035,6 +3132,7 @@ describe('focused report SQLite queries', () => {
         processedTokens: 12,
         sessions: 2,
         total: 3,
+        unmeasuredSessions: 0,
       });
       expect(overview.view.executive.models.map(({ key }) => key)).toEqual([
         'model-6',
@@ -3219,7 +3317,9 @@ describe('focused report SQLite queries', () => {
       const breakdown = executeFocusedReportQuery(database, 'breakdown', { query: request.query }, ({ sql }) =>
         breakdownTrace.push(sql),
       );
-      expect(breakdownTrace.some((sql) => sql.includes('source_row_json') || sql.includes('row_json'))).toBe(false);
+      // Gate G1 (ADR 0118): no presentation row, and a stored source row only inside the candidate guard.
+      expect(breakdownTrace.some((sql) => sql.includes(candidateSql))).toBe(true);
+      expect(breakdownTrace.some((sql) => sql.split(candidateSql).join('').includes('row_json'))).toBe(false);
       expect(Buffer.byteLength(JSON.stringify(breakdown))).toBeLessThanOrEqual(MAX_BREAKDOWN_REFRESH_BYTES);
       if (!('groups' in breakdown)) {
         throw new Error('The maximum focused query fixture must return a Breakdown result');

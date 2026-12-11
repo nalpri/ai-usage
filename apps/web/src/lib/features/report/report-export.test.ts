@@ -33,6 +33,7 @@ const analyticsGroup = (overrides: Partial<AnalyticsFigures> = {}): FocusedBreak
     sessions: 2,
     tools: 4,
     turns: 3,
+    unmeasuredSessions: 0,
     unpriced: 0,
     unpricedFreshTokens: 0,
     usageUnavailable: 0,
@@ -63,6 +64,7 @@ const projectGroup = (overrides: Partial<ProjectFigures> = {}): ProjectBreakdown
     sessions: 2,
     tools: 4,
     turns: 3,
+    unmeasuredSessions: 0,
     ...overrides,
   };
   return {
@@ -76,9 +78,9 @@ const projectGroup = (overrides: Partial<ProjectFigures> = {}): ProjectBreakdown
 };
 
 const analyticsHeader =
-  'label,sessions,fresh_tokens,cache_read_tokens,cache_hit_percent,api_value_known,api_value_display,api_value_measurement,fully_priced_sessions,total_sessions,unpriced_fresh_tokens,turns,tools';
+  'label,sessions,fresh_tokens,cache_read_tokens,cache_hit_percent,api_value_known,api_value_display,api_value_measurement,fully_priced_sessions,total_sessions,unpriced_fresh_tokens,turns,tools,sessions_without_token_counters';
 const projectHeader =
-  'label,sessions,fresh_tokens,cache_read_tokens,api_value_known,api_value_display,api_value_measurement,fully_priced_sessions,total_sessions,lines_added,lines_deleted,line_measured_sessions,line_total_sessions,turns,tools';
+  'label,sessions,fresh_tokens,cache_read_tokens,api_value_known,api_value_display,api_value_measurement,fully_priced_sessions,total_sessions,lines_added,lines_deleted,line_measured_sessions,line_total_sessions,turns,tools,sessions_without_token_counters';
 
 describe('report CSV export', () => {
   test('projects analytics columns in locked order with raw numbers and every measurement state', () => {

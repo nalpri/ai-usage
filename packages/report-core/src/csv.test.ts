@@ -112,6 +112,7 @@ describe('Breakdown CSV measurement', () => {
     sessions: 2,
     tools: 4,
     turns: 3,
+    unmeasuredSessions: 1,
     unpriced: 1,
     unpricedFreshTokens: 0,
     usageUnavailable: 1,
@@ -130,15 +131,18 @@ describe('Breakdown CSV measurement', () => {
     sessions: 2,
     tools: 4,
     turns: 3,
+    unmeasuredSessions: 1,
     ...overrides,
   });
 
   test('prints an exact value for a group whose unpriced sessions have no tokens, and keeps the count', () => {
     // One of two sessions is on a model without a price but has no tokens: the value is exact, the count unchanged.
     expect(analyticsBreakdownCsv([{ group: breakdownGroup({}), label: 'Claude Code' }])).toContain(
-      '\r\nClaude Code,2,10,5,33.333,1.25,$1.25,complete,1,2,0,3,4',
+      '\r\nClaude Code,2,10,5,33.333,1.25,$1.25,complete,1,2,0,3,4,1\r\n',
     );
-    expect(projectBreakdownCsv([projectGroup({})])).toContain('\r\nProject,2,10,5,1.25,$1.25,complete,1,2,7,2,2,2,3,4');
+    expect(projectBreakdownCsv([projectGroup({})])).toContain(
+      '\r\nProject,2,10,5,1.25,$1.25,complete,1,2,7,2,2,2,3,4,1\r\n',
+    );
   });
 
   test('keeps a lower bound for a group with tokens on a model without a price', () => {
@@ -146,9 +150,40 @@ describe('Breakdown CSV measurement', () => {
       analyticsBreakdownCsv([
         { group: breakdownGroup({ priceMeasurement: partial, unpricedFreshTokens: 9 }), label: 'Claude Code' },
       ]),
-    ).toContain('\r\nClaude Code,2,10,5,33.333,1.25,≥ $1.25,partial,1,2,9,3,4');
+    ).toContain('\r\nClaude Code,2,10,5,33.333,1.25,≥ $1.25,partial,1,2,9,3,4,1\r\n');
     expect(projectBreakdownCsv([projectGroup({ priceMeasurement: partial })])).toContain(
-      '\r\nProject,2,10,5,1.25,≥ $1.25,partial,1,2,7,2,2,2,3,4',
+      '\r\nProject,2,10,5,1.25,≥ $1.25,partial,1,2,7,2,2,2,3,4,1\r\n',
     );
+  });
+
+  test('appends the sessions without token counters column, keeping every earlier column in place', () => {
+    const analytics = analyticsBreakdownCsv([
+      { group: breakdownGroup({ unmeasuredSessions: 0, usageUnavailable: 1 }), label: 'Codex' },
+      {
+        group: breakdownGroup({
+          costSum: 0,
+          priceMeasurement: apiPriceMeasurement({ costKnown: true, freshTokens: 0, knownCost: 0 }),
+          priced: 0,
+          sessions: 3,
+          unmeasuredSessions: 3,
+          usageUnavailable: 3,
+        }),
+        label: 'Claude Code',
+      },
+    ]);
+    expect(analytics.split('\r\n')).toEqual([
+      'label,sessions,fresh_tokens,cache_read_tokens,cache_hit_percent,api_value_known,api_value_display,api_value_measurement,fully_priced_sessions,total_sessions,unpriced_fresh_tokens,turns,tools,sessions_without_token_counters',
+      // A covered Codex fork leaves the stored usage-unavailable count at 1 and the column at 0.
+      'Codex,2,10,5,33.333,1.25,$1.25,complete,1,2,0,3,4,0',
+      // A group with no measured session keeps its unavailable reading and says M of M.
+      'Claude Code,3,10,5,33.333,0,—,unavailable,0,3,0,3,4,3',
+      '',
+    ]);
+    const projects = projectBreakdownCsv([projectGroup({ unmeasuredSessions: 2 })]);
+    expect(projects.split('\r\n')).toEqual([
+      'label,sessions,fresh_tokens,cache_read_tokens,api_value_known,api_value_display,api_value_measurement,fully_priced_sessions,total_sessions,lines_added,lines_deleted,line_measured_sessions,line_total_sessions,turns,tools,sessions_without_token_counters',
+      'Project,2,10,5,1.25,$1.25,complete,1,2,7,2,2,2,3,4,2',
+      '',
+    ]);
   });
 });

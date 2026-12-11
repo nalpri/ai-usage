@@ -41,6 +41,8 @@
     py: { base: '4px', md: '6px' },
   });
   const groupName = css({ alignItems: 'center', display: 'flex', gap: '8px', minW: 0, overflowWrap: 'anywhere' });
+  /** A harness name with its sessions-without-counters line under it. */
+  const groupNameStack = css({ display: 'grid', gap: '2px', minW: 0 });
   const groupShare = css({ color: 'muted', fontSize: '12px', textAlign: 'right', whiteSpace: 'nowrap' });
   const groupValue = css({ fontSize: '12px', fontWeight: 600, textAlign: 'right', whiteSpace: 'nowrap' });
   const metric = css({
@@ -276,7 +278,12 @@
         <ul class={groupList}>
           {#each model.harnesses as harness (harness.group.key)}
             <li class={groupRow}>
-              <span class={groupName}><HarnessBadge name={harness.group.label} /></span>
+              <span class={groupNameStack}>
+                <span class={groupName}><HarnessBadge name={harness.group.label} /></span>
+                {#if harness.missingCounters}
+                  <span class={executiveCaption} data-missing-counters>{harness.missingCounters}</span>
+                {/if}
+              </span>
               <span class={groupShare}>{harness.shareLabel}</span>
               <strong class={cx(groupValue, valueWithMarker)}
                 >{harness.value.label}<ProvenanceMarker

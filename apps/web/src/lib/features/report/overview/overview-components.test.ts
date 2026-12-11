@@ -812,6 +812,52 @@ describe('sessions without token counters beside the Overview totals (ADR 0118)'
     );
   });
 
+  test('names them under a harness row, "—" where none is measured, and never under Top models', () => {
+    const result = focusedOverview();
+    const executiveGroup = (key: string, sessions: number, unmeasuredSessions: number, knownCost: number) => ({
+      key,
+      label: key,
+      priceMeasurement: {
+        knownCost,
+        state: knownCost > 0 ? ('measured' as const) : ('zero' as const),
+        unpricedFreshTokens: 0,
+      },
+      processedTokens: 100,
+      sessions,
+      total: knownCost,
+      unmeasuredSessions,
+    });
+    const counted = {
+      ...result,
+      view: {
+        ...result.view,
+        executive: {
+          harnesses: [
+            executiveGroup('Codex', 9, 2, 4),
+            executiveGroup('Claude Code', 3, 3, 0),
+            executiveGroup('Cursor', 2, 0, 1),
+          ],
+          models: [executiveGroup('gpt-5.4', 9, 2, 4), executiveGroup('usage unavailable', 3, 3, 0)],
+        },
+      },
+    };
+    const body = render(fixture, { props: { result: counted } }).body;
+    const harnessRow = (harness: string): string =>
+      body
+        .slice(body.indexOf('API value by harness'), body.indexOf('Top models'))
+        .split('<li')
+        .find((fragment) => fragment.includes(`>${harness}<`)) ?? '';
+    expect(textOf(harnessRow('Codex'))).toContain(`Codex 2 of 9 ${MENTION}`);
+    expect(textOf(harnessRow('Codex'))).toContain('$4.00');
+    expect(textOf(harnessRow('Claude Code'))).toContain(`3 of 3 ${MENTION}`);
+    expect(textOf(harnessRow('Claude Code'))).toContain('—');
+    expect(harnessRow('Claude Code')).not.toContain('$0.00');
+    expect(harnessRow('Cursor')).not.toContain(MENTION);
+    const topModels = body.slice(body.indexOf('Top models'));
+    expect(topModels).not.toContain(MENTION);
+    expect(topModels).toContain('$0.00');
+  });
+
   test('names them inside the Top sessions campaign button and the Top session card', () => {
     const item = (unmeasuredSessions: number) => ({
       costApprox: 2,

@@ -1,5 +1,8 @@
 import { type AnalyticsGroup, calculateAnalytics, groupApiPriceMeasurements } from '@ai-usage/report-core/analytics';
+import { unmeasuredSessionCounter } from '@ai-usage/report-core/focused-report-query';
 import { combineApiPriceMeasurements } from '@ai-usage/report-core/provenance';
+import { serializeUsageRow } from '@ai-usage/report-core/report-data';
+import { enrichSessionPresentationRow } from '@ai-usage/report-core/session-query';
 import type { Row } from '@ai-usage/report-core/types';
 import { usageRowApiPriceMeasurement } from '@ai-usage/report-core/usage-row';
 import { clr, harnessColor, id } from './colors';
@@ -16,6 +19,20 @@ const apiValueText = (knownCost: number, includesUnpriced: boolean): string => {
   }
   return knownCost > 0 ? `≥ $${knownCost.toFixed(2)}` : '–';
 };
+
+/** The ADR 0118 sentence for `missing` of `sessions` without token counters, as the web report words it. */
+const sessionsWithoutTokenCountersText = (missing: number, sessions: number): string =>
+  `${fmtNum(missing)} of ${fmtNum(sessions)} sessions without token counters`;
+
+/** One dim line per group with sessions without token counters, under its table: `  Claude: 2 of 9 …`. */
+const missingCounterLines = (groups: readonly AnalyticsGroup[], unmeasured: ReadonlyMap<string, number>): string[] =>
+  groups.flatMap((group) => {
+    const missing = unmeasured.get(group.key) ?? 0;
+    if (missing === 0) {
+      return [];
+    }
+    return [clr.dim(`  ${group.key}: ${sessionsWithoutTokenCountersText(missing, group.sessions)}`)];
+  });
 
 /** Whether a group's API value is a lower bound: its price measurement is partial. */
 type GroupPartiallyMeasured = (group: AnalyticsGroup) => boolean;
@@ -100,6 +117,8 @@ const analyticsCostStyle = (costSum: number, partiallyMeasured: boolean) => {
 export const renderAnalytics = (rows: Row[]) => {
   const analytics = calculateAnalytics(rows);
   const totalMeasurement = combineApiPriceMeasurements(rows.map(usageRowApiPriceMeasurement));
+  // Root-owned Codex forks are not counted where their measured root is in the same total or group (ADR 0118).
+  const unmeasured = unmeasuredSessionCounter(rows.map((row) => enrichSessionPresentationRow(serializeUsageRow(row))));
   const out: string[] = [];
 
   out.push('', clr.bold('═══ Data analysis ═══'));
@@ -108,8 +127,11 @@ export const renderAnalytics = (rows: Row[]) => {
       (analytics.unpricedCount ? clr.dim(` (${analytics.unpricedCount} unpriced)`) : '') +
       ` · ~API total ${clr.yellowB(apiValueText(analytics.totalCost, totalMeasurement.state === 'partially measured'))} · ` +
       `mean ${clr.bold(`$${analytics.meanCost.toFixed(2)}`)}/sess · ` +
-      `median ${clr.bold(`$${analytics.medianCost.toFixed(2)}`)}/sess`,
+      `median ${clr.bold(`${analytics.medianCost.toFixed(2)}`)}/sess`,
   );
+  if (unmeasured.total > 0) {
+    out.push(clr.dim(`  ${sessionsWithoutTokenCountersText(unmeasured.total, analytics.sessionCount)}`));
+  }
   out.push(
     clr.dim('  ') +
       `tracked lines ${clr.green(`+${fmtNum(analytics.linesA)}/-${fmtNum(analytics.linesD)}`)}` +
@@ -150,6 +172,12 @@ export const renderAnalytics = (rows: Row[]) => {
     ),
   );
   out.push(
+    ...missingCounterLines(
+      analytics.byProvider,
+      unmeasured.byKey((row) => row.provider),
+    ),
+  );
+  out.push(
     analyticsTable(
       'By harness — cost & usage',
       analytics.byHarness,
@@ -157,6 +185,12 @@ export const renderAnalytics = (rows: Row[]) => {
       14,
       false,
       measuredBy(groupApiPriceMeasurements(rows, (row) => row.harness)),
+    ),
+  );
+  out.push(
+    ...missingCounterLines(
+      analytics.byHarness,
+      unmeasured.byKey((row) => row.harness),
     ),
   );
   if (analytics.unpricedCount) {

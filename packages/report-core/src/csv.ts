@@ -98,6 +98,8 @@ export interface ProjectBreakdownExportGroup {
   sessions: number;
   tools: number;
   turns: number;
+  /** Sessions without token counters (ADR 0118), as the Breakdown's project group counts them. */
+  unmeasuredSessions: number;
 }
 
 /**
@@ -161,6 +163,8 @@ const ANALYTICS_BREAKDOWN_COLUMNS = [
   'unpriced_fresh_tokens',
   'turns',
   'tools',
+  // Appended last so every earlier column keeps its position (ADR 0118); M is `total_sessions`.
+  'sessions_without_token_counters',
 ] as const;
 
 const PROJECT_BREAKDOWN_COLUMNS = [
@@ -179,6 +183,7 @@ const PROJECT_BREAKDOWN_COLUMNS = [
   'line_total_sessions',
   'turns',
   'tools',
+  'sessions_without_token_counters',
 ] as const;
 
 export const SESSION_CAMPAIGN_EXPORT_COLUMNS = [
@@ -290,6 +295,7 @@ export const analyticsBreakdownCsv = (rows: readonly AnalyticsExportRow[]): stri
         group.unpricedFreshTokens,
         group.turns,
         group.tools,
+        group.unmeasuredSessions,
       ];
     }),
   );
@@ -315,6 +321,7 @@ export const projectBreakdownCsv = (groups: readonly ProjectBreakdownExportGroup
         group.lineMeasurement.totalSessions,
         group.turns,
         group.tools,
+        group.unmeasuredSessions,
       ];
     }),
   );

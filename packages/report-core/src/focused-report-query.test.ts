@@ -1,6 +1,8 @@
 import { describe, expect, test } from 'bun:test';
 import {
+  buildFocusedExecutiveGroups,
   buildFocusedHeatmapFromAggregates,
+  type FocusedExecutiveGroup,
   type FocusedMachineFreshness,
   type FocusedOverviewRequest,
   type FocusedReportSupport,
@@ -259,6 +261,7 @@ describe('focused report query contracts', () => {
           processedTokens: 24,
           sessions: 2,
           total: 6,
+          unmeasuredSessions: 0,
         },
         {
           key: 'Codex',
@@ -267,6 +270,7 @@ describe('focused report query contracts', () => {
           processedTokens: 12,
           sessions: 1,
           total: 3,
+          unmeasuredSessions: 0,
         },
       ],
       models: [
@@ -277,6 +281,7 @@ describe('focused report query contracts', () => {
           processedTokens: 24,
           sessions: 2,
           total: 6,
+          unmeasuredSessions: 0,
         },
         {
           key: 'gpt-5.4',
@@ -285,6 +290,7 @@ describe('focused report query contracts', () => {
           processedTokens: 12,
           sessions: 1,
           total: 3,
+          unmeasuredSessions: 0,
         },
       ],
     });
@@ -348,6 +354,7 @@ describe('focused report query contracts', () => {
         processedTokens: 36,
         sessions: 1,
         total: 2,
+        unmeasuredSessions: 0,
       },
     ]);
     expect(result.view.executive.models).toEqual([
@@ -358,6 +365,7 @@ describe('focused report query contracts', () => {
         processedTokens: 10,
         sessions: 1,
         total: 2,
+        unmeasuredSessions: 0,
       },
       {
         key: 'mystery-model',
@@ -366,6 +374,7 @@ describe('focused report query contracts', () => {
         processedTokens: 26,
         sessions: 1,
         total: 0,
+        unmeasuredSessions: 0,
       },
     ]);
 
@@ -462,6 +471,7 @@ describe('focused report query contracts', () => {
       processedTokens: 12,
       sessions: 2,
       total: 3,
+      unmeasuredSessions: 0,
     });
     expect(result.view.executive.models).toHaveLength(5);
     expect(result.view.executive.models.map(({ key }) => key)).toEqual([
@@ -2226,6 +2236,130 @@ describe('sessions without token counters', () => {
       );
     }
   });
+
+  const unmeasuredByKey = (groups: readonly { key: string; unmeasuredSessions: number }[]) =>
+    Object.fromEntries(groups.map(({ key, unmeasuredSessions }) => [key, unmeasuredSessions]));
+
+  test('counts each report group by its own rows: a fork is covered only by its measured root in the same group', () => {
+    const overview = projectFocusedOverview(counterRows, support, requestFor(allTime));
+    // Codex: the root covers its fork; the session-owned child without usage counts. Claude Code: M of M.
+    expect(unmeasuredByKey(overview.view.executive.harnesses)).toEqual({ 'Claude Code': 1, Codex: 1 });
+    expect(unmeasuredByKey(overview.view.executive.models)).toEqual({ 'gpt-5.4': 1, 'usage unavailable': 1 });
+    const breakdown = projectFocusedBreakdown(counterRows, support, { query: requestFor(allTime).query });
+    expect(unmeasuredByKey(breakdown.groups.harnesses)).toEqual({ 'Claude Code': 1, Codex: 1 });
+    expect(unmeasuredByKey(breakdown.groups.providers)).toEqual({ Anthropic: 1, 'Codex API': 1 });
+    expect(unmeasuredByKey(breakdown.groups.harnessProviders)).toEqual({
+      '["Claude Code","Anthropic"]': 1,
+      '["Codex","Codex API"]': 1,
+    });
+    expect(unmeasuredByKey(breakdown.groups.models)).toEqual({ 'gpt-5.4': 1, 'usage unavailable': 1 });
+    expect(unmeasuredByKey(breakdown.groups.projects)).toEqual({ 'ai usage': 2 });
+    // The stored usage-unavailable count keeps counting the covered fork.
+    expect(breakdown.groups.harnesses.find(({ key }) => key === 'Codex')).toMatchObject({
+      sessions: 3,
+      unmeasuredSessions: 1,
+      usageUnavailable: 2,
+    });
+
+    // A range that leaves the root out: the fork has no measured root in any group and counts everywhere.
+    const memberQuery = requestFor(allTime, 'member').query;
+    const members = projectFocusedBreakdown(counterRows, support, { query: memberQuery });
+    expect(unmeasuredByKey(members.groups.harnesses)).toEqual({ Codex: 2 });
+    expect(unmeasuredByKey(members.groups.providers)).toEqual({ 'Codex API': 2 });
+    expect(unmeasuredByKey(members.groups.harnessProviders)).toEqual({ '["Codex","Codex API"]': 2 });
+    expect(unmeasuredByKey(members.groups.models)).toEqual({ 'gpt-5.4': 2 });
+    expect(unmeasuredByKey(members.groups.projects)).toEqual({ 'ai usage': 2 });
+    expect(
+      unmeasuredByKey(
+        projectFocusedOverview(counterRows, support, requestFor(allTime, 'member')).view.executive.harnesses,
+      ),
+    ).toEqual({ Codex: 2 });
+    expect(
+      parseFocusedReportQueryResult('breakdown', JSON.parse(JSON.stringify(members)), { query: memberQuery }),
+    ).toEqual(members);
+  });
+
+  test('never covers a fork by a root in another group of the same list', () => {
+    // The fork sits in another provider, model and project than its root: only the harness group holds both.
+    const strayFork: SerializedRow = {
+      ...rootOwnedFork,
+      model: 'gpt-5.4-mini',
+      project: 'side',
+      provider: 'Other API',
+    };
+    const breakdown = projectFocusedBreakdown([counterRoot, strayFork], support, {
+      query: requestFor(allTime).query,
+    });
+    expect(unmeasuredByKey(breakdown.groups.harnesses)).toEqual({ Codex: 0 });
+    expect(unmeasuredByKey(breakdown.groups.providers)).toEqual({ 'Codex API': 0, 'Other API': 1 });
+    expect(unmeasuredByKey(breakdown.groups.harnessProviders)).toEqual({
+      '["Codex","Codex API"]': 0,
+      '["Codex","Other API"]': 1,
+    });
+    expect(unmeasuredByKey(breakdown.groups.models)).toEqual({ 'gpt-5.4': 0, 'gpt-5.4-mini': 1 });
+    expect(unmeasuredByKey(breakdown.groups.projects)).toEqual({ 'ai usage': 0, side: 1 });
+  });
+
+  test('sums the counts of the groups the Other remainder holds', () => {
+    const group = (index: number, unmeasuredSessions: number): FocusedExecutiveGroup => ({
+      key: `Harness ${index}`,
+      label: `Harness ${index}`,
+      priceMeasurement: apiPriceMeasurement({ costKnown: true, freshTokens: 0, knownCost: 10 - index }),
+      processedTokens: 1,
+      sessions: 3,
+      total: 10 - index,
+      unmeasuredSessions,
+    });
+    const groups = buildFocusedExecutiveGroups(
+      [0, 1, 2, 3, 4, 5].map((index) => group(index, index % 3)),
+      true,
+    );
+    expect(groups.map(({ label, sessions, unmeasuredSessions }) => ({ label, sessions, unmeasuredSessions }))).toEqual([
+      { label: 'Harness 0', sessions: 3, unmeasuredSessions: 0 },
+      { label: 'Harness 1', sessions: 3, unmeasuredSessions: 1 },
+      { label: 'Harness 2', sessions: 3, unmeasuredSessions: 2 },
+      { label: 'Harness 3', sessions: 3, unmeasuredSessions: 0 },
+      { label: 'Other', sessions: 6, unmeasuredSessions: 3 },
+    ]);
+  });
+
+  test('refuses a group count that is missing, negative or above its sessions', () => {
+    const request = requestFor(allTime);
+    const overview = projectFocusedOverview(counterRows, support, request);
+    const parseOverview = (harnesses: unknown) =>
+      parseFocusedReportQueryResult(
+        'overview',
+        { ...overview, view: { ...overview.view, executive: { ...overview.view.executive, harnesses } } },
+        request,
+      );
+    const breakdownRequest = { query: request.query };
+    const breakdown = projectFocusedBreakdown(counterRows, support, breakdownRequest);
+    const parseBreakdown = (groups: Readonly<Record<string, unknown>>) =>
+      parseFocusedReportQueryResult(
+        'breakdown',
+        { ...breakdown, groups: { ...breakdown.groups, ...groups } },
+        breakdownRequest,
+      );
+    const [harness] = overview.view.executive.harnesses;
+    const [breakdownHarness] = breakdown.groups.harnesses;
+    const [project] = breakdown.groups.projects;
+    if (!(harness && breakdownHarness && project)) {
+      throw new Error('The counter fixture must give executive, Breakdown and project groups');
+    }
+    const variants = <T extends { sessions: number; unmeasuredSessions: number }>(group: T) => {
+      const { unmeasuredSessions: _count, ...withoutCount } = group;
+      return [withoutCount, { ...group, unmeasuredSessions: -1 }, { ...group, unmeasuredSessions: group.sessions + 1 }];
+    };
+    for (const variant of variants(harness)) {
+      expect(() => parseOverview([variant])).toThrow('overview executive.harnesses[0]');
+    }
+    for (const variant of variants(breakdownHarness)) {
+      expect(() => parseBreakdown({ harnesses: [variant] })).toThrow('breakdown groups.harnesses[0]');
+    }
+    for (const variant of variants(project)) {
+      expect(() => parseBreakdown({ projects: [variant] })).toThrow('breakdown groups.projects[0]');
+    }
+  });
 });
 
 describe('one partial-price rule for report groups', () => {
@@ -2313,7 +2447,7 @@ describe('one partial-price rule for report groups', () => {
     if (!(harness && project)) {
       throw new Error('The fixture must give a harness and a project group');
     }
-    const parse = (groups: Partial<typeof breakdown.groups>) =>
+    const parse = (groups: Readonly<Record<string, unknown>>) =>
       parseFocusedReportQueryResult('breakdown', { ...breakdown, groups: { ...breakdown.groups, ...groups } }, request);
     expect(harness.priceMeasurement.state).toBe('partially measured');
     expect(() =>
@@ -2323,7 +2457,7 @@ describe('one partial-price rule for report groups', () => {
       'breakdown groups.harnesses[0].priceMeasurement is partially measured without an unpriced session',
     );
     const { priceMeasurement: _harnessMeasurement, ...harnessWithout } = harness;
-    expect(() => parse({ harnesses: [harnessWithout as typeof harness] })).toThrow('unknown or missing');
+    expect(() => parse({ harnesses: [harnessWithout] })).toThrow('unknown or missing');
     expect(project.priceMeasurement.state).toBe('partially measured');
     expect(() =>
       parse({ projects: [{ ...project, priceMeasurement: { ...project.priceMeasurement, knownCost: 2 } }] }),

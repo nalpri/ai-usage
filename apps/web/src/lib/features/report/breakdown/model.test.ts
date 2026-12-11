@@ -3,14 +3,18 @@ import type { AnalyticsGroup } from '@ai-usage/report-core/analytics';
 import type { FocusedBreakdownGroup } from '@ai-usage/report-core/focused-report-query';
 import { apiPriceMeasurement } from '@ai-usage/report-core/provenance';
 
-/** A Breakdown group measured as its fixture figures say: partial when a session is unpriced (they have tokens). */
-const measuredGroup = (figures: AnalyticsGroup): FocusedBreakdownGroup => ({
+/**
+ * A Breakdown group measured as its fixture figures say: partial when a session is unpriced (they have tokens), and
+ * every usage-unavailable session without token counters unless the fixture says some are covered forks.
+ */
+const measuredGroup = (figures: AnalyticsGroup & { readonly unmeasuredSessions?: number }): FocusedBreakdownGroup => ({
   ...figures,
   priceMeasurement: apiPriceMeasurement({
     costKnown: figures.unpriced === 0,
     freshTokens: figures.unpricedFreshTokens,
     knownCost: figures.costSum,
   }),
+  unmeasuredSessions: figures.unmeasuredSessions ?? figures.usageUnavailable,
 });
 
 import { analyticsExportRows, breakdownRows, modelAnalysisRows, modelComparisonBars } from './model';
@@ -111,6 +115,46 @@ describe('breakdown row projection', () => {
         priceState: 'partially measured',
         pricingCoverage: ' · Partially measured (1/1 fully priced)',
         valueLabel: '≥ $4.00',
+      },
+    ]);
+  });
+
+  test('names the sessions without token counters a row holds, after its session count', () => {
+    const rows = breakdownRows(
+      [
+        // Two Codex forks without counters, one covered by its measured root in the group: one counts.
+        group('mixed', { ambiguous: 1, costSum: 4, sessions: 9, unmeasuredSessions: 2, usageUnavailable: 3 }),
+        // Only covered forks: the stored count is 1, nothing is unmeasured.
+        group('covered', { costSum: 2, sessions: 2, unmeasuredSessions: 0, usageUnavailable: 1 }),
+        group('none measured', { priced: 0, sessions: 3, unmeasuredSessions: 3, usageUnavailable: 3 }),
+      ],
+      '',
+      'value',
+      'harnesses',
+    );
+    expect(
+      rows.map(({ label, priceState, sessionSummary, valueFacts, valueLabel }) => ({
+        facts: valueFacts.map((fact) => fact.label),
+        label,
+        priceState,
+        sessionSummary,
+        valueLabel,
+      })),
+    ).toEqual([
+      {
+        facts: [],
+        label: 'mixed',
+        priceState: 'measured',
+        sessionSummary: '9 sessions · 1 ambiguous · 2 of 9 sessions without token counters',
+        valueLabel: '$4.00',
+      },
+      { facts: [], label: 'covered', priceState: 'measured', sessionSummary: '2 sessions', valueLabel: '$2.00' },
+      {
+        facts: ['Usage unavailable'],
+        label: 'none measured',
+        priceState: 'unavailable',
+        sessionSummary: '3 sessions · 3 of 3 sessions without token counters',
+        valueLabel: '—',
       },
     ]);
   });

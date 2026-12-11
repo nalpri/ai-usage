@@ -4,7 +4,13 @@
   import type { FocusedProjectGroup } from '@ai-usage/report-core/focused-report-query';
   import type { UsageReportProjectGroup } from '@ai-usage/report-core/report-data';
   import { fmtCompact, fmtNum } from '../../../foundation/presentation/format';
-  import { apiValueMarkerFacts, apiValuePresentation } from '../../../foundation/presentation/report-value';
+  import {
+    type ApiValuePresentation,
+    apiValueMarkerFacts,
+    apiValuePresentation,
+    noMeasuredSession,
+    sessionsWithoutTokenCountersLabel,
+  } from '../../../foundation/presentation/report-value';
   import {
     projectDataQualityLabel,
     projectIdentityPresentation,
@@ -79,8 +85,21 @@
     costApprox: project.cost,
     costKnown: project.priceMeasurement.state !== 'partially measured',
   });
-  const valueFor = (project: FocusedProjectGroup) => apiValuePresentation(priceOf(project));
-  const valueFactsFor = (project: FocusedProjectGroup) => apiValueMarkerFacts(priceOf(project));
+  /** "N of M sessions without token counters" for a project (ADR 0118), or null when every session has them. */
+  const missingCountersFor = (project: FocusedProjectGroup) =>
+    sessionsWithoutTokenCountersLabel(project.unmeasuredSessions, project.sessions);
+  /** A project none of whose sessions has token counters reads "—", never a zero it does not know. */
+  const unmeasuredOnly = (project: FocusedProjectGroup) =>
+    noMeasuredSession(project.unmeasuredSessions, project.sessions);
+  const valueFor = (project: FocusedProjectGroup): ApiValuePresentation => {
+    const missingCounters = missingCountersFor(project);
+    if (unmeasuredOnly(project) && missingCounters !== null) {
+      return { label: '—', status: 'unknown', title: missingCounters };
+    }
+    return apiValuePresentation(priceOf(project));
+  };
+  const valueFactsFor = (project: FocusedProjectGroup) =>
+    unmeasuredOnly(project) ? [] : apiValueMarkerFacts(priceOf(project));
   /** A non-exact value keeps its provenance marker on the same line. */
   const valueWithMarker = css({ alignItems: 'center', display: 'inline-flex', gap: '4px' });
 </script>
@@ -142,7 +161,12 @@
                 <span class={projectMachine} data-project-machine>{identity.machines.join(' · ')}</span>
               {/if}
             </th>
-            <td class={cx(modelTableCell, modelNumericCell)}>{fmtNum(project.sessions)}</td>
+            <td class={cx(modelTableCell, modelNumericCell)}>
+              {fmtNum(project.sessions)}
+              {#if missingCountersFor(project)}
+                <span class={projectMachine} data-missing-counters>{missingCountersFor(project)}</span>
+              {/if}
+            </td>
             <td class={cx(modelTableCell, modelNumericCell)} title={fmtNum(project.fresh)}>
               {fmtCompact(project.fresh)}
             </td>
@@ -208,7 +232,9 @@
           <div class={projectSummaryHeadline}>
             <span class={cx(projectSummaryCost, valueWithMarker)}
               >{value.label}<ProvenanceMarker facts={valueFactsFor(project)} /></span
-            ><span class={projectSummarySessions}>{fmtNum(project.sessions)} sessions</span>
+            ><span class={projectSummarySessions}
+              >{[`${fmtNum(project.sessions)} sessions`, missingCountersFor(project)].filter(Boolean).join(' · ')}</span
+            >
           </div>
         </header>
         <dl class={projectSummaryMetrics}>

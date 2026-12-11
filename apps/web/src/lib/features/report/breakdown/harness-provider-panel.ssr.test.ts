@@ -3,14 +3,18 @@ import type { AnalyticsGroup } from '@ai-usage/report-core/analytics';
 import type { FocusedBreakdownGroup } from '@ai-usage/report-core/focused-report-query';
 import { apiPriceMeasurement } from '@ai-usage/report-core/provenance';
 
-/** A Breakdown group measured as its fixture figures say: partial when a session is unpriced (they have tokens). */
-const measuredGroup = (figures: AnalyticsGroup): FocusedBreakdownGroup => ({
+/**
+ * A Breakdown group measured as its fixture figures say: partial when a session is unpriced (they have tokens), and
+ * every usage-unavailable session without token counters unless the fixture says some are covered forks.
+ */
+const measuredGroup = (figures: AnalyticsGroup & { readonly unmeasuredSessions?: number }): FocusedBreakdownGroup => ({
   ...figures,
   priceMeasurement: apiPriceMeasurement({
     costKnown: figures.unpriced === 0,
     freshTokens: figures.unpricedFreshTokens,
     knownCost: figures.costSum,
   }),
+  unmeasuredSessions: figures.unmeasuredSessions ?? figures.usageUnavailable,
 });
 
 import { svelte } from '@sveltejs/vite-plugin-svelte';
@@ -109,4 +113,28 @@ test('renders an expander only for harnesses with a real provider split', () => 
   expect(body).toContain('aria-label="Expand providers for opencode"');
   expect(body).not.toContain('data-provider-child=');
   expect(body).toContain('3 provider pairs');
+});
+
+test('names the sessions without token counters under a harness row, keeping "—" where none is measured', () => {
+  const { body } = render(component, {
+    props: {
+      generatedAt: '2026-08-23T09:00:00.000Z',
+      groups: [
+        // One of two unpriced sessions recorded no tokens: the value stays exact, the mention says what is missing.
+        group('codex', { priced: 7, sessions: 9, unmeasuredSessions: 2, unpriced: 2, usageUnavailable: 2 }),
+        group('claude', { costSum: 0, priced: 0, sessions: 4, unmeasuredSessions: 4, usageUnavailable: 4 }),
+        group('cursor', { sessions: 2 }),
+      ],
+      harnessProviderGroups: [],
+      onHarnessFilter: () => undefined,
+      onProviderFilter: () => undefined,
+      onSortChange: () => undefined,
+      sort: 'value',
+    },
+  });
+  expect(body).toContain('9 sessions · 2 of 9 sessions without token counters');
+  expect(body).toContain('4 sessions · 4 of 4 sessions without token counters');
+  expect(body).toContain('aria-label="Usage unavailable"');
+  expect(body).not.toContain('2 sessions · ');
+  expect(body.match(/sessions without token counters/g)).toHaveLength(2);
 });

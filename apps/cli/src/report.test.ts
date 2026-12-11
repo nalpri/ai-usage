@@ -395,3 +395,72 @@ describe('Data analysis API values', () => {
     }
   });
 });
+
+describe('Data analysis sessions without token counters', () => {
+  const codexSource = (sourceSessionId: string, parent: string | null) => ({
+    harnessKey: 'codex',
+    machineId: 'machine-a',
+    machineLabel: 'Machine A',
+    ...(parent === null ? {} : { parentSourceSessionId: parent }),
+    rootSourceSessionId: 'codex-root',
+    sourceSessionId,
+  });
+  const withoutUsage = {
+    costActual: null,
+    costApprox: 0,
+    tokCr: 0,
+    tokCw: 0,
+    tokIn: 0,
+    tokOut: 0,
+    usageUnavailable: true,
+  };
+  const codexRoot = { ...row('codex-root', { costApprox: 2 }), source: codexSource('codex-root', null) };
+  // A Codex fork whose usage its root owns: covered while the root is in the same total or group.
+  const coveredFork = { ...row('codex-fork', withoutUsage), source: codexSource('codex-fork', 'codex-root') };
+  const promptHistory = (name: string) =>
+    row(name, {
+      ...withoutUsage,
+      costKnown: false,
+      harness: 'Claude Code',
+      model: 'usage unavailable',
+      provider: 'Anthropic',
+    });
+  const dimLines = (output: string) =>
+    output.split('\n').filter((line) => line.includes('sessions without token counters'));
+
+  test('prints the total and each harness and provider group with sessions without token counters', () => {
+    setColor(false);
+    const output = renderAnalytics([
+      codexRoot,
+      coveredFork,
+      row('codex-child', { ...withoutUsage }),
+      promptHistory('history one'),
+      promptHistory('history two'),
+    ]);
+
+    expect(dimLines(output)).toEqual([
+      '  3 of 5 sessions without token counters',
+      '  Codex API: 1 of 3 sessions without token counters',
+      '  Anthropic: 2 of 2 sessions without token counters',
+      '  Codex: 1 of 3 sessions without token counters',
+      '  Claude Code: 2 of 2 sessions without token counters',
+    ]);
+    // The totals line comes first, right under the totals; a group with no measured session keeps its n/a.
+    const lines = output.split('\n');
+    expect(lines[lines.findIndex((line) => line.includes('~API total')) + 1]).toBe(
+      '  3 of 5 sessions without token counters',
+    );
+    expect(lines.find((line) => line.trimStart().startsWith('Claude Code  '))).toContain('n/a');
+  });
+
+  test('prints nothing when every session has token counters or its root holds its usage', () => {
+    setColor(false);
+    expect(dimLines(renderAnalytics([codexRoot, coveredFork, row('priced')]))).toEqual([]);
+    // Without its root, the fork's zeros are a missing measurement.
+    expect(dimLines(renderAnalytics([coveredFork, row('priced')]))).toEqual([
+      '  1 of 2 sessions without token counters',
+      '  Codex API: 1 of 2 sessions without token counters',
+      '  Codex: 1 of 2 sessions without token counters',
+    ]);
+  });
+});

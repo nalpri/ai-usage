@@ -55,7 +55,7 @@ export interface ModelAnalysisRowView {
 }
 
 const usageUnavailableOnly = (group: FocusedBreakdownGroup): boolean =>
-  noMeasuredSession(group.usageUnavailable, group.sessions);
+  noMeasuredSession(group.unmeasuredSessions, group.sessions);
 
 const missingCounterSubtotalTitle = (): string => `Known API-value subtotal. ${USAGE_UNAVAILABLE_HINT}`;
 
@@ -98,6 +98,7 @@ export const projectBreakdownRow = (
     usageUnavailable: unavailable,
   });
   const value = aggregateApiValuePresentation(group.priceMeasurement);
+  const missingCounters = sessionsWithoutTokenCountersLabel(group.unmeasuredSessions, group.sessions);
   return {
     ariaLabel: `${breakdownPriceStateLabel(presentation.state)} API-value bar`,
     cacheLabel: unavailable ? '— cache' : `${fmtPct(group.cacheHitPct)} cache`,
@@ -109,9 +110,12 @@ export const projectBreakdownRow = (
     pricingCoverage: partiallyMeasured(group)
       ? ` · ${PARTIALLY_MEASURED_LABEL} (${fmtNum(group.priced)}/${fmtNum(group.sessions)} fully priced)`
       : '',
-    sessionSummary: `${fmtCount(group.sessions, 'session')}${
-      group.ambiguous ? ` · ${fmtNum(group.ambiguous)} ambiguous` : ''
-    }`,
+    sessionSummary: [
+      fmtCount(group.sessions, 'session'),
+      ...(group.ambiguous ? [`${fmtNum(group.ambiguous)} ambiguous`] : []),
+      // The group's sessions without token counters (ADR 0118), with "—" when none of them is measured.
+      ...(missingCounters === null ? [] : [missingCounters]),
+    ].join(' · '),
     valueFacts: unavailable
       ? [{ description: USAGE_UNAVAILABLE_HINT, label: 'Usage unavailable', severity: 'warning' }]
       : aggregateApiValueMarkerFacts(group.priceMeasurement),

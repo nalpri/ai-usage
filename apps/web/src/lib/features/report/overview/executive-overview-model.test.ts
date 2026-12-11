@@ -64,6 +64,7 @@ const executiveGroup = (
     processedTokens,
     sessions: options.sessions ?? 1,
     total,
+    unmeasuredSessions: 0,
   };
 };
 
