@@ -2,7 +2,8 @@
 
 - **Status**: Accepted
 - **Date**: 2026-12-11
-- **Extends**: 0015 (the API value is a legibility proxy), 0016 (collect everything, present faithfully), 0018 (one canonical number per concept), 0063 (durable Work threads)
+- **Extends**: 0015 (the API value is a legibility proxy), 0016 (collect everything, present faithfully), 0018 (one canonical number per concept)
+- **Amends**: 0063 (durable Work threads: a task now shows the volume of its sessions)
 - **Cites**: 0050 (Work facts outside the served revision), 0092 (known facts rank a task), 0118 (sessions without token counters are named beside the total)
 - **Plan**: [150](../../plans/150-work-thread-volume.md)
 
@@ -23,9 +24,13 @@ Three facts shape how the figure can be read honestly:
 - A session can be linked to several tasks (`idx_work_thread_active_link` is
   unique per task), and a session a task's branch derives can be linked
   elsewhere as well.
-- The Work evidence read is bounded: at most 20 direct children per linked
-  session (`WORK_THREAD_VIEW_BOUNDS.maxEpisodeChildren`), no grandchildren, and
-  a linked session that does not resolve to exactly one served row is unread.
+- The Work read does not always reach every session of a task. A linked
+  session that resolves to no served row, or to several, is unread (except a
+  Claude Desktop session known only from its Desktop record: it is read, with
+  no served row). The read is also bounded: at most 20 direct children per
+  linked session (`WORK_THREAD_VIEW_BOUNDS.maxEpisodeChildren`), at most 60
+  sessions derived from a task's branch (`MAX_BRANCH_SESSIONS_PER_TASK`), at
+  most 100 top-level sessions per task (`maxEpisodes`), and no grandchildren.
 - Some sessions have no token counters (`usageUnavailable`), some harnesses
   record counters only in part (`partial`), and a Codex fork whose usage its
   root owns is served with zeros and `usageUnavailable`.
@@ -45,9 +50,12 @@ outside the served revision (ADR 0050).
   of its source row.
 - **Same set as the counts.** The volume covers exactly the sessions behind
   "N linked sessions · M delegated", delegated sessions included (ADR 0063).
-- **Unmeasured is counted, never zero.** A session with no served row,
-  `usageUnavailable`, or values the read cannot parse adds nothing to the value
-  and counts as unmeasured. Following ADR 0118, unmeasured sessions are named
+- **Unmeasured is counted, never zero.** A session the read reached but whose
+  usage it cannot state adds nothing to the value and counts as unmeasured: a
+  served row flagged `usageUnavailable`, a served row whose values the read
+  cannot parse, or a Claude Desktop session known only from its Desktop record
+  (in the evidence with no served row and `volume: null`). A session the read
+  did not reach is not unmeasured: it makes the read incomplete (below). Following ADR 0118, unmeasured sessions are named
   in words beside the value, "N of M sessions without token counters", where M
   is every session the volume covers (measured, covered forks and unmeasured).
   They never make the value a lower bound by themselves; a task none of whose
@@ -61,10 +69,17 @@ outside the served revision (ADR 0050).
   shows nor counts them; the read's campaign check ignores them.
 - **Work's own lower bounds.** "≥" on a task's value means one of three gaps,
   each named by the provenance marker beside it: tokens on a model without a
-  price (the report's meaning, ADR 0118); evidence the read bounded or could not
-  read (the 20-children bound, an unresolved link, campaign members the read did
-  not reach; the volume's `incomplete`); or a counted session whose counters are
-  partial (`partialSessions`). A lower bound whose known part is zero reads "—".
+  price (the report's meaning, ADR 0118); an incomplete read (the volume's
+  `incomplete`); or a counted session whose counters are partial
+  (`partialSessions`). The read is incomplete
+  (`packages/report-data/src/work-thread-session-tally.ts`) when the evidence
+  is truncated (a linked session that resolves to no served row or to several,
+  more than 20 direct children, a child without exactly one served row, more
+  than 20 checkouts of a branch, or more than 60 branch sessions), when the
+  assembly leaves sessions out (an episode it cannot build, a parent past its 20
+  children, a lineage cycle, a delegated or linked session left unplaced, more
+  than 100 top-level sessions), or when a campaign root has more members than
+  the read reached, classifier sessions excepted. A lower bound whose known part is zero reads "—".
   A task none of whose sessions could be read at all reads "Usage not measured".
   ADR 0118 does not decide the last two causes (its "Not decided here"); they
   are Work's.
