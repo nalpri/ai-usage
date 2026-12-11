@@ -2227,3 +2227,109 @@ describe('sessions without token counters', () => {
     }
   });
 });
+
+describe('one partial-price rule for report groups', () => {
+  // A Claude session known only from prompt history: no tokens, on a model without a price.
+  const zeroTokenUnpriced: SerializedRow = {
+    ...row('zero-token-unpriced', 2, 0, 'side'),
+    costActual: null,
+    costKnown: false,
+    freshTokens: 0,
+    model: 'usage unavailable',
+    tokCr: 0,
+    tokCw: 0,
+    tokIn: 0,
+    tokOut: 0,
+    tokenTotal: 0,
+    usageUnavailable: true,
+  };
+  // A Codex session with tokens on a model without a price: the only kind that makes a total a lower bound.
+  const tokenedUnpriced: SerializedRow = {
+    ...row('tokened-unpriced', 3, 0),
+    costActual: null,
+    costKnown: false,
+    model: 'unpriced-model',
+  };
+  const allTime = { ...overviewRequest, query: { ...overviewRequest.query, range: { from: null, to: null } } };
+  const states = (groups: readonly { key: string; priceMeasurement: { state: string } }[]) =>
+    Object.fromEntries(groups.map(({ key, priceMeasurement }) => [key, priceMeasurement.state]));
+
+  test('measures executive, Breakdown and project groups by tokens without a price, counts unchanged', () => {
+    const groupRows = [row('one', 1, 1), row('two', 2, 2), zeroTokenUnpriced, tokenedUnpriced];
+    const overview = projectFocusedOverview(groupRows, support, allTime);
+    expect(states(overview.view.executive.harnesses)).toEqual({
+      'Claude Code': 'measured',
+      Codex: 'partially measured',
+    });
+    expect(states(overview.view.executive.models)).toEqual({
+      'claude-opus-4-6': 'measured',
+      'gpt-5.4': 'measured',
+      'unpriced-model': 'partially measured',
+      'usage unavailable': 'zero',
+    });
+    const breakdown = projectFocusedBreakdown(groupRows, support, { query: allTime.query });
+    expect(states(breakdown.groups.harnesses)).toEqual({ 'Claude Code': 'measured', Codex: 'partially measured' });
+    expect(states(breakdown.groups.providers)).toEqual({ Anthropic: 'measured', 'Codex API': 'partially measured' });
+    expect(states(breakdown.groups.harnessProviders)).toEqual({
+      '["Claude Code","Anthropic"]': 'measured',
+      '["Codex","Codex API"]': 'partially measured',
+    });
+    expect(states(breakdown.groups.projects)).toEqual({ 'ai usage': 'partially measured', side: 'zero' });
+    // The model groups carry the executive model groups' measurements.
+    for (const model of overview.view.executive.models) {
+      expect(breakdown.groups.models.find(({ key }) => key === model.key)?.priceMeasurement).toEqual(
+        model.priceMeasurement,
+      );
+    }
+    // Counts still count a session by its own model's price.
+    expect(
+      breakdown.groups.harnesses.map(({ costSum, key, priced, sessions, unpriced }) => ({
+        costSum,
+        key,
+        priced,
+        sessions,
+        unpriced,
+      })),
+    ).toEqual([
+      { costSum: 2, key: 'Claude Code', priced: 1, sessions: 2, unpriced: 1 },
+      { costSum: 1, key: 'Codex', priced: 1, sessions: 2, unpriced: 1 },
+    ]);
+    expect(
+      breakdown.groups.projects.map(({ cost, key, priced, sessions }) => ({ cost, key, priced, sessions })),
+    ).toEqual([
+      { cost: 3, key: 'ai usage', priced: 2, sessions: 3 },
+      { cost: 0, key: 'side', priced: 0, sessions: 1 },
+    ]);
+    expect(
+      parseFocusedReportQueryResult('breakdown', JSON.parse(JSON.stringify(breakdown)), { query: allTime.query }),
+    ).toEqual(breakdown);
+  });
+
+  test('refuses a group measurement off its cost or partial without an unpriced session', () => {
+    const request = { query: allTime.query };
+    const breakdown = projectFocusedBreakdown([row('one', 1, 1), tokenedUnpriced], support, request);
+    const [harness] = breakdown.groups.harnesses;
+    const [project] = breakdown.groups.projects;
+    if (!(harness && project)) {
+      throw new Error('The fixture must give a harness and a project group');
+    }
+    const parse = (groups: Partial<typeof breakdown.groups>) =>
+      parseFocusedReportQueryResult('breakdown', { ...breakdown, groups: { ...breakdown.groups, ...groups } }, request);
+    expect(harness.priceMeasurement.state).toBe('partially measured');
+    expect(() =>
+      parse({ harnesses: [{ ...harness, priceMeasurement: { ...harness.priceMeasurement, knownCost: 2 } }] }),
+    ).toThrow('breakdown groups.harnesses[0].priceMeasurement.knownCost must match its aggregate cost');
+    expect(() => parse({ harnesses: [{ ...harness, priced: 2, unpriced: 0, unpricedFreshTokens: 0 }] })).toThrow(
+      'breakdown groups.harnesses[0].priceMeasurement is partially measured without an unpriced session',
+    );
+    const { priceMeasurement: _harnessMeasurement, ...harnessWithout } = harness;
+    expect(() => parse({ harnesses: [harnessWithout as typeof harness] })).toThrow('unknown or missing');
+    expect(project.priceMeasurement.state).toBe('partially measured');
+    expect(() =>
+      parse({ projects: [{ ...project, priceMeasurement: { ...project.priceMeasurement, knownCost: 2 } }] }),
+    ).toThrow('breakdown groups.projects[0].priceMeasurement.knownCost must match its aggregate cost');
+    expect(() => parse({ projects: [{ ...project, priced: project.sessions }] })).toThrow(
+      'breakdown groups.projects[0].priceMeasurement is partially measured without an unpriced session',
+    );
+  });
+});

@@ -40,6 +40,7 @@ import {
   sessionQueryPageOffset,
 } from '@ai-usage/report-core/session-query';
 import { parseSessionVcsContext, type SessionVcsContext } from '@ai-usage/report-core/session-vcs';
+import { partialPriceSql } from './price-measurement-sql';
 import { SERVED_REPORT_PROJECTION_SCHEMA_VERSION, type SqliteQueryBinding } from './served-revision';
 import { hydrateCampaignSummaries } from './session-campaign-summaries-sqlite';
 import { createSessionQueryExactRevisionCache } from './session-query-exact-revision-cache';
@@ -335,6 +336,9 @@ campaign_latest_rows AS (
   WHERE latest_position = 1
 )`;
 
+// The cost sort reads a campaign's price measurement, as the pure engine's campaign totals do: `price_complete` is 0
+// only when a member has tokens on a model without a price (`partialPriceSql`). The displayed `cost_known` is
+// `campaign_items`' own column.
 const campaignExactCostCtes = `campaign_cost_rows AS (
   SELECT
     campaign_key,
@@ -345,7 +349,7 @@ const campaignExactCostCtes = `campaign_cost_rows AS (
     COUNT(*) OVER (PARTITION BY campaign_key) AS cost_count,
     cost_actual,
     cost_approx,
-    cost_known,
+    1 - ${partialPriceSql()} AS price_complete,
     cost_quota
   FROM campaign_rollup
   WHERE campaign_key IS NOT NULL
@@ -357,7 +361,7 @@ campaign_cost_totals(
   cost_actual,
   cost_actual_present,
   cost_approx,
-  cost_known,
+  price_complete,
   cost_quota,
   cost_quota_present
 ) AS (
@@ -368,7 +372,7 @@ campaign_cost_totals(
     COALESCE(cost_actual, 0),
     CASE WHEN cost_actual IS NULL THEN 0 ELSE 1 END,
     cost_approx,
-    cost_known,
+    price_complete,
     COALESCE(cost_quota, 0),
     CASE WHEN cost_quota IS NULL THEN 0 ELSE 1 END
   FROM campaign_cost_rows
@@ -381,7 +385,7 @@ campaign_cost_totals(
     total.cost_actual + COALESCE(next.cost_actual, 0),
     CASE WHEN total.cost_actual_present = 1 OR next.cost_actual IS NOT NULL THEN 1 ELSE 0 END,
     total.cost_approx + next.cost_approx,
-    CASE WHEN total.cost_known = 1 AND next.cost_known = 1 THEN 1 ELSE 0 END,
+    CASE WHEN total.price_complete = 1 AND next.price_complete = 1 THEN 1 ELSE 0 END,
     total.cost_quota + COALESCE(next.cost_quota, 0),
     CASE WHEN total.cost_quota_present = 1 OR next.cost_quota IS NOT NULL THEN 1 ELSE 0 END
   FROM campaign_cost_totals AS total
@@ -393,7 +397,7 @@ campaign_cost_summary AS (
     campaign_key,
     CASE WHEN cost_actual_present = 1 THEN cost_actual ELSE NULL END AS cost_actual,
     cost_approx,
-    cost_known,
+    price_complete,
     CASE WHEN cost_quota_present = 1 THEN cost_quota ELSE NULL END AS cost_quota
   FROM campaign_cost_totals
   WHERE cost_position = cost_count
@@ -436,8 +440,8 @@ const campaignItemCte = (useExactCostSort: boolean): string => `campaign_items A
       ELSE SUM(visible.rtk_saved_tokens) * 100.0 / SUM(visible.rtk_input_tokens) END AS sort_rtk_saved,
     ${
       useExactCostSort
-        ? 'CASE WHEN MAX(exact_cost.cost_known) = 1 OR MAX(exact_cost.cost_approx) > 0 THEN MAX(exact_cost.cost_approx) ELSE -1e999 END'
-        : 'CASE WHEN MIN(visible.cost_known) = 1 OR SUM(visible.cost_approx) > 0 THEN SUM(visible.cost_approx) ELSE -1e999 END'
+        ? 'CASE WHEN MAX(exact_cost.price_complete) = 1 OR MAX(exact_cost.cost_approx) > 0 THEN MAX(exact_cost.cost_approx) ELSE -1e999 END'
+        : `CASE WHEN MAX(${partialPriceSql('visible.')}) = 0 OR SUM(visible.cost_approx) > 0 THEN SUM(visible.cost_approx) ELSE -1e999 END`
     } AS sort_cost,
     COALESCE(${useExactCostSort ? 'MAX(exact_cost.cost_actual)' : 'SUM(visible.cost_actual)'}, -1e999) AS sort_actual,
     COALESCE(${useExactCostSort ? 'MAX(exact_cost.cost_quota)' : 'SUM(visible.cost_quota)'}, 0) AS sort_quota,

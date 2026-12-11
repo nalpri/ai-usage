@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { harnessProviderAnalyticsKey } from '@ai-usage/report-core/analytics';
 import {
+  type FocusedBreakdownResult,
   type FocusedOverviewRequest,
   type FocusedReportSupport,
   type FocusedTimelineDimension,
@@ -276,6 +277,128 @@ const collectPriceMeasurements = (value: unknown, found: { state: string }[] = [
   }
   return found;
 };
+
+const breakdownOf = (result: ReturnType<typeof executeFocusedReportQuery>): FocusedBreakdownResult => {
+  if (!('groups' in result)) {
+    throw new Error('The focused Breakdown query must return a Breakdown result');
+  }
+  return result;
+};
+
+const BREAKDOWN_LISTS = ['harnesses', 'harnessProviders', 'models', 'projects', 'providers'] as const;
+
+/** Each Breakdown list's groups by key: the state of the group's price measurement. */
+const breakdownStates = (breakdown: FocusedBreakdownResult) =>
+  Object.fromEntries(
+    BREAKDOWN_LISTS.map((list) => [
+      list,
+      Object.fromEntries(breakdown.groups[list].map((group) => [group.key, group.priceMeasurement.state] as const)),
+    ]),
+  );
+
+/** The counts and figures of each Breakdown group: they count a session by its own model's price. */
+const breakdownFigures = (breakdown: FocusedBreakdownResult) => ({
+  ...Object.fromEntries(
+    (['harnesses', 'harnessProviders', 'models', 'providers'] as const).map((list) => [
+      list,
+      Object.fromEntries(
+        breakdown.groups[list].map(
+          ({ costPerSession, costSum, key, medianCost, priced, unpriced }) =>
+            [key, { costPerSession, costSum, medianCost, priced, unpriced }] as const,
+        ),
+      ),
+    ]),
+  ),
+  projects: Object.fromEntries(
+    breakdown.groups.projects.map(({ cost, key, priced, sessions }) => [key, { cost, priced, sessions }] as const),
+  ),
+});
+
+// The Breakdown's counts and figures for the zero-token and the full dataset of the parity test below, equal to
+// those the engines gave before a Breakdown group carried its price measurement.
+const BREAKDOWN_FIGURES = {
+  'zero-token': {
+    harnesses: {
+      Codex: { costPerSession: 0.250_094_375, costSum: 1.000_377_5, medianCost: 0.000_188_75, priced: 4, unpriced: 0 },
+      'Claude Code': { costPerSession: null, costSum: 0, medianCost: null, priced: 0, unpriced: 1 },
+      Cursor: { costPerSession: null, costSum: 0, medianCost: null, priced: 0, unpriced: 1 },
+    },
+    harnessProviders: {
+      '["Codex","Codex API"]': {
+        costPerSession: 0.250_094_375,
+        costSum: 1.000_377_5,
+        medianCost: 0.000_188_75,
+        priced: 4,
+        unpriced: 0,
+      },
+      '["Claude Code","Anthropic"]': { costPerSession: null, costSum: 0, medianCost: null, priced: 0, unpriced: 1 },
+      '["Cursor","Cursor sub"]': { costPerSession: null, costSum: 0, medianCost: null, priced: 0, unpriced: 1 },
+    },
+    models: {
+      'gpt-5.4': {
+        costPerSession: 0.250_094_375,
+        costSum: 1.000_377_5,
+        medianCost: 0.000_188_75,
+        priced: 4,
+        unpriced: 0,
+      },
+      'unpriced-cursor-model': { costPerSession: 0, costSum: 0, medianCost: 0, priced: 1, unpriced: 0 },
+      'usage unavailable': { costPerSession: 0, costSum: 0, medianCost: 0, priced: 1, unpriced: 0 },
+    },
+    providers: {
+      'Codex API': {
+        costPerSession: 0.250_094_375,
+        costSum: 1.000_377_5,
+        medianCost: 0.000_188_75,
+        priced: 4,
+        unpriced: 0,
+      },
+      Anthropic: { costPerSession: null, costSum: 0, medianCost: null, priced: 0, unpriced: 1 },
+      'Cursor sub': { costPerSession: null, costSum: 0, medianCost: null, priced: 0, unpriced: 1 },
+    },
+    projects: {
+      'group:ai-usage': { cost: 1, priced: 1, sessions: 1 },
+      'ai usage machine a': { cost: 0.000_377_5, priced: 3, sessions: 5 },
+    },
+  },
+  all: {
+    harnesses: {
+      Codex: { costPerSession: 0.200_075_5, costSum: 1.000_377_5, medianCost: 0, priced: 5, unpriced: 1 },
+      'Claude Code': { costPerSession: null, costSum: 0, medianCost: null, priced: 0, unpriced: 1 },
+      Cursor: { costPerSession: null, costSum: 0, medianCost: null, priced: 0, unpriced: 1 },
+    },
+    harnessProviders: {
+      '["Codex","Codex API"]': {
+        costPerSession: 0.200_075_5,
+        costSum: 1.000_377_5,
+        medianCost: 0,
+        priced: 5,
+        unpriced: 1,
+      },
+      '["Claude Code","Anthropic"]': { costPerSession: null, costSum: 0, medianCost: null, priced: 0, unpriced: 1 },
+      '["Cursor","Cursor sub"]': { costPerSession: null, costSum: 0, medianCost: null, priced: 0, unpriced: 1 },
+    },
+    models: {
+      'gpt-5.4': { costPerSession: 0.200_075_5, costSum: 1.000_377_5, medianCost: 0, priced: 5, unpriced: 0 },
+      'unpriced-cursor-model': { costPerSession: 0, costSum: 0, medianCost: 0, priced: 1, unpriced: 0 },
+      'unpriced-model': { costPerSession: null, costSum: 0, medianCost: null, priced: 0, unpriced: 1 },
+      'usage unavailable': { costPerSession: 0, costSum: 0, medianCost: 0, priced: 1, unpriced: 0 },
+    },
+    providers: {
+      'Codex API': { costPerSession: 0.200_075_5, costSum: 1.000_377_5, medianCost: 0, priced: 5, unpriced: 1 },
+      Anthropic: { costPerSession: null, costSum: 0, medianCost: null, priced: 0, unpriced: 1 },
+      'Cursor sub': { costPerSession: null, costSum: 0, medianCost: null, priced: 0, unpriced: 1 },
+    },
+    projects: {
+      'group:ai-usage': { cost: 1, priced: 1, sessions: 1 },
+      'ai usage machine a': { cost: 0.000_377_5, priced: 4, sessions: 7 },
+    },
+  },
+} as const;
+const SUMMARY_FIGURES = {
+  'zero-token': { meanCost: 0.250_094_375, pricedSessions: 4, totalCost: 1.000_377_5 },
+  all: { meanCost: 0.200_075_5, pricedSessions: 5, totalCost: 1.000_377_5 },
+} as const;
 
 const rows = [
   row('one', 1, 1),
@@ -2473,13 +2596,8 @@ describe('focused report SQLite queries', () => {
         ]) {
           const overview = overviewOf(request);
           expect(overview).toEqual(projectFocusedOverview([...fixtureRows], support, request));
-          // Executive harness groups follow the pure engine's analytics groups, which count a session by its own
-          // price flag (`focusedExecutiveGroupFromAnalytics`); they are asserted on their own below.
-          const { harnesses: _harnesses, ...executiveWithoutHarnesses } = overview.view.executive;
-          const states = collectPriceMeasurements({
-            ...overview,
-            view: { ...overview.view, executive: executiveWithoutHarnesses },
-          }).map(({ state }) => state);
+          // Every measurement of the Overview, executive harness and model groups included.
+          const states = collectPriceMeasurements(overview).map(({ state }) => state);
           expect(states.length).toBeGreaterThan(0);
           if (label === 'zero-token') {
             expect(states).not.toContain('partially measured');
@@ -2490,16 +2608,55 @@ describe('focused report SQLite queries', () => {
           }
         }
         const breakdownRequest = { query: requestFor('model').query };
-        expect(executeFocusedReportQuery(database, 'breakdown', breakdownRequest)).toEqual(
-          projectFocusedBreakdown([...fixtureRows], support, breakdownRequest),
+        const breakdown = breakdownOf(executeFocusedReportQuery(database, 'breakdown', breakdownRequest));
+        expect(breakdown).toEqual(projectFocusedBreakdown([...fixtureRows], support, breakdownRequest));
+        // A Breakdown group is a lower bound only where a session has tokens on a model without a price: none in the
+        // zero-token dataset, and in the full one only the groups holding the tokened unpriced Codex session.
+        expect(breakdownStates(breakdown)).toEqual(
+          label === 'zero-token'
+            ? {
+                harnesses: { 'Claude Code': 'zero', Codex: 'measured', Cursor: 'zero' },
+                harnessProviders: {
+                  '["Claude Code","Anthropic"]': 'zero',
+                  '["Codex","Codex API"]': 'measured',
+                  '["Cursor","Cursor sub"]': 'zero',
+                },
+                models: { 'gpt-5.4': 'measured', 'unpriced-cursor-model': 'zero', 'usage unavailable': 'zero' },
+                projects: { 'ai usage machine a': 'measured', 'group:ai-usage': 'measured' },
+                providers: { Anthropic: 'zero', 'Codex API': 'measured', 'Cursor sub': 'zero' },
+              }
+            : {
+                harnesses: { 'Claude Code': 'zero', Codex: 'partially measured', Cursor: 'zero' },
+                harnessProviders: {
+                  '["Claude Code","Anthropic"]': 'zero',
+                  '["Codex","Codex API"]': 'partially measured',
+                  '["Cursor","Cursor sub"]': 'zero',
+                },
+                models: {
+                  'gpt-5.4': 'measured',
+                  'unpriced-cursor-model': 'zero',
+                  'unpriced-model': 'partially measured',
+                  'usage unavailable': 'zero',
+                },
+                projects: { 'ai usage machine a': 'partially measured', 'group:ai-usage': 'measured' },
+                providers: { Anthropic: 'zero', 'Codex API': 'partially measured', 'Cursor sub': 'zero' },
+              },
         );
+        // The counts and figures keep counting a session by its own model's price, as before the rule moved.
+        expect(breakdownFigures(breakdown)).toEqual(BREAKDOWN_FIGURES[label]);
         const overview = overviewOf(requestFor('model', laterRange));
         expect(overview.view.previousSummary?.priceMeasurement.state).toBe('measured');
         expect(groupStates(overview.view.executive.harnesses)).toEqual(
-          label === 'zero-token'
-            ? { Codex: 'zero', Cursor: 'partially measured' }
-            : { Codex: 'partially measured', Cursor: 'partially measured' },
+          label === 'zero-token' ? { Codex: 'zero', Cursor: 'zero' } : { Codex: 'partially measured', Cursor: 'zero' },
         );
+        // The Breakdown's model groups carry the executive model groups' measurement for the same key.
+        const allTimeOverview = overviewOf(requestFor('model'));
+        for (const executiveModel of allTimeOverview.view.executive.models) {
+          expect(breakdown.groups.models.find(({ key }) => key === executiveModel.key)?.priceMeasurement).toEqual(
+            executiveModel.priceMeasurement,
+          );
+        }
+        expect(allTimeOverview.summary).toMatchObject(SUMMARY_FIGURES[label]);
         expect(groupStates(overview.view.executive.models)).toEqual(
           label === 'zero-token'
             ? { 'gpt-5.4': 'zero', 'unpriced-cursor-model': 'zero' }
@@ -2562,6 +2719,47 @@ describe('focused report SQLite queries', () => {
       } finally {
         database.close();
       }
+    }
+
+    // Tokens in cache read alone, on a model without a price, are tokens to price: every total holding them stays a
+    // lower bound, on both engines.
+    const cacheReadOnlyRow = collectedRow({
+      cost: approximateApiCost,
+      day: 2,
+      harness: 'Claude Code',
+      harnessKey: 'claude',
+      model: 'unpriced-cache-model',
+      name: 'cache-read-only-session',
+      provider: 'Anthropic',
+      tokens: { cr: 5, cw: 0, in: 0, out: 0 },
+      usageUnavailable: false,
+    });
+    const cacheReadRows = [pricedRow, claudePromptHistoryRow, cacheReadOnlyRow];
+    const cacheReadDirectory = await mkdtemp(path.join(tmpdir(), 'ai-usage-focused-cache-read-'));
+    temporaryDirectories.add(cacheReadDirectory);
+    const cacheReadPath = await publishFixture(cacheReadDirectory, cacheReadRows, support);
+    const cacheReadDatabase = openServedFixture(cacheReadPath, 'revision-a');
+    try {
+      const request = requestFor('model');
+      const overview = overviewView(executeFocusedReportQuery(cacheReadDatabase, 'overview', request));
+      expect(overview).toEqual(projectFocusedOverview([...cacheReadRows], support, request));
+      expect(overview.summary.priceMeasurement.state).toBe('partially measured');
+      expect(groupStates(overview.view.executive.harnesses)).toEqual({
+        'Claude Code': 'partially measured',
+        Codex: 'measured',
+      });
+      const breakdownRequest = { query: request.query };
+      const breakdown = breakdownOf(executeFocusedReportQuery(cacheReadDatabase, 'breakdown', breakdownRequest));
+      expect(breakdown).toEqual(projectFocusedBreakdown([...cacheReadRows], support, breakdownRequest));
+      expect(breakdownStates(breakdown)).toEqual({
+        harnesses: { 'Claude Code': 'partially measured', Codex: 'measured' },
+        harnessProviders: { '["Claude Code","Anthropic"]': 'partially measured', '["Codex","Codex API"]': 'measured' },
+        models: { 'gpt-5.4': 'measured', 'unpriced-cache-model': 'partially measured', 'usage unavailable': 'zero' },
+        projects: { 'ai usage machine a': 'partially measured', 'group:ai-usage': 'measured' },
+        providers: { Anthropic: 'partially measured', 'Codex API': 'measured' },
+      });
+    } finally {
+      cacheReadDatabase.close();
     }
   });
 

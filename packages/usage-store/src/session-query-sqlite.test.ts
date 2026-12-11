@@ -817,6 +817,45 @@ describe('durable session query SQLite projections', () => {
     }
   });
 
+  test('sorts a campaign of sessions without tokens on unpriced models at its zero value, as the pure engine does', async () => {
+    // No tokens on a model without a price: the campaign's price is measured at $0.00 (ADR 0018), so the cost
+    // sort places it at zero, between a priced campaign and one whose tokens have no price.
+    const withoutTokens = (member: SerializedRow): SerializedRow => ({
+      ...member,
+      costApprox: 0,
+      costKnown: false,
+      freshTokens: 0,
+      tokCr: 0,
+      tokCw: 0,
+      tokenTotal: 0,
+      tokIn: 0,
+      tokOut: 0,
+    });
+    const fixtureRows = [
+      campaignCostRow('priced-root', 0.5, { root: 'priced-root' }),
+      withoutTokens(campaignCostRow('zero-token-root', 0, { root: 'zero-token-root' }, false)),
+      withoutTokens(
+        campaignCostRow('zero-token-child', 0, { parent: 'zero-token-root', root: 'zero-token-root' }, false),
+      ),
+      campaignCostRow('unpriced-root', 0, { root: 'unpriced-root' }, false),
+    ];
+    const { dbPath } = await openRowsDatabase(fixtureRows);
+    for (const desc of [false, true]) {
+      const request = queryRequest({ pageSize: 200, sort: [{ desc, id: 'cost' }] });
+      const database = openServedDatabase(dbPath, request.revision);
+      try {
+        const page = executeMaterializedSessionQuery(database, 'sessions', request);
+        expect(page).toEqual(projectSessionPage(fixtureRows, request));
+        const ascending = ['unpriced-root', 'zero-token-root', 'priced-root'];
+        expect(page.items.map(({ row: itemRow }) => itemRow.sessionLabel)).toEqual(
+          desc ? ascending.toReversed() : ascending,
+        );
+      } finally {
+        database.close();
+      }
+    }
+  });
+
   test('keeps unknown campaign actual and subscription value unknown, and mixed ones as lower bounds', async () => {
     const memberRow = (
       sourceSessionId: string,

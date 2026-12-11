@@ -10,6 +10,7 @@ import {
   compareAnalyticsKeys,
   createLineMeasurementAccumulator,
   groupAnalytics,
+  groupApiPriceMeasurements,
   groupModelAnalytics,
   harnessProviderAnalyticsKey,
   type LineMeasurementAccumulator,
@@ -393,11 +394,23 @@ export interface FocusedProjectGroup extends LineMeasurementAccumulator {
   fresh: number;
   key: string;
   label: string;
+  /** Sessions whose own model has a price (`row.costKnown`), as `AnalyticsGroup.priced` counts them. */
   priced: number;
+  /** The project's price measurement: partial only when a session has tokens on a model without a price. */
+  priceMeasurement: ApiPriceMeasurement;
   sessions: number;
   tools: number;
   turns: number;
 }
+
+/**
+ * One group of a Breakdown answer, computed per request and never stored: the analytics group (its counts keep
+ * counting a session by its own price flag) and the group's price measurement, which alone says whether its API
+ * value is a lower bound (ADR 0018).
+ */
+export type FocusedBreakdownGroup = AnalyticsGroup & {
+  priceMeasurement: ApiPriceMeasurement;
+};
 
 export interface FocusedBreakdownResult {
   context: {
@@ -406,11 +419,11 @@ export interface FocusedBreakdownResult {
     warnings?: NonNullable<FocusedReportSupport['warnings']>;
   };
   groups: {
-    harnesses: AnalyticsGroup[];
-    harnessProviders: AnalyticsGroup[];
-    models: AnalyticsGroup[];
+    harnesses: FocusedBreakdownGroup[];
+    harnessProviders: FocusedBreakdownGroup[];
+    models: FocusedBreakdownGroup[];
     projects: FocusedProjectGroup[];
-    providers: AnalyticsGroup[];
+    providers: FocusedBreakdownGroup[];
   };
   requestFingerprint: string;
   revision: string;
@@ -1342,21 +1355,47 @@ const analyticsInput = (row: SessionPresentationRow): AnalyticsRowInput => ({
   usageUnavailable: row.usageUnavailable ?? false,
 });
 
-const focusedExecutiveGroupFromAnalytics = (group: AnalyticsGroup): FocusedExecutiveGroup => {
-  const priceMeasurement = apiPriceMeasurement({
-    costKnown: group.unpriced === 0,
-    freshTokens: group.unpricedFreshTokens,
-    knownCost: group.costSum,
+/**
+ * The price measurement of an analytics group: its known cost and unpriced fresh tokens, partial only when `partial`
+ * says one of its rows (or model segments) has tokens on a model without a price.
+ */
+const analyticsGroupPriceMeasurement = (
+  group: Pick<AnalyticsGroup, 'costSum' | 'unpricedFreshTokens'>,
+  partial: boolean,
+): ApiPriceMeasurement =>
+  apiPriceMeasurement({ costKnown: !partial, freshTokens: group.unpricedFreshTokens, knownCost: group.costSum });
+
+/** Session-level groups measured by their rows (`groupApiPriceMeasurements` over the same rows and keys). */
+const measuredSessionGroups = (
+  groups: readonly AnalyticsGroup[],
+  measurements: ReadonlyMap<string, ApiPriceMeasurement>,
+): FocusedBreakdownGroup[] =>
+  groups.map((group) => {
+    const measured = measurements.get(group.key);
+    if (measured === undefined) {
+      throw new Error(`analytics group ${group.key} has no rows to measure`);
+    }
+    return {
+      ...group,
+      priceMeasurement: analyticsGroupPriceMeasurement(group, measured.state === 'partially measured'),
+    };
   });
-  return {
-    key: group.key,
-    label: group.key,
-    priceMeasurement,
-    processedTokens: processedTokensForAnalytics(group),
-    sessions: group.sessions,
-    total: priceMeasurement.knownCost,
-  };
-};
+
+/**
+ * Model groups are already on the rule: `groupModelAnalytics` counts a model segment as unpriced only when it has
+ * tokens without a price (`segmentCostKnown`), so `unpriced` is the measurement's partiality.
+ */
+const measuredModelGroups = (groups: readonly AnalyticsGroup[]): FocusedBreakdownGroup[] =>
+  groups.map((group) => ({ ...group, priceMeasurement: analyticsGroupPriceMeasurement(group, group.unpriced > 0) }));
+
+const focusedExecutiveGroupFromBreakdown = (group: FocusedBreakdownGroup): FocusedExecutiveGroup => ({
+  key: group.key,
+  label: group.key,
+  priceMeasurement: group.priceMeasurement,
+  processedTokens: processedTokensForAnalytics(group),
+  sessions: group.sessions,
+  total: group.priceMeasurement.knownCost,
+});
 
 const unusedExecutiveGroupKey = (groups: readonly FocusedExecutiveGroup[]): string => {
   const keys = new Set(groups.map(({ key: groupKey }) => groupKey));
@@ -1400,10 +1439,16 @@ const buildFocusedExecutiveOverview = (rows: readonly SessionPresentationRow[]):
   const knownCost = rows.reduce((total, row) => total + usageRowApiPriceMeasurement(row).knownCost, 0);
   return {
     harnesses: buildFocusedExecutiveGroups(
-      groupAnalytics(rows, analyticsInput, (row) => row.harness, knownCost).map(focusedExecutiveGroupFromAnalytics),
+      measuredSessionGroups(
+        groupAnalytics(rows, analyticsInput, harnessKey, knownCost),
+        groupApiPriceMeasurements(rows, harnessKey),
+      ).map(focusedExecutiveGroupFromBreakdown),
       true,
     ),
-    models: buildFocusedExecutiveGroups(groupModelAnalytics(rows).map(focusedExecutiveGroupFromAnalytics), false),
+    models: buildFocusedExecutiveGroups(
+      measuredModelGroups(groupModelAnalytics(rows)).map(focusedExecutiveGroupFromBreakdown),
+      false,
+    ),
   };
 };
 
@@ -1413,9 +1458,14 @@ const harnessProviderAnalyticsInput = (row: SessionPresentationRow): AnalyticsRo
 });
 const harnessProviderKey = (row: SessionPresentationRow): string =>
   harnessProviderAnalyticsKey(row.harness, row.providerDisplay);
+const harnessKey = (row: SessionPresentationRow): string => row.harness;
+const providerKey = (row: SessionPresentationRow): string => row.providerDisplay;
+const projectKey = (row: SessionPresentationRow): string => row.projectKey;
+
+type ProjectGroupDraft = Omit<FocusedProjectGroup, 'priceMeasurement'>;
 
 const projectGroups = (rows: readonly SessionPresentationRow[]): FocusedProjectGroup[] => {
-  const groups = new Map<string, FocusedProjectGroup>();
+  const groups = new Map<string, ProjectGroupDraft>();
   for (const row of rows) {
     const group = groups.get(row.projectKey) ?? {
       ...createLineMeasurementAccumulator(),
@@ -1441,7 +1491,23 @@ const projectGroups = (rows: readonly SessionPresentationRow[]): FocusedProjectG
     }
     groups.set(row.projectKey, group);
   }
-  return [...groups.values()].sort((left, right) => right.cost - left.cost || right.fresh - left.fresh);
+  const measurements = groupApiPriceMeasurements(rows, projectKey);
+  return [...groups.values()]
+    .map((group) => {
+      const measured = measurements.get(group.key);
+      if (measured === undefined) {
+        throw new Error(`project group ${group.key} has no rows to measure`);
+      }
+      return {
+        ...group,
+        priceMeasurement: apiPriceMeasurement({
+          costKnown: measured.state !== 'partially measured',
+          freshTokens: measured.unpricedFreshTokens,
+          knownCost: group.cost,
+        }),
+      };
+    })
+    .sort((left, right) => right.cost - left.cost || right.fresh - left.fresh);
 };
 
 export const buildFocusedHeatmapFromAggregates = (
@@ -1941,11 +2007,20 @@ export const projectFocusedBreakdown = (
       ...(support.warnings === undefined ? {} : { warnings: support.warnings }),
     },
     groups: {
-      harnesses: groupAnalytics(visible, analyticsInput, (row) => row.harness, totalCost),
-      harnessProviders: groupAnalytics(visible, harnessProviderAnalyticsInput, harnessProviderKey, totalCost),
-      models: groupModelAnalytics(visible),
+      harnesses: measuredSessionGroups(
+        groupAnalytics(visible, analyticsInput, harnessKey, totalCost),
+        groupApiPriceMeasurements(visible, harnessKey),
+      ),
+      harnessProviders: measuredSessionGroups(
+        groupAnalytics(visible, harnessProviderAnalyticsInput, harnessProviderKey, totalCost),
+        groupApiPriceMeasurements(visible, harnessProviderKey),
+      ),
+      models: measuredModelGroups(groupModelAnalytics(visible)),
       projects: projectGroups(visible),
-      providers: groupAnalytics(visible, analyticsInput, (row) => row.providerDisplay, totalCost),
+      providers: measuredSessionGroups(
+        groupAnalytics(visible, analyticsInput, providerKey, totalCost),
+        groupApiPriceMeasurements(visible, providerKey),
+      ),
     },
     requestFingerprint: focusedBreakdownFingerprint(request),
     revision: request.query.revision,
@@ -2816,6 +2891,22 @@ const assertAnalyticsGroup = (value: unknown, label: string): void => {
   }
 };
 
+/** A partial measurement needs a session (or model segment) counted unpriced: it has tokens without a price. */
+const assertPartialBesideUnpriced = (measurement: unknown, unpriced: boolean, label: string): void => {
+  if ((measurement as ApiPriceMeasurement).state === 'partially measured' && !unpriced) {
+    throw new Error(`${label} is partially measured without an unpriced session`);
+  }
+};
+
+const assertBreakdownGroup = (value: unknown, label: string): void => {
+  const group = requireRecord(value, label);
+  assertExactKeys(group, [...ANALYTICS_GROUP_KEYS, 'priceMeasurement'], label);
+  const { priceMeasurement, ...analytics } = group;
+  assertAnalyticsGroup(analytics, label);
+  assertApiPriceMeasurement(priceMeasurement, `${label}.priceMeasurement`, analytics.costSum as number);
+  assertPartialBesideUnpriced(priceMeasurement, (analytics.unpriced as number) > 0, `${label}.priceMeasurement`);
+};
+
 const ANALYTICS_SUMMARY_KEYS = [
   'averageDurationMs',
   'byHarness',
@@ -2882,6 +2973,7 @@ const PROJECT_GROUP_KEYS = [
   'linesAdded',
   'linesDeleted',
   'priced',
+  'priceMeasurement',
   'sessions',
   'tools',
   'turns',
@@ -2893,13 +2985,19 @@ const assertFocusedProjectGroup = (value: unknown, label: string): void => {
   requireString(group.key, `${label}.key`);
   requireString(group.label, `${label}.label`);
   for (const key of PROJECT_GROUP_KEYS) {
-    if (key !== 'key' && key !== 'label' && key !== 'lineMeasurement') {
+    if (key !== 'key' && key !== 'label' && key !== 'lineMeasurement' && key !== 'priceMeasurement') {
       requireFiniteNumber(group[key], `${label}.${key}`);
     }
   }
   for (const key of ['priced', 'sessions'] as const) {
     requireNonNegativeSafeInteger(group[key], `${label}.${key}`);
   }
+  assertApiPriceMeasurement(group.priceMeasurement, `${label}.priceMeasurement`, group.cost as number);
+  assertPartialBesideUnpriced(
+    group.priceMeasurement,
+    (group.priced as number) < (group.sessions as number),
+    `${label}.priceMeasurement`,
+  );
   const lineMeasurement = requireRecord(group.lineMeasurement, `${label}.lineMeasurement`);
   assertExactKeys(lineMeasurement, ['measuredSessions', 'totalSessions'], `${label}.lineMeasurement`);
   const measuredSessions = requireNonNegativeSafeInteger(
@@ -2923,7 +3021,7 @@ const assertBreakdownGroups = (value: unknown): void => {
       throw new Error(`breakdown groups.${key} must be an array`);
     }
     for (const [index, group] of groups[key].entries()) {
-      assertAnalyticsGroup(group, `breakdown groups.${key}[${index}]`);
+      assertBreakdownGroup(group, `breakdown groups.${key}[${index}]`);
     }
   }
   if (!Array.isArray(groups.projects)) {
@@ -3581,7 +3679,7 @@ const FocusedOverviewResultSchema = finiteJson(
 
 const decodeFocusedOverviewResult = decodeOwned(FocusedOverviewResultSchema);
 
-const AnalyticsGroupSchema = Schema.Struct({
+const analyticsGroupFields = {
   ambiguous: NonNegativeSafeIntegerSchema,
   cache: FiniteNonNegativeSchema,
   cacheHitPct: finiteBetween(0, 100),
@@ -3605,10 +3703,33 @@ const AnalyticsGroupSchema = Schema.Struct({
   unpriced: NonNegativeSafeIntegerSchema,
   unpricedFreshTokens: NonNegativeSafeIntegerSchema,
   usageUnavailable: NonNegativeSafeIntegerSchema,
+};
+const unpricedFreshTokensBesideUnpriced = Schema.makeFilter(
+  ({ unpriced, unpricedFreshTokens }: { readonly unpriced: number; readonly unpricedFreshTokens: number }) =>
+    unpriced !== 0 || unpricedFreshTokens === 0,
+  { expected: 'unpriced fresh tokens only beside an unpriced session' },
+);
+const AnalyticsGroupSchema = Schema.Struct(analyticsGroupFields).check(unpricedFreshTokensBesideUnpriced);
+
+/** A partial measurement only beside a session (or model segment) counted unpriced. */
+const partialBesideUnpriced = <T>(unpriced: (value: T) => boolean, measurement: (value: T) => ApiPriceMeasurement) =>
+  Schema.makeFilter((value: T) => measurement(value).state !== 'partially measured' || unpriced(value), {
+    expected: 'a partial price measurement only beside an unpriced session',
+  });
+
+const BreakdownGroupSchema = Schema.Struct({
+  ...analyticsGroupFields,
+  priceMeasurement: PriceMeasurementSchema,
 }).check(
-  Schema.makeFilter(({ unpriced, unpricedFreshTokens }) => unpriced !== 0 || unpricedFreshTokens === 0, {
-    expected: 'unpriced fresh tokens only beside an unpriced session',
-  }),
+  unpricedFreshTokensBesideUnpriced,
+  pricedAt(
+    (group) => group.costSum,
+    (group) => group.priceMeasurement,
+  ),
+  partialBesideUnpriced(
+    (group) => group.unpriced > 0,
+    (group) => group.priceMeasurement,
+  ),
 );
 
 const FocusedProjectGroupSchema = Schema.Struct({
@@ -3624,6 +3745,7 @@ const FocusedProjectGroupSchema = Schema.Struct({
   linesAdded: FiniteNonNegativeSchema,
   linesDeleted: FiniteNonNegativeSchema,
   priced: NonNegativeSafeIntegerSchema,
+  priceMeasurement: PriceMeasurementSchema,
   sessions: NonNegativeSafeIntegerSchema,
   tools: FiniteNonNegativeSchema,
   turns: FiniteNonNegativeSchema,
@@ -3633,14 +3755,22 @@ const FocusedProjectGroupSchema = Schema.Struct({
       lineMeasurement.measuredSessions <= lineMeasurement.totalSessions && lineMeasurement.totalSessions === sessions,
     { expected: 'a line measurement consistent with its sessions' },
   ),
+  pricedAt(
+    (group) => group.cost,
+    (group) => group.priceMeasurement,
+  ),
+  partialBesideUnpriced(
+    (group) => group.priced < group.sessions,
+    (group) => group.priceMeasurement,
+  ),
 );
 
 const BreakdownGroupsSchema = Schema.Struct({
-  harnesses: Schema.Array(AnalyticsGroupSchema),
-  harnessProviders: Schema.Array(AnalyticsGroupSchema),
-  models: Schema.Array(AnalyticsGroupSchema),
+  harnesses: Schema.Array(BreakdownGroupSchema),
+  harnessProviders: Schema.Array(BreakdownGroupSchema),
+  models: Schema.Array(BreakdownGroupSchema),
   projects: Schema.Array(FocusedProjectGroupSchema),
-  providers: Schema.Array(AnalyticsGroupSchema),
+  providers: Schema.Array(BreakdownGroupSchema),
 });
 
 /** Project group configs: each selector key from the known set, the whole read by `parseProjectGroupConfigs`. */

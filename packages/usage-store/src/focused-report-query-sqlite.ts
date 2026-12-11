@@ -1,14 +1,11 @@
-import {
-  type AnalyticsGroup,
-  compareAnalyticsKeys,
-  processedTokensForAnalytics,
-} from '@ai-usage/report-core/analytics';
+import { compareAnalyticsKeys, processedTokensForAnalytics } from '@ai-usage/report-core/analytics';
 import {
   buildFocusedDateDomain,
   buildFocusedExecutiveGroups,
   buildFocusedHeatmapFromAggregates,
   buildFocusedRecordsFromAggregates,
   buildFocusedTimelineFromAggregates,
+  type FocusedBreakdownGroup,
   type FocusedBreakdownRequest,
   type FocusedBreakdownResult,
   type FocusedDateDomain,
@@ -48,6 +45,7 @@ import type {
 import { isSessionOrigin, sessionOriginLabel } from '@ai-usage/report-core/session-query';
 import { isOriginProvenanceKind } from '@ai-usage/report-core/types';
 import { Result } from 'effect';
+import { partialPriceSql } from './price-measurement-sql';
 import type { SqliteQueryBinding } from './served-revision';
 import {
   buildSessionQuerySqlFilter,
@@ -203,17 +201,6 @@ interface TopSessionRootRecord {
 type SqlFilter = ReturnType<typeof buildSessionQuerySqlFilter>;
 
 /**
- * 1 when a session row or model segment leaves a price measurement partial, else 0. ADR 0018 keeps one
- * price measurement: an unknown price is partial only when there are tokens to price, as report-core's
- * `segmentCostKnown` says. A session without token counters (one known only from prompt history) has no
- * tokens to price, so it leaves no price measurement partial; ADR 0118 names it beside the total instead. Every
- * aggregate the pure engine measures through `usageRowApiPriceMeasurement` reads this one fragment;
- * `qualifier` is the table alias with its dot (`'segments.'`), or empty when the columns are unambiguous.
- */
-const partialPriceSql = (qualifier = ''): string =>
-  `(CASE WHEN ${qualifier}cost_known = 0 AND ${qualifier}tok_cr + ${qualifier}tok_cw + ${qualifier}tok_in + ${qualifier}tok_out <> 0 THEN 1 ELSE 0 END)`;
-
-/**
  * 1 when a served row is a Codex fork whose usage its root owns, else 0: report-core's
  * `codexForkUsageOwnedByRoot` (plan 150's test) on served columns and the stored source row. The guard
  * `campaign_root = 0 AND campaign_key IS NOT NULL` is not part of that test: it only skips rows that could never
@@ -366,8 +353,8 @@ const readExecutiveOverview = (
   filter: SqlFilter,
   trace?: SessionQuerySqliteTrace,
 ): FocusedExecutiveOverview => {
-  // Harness groups count a session's own price flag, as the pure engine's analytics groups do
-  // (`focusedExecutiveGroupFromAnalytics`); model groups measure segments like `usageRowApiPriceMeasurement`.
+  // Harness groups measure session rows and model groups measure segments, both as
+  // `usageRowApiPriceMeasurement` does: partial only for tokens on a model without a price.
   const records = executeAll<ExecutiveAggregateRecord>(
     database,
     `WITH visible AS (
@@ -378,7 +365,10 @@ const readExecutiveOverview = (
         cost_known,
         fresh_tokens,
         unpriced_fresh_tokens,
-        tok_cr
+        tok_cr,
+        tok_cw,
+        tok_in,
+        tok_out
       FROM session_rows
       WHERE ${filter.where}
     ),
@@ -387,7 +377,7 @@ const readExecutiveOverview = (
         'harness' AS kind,
         harness AS key,
         cost_approx,
-        CASE WHEN cost_known = 0 THEN 1 ELSE 0 END AS partial_price,
+        ${partialPriceSql()} AS partial_price,
         fresh_tokens AS fresh,
         unpriced_fresh_tokens,
         tok_cr AS cache
@@ -1107,6 +1097,7 @@ interface AnalyticsAggregateRecord {
   lines_a: number;
   lines_d: number;
   median_cost: number | null;
+  partial_price_rows: number;
   priced: number;
   priced_cost_sum: number;
   provider: string;
@@ -1129,15 +1120,18 @@ interface ProjectAggregateRecord {
   lines_added: number;
   lines_deleted: number;
   measured_sessions: number;
+  partial_price_rows: number;
   priced: number;
   sessions: number;
   tools: number;
   turns: number;
+  unpriced_fresh_tokens: number;
 }
 
-const analyticsGroupFromRecord = (record: AnalyticsAggregateRecord): AnalyticsGroup => {
+const analyticsGroupFromRecord = (record: AnalyticsAggregateRecord): FocusedBreakdownGroup => {
   const lineCount = record.lines_a + record.lines_d;
   return {
+    priceMeasurement: priceMeasurementFromSql(record.cost_sum, record.partial_price_rows, record.unpriced_fresh_tokens),
     ambiguous: record.ambiguous,
     cache: record.cache,
     cacheHitPct: record.inp + record.cache > 0 ? (record.cache / (record.inp + record.cache)) * 100 : 0,
@@ -1169,10 +1163,10 @@ const readAnalyticsGroups = (
   filter: SqlFilter,
   trace?: SessionQuerySqliteTrace,
 ): {
-  harnesses: AnalyticsGroup[];
-  harnessProviders: AnalyticsGroup[];
-  models: AnalyticsGroup[];
-  providers: AnalyticsGroup[];
+  harnesses: FocusedBreakdownGroup[];
+  harnessProviders: FocusedBreakdownGroup[];
+  models: FocusedBreakdownGroup[];
+  providers: FocusedBreakdownGroup[];
 } => {
   const records = executeAll<AnalyticsAggregateRecord>(
     database,
@@ -1192,6 +1186,8 @@ const readAnalyticsGroups = (
         unpriced_fresh_tokens,
         tok_in,
         tok_cr,
+        tok_cw,
+        tok_out,
         lines_added,
         lines_deleted,
         turns,
@@ -1208,6 +1204,7 @@ const readAnalyticsGroups = (
         provider,
         cost_known,
         cost_approx,
+        ${partialPriceSql()} AS partial_price,
         usage_unavailable,
         sort_ambiguous,
         fresh_tokens,
@@ -1228,6 +1225,7 @@ const readAnalyticsGroups = (
         provider,
         cost_known,
         cost_approx,
+        ${partialPriceSql()} AS partial_price,
         usage_unavailable,
         sort_ambiguous,
         fresh_tokens,
@@ -1248,6 +1246,7 @@ const readAnalyticsGroups = (
         provider_display AS provider,
         cost_known,
         cost_approx,
+        ${partialPriceSql()} AS partial_price,
         usage_unavailable,
         sort_ambiguous,
         fresh_tokens,
@@ -1268,6 +1267,7 @@ const readAnalyticsGroups = (
         filtered.provider,
         segments.cost_known,
         segments.cost_approx,
+        ${partialPriceSql('segments.')} AS partial_price,
         filtered.usage_unavailable,
         filtered.sort_ambiguous,
         segments.tok_in + segments.tok_out + segments.tok_cw AS fresh_tokens,
@@ -1289,6 +1289,7 @@ const readAnalyticsGroups = (
         COUNT(*) AS sessions,
         SUM(cost_known) AS priced,
         COUNT(*) - SUM(cost_known) AS unpriced,
+        SUM(partial_price) AS partial_price_rows,
         SUM(unpriced_fresh_tokens) AS unpriced_fresh_tokens,
         SUM(usage_unavailable) AS usage_unavailable,
         SUM(sort_ambiguous) AS ambiguous,
@@ -1342,7 +1343,7 @@ const readAnalyticsGroups = (
     trace,
   );
   const groups = records.map(analyticsGroupFromRecord);
-  const groupsForKind = (kind: AnalyticsAggregateRecord['kind']): AnalyticsGroup[] =>
+  const groupsForKind = (kind: AnalyticsAggregateRecord['kind']): FocusedBreakdownGroup[] =>
     groups
       .filter((_, index) => records[index]?.kind === kind)
       .sort((left, right) => right.costSum - left.costSum || compareAnalyticsKeys(left.key, right.key));
@@ -1374,7 +1375,9 @@ const readProjectGroups = (
       SUM(CASE WHEN lines_measured = 1 THEN lines_deleted ELSE 0 END) AS lines_deleted,
       SUM(lines_measured) AS measured_sessions,
       SUM(cost_approx) AS cost,
-      SUM(cost_known) AS priced
+      SUM(cost_known) AS priced,
+      SUM(${partialPriceSql()}) AS partial_price_rows,
+      SUM(unpriced_fresh_tokens) AS unpriced_fresh_tokens
     FROM session_rows
     WHERE ${filter.where}
     GROUP BY project_key
@@ -1394,6 +1397,7 @@ const readProjectGroups = (
     linesAdded: record.lines_added,
     linesDeleted: record.lines_deleted,
     priced: record.priced,
+    priceMeasurement: priceMeasurementFromSql(record.cost, record.partial_price_rows, record.unpriced_fresh_tokens),
     sessions: record.sessions,
     tools: record.tools,
     turns: record.turns,
