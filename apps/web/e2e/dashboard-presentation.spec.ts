@@ -939,3 +939,44 @@ test('names the sessions without token counters beside the Overview totals that 
     [],
   );
 });
+
+test('names the sessions without token counters beside each Breakdown harness value', async ({ page }) => {
+  await page.addInitScript(
+    ({ enabledKey, missingKey }) => {
+      Reflect.set(globalThis, enabledKey, true);
+      Reflect.set(globalThis, missingKey, true);
+    },
+    { enabledKey: FOCUSED_REPORT_E2E_ENABLED_KEY, missingKey: FOCUSED_REPORT_E2E_MISSING_TOKEN_COUNTERS_KEY },
+  );
+  await openHydratedReport(page, '/?tab=harnesses');
+  await page
+    .getByRole('region', { name: 'Report period' })
+    .getByRole('button', { exact: true, name: 'All time' })
+    .click();
+  await waitForFocusedReportSettled(page);
+
+  // Claude holds the prompt-history session; Codex holds the session-owned child, while the fork whose usage its
+  // measured root owns is not counted (ADR 0118). Neither value is marked partial for it.
+  const panel = page.locator('[data-breakdown-panel="harness-providers"]');
+  const mentions: Locator[] = [];
+  for (const harness of ['Claude', 'Codex']) {
+    const row = panel.locator(`[data-harness-total="${harness}"] > [data-price-state]`).first();
+    await expect(row).toContainText('3 sessions · 1 of 3 sessions without token counters');
+    await expect(row).toHaveAttribute('data-price-state', 'measured');
+    mentions.push(row.locator('div', { hasText: '1 of 3 sessions without token counters' }).last());
+  }
+
+  const viewport = page.viewportSize();
+  for (const width of [320, 375, 768]) {
+    await page.setViewportSize({ height: 900, width });
+    expect({ clipped: await Promise.all(mentions.map(clippedParts)), width }).toEqual({ clipped: [[], []], width });
+  }
+  if (viewport) {
+    await page.setViewportSize(viewport);
+  }
+
+  const results = await new AxeBuilder({ page }).include('[data-breakdown-panel="harness-providers"]').analyze();
+  expect(results.violations.map(({ id, nodes }) => ({ id, targets: nodes.flatMap((node) => node.target) }))).toEqual(
+    [],
+  );
+});
