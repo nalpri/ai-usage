@@ -149,7 +149,8 @@ describe('normalizedBy', () => {
 
   test('is for decoding only: encoding is refused and the type side checks only for an object', () => {
     expect(Result.isFailure(Schema.encodeUnknownResult(Normalized)({ at: 'now', note: null }))).toBe(true);
-    expect(Schema.is(Normalized)({ unrelated: true })).toBe(true);
-    expect(Schema.is(Normalized)('now')).toBe(false);
+    const typeSide = storedGuard(Normalized);
+    expect(typeSide({ unrelated: true })).toBe(true);
+    expect(typeSide('now')).toBe(false);
   });
 });
