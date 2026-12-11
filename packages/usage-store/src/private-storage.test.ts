@@ -29,14 +29,29 @@ describe('preparePrivateStoreFile', () => {
         syncDirectory(directory);
       });
 
-      expect(synced).toEqual([path.join(root, 'config'), root]);
+      expect(synced).toEqual([path.join(root, 'config'), root, path.join(root, 'config', 'ai-usage')]);
       expect(fs.lstatSync(filePath).isFile()).toBe(true);
     });
   });
 
-  test('syncs nothing when the store directory already exists', () => {
+  test('syncs the store directory once the empty database file exists in it', () => {
     withTemporaryDirectory((root) => {
       const filePath = path.join(root, 'usage.sqlite');
+      const synced: { directory: string; databaseExists: boolean }[] = [];
+
+      preparePrivateStoreFile(filePath, (directory) => {
+        synced.push({ databaseExists: fs.existsSync(filePath), directory });
+      });
+
+      expect(synced).toEqual([{ databaseExists: true, directory: root }]);
+      expect(fs.lstatSync(filePath).isFile()).toBe(true);
+    });
+  });
+
+  test('syncs nothing when the store directory and the database file already exist', () => {
+    withTemporaryDirectory((root) => {
+      const filePath = path.join(root, 'usage.sqlite');
+      fs.writeFileSync(filePath, '', { mode: 0o600 });
       const synced: string[] = [];
 
       preparePrivateStoreFile(filePath, (directory) => {
@@ -45,6 +60,19 @@ describe('preparePrivateStoreFile', () => {
 
       expect(synced).toEqual([]);
       expect(fs.lstatSync(filePath).isFile()).toBe(true);
+    });
+  });
+
+  test('a failing sync of the store directory after the database file is created fails the preparation', () => {
+    withTemporaryDirectory((root) => {
+      const filePath = path.join(root, 'usage.sqlite');
+      const failure = Object.assign(new Error('directory sync failed'), { code: 'EIO' });
+
+      expect(() =>
+        preparePrivateStoreFile(filePath, () => {
+          throw failure;
+        }),
+      ).toThrow(failure);
     });
   });
 

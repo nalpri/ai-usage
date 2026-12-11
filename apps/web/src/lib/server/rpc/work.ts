@@ -6,6 +6,7 @@ import {
   workContract,
 } from '@ai-usage/web-contract/work';
 import { implement } from '@orpc/server';
+import { isRequestAbort } from './request-abort';
 
 /**
  * A `work.attention` read that failed for a reason the server already worded for the browser: the
@@ -27,9 +28,6 @@ export interface WorkRpcDependencies {
   readonly readAttention: (input: WorkAttentionInput, signal: AbortSignal | undefined) => Promise<unknown>;
 }
 
-const isAbortError = (error: unknown, signal: AbortSignal | undefined): boolean =>
-  signal?.aborted === true || (error instanceof DOMException && error.name === 'AbortError');
-
 const UNAVAILABLE_MESSAGE = 'Work attention is unavailable.';
 
 /**
@@ -46,7 +44,7 @@ export const createWorkRpcRouter = (dependencies: WorkRpcDependencies) => {
         result = await dependencies.readAttention(input, signal);
       } catch (error) {
         signal?.throwIfAborted();
-        if (isAbortError(error, signal)) {
+        if (isRequestAbort(error, signal)) {
           throw error;
         }
         if (error instanceof WorkAttentionReadError) {

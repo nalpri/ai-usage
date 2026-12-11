@@ -191,5 +191,7 @@ export const preparePrivateStoreFile = (
   }
   if (!fs.existsSync(filePath)) {
     fs.closeSync(fs.openSync(filePath, createNewFileFlags, privateFileMode));
+    // The new file's name lives in the store directory: it is durable only once that directory is synced.
+    sync(directory);
   }
 };

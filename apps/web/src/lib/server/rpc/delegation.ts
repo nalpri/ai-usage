@@ -20,6 +20,7 @@ import {
 import { implement } from '@orpc/server';
 import { isSuccess } from 'effect/Result';
 import type { ConstraintDecoder } from 'effect/Schema';
+import { isRequestAbort } from './request-abort';
 
 /**
  * What the server side of one delegation procedure can answer: the data, or a typed failure the
@@ -87,9 +88,6 @@ interface DelegationErrorConstructors {
   readonly InvalidInput?: ErrorConstructor<DelegationInvalidInputData>;
   readonly Unavailable: ErrorConstructor<ReasonData>;
 }
-
-const isAbortError = (error: unknown, signal: AbortSignal | undefined): boolean =>
-  signal?.aborted === true || (error instanceof DOMException && error.name === 'AbortError');
 
 /**
  * The error of one failure on one procedure. oRPC's `errors` proxy constructs any code, so the
@@ -164,7 +162,7 @@ const relay = async <Schema extends ConstraintDecoder<unknown>>(
     outcome = await read();
   } catch (error) {
     signal?.throwIfAborted();
-    if (isAbortError(error, signal)) {
+    if (isRequestAbort(error, signal)) {
       throw error;
     }
     throw errors.Unavailable({ cause: error, data: { reason: unavailable.reason }, message: unavailable.message });

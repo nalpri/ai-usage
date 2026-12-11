@@ -3,6 +3,7 @@ import { MAX_PORTABLE_USAGE_BYTES } from '@ai-usage/report-core/portable-usage';
 import { isJsonWireValue } from '@ai-usage/web-contract/schema-conventions';
 import { parseSyncFleet, parseSyncMachineLabelResult, type SyncFleet, syncContract } from '@ai-usage/web-contract/sync';
 import { implement } from '@orpc/server';
+import { isRequestAbort } from './request-abort';
 
 const SAFE_FILENAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,254}$/u;
 const INCOMPATIBLE_REASONS = new Set(['migration-failure', 'schema-too-new', 'schema-too-old']);
@@ -56,9 +57,6 @@ const parseOwnerResult = <Data>(value: unknown, parseData: (input: unknown) => D
   };
 };
 
-const isAbortError = (error: unknown, signal: AbortSignal | undefined): boolean =>
-  signal?.aborted === true || (error instanceof DOMException && error.name === 'AbortError');
-
 export interface SyncRpcDependencies {
   readonly getFleet: (signal: AbortSignal | undefined) => Promise<unknown>;
   readonly setMachineLabel: (input: { readonly label: string }, signal: AbortSignal | undefined) => Promise<unknown>;
@@ -75,7 +73,7 @@ export const createSyncRpcRouter = (dependencies: SyncRpcDependencies) => {
         signal?.throwIfAborted();
       } catch (error) {
         signal?.throwIfAborted();
-        if (isAbortError(error, signal)) {
+        if (isRequestAbort(error, signal)) {
           throw error;
         }
         throw errors.Unavailable({
@@ -108,7 +106,7 @@ export const createSyncRpcRouter = (dependencies: SyncRpcDependencies) => {
         return machine;
       } catch (error) {
         signal?.throwIfAborted();
-        if (isAbortError(error, signal)) {
+        if (isRequestAbort(error, signal)) {
           throw error;
         }
         throw errors.EngineUnavailable({
@@ -226,7 +224,7 @@ export const createManualMergeDownloadHandler =
     try {
       result = parseOwnerResult(await dependencies.exportBundle(request.signal), parseManualMergeExportCandidate);
     } catch (error) {
-      if (isAbortError(error, request.signal)) {
+      if (isRequestAbort(error, request.signal)) {
         return explicitFailure(499, 'aborted', 'The manual export was cancelled.');
       }
       return explicitFailure(503, 'export-unavailable', 'The manual export could not be created safely.');
@@ -244,7 +242,7 @@ export const createManualMergeDownloadHandler =
     try {
       canonical = parseCanonicalManualMergeExport(await dependencies.canonicalizeExport(result.data, request.signal));
     } catch (error) {
-      if (isAbortError(error, request.signal)) {
+      if (isRequestAbort(error, request.signal)) {
         return explicitFailure(499, 'aborted', 'The manual export was cancelled.');
       }
       return explicitFailure(503, 'export-unavailable', 'The manual export could not be created safely.');
