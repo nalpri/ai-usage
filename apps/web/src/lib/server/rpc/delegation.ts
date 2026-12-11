@@ -5,7 +5,6 @@ import {
   type DelegationConflictData,
   type DelegationInvalidInputData,
   type DelegationIssueWire,
-  type DelegationJobInput,
   type DelegationJobsInput,
   type DelegationRecordAcceptanceInput,
   type DelegationSaveSettingsInput,
@@ -13,7 +12,6 @@ import {
   delegationCancelOutputSchema,
   delegationContract,
   delegationJobsOutputSchema,
-  delegationJobViewSchema,
   delegationQualificationSchema,
   delegationRecordAcceptanceOutputSchema,
   delegationSaveSettingsOutputSchema,
@@ -52,7 +50,6 @@ export interface DelegationRpcDependencies {
     input: DelegationCancelInput,
     signal: AbortSignal | undefined,
   ) => Promise<DelegationOutcome<unknown>>;
-  readonly readJob: (input: DelegationJobInput, signal: AbortSignal | undefined) => Promise<DelegationOutcome<unknown>>;
   readonly readJobs: (
     input: DelegationJobsInput,
     signal: AbortSignal | undefined,
@@ -206,10 +203,6 @@ const JOBS_UNAVAILABLE: UnavailableText = {
   message: 'Delegation jobs could not be read safely.',
   reason: 'delegation-jobs-unavailable',
 };
-const JOB_UNAVAILABLE: UnavailableText = {
-  message: 'The delegation job could not be read safely.',
-  reason: 'delegation-job-unavailable',
-};
 const CANCEL_UNAVAILABLE: UnavailableText = {
   message: 'The cancellation could not be recorded.',
   reason: 'delegation-cancel-unavailable',
@@ -223,7 +216,6 @@ export const createDelegationRpcRouter = (dependencies: DelegationRpcDependencie
   const delegation = implement(delegationContract);
   const codes = {
     cancel: definedCodes(delegationContract.cancel),
-    job: definedCodes(delegationContract.job),
     jobs: definedCodes(delegationContract.jobs),
     recordAcceptance: definedCodes(delegationContract.recordAcceptance),
     saveSettings: definedCodes(delegationContract.saveSettings),
@@ -269,16 +261,6 @@ export const createDelegationRpcRouter = (dependencies: DelegationRpcDependencie
         () => dependencies.readJobs(input, signal),
         delegationJobsOutputSchema,
         JOBS_UNAVAILABLE,
-      ),
-    ),
-    job: delegation.job.handler(({ errors, input, signal }) =>
-      relay(
-        errors,
-        codes.job,
-        signal,
-        () => dependencies.readJob(input, signal),
-        delegationJobViewSchema,
-        JOB_UNAVAILABLE,
       ),
     ),
     cancel: delegation.cancel.handler(({ errors, input, signal }) =>

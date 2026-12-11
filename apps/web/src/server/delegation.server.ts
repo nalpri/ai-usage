@@ -38,14 +38,12 @@ import {
 import {
   type DelegationCatalogObservation,
   type DelegationCatalogTallyEntry,
-  type DelegationJobRead,
   type DelegationJobsRead,
   type DelegationModelTally,
   type DelegationStoreReadFailure,
   queryDelegationCatalogTally,
   queryDelegationModelTally,
   queryLatestExecutorObservations,
-  readDelegationJob,
   readDelegationJobs,
   usageStoreErrorReasonFrom,
 } from '@ai-usage/usage-store/reader';
@@ -54,7 +52,6 @@ import {
   type DelegationCancelInput,
   type DelegationCancelOutput,
   type DelegationHarnessSupport,
-  type DelegationJobInput,
   type DelegationJobsInput,
   type DelegationRecordAcceptanceInput,
   type DelegationRecordAcceptanceOutput,
@@ -132,7 +129,6 @@ export interface DelegationServerReaders {
     entries: readonly DelegationCatalogTallyEntry[],
   ) => Promise<readonly (DelegationCatalogObservation | null)[]>;
   readonly readDeclarations: () => Promise<DelegationDeclarationsRead>;
-  readonly readJob: (jobId: string) => Promise<DelegationJobRead>;
   readonly readJobs: (input: { readonly limit: number; readonly liveOnly: boolean }) => Promise<DelegationJobsRead>;
   /** Jobs per (harness, model requested, model resolved) over every recorded job, bounded in groups. */
   readonly readModelTally: () => Promise<DelegationModelTally>;
@@ -159,7 +155,6 @@ export const createDelegationServerReaders = (
     throw outcome.failure;
   },
   readDeclarations: async () => declarationsFromRouting(await readLocalRoutingDeclarations(paths.homeDirectory)),
-  readJob: (jobId) => Effect.runPromise(readDelegationJob({ dbPath: paths.databasePath, jobId })),
   readJobs: ({ limit, liveOnly }) =>
     Effect.runPromise(
       readDelegationJobs({
@@ -613,26 +608,6 @@ const liveJobs: ReadPort<DelegationJobsInput, DelegationJobsPage> = async (input
   return delegationOk({ jobs, omitted, skipped: read.skipped });
 };
 
-const jobNotFound = (): DelegationFailure => ({ kind: 'not-found', message: 'No delegation job has this id.' });
-
-const liveJob: ReadPort<DelegationJobInput, DelegationJobWebView> = async (input, options) => {
-  const readers = options.readers ?? createDelegationServerReaders();
-  const read = await readers.readJob(input.jobId);
-  options.signal?.throwIfAborted();
-  if (read.kind === 'store-missing' || read.kind === 'not-found') {
-    return jobNotFound();
-  }
-  if (read.kind !== 'ok') {
-    return storeReadFailure(read, 'The delegation job');
-  }
-  const rows = await sessionRowIdsOf(readers, [read.job], 'The delegation job');
-  options.signal?.throwIfAborted();
-  if (rows.kind !== 'resolved') {
-    return rows;
-  }
-  return delegationOk(projectDelegationJobWebView(read.job, read.evaluations, nowOf(options), rows.rowIds[0] ?? null));
-};
-
 // ---------------------------------------------------------------------------------------------
 // Engine commands (one each; the engine decides, this edge relays)
 // ---------------------------------------------------------------------------------------------
@@ -843,7 +818,6 @@ type CommandPort<I, T> = (
 /** One method per operation: a new operation cannot skip the demo refusal or reach live code in e2e. */
 interface DelegationServerPorts {
   readonly cancel: CommandPort<DelegationCancelInput, DelegationCancelOutput>;
-  readonly job: ReadPort<DelegationJobInput, DelegationJobWebView>;
   readonly jobs: ReadPort<DelegationJobsInput, DelegationJobsPage>;
   readonly record: CommandPort<DelegationRecordAcceptanceInput, DelegationRecordAcceptanceOutput>;
   readonly save: CommandPort<DelegationSaveSettingsInput, DelegationSaveSettingsOutput>;
@@ -856,7 +830,6 @@ const refuseInRuntime = (): Promise<DelegationFailure> => Promise.resolve(runtim
 
 const demoPorts: DelegationServerPorts = {
   cancel: refuseInDemo,
-  job: refuseInDemo,
   jobs: refuseInDemo,
   record: refuseInDemo,
   save: refuseInDemo,
@@ -867,10 +840,6 @@ const demoPorts: DelegationServerPorts = {
 /** The synthetic runtime answers the reads, save and simulation from the fixture and refuses the other commands. */
 const e2ePorts = (fixture: typeof E2EFixture): DelegationServerPorts => ({
   cancel: refuseInRuntime,
-  job: async (input) => {
-    const job = await fixture.e2eDelegationJob(input.jobId);
-    return job === null ? jobNotFound() : delegationOk(job);
-  },
   jobs: async (input) => delegationOk({ ...(await fixture.e2eDelegationJobs(input)), omitted: 0 }),
   record: refuseInRuntime,
   save: async (input) => await fixture.saveE2EDelegationSettings(input),
@@ -880,7 +849,6 @@ const e2ePorts = (fixture: typeof E2EFixture): DelegationServerPorts => ({
 
 const livePorts: DelegationServerPorts = {
   cancel: liveCancel,
-  job: liveJob,
   jobs: liveJobs,
   record: liveRecord,
   save: liveSave,
@@ -909,11 +877,6 @@ export const listDelegationJobsForServer = async (
   input: DelegationJobsInput,
   options: DelegationServerOptions = {},
 ): Promise<DelegationOutcome<DelegationJobsPage>> => await (await delegationPortsFor(options)).jobs(input, options);
-
-export const getDelegationJobForServer = async (
-  input: DelegationJobInput,
-  options: DelegationServerOptions = {},
-): Promise<DelegationOutcome<DelegationJobWebView>> => await (await delegationPortsFor(options)).job(input, options);
 
 export const saveDelegationSettingsForServer = async (
   input: DelegationSaveSettingsInput,

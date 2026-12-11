@@ -720,8 +720,3 @@ export const e2eDelegationJobs = async (
     .map(toView);
   return { jobs, skipped: 0 };
 };
-
-export const e2eDelegationJob = async (jobId: string): Promise<DelegationJobWebView | null> => {
-  const match = (await fixtureJobs()).find(({ job }) => job.jobId === jobId);
-  return match === undefined ? null : toView(match);
-};

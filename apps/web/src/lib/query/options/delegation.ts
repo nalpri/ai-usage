@@ -4,7 +4,6 @@ import {
   type DelegationCancelOutput,
   type DelegationJobsInput,
   type DelegationJobsOutput,
-  type DelegationJobViewWire,
   type DelegationRecordAcceptanceInput,
   type DelegationRecordAcceptanceOutput,
   type DelegationSaveSettingsInput,
@@ -21,7 +20,6 @@ import { FINITE_SWR_STALE_TIME_MS, webQueryPolicies } from '../policies';
 
 export type DelegationSettingsQueryClient = Pick<DelegationClient, 'settings'>;
 export type DelegationJobsQueryClient = Pick<DelegationClient, 'jobs'>;
-export type DelegationJobQueryClient = Pick<DelegationClient, 'job'>;
 export type DelegationMutationClient = Pick<DelegationClient, 'cancel' | 'recordAcceptance' | 'saveSettings'>;
 
 export interface DelegationQueryContext {
@@ -58,14 +56,9 @@ export const delegationJobsKey = (input: DelegationJobsInput): FiniteSwrQueryKey
 /** Prefix of every job detail identity, for invalidation; `job` is not a prefix of `jobs`. */
 export const delegationJobScopeKey = (): FiniteSwrQueryKey => finiteSwrKey('delegation', 'job');
 
-export const delegationJobKey = (jobId: string): FiniteSwrQueryKey => finiteSwrKey('delegation', 'job', jobId);
-
 /** Whether a listed job is live, read from the list Query holds (kept through a failed re-read). */
 export const delegationJobsHaveLive = (output: DelegationJobsOutput | undefined): boolean =>
   output?.jobs.some((job) => job.live) === true;
-
-export const delegationJobIsLive = (result: DelegationClientResult<DelegationJobViewWire> | undefined): boolean =>
-  result?.ok === true && result.data.live;
 
 export const delegationSettingsQueryOptions = (
   client: DelegationSettingsQueryClient,
@@ -106,21 +99,6 @@ export const delegationJobsQueryOptions = (
     // older than the stale time is not presented as current: the mount asks again, as it would for a list
     // that old. Retry, the poll and an invalidation after a cancel or an acceptance always ask again.
     retryOnMount: (query) => Date.now() - query.state.errorUpdatedAt > FINITE_SWR_STALE_TIME_MS,
-  });
-
-/** One job's detail polls every five seconds while that job is live and stops by itself once it ended. */
-
-export const delegationJobQueryOptions = (
-  client: DelegationJobQueryClient,
-  jobId: string,
-  context: DelegationQueryContext,
-) =>
-  queryOptions({
-    ...webQueryPolicies.finiteSwr,
-    enabled: context.browser && context.enabled,
-    queryFn: ({ signal }) => client.job({ jobId }, { signal }),
-    queryKey: delegationJobKey(jobId),
-    refetchInterval: (query) => (delegationJobIsLive(query.state.data) ? DELEGATION_JOBS_LIVE_REFETCH_MS : false),
   });
 
 export const invalidateDelegationSettings = async (queryClient: QueryClient): Promise<void> => {

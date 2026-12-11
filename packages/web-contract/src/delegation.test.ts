@@ -10,7 +10,6 @@ import {
   type DelegationSettingsView,
   delegationCancelInputSchema,
   delegationContract,
-  delegationJobInputSchema,
   delegationJobsInputSchema,
   delegationJobViewSchema,
   delegationRecordAcceptanceInputSchema,
@@ -979,8 +978,6 @@ describe('delegation web contract', () => {
       false,
     );
     expect(standardValidate(delegationJobsInputSchema, { limit: 0 }).ok).toBe(false);
-    expect(standardValidate(delegationJobInputSchema, { jobId: JOB_ID }).ok).toBe(true);
-    expect(standardValidate(delegationJobInputSchema, { jobId: 'not-a-uuid' }).ok).toBe(false);
     expect(standardValidate(delegationCancelInputSchema, { jobId: JOB_ID, force: true }).ok).toBe(false);
     expect(standardValidate(delegationRecordAcceptanceInputSchema, { jobId: JOB_ID, verdict: 'accepted' }).ok).toBe(
       true,
@@ -1085,13 +1082,12 @@ describe('delegation web contract', () => {
     ).toBe(false);
   });
 
-  test('declares seven procedures with GET reads and POST writes', () => {
+  test('declares six procedures with GET reads and POST writes', () => {
     const routes = Object.fromEntries(
       Object.entries(delegationContract).map(([name, procedure]) => [name, procedure['~orpc'].route]),
     );
     expect(routes).toEqual({
       cancel: { method: 'POST', path: '/delegation/cancel' },
-      job: { method: 'GET', path: '/delegation/job' },
       jobs: { method: 'GET', path: '/delegation/jobs' },
       recordAcceptance: { method: 'POST', path: '/delegation/acceptance' },
       saveSettings: { method: 'POST', path: '/delegation/settings' },

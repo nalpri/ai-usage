@@ -9,9 +9,7 @@ import {
   createDelegationMutations,
   DELEGATION_JOBS_IDLE_REFETCH_MS,
   DELEGATION_JOBS_LIVE_REFETCH_MS,
-  delegationJobIsLive,
-  delegationJobKey,
-  delegationJobQueryOptions,
+  delegationJobScopeKey,
   delegationJobsHaveLive,
   delegationJobsKey,
   delegationJobsQueryOptions,
@@ -160,7 +158,7 @@ describe('Delegation Query options', () => {
     client.clear();
   });
 
-  test('jobs lists poll fast while a job is live and slowly otherwise; job details poll only while live', async () => {
+  test('jobs lists poll fast while a job is live and slowly otherwise', async () => {
     const client = createWebQueryClient();
     const inputs: unknown[] = [];
     const options = delegationJobsQueryOptions(
@@ -207,23 +205,6 @@ describe('Delegation Query options', () => {
     expect(delegationJobsHaveLive(listed([job('finished', false), job('lost', false)]))).toBe(false);
     expect(delegationJobsHaveLive(listed([job('finished', false), job('starting', true)]))).toBe(true);
     expect(delegationJobsHaveLive(undefined)).toBe(false);
-
-    const detail = delegationJobQueryOptions(
-      { job: () => Promise.resolve({ data: job('finished', false), ok: true }) },
-      JOB_ID,
-      { browser: true, enabled: true },
-    );
-    expect([...detail.queryKey]).toEqual([...delegationJobKey(JOB_ID)]);
-    expect([...detail.queryKey]).toEqual(['web', 'finite-swr', 'delegation', 'job', JOB_ID]);
-    await client.fetchQuery(detail);
-    const detailQuery = client.getQueryCache().find({ queryKey: detail.queryKey });
-    const detailInterval = detail.refetchInterval;
-    if (typeof detailInterval !== 'function' || !detailQuery) {
-      throw new Error('detail refetchInterval must be computed from the data');
-    }
-    expect(detailInterval(detailQuery as never)).toBe(false);
-    expect(delegationJobIsLive({ data: job('running', true), ok: true })).toBe(true);
-    expect(delegationJobIsLive(undefined)).toBe(false);
   });
 
   describe('a jobs read that fails', () => {
@@ -381,7 +362,7 @@ describe('Delegation Query options', () => {
     const settingsKey = delegationSettingsKey();
     const listKey = delegationJobsKey({ limit: 20 });
     const otherListKey = delegationJobsKey({ liveOnly: true });
-    const detailKey = delegationJobKey(JOB_ID);
+    const detailKey = [...delegationJobScopeKey(), JOB_ID] as const;
     const unrelated = ['web', 'finite-swr', 'work-attempts', 'list'] as const;
     const seed = () => {
       for (const key of [settingsKey, listKey, otherListKey, detailKey, unrelated]) {

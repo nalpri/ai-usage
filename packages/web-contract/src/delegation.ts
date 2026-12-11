@@ -481,7 +481,7 @@ export const delegationQualificationSchema = contractSchema(
 );
 
 // ---------------------------------------------------------------------------------------------
-// Job view (delegation.jobs, delegation.job): the report-core `DelegationJobView`, field for field,
+// Job view (delegation.jobs): the report-core `DelegationJobView`, field for field,
 // plus the web-only `nativeSessionRowId`
 // ---------------------------------------------------------------------------------------------
 
@@ -776,8 +776,6 @@ export const delegationJobsOutputSchema = contractSchema(
   }),
 );
 
-export const delegationJobInputSchema = contractSchema(Schema.Struct({ jobId: uuidSchema }));
-
 export const delegationCancelInputSchema = contractSchema(Schema.Struct({ jobId: uuidSchema }));
 
 export const delegationCancelOutputSchema = contractSchema(
@@ -859,7 +857,7 @@ const recordAcceptanceErrors = {
   Unavailable: publicErrorMap.Unavailable,
 } as const;
 
-/** Reasons the `job` read answers `Unavailable` with when the entity is absent. */
+/** The reason an `Unavailable` answer carries when the job a request names does not exist. */
 export const DELEGATION_JOB_NOT_FOUND_REASON = 'job-not-found' as const;
 
 // ---------------------------------------------------------------------------------------------
@@ -879,7 +877,6 @@ export type DelegationSaveSettingsOutput = typeof delegationSaveSettingsOutputSc
 export type DelegationSimulateInput = typeof delegationSimulateInputSchema.Type;
 export type DelegationJobsInput = typeof delegationJobsInputSchema.Type;
 export type DelegationJobsOutput = typeof delegationJobsOutputSchema.Type;
-export type DelegationJobInput = typeof delegationJobInputSchema.Type;
 export type DelegationCancelInput = typeof delegationCancelInputSchema.Type;
 export type DelegationCancelOutput = typeof delegationCancelOutputSchema.Type;
 export type DelegationRecordAcceptanceInput = typeof delegationRecordAcceptanceInputSchema.Type;
@@ -957,16 +954,6 @@ export const delegationContract = {
   })
     .input(delegationJobsInputSchema)
     .output(delegationJobsOutputSchema),
-  job: rpcProcedure({
-    errors: readErrors,
-    method: 'GET',
-    path: '/delegation/job',
-    requestSize: 'bounded-url',
-    responseSize: 'bounded-json',
-    transport: 'query',
-  })
-    .input(delegationJobInputSchema)
-    .output(delegationJobViewSchema),
   cancel: rpcProcedure({
     errors: cancelErrors,
     method: 'POST',

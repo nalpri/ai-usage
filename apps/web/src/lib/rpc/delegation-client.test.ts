@@ -16,7 +16,6 @@ const cancelOutput: DelegationCancelOutput = { jobId: JOB_ID, result: 'cancellin
 
 const rejecting = (error: unknown): DelegationRpcTransport => ({
   cancel: () => Promise.reject(error),
-  job: () => Promise.reject(error),
   jobs: () => Promise.reject(error),
   recordAcceptance: () => Promise.reject(error),
   saveSettings: () => Promise.reject(error),
@@ -107,14 +106,14 @@ describe('Delegation browser client', () => {
         }),
       ),
     );
-    expect(await missing.job({ jobId: JOB_ID })).toEqual({
+    expect(await missing.cancel({ jobId: JOB_ID })).toEqual({
       error: { message: 'No delegation job has this id.', reason: 'job-not-found', tag: 'Unavailable' },
       ok: false,
     });
     const demo = createDelegationClient(
       rejecting(new ORPCError('ForbiddenDemo', { defined: true, message: 'Demo mode.', status: 403 })),
     );
-    expect(await demo.job({ jobId: JOB_ID })).toEqual({
+    expect(await demo.cancel({ jobId: JOB_ID })).toEqual({
       error: { message: 'Demo mode.', tag: 'ForbiddenDemo' },
       ok: false,
     });
@@ -124,7 +123,6 @@ describe('Delegation browser client', () => {
     const privatePath = '/private/store.sqlite';
     const client = createDelegationClient(rejecting(new Error(`engine at ${privatePath}`)));
     const outcomes = await Promise.all([
-      client.job({ jobId: JOB_ID }),
       client.saveSettings({ delegation: {}, expectedRevision: 'a'.repeat(16) }),
       client.simulate({ checkoutPath: '/x', scope: { commit: 'HEAD', kind: 'commit' }, taskCategory: 'tests' }),
       client.cancel({ jobId: JOB_ID }),
@@ -138,8 +136,8 @@ describe('Delegation browser client', () => {
     const untyped = createDelegationClient(
       rejecting(new ORPCError('Conflict', { defined: false, message: `at ${privatePath}`, status: 500 })),
     );
-    expect(await untyped.job({ jobId: JOB_ID })).toEqual({
-      error: { message: 'The delegation job is unavailable.', tag: 'Unavailable' },
+    expect(await untyped.cancel({ jobId: JOB_ID })).toEqual({
+      error: { message: 'The cancellation could not be recorded.', tag: 'Unavailable' },
       ok: false,
     });
   });

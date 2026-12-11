@@ -388,11 +388,6 @@ const createDelegationDependencies = (request: Request): WebRpcRouterDependencie
       const server = await import('../../../server/delegation.server');
       return await server.cancelDelegationFromRequestForServer(request, input);
     }),
-  readJob: async (input, signal) =>
-    await phaseBound(signal, async () => {
-      const server = await import('../../../server/delegation.server');
-      return await server.getDelegationJobForServer(input, abortOptions(signal));
-    }),
   readJobs: async (input, signal) =>
     await phaseBound(signal, async () => {
       const server = await import('../../../server/delegation.server');
