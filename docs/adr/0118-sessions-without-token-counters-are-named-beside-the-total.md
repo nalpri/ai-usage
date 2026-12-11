@@ -23,8 +23,8 @@ Overview always asks for the advanced view, which projects the stored rows
 through the pure engine. So the live Overview already showed these totals as
 an exact figure, or `$0.00` when no session was measured, with nothing said,
 although they remain lower bounds of real usage. Pull request #176 aligned the
-SQLite aggregates with the pure engine (`partialPriceSql` in
-`packages/usage-store/src/focused-report-query-sqlite.ts`), and found that the
+SQLite aggregates with the pure engine (`partialPriceSql`, now in
+`packages/usage-store/src/price-measurement-sql.ts`), and found that the
 zero-token unpriced rows it stopped marking are exactly the rows with missing
 counters.
 
@@ -80,26 +80,29 @@ by itself.
   percentage ("No percentage: no session in this period has token counters."),
   unless an earlier reason applies, such as no previous period or a previous
   period that is only partly recorded.
-- The harness, provider, project and model groups, the Breakdown CSV exports
-  and the CLI report follow (item `r9-report-partial-price-one-rule`) with the
-  same count, so the Models table's number may change where Codex forks are
-  covered. The Work task volume follows (item `r9-150-6-7`). Until item
-  `r9-report-partial-price-one-rule` lands, the rule of the Decision's second
-  paragraph does not yet hold for those groups: an Overview harness group
-  whose only unpriced sessions have no token counters still reads "partially
-  measured" on both engines, and the Breakdown still counts such a session
-  among its unpriced sessions, because both count a session by its own price
-  flag. Item `r9-report-partial-price-one-rule` also takes the Overview and
-  Sessions values that still print a zero for sessions without token counters,
-  with no mention beside them: the Busiest day card reads `$0.00` for a day
-  made only of such sessions, even beside a headline that reads "—" for the
-  same range; a Punchcard or calendar heatmap cell holding only such sessions
-  reads `$0.00` in its tooltip; the session drawer of a campaign made only of
-  such sessions, a one-session campaign included, reads "API value $0.00"
-  beside "Usage data: Unavailable". That item also takes the Overview's
-  Pricing coverage, which counts a session without token counters whose own
-  row has no price, such as a Claude session known only from prompt history,
-  as not fully priced, because it too counts a session by its own price flag.
+- The group totals follow with the same count (item
+  `r9-report-partial-price-one-rule`): the Overview harness rows, the
+  Breakdown harness, provider, harness-provider and project rows, the Analysis
+  Models table, the Breakdown CSV exports (a `sessions_without_token_counters`
+  column) and the CLI report's totals and harness and provider tables. The
+  Overview's Top models and the CLI's model table carry no mention. The
+  Models table's number leaves covered Codex forks out, so it can be smaller
+  than the stored usage-unavailable count. The rule of the Decision's second
+  paragraph holds for every group total: a group, on either engine, is
+  "partially measured" only when one of its sessions has tokens on a model
+  without a price, and the priced and unpriced session counts are unchanged.
+  The Work task volume follows (item `r9-150-6-7`).
+- Left to a later change: the Overview and Sessions values that still print a
+  zero for sessions without token counters, with no mention beside them. The
+  Busiest day card reads `$0.00` for a day made only of such sessions, even
+  beside a headline that reads "—" for the same range; a Punchcard or calendar
+  heatmap cell holding only such sessions reads `$0.00` in its tooltip; the
+  session drawer of a campaign made only of such sessions, a one-session
+  campaign included, reads "API value $0.00" beside "Usage data: Unavailable".
+  The Overview's Pricing coverage also still counts a session without token
+  counters whose own row has no price, such as a Claude session known only
+  from prompt history, as not fully priced, because it counts a session by its
+  own price flag.
 - Known boundary, older than this decision: an automated review that the
   filters or the range hide still adds to its campaign's value, but not to its
   session count, so it is in neither N nor M. A campaign whose counted
@@ -111,8 +114,9 @@ by itself.
   by the Work volume (`packages/usage-store/src/work-thread-session-evidence.ts`)
   and by report-core's `unmeasuredSessionCount`
   (`packages/report-core/src/focused-report-query.ts`). The SQLite engine
-  mirrors it with one fragment, `rootOwnedForkCandidateSql`, beside
-  `partialPriceSql`.
+  mirrors it with one fragment, `rootOwnedForkCandidateSql`
+  (`packages/usage-store/src/focused-report-query-sqlite.ts`); `partialPriceSql`
+  lives in `packages/usage-store/src/price-measurement-sql.ts`.
 - The Overview read parses `source_row_json` for Codex fork candidates only:
   the frozen 50,000-row read test allows `source_row_json` only inside that
   fragment's guard (gate G1).
