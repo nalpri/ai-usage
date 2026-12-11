@@ -292,7 +292,8 @@ describe('Models analysis projection', () => {
     );
 
     expect(row).toMatchObject({
-      priceState: 'partially measured',
+      // Missing counters are named, not marked: the state and value follow the price measurement (ADR 0118).
+      priceState: 'measured',
       // Rates are known for every session; only the counters are missing. The column that answers
       // "are the rates known" stays clean, and the note sits under the value it bounds.
       pricingCoverageLabel: '3 / 3 · 100%',
@@ -300,11 +301,79 @@ describe('Models analysis projection', () => {
       processedTokens: 200,
       processedTokensLabel: '≥ 200',
       processedTokensQualification: null,
-      value: { label: '≥ $4.00', status: 'lower-bound' },
+      value: { label: '$4.00', status: 'exact' },
       valueQualification: '1 of 3 sessions without token counters · API value is a lower bound',
       valuePerMillion: { label: '—', status: 'unknown' },
     });
     expect(row?.valuePerMillion.title).toContain('detailed local token counters are missing');
+  });
+
+  test('reads the Breakdown count of sessions without token counters, never the stored one', () => {
+    const rows = modelAnalysisRows(
+      [
+        // Its only flagged session is a Codex fork its root covers: nothing is missing.
+        group('covered', {
+          cache: 80,
+          costSum: 4,
+          fresh: 120,
+          priced: 3,
+          sessions: 3,
+          unmeasuredSessions: 0,
+          usageUnavailable: 1,
+        }),
+        // Unpriced tokens still make a lower bound beside missing counters.
+        group('bounded', {
+          cache: 80,
+          costSum: 2,
+          fresh: 120,
+          priced: 1,
+          sessions: 3,
+          unpriced: 1,
+          unpricedFreshTokens: 10,
+          usageUnavailable: 1,
+        }),
+        group('none measured', { cache: 0, costSum: 0, fresh: 0, priced: 2, sessions: 2, usageUnavailable: 2 }),
+      ],
+      '',
+      'sessions',
+    );
+    const view = rows.map(
+      ({ label, priceState, processedTokensLabel, value, valuePerMillion, valueQualification }) => ({
+        label,
+        priceState,
+        processedTokensLabel,
+        value: value.label,
+        valuePerMillion: valuePerMillion.label,
+        valueQualification,
+      }),
+    );
+    expect(view).toEqual([
+      {
+        label: 'bounded',
+        priceState: 'partially measured',
+        processedTokensLabel: '≥ 200',
+        value: '≥ $2.00',
+        valuePerMillion: '—',
+        valueQualification: '1 of 3 sessions without token counters · API value is a lower bound',
+      },
+      {
+        label: 'covered',
+        priceState: 'measured',
+        processedTokensLabel: '200',
+        value: '$4.00',
+        valuePerMillion: '$20,000.00',
+        valueQualification: null,
+      },
+      {
+        label: 'none measured',
+        priceState: 'unavailable',
+        processedTokensLabel: '—',
+        value: '—',
+        valuePerMillion: '—',
+        valueQualification: '2 of 2 sessions without token counters',
+      },
+    ]);
+    expect(rows[1]?.processedTokensTitle).toBe('Processed tokens: cache read + cache write + input + output.');
   });
 
   test('preserves historical fresh-token sorting, normalized search, and original CSV groups', () => {
@@ -347,7 +416,8 @@ describe('model comparison bars', () => {
   test('scales every model against the largest known value and hatches lower bounds', () => {
     expect(modelComparisonBars(rows, 'value')).toEqual([
       { key: 'big', label: 'big', lowerBound: false, measureLabel: '$8.00', rank: 0, widthPercent: 100 },
-      { key: 'bounded', label: 'bounded', lowerBound: true, measureLabel: '≥ $4.00', rank: 1, widthPercent: 50 },
+      // Missing counters leave the value exact; only unpriced tokens make it a lower bound (ADR 0118).
+      { key: 'bounded', label: 'bounded', lowerBound: false, measureLabel: '$4.00', rank: 1, widthPercent: 50 },
       { key: 'unknown', label: 'unknown', lowerBound: false, measureLabel: '—', rank: 2, widthPercent: null },
     ]);
   });

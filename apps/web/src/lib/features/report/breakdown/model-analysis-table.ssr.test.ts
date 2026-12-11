@@ -156,13 +156,14 @@ describe('responsive Models analysis', () => {
     expect(body).toContain('<article aria-label="partial"');
     expect(body).toContain('API value / 1M tokens is unavailable because this model has zero processed tokens.');
     // The missing-counter note sits under the API value it bounds, once per representation; the
-    // rates-known cell carries no counter talk.
+    // rates-known cell carries no counter talk. The value itself carries no "≥": only unpriced tokens do (ADR 0118).
     const valueQualification = '1 of 3 sessions without token counters · API value is a lower bound';
     const table = body.slice(body.indexOf('data-model-analysis-table'), body.indexOf('data-model-analysis-cards'));
-    const valueStart = table.indexOf('≥ $4.00');
-    const valueCell = table.slice(valueStart, table.indexOf('</td>', valueStart));
-    expect(valueStart).toBeGreaterThan(-1);
-    expect(valueCell).toContain(valueQualification);
+    const qualificationAt = table.indexOf(valueQualification);
+    const valueCell = table.slice(table.lastIndexOf('<td', qualificationAt), table.indexOf('</td>', qualificationAt));
+    expect(qualificationAt).toBeGreaterThan(-1);
+    expect(valueCell).toContain('$4.00');
+    expect(valueCell).not.toContain('≥ $4.00');
     const coverageStart = table.indexOf('3 / 3 · 100%');
     const coverageCell = table.slice(coverageStart, table.indexOf('</td>', coverageStart));
     expect(coverageCell).not.toContain('token counters');
@@ -228,6 +229,15 @@ describe('model comparison bars', () => {
     const groups = [
       group('measured'),
       group('counterless', { cache: 80, costSum: 4, fresh: 70, priced: 3, sessions: 3, usageUnavailable: 1 }),
+      group('bounded', {
+        cache: 10,
+        costSum: 2,
+        fresh: 20,
+        priced: 1,
+        sessions: 2,
+        unpriced: 1,
+        unpricedFreshTokens: 5,
+      }),
       group('unpriced', {
         cache: 40,
         costSum: 0,
@@ -252,8 +262,13 @@ describe('model comparison bars', () => {
       body.indexOf('data-model-analysis-table'),
     );
     expect(comparison).toContain('aria-label="Model comparison by value"');
-    expect(comparison.match(/data-model-bar=/g)).toHaveLength(3);
+    expect(comparison.match(/data-model-bar=/g)).toHaveLength(4);
+    // Only unpriced tokens hatch a value bar; sessions without token counters do not (ADR 0118).
     expect(comparison.match(/data-lower-bound="true"/g)).toHaveLength(1);
+    const bar = (key: string) =>
+      comparison.slice(comparison.indexOf(`data-model-bar="${key}"`)).split('</li>')[0] ?? '';
+    expect(bar('bounded')).toContain('data-lower-bound="true"');
+    expect(bar('counterless')).not.toContain('data-lower-bound="true"');
     expect(comparison).toContain('no measure');
     expect(comparison).toContain('width: 100%');
   });
