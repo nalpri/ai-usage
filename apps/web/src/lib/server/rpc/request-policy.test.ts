@@ -148,7 +148,7 @@ describe('request policy matrix', () => {
   test('isolates the synthetic demo procedures and requires trusted-local validation', () => {
     expect(
       rpcProcedureRequestPolicies.filter(({ demo }) => demo === 'synthetic-only').map(({ target }) => target),
-    ).toEqual(['workThreads.list', 'workThreads.detail', 'workThreads.command']);
+    ).toEqual(['work.journal', 'workThreads.list', 'workThreads.detail', 'workThreads.command']);
     for (const policy of requestPolicyMatrix) {
       expect(policy.trustedLocal).toBe('required');
     }

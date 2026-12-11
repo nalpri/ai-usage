@@ -521,6 +521,8 @@ describe('package boundary guard', () => {
         "import '@ai-usage/local-machine/campaign-label-config';",
         "import '@ai-usage/local-machine/session-detail';",
         "import '@ai-usage/local-machine/skills-config';",
+        "import '@ai-usage/local-machine/work-journal-sources';",
+        "import '@ai-usage/local-machine/local-history';",
         `import '${localMachineRoot}';`,
         "import '@ai-usage/local-machine/testing/harness-home';",
       ].join('\n'),
@@ -531,6 +533,7 @@ describe('package boundary guard', () => {
     await writeFile(path.join(e2eDirectory, 'fixture.ts'), "import '@ai-usage/local-machine/testing/harness-home';\n");
 
     expect((await collectFixtureViolations(root)).map(({ specifier }) => specifier)).toEqual([
+      '@ai-usage/local-machine/local-history',
       '@ai-usage/local-machine',
       '@ai-usage/local-machine/testing/harness-home',
     ]);

@@ -17,6 +17,12 @@ import {
   WORK_FACT_SOURCES,
   WORK_INTERPRETATION_KINDS,
 } from '@ai-usage/report-core/work-attention';
+import {
+  WORK_JOURNAL_BOUNDS,
+  WORK_JOURNAL_LAST_WRITE_SOURCES,
+  WORK_JOURNAL_SKIP_REASONS,
+  WORK_JOURNAL_SOURCE_KEYS,
+} from '@ai-usage/report-core/work-journal';
 import type { ContractRouterClient } from '@orpc/contract';
 import * as Schema from 'effect/Schema';
 import { publicErrorMap } from './errors';
@@ -24,6 +30,7 @@ import { rpcProcedure } from './rpc-procedure';
 import {
   boundedArray,
   boundedText,
+  EmptyInput,
   jsonWire,
   NonNegativeSafeInteger,
   ownedParser,
@@ -375,6 +382,112 @@ export const parseWorkAttentionOutput: (value: unknown) => WorkAttentionOutput =
   'Work attention',
 );
 
+/**
+ * The Work Journal (ADR 0120): the harnesses' own session lists, read live by the web server on
+ * each request and stored nowhere. The output mirrors `WorkJournal` from
+ * `@ai-usage/report-core/work-journal` under the same bounds. A source that could not be read
+ * travels inside the answer, beside the sources that were; only a failure of the whole read is
+ * the procedure's declared error.
+ */
+const journalTextSchema = boundedText(1, WORK_JOURNAL_BOUNDS.maxText);
+const journalTitleSchema = boundedText(1, WORK_JOURNAL_BOUNDS.maxTitle);
+const journalSourceKeySchema = Schema.Literals(WORK_JOURNAL_SOURCE_KEYS);
+const journalSourceLabelSchema = boundedText(1, maxShortText);
+const journalMessageSchema = boundedText(1, WORK_JOURNAL_BOUNDS.maxMessage);
+
+const workJournalEntrySchema = Schema.Struct({
+  harness: Schema.Literal('claude'),
+  id: boundedText(1, WORK_JOURNAL_BOUNDS.maxId),
+  lastWriteAt: instantSchema,
+  lastWriteSource: Schema.Literals(WORK_JOURNAL_LAST_WRITE_SOURCES),
+  project: Schema.NullOr(boundedText(1, WORK_JOURNAL_BOUNDS.maxProject)),
+  pullRequests: Schema.Struct({
+    merged: countSchema,
+    open: boundedArray(
+      Schema.Struct({
+        number: positiveIntegerSchema,
+        url: Schema.NullOr(boundedText(1, WORK_JOURNAL_BOUNDS.maxUrl)),
+      }),
+      WORK_JOURNAL_BOUNDS.maxPullRequests,
+    ),
+    other: countSchema,
+  }),
+  status: Schema.NullOr(
+    taggedUnion('kind', [
+      Schema.Struct({ kind: Schema.Literal('your-move'), text: journalTextSchema }),
+      Schema.Struct({ kind: Schema.Literal('detail'), text: journalTextSchema }),
+    ]),
+  ),
+  subAgents: boundedArray(
+    Schema.Struct({
+      agentType: Schema.NullOr(journalTitleSchema),
+      description: journalTitleSchema,
+      writtenAt: instantSchema,
+    }),
+    WORK_JOURNAL_BOUNDS.maxSubAgents,
+  ),
+  surface: Schema.Literals(['desktop', 'terminal']),
+  title: journalTitleSchema,
+  writtenNow: Schema.Boolean,
+});
+
+const workJournalSourceSchema = taggedUnion('outcome', [
+  Schema.Struct({
+    key: journalSourceKeySchema,
+    label: journalSourceLabelSchema,
+    filesRead: countSchema,
+    outcome: Schema.Literal('read'),
+    sessions: countSchema,
+    skipped: boundedArray(
+      Schema.Struct({ count: positiveIntegerSchema, reason: Schema.Literals(WORK_JOURNAL_SKIP_REASONS) }),
+      WORK_JOURNAL_BOUNDS.maxSkipReasons,
+    ),
+    windowDays: positiveIntegerSchema,
+  }),
+  Schema.Struct({
+    key: journalSourceKeySchema,
+    label: journalSourceLabelSchema,
+    message: journalMessageSchema,
+    outcome: Schema.Literal('failed'),
+  }),
+  Schema.Struct({
+    key: journalSourceKeySchema,
+    label: journalSourceLabelSchema,
+    message: journalMessageSchema,
+    outcome: Schema.Literal('not-read'),
+  }),
+]);
+
+export const workJournalOutputSchema = contractSchema(
+  jsonWire(
+    Schema.Struct({
+      entries: boundedArray(workJournalEntrySchema, WORK_JOURNAL_BOUNDS.maxEntries),
+      generatedAt: instantSchema,
+      nowWindowSeconds: positiveIntegerSchema,
+      omittedEntries: countSchema,
+      sources: boundedArray(workJournalSourceSchema, WORK_JOURNAL_SOURCE_KEYS.length),
+      windowDays: positiveIntegerSchema,
+      workers: boundedArray(workJournalEntrySchema, WORK_JOURNAL_BOUNDS.maxEntries),
+    }).check(
+      Schema.makeFilter(
+        (journal) => journal.entries.length + journal.workers.length <= WORK_JOURNAL_BOUNDS.maxEntries,
+        {
+          message: 'The Journal never lists more entries than its bound.',
+        },
+      ),
+    ),
+  ),
+);
+
+export type WorkJournalOutput = typeof workJournalOutputSchema.Type;
+export type WorkJournalEntryWire = typeof workJournalEntrySchema.Type;
+export type WorkJournalSourceWire = typeof workJournalSourceSchema.Type;
+
+export const parseWorkJournalOutput: (value: unknown) => WorkJournalOutput = ownedParser(
+  workJournalOutputSchema,
+  'Work Journal',
+);
+
 export const workContract = {
   attention: rpcProcedure({
     errors: {
@@ -390,6 +503,18 @@ export const workContract = {
   })
     .input(workAttentionInputSchema)
     .output(workAttentionOutputSchema),
+  // The isolated demo answers an empty Journal whose sources say why they were not read.
+  journal: rpcProcedure({
+    demo: 'synthetic-only',
+    errors: { Unavailable: publicErrorMap.Unavailable },
+    method: 'GET',
+    path: '/work/journal',
+    requestSize: 'none',
+    responseSize: 'bounded-json',
+    transport: 'query',
+  })
+    .input(EmptyInput)
+    .output(workJournalOutputSchema),
 } as const;
 
 export type WorkContractClient = ContractRouterClient<typeof workContract>;

@@ -1,8 +1,10 @@
 import {
   parseWorkAttentionOutput,
+  parseWorkJournalOutput,
   type WorkAttentionErrorTag,
   type WorkAttentionInput,
   type WorkAttentionOutput,
+  type WorkJournalOutput,
   workContract,
 } from '@ai-usage/web-contract/work';
 import { implement } from '@orpc/server';
@@ -26,9 +28,15 @@ export class WorkAttentionReadError extends Error {
 export interface WorkRpcDependencies {
   /** Resolves the runtime mode and reads the dataset; throws `WorkAttentionReadError` for a worded failure. */
   readonly readAttention: (input: WorkAttentionInput, signal: AbortSignal | undefined) => Promise<unknown>;
+  /**
+   * Reads the Journal live from the harness files (ADR 0120); a source that cannot be read is inside
+   * the answer, so a throw here is a failure of the whole read.
+   */
+  readonly readJournal: (signal: AbortSignal | undefined) => Promise<unknown>;
 }
 
 const UNAVAILABLE_MESSAGE = 'Work attention is unavailable.';
+const JOURNAL_UNAVAILABLE_MESSAGE = 'The Work Journal could not be read.';
 
 /**
  * `work.attention` answers the dataset; every failure is one of the procedure's declared errors.
@@ -57,6 +65,18 @@ export const createWorkRpcRouter = (dependencies: WorkRpcDependencies) => {
         return parseWorkAttentionOutput(result);
       } catch (error) {
         throw errors.Unavailable({ cause: error, data: {}, message: UNAVAILABLE_MESSAGE });
+      }
+    }),
+    // A whole-read failure, or an answer the contract refuses, is `Unavailable` with a fixed message.
+    journal: work.journal.handler(async ({ errors, signal }): Promise<WorkJournalOutput> => {
+      try {
+        return parseWorkJournalOutput(await dependencies.readJournal(signal));
+      } catch (error) {
+        signal?.throwIfAborted();
+        if (isRequestAbort(error, signal)) {
+          throw error;
+        }
+        throw errors.Unavailable({ cause: error, data: {}, message: JOURNAL_UNAVAILABLE_MESSAGE });
       }
     }),
   };

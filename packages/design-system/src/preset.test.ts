@@ -148,6 +148,8 @@ const contrastRatio = (foreground: string, background: string): number => {
   return (lighter + CONTRAST_LUMINANCE_OFFSET) / (darker + CONTRAST_LUMINANCE_OFFSET);
 };
 
+const PROJECT_SLOTS = ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7', 'p8'] as const;
+
 const normalTextPairs = [
   ...['muted', 'faint'].flatMap((foreground) =>
     ['canvas', 'surface', 'surfaceMuted'].map((background) => ({ background, foreground })),
@@ -169,6 +171,8 @@ const normalTextPairs = [
   })),
   { background: 'canvas', foreground: 'harness.claude.fg' },
   { background: 'surfaceMuted', foreground: 'harness.claude.fg' },
+  // A project badge's monogram reads on its own fill (ADR 0120).
+  ...PROJECT_SLOTS.map((slot) => ({ background: `project.${slot}.fill`, foreground: `project.${slot}.ink` })),
 ];
 
 describe('semantic color contrast', () => {
@@ -264,6 +268,24 @@ describe('light theme pins', () => {
     const card = aiUsagePreset.theme?.extend?.semanticTokens?.shadows?.card as { value: Record<string, string> };
     expect(card.value._light).toBe('0 1px 2px rgba(39, 35, 47, 0.02)');
     expect(card.value.base).toBe('0 1px 2px rgba(39, 35, 47, 0.02)');
+  });
+});
+
+describe('project palette', () => {
+  for (const scheme of ['_light', '_dark'] as const) {
+    test(`${scheme.slice(1)} gives eight distinct fills, none of them a status colour`, () => {
+      const fills = PROJECT_SLOTS.map((slot) => colorFor(`project.${slot}.fill`, scheme));
+      expect(new Set(fills).size).toBe(PROJECT_SLOTS.length);
+      for (const tone of ['ok', 'warn', 'danger'] as const) {
+        expect(fills).not.toContain(colorFor(`status.${tone}`, scheme));
+      }
+    });
+  }
+
+  test('each slot has its own light and dark fill', () => {
+    for (const slot of PROJECT_SLOTS) {
+      expect(colorFor(`project.${slot}.fill`, '_light'), slot).not.toBe(colorFor(`project.${slot}.fill`, '_dark'));
+    }
   });
 });
 
@@ -365,7 +387,7 @@ test('reserves a stable scrollbar gutter on the document scroll root', () => {
 
 test('preset preserves the exact global CSS, keyframes, tokens, and semantic values', () => {
   const presetHash = new Bun.CryptoHasher('sha256').update(JSON.stringify(aiUsagePreset)).digest('hex');
-  expect(presetHash).toBe('e0d33b0bb541e2561482ff18875969c45ff84c5978da94e9b613fb437b3d49eb');
+  expect(presetHash).toBe('b31ccc77fdbdb622cd44738c23203b8b043b5c46ff38c4b1bc4d54ccae6906d5');
 });
 
 test('punchcard controls meet the minimum interactive target size', () => {

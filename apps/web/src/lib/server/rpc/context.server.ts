@@ -4,6 +4,7 @@ import {
   parseSessionNeighborRequest,
   parseSessionQueryRequest,
 } from '@ai-usage/report-core/session-query';
+import { assembleWorkJournal, unreadWorkJournalSources } from '@ai-usage/report-core/work-journal';
 import { parseWebUsageEngineCommand } from '@ai-usage/usage-engine-control';
 import { ownedParser } from '@ai-usage/web-contract/schema-conventions';
 import {
@@ -314,11 +315,30 @@ const createSyncDependencies = (request: Request): WebRpcRouterDependencies['syn
     }),
 });
 
+const DEMO_JOURNAL_MESSAGE = 'The isolated demo reads no local history.';
+
 const createWorkDependencies = (): WebRpcRouterDependencies['work'] => ({
   readAttention: async (input, signal) =>
     await phaseBound(signal, async () => {
       const server = await import('../../../server/work-attention.server');
       return await server.readWorkAttentionForServer(input, abortOptions(signal));
+    }),
+  // The demo answers an empty Journal without loading the local-history reader (ADR 0003); the e2e
+  // runtime reads its disposable fixture home, never the operator's.
+  readJournal: async (signal) =>
+    await phaseBound(signal, async () => {
+      const mode = await runtimeMode(abortOptions(signal));
+      if (mode === 'demo') {
+        return assembleWorkJournal(unreadWorkJournalSources(DEMO_JOURNAL_MESSAGE), Date.now());
+      }
+      const server = await import('../../../server/work-journal.server');
+      if (mode === 'e2e') {
+        const fixture = await import('../../../server/work-journal-e2e-fixture.server');
+        const now = Date.now();
+        const homeDirectory = await fixture.e2eWorkJournalHome(now);
+        return await server.readWorkJournalForServer({ homeDirectory, now: () => now, ...abortOptions(signal) });
+      }
+      return await server.readWorkJournalForServer(abortOptions(signal));
     }),
 });
 

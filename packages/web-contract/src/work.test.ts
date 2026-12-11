@@ -2,13 +2,17 @@ import { describe, expect, test } from 'bun:test';
 import { standardValidate } from './test-fixtures/standard-schema';
 import {
   parseWorkAttentionOutput,
+  parseWorkJournalOutput,
   type WorkAttentionDatasetWire,
   type WorkAttentionOutput,
   type WorkFactWire,
+  type WorkJournalEntryWire,
+  type WorkJournalOutput,
   type WorkRootWire,
   workAttentionInputSchema,
   workAttentionOutputSchema,
   workContract,
+  workJournalOutputSchema,
 } from './work';
 
 const AT = '2026-10-20T12:00:00.000Z';
@@ -556,3 +560,80 @@ const withExtraKey = (value: unknown, path: ObjectPath): unknown => {
   const record = value as Record<string, unknown>;
   return { ...record, [head]: withExtraKey(record[head], rest) };
 };
+
+describe('Work Journal contract (ADR 0120)', () => {
+  const entry = (overrides: Partial<WorkJournalEntryWire> = {}): WorkJournalEntryWire => ({
+    harness: 'claude',
+    id: 'claude-desktop:local_one',
+    lastWriteAt: AT,
+    lastWriteSource: 'transcript',
+    project: 'ai-usage',
+    pullRequests: { merged: 1, open: [{ number: 12, url: 'https://github.com/o/r/pull/12' }], other: 0 },
+    status: { kind: 'your-move', text: 'Approve the merge' },
+    subAgents: [{ agentType: 'implementer', description: 'Write the reader', writtenAt: AT }],
+    surface: 'desktop',
+    title: 'Port the journal',
+    writtenNow: true,
+    ...overrides,
+  });
+  const journal = (overrides: Partial<WorkJournalOutput> = {}): WorkJournalOutput => ({
+    entries: [entry()],
+    generatedAt: AT,
+    nowWindowSeconds: 180,
+    omittedEntries: 0,
+    sources: [
+      {
+        filesRead: 3,
+        key: 'claude-desktop',
+        label: 'Claude Desktop',
+        outcome: 'read',
+        sessions: 1,
+        skipped: [{ count: 1, reason: 'duplicate-session' }],
+        windowDays: 14,
+      },
+      {
+        key: 'claude-terminal',
+        label: 'Claude terminal',
+        message: 'Listing Claude transcripts failed.',
+        outcome: 'failed',
+      },
+      { key: 'codex', label: 'Codex', message: 'Not read in this version of the Journal.', outcome: 'not-read' },
+    ],
+    windowDays: 14,
+    workers: [],
+    ...overrides,
+  });
+
+  test('declares one GET procedure the demo may answer from synthetic data', () => {
+    expect(workContract.journal['~orpc'].route).toEqual({ method: 'GET', path: '/work/journal' });
+    expect(workContract.journal['~orpc'].meta).toMatchObject({ demo: 'synthetic-only', transport: 'query' });
+    expect(Object.keys(workContract.journal['~orpc'].errorMap)).toEqual(['Unavailable']);
+  });
+
+  test('accepts a journal whose sources answer apart, each with its own outcome', () => {
+    expect(parseWorkJournalOutput(journal())).toEqual(journal());
+  });
+
+  test('refuses an unknown source outcome, a blank title and a negative count', () => {
+    const unknownOutcome = {
+      ...journal(),
+      sources: [{ key: 'codex', label: 'Codex', message: 'x', outcome: 'running' }],
+    };
+    expect(standardValidate(workJournalOutputSchema, unknownOutcome).ok).toBe(false);
+    expect(standardValidate(workJournalOutputSchema, journal({ entries: [entry({ title: '' })] })).ok).toBe(false);
+    expect(standardValidate(workJournalOutputSchema, journal({ omittedEntries: -1 })).ok).toBe(false);
+  });
+
+  test('a read source says how many files it read and its window; an id stays inside the identifier bound', () => {
+    const [read] = journal().sources;
+    const withoutCounts = { ...journal(), sources: [{ ...read, filesRead: undefined, windowDays: undefined }] };
+    expect(standardValidate(workJournalOutputSchema, withoutCounts).ok).toBe(false);
+    const longId = journal({ entries: [entry({ id: `claude-desktop:${'x'.repeat(512)}` })] });
+    expect(standardValidate(workJournalOutputSchema, longId).ok).toBe(false);
+  });
+
+  test('refuses a liveness claim the Journal never makes', () => {
+    const claimed = { ...journal(), entries: [{ ...entry(), running: true }] };
+    expect(standardValidate(workJournalOutputSchema, claimed).ok).toBe(false);
+  });
+});

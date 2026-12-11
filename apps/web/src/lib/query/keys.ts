@@ -22,6 +22,16 @@ export type CollectionSwrQueryKey = readonly [
   QueryFamily,
   ...identity: readonly QueryIdentityPart[],
 ];
+/**
+ * A read the web server answers live from local files, storing nothing: neither a revision, a
+ * collection cadence nor the control plane owns it.
+ */
+export type LiveLocalReadQueryKey = readonly [
+  'web',
+  'live-local-read',
+  QueryFamily,
+  ...identity: readonly QueryIdentityPart[],
+];
 export type ControlPlaneQueryKey = readonly [
   'web',
   'control-plane',
@@ -34,7 +44,8 @@ export type WebQueryKey =
   | ControlPlaneQueryKey
   | CurrentAliasQueryKey
   | FiniteSwrQueryKey
-  | ImmutableRevisionQueryKey;
+  | ImmutableRevisionQueryKey
+  | LiveLocalReadQueryKey;
 
 export const currentAliasKey = (family: QueryFamily): CurrentAliasQueryKey => ['web', 'current-alias', family];
 
@@ -61,3 +72,8 @@ export const controlPlaneKey = (
   family: QueryFamily,
   ...identity: readonly QueryIdentityPart[]
 ): ControlPlaneQueryKey => ['web', 'control-plane', family, ...identity];
+
+export const liveLocalReadKey = (
+  family: QueryFamily,
+  ...identity: readonly QueryIdentityPart[]
+): LiveLocalReadQueryKey => ['web', 'live-local-read', family, ...identity];

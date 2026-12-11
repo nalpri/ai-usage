@@ -28,6 +28,7 @@
     "./skills-config": "./src/skills-config.ts",
     "./source-policy-config": "./src/source-policy-config.ts",
     "./text": "./src/text.ts",
+    "./work-journal-sources": "./src/work-journal-sources.ts",
     "./test-fixtures/skill-observation-transcripts": "./src/test-fixtures/skill-observation-transcripts.ts",
     "./testing/codex-review-app-server": "./src/testing/fake-codex-review-app-server.ts",
     "./testing/claude-desktop-sessions": "./src/testing/claude-desktop-sessions-fixture.ts",

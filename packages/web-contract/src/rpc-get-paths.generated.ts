@@ -21,5 +21,6 @@ export const rpcGetPaths: readonly string[] = [
   'skills/projectMarkdown',
   'skills/snapshot',
   'sync/fleet',
+  'work/journal',
   'workRouting/context',
 ];

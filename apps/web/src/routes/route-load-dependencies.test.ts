@@ -232,6 +232,11 @@ const intentRoutes: readonly IntentRoute[] = [
     name: 'work/sessions/+page.ts',
   },
   {
+    data: (queryState) => ({ failure: null, queryState }),
+    load: async () => (await import('./work/journal/+page')).load,
+    name: 'work/journal/+page.ts',
+  },
+  {
     data: (queryState) => ({ queryState }),
     load: async () => (await import('./skills/+layout')).load,
     name: 'skills/+layout.ts',

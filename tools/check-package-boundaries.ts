@@ -156,6 +156,8 @@ const localMachineSessionDetail = `${localMachinePackage}/session-detail`;
 const localMachineSkillsConfig = `${localMachinePackage}/skills-config`;
 const localMachineSourcePolicyConfig = `${localMachinePackage}/source-policy-config`;
 const localMachineRoutingConfig = `${localMachinePackage}/routing-config`;
+// The Work Journal's live, bounded read of harness session files (ADR 0120).
+const localMachineWorkJournalSources = `${localMachinePackage}/work-journal-sources`;
 // The bounded process runner carries no local data path: it is how the web resolves `gh` on demand.
 const localMachineBoundedProcess = `${localMachinePackage}/bounded-process`;
 const localMachineTestingHarnessHome = `${localMachinePackage}/testing/harness-home`;
@@ -290,10 +292,11 @@ const targetImportReason = (
         specifier === localMachineSessionDetail ||
         specifier === localMachineSkillsConfig ||
         specifier === localMachineSourcePolicyConfig ||
-        specifier === localMachineRoutingConfig);
+        specifier === localMachineRoutingConfig ||
+        specifier === localMachineWorkJournalSources);
     const isAllowedTestFixture = specifier === localMachineTestingHarnessHome && isTestOnlySource(relativeFile);
     if (!(isAllowedWebOperation || isAllowedTestFixture)) {
-      return 'Web may import only local-machine bounded-process/campaign-label-config/session-detail/skills-config/source-policy-config/routing-config; CLI has no local-machine data path.';
+      return 'Web may import only local-machine bounded-process/campaign-label-config/session-detail/skills-config/source-policy-config/routing-config/work-journal-sources; CLI has no local-machine data path.';
     }
   }
   if (
