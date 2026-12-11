@@ -4,7 +4,6 @@ import {
   decodeOwned,
   EmptyObject,
   foreignFormat,
-  handParser,
 } from '@ai-usage/report-core/schema-boundary';
 import * as Exit from 'effect/Exit';
 import * as Result from 'effect/Result';
@@ -99,13 +98,6 @@ export const JsonWireValue = Schema.declare(isJsonWireValue, { message: JSON_WIR
  * one `contractSchema` call writes its Standard Schema interface onto this constant only.
  */
 export const EmptyInput = contractSchema(EmptyObject.annotate({}));
-
-/**
- * A contract schema over a hand parser not converted yet (plan 148 decision 9): the parser's output on
- * success, one issue carrying `message` on a throw. Each call wraps a new schema exactly once.
- */
-export const handParserContract = <Output>(parser: (input: unknown) => Output, message: string) =>
-  contractSchema(handParser(parser, message));
 
 /**
  * The throwing parser of a contract schema (the exported `parse*` helpers): decodes with the owned format
