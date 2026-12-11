@@ -1,4 +1,7 @@
 // biome-ignore-all lint/style/noExcessiveLinesPerFile: legacy, plan 127
+import * as Result from 'effect/Result';
+import * as Schema from 'effect/Schema';
+import * as SchemaTransformation from 'effect/SchemaTransformation';
 import { isRecord } from './datasets';
 import {
   clampPercent,
@@ -14,6 +17,7 @@ import {
   windowGroupForLimitSeconds,
 } from './provider-status';
 import { quotaWindowDurationFromMinutes } from './quota-window-duration';
+import { decodeOwned, storedGuard } from './schema-boundary';
 
 export const PROVIDER_QUOTA_DEFAULT_MAXIMUM_POINTS = 1000;
 export const PROVIDER_QUOTA_MAXIMUM_POINTS = 5000;
@@ -664,100 +668,82 @@ export const normalizeOpenCodeUsageLimitsObservation = (
   };
 };
 
-const SOURCE_CONFIDENCES = new Set(['authoritative', 'historical', 'derived']);
-const SOURCE_MODES = new Set(['poll', 'push', 'backfill']);
-const STATUS_STATES = new Set(['ok', 'partial', 'auth-required', 'unsupported', 'stale', 'error']);
-const OBSERVATION_KEYS = new Set([
-  'accountScope',
-  'machineId',
-  'machineLabel',
-  'observedAt',
-  'plan',
-  'providerGeneratedAt',
-  'providerKey',
-  'providerLabel',
-  'source',
-  'state',
-  'windows',
-]);
-const SOURCE_KEYS = new Set(['confidence', 'key', 'mode']);
-const HISTORY_REQUEST_KEYS = new Set(['from', 'machineId', 'maximumPoints', 'providerKey', 'to']);
-const HISTORY_RESULT_KEYS = new Set(['coverage', 'generatedAt', 'latest', 'points', 'skipped', 'truncated']);
-const HISTORY_POINT_KEYS = new Set([
-  'accountScope',
-  'blocked',
-  'firstObservedAt',
-  'group',
-  'lastObservedAt',
-  'limitSeconds',
-  'machineId',
-  'machineLabel',
-  'providerKey',
-  'providerLabel',
-  'resetAt',
-  'source',
-  'usedPercent',
-  'windowId',
-  'windowLabel',
-]);
-const COVERAGE_KEYS = new Set([
-  'accountScope',
-  'firstObservedAt',
-  'largestGapMs',
-  'lastObservedAt',
-  'machineId',
-  'pointCount',
-  'providerKey',
-  'sourceConfidence',
-  'sourceKey',
-  'windowId',
-]);
-const hasOnlyKeys = (value: Record<string, unknown>, keys: ReadonlySet<string>): boolean =>
-  Object.keys(value).every((key) => keys.has(key));
+// The stored-fact schema of a quota observation (plan 148 packet E2, decision 6): a yes/no guard (`storedGuard`:
+// unknown keys refused) that accepts exactly what the hand guard it replaced accepted, pinned by
+// `quota-executor-context-characterization.test.ts`; the parser then builds its result from the original values,
+// as before. The guard read its object with `Object.keys`, so a symbol key is let through by a symbol rest record;
+// its vocabularies were read through `String(value)`, which the vocabulary filters keep.
 
-const parseSource = (value: unknown): ProviderQuotaObservationSource | null => {
-  if (
-    !(
-      isRecord(value) &&
-      hasOnlyKeys(value, SOURCE_KEYS) &&
-      SOURCE_CONFIDENCES.has(String(value.confidence)) &&
-      SOURCE_MODES.has(String(value.mode)) &&
-      nonEmptyString(value.key)
-    )
-  ) {
-    return null;
-  }
-  return value as unknown as ProviderQuotaObservationSource;
+const SOURCE_CONFIDENCES: ReadonlySet<string> = new Set(['authoritative', 'historical', 'derived']);
+const SOURCE_MODES: ReadonlySet<string> = new Set(['poll', 'push', 'backfill']);
+const STATUS_STATES: ReadonlySet<string> = new Set(['ok', 'partial', 'auth-required', 'unsupported', 'stale', 'error']);
+
+/** An object read through `Object.keys`: an own symbol key is not one of its keys. */
+const KeyedStruct = <const Fields extends Schema.Struct.Fields>(fields: Fields) =>
+  Schema.StructWithRest(Schema.Struct(fields), [Schema.Record(Schema.Symbol, Schema.Unknown)]);
+
+/** A string that is not blank once trimmed, kept as written. */
+const NonBlankText = Schema.String.check(
+  Schema.makeFilter((value: string) => value.trim().length > 0, { expected: 'a non-blank string' }),
+);
+
+/** An instant in the canonical spelling `normalizeIsoTimestamp` writes. */
+const CanonicalTimestamp = Schema.String.check(
+  Schema.makeFilter((value: string) => isTimestamp(value), { expected: 'a canonical instant' }),
+);
+
+/** A member of `values` as `String(value)` reads it: the store writes these columns as text. */
+const Vocabulary = (values: ReadonlySet<string>, expected: string) =>
+  Schema.Unknown.check(Schema.makeFilter((value: unknown) => values.has(String(value)), { expected }));
+
+const ObservationSourceSchema = KeyedStruct({
+  confidence: Vocabulary(SOURCE_CONFIDENCES, 'a source confidence'),
+  key: NonBlankText,
+  mode: Vocabulary(SOURCE_MODES, 'a source mode'),
+});
+
+/**
+ * A window list as the hand guard read it: each present window valid (a hole is skipped and kept), and no two
+ * ids that are one store key. The store keys a window by its observation and its id, writing a lone UTF-16
+ * surrogate as U+FFFD: two ids are the same here when they are one key there, so what this accepts, that key
+ * accepts. An ill-formed id alone is not refused; a hole counts as one id (`undefined`), as it always did.
+ */
+const isStoredWindowList = (windows: readonly unknown[]): boolean => {
+  const parsed = windows.map(parseProviderLimitWindow);
+  return (
+    !parsed.some((window) => window === null) &&
+    new Set(parsed.map((window) => window?.id.toWellFormed())).size === parsed.length
+  );
 };
 
+/** The windows of an observation: anything but a list reads as no window, as it always did. */
+const StoredWindowsSchema = Schema.declare(
+  (value: unknown): value is unknown => !Array.isArray(value) || isStoredWindowList(value),
+  { expected: 'valid windows with distinct ids' },
+);
+
+const ProviderQuotaObservationSchema = KeyedStruct({
+  accountScope: Schema.NullOr(Schema.String),
+  machineId: NonBlankText,
+  machineLabel: Schema.NullOr(Schema.String),
+  observedAt: CanonicalTimestamp,
+  plan: Schema.NullOr(Schema.String),
+  providerGeneratedAt: Schema.NullOr(CanonicalTimestamp),
+  providerKey: NonBlankText,
+  providerLabel: NonBlankText,
+  source: ObservationSourceSchema,
+  state: Vocabulary(STATUS_STATES, 'a provider status state'),
+  windows: Schema.optional(StoredWindowsSchema),
+});
+
+const isStoredProviderQuotaObservation = storedGuard(ProviderQuotaObservationSchema);
+
 export const parseProviderQuotaObservation = (value: unknown): ProviderQuotaObservation | null => {
-  if (!(isRecord(value) && hasOnlyKeys(value, OBSERVATION_KEYS))) {
+  if (!(isStoredProviderQuotaObservation(value) && isRecord(value))) {
     return null;
   }
-  const source = parseSource(value.source);
-  const windows = Array.isArray(value.windows) ? value.windows.map(parseProviderLimitWindow) : [];
-  if (
-    !(
-      source &&
-      nonEmptyString(value.machineId) &&
-      isTimestamp(value.observedAt) &&
-      nonEmptyString(value.providerKey) &&
-      nonEmptyString(value.providerLabel) &&
-      STATUS_STATES.has(String(value.state))
-    ) ||
-    windows.some((window) => window === null) ||
-    // The store keys a window by its observation and its id, writing a lone UTF-16 surrogate as U+FFFD:
-    // two ids are the same here when they are one key there, so what this accepts, that key accepts. An
-    // ill-formed id alone is not refused.
-    new Set(windows.map((window) => window?.id.toWellFormed())).size !== windows.length ||
-    (value.accountScope !== null && typeof value.accountScope !== 'string') ||
-    (value.machineLabel !== null && typeof value.machineLabel !== 'string') ||
-    (value.plan !== null && typeof value.plan !== 'string') ||
-    (value.providerGeneratedAt !== null && !isTimestamp(value.providerGeneratedAt))
-  ) {
-    return null;
-  }
-  return { ...value, source, windows: windows as ProviderLimitWindow[] } as ProviderQuotaObservation;
+  const windows = Array.isArray(value.windows) ? value.windows.map((window: unknown) => window) : [];
+  return { ...value, source: value.source, windows } as ProviderQuotaObservation;
 };
 
 // The usage store keeps the sha256 of `providerQuotaObservationFingerprintInput` as the dedup key of
@@ -883,7 +869,71 @@ export class ProviderQuotaValidationError extends Error {
   }
 }
 
-export const parseProviderQuotaHistoryRequest = (value: unknown): ProviderQuotaHistoryRequest => {
+// The quota history wire schemas (plan 148 packet E2). They give the answers the hand parsers gave, pinned by
+// `quota-executor-context-characterization.test.ts` and, at the contract seam, by the web contract's provider
+// quota characterization; each parser still builds its result from the original values.
+
+const HISTORY_REQUEST_KEYS: ReadonlySet<string> = new Set(['from', 'machineId', 'maximumPoints', 'providerKey', 'to']);
+
+const hasOnlyKeys = (value: Record<string, unknown>, keys: ReadonlySet<string>): boolean =>
+  Object.keys(value).every((key) => keys.has(key));
+
+const ProviderQuotaHistoryRequestInputSchema = KeyedStruct({
+  from: CanonicalTimestamp,
+  machineId: Schema.optional(NonBlankText),
+  // `null` reads as absent: the default applies.
+  maximumPoints: Schema.optional(
+    Schema.NullOr(
+      Schema.Number.check(Schema.isInt(), Schema.isBetween({ maximum: PROVIDER_QUOTA_MAXIMUM_POINTS, minimum: 2 })),
+    ),
+  ),
+  providerKey: Schema.optional(NonBlankText),
+  to: CanonicalTimestamp,
+}).check(
+  Schema.makeFilter((request) => Date.parse(request.from) <= Date.parse(request.to), {
+    expected: 'a range whose from is not after its to',
+  }),
+);
+
+type ProviderQuotaHistoryRequestInput = typeof ProviderQuotaHistoryRequestInputSchema.Type;
+
+/** The request a valid input stands for: the default point budget applied, the filters trimmed. */
+const buildProviderQuotaHistoryRequest = (request: ProviderQuotaHistoryRequestInput): ProviderQuotaHistoryRequest => {
+  const machineId = request.machineId === undefined ? undefined : request.machineId.trim();
+  const providerKey = request.providerKey === undefined ? undefined : request.providerKey.trim();
+  return {
+    from: request.from,
+    to: request.to,
+    maximumPoints: Number(request.maximumPoints ?? PROVIDER_QUOTA_DEFAULT_MAXIMUM_POINTS),
+    ...(machineId ? { machineId } : {}),
+    ...(providerKey ? { providerKey } : {}),
+  };
+};
+
+const decodeProviderQuotaHistoryRequest = decodeOwned(ProviderQuotaHistoryRequestInputSchema);
+
+/** A quota history request as `parseProviderQuotaHistoryRequest` returns it. Exported for the web contract. */
+export const ProviderQuotaHistoryRequestSchema = ProviderQuotaHistoryRequestInputSchema.pipe(
+  Schema.decodeTo(
+    Schema.declare(
+      (value: unknown): value is ProviderQuotaHistoryRequest =>
+        Result.isSuccess(decodeProviderQuotaHistoryRequest(value)),
+      { expected: 'a normalized quota history request' },
+    ),
+    SchemaTransformation.transform<ProviderQuotaHistoryRequest, ProviderQuotaHistoryRequestInput>({
+      decode: buildProviderQuotaHistoryRequest,
+      // Never run by a decode; a plain copy, since an interface carries no symbol index.
+      encode: (request) => ({ ...request }),
+    }),
+  ),
+);
+
+/**
+ * Throws the message of a refused request: the first fault in the order the request has always been read
+ * (object, keys and range, order, point budget, filters). It only picks the message; the schema has already
+ * refused the value.
+ */
+const refuseProviderQuotaHistoryRequest = (value: unknown): never => {
   if (
     !(isRecord(value) && hasOnlyKeys(value, HISTORY_REQUEST_KEYS) && isTimestamp(value.from) && isTimestamp(value.to))
   ) {
@@ -902,108 +952,116 @@ export const parseProviderQuotaHistoryRequest = (value: unknown): ProviderQuotaH
       `Quota history maximumPoints must be between 2 and ${PROVIDER_QUOTA_MAXIMUM_POINTS}`,
     );
   }
-  const machineId = value.machineId === undefined ? undefined : nonEmptyString(value.machineId);
-  const providerKey = value.providerKey === undefined ? undefined : nonEmptyString(value.providerKey);
-  if ((value.machineId !== undefined && !machineId) || (value.providerKey !== undefined && !providerKey)) {
-    throw new ProviderQuotaValidationError('Quota history filters must be non-empty strings');
-  }
-  return {
-    from: value.from,
-    to: value.to,
-    maximumPoints: Number(maximumPoints),
-    ...(machineId ? { machineId } : {}),
-    ...(providerKey ? { providerKey } : {}),
-  };
+  throw new ProviderQuotaValidationError('Quota history filters must be non-empty strings');
 };
 
-const parseHistoryPoint = (value: unknown): ProviderQuotaHistoryPoint | null => {
-  if (!(isRecord(value) && hasOnlyKeys(value, HISTORY_POINT_KEYS))) {
-    return null;
+export const parseProviderQuotaHistoryRequest = (value: unknown): ProviderQuotaHistoryRequest => {
+  const decoded = decodeProviderQuotaHistoryRequest(value);
+  if (Result.isFailure(decoded)) {
+    return refuseProviderQuotaHistoryRequest(value);
   }
-  const source = parseSource(value.source);
-  const percentage = value.usedPercent;
-  if (
-    !(
-      source &&
-      nonEmptyString(value.machineId) &&
-      nonEmptyString(value.providerKey) &&
-      nonEmptyString(value.providerLabel) &&
-      nonEmptyString(value.windowId) &&
-      nonEmptyString(value.windowLabel) &&
-      isTimestamp(value.firstObservedAt) &&
-      isTimestamp(value.lastObservedAt)
-    ) ||
-    (percentage !== null && !(typeof percentage === 'number' && percentage >= 0 && percentage <= 100)) ||
-    (value.accountScope !== null && typeof value.accountScope !== 'string') ||
-    (value.group !== null && !nonEmptyString(value.group)) ||
-    (value.limitSeconds !== null && !(typeof value.limitSeconds === 'number' && value.limitSeconds > 0)) ||
-    (value.machineLabel !== null && typeof value.machineLabel !== 'string') ||
-    (value.resetAt !== null && !isTimestamp(value.resetAt)) ||
-    typeof value.blocked !== 'boolean'
-  ) {
-    return null;
-  }
-  return { ...value, source } as ProviderQuotaHistoryPoint;
+  return buildProviderQuotaHistoryRequest(value as ProviderQuotaHistoryRequestInput);
 };
 
-const parseCoverage = (value: unknown): ProviderQuotaCoverage | null => {
-  if (!(isRecord(value) && hasOnlyKeys(value, COVERAGE_KEYS))) {
-    return null;
-  }
-  if (
-    !(
-      nonEmptyString(value.machineId) &&
-      nonEmptyString(value.providerKey) &&
-      nonEmptyString(value.sourceKey) &&
-      nonEmptyString(value.windowId) &&
-      isTimestamp(value.firstObservedAt) &&
-      isTimestamp(value.lastObservedAt) &&
-      Number.isSafeInteger(value.pointCount) &&
-      Number(value.pointCount) >= 0 &&
-      typeof value.largestGapMs === 'number' &&
-      Number.isFinite(value.largestGapMs) &&
-      value.largestGapMs >= 0 &&
-      SOURCE_CONFIDENCES.has(String(value.sourceConfidence))
-    ) ||
-    (value.accountScope !== null && typeof value.accountScope !== 'string')
-  ) {
-    return null;
-  }
-  return value as unknown as ProviderQuotaCoverage;
+/** A list whose present entries `decode` accepts; a hole is skipped and kept, where `Schema.Array` refuses it. */
+const HoleTolerantList = <S extends Schema.ConstraintDecoder<unknown>>(entry: S, expected: string) => {
+  const decode = decodeOwned(entry);
+  return Schema.declare(
+    (value: unknown): value is readonly (S['Type'] | undefined)[] =>
+      Array.isArray(value) && value.every((item) => Result.isSuccess(decode(item))),
+    { expected },
+  );
 };
+
+const HistoryPointSchema = KeyedStruct({
+  accountScope: Schema.NullOr(Schema.String),
+  blocked: Schema.Boolean,
+  firstObservedAt: CanonicalTimestamp,
+  group: Schema.NullOr(NonBlankText),
+  lastObservedAt: CanonicalTimestamp,
+  limitSeconds: Schema.NullOr(Schema.Number.check(Schema.isGreaterThan(0))),
+  machineId: NonBlankText,
+  machineLabel: Schema.NullOr(Schema.String),
+  providerKey: NonBlankText,
+  providerLabel: NonBlankText,
+  resetAt: Schema.NullOr(CanonicalTimestamp),
+  source: ObservationSourceSchema,
+  usedPercent: Schema.NullOr(Schema.Number.check(Schema.isBetween({ maximum: 100, minimum: 0 }))),
+  windowId: NonBlankText,
+  windowLabel: NonBlankText,
+});
+
+const HistoryCoverageSchema = KeyedStruct({
+  accountScope: Schema.NullOr(Schema.String),
+  firstObservedAt: CanonicalTimestamp,
+  largestGapMs: Schema.Number.check(Schema.isFinite(), Schema.isGreaterThanOrEqualTo(0)),
+  lastObservedAt: CanonicalTimestamp,
+  machineId: NonBlankText,
+  pointCount: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+  providerKey: NonBlankText,
+  sourceConfidence: Vocabulary(SOURCE_CONFIDENCES, 'a source confidence'),
+  sourceKey: NonBlankText,
+  windowId: NonBlankText,
+});
+
+const ProviderQuotaHistoryResultInputSchema = KeyedStruct({
+  coverage: HoleTolerantList(HistoryCoverageSchema, 'quota coverage rows'),
+  generatedAt: CanonicalTimestamp,
+  // The providers are read with `generatedAt` as one provider status dataset (the filter below).
+  latest: Schema.declare((value: unknown): value is readonly unknown[] => Array.isArray(value), {
+    expected: 'a list of provider statuses',
+  }),
+  points: HoleTolerantList(HistoryPointSchema, 'quota history points'),
+  skipped: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+  truncated: Schema.Boolean,
+}).check(
+  Schema.makeFilter(
+    (result) =>
+      parseProviderStatusDataset({ generatedAt: result.generatedAt, providers: result.latest, schemaVersion: 1 }) !==
+      null,
+    { expected: 'latest provider statuses' },
+  ),
+);
+
+type ProviderQuotaHistoryResultInput = typeof ProviderQuotaHistoryResultInputSchema.Type;
+
+/** The result a valid input stands for: copies of its lists (holes kept), the statuses as given. */
+const buildProviderQuotaHistoryResult = (result: ProviderQuotaHistoryResultInput): ProviderQuotaHistoryResult => ({
+  coverage: result.coverage.map((row) => row) as ProviderQuotaCoverage[],
+  generatedAt: result.generatedAt,
+  latest: result.latest as ProviderStatus[],
+  points: result.points.map((point) => ({ ...point, source: point?.source })) as ProviderQuotaHistoryPoint[],
+  skipped: Number(result.skipped),
+  truncated: result.truncated,
+});
+
+const decodeProviderQuotaHistoryResult = decodeOwned(ProviderQuotaHistoryResultInputSchema);
+
+/** A quota history result as `parseProviderQuotaHistoryResult` returns it. Exported for the web contract. */
+export const ProviderQuotaHistoryResultSchema = ProviderQuotaHistoryResultInputSchema.pipe(
+  Schema.decodeTo(
+    Schema.declare(
+      (value: unknown): value is ProviderQuotaHistoryResult =>
+        Result.isSuccess(decodeProviderQuotaHistoryResult(value)),
+      { expected: 'a quota history result' },
+    ),
+    SchemaTransformation.transform<ProviderQuotaHistoryResult, ProviderQuotaHistoryResultInput>({
+      decode: buildProviderQuotaHistoryResult,
+      // Never run by a decode; plain copies, since an interface carries no symbol index.
+      encode: ({ coverage, points, ...result }) => ({
+        ...result,
+        coverage: coverage.map((row) => ({ ...row })),
+        points: points.map((point) => ({ ...point, source: { ...point.source } })),
+      }),
+    }),
+  ),
+);
 
 export const parseProviderQuotaHistoryResult = (value: unknown): ProviderQuotaHistoryResult => {
-  if (
-    !(isRecord(value) && hasOnlyKeys(value, HISTORY_RESULT_KEYS) && isTimestamp(value.generatedAt)) ||
-    typeof value.truncated !== 'boolean'
-  ) {
+  if (Result.isFailure(decodeProviderQuotaHistoryResult(value))) {
     throw new ProviderQuotaValidationError('Invalid quota history result');
   }
-  const points = Array.isArray(value.points) ? value.points.map(parseHistoryPoint) : [];
-  const coverage = Array.isArray(value.coverage) ? value.coverage.map(parseCoverage) : [];
-  const latest = parseProviderStatusDataset({
-    generatedAt: value.generatedAt,
-    providers: value.latest,
-    schemaVersion: 1,
-  });
-  if (
-    !(Array.isArray(value.points) && Array.isArray(value.coverage) && Array.isArray(value.latest)) ||
-    points.some((point) => point === null) ||
-    coverage.some((row) => row === null) ||
-    !latest ||
-    !Number.isSafeInteger(value.skipped) ||
-    Number(value.skipped) < 0
-  ) {
-    throw new ProviderQuotaValidationError('Invalid quota history result');
-  }
-  return {
-    coverage: coverage as ProviderQuotaCoverage[],
-    generatedAt: value.generatedAt,
-    latest: latest.providers,
-    points: points as ProviderQuotaHistoryPoint[],
-    skipped: Number(value.skipped),
-    truncated: value.truncated,
-  };
+  return buildProviderQuotaHistoryResult(value as ProviderQuotaHistoryResultInput);
 };
 
 const pointTime = (point: ProviderQuotaHistoryPoint): number => Date.parse(point.firstObservedAt);
