@@ -3,12 +3,10 @@ import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
 import {
   boundaryFailureMessage,
-  boundaryIssues,
   contractSchema,
   decodeForeign,
   decodeOwned,
   EmptyObject,
-  handParser,
   normalizedBy,
   storedGuard,
   utf8MaxBytes,
@@ -153,31 +151,5 @@ describe('normalizedBy', () => {
     expect(Result.isFailure(Schema.encodeUnknownResult(Normalized)({ at: 'now', note: null }))).toBe(true);
     expect(Schema.is(Normalized)({ unrelated: true })).toBe(true);
     expect(Schema.is(Normalized)('now')).toBe(false);
-  });
-});
-
-describe('handParser', () => {
-  const parseEven = (input: unknown): number => {
-    if (!(typeof input === 'number' && input % 2 === 0)) {
-      throw new Error(`odd: ${String(input)}`);
-    }
-    return input * 10;
-  };
-  const Even = handParser(parseEven, 'Expected an even number');
-
-  test("returns the parser's output", () => {
-    const decoded = decodeOwned(Even)(4);
-    expect(Result.isSuccess(decoded) ? decoded.success : null).toBe(40);
-  });
-
-  test('maps a throw to one issue with the bridge message, never the thrown text', () => {
-    expect(failureOf(decodeOwned(Even)(3))).toEqual([{ message: 'Expected an even number', path: '' }]);
-  });
-
-  test('boundaryIssues formats a nested bridge failure with its path', () => {
-    const decoded = Schema.decodeUnknownResult(Schema.Struct({ value: Even }))({ value: 3 });
-    expect(Result.isFailure(decoded) ? boundaryIssues(decoded.failure.issue) : []).toEqual([
-      { message: 'Expected an even number', path: 'value' },
-    ]);
   });
 });

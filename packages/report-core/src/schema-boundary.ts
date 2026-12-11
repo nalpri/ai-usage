@@ -123,16 +123,3 @@ export const utf8MaxBytes = (maximum: number): SchemaAST.Filter<string> =>
  * non-nullish value (extra keys, arrays, strings) even with unknown keys rejected.
  */
 export const EmptyObject = Schema.Record(Schema.String, Schema.Never);
-
-/**
- * Temporary bridge to a hand parser not converted yet (plan 148 decision 9): succeeds with the
- * parser's output, maps any throw to one issue carrying `message` (never the input or the thrown text).
- */
-export const handParser = <T>(parse: (input: unknown) => T, message: string) =>
-  Schema.declareConstructor<T>()([], () => (input: unknown) => {
-    try {
-      return Exit.succeed(parse(input));
-    } catch {
-      return Exit.fail(new SchemaIssue.InvalidValue({ message }));
-    }
-  });
