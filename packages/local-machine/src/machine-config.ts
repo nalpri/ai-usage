@@ -740,8 +740,6 @@ export const readMergedAiUsageConfigFrom = (
     });
   });
 
-export const readMergedAiUsageConfig = readMergedAiUsageConfigFrom();
-
 export type AiUsageConfigUpdater = (config: AiUsageConfig) => AiUsageConfig | Promise<AiUsageConfig>;
 
 export const updateAiUsageConfig = (

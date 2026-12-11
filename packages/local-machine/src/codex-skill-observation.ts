@@ -654,15 +654,6 @@ export interface CodexArgvCommand {
 
 export type CodexCommand = CodexArgvCommand | CodexShellCommand;
 
-/** The text of the first command a payload runs. Diagnostics only. */
-export const decodeCodexCommand = (blob: unknown): string | null => {
-  const first = decodeCodexCommands(blob)[0];
-  if (first === undefined) {
-    return null;
-  }
-  return first.kind === 'shell' ? first.source : first.words.join(' ');
-};
-
 /** The marker a snippet uses to invoke the shell, so a key can be tied to its call. */
 const CODEX_EXEC_CALL_MARKER = 'exec_command(';
 

@@ -3,7 +3,6 @@ import {
   addNonNegativeFiniteNumbers,
   addNonNegativeSafeIntegers,
   parseFiniteTimestamp,
-  parseNonEmptyString,
   parseNonNegativeFiniteNumber,
   parseNonNegativeSafeInteger,
 } from './metric-validation';
@@ -19,12 +18,10 @@ test('validates non-negative safe integer metrics without coercion', () => {
   expect(addNonNegativeSafeIntegers(Number.MAX_SAFE_INTEGER, 1).ok).toBe(false);
 });
 
-test('validates finite costs, strings, and timestamps', () => {
+test('validates finite costs and timestamps', () => {
   expect(parseNonNegativeFiniteNumber(1.25)).toEqual({ ok: true, value: 1.25 });
   expect(parseNonNegativeFiniteNumber(-1).ok).toBe(false);
   expect(addNonNegativeFiniteNumbers(Number.MAX_VALUE, Number.MAX_VALUE).ok).toBe(false);
-  expect(parseNonEmptyString('id').ok).toBe(true);
-  expect(parseNonEmptyString(' ').ok).toBe(false);
   expect(parseFiniteTimestamp('2026-01-01T00:00:00Z').ok).toBe(true);
   expect(parseFiniteTimestamp('invalid').ok).toBe(false);
 });

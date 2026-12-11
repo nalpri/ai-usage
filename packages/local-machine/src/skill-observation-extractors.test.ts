@@ -7,7 +7,6 @@ import {
   CODEX_AVAILABLE_SKILLS_HEADING,
   codexSkillCatalogueObservations,
   codexSkillExecObservations,
-  decodeCodexCommand,
   decodeCodexCommands,
   extractCodexSkillCatalogue,
   extractCodexSkillExecObservation,
@@ -719,23 +718,23 @@ describe('Codex per-session ceiling', () => {
   });
 });
 
-describe('decodeCodexCommand', () => {
+describe('decodeCodexCommands', () => {
   test('recovers the command from the JSON arguments envelope', () => {
-    expect(decodeCodexCommand(codexExecCommandPayload.arguments)).toBe(
-      `sed -n '1,220p' ${SKILL_FIXTURE_HOME}/.agents/skills/diagnosing-bugs/SKILL.md`,
-    );
+    expect(decodeCodexCommands(codexExecCommandPayload.arguments)).toEqual([
+      { kind: 'shell', source: `sed -n '1,220p' ${SKILL_FIXTURE_HOME}/.agents/skills/diagnosing-bugs/SKILL.md` },
+    ]);
   });
 
   test('recovers the command from the JavaScript snippet envelope with an unquoted key', () => {
-    expect(decodeCodexCommand(codexCustomToolCallPayload.input)).toBe(
-      `sed -n '1,240p' ${SKILL_FIXTURE_HOME}/.agents/skills/code-review/SKILL.md`,
-    );
+    expect(decodeCodexCommands(codexCustomToolCallPayload.input)).toEqual([
+      { kind: 'shell', source: `sed -n '1,240p' ${SKILL_FIXTURE_HOME}/.agents/skills/code-review/SKILL.md` },
+    ]);
   });
 
   test('recovers the command from the shell array envelope', () => {
-    expect(decodeCodexCommand(codexShellArrayPayload.input)).toBe(
-      `cat ${SKILL_FIXTURE_HOME}/.agents/skills/code-review/SKILL.md`,
-    );
+    expect(decodeCodexCommands(codexShellArrayPayload.input)).toEqual([
+      { kind: 'argv', words: ['cat', `${SKILL_FIXTURE_HOME}/.agents/skills/code-review/SKILL.md`] },
+    ]);
   });
 
   test('yields nothing for an exec call whose argument carries no command', () => {
@@ -750,7 +749,7 @@ describe('decodeCodexCommand', () => {
     // either a JSON object or a snippet with a marker, and nothing came from a
     // fallback — so refusing to guess closes prose, patch bodies and quoted
     // commands as a class rather than case by case.
-    expect(decodeCodexCommand('*** Begin Patch')).toBeNull();
+    expect(decodeCodexCommands('*** Begin Patch')).toEqual([]);
     expect(extractCodexSkillExecObservation('*** Begin Patch', 'call_patch', codexContext).observations).toEqual([]);
   });
 
