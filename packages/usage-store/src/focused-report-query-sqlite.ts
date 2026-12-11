@@ -239,7 +239,7 @@ const coveredForkCtesSql = (source: string, keys: readonly string[]): string => 
     ),
     ${source}_measured_roots AS MATERIALIZED (
       SELECT DISTINCT ${keys.join(', ')}, campaign_key FROM ${source}
-      WHERE campaign_root = 1 AND usage_unavailable = 0
+      WHERE EXISTS (SELECT 1 FROM ${source}_forks) AND campaign_root = 1 AND usage_unavailable = 0
         AND campaign_key IN (SELECT campaign_key FROM ${source}_forks)
     ),
     ${source}_covered_forks AS MATERIALIZED (
@@ -1428,7 +1428,7 @@ const readProjectGroups = (
 ): FocusedBreakdownResult['groups']['projects'] =>
   executeAll<ProjectAggregateRecord>(
     database,
-    `WITH projected AS (
+    `WITH projected AS MATERIALIZED (
       SELECT
         project_key AS key,
         project_label,
