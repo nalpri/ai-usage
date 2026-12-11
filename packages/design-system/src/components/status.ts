@@ -58,28 +58,6 @@ export const filterChip = css({
   _focusVisible: { outline: '2px solid token(colors.accent)', outlineOffset: '2px' },
 });
 
-// Microscopic uppercase tag for diagnostic severities and similar
-// classifications that must stay quieter than a status pill.
-export const microTag = css({
-  display: 'inline-flex',
-  alignItems: 'center',
-  w: 'fit-content',
-  px: '7px',
-  py: '2px',
-  borderRadius: 'full',
-  bg: 'surfaceMuted',
-  color: 'muted',
-  fontSize: '11px',
-  fontWeight: 700,
-  textTransform: 'uppercase',
-  whiteSpace: 'nowrap',
-});
-
-export const microTagAccent = css({
-  bg: 'accentTint',
-  color: 'accent',
-});
-
 // Monospace identifier chip (session and agent ids in prose). Compose with a
 // local wrapping delta when an id must break instead of truncating.
 export const monoChip = css({
