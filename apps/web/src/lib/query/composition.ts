@@ -2,7 +2,6 @@ import type { WebContractClient } from '@ai-usage/web-contract';
 import type { QueryClient } from '@tanstack/svelte-query';
 import { createWebRpcQueryUtils, type WebRpcQueryUtils } from '../rpc/client';
 import { createWebQueryClient, hydrateWebQueryClient, type WebQueryHydrationState } from './client';
-import { invalidateCurrentReportAliases } from './options/report';
 import type { WebQueryPolicyName } from './policies';
 
 export interface WebQueryRuntime {
@@ -212,16 +211,4 @@ export const createWebQueryRuntime = ({ hydrationState, rpc }: WebQueryRuntimeOp
     hydrateWebQueryClient(queryClient, hydrationState);
   }
   return { orpc: createWebRpcQueryUtils(rpc), queryClient, rpc };
-};
-
-export const createPublicationQueryInvalidator = (queryClient: QueryClient) => {
-  let observedRevision: string | undefined;
-  return async (revision: string): Promise<boolean> => {
-    if (revision === observedRevision) {
-      return false;
-    }
-    observedRevision = revision;
-    await invalidateCurrentReportAliases(queryClient);
-    return true;
-  };
 };

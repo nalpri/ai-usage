@@ -8,32 +8,12 @@ import {
 } from '@ai-usage/report-core/skill-observation-evidence';
 import type { SkillObservationDataset } from '@ai-usage/report-core/skill-observation-summary';
 import { enabledSessionHarnessKeys, type SourcePolicyOverrides } from '@ai-usage/report-core/source-control';
-import type {
-  SkillManagementConfig,
-  SkillManagementConfigDocument,
-  SkillManagementSnapshot,
-  SkillMarkdownWriteInput,
-  SkillTargetDirectoryInput,
-  SkillToggleInput,
-} from '@ai-usage/skills';
-import {
-  parseSkillConfigInput,
-  parseSkillMarkdownWriteInput,
-  parseSkillName,
-  parseSkillTargetDirectoryInput,
-  parseSkillToggleInput,
-  projectSkillDirectories,
-} from '@ai-usage/skills';
+import type { SkillManagementConfig, SkillManagementConfigDocument, SkillManagementSnapshot } from '@ai-usage/skills';
+import { projectSkillDirectories } from '@ai-usage/skills';
 import { createSkillsApplication } from '@ai-usage/skills/application';
 import { usageStoreErrorReasonFrom, usageStorePath } from '@ai-usage/usage-store/reader';
 import { joinSkillObservations } from './skill-observation-join';
-import type {
-  KnownSkillProjectPath,
-  ProjectSkillMarkdownDocument,
-  ProjectSkillMarkdownInput,
-  SkillsServerAdapter,
-  SkillsServerResult,
-} from './skills-contracts';
+import type { KnownSkillProjectPath, SkillsServerAdapter, SkillsServerResult } from './skills-contracts';
 import { createLiveUsageReadModel, createSqliteUsageReadModel, type UsageReadModel } from './usage-read-model.server';
 import { resolveUsageWebRuntimePaths } from './usage-runtime-paths.server';
 
@@ -91,48 +71,6 @@ interface KnownSkillProjectPathOptions {
   isProjectRoot?: (projectPath: string) => boolean;
   localMachineId?: string;
 }
-
-export const skillConfigInputFrom = (input: unknown): SkillManagementConfig => parseSkillConfigInput(input);
-
-export const skillToggleInputFrom = (input: unknown): SkillToggleInput => parseSkillToggleInput(input);
-
-export const skillNameInputFrom = (input: unknown): string => {
-  if (typeof input === 'string') {
-    return parseSkillName(input);
-  }
-  if (typeof input === 'object' && input !== null && 'skillName' in input) {
-    return parseSkillName((input as { skillName?: unknown }).skillName);
-  }
-  return parseSkillName(input);
-};
-
-export const skillTargetDirectoryInputFrom = (input: unknown): SkillTargetDirectoryInput =>
-  parseSkillTargetDirectoryInput(input);
-
-export const skillMarkdownWriteInputFrom = (input: unknown): SkillMarkdownWriteInput =>
-  parseSkillMarkdownWriteInput(input);
-
-const projectRuntimeDirectoryIds = new Set<string>(projectSkillDirectories.map((directory) => directory.id));
-
-export const projectSkillMarkdownInputFrom = (input: unknown): ProjectSkillMarkdownInput => {
-  if (typeof input !== 'object' || input === null) {
-    throw new Error('project skill markdown input must be an object');
-  }
-  const record = input as Record<string, unknown>;
-  const projectPath = typeof record.projectPath === 'string' ? record.projectPath.trim() : '';
-  if (!projectPath) {
-    throw new Error('projectPath is required');
-  }
-  const runtimeDirId = typeof record.runtimeDirId === 'string' ? record.runtimeDirId : '';
-  if (!projectRuntimeDirectoryIds.has(runtimeDirId)) {
-    throw new Error('runtimeDirId is unknown');
-  }
-  return {
-    projectPath,
-    runtimeDirId: runtimeDirId as ProjectSkillMarkdownInput['runtimeDirId'],
-    skillName: parseSkillName(record.skillName),
-  };
-};
 
 export const skillManagementSnapshotForClient = (snapshot: SkillManagementSnapshot): SkillManagementSnapshot => ({
   ...snapshot,
@@ -316,11 +254,6 @@ export const localProjectRootExists = (projectPath: string) => {
   }
   return projectSkillDirectories.some((directory) => fs.existsSync(path.join(projectPath, directory.relativePath)));
 };
-
-interface ReadProjectSkillMarkdownOptions {
-  loadConfig?: () => Promise<SkillManagementConfigDocument>;
-  readKnownProjectPaths?: () => Promise<SkillsServerResult<readonly KnownSkillProjectPath[]>>;
-}
 
 const MAX_KNOWN_PROJECT_SOURCES_RESULT_BYTES = 512 * 1024;
 
@@ -534,58 +467,4 @@ export const createSkillsServerDependencies = (
     readSkillObservations,
     updateSkills: configStore.updateSkills,
   };
-};
-
-export const productionSkillsServerAdapter = createSkillsServerAdapter(createSkillsServerDependencies());
-
-export const readSkillManagementSnapshotForServer = () => productionSkillsServerAdapter.readSnapshot();
-export const readKnownSkillProjectPathsForServer = () => productionSkillsServerAdapter.readKnownProjectPaths();
-export const writeSkillManagementConfigForServer = (skills: SkillManagementConfig) =>
-  productionSkillsServerAdapter.saveConfig(skills);
-export const toggleSkillEnabledForServer = (input: SkillToggleInput) =>
-  productionSkillsServerAdapter.toggleSkill(input);
-export const reconcileSkillForServer = (skillName: string) => productionSkillsServerAdapter.reconcileSkill(skillName);
-export const reconcileAllActiveSkillsForServer = () => productionSkillsServerAdapter.reconcileAll();
-export const previewReconcileAllActiveSkillsForServer = () => productionSkillsServerAdapter.previewReconcileAll();
-export const createSkillTargetDirectoryForServer = (input: SkillTargetDirectoryInput) =>
-  productionSkillsServerAdapter.createTargetDirectory(input);
-export const readSkillProjectInventoriesForServer = () => productionSkillsServerAdapter.readProjectInventories();
-export const readSkillMarkdownForServer = (skillName: string) => productionSkillsServerAdapter.readMarkdown(skillName);
-export const writeSkillMarkdownForServer = (input: SkillMarkdownWriteInput) =>
-  productionSkillsServerAdapter.saveMarkdown(input);
-
-export const readProjectSkillMarkdownForServer = (
-  input: ProjectSkillMarkdownInput,
-  options: ReadProjectSkillMarkdownOptions = {},
-): Promise<SkillsServerResult<ProjectSkillMarkdownDocument>> | SkillsServerResult<ProjectSkillMarkdownDocument> => {
-  if (!(options.loadConfig || options.readKnownProjectPaths)) {
-    return productionSkillsServerAdapter.readProjectMarkdown(input);
-  }
-  const dependencies = createSkillsServerDependencies({
-    configCwd: path.dirname(path.resolve(input.projectPath)),
-    homePath: path.dirname(path.resolve(input.projectPath)),
-  });
-  return createSkillsServerAdapter({
-    ...dependencies,
-    ...(options.loadConfig === undefined ? {} : { readConfig: options.loadConfig }),
-    ...(options.readKnownProjectPaths === undefined
-      ? {}
-      : {
-          readKnownProjectSources: async () => {
-            const result = await options.readKnownProjectPaths!();
-            if (!result.ok) {
-              throw new Error(result.error.message);
-            }
-            return {
-              projectGroups: [],
-              sources: result.data.map((entry) => ({
-                ...(entry.machineLabel === undefined ? {} : { machineLabel: entry.machineLabel }),
-                project: entry.project,
-                sessions: entry.sessions,
-                sourcePath: entry.path,
-              })),
-            };
-          },
-        }),
-  }).readProjectMarkdown(input);
 };

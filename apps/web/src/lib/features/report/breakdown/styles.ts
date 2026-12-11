@@ -53,7 +53,6 @@ export const buttonStyle = css.raw({
   _disabled: { cursor: 'not-allowed', opacity: 0.5 },
 });
 export const button = css(buttonStyle);
-export const selectedButton = css({ borderColor: 'accent', bg: 'accentTint', color: 'ink' });
 export const list = css({ display: 'grid', gap: 0 });
 export const item = css({
   display: 'grid',

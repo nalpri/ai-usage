@@ -483,29 +483,6 @@ export const harnessGlyph = (harness: string | null): string => {
   );
 };
 
-export const threadRefs = (row: WorkThreadRow): string => {
-  const refs = row.links
-    .filter((link) => link.detachedAt === null)
-    .flatMap((link) => {
-      const key = parseWorkThreadLinkKey(link.kind, link.key);
-      if (key?.kind === 'pull-request') {
-        return [`PR #${key.number}`];
-      }
-      if (key?.kind === 'jira-issue') {
-        return [key.key];
-      }
-      return [];
-    });
-  if (!refs.length && row.markers.local.length) {
-    refs.push('Local branch');
-  }
-  refs.push(`${row.sessionCount} linked ${row.sessionCount === 1 ? 'session' : 'sessions'}`);
-  if (row.delegatedSessionCount > 0) {
-    refs.push(`${row.delegatedSessionCount} delegated`);
-  }
-  return refs.join(' · ');
-};
-
 /** A linked source with no observation must remain a visible unknown marker. */
 export const threadDisplayMarkers = (row: WorkThreadRow): WorkThreadMarkers => {
   const local = [...row.markers.local];

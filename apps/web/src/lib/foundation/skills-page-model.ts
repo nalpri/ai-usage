@@ -137,8 +137,6 @@ export interface SkillHealthSummary {
   toRepairCount: number;
 }
 
-export type SkillHealthTone = 'danger' | 'neutral' | 'ok' | 'warn';
-
 export interface UnmanagedEntry {
   name: string;
   path: string;
@@ -274,9 +272,6 @@ export const globalSkillAttention = (snapshot: SkillManagementSnapshot, skill: S
     pendingLinkCount,
   };
 };
-
-export const globalSkillAttentionCount = (snapshot: SkillManagementSnapshot, skill: SourceSkill): number =>
-  globalSkillAttention(snapshot, skill).issueCount;
 
 const projectSkillAttention = (row: ProjectSkillRow): AttentionCounts => {
   const issueCount = row.observations.filter(
@@ -539,20 +534,6 @@ export const buildSkillTree = (
   };
 };
 
-export const defaultSkillSelection = (tree: SkillTreeModel): SkillSelection => {
-  const globalScope = tree.scopes.find((scope) => scope.type === 'global');
-  const globalSkill = globalScope?.skills.find((skill) => skill.issueCount > 0) ?? globalScope?.skills.at(0);
-  if (globalSkill !== undefined) {
-    return globalSkill.selection;
-  }
-
-  const firstProjectScope = [...tree.scopes, ...tree.emptyScopes]
-    .filter((scope) => scope.type === 'project')
-    .toSorted((left, right) => left.label.localeCompare(right.label))
-    .at(0);
-  return firstProjectScope?.selection ?? { type: 'global-scope' };
-};
-
 export const selectionKey = (selection: SkillSelection): string => {
   if (selection.type === 'global-scope') {
     return 'global';
@@ -640,34 +621,6 @@ export const skillSelectionFromPath = (
   }
   const skillName = safeDecodeURIComponent(segments[3] ?? '');
   return skillName ? { projectPath, skillName, type: 'project-skill' } : undefined;
-};
-
-export const skillScopeMatches = (
-  tree: SkillTreeModel,
-  skillName: string,
-  excludeKey: string,
-): readonly { scopeLabel: string; selection: SkillSelection }[] => {
-  const matches: { scopeLabel: string; selection: SkillSelection }[] = [];
-  for (const scope of tree.scopes) {
-    const skill = scope.skills.find((candidate) => candidate.name === skillName);
-    if (skill === undefined || skill.key === excludeKey) {
-      continue;
-    }
-    matches.push({ scopeLabel: scope.label, selection: skill.selection });
-  }
-  return matches;
-};
-
-export const healthyLinkTone = (
-  summary: Pick<SkillHealthSummary, 'expectedLinkCount' | 'healthyLinkCount'>,
-): SkillHealthTone => {
-  if (summary.expectedLinkCount === 0) {
-    return 'neutral';
-  }
-  if (summary.healthyLinkCount === 0) {
-    return 'danger';
-  }
-  return summary.healthyLinkCount < summary.expectedLinkCount ? 'warn' : 'ok';
 };
 
 export const buildSkillHealthSummary = (snapshot: SkillManagementSnapshot): SkillHealthSummary => {

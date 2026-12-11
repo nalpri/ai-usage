@@ -29,14 +29,6 @@ export const primaryButton = css.raw({
   fontWeight: 600,
   _hover: { bg: 'accentSoft', borderColor: 'accent' },
 });
-export const diagnosticRow = css({
-  display: 'grid',
-  gap: '4px',
-  minW: 0,
-  p: '8px 0',
-  border: 0,
-  borderTop: '1px solid token(colors.line)',
-});
 export const switchButton = css({
   appearance: 'none',
   position: 'relative',

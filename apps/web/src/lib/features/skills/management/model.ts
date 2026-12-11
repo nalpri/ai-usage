@@ -18,15 +18,6 @@ export const skillStateFilterOrder = [
   'disabled',
 ] as const satisfies readonly SkillCellStateFilter[];
 
-/** One taxonomy across tiles, chips, and legend: linked · to link · to repair · blocked · disabled. */
-export const skillStateFilterLabels: Readonly<Record<SkillCellStateFilter, string>> = {
-  blocked: 'Blocked',
-  broken: 'To repair',
-  disabled: 'Disabled',
-  linked: 'Linked',
-  'not-linked': 'To link',
-};
-
 export type MatrixDotTone = 'broken' | 'copy' | 'linked' | 'missing' | 'none';
 
 /**
@@ -234,22 +225,6 @@ export type SkillsConfigurationOperation =
   | { readonly targetId: string; readonly type: 'create-target' };
 export const skillsConfigurationRefreshesDependents = (operation: SkillsConfigurationOperation): boolean =>
   operation.type === 'save-config';
-
-export interface InspectorMediaQuery {
-  addEventListener: (type: 'change', listener: () => void) => void;
-  readonly matches: boolean;
-  removeEventListener: (type: 'change', listener: () => void) => void;
-}
-
-export const observeInspectorDisclosure = (
-  mediaQuery: InspectorMediaQuery,
-  onChange: (open: boolean) => void,
-): (() => void) => {
-  const synchronize = (): void => onChange(mediaQuery.matches);
-  synchronize();
-  mediaQuery.addEventListener('change', synchronize);
-  return () => mediaQuery.removeEventListener('change', synchronize);
-};
 
 export const toggleOperation = (skillName: string, enabled: boolean): SkillsManagementOperation => ({
   enabled,

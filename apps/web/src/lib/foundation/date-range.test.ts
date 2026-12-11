@@ -1,14 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import type { SerializedRow } from '@ai-usage/report-core/report-data';
-import {
-  dateBoundsForRange,
-  dateFromIndex,
-  dateIndexFrom,
-  dateRangePresets,
-  normalizeDateIndexRange,
-  parseLocalDate,
-  rowMatchesDateBounds,
-} from './date-range';
+import { dateBoundsForRange, dateFromIndex, dateIndexFrom, parseLocalDate, rowMatchesDateBounds } from './date-range';
 
 const rowAt = (activeDate: string): SerializedRow => ({
   date: activeDate,
@@ -49,7 +41,6 @@ describe('date range filters', () => {
     expect(rowMatchesDateBounds(rowAt('2026-05-12T23:19:24.681Z'), bounds)).toBe(false);
     expect(rowMatchesDateBounds(rowAt('2026-05-12T23:19:24.682Z'), bounds)).toBe(true);
     expect(ninetyDayBounds.from?.toISOString()).toBe('2026-03-13T23:19:24.682Z');
-    expect(dateRangePresets.map(({ mode }) => mode)).toEqual(['all', 'today', '7d', '30d', '90d']);
   });
 
   test('normalizes date indexes for timeline controls', () => {
@@ -57,7 +48,6 @@ describe('date range filters', () => {
 
     expect(dateIndexFrom(new Date(2026, 5, 4), minDay)).toBe(3);
     expect(dateFromIndex(minDay, 3)).toEqual(new Date(2026, 5, 4));
-    expect(normalizeDateIndexRange([8.4, -2], 10)).toEqual([0, 8]);
   });
 
   test('rejects impossible local calendar dates instead of normalizing them', () => {

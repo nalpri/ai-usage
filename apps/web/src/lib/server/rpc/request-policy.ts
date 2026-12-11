@@ -23,21 +23,6 @@ export type CsrfPolicy = (typeof csrfPolicies)[number];
 export type RequestSizeClass = (typeof requestSizeClasses)[number];
 export type ResponseSizeClass = (typeof responseSizeClasses)[number];
 
-export const requestBoundaryErrorFamilies = [
-  'CrossOriginRequest',
-  'CsrfRejected',
-  'ForbiddenDemo',
-  'InvalidOrigin',
-  'MethodNotAllowed',
-  'MissingHost',
-  'RequestTooLarge',
-  'ResponseTooLarge',
-  'UntrustedForwardedProtocol',
-  'UntrustedHost',
-] as const;
-
-export type RequestBoundaryErrorFamily = (typeof requestBoundaryErrorFamilies)[number];
-
 type RpcTransport = 'mutation' | 'query';
 type ExplicitTransport = 'command' | 'file' | 'sse' | 'upload';
 
@@ -155,31 +140,3 @@ export const requestPolicyMatrix: readonly RequestPolicy[] = [
   ...rpcProcedureRequestPolicies,
   ...explicitHttpRequestPolicies,
 ];
-
-const localTrustErrors = [
-  'MissingHost',
-  'UntrustedHost',
-  'CrossOriginRequest',
-  'UntrustedForwardedProtocol',
-  'InvalidOrigin',
-] as const;
-
-export const observableErrorFamiliesFor = (policy: RequestPolicy): readonly string[] => {
-  const families = new Set<string>(['MethodNotAllowed', ...policy.applicationErrorFamilies]);
-  if (policy.demo === 'forbidden') {
-    families.add('ForbiddenDemo');
-  }
-  if (policy.trustedLocal === 'required') {
-    for (const family of localTrustErrors) {
-      families.add(family);
-    }
-  }
-  if (policy.csrf === 'required') {
-    families.add('CsrfRejected');
-  }
-  if (policy.requestSize !== 'none') {
-    families.add('RequestTooLarge');
-  }
-  families.add('ResponseTooLarge');
-  return [...families].sort((left, right) => left.localeCompare(right));
-};

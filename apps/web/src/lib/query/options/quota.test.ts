@@ -2,17 +2,14 @@ import { describe, expect, test } from 'bun:test';
 import type { ProviderQuotaHistoryRequest, ProviderQuotaHistoryResult } from '@ai-usage/web-contract/report';
 import { isCancelledError, QueryObserver } from '@tanstack/svelte-query';
 import { createWebQueryClient } from '../client';
-import { controlPlaneKey, finiteSwrKey } from '../keys';
 import { COLLECTION_FACTS_STALE_TIME_MS, DEFAULT_BOUNDED_GC_TIME_MS, FINITE_SWR_STALE_TIME_MS } from '../policies';
 import {
-  invalidateQuotaHistory,
   type QuotaQueryClient,
   quotaHistoryKey,
   quotaHistoryQueryOptions,
   quotaRailHistoryRequest,
   quotaRailKey,
   quotaRailQueryOptions,
-  updateQuotaHistory,
 } from './quota';
 
 const request: ProviderQuotaHistoryRequest = {
@@ -299,52 +296,5 @@ describe('Quota Query options', () => {
       unsubscribe();
       queryClient.clear();
     }
-  });
-
-  test('invalidates and updates only the exact quota identity, never other quota, Skills, or Sync keys', async () => {
-    const queryClient = createWebQueryClient();
-    const targetRequest = { ...request, machineId: 'machine-1' };
-    const targetPolicy = { generation: 'generation-1', range: '24h' as const };
-    const otherEntries = [
-      [{ ...targetRequest, providerKey: 'claude' }, targetPolicy] as const,
-      [{ ...targetRequest, machineId: 'machine-2' }, targetPolicy] as const,
-      [{ ...targetRequest, from: '2026-07-31T00:00:00.000Z' }, targetPolicy] as const,
-      [{ ...targetRequest, to: '2026-08-03T00:00:00.000Z' }, targetPolicy] as const,
-      [{ ...targetRequest, maximumPoints: 800 }, targetPolicy] as const,
-      [targetRequest, { ...targetPolicy, generation: 'generation-2' }] as const,
-      [targetRequest, { ...targetPolicy, range: '7d' as const }] as const,
-    ];
-    const skillsKey = finiteSwrKey('skills', 'snapshot');
-    const syncKey = controlPlaneKey('sync', 'fleet');
-    for (const key of [
-      quotaHistoryKey(targetRequest, targetPolicy),
-      ...otherEntries.map(([otherRequest, otherPolicy]) => quotaHistoryKey(otherRequest, otherPolicy)),
-      skillsKey,
-      syncKey,
-    ]) {
-      queryClient.setQueryData(key, { seeded: true });
-    }
-
-    await invalidateQuotaHistory(queryClient, targetRequest, targetPolicy);
-    expect(queryClient.getQueryState(quotaHistoryKey(targetRequest, targetPolicy))?.isInvalidated).toBe(true);
-    for (const [otherRequest, otherPolicy] of otherEntries) {
-      expect(queryClient.getQueryState(quotaHistoryKey(otherRequest, otherPolicy))?.isInvalidated).toBe(false);
-    }
-    expect(queryClient.getQueryState(skillsKey)?.isInvalidated).toBe(false);
-    expect(queryClient.getQueryState(syncKey)?.isInvalidated).toBe(false);
-
-    const updated = { ...quotaResult, generatedAt: '2026-08-02T00:01:00.000Z' };
-    updateQuotaHistory(queryClient, targetRequest, targetPolicy, updated);
-
-    expect(queryClient.getQueryData<ProviderQuotaHistoryResult>(quotaHistoryKey(targetRequest, targetPolicy))).toEqual(
-      updated,
-    );
-    expect(queryClient.getQueryState(quotaHistoryKey(targetRequest, targetPolicy))?.isInvalidated).toBe(false);
-    for (const [otherRequest, otherPolicy] of otherEntries) {
-      expect(queryClient.getQueryState(quotaHistoryKey(otherRequest, otherPolicy))?.isInvalidated).toBe(false);
-    }
-    expect(queryClient.getQueryState(skillsKey)?.isInvalidated).toBe(false);
-    expect(queryClient.getQueryState(syncKey)?.isInvalidated).toBe(false);
-    queryClient.clear();
   });
 });

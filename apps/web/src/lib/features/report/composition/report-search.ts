@@ -36,8 +36,6 @@ export const initialReportTimelineFor = (
   granularity: resolveTimelineGranularity('auto', reportRangeProjection(range, new Date(generatedAt), null).dayCount),
 });
 
-export const reportFilterFingerprint = (filters: FocusedQuerySnapshot['filters']): string => JSON.stringify(filters);
-
 const canonicalDate = (value: Date | null): string | null => {
   if (value === null) {
     return null;

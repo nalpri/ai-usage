@@ -4,11 +4,11 @@ import { createORPCSvelteQueryUtils } from '@orpc/svelte-query';
 import { QueryObserver } from '@tanstack/svelte-query';
 import { createWebRpcClient } from '../rpc/client';
 import { createWebQueryClient, dehydrateWebQueryClient } from './client';
-import { createPublicationQueryInvalidator, createWebQueryRuntime, webQueryOwnership } from './composition';
+import { createWebQueryRuntime, webQueryOwnership } from './composition';
 import { skillObservationsKey } from './identities/skills';
-import { controlPlaneKey, currentAliasKey, finiteSwrKey, immutableRevisionKey } from './keys';
+import { currentAliasKey, finiteSwrKey } from './keys';
 import { quotaHistoryQueryOptions, quotaRailQueryOptions } from './options/quota';
-import { reportBootstrapKey, reportManifestKey } from './options/report';
+import { reportBootstrapKey } from './options/report';
 import { queryPolicy } from './policies';
 import { currentReportAliasKeys, publicationInvalidatedKeys, reportActivityRangeKey } from './publication';
 
@@ -93,73 +93,6 @@ describe('Web Query composition', () => {
     unsubscribe();
     serverClient.clear();
     runtime.queryClient.clear();
-  });
-
-  test('QUERY-CONVERGENCE-PUBLICATION: refetches two current aliases once and nothing else', async () => {
-    const queryClient = createWebQueryClient();
-    const calls = {
-      bootstrap: 0,
-      exact: 0,
-      manifest: 0,
-    };
-    const bootstrapOptions = {
-      ...queryPolicy('current-alias-swr'),
-      queryFn: () => {
-        calls.bootstrap += 1;
-        return 'bootstrap';
-      },
-      queryKey: reportBootstrapKey(),
-    };
-    const manifestOptions = {
-      ...queryPolicy('current-alias-swr'),
-      queryFn: () => {
-        calls.manifest += 1;
-        return 'manifest';
-      },
-      queryKey: reportManifestKey(),
-    };
-    const exactOptions = {
-      ...queryPolicy('immutable-revision'),
-      queryFn: () => {
-        calls.exact += 1;
-        return 'exact';
-      },
-      queryKey: immutableRevisionKey('report', 'revision-1', 'fingerprint-1', 'overview'),
-    };
-    await Promise.all([
-      queryClient.fetchQuery(bootstrapOptions),
-      queryClient.fetchQuery(manifestOptions),
-      queryClient.fetchQuery(exactOptions),
-    ]);
-    const unrelatedKeys = [
-      finiteSwrKey('quota', '24h'),
-      finiteSwrKey('skills', 'snapshot'),
-      controlPlaneKey('sync', 'fleet', 'generation-1'),
-      controlPlaneKey('sources', 'snapshot'),
-    ] as const;
-    for (const key of unrelatedKeys) {
-      queryClient.setQueryData(key, 'unrelated');
-    }
-    const observers = [
-      new QueryObserver(queryClient, bootstrapOptions),
-      new QueryObserver(queryClient, manifestOptions),
-      new QueryObserver(queryClient, exactOptions),
-    ];
-    const unsubscribers = observers.map((observer) => observer.subscribe(() => undefined));
-    const invalidatePublication = createPublicationQueryInvalidator(queryClient);
-
-    expect(await invalidatePublication('revision-2')).toBe(true);
-    expect(await invalidatePublication('revision-2')).toBe(false);
-
-    expect(calls).toEqual({ bootstrap: 2, exact: 1, manifest: 2 });
-    expect(queryClient.getQueryState(exactOptions.queryKey)?.isInvalidated).toBe(false);
-    for (const key of unrelatedKeys) {
-      expect(queryClient.getQueryState(key)?.isInvalidated).toBe(false);
-    }
-    for (const unsubscribe of unsubscribers) {
-      unsubscribe();
-    }
-    queryClient.clear();
   });
 
   test('QUERY-CONVERGENCE-OWNERSHIP: assigns every family a named finite-GC policy', async () => {

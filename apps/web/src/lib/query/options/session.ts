@@ -3,18 +3,15 @@ import {
   sessionDetailRequestFingerprint,
 } from '@ai-usage/report-core/session-detail-request';
 import {
-  parseSessionCampaignChildrenRequest,
   parseSessionLookupRequest,
   parseSessionNeighborRequest,
   parseSessionQueryRequest,
-  sessionCampaignChildrenFingerprint,
   sessionLookupFingerprint,
   sessionNeighborFingerprint,
   sessionQueryFingerprint,
 } from '@ai-usage/report-core/session-query';
 import { parseSessionVcsResolveRequest } from '@ai-usage/report-core/session-vcs';
 import type {
-  SessionCampaignChildrenRequest,
   SessionDetailRequest,
   SessionLookupRequest,
   SessionNeighborRequest,
@@ -34,9 +31,6 @@ export interface SessionQueryExecution {
 
 const pageDestination = (cursor: string | null): string =>
   cursor === null ? 'page:initial' : `page:cursor:${JSON.stringify(cursor)}`;
-
-const campaignChildrenDestination = (cursor: string | null): string =>
-  cursor === null ? 'campaign-children:initial' : `campaign-children:cursor:${JSON.stringify(cursor)}`;
 
 interface SessionPageIdentity {
   readonly fingerprint: string;
@@ -60,19 +54,6 @@ export const sessionPageKey = (request: SessionQueryRequest) => {
     sessionQueryFingerprint(parsed),
     pageDestination(parsed.cursor),
   );
-};
-
-const sessionCampaignChildrenKeyFromParsed = (request: SessionCampaignChildrenRequest) =>
-  immutableRevisionKey(
-    sessionFamily,
-    request.query.revision,
-    sessionCampaignChildrenFingerprint(request),
-    campaignChildrenDestination(request.query.cursor),
-  );
-
-export const sessionCampaignChildrenKey = (request: SessionCampaignChildrenRequest) => {
-  const parsed = parseSessionCampaignChildrenRequest(request);
-  return sessionCampaignChildrenKeyFromParsed(parsed);
 };
 
 export const sessionNeighborsKey = (request: SessionNeighborRequest) => {
@@ -109,20 +90,6 @@ export const sessionPageQueryOptions = (
       isPageFromIdentity(previousQuery?.queryKey, identity) ? keepPreviousData(previousData) : undefined,
     queryFn: async ({ signal }) => await client.page(parsed, signal),
     queryKey: sessionPageKey(parsed),
-  });
-};
-
-export const sessionCampaignChildrenQueryOptions = (
-  client: SessionClientAdapter,
-  request: SessionCampaignChildrenRequest,
-  execution: SessionQueryExecution,
-) => {
-  const parsed = parseSessionCampaignChildrenRequest(request);
-  return queryOptions({
-    ...webQueryPolicies.immutableRevision,
-    enabled: execution.browser,
-    queryFn: async ({ signal }) => await client.campaignChildren(parsed, signal),
-    queryKey: sessionCampaignChildrenKeyFromParsed(parsed),
   });
 };
 

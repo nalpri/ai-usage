@@ -2,11 +2,7 @@ import { parseReportDatasets, withoutRetiredCursorFacet } from '@ai-usage/report
 import type { FocusedMachineFreshness, FocusedSupportResult } from '@ai-usage/report-core/focused-report-query';
 import type { UsageReportPayload } from '@ai-usage/report-core/report-data';
 import { parseServedRevision, type ServedRevision } from '@ai-usage/report-core/served-revision';
-import type {
-  ReportRevisionBootstrapResult,
-  ReportRevisionManifestResult,
-  ReportUnavailableReason,
-} from '@ai-usage/web-contract/report';
+import type { ReportUnavailableReason } from '@ai-usage/web-contract/report';
 
 export type JsonValue = boolean | number | string | null | JsonValue[] | { [key: string]: JsonValue };
 
@@ -19,23 +15,6 @@ export type WebReportPayload = Omit<UsageReportPayload, 'datasets' | 'facets' | 
 export type ReportRevision = ServedRevision;
 
 export type WebReportPayloadWithoutRows = Omit<WebReportPayload, 'rows'>;
-
-export interface WebReportRowsSlice {
-  revision: ReportRevision;
-  rows: WebReportPayload['rows'];
-}
-
-export interface WebReportSupportSlice {
-  payloadWithoutRows: WebReportPayloadWithoutRows;
-  revision: ReportRevision;
-}
-
-export interface WebReportPayloadSlices {
-  rowsSlice: WebReportRowsSlice;
-  supportSlice: WebReportSupportSlice;
-}
-
-export type WebReportSliceKind = 'rows' | 'support';
 
 declare const reportRequestFingerprintBrand: unique symbol;
 
@@ -50,23 +29,6 @@ export interface WebReportRevisionManifest {
   rowsBytes: number;
   sessionQueryBytes?: number;
   supportBytes: number;
-}
-
-export interface WebReportSliceRequest {
-  requestFingerprint: ReportRequestFingerprint;
-  revision: ReportRevision;
-}
-
-export interface RevisionExpiredError {
-  message: string;
-  revision: ReportRevision;
-  tag: 'RevisionExpired';
-}
-
-export interface InvalidRequestFingerprintError {
-  message: string;
-  revision: ReportRevision;
-  tag: 'InvalidRequestFingerprint';
 }
 
 export interface RevisionUnavailableError {
@@ -100,36 +62,7 @@ export type WebReportRevisionBootstrapResult =
       requestFingerprint: ReportRequestFingerprint;
     };
 
-export type WebReportRowsSliceResult =
-  | {
-      ok: true;
-      requestFingerprint: ReportRequestFingerprint;
-      slice: WebReportRowsSlice;
-    }
-  | {
-      error: InvalidRequestFingerprintError | RevisionExpiredError;
-      ok: false;
-      requestFingerprint: ReportRequestFingerprint;
-    };
-
-export type WebReportSupportSliceResult =
-  | {
-      ok: true;
-      requestFingerprint: ReportRequestFingerprint;
-      slice: WebReportSupportSlice;
-    }
-  | {
-      error: InvalidRequestFingerprintError | RevisionExpiredError;
-      ok: false;
-      requestFingerprint: ReportRequestFingerprint;
-    };
-
-const REPORT_REQUEST_FINGERPRINT_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:{},"-]{0,511}$/;
-
 export const reportManifestRequestFingerprint = 'report-manifest:v1:{}' as ReportRequestFingerprint;
-
-export const reportSliceRequestFingerprint = (kind: WebReportSliceKind): ReportRequestFingerprint =>
-  `report-${kind}:v1:{}` as ReportRequestFingerprint;
 
 export const parseReportRevision = (value: unknown): ReportRevision => {
   try {
@@ -137,59 +70,6 @@ export const parseReportRevision = (value: unknown): ReportRevision => {
   } catch (error) {
     throw new Error('Report revision must be a non-empty opaque identifier', { cause: error });
   }
-};
-
-export const parseReportRequestFingerprint = (value: unknown): ReportRequestFingerprint => {
-  if (typeof value !== 'string' || !REPORT_REQUEST_FINGERPRINT_PATTERN.test(value)) {
-    throw new Error('Report request fingerprint must be a non-empty opaque identifier');
-  }
-  return value as ReportRequestFingerprint;
-};
-
-const normalizeManifest = (
-  manifest: ReportRevisionManifestResult & { readonly ok: true },
-): WebReportRevisionManifest => ({
-  ...manifest.manifest,
-  revision: parseReportRevision(manifest.manifest.revision),
-});
-
-export const normalizeWebReportRevisionManifestResult = (
-  result: ReportRevisionManifestResult,
-): WebReportRevisionManifestResult => {
-  const requestFingerprint = parseReportRequestFingerprint(result.requestFingerprint);
-  if (!result.ok) {
-    return { error: result.error, ok: false, requestFingerprint };
-  }
-  return { manifest: normalizeManifest(result), ok: true, requestFingerprint };
-};
-
-export const normalizeWebReportRevisionBootstrapResult = (
-  result: ReportRevisionBootstrapResult,
-): WebReportRevisionBootstrapResult => {
-  const requestFingerprint = parseReportRequestFingerprint(result.requestFingerprint);
-  if (!result.ok) {
-    return { error: result.error, ok: false, requestFingerprint };
-  }
-  return {
-    bootstrap: result.bootstrap,
-    manifest: normalizeManifest(result),
-    ok: true,
-    requestFingerprint,
-  };
-};
-
-export const parseWebReportSliceRequest = (value: unknown): WebReportSliceRequest => {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new Error('Report slice request must be an object');
-  }
-  const record = value as Record<string, unknown>;
-  if (Object.keys(record).some((key) => key !== 'requestFingerprint' && key !== 'revision')) {
-    throw new Error('Report slice request contains unsupported fields');
-  }
-  return {
-    requestFingerprint: parseReportRequestFingerprint(record.requestFingerprint),
-    revision: parseReportRevision(record.revision),
-  };
 };
 
 const isJsonValue = (value: unknown): value is JsonValue => {
@@ -236,22 +116,4 @@ export const toWebReportPayload = (payload: UsageReportPayload): WebReportPayloa
     ...(webDatasets === undefined ? {} : { datasets: webDatasets }),
     ...(webFacets === undefined ? {} : { facets: webFacets }),
   };
-};
-
-export const splitWebReportPayload = (payload: WebReportPayload, revision: ReportRevision): WebReportPayloadSlices => {
-  const { rows, ...payloadWithoutRows } = payload;
-  return {
-    rowsSlice: { revision, rows },
-    supportSlice: { payloadWithoutRows, revision },
-  };
-};
-
-export const mergeWebReportSlices = (
-  rowsSlice: WebReportRowsSlice,
-  supportSlice: WebReportSupportSlice,
-): WebReportPayload => {
-  if (rowsSlice.revision !== supportSlice.revision) {
-    throw new Error('Report slices must use the same revision');
-  }
-  return { ...supportSlice.payloadWithoutRows, rows: rowsSlice.rows };
 };

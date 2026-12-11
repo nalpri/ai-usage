@@ -17,7 +17,23 @@ const measuredGroup = (figures: AnalyticsGroup & { readonly unmeasuredSessions?:
   unmeasuredSessions: figures.unmeasuredSessions ?? figures.usageUnavailable,
 });
 
-import { analyticsExportRows, breakdownRows, modelAnalysisRows, modelComparisonBars } from './model';
+import type { BreakdownSort } from '../../../foundation/dashboard/dashboard-search';
+import { breakdownModelLabel, filterAndSortBreakdownGroups } from '../group-panel-presentation';
+import { analyticsExportRows, modelAnalysisRows, modelComparisonBars, projectBreakdownRow } from './model';
+
+/** Filters, sorts and projects breakdown groups the way a breakdown panel lists them. */
+const breakdownRows = (
+  groups: readonly FocusedBreakdownGroup[],
+  query: string,
+  sort: BreakdownSort,
+  dimension: 'harnesses' | 'models' | 'providers',
+) => {
+  const labelFor = (entry: FocusedBreakdownGroup): string =>
+    dimension === 'models' ? breakdownModelLabel(entry.key) : entry.key;
+  const visible = filterAndSortBreakdownGroups(groups, query, sort, labelFor);
+  const maxKnownCost = Math.max(0, ...visible.map((entry) => entry.costSum));
+  return visible.map((entry) => projectBreakdownRow(entry, labelFor(entry), maxKnownCost));
+};
 
 const group = (key: string, overrides: Partial<FocusedBreakdownGroup> = {}): FocusedBreakdownGroup => ({
   ...measuredGroup({

@@ -303,5 +303,3 @@ export const createDelegationRpcRouter = (dependencies: DelegationRpcDependencie
     ),
   };
 };
-
-export type DelegationRpcRouter = ReturnType<typeof createDelegationRpcRouter>;

@@ -58,7 +58,6 @@ export const commandOutcome = async <Output>(command: () => Promise<Output>): Pr
  * otherwise come back as a refusal.
  */
 export const DEMO_EXECUTION_TEXT = 'Execution is not available in the demo.';
-export const START_REVIEW_LABEL = 'Start read-only review (Claude Code)';
 export const startReviewLabel = (harness: ReviewCandidate['harness']): string =>
   `Start read-only review (${executorHarnessLabel(harness)})`;
 

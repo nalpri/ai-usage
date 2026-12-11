@@ -1,5 +1,5 @@
 import { parseProviderQuotaHistoryRequest } from '@ai-usage/report-core/provider-quota';
-import type { ProviderQuotaHistoryRequest, ProviderQuotaHistoryResult } from '@ai-usage/web-contract/report';
+import type { ProviderQuotaHistoryRequest } from '@ai-usage/web-contract/report';
 import { keepPreviousData, type QueryClient, queryOptions } from '@tanstack/svelte-query';
 import type { ReportClient } from '../../rpc/report-client';
 import {
@@ -57,22 +57,6 @@ export const quotaHistoryQueryOptions = (
     queryKey: quotaHistoryKey(parsed, policyIdentity),
   });
 };
-
-export const invalidateQuotaHistory = async (
-  client: QueryClient,
-  request: ProviderQuotaHistoryRequest,
-  policyIdentity: QuotaHistoryPolicyIdentity,
-): Promise<void> => {
-  await client.invalidateQueries({ exact: true, queryKey: quotaHistoryKey(request, policyIdentity) });
-};
-
-export const updateQuotaHistory = (
-  client: QueryClient,
-  request: ProviderQuotaHistoryRequest,
-  policyIdentity: QuotaHistoryPolicyIdentity,
-  value: ProviderQuotaHistoryResult,
-): ProviderQuotaHistoryResult | undefined =>
-  client.setQueryData<ProviderQuotaHistoryResult>(quotaHistoryKey(request, policyIdentity), value);
 
 export const prefetchQuotaRail = async (queryClient: QueryClient, client: QuotaQueryClient): Promise<void> => {
   await queryClient.query(quotaRailQueryOptions(client, { browser: false, enabled: true }));

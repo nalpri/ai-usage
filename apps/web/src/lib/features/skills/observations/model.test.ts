@@ -22,10 +22,13 @@ import {
   observationRecency,
   observationSignalLabel,
   resolvedPathsNote,
-  skillObservationRow,
+  type SkillObservationsView,
   tallySummary,
   verdictText,
 } from './model';
+
+const skillObservationRow = (observationsView: SkillObservationsView, skillName: string) =>
+  observationsView.rows.find((row) => row.skillName === skillName);
 
 const DIGIT_PATTERN = /\d/u;
 

@@ -15,18 +15,15 @@ import {
   buildSkillMatrix,
   buildSkillTree,
   canReconcileAll,
-  defaultSkillSelection,
   describeReconcileActions,
   filterMatrixRows,
   findProjectSkillRow,
   groupUnmanagedEntries,
-  healthyLinkTone,
   projectionStateLabel,
   projectRouteKey,
   selectionKey,
   skillDiagnosticLabel,
   skillInvocation,
-  skillScopeMatches,
   skillSelectionFromPath,
 } from './skills-page-model';
 
@@ -361,48 +358,6 @@ describe('skills page model', () => {
     });
   });
 
-  test('defaults to the first global skill with an actionable issue', () => {
-    const snapshot = makeSnapshot({
-      projections: [
-        projection('alpha-healthy', 'codex', 'linked'),
-        projection('beta-needs-repair', 'codex', 'broken-link'),
-      ],
-      skills: [skill('alpha-healthy'), skill('beta-needs-repair')],
-      targets: [target('codex', 'Codex')],
-    });
-
-    expect(defaultSkillSelection(buildSkillTree(snapshot, []))).toEqual({
-      skillName: 'beta-needs-repair',
-      type: 'global-skill',
-    });
-  });
-
-  test('defaults to the first global skill when none need attention', () => {
-    const snapshot = makeSnapshot({
-      projections: [projection('beta-skill', 'codex', 'linked'), projection('alpha-skill', 'codex', 'linked')],
-      skills: [skill('beta-skill'), skill('alpha-skill')],
-      targets: [target('codex', 'Codex')],
-    });
-
-    expect(defaultSkillSelection(buildSkillTree(snapshot, []))).toEqual({
-      skillName: 'alpha-skill',
-      type: 'global-skill',
-    });
-  });
-
-  test('defaults to the first project scope when there are no global skills', () => {
-    const tree = buildSkillTree(
-      makeSnapshot(),
-      [],
-      [
-        { label: 'Zulu', path: '/work/zulu' },
-        { label: 'Alpha', path: '/work/alpha' },
-      ],
-    );
-
-    expect(defaultSkillSelection(tree)).toEqual({ projectPath: '/work/alpha', type: 'project-scope' });
-  });
-
   test('uses the project name as the route key when it is unambiguous', () => {
     const projectPath = '/Users/you/projects/github/Meridian';
 
@@ -430,25 +385,6 @@ describe('skills page model', () => {
       projectPath: 'Meridian',
       type: 'project-scope',
     });
-  });
-
-  test('finds same-name skills in sibling scopes', () => {
-    const snapshot = makeSnapshot({
-      skills: [skill('shared-skill')],
-      targets: [target('codex', 'Codex')],
-    });
-    const inventories = [
-      projectInventory('/work/first', [projectObservation('shared-skill', 'claude-project')]),
-      projectInventory('/work/second', [projectObservation('other-skill', 'claude-project')]),
-    ];
-    const tree = buildSkillTree(snapshot, inventories);
-
-    expect(skillScopeMatches(tree, 'shared-skill', 'global:shared-skill')).toEqual([
-      {
-        scopeLabel: 'first',
-        selection: { projectPath: '/work/first', skillName: 'shared-skill', type: 'project-skill' },
-      },
-    ]);
   });
 
   test('builds global exposure rows with synthetic missing projections', () => {
@@ -526,13 +462,6 @@ describe('skills page model', () => {
       toLinkCount: 1,
       toRepairCount: 1,
     });
-  });
-
-  test('tones healthy-link coverage by the severity of the gap', () => {
-    expect(healthyLinkTone({ expectedLinkCount: 0, healthyLinkCount: 0 })).toBe('neutral');
-    expect(healthyLinkTone({ expectedLinkCount: 8, healthyLinkCount: 0 })).toBe('danger');
-    expect(healthyLinkTone({ expectedLinkCount: 8, healthyLinkCount: 3 })).toBe('warn');
-    expect(healthyLinkTone({ expectedLinkCount: 8, healthyLinkCount: 8 })).toBe('ok');
   });
 
   test('groups unmanaged entries by runtime', () => {

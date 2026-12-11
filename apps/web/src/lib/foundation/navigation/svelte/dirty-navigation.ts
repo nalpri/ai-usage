@@ -1,5 +1,4 @@
 import type { Disposer, StateSubscription } from '../../subscription';
-import type { NavigationPort } from './navigation';
 
 export type DirtyNavigationTarget =
   | { readonly delta: number; readonly kind: 'history' }
@@ -32,18 +31,6 @@ const targetFor = (navigation: DirtyBeforeNavigate): DirtyNavigationTarget | und
         url: new URL(navigation.to.url),
       }
     : undefined;
-};
-
-export const replayDirtyNavigation = async (port: NavigationPort, target: DirtyNavigationTarget): Promise<void> => {
-  if (target.kind === 'history') {
-    port.traverse(target.delta);
-    return;
-  }
-  await port.navigate({
-    ...(target.replace === undefined ? {} : { replace: target.replace }),
-    resetScroll: false,
-    url: target.url,
-  });
 };
 
 export const createDirtyNavigationController = (dependencies: {

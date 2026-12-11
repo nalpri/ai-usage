@@ -123,16 +123,6 @@ const timelineBucketValue = (
   return metric === 'tokens' ? bucket.tokens : bucket.total;
 };
 
-export const timelineSeriesValue = (
-  series: Pick<FocusedTimelineSeries, 'sessions' | 'tokens' | 'total'>,
-  metric: ResolvedTimelineMetric,
-): number => {
-  if (metric === 'sessions') {
-    return series.sessions;
-  }
-  return metric === 'tokens' ? series.tokens : series.total;
-};
-
 export const timelineGapValue = (
   gap: { readonly sessions: number; readonly tokens: number; readonly total: number },
   metric: ResolvedTimelineMetric,

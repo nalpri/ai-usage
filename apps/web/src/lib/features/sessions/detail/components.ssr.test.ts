@@ -8,7 +8,7 @@ import type { Component } from 'svelte';
 import { createServer } from 'vite';
 import { syntheticSessionRow } from '../table/session-table.fixtures';
 import { buildRoundsView } from './rounds-model';
-import { emptySessionDetailSnapshot, type SessionDetailController } from './types';
+import type { SessionDetailController, SessionDetailControllerSnapshot } from './types';
 
 interface SvelteServerModule {
   readonly render: (component: Component, options?: { props?: Record<string, unknown> }) => { body: string };
@@ -41,17 +41,14 @@ const viteServer = await createServer({
 });
 afterAll(async () => await viteServer.close());
 
-const [highlightModule, detailItemModule, analysisModule, vcsModule, drawerModule, roundsModule, serverModule] =
-  await Promise.all([
-    viteServer.ssrLoadModule('/apps/web/src/lib/features/sessions/detail/highlighted-text.svelte'),
-    viteServer.ssrLoadModule('/apps/web/src/lib/features/sessions/detail/drawer-detail-item.svelte'),
-    viteServer.ssrLoadModule('/apps/web/src/lib/features/sessions/detail/session-analysis.svelte'),
-    viteServer.ssrLoadModule('/apps/web/src/lib/features/sessions/detail/session-vcs-summary.svelte'),
-    viteServer.ssrLoadModule('/apps/web/src/lib/features/sessions/detail/session-drawer.svelte'),
-    viteServer.ssrLoadModule('/apps/web/src/lib/features/sessions/detail/rounds-reader.svelte'),
-    viteServer.ssrLoadModule('svelte/server'),
-  ]);
-const HighlightedText = componentFrom(highlightModule);
+const [detailItemModule, analysisModule, vcsModule, drawerModule, roundsModule, serverModule] = await Promise.all([
+  viteServer.ssrLoadModule('/apps/web/src/lib/features/sessions/detail/drawer-detail-item.svelte'),
+  viteServer.ssrLoadModule('/apps/web/src/lib/features/sessions/detail/session-analysis.svelte'),
+  viteServer.ssrLoadModule('/apps/web/src/lib/features/sessions/detail/session-vcs-summary.svelte'),
+  viteServer.ssrLoadModule('/apps/web/src/lib/features/sessions/detail/session-drawer.svelte'),
+  viteServer.ssrLoadModule('/apps/web/src/lib/features/sessions/detail/rounds-reader.svelte'),
+  viteServer.ssrLoadModule('svelte/server'),
+]);
 const DrawerDetailItem = componentFrom(detailItemModule);
 const SessionAnalysis = componentFrom(analysisModule);
 const SessionVcsSummary = componentFrom(vcsModule);
@@ -228,16 +225,10 @@ describe('P4 Svelte detail rendering', () => {
     expect(current).not.toContain('data-session-rounds-refreshing');
   });
 
-  test('preserves literal Unicode highlighting and Popover accessibility', () => {
-    const highlighted = render(HighlightedText, {
-      props: { query: '[β]', text: `prefix [β] ${'🧪'.repeat(220)}` },
-    }).body;
+  test('keeps the detail item Popover accessible', () => {
     const detail = render(DrawerDetailItem, {
       props: { hint: 'Covered by subscription quota', label: 'Sub value', value: '$12.00' },
     }).body;
-    expect(highlighted).toContain('<mark');
-    expect(highlighted).toContain('[β]');
-    expect(highlighted).toContain('…');
     expect(detail).toContain('data-detail-item="Sub value"');
     expect(detail).toContain('aria-label="About Sub value"');
     expect(detail).toContain('aria-haspopup="dialog"');
@@ -378,10 +369,17 @@ describe('P4 Svelte detail rendering', () => {
 
   test('keeps the portal Drawer client-owned while its controlled selection is settled during SSR', () => {
     const snapshot = {
-      ...emptySessionDetailSnapshot(),
+      analysisError: null,
+      analysisLoading: false,
+      analysisOpen: false,
+      analysisResponse: null,
+      navigation: undefined,
+      revision: null,
       row,
       target: { kind: 'session' as const, reportRowId: row.rowId, summaryRow: row },
-    };
+      vcsResolution: null,
+      vcsResolving: false,
+    } satisfies SessionDetailControllerSnapshot;
     const controller: SessionDetailController = {
       close: () => undefined,
       current: () => snapshot,

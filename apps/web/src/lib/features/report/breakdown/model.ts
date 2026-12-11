@@ -123,19 +123,6 @@ export const projectBreakdownRow = (
   };
 };
 
-export const breakdownRows = (
-  groups: readonly FocusedBreakdownGroup[],
-  query: string,
-  sort: BreakdownSort,
-  dimension: 'harnesses' | 'models' | 'providers',
-): readonly BreakdownRowView[] => {
-  const labelFor = (group: FocusedBreakdownGroup): string =>
-    dimension === 'models' ? breakdownModelLabel(group.key) : group.key;
-  const visible = filterAndSortBreakdownGroups(groups, query, sort, labelFor);
-  const maxKnownCost = Math.max(0, ...visible.map((group) => group.costSum));
-  return visible.map((group) => projectBreakdownRow(group, labelFor(group), maxKnownCost));
-};
-
 const modelValue = (group: FocusedBreakdownGroup): ApiValuePresentation => {
   if (usageUnavailableOnly(group)) {
     return { label: '—', status: 'unknown', title: USAGE_UNAVAILABLE_HINT };

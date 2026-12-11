@@ -86,16 +86,3 @@ export const projectWorkEvidence = (
     ];
   });
 };
-
-export const workParentCoverage = (
-  child: { readonly session: WorkIdentity; readonly parentSessionId: string | null },
-  known: readonly WorkIdentity[],
-): string => {
-  if (!child.parentSessionId) {
-    return 'Parent not declared';
-  }
-  const parent = { ...child.session, sessionId: child.parentSessionId };
-  return known.some((entry) => workIdentityKey(entry) === workIdentityKey(parent))
-    ? 'Explicit parent observed'
-    : 'Declared parent is outside this bounded observation; absence is not established';
-};

@@ -5,14 +5,6 @@ export type TimeRangePreset = Exclude<DateRangeMode, 'custom'>;
 
 export const DAY_MS = 86_400_000;
 
-export const dateRangePresets: { mode: TimeRangePreset; label: string }[] = [
-  { mode: 'all', label: 'All' },
-  { mode: 'today', label: 'Today' },
-  { mode: '7d', label: '7d' },
-  { mode: '30d', label: '30d' },
-  { mode: '90d', label: '90d' },
-];
-
 export interface DateBounds {
   from: Date | null;
   to: Date | null;
@@ -70,12 +62,6 @@ export const dateIndexFrom = (date: Date, minDay: Date) =>
 
 export const dateFromIndex = (minDay: Date, index: number) => shiftCalendarDays(minDay, index);
 
-export const normalizeDateIndexRange = (value: number[], max: number): [number, number] => {
-  const first = clampNumber(Math.round(value[0] ?? 0), 0, max);
-  const second = clampNumber(Math.round(value[1] ?? first), 0, max);
-  return first <= second ? [first, second] : [second, first];
-};
-
 export const dateBoundsForRange = (
   mode: DateRangeMode,
   generatedAt: Date,
@@ -131,15 +117,4 @@ export const rowMatchesDateBounds = (row: SerializedRow, bounds: DateBounds) => 
     return false;
   }
   return true;
-};
-
-export const rowsDateSpan = (rows: SerializedRow[]) => {
-  const times = rows.map(rowTime).filter((time): time is number => time != null);
-  if (!times.length) {
-    return null;
-  }
-  return {
-    from: new Date(Math.min(...times)),
-    to: new Date(Math.max(...times)),
-  };
 };
