@@ -1,7 +1,8 @@
 /**
  * Cases of `work-threads-values.characterization.test.ts`: the values the Work threads contract reads
- * through a report-core schema (a thread, a link, an event, the three work facts and the API value of a
- * row's volume), each placed at every spot of the list and detail answers that holds one. The outcomes
+ * through a report-core schema (a Work thread, a link, an event, the checkout status, pull request and Jira
+ * issue facts, and the API value of the Work thread's volume), each placed at every place of the list and
+ * detail answers that holds one. The outcomes
  * were recorded on the hand-parser bridges these schemas replace (plan 148, decision 9).
  */
 
@@ -587,7 +588,7 @@ const jiraCases: readonly ValueCase[] = [
 ];
 
 // ---------------------------------------------------------------------------------------------
-// The API value of a row's volume
+// The API value of the Work thread's volume
 // ---------------------------------------------------------------------------------------------
 
 const apiValueCases: readonly ValueCase[] = [
