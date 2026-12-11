@@ -8,9 +8,6 @@ import {
 } from '@ai-usage/report-core/work-attention';
 import {
   isWorkThreadId,
-  parseWorkThread,
-  parseWorkThreadEvent,
-  parseWorkThreadLink,
   WORK_THREAD_BOUNDS,
   WORK_THREAD_COMMAND_FAILURES,
   WORK_THREAD_ORIGINS,
@@ -18,6 +15,9 @@ import {
   type WorkThreadCommand,
   type WorkThreadCommandResult,
   WorkThreadCommandSchema,
+  WorkThreadEventReadSchema,
+  WorkThreadLinkReadSchema,
+  WorkThreadReadSchema,
 } from '@ai-usage/report-core/work-thread';
 import {
   WORK_THREAD_BANDS,
@@ -39,8 +39,10 @@ import {
   type WorkThreadListQuery,
 } from '@ai-usage/report-core/work-thread-view';
 import type { ContractRouterClient } from '@orpc/contract';
+import * as Exit from 'effect/Exit';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
+import * as SchemaIssue from 'effect/SchemaIssue';
 import { publicErrorMap } from './errors';
 import { rpcProcedure } from './rpc-procedure';
 import {
@@ -54,6 +56,20 @@ import {
 } from './schema-conventions';
 
 const FROZEN_VALUE_MESSAGE = 'Invalid Work thread value.';
+/**
+ * A value report-core's schema decides and normalizes (a stored Work fact, a thread and its links and
+ * events). The answer reports a refusal as one issue at the value's path, whatever field the schema
+ * refused: the Work pages read only that the value is invalid, never which of its fields was.
+ */
+const workValue = <S extends Schema.Top & Schema.ConstraintDecoder<unknown>>(schema: S) => {
+  const decode = decodeOwned(schema);
+  return Schema.declareConstructor<S['Type'], S['Type']>()([], () => (input: unknown) => {
+    const decoded = decode(input);
+    return Result.isSuccess(decoded)
+      ? Exit.succeed(decoded.success)
+      : Exit.fail(new SchemaIssue.InvalidValue({ message: FROZEN_VALUE_MESSAGE }));
+  });
+};
 /**
  * Frozen domain parsers remain the authority; normalize their accepted wire values once. A parser
  * answers `null` for a value it refuses, which `handParser` (a throw bridge) reads as a throw.
@@ -73,9 +89,9 @@ const count = NonNegativeSafeInteger;
 // Stored session durations may be fractional milliseconds; reads only widen (ADR 0075).
 const duration = Schema.Number.check(Schema.isFinite(), Schema.isGreaterThanOrEqualTo(0));
 const revision = Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1));
-const thread = frozenSchema(parseWorkThread);
-const link = frozenSchema(parseWorkThreadLink);
-const event = frozenSchema(parseWorkThreadEvent);
+const thread = workValue(WorkThreadReadSchema);
+const link = workValue(WorkThreadLinkReadSchema);
+const event = workValue(WorkThreadEventReadSchema);
 const source = Schema.Struct({
   lastRunAt: Schema.NullOr(instant),
   message: Schema.NullOr(PublicMessage),
