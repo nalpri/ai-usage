@@ -616,7 +616,7 @@ Owns strict protocol contracts, client, completion tracking, private rendezvous
 parsing, and in-memory test adapters. Its Node handoff seam stages bounded
 bytes, fsyncs owner-only/no-follow inbox files, returns opaque IDs, and cleans
 them; the engine independently revalidates/consumes the file and owns document
-semantics. The control protocol is version 4; ADR 0084 removed the
+semantics. The control protocol is version 5; ADR 0084 removed the
 `replication-status` command. The package imports no
 runtime, data, collector, store, or app package. Its contracts are operational
 only and enforce fixed byte/count/time/path budgets.
