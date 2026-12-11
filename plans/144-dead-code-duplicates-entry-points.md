@@ -70,7 +70,7 @@ until declared, and the export checker fails in both directions.
 | A | Delete exports and modules production never reaches | 1 | MERGED to main, with step 3b (the `delegation.job` route), as #236 (`4e739ecb`, 2026-12-11); left: candidates in files other plans own and two Skills names for a later sweep (execution note of 2026-12-11) |
 | B | Prune package entry points; export checker in both directions; delete `auth.ts` | 1 (after A) | MERGED to main, without step B3, as #184 (`48d0e5e8`, 2026-12-07); step B3 as #236 (`4e739ecb`, 2026-12-11) |
 | D | `report-core` reads no host state; Biome enforces it | 1 (after A) | MERGED to main as #148 (`aae2afbb`, 2026-12-07) |
-| C | One copy of fnv1a64, the session cursor codec, canonical JSON, `isAbortError`, boolean columns | 2 | MERGED to main as #148 (`aae2afbb`, 2026-12-07), without its `isAbortError` step; that step (one `isRequestAbort` in `request-abort.ts`) by this change (execution note of 2026-12-11) |
+| C | One copy of fnv1a64, the session cursor codec, canonical JSON, `isAbortError`, boolean columns | 2 | MERGED to main as #148 (`aae2afbb`, 2026-12-07), without its `isAbortError` step; that step (one `isRequestAbort` in `request-abort.ts`) as #238 (execution note of 2026-12-11) |
 | E | One table/column probe in usage-store; every missing table has a stated answer | 2 (after C) | MERGED to main as #170 (`b9546b58`, 2026-12-07) |
 | G | One executor harness table; harness lists type-forced | 3 | MERGED to main as #209 (`5e357629`, 2026-12-09) |
 | F1 | Delegation and sync upload choose demo/e2e/live once | 3 (after G) | MERGED to main as #195 (`22b06c0d`, 2026-12-09) |
