@@ -2,9 +2,9 @@ import { isCanonicalInstant } from '@ai-usage/report-core/canonical-instant';
 import { type ApiPriceMeasurement, parseApiPriceMeasurement } from '@ai-usage/report-core/provenance';
 import { contractSchema, decodeOwned, handParser } from '@ai-usage/report-core/schema-boundary';
 import {
-  parseCheckoutStatusObservation,
-  parseJiraIssueObservation,
-  parsePullRequestObservation,
+  CheckoutStatusObservationReadSchema,
+  JiraIssueObservationReadSchema,
+  PullRequestObservationReadSchema,
 } from '@ai-usage/report-core/work-attention';
 import {
   isWorkThreadId,
@@ -98,9 +98,9 @@ const source = Schema.Struct({
   source: Schema.Literals(['checkouts', 'github', 'jira', 'sessions']),
   state: Schema.Literals(WORK_THREAD_SOURCE_STATES),
 });
-const checkout = frozenSchema(parseCheckoutStatusObservation);
-const pr = frozenSchema(parsePullRequestObservation);
-const jira = frozenSchema(parseJiraIssueObservation);
+const checkout = workValue(CheckoutStatusObservationReadSchema);
+const pr = workValue(PullRequestObservationReadSchema);
+const jira = workValue(JiraIssueObservationReadSchema);
 const markers = Schema.Struct({
   local: boundedArray(
     Schema.Struct({

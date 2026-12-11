@@ -1,6 +1,7 @@
 import * as Exit from 'effect/Exit';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
+import * as SchemaGetter from 'effect/SchemaGetter';
 import * as SchemaIssue from 'effect/SchemaIssue';
 import * as SchemaTransformation from 'effect/SchemaTransformation';
 import type { CanonicalInstant } from './canonical-instant';
@@ -478,10 +479,10 @@ const isStoredWorkThread = storedGuard(WorkThreadSchema);
 
 /**
  * The values `schema` accepts, decoded to what their parser returns: `build` is the parser's own
- * normalization, so the decoded side is the value as built and is not checked a second time. A normalized
- * value is one the schema itself accepts, which is all the (never used) encoding needs.
+ * normalization, so the decoded side is the value as built and is not checked a second time. Decode only:
+ * nothing encodes these values back.
  */
-const normalizedBy = <Stored extends Schema.Top, Normalized extends Stored['Type']>(
+const normalizedBy = <Stored extends Schema.Top, Normalized>(
   schema: Stored,
   build: (value: Stored['Type']) => Normalized,
   expected: string,
@@ -491,9 +492,9 @@ const normalizedBy = <Stored extends Schema.Top, Normalized extends Stored['Type
       Schema.declare((value: unknown): value is Normalized => typeof value === 'object' && value !== null, {
         expected,
       }),
-      SchemaTransformation.transform<Normalized, Stored['Type']>({
-        decode: build,
-        encode: (value) => value,
+      SchemaTransformation.makeTransformation({
+        decode: SchemaGetter.transform<Normalized, Stored['Type']>(build),
+        encode: SchemaGetter.forbiddenEncoding,
       }),
     ),
   );

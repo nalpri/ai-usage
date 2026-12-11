@@ -1,5 +1,7 @@
 // biome-ignore-all lint/style/noExcessiveLinesPerFile: legacy, plan 127
 import * as Schema from 'effect/Schema';
+import * as SchemaGetter from 'effect/SchemaGetter';
+import * as SchemaTransformation from 'effect/SchemaTransformation';
 import type { CanonicalInstant } from './canonical-instant';
 import type { CodexWorkRequest } from './codex-work-observation';
 import { normalizeIsoTimestamp } from './provider-status';
@@ -247,6 +249,28 @@ const storedInstant = (value: unknown): CanonicalInstant => {
 };
 const storedOptionalInstant = (value: unknown): CanonicalInstant | null =>
   value === null || value === undefined ? null : storedInstant(value);
+
+/**
+ * The values `schema` accepts, decoded to what their parser returns: `build` is the parser's own
+ * normalization, so the decoded side is the value as built and is not checked a second time. Decode only:
+ * nothing encodes these values back.
+ */
+const normalizedBy = <Stored extends Schema.Top, Normalized>(
+  schema: Stored,
+  build: (value: Stored['Type']) => Normalized,
+  expected: string,
+) =>
+  schema.pipe(
+    Schema.decodeTo(
+      Schema.declare((value: unknown): value is Normalized => typeof value === 'object' && value !== null, {
+        expected,
+      }),
+      SchemaTransformation.makeTransformation({
+        decode: SchemaGetter.transform<Normalized, Stored['Type']>(build),
+        encode: SchemaGetter.forbiddenEncoding,
+      }),
+    ),
+  );
 
 const ClaudeDesktopTurnSummarySchema = Stored({
   detail: StoredText(maxDetailText),
@@ -668,10 +692,7 @@ const pullRequestHistoryFrom = (history: typeof PullRequestHistorySchema.Type): 
   items: history.items.map((item) => ({ actor: item.actor ?? null, at: storedInstant(item.at), kind: item.kind })),
 });
 
-export const parsePullRequestObservation = (value: unknown): PullRequestObservation | null => {
-  if (!isStoredPullRequestObservation(value)) {
-    return null;
-  }
+const pullRequestObservationFrom = (value: typeof PullRequestObservationSchema.Type): PullRequestObservation => {
   const history = value.history ?? null;
   return {
     accountLabel: value.accountLabel ?? null,
@@ -702,6 +723,16 @@ export const parsePullRequestObservation = (value: unknown): PullRequestObservat
     url: value.url ?? null,
   };
 };
+
+export const parsePullRequestObservation = (value: unknown): PullRequestObservation | null =>
+  isStoredPullRequestObservation(value) ? pullRequestObservationFrom(value) : null;
+
+/** A pull request as `parsePullRequestObservation` returns it: the same schema, the same normalization. */
+export const PullRequestObservationReadSchema = normalizedBy(
+  PullRequestObservationSchema,
+  pullRequestObservationFrom,
+  'a normalized pull request observation',
+);
 
 export const CHECKOUT_STATUS_OUTCOMES = [
   'observed',
@@ -753,27 +784,34 @@ const CheckoutStatusObservationSchema = Stored({
 
 const isStoredCheckoutStatusObservation = storedGuard(CheckoutStatusObservationSchema);
 
-export const parseCheckoutStatusObservation = (value: unknown): CheckoutStatusObservation | null => {
-  if (!isStoredCheckoutStatusObservation(value)) {
-    return null;
-  }
-  return {
-    ahead: value.ahead ?? null,
-    behind: value.behind ?? null,
-    branch: value.branch ?? null,
-    checkoutPath: value.checkoutPath,
-    dirty: value.dirty ?? null,
-    headSha: value.headSha ?? null,
-    lastCommitAt: storedOptionalInstant(value.lastCommitAt),
-    machineId: value.machineId,
-    modifiedCount: value.modifiedCount ?? null,
-    observedAt: storedInstant(value.observedAt),
-    outcome: value.outcome,
-    stagedCount: value.stagedCount ?? null,
-    untrackedCount: value.untrackedCount ?? null,
-    upstream: value.upstream ?? null,
-  };
-};
+const checkoutStatusObservationFrom = (
+  value: typeof CheckoutStatusObservationSchema.Type,
+): CheckoutStatusObservation => ({
+  ahead: value.ahead ?? null,
+  behind: value.behind ?? null,
+  branch: value.branch ?? null,
+  checkoutPath: value.checkoutPath,
+  dirty: value.dirty ?? null,
+  headSha: value.headSha ?? null,
+  lastCommitAt: storedOptionalInstant(value.lastCommitAt),
+  machineId: value.machineId,
+  modifiedCount: value.modifiedCount ?? null,
+  observedAt: storedInstant(value.observedAt),
+  outcome: value.outcome,
+  stagedCount: value.stagedCount ?? null,
+  untrackedCount: value.untrackedCount ?? null,
+  upstream: value.upstream ?? null,
+});
+
+export const parseCheckoutStatusObservation = (value: unknown): CheckoutStatusObservation | null =>
+  isStoredCheckoutStatusObservation(value) ? checkoutStatusObservationFrom(value) : null;
+
+/** A checkout status as `parseCheckoutStatusObservation` returns it: the same schema, the same normalization. */
+export const CheckoutStatusObservationReadSchema = normalizedBy(
+  CheckoutStatusObservationSchema,
+  checkoutStatusObservationFrom,
+  'a normalized checkout status observation',
+);
 
 const CHECKOUT_OUTCOME_WORDS: Readonly<Record<CheckoutStatusOutcome, string>> = {
   denied: 'permission denied',
@@ -961,10 +999,7 @@ const JiraIssueObservationSchema = Stored({
 
 const isStoredJiraIssueObservation = storedGuard(JiraIssueObservationSchema);
 
-export const parseJiraIssueObservation = (value: unknown): JiraIssueObservation | null => {
-  if (!isStoredJiraIssueObservation(value)) {
-    return null;
-  }
+const jiraIssueObservationFrom = (value: typeof JiraIssueObservationSchema.Type): JiraIssueObservation => {
   const { key } = value;
   const url = jiraBrowseUrl(value.url, key);
   return {
@@ -991,6 +1026,16 @@ export const parseJiraIssueObservation = (value: unknown): JiraIssueObservation 
     ...(url ? { url } : {}),
   };
 };
+
+export const parseJiraIssueObservation = (value: unknown): JiraIssueObservation | null =>
+  isStoredJiraIssueObservation(value) ? jiraIssueObservationFrom(value) : null;
+
+/** A Jira issue as `parseJiraIssueObservation` returns it: the same schema, the same normalization. */
+export const JiraIssueObservationReadSchema = normalizedBy(
+  JiraIssueObservationSchema,
+  jiraIssueObservationFrom,
+  'a normalized Jira issue observation',
+);
 
 // ---------------------------------------------------------------------------------------------
 // Read model — what the Work view receives (assembled in `packages/report-data`)
