@@ -28,10 +28,9 @@ const NOT_MEASURED = 'Usage not measured';
 
 const UNREAD_LABEL = 'Sessions not read';
 
-/** The read did not reach every session of the task: a read bound, or a link without exactly one served row. */
+/** The read did not reach every session of the task; the causes are many (ADR 0117), so the fact names none. */
 const unreadFact: ApiValueMarkerFact = {
-  description:
-    'Some sessions of this task were not reached by the read (a read bound, or a link that does not resolve to one served row): the API value is a lower bound.',
+  description: 'Some sessions of this task were not reached by the read: the API value is a lower bound.',
   label: UNREAD_LABEL,
   severity: 'warning',
 };

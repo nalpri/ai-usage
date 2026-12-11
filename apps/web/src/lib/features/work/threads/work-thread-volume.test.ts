@@ -102,9 +102,9 @@ describe('a Work task volume as the task list and the task summary show it', () 
       text: '≥ $12.40 API value',
     });
     expect(factLabels(volume)).toEqual([BOUNDED]);
-    // True for every cause of an incomplete read: a bound of the read, or a link without exactly one served row.
+    // Names no cause, so it stays true for every cause of an incomplete read (ADR 0117).
     expect(presented(volume).facts[0]?.description).toBe(
-      'Some sessions of this task were not reached by the read (a read bound, or a link that does not resolve to one served row): the API value is a lower bound.',
+      'Some sessions of this task were not reached by the read: the API value is a lower bound.',
     );
   });
 
