@@ -57,6 +57,11 @@
     fontSize: '12px',
     overflowWrap: 'anywhere',
   });
+  /**
+   * The sessions-without-token-counters sentence wraps inside a narrow box at the cell's end, so it never widens the
+   * Sessions column at the other columns' expense (ADR 0118).
+   */
+  const missingCountersNote = css({ maxW: '18ch', ml: 'auto' });
   const qualityAction = css({
     cursor: 'pointer',
     fontFamily: 'sans',
@@ -101,7 +106,8 @@
   const valueFactsFor = (project: FocusedProjectGroup) =>
     unmeasuredOnly(project) ? [] : apiValueMarkerFacts(priceOf(project));
   /** A non-exact value keeps its provenance marker on the same line. */
-  const valueWithMarker = css({ alignItems: 'center', display: 'inline-flex', gap: '4px' });
+  /** A value and its "≥" stay on one line. */
+  const valueWithMarker = css({ alignItems: 'center', display: 'inline-flex', gap: '4px', whiteSpace: 'nowrap' });
 </script>
 
 <div class={modelTableViewport}>
@@ -164,7 +170,9 @@
             <td class={cx(modelTableCell, modelNumericCell)}>
               {fmtNum(project.sessions)}
               {#if missingCountersFor(project)}
-                <span class={projectMachine} data-missing-counters>{missingCountersFor(project)}</span>
+                <span class={cx(projectMachine, missingCountersNote)} data-missing-counters
+                  >{missingCountersFor(project)}</span
+                >
               {/if}
             </td>
             <td class={cx(modelTableCell, modelNumericCell)} title={fmtNum(project.fresh)}>

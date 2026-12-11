@@ -979,4 +979,43 @@ test('names the sessions without token counters beside each Breakdown harness va
   expect(results.violations.map(({ id, nodes }) => ({ id, targets: nodes.flatMap((node) => node.target) }))).toEqual(
     [],
   );
+
+  // In the Projects table, the sentence must not squeeze the other columns: the value keeps its "≥" on its line and
+  // the project name does not break, across the md-to-xl band where the table has the least room.
+  await page.getByRole('tablist', { name: 'Analysis dimension' }).getByRole('tab', { name: 'Projects' }).click();
+  await waitForFocusedReportSettled(page);
+  const projectRow = page.locator('[data-projects-panel] table tbody tr').first();
+  const projectValue = projectRow.locator('td', { hasText: '$4.38' }).locator('span').first();
+  const projectName = projectRow.locator('[data-project-name]');
+  const projectMention = projectRow.locator('[data-missing-counters]');
+  await expect(projectMention).toHaveText('2 of 9 sessions without token counters');
+  for (const width of [1024, 768]) {
+    await page.setViewportSize({ height: 900, width });
+    expect({
+      clipped: await clippedParts(projectMention),
+      nameLines: await textLineCount(projectName),
+      valueLines: await textLineCount(projectValue),
+      width,
+    }).toEqual({ clipped: [], nameLines: 1, valueLines: 1, width });
+  }
+  if (viewport) {
+    await page.setViewportSize(viewport);
+  }
 });
+
+/** How many lines an element's own text runs over: 1 when it is not split. */
+const textLineCount = (locator: Locator): Promise<number> =>
+  locator.evaluate((element) => {
+    const tops = new Set<number>();
+    for (const node of element.childNodes) {
+      if (node.nodeType !== Node.TEXT_NODE || (node.textContent ?? '').trim() === '') {
+        continue;
+      }
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      for (const rect of range.getClientRects()) {
+        tops.add(Math.round(rect.top));
+      }
+    }
+    return tops.size;
+  });
