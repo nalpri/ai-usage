@@ -1,32 +1,50 @@
 import { describe, expect, test } from 'bun:test';
 import type { AnalyticsGroup } from '@ai-usage/report-core/analytics';
+import type { FocusedBreakdownGroup } from '@ai-usage/report-core/focused-report-query';
+import { apiPriceMeasurement } from '@ai-usage/report-core/provenance';
+
+/**
+ * A Breakdown group measured as its fixture figures say: partial when a session is unpriced (they have tokens), and
+ * every usage-unavailable session without token counters unless the fixture says some are covered forks.
+ */
+const measuredGroup = (figures: AnalyticsGroup & { readonly unmeasuredSessions?: number }): FocusedBreakdownGroup => ({
+  ...figures,
+  priceMeasurement: apiPriceMeasurement({
+    costKnown: figures.unpriced === 0,
+    freshTokens: figures.unpricedFreshTokens,
+    knownCost: figures.costSum,
+  }),
+  unmeasuredSessions: figures.unmeasuredSessions ?? figures.usageUnavailable,
+});
+
 import { harnessProviderView, providerDisclosureId } from './harness-provider-model';
 
-const group = (key: string, harness = key, provider = key, sessions = 1): AnalyticsGroup => ({
-  ambiguous: 0,
-  cache: 0,
-  cacheHitPct: 0,
-  costPer100Lines: null,
-  costPercent: 0,
-  costPerSession: null,
-  costSum: sessions,
-  fresh: sessions,
-  harness,
-  inp: sessions,
-  key,
-  lineCount: 0,
-  linesA: 0,
-  linesD: 0,
-  medianCost: null,
-  priced: sessions,
-  provider,
-  sessions,
-  tools: 0,
-  turns: 0,
-  unpriced: 0,
-  unpricedFreshTokens: 0,
-  usageUnavailable: 0,
-});
+const group = (key: string, harness = key, provider = key, sessions = 1): FocusedBreakdownGroup =>
+  measuredGroup({
+    ambiguous: 0,
+    cache: 0,
+    cacheHitPct: 0,
+    costPer100Lines: null,
+    costPercent: 0,
+    costPerSession: null,
+    costSum: sessions,
+    fresh: sessions,
+    harness,
+    inp: sessions,
+    key,
+    lineCount: 0,
+    linesA: 0,
+    linesD: 0,
+    medianCost: null,
+    priced: sessions,
+    provider,
+    sessions,
+    tools: 0,
+    turns: 0,
+    unpriced: 0,
+    unpricedFreshTokens: 0,
+    usageUnavailable: 0,
+  });
 
 describe('harness/provider hierarchy projection', () => {
   test('folds a sole provider that mirrors its harness into the parent row', () => {

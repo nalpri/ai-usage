@@ -1,5 +1,22 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import type { AnalyticsGroup } from '@ai-usage/report-core/analytics';
+import type { FocusedBreakdownGroup } from '@ai-usage/report-core/focused-report-query';
+import { apiPriceMeasurement } from '@ai-usage/report-core/provenance';
+
+/**
+ * A Breakdown group measured as its fixture figures say: partial when a session is unpriced (they have tokens), and
+ * every usage-unavailable session without token counters unless the fixture says some are covered forks.
+ */
+const measuredGroup = (figures: AnalyticsGroup & { readonly unmeasuredSessions?: number }): FocusedBreakdownGroup => ({
+  ...figures,
+  priceMeasurement: apiPriceMeasurement({
+    costKnown: figures.unpriced === 0,
+    freshTokens: figures.unpricedFreshTokens,
+    knownCost: figures.costSum,
+  }),
+  unmeasuredSessions: figures.unmeasuredSessions ?? figures.usageUnavailable,
+});
+
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import type { Component } from 'svelte';
 import { createServer } from 'vite';
@@ -24,31 +41,34 @@ const rendererFrom = (loaded: unknown): SvelteServerModule => {
   return loaded as SvelteServerModule;
 };
 
-const group = (key: string, overrides: Partial<AnalyticsGroup> = {}): AnalyticsGroup => ({
-  ambiguous: 0,
-  cache: 50,
-  cacheHitPct: 25,
-  costPer100Lines: null,
-  costPercent: 60,
-  costPerSession: null,
-  costSum: 12,
-  fresh: 100,
-  harness: key,
-  inp: 150,
-  key,
-  lineCount: 0,
-  linesA: 0,
-  linesD: 0,
-  medianCost: null,
-  priced: 1,
-  provider: key,
-  sessions: 1,
-  tools: 0,
-  turns: 0,
-  unpriced: 0,
-  unpricedFreshTokens: 0,
-  usageUnavailable: 0,
-  ...overrides,
+const group = (key: string, overrides: Partial<FocusedBreakdownGroup> = {}): FocusedBreakdownGroup => ({
+  ...measuredGroup({
+    ambiguous: 0,
+    cache: 50,
+    cacheHitPct: 25,
+    costPer100Lines: null,
+    costPercent: 60,
+    costPerSession: null,
+    costSum: 12,
+    fresh: 100,
+    harness: key,
+    inp: 150,
+    key,
+    lineCount: 0,
+    linesA: 0,
+    linesD: 0,
+    medianCost: null,
+    priced: 1,
+    provider: key,
+    sessions: 1,
+    tools: 0,
+    turns: 0,
+    unpriced: 0,
+    unpricedFreshTokens: 0,
+    usageUnavailable: 0,
+    ...overrides,
+  }),
+  ...(overrides.priceMeasurement === undefined ? {} : { priceMeasurement: overrides.priceMeasurement }),
 });
 
 const repositoryDirectory = new URL('../../../../../../../', import.meta.url).pathname;
@@ -103,6 +123,8 @@ describe('responsive Models analysis', () => {
       }),
       group('zero', { cache: 0, costPercent: 0, costSum: 0, fresh: 0 }),
       group('counterless', { costSum: 4, priced: 3, sessions: 3, usageUnavailable: 1 }),
+      // A covered fork beside one unmeasured session: the stored count (2) and the Breakdown count (1) differ.
+      group('forked', { costSum: 2, priced: 3, sessions: 3, unmeasuredSessions: 1, usageUnavailable: 2 }),
     ];
     const { body } = render(component, {
       props: {
@@ -136,20 +158,22 @@ describe('responsive Models analysis', () => {
     expect(body).toContain('<article aria-label="partial"');
     expect(body).toContain('API value / 1M tokens is unavailable because this model has zero processed tokens.');
     // The missing-counter note sits under the API value it bounds, once per representation; the
-    // rates-known cell carries no counter talk.
+    // rates-known cell carries no counter talk. The value itself carries no "≥": only unpriced tokens do (ADR 0118).
     const valueQualification = '1 of 3 sessions without token counters · API value is a lower bound';
     const table = body.slice(body.indexOf('data-model-analysis-table'), body.indexOf('data-model-analysis-cards'));
-    const valueStart = table.indexOf('≥ $4.00');
-    const valueCell = table.slice(valueStart, table.indexOf('</td>', valueStart));
-    expect(valueStart).toBeGreaterThan(-1);
-    expect(valueCell).toContain(valueQualification);
+    const qualificationAt = table.indexOf(valueQualification);
+    const valueCell = table.slice(table.lastIndexOf('<td', qualificationAt), table.indexOf('</td>', qualificationAt));
+    expect(qualificationAt).toBeGreaterThan(-1);
+    expect(valueCell).toContain('$4.00');
+    expect(valueCell).not.toContain('≥ $4.00');
     const coverageStart = table.indexOf('3 / 3 · 100%');
     const coverageCell = table.slice(coverageStart, table.indexOf('</td>', coverageStart));
     expect(coverageCell).not.toContain('token counters');
     expect(table).toContain('≥ 150');
     const mobileCards = body.slice(body.indexOf('data-model-analysis-cards'));
     expect(mobileCards).toContain('Processed tokens: cache read + cache write + input + output.');
-    expect(mobileCards.match(new RegExp(valueQualification, 'g'))).toHaveLength(1);
+    expect(mobileCards.match(new RegExp(valueQualification, 'g'))).toHaveLength(2);
+    expect(body).not.toContain('2 of 3 sessions without token counters');
   });
 
   test('keeps the Breakdown route contract behind the visible Analysis dimension', () => {
@@ -208,6 +232,15 @@ describe('model comparison bars', () => {
     const groups = [
       group('measured'),
       group('counterless', { cache: 80, costSum: 4, fresh: 70, priced: 3, sessions: 3, usageUnavailable: 1 }),
+      group('bounded', {
+        cache: 10,
+        costSum: 2,
+        fresh: 20,
+        priced: 1,
+        sessions: 2,
+        unpriced: 1,
+        unpricedFreshTokens: 5,
+      }),
       group('unpriced', {
         cache: 40,
         costSum: 0,
@@ -232,8 +265,13 @@ describe('model comparison bars', () => {
       body.indexOf('data-model-analysis-table'),
     );
     expect(comparison).toContain('aria-label="Model comparison by value"');
-    expect(comparison.match(/data-model-bar=/g)).toHaveLength(3);
+    expect(comparison.match(/data-model-bar=/g)).toHaveLength(4);
+    // Only unpriced tokens hatch a value bar; sessions without token counters do not (ADR 0118).
     expect(comparison.match(/data-lower-bound="true"/g)).toHaveLength(1);
+    const bar = (key: string) =>
+      comparison.slice(comparison.indexOf(`data-model-bar="${key}"`)).split('</li>')[0] ?? '';
+    expect(bar('bounded')).toContain('data-lower-bound="true"');
+    expect(bar('counterless')).not.toContain('data-lower-bound="true"');
     expect(comparison).toContain('no measure');
     expect(comparison).toContain('width: 100%');
   });
@@ -244,6 +282,7 @@ const PARTIAL_ROW_MARKER_PATTERN = /<button[^>]*aria-label="Partial API value"/g
 const VALUE_TITLE_PATTERN = /title="(?:Estimated API-equivalent|Partially measured|Known API-value)/;
 
 describe('Analysis API-value provenance', () => {
+  // The fixture's unpriced sessions have tokens, so a partly priced project is partially measured.
   const project = (key: string, priced: number) => ({
     cache: 10,
     cost: 4,
@@ -253,14 +292,16 @@ describe('Analysis API-value provenance', () => {
     lineMeasurement: { measuredSessions: 0, totalSessions: 2 },
     linesAdded: 0,
     linesDeleted: 0,
+    priceMeasurement: apiPriceMeasurement({ costKnown: priced === 2, freshTokens: 0, knownCost: 4 }),
     priced,
     sessions: 2,
     tools: 0,
     turns: 0,
+    unmeasuredSessions: 0,
   });
 
   test('a harness row marks a partially measured value and leaves an exact one bare', () => {
-    const renderRow = (overrides: Partial<AnalyticsGroup>) =>
+    const renderRow = (overrides: Partial<FocusedBreakdownGroup>) =>
       render(breakdownRow, {
         props: { onFilter: () => undefined, view: projectBreakdownRow(group('Codex', overrides), 'Codex', 12) },
       }).body;
@@ -273,11 +314,11 @@ describe('Analysis API-value provenance', () => {
   });
 
   test('a project marks a partly priced value in both layouts and leaves an exact one bare', () => {
-    const renderProjects = (priced: number) =>
+    const renderProjects = (priced: number, measured = project('synthetic-project', priced)) =>
       render(projectSummary, {
         props: {
           emptyMessage: 'No projects',
-          groups: [project('synthetic-project', priced)],
+          groups: [measured],
           onManageProjectGroups: () => undefined,
           onProjectFilter: () => undefined,
         },
@@ -288,5 +329,13 @@ describe('Analysis API-value provenance', () => {
     const exact = renderProjects(2);
     expect(exact.match(PARTIAL_ROW_MARKER_PATTERN)).toBeNull();
     expect(exact).not.toMatch(VALUE_TITLE_PATTERN);
+    // A session on a model without a price that recorded no tokens leaves the project's value exact.
+    const zeroTokenUnpriced = renderProjects(1, {
+      ...project('synthetic-project', 1),
+      priceMeasurement: apiPriceMeasurement({ costKnown: true, freshTokens: 0, knownCost: 4 }),
+    });
+    expect(zeroTokenUnpriced.match(PARTIAL_ROW_MARKER_PATTERN)).toBeNull();
+    expect(zeroTokenUnpriced).toContain('$4.00');
+    expect(zeroTokenUnpriced).not.toContain('≥ $4.00');
   });
 });

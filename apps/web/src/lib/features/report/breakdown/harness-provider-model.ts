@@ -1,5 +1,6 @@
-import { type AnalyticsGroup, compareAnalyticsKeys } from '@ai-usage/report-core/analytics';
+import { compareAnalyticsKeys } from '@ai-usage/report-core/analytics';
 import type { AnalyticsExportRow } from '@ai-usage/report-core/csv';
+import type { FocusedBreakdownGroup } from '@ai-usage/report-core/focused-report-query';
 import type { BreakdownSort } from '../../../foundation/dashboard/dashboard-search';
 import {
   breakdownLabelMatchesSearch,
@@ -8,7 +9,7 @@ import {
 } from '../group-panel-presentation';
 
 export interface HarnessProviderChild {
-  readonly group: AnalyticsGroup;
+  readonly group: FocusedBreakdownGroup;
   readonly label: string;
 }
 
@@ -18,7 +19,7 @@ export interface HarnessProviderParent {
   /** False when the harness has no provider pairs or a single pair that repeats its own figures. */
   readonly expandable: boolean;
   readonly expanded: boolean;
-  readonly group: AnalyticsGroup;
+  readonly group: FocusedBreakdownGroup;
   /** The provider of a single mirroring pair, shown inline on the harness row instead of a child. */
   readonly soleProvider: string | null;
 }
@@ -31,9 +32,9 @@ export interface HarnessProviderView {
 }
 
 const providerChildrenByHarness = (
-  groups: readonly AnalyticsGroup[],
-): ReadonlyMap<string, readonly AnalyticsGroup[]> => {
-  const childrenByHarness = new Map<string, AnalyticsGroup[]>();
+  groups: readonly FocusedBreakdownGroup[],
+): ReadonlyMap<string, readonly FocusedBreakdownGroup[]> => {
+  const childrenByHarness = new Map<string, FocusedBreakdownGroup[]>();
   for (const group of groups) {
     const children = childrenByHarness.get(group.harness) ?? [];
     children.push(group);
@@ -56,8 +57,8 @@ const MIRRORED_FIGURES = ['sessions', 'costSum', 'fresh', 'cache', 'priced'] as 
  * day an aggregation diverges, in which case the disclosure comes back on its own.
  */
 export const soleProviderMirroringHarness = (
-  harness: AnalyticsGroup,
-  children: readonly AnalyticsGroup[],
+  harness: FocusedBreakdownGroup,
+  children: readonly FocusedBreakdownGroup[],
 ): string | null => {
   const [only] = children;
   if (children.length !== 1 || only === undefined) {
@@ -70,8 +71,8 @@ export const providerDisclosureId = (harness: string): string =>
   `harness-provider-children-${encodeURIComponent(harness)}`;
 
 export const harnessProviderView = (
-  groups: readonly AnalyticsGroup[],
-  harnessProviderGroups: readonly AnalyticsGroup[],
+  groups: readonly FocusedBreakdownGroup[],
+  harnessProviderGroups: readonly FocusedBreakdownGroup[],
   query: string,
   sort: BreakdownSort,
   expandedHarnesses: readonly string[],
@@ -88,7 +89,7 @@ export const harnessProviderView = (
     const expandable = soleProvider === null && allChildren.length > 0;
     const matchingChildren = allChildren.filter((child) => breakdownLabelMatchesSearch(child.provider, query));
     pairCount += searchActive ? matchingChildren.length : allChildren.length;
-    let visibleChildren: readonly AnalyticsGroup[] = expandable ? matchingChildren : [];
+    let visibleChildren: readonly FocusedBreakdownGroup[] = expandable ? matchingChildren : [];
     if (!searchActive) {
       visibleChildren = expandable && expandedHarnesses.includes(group.key) ? allChildren : [];
     }

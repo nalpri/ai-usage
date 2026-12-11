@@ -2322,7 +2322,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Report payload contains invalid required fields',
   'parseFocusedReportSupport | stored support: facets = null and machineFreshness + unknown key':
     'refused Error: Report payload contains invalid required fields',
-  'overview result | the overview': 'accepted b3908f5a3cfa477ef6fad2a8',
+  'overview result | the overview': 'accepted 0ba4904bbac06f1efba2a84a',
   'overview result | the empty overview': 'accepted 002b93dc494ce1322bf1fafb',
   'overview result | the basic overview':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
@@ -2334,7 +2334,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview dateDomain.first must not be later than overview dateDomain.last',
   'overview result | a timeline of another dimension':
     'refused Error: overview timeline does not match the requested dimension and granularity',
-  'overview result | a null timeline': 'accepted cbf90beb6c2d837ca4b7c033',
+  'overview result | a null timeline': 'accepted ffa4de49a5b725013a2325bd',
   'overview result | advanced analyses in a basic overview':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | advanced flags not matching':
@@ -2370,7 +2370,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: focused report result has unknown or missing fields',
   'overview result | overview: (root) + own __proto__ key':
     'refused Error: focused report result has unknown or missing fields',
-  'overview result | overview: dateDomain = null': 'accepted f713866260947af146fe4c5c',
+  'overview result | overview: dateDomain = null': 'accepted 804aba83a66f07568f74f7a4',
   'overview result | overview: dateDomain = undefined':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: dateDomain = -1': 'refused Error: overview dateDomain must be an object',
@@ -2439,7 +2439,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview metadata.filters has unknown or missing fields',
   'overview result | overview: metadata.filters + own __proto__ key':
     'refused Error: overview metadata.filters has unknown or missing fields',
-  'overview result | overview: metadata.filters.limit = null': 'accepted 96d4e3710b5a89d69fbe3e3e',
+  'overview result | overview: metadata.filters.limit = null': 'accepted bae9e39cfc098dd4241f1431',
   'overview result | overview: metadata.filters.limit = undefined':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: metadata.filters.limit = -1':
@@ -2472,7 +2472,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview metadata.filters.project must be a string',
   'overview result | overview: metadata.filters.project = 1.5':
     'refused Error: overview metadata.filters.project must be a string',
-  'overview result | overview: metadata.filters.project = "x"': 'accepted 62168a834f550f8e4e85befa',
+  'overview result | overview: metadata.filters.project = "x"': 'accepted 1377f9dc90f824831766f3d0',
   'overview result | overview: metadata.filters.project = an empty object':
     'refused Error: overview metadata.filters.project must be a string',
   'overview result | overview: metadata.filters.project removed':
@@ -2583,7 +2583,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: summary.actualCost = -1':
     'refused Error: overview summary.actualCost must be a finite number between 0 and Infinity',
-  'overview result | overview: summary.actualCost = 1.5': 'accepted e2591865575e18bc34c9818f',
+  'overview result | overview: summary.actualCost = 1.5': 'accepted 22d0e078186e6417ea3af569',
   'overview result | overview: summary.actualCost = "x"':
     'refused Error: overview summary.actualCost must be a finite number between 0 and Infinity',
   'overview result | overview: summary.actualCost = an empty object':
@@ -2596,7 +2596,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: summary.cacheRead = -1':
     'refused Error: overview summary.cacheRead must be a finite number between 0 and Infinity',
-  'overview result | overview: summary.cacheRead = 1.5': 'accepted c4bb82cbae84afd9057ee0b0',
+  'overview result | overview: summary.cacheRead = 1.5': 'accepted 5f7544149e0c81bd7d0ed1d3',
   'overview result | overview: summary.cacheRead = "x"':
     'refused Error: overview summary.cacheRead must be a finite number between 0 and Infinity',
   'overview result | overview: summary.cacheRead = an empty object':
@@ -2609,7 +2609,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: summary.cacheWrite = -1':
     'refused Error: overview summary.cacheWrite must be a finite number between 0 and Infinity',
-  'overview result | overview: summary.cacheWrite = 1.5': 'accepted 6a75de97de391e7715b15fa9',
+  'overview result | overview: summary.cacheWrite = 1.5': 'accepted b446edc66dc94ba72faa1494',
   'overview result | overview: summary.cacheWrite = "x"':
     'refused Error: overview summary.cacheWrite must be a finite number between 0 and Infinity',
   'overview result | overview: summary.cacheWrite = an empty object':
@@ -2622,7 +2622,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: summary.costQuota = -1':
     'refused Error: overview summary.costQuota must be a finite number between 0 and Infinity',
-  'overview result | overview: summary.costQuota = 1.5': 'accepted d2d473f8191ef3975a8250b9',
+  'overview result | overview: summary.costQuota = 1.5': 'accepted 57c0647b65822609da3d43e0',
   'overview result | overview: summary.costQuota = "x"':
     'refused Error: overview summary.costQuota must be a finite number between 0 and Infinity',
   'overview result | overview: summary.costQuota = an empty object':
@@ -2635,7 +2635,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: summary.fresh = -1':
     'refused Error: overview summary.fresh must be a finite number between 0 and Infinity',
-  'overview result | overview: summary.fresh = 1.5': 'accepted 23ecc235b0ef16cea757645a',
+  'overview result | overview: summary.fresh = 1.5': 'accepted 8f7ceb085affc1e82d3dcc40',
   'overview result | overview: summary.fresh = "x"':
     'refused Error: overview summary.fresh must be a finite number between 0 and Infinity',
   'overview result | overview: summary.fresh = an empty object':
@@ -2647,7 +2647,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: summary.meanCost = -1':
     'refused Error: overview summary.meanCost must be a finite number between 0 and Infinity',
-  'overview result | overview: summary.meanCost = 1.5': 'accepted 7df8be56f97b108777c7ac5f',
+  'overview result | overview: summary.meanCost = 1.5': 'accepted a4db384a66eb28bf29cfe8f2',
   'overview result | overview: summary.meanCost = "x"':
     'refused Error: overview summary.meanCost must be a finite number between 0 and Infinity',
   'overview result | overview: summary.meanCost = an empty object':
@@ -2734,7 +2734,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: summary.rtkInput = -1':
     'refused Error: overview summary.rtkInput must be a finite number between 0 and Infinity',
-  'overview result | overview: summary.rtkInput = 1.5': 'accepted 44550409f513e101f92af81e',
+  'overview result | overview: summary.rtkInput = 1.5': 'accepted b4eaa7c83bbede98b14fdaca',
   'overview result | overview: summary.rtkInput = "x"':
     'refused Error: overview summary.rtkInput must be a finite number between 0 and Infinity',
   'overview result | overview: summary.rtkInput = an empty object':
@@ -2747,7 +2747,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: summary.rtkOutput = -1':
     'refused Error: overview summary.rtkOutput must be a finite number between 0 and Infinity',
-  'overview result | overview: summary.rtkOutput = 1.5': 'accepted a70c0a34c17b6c9355c854aa',
+  'overview result | overview: summary.rtkOutput = 1.5': 'accepted 47cbddb46c572968bb6d25d7',
   'overview result | overview: summary.rtkOutput = "x"':
     'refused Error: overview summary.rtkOutput must be a finite number between 0 and Infinity',
   'overview result | overview: summary.rtkOutput = an empty object':
@@ -2760,7 +2760,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: summary.rtkSaved = -1':
     'refused Error: overview summary.rtkSaved must be a finite number between 0 and Infinity',
-  'overview result | overview: summary.rtkSaved = 1.5': 'accepted 6841cdb4c804414b779f8185',
+  'overview result | overview: summary.rtkSaved = 1.5': 'accepted 6917754d9a870478c46e6866',
   'overview result | overview: summary.rtkSaved = "x"':
     'refused Error: overview summary.rtkSaved must be a finite number between 0 and Infinity',
   'overview result | overview: summary.rtkSaved = an empty object':
@@ -2801,7 +2801,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: summary.tokIn = -1':
     'refused Error: overview summary.tokIn must be a finite number between 0 and Infinity',
-  'overview result | overview: summary.tokIn = 1.5': 'accepted 6734a85d34fb9c5fa0713f84',
+  'overview result | overview: summary.tokIn = 1.5': 'accepted c361382d78a1576178d24774',
   'overview result | overview: summary.tokIn = "x"':
     'refused Error: overview summary.tokIn must be a finite number between 0 and Infinity',
   'overview result | overview: summary.tokIn = an empty object':
@@ -2813,7 +2813,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: summary.tokOut = -1':
     'refused Error: overview summary.tokOut must be a finite number between 0 and Infinity',
-  'overview result | overview: summary.tokOut = 1.5': 'accepted ffb0fa6cf9653821f1a7a137',
+  'overview result | overview: summary.tokOut = 1.5': 'accepted 9a1230c45b9c7de6e759fdf9',
   'overview result | overview: summary.tokOut = "x"':
     'refused Error: overview summary.tokOut must be a finite number between 0 and Infinity',
   'overview result | overview: summary.tokOut = an empty object':
@@ -2825,7 +2825,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: summary.tools = -1':
     'refused Error: overview summary.tools must be a finite number between 0 and Infinity',
-  'overview result | overview: summary.tools = 1.5': 'accepted 5c26519a4775144714654724',
+  'overview result | overview: summary.tools = 1.5': 'accepted 0a643780757f7b3d819364d8',
   'overview result | overview: summary.tools = "x"':
     'refused Error: overview summary.tools must be a finite number between 0 and Infinity',
   'overview result | overview: summary.tools = an empty object':
@@ -2851,7 +2851,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: summary.turns = -1':
     'refused Error: overview summary.turns must be a finite number between 0 and Infinity',
-  'overview result | overview: summary.turns = 1.5': 'accepted a67b0dffc25ea28e02f53e31',
+  'overview result | overview: summary.turns = 1.5': 'accepted 3b6b0d263f54d7a356ab31d7',
   'overview result | overview: summary.turns = "x"':
     'refused Error: overview summary.turns must be a finite number between 0 and Infinity',
   'overview result | overview: summary.turns = an empty object':
@@ -2871,7 +2871,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview summary.unknownActual must be a finite number between 0 and Infinity',
   'overview result | overview: summary.unknownActual removed':
     'refused Error: overview summary has unknown or missing fields',
-  'overview result | overview: timeline = null': 'accepted cbf90beb6c2d837ca4b7c033',
+  'overview result | overview: timeline = null': 'accepted ffa4de49a5b725013a2325bd',
   'overview result | overview: timeline = undefined':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: timeline = -1': 'refused Error: overview timeline must be an object',
@@ -2896,7 +2896,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview timeline has unknown or missing fields',
   'overview result | overview: timeline.buckets with a leading hole':
     'refused Error: overview timeline.buckets[0] must be an object',
-  'overview result | overview: timeline.buckets with its first element repeated': 'accepted 1c1d794bbd4e18921ca0720e',
+  'overview result | overview: timeline.buckets with its first element repeated': 'accepted 26d761acfbd83877e70f2d3a',
   'overview result | overview: timeline.buckets.0 = null':
     'refused Error: overview timeline.buckets[0] must be an object',
   'overview result | overview: timeline.buckets.0 = undefined':
@@ -2923,7 +2923,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview timeline bucket.byKey must be an object',
   'overview result | overview: timeline.buckets.0.byKey = "x"':
     'refused Error: overview timeline bucket.byKey must be an object',
-  'overview result | overview: timeline.buckets.0.byKey = an empty object': 'accepted 6c90c3fc1fdb27d9d1c6c24f',
+  'overview result | overview: timeline.buckets.0.byKey = an empty object': 'accepted 77843a4ade04b7b17cc416a2',
   'overview result | overview: timeline.buckets.0.byKey removed':
     'refused Error: overview timeline bucket has unknown or missing fields',
   'overview result | overview: timeline.buckets.0.byKey + unknown key':
@@ -3042,7 +3042,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview timeline bucket.byKey must be an object',
   'overview result | overview: timeline.buckets.3.byKey = "x"':
     'refused Error: overview timeline bucket.byKey must be an object',
-  'overview result | overview: timeline.buckets.3.byKey = an empty object': 'accepted ef82dac58fefdee022e2dcac',
+  'overview result | overview: timeline.buckets.3.byKey = an empty object': 'accepted 8e45635c85a5ff49d0d17419',
   'overview result | overview: timeline.buckets.3.byKey removed':
     'refused Error: overview timeline bucket has unknown or missing fields',
   'overview result | overview: timeline.buckets.3.byKey + unknown key':
@@ -3266,7 +3266,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: timeline.maxBucketTotal = -1':
     'refused Error: overview timeline.maxBucketTotal must be a finite number between 0 and Infinity',
-  'overview result | overview: timeline.maxBucketTotal = 1.5': 'accepted fdff6f37f65ee903f44b69d0',
+  'overview result | overview: timeline.maxBucketTotal = 1.5': 'accepted 7825c9e3da869b525ed51898',
   'overview result | overview: timeline.maxBucketTotal = "x"':
     'refused Error: overview timeline.maxBucketTotal must be a finite number between 0 and Infinity',
   'overview result | overview: timeline.maxBucketTotal = an empty object':
@@ -3333,7 +3333,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview timeline.priceMeasurement: API price measurement unpriced tokens must be a non-negative safe integer',
   'overview result | overview: timeline.priceMeasurement.unpricedFreshTokens removed':
     'refused Error: overview timeline.priceMeasurement: API price measurement contains unknown or missing fields',
-  'overview result | overview: timeline.rangeTotals = null': 'accepted 84036edb7115a7b61b407319',
+  'overview result | overview: timeline.rangeTotals = null': 'accepted 829d6a68d2baa46b74fed46d',
   'overview result | overview: timeline.rangeTotals = undefined':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: timeline.rangeTotals = -1':
@@ -3360,7 +3360,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview timeline.rangeTotals.byKey must be an object',
   'overview result | overview: timeline.rangeTotals.byKey = "x"':
     'refused Error: overview timeline.rangeTotals.byKey must be an object',
-  'overview result | overview: timeline.rangeTotals.byKey = an empty object': 'accepted c88f7bed6e1897eccfb6a128',
+  'overview result | overview: timeline.rangeTotals.byKey = an empty object': 'accepted dcab931f8d31c0b8ce873bac',
   'overview result | overview: timeline.rangeTotals.byKey removed':
     'refused Error: overview timeline.rangeTotals has unknown or missing fields',
   'overview result | overview: timeline.rangeTotals.byKey + unknown key':
@@ -3379,7 +3379,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview timeline.rangeTotals.byKey.gpt-5.4 must be an object',
   'overview result | overview: timeline.rangeTotals.byKey.gpt-5.4 = an empty object':
     'refused Error: overview timeline.rangeTotals entry has unknown or missing fields',
-  'overview result | overview: timeline.rangeTotals.byKey.gpt-5.4 removed': 'accepted 595b70a88fb979745e5382bb',
+  'overview result | overview: timeline.rangeTotals.byKey.gpt-5.4 removed': 'accepted 3c30fe27a1bf9867f8d4a724',
   'overview result | overview: timeline.rangeTotals.byKey.gpt-5.4 + unknown key':
     'refused Error: overview timeline.rangeTotals entry has unknown or missing fields',
   'overview result | overview: timeline.rangeTotals.byKey.gpt-5.4 + own __proto__ key':
@@ -3396,7 +3396,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview timeline.rangeTotals.byKey.claude-opus-4-6 must be an object',
   'overview result | overview: timeline.rangeTotals.byKey.claude-opus-4-6 = an empty object':
     'refused Error: overview timeline.rangeTotals entry has unknown or missing fields',
-  'overview result | overview: timeline.rangeTotals.byKey.claude-opus-4-6 removed': 'accepted 15149345fcb5efd03078b6a7',
+  'overview result | overview: timeline.rangeTotals.byKey.claude-opus-4-6 removed': 'accepted 9fe8735e22e21377ba1fbee0',
   'overview result | overview: timeline.rangeTotals.byKey.claude-opus-4-6 + unknown key':
     'refused Error: overview timeline.rangeTotals entry has unknown or missing fields',
   'overview result | overview: timeline.rangeTotals.byKey.claude-opus-4-6 + own __proto__ key':
@@ -3596,7 +3596,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview timeline series.label must be a string',
   'overview result | overview: timeline.series.0.label = 1.5':
     'refused Error: overview timeline series.label must be a string',
-  'overview result | overview: timeline.series.0.label = "x"': 'accepted 318a7bfea725c39aeec825b5',
+  'overview result | overview: timeline.series.0.label = "x"': 'accepted 44edc13f848b1e97033dac29',
   'overview result | overview: timeline.series.0.label = an empty object':
     'refused Error: overview timeline series.label must be a string',
   'overview result | overview: timeline.series.0.label removed':
@@ -3696,7 +3696,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview timeline series.label must be a string',
   'overview result | overview: timeline.series.1.label = 1.5':
     'refused Error: overview timeline series.label must be a string',
-  'overview result | overview: timeline.series.1.label = "x"': 'accepted aff70d3806abea87634e2cb5',
+  'overview result | overview: timeline.series.1.label = "x"': 'accepted 21473f500107e934d6c5654f',
   'overview result | overview: timeline.series.1.label = an empty object':
     'refused Error: overview timeline series.label must be a string',
   'overview result | overview: timeline.series.1.label removed':
@@ -3836,7 +3836,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview advanced summary.summary must be a string',
   'overview result | overview: view.advancedSummary.summary = 1.5':
     'refused Error: overview advanced summary.summary must be a string',
-  'overview result | overview: view.advancedSummary.summary = "x"': 'accepted 614bbeb1464ec2e6dd821350',
+  'overview result | overview: view.advancedSummary.summary = "x"': 'accepted 3514c78a5c376653d515974d',
   'overview result | overview: view.advancedSummary.summary = an empty object':
     'refused Error: overview advanced summary.summary must be a string',
   'overview result | overview: view.advancedSummary.summary removed':
@@ -3954,7 +3954,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview executive.models[1] has unknown or missing fields',
   'overview result | overview: view.executive.models.1 + own __proto__ key':
     'refused Error: overview executive.models[1] has unknown or missing fields',
-  'overview result | overview: view.heatmap = null': 'accepted 48b8e2225c51a38540cf57ac',
+  'overview result | overview: view.heatmap = null': 'accepted 1e44d1b7d843c02f42cfffc8',
   'overview result | overview: view.heatmap = undefined':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: view.heatmap = -1': 'refused Error: overview heatmap must be an object',
@@ -3993,7 +3993,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview heatmap.monthLabels must be a bounded string array',
   'overview result | overview: view.heatmap.monthLabels.0 = 1.5':
     'refused Error: overview heatmap.monthLabels must be a bounded string array',
-  'overview result | overview: view.heatmap.monthLabels.0 = "x"': 'accepted 34f7ec5014ca94954e34bc5d',
+  'overview result | overview: view.heatmap.monthLabels.0 = "x"': 'accepted 507d4afb41ca2f1bbfc39682',
   'overview result | overview: view.heatmap.monthLabels.0 = an empty object':
     'refused Error: overview heatmap.monthLabels must be a bounded string array',
   'overview result | overview: view.heatmap.todayKey = null':
@@ -4003,7 +4003,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
   'overview result | overview: view.heatmap.todayKey = -1': 'refused Error: overview heatmap.todayKey must be a string',
   'overview result | overview: view.heatmap.todayKey = 1.5':
     'refused Error: overview heatmap.todayKey must be a string',
-  'overview result | overview: view.heatmap.todayKey = "x"': 'accepted da7899fb2483d7e4d25d736d',
+  'overview result | overview: view.heatmap.todayKey = "x"': 'accepted 083b94647eed0da3fc652a00',
   'overview result | overview: view.heatmap.todayKey = an empty object':
     'refused Error: overview heatmap.todayKey must be a string',
   'overview result | overview: view.heatmap.todayKey removed':
@@ -4127,7 +4127,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview punchcard.maxSessions must be a non-negative safe integer',
   'overview result | overview: view.punchcard.maxSessions removed':
     'refused Error: overview punchcard has unknown or missing fields',
-  'overview result | overview: view.records = null': 'accepted 5d2b6167c478fad47872b729',
+  'overview result | overview: view.records = null': 'accepted 6420ff379693711654cb962e',
   'overview result | overview: view.records = undefined':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: view.records = -1': 'refused Error: overview records must be an object',
@@ -4140,7 +4140,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview records has unknown or missing fields',
   'overview result | overview: view.records + own __proto__ key':
     'refused Error: overview records has unknown or missing fields',
-  'overview result | overview: view.records.busiest = null': 'accepted 374e0b6984c23ec0cd791c0d',
+  'overview result | overview: view.records.busiest = null': 'accepted 727139e0023c1c3608d8e4ae',
   'overview result | overview: view.records.busiest = undefined':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: view.records.busiest = -1': 'refused Error: overview records.busiest must be an object',
@@ -4160,7 +4160,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: view.records.busiest.cost = -1':
     'refused Error: overview records.busiest.cost must be a finite number between 0 and Infinity',
-  'overview result | overview: view.records.busiest.cost = 1.5': 'accepted 9b2221fda7ef23f4db56150d',
+  'overview result | overview: view.records.busiest.cost = 1.5': 'accepted 2cc754bbc1b133264a1791d2',
   'overview result | overview: view.records.busiest.cost = "x"':
     'refused Error: overview records.busiest.cost must be a finite number between 0 and Infinity',
   'overview result | overview: view.records.busiest.cost = an empty object':
@@ -4195,7 +4195,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview records.busiest.sessions must be a positive safe integer',
   'overview result | overview: view.records.busiest.sessions removed':
     'refused Error: overview records.busiest has unknown or missing fields',
-  'overview result | overview: view.records.longest = null': 'accepted 4fbbffbd5b88cbb322ee57ca',
+  'overview result | overview: view.records.longest = null': 'accepted 342c599317af9abfbd1b5f73',
   'overview result | overview: view.records.longest = undefined':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: view.records.longest = -1': 'refused Error: overview records.longest must be an object',
@@ -4215,7 +4215,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: view.records.longest.costApprox = -1':
     'refused Error: overview records.longest.costApprox must be a finite number between 0 and Infinity',
-  'overview result | overview: view.records.longest.costApprox = 1.5': 'accepted 26cd7511002fe38258126a6c',
+  'overview result | overview: view.records.longest.costApprox = 1.5': 'accepted 633666061c1cc86b256cdeb5',
   'overview result | overview: view.records.longest.costApprox = "x"':
     'refused Error: overview records.longest.costApprox must be a finite number between 0 and Infinity',
   'overview result | overview: view.records.longest.costApprox = an empty object':
@@ -4236,12 +4236,12 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview records.longest.costKnown must be a boolean',
   'overview result | overview: view.records.longest.costKnown removed':
     'refused Error: overview records.longest has unknown or missing fields',
-  'overview result | overview: view.records.longest.durationMs = null': 'accepted 297be181c3ef9f5473ab25a2',
+  'overview result | overview: view.records.longest.durationMs = null': 'accepted e43a626065e4eef87b97d2b8',
   'overview result | overview: view.records.longest.durationMs = undefined':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: view.records.longest.durationMs = -1':
     'refused Error: overview records.longest.durationMs must be a finite number between 0 and Infinity',
-  'overview result | overview: view.records.longest.durationMs = 1.5': 'accepted 28df3c4af49ab2b35c87de2b',
+  'overview result | overview: view.records.longest.durationMs = 1.5': 'accepted 42d964d122ea3f1dcf4fc607',
   'overview result | overview: view.records.longest.durationMs = "x"':
     'refused Error: overview records.longest.durationMs must be a finite number between 0 and Infinity',
   'overview result | overview: view.records.longest.durationMs = an empty object':
@@ -4256,7 +4256,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview records.longest.harness must be a string',
   'overview result | overview: view.records.longest.harness = 1.5':
     'refused Error: overview records.longest.harness must be a string',
-  'overview result | overview: view.records.longest.harness = "x"': 'accepted 5746883de8d9e8d15f58fe7a',
+  'overview result | overview: view.records.longest.harness = "x"': 'accepted 47019ff403276882767d718b',
   'overview result | overview: view.records.longest.harness = an empty object':
     'refused Error: overview records.longest.harness must be a string',
   'overview result | overview: view.records.longest.harness removed':
@@ -4283,7 +4283,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview records.longest.label must be a string',
   'overview result | overview: view.records.longest.label = 1.5':
     'refused Error: overview records.longest.label must be a string',
-  'overview result | overview: view.records.longest.label = "x"': 'accepted 3eaba6b13c6a87c2fd9e66a7',
+  'overview result | overview: view.records.longest.label = "x"': 'accepted 67084766005ec39d86a357b5',
   'overview result | overview: view.records.longest.label = an empty object':
     'refused Error: overview records.longest.label must be a string',
   'overview result | overview: view.records.longest.label removed':
@@ -4334,7 +4334,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview records.streak must be a non-negative safe integer',
   'overview result | overview: view.records.streak removed':
     'refused Error: overview records has unknown or missing fields',
-  'overview result | overview: view.records.streakEnd = null': 'accepted 17d02b0dcecd2301877e063b',
+  'overview result | overview: view.records.streakEnd = null': 'accepted f6d9fb3858c055035894aa72',
   'overview result | overview: view.records.streakEnd = undefined':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: view.records.streakEnd = -1':
@@ -4347,7 +4347,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview records.streakEnd must be a strict ISO timestamp',
   'overview result | overview: view.records.streakEnd removed':
     'refused Error: overview records has unknown or missing fields',
-  'overview result | overview: view.records.topCost = null': 'accepted 49baa8d573fb6545015eefb5',
+  'overview result | overview: view.records.topCost = null': 'accepted 99eaeba09dbab2cde6f2a33e',
   'overview result | overview: view.records.topCost = undefined':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: view.records.topCost = -1': 'refused Error: overview records.topCost must be an object',
@@ -4367,7 +4367,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: view.records.topCost.costApprox = -1':
     'refused Error: overview records.topCost.costApprox must be a finite number between 0 and Infinity',
-  'overview result | overview: view.records.topCost.costApprox = 1.5': 'accepted 96e8f135d0b20f64b424d28d',
+  'overview result | overview: view.records.topCost.costApprox = 1.5': 'accepted 42585eafbc6fb892d01910c0',
   'overview result | overview: view.records.topCost.costApprox = "x"':
     'refused Error: overview records.topCost.costApprox must be a finite number between 0 and Infinity',
   'overview result | overview: view.records.topCost.costApprox = an empty object':
@@ -4388,12 +4388,12 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview records.topCost.costKnown must be a boolean',
   'overview result | overview: view.records.topCost.costKnown removed':
     'refused Error: overview records.topCost has unknown or missing fields',
-  'overview result | overview: view.records.topCost.durationMs = null': 'accepted e6dedf73d0237d276effefd4',
+  'overview result | overview: view.records.topCost.durationMs = null': 'accepted 3613b701dc60a9cef4a39a46',
   'overview result | overview: view.records.topCost.durationMs = undefined':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: view.records.topCost.durationMs = -1':
     'refused Error: overview records.topCost.durationMs must be a finite number between 0 and Infinity',
-  'overview result | overview: view.records.topCost.durationMs = 1.5': 'accepted bb1fe8e138de1349b348f6a5',
+  'overview result | overview: view.records.topCost.durationMs = 1.5': 'accepted 49105021ef06995eb67b6ee6',
   'overview result | overview: view.records.topCost.durationMs = "x"':
     'refused Error: overview records.topCost.durationMs must be a finite number between 0 and Infinity',
   'overview result | overview: view.records.topCost.durationMs = an empty object':
@@ -4408,7 +4408,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview records.topCost.harness must be a string',
   'overview result | overview: view.records.topCost.harness = 1.5':
     'refused Error: overview records.topCost.harness must be a string',
-  'overview result | overview: view.records.topCost.harness = "x"': 'accepted 5cd48d1dfde6a28b804a9e1c',
+  'overview result | overview: view.records.topCost.harness = "x"': 'accepted b701a8ca6133dffce95261d9',
   'overview result | overview: view.records.topCost.harness = an empty object':
     'refused Error: overview records.topCost.harness must be a string',
   'overview result | overview: view.records.topCost.harness removed':
@@ -4435,7 +4435,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview records.topCost.label must be a string',
   'overview result | overview: view.records.topCost.label = 1.5':
     'refused Error: overview records.topCost.label must be a string',
-  'overview result | overview: view.records.topCost.label = "x"': 'accepted 3cbf722a9b536f07af7f9c80',
+  'overview result | overview: view.records.topCost.label = "x"': 'accepted 5e7eaaebe4adde1ba0333137',
   'overview result | overview: view.records.topCost.label = an empty object':
     'refused Error: overview records.topCost.label must be a string',
   'overview result | overview: view.records.topCost.label removed':
@@ -4503,7 +4503,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
   'overview result | overview: view.sessionShape.harnessSummaries with a leading hole':
     'refused Error: overview session shape harness summary must be an object',
   'overview result | overview: view.sessionShape.harnessSummaries with its first element repeated':
-    'accepted ab38c9a00b85c6c22c76c716',
+    'accepted f6e3e9699894ce13a1d4412d',
   'overview result | overview: view.sessionShape.harnessSummaries.0 = null':
     'refused Error: overview session shape harness summary must be an object',
   'overview result | overview: view.sessionShape.harnessSummaries.0 = undefined':
@@ -4550,9 +4550,9 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview session shape.harnesses must be a bounded string array',
   'overview result | overview: view.sessionShape.harnesses removed':
     'refused Error: overview session shape has unknown or missing fields',
-  'overview result | overview: view.sessionShape.harnesses with a leading hole': 'accepted d8edec797863cde40b39389b',
+  'overview result | overview: view.sessionShape.harnesses with a leading hole': 'accepted 6347aa4c6aa14c1da3f21c13',
   'overview result | overview: view.sessionShape.harnesses with its first element repeated':
-    'accepted 857140c479e0277edf3a39b2',
+    'accepted 3e2df1d613d60ccd14f67b0a',
   'overview result | overview: view.sessionShape.harnesses.0 = null':
     'refused Error: overview session shape.harnesses must be a bounded string array',
   'overview result | overview: view.sessionShape.harnesses.0 = undefined':
@@ -4561,7 +4561,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview session shape.harnesses must be a bounded string array',
   'overview result | overview: view.sessionShape.harnesses.0 = 1.5':
     'refused Error: overview session shape.harnesses must be a bounded string array',
-  'overview result | overview: view.sessionShape.harnesses.0 = "x"': 'accepted 692b9e81c05c57d862b9430a',
+  'overview result | overview: view.sessionShape.harnesses.0 = "x"': 'accepted 4165abb2815d17915461c24e',
   'overview result | overview: view.sessionShape.harnesses.0 = an empty object':
     'refused Error: overview session shape.harnesses must be a bounded string array',
   'overview result | overview: view.sessionShape.harnesses.1 = null':
@@ -4572,7 +4572,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview session shape.harnesses must be a bounded string array',
   'overview result | overview: view.sessionShape.harnesses.1 = 1.5':
     'refused Error: overview session shape.harnesses must be a bounded string array',
-  'overview result | overview: view.sessionShape.harnesses.1 = "x"': 'accepted 2b7db284046a6fd77ccb93c3',
+  'overview result | overview: view.sessionShape.harnesses.1 = "x"': 'accepted d1da30db954b2918cdc48e71',
   'overview result | overview: view.sessionShape.harnesses.1 = an empty object':
     'refused Error: overview session shape.harnesses must be a bounded string array',
   'overview result | overview: view.sessionShape.outliers = null':
@@ -4592,7 +4592,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
   'overview result | overview: view.sessionShape.outliers with a leading hole':
     'refused Error: overview session shape outlier must be an object',
   'overview result | overview: view.sessionShape.outliers with its first element repeated':
-    'accepted 47588d8fc0cbb70e189178b9',
+    'accepted 6a1ed6550b4f41fb3bb284f5',
   'overview result | overview: view.sessionShape.outliers.0 = null':
     'refused Error: overview session shape outlier must be an object',
   'overview result | overview: view.sessionShape.outliers.0 = undefined':
@@ -4642,7 +4642,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
   'overview result | overview: view.sessionShape.points with a leading hole':
     'refused Error: overview session shape point must be an object',
   'overview result | overview: view.sessionShape.points with its first element repeated':
-    'accepted f4213125b81d6d2a7c5e1d71',
+    'accepted 9529d17056cabe5e151ebaf6',
   'overview result | overview: view.sessionShape.points.0 = null':
     'refused Error: overview session shape point must be an object',
   'overview result | overview: view.sessionShape.points.0 = undefined':
@@ -4725,8 +4725,8 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview session shape.xDomain.min must be a finite number between -Infinity and Infinity',
   'overview result | overview: view.sessionShape.xDomain.min = undefined':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
-  'overview result | overview: view.sessionShape.xDomain.min = -1': 'accepted 4dc816bdce23af573a50191f',
-  'overview result | overview: view.sessionShape.xDomain.min = 1.5': 'accepted 92df344dee3341fb7f280204',
+  'overview result | overview: view.sessionShape.xDomain.min = -1': 'accepted 8ee4623673fc40e909ac7bec',
+  'overview result | overview: view.sessionShape.xDomain.min = 1.5': 'accepted 9da48fd1b8bae7ba471d4424',
   'overview result | overview: view.sessionShape.xDomain.min = "x"':
     'refused Error: overview session shape.xDomain.min must be a finite number between -Infinity and Infinity',
   'overview result | overview: view.sessionShape.xDomain.min = an empty object':
@@ -4750,7 +4750,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
   'overview result | overview: view.sessionShape.xTicks with a leading hole':
     'refused Error: overview session shape.xTicks must be an object',
   'overview result | overview: view.sessionShape.xTicks with its first element repeated':
-    'accepted fb3662cbd6d7f5f26fc48c82',
+    'accepted f5080ded982218bf80c9fa30',
   'overview result | overview: view.sessionShape.xTicks.0 = null':
     'refused Error: overview session shape.xTicks must be an object',
   'overview result | overview: view.sessionShape.xTicks.0 = undefined':
@@ -4791,7 +4791,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: view.sessionShape.yDomain.max = -1':
     'refused Error: overview session shape.yDomain minimum exceeds maximum',
-  'overview result | overview: view.sessionShape.yDomain.max = 1.5': 'accepted d581ba153cb3fadda5d254f9',
+  'overview result | overview: view.sessionShape.yDomain.max = 1.5': 'accepted 907556413625313379fc002a',
   'overview result | overview: view.sessionShape.yDomain.max = "x"':
     'refused Error: overview session shape.yDomain.max must be a finite number between -Infinity and Infinity',
   'overview result | overview: view.sessionShape.yDomain.max = an empty object':
@@ -4802,7 +4802,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview session shape.yDomain.min must be a finite number between -Infinity and Infinity',
   'overview result | overview: view.sessionShape.yDomain.min = undefined':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
-  'overview result | overview: view.sessionShape.yDomain.min = -1': 'accepted 1cb068ef96d9f00128cd665a',
+  'overview result | overview: view.sessionShape.yDomain.min = -1': 'accepted eaee877ecea31b55170b6a5b',
   'overview result | overview: view.sessionShape.yDomain.min = 1.5':
     'refused Error: overview session shape.yDomain minimum exceeds maximum',
   'overview result | overview: view.sessionShape.yDomain.min = "x"':
@@ -4828,7 +4828,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
   'overview result | overview: view.sessionShape.yTicks with a leading hole':
     'refused Error: overview session shape.yTicks must be an object',
   'overview result | overview: view.sessionShape.yTicks with its first element repeated':
-    'accepted e3788293e4726a42bd2da5f6',
+    'accepted a48bbf3efbdd9aee23e47d5b',
   'overview result | overview: view.sessionShape.yTicks.0 = null':
     'refused Error: overview session shape.yTicks must be an object',
   'overview result | overview: view.sessionShape.yTicks.0 = undefined':
@@ -4856,7 +4856,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
   'overview result | overview: view.topSessions removed': 'refused Error: overview view has unknown or missing fields',
   'overview result | overview: view.topSessions with a leading hole':
     'refused Error: overview top session must be an object',
-  'overview result | overview: view.topSessions with its first element repeated': 'accepted 77719c8432177f41129aaa9c',
+  'overview result | overview: view.topSessions with its first element repeated': 'accepted 2c108d4a07bbb8caa78fae88',
   'overview result | overview: view.topSessions.0 = null': 'refused Error: overview top session must be an object',
   'overview result | overview: view.topSessions.0 = undefined':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
@@ -4875,7 +4875,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: view.topSessions.0.costApprox = -1':
     'refused Error: overview top session.costApprox must be a finite number between 0 and Infinity',
-  'overview result | overview: view.topSessions.0.costApprox = 1.5': 'accepted 5a92879db05614340b3fd15b',
+  'overview result | overview: view.topSessions.0.costApprox = 1.5': 'accepted 98750b543e6b04d108570ae7',
   'overview result | overview: view.topSessions.0.costApprox = "x"':
     'refused Error: overview top session.costApprox must be a finite number between 0 and Infinity',
   'overview result | overview: view.topSessions.0.costApprox = an empty object':
@@ -4896,12 +4896,12 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview top session.costKnown must be a boolean',
   'overview result | overview: view.topSessions.0.costKnown removed':
     'refused Error: overview top session has unknown or missing fields',
-  'overview result | overview: view.topSessions.0.durationMs = null': 'accepted 1e3cf21c31e54ce1114b5fb6',
+  'overview result | overview: view.topSessions.0.durationMs = null': 'accepted 176790922acd79debd676c23',
   'overview result | overview: view.topSessions.0.durationMs = undefined':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: view.topSessions.0.durationMs = -1':
     'refused Error: overview top session.durationMs must be a finite number between 0 and Infinity',
-  'overview result | overview: view.topSessions.0.durationMs = 1.5': 'accepted a6d2d2922a8d810a345e2428',
+  'overview result | overview: view.topSessions.0.durationMs = 1.5': 'accepted f397c9049c5f03d564be1046',
   'overview result | overview: view.topSessions.0.durationMs = "x"':
     'refused Error: overview top session.durationMs must be a finite number between 0 and Infinity',
   'overview result | overview: view.topSessions.0.durationMs = an empty object':
@@ -4916,7 +4916,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview top session.harness must be a string',
   'overview result | overview: view.topSessions.0.harness = 1.5':
     'refused Error: overview top session.harness must be a string',
-  'overview result | overview: view.topSessions.0.harness = "x"': 'accepted 1818b876bb98929eaca7c01e',
+  'overview result | overview: view.topSessions.0.harness = "x"': 'accepted b6c7690e7bea718090677a7b',
   'overview result | overview: view.topSessions.0.harness = an empty object':
     'refused Error: overview top session.harness must be a string',
   'overview result | overview: view.topSessions.0.harness removed':
@@ -4939,7 +4939,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview top session.label must be a string',
   'overview result | overview: view.topSessions.0.label = 1.5':
     'refused Error: overview top session.label must be a string',
-  'overview result | overview: view.topSessions.0.label = "x"': 'accepted 189bf1dcf7f0c1686d92ed69',
+  'overview result | overview: view.topSessions.0.label = "x"': 'accepted 2d6c5489d0e466a7474d9931',
   'overview result | overview: view.topSessions.0.label = an empty object':
     'refused Error: overview top session.label must be a string',
   'overview result | overview: view.topSessions.0.label removed':
@@ -4994,7 +4994,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: view.topSessions.3.costApprox = -1':
     'refused Error: overview top session.costApprox must be a finite number between 0 and Infinity',
-  'overview result | overview: view.topSessions.3.costApprox = 1.5': 'accepted e738e3787a6773c6e6c572e4',
+  'overview result | overview: view.topSessions.3.costApprox = 1.5': 'accepted 0313dfb114fff3cad30eb7cd',
   'overview result | overview: view.topSessions.3.costApprox = "x"':
     'refused Error: overview top session.costApprox must be a finite number between 0 and Infinity',
   'overview result | overview: view.topSessions.3.costApprox = an empty object':
@@ -5015,12 +5015,12 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview top session.costKnown must be a boolean',
   'overview result | overview: view.topSessions.3.costKnown removed':
     'refused Error: overview top session has unknown or missing fields',
-  'overview result | overview: view.topSessions.3.durationMs = null': 'accepted 92c930fd3ba70bc049b2f2e2',
+  'overview result | overview: view.topSessions.3.durationMs = null': 'accepted 759b02423171c1c0ca5059aa',
   'overview result | overview: view.topSessions.3.durationMs = undefined':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'overview result | overview: view.topSessions.3.durationMs = -1':
     'refused Error: overview top session.durationMs must be a finite number between 0 and Infinity',
-  'overview result | overview: view.topSessions.3.durationMs = 1.5': 'accepted 12f6ef6616469887e89c7241',
+  'overview result | overview: view.topSessions.3.durationMs = 1.5': 'accepted fb3b8d3cffcfa6b2759fd870',
   'overview result | overview: view.topSessions.3.durationMs = "x"':
     'refused Error: overview top session.durationMs must be a finite number between 0 and Infinity',
   'overview result | overview: view.topSessions.3.durationMs = an empty object':
@@ -5035,7 +5035,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview top session.harness must be a string',
   'overview result | overview: view.topSessions.3.harness = 1.5':
     'refused Error: overview top session.harness must be a string',
-  'overview result | overview: view.topSessions.3.harness = "x"': 'accepted 71f3ee2dc426b3394ecf6849',
+  'overview result | overview: view.topSessions.3.harness = "x"': 'accepted d7b103a58bf7274613f03279',
   'overview result | overview: view.topSessions.3.harness = an empty object':
     'refused Error: overview top session.harness must be a string',
   'overview result | overview: view.topSessions.3.harness removed':
@@ -5058,7 +5058,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview top session.label must be a string',
   'overview result | overview: view.topSessions.3.label = 1.5':
     'refused Error: overview top session.label must be a string',
-  'overview result | overview: view.topSessions.3.label = "x"': 'accepted cf860e328a90665dc263a8ea',
+  'overview result | overview: view.topSessions.3.label = "x"': 'accepted 38d0706df486356c3efd5588',
   'overview result | overview: view.topSessions.3.label = an empty object':
     'refused Error: overview top session.label must be a string',
   'overview result | overview: view.topSessions.3.label removed':
@@ -5157,7 +5157,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview summary.turns must be a finite number between 0 and Infinity',
   'overview result | overview: dateDomain = null and summary.unknownActual = null':
     'refused Error: overview summary.unknownActual must be a finite number between 0 and Infinity',
-  'overview result | overview: dateDomain = null and timeline = null': 'accepted 72725753941262249328492e',
+  'overview result | overview: dateDomain = null and timeline = null': 'accepted 41b490af929e8b15e722f6f3',
   'overview result | overview: dateDomain = null and timeline + unknown key':
     'refused Error: overview timeline has unknown or missing fields',
   'overview result | overview: dateDomain = null and timeline.buckets = null':
@@ -5186,12 +5186,12 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview timeline.priceMeasurement: API price measurement must be an object',
   'overview result | overview: dateDomain = null and timeline.priceMeasurement + unknown key':
     'refused Error: overview timeline.priceMeasurement: API price measurement contains unknown or missing fields',
-  'overview result | overview: dateDomain = null and timeline.rangeTotals = null': 'accepted 35f177dffb0561340638aa8c',
+  'overview result | overview: dateDomain = null and timeline.rangeTotals = null': 'accepted 0dd5ed8625ba561ccb16b43a',
   'overview result | overview: dateDomain = null and timeline.rangeTotals + unknown key':
     'refused Error: overview timeline.rangeTotals has unknown or missing fields',
   'overview result | overview: dateDomain = null and timeline.series = null':
     'refused Error: overview timeline.series exceeds its presentation bound',
-  'overview result | overview: dateDomain = null and timeline.unclassified = null': 'accepted f713866260947af146fe4c5c',
+  'overview result | overview: dateDomain = null and timeline.unclassified = null': 'accepted 804aba83a66f07568f74f7a4',
   'overview result | overview: dateDomain = null and view = null': 'refused Error: overview view must be an object',
   'overview result | overview: dateDomain = null and view + unknown key':
     'refused Error: overview view has unknown or missing fields',
@@ -5203,15 +5203,15 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview executive must be an object',
   'overview result | overview: dateDomain = null and view.executive + unknown key':
     'refused Error: overview executive has unknown or missing fields',
-  'overview result | overview: dateDomain = null and view.heatmap = null': 'accepted 034f26d3e81e3a08a6d3db35',
+  'overview result | overview: dateDomain = null and view.heatmap = null': 'accepted a73cf0a1024c1ade3ca455a1',
   'overview result | overview: dateDomain = null and view.heatmap + unknown key':
     'refused Error: overview heatmap has unknown or missing fields',
-  'overview result | overview: dateDomain = null and view.previousSummary = null': 'accepted f713866260947af146fe4c5c',
+  'overview result | overview: dateDomain = null and view.previousSummary = null': 'accepted 804aba83a66f07568f74f7a4',
   'overview result | overview: dateDomain = null and view.punchcard = null':
     'refused Error: overview advanced summary flags do not match the included analyses',
   'overview result | overview: dateDomain = null and view.punchcard + unknown key':
     'refused Error: overview punchcard has unknown or missing fields',
-  'overview result | overview: dateDomain = null and view.records = null': 'accepted 01ad5365cbb5b9dbcb66db26',
+  'overview result | overview: dateDomain = null and view.records = null': 'accepted 46e478ab65f804829177148f',
   'overview result | overview: dateDomain = null and view.records + unknown key':
     'refused Error: overview records has unknown or missing fields',
   'overview result | overview: dateDomain = null and view.sessionShape = null':
@@ -5488,11 +5488,11 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview dateDomain.last must be a strict ISO timestamp',
   'overview result | overview: metadata = null and requestFingerprint = null':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
-  'basic overview result | the basic overview': 'accepted dcf86b6324b71ff79f2d8d7a',
+  'basic overview result | the basic overview': 'accepted f127a3860ace6cf0cf99291e',
   'basic overview result | the advanced overview':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
-  'breakdown result | the breakdown': 'accepted 6f5f99719b673a9bfe9bb8cd',
-  'breakdown result | with retired attribution': 'accepted 6f5f99719b673a9bfe9bb8cd',
+  'breakdown result | the breakdown': 'accepted c89d64243e5311dacd0b8689',
+  'breakdown result | with retired attribution': 'accepted c89d64243e5311dacd0b8689',
   'breakdown result | with a token flow': 'refused Error: focused report result has unknown or missing fields',
   'breakdown result | unpriced fresh tokens without unpriced sessions':
     'refused Error: breakdown groups.harnesses[0].unpricedFreshTokens requires an unpriced session',
@@ -5522,7 +5522,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
   'breakdown result | breakdown: context = -1': 'refused Error: breakdown context must be an object',
   'breakdown result | breakdown: context = 1.5': 'refused Error: breakdown context must be an object',
   'breakdown result | breakdown: context = "x"': 'refused Error: breakdown context must be an object',
-  'breakdown result | breakdown: context = an empty object': 'accepted dff38cfba96962630e387e8b',
+  'breakdown result | breakdown: context = an empty object': 'accepted 51b2c24e16e8820c1f893cef',
   'breakdown result | breakdown: context removed': 'refused Error: focused report result has unknown or missing fields',
   'breakdown result | breakdown: context + unknown key':
     'refused Error: breakdown context has unknown or missing fields',
@@ -5540,7 +5540,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: breakdown context.projectGroupConfigs must be an array',
   'breakdown result | breakdown: context.projectGroupConfigs = an empty object':
     'refused Error: breakdown context.projectGroupConfigs must be an array',
-  'breakdown result | breakdown: context.projectGroupConfigs removed': 'accepted fc036fe3c4e69272f380ff73',
+  'breakdown result | breakdown: context.projectGroupConfigs removed': 'accepted 0d3a1aae37fc9f87283dbea1',
   'breakdown result | breakdown: context.projectGroupConfigs with a leading hole':
     'refused Error: breakdown project group config must be an object',
   'breakdown result | breakdown: context.projectGroupConfigs with its first element repeated':
@@ -5569,7 +5569,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Invalid project groups: every group must have an id, name, and at least one source selector',
   'breakdown result | breakdown: context.projectGroupConfigs.0.id = 1.5':
     'refused Error: Invalid project groups: every group must have an id, name, and at least one source selector',
-  'breakdown result | breakdown: context.projectGroupConfigs.0.id = "x"': 'accepted 2463a70410855d95f80e0563',
+  'breakdown result | breakdown: context.projectGroupConfigs.0.id = "x"': 'accepted 0eadc60f04ec0bdba071ed9b',
   'breakdown result | breakdown: context.projectGroupConfigs.0.id = an empty object':
     'refused Error: Invalid project groups: every group must have an id, name, and at least one source selector',
   'breakdown result | breakdown: context.projectGroupConfigs.0.id removed':
@@ -5582,7 +5582,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Invalid project groups: every group must have an id, name, and at least one source selector',
   'breakdown result | breakdown: context.projectGroupConfigs.0.name = 1.5':
     'refused Error: Invalid project groups: every group must have an id, name, and at least one source selector',
-  'breakdown result | breakdown: context.projectGroupConfigs.0.name = "x"': 'accepted 02ef24807f8c5803a339b901',
+  'breakdown result | breakdown: context.projectGroupConfigs.0.name = "x"': 'accepted c11ae6259a0564c79ad9cb80',
   'breakdown result | breakdown: context.projectGroupConfigs.0.name = an empty object':
     'refused Error: Invalid project groups: every group must have an id, name, and at least one source selector',
   'breakdown result | breakdown: context.projectGroupConfigs.0.name removed':
@@ -5604,7 +5604,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
   'breakdown result | breakdown: context.projectGroupConfigs.0.sources with a leading hole':
     'refused Error: breakdown project group selector must be an object',
   'breakdown result | breakdown: context.projectGroupConfigs.0.sources with its first element repeated':
-    'accepted 372ca3e34bf606fb53587cf8',
+    'accepted b0a175132cf38127166f698d',
   'breakdown result | breakdown: context.projectGroups = null':
     'refused Error: breakdown context.projectGroups must be an array',
   'breakdown result | breakdown: context.projectGroups = undefined':
@@ -5617,7 +5617,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: breakdown context.projectGroups must be an array',
   'breakdown result | breakdown: context.projectGroups = an empty object':
     'refused Error: breakdown context.projectGroups must be an array',
-  'breakdown result | breakdown: context.projectGroups removed': 'accepted 278e4b8e7712c63c82c9b773',
+  'breakdown result | breakdown: context.projectGroups removed': 'accepted 6dd60a8e7742a15908c0fb56',
   'breakdown result | breakdown: context.projectGroups with a leading hole':
     'refused Error: breakdown context.projectGroups[0] must be an object',
   'breakdown result | breakdown: context.warnings = null': 'refused Error: breakdown context.warnings is invalid',
@@ -5628,9 +5628,9 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
   'breakdown result | breakdown: context.warnings = "x"': 'refused Error: breakdown context.warnings is invalid',
   'breakdown result | breakdown: context.warnings = an empty object':
     'refused Error: breakdown context.warnings is invalid',
-  'breakdown result | breakdown: context.warnings removed': 'accepted 02a7fbd7554120f3097d0f87',
-  'breakdown result | breakdown: context.warnings with a leading hole': 'accepted 0663859d39a42df5680ac9b8',
-  'breakdown result | breakdown: context.warnings with its first element repeated': 'accepted 988aef33662ae3434eec6f15',
+  'breakdown result | breakdown: context.warnings removed': 'accepted 6e9cfc8d58886c2dec1b6b2a',
+  'breakdown result | breakdown: context.warnings with a leading hole': 'accepted 149f08e41e479d1baca352d9',
+  'breakdown result | breakdown: context.warnings with its first element repeated': 'accepted b461759d9d157f6caf666e3e',
   'breakdown result | breakdown: context.warnings.0 = null': 'refused Error: breakdown context.warnings is invalid',
   'breakdown result | breakdown: context.warnings.0 = undefined':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
@@ -5651,7 +5651,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: breakdown context.warnings is invalid',
   'breakdown result | breakdown: context.warnings.0.message = 1.5':
     'refused Error: breakdown context.warnings is invalid',
-  'breakdown result | breakdown: context.warnings.0.message = "x"': 'accepted 10b32ab96e9c618fb5122a5c',
+  'breakdown result | breakdown: context.warnings.0.message = "x"': 'accepted 4e945365aac8ff4b7b3bd351',
   'breakdown result | breakdown: context.warnings.0.message = an empty object':
     'refused Error: breakdown context.warnings is invalid',
   'breakdown result | breakdown: context.warnings.0.message removed':
@@ -5680,7 +5680,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: breakdown groups has unknown or missing fields',
   'breakdown result | breakdown: groups.harnesses with a leading hole':
     'refused Error: breakdown groups.harnesses[0] must be an object',
-  'breakdown result | breakdown: groups.harnesses with its first element repeated': 'accepted 24bd5b6dcffa22a4f9bb0b57',
+  'breakdown result | breakdown: groups.harnesses with its first element repeated': 'accepted dfcbcd49f884e0192b115025',
   'breakdown result | breakdown: groups.harnesses.0 = null':
     'refused Error: breakdown groups.harnesses[0] must be an object',
   'breakdown result | breakdown: groups.harnesses.0 = undefined':
@@ -5705,7 +5705,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: breakdown groups.harnesses[0].key must be a string',
   'breakdown result | breakdown: groups.harnesses.0.key = 1.5':
     'refused Error: breakdown groups.harnesses[0].key must be a string',
-  'breakdown result | breakdown: groups.harnesses.0.key = "x"': 'accepted 58e41ef4814b5814c475152c',
+  'breakdown result | breakdown: groups.harnesses.0.key = "x"': 'accepted 9dac6f34f424f01fa71ced4b',
   'breakdown result | breakdown: groups.harnesses.0.key = an empty object':
     'refused Error: breakdown groups.harnesses[0].key must be a string',
   'breakdown result | breakdown: groups.harnesses.0.key removed':
@@ -5718,7 +5718,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: breakdown groups.harnesses[0].harness must be a string',
   'breakdown result | breakdown: groups.harnesses.0.harness = 1.5':
     'refused Error: breakdown groups.harnesses[0].harness must be a string',
-  'breakdown result | breakdown: groups.harnesses.0.harness = "x"': 'accepted ab7bdc2b4f55a5c4ee1477d2',
+  'breakdown result | breakdown: groups.harnesses.0.harness = "x"': 'accepted d6798c9efa3058fb365723fa',
   'breakdown result | breakdown: groups.harnesses.0.harness = an empty object':
     'refused Error: breakdown groups.harnesses[0].harness must be a string',
   'breakdown result | breakdown: groups.harnesses.0.harness removed':
@@ -5731,7 +5731,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: breakdown groups.harnesses[0].provider must be a string',
   'breakdown result | breakdown: groups.harnesses.0.provider = 1.5':
     'refused Error: breakdown groups.harnesses[0].provider must be a string',
-  'breakdown result | breakdown: groups.harnesses.0.provider = "x"': 'accepted 02d07616baa4d128ee1e9ccf',
+  'breakdown result | breakdown: groups.harnesses.0.provider = "x"': 'accepted 70e790c5b06a8e3662112371',
   'breakdown result | breakdown: groups.harnesses.0.provider = an empty object':
     'refused Error: breakdown groups.harnesses[0].provider must be a string',
   'breakdown result | breakdown: groups.harnesses.0.provider removed':
@@ -5812,7 +5812,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.harnesses.0.fresh = -1':
     'refused Error: breakdown groups.harnesses[0].fresh must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.harnesses.0.fresh = 1.5': 'accepted 1366f1c2d248b4cd0aa55a55',
+  'breakdown result | breakdown: groups.harnesses.0.fresh = 1.5': 'accepted ad6d1ea74b44ab940a5e39be',
   'breakdown result | breakdown: groups.harnesses.0.fresh = "x"':
     'refused Error: breakdown groups.harnesses[0].fresh must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.harnesses.0.fresh = an empty object':
@@ -5825,7 +5825,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.harnesses.0.inp = -1':
     'refused Error: breakdown groups.harnesses[0].inp must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.harnesses.0.inp = 1.5': 'accepted 39b058ac349743e92fe8e318',
+  'breakdown result | breakdown: groups.harnesses.0.inp = 1.5': 'accepted 598d743744a8c948f817eb97',
   'breakdown result | breakdown: groups.harnesses.0.inp = "x"':
     'refused Error: breakdown groups.harnesses[0].inp must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.harnesses.0.inp = an empty object':
@@ -5838,7 +5838,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.harnesses.0.cache = -1':
     'refused Error: breakdown groups.harnesses[0].cache must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.harnesses.0.cache = 1.5': 'accepted 070018dbb84794d43d613254',
+  'breakdown result | breakdown: groups.harnesses.0.cache = 1.5': 'accepted c5de90488023d456206cb478',
   'breakdown result | breakdown: groups.harnesses.0.cache = "x"':
     'refused Error: breakdown groups.harnesses[0].cache must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.harnesses.0.cache = an empty object':
@@ -5851,7 +5851,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.harnesses.0.cacheHitPct = -1':
     'refused Error: breakdown groups.harnesses[0].cacheHitPct must be a finite number between 0 and 100',
-  'breakdown result | breakdown: groups.harnesses.0.cacheHitPct = 1.5': 'accepted 70806a090865565e605f0d34',
+  'breakdown result | breakdown: groups.harnesses.0.cacheHitPct = 1.5': 'accepted daa0636483da7bdd1f089cbc',
   'breakdown result | breakdown: groups.harnesses.0.cacheHitPct = "x"':
     'refused Error: breakdown groups.harnesses[0].cacheHitPct must be a finite number between 0 and 100',
   'breakdown result | breakdown: groups.harnesses.0.cacheHitPct = an empty object':
@@ -5864,31 +5864,32 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.harnesses.0.costSum = -1':
     'refused Error: breakdown groups.harnesses[0].costSum must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.harnesses.0.costSum = 1.5': 'accepted deebacdff1c71ffb621a23f5',
+  'breakdown result | breakdown: groups.harnesses.0.costSum = 1.5':
+    'refused Error: breakdown groups.harnesses[0].priceMeasurement.knownCost must match its aggregate cost',
   'breakdown result | breakdown: groups.harnesses.0.costSum = "x"':
     'refused Error: breakdown groups.harnesses[0].costSum must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.harnesses.0.costSum = an empty object':
     'refused Error: breakdown groups.harnesses[0].costSum must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.harnesses.0.costSum removed':
     'refused Error: breakdown groups.harnesses[0] has unknown or missing fields',
-  'breakdown result | breakdown: groups.harnesses.0.costPerSession = null': 'accepted 0635ae2d11e8dec04e178f5c',
+  'breakdown result | breakdown: groups.harnesses.0.costPerSession = null': 'accepted 2c427ebdfb8a0493fc71674b',
   'breakdown result | breakdown: groups.harnesses.0.costPerSession = undefined':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.harnesses.0.costPerSession = -1':
     'refused Error: breakdown groups.harnesses[0].costPerSession must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.harnesses.0.costPerSession = 1.5': 'accepted 3797370d78551c18008f00b6',
+  'breakdown result | breakdown: groups.harnesses.0.costPerSession = 1.5': 'accepted 796066c86a90af29921445b9',
   'breakdown result | breakdown: groups.harnesses.0.costPerSession = "x"':
     'refused Error: breakdown groups.harnesses[0].costPerSession must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.harnesses.0.costPerSession = an empty object':
     'refused Error: breakdown groups.harnesses[0].costPerSession must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.harnesses.0.costPerSession removed':
     'refused Error: breakdown groups.harnesses[0] has unknown or missing fields',
-  'breakdown result | breakdown: groups.harnesses.0.medianCost = null': 'accepted cf726a1881b4b38bd226b516',
+  'breakdown result | breakdown: groups.harnesses.0.medianCost = null': 'accepted e37f3a9fdceae01ac5175eed',
   'breakdown result | breakdown: groups.harnesses.0.medianCost = undefined':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.harnesses.0.medianCost = -1':
     'refused Error: breakdown groups.harnesses[0].medianCost must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.harnesses.0.medianCost = 1.5': 'accepted 885c4d1625c91322c30fd1ab',
+  'breakdown result | breakdown: groups.harnesses.0.medianCost = 1.5': 'accepted 28526d12ed7f25b6ef4e9794',
   'breakdown result | breakdown: groups.harnesses.0.medianCost = "x"':
     'refused Error: breakdown groups.harnesses[0].medianCost must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.harnesses.0.medianCost = an empty object':
@@ -5901,7 +5902,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.harnesses.0.linesA = -1':
     'refused Error: breakdown groups.harnesses[0].linesA must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.harnesses.0.linesA = 1.5': 'accepted 27f3c5729bae1e164c818c2f',
+  'breakdown result | breakdown: groups.harnesses.0.linesA = 1.5': 'accepted bf5cd6a08d126260e71008fe',
   'breakdown result | breakdown: groups.harnesses.0.linesA = "x"':
     'refused Error: breakdown groups.harnesses[0].linesA must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.harnesses.0.linesA = an empty object':
@@ -5914,7 +5915,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.harnesses.0.linesD = -1':
     'refused Error: breakdown groups.harnesses[0].linesD must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.harnesses.0.linesD = 1.5': 'accepted c20892a0ad1d37d9dffda78e',
+  'breakdown result | breakdown: groups.harnesses.0.linesD = 1.5': 'accepted fa8a53684491fbfe63e4f505',
   'breakdown result | breakdown: groups.harnesses.0.linesD = "x"':
     'refused Error: breakdown groups.harnesses[0].linesD must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.harnesses.0.linesD = an empty object':
@@ -5927,19 +5928,19 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.harnesses.0.lineCount = -1':
     'refused Error: breakdown groups.harnesses[0].lineCount must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.harnesses.0.lineCount = 1.5': 'accepted 94548e6eb20559544c7be453',
+  'breakdown result | breakdown: groups.harnesses.0.lineCount = 1.5': 'accepted 26b8d4e1088aad6ae0fe6e42',
   'breakdown result | breakdown: groups.harnesses.0.lineCount = "x"':
     'refused Error: breakdown groups.harnesses[0].lineCount must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.harnesses.0.lineCount = an empty object':
     'refused Error: breakdown groups.harnesses[0].lineCount must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.harnesses.0.lineCount removed':
     'refused Error: breakdown groups.harnesses[0] has unknown or missing fields',
-  'breakdown result | breakdown: groups.harnesses.0.costPer100Lines = null': 'accepted fe8e52a229d9035e9a493be4',
+  'breakdown result | breakdown: groups.harnesses.0.costPer100Lines = null': 'accepted 33efbeea16a68a16218b57eb',
   'breakdown result | breakdown: groups.harnesses.0.costPer100Lines = undefined':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.harnesses.0.costPer100Lines = -1':
     'refused Error: breakdown groups.harnesses[0].costPer100Lines must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.harnesses.0.costPer100Lines = 1.5': 'accepted 44f8464cd50fbe41a11d563f',
+  'breakdown result | breakdown: groups.harnesses.0.costPer100Lines = 1.5': 'accepted 6c68ec061749ed1e7685f2d2',
   'breakdown result | breakdown: groups.harnesses.0.costPer100Lines = "x"':
     'refused Error: breakdown groups.harnesses[0].costPer100Lines must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.harnesses.0.costPer100Lines = an empty object':
@@ -5952,7 +5953,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.harnesses.0.costPercent = -1':
     'refused Error: breakdown groups.harnesses[0].costPercent must be a finite number between 0 and 100',
-  'breakdown result | breakdown: groups.harnesses.0.costPercent = 1.5': 'accepted 1db2da673ff2ace11158dda8',
+  'breakdown result | breakdown: groups.harnesses.0.costPercent = 1.5': 'accepted 4b9b2a8a4e6ac26cd760d12c',
   'breakdown result | breakdown: groups.harnesses.0.costPercent = "x"':
     'refused Error: breakdown groups.harnesses[0].costPercent must be a finite number between 0 and 100',
   'breakdown result | breakdown: groups.harnesses.0.costPercent = an empty object':
@@ -5965,7 +5966,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.harnesses.0.turns = -1':
     'refused Error: breakdown groups.harnesses[0].turns must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.harnesses.0.turns = 1.5': 'accepted 4dc55de33c46ab45f8f7f9de',
+  'breakdown result | breakdown: groups.harnesses.0.turns = 1.5': 'accepted 70ef7ef9433c26e3759c048d',
   'breakdown result | breakdown: groups.harnesses.0.turns = "x"':
     'refused Error: breakdown groups.harnesses[0].turns must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.harnesses.0.turns = an empty object':
@@ -5978,7 +5979,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.harnesses.0.tools = -1':
     'refused Error: breakdown groups.harnesses[0].tools must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.harnesses.0.tools = 1.5': 'accepted 8a2b14c07c69354c50726f8a',
+  'breakdown result | breakdown: groups.harnesses.0.tools = 1.5': 'accepted 6bbaf4ca42fcdb9bdfbbf1c1',
   'breakdown result | breakdown: groups.harnesses.0.tools = "x"':
     'refused Error: breakdown groups.harnesses[0].tools must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.harnesses.0.tools = an empty object':
@@ -6023,7 +6024,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: breakdown groups.harnesses[1].key must be a string',
   'breakdown result | breakdown: groups.harnesses.1.key = 1.5':
     'refused Error: breakdown groups.harnesses[1].key must be a string',
-  'breakdown result | breakdown: groups.harnesses.1.key = "x"': 'accepted fc0969e97a57e0fa153553b1',
+  'breakdown result | breakdown: groups.harnesses.1.key = "x"': 'accepted ca8b5e73a3ab8b156c20ae0d',
   'breakdown result | breakdown: groups.harnesses.1.key = an empty object':
     'refused Error: breakdown groups.harnesses[1].key must be a string',
   'breakdown result | breakdown: groups.harnesses.1.key removed':
@@ -6036,7 +6037,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: breakdown groups.harnesses[1].harness must be a string',
   'breakdown result | breakdown: groups.harnesses.1.harness = 1.5':
     'refused Error: breakdown groups.harnesses[1].harness must be a string',
-  'breakdown result | breakdown: groups.harnesses.1.harness = "x"': 'accepted 8be92cb1a2cf772db9731421',
+  'breakdown result | breakdown: groups.harnesses.1.harness = "x"': 'accepted 2e84893936afe68e90c94267',
   'breakdown result | breakdown: groups.harnesses.1.harness = an empty object':
     'refused Error: breakdown groups.harnesses[1].harness must be a string',
   'breakdown result | breakdown: groups.harnesses.1.harness removed':
@@ -6049,7 +6050,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: breakdown groups.harnesses[1].provider must be a string',
   'breakdown result | breakdown: groups.harnesses.1.provider = 1.5':
     'refused Error: breakdown groups.harnesses[1].provider must be a string',
-  'breakdown result | breakdown: groups.harnesses.1.provider = "x"': 'accepted 9b2630effbb679727293193c',
+  'breakdown result | breakdown: groups.harnesses.1.provider = "x"': 'accepted 1f12db427b58cf59eafc1be4',
   'breakdown result | breakdown: groups.harnesses.1.provider = an empty object':
     'refused Error: breakdown groups.harnesses[1].provider must be a string',
   'breakdown result | breakdown: groups.harnesses.1.provider removed':
@@ -6130,7 +6131,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.harnesses.1.fresh = -1':
     'refused Error: breakdown groups.harnesses[1].fresh must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.harnesses.1.fresh = 1.5': 'accepted fe89a8ae939bc074301ef3e2',
+  'breakdown result | breakdown: groups.harnesses.1.fresh = 1.5': 'accepted 73b02c20c474c2eaffdb4c4c',
   'breakdown result | breakdown: groups.harnesses.1.fresh = "x"':
     'refused Error: breakdown groups.harnesses[1].fresh must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.harnesses.1.fresh = an empty object':
@@ -6143,7 +6144,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.harnesses.1.inp = -1':
     'refused Error: breakdown groups.harnesses[1].inp must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.harnesses.1.inp = 1.5': 'accepted 5b9f3f68f3fb881517893f0f',
+  'breakdown result | breakdown: groups.harnesses.1.inp = 1.5': 'accepted e7474203f135e1a7d931fe77',
   'breakdown result | breakdown: groups.harnesses.1.inp = "x"':
     'refused Error: breakdown groups.harnesses[1].inp must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.harnesses.1.inp = an empty object':
@@ -6156,7 +6157,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.harnesses.1.cache = -1':
     'refused Error: breakdown groups.harnesses[1].cache must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.harnesses.1.cache = 1.5': 'accepted ab23ae518dabec3d963706b6',
+  'breakdown result | breakdown: groups.harnesses.1.cache = 1.5': 'accepted 14892c6de61544f9cf2082fd',
   'breakdown result | breakdown: groups.harnesses.1.cache = "x"':
     'refused Error: breakdown groups.harnesses[1].cache must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.harnesses.1.cache = an empty object':
@@ -6169,7 +6170,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.harnesses.1.cacheHitPct = -1':
     'refused Error: breakdown groups.harnesses[1].cacheHitPct must be a finite number between 0 and 100',
-  'breakdown result | breakdown: groups.harnesses.1.cacheHitPct = 1.5': 'accepted 5f1cd28a5f087b1bd324ae60',
+  'breakdown result | breakdown: groups.harnesses.1.cacheHitPct = 1.5': 'accepted 0e80b01c818f9142bf039495',
   'breakdown result | breakdown: groups.harnesses.1.cacheHitPct = "x"':
     'refused Error: breakdown groups.harnesses[1].cacheHitPct must be a finite number between 0 and 100',
   'breakdown result | breakdown: groups.harnesses.1.cacheHitPct = an empty object':
@@ -6182,31 +6183,32 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.harnesses.1.costSum = -1':
     'refused Error: breakdown groups.harnesses[1].costSum must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.harnesses.1.costSum = 1.5': 'accepted 7949160113ec3861806072a3',
+  'breakdown result | breakdown: groups.harnesses.1.costSum = 1.5':
+    'refused Error: breakdown groups.harnesses[1].priceMeasurement.knownCost must match its aggregate cost',
   'breakdown result | breakdown: groups.harnesses.1.costSum = "x"':
     'refused Error: breakdown groups.harnesses[1].costSum must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.harnesses.1.costSum = an empty object':
     'refused Error: breakdown groups.harnesses[1].costSum must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.harnesses.1.costSum removed':
     'refused Error: breakdown groups.harnesses[1] has unknown or missing fields',
-  'breakdown result | breakdown: groups.harnesses.1.costPerSession = null': 'accepted 0720bc50ad8b721a48df5f1c',
+  'breakdown result | breakdown: groups.harnesses.1.costPerSession = null': 'accepted ddfc5fb9817a9c63549c3d67',
   'breakdown result | breakdown: groups.harnesses.1.costPerSession = undefined':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.harnesses.1.costPerSession = -1':
     'refused Error: breakdown groups.harnesses[1].costPerSession must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.harnesses.1.costPerSession = 1.5': 'accepted 58a8d2622bd7531bb0addfa4',
+  'breakdown result | breakdown: groups.harnesses.1.costPerSession = 1.5': 'accepted 197602a9dc9edc9203fce4a2',
   'breakdown result | breakdown: groups.harnesses.1.costPerSession = "x"':
     'refused Error: breakdown groups.harnesses[1].costPerSession must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.harnesses.1.costPerSession = an empty object':
     'refused Error: breakdown groups.harnesses[1].costPerSession must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.harnesses.1.costPerSession removed':
     'refused Error: breakdown groups.harnesses[1] has unknown or missing fields',
-  'breakdown result | breakdown: groups.harnesses.1.medianCost = null': 'accepted 3491f20ad0cd81065fff5c8c',
+  'breakdown result | breakdown: groups.harnesses.1.medianCost = null': 'accepted 12ff4fc0fa908ee386cb4ea0',
   'breakdown result | breakdown: groups.harnesses.1.medianCost = undefined':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.harnesses.1.medianCost = -1':
     'refused Error: breakdown groups.harnesses[1].medianCost must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.harnesses.1.medianCost = 1.5': 'accepted 7e4d6f965c4fd2448ce9a027',
+  'breakdown result | breakdown: groups.harnesses.1.medianCost = 1.5': 'accepted cbba632eead40323ba17a884',
   'breakdown result | breakdown: groups.harnesses.1.medianCost = "x"':
     'refused Error: breakdown groups.harnesses[1].medianCost must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.harnesses.1.medianCost = an empty object':
@@ -6219,7 +6221,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.harnesses.1.linesA = -1':
     'refused Error: breakdown groups.harnesses[1].linesA must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.harnesses.1.linesA = 1.5': 'accepted e2a524b7586d827ccbafbf73',
+  'breakdown result | breakdown: groups.harnesses.1.linesA = 1.5': 'accepted fac3146e90a05d04ff6d53eb',
   'breakdown result | breakdown: groups.harnesses.1.linesA = "x"':
     'refused Error: breakdown groups.harnesses[1].linesA must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.harnesses.1.linesA = an empty object':
@@ -6232,7 +6234,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.harnesses.1.linesD = -1':
     'refused Error: breakdown groups.harnesses[1].linesD must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.harnesses.1.linesD = 1.5': 'accepted 69f62fe6428c87009e88722c',
+  'breakdown result | breakdown: groups.harnesses.1.linesD = 1.5': 'accepted 26f3e1ce1c8ed5338f4af629',
   'breakdown result | breakdown: groups.harnesses.1.linesD = "x"':
     'refused Error: breakdown groups.harnesses[1].linesD must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.harnesses.1.linesD = an empty object':
@@ -6245,19 +6247,19 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.harnesses.1.lineCount = -1':
     'refused Error: breakdown groups.harnesses[1].lineCount must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.harnesses.1.lineCount = 1.5': 'accepted 06943935ced66e20078a129f',
+  'breakdown result | breakdown: groups.harnesses.1.lineCount = 1.5': 'accepted 32f4ba317a87f7d13e933dee',
   'breakdown result | breakdown: groups.harnesses.1.lineCount = "x"':
     'refused Error: breakdown groups.harnesses[1].lineCount must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.harnesses.1.lineCount = an empty object':
     'refused Error: breakdown groups.harnesses[1].lineCount must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.harnesses.1.lineCount removed':
     'refused Error: breakdown groups.harnesses[1] has unknown or missing fields',
-  'breakdown result | breakdown: groups.harnesses.1.costPer100Lines = null': 'accepted e7b0086c87650cb6d38f39d1',
+  'breakdown result | breakdown: groups.harnesses.1.costPer100Lines = null': 'accepted 191b7577349c84578f55e051',
   'breakdown result | breakdown: groups.harnesses.1.costPer100Lines = undefined':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.harnesses.1.costPer100Lines = -1':
     'refused Error: breakdown groups.harnesses[1].costPer100Lines must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.harnesses.1.costPer100Lines = 1.5': 'accepted abb976c676f9c9b2c76300e7',
+  'breakdown result | breakdown: groups.harnesses.1.costPer100Lines = 1.5': 'accepted cbc2d2f4e430a5be722cc8b2',
   'breakdown result | breakdown: groups.harnesses.1.costPer100Lines = "x"':
     'refused Error: breakdown groups.harnesses[1].costPer100Lines must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.harnesses.1.costPer100Lines = an empty object':
@@ -6270,7 +6272,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.harnesses.1.costPercent = -1':
     'refused Error: breakdown groups.harnesses[1].costPercent must be a finite number between 0 and 100',
-  'breakdown result | breakdown: groups.harnesses.1.costPercent = 1.5': 'accepted 91b3b33811aef8067ba295f0',
+  'breakdown result | breakdown: groups.harnesses.1.costPercent = 1.5': 'accepted 7e618b133f766e3b9e20caee',
   'breakdown result | breakdown: groups.harnesses.1.costPercent = "x"':
     'refused Error: breakdown groups.harnesses[1].costPercent must be a finite number between 0 and 100',
   'breakdown result | breakdown: groups.harnesses.1.costPercent = an empty object':
@@ -6283,7 +6285,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.harnesses.1.turns = -1':
     'refused Error: breakdown groups.harnesses[1].turns must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.harnesses.1.turns = 1.5': 'accepted ec27a586ca5c4a3b23070d44',
+  'breakdown result | breakdown: groups.harnesses.1.turns = 1.5': 'accepted 8a0adbc1a0e25482fb237c06',
   'breakdown result | breakdown: groups.harnesses.1.turns = "x"':
     'refused Error: breakdown groups.harnesses[1].turns must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.harnesses.1.turns = an empty object':
@@ -6296,7 +6298,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.harnesses.1.tools = -1':
     'refused Error: breakdown groups.harnesses[1].tools must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.harnesses.1.tools = 1.5': 'accepted 6b84dee36d4f58ad0d5a130a',
+  'breakdown result | breakdown: groups.harnesses.1.tools = 1.5': 'accepted 9a13110b5df239b2dff0bf46',
   'breakdown result | breakdown: groups.harnesses.1.tools = "x"':
     'refused Error: breakdown groups.harnesses[1].tools must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.harnesses.1.tools = an empty object':
@@ -6334,7 +6336,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
   'breakdown result | breakdown: groups.harnessProviders with a leading hole':
     'refused Error: breakdown groups.harnessProviders[0] must be an object',
   'breakdown result | breakdown: groups.harnessProviders with its first element repeated':
-    'accepted a456bbdf4573ccb60248f9dc',
+    'accepted a76d7f09c2e757750adb19f3',
   'breakdown result | breakdown: groups.harnessProviders.0 = null':
     'refused Error: breakdown groups.harnessProviders[0] must be an object',
   'breakdown result | breakdown: groups.harnessProviders.0 = undefined':
@@ -6359,7 +6361,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: breakdown groups.harnessProviders[0].key must be a string',
   'breakdown result | breakdown: groups.harnessProviders.0.key = 1.5':
     'refused Error: breakdown groups.harnessProviders[0].key must be a string',
-  'breakdown result | breakdown: groups.harnessProviders.0.key = "x"': 'accepted b2dbf8e369b7e79b33a9288c',
+  'breakdown result | breakdown: groups.harnessProviders.0.key = "x"': 'accepted 55da34c2badc347e3cb4a2f6',
   'breakdown result | breakdown: groups.harnessProviders.0.key = an empty object':
     'refused Error: breakdown groups.harnessProviders[0].key must be a string',
   'breakdown result | breakdown: groups.harnessProviders.0.key removed':
@@ -6372,7 +6374,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: breakdown groups.harnessProviders[0].harness must be a string',
   'breakdown result | breakdown: groups.harnessProviders.0.harness = 1.5':
     'refused Error: breakdown groups.harnessProviders[0].harness must be a string',
-  'breakdown result | breakdown: groups.harnessProviders.0.harness = "x"': 'accepted 68e0c978711eddb7dc56990f',
+  'breakdown result | breakdown: groups.harnessProviders.0.harness = "x"': 'accepted 80edf34a7cc2ee12eeb7f967',
   'breakdown result | breakdown: groups.harnessProviders.0.harness = an empty object':
     'refused Error: breakdown groups.harnessProviders[0].harness must be a string',
   'breakdown result | breakdown: groups.harnessProviders.0.harness removed':
@@ -6385,7 +6387,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: breakdown groups.harnessProviders[0].provider must be a string',
   'breakdown result | breakdown: groups.harnessProviders.0.provider = 1.5':
     'refused Error: breakdown groups.harnessProviders[0].provider must be a string',
-  'breakdown result | breakdown: groups.harnessProviders.0.provider = "x"': 'accepted c11db3dcc9e1ce8e7eec46d5',
+  'breakdown result | breakdown: groups.harnessProviders.0.provider = "x"': 'accepted b6c6963ee854aeb3f85657c1',
   'breakdown result | breakdown: groups.harnessProviders.0.provider = an empty object':
     'refused Error: breakdown groups.harnessProviders[0].provider must be a string',
   'breakdown result | breakdown: groups.harnessProviders.0.provider removed':
@@ -6466,7 +6468,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.harnessProviders.0.fresh = -1':
     'refused Error: breakdown groups.harnessProviders[0].fresh must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.harnessProviders.0.fresh = 1.5': 'accepted 0c7c094631d9f8ceaaade86f',
+  'breakdown result | breakdown: groups.harnessProviders.0.fresh = 1.5': 'accepted 03121f5249181fc84bb59108',
   'breakdown result | breakdown: groups.harnessProviders.0.fresh = "x"':
     'refused Error: breakdown groups.harnessProviders[0].fresh must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.harnessProviders.0.fresh = an empty object':
@@ -6479,7 +6481,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.harnessProviders.0.inp = -1':
     'refused Error: breakdown groups.harnessProviders[0].inp must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.harnessProviders.0.inp = 1.5': 'accepted e39564f767e67310294f8cea',
+  'breakdown result | breakdown: groups.harnessProviders.0.inp = 1.5': 'accepted 35b72260f534e734efd5db5c',
   'breakdown result | breakdown: groups.harnessProviders.0.inp = "x"':
     'refused Error: breakdown groups.harnessProviders[0].inp must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.harnessProviders.0.inp = an empty object':
@@ -6492,7 +6494,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.harnessProviders.0.cache = -1':
     'refused Error: breakdown groups.harnessProviders[0].cache must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.harnessProviders.0.cache = 1.5': 'accepted 1225db444fc5d1739349e554',
+  'breakdown result | breakdown: groups.harnessProviders.0.cache = 1.5': 'accepted 0cb352b9945fda10ab48cebb',
   'breakdown result | breakdown: groups.harnessProviders.0.cache = "x"':
     'refused Error: breakdown groups.harnessProviders[0].cache must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.harnessProviders.0.cache = an empty object':
@@ -6505,7 +6507,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.harnessProviders.0.cacheHitPct = -1':
     'refused Error: breakdown groups.harnessProviders[0].cacheHitPct must be a finite number between 0 and 100',
-  'breakdown result | breakdown: groups.harnessProviders.0.cacheHitPct = 1.5': 'accepted 5814908e79416b46a9bdb3cc',
+  'breakdown result | breakdown: groups.harnessProviders.0.cacheHitPct = 1.5': 'accepted 10dde6aef9c2587831d9426f',
   'breakdown result | breakdown: groups.harnessProviders.0.cacheHitPct = "x"':
     'refused Error: breakdown groups.harnessProviders[0].cacheHitPct must be a finite number between 0 and 100',
   'breakdown result | breakdown: groups.harnessProviders.0.cacheHitPct = an empty object':
@@ -6518,31 +6520,32 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.harnessProviders.0.costSum = -1':
     'refused Error: breakdown groups.harnessProviders[0].costSum must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.harnessProviders.0.costSum = 1.5': 'accepted 5d4e87ff791d79bdfcd8f213',
+  'breakdown result | breakdown: groups.harnessProviders.0.costSum = 1.5':
+    'refused Error: breakdown groups.harnessProviders[0].priceMeasurement.knownCost must match its aggregate cost',
   'breakdown result | breakdown: groups.harnessProviders.0.costSum = "x"':
     'refused Error: breakdown groups.harnessProviders[0].costSum must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.harnessProviders.0.costSum = an empty object':
     'refused Error: breakdown groups.harnessProviders[0].costSum must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.harnessProviders.0.costSum removed':
     'refused Error: breakdown groups.harnessProviders[0] has unknown or missing fields',
-  'breakdown result | breakdown: groups.harnessProviders.0.costPerSession = null': 'accepted e599754a509828f77cfb0b8b',
+  'breakdown result | breakdown: groups.harnessProviders.0.costPerSession = null': 'accepted 5c3b5e6efa193e8e6c022ca7',
   'breakdown result | breakdown: groups.harnessProviders.0.costPerSession = undefined':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.harnessProviders.0.costPerSession = -1':
     'refused Error: breakdown groups.harnessProviders[0].costPerSession must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.harnessProviders.0.costPerSession = 1.5': 'accepted b4ecd2d5238b97e72ba6951e',
+  'breakdown result | breakdown: groups.harnessProviders.0.costPerSession = 1.5': 'accepted 1960ab21dc94cf783d2eec5f',
   'breakdown result | breakdown: groups.harnessProviders.0.costPerSession = "x"':
     'refused Error: breakdown groups.harnessProviders[0].costPerSession must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.harnessProviders.0.costPerSession = an empty object':
     'refused Error: breakdown groups.harnessProviders[0].costPerSession must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.harnessProviders.0.costPerSession removed':
     'refused Error: breakdown groups.harnessProviders[0] has unknown or missing fields',
-  'breakdown result | breakdown: groups.harnessProviders.0.medianCost = null': 'accepted 020e4387ae41e439672c1622',
+  'breakdown result | breakdown: groups.harnessProviders.0.medianCost = null': 'accepted b0e06c8f2d4c67ba5f892ff6',
   'breakdown result | breakdown: groups.harnessProviders.0.medianCost = undefined':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.harnessProviders.0.medianCost = -1':
     'refused Error: breakdown groups.harnessProviders[0].medianCost must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.harnessProviders.0.medianCost = 1.5': 'accepted d3f06ccdfb2179bbc3b14900',
+  'breakdown result | breakdown: groups.harnessProviders.0.medianCost = 1.5': 'accepted ef2719b2b95dd1aee4795d65',
   'breakdown result | breakdown: groups.harnessProviders.0.medianCost = "x"':
     'refused Error: breakdown groups.harnessProviders[0].medianCost must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.harnessProviders.0.medianCost = an empty object':
@@ -6555,7 +6558,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.harnessProviders.0.linesA = -1':
     'refused Error: breakdown groups.harnessProviders[0].linesA must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.harnessProviders.0.linesA = 1.5': 'accepted cdc1bd9ee7e719ca82d50b30',
+  'breakdown result | breakdown: groups.harnessProviders.0.linesA = 1.5': 'accepted bcca67559c0c241e63cbfba0',
   'breakdown result | breakdown: groups.harnessProviders.0.linesA = "x"':
     'refused Error: breakdown groups.harnessProviders[0].linesA must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.harnessProviders.0.linesA = an empty object':
@@ -6568,7 +6571,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.harnessProviders.0.linesD = -1':
     'refused Error: breakdown groups.harnessProviders[0].linesD must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.harnessProviders.0.linesD = 1.5': 'accepted e058ae811782574c96ef74ad',
+  'breakdown result | breakdown: groups.harnessProviders.0.linesD = 1.5': 'accepted bfa4a04e9dca00ae645a714a',
   'breakdown result | breakdown: groups.harnessProviders.0.linesD = "x"':
     'refused Error: breakdown groups.harnessProviders[0].linesD must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.harnessProviders.0.linesD = an empty object':
@@ -6581,19 +6584,19 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.harnessProviders.0.lineCount = -1':
     'refused Error: breakdown groups.harnessProviders[0].lineCount must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.harnessProviders.0.lineCount = 1.5': 'accepted c5b5cbe09440444fe4c87ae4',
+  'breakdown result | breakdown: groups.harnessProviders.0.lineCount = 1.5': 'accepted 38faae32dffba1b56aa19b67',
   'breakdown result | breakdown: groups.harnessProviders.0.lineCount = "x"':
     'refused Error: breakdown groups.harnessProviders[0].lineCount must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.harnessProviders.0.lineCount = an empty object':
     'refused Error: breakdown groups.harnessProviders[0].lineCount must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.harnessProviders.0.lineCount removed':
     'refused Error: breakdown groups.harnessProviders[0] has unknown or missing fields',
-  'breakdown result | breakdown: groups.harnessProviders.0.costPer100Lines = null': 'accepted 903b4d072a3f2be0ff93d80d',
+  'breakdown result | breakdown: groups.harnessProviders.0.costPer100Lines = null': 'accepted 711b6e39bcb611abe2d0b211',
   'breakdown result | breakdown: groups.harnessProviders.0.costPer100Lines = undefined':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.harnessProviders.0.costPer100Lines = -1':
     'refused Error: breakdown groups.harnessProviders[0].costPer100Lines must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.harnessProviders.0.costPer100Lines = 1.5': 'accepted d0dd703017b867024b5fbb68',
+  'breakdown result | breakdown: groups.harnessProviders.0.costPer100Lines = 1.5': 'accepted da746c16ff066b7ad3aa532a',
   'breakdown result | breakdown: groups.harnessProviders.0.costPer100Lines = "x"':
     'refused Error: breakdown groups.harnessProviders[0].costPer100Lines must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.harnessProviders.0.costPer100Lines = an empty object':
@@ -6606,7 +6609,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.harnessProviders.0.costPercent = -1':
     'refused Error: breakdown groups.harnessProviders[0].costPercent must be a finite number between 0 and 100',
-  'breakdown result | breakdown: groups.harnessProviders.0.costPercent = 1.5': 'accepted 4fa99529452b74714f3e76ee',
+  'breakdown result | breakdown: groups.harnessProviders.0.costPercent = 1.5': 'accepted f9f8cbf54693ff36080ffa4f',
   'breakdown result | breakdown: groups.harnessProviders.0.costPercent = "x"':
     'refused Error: breakdown groups.harnessProviders[0].costPercent must be a finite number between 0 and 100',
   'breakdown result | breakdown: groups.harnessProviders.0.costPercent = an empty object':
@@ -6619,7 +6622,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.harnessProviders.0.turns = -1':
     'refused Error: breakdown groups.harnessProviders[0].turns must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.harnessProviders.0.turns = 1.5': 'accepted 0953175dff7e66f0d8e3fb7a',
+  'breakdown result | breakdown: groups.harnessProviders.0.turns = 1.5': 'accepted 14d7598207e98f5ff9174b52',
   'breakdown result | breakdown: groups.harnessProviders.0.turns = "x"':
     'refused Error: breakdown groups.harnessProviders[0].turns must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.harnessProviders.0.turns = an empty object':
@@ -6632,7 +6635,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.harnessProviders.0.tools = -1':
     'refused Error: breakdown groups.harnessProviders[0].tools must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.harnessProviders.0.tools = 1.5': 'accepted 9cfaa8c2f24f5759359fbc87',
+  'breakdown result | breakdown: groups.harnessProviders.0.tools = 1.5': 'accepted b3c192caee5c517bf92d5772',
   'breakdown result | breakdown: groups.harnessProviders.0.tools = "x"':
     'refused Error: breakdown groups.harnessProviders[0].tools must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.harnessProviders.0.tools = an empty object':
@@ -6677,7 +6680,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: breakdown groups.harnessProviders[1].key must be a string',
   'breakdown result | breakdown: groups.harnessProviders.1.key = 1.5':
     'refused Error: breakdown groups.harnessProviders[1].key must be a string',
-  'breakdown result | breakdown: groups.harnessProviders.1.key = "x"': 'accepted 927b953a1e9ec6f89951d93b',
+  'breakdown result | breakdown: groups.harnessProviders.1.key = "x"': 'accepted 4e16d8588b4fe80159dd3041',
   'breakdown result | breakdown: groups.harnessProviders.1.key = an empty object':
     'refused Error: breakdown groups.harnessProviders[1].key must be a string',
   'breakdown result | breakdown: groups.harnessProviders.1.key removed':
@@ -6690,7 +6693,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: breakdown groups.harnessProviders[1].harness must be a string',
   'breakdown result | breakdown: groups.harnessProviders.1.harness = 1.5':
     'refused Error: breakdown groups.harnessProviders[1].harness must be a string',
-  'breakdown result | breakdown: groups.harnessProviders.1.harness = "x"': 'accepted 32380e83f0cac16459b19053',
+  'breakdown result | breakdown: groups.harnessProviders.1.harness = "x"': 'accepted f766210ac51c69f0e89cb908',
   'breakdown result | breakdown: groups.harnessProviders.1.harness = an empty object':
     'refused Error: breakdown groups.harnessProviders[1].harness must be a string',
   'breakdown result | breakdown: groups.harnessProviders.1.harness removed':
@@ -6703,7 +6706,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: breakdown groups.harnessProviders[1].provider must be a string',
   'breakdown result | breakdown: groups.harnessProviders.1.provider = 1.5':
     'refused Error: breakdown groups.harnessProviders[1].provider must be a string',
-  'breakdown result | breakdown: groups.harnessProviders.1.provider = "x"': 'accepted 938bd6f006e60e192f293880',
+  'breakdown result | breakdown: groups.harnessProviders.1.provider = "x"': 'accepted d8407787d8375ac2059c03af',
   'breakdown result | breakdown: groups.harnessProviders.1.provider = an empty object':
     'refused Error: breakdown groups.harnessProviders[1].provider must be a string',
   'breakdown result | breakdown: groups.harnessProviders.1.provider removed':
@@ -6784,7 +6787,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.harnessProviders.1.fresh = -1':
     'refused Error: breakdown groups.harnessProviders[1].fresh must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.harnessProviders.1.fresh = 1.5': 'accepted daedb2eff24ee08b0664aced',
+  'breakdown result | breakdown: groups.harnessProviders.1.fresh = 1.5': 'accepted 195b533b13e19d8789d2c7d8',
   'breakdown result | breakdown: groups.harnessProviders.1.fresh = "x"':
     'refused Error: breakdown groups.harnessProviders[1].fresh must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.harnessProviders.1.fresh = an empty object':
@@ -6797,7 +6800,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.harnessProviders.1.inp = -1':
     'refused Error: breakdown groups.harnessProviders[1].inp must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.harnessProviders.1.inp = 1.5': 'accepted 2a5c35a71de40fdea1106c18',
+  'breakdown result | breakdown: groups.harnessProviders.1.inp = 1.5': 'accepted e800d16ff8ac1a825891a1b2',
   'breakdown result | breakdown: groups.harnessProviders.1.inp = "x"':
     'refused Error: breakdown groups.harnessProviders[1].inp must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.harnessProviders.1.inp = an empty object':
@@ -6810,7 +6813,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.harnessProviders.1.cache = -1':
     'refused Error: breakdown groups.harnessProviders[1].cache must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.harnessProviders.1.cache = 1.5': 'accepted 313c47ed21329315c756d59e',
+  'breakdown result | breakdown: groups.harnessProviders.1.cache = 1.5': 'accepted 8cd3ba375b1dd6ef956352d4',
   'breakdown result | breakdown: groups.harnessProviders.1.cache = "x"':
     'refused Error: breakdown groups.harnessProviders[1].cache must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.harnessProviders.1.cache = an empty object':
@@ -6823,7 +6826,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.harnessProviders.1.cacheHitPct = -1':
     'refused Error: breakdown groups.harnessProviders[1].cacheHitPct must be a finite number between 0 and 100',
-  'breakdown result | breakdown: groups.harnessProviders.1.cacheHitPct = 1.5': 'accepted 6c7b4bf90e840d5a89b269bc',
+  'breakdown result | breakdown: groups.harnessProviders.1.cacheHitPct = 1.5': 'accepted 89b30e9fbf34ad1e41e5693b',
   'breakdown result | breakdown: groups.harnessProviders.1.cacheHitPct = "x"':
     'refused Error: breakdown groups.harnessProviders[1].cacheHitPct must be a finite number between 0 and 100',
   'breakdown result | breakdown: groups.harnessProviders.1.cacheHitPct = an empty object':
@@ -6836,31 +6839,32 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.harnessProviders.1.costSum = -1':
     'refused Error: breakdown groups.harnessProviders[1].costSum must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.harnessProviders.1.costSum = 1.5': 'accepted e74dc5fe60e9a2ba1c401aa8',
+  'breakdown result | breakdown: groups.harnessProviders.1.costSum = 1.5':
+    'refused Error: breakdown groups.harnessProviders[1].priceMeasurement.knownCost must match its aggregate cost',
   'breakdown result | breakdown: groups.harnessProviders.1.costSum = "x"':
     'refused Error: breakdown groups.harnessProviders[1].costSum must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.harnessProviders.1.costSum = an empty object':
     'refused Error: breakdown groups.harnessProviders[1].costSum must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.harnessProviders.1.costSum removed':
     'refused Error: breakdown groups.harnessProviders[1] has unknown or missing fields',
-  'breakdown result | breakdown: groups.harnessProviders.1.costPerSession = null': 'accepted 843e25cacd8d6e39544d12ef',
+  'breakdown result | breakdown: groups.harnessProviders.1.costPerSession = null': 'accepted 7b266d486e9eb6e7db8cb674',
   'breakdown result | breakdown: groups.harnessProviders.1.costPerSession = undefined':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.harnessProviders.1.costPerSession = -1':
     'refused Error: breakdown groups.harnessProviders[1].costPerSession must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.harnessProviders.1.costPerSession = 1.5': 'accepted 710d8f1d64c59dfd109b664c',
+  'breakdown result | breakdown: groups.harnessProviders.1.costPerSession = 1.5': 'accepted cf73da84af77db3c07ebe730',
   'breakdown result | breakdown: groups.harnessProviders.1.costPerSession = "x"':
     'refused Error: breakdown groups.harnessProviders[1].costPerSession must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.harnessProviders.1.costPerSession = an empty object':
     'refused Error: breakdown groups.harnessProviders[1].costPerSession must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.harnessProviders.1.costPerSession removed':
     'refused Error: breakdown groups.harnessProviders[1] has unknown or missing fields',
-  'breakdown result | breakdown: groups.harnessProviders.1.medianCost = null': 'accepted 2171ec1d74cc175afb81e549',
+  'breakdown result | breakdown: groups.harnessProviders.1.medianCost = null': 'accepted f917212e1e3ef6d33bc381ab',
   'breakdown result | breakdown: groups.harnessProviders.1.medianCost = undefined':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.harnessProviders.1.medianCost = -1':
     'refused Error: breakdown groups.harnessProviders[1].medianCost must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.harnessProviders.1.medianCost = 1.5': 'accepted 5e87df325af775ca5df72dea',
+  'breakdown result | breakdown: groups.harnessProviders.1.medianCost = 1.5': 'accepted 47f542c421e48a98ab778535',
   'breakdown result | breakdown: groups.harnessProviders.1.medianCost = "x"':
     'refused Error: breakdown groups.harnessProviders[1].medianCost must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.harnessProviders.1.medianCost = an empty object':
@@ -6873,7 +6877,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.harnessProviders.1.linesA = -1':
     'refused Error: breakdown groups.harnessProviders[1].linesA must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.harnessProviders.1.linesA = 1.5': 'accepted 41ff49f48c6ccab532e749a0',
+  'breakdown result | breakdown: groups.harnessProviders.1.linesA = 1.5': 'accepted 1d3c96568914bdc4c0fa84f0',
   'breakdown result | breakdown: groups.harnessProviders.1.linesA = "x"':
     'refused Error: breakdown groups.harnessProviders[1].linesA must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.harnessProviders.1.linesA = an empty object':
@@ -6886,7 +6890,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.harnessProviders.1.linesD = -1':
     'refused Error: breakdown groups.harnessProviders[1].linesD must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.harnessProviders.1.linesD = 1.5': 'accepted eea729fbc845b581c0dddf4e',
+  'breakdown result | breakdown: groups.harnessProviders.1.linesD = 1.5': 'accepted c8643b951f572f7b50af498f',
   'breakdown result | breakdown: groups.harnessProviders.1.linesD = "x"':
     'refused Error: breakdown groups.harnessProviders[1].linesD must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.harnessProviders.1.linesD = an empty object':
@@ -6899,19 +6903,19 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.harnessProviders.1.lineCount = -1':
     'refused Error: breakdown groups.harnessProviders[1].lineCount must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.harnessProviders.1.lineCount = 1.5': 'accepted 57b89d9f1a14aa3084f1c0ba',
+  'breakdown result | breakdown: groups.harnessProviders.1.lineCount = 1.5': 'accepted b32311851e4ceefb30e16d85',
   'breakdown result | breakdown: groups.harnessProviders.1.lineCount = "x"':
     'refused Error: breakdown groups.harnessProviders[1].lineCount must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.harnessProviders.1.lineCount = an empty object':
     'refused Error: breakdown groups.harnessProviders[1].lineCount must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.harnessProviders.1.lineCount removed':
     'refused Error: breakdown groups.harnessProviders[1] has unknown or missing fields',
-  'breakdown result | breakdown: groups.harnessProviders.1.costPer100Lines = null': 'accepted decba5dd5e3bb714d85e1615',
+  'breakdown result | breakdown: groups.harnessProviders.1.costPer100Lines = null': 'accepted b6dda78b981fadb0b185c3a6',
   'breakdown result | breakdown: groups.harnessProviders.1.costPer100Lines = undefined':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.harnessProviders.1.costPer100Lines = -1':
     'refused Error: breakdown groups.harnessProviders[1].costPer100Lines must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.harnessProviders.1.costPer100Lines = 1.5': 'accepted 8b834a3b4d20fe9c81ba5ee6',
+  'breakdown result | breakdown: groups.harnessProviders.1.costPer100Lines = 1.5': 'accepted b1fb57719632c1c71b835555',
   'breakdown result | breakdown: groups.harnessProviders.1.costPer100Lines = "x"':
     'refused Error: breakdown groups.harnessProviders[1].costPer100Lines must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.harnessProviders.1.costPer100Lines = an empty object':
@@ -6924,7 +6928,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.harnessProviders.1.costPercent = -1':
     'refused Error: breakdown groups.harnessProviders[1].costPercent must be a finite number between 0 and 100',
-  'breakdown result | breakdown: groups.harnessProviders.1.costPercent = 1.5': 'accepted 05839072a9534d89a78075e9',
+  'breakdown result | breakdown: groups.harnessProviders.1.costPercent = 1.5': 'accepted c21770687744ad934f002c94',
   'breakdown result | breakdown: groups.harnessProviders.1.costPercent = "x"':
     'refused Error: breakdown groups.harnessProviders[1].costPercent must be a finite number between 0 and 100',
   'breakdown result | breakdown: groups.harnessProviders.1.costPercent = an empty object':
@@ -6937,7 +6941,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.harnessProviders.1.turns = -1':
     'refused Error: breakdown groups.harnessProviders[1].turns must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.harnessProviders.1.turns = 1.5': 'accepted 1151a2215fe0499f8b2e848d',
+  'breakdown result | breakdown: groups.harnessProviders.1.turns = 1.5': 'accepted 8802019be3d9bd660fc8fb0b',
   'breakdown result | breakdown: groups.harnessProviders.1.turns = "x"':
     'refused Error: breakdown groups.harnessProviders[1].turns must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.harnessProviders.1.turns = an empty object':
@@ -6950,7 +6954,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.harnessProviders.1.tools = -1':
     'refused Error: breakdown groups.harnessProviders[1].tools must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.harnessProviders.1.tools = 1.5': 'accepted 29e8cb8329f6c17cdb941fc4',
+  'breakdown result | breakdown: groups.harnessProviders.1.tools = 1.5': 'accepted a6f2f4f59ff412841ee140a5',
   'breakdown result | breakdown: groups.harnessProviders.1.tools = "x"':
     'refused Error: breakdown groups.harnessProviders[1].tools must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.harnessProviders.1.tools = an empty object':
@@ -6983,7 +6987,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: breakdown groups has unknown or missing fields',
   'breakdown result | breakdown: groups.models with a leading hole':
     'refused Error: breakdown groups.models[0] must be an object',
-  'breakdown result | breakdown: groups.models with its first element repeated': 'accepted 9f188bac4bdfcdef17684cdf',
+  'breakdown result | breakdown: groups.models with its first element repeated': 'accepted bcdfb7b81aee2cc898ceea3a',
   'breakdown result | breakdown: groups.models.0 = null': 'refused Error: breakdown groups.models[0] must be an object',
   'breakdown result | breakdown: groups.models.0 = undefined':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
@@ -7004,7 +7008,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: breakdown groups.models[0].key must be a string',
   'breakdown result | breakdown: groups.models.0.key = 1.5':
     'refused Error: breakdown groups.models[0].key must be a string',
-  'breakdown result | breakdown: groups.models.0.key = "x"': 'accepted 72ae66d29cf1037986dd6a62',
+  'breakdown result | breakdown: groups.models.0.key = "x"': 'accepted aa557a62fa5d8e1f78aafb2c',
   'breakdown result | breakdown: groups.models.0.key = an empty object':
     'refused Error: breakdown groups.models[0].key must be a string',
   'breakdown result | breakdown: groups.models.0.key removed':
@@ -7017,7 +7021,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: breakdown groups.models[0].harness must be a string',
   'breakdown result | breakdown: groups.models.0.harness = 1.5':
     'refused Error: breakdown groups.models[0].harness must be a string',
-  'breakdown result | breakdown: groups.models.0.harness = "x"': 'accepted 1871a2ece2cf4e3db3b52aa5',
+  'breakdown result | breakdown: groups.models.0.harness = "x"': 'accepted 064e2a2981a10fd069bb87b7',
   'breakdown result | breakdown: groups.models.0.harness = an empty object':
     'refused Error: breakdown groups.models[0].harness must be a string',
   'breakdown result | breakdown: groups.models.0.harness removed':
@@ -7030,7 +7034,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: breakdown groups.models[0].provider must be a string',
   'breakdown result | breakdown: groups.models.0.provider = 1.5':
     'refused Error: breakdown groups.models[0].provider must be a string',
-  'breakdown result | breakdown: groups.models.0.provider = "x"': 'accepted fd32315a0b649693ed8157b6',
+  'breakdown result | breakdown: groups.models.0.provider = "x"': 'accepted cd5b5853ae5ba3a48c0a4e80',
   'breakdown result | breakdown: groups.models.0.provider = an empty object':
     'refused Error: breakdown groups.models[0].provider must be a string',
   'breakdown result | breakdown: groups.models.0.provider removed':
@@ -7111,7 +7115,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.models.0.fresh = -1':
     'refused Error: breakdown groups.models[0].fresh must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.models.0.fresh = 1.5': 'accepted 61a225d729d7eb437e33739f',
+  'breakdown result | breakdown: groups.models.0.fresh = 1.5': 'accepted 83f6a3640d56cbdac005e146',
   'breakdown result | breakdown: groups.models.0.fresh = "x"':
     'refused Error: breakdown groups.models[0].fresh must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.models.0.fresh = an empty object':
@@ -7124,7 +7128,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.models.0.inp = -1':
     'refused Error: breakdown groups.models[0].inp must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.models.0.inp = 1.5': 'accepted 8ce88bbce7c55bee7590d180',
+  'breakdown result | breakdown: groups.models.0.inp = 1.5': 'accepted a8b68e7022c0930359f2eef7',
   'breakdown result | breakdown: groups.models.0.inp = "x"':
     'refused Error: breakdown groups.models[0].inp must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.models.0.inp = an empty object':
@@ -7137,7 +7141,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.models.0.cache = -1':
     'refused Error: breakdown groups.models[0].cache must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.models.0.cache = 1.5': 'accepted ab2b9eaf483254396a1c1cfd',
+  'breakdown result | breakdown: groups.models.0.cache = 1.5': 'accepted 1dcbdccf55338aa4090dc0a5',
   'breakdown result | breakdown: groups.models.0.cache = "x"':
     'refused Error: breakdown groups.models[0].cache must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.models.0.cache = an empty object':
@@ -7150,7 +7154,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.models.0.cacheHitPct = -1':
     'refused Error: breakdown groups.models[0].cacheHitPct must be a finite number between 0 and 100',
-  'breakdown result | breakdown: groups.models.0.cacheHitPct = 1.5': 'accepted da915513943314394dc3ed90',
+  'breakdown result | breakdown: groups.models.0.cacheHitPct = 1.5': 'accepted 6f1ac59832a5554c19779b52',
   'breakdown result | breakdown: groups.models.0.cacheHitPct = "x"':
     'refused Error: breakdown groups.models[0].cacheHitPct must be a finite number between 0 and 100',
   'breakdown result | breakdown: groups.models.0.cacheHitPct = an empty object':
@@ -7163,31 +7167,32 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.models.0.costSum = -1':
     'refused Error: breakdown groups.models[0].costSum must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.models.0.costSum = 1.5': 'accepted 4296118deb5f7d4fd09125ca',
+  'breakdown result | breakdown: groups.models.0.costSum = 1.5':
+    'refused Error: breakdown groups.models[0].priceMeasurement.knownCost must match its aggregate cost',
   'breakdown result | breakdown: groups.models.0.costSum = "x"':
     'refused Error: breakdown groups.models[0].costSum must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.models.0.costSum = an empty object':
     'refused Error: breakdown groups.models[0].costSum must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.models.0.costSum removed':
     'refused Error: breakdown groups.models[0] has unknown or missing fields',
-  'breakdown result | breakdown: groups.models.0.costPerSession = null': 'accepted a7d862c0fbd55c6255fb1b02',
+  'breakdown result | breakdown: groups.models.0.costPerSession = null': 'accepted d2601e6631f73e1db003e88e',
   'breakdown result | breakdown: groups.models.0.costPerSession = undefined':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.models.0.costPerSession = -1':
     'refused Error: breakdown groups.models[0].costPerSession must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.models.0.costPerSession = 1.5': 'accepted 693d828933d9a9a930ef7b0a',
+  'breakdown result | breakdown: groups.models.0.costPerSession = 1.5': 'accepted df0070eb6b2b4bc9ca4deae8',
   'breakdown result | breakdown: groups.models.0.costPerSession = "x"':
     'refused Error: breakdown groups.models[0].costPerSession must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.models.0.costPerSession = an empty object':
     'refused Error: breakdown groups.models[0].costPerSession must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.models.0.costPerSession removed':
     'refused Error: breakdown groups.models[0] has unknown or missing fields',
-  'breakdown result | breakdown: groups.models.0.medianCost = null': 'accepted dc8904ae5dc548c1c6f9d998',
+  'breakdown result | breakdown: groups.models.0.medianCost = null': 'accepted 19aef21233f036e86c19e160',
   'breakdown result | breakdown: groups.models.0.medianCost = undefined':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.models.0.medianCost = -1':
     'refused Error: breakdown groups.models[0].medianCost must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.models.0.medianCost = 1.5': 'accepted bcb883278f6b0eef2a0655cd',
+  'breakdown result | breakdown: groups.models.0.medianCost = 1.5': 'accepted 743bcdf2f1090d8d591cbe2e',
   'breakdown result | breakdown: groups.models.0.medianCost = "x"':
     'refused Error: breakdown groups.models[0].medianCost must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.models.0.medianCost = an empty object':
@@ -7200,7 +7205,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.models.0.linesA = -1':
     'refused Error: breakdown groups.models[0].linesA must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.models.0.linesA = 1.5': 'accepted 7ffad794d55db41c05773b2b',
+  'breakdown result | breakdown: groups.models.0.linesA = 1.5': 'accepted a21613470cec3edfc2a89d70',
   'breakdown result | breakdown: groups.models.0.linesA = "x"':
     'refused Error: breakdown groups.models[0].linesA must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.models.0.linesA = an empty object':
@@ -7213,7 +7218,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.models.0.linesD = -1':
     'refused Error: breakdown groups.models[0].linesD must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.models.0.linesD = 1.5': 'accepted 80b2927b2ab69adffeb9dc0f',
+  'breakdown result | breakdown: groups.models.0.linesD = 1.5': 'accepted 4f8a7766612cade8127827e4',
   'breakdown result | breakdown: groups.models.0.linesD = "x"':
     'refused Error: breakdown groups.models[0].linesD must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.models.0.linesD = an empty object':
@@ -7226,7 +7231,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.models.0.lineCount = -1':
     'refused Error: breakdown groups.models[0].lineCount must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.models.0.lineCount = 1.5': 'accepted 72c88d9a191e7cdbb4c81cd9',
+  'breakdown result | breakdown: groups.models.0.lineCount = 1.5': 'accepted 6c0d038ebb87948179d92941',
   'breakdown result | breakdown: groups.models.0.lineCount = "x"':
     'refused Error: breakdown groups.models[0].lineCount must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.models.0.lineCount = an empty object':
@@ -7237,7 +7242,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.models.0.costPer100Lines = -1':
     'refused Error: breakdown groups.models[0].costPer100Lines must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.models.0.costPer100Lines = 1.5': 'accepted 4f7f0d4492f631338abd83f2',
+  'breakdown result | breakdown: groups.models.0.costPer100Lines = 1.5': 'accepted 09364c6b2001818f3d080cae',
   'breakdown result | breakdown: groups.models.0.costPer100Lines = "x"':
     'refused Error: breakdown groups.models[0].costPer100Lines must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.models.0.costPer100Lines = an empty object':
@@ -7250,7 +7255,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.models.0.costPercent = -1':
     'refused Error: breakdown groups.models[0].costPercent must be a finite number between 0 and 100',
-  'breakdown result | breakdown: groups.models.0.costPercent = 1.5': 'accepted 1e8f8f8d1f0ef28c63493f18',
+  'breakdown result | breakdown: groups.models.0.costPercent = 1.5': 'accepted 2f69690f9b106e157ca9dc27',
   'breakdown result | breakdown: groups.models.0.costPercent = "x"':
     'refused Error: breakdown groups.models[0].costPercent must be a finite number between 0 and 100',
   'breakdown result | breakdown: groups.models.0.costPercent = an empty object':
@@ -7263,7 +7268,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.models.0.turns = -1':
     'refused Error: breakdown groups.models[0].turns must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.models.0.turns = 1.5': 'accepted 8f398b3cf9c711c7bb6cda4c',
+  'breakdown result | breakdown: groups.models.0.turns = 1.5': 'accepted d019e4aa191eb8950e55be91',
   'breakdown result | breakdown: groups.models.0.turns = "x"':
     'refused Error: breakdown groups.models[0].turns must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.models.0.turns = an empty object':
@@ -7276,7 +7281,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.models.0.tools = -1':
     'refused Error: breakdown groups.models[0].tools must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.models.0.tools = 1.5': 'accepted d7717eb7b4787aa58df08f48',
+  'breakdown result | breakdown: groups.models.0.tools = 1.5': 'accepted 81d4b1029606283528720ef3',
   'breakdown result | breakdown: groups.models.0.tools = "x"':
     'refused Error: breakdown groups.models[0].tools must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.models.0.tools = an empty object':
@@ -7317,7 +7322,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: breakdown groups.models[1].key must be a string',
   'breakdown result | breakdown: groups.models.1.key = 1.5':
     'refused Error: breakdown groups.models[1].key must be a string',
-  'breakdown result | breakdown: groups.models.1.key = "x"': 'accepted 7a60b1b977b8e359ab9f172b',
+  'breakdown result | breakdown: groups.models.1.key = "x"': 'accepted fe5d6bc831c6e7e65f7f1671',
   'breakdown result | breakdown: groups.models.1.key = an empty object':
     'refused Error: breakdown groups.models[1].key must be a string',
   'breakdown result | breakdown: groups.models.1.key removed':
@@ -7330,7 +7335,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: breakdown groups.models[1].harness must be a string',
   'breakdown result | breakdown: groups.models.1.harness = 1.5':
     'refused Error: breakdown groups.models[1].harness must be a string',
-  'breakdown result | breakdown: groups.models.1.harness = "x"': 'accepted ac29dc4261468b12974a4c49',
+  'breakdown result | breakdown: groups.models.1.harness = "x"': 'accepted 157411a47a4e47103630020d',
   'breakdown result | breakdown: groups.models.1.harness = an empty object':
     'refused Error: breakdown groups.models[1].harness must be a string',
   'breakdown result | breakdown: groups.models.1.harness removed':
@@ -7343,7 +7348,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: breakdown groups.models[1].provider must be a string',
   'breakdown result | breakdown: groups.models.1.provider = 1.5':
     'refused Error: breakdown groups.models[1].provider must be a string',
-  'breakdown result | breakdown: groups.models.1.provider = "x"': 'accepted 59323e7d7f8d96d774746f75',
+  'breakdown result | breakdown: groups.models.1.provider = "x"': 'accepted d7a4f04ba3ef7537e0eefac4',
   'breakdown result | breakdown: groups.models.1.provider = an empty object':
     'refused Error: breakdown groups.models[1].provider must be a string',
   'breakdown result | breakdown: groups.models.1.provider removed':
@@ -7424,7 +7429,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.models.1.fresh = -1':
     'refused Error: breakdown groups.models[1].fresh must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.models.1.fresh = 1.5': 'accepted 1016534a68d6b27eeca9dd86',
+  'breakdown result | breakdown: groups.models.1.fresh = 1.5': 'accepted c39fdf335cd40512507f882f',
   'breakdown result | breakdown: groups.models.1.fresh = "x"':
     'refused Error: breakdown groups.models[1].fresh must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.models.1.fresh = an empty object':
@@ -7437,7 +7442,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.models.1.inp = -1':
     'refused Error: breakdown groups.models[1].inp must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.models.1.inp = 1.5': 'accepted 8f51b08ffcce3c77c7d13c37',
+  'breakdown result | breakdown: groups.models.1.inp = 1.5': 'accepted 58de6af07886b2ea96321493',
   'breakdown result | breakdown: groups.models.1.inp = "x"':
     'refused Error: breakdown groups.models[1].inp must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.models.1.inp = an empty object':
@@ -7450,7 +7455,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.models.1.cache = -1':
     'refused Error: breakdown groups.models[1].cache must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.models.1.cache = 1.5': 'accepted b25851ee8aebfc5dd9c5b8fb',
+  'breakdown result | breakdown: groups.models.1.cache = 1.5': 'accepted c1d9d8316b7c5374147da213',
   'breakdown result | breakdown: groups.models.1.cache = "x"':
     'refused Error: breakdown groups.models[1].cache must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.models.1.cache = an empty object':
@@ -7463,7 +7468,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.models.1.cacheHitPct = -1':
     'refused Error: breakdown groups.models[1].cacheHitPct must be a finite number between 0 and 100',
-  'breakdown result | breakdown: groups.models.1.cacheHitPct = 1.5': 'accepted 0fc148ba439d3374ce480c94',
+  'breakdown result | breakdown: groups.models.1.cacheHitPct = 1.5': 'accepted ec60cc138e8166903a2e77e4',
   'breakdown result | breakdown: groups.models.1.cacheHitPct = "x"':
     'refused Error: breakdown groups.models[1].cacheHitPct must be a finite number between 0 and 100',
   'breakdown result | breakdown: groups.models.1.cacheHitPct = an empty object':
@@ -7476,31 +7481,32 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.models.1.costSum = -1':
     'refused Error: breakdown groups.models[1].costSum must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.models.1.costSum = 1.5': 'accepted 167f262310adbe1af3077b87',
+  'breakdown result | breakdown: groups.models.1.costSum = 1.5':
+    'refused Error: breakdown groups.models[1].priceMeasurement.knownCost must match its aggregate cost',
   'breakdown result | breakdown: groups.models.1.costSum = "x"':
     'refused Error: breakdown groups.models[1].costSum must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.models.1.costSum = an empty object':
     'refused Error: breakdown groups.models[1].costSum must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.models.1.costSum removed':
     'refused Error: breakdown groups.models[1] has unknown or missing fields',
-  'breakdown result | breakdown: groups.models.1.costPerSession = null': 'accepted bea79ace6ea74fa25993f916',
+  'breakdown result | breakdown: groups.models.1.costPerSession = null': 'accepted 649f1d95e7ec333cb66d3344',
   'breakdown result | breakdown: groups.models.1.costPerSession = undefined':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.models.1.costPerSession = -1':
     'refused Error: breakdown groups.models[1].costPerSession must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.models.1.costPerSession = 1.5': 'accepted 4ed773dbabd80fa4aea7b1f9',
+  'breakdown result | breakdown: groups.models.1.costPerSession = 1.5': 'accepted ed54c14e95cf03cd965b88dc',
   'breakdown result | breakdown: groups.models.1.costPerSession = "x"':
     'refused Error: breakdown groups.models[1].costPerSession must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.models.1.costPerSession = an empty object':
     'refused Error: breakdown groups.models[1].costPerSession must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.models.1.costPerSession removed':
     'refused Error: breakdown groups.models[1] has unknown or missing fields',
-  'breakdown result | breakdown: groups.models.1.medianCost = null': 'accepted 518db01218c62d6e74615d12',
+  'breakdown result | breakdown: groups.models.1.medianCost = null': 'accepted b35f2478deadefba48c6eacf',
   'breakdown result | breakdown: groups.models.1.medianCost = undefined':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.models.1.medianCost = -1':
     'refused Error: breakdown groups.models[1].medianCost must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.models.1.medianCost = 1.5': 'accepted 3f67e4d7e8e36f4de4a2cfc3',
+  'breakdown result | breakdown: groups.models.1.medianCost = 1.5': 'accepted cfd294d2f75cd2f9b357e0e7',
   'breakdown result | breakdown: groups.models.1.medianCost = "x"':
     'refused Error: breakdown groups.models[1].medianCost must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.models.1.medianCost = an empty object':
@@ -7513,7 +7519,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.models.1.linesA = -1':
     'refused Error: breakdown groups.models[1].linesA must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.models.1.linesA = 1.5': 'accepted 38bf834126d8b1092d9cfcdc',
+  'breakdown result | breakdown: groups.models.1.linesA = 1.5': 'accepted 2124de635b0cfc8d58ac0fff',
   'breakdown result | breakdown: groups.models.1.linesA = "x"':
     'refused Error: breakdown groups.models[1].linesA must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.models.1.linesA = an empty object':
@@ -7526,7 +7532,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.models.1.linesD = -1':
     'refused Error: breakdown groups.models[1].linesD must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.models.1.linesD = 1.5': 'accepted 5484916de0f58b393c7782a0',
+  'breakdown result | breakdown: groups.models.1.linesD = 1.5': 'accepted 802ca0bd9362cd57419cc4a7',
   'breakdown result | breakdown: groups.models.1.linesD = "x"':
     'refused Error: breakdown groups.models[1].linesD must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.models.1.linesD = an empty object':
@@ -7539,7 +7545,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.models.1.lineCount = -1':
     'refused Error: breakdown groups.models[1].lineCount must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.models.1.lineCount = 1.5': 'accepted 2982f54b60a1199c48fa650a',
+  'breakdown result | breakdown: groups.models.1.lineCount = 1.5': 'accepted 3516c8cd1d6d04bf1cb7a334',
   'breakdown result | breakdown: groups.models.1.lineCount = "x"':
     'refused Error: breakdown groups.models[1].lineCount must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.models.1.lineCount = an empty object':
@@ -7550,7 +7556,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.models.1.costPer100Lines = -1':
     'refused Error: breakdown groups.models[1].costPer100Lines must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.models.1.costPer100Lines = 1.5': 'accepted 029b514f2ccabff4a61088ff',
+  'breakdown result | breakdown: groups.models.1.costPer100Lines = 1.5': 'accepted 493fa6eaf8871e629e8a854b',
   'breakdown result | breakdown: groups.models.1.costPer100Lines = "x"':
     'refused Error: breakdown groups.models[1].costPer100Lines must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.models.1.costPer100Lines = an empty object':
@@ -7563,7 +7569,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.models.1.costPercent = -1':
     'refused Error: breakdown groups.models[1].costPercent must be a finite number between 0 and 100',
-  'breakdown result | breakdown: groups.models.1.costPercent = 1.5': 'accepted 81baebbab86ab80c7d3ee91f',
+  'breakdown result | breakdown: groups.models.1.costPercent = 1.5': 'accepted 54e4d7ac77d13b71602ccc43',
   'breakdown result | breakdown: groups.models.1.costPercent = "x"':
     'refused Error: breakdown groups.models[1].costPercent must be a finite number between 0 and 100',
   'breakdown result | breakdown: groups.models.1.costPercent = an empty object':
@@ -7576,7 +7582,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.models.1.turns = -1':
     'refused Error: breakdown groups.models[1].turns must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.models.1.turns = 1.5': 'accepted ab058b94d2d9ac9b7fb1a0e3',
+  'breakdown result | breakdown: groups.models.1.turns = 1.5': 'accepted 50418c0056e1aa91def80c65',
   'breakdown result | breakdown: groups.models.1.turns = "x"':
     'refused Error: breakdown groups.models[1].turns must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.models.1.turns = an empty object':
@@ -7589,7 +7595,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.models.1.tools = -1':
     'refused Error: breakdown groups.models[1].tools must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.models.1.tools = 1.5': 'accepted 3d8395149b12211e7f6e9a81',
+  'breakdown result | breakdown: groups.models.1.tools = 1.5': 'accepted 5262aa082643e7c04d6ab520',
   'breakdown result | breakdown: groups.models.1.tools = "x"':
     'refused Error: breakdown groups.models[1].tools must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.models.1.tools = an empty object':
@@ -7622,7 +7628,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: breakdown groups has unknown or missing fields',
   'breakdown result | breakdown: groups.projects with a leading hole':
     'refused Error: breakdown groups.projects[0] must be an object',
-  'breakdown result | breakdown: groups.projects with its first element repeated': 'accepted 6d7fb0797df1398de755238d',
+  'breakdown result | breakdown: groups.projects with its first element repeated': 'accepted 7a5816701cc4e98318a17046',
   'breakdown result | breakdown: groups.projects.0 = null':
     'refused Error: breakdown groups.projects[0] must be an object',
   'breakdown result | breakdown: groups.projects.0 = undefined':
@@ -7663,7 +7669,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.projects.0.linesAdded = -1':
     'refused Error: breakdown groups.projects[0].linesAdded must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.projects.0.linesAdded = 1.5': 'accepted 59792b7976fec7d4859a2e3c',
+  'breakdown result | breakdown: groups.projects.0.linesAdded = 1.5': 'accepted 30b340ceb1d68766765e2973',
   'breakdown result | breakdown: groups.projects.0.linesAdded = "x"':
     'refused Error: breakdown groups.projects[0].linesAdded must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.projects.0.linesAdded = an empty object':
@@ -7676,7 +7682,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.projects.0.linesDeleted = -1':
     'refused Error: breakdown groups.projects[0].linesDeleted must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.projects.0.linesDeleted = 1.5': 'accepted 3ecbc614cc452ffa78f71b59',
+  'breakdown result | breakdown: groups.projects.0.linesDeleted = 1.5': 'accepted 9488076ef9c956c00245dc1a',
   'breakdown result | breakdown: groups.projects.0.linesDeleted = "x"':
     'refused Error: breakdown groups.projects[0].linesDeleted must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.projects.0.linesDeleted = an empty object':
@@ -7689,7 +7695,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.projects.0.cache = -1':
     'refused Error: breakdown groups.projects[0].cache must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.projects.0.cache = 1.5': 'accepted ddd22c72dcdd43564d241af7',
+  'breakdown result | breakdown: groups.projects.0.cache = 1.5': 'accepted ee641f403b99c3d4dee6208e',
   'breakdown result | breakdown: groups.projects.0.cache = "x"':
     'refused Error: breakdown groups.projects[0].cache must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.projects.0.cache = an empty object':
@@ -7702,7 +7708,8 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.projects.0.cost = -1':
     'refused Error: breakdown groups.projects[0].cost must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.projects.0.cost = 1.5': 'accepted de5c5db2b86346a3e6accdb0',
+  'breakdown result | breakdown: groups.projects.0.cost = 1.5':
+    'refused Error: breakdown groups.projects[0].priceMeasurement.knownCost must match its aggregate cost',
   'breakdown result | breakdown: groups.projects.0.cost = "x"':
     'refused Error: breakdown groups.projects[0].cost must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.projects.0.cost = an empty object':
@@ -7715,7 +7722,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.projects.0.fresh = -1':
     'refused Error: breakdown groups.projects[0].fresh must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.projects.0.fresh = 1.5': 'accepted 1308e6a7de7a905b1d5dca99',
+  'breakdown result | breakdown: groups.projects.0.fresh = 1.5': 'accepted a9b5dbe298cc70d124a94a94',
   'breakdown result | breakdown: groups.projects.0.fresh = "x"':
     'refused Error: breakdown groups.projects[0].fresh must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.projects.0.fresh = an empty object':
@@ -7730,7 +7737,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: breakdown groups.projects[0].key must be a string',
   'breakdown result | breakdown: groups.projects.0.key = 1.5':
     'refused Error: breakdown groups.projects[0].key must be a string',
-  'breakdown result | breakdown: groups.projects.0.key = "x"': 'accepted 8d2b0ce275eab3383b3898e5',
+  'breakdown result | breakdown: groups.projects.0.key = "x"': 'accepted 3ac275b09e2e07a50f32f902',
   'breakdown result | breakdown: groups.projects.0.key = an empty object':
     'refused Error: breakdown groups.projects[0].key must be a string',
   'breakdown result | breakdown: groups.projects.0.key removed':
@@ -7743,7 +7750,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: breakdown groups.projects[0].label must be a string',
   'breakdown result | breakdown: groups.projects.0.label = 1.5':
     'refused Error: breakdown groups.projects[0].label must be a string',
-  'breakdown result | breakdown: groups.projects.0.label = "x"': 'accepted 8a114c80e1d272dd021aef6c',
+  'breakdown result | breakdown: groups.projects.0.label = "x"': 'accepted a7a7e365ca11073ee4e6e5c8',
   'breakdown result | breakdown: groups.projects.0.label = an empty object':
     'refused Error: breakdown groups.projects[0].label must be a string',
   'breakdown result | breakdown: groups.projects.0.label removed':
@@ -7782,7 +7789,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.projects.0.tools = -1':
     'refused Error: breakdown groups.projects[0].tools must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.projects.0.tools = 1.5': 'accepted 53bcb75e344cc832088af807',
+  'breakdown result | breakdown: groups.projects.0.tools = 1.5': 'accepted 7e0613bdc80d36698f826855',
   'breakdown result | breakdown: groups.projects.0.tools = "x"':
     'refused Error: breakdown groups.projects[0].tools must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.projects.0.tools = an empty object':
@@ -7795,7 +7802,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.projects.0.turns = -1':
     'refused Error: breakdown groups.projects[0].turns must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.projects.0.turns = 1.5': 'accepted 5c1b6afedc030ade5f69d01b',
+  'breakdown result | breakdown: groups.projects.0.turns = 1.5': 'accepted 84bbdd071f3cd2ab0d1e8fa5',
   'breakdown result | breakdown: groups.projects.0.turns = "x"':
     'refused Error: breakdown groups.projects[0].turns must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.projects.0.turns = an empty object':
@@ -7842,7 +7849,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.projects.1.linesAdded = -1':
     'refused Error: breakdown groups.projects[1].linesAdded must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.projects.1.linesAdded = 1.5': 'accepted 752402225d02d074a0e4b567',
+  'breakdown result | breakdown: groups.projects.1.linesAdded = 1.5': 'accepted c0d12f7caa880f9dfd643eac',
   'breakdown result | breakdown: groups.projects.1.linesAdded = "x"':
     'refused Error: breakdown groups.projects[1].linesAdded must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.projects.1.linesAdded = an empty object':
@@ -7855,7 +7862,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.projects.1.linesDeleted = -1':
     'refused Error: breakdown groups.projects[1].linesDeleted must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.projects.1.linesDeleted = 1.5': 'accepted 738535d01372e039e0ebe7f4',
+  'breakdown result | breakdown: groups.projects.1.linesDeleted = 1.5': 'accepted 26aa6210598b93ef556de50e',
   'breakdown result | breakdown: groups.projects.1.linesDeleted = "x"':
     'refused Error: breakdown groups.projects[1].linesDeleted must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.projects.1.linesDeleted = an empty object':
@@ -7868,7 +7875,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.projects.1.cache = -1':
     'refused Error: breakdown groups.projects[1].cache must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.projects.1.cache = 1.5': 'accepted 695794e9daac65f37861a068',
+  'breakdown result | breakdown: groups.projects.1.cache = 1.5': 'accepted f2ca4267b946b56d8494cafc',
   'breakdown result | breakdown: groups.projects.1.cache = "x"':
     'refused Error: breakdown groups.projects[1].cache must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.projects.1.cache = an empty object':
@@ -7881,7 +7888,8 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.projects.1.cost = -1':
     'refused Error: breakdown groups.projects[1].cost must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.projects.1.cost = 1.5': 'accepted f474ee7098ea6f9f63f6798c',
+  'breakdown result | breakdown: groups.projects.1.cost = 1.5':
+    'refused Error: breakdown groups.projects[1].priceMeasurement.knownCost must match its aggregate cost',
   'breakdown result | breakdown: groups.projects.1.cost = "x"':
     'refused Error: breakdown groups.projects[1].cost must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.projects.1.cost = an empty object':
@@ -7894,7 +7902,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.projects.1.fresh = -1':
     'refused Error: breakdown groups.projects[1].fresh must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.projects.1.fresh = 1.5': 'accepted ff533503ff87b31803ca9bb7',
+  'breakdown result | breakdown: groups.projects.1.fresh = 1.5': 'accepted 2e2224005df2610db39065a8',
   'breakdown result | breakdown: groups.projects.1.fresh = "x"':
     'refused Error: breakdown groups.projects[1].fresh must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.projects.1.fresh = an empty object':
@@ -7909,7 +7917,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: breakdown groups.projects[1].key must be a string',
   'breakdown result | breakdown: groups.projects.1.key = 1.5':
     'refused Error: breakdown groups.projects[1].key must be a string',
-  'breakdown result | breakdown: groups.projects.1.key = "x"': 'accepted eca6ef94c47c2256e6dd408b',
+  'breakdown result | breakdown: groups.projects.1.key = "x"': 'accepted 00c488facd9949997df11452',
   'breakdown result | breakdown: groups.projects.1.key = an empty object':
     'refused Error: breakdown groups.projects[1].key must be a string',
   'breakdown result | breakdown: groups.projects.1.key removed':
@@ -7922,7 +7930,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: breakdown groups.projects[1].label must be a string',
   'breakdown result | breakdown: groups.projects.1.label = 1.5':
     'refused Error: breakdown groups.projects[1].label must be a string',
-  'breakdown result | breakdown: groups.projects.1.label = "x"': 'accepted add0570c01343a5f5c56a41b',
+  'breakdown result | breakdown: groups.projects.1.label = "x"': 'accepted f42c81dbc0393d7c9aa570ca',
   'breakdown result | breakdown: groups.projects.1.label = an empty object':
     'refused Error: breakdown groups.projects[1].label must be a string',
   'breakdown result | breakdown: groups.projects.1.label removed':
@@ -7961,7 +7969,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.projects.1.tools = -1':
     'refused Error: breakdown groups.projects[1].tools must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.projects.1.tools = 1.5': 'accepted 0fecfe916aecdcdb3144bfac',
+  'breakdown result | breakdown: groups.projects.1.tools = 1.5': 'accepted 9382e320b9a9c4166cfa52b9',
   'breakdown result | breakdown: groups.projects.1.tools = "x"':
     'refused Error: breakdown groups.projects[1].tools must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.projects.1.tools = an empty object':
@@ -7974,7 +7982,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.projects.1.turns = -1':
     'refused Error: breakdown groups.projects[1].turns must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.projects.1.turns = 1.5': 'accepted 2c9acd42c7c401a954388ee4',
+  'breakdown result | breakdown: groups.projects.1.turns = 1.5': 'accepted 8209692398f515c1a2576415',
   'breakdown result | breakdown: groups.projects.1.turns = "x"':
     'refused Error: breakdown groups.projects[1].turns must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.projects.1.turns = an empty object':
@@ -7993,7 +8001,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: breakdown groups has unknown or missing fields',
   'breakdown result | breakdown: groups.providers with a leading hole':
     'refused Error: breakdown groups.providers[0] must be an object',
-  'breakdown result | breakdown: groups.providers with its first element repeated': 'accepted d284d7bc111e520518e23f4f',
+  'breakdown result | breakdown: groups.providers with its first element repeated': 'accepted f67670a440633d1de4caefbd',
   'breakdown result | breakdown: groups.providers.0 = null':
     'refused Error: breakdown groups.providers[0] must be an object',
   'breakdown result | breakdown: groups.providers.0 = undefined':
@@ -8018,7 +8026,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: breakdown groups.providers[0].key must be a string',
   'breakdown result | breakdown: groups.providers.0.key = 1.5':
     'refused Error: breakdown groups.providers[0].key must be a string',
-  'breakdown result | breakdown: groups.providers.0.key = "x"': 'accepted 07f0d0fe2351fefeceae833c',
+  'breakdown result | breakdown: groups.providers.0.key = "x"': 'accepted 58037b7af6b2ea0a08018b3c',
   'breakdown result | breakdown: groups.providers.0.key = an empty object':
     'refused Error: breakdown groups.providers[0].key must be a string',
   'breakdown result | breakdown: groups.providers.0.key removed':
@@ -8031,7 +8039,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: breakdown groups.providers[0].harness must be a string',
   'breakdown result | breakdown: groups.providers.0.harness = 1.5':
     'refused Error: breakdown groups.providers[0].harness must be a string',
-  'breakdown result | breakdown: groups.providers.0.harness = "x"': 'accepted a232b904cb96f6061f70d3aa',
+  'breakdown result | breakdown: groups.providers.0.harness = "x"': 'accepted 37e4fe3fa3e2f63f46e8b29f',
   'breakdown result | breakdown: groups.providers.0.harness = an empty object':
     'refused Error: breakdown groups.providers[0].harness must be a string',
   'breakdown result | breakdown: groups.providers.0.harness removed':
@@ -8044,7 +8052,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: breakdown groups.providers[0].provider must be a string',
   'breakdown result | breakdown: groups.providers.0.provider = 1.5':
     'refused Error: breakdown groups.providers[0].provider must be a string',
-  'breakdown result | breakdown: groups.providers.0.provider = "x"': 'accepted 01ce35391091d52705cfbdab',
+  'breakdown result | breakdown: groups.providers.0.provider = "x"': 'accepted 7187f457dffd5c9002943b1c',
   'breakdown result | breakdown: groups.providers.0.provider = an empty object':
     'refused Error: breakdown groups.providers[0].provider must be a string',
   'breakdown result | breakdown: groups.providers.0.provider removed':
@@ -8125,7 +8133,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.providers.0.fresh = -1':
     'refused Error: breakdown groups.providers[0].fresh must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.providers.0.fresh = 1.5': 'accepted 039fabb3845992e3577f1856',
+  'breakdown result | breakdown: groups.providers.0.fresh = 1.5': 'accepted 72508d9ec21eca2b944f3f22',
   'breakdown result | breakdown: groups.providers.0.fresh = "x"':
     'refused Error: breakdown groups.providers[0].fresh must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.providers.0.fresh = an empty object':
@@ -8138,7 +8146,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.providers.0.inp = -1':
     'refused Error: breakdown groups.providers[0].inp must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.providers.0.inp = 1.5': 'accepted d23a4cb2f43516ea47511920',
+  'breakdown result | breakdown: groups.providers.0.inp = 1.5': 'accepted 0a4200536001a76d3eb76e0c',
   'breakdown result | breakdown: groups.providers.0.inp = "x"':
     'refused Error: breakdown groups.providers[0].inp must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.providers.0.inp = an empty object':
@@ -8151,7 +8159,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.providers.0.cache = -1':
     'refused Error: breakdown groups.providers[0].cache must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.providers.0.cache = 1.5': 'accepted 408bad3ec8e39dfb3940357c',
+  'breakdown result | breakdown: groups.providers.0.cache = 1.5': 'accepted 795465fb260b54a298896e60',
   'breakdown result | breakdown: groups.providers.0.cache = "x"':
     'refused Error: breakdown groups.providers[0].cache must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.providers.0.cache = an empty object':
@@ -8164,7 +8172,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.providers.0.cacheHitPct = -1':
     'refused Error: breakdown groups.providers[0].cacheHitPct must be a finite number between 0 and 100',
-  'breakdown result | breakdown: groups.providers.0.cacheHitPct = 1.5': 'accepted 9b008607c9bbdf208b536941',
+  'breakdown result | breakdown: groups.providers.0.cacheHitPct = 1.5': 'accepted aac71c870961a3ed76827ebb',
   'breakdown result | breakdown: groups.providers.0.cacheHitPct = "x"':
     'refused Error: breakdown groups.providers[0].cacheHitPct must be a finite number between 0 and 100',
   'breakdown result | breakdown: groups.providers.0.cacheHitPct = an empty object':
@@ -8177,31 +8185,32 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.providers.0.costSum = -1':
     'refused Error: breakdown groups.providers[0].costSum must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.providers.0.costSum = 1.5': 'accepted cf1844e66d80e431cdb7195c',
+  'breakdown result | breakdown: groups.providers.0.costSum = 1.5':
+    'refused Error: breakdown groups.providers[0].priceMeasurement.knownCost must match its aggregate cost',
   'breakdown result | breakdown: groups.providers.0.costSum = "x"':
     'refused Error: breakdown groups.providers[0].costSum must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.providers.0.costSum = an empty object':
     'refused Error: breakdown groups.providers[0].costSum must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.providers.0.costSum removed':
     'refused Error: breakdown groups.providers[0] has unknown or missing fields',
-  'breakdown result | breakdown: groups.providers.0.costPerSession = null': 'accepted 79765ba223c7427d37852a8b',
+  'breakdown result | breakdown: groups.providers.0.costPerSession = null': 'accepted a425f6d0459e67caba510cc6',
   'breakdown result | breakdown: groups.providers.0.costPerSession = undefined':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.providers.0.costPerSession = -1':
     'refused Error: breakdown groups.providers[0].costPerSession must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.providers.0.costPerSession = 1.5': 'accepted 02b8007ae8efda9d38609435',
+  'breakdown result | breakdown: groups.providers.0.costPerSession = 1.5': 'accepted 45ac2316700e0e7281013461',
   'breakdown result | breakdown: groups.providers.0.costPerSession = "x"':
     'refused Error: breakdown groups.providers[0].costPerSession must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.providers.0.costPerSession = an empty object':
     'refused Error: breakdown groups.providers[0].costPerSession must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.providers.0.costPerSession removed':
     'refused Error: breakdown groups.providers[0] has unknown or missing fields',
-  'breakdown result | breakdown: groups.providers.0.medianCost = null': 'accepted cd8e90a530a215d840517709',
+  'breakdown result | breakdown: groups.providers.0.medianCost = null': 'accepted 5b492a19dbdd9367ed648a7e',
   'breakdown result | breakdown: groups.providers.0.medianCost = undefined':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.providers.0.medianCost = -1':
     'refused Error: breakdown groups.providers[0].medianCost must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.providers.0.medianCost = 1.5': 'accepted 07237b97715f242213659700',
+  'breakdown result | breakdown: groups.providers.0.medianCost = 1.5': 'accepted 320065774a0364ab23ac8517',
   'breakdown result | breakdown: groups.providers.0.medianCost = "x"':
     'refused Error: breakdown groups.providers[0].medianCost must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.providers.0.medianCost = an empty object':
@@ -8214,7 +8223,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.providers.0.linesA = -1':
     'refused Error: breakdown groups.providers[0].linesA must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.providers.0.linesA = 1.5': 'accepted 506f989c3b0243232016525f',
+  'breakdown result | breakdown: groups.providers.0.linesA = 1.5': 'accepted 53f9b4ab865fe91327802b04',
   'breakdown result | breakdown: groups.providers.0.linesA = "x"':
     'refused Error: breakdown groups.providers[0].linesA must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.providers.0.linesA = an empty object':
@@ -8227,7 +8236,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.providers.0.linesD = -1':
     'refused Error: breakdown groups.providers[0].linesD must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.providers.0.linesD = 1.5': 'accepted 5c29175b5913edf86e218cd1',
+  'breakdown result | breakdown: groups.providers.0.linesD = 1.5': 'accepted 3ca533587ac044eb740eb434',
   'breakdown result | breakdown: groups.providers.0.linesD = "x"':
     'refused Error: breakdown groups.providers[0].linesD must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.providers.0.linesD = an empty object':
@@ -8240,19 +8249,19 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.providers.0.lineCount = -1':
     'refused Error: breakdown groups.providers[0].lineCount must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.providers.0.lineCount = 1.5': 'accepted ff343c68f7d5c24436e49fbd',
+  'breakdown result | breakdown: groups.providers.0.lineCount = 1.5': 'accepted 3e6c060f4ea13f39c812f5d4',
   'breakdown result | breakdown: groups.providers.0.lineCount = "x"':
     'refused Error: breakdown groups.providers[0].lineCount must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.providers.0.lineCount = an empty object':
     'refused Error: breakdown groups.providers[0].lineCount must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.providers.0.lineCount removed':
     'refused Error: breakdown groups.providers[0] has unknown or missing fields',
-  'breakdown result | breakdown: groups.providers.0.costPer100Lines = null': 'accepted 54a29bb2dcb1ffc088ef9d60',
+  'breakdown result | breakdown: groups.providers.0.costPer100Lines = null': 'accepted 61672351d094b2b7cf40374f',
   'breakdown result | breakdown: groups.providers.0.costPer100Lines = undefined':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.providers.0.costPer100Lines = -1':
     'refused Error: breakdown groups.providers[0].costPer100Lines must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.providers.0.costPer100Lines = 1.5': 'accepted 34ebfca728a7bcf7d8dc075f',
+  'breakdown result | breakdown: groups.providers.0.costPer100Lines = 1.5': 'accepted 42da23147d3eeb3b5c23a965',
   'breakdown result | breakdown: groups.providers.0.costPer100Lines = "x"':
     'refused Error: breakdown groups.providers[0].costPer100Lines must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.providers.0.costPer100Lines = an empty object':
@@ -8265,7 +8274,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.providers.0.costPercent = -1':
     'refused Error: breakdown groups.providers[0].costPercent must be a finite number between 0 and 100',
-  'breakdown result | breakdown: groups.providers.0.costPercent = 1.5': 'accepted 46c5b63b951ca884c000ff67',
+  'breakdown result | breakdown: groups.providers.0.costPercent = 1.5': 'accepted a8eb380087bd55b61b28ec1f',
   'breakdown result | breakdown: groups.providers.0.costPercent = "x"':
     'refused Error: breakdown groups.providers[0].costPercent must be a finite number between 0 and 100',
   'breakdown result | breakdown: groups.providers.0.costPercent = an empty object':
@@ -8278,7 +8287,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.providers.0.turns = -1':
     'refused Error: breakdown groups.providers[0].turns must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.providers.0.turns = 1.5': 'accepted c5af0a06239a426064c04b31',
+  'breakdown result | breakdown: groups.providers.0.turns = 1.5': 'accepted 4001b0e6e7449a69b5800390',
   'breakdown result | breakdown: groups.providers.0.turns = "x"':
     'refused Error: breakdown groups.providers[0].turns must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.providers.0.turns = an empty object':
@@ -8291,7 +8300,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.providers.0.tools = -1':
     'refused Error: breakdown groups.providers[0].tools must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.providers.0.tools = 1.5': 'accepted 1f27532bd712bf37f7bacef7',
+  'breakdown result | breakdown: groups.providers.0.tools = 1.5': 'accepted 73792b87041a58ac00126a1a',
   'breakdown result | breakdown: groups.providers.0.tools = "x"':
     'refused Error: breakdown groups.providers[0].tools must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.providers.0.tools = an empty object':
@@ -8336,7 +8345,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: breakdown groups.providers[1].key must be a string',
   'breakdown result | breakdown: groups.providers.1.key = 1.5':
     'refused Error: breakdown groups.providers[1].key must be a string',
-  'breakdown result | breakdown: groups.providers.1.key = "x"': 'accepted 130b43fe5d77b6188751b548',
+  'breakdown result | breakdown: groups.providers.1.key = "x"': 'accepted e14f20c39592115e0737c116',
   'breakdown result | breakdown: groups.providers.1.key = an empty object':
     'refused Error: breakdown groups.providers[1].key must be a string',
   'breakdown result | breakdown: groups.providers.1.key removed':
@@ -8349,7 +8358,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: breakdown groups.providers[1].harness must be a string',
   'breakdown result | breakdown: groups.providers.1.harness = 1.5':
     'refused Error: breakdown groups.providers[1].harness must be a string',
-  'breakdown result | breakdown: groups.providers.1.harness = "x"': 'accepted 6be629622eaf27885ea672d9',
+  'breakdown result | breakdown: groups.providers.1.harness = "x"': 'accepted c8dd68d386d1efb8dc35d2a5',
   'breakdown result | breakdown: groups.providers.1.harness = an empty object':
     'refused Error: breakdown groups.providers[1].harness must be a string',
   'breakdown result | breakdown: groups.providers.1.harness removed':
@@ -8362,7 +8371,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: breakdown groups.providers[1].provider must be a string',
   'breakdown result | breakdown: groups.providers.1.provider = 1.5':
     'refused Error: breakdown groups.providers[1].provider must be a string',
-  'breakdown result | breakdown: groups.providers.1.provider = "x"': 'accepted 741fb6c2b49d6969cdf0342b',
+  'breakdown result | breakdown: groups.providers.1.provider = "x"': 'accepted 281a93f4a998dcff4749cd8d',
   'breakdown result | breakdown: groups.providers.1.provider = an empty object':
     'refused Error: breakdown groups.providers[1].provider must be a string',
   'breakdown result | breakdown: groups.providers.1.provider removed':
@@ -8443,7 +8452,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.providers.1.fresh = -1':
     'refused Error: breakdown groups.providers[1].fresh must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.providers.1.fresh = 1.5': 'accepted 57b8fa07185328fb134be8fa',
+  'breakdown result | breakdown: groups.providers.1.fresh = 1.5': 'accepted 953569322af9e09b11acfce4',
   'breakdown result | breakdown: groups.providers.1.fresh = "x"':
     'refused Error: breakdown groups.providers[1].fresh must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.providers.1.fresh = an empty object':
@@ -8456,7 +8465,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.providers.1.inp = -1':
     'refused Error: breakdown groups.providers[1].inp must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.providers.1.inp = 1.5': 'accepted ce5f693f0dc179858459d30b',
+  'breakdown result | breakdown: groups.providers.1.inp = 1.5': 'accepted a0ddcde83b0dbb01f843cf69',
   'breakdown result | breakdown: groups.providers.1.inp = "x"':
     'refused Error: breakdown groups.providers[1].inp must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.providers.1.inp = an empty object':
@@ -8469,7 +8478,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.providers.1.cache = -1':
     'refused Error: breakdown groups.providers[1].cache must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.providers.1.cache = 1.5': 'accepted a9cef796cadbbb97dfb3a71c',
+  'breakdown result | breakdown: groups.providers.1.cache = 1.5': 'accepted 0e2c4ea49f84918067d46133',
   'breakdown result | breakdown: groups.providers.1.cache = "x"':
     'refused Error: breakdown groups.providers[1].cache must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.providers.1.cache = an empty object':
@@ -8482,7 +8491,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.providers.1.cacheHitPct = -1':
     'refused Error: breakdown groups.providers[1].cacheHitPct must be a finite number between 0 and 100',
-  'breakdown result | breakdown: groups.providers.1.cacheHitPct = 1.5': 'accepted 69532f35c2349c956c763ae3',
+  'breakdown result | breakdown: groups.providers.1.cacheHitPct = 1.5': 'accepted 439e0f827bcd6e3f26763d00',
   'breakdown result | breakdown: groups.providers.1.cacheHitPct = "x"':
     'refused Error: breakdown groups.providers[1].cacheHitPct must be a finite number between 0 and 100',
   'breakdown result | breakdown: groups.providers.1.cacheHitPct = an empty object':
@@ -8495,31 +8504,32 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.providers.1.costSum = -1':
     'refused Error: breakdown groups.providers[1].costSum must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.providers.1.costSum = 1.5': 'accepted 6f0fd1a0099773b591c5e649',
+  'breakdown result | breakdown: groups.providers.1.costSum = 1.5':
+    'refused Error: breakdown groups.providers[1].priceMeasurement.knownCost must match its aggregate cost',
   'breakdown result | breakdown: groups.providers.1.costSum = "x"':
     'refused Error: breakdown groups.providers[1].costSum must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.providers.1.costSum = an empty object':
     'refused Error: breakdown groups.providers[1].costSum must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.providers.1.costSum removed':
     'refused Error: breakdown groups.providers[1] has unknown or missing fields',
-  'breakdown result | breakdown: groups.providers.1.costPerSession = null': 'accepted 42e2882e1c539de5fd6960d9',
+  'breakdown result | breakdown: groups.providers.1.costPerSession = null': 'accepted 9e51917a9711b6970426f5f9',
   'breakdown result | breakdown: groups.providers.1.costPerSession = undefined':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.providers.1.costPerSession = -1':
     'refused Error: breakdown groups.providers[1].costPerSession must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.providers.1.costPerSession = 1.5': 'accepted 8331364cf69f1f56fe6d405e',
+  'breakdown result | breakdown: groups.providers.1.costPerSession = 1.5': 'accepted adddff9f8d4331b49218b18b',
   'breakdown result | breakdown: groups.providers.1.costPerSession = "x"':
     'refused Error: breakdown groups.providers[1].costPerSession must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.providers.1.costPerSession = an empty object':
     'refused Error: breakdown groups.providers[1].costPerSession must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.providers.1.costPerSession removed':
     'refused Error: breakdown groups.providers[1] has unknown or missing fields',
-  'breakdown result | breakdown: groups.providers.1.medianCost = null': 'accepted 31aa294597a23d5ae35f4442',
+  'breakdown result | breakdown: groups.providers.1.medianCost = null': 'accepted f81b281ab480c9081a4d6f92',
   'breakdown result | breakdown: groups.providers.1.medianCost = undefined':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.providers.1.medianCost = -1':
     'refused Error: breakdown groups.providers[1].medianCost must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.providers.1.medianCost = 1.5': 'accepted 8cb94700d9d05fb382139dee',
+  'breakdown result | breakdown: groups.providers.1.medianCost = 1.5': 'accepted b3965bd08c6af353f5b5a732',
   'breakdown result | breakdown: groups.providers.1.medianCost = "x"':
     'refused Error: breakdown groups.providers[1].medianCost must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.providers.1.medianCost = an empty object':
@@ -8532,7 +8542,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.providers.1.linesA = -1':
     'refused Error: breakdown groups.providers[1].linesA must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.providers.1.linesA = 1.5': 'accepted fe5f936f73d2d7092e91ab13',
+  'breakdown result | breakdown: groups.providers.1.linesA = 1.5': 'accepted 32305c0e9fbf07d1c0591dc9',
   'breakdown result | breakdown: groups.providers.1.linesA = "x"':
     'refused Error: breakdown groups.providers[1].linesA must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.providers.1.linesA = an empty object':
@@ -8545,7 +8555,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.providers.1.linesD = -1':
     'refused Error: breakdown groups.providers[1].linesD must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.providers.1.linesD = 1.5': 'accepted 68ed23a5b7ad9974f06b885b',
+  'breakdown result | breakdown: groups.providers.1.linesD = 1.5': 'accepted a7bef083a543c66b9b074edb',
   'breakdown result | breakdown: groups.providers.1.linesD = "x"':
     'refused Error: breakdown groups.providers[1].linesD must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.providers.1.linesD = an empty object':
@@ -8558,19 +8568,19 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.providers.1.lineCount = -1':
     'refused Error: breakdown groups.providers[1].lineCount must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.providers.1.lineCount = 1.5': 'accepted 01c0f2a7ba1d336c7222799c',
+  'breakdown result | breakdown: groups.providers.1.lineCount = 1.5': 'accepted 214e5db441fcb58e4e99071f',
   'breakdown result | breakdown: groups.providers.1.lineCount = "x"':
     'refused Error: breakdown groups.providers[1].lineCount must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.providers.1.lineCount = an empty object':
     'refused Error: breakdown groups.providers[1].lineCount must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.providers.1.lineCount removed':
     'refused Error: breakdown groups.providers[1] has unknown or missing fields',
-  'breakdown result | breakdown: groups.providers.1.costPer100Lines = null': 'accepted d0fee2c79088df7518d64af1',
+  'breakdown result | breakdown: groups.providers.1.costPer100Lines = null': 'accepted fedba07a1e662a9d4f61bcf7',
   'breakdown result | breakdown: groups.providers.1.costPer100Lines = undefined':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.providers.1.costPer100Lines = -1':
     'refused Error: breakdown groups.providers[1].costPer100Lines must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.providers.1.costPer100Lines = 1.5': 'accepted 10414dc88dbb8478ea28f7d9',
+  'breakdown result | breakdown: groups.providers.1.costPer100Lines = 1.5': 'accepted 53e5798d268cc2809272631a',
   'breakdown result | breakdown: groups.providers.1.costPer100Lines = "x"':
     'refused Error: breakdown groups.providers[1].costPer100Lines must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.providers.1.costPer100Lines = an empty object':
@@ -8583,7 +8593,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.providers.1.costPercent = -1':
     'refused Error: breakdown groups.providers[1].costPercent must be a finite number between 0 and 100',
-  'breakdown result | breakdown: groups.providers.1.costPercent = 1.5': 'accepted 3d606a6645dba1654669b043',
+  'breakdown result | breakdown: groups.providers.1.costPercent = 1.5': 'accepted a23736567404038343f25a2c',
   'breakdown result | breakdown: groups.providers.1.costPercent = "x"':
     'refused Error: breakdown groups.providers[1].costPercent must be a finite number between 0 and 100',
   'breakdown result | breakdown: groups.providers.1.costPercent = an empty object':
@@ -8596,7 +8606,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.providers.1.turns = -1':
     'refused Error: breakdown groups.providers[1].turns must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.providers.1.turns = 1.5': 'accepted 408513e883f05cdf2d5b0f4e',
+  'breakdown result | breakdown: groups.providers.1.turns = 1.5': 'accepted 5fe3f0f06a08816c047efc72',
   'breakdown result | breakdown: groups.providers.1.turns = "x"':
     'refused Error: breakdown groups.providers[1].turns must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.providers.1.turns = an empty object':
@@ -8609,7 +8619,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: groups.providers.1.tools = -1':
     'refused Error: breakdown groups.providers[1].tools must be a finite number between 0 and Infinity',
-  'breakdown result | breakdown: groups.providers.1.tools = 1.5': 'accepted 7156ca2822138ba7cd43a494',
+  'breakdown result | breakdown: groups.providers.1.tools = 1.5': 'accepted a14ca495fbdfcea6332bca38',
   'breakdown result | breakdown: groups.providers.1.tools = "x"':
     'refused Error: breakdown groups.providers[1].tools must be a finite number between 0 and Infinity',
   'breakdown result | breakdown: groups.providers.1.tools = an empty object':
@@ -8781,7 +8791,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'breakdown result | breakdown: requestFingerprint = null and revision = null':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
-  'observatory result | the observatory breakdown': 'accepted b6012d8956d23cdde9a02b88',
+  'observatory result | the observatory breakdown': 'accepted b88eceea8cecd7f0a9a020b0',
   'observatory result | without the token flow':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'observatory result | an invalid token flow': 'refused Error: Invalid flow fields',
@@ -8858,8 +8868,8 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'observatory result | observatory: tokenFlow.sessions = true':
     'refused Error: Observatory counts must be non-negative safe integers',
-  'observatory result | observatory: tokenFlow.sessions = 0': 'accepted f5324f09968e92d6e3448b74',
-  'observatory result | observatory: tokenFlow.sessions = -0': 'accepted 29ed168382fc22c001ee3265',
+  'observatory result | observatory: tokenFlow.sessions = 0': 'accepted 58bb05e8c03aa7bd0b055ef3',
+  'observatory result | observatory: tokenFlow.sessions = -0': 'accepted f554e26fabea38090cf3c959',
   'observatory result | observatory: tokenFlow.sessions = -1':
     'refused Error: Observatory counts must be non-negative safe integers',
   'observatory result | observatory: tokenFlow.sessions = 1.5':
@@ -8887,7 +8897,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'observatory result | observatory: tokenFlow.partialSessions = true':
     'refused Error: Observatory counts must be non-negative safe integers',
-  'observatory result | observatory: tokenFlow.partialSessions = -0': 'accepted 8537e538aa2cea5a0150010d',
+  'observatory result | observatory: tokenFlow.partialSessions = -0': 'accepted 4606f2523d377cc6783a54c7',
   'observatory result | observatory: tokenFlow.partialSessions = -1':
     'refused Error: Observatory counts must be non-negative safe integers',
   'observatory result | observatory: tokenFlow.partialSessions = 1.5':
@@ -8956,7 +8966,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
   'observatory result | observatory: context = "x"': 'refused Error: breakdown context must be an object',
   'observatory result | observatory: context = " padded "': 'refused Error: breakdown context must be an object',
   'observatory result | observatory: context = an empty array': 'refused Error: breakdown context must be an object',
-  'observatory result | observatory: context = an empty object': 'accepted a8de65a3d9099bf969ea2075',
+  'observatory result | observatory: context = an empty object': 'accepted 7b1004067a1f0281c310caa6',
   'observatory result | observatory: context removed':
     'refused Error: focused report result has unknown or missing fields',
   'observatory result | observatory: context + unknown key':
@@ -8989,10 +8999,10 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: breakdown context.projectGroupConfigs must be an array',
   'observatory result | observatory: context.projectGroupConfigs = " padded "':
     'refused Error: breakdown context.projectGroupConfigs must be an array',
-  'observatory result | observatory: context.projectGroupConfigs = an empty array': 'accepted 1dd45e01f3c843094a8cf5fd',
+  'observatory result | observatory: context.projectGroupConfigs = an empty array': 'accepted fb25955a1cbdf1abaab6d7de',
   'observatory result | observatory: context.projectGroupConfigs = an empty object':
     'refused Error: breakdown context.projectGroupConfigs must be an array',
-  'observatory result | observatory: context.projectGroupConfigs removed': 'accepted 52cb26a045725aaccc237e97',
+  'observatory result | observatory: context.projectGroupConfigs removed': 'accepted b485f55a07996760b7eef74a',
   'observatory result | observatory: context.projectGroupConfigs with a leading hole':
     'refused Error: breakdown project group config must be an object',
   'observatory result | observatory: context.projectGroupConfigs with its first element repeated':
@@ -9025,7 +9035,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: breakdown context.projectGroups must be an array',
   'observatory result | observatory: context.projectGroups = an empty object':
     'refused Error: breakdown context.projectGroups must be an array',
-  'observatory result | observatory: context.projectGroups removed': 'accepted 8a23a96d67fe9cab7b5a1060',
+  'observatory result | observatory: context.projectGroups removed': 'accepted e98056bf33c4eb65d5f907db',
   'observatory result | observatory: context.projectGroups with a leading hole':
     'refused Error: breakdown context.projectGroups[0] must be an object',
   'observatory result | observatory: context.warnings = null': 'refused Error: breakdown context.warnings is invalid',
@@ -9047,13 +9057,13 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
   'observatory result | observatory: context.warnings = "x"': 'refused Error: breakdown context.warnings is invalid',
   'observatory result | observatory: context.warnings = " padded "':
     'refused Error: breakdown context.warnings is invalid',
-  'observatory result | observatory: context.warnings = an empty array': 'accepted e8d976191f664cf676bf5fe6',
+  'observatory result | observatory: context.warnings = an empty array': 'accepted 3beb41aec5715ac6fa4d6992',
   'observatory result | observatory: context.warnings = an empty object':
     'refused Error: breakdown context.warnings is invalid',
-  'observatory result | observatory: context.warnings removed': 'accepted fdb0c47a21b64d5151307946',
-  'observatory result | observatory: context.warnings with a leading hole': 'accepted d13b16fcc429300ce73624ff',
+  'observatory result | observatory: context.warnings removed': 'accepted db2d3dd9ed3790bcc0d83cdf',
+  'observatory result | observatory: context.warnings with a leading hole': 'accepted 1839a387ee4354020a0bd48c',
   'observatory result | observatory: context.warnings with its first element repeated':
-    'accepted c1092ab890fcc2fb9d1270a5',
+    'accepted 1b45dc241fc44b6ea8d9f1e0',
   'observatory result | observatory: groups = null': 'refused Error: breakdown groups must be an object',
   'observatory result | observatory: groups = undefined':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
@@ -9106,7 +9116,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: breakdown groups.harnesses must be an array',
   'observatory result | observatory: groups.harnesses = " padded "':
     'refused Error: breakdown groups.harnesses must be an array',
-  'observatory result | observatory: groups.harnesses = an empty array': 'accepted e9ec46282be5fb787ded48fc',
+  'observatory result | observatory: groups.harnesses = an empty array': 'accepted 187032a509d93f1c3594afd7',
   'observatory result | observatory: groups.harnesses = an empty object':
     'refused Error: breakdown groups.harnesses must be an array',
   'observatory result | observatory: groups.harnesses removed':
@@ -9114,7 +9124,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
   'observatory result | observatory: groups.harnesses with a leading hole':
     'refused Error: breakdown groups.harnesses[0] must be an object',
   'observatory result | observatory: groups.harnesses with its first element repeated':
-    'accepted 54c81bddc07e2b32f9b735ea',
+    'accepted 887a06025e85880ea54aeb48',
   'observatory result | observatory: groups.harnessProviders = null':
     'refused Error: breakdown groups.harnessProviders must be an array',
   'observatory result | observatory: groups.harnessProviders = undefined':
@@ -9141,7 +9151,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: breakdown groups.harnessProviders must be an array',
   'observatory result | observatory: groups.harnessProviders = " padded "':
     'refused Error: breakdown groups.harnessProviders must be an array',
-  'observatory result | observatory: groups.harnessProviders = an empty array': 'accepted c36ee3addf4f5d48134f2029',
+  'observatory result | observatory: groups.harnessProviders = an empty array': 'accepted bd8c50f59345206be20fea07',
   'observatory result | observatory: groups.harnessProviders = an empty object':
     'refused Error: breakdown groups.harnessProviders must be an array',
   'observatory result | observatory: groups.harnessProviders removed':
@@ -9149,7 +9159,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
   'observatory result | observatory: groups.harnessProviders with a leading hole':
     'refused Error: breakdown groups.harnessProviders[0] must be an object',
   'observatory result | observatory: groups.harnessProviders with its first element repeated':
-    'accepted 3d192bda40506a98c30510c5',
+    'accepted dab5233d4717156701a5147c',
   'observatory result | observatory: groups.models = null': 'refused Error: breakdown groups.models must be an array',
   'observatory result | observatory: groups.models = undefined':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
@@ -9169,7 +9179,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
   'observatory result | observatory: groups.models = "x"': 'refused Error: breakdown groups.models must be an array',
   'observatory result | observatory: groups.models = " padded "':
     'refused Error: breakdown groups.models must be an array',
-  'observatory result | observatory: groups.models = an empty array': 'accepted 6ab66348e83c0a0f5ce7f907',
+  'observatory result | observatory: groups.models = an empty array': 'accepted dcbbb0b8462430508ec8f6a1',
   'observatory result | observatory: groups.models = an empty object':
     'refused Error: breakdown groups.models must be an array',
   'observatory result | observatory: groups.models removed':
@@ -9177,7 +9187,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
   'observatory result | observatory: groups.models with a leading hole':
     'refused Error: breakdown groups.models[0] must be an object',
   'observatory result | observatory: groups.models with its first element repeated':
-    'accepted b81da6ca9928ec3602ff2200',
+    'accepted 1d96a6f331951d34d451b2e2',
   'observatory result | observatory: groups.projects = null':
     'refused Error: breakdown groups.projects must be an array',
   'observatory result | observatory: groups.projects = undefined':
@@ -9201,7 +9211,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: breakdown groups.projects must be an array',
   'observatory result | observatory: groups.projects = " padded "':
     'refused Error: breakdown groups.projects must be an array',
-  'observatory result | observatory: groups.projects = an empty array': 'accepted 2df297c08c93a3bbbe473c03',
+  'observatory result | observatory: groups.projects = an empty array': 'accepted 884fdbf87ff4ca75397cef76',
   'observatory result | observatory: groups.projects = an empty object':
     'refused Error: breakdown groups.projects must be an array',
   'observatory result | observatory: groups.projects removed':
@@ -9209,7 +9219,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
   'observatory result | observatory: groups.projects with a leading hole':
     'refused Error: breakdown groups.projects[0] must be an object',
   'observatory result | observatory: groups.projects with its first element repeated':
-    'accepted 2f7c606ff95bec1793faac4c',
+    'accepted c21d827be2dd5ac9e2a83c99',
   'observatory result | observatory: groups.providers = null':
     'refused Error: breakdown groups.providers must be an array',
   'observatory result | observatory: groups.providers = undefined':
@@ -9236,7 +9246,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: breakdown groups.providers must be an array',
   'observatory result | observatory: groups.providers = " padded "':
     'refused Error: breakdown groups.providers must be an array',
-  'observatory result | observatory: groups.providers = an empty array': 'accepted be676829634c4f6a637ba41d',
+  'observatory result | observatory: groups.providers = an empty array': 'accepted 9bcf0efe573d300eaf98b96d',
   'observatory result | observatory: groups.providers = an empty object':
     'refused Error: breakdown groups.providers must be an array',
   'observatory result | observatory: groups.providers removed':
@@ -9244,7 +9254,7 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
   'observatory result | observatory: groups.providers with a leading hole':
     'refused Error: breakdown groups.providers[0] must be an object',
   'observatory result | observatory: groups.providers with its first element repeated':
-    'accepted 8cb8f451e726afe2ba6dba67',
+    'accepted 0748e8a501acce3627b0e6e3',
   'observatory result | observatory: requestFingerprint = null':
     'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
   'observatory result | observatory: requestFingerprint = undefined':
@@ -11434,10 +11444,10 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
   // Added with the unmeasured session count (ADR 0118), after the recording: the key of the summary and of
   // each Overview session item, and the cases where it exceeds the session count beside it. The accepted
   // Overview inputs above carry the key since then, so their digests were recomputed; no class or message changed.
-  'overview result | every session of the summary unmeasured': 'accepted 931ef9438820434f8639dc37',
+  'overview result | every session of the summary unmeasured': 'accepted 0fba9ec035cbaa7ba18b56ef',
   'overview result | a summary with more unmeasured sessions than sessions':
     'refused Error: overview summary.unmeasuredSessions exceeds its sessionCount',
-  'overview result | a previous summary': 'accepted 4e3a669c9d3d7555ea30afc3',
+  'overview result | a previous summary': 'accepted b9143e869cc4ed2f627405af',
   'overview result | a previous summary with more unmeasured sessions than sessions':
     'refused Error: overview previous summary.unmeasuredSessions exceeds its sessionCount',
   'overview result | a top session with more unmeasured sessions than sessions':
@@ -11530,6 +11540,328 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview dateDomain.first must be a strict ISO timestamp',
   'overview result | overview: dateDomain.last = null and summary.unmeasuredSessions = null':
     'refused Error: overview dateDomain.last must be a strict ISO timestamp',
+  // recorded on report-partial-price-needs-unpriced-tokens, 2026-12-11: the Breakdown groups carry their price measurement
+  'breakdown result | breakdown: groups.harnesses.0.priceMeasurement = null':
+    'refused Error: breakdown groups.harnesses[0].priceMeasurement: API price measurement must be an object',
+  'breakdown result | breakdown: groups.harnesses.0.priceMeasurement = undefined':
+    'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
+  'breakdown result | breakdown: groups.harnesses.0.priceMeasurement = -1':
+    'refused Error: breakdown groups.harnesses[0].priceMeasurement: API price measurement must be an object',
+  'breakdown result | breakdown: groups.harnesses.0.priceMeasurement = 1.5':
+    'refused Error: breakdown groups.harnesses[0].priceMeasurement: API price measurement must be an object',
+  'breakdown result | breakdown: groups.harnesses.0.priceMeasurement = "x"':
+    'refused Error: breakdown groups.harnesses[0].priceMeasurement: API price measurement must be an object',
+  'breakdown result | breakdown: groups.harnesses.0.priceMeasurement = an empty object':
+    'refused Error: breakdown groups.harnesses[0].priceMeasurement: API price measurement contains unknown or missing fields',
+  'breakdown result | breakdown: groups.harnesses.0.priceMeasurement removed':
+    'refused Error: breakdown groups.harnesses[0] has unknown or missing fields',
+  'breakdown result | breakdown: groups.harnesses.0.priceMeasurement + unknown key':
+    'refused Error: breakdown groups.harnesses[0].priceMeasurement: API price measurement contains unknown or missing fields',
+  'breakdown result | breakdown: groups.harnesses.0.priceMeasurement + own __proto__ key':
+    'refused Error: breakdown groups.harnesses[0].priceMeasurement: API price measurement contains unknown or missing fields',
+  'breakdown result | breakdown: groups.harnesses.1.priceMeasurement = null':
+    'refused Error: breakdown groups.harnesses[1].priceMeasurement: API price measurement must be an object',
+  'breakdown result | breakdown: groups.harnesses.1.priceMeasurement = undefined':
+    'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
+  'breakdown result | breakdown: groups.harnesses.1.priceMeasurement = -1':
+    'refused Error: breakdown groups.harnesses[1].priceMeasurement: API price measurement must be an object',
+  'breakdown result | breakdown: groups.harnesses.1.priceMeasurement = 1.5':
+    'refused Error: breakdown groups.harnesses[1].priceMeasurement: API price measurement must be an object',
+  'breakdown result | breakdown: groups.harnesses.1.priceMeasurement = "x"':
+    'refused Error: breakdown groups.harnesses[1].priceMeasurement: API price measurement must be an object',
+  'breakdown result | breakdown: groups.harnesses.1.priceMeasurement = an empty object':
+    'refused Error: breakdown groups.harnesses[1].priceMeasurement: API price measurement contains unknown or missing fields',
+  'breakdown result | breakdown: groups.harnesses.1.priceMeasurement removed':
+    'refused Error: breakdown groups.harnesses[1] has unknown or missing fields',
+  'breakdown result | breakdown: groups.harnesses.1.priceMeasurement + unknown key':
+    'refused Error: breakdown groups.harnesses[1].priceMeasurement: API price measurement contains unknown or missing fields',
+  'breakdown result | breakdown: groups.harnesses.1.priceMeasurement + own __proto__ key':
+    'refused Error: breakdown groups.harnesses[1].priceMeasurement: API price measurement contains unknown or missing fields',
+  'breakdown result | breakdown: groups.harnessProviders.0.priceMeasurement = null':
+    'refused Error: breakdown groups.harnessProviders[0].priceMeasurement: API price measurement must be an object',
+  'breakdown result | breakdown: groups.harnessProviders.0.priceMeasurement = undefined':
+    'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
+  'breakdown result | breakdown: groups.harnessProviders.0.priceMeasurement = -1':
+    'refused Error: breakdown groups.harnessProviders[0].priceMeasurement: API price measurement must be an object',
+  'breakdown result | breakdown: groups.harnessProviders.0.priceMeasurement = 1.5':
+    'refused Error: breakdown groups.harnessProviders[0].priceMeasurement: API price measurement must be an object',
+  'breakdown result | breakdown: groups.harnessProviders.0.priceMeasurement = "x"':
+    'refused Error: breakdown groups.harnessProviders[0].priceMeasurement: API price measurement must be an object',
+  'breakdown result | breakdown: groups.harnessProviders.0.priceMeasurement = an empty object':
+    'refused Error: breakdown groups.harnessProviders[0].priceMeasurement: API price measurement contains unknown or missing fields',
+  'breakdown result | breakdown: groups.harnessProviders.0.priceMeasurement removed':
+    'refused Error: breakdown groups.harnessProviders[0] has unknown or missing fields',
+  'breakdown result | breakdown: groups.harnessProviders.0.priceMeasurement + unknown key':
+    'refused Error: breakdown groups.harnessProviders[0].priceMeasurement: API price measurement contains unknown or missing fields',
+  'breakdown result | breakdown: groups.harnessProviders.0.priceMeasurement + own __proto__ key':
+    'refused Error: breakdown groups.harnessProviders[0].priceMeasurement: API price measurement contains unknown or missing fields',
+  'breakdown result | breakdown: groups.harnessProviders.1.priceMeasurement = null':
+    'refused Error: breakdown groups.harnessProviders[1].priceMeasurement: API price measurement must be an object',
+  'breakdown result | breakdown: groups.harnessProviders.1.priceMeasurement = undefined':
+    'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
+  'breakdown result | breakdown: groups.harnessProviders.1.priceMeasurement = -1':
+    'refused Error: breakdown groups.harnessProviders[1].priceMeasurement: API price measurement must be an object',
+  'breakdown result | breakdown: groups.harnessProviders.1.priceMeasurement = 1.5':
+    'refused Error: breakdown groups.harnessProviders[1].priceMeasurement: API price measurement must be an object',
+  'breakdown result | breakdown: groups.harnessProviders.1.priceMeasurement = "x"':
+    'refused Error: breakdown groups.harnessProviders[1].priceMeasurement: API price measurement must be an object',
+  'breakdown result | breakdown: groups.harnessProviders.1.priceMeasurement = an empty object':
+    'refused Error: breakdown groups.harnessProviders[1].priceMeasurement: API price measurement contains unknown or missing fields',
+  'breakdown result | breakdown: groups.harnessProviders.1.priceMeasurement removed':
+    'refused Error: breakdown groups.harnessProviders[1] has unknown or missing fields',
+  'breakdown result | breakdown: groups.harnessProviders.1.priceMeasurement + unknown key':
+    'refused Error: breakdown groups.harnessProviders[1].priceMeasurement: API price measurement contains unknown or missing fields',
+  'breakdown result | breakdown: groups.harnessProviders.1.priceMeasurement + own __proto__ key':
+    'refused Error: breakdown groups.harnessProviders[1].priceMeasurement: API price measurement contains unknown or missing fields',
+  'breakdown result | breakdown: groups.models.0.priceMeasurement = null':
+    'refused Error: breakdown groups.models[0].priceMeasurement: API price measurement must be an object',
+  'breakdown result | breakdown: groups.models.0.priceMeasurement = undefined':
+    'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
+  'breakdown result | breakdown: groups.models.0.priceMeasurement = -1':
+    'refused Error: breakdown groups.models[0].priceMeasurement: API price measurement must be an object',
+  'breakdown result | breakdown: groups.models.0.priceMeasurement = 1.5':
+    'refused Error: breakdown groups.models[0].priceMeasurement: API price measurement must be an object',
+  'breakdown result | breakdown: groups.models.0.priceMeasurement = "x"':
+    'refused Error: breakdown groups.models[0].priceMeasurement: API price measurement must be an object',
+  'breakdown result | breakdown: groups.models.0.priceMeasurement = an empty object':
+    'refused Error: breakdown groups.models[0].priceMeasurement: API price measurement contains unknown or missing fields',
+  'breakdown result | breakdown: groups.models.0.priceMeasurement removed':
+    'refused Error: breakdown groups.models[0] has unknown or missing fields',
+  'breakdown result | breakdown: groups.models.0.priceMeasurement + unknown key':
+    'refused Error: breakdown groups.models[0].priceMeasurement: API price measurement contains unknown or missing fields',
+  'breakdown result | breakdown: groups.models.0.priceMeasurement + own __proto__ key':
+    'refused Error: breakdown groups.models[0].priceMeasurement: API price measurement contains unknown or missing fields',
+  'breakdown result | breakdown: groups.models.1.priceMeasurement = null':
+    'refused Error: breakdown groups.models[1].priceMeasurement: API price measurement must be an object',
+  'breakdown result | breakdown: groups.models.1.priceMeasurement = undefined':
+    'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
+  'breakdown result | breakdown: groups.models.1.priceMeasurement = -1':
+    'refused Error: breakdown groups.models[1].priceMeasurement: API price measurement must be an object',
+  'breakdown result | breakdown: groups.models.1.priceMeasurement = 1.5':
+    'refused Error: breakdown groups.models[1].priceMeasurement: API price measurement must be an object',
+  'breakdown result | breakdown: groups.models.1.priceMeasurement = "x"':
+    'refused Error: breakdown groups.models[1].priceMeasurement: API price measurement must be an object',
+  'breakdown result | breakdown: groups.models.1.priceMeasurement = an empty object':
+    'refused Error: breakdown groups.models[1].priceMeasurement: API price measurement contains unknown or missing fields',
+  'breakdown result | breakdown: groups.models.1.priceMeasurement removed':
+    'refused Error: breakdown groups.models[1] has unknown or missing fields',
+  'breakdown result | breakdown: groups.models.1.priceMeasurement + unknown key':
+    'refused Error: breakdown groups.models[1].priceMeasurement: API price measurement contains unknown or missing fields',
+  'breakdown result | breakdown: groups.models.1.priceMeasurement + own __proto__ key':
+    'refused Error: breakdown groups.models[1].priceMeasurement: API price measurement contains unknown or missing fields',
+  'breakdown result | breakdown: groups.projects.0.priceMeasurement = null':
+    'refused Error: breakdown groups.projects[0].priceMeasurement: API price measurement must be an object',
+  'breakdown result | breakdown: groups.projects.0.priceMeasurement = undefined':
+    'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
+  'breakdown result | breakdown: groups.projects.0.priceMeasurement = -1':
+    'refused Error: breakdown groups.projects[0].priceMeasurement: API price measurement must be an object',
+  'breakdown result | breakdown: groups.projects.0.priceMeasurement = 1.5':
+    'refused Error: breakdown groups.projects[0].priceMeasurement: API price measurement must be an object',
+  'breakdown result | breakdown: groups.projects.0.priceMeasurement = "x"':
+    'refused Error: breakdown groups.projects[0].priceMeasurement: API price measurement must be an object',
+  'breakdown result | breakdown: groups.projects.0.priceMeasurement = an empty object':
+    'refused Error: breakdown groups.projects[0].priceMeasurement: API price measurement contains unknown or missing fields',
+  'breakdown result | breakdown: groups.projects.0.priceMeasurement removed':
+    'refused Error: breakdown groups.projects[0] has unknown or missing fields',
+  'breakdown result | breakdown: groups.projects.0.priceMeasurement + unknown key':
+    'refused Error: breakdown groups.projects[0].priceMeasurement: API price measurement contains unknown or missing fields',
+  'breakdown result | breakdown: groups.projects.0.priceMeasurement + own __proto__ key':
+    'refused Error: breakdown groups.projects[0].priceMeasurement: API price measurement contains unknown or missing fields',
+  'breakdown result | breakdown: groups.projects.1.priceMeasurement = null':
+    'refused Error: breakdown groups.projects[1].priceMeasurement: API price measurement must be an object',
+  'breakdown result | breakdown: groups.projects.1.priceMeasurement = undefined':
+    'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
+  'breakdown result | breakdown: groups.projects.1.priceMeasurement = -1':
+    'refused Error: breakdown groups.projects[1].priceMeasurement: API price measurement must be an object',
+  'breakdown result | breakdown: groups.projects.1.priceMeasurement = 1.5':
+    'refused Error: breakdown groups.projects[1].priceMeasurement: API price measurement must be an object',
+  'breakdown result | breakdown: groups.projects.1.priceMeasurement = "x"':
+    'refused Error: breakdown groups.projects[1].priceMeasurement: API price measurement must be an object',
+  'breakdown result | breakdown: groups.projects.1.priceMeasurement = an empty object':
+    'refused Error: breakdown groups.projects[1].priceMeasurement: API price measurement contains unknown or missing fields',
+  'breakdown result | breakdown: groups.projects.1.priceMeasurement removed':
+    'refused Error: breakdown groups.projects[1] has unknown or missing fields',
+  'breakdown result | breakdown: groups.projects.1.priceMeasurement + unknown key':
+    'refused Error: breakdown groups.projects[1].priceMeasurement: API price measurement contains unknown or missing fields',
+  'breakdown result | breakdown: groups.projects.1.priceMeasurement + own __proto__ key':
+    'refused Error: breakdown groups.projects[1].priceMeasurement: API price measurement contains unknown or missing fields',
+  'breakdown result | breakdown: groups.providers.0.priceMeasurement = null':
+    'refused Error: breakdown groups.providers[0].priceMeasurement: API price measurement must be an object',
+  'breakdown result | breakdown: groups.providers.0.priceMeasurement = undefined':
+    'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
+  'breakdown result | breakdown: groups.providers.0.priceMeasurement = -1':
+    'refused Error: breakdown groups.providers[0].priceMeasurement: API price measurement must be an object',
+  'breakdown result | breakdown: groups.providers.0.priceMeasurement = 1.5':
+    'refused Error: breakdown groups.providers[0].priceMeasurement: API price measurement must be an object',
+  'breakdown result | breakdown: groups.providers.0.priceMeasurement = "x"':
+    'refused Error: breakdown groups.providers[0].priceMeasurement: API price measurement must be an object',
+  'breakdown result | breakdown: groups.providers.0.priceMeasurement = an empty object':
+    'refused Error: breakdown groups.providers[0].priceMeasurement: API price measurement contains unknown or missing fields',
+  'breakdown result | breakdown: groups.providers.0.priceMeasurement removed':
+    'refused Error: breakdown groups.providers[0] has unknown or missing fields',
+  'breakdown result | breakdown: groups.providers.0.priceMeasurement + unknown key':
+    'refused Error: breakdown groups.providers[0].priceMeasurement: API price measurement contains unknown or missing fields',
+  'breakdown result | breakdown: groups.providers.0.priceMeasurement + own __proto__ key':
+    'refused Error: breakdown groups.providers[0].priceMeasurement: API price measurement contains unknown or missing fields',
+  'breakdown result | breakdown: groups.providers.1.priceMeasurement = null':
+    'refused Error: breakdown groups.providers[1].priceMeasurement: API price measurement must be an object',
+  'breakdown result | breakdown: groups.providers.1.priceMeasurement = undefined':
+    'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
+  'breakdown result | breakdown: groups.providers.1.priceMeasurement = -1':
+    'refused Error: breakdown groups.providers[1].priceMeasurement: API price measurement must be an object',
+  'breakdown result | breakdown: groups.providers.1.priceMeasurement = 1.5':
+    'refused Error: breakdown groups.providers[1].priceMeasurement: API price measurement must be an object',
+  'breakdown result | breakdown: groups.providers.1.priceMeasurement = "x"':
+    'refused Error: breakdown groups.providers[1].priceMeasurement: API price measurement must be an object',
+  'breakdown result | breakdown: groups.providers.1.priceMeasurement = an empty object':
+    'refused Error: breakdown groups.providers[1].priceMeasurement: API price measurement contains unknown or missing fields',
+  'breakdown result | breakdown: groups.providers.1.priceMeasurement removed':
+    'refused Error: breakdown groups.providers[1] has unknown or missing fields',
+  'breakdown result | breakdown: groups.providers.1.priceMeasurement + unknown key':
+    'refused Error: breakdown groups.providers[1].priceMeasurement: API price measurement contains unknown or missing fields',
+  'breakdown result | breakdown: groups.providers.1.priceMeasurement + own __proto__ key':
+    'refused Error: breakdown groups.providers[1].priceMeasurement: API price measurement contains unknown or missing fields',
+  // recorded on report-partial-price-needs-unpriced-tokens, 2026-12-11: the report groups count their sessions without token counters
+  'breakdown result | breakdown: groups.harnesses.0.unmeasuredSessions = null':
+    'refused Error: breakdown groups.harnesses[0].unmeasuredSessions must be a non-negative safe integer',
+  'breakdown result | breakdown: groups.harnesses.0.unmeasuredSessions = undefined':
+    'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
+  'breakdown result | breakdown: groups.harnesses.0.unmeasuredSessions = -1':
+    'refused Error: breakdown groups.harnesses[0].unmeasuredSessions must be a non-negative safe integer',
+  'breakdown result | breakdown: groups.harnesses.0.unmeasuredSessions = 1.5':
+    'refused Error: breakdown groups.harnesses[0].unmeasuredSessions must be a non-negative safe integer',
+  'breakdown result | breakdown: groups.harnesses.0.unmeasuredSessions = "x"':
+    'refused Error: breakdown groups.harnesses[0].unmeasuredSessions must be a non-negative safe integer',
+  'breakdown result | breakdown: groups.harnesses.0.unmeasuredSessions = an empty object':
+    'refused Error: breakdown groups.harnesses[0].unmeasuredSessions must be a non-negative safe integer',
+  'breakdown result | breakdown: groups.harnesses.0.unmeasuredSessions removed':
+    'refused Error: breakdown groups.harnesses[0] has unknown or missing fields',
+  'breakdown result | breakdown: groups.harnesses.1.unmeasuredSessions = null':
+    'refused Error: breakdown groups.harnesses[1].unmeasuredSessions must be a non-negative safe integer',
+  'breakdown result | breakdown: groups.harnesses.1.unmeasuredSessions = undefined':
+    'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
+  'breakdown result | breakdown: groups.harnesses.1.unmeasuredSessions = -1':
+    'refused Error: breakdown groups.harnesses[1].unmeasuredSessions must be a non-negative safe integer',
+  'breakdown result | breakdown: groups.harnesses.1.unmeasuredSessions = 1.5':
+    'refused Error: breakdown groups.harnesses[1].unmeasuredSessions must be a non-negative safe integer',
+  'breakdown result | breakdown: groups.harnesses.1.unmeasuredSessions = "x"':
+    'refused Error: breakdown groups.harnesses[1].unmeasuredSessions must be a non-negative safe integer',
+  'breakdown result | breakdown: groups.harnesses.1.unmeasuredSessions = an empty object':
+    'refused Error: breakdown groups.harnesses[1].unmeasuredSessions must be a non-negative safe integer',
+  'breakdown result | breakdown: groups.harnesses.1.unmeasuredSessions removed':
+    'refused Error: breakdown groups.harnesses[1] has unknown or missing fields',
+  'breakdown result | breakdown: groups.harnessProviders.0.unmeasuredSessions = null':
+    'refused Error: breakdown groups.harnessProviders[0].unmeasuredSessions must be a non-negative safe integer',
+  'breakdown result | breakdown: groups.harnessProviders.0.unmeasuredSessions = undefined':
+    'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
+  'breakdown result | breakdown: groups.harnessProviders.0.unmeasuredSessions = -1':
+    'refused Error: breakdown groups.harnessProviders[0].unmeasuredSessions must be a non-negative safe integer',
+  'breakdown result | breakdown: groups.harnessProviders.0.unmeasuredSessions = 1.5':
+    'refused Error: breakdown groups.harnessProviders[0].unmeasuredSessions must be a non-negative safe integer',
+  'breakdown result | breakdown: groups.harnessProviders.0.unmeasuredSessions = "x"':
+    'refused Error: breakdown groups.harnessProviders[0].unmeasuredSessions must be a non-negative safe integer',
+  'breakdown result | breakdown: groups.harnessProviders.0.unmeasuredSessions = an empty object':
+    'refused Error: breakdown groups.harnessProviders[0].unmeasuredSessions must be a non-negative safe integer',
+  'breakdown result | breakdown: groups.harnessProviders.0.unmeasuredSessions removed':
+    'refused Error: breakdown groups.harnessProviders[0] has unknown or missing fields',
+  'breakdown result | breakdown: groups.harnessProviders.1.unmeasuredSessions = null':
+    'refused Error: breakdown groups.harnessProviders[1].unmeasuredSessions must be a non-negative safe integer',
+  'breakdown result | breakdown: groups.harnessProviders.1.unmeasuredSessions = undefined':
+    'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
+  'breakdown result | breakdown: groups.harnessProviders.1.unmeasuredSessions = -1':
+    'refused Error: breakdown groups.harnessProviders[1].unmeasuredSessions must be a non-negative safe integer',
+  'breakdown result | breakdown: groups.harnessProviders.1.unmeasuredSessions = 1.5':
+    'refused Error: breakdown groups.harnessProviders[1].unmeasuredSessions must be a non-negative safe integer',
+  'breakdown result | breakdown: groups.harnessProviders.1.unmeasuredSessions = "x"':
+    'refused Error: breakdown groups.harnessProviders[1].unmeasuredSessions must be a non-negative safe integer',
+  'breakdown result | breakdown: groups.harnessProviders.1.unmeasuredSessions = an empty object':
+    'refused Error: breakdown groups.harnessProviders[1].unmeasuredSessions must be a non-negative safe integer',
+  'breakdown result | breakdown: groups.harnessProviders.1.unmeasuredSessions removed':
+    'refused Error: breakdown groups.harnessProviders[1] has unknown or missing fields',
+  'breakdown result | breakdown: groups.models.0.unmeasuredSessions = null':
+    'refused Error: breakdown groups.models[0].unmeasuredSessions must be a non-negative safe integer',
+  'breakdown result | breakdown: groups.models.0.unmeasuredSessions = undefined':
+    'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
+  'breakdown result | breakdown: groups.models.0.unmeasuredSessions = -1':
+    'refused Error: breakdown groups.models[0].unmeasuredSessions must be a non-negative safe integer',
+  'breakdown result | breakdown: groups.models.0.unmeasuredSessions = 1.5':
+    'refused Error: breakdown groups.models[0].unmeasuredSessions must be a non-negative safe integer',
+  'breakdown result | breakdown: groups.models.0.unmeasuredSessions = "x"':
+    'refused Error: breakdown groups.models[0].unmeasuredSessions must be a non-negative safe integer',
+  'breakdown result | breakdown: groups.models.0.unmeasuredSessions = an empty object':
+    'refused Error: breakdown groups.models[0].unmeasuredSessions must be a non-negative safe integer',
+  'breakdown result | breakdown: groups.models.0.unmeasuredSessions removed':
+    'refused Error: breakdown groups.models[0] has unknown or missing fields',
+  'breakdown result | breakdown: groups.models.1.unmeasuredSessions = null':
+    'refused Error: breakdown groups.models[1].unmeasuredSessions must be a non-negative safe integer',
+  'breakdown result | breakdown: groups.models.1.unmeasuredSessions = undefined':
+    'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
+  'breakdown result | breakdown: groups.models.1.unmeasuredSessions = -1':
+    'refused Error: breakdown groups.models[1].unmeasuredSessions must be a non-negative safe integer',
+  'breakdown result | breakdown: groups.models.1.unmeasuredSessions = 1.5':
+    'refused Error: breakdown groups.models[1].unmeasuredSessions must be a non-negative safe integer',
+  'breakdown result | breakdown: groups.models.1.unmeasuredSessions = "x"':
+    'refused Error: breakdown groups.models[1].unmeasuredSessions must be a non-negative safe integer',
+  'breakdown result | breakdown: groups.models.1.unmeasuredSessions = an empty object':
+    'refused Error: breakdown groups.models[1].unmeasuredSessions must be a non-negative safe integer',
+  'breakdown result | breakdown: groups.models.1.unmeasuredSessions removed':
+    'refused Error: breakdown groups.models[1] has unknown or missing fields',
+  'breakdown result | breakdown: groups.projects.0.unmeasuredSessions = null':
+    'refused Error: breakdown groups.projects[0].unmeasuredSessions must be a non-negative safe integer',
+  'breakdown result | breakdown: groups.projects.0.unmeasuredSessions = undefined':
+    'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
+  'breakdown result | breakdown: groups.projects.0.unmeasuredSessions = -1':
+    'refused Error: breakdown groups.projects[0].unmeasuredSessions must be a non-negative safe integer',
+  'breakdown result | breakdown: groups.projects.0.unmeasuredSessions = 1.5':
+    'refused Error: breakdown groups.projects[0].unmeasuredSessions must be a non-negative safe integer',
+  'breakdown result | breakdown: groups.projects.0.unmeasuredSessions = "x"':
+    'refused Error: breakdown groups.projects[0].unmeasuredSessions must be a non-negative safe integer',
+  'breakdown result | breakdown: groups.projects.0.unmeasuredSessions = an empty object':
+    'refused Error: breakdown groups.projects[0].unmeasuredSessions must be a non-negative safe integer',
+  'breakdown result | breakdown: groups.projects.0.unmeasuredSessions removed':
+    'refused Error: breakdown groups.projects[0] has unknown or missing fields',
+  'breakdown result | breakdown: groups.projects.1.unmeasuredSessions = null':
+    'refused Error: breakdown groups.projects[1].unmeasuredSessions must be a non-negative safe integer',
+  'breakdown result | breakdown: groups.projects.1.unmeasuredSessions = undefined':
+    'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
+  'breakdown result | breakdown: groups.projects.1.unmeasuredSessions = -1':
+    'refused Error: breakdown groups.projects[1].unmeasuredSessions must be a non-negative safe integer',
+  'breakdown result | breakdown: groups.projects.1.unmeasuredSessions = 1.5':
+    'refused Error: breakdown groups.projects[1].unmeasuredSessions must be a non-negative safe integer',
+  'breakdown result | breakdown: groups.projects.1.unmeasuredSessions = "x"':
+    'refused Error: breakdown groups.projects[1].unmeasuredSessions must be a non-negative safe integer',
+  'breakdown result | breakdown: groups.projects.1.unmeasuredSessions = an empty object':
+    'refused Error: breakdown groups.projects[1].unmeasuredSessions must be a non-negative safe integer',
+  'breakdown result | breakdown: groups.projects.1.unmeasuredSessions removed':
+    'refused Error: breakdown groups.projects[1] has unknown or missing fields',
+  'breakdown result | breakdown: groups.providers.0.unmeasuredSessions = null':
+    'refused Error: breakdown groups.providers[0].unmeasuredSessions must be a non-negative safe integer',
+  'breakdown result | breakdown: groups.providers.0.unmeasuredSessions = undefined':
+    'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
+  'breakdown result | breakdown: groups.providers.0.unmeasuredSessions = -1':
+    'refused Error: breakdown groups.providers[0].unmeasuredSessions must be a non-negative safe integer',
+  'breakdown result | breakdown: groups.providers.0.unmeasuredSessions = 1.5':
+    'refused Error: breakdown groups.providers[0].unmeasuredSessions must be a non-negative safe integer',
+  'breakdown result | breakdown: groups.providers.0.unmeasuredSessions = "x"':
+    'refused Error: breakdown groups.providers[0].unmeasuredSessions must be a non-negative safe integer',
+  'breakdown result | breakdown: groups.providers.0.unmeasuredSessions = an empty object':
+    'refused Error: breakdown groups.providers[0].unmeasuredSessions must be a non-negative safe integer',
+  'breakdown result | breakdown: groups.providers.0.unmeasuredSessions removed':
+    'refused Error: breakdown groups.providers[0] has unknown or missing fields',
+  'breakdown result | breakdown: groups.providers.1.unmeasuredSessions = null':
+    'refused Error: breakdown groups.providers[1].unmeasuredSessions must be a non-negative safe integer',
+  'breakdown result | breakdown: groups.providers.1.unmeasuredSessions = undefined':
+    'refused Error: Focused report result has an invalid revision, fingerprint, or JSON value',
+  'breakdown result | breakdown: groups.providers.1.unmeasuredSessions = -1':
+    'refused Error: breakdown groups.providers[1].unmeasuredSessions must be a non-negative safe integer',
+  'breakdown result | breakdown: groups.providers.1.unmeasuredSessions = 1.5':
+    'refused Error: breakdown groups.providers[1].unmeasuredSessions must be a non-negative safe integer',
+  'breakdown result | breakdown: groups.providers.1.unmeasuredSessions = "x"':
+    'refused Error: breakdown groups.providers[1].unmeasuredSessions must be a non-negative safe integer',
+  'breakdown result | breakdown: groups.providers.1.unmeasuredSessions = an empty object':
+    'refused Error: breakdown groups.providers[1].unmeasuredSessions must be a non-negative safe integer',
+  'breakdown result | breakdown: groups.providers.1.unmeasuredSessions removed':
+    'refused Error: breakdown groups.providers[1] has unknown or missing fields',
 };
 
 describe('focused report query parsers (characterization recorded on 0833f005)', () => {

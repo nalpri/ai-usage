@@ -41,7 +41,7 @@ describe('Breakdown price presentation', () => {
     const presentation = breakdownBarPresentation({
       knownCost: 0.12,
       maxKnownCost: 20.41,
-      unpricedCount: 0,
+      partiallyMeasured: false,
       usageUnavailable: false,
     });
 
@@ -55,19 +55,19 @@ describe('Breakdown price presentation', () => {
     const zero = breakdownBarPresentation({
       knownCost: 0,
       maxKnownCost: 20.41,
-      unpricedCount: 0,
+      partiallyMeasured: false,
       usageUnavailable: false,
     });
     const partiallyMeasured = breakdownBarPresentation({
       knownCost: 0,
       maxKnownCost: 20.41,
-      unpricedCount: 1,
+      partiallyMeasured: true,
       usageUnavailable: false,
     });
     const unavailable = breakdownBarPresentation({
       knownCost: 0,
       maxKnownCost: 20.41,
-      unpricedCount: 0,
+      partiallyMeasured: false,
       usageUnavailable: true,
     });
 

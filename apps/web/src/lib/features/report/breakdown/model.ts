@@ -1,6 +1,7 @@
-import { type AnalyticsGroup, processedTokensForAnalytics } from '@ai-usage/report-core/analytics';
+import { processedTokensForAnalytics } from '@ai-usage/report-core/analytics';
 import type { AnalyticsExportRow } from '@ai-usage/report-core/csv';
-import { type ApiPriceMeasurementState, PARTIALLY_MEASURED_LABEL } from '@ai-usage/report-core/provenance';
+import type { FocusedBreakdownGroup } from '@ai-usage/report-core/focused-report-query';
+import { PARTIALLY_MEASURED_LABEL } from '@ai-usage/report-core/provenance';
 import type { BreakdownSort } from '../../../foundation/dashboard/dashboard-search';
 import { fmtCompact, fmtCount, fmtMoney, fmtNum, fmtPct } from '../../../foundation/presentation/format';
 import {
@@ -25,7 +26,7 @@ export interface BreakdownRowView {
   readonly cacheLabel: string;
   readonly freshLabel: string;
   readonly freshTitle: string;
-  readonly group: AnalyticsGroup;
+  readonly group: FocusedBreakdownGroup;
   readonly label: string;
   readonly priceState: 'measured' | 'partially measured' | 'unavailable' | 'zero';
   readonly pricingCoverage: string;
@@ -37,7 +38,7 @@ export interface BreakdownRowView {
 }
 
 export interface ModelAnalysisRowView {
-  readonly group: AnalyticsGroup;
+  readonly group: FocusedBreakdownGroup;
   readonly label: string;
   readonly priceState: BreakdownRowView['priceState'];
   readonly pricingCoverageLabel: string;
@@ -53,54 +54,50 @@ export interface ModelAnalysisRowView {
   readonly valueQualification: string | null;
 }
 
-const usageUnavailableOnly = (group: AnalyticsGroup): boolean =>
-  noMeasuredSession(group.usageUnavailable, group.sessions);
-
-const missingCounterSubtotalTitle = (): string => `Known API-value subtotal. ${USAGE_UNAVAILABLE_HINT}`;
+const usageUnavailableOnly = (group: FocusedBreakdownGroup): boolean =>
+  noMeasuredSession(group.unmeasuredSessions, group.sessions);
 
 const PROCESSED_TOKENS_DEFINITION = 'Processed tokens: cache read + cache write + input + output.';
 
-const modelPriceState = (group: AnalyticsGroup): BreakdownRowView['priceState'] => {
+/** A group's API value is a lower bound only when its price measurement says so (ADR 0018). */
+const partiallyMeasured = (group: FocusedBreakdownGroup): boolean =>
+  group.priceMeasurement.state === 'partially measured';
+
+const modelPriceState = (group: FocusedBreakdownGroup): BreakdownRowView['priceState'] => {
   if (usageUnavailableOnly(group)) {
     return 'unavailable';
   }
-  if (group.unpriced > 0 || group.usageUnavailable > 0) {
+  // Sessions without token counters are named beside the value, not marked on it (ADR 0118).
+  if (partiallyMeasured(group)) {
     return 'partially measured';
   }
   return group.costSum === 0 ? 'zero' : 'measured';
 };
 
-const processedTokensTitle = (group: AnalyticsGroup): string => {
+const processedTokensTitle = (group: FocusedBreakdownGroup): string => {
   if (usageUnavailableOnly(group)) {
     return USAGE_UNAVAILABLE_HINT;
   }
-  if (group.usageUnavailable > 0) {
+  if (group.unmeasuredSessions > 0) {
     return `${PROCESSED_TOKENS_DEFINITION} Known subtotal; ${USAGE_UNAVAILABLE_HINT}`;
   }
   return PROCESSED_TOKENS_DEFINITION;
 };
 
-const modelValueState = (group: AnalyticsGroup): ApiPriceMeasurementState => {
-  if (group.unpriced > 0) {
-    return 'partially measured';
-  }
-  return group.costSum === 0 ? 'zero' : 'measured';
-};
-
-export const projectBreakdownRow = (group: AnalyticsGroup, label: string, maxKnownCost: number): BreakdownRowView => {
+export const projectBreakdownRow = (
+  group: FocusedBreakdownGroup,
+  label: string,
+  maxKnownCost: number,
+): BreakdownRowView => {
   const unavailable = usageUnavailableOnly(group);
   const presentation = breakdownBarPresentation({
     knownCost: group.costSum,
     maxKnownCost,
-    unpricedCount: group.unpriced,
+    partiallyMeasured: partiallyMeasured(group),
     usageUnavailable: unavailable,
   });
-  const measurement = {
-    knownCost: group.costSum,
-    state: presentation.state === 'partially measured' ? ('partially measured' as const) : ('measured' as const),
-    unpricedFreshTokens: group.unpricedFreshTokens,
-  };
-  const value = aggregateApiValuePresentation(measurement);
+  const value = aggregateApiValuePresentation(group.priceMeasurement);
+  const missingCounters = sessionsWithoutTokenCountersLabel(group.unmeasuredSessions, group.sessions);
   return {
     ariaLabel: `${breakdownPriceStateLabel(presentation.state)} API-value bar`,
     cacheLabel: unavailable ? '— cache' : `${fmtPct(group.cacheHitPct)} cache`,
@@ -109,55 +106,47 @@ export const projectBreakdownRow = (group: AnalyticsGroup, label: string, maxKno
     group,
     label,
     priceState: presentation.state,
-    pricingCoverage:
-      group.unpriced > 0
-        ? ` · ${PARTIALLY_MEASURED_LABEL} (${fmtNum(group.priced)}/${fmtNum(group.sessions)} fully priced)`
-        : '',
-    sessionSummary: `${fmtCount(group.sessions, 'session')}${
-      group.ambiguous ? ` · ${fmtNum(group.ambiguous)} ambiguous` : ''
-    }`,
+    pricingCoverage: partiallyMeasured(group)
+      ? ` · ${PARTIALLY_MEASURED_LABEL} (${fmtNum(group.priced)}/${fmtNum(group.sessions)} fully priced)`
+      : '',
+    sessionSummary: [
+      fmtCount(group.sessions, 'session'),
+      ...(group.ambiguous ? [`${fmtNum(group.ambiguous)} ambiguous`] : []),
+      // The group's sessions without token counters (ADR 0118), with "—" when none of them is measured.
+      ...(missingCounters === null ? [] : [missingCounters]),
+    ].join(' · '),
     valueFacts: unavailable
       ? [{ description: USAGE_UNAVAILABLE_HINT, label: 'Usage unavailable', severity: 'warning' }]
-      : aggregateApiValueMarkerFacts(measurement),
+      : aggregateApiValueMarkerFacts(group.priceMeasurement),
     valueLabel: unavailable ? '—' : value.label,
     widthPercent: presentation.widthPercent,
   };
 };
 
 export const breakdownRows = (
-  groups: readonly AnalyticsGroup[],
+  groups: readonly FocusedBreakdownGroup[],
   query: string,
   sort: BreakdownSort,
   dimension: 'harnesses' | 'models' | 'providers',
 ): readonly BreakdownRowView[] => {
-  const labelFor = (group: AnalyticsGroup): string =>
+  const labelFor = (group: FocusedBreakdownGroup): string =>
     dimension === 'models' ? breakdownModelLabel(group.key) : group.key;
   const visible = filterAndSortBreakdownGroups(groups, query, sort, labelFor);
   const maxKnownCost = Math.max(0, ...visible.map((group) => group.costSum));
   return visible.map((group) => projectBreakdownRow(group, labelFor(group), maxKnownCost));
 };
 
-const modelValue = (group: AnalyticsGroup): ApiValuePresentation => {
+const modelValue = (group: FocusedBreakdownGroup): ApiValuePresentation => {
   if (usageUnavailableOnly(group)) {
     return { label: '—', status: 'unknown', title: USAGE_UNAVAILABLE_HINT };
   }
-  if (group.usageUnavailable > 0) {
-    return {
-      label: group.costSum > 0 ? `≥ ${fmtMoney(group.costSum)}` : '—',
-      status: group.costSum > 0 ? 'lower-bound' : 'unknown',
-      title: missingCounterSubtotalTitle(),
-    };
-  }
-  return aggregateApiValuePresentation({
-    knownCost: group.costSum,
-    state: modelValueState(group),
-    unpricedFreshTokens: group.unpricedFreshTokens,
-  });
+  // A "≥" marks unpriced tokens only; sessions without token counters are named in `valueQualification`.
+  return aggregateApiValuePresentation(group.priceMeasurement);
 };
 
-const modelValuePerMillion = (group: AnalyticsGroup, processedTokens: number): ApiValuePresentation => {
+const modelValuePerMillion = (group: FocusedBreakdownGroup, processedTokens: number): ApiValuePresentation => {
   const definition = 'Known API-equivalent value divided by processed tokens, multiplied by 1,000,000.';
-  if (group.usageUnavailable > 0) {
+  if (group.unmeasuredSessions > 0) {
     return { label: '—', status: 'unknown', title: USAGE_UNAVAILABLE_HINT };
   }
   if (processedTokens === 0) {
@@ -168,7 +157,7 @@ const modelValuePerMillion = (group: AnalyticsGroup, processedTokens: number): A
     };
   }
   const value = (group.costSum / processedTokens) * 1_000_000;
-  if (group.unpriced > 0) {
+  if (partiallyMeasured(group)) {
     return {
       label: `≥ ${fmtMoney(value)}`,
       status: 'lower-bound',
@@ -182,11 +171,11 @@ const modelValuePerMillion = (group: AnalyticsGroup, processedTokens: number): A
   };
 };
 
-const unavailableCounterQualification = (group: AnalyticsGroup): string | null =>
-  sessionsWithoutTokenCountersLabel(group.usageUnavailable, group.sessions);
+const unavailableCounterQualification = (group: FocusedBreakdownGroup): string | null =>
+  sessionsWithoutTokenCountersLabel(group.unmeasuredSessions, group.sessions);
 
 const pricingCoveragePresentation = (
-  group: AnalyticsGroup,
+  group: FocusedBreakdownGroup,
 ): { readonly label: string; readonly qualification: string | null } => {
   if (usageUnavailableOnly(group)) {
     return { label: '—', qualification: USAGE_UNAVAILABLE_HINT };
@@ -198,15 +187,32 @@ const pricingCoveragePresentation = (
   // missing-counter note lives under the values it actually bounds (API value, processed tokens).
   return {
     label: `${fmtNum(group.priced)} / ${fmtNum(group.sessions)} · ${fmtPct((group.priced / group.sessions) * 100)}`,
-    qualification:
-      group.unpriced > 0
-        ? `${PARTIALLY_MEASURED_LABEL} · ${fmtNum(group.unpricedFreshTokens)} unpriced fresh tokens`
-        : null,
+    qualification: partiallyMeasured(group)
+      ? `${PARTIALLY_MEASURED_LABEL} · ${fmtNum(group.unpricedFreshTokens)} unpriced fresh tokens`
+      : null,
   };
 };
 
+/**
+ * The words under a model's value: a mixed group says which sessions lack token counters and that the value is a
+ * lower bound; a group with no measured session, whose value is "—", says only the first.
+ */
+const modelValueQualification = (
+  unavailable: boolean,
+  countersMissing: boolean,
+  counterQualification: string | null,
+): string | null => {
+  if (counterQualification === null) {
+    return null;
+  }
+  if (unavailable) {
+    return counterQualification;
+  }
+  return countersMissing ? `${counterQualification} · API value is a lower bound` : null;
+};
+
 export const modelAnalysisRows = (
-  groups: readonly AnalyticsGroup[],
+  groups: readonly FocusedBreakdownGroup[],
   query: string,
   sort: BreakdownSort,
 ): readonly ModelAnalysisRowView[] => {
@@ -215,7 +221,7 @@ export const modelAnalysisRows = (
     const processedTokens = processedTokensForAnalytics(group);
     const unavailable = usageUnavailableOnly(group);
     const pricingCoverage = pricingCoveragePresentation(group);
-    const countersMissing = !unavailable && group.usageUnavailable > 0;
+    const countersMissing = !unavailable && group.unmeasuredSessions > 0;
     const counterQualification = unavailableCounterQualification(group);
     return {
       group,
@@ -231,8 +237,7 @@ export const modelAnalysisRows = (
       processedTokensTitle: processedTokensTitle(group),
       shareLabel: unavailable ? '—' : fmtPct(group.costPercent),
       value: modelValue(group),
-      valueQualification:
-        countersMissing && counterQualification ? `${counterQualification} · API value is a lower bound` : null,
+      valueQualification: modelValueQualification(unavailable, countersMissing, counterQualification),
       valuePerMillion: modelValuePerMillion(group, processedTokens),
     };
   });

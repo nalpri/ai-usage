@@ -85,6 +85,8 @@ export interface ExecutiveSupportMetric {
 
 export interface ExecutiveGroupPresentation {
   readonly group: FocusedExecutiveGroup;
+  /** "N of M sessions without token counters" under a harness row (ADR 0118); always null for a model row. */
+  readonly missingCounters: string | null;
   readonly processedTokensLabel: string;
   readonly sessionsLabel: string;
   readonly shareLabel: string;
@@ -204,6 +206,7 @@ const groupPresentation = (group: FocusedExecutiveGroup, measuredTotal: number):
   const sharePercent = measuredTotal > 0 ? (group.total / measuredTotal) * 100 : null;
   return {
     group,
+    missingCounters: null,
     processedTokensLabel: fmtCompact(group.processedTokens),
     sessionsLabel: `${fmtNum(group.sessions)} ${group.sessions === 1 ? 'session' : 'sessions'}`,
     shareLabel: sharePercent === null ? '—' : fmtPct(sharePercent),
@@ -211,6 +214,22 @@ const groupPresentation = (group: FocusedExecutiveGroup, measuredTotal: number):
     value: aggregateApiValuePresentation(group.priceMeasurement),
     valuePerMillion: valuePerMillionPresentation(group),
   };
+};
+
+/**
+ * A harness row names its sessions without token counters (ADR 0118); one with no measured session reads "—", never
+ * a zero it does not know, with that sentence as its title. Top models keep the plain group presentation.
+ */
+const harnessPresentation = (group: FocusedExecutiveGroup, measuredTotal: number): ExecutiveGroupPresentation => {
+  const presentation = groupPresentation(group, measuredTotal);
+  const missingCounters = sessionsWithoutTokenCountersLabel(group.unmeasuredSessions, group.sessions);
+  if (missingCounters === null) {
+    return presentation;
+  }
+  if (!noMeasuredSession(group.unmeasuredSessions, group.sessions)) {
+    return { ...presentation, missingCounters };
+  }
+  return { ...presentation, missingCounters, value: { label: '—', status: 'unknown', title: missingCounters } };
 };
 
 const leadingItemsNoun = (items: readonly [ExecutiveInsightItem, ExecutiveInsightItem]): string => {
@@ -319,7 +338,7 @@ export const buildExecutiveOverviewModel = ({
   const primaryPresentation = primaryValue(summary, missingCounters);
   return {
     emptyState: reportEmptyStateFor({ matchingSessionCount: summary.sessionCount, totalSessionCount }),
-    harnesses: executive.harnesses.map((group) => groupPresentation(group, summary.totalCost)),
+    harnesses: executive.harnesses.map((group) => harnessPresentation(group, summary.totalCost)),
     insight: periodInsight(apiValueComparison, topItems),
     models: executive.models.map((group) => groupPresentation(group, summary.totalCost)),
     primary: {

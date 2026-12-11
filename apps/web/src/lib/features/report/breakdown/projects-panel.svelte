@@ -9,8 +9,8 @@
     searchInput,
   } from '@ai-usage/design-system/svelte';
   import { projectBreakdownCsv, reportCsvFilename } from '@ai-usage/report-core/csv';
+  import type { FocusedProjectGroup } from '@ai-usage/report-core/focused-report-query';
   import type { ProjectGroupConfig } from '@ai-usage/report-core/project-group';
-  import type { ProjectGroup } from '../../../foundation/dashboard/dashboard-analytics';
   import { fmtNum } from '../../../foundation/presentation/format';
   import ProjectGroupEditor from '../actions/project-group-editor.svelte';
   import ReportSharingActions from '../actions/report-sharing-actions.svelte';
@@ -34,7 +34,7 @@
     disabled: boolean;
     emptyState?: ReportEmptyState | null;
     generatedAt: string;
-    groups: readonly ProjectGroup[];
+    groups: readonly FocusedProjectGroup[];
     /** Store-wide machine count when known exactly; null when unknown or truncated. */
     machineCount?: number | null;
     onProjectFilter: (value: string) => void;
