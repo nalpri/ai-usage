@@ -2995,7 +2995,7 @@ const assertAnalyticsGroup = (value: unknown, label: string): void => {
 
 /** A partial measurement needs a session (or model segment) counted unpriced: it has tokens without a price. */
 const assertPartialBesideUnpriced = (measurement: unknown, unpriced: boolean, label: string): void => {
-  if ((measurement as ApiPriceMeasurement).state === 'partially measured' && !unpriced) {
+  if (requireRecord(measurement, label).state === 'partially measured' && !unpriced) {
     throw new Error(`${label} is partially measured without an unpriced session`);
   }
 };

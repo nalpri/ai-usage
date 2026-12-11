@@ -441,7 +441,7 @@ const campaignItemCte = (useExactCostSort: boolean): string => `campaign_items A
     ${
       useExactCostSort
         ? 'CASE WHEN MAX(exact_cost.price_complete) = 1 OR MAX(exact_cost.cost_approx) > 0 THEN MAX(exact_cost.cost_approx) ELSE -1e999 END'
-        : `CASE WHEN MAX(${partialPriceSql('visible.')}) = 0 OR SUM(visible.cost_approx) > 0 THEN SUM(visible.cost_approx) ELSE -1e999 END`
+        : 'CASE WHEN MIN(visible.cost_known) = 1 OR SUM(visible.cost_approx) > 0 THEN SUM(visible.cost_approx) ELSE -1e999 END'
     } AS sort_cost,
     COALESCE(${useExactCostSort ? 'MAX(exact_cost.cost_actual)' : 'SUM(visible.cost_actual)'}, -1e999) AS sort_actual,
     COALESCE(${useExactCostSort ? 'MAX(exact_cost.cost_quota)' : 'SUM(visible.cost_quota)'}, 0) AS sort_quota,
