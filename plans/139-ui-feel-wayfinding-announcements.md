@@ -76,12 +76,12 @@ they make the app say the same thing everywhere.
 
 | Packet | What | Status |
 |---|---|---|
-| A | Pressed state in the button recipes; entry delay on the progress bar | TODO |
-| B | Interaction timing: selection guard, debounced report filter, one commit per brush keyboard series | TODO |
-| C | One destination table for tab title and breadcrumb; Work naming; Observatory icon; one meaning per arrow glyph | TODO |
-| D | API-value provenance through the existing marker; fold the Work coverage line | TODO |
-| E | One notice primitive; focus after rename; announce in-place report updates | TODO (after plans 137 and 138) |
-| F | ADR recording the Work stylesheet exception | TODO |
+| A | Pressed state in the button recipes; entry delay on the progress bar | MERGED to main as #163 (`7aafe056`, 2026-12-07) |
+| B | Interaction timing: selection guard, debounced report filter, one commit per brush keyboard series | MERGED to main as #163 (`7aafe056`, 2026-12-07), with a follow-up as #178 (`190282c6`, 2026-12-07) |
+| C | One destination table for tab title and breadcrumb; Work naming; Observatory icon; one meaning per arrow glyph | MERGED to main (shell part) as #163 (`7aafe056`, 2026-12-07), (Work part) as #189 (`ac54b215`, 2026-12-07) and (later part) as #217 (`9443de49`, 2026-12-10) |
+| D | API-value provenance through the existing marker; fold the Work coverage line | MERGED to main as #163 (`7aafe056`, 2026-12-07) |
+| E | One notice primitive; focus after rename; announce in-place report updates | MERGED to main (part a) as #207 (`6fd9d934`, 2026-12-10) and (part b) as #226 (`710efe47`, 2026-12-10) |
+| F | ADR recording the Work stylesheet exception | MERGED to main as #163 (`7aafe056`, 2026-12-07) |
 
 Parallelism and shared files:
 

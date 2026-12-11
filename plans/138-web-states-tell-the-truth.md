@@ -94,18 +94,18 @@ through TanStack Query as ADR 0076 already requires.
 
 | Packet | What | Effort | Runs after | Status |
 |---|---|---|---|---|
-| A | Focused report reads fail as errors, never as cached values | S | — | TODO |
-| B | The report bootstrap carries its reason, keeps the last good report, offers Retry | M | A | TODO |
-| C | "Up to date" needs evidence; the quota rail refreshes | S | — | TODO |
-| D | Source control: reopen the stream, say "Incompatible", reassert the checkbox | S | — | TODO |
-| E | Clear navigation failures; Retry on Skills, Sync, Delegation, campaign replay (E1–E3) | S | B | TODO |
-| E4 | Retry on the Work pages | S | 138 A–G, then plan 137 | TODO |
-| F | Empty states say why they are empty | S | — | TODO |
-| G | Leave the deprecated TanStack Query API | S | B | TODO |
-| H | Commands go through Query mutations | M | 138 A–G, then plan 137 | TODO |
-| I | One read of the current quota heads | M | operator decision 1 | TODO |
-| J | One report destination over two adapters | L | A, B, E, plan 134 packet C | TODO |
-| K | An open session detail follows its session into a newer revision | M | 138 A–G, then plan 137; plan 142 packet A; operator decision 2; before J | TODO |
+| A | Focused report reads fail as errors, never as cached values | S | — | MERGED to main as #142 (`7f0918ea`, 2026-12-07) |
+| B | The report bootstrap carries its reason, keeps the last good report, offers Retry | M | A | MERGED to main as #142 (`7f0918ea`, 2026-12-07) |
+| C | "Up to date" needs evidence; the quota rail refreshes | S | — | MERGED to main as #142 (`7f0918ea`, 2026-12-07) |
+| D | Source control: reopen the stream, say "Incompatible", reassert the checkbox | S | — | MERGED to main as #142 (`7f0918ea`, 2026-12-07) |
+| E | Clear navigation failures; Retry on Skills, Sync, Delegation, campaign replay (E1–E3) | S | B | MERGED to main (Retry on Skills, Sync and campaign replay) as #142 (`7f0918ea`, 2026-12-07), (step E5) as #155 (`d4f30d66`, 2026-12-07), (the Delegation Retry of step E2) as #173 (`d643297b`, 2026-12-07), (the unavailable region) as #188 (`5a1651ee`, 2026-12-07) and (the focus a Work read failure's Retry held) as #220 (`cac26919`, 2026-12-10) |
+| E4 | Retry on the Work pages | S | 138 A–G, then plan 137 | MERGED to main (the Work part, with plan 137 D1) as #155 (`d4f30d66`, 2026-12-07) and (the Delegation jobs read) as #180 (`e9fb5db5`, 2026-12-07) |
+| F | Empty states say why they are empty | S | — | MERGED to main as #142 (`7f0918ea`, 2026-12-07) |
+| G | Leave the deprecated TanStack Query API | S | B | MERGED to main as #142 (`7f0918ea`, 2026-12-07) |
+| H | Commands go through Query mutations | M | 138 A–G, then plan 137 | MERGED to main (non-Work half) as #155 (`d4f30d66`, 2026-12-07) and (Work half) as #167 (`a4dc942d`, 2026-12-07) |
+| I | One read of the current quota heads | M | operator decision 1 | MERGED to main as #142 (`7f0918ea`, 2026-12-07) |
+| J | One report destination over two adapters | L | A, B, E, plan 134 packet C | STOPPED at step J0: it becomes a plan of its own, not yet written (recorded with #142 in `plans/README.md`) |
+| K | An open session detail follows its session into a newer revision | M | 138 A–G, then plan 137; plan 142 packet A; operator decision 2; before J | MERGED to main as #155 (`d4f30d66`, 2026-12-07) |
 
 Parallelism and shared files:
 

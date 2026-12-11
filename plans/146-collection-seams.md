@@ -317,13 +317,13 @@ those methods.
 
 | Packet | What | Status |
 |---|---|---|
-| D | One complete result per adapter; delete the multi-harness collection, `collect`, the rows-only variants and the row-level RTK join | TODO |
-| A | Claude Session reading module: one parse, sidecars in collection, one copy rule, loss counts in both readers | TODO |
-| B | OpenCode cross-schema claim rule once | TODO |
-| E | Codex quota readers take the shared rollout list and one rate-limit decoder | TODO |
-| C1 | Codex Session reading module: one budget set, one rollout choice, one metadata read, one ownership decision | TODO |
-| C2 | Immutable Codex Session facts owned by LM; delete the clone and the cross-package `internal` imports | TODO |
-| F | One collection cache entry contract and one fingerprint through the storage seam | TODO |
+| D | One complete result per adapter; delete the multi-harness collection, `collect`, the rows-only variants and the row-level RTK join | MERGED to main as #153 (`21c74376`, 2026-12-07) |
+| A | Claude Session reading module: one parse, sidecars in collection, one copy rule, loss counts in both readers | MERGED to main as #222 (`825dad77`, 2026-12-10) |
+| B | OpenCode cross-schema claim rule once | MERGED to main as #153 (`21c74376`, 2026-12-07) |
+| E | Codex quota readers take the shared rollout list and one rate-limit decoder | MERGED to main as #153 (`21c74376`, 2026-12-07) |
+| C1 | Codex Session reading module: one budget set, one rollout choice, one metadata read, one ownership decision | MERGED to main as #222 (`825dad77`, 2026-12-10) |
+| C2 | Immutable Codex Session facts owned by LM; delete the clone and the cross-package `internal` imports | MERGED to main as #222 (`825dad77`, 2026-12-10) |
+| F | One collection cache entry contract and one fingerprint through the storage seam | MERGED to main as #222 (`825dad77`, 2026-12-10) |
 
 ### Packet order and parallelism
 

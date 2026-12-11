@@ -80,14 +80,14 @@ not to hold.
 
 | Packet | What | Chain | Status |
 |---|---|---|---|
-| A | Claude review prompt labels untrusted text; workers declare their read scope | 1 | TODO |
-| B | Claude worker prompt on stdin | 1 (after A) | TODO |
-| C | Codex workers load no repository instructions; app-server refuses project config | 1 (after B) | TODO |
-| D | Quota helpers run from an engine-owned private directory | 2 | TODO |
-| E | The CLI's config root is the installation, never the caller's cwd | 3 (after operator decision 1) | TODO |
-| F | Private Codex cache file; scrubbed log strings; snapshot content stated | 4 | TODO |
-| G | Personal data out of tracked files | 6 | TODO |
-| H | Only the three storage packages import `bun:sqlite` | 5 | TODO |
+| A | Claude review prompt labels untrusted text; workers declare their read scope | 1 | MERGED to main as #142 (`7f0918ea`, 2026-12-07) |
+| B | Claude worker prompt on stdin | 1 (after A) | MERGED to main as #142 (`7f0918ea`, 2026-12-07) |
+| C | Codex workers load no repository instructions; app-server refuses project config | 1 (after B) | MERGED to main as #172 (`74eb403c`, 2026-12-07), on the operator's decision of 2026-12-07 to accept the V2 evidence as recorded (execution note of 2026-12-07) |
+| D | Quota helpers run from an engine-owned private directory | 2 | MERGED to main as #142 (`7f0918ea`, 2026-12-07) |
+| E | The CLI's config root is the installation, never the caller's cwd | 3 (after operator decision 1) | MERGED to main as #142 (`7f0918ea`, 2026-12-07) |
+| F | Private Codex cache file; scrubbed log strings; snapshot content stated | 4 | MERGED to main as #142 (`7f0918ea`, 2026-12-07) |
+| G | Personal data out of tracked files | 6 | MERGED to main as #142 (`7f0918ea`, 2026-12-07) |
+| H | Only the three storage packages import `bun:sqlite` | 5 | MERGED to main as #142 (`7f0918ea`, 2026-12-07) |
 
 Chains may run in parallel; packets inside a chain run in order. Shared files
 that force the order:

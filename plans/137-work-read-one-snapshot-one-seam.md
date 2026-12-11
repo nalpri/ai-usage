@@ -102,12 +102,12 @@ failures travel one channel, and the served row carries its own reading.
 
 | Packet | What | Findings | Status |
 |---|---|---|---|
-| A | One read snapshot per Work read | K14, P09 | TODO |
-| B | Work rows assembled from records at one seam; the fixture supplies records | ARCH-02 | TODO |
-| C | Measure, then stop paying for rows and overviews nobody uses | PERF-03, K17 | TODO |
-| D | Work read failures travel as typed errors only | DEBT-02 | TODO |
-| E | One request predicate and one list of settling interpretations | A1, ARCH-03 (request half) | TODO (operator decision 1 first) |
-| F | The served Work row carries its reading | ARCH-03 (reading half), K30 item 4 | TODO (operator decision 2 first) |
+| A | One read snapshot per Work read | K14, P09 | MERGED to main as #147 (`c75366ca`, 2026-12-07) |
+| B | Work rows assembled from records at one seam; the fixture supplies records | ARCH-02 | MERGED to main as #152 (`841e7f6c`, 2026-12-07) |
+| C | Measure, then stop paying for rows and overviews nobody uses | PERF-03, K17 | MERGED to main (steps 0 and 1) as #191 (`20c6408a`, 2026-12-09); steps 2 and 3, and the later item "activity once per lens", closed after a measurement with no code change (execution notes of 2026-12-09) |
+| D | Work read failures travel as typed errors only | DEBT-02 | MERGED to main (D1) as #155 (`d4f30d66`, 2026-12-07) and #166 (`0833f005`, 2026-12-07), (D2) as #198 (`d3ed2716`, 2026-12-09) |
+| E | One request predicate and one list of settling interpretations | A1, ARCH-03 (request half) | MERGED to main as #162 (`19b9f66d`, 2026-12-07) and #182 (`ffcbc604`, 2026-12-07) |
+| F | The served Work row carries its reading | ARCH-03 (reading half), K30 item 4 | MERGED to main as #202 (`332bf8ce`, 2026-12-09) |
 
 Order and parallelism:
 

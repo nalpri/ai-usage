@@ -68,14 +68,14 @@ until declared, and the export checker fails in both directions.
 | Packet | What | Chain | Status |
 |---|---|---|---|
 | A | Delete exports and modules production never reaches | 1 | TODO |
-| B | Prune package entry points; export checker in both directions; delete `auth.ts` | 1 (after A) | TODO |
-| D | `report-core` reads no host state; Biome enforces it | 1 (after A) | TODO |
-| C | One copy of fnv1a64, the session cursor codec, canonical JSON, `isAbortError`, boolean columns | 2 | TODO |
-| E | One table/column probe in usage-store; every missing table has a stated answer | 2 (after C) | TODO |
-| G | One executor harness table; harness lists type-forced | 3 | TODO |
-| F1 | Delegation and sync upload choose demo/e2e/live once | 3 (after G) | TODO |
-| F2 | Work attempts, routing qualification and Work attention choose once | after plan 137 D | TODO |
-| H | `Locals.runtimeMode` required, no fallback | 4 | TODO |
+| B | Prune package entry points; export checker in both directions; delete `auth.ts` | 1 (after A) | MERGED to main, without step B3, as #184 (`48d0e5e8`, 2026-12-07); left: step B3 |
+| D | `report-core` reads no host state; Biome enforces it | 1 (after A) | MERGED to main as #148 (`aae2afbb`, 2026-12-07) |
+| C | One copy of fnv1a64, the session cursor codec, canonical JSON, `isAbortError`, boolean columns | 2 | MERGED to main as #148 (`aae2afbb`, 2026-12-07), without its `isAbortError` step; left: that step, which waited for plan 148 B4 and plan 137 D, both now merged, and has no owner |
+| E | One table/column probe in usage-store; every missing table has a stated answer | 2 (after C) | MERGED to main as #170 (`b9546b58`, 2026-12-07) |
+| G | One executor harness table; harness lists type-forced | 3 | MERGED to main as #209 (`5e357629`, 2026-12-09) |
+| F1 | Delegation and sync upload choose demo/e2e/live once | 3 (after G) | MERGED to main as #195 (`22b06c0d`, 2026-12-09) |
+| F2 | Work attempts, routing qualification and Work attention choose once | after plan 137 D | MERGED to main as #206 (`bd5a251e`, 2026-12-09) |
+| H | `Locals.runtimeMode` required, no fallback | 4 | MERGED to main as #164 (`d1008b3f`, 2026-12-07) |
 
 Chains 1–4 may run in parallel in separate worktrees. Shared files across
 chains, so the second branch to merge rebases:

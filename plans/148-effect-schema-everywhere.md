@@ -63,23 +63,23 @@ validated more strictly than today.
 
 | Phase | Packet | What | Status |
 |---|---|---|---|
-| 0 | 0 | Spike and measurement (thrown away), ADR | TODO |
-| A | A1 | Shared boundary helper in report-core; `effect` dependency; import rules | TODO |
-| A | A2 | Control plane: acceptance corpus written first, then `rendezvous.ts` | TODO |
-| A | A3 | Control plane: `contracts.ts` commands and requests | TODO |
-| A | A4 | Control plane: `contracts.ts` outputs, completion, status, events, errors | TODO |
-| B | B0 | web-contract tests go through the Standard Schema seam (still valibot) | TODO |
-| B | B1 | Effect twins of the shared contract conventions and error map | TODO |
-| B | B2–B4 | Contract families in three groups (table in phase B) | TODO |
-| B | B5 | Remove valibot from the workspace | TODO |
-| C | C1–C6 | report-core wire vocabularies, one family per packet | TODO |
-| D | D1 | Server-side structure of the four session query outputs | TODO |
-| D | D2 | Served-revision JSON (`row_json`, `support_json`) | TODO |
-| D | D3 | Environment values that are parsed but not validated | TODO |
-| D | D4 | Foreign tool outputs (`gh`, `acli`) with foreign parse options | Executed on 2026-12-06 on `refactor/effect-schema-foreign-tool-outputs` (wave pull request not yet opened), on top of `e9918dcd`: commits `fb896ede`, `22b9a7d4`, `eca06c3f`, `5d085248`, `3d442ca1`, `6e22be09` and `79769747`, with main merged in by `f55de6d5`: corpus recorded first and unedited; `gh` and `acli` parsers with `decodeForeign`; the session VCS `gh pr list --json number,url` parser with `decodeOwned`, since the resolver requests exactly these two fields and the hand parser refused any other key |
-| E | E1 | Stored usage rows (merge-row guard) on the plan 133 seam | TODO |
-| E | E2 | Other stored facts, one table family per commit | TODO |
-| E | E3 | Merge bundles, snapshots, machine config | TODO |
+| 0 | 0 | Spike and measurement (thrown away), ADR | DONE on 2026-12-06: ADR 0106; the spike was measured and not merged |
+| A | A1 | Shared boundary helper in report-core; `effect` dependency; import rules | MERGED to main as #131 (`e9918dcd`, 2026-12-06) |
+| A | A2 | Control plane: acceptance corpus written first, then `rendezvous.ts` | MERGED to main as #131 (`e9918dcd`, 2026-12-06) |
+| A | A3 | Control plane: `contracts.ts` commands and requests | MERGED to main as #131 (`e9918dcd`, 2026-12-06) |
+| A | A4 | Control plane: `contracts.ts` outputs, completion, status, events, errors | MERGED to main as #131 (`e9918dcd`, 2026-12-06) |
+| B | B0 | web-contract tests go through the Standard Schema seam (still valibot) | MERGED to main as #144 (`f78d377b`, 2026-12-07) |
+| B | B1 | Effect twins of the shared contract conventions and error map | MERGED to main as #144 (`f78d377b`, 2026-12-07) |
+| B | B2–B4 | Contract families in three groups (table in phase B) | MERGED to main (B2, B3) as #144 (`f78d377b`, 2026-12-07), (B4) as #190 (`4fb56a0e`, 2026-12-09) and (B4, Work attempts) as #211 (`ab54c995`, 2026-12-09) |
+| B | B5 | Remove valibot from the workspace | MERGED to main as #211 (`ab54c995`, 2026-12-09) |
+| C | C1–C6 | report-core wire vocabularies, one family per packet | MERGED to main (C1) as #156 (`076ae0b7`, 2026-12-07), (C2) as #210 (`0025c356`, 2026-12-09), (C3) as #177 (`7c32de02`, 2026-12-07), (C4) as #214 (`e5bb4928`, 2026-12-09), (C5) as #192 (`521d9b17`, 2026-12-09) and (C6) as #160 (`5b719997`, 2026-12-07) |
+| D | D1 | Server-side structure of the four session query outputs | NOT MERGED: no merged change carries it and no note records a decision about it (status note of 2026-12-11) |
+| D | D2 | Served-revision JSON (`row_json`, `support_json`) | MERGED to main as #223 (`eae63df8`, 2026-12-10) |
+| D | D3 | Environment values that are parsed but not validated | MERGED to main as #148 (`aae2afbb`, 2026-12-07), #208 (`2aa6b21e`, 2026-12-09) and #221 (`6096c9ab`, 2026-12-10) |
+| D | D4 | Foreign tool outputs (`gh`, `acli`) with foreign parse options | MERGED to main as #137 (`3dae8e5d`, 2026-12-06) |
+| E | E1 | Stored usage rows (merge-row guard) on the plan 133 seam | MERGED to main as #145 (`a5e08f82`, 2026-12-07) |
+| E | E2 | Other stored facts, one table family per commit | MERGED to main as #183 (`ebe0f38c`, 2026-12-07), #194 (`cc60b30e`, 2026-12-09), #197 (`60957bcd`, 2026-12-09), #201 (`dff71913`, 2026-12-09), #219 (`c0ee0085`, 2026-12-10) and #233 (`9b954ed8`, 2026-12-11); left: the served-revision family's result parsers and the nested `parseApiPriceMeasurement`, still hand parsers over stored served revisions, with no owner (status note of 2026-12-11) |
+| E | E3 | Merge bundles, snapshots, machine config | MERGED to main as #157 (`582083bc`, 2026-12-07) |
 
 **Order and parallelism.** 0 → A1 → A2 → A3 → A4 → B0 → B1 → (B2, B3, B4 in
 any order, one at a time: they share `apps/web/src/lib/server/rpc/router.ts`

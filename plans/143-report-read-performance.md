@@ -57,12 +57,12 @@ packet measures first and is dropped if the gain is small.
 
 | Packet | What | Branch | Runs after | Shares files with | Status |
 |---|---|---|---|---|---|
-| E | Fast FNV-1a 64 behind golden vectors | `perf/row-identity-hash` | — | plan 144 (DEBT-04) | TODO |
-| F | Validate or migrate a store once per schema state | `perf/store-open-once-per-schema` | — | plans 133, 145 (`connections.ts`) | TODO |
-| D | Wake fact producers only for new targets | `perf/desktop-registry-wake` | — | plans 131, 145 (`source-adapters.ts`) | TODO |
-| B | Campaign chronology and price without parsing members | `perf/campaign-summary-without-json` | — | A (`session-query-sqlite.ts`) | TODO |
-| A | Overview from SQL aggregates only | `perf/overview-sql-aggregates` | B | B | TODO |
-| C | Index Work session identity lookups | `perf/work-session-identity-index` | plan 137 packet A | plan 137; plan 133 (`migration.ts`, snapshot trigger); F (`migration.ts` untouched by F) | TODO |
+| E | Fast FNV-1a 64 behind golden vectors | `perf/row-identity-hash` | — | plan 144 (DEBT-04) | MERGED to main as #129 (`aaa892c2`, 2026-12-06) |
+| F | Validate or migrate a store once per schema state | `perf/store-open-once-per-schema` | — | plans 133, 145 (`connections.ts`) | MERGED to main as #129 (`aaa892c2`, 2026-12-06) |
+| D | Wake fact producers only for new targets | `perf/desktop-registry-wake` | — | plans 131, 145 (`source-adapters.ts`) | MERGED to main as #129 (`aaa892c2`, 2026-12-06) |
+| B | Campaign chronology and price without parsing members | `perf/campaign-summary-without-json` | — | A (`session-query-sqlite.ts`) | MERGED to main as #129 (`aaa892c2`, 2026-12-06), below its B3 target, kept as B3 allows (execution note of 2026-12-06) |
+| A | Overview from SQL aggregates only | `perf/overview-sql-aggregates` | B | B | REJECTED (measured) at step A0 (execution note of 2026-12-06) |
+| C | Index Work session identity lookups | `perf/work-session-identity-index` | plan 137 packet A | plan 137; plan 133 (`migration.ts`, snapshot trigger); F (`migration.ts` untouched by F) | NOT MERGED: stopped at its measured variant by operator decision 1, option (a), 2026-12-07 (execution note of 2026-12-07) |
 
 E, F, D and B may run in parallel (disjoint files). A runs after B (A reuses
 B's campaign hydration). C runs after plan 137 has merged.
