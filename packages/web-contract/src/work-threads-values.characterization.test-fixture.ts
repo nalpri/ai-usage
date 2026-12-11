@@ -659,6 +659,16 @@ export const valueFamilies: readonly ValueFamily[] = [
         place: (value) => listRow({ markers: markers({ local: [localMarker(value, null)] }) }),
       },
       {
+        answer: 'list',
+        path: 'rows.0.markers.local.0.latestSuccessful',
+        place: (value) => listRow({ markers: markers({ local: [localMarker(null, value)] }) }),
+      },
+      {
+        answer: 'detail',
+        path: 'row.markers.local.0.latest',
+        place: (value) => detailRow({ markers: markers({ local: [localMarker(value, null)] }) }),
+      },
+      {
         answer: 'detail',
         path: 'row.markers.local.0.latestSuccessful',
         place: (value) => detailRow({ markers: markers({ local: [localMarker(null, value)] }) }),
@@ -675,6 +685,16 @@ export const valueFamilies: readonly ValueFamily[] = [
         place: (value) => listRow({ markers: markers({ pullRequests: [pullRequestMarker(value, null)] }) }),
       },
       {
+        answer: 'list',
+        path: 'rows.0.markers.pullRequests.0.latestSuccessful',
+        place: (value) => listRow({ markers: markers({ pullRequests: [pullRequestMarker(null, value)] }) }),
+      },
+      {
+        answer: 'detail',
+        path: 'row.markers.pullRequests.0.latest',
+        place: (value) => detailRow({ markers: markers({ pullRequests: [pullRequestMarker(value, null)] }) }),
+      },
+      {
         answer: 'detail',
         path: 'row.markers.pullRequests.0.latestSuccessful',
         place: (value) => detailRow({ markers: markers({ pullRequests: [pullRequestMarker(null, value)] }) }),
@@ -689,6 +709,16 @@ export const valueFamilies: readonly ValueFamily[] = [
         answer: 'list',
         path: 'rows.0.markers.jiraIssues.0.latest',
         place: (value) => listRow({ markers: markers({ jiraIssues: [jiraMarker(value, null)] }) }),
+      },
+      {
+        answer: 'list',
+        path: 'rows.0.markers.jiraIssues.0.latestSuccessful',
+        place: (value) => listRow({ markers: markers({ jiraIssues: [jiraMarker(null, value)] }) }),
+      },
+      {
+        answer: 'detail',
+        path: 'row.markers.jiraIssues.0.latest',
+        place: (value) => detailRow({ markers: markers({ jiraIssues: [jiraMarker(value, null)] }) }),
       },
       {
         answer: 'detail',
