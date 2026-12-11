@@ -67,15 +67,15 @@ until declared, and the export checker fails in both directions.
 
 | Packet | What | Chain | Status |
 |---|---|---|---|
-| A | Delete exports and modules production never reaches | 1 | TODO |
-| B | Prune package entry points; export checker in both directions; delete `auth.ts` | 1 (after A) | TODO |
-| D | `report-core` reads no host state; Biome enforces it | 1 (after A) | TODO |
-| C | One copy of fnv1a64, the session cursor codec, canonical JSON, `isAbortError`, boolean columns | 2 | TODO |
-| E | One table/column probe in usage-store; every missing table has a stated answer | 2 (after C) | TODO |
-| G | One executor harness table; harness lists type-forced | 3 | TODO |
-| F1 | Delegation and sync upload choose demo/e2e/live once | 3 (after G) | TODO |
-| F2 | Work attempts, routing qualification and Work attention choose once | after plan 137 D | TODO |
-| H | `Locals.runtimeMode` required, no fallback | 4 | TODO |
+| A | Delete exports and modules production never reaches | 1 | MERGED to main, with step 3b (the `delegation.job` route), as #236 (`4e739ecb`, 2026-12-11); left: candidates in files other plans own and two Skills names for a later sweep (execution note of 2026-12-11) |
+| B | Prune package entry points; export checker in both directions; delete `auth.ts` | 1 (after A) | MERGED to main, without step B3, as #184 (`48d0e5e8`, 2026-12-07); step B3 as #236 (`4e739ecb`, 2026-12-11) |
+| D | `report-core` reads no host state; Biome enforces it | 1 (after A) | MERGED to main as #148 (`aae2afbb`, 2026-12-07) |
+| C | One copy of fnv1a64, the session cursor codec, canonical JSON, `isAbortError`, boolean columns | 2 | MERGED to main as #148 (`aae2afbb`, 2026-12-07), without its `isAbortError` step; left: that step, which waited for plan 148 B4 and plan 137 D, both now merged, and has no owner |
+| E | One table/column probe in usage-store; every missing table has a stated answer | 2 (after C) | MERGED to main as #170 (`b9546b58`, 2026-12-07) |
+| G | One executor harness table; harness lists type-forced | 3 | MERGED to main as #209 (`5e357629`, 2026-12-09) |
+| F1 | Delegation and sync upload choose demo/e2e/live once | 3 (after G) | MERGED to main as #195 (`22b06c0d`, 2026-12-09) |
+| F2 | Work attempts, routing qualification and Work attention choose once | after plan 137 D | MERGED to main as #206 (`bd5a251e`, 2026-12-09) |
+| H | `Locals.runtimeMode` required, no fallback | 4 | MERGED to main as #164 (`d1008b3f`, 2026-12-07) |
 
 Chains 1–4 may run in parallel in separate worktrees. Shared files across
 chains, so the second branch to merge rebases:
@@ -1740,3 +1740,219 @@ cancelled (the real executor never produces one); the entry points' own trusted-
 (every `/rpc` request passes the request policy first); whether an abandoned Start should be
 dropped at all (today's design of the shared helper, an open operator question; these tests pin
 what happens today); `workAttempts.list` (already pinned by packet F2).
+
+### Packet A, step 3b and step B3 (2026-12-11)
+
+| | Commit |
+|---|---|
+| Base | `044680389d5e3dac9015bc76af2fd24a5fdee123` |
+| Merged main | `045d0c65` (the #235 squash; its tree equals the base, so the merge changes no file) |
+| Head | `dd78e340` |
+
+This branch covers packet A (steps A1 to A5), step 3b (the `delegation.job` chain) and step B3. Steps B0, B1, B2 and
+B4 landed earlier ("Packet B without B3", 2026-12-07); this branch completes B3.
+
+#### Counts (final head against main `045d0c65`)
+
+| Measure | Base | Head |
+|---|---|---|
+| A1 candidates, NONE | 81 | 13 |
+| A1 candidates, TESTONLY | 235 | 145 |
+| B3 loop, `writer.ts` / `reader.ts` unused names | 132 / 107 (after the packet A deletions: 132 / 108) | 0 / 0 |
+| `writer.ts` + `reader.ts` lines | 293 + 258 = 551 | 127 + 117 = 244 |
+| `apps/web/src/lib/foundation/overview-model.ts` lines | 934 | 56 |
+| `apps/web/src/lib/foundation/dashboard/dashboard-model.ts` lines | 743 | 508 |
+| Diff | | 188 files, +303 / −7,027 |
+
+The plan text says the B3 loop printed 127 for the writer at `bd020477`.
+
+Per package (`git diff --numstat` against main):
+
+| Path | Files | + | − |
+|---|---|---|---|
+| apps/web | 114 | 176 | 5,516 |
+| packages/report-core | 28 | 34 | 385 |
+| packages/usage-store | 14 | 47 | 392 |
+| packages/skills | 10 | 20 | 257 |
+| packages/web-contract | 8 | 8 | 160 |
+| packages/usage-engine-runtime | 2 | 3 | 155 |
+| packages/local-collectors | 2 | 0 | 110 |
+| packages/design-system | 2 | 0 | 24 |
+| packages/report-data | 4 | 13 | 17 |
+| packages/local-machine | 3 | 1 | 9 |
+| docs/public-package-interfaces.md | 1 | 1 | 2 |
+
+#### Deleted modules
+
+- `apps/web/src/server/provider-quota-rail.server.ts`
+- `apps/web/src/lib/features/report/overview/source-freshness.svelte`
+- `apps/web/src/lib/features/skills/management/skill-diagnostics.svelte`
+- `apps/web/src/lib/features/sessions/detail/highlighted-text.svelte`
+- `apps/web/src/server/skill-input-validation.ts` (+ its test)
+- `apps/web/src/lib/features/sessions/session-neighbor-request-controller.ts` (+ its test)
+- `apps/web/src/lib/features/skills/skill-markdown-editor-model.ts` (+ its test)
+- `apps/web/src/lib/features/skills/skills-query-operations.ts` (+ its test)
+- `packages/local-collectors/src/datasets.ts` (+ its test)
+
+`packages/report-core/src/project-alias.test.ts` was also deleted. It tested a function that was deleted; it is not a
+module.
+
+Other names the deletions left unused and that were then removed:
+
+- **The `./model-identity` export key.** The first verify run failed in lint on it, the only failure that log shows.
+  The module stays; report-core uses it internally.
+- **The design-system `microTag` and `microTagAccent` recipes.** The second lint run found them; the skill
+  diagnostics panel was their only consumer.
+- **`parseDelegationJobView` and the delegation job detail scope** (see 3b).
+- **`checkpointUsageStore`**, with its input and result types. Nothing in the repository called it at the base or at
+  head. The writer entry re-exported it, and the A1 scan could not see it because its name also appears in an error
+  label of the same file. Plans 127 and 145 cite it as an example; plans are history and were not changed.
+- **Four skills parsers whose only production callers were the web wrappers deleted here:** `parseSkillToggleInput`,
+  `parseSkillTargetDirectoryInput`, `parseSkillMarkdownWriteInput` and `parseTargetId`. Their schemas, the
+  `index.ts` re-exports, their tests and their characterization rows went with them; so did the three assertions
+  `71afd4c8` had added for them. The live markdown write still validates its input itself (`writeSkillMarkdown`).
+
+#### A blind spot in the A1 scan
+
+The scan counts an entry's re-export as a use. A name whose only production "use" is a re-export from `index.ts` (or
+from another re-export entry) therefore never shows as a candidate; that is how the four skills parsers hid.
+
+Every re-export entry was checked for this. A script listed each re-exported name whose only non-test mention outside
+its defining file is the re-export itself. It covered every file under `apps` and `packages` with an
+`export { … } from` statement, including every `packages/*/src/index.ts`.
+
+It flagged six names, and all six are false positives: the entry file uses the name itself.
+
+- `registerDelegationTools`, `DelegationMcpToolName` (mcp-adapter `index.ts`)
+- `listCodexSessionFiles` (local-machine `codex-session-reading.ts`, local-collectors `codex-history.ts`)
+- `unwrapSkillsQueryResult` (web `query/options/skills.ts`)
+- `CAMPAIGN_PAGE_SIZE` (web `campaigns-query.ts`)
+
+The same files mention each name at the base, so none of them was orphaned by this branch.
+
+Package export keys are covered by the lint check, which fails on a key no file imports; it passes at head.
+
+#### Step 3b: the `delegation.job` chain
+
+`GET /delegation/job` had no caller. The browser client's `job` method and query options had no caller outside tests.
+The CLI and the MCP server read one job from the store directly.
+
+The branch removes:
+- the contract procedure, `delegationJobInputSchema` and `DelegationJobInput`;
+- the RPC handler and its `readJob` dependency;
+- the server port, `getDelegationJobForServer` and the e2e fixture reader;
+- the browser client method, `delegationJobQueryOptions` and `delegationJobIsLive`;
+- then `parseDelegationJobView`;
+- then `delegationJobScopeKey` and its invalidation.
+
+A cancel or an acceptance now invalidates only the jobs lists, and the mutation test still pins that, with four keys.
+
+`rpc-get-paths.generated.ts` was regenerated. The frozen request policy loses the path from its GET list and from its
+behaviour table; no numeric count is pinned.
+
+These stay:
+- the CLI `readDelegationJob`, the usage-store job reader and the MCP job read (`readDelegationJobView`,
+  `apps/mcp/src/main.ts`);
+- `delegationJobViewSchema` (the jobs list);
+- `DELEGATION_JOB_NOT_FOUND_REASON` (the cancel path).
+
+The near-limit byte-bound check now runs through the jobs list.
+
+#### Deviations from the plan, with reasons
+
+- **(a) Assertions changed in kept tests.**
+  - Skills: the schema rejection test now pins the router's real `BAD_REQUEST`. The `InvalidInput` mapping
+    (`skillsValidationErrorFor`) was never wired into the router (since #27). This is a pre-existing gap, not fixed
+    here: schema-invalid Skills requests reach the browser as `BAD_REQUEST`.
+  - Delegation client: the untyped-failure case now goes through `cancel` and expects "The cancellation could not be
+    recorded."
+  - `rpc/control.test.ts`: `expect(controlRpcRouter).toEqual({})` was removed because `controlRpcRouter`, an empty
+    object nothing composed, was deleted. The invariant it stated ("source control never becomes RPC") stays pinned by
+    `packages/web-contract/src/control.test.ts`, which asserts `controlContract` is `{}`.
+- **(b) Export key removed outside the write scope.** The `./model-identity` key was removed from
+  `packages/report-core/package.json`, although export maps were outside the write scope: lint fails on an export key
+  no file imports. `docs/public-package-interfaces.md` is updated.
+- **(c) Excluded file edited, then restored.** `16a5c3c9` edited a file excluded as one of the plan 146 collection
+  files (merged as #222): `skill-observation-extractors.test.ts`, along with `decodeCodexCommand`. `93c4baea` restores
+  both byte for byte, and the decoder is left to that owner.
+- **(d) Test-local copies of the compositions of nine deleted wrappers, copied in eleven places.** Decision 2 does not name this third way. Each copy composes the same live parts, so the expected values are unchanged:
+  - `breakdownRows` (`report/breakdown/model.test.ts`)
+  - `storedReportPayload` (report-data `reporting.test.ts`)
+  - `authorizeRows` (report-data `project-projection.test.ts`)
+  - `observedCandidates` (report-core `work-routing.test.ts`; inline in web `work-demo.test.ts`)
+  - `skillObservationRow` (`skills/observations/model.test.ts`)
+  - `createControlExplicitHttpAdapters` (`rpc/control.test.ts`)
+  - `createManualMergeExplicitHandlers` (`rpc/sync.test.ts`)
+  - `readProjectMarkdownWithConfig` (`server/skills.server.test.ts`)
+  - `parseDelegationJobView` (web `delegation.server.test.ts`, web-contract `delegation.test.ts`)
+- **(e) Test-only store reads.** `queryUsageStoreGeneration` and `queryServedReportRevisionRows` lose their entry but
+  stay exported from their own modules. `queryUsageStoreGeneration` is used by 8 usage-store test files;
+  `queryServedReportRevisionRows` by 1 (the served-revision isolation test).
+
+#### Done criteria
+
+**Packet A:**
+
+| Criterion | Result |
+|---|---|
+| `rg` for the overview, skill-management and quota-builder names | no match |
+| `ls` of the four named files | "No such file" each |
+| `wc -l overview-model.ts` under 500 | 56 |
+| A5: the `build*` set deleted | yes; `dashboard-model.ts` 743 → 508 |
+| A5: `readLatestProviderQuota` and `MAXIMUM_RAIL_QUOTA_OBSERVATIONS` gone | yes |
+| A1 re-run lists only keep-list or excluded names | yes (13 / 145) |
+| A4 "all exit 0" | not met: `test:e2e` 595 passed, 1 failed (`dashboard-presentation.spec.ts:433`, local Chrome returns `flow-end` for `flex-end`; failed again on its one re-run); Work pagination 3 passed; demo 9 passed; production every group passed |
+| `bun run verify` | exit 0 at `dd78e340` |
+| `test:web-bundle`, `test:web-client-manifest` | exit 0 (inside verify) |
+
+**3b:** `rg "delegationJobQueryOptions|delegationJobIsLive|getDelegationJobForServer|delegation/job['\"]"` finds
+nothing; `delegationJobScopeKey` is gone.
+
+**B3:** the loop prints `0` twice at head. `cd packages/usage-store && bun test` passes: 1,268 pass inside verify. The
+typecheck is clean (exit 0 inside verify).
+
+#### Keep list (one-word reason)
+
+| Name(s) | Reason |
+|---|---|
+| `buildSkillsMatrixView` | composition |
+| `reportManifestQueryOptions`, `reportSupportQueryOptions` | coverage (the report query tests; follow-up with the support/manifest RPC) |
+| `webQueryOwnership` | registry |
+| `countDehydratedSessionPagePayloads`, session-window stats functions | probe |
+| `createMemoryNavigationPort` | seam |
+| `createE2ESkillsCapability` | fixture |
+| `buildVisibleSummary` | coverage (period-comparison tests build summaries with it) |
+| `requestPolicyMatrix`, `frozenRequestPolicyBehaviour`, `createQueryTestHarness`, `conflictingAtoms` | seam |
+| `*.fixture*`, `*characterization.test-fixture*`, `SYNTHETIC_DELEGATION_*`, `e2eUnmanagedObservedSkillNames`, `campaignMapFixtureRootKey`, local-machine `test-fixtures/` and `testing/`, usage-engine-control fixtures and `testing`, `source-test-fixtures`, `REPORT_AUDIT_FIXTURE_SEED`, `createStoredUsageSnapshot` | fixture |
+| `withCliSandbox`, `defineUsageEngineComposition`, `defineUsageEngineRuntimeFactory` | seam |
+| `parseSerializedMergeRow`, `parseReviewHarnessGuarantee`, usage-engine-control parse seams, `usageEngineMaxReviewMessageBytes` | seam |
+| `workMcpToolNames`, `connectInMemoryMcpClient` | seam |
+| `set…ForTesting` seams (usage-store, local-machine) | seam |
+| `controlContract`, `skillsProcedureIntents`, `standardOutcome` | contract |
+| `queryUsageStoreGeneration`, `queryServedReportRevisionRows` | test-only store reads (8 and 1 test files) |
+| `apps/web/bundle/*` | tooling |
+
+#### Candidates left to their owners
+
+These are candidates in files that other plans own (design decision 3), and in the plan 146 collection files (merged
+as #222), which this packet excluded as written.
+
+- **Plan 146 collection files:**
+  - local-collectors `codex-history.ts`: `createMemoryCodexSessionCacheStore`, `findLatestCodexQuotaSnapshot`, `readCodexUsageSessions`
+  - local-collectors `collector-cache.ts`: `createMemoryCollectionCacheStore`, `reviveCollectorRows`
+  - `collectors/claude.ts`: `ClaudeCollectionResult`
+  - `collectors/cursor-csv.ts`: `clusterTurns`, `collectCursorCsvTurns`
+  - `collectors/opencode.ts`: `setOpenCodeSkillPartLimitForTesting`
+  - local-machine `claude-session-facts.ts`: `parseClaudeSessionFacts`, `setClaudeSkillObservationCeilingForTesting`
+  - local-machine `local-history.ts`: `LocalHistoryStorageLive`
+  - local-machine `codex-skill-observation.ts`: `decodeCodexCommand`
+- **Plans 132/145:** usage-engine-runtime `noSourceProgress`, `sourceControlLayer`.
+- **Plan 137:**
+  - report-core `Remainder`
+  - web-contract `WorkContractClient`, `WorkAttentionDatasetWire`, `WorkFactWire`, `WorkRootWire` and the `work-threads-values` fixture
+  - web `WorkRpcRouter`, `WorkAttemptsRpcRouter`, `WorkRoutingRpcRouter`
+  - `syntheticWorkThreadSeed`
+
+Left for a later sweep (found in review): `parseSkillMutationInput` (`packages/skills/src/config.ts`) and the type
+`SkillTokenDiagnosticCode` (`packages/skills/src/shared.ts`), reached only through the `index.ts` re-export and tests,
+already so before this change.

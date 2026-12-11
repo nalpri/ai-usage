@@ -261,9 +261,9 @@ Answer before Packet B. Packets A and C do not depend on them.
 
 | Packet | What | Depends on | Status |
 |---|---|---|---|
-| A | Show the worker session id and link the job to its session row | none | TODO |
-| C | Count observed models over all jobs, not the latest 50 | none | TODO |
-| B | Descriptive per-route record of recorded outcomes | D1–D3, Packet C | TODO |
+| A | Show the worker session id and link the job to its session row | none | MERGED to main as #133 (`cc84abe8`, 2026-12-06) |
+| C | Count observed models over all jobs, not the latest 50 | none | MERGED to main as #133 (`cc84abe8`, 2026-12-06) |
+| B | Descriptive per-route record of recorded outcomes | D1–D3, Packet C | NOT BUILT (operator answer of 2026-12-05) |
 
 A and C may run in parallel: they share only `apps/web/src/server/delegation.server.ts`
 and `delegation.server.test.ts` (different functions); land A first if run by

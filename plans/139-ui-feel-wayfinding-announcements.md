@@ -76,12 +76,12 @@ they make the app say the same thing everywhere.
 
 | Packet | What | Status |
 |---|---|---|
-| A | Pressed state in the button recipes; entry delay on the progress bar | TODO |
-| B | Interaction timing: selection guard, debounced report filter, one commit per brush keyboard series | TODO |
-| C | One destination table for tab title and breadcrumb; Work naming; Observatory icon; one meaning per arrow glyph | TODO |
-| D | API-value provenance through the existing marker; fold the Work coverage line | TODO |
-| E | One notice primitive; focus after rename; announce in-place report updates | TODO (after plans 137 and 138) |
-| F | ADR recording the Work stylesheet exception | TODO |
+| A | Pressed state in the button recipes; entry delay on the progress bar | MERGED to main as #163 (`7aafe056`, 2026-12-07) |
+| B | Interaction timing: selection guard, debounced report filter, one commit per brush keyboard series | MERGED to main as #163 (`7aafe056`, 2026-12-07), with a follow-up as #178 (`190282c6`, 2026-12-07) |
+| C | One destination table for tab title and breadcrumb; Work naming; Observatory icon; one meaning per arrow glyph | MERGED to main (shell part) as #163 (`7aafe056`, 2026-12-07), (Work part) as #189 (`ac54b215`, 2026-12-07) and (later part) as #217 (`9443de49`, 2026-12-10) |
+| D | API-value provenance through the existing marker; fold the Work coverage line | MERGED to main as #163 (`7aafe056`, 2026-12-07) |
+| E | One notice primitive; focus after rename; announce in-place report updates | MERGED to main (part a) as #207 (`6fd9d934`, 2026-12-10) and (part b) as #226 (`710efe47`, 2026-12-10) |
+| F | ADR recording the Work stylesheet exception | MERGED to main as #163 (`7aafe056`, 2026-12-07) |
 
 Parallelism and shared files:
 
@@ -1321,3 +1321,5 @@ Left open (limits, none changed by a test of this item unless said):
   spans the viewport"), so the overlay checks after it ran on neither.
 - No Sync spec ran (the Atelier management spec opens `/sync`); the rest of the production browser suite
   and the full browser suite were not run locally.
+
+2026-12-11, on main at `045d0c65`, packet E's three done criteria, run as written: `rg -n "wt-toast|SUCCESS_MESSAGE_DURATION_MS" apps/web/src` gives no match (exit 1); the `role="status"|role="alert"` search gives one match, `apps/web/src/lib/features/sync/manual-transfer.svelte:334`, the merge preview panel, which the packet E part a note (2026-12-07) names as not an operation notice; `bun run lint` exits 0, and `bun run test:web-bundle` passes (38 tests) after `bun run build`.

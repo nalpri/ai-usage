@@ -63,23 +63,23 @@ validated more strictly than today.
 
 | Phase | Packet | What | Status |
 |---|---|---|---|
-| 0 | 0 | Spike and measurement (thrown away), ADR | TODO |
-| A | A1 | Shared boundary helper in report-core; `effect` dependency; import rules | TODO |
-| A | A2 | Control plane: acceptance corpus written first, then `rendezvous.ts` | TODO |
-| A | A3 | Control plane: `contracts.ts` commands and requests | TODO |
-| A | A4 | Control plane: `contracts.ts` outputs, completion, status, events, errors | TODO |
-| B | B0 | web-contract tests go through the Standard Schema seam (still valibot) | TODO |
-| B | B1 | Effect twins of the shared contract conventions and error map | TODO |
-| B | B2–B4 | Contract families in three groups (table in phase B) | TODO |
-| B | B5 | Remove valibot from the workspace | TODO |
-| C | C1–C6 | report-core wire vocabularies, one family per packet | TODO |
-| D | D1 | Server-side structure of the four session query outputs | TODO |
-| D | D2 | Served-revision JSON (`row_json`, `support_json`) | TODO |
-| D | D3 | Environment values that are parsed but not validated | TODO |
-| D | D4 | Foreign tool outputs (`gh`, `acli`) with foreign parse options | Executed on 2026-12-06 on `refactor/effect-schema-foreign-tool-outputs` (wave pull request not yet opened), on top of `e9918dcd`: commits `fb896ede`, `22b9a7d4`, `eca06c3f`, `5d085248`, `3d442ca1`, `6e22be09` and `79769747`, with main merged in by `f55de6d5`: corpus recorded first and unedited; `gh` and `acli` parsers with `decodeForeign`; the session VCS `gh pr list --json number,url` parser with `decodeOwned`, since the resolver requests exactly these two fields and the hand parser refused any other key |
-| E | E1 | Stored usage rows (merge-row guard) on the plan 133 seam | TODO |
-| E | E2 | Other stored facts, one table family per commit | TODO |
-| E | E3 | Merge bundles, snapshots, machine config | TODO |
+| 0 | 0 | Spike and measurement (thrown away), ADR | DONE on 2026-12-06: ADR 0106; the spike was measured and not merged |
+| A | A1 | Shared boundary helper in report-core; `effect` dependency; import rules | MERGED to main as #131 (`e9918dcd`, 2026-12-06) |
+| A | A2 | Control plane: acceptance corpus written first, then `rendezvous.ts` | MERGED to main as #131 (`e9918dcd`, 2026-12-06) |
+| A | A3 | Control plane: `contracts.ts` commands and requests | MERGED to main as #131 (`e9918dcd`, 2026-12-06) |
+| A | A4 | Control plane: `contracts.ts` outputs, completion, status, events, errors | MERGED to main as #131 (`e9918dcd`, 2026-12-06) |
+| B | B0 | web-contract tests go through the Standard Schema seam (still valibot) | MERGED to main as #144 (`f78d377b`, 2026-12-07) |
+| B | B1 | Effect twins of the shared contract conventions and error map | MERGED to main as #144 (`f78d377b`, 2026-12-07) |
+| B | B2–B4 | Contract families in three groups (table in phase B) | MERGED to main (B2, B3) as #144 (`f78d377b`, 2026-12-07), (B4) as #190 (`4fb56a0e`, 2026-12-09) and (B4, Work attempts) as #211 (`ab54c995`, 2026-12-09) |
+| B | B5 | Remove valibot from the workspace | MERGED to main as #211 (`ab54c995`, 2026-12-09) |
+| C | C1–C6 | report-core wire vocabularies, one family per packet | MERGED to main (C1) as #156 (`076ae0b7`, 2026-12-07), (C2) as #210 (`0025c356`, 2026-12-09), (C3) as #177 (`7c32de02`, 2026-12-07), (C4) as #214 (`e5bb4928`, 2026-12-09), (C5) as #192 (`521d9b17`, 2026-12-09) and (C6) as #160 (`5b719997`, 2026-12-07) |
+| D | D1 | Server-side structure of the four session query outputs | NOT MERGED: no merged change carries it and no note records a decision about it (status note of 2026-12-11) |
+| D | D2 | Served-revision JSON (`row_json`, `support_json`) | MERGED to main as #223 (`eae63df8`, 2026-12-10) |
+| D | D3 | Environment values that are parsed but not validated | MERGED to main as #148 (`aae2afbb`, 2026-12-07), #208 (`2aa6b21e`, 2026-12-09) and #221 (`6096c9ab`, 2026-12-10) |
+| D | D4 | Foreign tool outputs (`gh`, `acli`) with foreign parse options | MERGED to main as #137 (`3dae8e5d`, 2026-12-06) |
+| E | E1 | Stored usage rows (merge-row guard) on the plan 133 seam | MERGED to main as #145 (`a5e08f82`, 2026-12-07) |
+| E | E2 | Other stored facts, one table family per commit | MERGED to main as #183 (`ebe0f38c`, 2026-12-07), #194 (`cc60b30e`, 2026-12-09), #197 (`60957bcd`, 2026-12-09), #201 (`dff71913`, 2026-12-09), #219 (`c0ee0085`, 2026-12-10) and #233 (`9b954ed8`, 2026-12-11); left: the served-revision family's result parsers and the nested `parseApiPriceMeasurement`, still hand parsers over stored served revisions, with no owner (status note of 2026-12-11) |
+| E | E3 | Merge bundles, snapshots, machine config | MERGED to main as #157 (`582083bc`, 2026-12-07) |
 
 **Order and parallelism.** 0 → A1 → A2 → A3 → A4 → B0 → B1 → (B2, B3, B4 in
 any order, one at a time: they share `apps/web/src/lib/server/rpc/router.ts`
@@ -2396,3 +2396,399 @@ size exceeded` on both base and head (the walk stays recursive, one frame per le
   typed refusal: `Schema.declare` calls the predicate bare and oRPC turns a thrown error into a logged
   500, on base and head alike.
 - The twin in `packages/report-data/src/work-thread-assembly.ts:211` (above).
+
+## Execution note (2026-12-11): packet E2, provider quota, executors and served local context; plan close
+
+Executed on `plan-148-e2-quota-executor-context-and-close`, on top of
+`1ebce183`, as item `r9-148-E2-quota-executors-context` of the 2026-12-06
+campaign, the last item of plan 148.
+
+- **Oracles first, on unchanged code** (`31573349`).
+  `packages/report-core/src/quota-executor-context-characterization.test.ts`
+  (cases in its `.test-fixture.ts`) pins the whole result (value digest,
+  `null`, boolean, or thrown class and exact message) of
+  `parseProviderQuotaObservation`, `parseProviderQuotaHistoryRequest`,
+  `parseProviderQuotaHistoryResult`, `parseExecutorObservation`,
+  `parseProjectGroupConfigs` and `isProjectGroupConfigArray`: every provider,
+  window kind, account scope (unscoped, fingerprint-scoped, empty), status
+  state, executor harness, sign-in state and outcome, optional fields absent,
+  `undefined` and `null`, bounds at and over, extra string, symbol and own
+  `__proto__` keys, unsafe integers, non-canonical instants, array holes,
+  duplicate group ids, overlapping and empty sources.
+  `packages/usage-store/src/quota-executor-context-stored-guards.test.ts`
+  plants rows on disposable stores and reads them back through
+  `queryProviderQuotaObservations`, `queryLatestProviderQuotaObservations`,
+  `queryLatestExecutorObservations`, `queryExecutorObservationHistory`, the
+  served revision publication and the portable config and local snapshot
+  reads. `packages/web-contract/src/provider-quota-contract.characterization.test.ts`
+  pins the quota history contract input and output through the oRPC
+  contract's Standard Schema. All passed on `1ebce183` before any conversion
+  and pass unchanged after it.
+- **Conversion, one family per commit.**
+  - `8a034207` provider quota: the stored observation is a `storedGuard`
+    schema; the parser still builds its result from the original values
+    (non-array `windows` still read as an empty list). The history request
+    and result are wire schemas (`ProviderQuotaHistoryRequestSchema`,
+    `ProviderQuotaHistoryResultSchema`) that build the same normalized
+    result; the parse functions keep their exact refusal messages through a
+    refusal walk that only picks the message. `web-contract/src/report.ts`
+    uses them through `contractSchema`; the local `parsedSchema` helper is
+    deleted.
+  - `15a23086` executor observations: `storedGuard` schema; the output
+    builder (instant normalization, absent fingerprint and method read as
+    none) is unchanged. `parseExecutorDeclarations` is untouched.
+  - `3dace2cd` project group configs and the served local context: one
+    `ProjectGroupConfigsSchema` (other keys kept, holes in a source list
+    skipped, distinct ids, no shared source) decides both
+    `parseProjectGroupConfigs` (which returns its input and keeps its three
+    messages) and `isProjectGroupConfigArray`. The served local context is a
+    `storedGuard` built on it; its parser builds the same context (key order
+    included, so stored JSON and capture fingerprints do not move) and still
+    throws the first fault's message, so a refused context still fails the
+    read as corrupt.
+  - Symbol keys: the hand guards read objects with `Object.keys`, so a
+    symbol key never refused anything; each strict struct carries a symbol
+    rest record to keep that (string extra keys and an own `__proto__` stay
+    refused).
+- **Comparison tool** (`e0dd348f`): `tools/compare-stored-guards.ts` gains a
+  `quotaExecutorsContext` family
+  (`tools/compare-stored-guards-quota-executors-context.ts`): quota history
+  per (provider, machine, exact account scope) in instant ranges no read
+  bound cuts (anchors included in the digest), the latest quota heads, the
+  latest executor observations per machine and the retained history per
+  (machine, harness), and the local context of every served revision.
+  Counts and sha256 digests only. Uses only exports present on `1ebce183`.
+- **Store-copy comparison**, run twice (on `beda6afe`, and again on the final
+  `a507f134` after the review fixes below changed product code): every
+  family of the tool, on a fresh `VACUUM INTO` copy taken from a read-only
+  connection, gave byte-identical output on the branch and on a detached
+  worktree of `1ebce183` with the tool files copied in: no read truncated, no
+  read failed, no row newly refused. Each copy, the outputs and the base
+  worktree were deleted.
+- **Bridges** (`5331a0d6`): `handParserContract` deleted with its test, the
+  quota history pair being its last users. `handParser` is NOT deleted: it
+  still wraps the seven `frozenSchema` bridges of
+  `packages/web-contract/src/work-threads.ts` (definition `:61-62`, uses at
+  `:76-78`, `:85-87`, `:227`). They belong to item
+  `r9-148-work-contract-bridges`, in flight on branch
+  `plan-148-work-contract-schemas-and-bridge-removal`, which deletes
+  `handParser` with them.
+- **Bundle**: report first load +1,994 B gzip against `1ebce183`
+  (364,795 -> 366,789 B; brotli +2,001 B; raw +2,712 B; under the 10,000 B
+  tripwire), measured on the final `a507f134` (on `5331a0d6`, before the
+  review round, it was +1,946 B). The `provider-quota` chunk grows by 410 B
+  (the schemas now reach the browser through the contract); the rest is a
+  chunk regrouping (`session-query` split out of `button`, +11,678 B and
+  -10,197 B) and changes of 21 B or less in seven other chunks.
+
+### Review round (2026-12-11)
+
+- **One answer changes by decision** (`575bebee`). The quota vocabulary
+  filters read a value through `String()`, as the hand guards did; for an
+  object whose `toString` is not callable (JSON can write
+  `{"toString": null}`) `String()` throws, and inside a schema filter that
+  escaped the decode: the quota history contract threw instead of answering
+  its one issue. The filter is now total and refuses such a value. Answers
+  that differ from the hand guard, all for this one class of input (a
+  `state`, `source.confidence`, `source.mode`, coverage `sourceConfidence`
+  or point `source.confidence` that is such an object): the stored
+  observation reads as none (the hand guard threw `TypeError`); the history
+  result parser throws `ProviderQuotaValidationError` (the hand parser threw
+  `TypeError`). The contract answers one issue, as the hand parser bridge
+  did. These cases are pinned with the base answer beside them; every other
+  filter of the four files was checked for a throwing read (none).
+- **One decode per read** (`c87ba068`). The decoded side of the two history
+  wire schemas re-ran the whole input decode on the built value; it is now a
+  plain record guard. The contract's byte bound on the history result runs
+  on the wire value before the decode again, as the hand bridge did. At
+  5,000 points the contract validate median went from about 33 ms to about
+  20 ms (the base, about 12 ms); `parseProviderQuotaHistoryResult`, which
+  decoded once already, stays about 13 ms (the base, about 5 ms): the
+  schema decode is the cost.
+- **Test power** (`575bebee`, `a507f134`): a history point with
+  `limitSeconds` 0, an executor harness outside the vocabulary, a symbol key
+  on an executor observation and on the served local context (root, machine,
+  alias; `parseServedReportLocalContext` exported for its tests), the copy
+  of the observation's window list and of each alias pattern list, and a
+  compare-tool case where every quota read fails. Each was shown to kill a
+  mutant that survived the earlier tests.
+- **Final table counts** (accepted / refused): quota observation 221 / 1,170;
+  history request 24 / 106; history result 69 / 395; executor observation
+  83 / 370; `parseProjectGroupConfigs` 76 / 320; `isProjectGroupConfigArray`
+  76 / 320; store reads 160 read / 62 failed (48 corrupt, 7 storage-failure,
+  7 revision-unavailable; a read counts rows it skipped); quota history
+  contract 16 / 40 (56 cases: 29 request, 27 result).
+
+## Amended done criterion (2026-12-11): D3
+
+The criterion `git grep -n "AI_USAGE_PERF ===" -- apps packages` -> no match
+cannot pass and should not: `apps/web/e2e/production-server.ts:247` passes
+the variable through to the child server only when it is set
+(`=== undefined`), a presence check, not a reading of its value; every
+value reading goes through `perfEnabled` (`report-core/src/perf-flag.ts`).
+It is replaced by: `git grep -n -E "AI_USAGE_PERF ?[!=]==? ?['\"0-9]" -- apps packages`
+-> no match (no code compares the flag's value), and
+`git grep -n -E "env(\.|\[['\"])AI_USAGE_PERF" -- apps packages ':!*.test.ts'`
+-> only `apps/web/e2e/production-server.ts` (the presence passthrough).
+Both hold on `a507f134`. The plan's ADR (0106) does not quote the old
+criterion.
+
+## Whole-plan done criteria on `a507f134`
+
+- `valibot` (outside plans and ADRs): no match. Pass.
+- `toStandardSchemaV1` in packages and apps: `schema-boundary.ts` plus
+  `packages/report-core/src/schema-boundary.test.ts:100`,
+  `packages/mcp-adapter/src/tool-input.ts:105` (a comment) and `:114` (plan
+  149's MCP SDK v2 tool inputs, #171). Fails as written; no residual is a
+  plan 148 bridge.
+- `onExcessProperty|errors: 'all'` outside tests: `schema-boundary.ts` plus
+  `packages/effect-runtime/src/node/log-environment.ts:48` (packet D3, #208),
+  `packages/mcp-adapter/src/delegation.ts:138` (a comment) and
+  `tool-input.ts:15,88` (plan 149, #171), `packages/skills/src/validation.ts:16`
+  (packet C6, #160: skills keeps its own `foreignFormat` copy). Fails as
+  written. The `log-environment.ts` options are not a recorded decision of
+  D3: `effect-runtime` depends only on `effect`, so it cannot import
+  `schema-boundary.ts` from report-core and states its own options.
+- `Schema.is(` in report-core and usage-store:
+  `packages/report-core/src/session-query.ts:1224-1231`, eight guards added
+  by packet D2 (#223). Fails as written.
+- `hasExactKeys|hasOnlyKeys` in `usage-engine-control/src`: no match. Pass.
+- D3 (amended above): pass.
+- `handParser(` outside tests: `packages/web-contract/src/work-threads.ts:62`.
+  Fails; owned by `r9-148-work-contract-bridges` (above).
+- `JSON.parse(...) as SessionPresentationRow` in packages: only a test in
+  `packages/usage-store/src/focused-report-query-sqlite.test.ts`, added by
+  packet D2 (#223); no production cast. Fails as written (the criterion has
+  no test exclusion).
+- `from 'effect'` in report-core, web-contract, skills,
+  usage-engine-control: no match. Pass. The intended reading, from the
+  plan's decision: these packages import Effect through its subpaths
+  (`effect/Schema`, `effect/Result`, ...), never through the `effect`
+  barrel.
+- `verify` (which runs the build, the client manifest and the client bundle
+  checks): exit 0 on `a507f134`. Pass.
+- `test:e2e`: not met locally. The main configuration ran 594 passed, 1
+  failed (on `beda6afe`, and again on `a507f134`), the known local-Chrome failure
+  `dashboard-presentation.spec.ts:433` ("scales Punchcard…", received
+  `flow-end`); the script stops there, so the second configuration was run
+  alone on `a507f134`: `playwright.work-pagination.config.ts`, 3 passed.
+- ADR merged: ADR 0106 (`docs/adr/0106-effect-schema-one-validation-library.md`),
+  status Accepted. Pass.
+- Bundle bytes per browser-reaching packet, as the plan file's notes record
+  them (first load, gzip): B1 +26,769 B, B2 +51 B, B3 -144 B (phase B
+  table); C1 +470 B; E3 0 B; C6 +49 B; C3 +105 B; E2 review attempts +120 B;
+  E2 collection facts +60 B; B4 Work attention and threads +52 B; C5 +387 B;
+  E2 work facts +58 B; E2 delegation +55 B (0 B against main at its merge);
+  C2 +7,869 B (+7,602 B final); B4 attempts and B5: a decrease, figures in
+  the commit bodies only; C4: in the commit body only; E2 Work threads +3 B;
+  this packet +1,994 B. No figure in the plan file: D2 (its note records
+  none), and the `r9-148-contract-bridges` packet (its note is not in the
+  plan file). D1, D4 and E1 have no execution note in the plan file.
+- Phase E done line ("every stored-fact parser uses `storedGuard` or the
+  plan 133 seam with an Effect schema"): no packet checked it, and this one
+  did not audit every stored-fact parser either. Known residuals: the hand
+  guards packet E3 left embedded (`isUsageMachine`, `isStrictIsoTimestamp`,
+  `isUsageReportWarnings`, `isJsonSafeObject`); here, the hand walks kept
+  only to pick a refusal's message (`refuseProviderQuotaHistoryRequest`,
+  `refuseProjectGroupConfigs`, `refuseServedReportLocalContext` with
+  `isServedUsageMachine` and `parseServedProjectAliases`), which run after
+  the schema has refused.
+
+## Execution note (2026-12-11): the Work contract bridges and the handParser deletion
+
+Executed on `plan-148-work-contract-schemas-and-bridge-removal`, on top of `8047a15a` (main after
+#232), as item `r9-148-work-contract-bridges` of the 2026-12-06 campaign: plan 148's closing step.
+
+- **Bridges on the base** (`git grep -n -E "handParser\b|frozenSchema\(" -- packages apps tools`):
+  the seven `frozenSchema` bridges of `web-contract/src/work-threads.ts` (Work thread, link, event,
+  the checkout status, pull request and Jira issue facts, the API value of the Work thread's volume),
+  plus `handParserContract` (`web-contract/src/schema-conventions.ts`), which
+  `r9-148-E2-quota-executors-context` deletes. No other bridge. All seven sit in the list and detail
+  answers; no request carries one.
+- **Oracle first** (`4249882c`, on unchanged code; placements completed in `810fd9a2`):
+  `web-contract/src/work-threads-values.characterization.test.ts` (cases in its `.test-fixture.ts`; a new
+  file because `contract-bridges.characterization.test.ts` was at 911 lines). 167 cases, each at every
+  place of the list and detail answers that holds a value of its family:
+
+  | Value | Cases | Places | Tests |
+  | --- | ---: | ---: | ---: |
+  | Work thread | 39 | 2 | 78 |
+  | link | 18 | 3 | 54 |
+  | event | 18 | 1 | 18 |
+  | checkout status fact | 20 | 4 | 80 |
+  | pull request fact | 27 | 4 | 108 |
+  | Jira issue fact | 25 | 6 | 150 |
+  | API value | 20 | 2 | 40 |
+
+  535 tests with the seven "recorded once" checks (391 before `810fd9a2`, when the checkout status and
+  pull request facts sat at 2 of their 4 places and the Jira issue fact at 4 of its 6). Accepted values
+  are compared as their exact JSON (key order, absent keys, normalized instants, dropped unknown keys, an
+  own `__proto__` key), the whole answer deep-equal around them, the API value frozen; refusals as their
+  whole issue list (one issue at the value's path, `Invalid Work thread value.`) and the browser
+  parser's message. The records were taken on the bridges; the test with every placement passes 535/535
+  on `8047a15a` itself (its seven bridges), and 535/535 on the head.
+- **Conversion, one commit per family.**
+  - Work threads (`521a4354`) and the checkout status, pull request and Jira issue facts (`c6da7849`):
+    report-core exports `WorkThreadReadSchema`, `WorkThreadLinkReadSchema`, `WorkThreadEventReadSchema`,
+    `PullRequestObservationReadSchema`, `CheckoutStatusObservationReadSchema` and
+    `JiraIssueObservationReadSchema`: the existing stored-row schema, decoded through the parser's own
+    build function. Each parser keeps `storedGuard` and calls the same build function, so the stored
+    reads, their pinned tables and their stored-guard tables are unchanged. Chosen because these
+    schemas already decide the stored reads, and the browser already imported these modules.
+  - API value (`f5f63716`): report-core exports `ApiPriceMeasurementSchema`, an Effect struct with the
+    rules of `parseApiPriceMeasurement`, decoded to the same frozen value in the parser's key order; a
+    report-core test holds schema and parser to the same decision and value on 581 plain values. The
+    schema also refuses a symbol key the parser accepts; unreachable here, because `jsonWire` refuses any
+    symbol key first. `parseApiPriceMeasurement` stays a hand parser for the plan's own reason: it is
+    read on stored served-revision rows (`session-query.ts:1013`, `:1601`; `focused-report-query.ts:2363`,
+    `:3398`), the plan's inventory puts it in the served-revision family, and narrowing it needs the
+    phase E store comparison.
+  - One decode-only helper, `normalizedBy`, in `report-core/src/schema-boundary.ts` (`a792cbe6`; it was
+    written twice and inlined once before). Encoding is refused, and the type side checks only for an
+    object, so `Schema.is` or `Schema.toType` on the seven exports decide nothing; the doc comment and a
+    test say so. A real type-side check would run the stored schema a second time on every read.
+    `work-attention.ts` (under its existing `legacy, plan 127` length suppression): 1,366 lines on the
+    base, 1,411 before the move, 1,399 after.
+  - The contract wraps each schema once (`workValue`): it decodes with `decodeOwned`, whatever options
+    its caller passes, as the hand parsers took none (the earlier `refusedAsOneIssue` of #229 forwards
+    the caller's options instead). A refusal is one issue at the value's path,
+    `Invalid Work thread value.` (decision 7's public answer kept). A schema step that throws is the same
+    refusal (`b5811fbb`), as the bridge's catch made it. `frozenSchema` and the local `apiValue` wrapper
+    are deleted.
+- **`handParser` deleted** (`5b108e75`), after main `9b954ed8` (the E2 change, which removed
+  `handParserContract`) was merged in (`6b1711f1`, clean). The prepared commit conflicted only in
+  `schema-boundary.test.ts`, beside the `normalizedBy` tests added since; resolved by keeping those and
+  dropping the `handParser` block. Nothing uses it: `rg -n "handParser\b|handParserContract|frozenSchema" packages apps tools`
+  gives no match. ADR 0106 says so in a dated note (`b792a6e2`). The `normalizedBy` type-side test
+  now pins through `storedGuard` instead of `Schema.is` (`04468038`), which done grep 4 forbids in
+  report-core, tests included.
+- **Found on the merge.** Merging this branch with the E2 branch turned `web-contract/src/work.test.ts:524,526`
+  into a type error: the walked table's schema is a union of the attention input and output schemas,
+  and the output type `standardValidate` infers from it depends on the order the type checker gives
+  union members. The fix (`standardValidate<unknown>`) is on this branch (`5d366a71`). With main merged in,
+  the final gate passed with no further fix.
+- **Test cast** (`14941faf`): `usage-store/src/focused-report-query-sqlite.test.ts:1244` reads each
+  stored `row_json` through `parseSessionPresentationRow`, as the served query does.
+- **Mutants** (17, each killed): the title, checkout path, Jira comment and API cost bounds dropped; the
+  event kind, pull request state and API state literals widened; instant normalization, the absent
+  remainder list, the Jira link derivation, the API freeze and the API key order dropped or changed;
+  unknown keys kept in a checkout status; an extra key accepted by a link and by the API value; the
+  one-issue wrapper dropped for the Work thread; `workValue` without its catch.
+- **Final gate** on `044680389d5e3dac9015bc76af2fd24a5fdee123`: `bun run verify` exit 0 (check, lint,
+  typecheck, tests, build, client manifest, client bundle). Tests per package: report-core 2079,
+  web-contract 1319, usage-store 1268, web 3456, usage-engine-runtime 708, local-machine 696,
+  local-collectors 949 (1 skipped), skills 435, report-data 363, usage-engine 318, usage-engine-control 204, cli 167,
+  effect-runtime 111, design-system 111, mcp-adapter 95, mcp 25, usage-merge 4; 0 failures. Work browser
+  suites (`work-threads.spec.ts`, `work.spec.ts`) on the same commit: 72 passed.
+- **First load** (production builds of main `9b954ed8`, the merge base, and the final head `04468038`):
+  report route (`bun bundle/closure-delta.ts`, which measures the report route only) gzip 367,581 B to
+  367,768 B (+187 B, brotli +88 B), under the 10,000 B tripwire, no `Bundle-Growth:` line; Work route
+  (a scratch script doing the same walk over the `/work` route nodes, since `closure-delta.ts` has no route
+  option; on `/` it gives the same figures as `closure-delta.ts`) gzip 380,106 B to 380,403 B (+297 B,
+  brotli +226 B). The budget guard passes without a ceiling change.
+- **Kept on purpose by #229 and not seen by the plan's greps**: the declared checks over hand parsers in
+  `web-contract/src/report.ts:234-241` (activity range, over `parseReportActivityRange`) and
+  `skills.ts:107-123` (`isSkillConfig`, over `parseSkillConfigInput`), and the declared guards over
+  `parseApiPriceMeasurement` (`report-core/src/session-query.ts:991-998`, `:1013`;
+  `focused-report-query.ts:3396-3398`).
+
+## Whole-plan done criteria, on the final head `04468038` (main `9b954ed8` merged in)
+
+Each grep of the plan's "Done criteria" run as written on `044680389d5e3dac9015bc76af2fd24a5fdee123`.
+
+| # | Command (as in the plan) | Matches | Verdict |
+| --- | --- | --- | --- |
+| 1 | `git grep -n -i "valibot" -- . ':!plans' ':!docs/adr'` | none | passes |
+| 2 | `git grep -n "toStandardSchemaV1" -- packages apps` | `packages/report-core/src/schema-boundary.ts:70,74`; `packages/mcp-adapter/src/tool-input.ts:105` (comment), `:114` (call); `packages/report-core/src/schema-boundary.test.ts:99` (test) | fails as written: MCP adapter (plan 149, ADR 0107) and a test |
+| 3 | `git grep -n -E "onExcessProperty\|errors: 'all'" -- packages apps ':!*.test.ts'` | `schema-boundary.ts:15,18,83`; `packages/effect-runtime/src/node/log-environment.ts:48`; `packages/mcp-adapter/src/delegation.ts:138` (comment), `tool-input.ts:15,88`; `packages/skills/src/validation.ts:16` | fails as written: D3 (effect-runtime does not depend on report-core), plan 149 / ADR 0107, C6 (skills imports no workspace package) |
+| 4 | `git grep -n "Schema.is(" -- packages/report-core packages/usage-store` | `packages/report-core/src/session-query.ts:1224-1231`, the eight single-field guards of D2's Overview fast path | fails as written |
+| 5 | `git grep -n -E "hasExactKeys\|hasOnlyKeys" -- packages/usage-engine-control/src` | none | passes |
+| 6 | `git grep -n "AI_USAGE_PERF ===" -- apps packages` | `apps/web/e2e/production-server.ts:247`, the presence passthrough | fails as written; passes as the E2 item's note amends it |
+| 7 | `git grep -n "handParser(" -- packages apps ':!*.test.ts'` | none (`rg -n "handParser\b\|handParserContract\|frozenSchema" packages apps tools`: none either) | passes |
+| 8 | `git grep -n -E "JSON\.parse\([^)]*\) as SessionPresentationRow" -- packages` | none (the usage-store test cast was fixed in `14941faf`) | passes |
+| 9 | `git grep -n "from 'effect'" -- packages/report-core packages/web-contract packages/skills packages/usage-engine-control` | none | passes |
+| 10 | `bun run verify`; build, `test:web-bundle`, `test:web-client-manifest` | exit 0 on `04468038` (verify runs build, client manifest and bundle) | passes |
+| 11 | `bun run test:e2e` | Work suites here (`work-threads.spec.ts`, `work.spec.ts`): 72 passed on `04468038`; the whole run on the E2 branch `beda6afe`: 594 passed, 1 failed (the known local Chrome case, `dashboard-presentation.spec.ts:433`) | not run whole here; CI owns it |
+| 12 | ADR merged; bundle bytes recorded | ADR 0106 (dated note 2026-12-11: bridges removed); bytes in every packet note | passes |
+| 13 | `plans/README.md` row | integrator | open |
+
+Four greps fail as written (2, 3, 4, 6), each only on sites another plan or packet owns. **Amended wording
+proposed:**
+
+- 2: "outside tests, only `packages/report-core/src/schema-boundary.ts` and
+  `packages/mcp-adapter/src/tool-input.ts` (plan 149, the call and its comment)".
+- 3: "only `schema-boundary.ts`, `packages/skills/src/validation.ts` (C6, no workspace import),
+  `packages/effect-runtime/src/node/log-environment.ts` (D3, no report-core dependency) and
+  `packages/mcp-adapter/src` (plan 149)".
+- 4 (a proposal; D2's notes record the fast path, not an exception to decision 6): "only the
+  single-field guards of the Overview fast path in `packages/report-core/src/session-query.ts` (D2)".
+- 6: as the E2 item's note amends it.
+
+**Status of plan 148 after this change.** Every bridge is gone (`handParser`, `handParserContract`,
+`parsedSchema`, `frozenSchema`). **Real work left, no owner yet:**
+
+- The served-revision family's result parsers (`parseSessionPageResult`, `packages/report-core/src/session-query.ts:1770`; `parseFocusedReportQueryResult`; `parseSessionDetailAnchorResult`, `session-detail.ts:740`) are still hand parsers (83 `assertExactKeys(` calls across `focused-report-query.ts`, `session-detail.ts` and `session-query.ts`), called on stored served revisions from `packages/usage-store/src/served-query-catalog.ts:111,141,148`; the plan's inventory puts them in the served revision family, owned by phase E for the stored side.
+- Nested in them, `parseApiPriceMeasurement` is still a hand parser read on stored served-revision rows:
+  `packages/report-core/src/session-query.ts:991-998` (`isApiPriceMeasurement`, declared at `:1013`),
+  `:1601`; `packages/report-core/src/focused-report-query.ts:2363`, `:3398`. The phase E "Done" line
+  (every stored-fact parser uses `storedGuard` or the plan 133 seam) is not met; converting it needs the
+  phase E store comparison.
+- The declared checks over hand parsers #229 kept on purpose: `packages/web-contract/src/report.ts:234-241`
+  (activity range, over `parseReportActivityRange`), `report.ts:251-258` (`answersSupportOf`, over
+  `parseFocusedReportQueryResult`, the bootstrap filter) and `packages/web-contract/src/skills.ts:107-123`
+  (`isSkillConfig`, over `parseSkillConfigInput`). The greps do not see them.
+
+## Status after the campaign and amendments to the done criteria (2026-12-11)
+
+Checked on main at `045d0c65` (#235). The criteria above stay as they were written (plans are append-only);
+this note states each amendment.
+
+- **Bridges.** Every helper the plan names as a bridge is gone: `git grep -n -w <name> -- apps packages` gives no
+  match for `handParser`, `handParserContract`, `parsedSchema` or `frozenSchema`.
+- **Whole-plan done searches that pass as written**: `valibot`, `hasExactKeys|hasOnlyKeys`, `handParser(`,
+  `JSON.parse(...) as SessionPresentationRow` and `from 'effect'`.
+- **Four searches fail only as written.** Each one's remaining matches, and its amendment:
+  - `toStandardSchemaV1` in packages and apps: besides `packages/report-core/src/schema-boundary.ts`, the MCP
+    adapter's tool inputs (`packages/mcp-adapter/src/tool-input.ts`, a call and its comment; plan 149, ADR 0107)
+    and one test of the schema boundary (`packages/report-core/src/schema-boundary.test.ts`). The packet B4 (Work
+    attempts) and B5 note of 2026-12-09 records that the phase B "Done" line did not hold before that packet
+    either. Amended criterion, for this search and for the phase B "Done" line: outside tests,
+    `toStandardSchemaV1` appears only in `packages/report-core/src/schema-boundary.ts` and
+    `packages/mcp-adapter/src/tool-input.ts`.
+  - `onExcessProperty|errors: 'all'` outside tests: besides `schema-boundary.ts`,
+    `packages/effect-runtime/src/node/log-environment.ts` (packet D3; `effect-runtime` does not depend on
+    report-core, so it states its own options), `packages/mcp-adapter/src/tool-input.ts` and a comment in
+    `packages/mcp-adapter/src/delegation.ts` (plan 149), and `packages/skills/src/validation.ts` (packet C6: the
+    Skills package keeps its own `foreignFormat`). Amended criterion: outside tests, only these files.
+  - `Schema.is(` in report-core and usage-store: `packages/report-core/src/session-query.ts:1224-1231`, the eight
+    single-field guards of the advanced Overview fast path that packet D2 added (#223). The packet D2 note records
+    the fast path, not an exception to design decision 6; the note of the Work contract bridges above proposes the
+    exception ("only the single-field guards of the Overview fast path in
+    `packages/report-core/src/session-query.ts`"). It is recorded here as a proposal, not as a decision.
+  - `AI_USAGE_PERF ===`: `apps/web/e2e/production-server.ts:247`, the presence passthrough packet D3 keeps (the
+    coverage review of `plans/README.md` already says the criterion cannot pass). Amended criterion: the two
+    searches the packet E2 note above gives ("Amended done criterion (2026-12-11): D3"); on `045d0c65` the first
+    gives no match and the second only `apps/web/e2e/production-server.ts`.
+- **Not done, no owner.** The served-revision family's result parsers, `parseSessionPageResult`,
+  `parseFocusedReportQueryResult` and `parseSessionDetailAnchorResult`, are still hand parsers (83
+  `assertExactKeys(` calls outside tests in `focused-report-query.ts`, `session-query.ts` and `session-detail.ts`),
+  called on stored served revisions from `packages/usage-store/src/served-query-catalog.ts`; nested in them,
+  `parseApiPriceMeasurement` is still a hand parser read on stored served-revision rows. Phase E's "Done" line is
+  therefore not met, and converting them needs the phase E comparison on a store copy.
+- **Not done, no record.** Packet D1: `packages/web-contract/src/session.ts` still checks the `data` of the four
+  session query outputs as a JSON wire value only (`sessionQueryDataSchema`). No merged change carries D1, and no
+  note records a decision about it.
+- **Kept on purpose by #229**: three declared checks over hand parsers, which the searches do not see. In
+  `packages/web-contract/src/report.ts`, the activity range (over `parseReportActivityRange`) and
+  `answersSupportOf` for the bootstrap (over `parseFocusedReportQueryResult`); in
+  `packages/web-contract/src/skills.ts`, `isSkillConfig` (over `parseSkillConfigInput`).
+- **Corrections to the notes above** (they stay as written; these sentences are no longer true):
+  - The packet E2 note's bundle bullet says the contract-bridges packet (#229) has no note in the plan file: it has
+    one, "Execution note (2026-12-10): the remaining contract bridges and the Work attention browser rules", which
+    records a first load of −209 B gzip; the note of the Work contract bridges (#235) records +187 B gzip.
+  - The packet E2 note says `handParser` is still in use, its last bridges "in flight", and the `handParser(`
+    search "owned by" another item: #235 (`045d0c65`) deleted `handParser` and the seven `frozenSchema` bridges,
+    and the `handParser(` search now passes.
+  - The table of the Work contract bridges note gives criterion 13 (the `plans/README.md` row) as open: the row is
+    written (IN PROGRESS) on 2026-12-11.
+- **Status.** The plan stays IN PROGRESS in `plans/README.md`, with the remainder above.

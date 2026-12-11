@@ -120,9 +120,9 @@ without an export turn.
 
 | Packet | What | Branch | Status |
 |---|---|---|---|
-| A | Store: source turn records and held-turn supersession; ADR 0098 limited to unrecorded rows | `fix/source-turn-records-store` | TODO |
-| B | Cursor collector declares which emitted row holds each export turn | `fix/cursor-declares-held-turns` | TODO |
-| C | Engine wiring, end-to-end regressions, ADR 0100 accepted, upgrade note | `fix/cursor-held-turn-supersession` | TODO |
+| A | Store: source turn records and held-turn supersession; ADR 0098 limited to unrecorded rows | `fix/source-turn-records-store` | MERGED to main as #135 (`9929579e`, 2026-12-06) |
+| B | Cursor collector declares which emitted row holds each export turn | `fix/cursor-declares-held-turns` | MERGED to main as #135 (`9929579e`, 2026-12-06) |
+| C | Engine wiring, end-to-end regressions, ADR 0100 accepted, upgrade note | `fix/cursor-held-turn-supersession` | MERGED to main as #135 (`9929579e`, 2026-12-06) |
 | D | Operator-run: counts and upgrade on the other machine, then the bundle on this machine | none (no code) | TODO |
 
 Order: A, then B (it imports the type A adds), then C (it needs both). Cut each

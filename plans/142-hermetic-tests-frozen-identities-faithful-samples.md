@@ -62,13 +62,13 @@ harness parser is tested only against its authors' own idea of the format.
 
 | Packet | What | Status |
 |---|---|---|
-| A | Freeze row identity, content hash, canonical JSON and report-core fingerprints on literal values | TODO |
-| B | Engine and CLI tests see a curated `PATH`; git fixtures ignore global config; installed-CLI smoke is opt-in | TODO |
-| C | Quota retention across streams; settle bounds in seconds; Claude sidecar reader on files | TODO |
-| D | Codex review journey in `test:e2e-production`; one production Manage spec; Work in the axe media loop | TODO |
-| E | Move the source scans to `tools/check-*` under `lint`; remove the README and phase-key text tests | TODO |
-| F | Seeded random walk over source-control transitions; randomised SIGKILL and file-size-limit crash tests | TODO |
-| G | Harness record-shape tool (G1), operator run (G2), shape-sample tests (G3) | TODO (G2/G3 wait for the operator decision) |
+| A | Freeze row identity, content hash, canonical JSON and report-core fingerprints on literal values | MERGED to main as #118 (`cd3e6c45`, 2026-12-05) |
+| B | Engine and CLI tests see a curated `PATH`; git fixtures ignore global config; installed-CLI smoke is opt-in | MERGED to main as #118 (`cd3e6c45`, 2026-12-05) |
+| C | Quota retention across streams; settle bounds in seconds; Claude sidecar reader on files | MERGED to main as #118 (`cd3e6c45`, 2026-12-05) |
+| D | Codex review journey in `test:e2e-production`; one production Manage spec; Work in the axe media loop | MERGED to main as #118 (`cd3e6c45`, 2026-12-05) |
+| E | Move the source scans to `tools/check-*` under `lint`; remove the README and phase-key text tests | MERGED to main as #118 (`cd3e6c45`, 2026-12-05) |
+| F | Seeded random walk over source-control transitions; randomised SIGKILL and file-size-limit crash tests | MERGED to main as #118 (`cd3e6c45`, 2026-12-05) |
+| G | Harness record-shape tool (G1), operator run (G2), shape-sample tests (G3) | MERGED to main (G1) as #118 (`cd3e6c45`, 2026-12-05); G3, with the G2 samples the operator reviewed, as #124 (`fe3dfec1`, 2026-12-06) |
 
 Parallelism: A, B, C, E and G1 touch disjoint files and may run in parallel.
 D and E both live under `apps/web` but share no file. F starts after B is

@@ -88,12 +88,12 @@ tests (K09) are plan 142; collection-side seams (ARCH-12 to ARCH-15) are plan
 
 | Packet | What | Chain | Depends on | Status |
 |---|---|---|---|---|
-| A | The store answers whether a source run changed the report's inputs | 1 | 131, 132 | TODO |
-| B | Collection sources grouped by family behind one run constructor | 1 | A | TODO |
-| E | `initializeUsageStore` fails with a typed reason | 1 | none (run before F) | TODO |
-| F | A store unit of work: interface and first slice (pull-request run) | 1 | B, E, 137, 143 | TODO |
-| C | One job field per source; transition tables for delegation and review attempts | 2 | 131, 132 | TODO |
-| D | One tracked-worker-runs module shared by delegation and review attempts | 2 | C | TODO |
+| A | The store answers whether a source run changed the report's inputs | 1 | 131, 132 | MERGED to main as #161 (`5d27e3fb`, 2026-12-07) |
+| B | Collection sources grouped by family behind one run constructor | 1 | A | MERGED to main as #174 (`dbdcb0d5`, 2026-12-07) |
+| E | `initializeUsageStore` fails with a typed reason | 1 | none (run before F) | MERGED to main as #151 (`52f9fd29`, 2026-12-07) |
+| F | A store unit of work: interface and first slice (pull-request run) | 1 | B, E, 137, 143 | MERGED to main (the interface and the first slice) as #196 (`9e0767bf`, 2026-12-09) |
+| C | One job field per source; transition tables for delegation and review attempts | 2 | 131, 132 | MERGED to main as #169 (`d147103e`, 2026-12-07) |
+| D | One tracked-worker-runs module shared by delegation and review attempts | 2 | C | MERGED to main as #179 (`8d6aa164`, 2026-12-07) |
 
 Chains 1 and 2 touch disjoint files and may run in parallel in separate
 worktrees. Inside a chain, run packets in the order listed. Shared files:

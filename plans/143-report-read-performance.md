@@ -57,12 +57,12 @@ packet measures first and is dropped if the gain is small.
 
 | Packet | What | Branch | Runs after | Shares files with | Status |
 |---|---|---|---|---|---|
-| E | Fast FNV-1a 64 behind golden vectors | `perf/row-identity-hash` | — | plan 144 (DEBT-04) | TODO |
-| F | Validate or migrate a store once per schema state | `perf/store-open-once-per-schema` | — | plans 133, 145 (`connections.ts`) | TODO |
-| D | Wake fact producers only for new targets | `perf/desktop-registry-wake` | — | plans 131, 145 (`source-adapters.ts`) | TODO |
-| B | Campaign chronology and price without parsing members | `perf/campaign-summary-without-json` | — | A (`session-query-sqlite.ts`) | TODO |
-| A | Overview from SQL aggregates only | `perf/overview-sql-aggregates` | B | B | TODO |
-| C | Index Work session identity lookups | `perf/work-session-identity-index` | plan 137 packet A | plan 137; plan 133 (`migration.ts`, snapshot trigger); F (`migration.ts` untouched by F) | TODO |
+| E | Fast FNV-1a 64 behind golden vectors | `perf/row-identity-hash` | — | plan 144 (DEBT-04) | MERGED to main as #129 (`aaa892c2`, 2026-12-06) |
+| F | Validate or migrate a store once per schema state | `perf/store-open-once-per-schema` | — | plans 133, 145 (`connections.ts`) | MERGED to main as #129 (`aaa892c2`, 2026-12-06) |
+| D | Wake fact producers only for new targets | `perf/desktop-registry-wake` | — | plans 131, 145 (`source-adapters.ts`) | MERGED to main as #129 (`aaa892c2`, 2026-12-06) |
+| B | Campaign chronology and price without parsing members | `perf/campaign-summary-without-json` | — | A (`session-query-sqlite.ts`) | MERGED to main as #129 (`aaa892c2`, 2026-12-06), below its B3 target, kept as B3 allows (execution note of 2026-12-06) |
+| A | Overview from SQL aggregates only | `perf/overview-sql-aggregates` | B | B | REJECTED (measured) at step A0 (execution note of 2026-12-06) |
+| C | Index Work session identity lookups | `perf/work-session-identity-index` | plan 137 packet A | plan 137; plan 133 (`migration.ts`, snapshot trigger); F (`migration.ts` untouched by F) | NOT MERGED: stopped at its measured variant by operator decision 1, option (a), 2026-12-07 (execution note of 2026-12-07) |
 
 E, F, D and B may run in parallel (disjoint files). A runs after B (A reuses
 B's campaign hydration). C runs after plan 137 has merged.
@@ -982,3 +982,20 @@ before and after interleaved, under machine load.
 - Packets E and F met their thresholds; their measurements are in their commit
   bodies. Packet D met its D0 threshold, which is a reproduction test, not a
   number.
+
+### 2026-12-07 — packet C stopped at the measured variant (operator decision 1, option (a))
+
+Packet C ran after plan 137 packet A (#147) and is not merged. The figures come from disposable synthetic stores, measured on a
+branch that was not published.
+
+- **Before the indexes**: at 10,000 served rows, the Work session evidence read took 132 ms and the attention join
+  69 ms, so packet C's step C0 threshold to continue was met.
+- **With the two expression indexes**: the evidence read took 25–33 ms and the join about 1 ms.
+- **Publication cost**: what the indexes add to the publication's insert step is not demonstrably within the packet's
+  10 % limit, in measurements dominated by noise.
+- **Without the indexes**, the query form the indexes need took 8.7 s on short rows for the same evidence read (an
+  unmigrated store, or one after the documented undo), so a reader would have to choose between two query shapes.
+- An expression index makes SQLite refuse a write of malformed JSON, which two existing tests outside the packet's
+  write scope do on purpose.
+- Decision: operator decision 1 applies, and the operator answered option (a) on 2026-12-07: stop at the measured
+  variant and record the numbers. No index, column or store schema change is merged.
