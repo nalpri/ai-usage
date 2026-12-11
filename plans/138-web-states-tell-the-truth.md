@@ -1636,3 +1636,160 @@ incompatible store does not pass on its own, so "temporarily" was a promise the 
   sentence updated in `destination-modules.surface.test.ts`, `work-delegations.ssr.test.ts`,
   `e2e/region-recovery.spec.ts`, `e2e/report-module-retry.spec.ts`, `e2e/dashboard.spec.ts`,
   `e2e/delegation.spec.ts` and `e2e/work.spec.ts`.
+
+## Execution note — 2026-12-07, stale dimming keeps text contrast (later packet)
+
+- Premise held at `b9546b58`: a stale report region (a filter or range request held, or failed
+  and not yet retried) was dimmed with `opacity: 0.5` on the whole region. No browser test scanned
+  the page in that state. New rows in `apps/web/e2e/dashboard.spec.ts` run axe on the stale overview
+  region (`color-contrast`) and on the whole page (axe's default rule set, which leaves out its
+  experimental rules), held and failed, in light and dark.
+  At the base they fail with `color-contrast` on 138 nodes in light mode and 94 in dark mode.
+- Treatment: the text keeps its colours, so its contrast is the current one. The region is marked by
+  a dashed `lineStrong` frame (an `::after` of the region, 2px). The overview's frame starts 12px
+  below the region's top (Panda spacing token `3`, an existing theme token), clear of the chip row's
+  controls that end where the region begins; it stays level with the region's bottom and 8px outside
+  its sides. The panels (Sessions table, Analysis panel) keep their frame level with their top: their
+  first controls (the toolbar, the tab list) start at that edge, so the frame's top runs along the top
+  of those controls with no gap to the chip row above. The 180 ms wait sits on the stale selector of
+  the region, and the `::after` that paints the frame takes it (`transition-delay: inherit`); the frame
+  fades by opacity, because forced colours repaint a transparent border. The tests pin the wait on the
+  `::after`: at onset (in the same task the region turns stale, the frame's opacity transition is still
+  inside its 180 ms delay and the `::after` computed `transition-delay` is `0.18s`) and at release (once
+  the request lands and the region is current, the `::after` computed `transition-delay` is `0s`, so the
+  frame leaves at once). At release the tests also pin the frame's 120 ms fade: the `::after` computed
+  `transition-duration` is `0.12s`. `lineStrong` against `canvas`: 3.42:1 light, 4.35:1 dark (WCAG
+  1.4.11 asks 3:1). The rows also check the frame (dashed, opaque, at least 3:1 against the page
+  canvas), that it is gone once the request lands, and that a current region shows no frame under
+  forced colours. The held overview row asserts the frame clears the chip row's lowest control by at
+  least 4px (with at least one control measured), sits above the region's first line of text, and
+  keeps `bottom: 0`, `left: -8px`, `right: -8px`. The same scans (region `color-contrast`, and the
+  whole page with axe's default rule set) and frame checks cover the Sessions table and the Analysis
+  panel while a filter request is held, in light and dark.
+- Rejected: a lighter dimming. The faintest text (`faint` on `surfaceMuted`) stays at 4.5:1 only
+  down to opacity 0.96 in light mode, too faint to see. Dimming only the charts would need its own
+  3:1 check for each series colour, and the stale figures are mostly text.
+- No design-system token added; no ADR (the frame is local to the report region).
+
+## Execution note (2026-12-07): project groups compare-and-swap in the engine
+
+The later packet recorded by the reviews of packet H ("project groups
+compare-and-swap in the engine") ran on branch
+`project-groups-replaced-only-from-current-groups` from `076ae0b7`, and closes
+the three packet H limits of the #155 squash message (the broad refusal with a
+detail open; the engine checks no revision; the event-lag window).
+
+- The engine accepts `replace-project-groups-by-reference` only when the
+  config's project groups equal those of the served revision the command
+  names, compared inside the locked config update; otherwise it refuses with
+  the new control error code `project-groups-stale` and writes nothing. An
+  unknown source reference gets the same code. The protocol version is
+  unchanged. ADR 0116 records the rule.
+- The web answers that code on `projectGroup.save` with the declared
+  `Conflict` and one sentence; a refused save keeps its draft and asks the
+  report again.
+- The browser probe of packet H (`ReportGroupsRead`,
+  `saveProjectGroupsAtRevision`, `reportDestinationReadSinceInvalidation`,
+  `readRevision`) is deleted; `createProjectGroupSave` stays.
+- The editor saves only from the groups of the revision it names. Its list
+  is read again whenever the revision on screen changes, even when the groups
+  array is the same one (`projectGroupEditorListAfterView`; the breakdown
+  passes the revision down to the editor). After its own accepted save, while
+  the view still shows the revision that save was built on, a later editor
+  save is refused on the client with the same sentence and not sent
+  (`createEditorProjectGroupPersist`). Sent at that revision, or sent from its
+  own write at a later revision whose groups equal the older ones, it would
+  be accepted and undo another writer's change.
+- Remaining limit: after one's own accepted save, a second save from the same
+  view is refused until the view shows the first save's publication (with a
+  detail open, until it closes). A view held on a superseded revision past its
+  five-minute served-revision TTL is refused the same way, with the same code,
+  until it reads again.
+
+## Closing fix 3 (2026-12-09)
+
+After an accepted save, the editor keeps its own write only while its list is
+still the one the save was built from: read at the revision the save named,
+which the editor reads before it sends the save
+(`projectGroupEditorListAfterSave` takes that revision). A live save stays
+pending until the read it triggers has landed; when that read lands on another
+writer's later revision, the list has already been read again from the view
+and stays what the view gave, so the next save cannot undo that writer's
+change. Rows in `project-group-editor-list.test.ts`: the view moves to another
+writer's revision while the save is pending; another writer puts the older
+groups back while it is pending; the read-back lands on the save's own
+publication; a session detail holds the view (the editor's own write, refused
+for a later save as before). The browser row "an accepted project group save
+whose read-back lands on another writer revision lists that writer groups"
+holds the save's answer while a second tab changes the groups. ADR 0116
+decision 5 and its remaining limit now also say that, while a session detail
+holds the view, a retry after a refused save is refused until the detail
+closes, unless the config's groups return to the ones that view shows;
+decision 7 now says when the editor keeps its own write.
+
+## Execution note (2026-12-10): Packet E, the focus a Work read failure's Retry held
+
+The residual the E4 note names ("a Retry that answers removes the region, and focus falls to the page body as on
+the other Work surfaces"). On the Work pages a keyboard or screen-reader user who pressed Retry on a failed read
+lost focus to `<body>` when the read answered and the failure left: the next Tab started at the top of the
+document and nothing said where the reader was.
+
+- Rule: a Retry of a Work read failure that holds focus when its failure leaves the page, whether its own Retry or
+  another read made the read answer, hands focus to the named container of what came back, at the place of the
+  failure. Focus is never moved when the reader had put it anywhere but `<body>` or nothing, and never to an
+  element that is disconnected, hidden (`checkVisibility()`) or inside `[inert]`. Reason: the rule the report,
+  the Delegation settings and `RecoverableRegion` already apply, and ADR 0013's equivalence (a pointer user sees
+  what came back; the keyboard and screen-reader user is put on it). No status line is added: focus on a named
+  container is the one signal, and the failure's alert leaves with the failure.
+- Where it lives: once, in `shell/unavailable-region.svelte` (`recoveredFocus`). The existing path inside `retry`
+  is unchanged in its conditions (it held focus when the Retry started, the Retry did not fail, focus is on
+  nothing); the new background path runs from `onDestroy` when the Retry button held focus at removal, pressed or
+  not, then waits one `tick()` for what replaces the region. Both go through one `handOnFocus`, which focuses at
+  most once. Callers without `recoveredFocus` see no change.
+- Browser event order behind the background path (Chrome, observed with a browser probe on the Delegations
+  section, not assumed): when Svelte removes the focused Retry, the button receives `blur` then `focusout`
+  synchronously, with `relatedTarget` null, `isConnected` still true during dispatch and `document.activeElement`
+  already `<body>`; a microtask queued from those handlers sees the button disconnected; `onDestroy` runs after
+  the removal. So the region keeps whether its Retry holds focus from the button's own `focus`/`blur` events: a
+  `blur` with a `relatedTarget` releases it at once, a `blur` without one releases it only if the button is
+  still connected and no longer the active element a microtask later (the reader moved focus to nothing), never
+  on a removal and never on a window blur (the button stays the document's active element while the window is
+  unfocused, so a background recovery then still hands focus on).
+- `WorkReadFailure` (`work/work-read-failure.svelte`) takes one REQUIRED prop, `recoveredFocus: () => HTMLElement
+  | null`, passed straight to `UnavailableRegion`, as `SettingsReadFailure` does. The E2 note's objection
+  ("extending it would add a second Retry path and optional props to a Work component") is answered: the prop is
+  required, so the type check names any caller left out, and the Retry path is unchanged (still `refetchAll`).
+- Callers and targets:
+  - `/work/sessions`, declared outcomes, first read failed (no ranking yet) and refresh failed (ranking kept
+    below): the ranking root `[data-work-board]` (`attention/work-attention-board.svelte`), now a `section`
+    named "Declared outcomes ranking" with `tabindex="-1"`, exposed by the board as `rankingElement()`. Not
+    "Declared outcomes": while a refresh failure shows, its unavailable region is already a landmark of that name.
+  - Same, refresh failed with the root drawer open (narrow viewport): the drawer's dialog content, named
+    "Selected root", found from the drawer body with `closest('[data-scope="drawer"][data-part="content"]')`. It
+    is focusable as rendered (Zag gives it `tabindex="-1"`) and stays inside the focus trap; no markup change.
+  - `/work`, a task that failed (refresh with the task kept, or "Task unavailable"): `aside[data-work-pane]`
+    ("Task detail") beside the list, `main[data-work-threads]` on the full page. No markup change.
+  - `/work`, task list, Disk checkout list and Timeline: `main[data-work-threads]`. `WorkDiskView` and
+    `WorkTimelineView` own no container, so each takes a required `recoveredFocus` from the threads page. No
+    markup change.
+  - Session intake Delegations: `section[data-work-delegations]` (already labelled by its "Delegations" heading),
+    `tabindex="-1"`.
+  - Routing context: the "Review this work" section of `attention/work-attention-detail.svelte`, `tabindex="-1"`.
+    `WorkRouting` finds it with `closest()` from its own root rather than taking a prop: its only render site is
+    that section, and the detail component was in scope for its `tabindex` only.
+  - Review attempts: `section[data-work-attempts]` (labelled "Review attempts"), `tabindex="-1"`.
+  `tabindex="-1"` gives programmatic focus only, no new Tab stop.
+- Tests (browser seam, `toBeFocused`): `e2e/work-e2e-fixture.spec.ts` (first read and refresh answer on Retry,
+  the refresh answers on its own with Retry focused, the drawer case, focus moved elsewhere during a pending
+  Retry and during a background answer stays there, axe clean after recovery); `e2e/work-threads.spec.ts` (task
+  beside the list, full-page task refresh, task list, focus moved elsewhere stays, axe clean after recovery);
+  `e2e/work-lenses.spec.ts` (Disk, and a first Timeline failure case); `e2e/work.spec.ts` (Delegations: Retry,
+  poll answering with Retry focused, the two converse cases, axe clean); `e2e/work-attempt-production.spec.ts`
+  (routing context and review attempts, production config only, CI's `test:e2e-production`). Each positive case
+  fails on the base with focus on `<body>`.
+- Not covered: the report and Delegation settings callers gain the background path through the shared region but
+  have no browser case of their own for it; `report/core/report-status.svelte` keeps its own copy of the rule
+  (merging it into `UnavailableRegion` is a report refactor, left as a follow-up); focus and status after a review
+  attempt release are another control (159-H residual 5). Focus that the reader left on a control removed with
+  the failure itself (for example the "Close" link of "Task unavailable") also falls to nothing and is not handed
+  on: only the Retry's focus is.
