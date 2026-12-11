@@ -6,7 +6,8 @@ import path from 'node:path';
 import { canonicalInstantFromDate } from '@ai-usage/report-core/canonical-instant';
 import type { CodexWorkObservation } from '@ai-usage/report-core/codex-work-observation';
 import { Effect } from 'effect';
-import { queryCodexWorkObservations, queryLocalMergeBundle, queryUsageStoreGeneration } from './reader';
+import { queryCodexWorkObservations, queryLocalMergeBundle } from './reader';
+import { queryUsageStoreGeneration } from './report-rows';
 import {
   exportLocalMergeBundle,
   importCodexWorkObservations,

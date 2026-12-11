@@ -5,14 +5,10 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Effect } from 'effect';
 import { setUsageStoreConnectionsForTesting } from './connections';
+import { DELEGATION_TALLY_BOUNDS } from './delegation-job-tally';
 import type { NewDelegationJob } from './delegation-store';
 import type { UsageStoreError } from './errors';
-import {
-  DELEGATION_TALLY_BOUNDS,
-  queryDelegationCatalogTally,
-  queryDelegationModelTally,
-  withUsageStoreReadSnapshot,
-} from './reader';
+import { queryDelegationCatalogTally, queryDelegationModelTally, withUsageStoreReadSnapshot } from './reader';
 import { createTrackedSqliteDatabase, type RawSqliteDatabase } from './sqlite-database';
 import { initializeUsageStore, requestDelegationJob } from './writer';
 
