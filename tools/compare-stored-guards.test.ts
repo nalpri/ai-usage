@@ -1813,6 +1813,22 @@ describe('compare-stored-guards: quota, executors and served local context', () 
     });
   });
 
+  test('counts the rows of a failed quota read apart from the rows no read returned', async () => {
+    // Every quota read joins the window table: without it each read fails, and no row is reported as refused.
+    const dbPath = await quotaExecutorStore((db) => {
+      db.run('DROP TABLE provider_quota_windows');
+    });
+    const counts = await countQuotaExecutorsContext(dbPath, { quotaReadMaximum: 3 });
+    expect(counts.quotaHistory).toMatchObject({
+      reads: 4,
+      returned: 0,
+      rows: 7,
+      rowsInFailedReads: 7,
+      rowsNotReturned: 0,
+    });
+    expect(Object.values(counts.quotaHistory.readFailures).reduce((total, count) => total + count, 0)).toBe(4);
+  });
+
   test('counts a quota instant holding more rows than one read returns as a truncated read', async () => {
     const dbPath = await quotaExecutorStore((db) => {
       db.run("UPDATE provider_quota_observations SET first_observed_at = '2026-07-01T10:01:00.000Z'");

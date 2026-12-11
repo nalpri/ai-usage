@@ -534,7 +534,8 @@ const refuseServedReportLocalContext = (value: unknown): never => {
   throw new Error('Served report local context is invalid');
 };
 
-const parseServedReportLocalContext = (value: unknown): ServedReportLocalContext => {
+/** The local context a served revision stores, built from the original values. Exported for its tests. */
+export const parseServedReportLocalContext = (value: unknown): ServedReportLocalContext => {
   if (!isServedReportLocalContext(value)) {
     return refuseServedReportLocalContext(value);
   }
