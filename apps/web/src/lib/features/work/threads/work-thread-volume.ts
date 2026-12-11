@@ -26,21 +26,31 @@ export interface WorkThreadVolumePresentation {
 
 const NOT_MEASURED = 'Usage not measured';
 
+const UNREAD_LABEL = 'Sessions not read';
+
+/** The read did not reach every session of the task: a read bound, or a link without exactly one served row. */
 const unreadFact: ApiValueMarkerFact = {
   description:
-    'Some sessions of this task could not be read, or lie past the bound of sessions read under one linked session: the API value is a lower bound.',
-  label: 'Sessions not read',
+    'Some sessions of this task were not reached by the read (a read bound, or a link that does not resolve to one served row): the API value is a lower bound.',
+  label: UNREAD_LABEL,
+  severity: 'warning',
+};
+
+/** No session of the task was read, so no value is shown: the fact speaks of no lower bound. */
+const noneReadFact: ApiValueMarkerFact = {
+  description: "None of this task's sessions could be read, so its usage is not measured.",
+  label: UNREAD_LABEL,
   severity: 'warning',
 };
 
 const partialRowsFact = (sessions: number): ApiValueMarkerFact => ({
-  description: `${fmtNum(sessions)} ${sessions === 1 ? 'session' : 'sessions'} of this task recorded their token counters only in part: the API value is a lower bound.`,
+  description: `${fmtNum(sessions)} ${sessions === 1 ? 'session' : 'sessions'} of this task recorded ${sessions === 1 ? 'its' : 'their'} token counters only in part: the API value is a lower bound.`,
   label: 'Partial session counters',
   severity: 'warning',
 });
 
 const rootOwnedFact = (sessions: number): ApiValueMarkerFact => ({
-  description: `${fmtNum(sessions)} Codex ${sessions === 1 ? 'fork' : 'forks'} of this task ${sessions === 1 ? 'records its' : 'record their'} usage in their root session, which the API value already counts.`,
+  description: `${fmtNum(sessions)} Codex ${sessions === 1 ? 'fork' : 'forks'} of this task ${sessions === 1 ? 'records its usage in its' : 'record their usage in their'} root session, which the API value already counts.`,
   label: 'Codex forks counted in their root',
   severity: 'info',
 });
@@ -84,7 +94,7 @@ export const workThreadVolumePresentation = (volume: WorkThreadVolume): WorkThre
     if (!volume.incomplete) {
       return null;
     }
-    return { facts: factsOf(volume), label: NOT_MEASURED, mention: null, text: NOT_MEASURED };
+    return { facts: [noneReadFact], label: NOT_MEASURED, mention: null, text: NOT_MEASURED };
   }
   const label = labelOf(volume, sessions);
   return {

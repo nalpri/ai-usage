@@ -1019,7 +1019,7 @@ describe('work task volume SSR presentation', () => {
   const marker = (name: string) => new RegExp(`<button[^>]*aria-label="${name}"`);
 
   test('a task whose only gap is sessions without token counters shows its figure and names them, with no lower bound', () => {
-    // The synthetic payments task: four measured sessions and one whose served row could not be read.
+    // The synthetic payments task: four measured sessions and one without token counters (no readable volume).
     expect(payments.row.volume).toMatchObject({ incomplete: false, partialSessions: 0, unmeasuredSessions: 1 });
     for (const line of lines(served(payments.row, payments.sources, payments.generatedAt))) {
       expect(words(line)).toContain('$1.68 API value · 1 of 5 sessions without token counters');

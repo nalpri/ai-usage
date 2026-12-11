@@ -1849,8 +1849,9 @@ test('a task shows the API value of its sessions, names those without token coun
   page,
 }) => {
   await open(page);
-  // The synthetic payments task: four measured sessions and one whose row could not be read. Its only gap is
-  // that session, so the value is exact and the sentence names it (ADR 0118): no lower bound, no marker.
+  // The synthetic payments task: four measured sessions and one without token counters (no readable volume).
+  // Its only gap is that session, so the value is exact and the sentence names it (ADR 0118): no lower bound, no
+  // marker.
   const paymentsMeta = row(page, ids.payments).locator('.wt-meta');
   await expect(paymentsMeta).toContainText(
     '4 linked sessions · 1 delegated · $1.68 API value · 1 of 5 sessions without token counters',
@@ -1892,7 +1893,7 @@ test('a task shows the API value of its sessions, names those without token coun
   await expect(marker).toBeFocused();
   await page.keyboard.press('Enter');
   const explanation = page.getByRole('dialog', { name: 'Sessions not read', exact: true });
-  await expect(explanation).toContainText('Some sessions of this task could not be read');
+  await expect(explanation).toContainText('Some sessions of this task were not reached by the read');
   await page.keyboard.press('Escape');
   await expect(explanation).toBeHidden();
   await expect(marker).toBeFocused();

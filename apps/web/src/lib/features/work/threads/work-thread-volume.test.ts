@@ -84,7 +84,14 @@ describe('a Work task volume as the task list and the task summary show it', () 
   test('a task none of whose sessions could be read is "Usage not measured", standing alone', () => {
     const presentation = presented(volumeOf({ incomplete: true, measuredSessions: 0 }));
     expect(presentation).toMatchObject({ label: 'Usage not measured', mention: null, text: 'Usage not measured' });
-    expect(presentation.facts.map((fact) => [fact.label, fact.severity])).toEqual([[BOUNDED, 'warning']]);
+    // No value is shown, so its fact does not speak of a lower bound.
+    expect(presentation.facts).toEqual([
+      {
+        description: "None of this task's sessions could be read, so its usage is not measured.",
+        label: BOUNDED,
+        severity: 'warning',
+      },
+    ]);
   });
 
   test('bounded or unread evidence is a lower bound with its own fact, beside the mention', () => {
@@ -95,6 +102,10 @@ describe('a Work task volume as the task list and the task summary show it', () 
       text: '≥ $12.40 API value',
     });
     expect(factLabels(volume)).toEqual([BOUNDED]);
+    // True for every cause of an incomplete read: a bound of the read, or a link without exactly one served row.
+    expect(presented(volume).facts[0]?.description).toBe(
+      'Some sessions of this task were not reached by the read (a read bound, or a link that does not resolve to one served row): the API value is a lower bound.',
+    );
   });
 
   test('a session whose counters are partial is a lower bound that names how many', () => {
@@ -147,5 +158,19 @@ describe('a Work task volume as the task list and the task summary show it', () 
     expect(presented(volumeOf({ measuredSessions: 1, rootOwnedSessions: 2, unmeasuredSessions: 1 })).mention).toBe(
       '1 of 4 sessions without token counters',
     );
+  });
+
+  test('one session or one fork is named in the singular', () => {
+    expect(presented(volumeOf({ partialSessions: 1 })).facts[0]?.description).toBe(
+      '1 session of this task recorded its token counters only in part: the API value is a lower bound.',
+    );
+    expect(presented(volumeOf({ measuredSessions: 1, rootOwnedSessions: 1 })).facts).toEqual([
+      {
+        description:
+          '1 Codex fork of this task records its usage in its root session, which the API value already counts.',
+        label: ROOT_OWNED,
+        severity: 'info',
+      },
+    ]);
   });
 });
