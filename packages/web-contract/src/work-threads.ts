@@ -57,17 +57,27 @@ import {
 
 const WORK_VALUE_REFUSAL = 'Invalid Work thread value.';
 /**
- * A value report-core's schema decides and normalizes as its parser does (a thread, its links and events,
- * a Work fact, an API value). A refusal is one issue at the value's path, whatever field the schema
- * refused: the Work pages read only that the value is invalid, never which of its fields was.
+ * A value report-core's schema decides and normalizes as its parser does (a Work thread, its links and
+ * events, a checkout status, pull request or Jira issue fact, an API value). A refusal is one issue at the
+ * value's path, whatever field the schema refused: the Work pages read only that the value is invalid,
+ * never which of its fields was. A step of the schema that throws is that same refusal, never an error
+ * text (with file paths) in the answer. It decodes with the owned format whatever options the caller
+ * passes, as the hand parsers it replaces took none. Exported for its tests.
  */
-const workValue = <S extends Schema.Top & Schema.ConstraintDecoder<unknown>>(schema: S) => {
+export const workValue = <S extends Schema.Top & Schema.ConstraintDecoder<unknown>>(schema: S) => {
   const decode = decodeOwned(schema);
+  const refusal = () => Exit.fail(new SchemaIssue.InvalidValue({ message: WORK_VALUE_REFUSAL }));
   return Schema.declareConstructor<S['Type'], S['Type']>()([], () => (input: unknown) => {
-    const decoded = decode(input);
-    return Result.isSuccess(decoded)
-      ? Exit.succeed(decoded.success)
-      : Exit.fail(new SchemaIssue.InvalidValue({ message: WORK_VALUE_REFUSAL }));
+    let decoded: ReturnType<typeof decode>;
+    try {
+      decoded = decode(input);
+    } catch {
+      return refusal();
+    }
+    if (Result.isFailure(decoded)) {
+      return refusal();
+    }
+    return Exit.succeed(decoded.success);
   });
 };
 const instant = Schema.declare(isCanonicalInstant, { message: 'Expected a canonical ISO timestamp.' });
