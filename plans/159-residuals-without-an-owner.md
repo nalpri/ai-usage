@@ -2490,8 +2490,8 @@ with design decision 3's expression, widened to the layout the census found: Cod
 `timestamp` and `type` in most rollouts:
 `^\{"timestamp":"[^"]*",(?:"ordinal":[0-9]{1,16},)?"type":"([A-Za-z0-9._-]{1,64})"`. A dropped line counts when that
 type is outside the known set or the prefix does not match (then it has no name). The known set is
-`session_meta`, `turn_context`, `response_item`, `event_msg`, `compacted`, plus the three types the census found on
-today's history: `token_usage_record`, `inter_agent_communication_metadata` and `world_state`, each with a comment
+`session_meta`, `turn_context`, `response_item`, `event_msg`, `compacted`, plus the three types the census found:
+`token_usage_record`, `inter_agent_communication_metadata` and `world_state`, each with a comment
 saying why it is not read. At most eight names are kept per session and per pass. The counts are fields of the
 session, so they ride the Codex session cache (version 30 → 31) and the resident index; `codex.ts` emits
 `unrecognizedHistoryRecordWarning('codex', …)` last.
@@ -2535,8 +2535,8 @@ points 5 and 6 and the Rollback) says so. The OpenCode counts ride that re-read.
 
 - **Step 4 budget, as decided.** The 5 % budget of step 4 is read on a rollout that mixes
   parsed and dropped lines, which is what the step's synthetic holds: there the parser is 2 to 5 % slower than the base (medians 2.8 to 3.6 % over two
-  independent measurements). On a synthetic made only of short dropped lines, a shape no real
-  rollout has, it is 6 to 9 % slower: the whole excess is the classifier, about 24 ns per
+  independent measurements). On a synthetic made only of short dropped lines, the worst case for
+  the classifier, it is 6 to 9 % slower: the whole excess is the classifier, about 24 ns per
   dropped line, the cheapest exact test found (a fixed-offset shortcut measured slower;
   caching the offset would drop the layout check of design decision 3; sampling would make the
   count inexact). The packet is kept: the cost is paid only when a rollout is parsed (a first
