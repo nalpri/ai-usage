@@ -2185,3 +2185,359 @@ other hand-written transaction blocks of the usage store onto the helper. A
 lost row holding a release instant without evidence is not reserving, so a new
 launch inserts beside it and the engine's release never completes its evidence
 (only corrupt or legacy data reaches that state).
+
+### Packet F (2026-12-07)
+
+- OD-2 was answered (B). `local-rows.ts` stood at 996 lines, so a first
+  move-only commit put the supersession block (ADR 0098, 0100) into
+  `row-supersession.ts`; `local-rows.ts` is now well under the 1,000-line cap (821 lines at the squash).
+- The classifier sets `reactivated` on a row it classifies `updated` over a
+  stored `deleted` or `superseded` row; the classification and the rows
+  written are unchanged. Only the peer merge (preview, confirmation, import)
+  returns `MergeImportResult`; local collection keeps `ImportResult`.
+- The control contract requires `reactivated` (at most `updated`, outside the
+  row sum), the engine copies it and traces it as `mergeReactivated`, and the
+  engine control protocol moved from 4 to 5. `/sync` names the rows before
+  the Confirm button when the count is above 0.
+
+### Packet L, step 2 execution note (2026-12-10)
+
+- **What a page counts.** A served list page's `skippedEvents` is
+  `events.skipped + combined.skippedEvents` (`packages/report-data/src/work-thread-read.ts`,
+  `readWorkThreadList`): the history entries of that page's own rows, and of the members combined into
+  them, that no longer decode (`queryWorkThreadEvents` in `packages/usage-store/src/work-thread-reads.ts`
+  reads only the thread ids it is given). It is a per-page count, not a whole-read figure, so the sum over
+  the pages counts each page's unread entries; a task that two pages both return is counted once per
+  page (see Known limit).
+- **Dataset.** `WorkTimelineDataset.skippedEvents` (`timeline/work-timeline-load.ts`): `readWorkTimeline`
+  adds up `data.skippedEvents` of every page it reads, over both tabs. A failed page still fails the
+  whole read.
+- **One sentence.** `apps/web/src/lib/features/work/work-skipped-history.svelte` renders "N history
+  entry could not be read and is not shown." / "N history entries could not be read and are not shown."
+  above zero and nothing at zero. The page renders it for the views other than Timeline (the list's
+  wording unchanged); the timeline view renders it with its own dataset's count, above the board. A new
+  module because a child cannot import a snippet from the page that imports it.
+- **Tests.** `work-timeline-load.test.ts` (two pages counting 2 and 3, and an empty page, add up to 5;
+  a clean read is 0); `work-timeline.ssr.test.ts` renders the timeline view with a seeded Query answer
+  (`timeline/work-timeline-view.fixture.svelte`): singular, plural, nothing at zero, above the status
+  line; `e2e/work-lenses.spec.ts` serves pages that count entries they could not read: the Timeline
+  states the sum of both tabs, the Lanes list its own tab's count, axe clean. A task returned by three pages is kept once and its
+  page counts of 4 add to 12; the browser row returns from Lanes to the Timeline and finds exactly one
+  sentence, the timeline's.
+- **Known limit.** A task returned by two pages (the list moved between two page reads) is kept once,
+  but its page-level count is added once per page that returns it; a page does not say which of its rows its count belongs to.
+  The list's own sum has the same limit. A repeat needs a store write between two page requests of the
+  same read that moves the task backwards or across tabs; the excess is bounded by that task's own
+  unread entries, once per extra page.
+
+### Closing step 2 (2026-12-10): one owner for the sentence, one fixture
+
+- The task detail (`threads/work-thread-detail.svelte`) now renders `WorkSkippedHistory` with
+  `data.skippedEvents` instead of writing the sentence inline. Its markup was already the
+  component's (a bare `<p>`, same words, nothing at zero, same place above the journal), so the
+  detail looks and reads as before; `work-skipped-history.svelte` is the sentence's only owner.
+- Fixture: the timeline SSR row now uses the existing `threads/work-query-client.fixture.svelte`,
+  which takes an optional `seed` (a Query key and answer set on its client before the view renders);
+  `timeline/work-timeline-view.fixture.svelte` is deleted. Its three other users (`work-threads`,
+  `work-thread-pilot`, `work-disk` SSR tests) pass no seed and get the same unseeded client as before.
+
+### Packet L, step 3, later part (2026-12-10)
+
+Item `r9-159-L-units`. Branch `plan-159-l-one-size-notation` (renamed from
+`plan-159-l-one-size-and-age-notation` once the age half stopped), cut from main
+`4a0c60605dec19352758038bb25f9a1097a004ba`.
+
+#### Done
+
+- `fmtBytes` (`apps/web/src/lib/foundation/presentation/format.ts`) prints KB, MB, GB and TB to one decimal
+  and drops a trailing `.0`.
+  - It rounds before it picks the unit, so 1 048 575 B reads `1 MB`, never `1024 KB`.
+  - TB is the largest unit: 1024 TB and above stay in TB (`2560 TB`).
+- `/sync`: the private `formatTransferBytes` and its `BYTES_PER_UNIT` and `SIZE_UNITS` constants are
+  deleted. Upload progress, the merge preview and the export notice now use `fmtBytes`.
+  - Whole sizes lose the `.0`: `3.0 MB` reads `3 MB`.
+  - Main's `formatTransferBytes` picked the unit before rounding. Just under a unit boundary it printed
+    `1024.0 KB`, `1024.0 MB` or `1024.0 GB`. These now read `1 MB`, `1 GB` and
+    `1 TB`.
+  - A render test pins the upload line (`Uploading 1.5 KB / 2 MB`, `peer.json · 2 MB`).
+- Work attempt and delegation lines already printed through `fmtBytes`. None of their test expectations
+  printed a size above 1 MiB, so none moved.
+
+#### Stopped: the Work compact row age (`threadAge` → `fmtAge`)
+
+The assignment's stop condition is met: "fmtAge cannot express a value the compact row needs (for example
+the row needs weeks for width)".
+
+The age track is 40 px wide at 320, 375 and 768 px and beside the side pane at 1680 px. It is 36 px at
+1024 px and 44 px at 1440 px. The text is 11 px (`.wt-row-age { font-size: 11px }` in
+`work-thread-pilot.css`). The widest value of the compact notation is `12 min` (38.3 px).
+
+Widths measured in the synthetic fixture with local Chrome, and how far each value overflows the 40 / 36 /
+44 px track:
+
+| Value | Width | Overflow (40 / 36 / 44 px track) |
+|---|---|---|
+| `5d ago` | 37.9 px | fits the 40 and 44 px tracks; +1.9 on the 36 px track |
+| `43h ago`, `47h ago`, `13d ago`, `99d ago` | 44.9 px | +4.9 / +8.9 / +0.9 |
+| `just now` | 46.3 px | +6.3 / +10.3 / +2.3 |
+| `59m ago` | 48.7 px | +8.7 / +12.7 / +4.7 |
+| `120d ago` and longer | 51.9 px | +11.9 / +15.9 / +7.9 |
+
+- Text that overflows is start-aligned, so the column loses its right alignment. This already shows in
+  the synthetic fixture (`5d ago` above `43h ago`).
+- From `120d ago` on, the text also crosses the row edge by 1.9 px and the `.wt-pilot-board` clip by
+  0.9 px, at every width except 1440 px.
+
+Design decision 11 chose `fmtAge` for the row. The two options are:
+
+- (a) widen the age column so that `fmtAge` fits. This touches `work-thread-pilot.css` and
+  `work-task-pane.css`, which are outside this item's scope.
+- (b) keep the row's short form as a documented exception to decision 11.
+
+Decision needed: the operator chooses (a) widen the Work row's age column so it fits `fmtAge`, or (b) keep
+the row's short age form as a documented exception to design decision 11.
+
+The finished change for (a) is kept on an unpublished side branch. It holds:
+
+- the row on `fmtAge`, with `threadAge` deleted and `elapsedBetween` exported;
+- the screen-reader prefix "PR status changed" for the pull-request source;
+- the SSR and model tests.
+
+It does not widen the column.
+
+The plan's done criterion (`rg "const threadAge|formatTransferBytes|…"`) still matches `const threadAge` on
+the item branch. It passes on the side branch.
+
+### Execution note (2026-12-10, follow-up of the review-attempt-store item: the usage-store transaction helper everywhere)
+
+Every hand-written write transaction of the usage store but the peer merge
+confirmation and the served report publication (which already keep their
+cause) now runs through one helper, `inTransaction` (`packages/usage-store/src/sqlite-database.ts`), and
+its rule is written once there: when a write transaction fails, the error that
+leaves is the failure that ended the work (or the failing `COMMIT`), unchanged
+and with its identity, never an error of the cleanup. A `ROLLBACK` runs only
+while the connection still holds the transaction (SQLite has already rolled
+back by itself after a full disk, an I/O error, out of memory, an interrupt or a
+trigger's `RAISE(ROLLBACK)`), and a `ROLLBACK` that itself fails is dropped: the
+original is rethrown, nothing attached, no wrapping. This is the rule the
+read and preview blocks already wrote as "the ... failure remains
+authoritative". The transaction such a failed `ROLLBACK` leaves open is
+contained at the connection seams: a per-call writer connection closes after
+its write, and a write unit refuses its next write on a connection still inside
+a transaction (`withUsageStoreWriteTarget`). The helper stays `BEGIN IMMEDIATE`:
+a write called inside another transaction fails on its `BEGIN`, before its work
+runs, so no write joins and commits with another.
+
+Moved onto the helper, each with the same statements between the same
+`BEGIN IMMEDIATE` and `COMMIT` as before (statement preparation and input checks
+stay before the call; every outer `Effect.try` `catch` is unchanged), and each
+pinned by a test that fails before the move with "cannot rollback - no
+transaction is active" (a trigger raising `ROLLBACK` inside the write):
+`importClaudeDesktopSessions`, `importCodexWorkObservations`,
+`upsertRtkSavingsContributions`, `importExecutorObservations`,
+`importMergeRows` (behind `importLocalRows`), `updateUsageMachineLabel`,
+`retireLocalRows`, `supersedeReproducedLocalRows`, `importPeerMergeBundle`,
+`migrate` (the writer open fails `migration-failure` naming the cause),
+`importProviderQuotaBatch`, `recordProviderQuotaSourceAttempt`,
+`markReviewAttemptsLost`, `retainServedReportRevisions`,
+`importSessionLaunchEvidence`, `importSkillObservations`, the source-turn pass
+(`inImmediateTransaction`, behind `supersedeHeldSourceTurnRows`),
+`importPullRequestObservations`, `importCheckoutStatusObservations`,
+`importJiraIssueObservations`, and the Work thread `write` (its private
+`immediate` is deleted). The two writes that run in a write unit
+(`importPullRequestObservations`, Work thread `write`) also show the unit's next
+write still runs after the failure. In every write case but one the trigger
+fires after an earlier write of the same transaction (a second input, or the
+step that follows the rows), and the case shows that earlier write is gone:
+each such case fails when the helper runs the work without a transaction, and
+eight sites were also taken off the helper one at a time (retiring and
+superseding rows, the pull request, checkout and Jira imports, the Claude
+Desktop sessions import, lost review attempts and the store upgrade), each
+failing its own case. The
+exception is `recordProviderQuotaSourceAttempt`, a single statement: there is
+no earlier write to undo, so only its cause is pinned.
+
+Three read sites that opened a raw `BEGIN` now use `withinReadTransaction`
+(standalone a savepoint opens and ends a deferred transaction like
+`BEGIN`/`COMMIT`; inside a read snapshot it nests instead of failing with
+"cannot start a transaction within a transaction"):
+`queryDelegationModelTally` and `queryDelegationCatalogTally` (the private
+`inOneSnapshot` is deleted), `queryLatestLocalProviderQuotaObservations`,
+`querySessionLaunchEdges`. Each is pinned by a case that reads inside a
+`withUsageStoreReadSnapshot` of the same store and answers what it answers
+alone; no caller composes them into a snapshot today. Their "one snapshot"
+property is pinned as well: the delegation tally already had a case with a
+write landing between its two statements; the local quota heads (the local
+machine, then its heads) and the launch edges (the coverage, then the edges)
+now have the same kind of case, and each of these two fails when the read runs
+its statements without a transaction.
+
+Left as they are; in each the original failure already wins (each swallows a
+failing `ROLLBACK`), and each has its own reason the helper does not fit:
+- the merge preview (`readStorePreview`, `peer-merge.ts`) always rolls back on
+  a preview connection: it never commits;
+- `confirmPeerMergeBundle` (`peer-merge.ts`) keeps its own handling of a stale
+  preview, its `BEGIN IMMEDIATE` inside the guarded block;
+- `readServedReportRevision` (`served-report-store.ts`),
+  `withUsageStoreReadSnapshot` and `withinReadTransaction` (`connections.ts`)
+  are reads: a `query_only` reader cannot take `BEGIN IMMEDIATE`;
+- `publishServedReportRevision` (`served-report-store.ts`: an awaited assembly
+  inside the transaction, three commit points and a post-failure
+  reconciliation) and the Effect-shaped reads `queryLocalMergeBundle`,
+  `queryStoredReportCapture` (`report-rows.ts`) and `queryUsageSyncFleet`
+  (`machine-fleet.ts`, an awaited fault injector inside the transaction): the
+  synchronous helper cannot hold them.
+
+What a person sees: the Sources page shows the pull request source's warning
+"Branch reconciliation failed: <cause>"
+(`packages/usage-engine-runtime/src/pull-request-source.ts`, from
+`reconcileWorkBranches`, which writes through the Work thread `write`). After
+such a failure that warning now ends with the real cause instead of "cannot
+rollback - no transaction is active". No engine stderr line and no wide event
+prints a store error message (the start-up line uses a closed vocabulary); the
+real cause reaches the store error.
+
+Failure kinds: every write keeps the reason its outer `catch` gave, with one
+place where the kind is not the same as before. `migrationFailureReason`
+(`connections.ts`) types a busy cause as `storage-failure` and anything else as
+`migration-failure`: a store upgrade that SQLite rolled back on `SQLITE_BUSY`
+surfaced as "cannot rollback ..." before, hence `migration-failure`, and now
+surfaces as its real cause, hence `storage-failure`. Likewise any of the three
+reads, rolled back by SQLite itself, now gets the reason of its real cause
+through `usageStoreReadError` instead of `storage-failure`. Intended; neither
+was produced in a test.
+
+Where the cases live, against the assignment: the retention case is in
+`served-revision.test.ts` (the assignment named `served-report-store.test.ts`,
+which tests fingerprints only and has no store or publication fixture), and the
+local quota read cases are in `quota-reader.test.ts`, where that read was
+already tested.
+
+Mutants of the helper, run on a scratch copy of the final head against 28
+cases: the 23 new write cases, the new helper case, and four cases that existed
+before this item (the review launch case of the previous item, and the
+helper's earlier commit, failure-in-the-work and `RAISE(ROLLBACK)` cases):
+- an unconditional `ROLLBACK` that is not swallowed (the old blocks) fails 26:
+  the 23 write cases, the new helper case, the helper's earlier
+  `RAISE(ROLLBACK)` case and the earlier review launch case;
+- a failing `ROLLBACK` that replaces the original (the previous helper) fails
+  1: the new helper case "a ROLLBACK that fails while the transaction is still
+  open leaves with the original error";
+- a helper without its transaction fails 25: three helper cases (the new one,
+  the earlier failure-in-the-work and `RAISE(ROLLBACK)` cases) and 22 of the 23
+  write cases (all but the single-statement source attempt);
+- "always `ROLLBACK` and swallow its error" (no guard) fails none and needs no
+  test: under this rule it answers the same error, leaves the same rows and the
+  same connection state as the helper.
+
+Not covered: no run on a real store (fixtures and temporary stores only); a
+read cannot be made to roll back by itself in a test, so the reads' cause on
+such a failure is not pinned, only their nesting in a read snapshot and their
+one snapshot.
+
+### 2026-12-09 — Packet D: Codex order done; both drift counters stopped at their census
+
+Executed on branch `plan-159-d-format-drift-counters`, cut from the plan 146 data branch at `c2d6fafa` (packets A,
+B, C1, C2, Fa and Fb). Packet status: D PARTIAL (step 1 done; steps 3, 4 and 6 stopped by the STOP conditions of
+steps 2 and 5).
+
+**Drift.** The Codex parser kept its names after plan 146 C1 and C2 (`codexLinePrefix`, `shouldParseCodexPrefix`,
+`visit`, `visitEvent`, `visitDatedEvent` in `packages/local-machine/src/internal/codex-history.ts`); the warnings of
+`collectCodexResultWith` sat in the order the plan describes. The Codex cache stays at 30 and the OpenCode cache at
+Fa's 19: no entry changed.
+
+**Step 1 (done).** The Codex collector orders its warnings by design decision 2 (loss first, then dropped lines,
+then validation, then skill evidence): unreadable files, file budget, unlisted archive directory, deferred
+ownership, thread metadata, malformed lines, oversized lines, metric validation, skill validation, skill truncation. `packages/local-collectors/src/codex-collector-warnings.test.ts` drives
+`collectCodexResultWith` with a read that raises all ten warnings, and with a subset; both failed on the base and
+pass. No row, cache entry or cache version changes.
+
+**Step 2 (stopped).** The census found a Codex rollout layout that puts an `ordinal` key between `timestamp` and
+`type`, so the plan's anchored expression misses that layout (the step's STOP):
+design decision 3's "the record type is the second key of every line" no longer holds. With an optional `ordinal`
+key allowed, the census found three record types outside the known set: `world_state`,
+`inter_agent_communication_metadata` and `token_usage_record`. The last carries usage fields (`usage`,
+`turn_token_usage`, `thread_token_usage`), and the prefix gate never admits it. Whether it carries usage the
+`token_count` events miss is the operator's question the step asks; steps 3 and 4 wait for that answer and for a
+decision on the expression (allow the `ordinal` key, or read the type another way).
+
+**Step 5 (stopped).** The legacy `message` roles are `assistant`
+(read, `OPENCODE_LEGACY_MESSAGE_SQL`) and `user` (read for turns, `OPENCODE_LEGACY_TURN_SQL`). The `session_message`
+types are `assistant` (read, `OPENCODE_V2_MESSAGE_SQL`), `user` (read for turns, `OPENCODE_V2_TURN_SQL`), and
+`synthetic`, `system`, `idle`, `compaction`, `agent-switched`, `model-switched`, ignored by those two `type =`
+filters. The census found that the `compaction` type can carry a `tokens` object (input, output, reasoning,
+cache) and a model, so a type the collector ignores carries token columns: the step's STOP. Whether those tokens are usage the assistant
+messages do not already hold is a data finding for the operator; step 6 waits for it.
+
+**Not done for that reason.** No drift counter, no change to `unrecognizedHistoryRecordWarning`'s message, no cache
+version raise, no `docs/local-store-upgrade.md` change. The done criterion `rg -n
+"unrecognizedHistoryRecordWarning\('(codex|opencode)'"` gives no match.
+
+### Packet D, the drift counters (2026-12-10)
+
+Executed on branch `plan-159-d-history-drift-counters`, cut from the plan 146 data branch at `5e602ab9` (with packet
+D step 1, the Codex warning order, already in it from the first run `r9-159-D`). Steps 3, 4 and 6 are done here, with
+the answers to the step 2 and step 5 censuses as input. Packet status: D DONE (this note stands in for the status
+table, which stays as planned).
+
+**Rule.** A record the reader cannot place is counted and named in one warning, emitted last, and never changes a
+collected row; warnings that report lost usage come first. Reason: design decisions 2 and 3, the operator sees format
+drift before it becomes missed usage, and a counter must not change what is collected.
+
+**Codex (step 3).** `visit` counts a line only when the prefix gate drops it (so a line the gate admits, whatever its
+key order, is parsed and collected as before and is never counted). The type is read from the 300-character prefix
+with design decision 3's expression, widened to the layout the census found: Codex writes an `ordinal` key between
+`timestamp` and `type` in most rollouts:
+`^\{"timestamp":"[^"]*",(?:"ordinal":[0-9]{1,16},)?"type":"([A-Za-z0-9._-]{1,64})"`. A dropped line counts when that
+type is outside the known set or the prefix does not match (then it has no name). The known set is
+`session_meta`, `turn_context`, `response_item`, `event_msg`, `compacted`, plus the three types the census found:
+`token_usage_record`, `inter_agent_communication_metadata` and `world_state`, each with a comment
+saying why it is not read. At most eight names are kept per session and per pass. The counts are fields of the
+session, so they ride the Codex session cache (version 30 → 31) and the resident index; `codex.ts` emits
+`unrecognizedHistoryRecordWarning('codex', …)` last.
+
+**OpenCode (step 6).** One grouped count per schema kind, held in `OpenCodeTableSet` beside `malformedMessageSql`, so
+it runs only for the kinds `openCodeSchemaKinds` detected: `session_message` types outside `assistant`, `user`,
+`idle`, `synthetic`, `system`, `model-switched`, `agent-switched` and `compaction`; legacy `message` roles outside
+`assistant` and `user` (rows whose payload is not valid JSON stay counted as lost records, not here). Names are reduced
+to `[a-zA-Z0-9._-]` and 64 characters, at most eight. The counts join the database reading
+(`CountedDatabaseReading` in `collector-cache.ts`, which Cursor does not use: it has no counter, design decision 4),
+persisted and read back under OpenCode cache version 20, the raise the data branch (merged as #222) already holds over main.
+
+**Warning text (design decision 3).** "Ignored N <harness> history record(s) of a type or layout this reader does not
+recognize (types: a, b); nothing collected depends on them.", without the parenthesis when no name was kept. Claude's
+warning takes the same wording.
+
+**Known, not read.** Two known types hold usage the collectors do not read; reading it changes rows and is a separate
+item with its own decision and data pull request:
+- Codex `token_usage_record`: it repeats per response the usage `token_count` gives, except the context-compaction
+  response, which no `token_count` reports. The unread usage is the `token_usage_record` whose `response_id` equals a
+  later `compacted` record's `compaction_response_id`.
+- OpenCode `compaction`: a `compaction` row with a `tokens` object is a summarisation call whose usage is not read.
+
+**Censuses.** Step 2 (Codex): the `ordinal` key is allowed;
+three types outside the plan's list, all now known (above). Step 5 (OpenCode): the types above; `compaction` can carry
+a `tokens` object (the "known, not read" case).
+
+**Step 4 timing.** A synthetic 50,000-line rollout, the parser of the base (with C2's reading) and of this change
+alternated in one process, five runs each per round: the median change stayed under the 5 % line. A first version
+that read the type with the capturing expression on every dropped line cost about 10 %; the known types are now tested
+first with one anchored expression without a capture, and only a line it rejects pays for reading the name.
+
+**Rows.** No stored row changes: the step 3 and step 6 tests compare whole rows with the same history without the
+unknown records (Codex cold, warm and an incremental collector after a restart; OpenCode cold and warm, for a database
+with both schemas, legacy only and `session_v2` only), and the C2 snapshot of row digests is unchanged. Only the cache
+entry digests of that snapshot changed, by the two new fields alone.
+
+**Operator.** The first start on the data branch (merged as #222) reads every Codex rollout once (version 31), in addition to the
+OpenCode and Cursor re-read the branch already causes; `docs/local-store-upgrade.md` ("Claude sub-agent sidecars",
+points 5 and 6 and the Rollback) says so. The OpenCode counts ride that re-read.
+
+- **Step 4 budget, as decided.** The 5 % budget of step 4 is read on a rollout that mixes
+  parsed and dropped lines, which is what the step's synthetic holds: there the parser is 2 to 5 % slower than the base (medians 2.8 to 3.6 % over two
+  independent measurements). On a synthetic made only of short dropped lines, the worst case for
+  the classifier, it is 6 to 9 % slower: the whole excess is the classifier, about 24 ns per
+  dropped line, the cheapest exact test found (a fixed-offset shortcut measured slower;
+  caching the offset would drop the layout check of design decision 3; sampling would make the
+  count inexact). The packet is kept: the cost is paid only when a rollout is parsed (a first
+  read or a changed file), never on a pass served from the cache.

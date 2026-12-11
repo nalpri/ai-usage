@@ -2230,3 +2230,169 @@ campaign.
   advanced Overview answers are byte-identical on main and on this branch (all dates and 30 days,
   every timeline dimension, day, week and month, no filter), the full decode refuses no stored row,
   and the fast path refuses no stored row, so none pays the fallback.
+
+## Execution note (2026-12-10): the remaining contract bridges and the Work attention browser rules
+
+Executed on `plan-148-remaining-contract-bridges`, on top of `4a0c6060` (main after #176), as item
+`r9-148-contract-bridges` of the 2026-12-06 campaign.
+
+- **Bridges on the base** (`git grep -n -E "parsedSchema|handParserContract|handParser\(" -- packages apps ':!*.test.ts'`):
+  - replaced here: the three focused report outputs, the project group command, the revision
+    manifest and bootstrap results (all `web-contract/src/report.ts`), the Skills config
+    (`web-contract/src/skills.ts`), and the activity range result (`report.ts`, added by #193 after
+    the assignment was written; same family as the manifest, so taken here);
+  - left, owned elsewhere: the provider quota request and result (`report.ts`, item
+    `r9-148-E2-quota-executors-context`), so the local `parsedSchema` helper stays for them;
+  - left, no owner: the seven `frozenSchema` bridges of `web-contract/src/work-threads.ts`: six over
+    `parseWorkThread`, `parseWorkThreadLink`, `parseWorkThreadEvent`, `parseCheckoutStatusObservation`,
+    `parsePullRequestObservation` and `parseJiraIssueObservation` (lines 76-87), and a seventh at line
+    227 (`volume.apiValue`, over `parseApiPriceMeasurement`). E2 (#219, #197) converted the first six
+    parsers but kept the contract bridges; each parser normalizes its output, so replacing the bridge
+    needs report-core to export the schemas and their normalization (outside this item's scope). The
+    closing step cannot delete `handParser` until they go.
+- **Oracle first** (`cb36005b`): `web-contract/src/contract-bridges.characterization.test.ts`, 346 cases
+  through the Standard Schema seam, recorded on the bridges: every accepted value whole, every refusal
+  as its whole issue list (path and message). It passes unchanged after each conversion.
+- **Conversion** (one commit per family: `209dce90` focused outputs, `05904714` project groups,
+  `9236bc39` manifest, bootstrap and activity range, `93f83296` Skills config). The report schemas are
+  built from the existing pieces (`jsonWire`, `jsonWithinBytes`, `boundedText`,
+  `NonNegativeSafeInteger`) and wrapped by a local `refusedAsOneIssue`, so a refusal is still one issue
+  at the root reading `Invalid <label>.` (the issue list oRPC answers a refused project group command
+  with). Report-core rules not converted yet stay the check, embedded once: the activity range window
+  (`parseReportActivityRange`, a declared guard) and the bootstrap's support answer for the manifest's
+  revision (`parseFocusedReportQueryResult`, a filter across the two fields). The browser's
+  `parseFocused*ServerResult` keep their own envelope parser and messages. Hand parsers deleted:
+  `parseSaveProjectGroupsInput`, `parseManifest`, `parseRevisionUnavailable`,
+  `parseReportRevisionManifestResult`, `parseReportRevisionBootstrapResult`,
+  `parseReportActivityRangeResult`, `parseBoundedSkillConfig`, and their helpers.
+- **Skills config.** `@ai-usage/skills` exports no schema for `parseSkillConfigInput` (it also reads the
+  persisted config, C6). The contract declares its decision with `Schema.declare`, decodes to what it
+  returns through a transformation, and holds the bounds with one filter. The reader therefore runs
+  twice per decode. Measured by the closing review (median of 5, on a machine also running other work):
+  a 586 KB config, refused for its size, is checked in 7 ms against 4 ms on main; 8.9 MB of targets, refused for their number, in 95 ms against 60 ms.
+- **Work attention browser rules** (`a606e74d`, a later addition to the item). Each rule of `keepsBrowserRules`
+  was traced to the server's read path. Moved into `workAttentionDatasetSchema` (never broken by the
+  read path; "blank" means whitespace-only, "empty" means `""`): non-blank root keys, fact ids, provenance machines, desktop and Codex session ids, pull
+  request hosts, repositories and states, checkout paths, written branches, side-note sessions, Codex
+  call ids and question texts, evidence entries; the Codex request order; `totalRoots` at least the
+  served roots; a non-empty proposal title (at head an empty title is still refused and a whitespace-only
+  one is accepted). Dropped from the browser (the read path can produce them): a whitespace-only served
+  row id, project and served labels over 256 characters, interpretation texts over 512 characters, a
+  whitespace-only resolved proposal id or title. Empty ids and titles stay refused by the contract. `keepsBrowserRules` is deleted. The attention
+  client's outcome table changes on those five rows only (now shown instead of `MalformedResponse`).
+- **Found, not changed** (each already on main; each makes the server refuse its own answer, so the
+  Work attention page shows Unavailable, before and after this change):
+  - confirmed by reading the lines: a resolved proposal id of 257 to 512 characters becomes a title
+    capped at 256 (`report-data/src/work-attention-read.ts:760` with
+    `report-core/src/work-attention.ts:292-297`); a Desktop session row id that is empty or longer than
+    512 characters (`usage-store/src/work-session-join.ts:391-396` checks only that it is a string);
+  - read once in a trace, not checked line by line: a served label past 4,096 characters,
+    interpretation texts past 1,024, concatenated fact ids past 512;
+  - the JSON wire check costs memory in the square of the depth: each level copies the ancestor set
+    (`web-contract/src/schema-conventions.ts:43`, `new Set(ancestors).add(value)`). The closing review
+    measured about 1 GB at depth 5,000 and about 3.6 GB at depth 10,000, the same on main and head. A
+    separate item;
+  - facts are keyed by `fact.id` in `apps/web/src/lib/features/work/attention/work-attention-detail.svelte:344`,
+    so two facts with one id would make Svelte throw.
+- **Behaviour the characterization cannot see** (it compares plain inputs with `toStrictEqual`): the
+  bootstrap answer now carries the server's `bootstrap` object itself where main returned a shallow
+  copy; the activity range answer is returned as given, in its own key order, where main rebuilt it in
+  canonical order. Nothing changes on the wire, since the producer already writes canonical order.
+- **Mutants**: each replaced schema, plus the Work dataset schema (extended, not converted), loosened
+  and tightened once (14 mutants); a test failed for each.
+- **Focused envelope defined twice** (`c4af85c3`): the browser's `parseFocusedEnvelopeShape` and the
+  contract's focused output schema are now held to the same accept-or-refuse decision by a table of
+  46 cases in `contract-bridges.characterization.test.ts` ("focused envelope: the contract and the
+  browser decide the same"); five one-sided edits each turn it red.
+- **First load** (`bun bundle/closure-delta.ts` against a build of `4a0c6060`): gzip 364,192 B to 363,983 B (-209 B), brotli -290 B, raw -1,929 B, almost all in the `report-client` chunk (-201 B): the browser does import `report.ts` (through `parseFocused*ServerResult`), so the change is not 0 B, but smaller. No `Bundle-Growth:` line needed.
+- **Published types** (`1f16d3c7`): each converted procedure publishes the type its bridge published; the schema type must fit it.
+- **Base**: every gate ran on the branch as cut from `4a0c6060`; main moved to `710efe47` meanwhile (one pull request, no file in common) and is not merged here.
+- **Closing gate** on `c4af85c3`, each run under a memory cap (6G for packages, 16G for the full gate): web-contract 777 pass; `apps/web` `src/lib/rpc` + `src/lib/server/rpc` 320 pass; `bun run check` exit 0; `bun run verify` exit 0 (web 3,424 tests).
+
+## Execution note (2026-12-11): the JSON wire check keeps one ancestor set
+
+Item: the JSON wire check (`isJsonWireValueInternal`, `packages/web-contract/src/schema-conventions.ts`)
+copied its ancestor set at every level, so memory held during one check grew with the square of the
+nesting depth. Base `825dad77d2dea00e519e27a93ecbdb7ad18e6c85`, branch
+`web-contract-json-wire-check-linear-memory`. Commits:
+`3d1a7288b53a148282b216b38445559dc8dc841e` (fix) and `c5ceae79644126e9707c1c05078955e1db5a1a28` (tests only,
+closing round).
+
+### Change
+
+One ancestor set for the whole walk: `ancestors.add(value)` on the way in, `ancestors.delete(value)` in a
+`finally`, so every return path (and a throw) removes it. The function body is otherwise the base body,
+unchanged in order of operations (same property reads, same short-circuits, same Proxy trap order). The
+set at any child call holds exactly the root-to-current path, which is what the base's per-level copy held,
+so every value is accepted or refused as before. No limit added, no message changed, no caller touched.
+
+The `legacy, plan 127` complexity suppression stays: with it removed in a scratch copy, Biome reports
+"Excessive complexity of 28 detected (max: 20)". A split into three helpers
+(record / array / property) brought it under 20 but puts three frames per nesting level instead of one; at
+a 1 MB stack, cold, that split accepts 2,800 and throws at 3,000, against the committed shape's 4,600
+accepted / 4,800 thrown; at the default 8 MB stack, cold, the split accepts 13,000 and throws at 20,000. Rejected, so the walk keeps one frame per level.
+
+### Measures (each run under `systemd-run -p MemoryMax=6G -p MemorySwapMax=0`, one process per row)
+
+`{ child: … }` nested `depth` deep; "Skills" = `skillManagementConfigSchema` (the Skills `saveConfig` input)
+validated through Standard Schema with `{ extra: deep }`. Peak RSS = `process.resourceUsage().maxRSS`
+(process baseline about 58–60 MB).
+
+| Check | Depth | Base time | Base peak RSS | Head time | Head peak RSS |
+|---|---:|---:|---:|---:|---:|
+| `isJsonWireValue` alone | 1,000 | 12 ms | 88 MB | 0 ms | 60 MB |
+| `isJsonWireValue` alone | 5,000 | 278 ms | 940 MB | 1 ms | 61 MB |
+| `isJsonWireValue` alone | 10,000 | 1,012 ms | 3,471 MB | 2 ms | 65 MB |
+| Skills config save input | 1,000 | 14 ms | 87 MB | 2 ms | 60 MB |
+| Skills config save input | 5,000 | 282 ms | 941 MB | 4 ms | 63 MB |
+| Skills config save input | 10,000 | 1,007 ms | 3,472 MB | 4 ms | 65 MB |
+
+All twelve runs accepted the value. Depth 20,000 was not run on the base.
+
+Heap retained at the deepest level of a check 4,000 deep (the test's measure, five runs each): base 398.45 / 398.45 / 398.45 / 398.46 / 398.46 MB; head 0.47 MB × 5.
+
+### Tests and mutants
+
+- First commit: decision table, refused-child siblings, 2,000-deep value, memory case (bound 16 MB).
+  Mutants killed: (a) no removal on the way out, (b) removal before recursing (ends by `RangeError` on
+  the self-cycle), (c) per-level copy back.
+- Closing round (`c5ceae79`): memory bound lowered to 4 MB; new row "a check started while another is
+  walking sees only its own ancestors" (a Proxy trap re-checks an ancestor during the outer walk; inner
+  answer `true`, outer `true`). Base source: that row green, only the memory case red at 398.43 MB. Mutant "copy the set every 100th level" killed: memory case received 4.47 MB. Mutant "set hoisted to module level" killed: the new row received `false`. Head: 10 runs of the test file, 10/10 pass, 19 tests each. The every-100th-level margin is thin (4.47 vs 4 MB); a sparser copy would
+  pass.
+
+### Stack overflow depth (left as is)
+
+A value nested deeper than the call stack allows makes the check throw `RangeError: Maximum call stack
+size exceeded` on both base and head (the walk stays recursive, one frame per level).
+
+- Head at the default 8 MB stack: accepts 24,000 cold and hot; at
+  26,000 accepts cold and throws hot; throws at 30,000 cold and hot. The base was not run at these depths;
+  its memory grows with the square of the depth.
+- 1 MB stack, one fresh process per depth:
+  - Cold: the boundary varies between runs within 4,600–4,800 for both base and head (the implementer's grid: both
+    accept 4,600 and throw at 4,800, 4,700 varies; a reviewer measured base 4,700 accepted / 4,800 thrown
+    and head 4,600 accepted / 4,700 thrown).
+  - After JIT warm-up (200 checks 500 deep, or 20,000 checks 100 deep), one run per depth: base accepts
+    4,600 and throws at 4,700; the committed try/finally shape accepts 4,300 and throws at 4,400. The
+    four repeats at 4,350 and 4,500: base accepted each time; the single-exit variant, not the committed
+    shape, threw `RangeError` each time. Every shared-set shape tried (try/finally, explicit
+    delete before each return, single exit) gave the same warm boundary in these grids.
+- One process bisecting: at 1 MB, base last accepted 3,762, head 4,687; at
+  512 KB, 1,875 for both. The boundary depends on warm-up and on the process, in both directions.
+
+### Twins
+
+- `packages/report-data/src/work-thread-assembly.ts:211` — `const path = new Set([...ancestors, episode.linkKey])`
+  in the recursive `nest` of the Work thread episode tree: a per-level copy of the ancestor keys
+  (strings). Outside `packages/web-contract`: listed, not edited.
+- No other per-level copy of an ancestor set or list in a recursive value walk was found
+  (`packages/effect-runtime/src/sanitize.ts` and the log-refusal test helpers share one `seen` set; the
+  other cycle walks in the workspace are iterative parent-chain walks).
+
+### Follow-ups
+
+- A throw from the check (a `RangeError` on a too-deep value, a `TypeError` on a revoked Proxy) is not a
+  typed refusal: `Schema.declare` calls the predicate bare and oRPC turns a thrown error into a logged
+  500, on base and head alike.
+- The twin in `packages/report-data/src/work-thread-assembly.ts:211` (above).

@@ -1,7 +1,9 @@
+import * as Schema from 'effect/Schema';
 import { isRecord } from './datasets';
 import type { DelegationProvider } from './delegation-vocabulary';
 import { HARNESS_METADATA } from './harness-metadata';
 import { normalizeIsoTimestamp } from './provider-status';
+import { storedGuard } from './schema-boundary';
 import { isPrintableSkillObservationText } from './skill-observation';
 import { ACCOUNT_FINGERPRINT_LENGTH, isExecutorAccountFingerprint } from './work-routing-vocabulary';
 
@@ -184,19 +186,6 @@ const DECLARATION_KEYS: ReadonlySet<string> = new Set([
   'subscription',
   'targets',
 ]);
-const OBSERVATION_KEYS: ReadonlySet<string> = new Set([
-  'accountFingerprint',
-  'authEvidence',
-  'authMethod',
-  'authState',
-  'binaryPath',
-  'harness',
-  'machineId',
-  'observedAt',
-  'outcome',
-  'version',
-]);
-
 const isOneOf = <const Values extends readonly string[]>(values: Values, value: unknown): value is Values[number] =>
   typeof value === 'string' && (values as readonly string[]).includes(value);
 
@@ -572,30 +561,56 @@ export const executorAuthMethodIndicatesApiKey = (authMethod: string | null): bo
   return API_KEY_AUTH_METHODS.has(method) || method.includes('api');
 };
 
+// The stored-fact schema of an executor observation (plan 148 packet E2, decision 6): a yes/no guard
+// (`storedGuard`: unknown keys refused) that accepts exactly what the hand guard it replaced accepted, pinned by
+// `quota-executor-context-characterization.test.ts`; the parser then builds its result from the original values,
+// with the instant normalization it always applied. The guard read its object with `Object.keys`, so a symbol
+// key is let through by a symbol rest record.
+
+const ExecutorText = (maximum: number) =>
+  Schema.String.check(
+    Schema.makeFilter((value: string) => isBoundedText(value, maximum), {
+      expected: `a non-blank printable string of at most ${maximum} characters`,
+    }),
+  );
+
+const ExecutorObservationSchema = Schema.StructWithRest(
+  Schema.Struct({
+    // Rows and collectors from before ADR 0057 carry no fingerprint; absent and null both mean none.
+    accountFingerprint: Schema.optional(
+      Schema.NullOr(
+        Schema.String.check(Schema.makeFilter(isExecutorAccountFingerprint, { expected: 'an account fingerprint' })),
+      ),
+    ),
+    authEvidence: ExecutorText(EXECUTOR_BOUNDS.maxText),
+    // Rows and collectors from before the field carry no `authMethod`; absent reads as null.
+    authMethod: Schema.optional(Schema.NullOr(ExecutorText(EXECUTOR_BOUNDS.maxAuthMethod))),
+    authState: Schema.Literals(EXECUTOR_AUTH_STATES),
+    binaryPath: Schema.NullOr(ExecutorText(EXECUTOR_BOUNDS.maxPath)),
+    harness: Schema.Literals(EXECUTOR_HARNESSES),
+    machineId: ExecutorText(EXECUTOR_BOUNDS.maxScope),
+    observedAt: Schema.String.check(
+      Schema.makeFilter((value: string) => normalizeIsoTimestamp(value) !== null, { expected: 'a readable instant' }),
+    ),
+    outcome: Schema.Literals(EXECUTOR_OBSERVATION_OUTCOMES),
+    version: Schema.NullOr(ExecutorText(EXECUTOR_BOUNDS.maxText)),
+  }),
+  [Schema.Record(Schema.Symbol, Schema.Unknown)],
+);
+
+const isStoredExecutorObservation = storedGuard(ExecutorObservationSchema);
+
 /** Strict re-validation of one stored or collected executor observation. */
 export const parseExecutorObservation = (value: unknown): ExecutorObservation | null => {
-  if (!isRecord(value) || hasOnlyKeys(value, OBSERVATION_KEYS).length > 0) {
+  if (!isStoredExecutorObservation(value)) {
     return null;
   }
   const observedAt = normalizeIsoTimestamp(value.observedAt);
-  // Rows and collectors from before the field carry no `authMethod`; absent reads as null.
-  const authMethod = value.authMethod === undefined ? null : value.authMethod;
-  // Rows and collectors from before ADR 0057 carry no fingerprint; absent and null both mean none.
-  const accountFingerprint = value.accountFingerprint ?? null;
-  if (
-    !(isExecutorHarness(value.harness) && isBoundedText(value.machineId, EXECUTOR_BOUNDS.maxScope)) ||
-    typeof value.observedAt !== 'string' ||
-    observedAt === null ||
-    !isOneOf(EXECUTOR_AUTH_STATES, value.authState) ||
-    !isOneOf(EXECUTOR_OBSERVATION_OUTCOMES, value.outcome) ||
-    !isBoundedText(value.authEvidence, EXECUTOR_BOUNDS.maxText) ||
-    !(authMethod === null || isBoundedText(authMethod, EXECUTOR_BOUNDS.maxAuthMethod)) ||
-    !(accountFingerprint === null || isExecutorAccountFingerprint(accountFingerprint)) ||
-    !(value.binaryPath === null || isBoundedText(value.binaryPath, EXECUTOR_BOUNDS.maxPath)) ||
-    !(value.version === null || isBoundedText(value.version, EXECUTOR_BOUNDS.maxText))
-  ) {
-    return null;
+  if (observedAt === null) {
+    throw new TypeError('An executor observation instant the schema accepted does not read');
   }
+  const authMethod = value.authMethod ?? null;
+  const accountFingerprint = value.accountFingerprint ?? null;
   return {
     ...(accountFingerprint === null ? {} : { accountFingerprint }),
     authEvidence: value.authEvidence,
