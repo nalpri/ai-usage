@@ -121,8 +121,6 @@ export const createSyncRpcRouter = (dependencies: SyncRpcDependencies) => {
   };
 };
 
-export type SyncRpcRouter = ReturnType<typeof createSyncRpcRouter>;
-
 interface ManualMergeExportData {
   readonly bytes: number;
   readonly filename: string;
@@ -274,8 +272,3 @@ export const createManualMergeUploadHandler =
     }
     return await handleUpload(request);
   };
-
-export const createManualMergeExplicitHandlers = (dependencies: ManualMergeExplicitDependencies) => ({
-  download: createManualMergeDownloadHandler(dependencies),
-  upload: createManualMergeUploadHandler(dependencies.handleUpload),
-});

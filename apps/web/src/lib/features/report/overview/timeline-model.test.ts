@@ -11,7 +11,6 @@ import {
   timelineOtherDisclosure,
   timelineReadoutFor,
   timelineSeriesIsFilterable,
-  timelineSeriesValue,
   timelineSharePercent,
   timelineTrendIsVisible,
 } from './timeline-model';
@@ -89,7 +88,6 @@ describe('P2 timeline presentation model', () => {
       ['alpha', 900],
       ['beta', 100],
     ]);
-    expect(timelineSeriesValue(firstSeries, 'tokens')).toBe(900);
     expect(timelineGapValue({ sessions: 2, tokens: 75, total: 0 }, 'tokens')).toBe(75);
     expect(timelineMetricLabel('tokens', 'tokens')).toBe('Processed tokens');
     expect(presentTimelineValue(241_600, 241_600, 'tokens', 'tokens', measured)).toEqual({

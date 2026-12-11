@@ -20,13 +20,12 @@ import { isCancelledError, MutationObserver, QueryObserver } from '@tanstack/sve
 import { ReportBootstrapUnavailableError, ReportReadUnavailableError } from '../../features/report/core/report-errors';
 import { demoReportPayload } from '../../foundation/report-data';
 import { createHydratedWebQueryClient, createWebQueryClient, dehydrateWebQueryClient } from '../client';
-import { controlPlaneKey, finiteSwrKey } from '../keys';
+import { finiteSwrKey } from '../keys';
 import { DEFAULT_BOUNDED_GC_TIME_MS, FINITE_SWR_STALE_TIME_MS } from '../policies';
 import { reportActivityRangeKey } from '../publication';
 import {
   campaignLabelOverridesKey,
   campaignLabelOverridesQueryOptions,
-  invalidateCurrentReportAliases,
   type ReportMutationClient,
   type ReportQueryClient,
   reportBootstrapKey,
@@ -307,61 +306,6 @@ describe('Report Query options', () => {
     expect(isCancelledError(cancellation)).toBe(true);
     expect(client.isFetching()).toBe(0);
     client.clear();
-  });
-
-  test('QUERY-PUBLICATION-SCOPED-INVALIDATION: refetches only current aliases', async () => {
-    let manifestCalls = 0;
-    let bootstrapCalls = 0;
-    let exactCalls = 0;
-    const queryClient = createWebQueryClient();
-    const reportClient = createReportClientStub({
-      getFocusedReportSupport: () => {
-        exactCalls += 1;
-        return Promise.resolve(supportAvailable);
-      },
-      getReportRevisionBootstrap: () => {
-        bootstrapCalls += 1;
-        return Promise.resolve(bootstrapAvailable);
-      },
-      getReportRevisionManifest: () => {
-        manifestCalls += 1;
-        return Promise.resolve(manifestAvailable);
-      },
-    });
-    const manifestOptions = reportManifestQueryOptions(reportClient, { browser: true });
-    const bootstrapOptions = reportBootstrapQueryOptions(reportClient, { browser: true });
-    const exactOptions = reportSupportQueryOptions(reportClient, { revision }, { browser: true });
-    await Promise.all([
-      queryClient.fetchQuery(manifestOptions),
-      queryClient.fetchQuery(bootstrapOptions),
-      queryClient.fetchQuery(exactOptions),
-    ]);
-    const skillsKey = finiteSwrKey('skills', 'snapshot');
-    const syncKey = controlPlaneKey('sync', 'fleet');
-    queryClient.setQueryData(skillsKey, { scope: 'skills' });
-    queryClient.setQueryData(syncKey, { scope: 'sync' });
-    const observers = [
-      new QueryObserver(queryClient, manifestOptions),
-      new QueryObserver(queryClient, bootstrapOptions),
-      new QueryObserver(queryClient, exactOptions),
-    ];
-    const unsubscribers = observers.map((observer) => observer.subscribe(() => undefined));
-
-    await invalidateCurrentReportAliases(queryClient);
-
-    expect({ bootstrapCalls, exactCalls, manifestCalls }).toEqual({
-      bootstrapCalls: 2,
-      exactCalls: 1,
-      manifestCalls: 2,
-    });
-    expect(queryClient.getQueryState(exactOptions.queryKey)?.isInvalidated).toBe(false);
-    expect(queryClient.getQueryState(skillsKey)?.isInvalidated).toBe(false);
-    expect(queryClient.getQueryState(syncKey)?.isInvalidated).toBe(false);
-
-    for (const unsubscribe of unsubscribers) {
-      unsubscribe();
-    }
-    queryClient.clear();
   });
 
   test('QUERY-REPORT-MUTATIONS: updates labels exactly and invalidates only current report aliases', async () => {

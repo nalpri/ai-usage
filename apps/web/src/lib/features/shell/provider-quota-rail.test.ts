@@ -3,7 +3,6 @@ import type { ProviderStatus, ProviderStatusDataset } from '@ai-usage/report-cor
 import {
   buildProviderQuotaRail,
   providerQuotaRailEntriesForQuery,
-  providerQuotaRailIsMeasured,
   providerQuotaRailQueryView,
 } from './provider-quota-rail';
 
@@ -224,8 +223,6 @@ describe('provider quota rail', () => {
     const entries = buildProviderQuotaRail(null, NOW);
 
     expect(entries).toHaveLength(4);
-    expect(providerQuotaRailIsMeasured(entries)).toBe(false);
-    expect(providerQuotaRailIsMeasured(buildProviderQuotaRail(dataset([status({ key: 'codex' })]), NOW))).toBe(false);
   });
 });
 
@@ -263,6 +260,5 @@ describe('provider quota rail entries for the rail query', () => {
     const entries = providerQuotaRailEntriesForQuery({ data: undefined, errorUpdatedAt: Date.parse(NOW) });
 
     expect(entries).toHaveLength(4);
-    expect(providerQuotaRailIsMeasured(entries)).toBe(false);
   });
 });

@@ -40,7 +40,6 @@ import {
   boundedArray,
   boundedText,
   EmptyInput,
-  type JsonWireValue,
   JsonWireValue as JsonWireValueSchema,
   jsonWire,
   jsonWithinBytes,
@@ -482,7 +481,7 @@ export const delegationQualificationSchema = contractSchema(
 );
 
 // ---------------------------------------------------------------------------------------------
-// Job view (delegation.jobs, delegation.job): the report-core `DelegationJobView`, field for field,
+// Job view (delegation.jobs): the report-core `DelegationJobView`, field for field,
 // plus the web-only `nativeSessionRowId`
 // ---------------------------------------------------------------------------------------------
 
@@ -777,8 +776,6 @@ export const delegationJobsOutputSchema = contractSchema(
   }),
 );
 
-export const delegationJobInputSchema = contractSchema(Schema.Struct({ jobId: uuidSchema }));
-
 export const delegationCancelInputSchema = contractSchema(Schema.Struct({ jobId: uuidSchema }));
 
 export const delegationCancelOutputSchema = contractSchema(
@@ -860,7 +857,7 @@ const recordAcceptanceErrors = {
   Unavailable: publicErrorMap.Unavailable,
 } as const;
 
-/** Reasons the `job` read answers `Unavailable` with when the entity is absent. */
+/** The reason an `Unavailable` answer carries when the job a request names does not exist. */
 export const DELEGATION_JOB_NOT_FOUND_REASON = 'job-not-found' as const;
 
 // ---------------------------------------------------------------------------------------------
@@ -868,20 +865,11 @@ export const DELEGATION_JOB_NOT_FOUND_REASON = 'job-not-found' as const;
 // ---------------------------------------------------------------------------------------------
 
 export type DelegationIssueWire = typeof delegationIssueSchema.Type;
-export type DelegationScopeRequestWire = typeof delegationScopeRequestSchema.Type;
-export type DelegationConfigWire = typeof delegationConfigSchema.Type;
-export type DelegationModelEntryWire = typeof delegationModelEntrySchema.Type;
-export type DelegationRuleWire = typeof delegationRuleSchema.Type;
-export type DelegationRouteAnnotationWire = typeof delegationRouteAnnotationSchema.Type;
 export type DelegationRouteStatus = typeof delegationRouteStatusSchema.Type;
 export type DelegationHarnessSupport = typeof delegationHarnessSupportSchema.Type;
 export type DelegationSettingsView = typeof delegationSettingsViewSchema.Type;
 export type DelegationQualificationWire = typeof delegationQualificationSchema.Type;
-export type DelegationQualifiedRouteWire = typeof delegationQualifiedRouteSchema.Type;
 export type DelegationEvaluationViewWire = typeof delegationEvaluationViewSchema.Type;
-export type DelegationResultViewWire = typeof delegationResultViewSchema.Type;
-export type DelegationFindingWire = typeof delegationFindingSchema.Type;
-export type DelegationGuaranteeWire = typeof delegationGuaranteeSchema.Type;
 export type DelegationSelectionWire = typeof delegationSelectionSchema.Type;
 export type DelegationJobViewWire = typeof delegationJobViewSchema.Type;
 export type DelegationSaveSettingsInput = typeof delegationSaveSettingsInputSchema.Type;
@@ -889,14 +877,12 @@ export type DelegationSaveSettingsOutput = typeof delegationSaveSettingsOutputSc
 export type DelegationSimulateInput = typeof delegationSimulateInputSchema.Type;
 export type DelegationJobsInput = typeof delegationJobsInputSchema.Type;
 export type DelegationJobsOutput = typeof delegationJobsOutputSchema.Type;
-export type DelegationJobInput = typeof delegationJobInputSchema.Type;
 export type DelegationCancelInput = typeof delegationCancelInputSchema.Type;
 export type DelegationCancelOutput = typeof delegationCancelOutputSchema.Type;
 export type DelegationRecordAcceptanceInput = typeof delegationRecordAcceptanceInputSchema.Type;
 export type DelegationRecordAcceptanceOutput = typeof delegationRecordAcceptanceOutputSchema.Type;
 export type DelegationConflictData = typeof delegationConflictDataSchema.Type;
 export type DelegationInvalidInputData = typeof delegationInvalidInputDataSchema.Type;
-export type DelegationSaveSection = JsonWireValue;
 
 export const parseDelegationSettingsView: (value: unknown) => DelegationSettingsView = ownedParser(
   delegationSettingsViewSchema,
@@ -913,10 +899,6 @@ export const parseDelegationQualificationWire: (value: unknown) => DelegationQua
 export const parseDelegationJobsOutput: (value: unknown) => DelegationJobsOutput = ownedParser(
   delegationJobsOutputSchema,
   'Delegation jobs',
-);
-export const parseDelegationJobView: (value: unknown) => DelegationJobViewWire = ownedParser(
-  delegationJobViewSchema,
-  'Delegation job view',
 );
 export const parseDelegationCancelOutput: (value: unknown) => DelegationCancelOutput = ownedParser(
   delegationCancelOutputSchema,
@@ -968,16 +950,6 @@ export const delegationContract = {
   })
     .input(delegationJobsInputSchema)
     .output(delegationJobsOutputSchema),
-  job: rpcProcedure({
-    errors: readErrors,
-    method: 'GET',
-    path: '/delegation/job',
-    requestSize: 'bounded-url',
-    responseSize: 'bounded-json',
-    transport: 'query',
-  })
-    .input(delegationJobInputSchema)
-    .output(delegationJobViewSchema),
   cancel: rpcProcedure({
     errors: cancelErrors,
     method: 'POST',

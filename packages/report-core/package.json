@@ -25,7 +25,6 @@
     "./provider-status": "./src/provider-status.ts",
     "./provider-quota": "./src/provider-quota.ts",
     "./observatory": "./src/observatory.ts",
-    "./model-identity": "./src/model-identity.ts",
     "./provenance": "./src/provenance.ts",
     "./project-alias": "./src/project-alias.ts",
     "./project-group": "./src/project-group.ts",

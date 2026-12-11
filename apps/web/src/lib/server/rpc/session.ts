@@ -182,5 +182,3 @@ export const createSessionRpcRouter = (dependencies: SessionRpcDependencies) => 
     ),
   };
 };
-
-export type SessionRpcRouter = ReturnType<typeof createSessionRpcRouter>;

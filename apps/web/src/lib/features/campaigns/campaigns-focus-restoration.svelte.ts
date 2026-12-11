@@ -136,5 +136,3 @@ export const createCampaignFocusRestoration = (options: CampaignFocusRestoration
     },
   };
 };
-
-export type CampaignFocusRestoration = ReturnType<typeof createCampaignFocusRestoration>;

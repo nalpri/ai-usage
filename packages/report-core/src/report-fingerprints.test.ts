@@ -1,7 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import {
   type FocusedReportQueryScope,
-  focusedAdvancedAnalysisFingerprint,
   focusedBreakdownFingerprint,
   focusedOverviewFingerprint,
   focusedRevisionFingerprint,
@@ -172,7 +171,7 @@ describe('session fingerprint goldens', () => {
 });
 
 describe('focused report fingerprint goldens', () => {
-  test('the overview, advanced analysis, breakdown and support requests keep their literal fingerprints', () => {
+  test('the overview, breakdown and support requests keep their literal fingerprints', () => {
     expect(
       focusedOverviewFingerprint({
         includeAdvanced: true,
@@ -180,7 +179,6 @@ describe('focused report fingerprint goldens', () => {
         timeline: { dimension: 'model', granularity: 'week' },
       }),
     ).toBe('focused-overview-v1:4896d2d90a03bce9');
-    expect(focusedAdvancedAnalysisFingerprint(GOLDEN_SCOPE)).toBe('focused-advanced-analysis-v1:2e0e1637be68cc27');
     expect(focusedBreakdownFingerprint({ query: GOLDEN_SCOPE })).toBe('focused-breakdown-v1:563ba3fe020e785f');
     expect(focusedBreakdownFingerprint({ includeObservatory: true, query: GOLDEN_SCOPE })).toBe(
       'focused-breakdown-v1:9b277030501b94fd',
@@ -198,7 +196,6 @@ describe('focused report fingerprint goldens', () => {
         includeAdvanced: true,
       }),
     ).toBe('focused-overview-v1:4896d2d90a03bce9');
-    expect(focusedAdvancedAnalysisFingerprint(SHUFFLED_SCOPE)).toBe('focused-advanced-analysis-v1:2e0e1637be68cc27');
     expect(focusedBreakdownFingerprint({ query: SHUFFLED_SCOPE })).toBe('focused-breakdown-v1:563ba3fe020e785f');
     expect(focusedBreakdownFingerprint({ query: SHUFFLED_SCOPE, includeObservatory: true })).toBe(
       'focused-breakdown-v1:9b277030501b94fd',

@@ -25,7 +25,6 @@ import {
 import {
   type CandidateIdentityState,
   isRoutingId,
-  type RecommendationKind,
   type ReviewRecommendation,
   ROUTING_QUALIFICATION_BOUNDS,
   type RoutingQualification,
@@ -871,13 +870,6 @@ export const qualifyReviewCandidates = (input: QualifyReviewCandidatesInput): Re
   return candidates.sort((left, right) => compareText(left.id, right.id));
 };
 
-/** Observations provide candidates to inspect, never permission or execution qualification. */
-export const observedReviewCandidates = (
-  providers: readonly ProviderStatus[],
-  now: string = new Date().toISOString(),
-): ReviewCandidate[] =>
-  qualifyReviewCandidates({ declarations: [], executorObservations: [], now, providers, target: null });
-
 // ---------------------------------------------------------------------------------------------
 // Simulation: constraints first, then preferences; nothing here grants permission or capacity
 // ---------------------------------------------------------------------------------------------
@@ -1390,11 +1382,6 @@ export const assessReviewRecommendation = (
   }
   return { candidateId: null, kind: 'none', missing: null };
 };
-
-export const recommendationKind = (
-  result: ReviewRoutingResult,
-  candidates: readonly ReviewCandidate[],
-): RecommendationKind => assessReviewRecommendation(result, candidates).kind;
 
 // ---------------------------------------------------------------------------------------------
 // Engine qualification (ADR 0057): one bounded decision the engine computes on request from the

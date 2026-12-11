@@ -19,13 +19,10 @@ import { sessionDetailFixtureResponse } from '../../features/sessions/detail/ses
 import { syntheticSessionRow } from '../../features/sessions/table/session-table.fixtures';
 import { createSessionClientAdapter, type SessionClientAdapter } from '../../rpc/session-client';
 import { createWebQueryClient } from '../client';
-import { DEFAULT_BOUNDED_GC_TIME_MS } from '../policies';
 import {
   optionalSessionDetailQueryOptions,
   optionalSessionLookupQueryOptions,
   optionalSessionPageQueryOptions,
-  sessionCampaignChildrenKey,
-  sessionCampaignChildrenQueryOptions,
   sessionDetailKey,
   sessionDetailQueryOptions,
   sessionLookupKey,
@@ -334,22 +331,11 @@ describe('Session Query options', () => {
     expect(sessionPageKey({ ...query, cursor: 'cursor-1' })).not.toEqual(
       sessionPageKey({ ...query, cursor: 'cursor-2' }),
     );
-    expect(sessionCampaignChildrenKey(campaignRequest)).not.toEqual(sessionNeighborsKey(neighborRequest));
-    expect(sessionCampaignChildrenKey({ ...campaignRequest, campaignKey: 'campaign-2' })).not.toEqual(
-      sessionCampaignChildrenKey(campaignRequest),
-    );
     const campaignCursorOne = { ...campaignRequest, query: { ...query, cursor: 'cursor-1' } };
     const campaignCursorTwo = { ...campaignRequest, query: { ...query, cursor: 'cursor-2' } };
     expect(sessionCampaignChildrenFingerprint(campaignCursorOne)).toBe(
       sessionCampaignChildrenFingerprint(campaignCursorTwo),
     );
-    expect(sessionCampaignChildrenKey(campaignCursorOne)).not.toEqual(sessionCampaignChildrenKey(campaignCursorTwo));
-    expect(
-      sessionCampaignChildrenKey({
-        ...campaignRequest,
-        query: { ...query, filters: { ...query.filters, query: 'changed' } },
-      }),
-    ).not.toEqual(sessionCampaignChildrenKey(campaignRequest));
     expect(sessionNeighborsKey({ ...neighborRequest, rowId: 'row-2' })).not.toEqual(
       sessionNeighborsKey(neighborRequest),
     );
@@ -365,17 +351,6 @@ describe('Session Query options', () => {
     expect(sessionDetailKey({ ...rowRequest, revision: 'revision-2' })).not.toEqual(sessionDetailKey(rowRequest));
     expect(sessionVcsKey({ ...rowRequest, rowId: 'row-2' })).not.toEqual(sessionVcsKey(rowRequest));
     expect(sessionVcsKey({ ...rowRequest, revision: 'revision-2' })).not.toEqual(sessionVcsKey(rowRequest));
-
-    const options = sessionCampaignChildrenQueryOptions(createSessionClientStub(), campaignRequest, {
-      browser: false,
-    });
-    expect(options).toMatchObject({
-      enabled: false,
-      gcTime: DEFAULT_BOUNDED_GC_TIME_MS,
-      refetchOnMount: false,
-      retry: false,
-      staleTime: Number.POSITIVE_INFINITY,
-    });
   });
 
   test('awaits critical SSR options and forwards the exact cancellation signal', async () => {

@@ -21,14 +21,6 @@ export interface CampaignSessionControlsPublisher {
   readonly publish: (binding: CampaignSessionControlsBinding | null) => void;
 }
 
-export const campaignSessionsNeedInitialLoad = (
-  sessions: ReadonlyMap<string, unknown> | undefined,
-  campaignKey: string,
-): boolean => sessions?.has(campaignKey) !== true;
-
-export const campaignFilterMatchesBinding = (currentCampaignKey: string | undefined, campaignKey: string): boolean =>
-  currentCampaignKey === campaignKey;
-
 export const campaignSessionSelectionQuery = (query: SessionQueryRequest, campaignKey: string): SessionQueryRequest =>
   parseSessionQueryRequest({
     ...query,
@@ -42,15 +34,6 @@ export const campaignSessionSelectionQuery = (query: SessionQueryRequest, campai
     },
     range: { from: null, to: null },
   });
-
-export const campaignSessionSelectionFor = (
-  binding: CampaignSessionControlsBinding,
-  row: SessionPresentationRow,
-): { readonly query: SessionQueryRequest; readonly row: SessionPresentationRow; readonly total: number } => ({
-  query: binding.selectionQuery,
-  row,
-  total: binding.sessionCount,
-});
 
 export const createCampaignSessionControlsPublisher = (
   listener: () => (binding: CampaignSessionControlsBinding | null) => void,

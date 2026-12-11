@@ -16,7 +16,6 @@ import {
   parseSourceControlSnapshot,
   providerUsageSourceIds,
   resolveSourceEnabled,
-  SourceControlCommandResponseSchema,
   SourceControlCommandSchema,
   sanitizeSourceWarningCode,
   sanitizeSourceWarningCodes,
@@ -234,7 +233,7 @@ describe('collection source contracts', () => {
     ).toThrow('invalid');
   });
 
-  test('exports the schemas the contract and the control plane decode with, issues carrying paths', () => {
+  test('exports the schemas the control plane decodes with', () => {
     const decodeSourceId = decodeOwned(CollectionSourceIdSchema);
     expect(collectionSourceIds.every((id) => Result.isSuccess(decodeSourceId(id)))).toBe(true);
     expect(Result.isFailure(decodeSourceId('cursor.commit-attribution'))).toBe(true);
@@ -244,11 +243,6 @@ describe('collection source contracts', () => {
       Result.succeed({ command: 'run-now', sourceId: 'rtk.savings' }),
     );
     expect(Result.isFailure(decodeCommand({ command: 'run-all', token: 'private' }))).toBe(true);
-
-    const decodeResponse = decodeOwned(SourceControlCommandResponseSchema);
-    expect(Result.isSuccess(decodeResponse({ accepted: 0, ok: true, snapshot: snapshot() }))).toBe(true);
-    const incomplete = decodeResponse({ accepted: 0, ok: true, snapshot: { ...snapshot(), sources: [] } });
-    expect(Result.isFailure(incomplete) && incomplete.failure.map(({ path }) => path)).toEqual(['snapshot.sources']);
   });
 
   test('requires the exact canonical catalogue', () => {

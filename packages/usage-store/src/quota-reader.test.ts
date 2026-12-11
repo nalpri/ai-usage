@@ -10,11 +10,11 @@ import {
 } from '@ai-usage/report-core/provider-quota';
 import { Effect } from 'effect';
 import { setUsageStoreConnectionsForTesting } from './connections';
+import { queryProviderQuotaSourceStates } from './provider-quota-store';
 import {
   queryLatestLocalProviderQuotaObservations,
   queryLatestProviderQuotaObservations,
   queryProviderQuotaObservations,
-  queryProviderQuotaSourceStates,
   type ServedRevisionQueryTrace,
   type UsageStoreError,
   withUsageStoreReadSnapshot,

@@ -1,8 +1,6 @@
 export {
   parseSkillConfigInput,
   parseSkillMutationInput,
-  parseSkillTargetDirectoryInput,
-  parseSkillToggleInput,
 } from './config';
 export type {
   CreateSkillTargetDirectoryInput,
@@ -55,7 +53,6 @@ export type {
 } from './contracts';
 export { defaultTokenThresholds, maxSkillMarkdownBytes, projectSkillDirectories } from './contracts';
 export type { SkillTokenDiagnosticCode } from './shared';
-export { parseSkillName, parseTargetId, skillTokenDiagnosticCodes } from './shared';
+export { parseSkillName, skillTokenDiagnosticCodes } from './shared';
 export { parseSkillFilePath } from './skill-file-input';
 export { parseSkillMarkdown } from './skill-markdown';
-export { parseSkillMarkdownWriteInput } from './skill-markdown-io';

@@ -19,9 +19,9 @@ import {
   queryClaudeDesktopTurnDeclarations,
   queryLocalMergeBundle,
   queryStoredReportCapture,
-  queryUsageStoreGeneration,
   type UsageStoreError,
 } from './reader';
+import { queryUsageStoreGeneration } from './report-rows';
 import {
   exportLocalMergeBundle,
   importClaudeDesktopSessions,

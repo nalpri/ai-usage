@@ -1,18 +1,5 @@
-import type { AnalyticsExportRow, SessionCampaignExportRow } from '@ai-usage/report-core/csv';
-import type { FocusedProjectGroup } from '@ai-usage/report-core/focused-report-query';
+import type { SessionCampaignExportRow } from '@ai-usage/report-core/csv';
 import type { SessionPresentationRow } from '@ai-usage/report-core/session-query';
-
-export const createAnalyticsExport = async (
-  dimension: 'harnesses' | 'models',
-  generatedAt: string,
-  rows: readonly AnalyticsExportRow[],
-): Promise<{ csv: string; filename: string }> => {
-  const { analyticsBreakdownCsv, reportCsvFilename } = await import('@ai-usage/report-core/csv');
-  return {
-    csv: analyticsBreakdownCsv(rows),
-    filename: reportCsvFilename(dimension, generatedAt),
-  };
-};
 
 const loadedSessionCount = (rows: readonly SessionPresentationRow[]): number =>
   rows.reduce((sum, row) => sum + (row.campaignVisibleCount ?? 1), 0);
@@ -93,16 +80,5 @@ export const createSessionsExport = async (
   return {
     csv: sessionCampaignCsv(rows.map(sessionCampaignExportRow)),
     filename: reportCsvFilename('sessions', generatedAt),
-  };
-};
-
-export const createProjectExport = async (
-  generatedAt: string,
-  groups: readonly FocusedProjectGroup[],
-): Promise<{ csv: string; filename: string }> => {
-  const { projectBreakdownCsv, reportCsvFilename } = await import('@ai-usage/report-core/csv');
-  return {
-    csv: projectBreakdownCsv(groups),
-    filename: reportCsvFilename('projects', generatedAt),
   };
 };

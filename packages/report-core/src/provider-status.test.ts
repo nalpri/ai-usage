@@ -7,7 +7,6 @@ import {
   limitWindowUsedPercent,
   mergeProviderStatusDatasets,
   normalizeCodexRateLimitStatus,
-  normalizeProviderResetCredits,
   type ProviderLimitWindow,
   type ProviderResetCredit,
   type ProviderStatus,
@@ -341,37 +340,6 @@ describe('provider status', () => {
     // Exactly one window holds the id, and it is the first one read (used 11), not the later one (used 22).
     expect(status?.windows.map((window) => [window.id, window.usedPercent])).toEqual([[id, 11]]);
     expect(status?.windows.every((window) => window.id.isWellFormed())).toBe(true);
-  });
-
-  test('normalizes nested reset credit payloads', () => {
-    const credits = normalizeProviderResetCredits(
-      {
-        rate_limit_reset_credits: {
-          available_count: 1,
-          credits: [
-            {
-              title: 'Reset 1',
-              status: 'available',
-              granted_at: '2026-01-01T00:00:00.000Z',
-              expires_at: '2026-01-03T00:00:00.000Z',
-            },
-            { title: 'Redeemed', status: 'redeemed', expires_at: 'invalid' },
-          ],
-        },
-      },
-      new Date('2026-01-01T00:00:00.000Z'),
-    );
-
-    expect(credits).toEqual([
-      {
-        title: 'Reset 1',
-        status: 'available',
-        grantedAt: '2026-01-01T00:00:00.000Z',
-        expiresAt: '2026-01-03T00:00:00.000Z',
-        daysLeft: 2,
-      },
-      { title: 'Redeemed', status: 'redeemed', grantedAt: null, expiresAt: null, daysLeft: null },
-    ]);
   });
 
   test('parses and merges valid provider status datasets only', () => {

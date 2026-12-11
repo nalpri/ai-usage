@@ -73,7 +73,6 @@ import {
   threadPageCursors,
   threadPullRequestTracks,
   threadRecentActivity,
-  threadRefs,
   threadRowMeta,
   threadSessionsLabel,
   threadSideUrl,
@@ -158,16 +157,6 @@ describe('task presentation model', () => {
     const groups = groupThreadRows(list.rows);
     expect(groups.reduce((total, group) => total + group.tasks.length, 0)).toBe(list.rows.length);
     expect(groups.some((group) => group.project === 'ai-usage')).toBe(true);
-    expect(threadRefs(review.row)).toContain('0 linked sessions');
-    expect(threadRefs(review.row)).toContain('PR #');
-  });
-  test('task references count linked sessions separately from delegated sessions and omit zero delegations', () => {
-    expect(threadRefs({ ...review.row, sessionCount: 1, delegatedSessionCount: 20 })).toBe(
-      'PR #1492 · 1 linked session · 20 delegated',
-    );
-    expect(threadRefs({ ...review.row, sessionCount: 2, delegatedSessionCount: 0 })).toBe(
-      'PR #1492 · 2 linked sessions',
-    );
   });
   test('the side pane keeps the list filters, and the full page and the list drop the pane', () => {
     const url = new URL('http://localhost/work?tab=done&q=1487&history=journal');

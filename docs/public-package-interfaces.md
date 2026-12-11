@@ -36,7 +36,6 @@ This package imports no other `@ai-usage/*` package.
   contracts.
 - `./harness-metadata`: harness keys, labels, and metadata.
 - `./merge-bundle`: portable merge-bundle contracts.
-- `./model-identity`: model-family/provider identity.
 - `./perf-flag`: the one typed reader of the `AI_USAGE_PERF` benchmark flag,
   over an environment its caller passes in.
 - `./portable-usage`: portable usage helpers.
@@ -220,7 +219,7 @@ lease, or subprocess exports. Production `report-data` code may import only
   journal mode, or writes.
 - `./writer`: migrations, normalized imports, write units, enrichment,
   transfer mutations, source checkpoints/attempts, atomic served-revision
-  publication, recovery, retention, and explicit checkpointing. Production use
+  publication, recovery, and retention. Production use
   is restricted to the deep `usage-engine-runtime` and `usage-merge` owners.
 - `./testing`: temporary mixed read/write fixtures for tests and E2E only.
 

@@ -6,9 +6,6 @@ import {
   parseSkillFilePath,
   parseSkillMutationInput,
   parseSkillName,
-  parseSkillTargetDirectoryInput,
-  parseSkillToggleInput,
-  parseTargetId,
 } from '.';
 
 describe('skill management domain validation', () => {
@@ -49,11 +46,9 @@ describe('skill management domain validation', () => {
     expect(() => parseSkillConfigInput({ projectPaths: [''] })).toThrow('projectPaths');
   });
 
-  test('validates skill names and target ids', () => {
+  test('validates skill names', () => {
     expect(parseSkillName('example-skill')).toBe('example-skill');
-    expect(parseTargetId('codex')).toBe('codex');
     expect(() => parseSkillName('Example Skill')).toThrow('skill name');
-    expect(() => parseTargetId('codex/skills')).toThrow('target id');
   });
 
   test('keeps server-facing file paths inside the selected skill directory', () => {
@@ -84,16 +79,5 @@ describe('skill management domain validation', () => {
         enabled: 'false',
       }),
     ).toThrow('enabled');
-  });
-
-  test('validates toggle and target directory inputs strictly', () => {
-    expect(parseSkillToggleInput({ skillName: 'example-skill', enabled: true })).toEqual({
-      enabled: true,
-      skillName: 'example-skill',
-    });
-    expect(parseSkillTargetDirectoryInput({ targetId: 'codex' })).toEqual({ targetId: 'codex' });
-
-    expect(() => parseSkillToggleInput({ skillName: 'example-skill', enabled: 'true' })).toThrow('enabled');
-    expect(() => parseSkillTargetDirectoryInput({ targetId: 'codex/skills' })).toThrow('target id');
   });
 });

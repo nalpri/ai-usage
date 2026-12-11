@@ -6,7 +6,6 @@ import {
   type SkillsCallOptions,
   type SkillsCapability,
   type SkillsCapabilityResult,
-  skillsValidationErrorFor,
 } from './skills';
 
 const snapshot: SkillManagementSnapshot = {
@@ -185,7 +184,7 @@ describe('Skills server RPC leaf', () => {
     expect(liveAcquisitions).toBe(0);
   });
 
-  test('maps schema BAD_REQUEST to the frozen InvalidInput seam without capability acquisition', async () => {
+  test('rejects schema-invalid input without capability acquisition', async () => {
     let acquisitions = 0;
     const client = createRouterClient(
       createSkillsRouter(() => {
@@ -197,11 +196,8 @@ describe('Skills server RPC leaf', () => {
       await client.saveConfig({ sourceRepoPath: '   ' } as never);
       throw new Error('Expected invalid config to reject');
     } catch (error) {
-      const mapped = skillsValidationErrorFor(error);
-      expect(mapped).toBeInstanceOf(ORPCError);
-      expect(mapped?.code).toBe('InvalidInput');
-      expect(mapped?.defined).toBe(true);
-      expect(mapped?.message).toBe('The Skills request is invalid.');
+      expect(error).toBeInstanceOf(ORPCError);
+      expect(error).toMatchObject({ code: 'BAD_REQUEST' });
     }
     expect(acquisitions).toBe(0);
   });

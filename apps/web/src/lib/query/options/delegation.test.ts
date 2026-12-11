@@ -9,9 +9,6 @@ import {
   createDelegationMutations,
   DELEGATION_JOBS_IDLE_REFETCH_MS,
   DELEGATION_JOBS_LIVE_REFETCH_MS,
-  delegationJobIsLive,
-  delegationJobKey,
-  delegationJobQueryOptions,
   delegationJobsHaveLive,
   delegationJobsKey,
   delegationJobsQueryOptions,
@@ -160,7 +157,7 @@ describe('Delegation Query options', () => {
     client.clear();
   });
 
-  test('jobs lists poll fast while a job is live and slowly otherwise; job details poll only while live', async () => {
+  test('jobs lists poll fast while a job is live and slowly otherwise', async () => {
     const client = createWebQueryClient();
     const inputs: unknown[] = [];
     const options = delegationJobsQueryOptions(
@@ -207,23 +204,6 @@ describe('Delegation Query options', () => {
     expect(delegationJobsHaveLive(listed([job('finished', false), job('lost', false)]))).toBe(false);
     expect(delegationJobsHaveLive(listed([job('finished', false), job('starting', true)]))).toBe(true);
     expect(delegationJobsHaveLive(undefined)).toBe(false);
-
-    const detail = delegationJobQueryOptions(
-      { job: () => Promise.resolve({ data: job('finished', false), ok: true }) },
-      JOB_ID,
-      { browser: true, enabled: true },
-    );
-    expect([...detail.queryKey]).toEqual([...delegationJobKey(JOB_ID)]);
-    expect([...detail.queryKey]).toEqual(['web', 'finite-swr', 'delegation', 'job', JOB_ID]);
-    await client.fetchQuery(detail);
-    const detailQuery = client.getQueryCache().find({ queryKey: detail.queryKey });
-    const detailInterval = detail.refetchInterval;
-    if (typeof detailInterval !== 'function' || !detailQuery) {
-      throw new Error('detail refetchInterval must be computed from the data');
-    }
-    expect(detailInterval(detailQuery as never)).toBe(false);
-    expect(delegationJobIsLive({ data: job('running', true), ok: true })).toBe(true);
-    expect(delegationJobIsLive(undefined)).toBe(false);
   });
 
   describe('a jobs read that fails', () => {
@@ -381,17 +361,14 @@ describe('Delegation Query options', () => {
     const settingsKey = delegationSettingsKey();
     const listKey = delegationJobsKey({ limit: 20 });
     const otherListKey = delegationJobsKey({ liveOnly: true });
-    const detailKey = delegationJobKey(JOB_ID);
     const unrelated = ['web', 'finite-swr', 'work-attempts', 'list'] as const;
     const seed = () => {
-      for (const key of [settingsKey, listKey, otherListKey, detailKey, unrelated]) {
+      for (const key of [settingsKey, listKey, otherListKey, unrelated]) {
         client.setQueryData(key, 'seeded');
       }
     };
     const invalidated = () =>
-      [settingsKey, listKey, otherListKey, detailKey, unrelated].map(
-        (key) => client.getQueryState(key)?.isInvalidated === true,
-      );
+      [settingsKey, listKey, otherListKey, unrelated].map((key) => client.getQueryState(key)?.isInvalidated === true);
     const mutations = createDelegationMutations(client, {
       cancel: () => Promise.resolve({ data: { jobId: JOB_ID, result: 'cancelling', state: 'running' }, ok: true }),
       recordAcceptance: () => Promise.resolve({ data: { evaluationId: 'eval-1' }, ok: true }),
@@ -400,13 +377,13 @@ describe('Delegation Query options', () => {
     });
     seed();
     await mutations.saveSettings({ delegation: {}, expectedRevision: 'b'.repeat(16) });
-    expect(invalidated()).toEqual([true, false, false, false, false]);
+    expect(invalidated()).toEqual([true, false, false, false]);
     seed();
     await mutations.cancel({ jobId: JOB_ID });
-    expect(invalidated()).toEqual([false, true, true, true, false]);
+    expect(invalidated()).toEqual([false, true, true, false]);
     seed();
     await mutations.recordAcceptance({ jobId: JOB_ID, verdict: 'accepted' });
-    expect(invalidated()).toEqual([false, true, true, true, false]);
+    expect(invalidated()).toEqual([false, true, true, false]);
 
     const failing = createDelegationMutations(client, {
       cancel: () => Promise.resolve({ error: { message: 'down', tag: 'EngineUnavailable' }, ok: false }),
@@ -417,10 +394,10 @@ describe('Delegation Query options', () => {
     seed();
     await failing.cancel({ jobId: JOB_ID });
     await failing.recordAcceptance({ jobId: JOB_ID, verdict: 'rejected' });
-    expect(invalidated()).toEqual([false, false, false, false, false]);
+    expect(invalidated()).toEqual([false, false, false, false]);
     // A conflict means the settings on disk moved: the page re-reads them.
     await failing.saveSettings({ delegation: {}, expectedRevision: 'b'.repeat(16) });
-    expect(invalidated()).toEqual([true, false, false, false, false]);
+    expect(invalidated()).toEqual([true, false, false, false]);
     client.clear();
   });
 });

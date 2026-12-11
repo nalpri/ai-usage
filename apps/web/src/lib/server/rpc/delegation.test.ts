@@ -10,7 +10,6 @@ const cancelOutput: DelegationCancelOutput = { jobId: JOB_ID, result: 'cancellin
 const router = (dependencies: Partial<DelegationRpcDependencies>) =>
   createDelegationRpcRouter({
     cancel: () => Promise.resolve({ data: cancelOutput, kind: 'ok' }),
-    readJob: () => Promise.reject(new Error('readJob is not part of this test')),
     readJobs: () => Promise.resolve({ data: { jobs: [], omitted: 0, skipped: 0 }, kind: 'ok' }),
     readSettings: () => Promise.reject(new Error('readSettings is not part of this test')),
     recordAcceptance: () => Promise.resolve({ data: { evaluationId: 'eval-1' }, kind: 'ok' }),
@@ -106,7 +105,7 @@ describe('Delegation RPC server adapter', () => {
     expect(jobsConflict.data).toEqual({ reason: 'revision-conflict' });
 
     const missing = await catchError(
-      call(router({ readJob: () => Promise.resolve({ kind: 'not-found', message: 'No such job.' }) }).job, {
+      call(router({ cancel: () => Promise.resolve({ kind: 'not-found', message: 'No such job.' }) }).cancel, {
         jobId: JOB_ID,
       }),
     );

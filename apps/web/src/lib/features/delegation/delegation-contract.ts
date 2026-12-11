@@ -40,7 +40,6 @@ export type DelegationModelEntryView = DelegationConfigView['models'][number];
 export type ExecutorDeclarationView = DelegationSettingsView['executors']['declarations'][number];
 export type ReviewTargetDeclarationView = DelegationSettingsView['reviewTargets']['targets'][number];
 export type DelegationCatalogModel = DelegationSettingsView['models'][number];
-export type DelegationObservedModel = DelegationSettingsView['observedModels'][number];
 
 // --- What the page writes and how a write ends -----------------------------------------------------
 

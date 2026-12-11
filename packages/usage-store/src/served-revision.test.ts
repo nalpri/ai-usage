@@ -16,7 +16,6 @@ import {
   queryCurrentServedReportRevisionBootstrap,
   queryServedReportRevisionLocalSnapshot,
   queryServedReportRevisionPortableConfig,
-  queryServedReportRevisionRows,
   queryServedReportRevisionSlices,
   queryServedReportRevisionSupport,
   queryServedRevisionData,
@@ -24,15 +23,18 @@ import {
   queryUsageStoreGenerations,
   type UsageStoreError,
 } from './reader';
+import {
+  type PublishServedReportRevisionCapture,
+  type PublishServedReportRevisionInput,
+  queryServedReportRevisionRows,
+  type ServedReportPublicationPhase,
+} from './served-report-store';
 import { SERVED_REPORT_PROJECTION_SCHEMA_VERSION, ServedRevisionProjectionMismatchError } from './served-revision';
 import { setServedReportPublicationFaultInjectorForTesting } from './testing';
 import {
   importLocalRows,
-  type PublishServedReportRevisionCapture,
-  type PublishServedReportRevisionInput,
   publishServedReportRevision,
   retainServedReportRevisions,
-  type ServedReportPublicationPhase,
   updateUsageMachineLabel,
 } from './writer';
 
@@ -414,14 +416,14 @@ interface BarrierReader {
   readonly release: () => void;
 }
 
-const USAGE_STORE_READER_MODULE_URL = new URL('./reader.ts', import.meta.url).href;
+const SERVED_REPORT_STORE_MODULE_URL = new URL('./served-report-store.ts', import.meta.url).href;
 const USAGE_STORE_TESTING_MODULE_URL = new URL('./testing.ts', import.meta.url).href;
 
 const startBarrierReader = async (dbPath: string, revision: string): Promise<BarrierReader> => {
   const program = `
     const fs = await import('node:fs');
     const { Effect } = await import('effect');
-    const { queryServedReportRevisionRows } = await import(${JSON.stringify(USAGE_STORE_READER_MODULE_URL)});
+    const { queryServedReportRevisionRows } = await import(${JSON.stringify(SERVED_REPORT_STORE_MODULE_URL)});
     const { setServedReportReadFaultInjectorForTesting } = await import(${JSON.stringify(USAGE_STORE_TESTING_MODULE_URL)});
     const clear = setServedReportReadFaultInjectorForTesting((phase) => {
       if (phase === 'after-resolve') {

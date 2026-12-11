@@ -1,11 +1,3 @@
-import { contractSchema } from '@ai-usage/report-core/schema-boundary';
-import { SourceControlCommandResponseSchema, SourceControlCommandSchema } from '@ai-usage/report-core/source-control';
-
-// `contractSchema` writes its Standard Schema interface onto the schema it receives, so each wraps a
-// copy (`annotate({})`): the report-core constants stay untouched for every other importer.
-export const sourceControlCommandSchema = contractSchema(SourceControlCommandSchema.annotate({}));
-export const sourceControlCommandResponseSchema = contractSchema(SourceControlCommandResponseSchema.annotate({}));
-
 export interface ExplicitControlTransportDescriptor {
   readonly abort: 'request-signal';
   readonly body: 'json-4kib' | 'none';

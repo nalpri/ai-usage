@@ -1,8 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { link, lstat, rename, unlink } from 'node:fs/promises';
 import path from 'node:path';
-import * as Schema from 'effect/Schema';
-import { maxSkillMarkdownBytes, type SkillMarkdownDocument, type SkillMarkdownWriteInput } from './contracts';
+import { maxSkillMarkdownBytes, type SkillMarkdownDocument } from './contracts';
 import { isMissingPathError, isRecord } from './diagnostics';
 import {
   atomicWriteFile,
@@ -13,8 +12,7 @@ import {
   withSerializedFileMutation,
   writeExclusiveFile,
 } from './filesystem';
-import { parseSkillName, SkillNameSchema } from './shared';
-import { decodeOrThrow, NonEmptyString, required } from './validation';
+import { parseSkillName } from './shared';
 import { isPathWithin, resolveCanonicalPath } from './verified-path';
 
 const sha256 = (buffer: Buffer | string): string => createHash('sha256').update(buffer).digest('hex');
@@ -76,30 +74,6 @@ export const readSkillMarkdown = async (input: {
 };
 
 const sha256Pattern = /^[a-f0-9]{64}$/;
-
-// Fields in check order (the first field's message wins); do not sort them.
-const SkillMarkdownWriteInputSchema = required(
-  Schema.Struct({
-    content: required(Schema.String, 'must be a string').check(
-      Schema.makeFilter((content: string) => Buffer.byteLength(content, 'utf8') <= maxSkillMarkdownBytes, {
-        message: `must be at most ${maxSkillMarkdownBytes} bytes`,
-      }),
-    ),
-    baseSha256: NonEmptyString.check(
-      Schema.isPattern(sha256Pattern, { message: 'must be a 64-character lowercase hex string' }),
-    ),
-    skillName: SkillNameSchema,
-  }),
-  'must be an object',
-);
-
-const decodeSkillMarkdownWriteInput = decodeOrThrow(SkillMarkdownWriteInputSchema, 'skill markdown write input');
-
-/** The fields come back in the key order the hand parser wrote, not in the struct's check order. */
-export const parseSkillMarkdownWriteInput = (input: unknown): SkillMarkdownWriteInput => {
-  const { baseSha256, content, skillName } = decodeSkillMarkdownWriteInput(input);
-  return { baseSha256, content, skillName };
-};
 
 const linkClaimedMarkdownNoClobber = async (claimedPath: string, markdownPath: string): Promise<boolean> => {
   try {

@@ -1,6 +1,5 @@
 import { describe, expect, test } from 'bun:test';
 import {
-  createDrawerIdentityOwner,
   createMemoryNavigationPort,
   createNavigationHeading,
   createSvelteNavigationPort,
@@ -300,36 +299,15 @@ describe('navigation and scroll adapters', () => {
     expect(port.entries().map((url) => url.pathname)).toEqual(['/', '/replacement', '/last']);
   });
 
-  test('[url:session.drawer-identity] retains structured local/exact identity without adding URL state', async () => {
+  test('maps drawer keys to drawer commands, and a traversal back restores the URL without adding state', async () => {
     const port = createMemoryNavigationPort('http://local/?tab=sessions');
-    const drawer = createDrawerIdentityOwner();
-    expect(drawer.current()).toEqual({ key: null, revision: null, target: null });
-    drawer.select({ kind: 'local', rowKey: 'local-row' });
-    expect(drawer.current()).toEqual({
-      key: 'local-row',
-      revision: null,
-      target: { kind: 'local', rowKey: 'local-row' },
-    });
-    drawer.select({ campaignKey: 'campaign-a', kind: 'served', revision: 'revision-1', rowKey: 'same-row' });
     await port.navigate({ url: '/?tab=overview' });
     port.traverse(-1);
-    expect(drawer.current()).toEqual({
-      key: 'same-row',
-      revision: 'revision-1',
-      target: { campaignKey: 'campaign-a', kind: 'served', revision: 'revision-1', rowKey: 'same-row' },
-    });
-    drawer.select({ campaignKey: 'campaign-b', kind: 'served', revision: 'revision-1', rowKey: 'same-row' });
-    const collisionIdentity = drawer.current();
-    expect(collisionIdentity.target?.kind === 'served' && collisionIdentity.target.campaignKey).toBe('campaign-b');
     expect(['j', 'ArrowDown'].map(drawerCommandForKey)).toEqual(['next', 'next']);
     expect(['k', 'ArrowUp'].map(drawerCommandForKey)).toEqual(['previous', 'previous']);
-    drawer.select({ campaignKey: 'campaign-b', kind: 'served', revision: 'revision-1', rowKey: 'next-row' });
-    expect(drawer.current().target).toMatchObject({ campaignKey: 'campaign-b', rowKey: 'next-row' });
     expect(drawerCommandForKey('Escape')).toBe('close');
     expect(drawerCommandForKey('Enter')).toBeUndefined();
     expect([...port.currentUrl().searchParams.keys()]).toEqual(['tab']);
-    drawer.clear();
-    expect(drawer.current()).toEqual({ key: null, revision: null, target: null });
     expect(port.currentUrl().searchParams.get('tab')).toBe('sessions');
   });
 

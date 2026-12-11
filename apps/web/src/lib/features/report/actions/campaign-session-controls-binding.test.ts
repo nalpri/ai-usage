@@ -9,10 +9,7 @@ import { demoReportPayload } from '../../../foundation/report-data';
 import { syntheticCampaignRow, syntheticSessionRow } from '../../sessions/table/session-table.fixtures';
 import {
   type CampaignSessionControlsBinding,
-  campaignFilterMatchesBinding,
-  campaignSessionSelectionFor,
   campaignSessionSelectionQuery,
-  campaignSessionsNeedInitialLoad,
   createCampaignSessionControlsPublisher,
 } from './campaign-session-controls-binding';
 
@@ -51,37 +48,7 @@ const requireValue = <Value>(value: Value | undefined | null, label: string): Va
 };
 
 describe('campaign session composition binding', () => {
-  test('loads only the absent initial collection and leaves reselection to the explicit pager', () => {
-    expect(campaignSessionsNeedInitialLoad(undefined, 'campaign-a')).toBe(true);
-    expect(campaignSessionsNeedInitialLoad(new Map(), 'campaign-a')).toBe(true);
-    expect(campaignSessionsNeedInitialLoad(new Map([['campaign-a', { nextCursor: 'next' }]]), 'campaign-a')).toBe(
-      false,
-    );
-  });
-
-  test('clears only the exact campaign still represented by the binding', () => {
-    expect(campaignFilterMatchesBinding('campaign-a', 'campaign-a')).toBe(true);
-    expect(campaignFilterMatchesBinding('campaign-b', 'campaign-a')).toBe(false);
-    expect(campaignFilterMatchesBinding(undefined, 'campaign-a')).toBe(false);
-  });
-
-  test('uses an exact campaign-scoped query and consistent total for hidden-child selection', () => {
-    const selection = campaignSessionSelectionFor(binding, hiddenSession);
-    expect(selection).toEqual({ query: binding.selectionQuery, row: hiddenSession, total: 1 });
-    expect(selection.query).toMatchObject({
-      cursor: null,
-      filters: {
-        fields: { campaign: campaign.campaignKey },
-        harness: [],
-        machine: [],
-        origin: [],
-        query: '',
-      },
-      range: { from: null, to: null },
-      revision: query.revision,
-      sort: query.sort,
-    });
-
+  test('scopes the campaign selection query to the campaign and its hidden children', () => {
     const unfilteredPage = projectSessionPage(demoReportPayload.rows, {
       ...query,
       filters: { fields: {}, harness: [], machine: [], origin: [], query: '' },

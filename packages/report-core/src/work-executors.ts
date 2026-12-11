@@ -101,26 +101,6 @@ export interface ExecutorDeclaration {
   readonly targets: readonly ExecutorDeclaredTarget[];
 }
 
-/** The documented shape of one `routing.executors[]` entry as the operator writes it. */
-export interface ExecutorDeclarationInput {
-  /** The fingerprint the Work view shows for the signed-in CLI; pins the route to that account. */
-  readonly accountFingerprint?: string | undefined;
-  readonly accountScope: string;
-  /** Requires `model`: further models of the same account, in preference order. */
-  readonly alternateModels?: readonly string[] | undefined;
-  readonly authorization: ExecutorAuthorization;
-  readonly capabilities: readonly ExecutorCapability[];
-  readonly declaredAt: string;
-  readonly effort?: string | null;
-  readonly harness: ExecutorHarness;
-  /** Defaults to this machine (`~/.config/ai-usage/machine.json`). */
-  readonly machineId?: string;
-  readonly model?: string | null;
-  readonly quality: ExecutorQuality;
-  readonly subscription: ExecutorSubscription;
-  readonly targets: readonly ExecutorDeclaredTarget[];
-}
-
 /**
  * The `routing` section of the home config. Entries are `unknown` on purpose: one invalid entry is
  * reported by `parseExecutorDeclarations` and must not make the whole configuration unreadable.
@@ -246,9 +226,6 @@ export const executorHarnessLabel = (harness: ExecutorHarness): string =>
 /** The provider family a harness bills against; the first segment of its quota key. */
 export const executorHarnessFamily = (harness: ExecutorHarness): 'claude' | 'codex' =>
   EXECUTOR_HARNESS_PROFILES[harness].family;
-
-export const executorHarnessForFamily = (family: string): ExecutorHarness | null =>
-  EXECUTOR_HARNESSES.find((harness) => EXECUTOR_HARNESS_PROFILES[harness].family === family) ?? null;
 
 export const executorDeclarationKey = (
   declaration: Pick<ExecutorDeclaration, 'accountScope' | 'harness' | 'machineId'>,

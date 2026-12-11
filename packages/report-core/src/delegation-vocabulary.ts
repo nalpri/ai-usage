@@ -28,7 +28,6 @@ export const DELEGATION_ACTIONS = ['read-only-review'] as const;
 export type DelegationAction = (typeof DELEGATION_ACTIONS)[number];
 /** Actions the contract names so a request for them is refused explicitly, never executed. */
 export const DELEGATION_RESERVED_ACTIONS = ['code-change', 'commit', 'publish'] as const;
-export type DelegationReservedAction = (typeof DELEGATION_RESERVED_ACTIONS)[number];
 
 export const DELEGATION_TASK_CATEGORIES = [
   'general-review',
@@ -164,8 +163,6 @@ export type DelegationAcceptanceVerdict = (typeof DELEGATION_ACCEPTANCE_VERDICTS
 export const DELEGATION_EVALUATION_AUTHORS = ['operator', 'calling-model', 'automated-check'] as const;
 export type DelegationEvaluationAuthor = (typeof DELEGATION_EVALUATION_AUTHORS)[number];
 
-export const DELEGATION_SELECTION_KINDS = ['choice', 'abstain'] as const;
-export type DelegationSelectionKind = (typeof DELEGATION_SELECTION_KINDS)[number];
 export const DELEGATION_ABSTENTION_REASONS = [
   'keep-with-caller',
   'no-suitable-route',

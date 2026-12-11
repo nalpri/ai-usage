@@ -91,7 +91,6 @@
       ? createDelegationClient(rpc.delegation)
       : ({
           cancel: () => Promise.reject(new Error('The delegation RPC client is unavailable during SSR.')),
-          job: () => Promise.reject(new Error('The delegation RPC client is unavailable during SSR.')),
           jobs: () => Promise.reject(new Error('The delegation RPC client is unavailable during SSR.')),
           recordAcceptance: () => Promise.reject(new Error('The delegation RPC client is unavailable during SSR.')),
           saveSettings: () => Promise.reject(new Error('The delegation RPC client is unavailable during SSR.')),

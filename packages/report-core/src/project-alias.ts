@@ -1,8 +1,6 @@
-import path from 'node:path';
 import type { CampaignLabelOverride } from './campaign-label';
 import type { ProjectGroupConfig } from './project-group';
 import type { SourcePolicyOverrides } from './source-control';
-import type { UsageRowWithOptionalSource } from './types';
 import type { RoutingConfig } from './work-executors';
 
 export interface ProjectAliasEntry {
@@ -70,44 +68,3 @@ export interface AiUsageConfig {
   skills?: unknown;
   sourcePolicies?: SourcePolicyOverrides;
 }
-
-// Only `*` is a wildcard; every other character, `?` included, matches itself.
-const globToRegex = (glob: string) => {
-  const normalized = path.normalize(glob).replaceAll(path.sep, '/');
-  const pattern = normalized
-    .split('*')
-    .map((part) => RegExp.escape(part))
-    .join('.*');
-  return new RegExp(`^${pattern}$`, 'i');
-};
-
-const rowProjectCandidates = (row: UsageRowWithOptionalSource) => {
-  const sourcePath = row.source?.sourcePath;
-  const candidates = [row.project];
-  if (sourcePath) {
-    const normalized = path.normalize(sourcePath).replaceAll(path.sep, '/');
-    candidates.unshift(normalized);
-  }
-  return candidates.filter(Boolean);
-};
-
-const matchesAlias = (row: UsageRowWithOptionalSource, alias: ProjectAliasEntry) => {
-  const candidates = rowProjectCandidates(row);
-  return alias.match.some((pattern) => {
-    const regex = globToRegex(pattern);
-    return candidates.some((candidate) => regex.test(candidate));
-  });
-};
-
-export const applyProjectAliases = <T extends UsageRowWithOptionalSource>(
-  rows: T[],
-  aliases: ProjectAliasEntry[] = [],
-): T[] => {
-  if (!aliases.length) {
-    return rows;
-  }
-  return rows.map((row) => {
-    const alias = aliases.find((entry) => entry.name && Array.isArray(entry.match) && matchesAlias(row, entry));
-    return alias ? { ...row, project: alias.name } : row;
-  });
-};

@@ -256,35 +256,6 @@ export const installScrollLifecycle = (dependencies: {
   };
 };
 
-export type DrawerIdentity =
-  | { readonly kind: 'local'; readonly rowKey: string }
-  | { readonly campaignKey: string; readonly kind: 'served'; readonly revision: string; readonly rowKey: string };
-
-export interface DrawerIdentityState {
-  readonly key: string | null;
-  readonly revision: string | null;
-  readonly target: DrawerIdentity | null;
-}
-
-const closedDrawerIdentity: DrawerIdentityState = { key: null, revision: null, target: null };
-
-export const createDrawerIdentityOwner = () => {
-  let state = closedDrawerIdentity;
-  return {
-    clear: () => {
-      state = closedDrawerIdentity;
-    },
-    current: () => state,
-    select: (next: DrawerIdentity) => {
-      state = {
-        key: next.rowKey,
-        revision: next.kind === 'served' ? next.revision : null,
-        target: next,
-      };
-    },
-  };
-};
-
 export const drawerCommandForKey = (key: string): 'close' | 'next' | 'previous' | undefined => {
   if (key === 'Escape') {
     return 'close';

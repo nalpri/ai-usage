@@ -59,7 +59,6 @@ const MachineLabelInput = Schema.String.check(
 );
 
 export const syncMachineLabelInputSchema = contractSchema(jsonWire(Schema.Struct({ label: MachineLabelInput })));
-export type SyncMachineLabelInput = typeof syncMachineLabelInputSchema.Type;
 
 export const syncMachineLabelOutputSchema = contractSchema(jsonWire(Schema.Struct({ machine: UsageMachine })));
 export type SyncMachineLabelResult = typeof syncMachineLabelOutputSchema.Type;

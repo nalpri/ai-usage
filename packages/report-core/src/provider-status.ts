@@ -98,8 +98,6 @@ export interface ProviderStatusDataset {
   schemaVersion: 1;
 }
 
-export type ProviderStatusFacet = ProviderStatusDataset;
-
 export interface CodexRateLimitStatusInput {
   accountId?: string | null;
   generatedAt: Date | string;
@@ -430,56 +428,6 @@ export const normalizeCodexRateLimitStatus = (input: CodexRateLimitStatusInput):
   return isProviderStatus(status) ? status : null;
 };
 
-export const daysLeftUntil = (expiresAt: string | null, now = new Date()): number | null => {
-  if (!expiresAt) {
-    return null;
-  }
-  const expiresTime = new Date(expiresAt).getTime();
-  if (!Number.isFinite(expiresTime)) {
-    return null;
-  }
-  return Math.max(0, Math.ceil((expiresTime - now.getTime()) / 86_400_000));
-};
-
-export const normalizeProviderResetCredit = (value: unknown, now = new Date()): ProviderResetCredit | null => {
-  if (!isRecord(value)) {
-    return null;
-  }
-  const expiresAt = normalizeIsoTimestamp(value.expires_at ?? value.expiresAt);
-  return {
-    title: optionalString(value.title) ?? 'Reset credit',
-    status: optionalString(value.status) ?? 'unknown',
-    grantedAt: normalizeIsoTimestamp(value.granted_at ?? value.grantedAt),
-    expiresAt,
-    daysLeft: daysLeftUntil(expiresAt, now),
-  };
-};
-
-const resetCreditRowsFromPayload = (payload: unknown): unknown[] | null => {
-  if (Array.isArray(payload)) {
-    return payload;
-  }
-  if (!isRecord(payload)) {
-    return null;
-  }
-  const nested = isRecord(payload) ? payload.rate_limit_reset_credits : null;
-  if (Array.isArray(nested)) {
-    return nested;
-  }
-  if (isRecord(nested) && Array.isArray(nested.credits)) {
-    return nested.credits;
-  }
-  return Array.isArray(payload.credits) ? payload.credits : null;
-};
-
-export const normalizeProviderResetCredits = (payload: unknown, now = new Date()): ProviderResetCredit[] => {
-  const rows = resetCreditRowsFromPayload(payload);
-  if (!Array.isArray(rows)) {
-    return [];
-  }
-  return rows.map((row) => normalizeProviderResetCredit(row, now)).filter((row) => row !== null);
-};
-
 export const earliestResetCreditExpiry = (credits: ProviderResetCredit[]): string | null => {
   let earliest: string | null = null;
   for (const credit of credits) {
@@ -740,9 +688,3 @@ export const providerStatusWithFeedFreshness = (provider: ProviderStatus, now: D
 
 export const compareProviderStatusStates = (left: ProviderStatusState, right: ProviderStatusState): number =>
   STATE_RANK[left] - STATE_RANK[right];
-
-export const providerStatusWorstState = (providers: ProviderStatus[]): ProviderStatusState =>
-  providers.reduce<ProviderStatusState>(
-    (worst, provider) => (compareProviderStatusStates(provider.state, worst) < 0 ? provider.state : worst),
-    'ok',
-  );

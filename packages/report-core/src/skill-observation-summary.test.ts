@@ -1,11 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import type { SkillObservation } from './skill-observation';
 import { resolveSkillObservationEvidence } from './skill-observation-evidence';
-import {
-  createSkillObservationDataset,
-  EMPTY_SKILL_OBSERVATION_DATASET,
-  skillObservationTallyIsLowerBound,
-} from './skill-observation-summary';
+import { createSkillObservationDataset, skillObservationTallyIsLowerBound } from './skill-observation-summary';
 
 const observation = (overrides: Partial<SkillObservation> & Pick<SkillObservation, 'harnessKey' | 'tier'>) => ({
   argsPresent: null,
@@ -63,8 +59,8 @@ describe('createSkillObservationDataset', () => {
   });
 
   test('enumerates Cursor as not observable even when nothing was observed anywhere', () => {
-    expect(EMPTY_SKILL_OBSERVATION_DATASET.skills).toEqual([]);
-    expect(EMPTY_SKILL_OBSERVATION_DATASET.harnesses).toEqual([
+    expect(createSkillObservationDataset([]).skills).toEqual([]);
+    expect(createSkillObservationDataset([]).harnesses).toEqual([
       { harnessKey: 'claude', label: 'Claude Code', observability: 'observable' },
       { harnessKey: 'codex', label: 'Codex', observability: 'observable' },
       { harnessKey: 'opencode', label: 'OpenCode', observability: 'observable' },

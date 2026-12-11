@@ -25,11 +25,14 @@ import {
   assembleMergedUsageReport,
   collectProjectSourcesFromSnapshots,
   createStoredReportCapture,
-  createStoredReportPayload,
   parseGitConfigRemote,
   readStoredReportSourceFingerprint,
   toStoredReportPublicationCapture,
 } from './index';
+
+// The payload part of the capture production publishes.
+const storedReportPayload = (request: Parameters<typeof createStoredReportCapture>[0]) =>
+  createStoredReportCapture(request).pipe(Effect.map((capture) => capture.payload));
 
 const defaultOptions = {
   limit: null,
@@ -446,7 +449,7 @@ describe('stored reporting', () => {
       db.close();
       await Effect.runPromise(initializeUsageStore({ dbPath }));
       const payload = await Effect.runPromise(
-        createStoredReportPayload({
+        storedReportPayload({
           config: {},
           dbPath,
           generatedAt: new Date('2026-07-16T11:00:00.000Z'),
@@ -533,7 +536,7 @@ describe('stored reporting', () => {
       );
 
       const payload = await Effect.runPromise(
-        createStoredReportPayload({
+        storedReportPayload({
           config: {},
           dbPath,
           generatedAt: new Date('2026-01-01T00:00:00.000Z'),
@@ -684,7 +687,7 @@ describe('stored reporting', () => {
       );
 
       const payload = await Effect.runPromise(
-        createStoredReportPayload({
+        storedReportPayload({
           config,
           dbPath,
           generatedAt: new Date('2026-01-01T00:00:00.000Z'),

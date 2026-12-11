@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { sessionSortFields } from '@ai-usage/report-core/session-query';
 import {
   createDashboardSearchNavigation,
   createSearchEditRun,
@@ -49,7 +50,6 @@ interface DashboardFilterModule {
 
 interface SessionSchemaModule {
   readonly columnVisibilityFromDiff: (columns: string[], base?: string) => Record<string, boolean>;
-  readonly sessionColumnIds: string[];
 }
 
 // Keep Solid-only type dependencies outside Svelte's static closure while still
@@ -451,7 +451,7 @@ describe('dashboard URL parity', () => {
   });
 
   test('[url:dashboard.sort] covers all IDs/default/legacy/fallback and exact push lifecycle', () => {
-    for (const id of sessionSchemaModule.sessionColumnIds) {
+    for (const id of sessionSortFields) {
       const url = dashboardUrlFor(new URL('http://local/'), { ...defaults, sort: { desc: false, id } }, codec);
       expect(parseDashboardSearchUrl(url, codec).sort).toEqual({ desc: false, id });
     }

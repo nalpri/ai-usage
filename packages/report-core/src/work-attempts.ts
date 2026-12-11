@@ -86,16 +86,6 @@ export const reviewAttemptStatesReaching = (target: ReviewAttemptState): readonl
   );
 
 /**
- * States in which an attempt may hold its identity's reservation (ADR 0055): the live states, and
- * `lost` until the reservation is released with evidence. Losing contact with a process proves
- * nothing about its end, so a lost attempt keeps blocking a second launch on the same identity.
- */
-export const REVIEW_ATTEMPT_RESERVING_STATES = [
-  ...REVIEW_ATTEMPT_LIVE_STATES,
-  'lost',
-] as const satisfies readonly ReviewAttemptState[];
-
-/**
  * Why a lost attempt no longer holds its reservation. Age is never one of them:
  *
  * - `process-absent`: no process on this machine carries the attempt's launch session id in its
@@ -120,7 +110,11 @@ export type ReviewReservationReleaseEvidence = (typeof REVIEW_RESERVATION_RELEAS
 /** The operator's release of a held reservation, as the Work view names it (refusals name it too). */
 export const REVIEW_RESERVATION_RELEASE_ACTION = 'Declare the review ended';
 
-/** Whether the attempt still blocks a new launch on its identity. */
+/**
+ * Whether the attempt still blocks a new launch on its identity (ADR 0055): a live attempt does, and
+ * a `lost` one until the reservation is released with evidence. Losing contact with a process proves
+ * nothing about its end, so a lost attempt keeps blocking a second launch on the same identity.
+ */
 export const holdsReviewReservation = (attempt: {
   readonly releasedAt: string | null;
   readonly state: ReviewAttemptState;

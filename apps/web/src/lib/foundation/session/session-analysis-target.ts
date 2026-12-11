@@ -1,5 +1,4 @@
 import type { SessionPageItem } from '@ai-usage/report-core/session-query';
-import type { CampaignView } from '../dashboard/dashboard-model';
 import type { DashboardRow } from '../presentation/report-value';
 
 export type SessionAnalysisTarget =
@@ -21,18 +20,6 @@ export const sessionAnalysisTargetForSession = (row: DashboardRow): SessionAnaly
   kind: 'session',
   reportRowId: row.rowId,
   summaryRow: row,
-});
-
-export const sessionAnalysisTargetForCampaign = (
-  summaryRow: DashboardRow,
-  campaign: CampaignView,
-): SessionAnalysisTarget => ({
-  campaignKey: campaign.campaignKey,
-  kind: 'campaign-root',
-  reportRowId: campaign.root.rowId,
-  summaryRow,
-  totalCount: campaign.totalCount,
-  visibleCount: campaign.visibleCount,
 });
 
 export const sessionAnalysisTargetForPageItem = (
@@ -61,27 +48,3 @@ export const sessionAnalysisTargetForOverviewRow = (row: DashboardRow): SessionA
   row.campaignKey !== undefined && row.campaignTotalCount !== undefined && row.campaignVisibleCount !== undefined
     ? sessionAnalysisTargetForPageItem({ campaignKey: row.campaignKey, kind: 'campaign', row })
     : sessionAnalysisTargetForSession(row);
-
-export const sessionAnalysisTargetForTopLevelRow = (input: {
-  campaigns: readonly CampaignView[];
-  pageItems: readonly SessionPageItem[];
-  row: DashboardRow;
-}): SessionAnalysisTarget => {
-  const pageItem = input.pageItems.find((item) =>
-    input.row.campaignKey === undefined
-      ? item.row.rowId === input.row.rowId
-      : item.campaignKey === input.row.campaignKey,
-  );
-  if (pageItem) {
-    return sessionAnalysisTargetForPageItem(pageItem);
-  }
-  const campaign = input.campaigns.find((candidate) =>
-    input.row.campaignKey === undefined
-      ? candidate.root.rowId === input.row.rowId
-      : candidate.campaignKey === input.row.campaignKey,
-  );
-  if (!campaign) {
-    throw new Error('Top-level session rows must resolve to a campaign');
-  }
-  return sessionAnalysisTargetForCampaign(input.row, campaign);
-};

@@ -228,11 +228,3 @@ export const saveProjectGroupsMutationOptions = (
     },
     retry: false,
   });
-
-export const invalidateCurrentReportAliases = async (client: QueryClient): Promise<void> => {
-  await Promise.all(
-    currentReportAliasKeys().map(async (queryKey) => {
-      await client.invalidateQueries({ exact: true, queryKey });
-    }),
-  );
-};

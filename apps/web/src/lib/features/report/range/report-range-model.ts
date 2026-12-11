@@ -211,12 +211,6 @@ export const rangeBounds = (
   };
 };
 
-/** True while the selected period still extends past the report's generation instant. */
-export const reportPeriodInProgress = (range: DashboardDateRangeSearch, generatedAt: Date): boolean => {
-  const { to } = rangeBounds(range, generatedAt);
-  return to !== null && to.getTime() > generatedAt.getTime();
-};
-
 const UNSTATED = new Date(Number.NaN);
 
 /** An open-start period in the period control's words: "All time", or "Until <last day>". */
@@ -298,11 +292,6 @@ export const validateCustomRangeInputs = (fromInput: string, toInput: string): C
   };
 };
 
-export const customRangeFromInputs = (fromInput: string, toInput: string): DashboardDateRangeSearch | null => {
-  const validation = validateCustomRangeInputs(fromInput, toInput);
-  return validation.status === 'valid' ? validation.range : null;
-};
-
 export const customRangeFromIndexes = (
   projection: ReportRangeProjection,
   indexes: TimeRangeSelectionIndexes,
@@ -329,11 +318,6 @@ export const reportRangePointerFinishType = (eventType: string): ReportRangePoin
   }
   return 'pointerEnd';
 };
-
-export const escapedRangeDraft = (
-  projection: Pick<ReportRangeProjection, 'displayFrom' | 'displayTo'>,
-  field: 'end' | 'start',
-): string => (field === 'start' ? projection.displayFrom : projection.displayTo);
 
 export interface BrushAxisTick {
   readonly index: number;

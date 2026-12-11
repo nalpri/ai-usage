@@ -7,19 +7,19 @@ import type { ProviderQuotaObservation } from '@ai-usage/report-core/provider-qu
 import { completeSkillObservationCollection } from '@ai-usage/report-core/skill-observation';
 import { actualCost, normalizeUsageRow } from '@ai-usage/report-core/usage-row';
 import { Effect } from 'effect';
+import { queryExecutorAccountChanges } from './executor-observation-store';
 import { MAX_PROVIDER_QUOTA_STREAMS } from './provider-quota-store';
 import {
   queryClaudeDesktopSessions,
-  queryExecutorAccountChanges,
   queryLatestExecutorObservations,
   queryLatestProviderQuotaObservations,
   queryProviderQuotaObservations,
   querySkillObservations,
   queryUsageLocalMachine,
-  queryUsageStoreGeneration,
   USAGE_STORE_SCHEMA_VERSION,
   type UsageStoreError,
 } from './reader';
+import { queryUsageStoreGeneration } from './report-rows';
 import { SERVED_REPORT_PROJECTION_SCHEMA_VERSION } from './served-revision';
 import {
   importClaudeDesktopSessions,

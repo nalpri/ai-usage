@@ -147,8 +147,6 @@ export {
   bannerError,
   bannerOk,
   filterChip,
-  microTag,
-  microTagAccent,
   monoChip,
   monoChipAccent,
   statusPill,

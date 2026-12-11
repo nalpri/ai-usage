@@ -12,6 +12,7 @@ import {
 import type { ProviderQuotaBatch, ProviderQuotaBatchSource } from '@ai-usage/local-collectors';
 import { createLocalHistoryStorage, LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
 import type { ProviderQuotaObservation } from '@ai-usage/report-core/provider-quota';
+import { queryProviderQuotaHistory } from '@ai-usage/report-data/provider-quota-history';
 import {
   initializeUsageStore,
   queryLatestProviderQuotaObservations,
@@ -19,7 +20,7 @@ import {
 } from '@ai-usage/usage-store/testing';
 import { importProviderQuotaBatch, queryProviderQuotaSourceStates } from '@ai-usage/usage-store/writer';
 import { Cause, Deferred, Effect, Exit, Fiber, Option, Ref } from 'effect';
-import { queryLocalProviderQuotaHistory, refreshLocalProviderQuotas } from './provider-quota';
+import { refreshLocalProviderQuotas } from './provider-quota';
 import {
   CODEX_QUOTA_SOURCE_IDENTITY,
   createProviderQuotaRefresh,
@@ -638,7 +639,7 @@ describe('provider quota orchestration', () => {
     const first = await run(refreshLocalProviderQuotas(input));
     const second = await run(refreshLocalProviderQuotas(input));
     const history = await run(
-      queryLocalProviderQuotaHistory({
+      queryProviderQuotaHistory({
         dbPath,
         from: '2026-07-15T09:00:00.000Z',
         machineId: 'machine-1',

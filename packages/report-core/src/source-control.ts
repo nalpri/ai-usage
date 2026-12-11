@@ -508,8 +508,6 @@ const parseFailure = (message: string): never => {
 
 const textEncoder = new TextEncoder();
 
-const serializedBytes = (value: unknown): number => textEncoder.encode(JSON.stringify(value)).byteLength;
-
 const assertSerializedBound = (value: unknown, maximumBytes: number, label: string): void => {
   let serialized = '';
   try {
@@ -521,16 +519,6 @@ const assertSerializedBound = (value: unknown, maximumBytes: number, label: stri
     parseFailure(`${label} exceeds its size limit.`);
   }
 };
-
-/**
- * The serialized size bound as a check, for the exported schemas that Standard Schema consumers run
- * whole. The parsers run `assertSerializedBound` before decoding instead: it bounds the work on hostile
- * input and owns the size and serialization messages.
- */
-const serializedWithin = <T>(maximumBytes: number) =>
-  Schema.makeFilter<T>(
-    (value) => serializedBytes(value) <= maximumBytes || `Expected at most ${maximumBytes} serialized bytes`,
-  );
 
 /** A non-empty string of at most `maximumBytes` UTF-8 bytes. */
 const BoundedText = (maximumBytes: number = sourceControlBounds.maxMessageLength) =>
@@ -745,16 +733,6 @@ const commandResponseSchema = <S extends Schema.Top>(snapshot: S) =>
  * size bound and messages (a refused snapshot is reported as such, not as a refused response).
  */
 const SourceControlCommandResponseEnvelope = commandResponseSchema(Schema.optional(Schema.Unknown));
-
-/**
- * The whole command response, the snapshot and its serialized bound included. Exported for the web
- * contract's response schema, which validates through Standard Schema rather than through the parser.
- * The parser's bound on the whole response needs no check here: around a snapshot within its own
- * bound, the envelope's bounded fields cannot reach it.
- */
-export const SourceControlCommandResponseSchema = commandResponseSchema(
-  SourceControlSnapshotSchema.check(serializedWithin(sourceControlBounds.maxSnapshotBytes)),
-);
 
 const ReportPublishedEventSchema = Schema.Struct({
   instanceId: InstanceId,

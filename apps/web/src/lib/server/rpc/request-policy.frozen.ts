@@ -7,7 +7,6 @@
 export const frozenRequestPolicyBehaviour = {
   browserGetPaths: [
     '/campaign/labelOverrides',
-    '/delegation/job',
     '/delegation/jobs',
     '/delegation/settings',
     '/report/activityRange',
@@ -94,16 +93,6 @@ export const frozenRequestPolicyBehaviour = {
       requestSize: 'bounded-rpc-json',
       responseSize: 'bounded-json',
       transport: 'mutation',
-      trustedLocal: 'required',
-    },
-    '/delegation/job': {
-      applicationErrorFamilies: ['ForbiddenDemo', 'IncompatibleStore', 'Unavailable'],
-      csrf: 'not-required',
-      demo: 'forbidden',
-      method: 'GET',
-      requestSize: 'bounded-url',
-      responseSize: 'bounded-json',
-      transport: 'query',
       trustedLocal: 'required',
     },
     '/delegation/jobs': {

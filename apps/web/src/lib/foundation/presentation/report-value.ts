@@ -1,4 +1,3 @@
-import { modelGroupKey } from '@ai-usage/report-core/model-identity';
 import {
   type ApiPriceMeasurement,
   apiPriceMeasurement,
@@ -7,7 +6,7 @@ import {
   partiallyMeasuredApiPriceDescription,
   provenanceForMetric,
 } from '@ai-usage/report-core/provenance';
-import { enrichSessionPresentationRow, type SessionPresentationRow } from '@ai-usage/report-core/session-query';
+import type { SessionPresentationRow } from '@ai-usage/report-core/session-query';
 import { usageRowApiPriceMeasurement } from '@ai-usage/report-core/usage-row';
 import { fmtCompact, fmtMoney, fmtNum } from './format';
 
@@ -25,10 +24,6 @@ export const sessionsWithoutTokenCountersLabel = (missing: number, sessions: num
 /** A total none of whose sessions has token counters: it reads "—", never a zero it does not know (ADR 0118). */
 export const noMeasuredSession = (unmeasured: number, sessions: number): boolean =>
   sessions > 0 && unmeasured === sessions;
-
-// Harnesses report the same upstream model under different ids and mode suffixes
-// (gpt-5.4 vs openai/gpt-5.4-high); group on the shared base model.
-export const normalizeModelKey = (model: string): string => modelGroupKey(model);
 
 // "(OC)" is collector shorthand for sessions proxied through OpenCode.
 const OPENCODE_PROVIDER_SUFFIX = /\s*\(OC\)\s*$/;
@@ -106,8 +101,6 @@ export const apiValueMarkerFacts = (value: { costApprox: number; costKnown: bool
     label,
     severity,
   }));
-
-export const enrichReportRow = enrichSessionPresentationRow;
 
 export const rowKey = (row: DashboardRow): string => row.rowId;
 

@@ -2,16 +2,13 @@ import { describe, expect, test } from 'bun:test';
 import {
   brushAxisTicks,
   customRangeFromIndexes,
-  customRangeFromInputs,
   decideReportBrushAddress,
   decideReportBrushLanding,
-  escapedRangeDraft,
   type ReportBrushAddressDecision,
   type ReportBrushHolding,
   rangeBounds,
   reportBrushPendingAfter,
   reportBrushRangeKey,
-  reportPeriodInProgress,
   reportRangeEditKey,
   reportRangePointerFinishType,
   reportRangeProjection,
@@ -86,14 +83,6 @@ describe('report range projection', () => {
       expect(projection.dayCount).toBe(1);
       expect(projection.dayCount).toBe(projection.selectionIndexes[1] - projection.selectionIndexes[0] + 1);
     }
-  });
-
-  test('identifies periods that are still in progress', () => {
-    expect(reportPeriodInProgress({ mode: 'today' }, generatedAt)).toBeTrue();
-    expect(reportPeriodInProgress({ from: '2026-06-11', mode: 'custom', to: '2026-06-11' }, generatedAt)).toBeTrue();
-    expect(reportPeriodInProgress({ mode: '7d' }, generatedAt)).toBeFalse();
-    expect(reportPeriodInProgress({ mode: 'all' }, generatedAt)).toBeFalse();
-    expect(reportPeriodInProgress({ from: '2026-06-10', mode: 'custom', to: '2026-06-10' }, generatedAt)).toBeFalse();
   });
 
   test('resolves automatic timeline intervals from the inclusive day count', () => {
@@ -174,8 +163,6 @@ describe('report range projection', () => {
   });
 
   test('rejects invalid or reversed text ranges without mutating state', () => {
-    expect(customRangeFromInputs('2026-06-12', '2026-06-11')).toBeNull();
-    expect(customRangeFromInputs('not-a-date', '2026-06-11')).toBeNull();
     expect(validateCustomRangeInputs('not-a-date', '2026-06-11')).toEqual({
       invalidField: 'from',
       message: 'Enter a valid From date (YYYY-MM-DD).',
@@ -212,12 +199,6 @@ describe('report range DOM adapter cleanup', () => {
     expect(reportRangePointerFinishType('pointerup')).toBe('pointerEnd');
     expect(reportRangePointerFinishType('pointercancel')).toBe('pointerCancel');
     expect(reportRangePointerFinishType('lostpointercapture')).toBe('pointerCaptureLost');
-  });
-
-  test('restores the accepted display draft on Escape', () => {
-    const projection = reportRangeProjection({ mode: '30d' }, generatedAt, domain);
-    expect(escapedRangeDraft(projection, 'start')).toBe('May 12, 2026');
-    expect(escapedRangeDraft(projection, 'end')).toBe('Jun 11, 2026');
   });
 });
 

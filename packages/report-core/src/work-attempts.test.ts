@@ -17,7 +17,6 @@ import {
   parseReviewHarnessGuarantee,
   parseReviewTargetDeclarations,
   REVIEW_ATTEMPT_BOUNDS,
-  REVIEW_ATTEMPT_RESERVING_STATES,
   REVIEW_ATTEMPT_STATES,
   REVIEW_ATTEMPT_TRANSITIONS,
   REVIEW_RESERVATION_RELEASE_ACTION,
@@ -386,7 +385,6 @@ describe('launch decision', () => {
   });
 
   test('a reservation is held by a live attempt and by a lost one until it is released with evidence', () => {
-    expect(REVIEW_ATTEMPT_RESERVING_STATES).toEqual(['requested', 'starting', 'running', 'lost']);
     expect(holdsReviewReservation({ releasedAt: null, state: 'running' })).toBe(true);
     expect(holdsReviewReservation({ releasedAt: null, state: 'lost' })).toBe(true);
     expect(holdsReviewReservation({ releasedAt: NOW, state: 'lost' })).toBe(false);

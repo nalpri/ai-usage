@@ -21,7 +21,6 @@ import path from 'node:path';
 import { maxSkillMarkdownBytes } from './contracts';
 import { syncDirectory } from './filesystem';
 import {
-  parseSkillMarkdownWriteInput,
   readSkillMarkdown,
   recoverSkillMarkdownWrite,
   recoveryPathsForMarkdown,
@@ -1228,16 +1227,13 @@ describe('skill markdown IO', () => {
     }
   }, 30_000);
 
-  test('validates write input and rejects oversized content', async () => {
+  test('rejects oversized content', async () => {
     const sourceRepoPath = await mkdtemp(path.join(tmpdir(), 'ai-usage-skill-md-large-'));
     try {
       await writeSourceSkill(sourceRepoPath, 'example-skill');
       const document = await readSkillMarkdown({ skillName: 'example-skill', sourceRepoPath });
       const oversized = 'x'.repeat(maxSkillMarkdownBytes + 1);
 
-      expect(() =>
-        parseSkillMarkdownWriteInput({ baseSha256: document.sha256, content: oversized, skillName: 'example-skill' }),
-      ).toThrow('262144 bytes');
       expect(
         await writeSkillMarkdown({
           baseSha256: document.sha256,

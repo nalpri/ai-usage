@@ -80,12 +80,6 @@ export interface StoredUsageSnapshotRequest {
   readonly warnings?: UsageReportWarning[];
 }
 
-export interface StoredReportSourceFingerprint {
-  readonly configFingerprint: string;
-  readonly machineFleetGeneration: number;
-  readonly usageStoreGeneration: number;
-}
-
 export interface StoredReportCapture {
   /**
    * Claude Desktop rows the shared title read refused (they name no Session). Not served: the engine
@@ -351,9 +345,6 @@ export const createStoredReportCapture = (request: StoredReportPayloadRequest) =
       tableRows: capture.payload.tableRows.length,
     }),
   );
-
-export const createStoredReportPayload = (request: StoredReportPayloadRequest) =>
-  createStoredReportCapture(request).pipe(Effect.map((capture) => capture.payload));
 
 export const readStoredReportSourceFingerprint = (request: {
   readonly config: AiUsageConfig;

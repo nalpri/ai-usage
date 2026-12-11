@@ -16,7 +16,6 @@ import {
   harnessInvocationEvidenceComplete,
   harnessSignalsComplete,
   OBSERVATION_ROW_OMITTED_TEXT,
-  observationEvidenceRank,
   observationRecency,
   observationRecencyNote,
   type SkillCatalogueRollup,
@@ -870,5 +869,3 @@ export const worktableManagedEmptyText = (input: {
   }
   return 'No managed skill matches this filter.';
 };
-
-export const worktableEvidenceRank = observationEvidenceRank;

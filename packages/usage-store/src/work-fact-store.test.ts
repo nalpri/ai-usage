@@ -15,10 +15,10 @@ import {
   queryLatestCheckoutStatusObservations,
   queryLatestJiraIssueObservations,
   queryLatestPullRequestObservations,
-  queryUsageStoreGeneration,
   queryWorkFactRunStates,
   type UsageStoreError,
 } from './reader';
+import { queryUsageStoreGeneration } from './report-rows';
 import { migrateWorkFactSchema } from './work-fact-schema';
 import { MAX_WORK_FACT_QUERY_LIMIT, MAX_WORK_THREAD_CHECKOUT_KEYS, MAX_WORK_THREAD_FACT_KEYS } from './work-fact-store';
 import {

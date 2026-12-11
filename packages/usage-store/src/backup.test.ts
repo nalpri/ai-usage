@@ -7,7 +7,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { actualCost, normalizeUsageRow } from '@ai-usage/report-core/usage-row';
 import { Effect } from 'effect';
-import { queryUsageStoreGeneration, USAGE_STORE_SCHEMA_VERSION } from './reader';
+import { USAGE_STORE_SCHEMA_VERSION } from './reader';
+import { queryUsageStoreGeneration } from './report-rows';
 import {
   backupUsageStore,
   importLocalRows,

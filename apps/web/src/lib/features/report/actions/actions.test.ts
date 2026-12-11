@@ -1,6 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { dashboardSearchDefaultsFor } from '../../../foundation/dashboard/dashboard-search';
-import { campaignRenameMutation, campaignResetMutation, preserveCampaignFilterIdentity } from './campaign';
+import { campaignRenameMutation, campaignResetMutation } from './campaign';
 import { projectGroupsAfterWarningCleanup } from './project';
 import { copyExactBreakdownUrl, exportVisibleBreakdown, type SharingEnvironment } from './sharing';
 
@@ -56,17 +55,12 @@ describe('P8 report actions', () => {
     });
   });
 
-  test('uses canonical campaign mutations without replacing campaign filter identity', () => {
+  test('uses canonical campaign mutations', () => {
     expect(campaignRenameMutation('campaign-key', '  New label  ')).toEqual({
       campaignKey: 'campaign-key',
       label: 'New label',
     });
     expect(campaignResetMutation('campaign-key')).toEqual({ campaignKey: 'campaign-key', label: null });
-    const search = {
-      ...dashboardSearchDefaultsFor('cost'),
-      filters: { campaign: 'campaign-key' },
-    };
-    expect(preserveCampaignFilterIdentity(search, 'campaign-key').filters.campaign).toBe('campaign-key');
   });
 
   test('cleans project warnings down to the groups that remain', () => {

@@ -12,8 +12,8 @@ import {
   isUsageMachine,
   isUsageReportWarnings,
 } from './serialized-usage-validation';
-import type { CollectedUsageRow, UsageRow, UsageRowSource, UsageRowWithOptionalSource } from './types';
-import { usageRowActiveDate, usageRowTokenTotal } from './usage-row';
+import type { CollectedUsageRow, UsageRowSource, UsageRowWithOptionalSource } from './types';
+import { usageRowTokenTotal } from './usage-row';
 
 const LEGACY_USAGE_SNAPSHOT_SCHEMA_VERSION = 1 as const;
 const LEGACY_USAGE_SNAPSHOT_SCHEMA_VERSION_V2 = 2 as const;
@@ -446,5 +446,4 @@ export const usageSnapshotRowDedupeKey = (row: SnapshotUsageRow) => {
 
 export const sourceLabel = (row: UsageRowWithOptionalSource) => row.source?.machineLabel ?? '';
 
-export const rowActiveTime = (row: UsageRow) => usageRowActiveDate(row)?.getTime() ?? 0;
 export const rowTokenTotal = usageRowTokenTotal;

@@ -219,10 +219,6 @@ export const providerQuotaRailEntriesForQuery = (query: {
   return buildProviderQuotaRail({ generatedAt, providers: latest, schemaVersion: 1 }, measuredAt);
 };
 
-/** True when at least one provider reports a real percentage — the rail is worth its slot. */
-export const providerQuotaRailIsMeasured = (entries: readonly ProviderQuotaRailEntry[]): boolean =>
-  entries.some((entry) => entry.measured);
-
 /**
  * What the rail shows for one query state. The rail polls, so a failed poll after a good one keeps
  * the readings it has (they still say how old they are) and only adds a retryable refresh failure;

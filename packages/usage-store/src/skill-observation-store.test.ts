@@ -6,7 +6,8 @@ import path from 'node:path';
 import { completeSkillObservationCollection, type SkillObservation } from '@ai-usage/report-core/skill-observation';
 import { SKILL_OBSERVATION_OBSERVABLE_HARNESS_KEYS } from '@ai-usage/report-core/skill-observation-evidence';
 import { Effect } from 'effect';
-import { querySkillObservations, queryUsageStoreGeneration, type UsageStoreError } from './reader';
+import { querySkillObservations, type UsageStoreError } from './reader';
+import { queryUsageStoreGeneration } from './report-rows';
 import { importSkillObservations, initializeUsageStore, retainSkillObservations } from './writer';
 
 const temporaryRoots: string[] = [];

@@ -2,7 +2,6 @@ import type { WebContractClient } from '@ai-usage/web-contract';
 import type { QueryClient } from '@tanstack/svelte-query';
 import { createWebRpcQueryUtils, type WebRpcQueryUtils } from '../rpc/client';
 import { createWebQueryClient, hydrateWebQueryClient, type WebQueryHydrationState } from './client';
-import { invalidateCurrentReportAliases } from './options/report';
 import type { WebQueryPolicyName } from './policies';
 
 export interface WebQueryRuntime {
@@ -185,7 +184,7 @@ export const webQueryOwnership = [
   {
     // Delegation jobs are written by the engine when an MCP client or the CLI starts one, never by
     // this page: the list polls every five seconds while a job is live and every thirty seconds
-    // otherwise, so work started elsewhere appears; a detail polls while its job is live and stops.
+    // otherwise, so work started elsewhere appears.
     family: 'delegation-jobs',
     policy: 'finite-swr',
     publication: 'none',
@@ -212,16 +211,4 @@ export const createWebQueryRuntime = ({ hydrationState, rpc }: WebQueryRuntimeOp
     hydrateWebQueryClient(queryClient, hydrationState);
   }
   return { orpc: createWebRpcQueryUtils(rpc), queryClient, rpc };
-};
-
-export const createPublicationQueryInvalidator = (queryClient: QueryClient) => {
-  let observedRevision: string | undefined;
-  return async (revision: string): Promise<boolean> => {
-    if (revision === observedRevision) {
-      return false;
-    }
-    observedRevision = revision;
-    await invalidateCurrentReportAliases(queryClient);
-    return true;
-  };
 };

@@ -8,17 +8,24 @@ import {
   createSkillsServerDependencies,
   knownSkillProjectPathsFromReportPayload,
   localProjectRootExists,
-  projectSkillMarkdownInputFrom,
   projectSkillScanPathsFrom,
-  readProjectSkillMarkdownForServer,
-  skillConfigInputFrom,
+  type SkillsServerAdapterDependencies,
   skillManagementSnapshotForClient,
-  skillMarkdownWriteInputFrom,
-  skillNameInputFrom,
-  skillTargetDirectoryInputFrom,
-  skillToggleInputFrom,
 } from './skills.server';
 import { readE2ESkillManagementSnapshot } from './skills-e2e-fixture.server';
+
+/** The production adapter over the project's directory, with the given config and no known project source. */
+const readProjectMarkdownWithConfig = (
+  input: Parameters<ReturnType<typeof createSkillsServerAdapter>['readProjectMarkdown']>[0],
+  readConfig: SkillsServerAdapterDependencies['readConfig'],
+) => {
+  const projectParent = path.dirname(path.resolve(input.projectPath));
+  return createSkillsServerAdapter({
+    ...createSkillsServerDependencies({ configCwd: projectParent, homePath: projectParent }),
+    readConfig,
+    readKnownProjectSources: async () => ({ projectGroups: [], sources: [] }),
+  }).readProjectMarkdown(input);
+};
 
 test('client skill snapshots omit markdown bodies without mutating the domain snapshot', () => {
   const result = readE2ESkillManagementSnapshot();
@@ -456,55 +463,6 @@ description: Helps with adapter tests
 });
 
 describe('skills server input validation', () => {
-  test('accepts valid skill config inputs', () => {
-    expect(skillConfigInputFrom({ sourceRepoPath: '/repo/source' })).toEqual({ sourceRepoPath: '/repo/source' });
-  });
-
-  test('rejects invalid skill names, target ids, and boolean toggles', () => {
-    expect(() => skillNameInputFrom({ skillName: 'Example Skill' })).toThrow('skill name');
-    expect(() => skillNameInputFrom({ skillName: '1-example-skill' })).toThrow('skill name');
-    expect(() => skillTargetDirectoryInputFrom({ targetId: 'codex/skills' })).toThrow('target id');
-    expect(() => skillToggleInputFrom({ skillName: 'example-skill', enabled: 'false' })).toThrow('enabled');
-  });
-
-  test('rejects invalid config paths before workflow calls', () => {
-    expect(() => skillConfigInputFrom({ sourceRepoPath: '' })).toThrow('sourceRepoPath');
-  });
-
-  test('rejects invalid skill markdown writes before workflow calls', () => {
-    expect(() =>
-      skillMarkdownWriteInputFrom({
-        baseSha256: 'not-a-sha',
-        content: '# Edit\n',
-        skillName: 'example-skill',
-      }),
-    ).toThrow('baseSha256');
-    expect(() =>
-      skillMarkdownWriteInputFrom({
-        baseSha256: '0'.repeat(64),
-        content: '# Edit\n',
-        skillName: 'Example Skill',
-      }),
-    ).toThrow('skill name');
-  });
-
-  test('rejects invalid project skill markdown reads before workflow calls', () => {
-    expect(() =>
-      projectSkillMarkdownInputFrom({
-        projectPath: '/project',
-        runtimeDirId: 'claude-project',
-        skillName: '../example-skill',
-      }),
-    ).toThrow('skill name');
-    expect(() =>
-      projectSkillMarkdownInputFrom({
-        projectPath: '/project',
-        runtimeDirId: 'unknown-runtime',
-        skillName: 'example-skill',
-      }),
-    ).toThrow('runtimeDirId');
-  });
-
   test('extracts known project paths from report project sources', () => {
     expect(
       knownSkillProjectPathsFromReportPayload(
@@ -914,16 +872,13 @@ describe('skills server input validation', () => {
       const projectPath = path.join(root, 'project');
       await writeProjectSkill(path.join(projectPath, '.claude', 'skills', 'example-skill'), 'example-skill');
 
-      const result = await readProjectSkillMarkdownForServer(
+      const result = await readProjectMarkdownWithConfig(
         {
           projectPath,
           runtimeDirId: 'claude-project',
           skillName: 'example-skill',
         },
-        {
-          loadConfig: async () => ({ skills: { projectPaths: [projectPath] } }) as never,
-          readKnownProjectPaths: async () => ({ ok: true, data: [] }),
-        },
+        async () => ({ skills: { projectPaths: [projectPath] } }) as never,
       );
 
       expect(result).toMatchObject({
@@ -951,16 +906,13 @@ describe('skills server input validation', () => {
       await mkdir(projectSkillsPath, { recursive: true });
       await symlink(sourceSkillPath, path.join(projectSkillsPath, 'example-skill'), 'dir');
 
-      const result = await readProjectSkillMarkdownForServer(
+      const result = await readProjectMarkdownWithConfig(
         {
           projectPath,
           runtimeDirId: 'claude-project',
           skillName: 'example-skill',
         },
-        {
-          loadConfig: async () => ({ skills: { projectPaths: [projectPath], sourceRepoPath } }) as never,
-          readKnownProjectPaths: async () => ({ ok: true, data: [] }),
-        },
+        async () => ({ skills: { projectPaths: [projectPath], sourceRepoPath } }) as never,
       );
 
       expect(result).toMatchObject({
@@ -983,16 +935,13 @@ describe('skills server input validation', () => {
       const foreignPath = path.join(root, 'foreign');
       await writeProjectSkill(path.join(foreignPath, '.claude', 'skills', 'example-skill'), 'example-skill');
 
-      const result = await readProjectSkillMarkdownForServer(
+      const result = await readProjectMarkdownWithConfig(
         {
           projectPath: foreignPath,
           runtimeDirId: 'claude-project',
           skillName: 'example-skill',
         },
-        {
-          loadConfig: async () => ({ skills: { projectPaths: [projectPath] } }) as never,
-          readKnownProjectPaths: async () => ({ ok: true, data: [] }),
-        },
+        async () => ({ skills: { projectPaths: [projectPath] } }) as never,
       );
 
       expect(result).toMatchObject({ ok: false, error: { message: 'project path is not allowed' } });
@@ -1011,16 +960,13 @@ describe('skills server input validation', () => {
       await mkdir(projectSkillsPath, { recursive: true });
       await symlink(foreignSkillPath, path.join(projectSkillsPath, 'example-skill'), 'dir');
 
-      const result = await readProjectSkillMarkdownForServer(
+      const result = await readProjectMarkdownWithConfig(
         {
           projectPath,
           runtimeDirId: 'claude-project',
           skillName: 'example-skill',
         },
-        {
-          loadConfig: async () => ({ skills: { projectPaths: [projectPath] } }) as never,
-          readKnownProjectPaths: async () => ({ ok: true, data: [] }),
-        },
+        async () => ({ skills: { projectPaths: [projectPath] } }) as never,
       );
 
       expect(result).toMatchObject({
@@ -1042,16 +988,13 @@ describe('skills server input validation', () => {
       await mkdir(ownedSkillPath, { recursive: true });
       await symlink(path.join(foreignSkillPath, 'SKILL.md'), path.join(ownedSkillPath, 'SKILL.md'), 'file');
 
-      const result = await readProjectSkillMarkdownForServer(
+      const result = await readProjectMarkdownWithConfig(
         {
           projectPath,
           runtimeDirId: 'claude-project',
           skillName: 'example-skill',
         },
-        {
-          loadConfig: async () => ({ skills: { projectPaths: [projectPath] } }) as never,
-          readKnownProjectPaths: async () => ({ ok: true, data: [] }),
-        },
+        async () => ({ skills: { projectPaths: [projectPath] } }) as never,
       );
 
       expect(result).toMatchObject({ ok: false });

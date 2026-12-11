@@ -677,9 +677,6 @@ export const buildSkillObservationsView = (
   };
 };
 
-export const skillObservationRow = (view: SkillObservationsView, skillName: string): SkillObservationRow | undefined =>
-  view.rows.find((row) => row.skillName === skillName);
-
 /**
  * Whether one harness's own invocation counts are exact.
  *

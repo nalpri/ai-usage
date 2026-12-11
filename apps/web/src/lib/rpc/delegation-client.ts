@@ -5,10 +5,8 @@ import {
   type DelegationCancelOutput,
   type DelegationContractClient,
   type DelegationIssueWire,
-  type DelegationJobInput,
   type DelegationJobsInput,
   type DelegationJobsOutput,
-  type DelegationJobViewWire,
   type DelegationQualificationWire,
   type DelegationRecordAcceptanceInput,
   type DelegationRecordAcceptanceOutput,
@@ -19,7 +17,6 @@ import {
   delegationIssueSchema,
   parseDelegationCancelOutput,
   parseDelegationJobsOutput,
-  parseDelegationJobView,
   parseDelegationQualificationWire,
   parseDelegationRecordAcceptanceOutput,
   parseDelegationSaveSettingsOutput,
@@ -31,7 +28,7 @@ import { isExpectedPrefetchFailure } from '../features/shell/prefetch-errors';
 
 export type DelegationRpcTransport = Pick<
   DelegationContractClient,
-  'cancel' | 'job' | 'jobs' | 'recordAcceptance' | 'saveSettings' | 'settings' | 'simulate'
+  'cancel' | 'jobs' | 'recordAcceptance' | 'saveSettings' | 'settings' | 'simulate'
 >;
 
 export interface DelegationClientCallOptions {
@@ -71,10 +68,6 @@ export interface DelegationClient {
     input: DelegationCancelInput,
     options?: DelegationClientCallOptions,
   ) => Promise<DelegationClientResult<DelegationCancelOutput>>;
-  readonly job: (
-    input: DelegationJobInput,
-    options?: DelegationClientCallOptions,
-  ) => Promise<DelegationClientResult<DelegationJobViewWire>>;
   /** Answers the recent jobs; every failure rejects with a `DelegationReadError`, an abort as itself. */
   readonly jobs: (input: DelegationJobsInput, options?: DelegationClientCallOptions) => Promise<DelegationJobsOutput>;
   readonly recordAcceptance: (
@@ -224,7 +217,7 @@ const guarded = async <Data>(
 
 /**
  * The browser-side delegation client. The settings and jobs reads answer their output and reject every
- * failure (`DelegationReadError`), as Query owns them. Every answer of the job detail and the commands
+ * failure (`DelegationReadError`), as Query owns them. Every answer of the commands
  * is a result the page renders, never an exception, except cancellation which is re-thrown. Defined
  * errors keep their tag and detail.
  */
@@ -235,13 +228,6 @@ export const createDelegationClient = (transport: DelegationRpcTransport): Deleg
       () => transport.cancel(input, callOptions(options)),
       parseDelegationCancelOutput,
       'The cancellation could not be recorded.',
-    ),
-  job: (input, options = {}) =>
-    guarded(
-      options,
-      () => transport.job(input, callOptions(options)),
-      parseDelegationJobView,
-      'The delegation job is unavailable.',
     ),
   jobs: (input, options = {}) =>
     read(

@@ -3,7 +3,6 @@ import { webContract } from '@ai-usage/web-contract';
 import { rpcProcedureTable } from '@ai-usage/web-contract/rpc-procedure-table';
 import {
   explicitHttpRequestPolicies,
-  observableErrorFamiliesFor,
   type RequestPolicy,
   requestPolicyMatrix,
   rpcProcedureRequestPolicies,
@@ -150,20 +149,8 @@ describe('request policy matrix', () => {
     expect(
       rpcProcedureRequestPolicies.filter(({ demo }) => demo === 'synthetic-only').map(({ target }) => target),
     ).toEqual(['workThreads.list', 'workThreads.detail', 'workThreads.command']);
-
     for (const policy of requestPolicyMatrix) {
       expect(policy.trustedLocal).toBe('required');
-      const observable = observableErrorFamiliesFor(policy);
-      expect(observable.includes('ForbiddenDemo')).toBe(policy.demo === 'forbidden');
-      expect(observable).toContain('MethodNotAllowed');
-      expect(observable).toContain('MissingHost');
-      expect(observable).toContain('UntrustedHost');
-      expect(observable).toContain('ResponseTooLarge');
-      for (const family of policy.applicationErrorFamilies) {
-        expect(observable).toContain(family);
-      }
-      expect(observable.includes('CsrfRejected')).toBe(policy.csrf === 'required');
-      expect(observable.includes('RequestTooLarge')).toBe(policy.requestSize !== 'none');
     }
   });
 

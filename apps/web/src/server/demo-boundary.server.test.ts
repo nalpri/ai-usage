@@ -1,26 +1,9 @@
 import { describe, expect, test } from 'bun:test';
-import { assertOutsideDemo, rejectProtectedDemoRequest, runOutsideDemo } from './demo-boundary.server';
+import { assertOutsideDemo, runOutsideDemo } from './demo-boundary.server';
 import { resolveUsageEngineControlClientForServer } from './usage-engine-control-resolver.server';
 import { resolveUsageReadModelForServer } from './usage-read-model-resolver.server';
 
 describe('demo server boundary', () => {
-  test('returns one non-disclosing response for local reads and mutations', () => {
-    const requests = [
-      new Request('http://127.0.0.1/rpc/report/revisionManifest'),
-      new Request('http://127.0.0.1/api/manual-merge/download', { method: 'POST' }),
-      new Request('http://127.0.0.1/api/manual-merge/upload', { method: 'POST' }),
-      new Request('http://127.0.0.1/api/source-control'),
-      new Request('http://127.0.0.1/api/source-control/command', { method: 'POST' }),
-    ];
-
-    for (const request of requests) {
-      const response = rejectProtectedDemoRequest(request, 'demo');
-      expect(response?.status).toBe(404);
-      expect(response?.headers.get('cache-control')).toBe('no-store');
-    }
-    expect(rejectProtectedDemoRequest(new Request('http://127.0.0.1/'), 'demo')).toBeNull();
-  });
-
   test('does not construct a live handler in demo mode', async () => {
     let handlerConstructions = 0;
     const response = await runOutsideDemo(() => {

@@ -9,7 +9,6 @@ import {
   defaultColumnVisibility,
   isSessionColumnVisible,
   type SessionColumnId,
-  sessionColumnIds,
   sessionColumnPresetForVisibility,
   sessionColumnPresets,
   sessionColumnSchema,
@@ -17,8 +16,7 @@ import {
 
 describe('session table schema', () => {
   test('keeps rendered columns aligned with the shared schema', () => {
-    expect(sessionTableColumns.map((column) => column.id)).toEqual(sessionColumnIds);
-    expect(sessionColumnIds).toEqual([...sessionSortFields]);
+    expect(sessionTableColumns.map((column) => column.id)).toEqual([...sessionSortFields]);
   });
 
   test('uses canonical compact headers and explains partial API pricing once in the API column header', () => {

@@ -6,7 +6,6 @@ import {
   type FocusedMachineFreshness,
   type FocusedOverviewRequest,
   type FocusedReportSupport,
-  focusedAdvancedAnalysisFingerprint,
   focusedOverviewFingerprint,
   focusedTimelineDimensionDefinitions,
   focusedTimelineDimensions,
@@ -159,10 +158,6 @@ describe('focused report query contracts', () => {
         }).timeline.dimension,
       ).toBe(dimension);
     }
-    expect(focusedAdvancedAnalysisFingerprint(overviewRequest.query)).toStartWith('focused-advanced-analysis-v1:');
-    expect(focusedAdvancedAnalysisFingerprint(overviewRequest.query)).not.toBe(
-      focusedAdvancedAnalysisFingerprint({ ...overviewRequest.query, revision: 'revision-b' }),
-    );
     const { includeAdvanced: _includeAdvanced, ...requestWithoutAdvancedMode } = overviewRequest;
     expect(() => parseFocusedOverviewRequest(requestWithoutAdvancedMode)).toThrow('unknown or missing');
     expect(() => parseFocusedOverviewRequest({ ...overviewRequest, extra: true })).toThrow('unknown or missing');
