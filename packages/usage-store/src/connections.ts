@@ -38,17 +38,6 @@ export interface InitializeUsageStoreInput {
   readonly dbPath: string;
 }
 
-export interface CheckpointUsageStoreInput {
-  readonly dbPath: string;
-  readonly mode?: 'passive' | 'truncate';
-}
-
-export interface CheckpointUsageStoreResult {
-  readonly busy: number;
-  readonly checkpointedFrames: number;
-  readonly logFrames: number;
-}
-
 export interface QuiesceUsageStoreForShutdownInput {
   readonly dbPath: string;
 }
@@ -778,34 +767,6 @@ export const initializeUsageStore = (input: InitializeUsageStoreInput): Effect.E
           cause,
           isBusyStoreCause(cause) ? 'storage-failure' : 'migration-failure',
         ),
-    }),
-  );
-
-export const checkpointUsageStore = (
-  input: CheckpointUsageStoreInput,
-): Effect.Effect<CheckpointUsageStoreResult, UsageStoreError> =>
-  withUsageStoreWriter(input.dbPath, (database) =>
-    Effect.try({
-      try: () => {
-        const checkpointMode = input.mode === 'truncate' ? 'TRUNCATE' : 'PASSIVE';
-        const record = database.query(`PRAGMA wal_checkpoint(${checkpointMode})`).get() as {
-          busy?: unknown;
-          checkpointed?: unknown;
-          log?: unknown;
-        } | null;
-        const busy = record?.busy;
-        const checkpointed = record?.checkpointed;
-        const log = record?.log;
-        if (!(Number.isSafeInteger(busy) && Number.isSafeInteger(checkpointed) && Number.isSafeInteger(log))) {
-          throw new Error('SQLite returned an invalid WAL checkpoint result');
-        }
-        return {
-          busy: Number(busy),
-          checkpointedFrames: Number(checkpointed),
-          logFrames: Number(log),
-        };
-      },
-      catch: (cause) => usageStoreError('checkpointUsageStore', input.dbPath, cause, 'storage-failure'),
     }),
   );
 
