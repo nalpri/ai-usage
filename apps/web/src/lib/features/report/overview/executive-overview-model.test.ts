@@ -50,7 +50,7 @@ const executiveGroup = (
   key: string,
   total: number,
   processedTokens: number,
-  options: { partialUnpricedTokens?: number; sessions?: number } = {},
+  options: { partialUnpricedTokens?: number; sessions?: number; unmeasuredSessions?: number } = {},
 ): FocusedExecutiveGroup => {
   const partialUnpricedTokens = options.partialUnpricedTokens ?? 0;
   return {
@@ -64,7 +64,7 @@ const executiveGroup = (
     processedTokens,
     sessions: options.sessions ?? 1,
     total,
-    unmeasuredSessions: 0,
+    unmeasuredSessions: options.unmeasuredSessions ?? 0,
   };
 };
 
@@ -521,6 +521,21 @@ describe('sessions without token counters on the headline (ADR 0118)', () => {
     });
     expect(model.primary.comparison.explanation).toEqual([expect.stringMatching(MEASURED_PREVIOUS_LINE)]);
     expect(model.insight).toBeNull();
+  });
+
+  test('names them under a harness row only, never under a model row', () => {
+    const model = buildExecutiveOverviewModel(
+      modelInput({
+        executive: {
+          harnesses: [executiveGroup('Codex', 60, 1_000_000, { sessions: 4, unmeasuredSessions: 1 })],
+          models: [executiveGroup('gpt-5.4', 60, 1_000_000, { sessions: 4, unmeasuredSessions: 1 })],
+        },
+      }),
+    );
+    expect(model.harnesses.map(({ missingCounters }) => missingCounters)).toEqual([
+      '1 of 4 sessions without token counters',
+    ]);
+    expect(model.models.map(({ missingCounters }) => missingCounters)).toEqual([null]);
   });
 
   test('names the previous period’s unmeasured sessions in its comparison line only', () => {
