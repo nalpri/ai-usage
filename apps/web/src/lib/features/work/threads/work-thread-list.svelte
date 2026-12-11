@@ -1,5 +1,6 @@
 <!-- biome-ignore-all lint/a11y/useValidAriaValues: Svelte emits closed true/false ARIA states; SSR and browser regressions assert their values. -->
 <script lang="ts">
+  import { ProvenanceMarker } from '@ai-usage/design-system/svelte';
   import type {
     WorkIntakeCommandResult,
     WorkThreadCommand,
@@ -30,6 +31,7 @@
   import WorkCombineSuggestions from './work-combine-suggestions.svelte';
   import WorkHarnessGlyph from './work-harness-glyph.svelte';
   import WorkThreadArtifacts from './work-thread-artifacts.svelte';
+  import { workThreadVolumePresentation } from './work-thread-volume';
 
   const LEGEND_MILESTONES = [
     ['pull-request-opened', 'PR opened'],
@@ -306,6 +308,7 @@
           {@const stale = situation.remainders.some((remainder) => remainder.kind === 'source-stale')}
           {@const buckets = bucketThreadMarks(row.marks, timeZone)}
           {@const lane = threadPullRequestTracks(row.marks, timeZone)}
+          {@const volume = workThreadVolumePresentation(row.volume)}
           <article
             aria-current={selectedId === row.thread.threadId ? 'true' : undefined}
             class="wt-task-row"
@@ -334,7 +337,14 @@
                 linked
                 {row.sessionCount === 1 ? 'session' : 'sessions'}{row.delegatedSessionCount > 0
                   ? ` · ${row.delegatedSessionCount} delegated`
-                  : ''}{row.combinedThreads.length > 0
+                  : ''}
+                {#if volume !== null}
+                  {` · ${volume.text}`}{volume.mention === null ? '' : ` · ${volume.mention}`}
+                  {#if volume.facts.length > 0}
+                    {' '}<ProvenanceMarker facts={volume.facts} />
+                  {/if}
+                {/if}
+                {row.combinedThreads.length > 0
                   ? ` · combines ${row.combinedThreads.length + 1} tasks`
                   : ''}{lane.hidden > 0
                   ? ` · ${lane.hidden} more ${lane.hidden === 1 ? 'PR' : 'PRs'} in day details`

@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import { fileURLToPath } from 'node:url';
+import { provenanceMarkerClass } from '@ai-usage/design-system/svelte';
 import { parseCanonicalInstant } from '@ai-usage/report-core/canonical-instant';
 import { readWorkThread } from '@ai-usage/report-core/work-thread-situation';
 import type {
@@ -522,8 +523,9 @@ describe('work thread SSR presentation', () => {
     });
     expect(listBody).toContain('1 linked session · 20 delegated');
     expect(listBody.split('data-work-thread=').length - 1).toBe(1);
+    // The task's volume follows the counts: it describes the five sessions the synthetic task served.
     expect(html(Detail, { ...baseDetailProps, data: { ...payments, row } })).toContain(
-      '1 linked session · 20 delegated · one task',
+      '1 linked session · 20 delegated · $1.68 API value · 1 of 5 sessions without token counters · one task',
     );
     expect(
       html(Detail, {
@@ -533,7 +535,7 @@ describe('work thread SSR presentation', () => {
           row: served({ ...row, delegatedSessionCount: 0 }, payments.sources, payments.generatedAt),
         },
       }),
-    ).toContain('1 linked session · one task');
+    ).toContain('1 linked session · $1.68 API value');
   });
   test('truncated sessions stay visible while failing PR checks remain the task and list headline', () => {
     const marker = payments.row.markers.pullRequests[0];
@@ -974,5 +976,113 @@ describe('work thread link glyphs', () => {
         'Open PR on GitHub',
       ]),
     );
+  });
+});
+
+// The task's volume sits on the list row's meta line and on the task's summary line, after its session counts.
+const META_LINE_PATTERN = /<p class="wt-meta">(.*?)<\/p>/;
+const SUMMARY_LINE_PATTERN = /<div class="wt-minor-ops"> ?<span>(.*?) · one task ?<\/span>/;
+const MARKUP = /<[^>]+>/g;
+const TAG_SPACE = / ?<[^>]+> ?/g;
+
+describe('work task volume SSR presentation', () => {
+  const rowWith = (patch: Partial<WorkThreadRow['volume']>, base: WorkThreadAssembledRow = payments.row) =>
+    served({ ...base, volume: { ...base.volume, ...patch } }, payments.sources, payments.generatedAt);
+  /** The list row's meta line and the task summary line, each as its markup. */
+  const lines = (row: WorkThreadRow, data = payments) => {
+    const listBody = html(List, {
+      dataset: list,
+      rows: [row],
+      query,
+      timeZone: 'UTC',
+      href: () => '/work',
+      onOpen: noop,
+      onFilter: noop,
+      onMore: noop,
+    });
+    const detailBody = html(Detail, { ...baseDetailProps, data: { ...data, row } });
+    const meta = listBody.match(META_LINE_PATTERN)?.[1];
+    const summary = detailBody.match(SUMMARY_LINE_PATTERN)?.[1];
+    if (meta === undefined || summary === undefined) {
+      throw new Error('Missing the meta or the summary line');
+    }
+    return [meta, summary];
+  };
+  /** The words of a line as a reader hears them, the marker's glyph left out. */
+  const words = (line: string): string =>
+    line
+      .replaceAll(/<span aria-hidden="true">[^<]*<\/span>/g, '')
+      .replaceAll(TAG_SPACE, ' ')
+      .replaceAll(MARKUP, '')
+      .replaceAll(/\s+/g, ' ')
+      .trim();
+  const marker = (name: string) => new RegExp(`<button[^>]*aria-label="${name}"`);
+
+  test('a task whose only gap is sessions without token counters shows its figure and names them, with no lower bound', () => {
+    // The synthetic payments task: four measured sessions and one whose served row could not be read.
+    expect(payments.row.volume).toMatchObject({ incomplete: false, partialSessions: 0, unmeasuredSessions: 1 });
+    for (const line of lines(served(payments.row, payments.sources, payments.generatedAt))) {
+      expect(words(line)).toContain('$1.68 API value · 1 of 5 sessions without token counters');
+      expect(line).not.toContain('≥');
+      expect(line).not.toContain(provenanceMarkerClass);
+    }
+  });
+
+  test('a bounded read is a lower bound beside the mention, with a marker that names the gap', () => {
+    for (const line of lines(rowWith({ coverage: 'partial', incomplete: true }))) {
+      expect(words(line)).toContain('≥ $1.68 API value · 1 of 5 sessions without token counters');
+      expect(line).toMatch(marker('Sessions not read'));
+    }
+  });
+
+  test('a session whose counters are partial is a lower bound with its marker', () => {
+    for (const line of lines(rowWith({ coverage: 'partial', partialSessions: 1, unmeasuredSessions: 0 }))) {
+      expect(words(line)).toContain('≥ $1.68 API value');
+      expect(words(line)).not.toContain('without token counters');
+      expect(line).toMatch(marker('Partial session counters'));
+    }
+  });
+
+  test('a complete task shows its figure alone, with no marker', async () => {
+    const complete = await detail(WORK_THREADS_FIXTURE_IDS.analysis);
+    expect(complete.row.volume.coverage).toBe('complete');
+    for (const line of lines(served(complete.row, complete.sources, complete.generatedAt), complete)) {
+      expect(words(line)).toBe('1 linked session · $0.42 API value');
+      expect(line).not.toContain(provenanceMarkerClass);
+    }
+  });
+
+  test('a task none of whose sessions has token counters reads "—" with the mention, never a zero', () => {
+    const none = rowWith({
+      apiValue: { knownCost: 0, state: 'zero', unpricedFreshTokens: 0 },
+      measuredSessions: 0,
+      unmeasuredSessions: 2,
+    });
+    for (const line of lines(none)) {
+      expect(words(line)).toContain('— API value · 2 of 2 sessions without token counters');
+      expect(line).not.toContain('$0.00');
+    }
+  });
+
+  test('a task none of whose sessions could be read says "Usage not measured", without "API value"', () => {
+    const unread = rowWith({
+      apiValue: { knownCost: 0, state: 'zero', unpricedFreshTokens: 0 },
+      coverage: 'partial',
+      incomplete: true,
+      measuredSessions: 0,
+      unmeasuredSessions: 0,
+    });
+    for (const line of lines(unread)) {
+      expect(words(line)).toContain('· Usage not measured');
+      expect(line).not.toContain('API value');
+      expect(line).toMatch(marker('Sessions not read'));
+    }
+  });
+
+  test('a task with no session states no value', async () => {
+    const review = await detail(WORK_THREADS_FIXTURE_IDS.review);
+    for (const line of lines(served(review.row, review.sources, review.generatedAt), review)) {
+      expect(words(line)).toBe('0 linked sessions');
+    }
   });
 });
