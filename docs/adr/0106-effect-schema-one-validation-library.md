@@ -37,7 +37,8 @@ outputs, and stored facts. The MCP tools keep zod until plan 149 moves them.
 1. **One module owns decoding policy.** `@ai-usage/report-core/schema-boundary`
    defines the parse options, the issue mapping, the decoders, the Standard
    Schema adapter, the stored-row guard, the UTF-8 byte bound, an exact empty
-   object and a temporary bridge to hand parsers. No call site passes its own
+   object and, until its last user was converted, a temporary bridge to hand
+   parsers (removed, see the 2026-12-11 note at the end of this section). No call site passes its own
    parse options. Skills, which may import no workspace package, keeps a local
    copy.
 2. **Formats we own are strict.** Every decode of a format this repository
@@ -82,6 +83,12 @@ The contract exposes Effect schemas to oRPC through
 place. That call writes `~standard` onto its argument, and a later call on the
 same schema returns it unchanged, so the first call's options win silently in
 both directions.
+
+2026-12-11, bridges removed: the temporary bridge to hand parsers (`handParser`) and the contract
+bridges built on it (`handParserContract`, `parsedSchema`, `frozenSchema`) are deleted. The Work
+threads contract reads its Work thread, link, event, checkout status, pull request and Jira issue
+facts and API value through report-core schemas decoded to what their parsers return
+(`normalizedBy`, a decode-only helper of the boundary module).
 
 ## Evidence from the phase 0 spike
 
