@@ -1,4 +1,5 @@
-import type { AnalyticsGroup } from './analytics';
+import type { FocusedBreakdownGroup } from './focused-report-query';
+import type { ApiPriceMeasurement } from './provenance';
 import type { SerializedRow } from './report-data';
 
 const CSV_ESCAPE_REQUIRED = /[",\r\n]/;
@@ -77,7 +78,7 @@ export const serializedRowsToCSV = (rows: SerializedRow[]): string => {
 export type ReportCsvDimension = 'harnesses' | 'models' | 'projects' | 'providers' | 'sessions';
 
 export interface AnalyticsExportRow {
-  group: AnalyticsGroup;
+  group: FocusedBreakdownGroup;
   label: string;
 }
 
@@ -93,6 +94,7 @@ export interface ProjectBreakdownExportGroup {
   linesAdded: number;
   linesDeleted: number;
   priced: number;
+  priceMeasurement: ApiPriceMeasurement;
   sessions: number;
   tools: number;
   turns: number;
@@ -237,18 +239,20 @@ const apiValueDisplay = (knownValue: number, measurement: ApiValueMeasurement): 
   return measurement === 'partial' ? `≥ ${formattedValue}` : formattedValue;
 };
 
-const analyticsMeasurement = (group: AnalyticsGroup): ApiValueMeasurement => {
+// A known value is partial only when the group's price measurement is: some session has tokens on a model without a
+// price (ADR 0018). The priced session count beside it keeps counting each session by its own price flag.
+const analyticsMeasurement = (group: FocusedBreakdownGroup): ApiValueMeasurement => {
   if (group.usageUnavailable === group.sessions) {
     return 'unavailable';
   }
-  return group.unpriced > 0 ? 'partial' : 'complete';
+  return group.priceMeasurement.state === 'partially measured' ? 'partial' : 'complete';
 };
 
 const projectMeasurement = (group: ProjectBreakdownExportGroup): ApiValueMeasurement => {
   if (group.priced === 0) {
     return 'unavailable';
   }
-  return group.priced < group.sessions ? 'partial' : 'complete';
+  return group.priceMeasurement.state === 'partially measured' ? 'partial' : 'complete';
 };
 
 const serializeReportCsvValue = (value: ReportCsvValue): string => {

@@ -1,8 +1,8 @@
 <script lang="ts">
   import { css, cx } from '@ai-usage/design-system/css';
   import { ProvenanceMarker } from '@ai-usage/design-system/svelte';
+  import type { FocusedProjectGroup } from '@ai-usage/report-core/focused-report-query';
   import type { UsageReportProjectGroup } from '@ai-usage/report-core/report-data';
-  import type { ProjectGroup } from '../../../foundation/dashboard/dashboard-analytics';
   import { fmtCompact, fmtNum } from '../../../foundation/presentation/format';
   import { apiValueMarkerFacts, apiValuePresentation } from '../../../foundation/presentation/report-value';
   import {
@@ -67,19 +67,20 @@
   }: {
     catalogue?: readonly UsageReportProjectGroup[];
     emptyMessage: string;
-    groups: readonly ProjectGroup[];
+    groups: readonly FocusedProjectGroup[];
     onManageProjectGroups: () => void;
     onProjectFilter: (value: string) => void;
     /** False when the whole store is known to hold one machine: the qualifier would repeat itself. */
     showMachines?: boolean;
   } = $props();
 
-  const priceOf = (project: ProjectGroup) => ({
+  // A project's value is a lower bound only when its price measurement is partial (ADR 0018).
+  const priceOf = (project: FocusedProjectGroup) => ({
     costApprox: project.cost,
-    costKnown: project.priced === project.sessions,
+    costKnown: project.priceMeasurement.state !== 'partially measured',
   });
-  const valueFor = (project: ProjectGroup) => apiValuePresentation(priceOf(project));
-  const valueFactsFor = (project: ProjectGroup) => apiValueMarkerFacts(priceOf(project));
+  const valueFor = (project: FocusedProjectGroup) => apiValuePresentation(priceOf(project));
+  const valueFactsFor = (project: FocusedProjectGroup) => apiValueMarkerFacts(priceOf(project));
   /** A non-exact value keeps its provenance marker on the same line. */
   const valueWithMarker = css({ alignItems: 'center', display: 'inline-flex', gap: '4px' });
 </script>

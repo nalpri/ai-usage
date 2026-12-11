@@ -1,5 +1,18 @@
 import { afterAll, expect, test } from 'bun:test';
 import type { AnalyticsGroup } from '@ai-usage/report-core/analytics';
+import type { FocusedBreakdownGroup } from '@ai-usage/report-core/focused-report-query';
+import { apiPriceMeasurement } from '@ai-usage/report-core/provenance';
+
+/** A Breakdown group measured as its fixture figures say: partial when a session is unpriced (they have tokens). */
+const measuredGroup = (figures: AnalyticsGroup): FocusedBreakdownGroup => ({
+  ...figures,
+  priceMeasurement: apiPriceMeasurement({
+    costKnown: figures.unpriced === 0,
+    freshTokens: figures.unpricedFreshTokens,
+    knownCost: figures.costSum,
+  }),
+});
+
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import type { Component } from 'svelte';
 import { createServer } from 'vite';
@@ -22,31 +35,34 @@ const rendererFrom = (loaded: unknown): SvelteServerModule => {
   return loaded as SvelteServerModule;
 };
 
-const group = (key: string, overrides: Partial<AnalyticsGroup> = {}): AnalyticsGroup => ({
-  ambiguous: 0,
-  cache: 50,
-  cacheHitPct: 25,
-  costPer100Lines: null,
-  costPercent: 60,
-  costPerSession: null,
-  costSum: 12,
-  fresh: 100,
-  harness: key,
-  inp: 150,
-  key,
-  lineCount: 0,
-  linesA: 0,
-  linesD: 0,
-  medianCost: null,
-  priced: 1,
-  provider: key,
-  sessions: 1,
-  tools: 0,
-  turns: 0,
-  unpriced: 0,
-  unpricedFreshTokens: 0,
-  usageUnavailable: 0,
-  ...overrides,
+const group = (key: string, overrides: Partial<FocusedBreakdownGroup> = {}): FocusedBreakdownGroup => ({
+  ...measuredGroup({
+    ambiguous: 0,
+    cache: 50,
+    cacheHitPct: 25,
+    costPer100Lines: null,
+    costPercent: 60,
+    costPerSession: null,
+    costSum: 12,
+    fresh: 100,
+    harness: key,
+    inp: 150,
+    key,
+    lineCount: 0,
+    linesA: 0,
+    linesD: 0,
+    medianCost: null,
+    priced: 1,
+    provider: key,
+    sessions: 1,
+    tools: 0,
+    turns: 0,
+    unpriced: 0,
+    unpricedFreshTokens: 0,
+    usageUnavailable: 0,
+    ...overrides,
+  }),
+  ...(overrides.priceMeasurement === undefined ? {} : { priceMeasurement: overrides.priceMeasurement }),
 });
 
 const repositoryDirectory = new URL('../../../../../../../', import.meta.url).pathname;

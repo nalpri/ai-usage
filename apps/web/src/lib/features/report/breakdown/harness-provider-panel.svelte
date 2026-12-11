@@ -12,8 +12,8 @@
     searchInput,
     unavailableText,
   } from '@ai-usage/design-system/svelte';
-  import type { AnalyticsGroup } from '@ai-usage/report-core/analytics';
   import { analyticsBreakdownCsv, reportCsvFilename } from '@ai-usage/report-core/csv';
+  import type { FocusedBreakdownGroup } from '@ai-usage/report-core/focused-report-query';
   import type { BreakdownSort } from '../../../foundation/dashboard/dashboard-search';
   import { fmtNum } from '../../../foundation/presentation/format';
   import ReportSharingActions from '../actions/report-sharing-actions.svelte';
@@ -31,8 +31,8 @@
     sort,
   }: {
     generatedAt: string;
-    groups: readonly AnalyticsGroup[];
-    harnessProviderGroups: readonly AnalyticsGroup[];
+    groups: readonly FocusedBreakdownGroup[];
+    harnessProviderGroups: readonly FocusedBreakdownGroup[];
     onHarnessFilter: (value: string) => void;
     onProviderFilter: (value: string) => void;
     onSortChange: (sort: BreakdownSort) => void;

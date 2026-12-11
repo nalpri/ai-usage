@@ -10,8 +10,8 @@
     searchInput,
     stableSeriesColor,
   } from '@ai-usage/design-system/svelte';
-  import type { AnalyticsGroup } from '@ai-usage/report-core/analytics';
   import { analyticsBreakdownCsv, reportCsvFilename } from '@ai-usage/report-core/csv';
+  import type { FocusedBreakdownGroup } from '@ai-usage/report-core/focused-report-query';
   import type { BreakdownSort } from '../../../foundation/dashboard/dashboard-search';
   import { fmtNum } from '../../../foundation/presentation/format';
   import ReportSharingActions from '../actions/report-sharing-actions.svelte';
@@ -54,7 +54,7 @@
   }: {
     emptyState?: ReportEmptyState | null;
     generatedAt: string;
-    groups: readonly AnalyticsGroup[];
+    groups: readonly FocusedBreakdownGroup[];
     onModelFilter: (value: string) => void;
     onSortChange: (sort: BreakdownSort) => void;
     sort: BreakdownSort;

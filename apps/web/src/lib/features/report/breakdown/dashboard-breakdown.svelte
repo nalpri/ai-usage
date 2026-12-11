@@ -1,9 +1,8 @@
 <script lang="ts">
   import { css } from '@ai-usage/design-system/css';
   import { Tabs } from '@ai-usage/design-system/svelte';
-  import type { AnalyticsGroup } from '@ai-usage/report-core/analytics';
+  import type { FocusedBreakdownGroup, FocusedProjectGroup } from '@ai-usage/report-core/focused-report-query';
   import type { ProjectGroupConfig } from '@ai-usage/report-core/project-group';
-  import type { ProjectGroup } from '../../../foundation/dashboard/dashboard-analytics';
   import {
     type BreakdownSort,
     type BreakdownTab,
@@ -30,12 +29,12 @@
   }: {
     data: {
       generatedAt: string;
-      harnesses: readonly AnalyticsGroup[];
-      harnessProviders: readonly AnalyticsGroup[];
+      harnesses: readonly FocusedBreakdownGroup[];
+      harnessProviders: readonly FocusedBreakdownGroup[];
       /** Exact store-wide machine count, or null when the option list is truncated. */
       machineCount?: number | null;
-      models: readonly AnalyticsGroup[];
-      projects: readonly ProjectGroup[];
+      models: readonly FocusedBreakdownGroup[];
+      projects: readonly FocusedProjectGroup[];
     };
     /** Why the report has no session, shared with Overview and Sessions; null when it has some. */
     emptyState?: ReportEmptyState | null;

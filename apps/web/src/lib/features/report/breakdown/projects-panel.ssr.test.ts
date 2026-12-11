@@ -1,9 +1,10 @@
 import { afterAll, describe, expect, test } from 'bun:test';
+import type { FocusedProjectGroup } from '@ai-usage/report-core/focused-report-query';
+import { apiPriceMeasurement } from '@ai-usage/report-core/provenance';
 import type { UsageReportProjectGroup, UsageReportProjectSource } from '@ai-usage/report-core/report-data';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import type { Component } from 'svelte';
 import { createServer } from 'vite';
-import type { ProjectGroup } from '../../../foundation/dashboard/dashboard-analytics';
 
 const LEGACY_MEASUREMENT_PATTERN = /\d+\/\d+ measured/;
 const MOBILE_EMPTY_STATUS_PATTERN = /<li[^>]*><span role="status">No projects<\/span><\/li>/;
@@ -71,7 +72,7 @@ const project = (
   totalSessions: number,
   linesAdded: number,
   linesDeleted: number,
-): ProjectGroup => ({
+): FocusedProjectGroup => ({
   cache: 0,
   cost: 0,
   fresh: 0,
@@ -80,6 +81,7 @@ const project = (
   lineMeasurement: { measuredSessions, totalSessions },
   linesAdded,
   linesDeleted,
+  priceMeasurement: apiPriceMeasurement({ costKnown: true, freshTokens: 0, knownCost: 0 }),
   priced: totalSessions,
   sessions: totalSessions,
   tools: 0,

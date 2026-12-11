@@ -1,6 +1,6 @@
 import type { AnalyticsExportRow, SessionCampaignExportRow } from '@ai-usage/report-core/csv';
+import type { FocusedProjectGroup } from '@ai-usage/report-core/focused-report-query';
 import type { SessionPresentationRow } from '@ai-usage/report-core/session-query';
-import type { ProjectGroup } from '../../foundation/dashboard/dashboard-analytics';
 
 export const createAnalyticsExport = async (
   dimension: 'harnesses' | 'models',
@@ -98,7 +98,7 @@ export const createSessionsExport = async (
 
 export const createProjectExport = async (
   generatedAt: string,
-  groups: readonly ProjectGroup[],
+  groups: readonly FocusedProjectGroup[],
 ): Promise<{ csv: string; filename: string }> => {
   const { projectBreakdownCsv, reportCsvFilename } = await import('@ai-usage/report-core/csv');
   return {

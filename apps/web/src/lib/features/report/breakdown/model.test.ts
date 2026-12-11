@@ -1,32 +1,48 @@
 import { describe, expect, test } from 'bun:test';
 import type { AnalyticsGroup } from '@ai-usage/report-core/analytics';
+import type { FocusedBreakdownGroup } from '@ai-usage/report-core/focused-report-query';
+import { apiPriceMeasurement } from '@ai-usage/report-core/provenance';
+
+/** A Breakdown group measured as its fixture figures say: partial when a session is unpriced (they have tokens). */
+const measuredGroup = (figures: AnalyticsGroup): FocusedBreakdownGroup => ({
+  ...figures,
+  priceMeasurement: apiPriceMeasurement({
+    costKnown: figures.unpriced === 0,
+    freshTokens: figures.unpricedFreshTokens,
+    knownCost: figures.costSum,
+  }),
+});
+
 import { analyticsExportRows, breakdownRows, modelAnalysisRows, modelComparisonBars } from './model';
 
-const group = (key: string, overrides: Partial<AnalyticsGroup> = {}): AnalyticsGroup => ({
-  ambiguous: 0,
-  cache: 50,
-  cacheHitPct: 25,
-  costPer100Lines: null,
-  costPercent: 0,
-  costPerSession: null,
-  costSum: 0,
-  fresh: 100,
-  harness: key,
-  inp: 150,
-  key,
-  lineCount: 0,
-  linesA: 0,
-  linesD: 0,
-  medianCost: null,
-  priced: 1,
-  provider: key,
-  sessions: 1,
-  tools: 0,
-  turns: 0,
-  unpriced: 0,
-  unpricedFreshTokens: 0,
-  usageUnavailable: 0,
-  ...overrides,
+const group = (key: string, overrides: Partial<FocusedBreakdownGroup> = {}): FocusedBreakdownGroup => ({
+  ...measuredGroup({
+    ambiguous: 0,
+    cache: 50,
+    cacheHitPct: 25,
+    costPer100Lines: null,
+    costPercent: 0,
+    costPerSession: null,
+    costSum: 0,
+    fresh: 100,
+    harness: key,
+    inp: 150,
+    key,
+    lineCount: 0,
+    linesA: 0,
+    linesD: 0,
+    medianCost: null,
+    priced: 1,
+    provider: key,
+    sessions: 1,
+    tools: 0,
+    turns: 0,
+    unpriced: 0,
+    unpricedFreshTokens: 0,
+    usageUnavailable: 0,
+    ...overrides,
+  }),
+  ...(overrides.priceMeasurement === undefined ? {} : { priceMeasurement: overrides.priceMeasurement }),
 });
 
 describe('breakdown row projection', () => {
@@ -55,6 +71,47 @@ describe('breakdown row projection', () => {
       'Partially measured API-value bar',
       'Unavailable API-value bar',
       'Zero API-value bar',
+    ]);
+  });
+
+  test('marks a total partial from its price measurement, not from its unpriced session count', () => {
+    // One of two sessions is on a model without a price but recorded no tokens: the total is exact.
+    const exact = apiPriceMeasurement({ costKnown: true, freshTokens: 0, knownCost: 4 });
+    // Every session is priced by count, yet the measurement says a priced-model session left tokens unpriced.
+    const partial = apiPriceMeasurement({ costKnown: false, freshTokens: 0, knownCost: 4 });
+    const rows = breakdownRows(
+      [
+        group('zero-token unpriced', { costSum: 4, priceMeasurement: exact, priced: 1, sessions: 2, unpriced: 1 }),
+        group('lower bound', { costSum: 4, priceMeasurement: partial }),
+      ],
+      '',
+      'sessions',
+      'harnesses',
+    );
+
+    expect(
+      rows.map(({ label, priceState, pricingCoverage, valueFacts, valueLabel }) => ({
+        label,
+        partialFact: valueFacts.length > 0,
+        priceState,
+        pricingCoverage,
+        valueLabel,
+      })),
+    ).toEqual([
+      {
+        label: 'zero-token unpriced',
+        partialFact: false,
+        priceState: 'measured',
+        pricingCoverage: '',
+        valueLabel: '$4.00',
+      },
+      {
+        label: 'lower bound',
+        partialFact: true,
+        priceState: 'partially measured',
+        pricingCoverage: ' · Partially measured (1/1 fully priced)',
+        valueLabel: '≥ $4.00',
+      },
     ]);
   });
 

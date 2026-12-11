@@ -1,50 +1,79 @@
 import { describe, expect, test } from 'bun:test';
-import type { AnalyticsGroup } from '@ai-usage/report-core/analytics';
-import { analyticsBreakdownCsv, projectBreakdownCsv, reportCsvFilename } from '@ai-usage/report-core/csv';
-import type { ProjectGroup } from '../../foundation/dashboard/dashboard-analytics';
+import {
+  analyticsBreakdownCsv,
+  type ProjectBreakdownExportGroup,
+  projectBreakdownCsv,
+  reportCsvFilename,
+} from '@ai-usage/report-core/csv';
+import type { FocusedBreakdownGroup } from '@ai-usage/report-core/focused-report-query';
+import { apiPriceMeasurement } from '@ai-usage/report-core/provenance';
 
-const analyticsGroup = (overrides: Partial<AnalyticsGroup> = {}): AnalyticsGroup => ({
-  ambiguous: 0,
-  cache: 5,
-  cacheHitPct: 33.333,
-  costPer100Lines: null,
-  costPercent: 100,
-  costPerSession: 1.25,
-  costSum: 1.25,
-  fresh: 10,
-  harness: 'Codex',
-  inp: 10,
-  key: 'group',
-  lineCount: 0,
-  linesA: 0,
-  linesD: 0,
-  medianCost: 1.25,
-  priced: 2,
-  provider: 'Codex API',
-  sessions: 2,
-  tools: 4,
-  turns: 3,
-  unpriced: 0,
-  unpricedFreshTokens: 0,
-  usageUnavailable: 0,
-  ...overrides,
-});
+type AnalyticsFigures = Omit<FocusedBreakdownGroup, 'priceMeasurement'>;
 
-const projectGroup = (overrides: Partial<ProjectGroup> = {}): ProjectGroup => ({
-  cache: 5,
-  cost: 1.25,
-  fresh: 10,
-  key: 'project',
-  label: 'Project',
-  lineMeasurement: { measuredSessions: 2, totalSessions: 2 },
-  linesAdded: 7,
-  linesDeleted: 2,
-  priced: 2,
-  sessions: 2,
-  tools: 4,
-  turns: 3,
-  ...overrides,
-});
+/** A Breakdown group whose measurement follows its unpriced sessions, as the fixtures below always have tokens. */
+const analyticsGroup = (overrides: Partial<AnalyticsFigures> = {}): FocusedBreakdownGroup => {
+  const figures: AnalyticsFigures = {
+    ambiguous: 0,
+    cache: 5,
+    cacheHitPct: 33.333,
+    costPer100Lines: null,
+    costPercent: 100,
+    costPerSession: 1.25,
+    costSum: 1.25,
+    fresh: 10,
+    harness: 'Codex',
+    inp: 10,
+    key: 'group',
+    lineCount: 0,
+    linesA: 0,
+    linesD: 0,
+    medianCost: 1.25,
+    priced: 2,
+    provider: 'Codex API',
+    sessions: 2,
+    tools: 4,
+    turns: 3,
+    unpriced: 0,
+    unpricedFreshTokens: 0,
+    usageUnavailable: 0,
+    ...overrides,
+  };
+  return {
+    ...figures,
+    priceMeasurement: apiPriceMeasurement({
+      costKnown: figures.unpriced === 0,
+      freshTokens: figures.unpricedFreshTokens,
+      knownCost: figures.costSum,
+    }),
+  };
+};
+
+type ProjectFigures = Omit<ProjectBreakdownExportGroup, 'priceMeasurement'>;
+
+const projectGroup = (overrides: Partial<ProjectFigures> = {}): ProjectBreakdownExportGroup => {
+  const figures: ProjectFigures = {
+    cache: 5,
+    cost: 1.25,
+    fresh: 10,
+    label: 'Project',
+    lineMeasurement: { measuredSessions: 2, totalSessions: 2 },
+    linesAdded: 7,
+    linesDeleted: 2,
+    priced: 2,
+    sessions: 2,
+    tools: 4,
+    turns: 3,
+    ...overrides,
+  };
+  return {
+    ...figures,
+    priceMeasurement: apiPriceMeasurement({
+      costKnown: figures.priced === figures.sessions,
+      freshTokens: 0,
+      knownCost: figures.cost,
+    }),
+  };
+};
 
 const analyticsHeader =
   'label,sessions,fresh_tokens,cache_read_tokens,cache_hit_percent,api_value_known,api_value_display,api_value_measurement,fully_priced_sessions,total_sessions,unpriced_fresh_tokens,turns,tools';

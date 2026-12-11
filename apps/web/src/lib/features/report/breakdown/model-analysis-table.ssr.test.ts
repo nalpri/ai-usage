@@ -1,5 +1,18 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import type { AnalyticsGroup } from '@ai-usage/report-core/analytics';
+import type { FocusedBreakdownGroup } from '@ai-usage/report-core/focused-report-query';
+import { apiPriceMeasurement } from '@ai-usage/report-core/provenance';
+
+/** A Breakdown group measured as its fixture figures say: partial when a session is unpriced (they have tokens). */
+const measuredGroup = (figures: AnalyticsGroup): FocusedBreakdownGroup => ({
+  ...figures,
+  priceMeasurement: apiPriceMeasurement({
+    costKnown: figures.unpriced === 0,
+    freshTokens: figures.unpricedFreshTokens,
+    knownCost: figures.costSum,
+  }),
+});
+
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import type { Component } from 'svelte';
 import { createServer } from 'vite';
@@ -24,31 +37,34 @@ const rendererFrom = (loaded: unknown): SvelteServerModule => {
   return loaded as SvelteServerModule;
 };
 
-const group = (key: string, overrides: Partial<AnalyticsGroup> = {}): AnalyticsGroup => ({
-  ambiguous: 0,
-  cache: 50,
-  cacheHitPct: 25,
-  costPer100Lines: null,
-  costPercent: 60,
-  costPerSession: null,
-  costSum: 12,
-  fresh: 100,
-  harness: key,
-  inp: 150,
-  key,
-  lineCount: 0,
-  linesA: 0,
-  linesD: 0,
-  medianCost: null,
-  priced: 1,
-  provider: key,
-  sessions: 1,
-  tools: 0,
-  turns: 0,
-  unpriced: 0,
-  unpricedFreshTokens: 0,
-  usageUnavailable: 0,
-  ...overrides,
+const group = (key: string, overrides: Partial<FocusedBreakdownGroup> = {}): FocusedBreakdownGroup => ({
+  ...measuredGroup({
+    ambiguous: 0,
+    cache: 50,
+    cacheHitPct: 25,
+    costPer100Lines: null,
+    costPercent: 60,
+    costPerSession: null,
+    costSum: 12,
+    fresh: 100,
+    harness: key,
+    inp: 150,
+    key,
+    lineCount: 0,
+    linesA: 0,
+    linesD: 0,
+    medianCost: null,
+    priced: 1,
+    provider: key,
+    sessions: 1,
+    tools: 0,
+    turns: 0,
+    unpriced: 0,
+    unpricedFreshTokens: 0,
+    usageUnavailable: 0,
+    ...overrides,
+  }),
+  ...(overrides.priceMeasurement === undefined ? {} : { priceMeasurement: overrides.priceMeasurement }),
 });
 
 const repositoryDirectory = new URL('../../../../../../../', import.meta.url).pathname;
@@ -244,6 +260,7 @@ const PARTIAL_ROW_MARKER_PATTERN = /<button[^>]*aria-label="Partial API value"/g
 const VALUE_TITLE_PATTERN = /title="(?:Estimated API-equivalent|Partially measured|Known API-value)/;
 
 describe('Analysis API-value provenance', () => {
+  // The fixture's unpriced sessions have tokens, so a partly priced project is partially measured.
   const project = (key: string, priced: number) => ({
     cache: 10,
     cost: 4,
@@ -253,6 +270,7 @@ describe('Analysis API-value provenance', () => {
     lineMeasurement: { measuredSessions: 0, totalSessions: 2 },
     linesAdded: 0,
     linesDeleted: 0,
+    priceMeasurement: apiPriceMeasurement({ costKnown: priced === 2, freshTokens: 0, knownCost: 4 }),
     priced,
     sessions: 2,
     tools: 0,
@@ -260,7 +278,7 @@ describe('Analysis API-value provenance', () => {
   });
 
   test('a harness row marks a partially measured value and leaves an exact one bare', () => {
-    const renderRow = (overrides: Partial<AnalyticsGroup>) =>
+    const renderRow = (overrides: Partial<FocusedBreakdownGroup>) =>
       render(breakdownRow, {
         props: { onFilter: () => undefined, view: projectBreakdownRow(group('Codex', overrides), 'Codex', 12) },
       }).body;
@@ -273,11 +291,11 @@ describe('Analysis API-value provenance', () => {
   });
 
   test('a project marks a partly priced value in both layouts and leaves an exact one bare', () => {
-    const renderProjects = (priced: number) =>
+    const renderProjects = (priced: number, measured = project('synthetic-project', priced)) =>
       render(projectSummary, {
         props: {
           emptyMessage: 'No projects',
-          groups: [project('synthetic-project', priced)],
+          groups: [measured],
           onManageProjectGroups: () => undefined,
           onProjectFilter: () => undefined,
         },
@@ -288,5 +306,13 @@ describe('Analysis API-value provenance', () => {
     const exact = renderProjects(2);
     expect(exact.match(PARTIAL_ROW_MARKER_PATTERN)).toBeNull();
     expect(exact).not.toMatch(VALUE_TITLE_PATTERN);
+    // A session on a model without a price that recorded no tokens leaves the project's value exact.
+    const zeroTokenUnpriced = renderProjects(1, {
+      ...project('synthetic-project', 1),
+      priceMeasurement: apiPriceMeasurement({ costKnown: true, freshTokens: 0, knownCost: 4 }),
+    });
+    expect(zeroTokenUnpriced.match(PARTIAL_ROW_MARKER_PATTERN)).toBeNull();
+    expect(zeroTokenUnpriced).toContain('$4.00');
+    expect(zeroTokenUnpriced).not.toContain('≥ $4.00');
   });
 });
