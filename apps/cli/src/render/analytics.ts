@@ -1,11 +1,14 @@
-import { type AnalyticsGroup, calculateAnalytics } from '@ai-usage/report-core/analytics';
+import { type AnalyticsGroup, calculateAnalytics, groupApiPriceMeasurements } from '@ai-usage/report-core/analytics';
+import { combineApiPriceMeasurements } from '@ai-usage/report-core/provenance';
 import type { Row } from '@ai-usage/report-core/types';
+import { usageRowApiPriceMeasurement } from '@ai-usage/report-core/usage-row';
 import { clr, harnessColor, id } from './colors';
 import { fmtDur, fmtNum, pad, trunc } from './format';
 
 /**
  * The web's three API-value states (`report-value.ts`): exact, a known subtotal shown as a lower
- * bound when an unpriced session contributes, and unknown when nothing of it is priced.
+ * bound when the price measurement is partial (a session has tokens on a model without a price,
+ * ADR 0018), and unknown when nothing of it is priced.
  */
 const apiValueText = (knownCost: number, includesUnpriced: boolean): string => {
   if (!includesUnpriced) {
@@ -14,12 +17,30 @@ const apiValueText = (knownCost: number, includesUnpriced: boolean): string => {
   return knownCost > 0 ? `≥ $${knownCost.toFixed(2)}` : '–';
 };
 
+/** Whether a group's API value is a lower bound: its price measurement is partial. */
+type GroupPartiallyMeasured = (group: AnalyticsGroup) => boolean;
+
+/** Reads a group's partial price from the measurements of its rows, keyed as the group is. */
+const measuredBy =
+  (measurements: ReadonlyMap<string, { state: string }>): GroupPartiallyMeasured =>
+  (group) => {
+    const measurement = measurements.get(group.key);
+    if (measurement === undefined) {
+      throw new Error(`No price measurement for analytics group ${group.key}`);
+    }
+    return measurement.state === 'partially measured';
+  };
+
+// A model group counts a session by its segments on that model, so an unpriced one has tokens without a price.
+const modelPartiallyMeasured: GroupPartiallyMeasured = (group) => group.unpriced > 0;
+
 const analyticsTable = (
   title: string,
   groups: AnalyticsGroup[],
   keyHeader: string,
   keyWidth: number,
   showHarness: boolean,
+  partiallyMeasured: GroupPartiallyMeasured,
   // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
 ) => {
   const out: string[] = ['', clr.bold(clr.ul(title))];
@@ -47,8 +68,9 @@ const analyticsTable = (
     cells.push(pad(`${group.sessions}${group.ambiguous ? '?' : ''}`, 5, true));
     cells.push(pad(unavailableOnly ? 'n/a' : fmtNum(group.fresh), 8, true));
     cells.push(clr.dim(pad(unavailableOnly ? 'n/a' : `${group.cacheHitPct.toFixed(0)}%`, 6, true)));
-    const costText = unavailableOnly ? 'n/a' : apiValueText(group.costSum, group.unpriced > 0);
-    const costStyle = analyticsCostStyle(group);
+    const partial = partiallyMeasured(group);
+    const costText = unavailableOnly ? 'n/a' : apiValueText(group.costSum, partial);
+    const costStyle = analyticsCostStyle(group.costSum, partial);
     cells.push(costStyle(pad(costText, 10, true)));
     cells.push(
       pad(unavailableOnly || group.costPerSession == null ? '–' : `$${group.costPerSession.toFixed(2)}`, 8, true),
@@ -62,14 +84,14 @@ const analyticsTable = (
   return out.join('\n');
 };
 
-const analyticsCostStyle = (group: AnalyticsGroup) => {
-  if (group.costSum === 0 && group.unpriced > 0) {
+const analyticsCostStyle = (costSum: number, partiallyMeasured: boolean) => {
+  if (costSum === 0 && partiallyMeasured) {
     return clr.grey;
   }
-  if (group.costSum >= 100) {
+  if (costSum >= 100) {
     return clr.redB;
   }
-  if (group.costSum >= 25) {
+  if (costSum >= 25) {
     return clr.yellow;
   }
   return id;
@@ -77,13 +99,14 @@ const analyticsCostStyle = (group: AnalyticsGroup) => {
 
 export const renderAnalytics = (rows: Row[]) => {
   const analytics = calculateAnalytics(rows);
+  const totalMeasurement = combineApiPriceMeasurements(rows.map(usageRowApiPriceMeasurement));
   const out: string[] = [];
 
   out.push('', clr.bold('═══ Data analysis ═══'));
   out.push(
     `  ${clr.bold(String(analytics.sessionCount))} sessions` +
       (analytics.unpricedCount ? clr.dim(` (${analytics.unpricedCount} unpriced)`) : '') +
-      ` · ~API total ${clr.yellowB(apiValueText(analytics.totalCost, analytics.unpricedCount > 0))} · ` +
+      ` · ~API total ${clr.yellowB(apiValueText(analytics.totalCost, totalMeasurement.state === 'partially measured'))} · ` +
       `mean ${clr.bold(`$${analytics.meanCost.toFixed(2)}`)}/sess · ` +
       `median ${clr.bold(`$${analytics.medianCost.toFixed(2)}`)}/sess`,
   );
@@ -106,9 +129,36 @@ export const renderAnalytics = (rows: Row[]) => {
     );
   }
 
-  out.push(analyticsTable('By model — cost & usage (sorted by ~API $)', analytics.byModel, 'Model', 24, true));
-  out.push(analyticsTable('By provider — cost & usage', analytics.byProvider, 'Provider', 20, false));
-  out.push(analyticsTable('By harness — cost & usage', analytics.byHarness, 'Harness', 14, false));
+  out.push(
+    analyticsTable(
+      'By model — cost & usage (sorted by ~API $)',
+      analytics.byModel,
+      'Model',
+      24,
+      true,
+      modelPartiallyMeasured,
+    ),
+  );
+  out.push(
+    analyticsTable(
+      'By provider — cost & usage',
+      analytics.byProvider,
+      'Provider',
+      20,
+      false,
+      measuredBy(groupApiPriceMeasurements(rows, (row) => row.provider)),
+    ),
+  );
+  out.push(
+    analyticsTable(
+      'By harness — cost & usage',
+      analytics.byHarness,
+      'Harness',
+      14,
+      false,
+      measuredBy(groupApiPriceMeasurements(rows, (row) => row.harness)),
+    ),
+  );
   if (analytics.unpricedCount) {
     out.push(
       clr.dim(

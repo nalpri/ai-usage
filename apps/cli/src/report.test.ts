@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import type { Row } from '@ai-usage/report-core/types';
 import type { Args } from './cli';
+import { renderAnalytics } from './render/analytics';
 import { setColor } from './render/colors';
 import { renderTable } from './render/table';
 import { prepareUsageReport, renderUsageReport, renderWarningsForStderr } from './report';
@@ -320,5 +321,77 @@ describe('Usage row report lifecycle', () => {
     expect(renderWarningsForStderr(args({ format: 'json' }), warnings)).toContain('opencode: Failed to read');
     expect(renderWarningsForStderr(args({ format: 'csv' }), warnings)).toContain('opencode: Failed to read');
     expect(renderWarningsForStderr(args(), warnings)).toBe('');
+  });
+});
+
+describe('Data analysis API values', () => {
+  const zeroTokenUnpriced = (name: string) =>
+    row(name, {
+      costActual: null,
+      costApprox: 0,
+      costKnown: false,
+      harness: 'Claude Code',
+      model: 'usage unavailable',
+      provider: 'Anthropic',
+      tokIn: 0,
+      tokOut: 0,
+      usageUnavailable: true,
+    });
+  const tokenedUnpriced = row('tokens without a price', {
+    costActual: null,
+    costApprox: 0,
+    costKnown: false,
+    model: 'unpriced-model',
+  });
+  // A row starts with its padded key, so two spaces end the key and `Codex` never matches `Codex API`.
+  const lineOf = (output: string, key: string) =>
+    output.split('\n').find((line) => line.trimStart().startsWith(`${key}  `)) ?? '';
+
+  test('prints an exact total and group values when the unpriced sessions recorded no tokens', () => {
+    setColor(false);
+    const output = renderAnalytics([
+      row('priced codex', { costApprox: 2 }),
+      row('priced claude', { costApprox: 1, harness: 'Claude Code', model: 'claude-opus-4-6', provider: 'Anthropic' }),
+      zeroTokenUnpriced('history only'),
+    ]);
+
+    expect(output).toContain('~API total $3.00 ·');
+    expect(output).toContain('(1 unpriced)');
+    expect(lineOf(output, 'Claude Code')).toContain(' $1.00 ');
+    expect(lineOf(output, 'Claude Code')).not.toContain('≥');
+    expect(lineOf(output, 'Anthropic')).toContain(' $1.00 ');
+    expect(lineOf(output, 'Anthropic')).not.toContain('≥');
+  });
+
+  test('keeps a lower bound where a session has tokens on a model without a price', () => {
+    setColor(false);
+    const output = renderAnalytics([row('priced codex', { costApprox: 2 }), tokenedUnpriced]);
+
+    expect(output).toContain('~API total ≥ $2.00 ·');
+    expect(lineOf(output, 'Codex')).toContain('≥ $2.00');
+    expect(lineOf(output, 'Codex API')).toContain('≥ $2.00');
+    expect(lineOf(output, 'unpriced-model')).toContain(' – ');
+  });
+
+  test('greys a group value only when nothing of a partially measured group is priced', () => {
+    setColor(true);
+    try {
+      const output = renderAnalytics([
+        tokenedUnpriced,
+        row('priced claude', {
+          costApprox: 0,
+          harness: 'Claude Code',
+          model: 'claude-opus-4-6',
+          provider: 'Anthropic',
+        }),
+        zeroTokenUnpriced('history only'),
+      ]);
+      // The \x1b[90m grey marks an unknown value; a zero-token unpriced session leaves a $0.00 group plain.
+      expect(lineOf(output, '\x1b[36mCodex')).toContain('\x1b[90m');
+      expect(lineOf(output, '\x1b[36mClaude Code')).not.toContain('\x1b[90m');
+      expect(lineOf(output, '\x1b[36mClaude Code')).toContain('$0.00');
+    } finally {
+      setColor(false);
+    }
   });
 });
