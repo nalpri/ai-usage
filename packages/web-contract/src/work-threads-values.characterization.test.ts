@@ -1,11 +1,11 @@
 /**
  * The public answers of the Work threads contract for the values it reads through report-core (plan 148,
  * decision 9): a thread, a link, an event, the three work facts (checkout status, pull request, Jira issue)
- * and the API value of a row's volume. Recorded on the hand-parser bridges first (`frozenSchema` over
- * `handParser`), then held unchanged by the schemas that replace them. Each case runs at every spot of the
- * list and detail answers that holds a value of its family, through the Standard Schema seam oRPC calls on
- * the server and through the throwing parser the browser decodes with. No request carries one of these
- * values, so answers are the only seam.
+ * and the API value of a row's volume. Recorded first on the bridges that called each report-core parser
+ * and read its `null` as a refusal, then held unchanged by the schemas that replace them. Each case runs at
+ * every spot of the list and detail answers that holds a value of its family, through the Standard Schema
+ * seam oRPC calls on the server and through the throwing parser the browser decodes with. No request
+ * carries one of these values, so answers are the only seam.
  *
  * An accepted value is compared as its exact JSON text, key order included (runs of twenty or more of one
  * character are written `«c×n»`), and the whole answer deep-equal around it. A refusal (`null` below) is
