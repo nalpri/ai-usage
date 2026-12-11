@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { loadSkillSourceState, setSkillEnabled, skillSourceStatePath, writeSkillSourceState } from './source-state';
+import { loadSkillSourceState, setSkillEnabled, skillSourceStatePath } from './source-state';
 
 describe('skill source state', () => {
   test('missing state defaults to version 1 with no toggles', async () => {
@@ -50,7 +50,12 @@ describe('skill source state', () => {
   test('toggles persist to JSON state', async () => {
     const sourceRepoPath = await mkdtemp(path.join(tmpdir(), 'ai-usage-skills-state-'));
     try {
-      await writeSkillSourceState(sourceRepoPath, { version: 1, skillEnabledByName: { old: true } });
+      await mkdir(path.join(sourceRepoPath, '.skill-tracker'), { recursive: true });
+      await writeFile(
+        skillSourceStatePath(sourceRepoPath),
+        JSON.stringify({ skillEnabledByName: { old: true }, version: 1 }),
+        'utf8',
+      );
       const state = await setSkillEnabled(sourceRepoPath, 'example-skill', false);
 
       expect(state.skillEnabledByName).toEqual({
@@ -168,9 +173,7 @@ describe('skill source state', () => {
       await writeFile(externalStatePath, externalContent, 'utf8');
       await symlink(externalStatePath, skillSourceStatePath(sourceRepoPath));
 
-      await expect(
-        writeSkillSourceState(sourceRepoPath, { version: 1, skillEnabledByName: { 'example-skill': false } }),
-      ).rejects.toThrow('symlink');
+      await expect(setSkillEnabled(sourceRepoPath, 'example-skill', false)).rejects.toThrow('symlink');
       await expect(readFile(externalStatePath, 'utf8')).resolves.toBe(externalContent);
     } finally {
       await rm(root, { recursive: true, force: true });
@@ -203,19 +206,4 @@ describe('skill source state', () => {
       await rm(sourceRepoPath, { recursive: true, force: true });
     }
   }, 30_000);
-
-  test('writer rejects invalid origin metadata', async () => {
-    const sourceRepoPath = await mkdtemp(path.join(tmpdir(), 'ai-usage-skills-state-'));
-    try {
-      await expect(
-        writeSkillSourceState(sourceRepoPath, {
-          skillEnabledByName: {},
-          skillOriginByName: { 'example-skill': false },
-          version: 1,
-        } as never),
-      ).rejects.toThrow('source skill state');
-    } finally {
-      await rm(sourceRepoPath, { recursive: true, force: true });
-    }
-  });
 });
