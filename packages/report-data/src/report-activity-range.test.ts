@@ -4,7 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { FocusedReportSupport } from '@ai-usage/report-core/focused-report-query';
-import { parseReportActivityRange } from '@ai-usage/report-core/report-activity-range';
+import { defaultReportActivitySelection, parseReportActivityRange } from '@ai-usage/report-core/report-activity-range';
 import type { SerializedRow } from '@ai-usage/report-core/report-data';
 import { importLocalRows, publishServedReportRevision, updateUsageMachineLabel } from '@ai-usage/usage-store/testing';
 import { Effect } from 'effect';
@@ -120,36 +120,64 @@ const publish = async (dbPath: string, rows: readonly SerializedRow[]): Promise<
   );
 };
 
-test('reads a contract-valid dense range of the current revision through the read-only store', async () => {
+test('reads a contract-valid range of the current revision for one selection through the read-only store', async () => {
   const dbPath = await createStore();
   await publish(dbPath, [
-    row('outside', '2026-06-29'),
-    row('first', '2026-06-30'),
+    row('outside', '2026-06-28'),
+    row('first', '2026-06-29'),
     row('busy-a', '2026-07-14'),
     row('busy-b', '2026-07-14'),
     row('anchor', '2026-07-29'),
   ]);
 
-  const range = await Effect.runPromise(queryCurrentReportActivityRange({ dbPath, now: 2000 }));
+  const range = await Effect.runPromise(
+    queryCurrentReportActivityRange({ dbPath, now: 2000, selection: defaultReportActivitySelection }),
+  );
 
   expect(parseReportActivityRange(JSON.parse(JSON.stringify(range)))).toEqual(range);
-  expect(range).toMatchObject({
-    from: '2026-06-30',
+  expect(range).toEqual({
+    cells: [
+      [0, 12, 1],
+      [15, 12, 2],
+      [30, 12, 1],
+    ],
+    from: '2026-06-29',
     generatedAt: GENERATED_AT,
+    latest: { day: 30, hour: 12, minutesAgo: 0 },
     revision: 'revision-a',
     to: '2026-07-29',
   });
-  expect(range.days.filter(({ sessions }) => sessions > 0)).toEqual([
-    { date: '2026-06-30', sessions: 1 },
-    { date: '2026-07-14', sessions: 2 },
-    { date: '2026-07-29', sessions: 1 },
-  ]);
+});
+
+test('passes the selection to the store: another period is another window', async () => {
+  const dbPath = await createStore();
+  await publish(dbPath, [row('busy', '2026-07-14'), row('anchor', '2026-07-29')]);
+
+  const today = await Effect.runPromise(
+    queryCurrentReportActivityRange({
+      dbPath,
+      now: 2000,
+      selection: { ...defaultReportActivitySelection, range: 'today' },
+    }),
+  );
+  const elsewhere = await Effect.runPromise(
+    queryCurrentReportActivityRange({
+      dbPath,
+      now: 2000,
+      selection: { ...defaultReportActivitySelection, harness: ['Cursor'] },
+    }),
+  );
+
+  expect(today).toMatchObject({ cells: [[0, 12, 1]], from: '2026-07-29', to: '2026-07-29' });
+  expect(elsewhere).toMatchObject({ cells: [], from: '2026-06-29', latest: null, to: '2026-07-29' });
 });
 
 test('a missing store is a typed failure, never an empty range', async () => {
   const dbPath = path.join(await createStore(), '..', 'absent', 'usage-store.sqlite');
 
-  const result = await Effect.runPromise(Effect.result(queryCurrentReportActivityRange({ dbPath })));
+  const result = await Effect.runPromise(
+    Effect.result(queryCurrentReportActivityRange({ dbPath, selection: defaultReportActivitySelection })),
+  );
 
   expect(result._tag).toBe('Failure');
   expect(result._tag === 'Failure' ? result.failure.reason : undefined).toBe('store-missing');

@@ -77,7 +77,12 @@ const strokesAboveGround = (page: Page, ground: number): Promise<number> =>
     .locator('canvas')
     .evaluate(
       (canvas: HTMLCanvasElement, { line, stroke }) => {
-        const context = canvas.getContext('2d');
+        // The scene is a WebGL canvas: its pixels are read through a 2D copy.
+        const copy = document.createElement('canvas');
+        copy.width = canvas.width;
+        copy.height = canvas.height;
+        const context = copy.getContext('2d');
+        context?.drawImage(canvas, 0, 0);
         const ratio = canvas.width / canvas.getBoundingClientRect().width;
         const height = Math.min(canvas.height, Math.max(1, Math.round(line * ratio)));
         const pixels = context?.getImageData(0, 0, canvas.width, height).data ?? [];
@@ -101,15 +106,18 @@ const lineUnder = (page: Page, box: { left: number; top: number; width: number; 
     .evaluate((canvas: HTMLCanvasElement, area) => {
       const origin = canvas.getBoundingClientRect();
       const ratio = canvas.width / origin.width;
+      const copy = document.createElement('canvas');
+      copy.width = canvas.width;
+      copy.height = canvas.height;
+      const context = copy.getContext('2d');
+      context?.drawImage(canvas, 0, 0);
       const data =
-        canvas
-          .getContext('2d')
-          ?.getImageData(
-            Math.round((area.left - origin.left) * ratio),
-            Math.round((area.top - origin.top) * ratio),
-            Math.max(1, Math.round(area.width * ratio)),
-            Math.max(1, Math.round(area.height * ratio)),
-          ).data ?? [];
+        context?.getImageData(
+          Math.round((area.left - origin.left) * ratio),
+          Math.round((area.top - origin.top) * ratio),
+          Math.max(1, Math.round(area.width * ratio)),
+          Math.max(1, Math.round(area.height * ratio)),
+        ).data ?? [];
       let count = 0;
       for (let index = 0; index < data.length; index += 4) {
         const lit = Math.max(data[index] ?? 0, data[index + 1] ?? 0, data[index + 2] ?? 0);
@@ -204,11 +212,16 @@ test.describe('in the dark scheme', () => {
         watch.sceneBlankFrames = 0;
         watch.sceneFrames = 0;
         watch.sceneWatching = true;
-        const context = canvas.getContext('2d');
+        const copy = document.createElement('canvas');
+        const context = copy.getContext('2d', { willReadFrequently: true });
         const sample = (): void => {
           if (!watch.sceneWatching) {
             return;
           }
+          // Sizing the copy clears it, so each sample reads this frame's scene only.
+          copy.width = canvas.width;
+          copy.height = canvas.height;
+          context?.drawImage(canvas, 0, 0);
           const data = context?.getImageData(0, 0, canvas.width, canvas.height).data ?? [];
           let strokes = 0;
           for (let index = 0; index < data.length && strokes < 50; index += 4) {
@@ -303,8 +316,37 @@ test.describe('in the dark scheme', () => {
     await openHydratedReport(page);
     await settledKey(page);
     await expect(sceneOf(page)).toHaveAttribute('data-scene-range', DAYS_DRAWN);
-    expect(Number(await sceneOf(page).getAttribute('data-scene-range'))).toBe(30);
+    // The default period starts on the local day thirty days before the report: thirty-one days.
+    expect(Number(await sceneOf(page).getAttribute('data-scene-range'))).toBe(31);
     await page.setViewportSize({ width: 390, height: 844 });
+    await settledKey(page);
+    await expect(sceneOf(page)).toHaveAttribute('data-scene-range', 'none');
+  });
+
+  test('the scene follows the selection: another period, then a harness filter, draw another relief', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await openHydratedReport(page);
+    await waitForHydratedNavigation(page);
+    const month = await settledKey(page);
+    const ranges: string[] = [];
+    page.on('request', (request) => {
+      const url = new URL(request.url());
+      if (url.pathname === '/rpc/report/activityRange') {
+        ranges.push(url.search);
+      }
+    });
+    // A change of period in the page: the scene asks for that selection and draws it.
+    await page.getByRole('region', { name: 'Report period' }).getByRole('button', { exact: true, name: '7d' }).click();
+    await expect(sceneOf(page)).toHaveAttribute('data-scene-range', '8');
+    const week = await settledKey(page);
+    expect(week).not.toBe(month);
+    expect(groundOf(week)).toBe(groundOf(month));
+    expect(ranges.some((search) => decodeURIComponent(search).includes('"range":"7d"'))).toBe(true);
+    expect(await strokesAboveGround(page, groundOf(week))).toBeGreaterThan(MIN_STROKE_PIXELS);
+    // A document opened on a selection is drawn from it: a harness nobody used lies flat.
+    await openHydratedReport(page, `/?harness=${encodeURIComponent(JSON.stringify(['No such harness']))}`);
     await settledKey(page);
     await expect(sceneOf(page)).toHaveAttribute('data-scene-range', 'none');
   });

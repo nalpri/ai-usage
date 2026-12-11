@@ -28,6 +28,7 @@ import {
   focusedOverviewFingerprint,
   parseFocusedBreakdownRequest,
   parseFocusedOverviewRequest,
+  parseFocusedReportQueryScope,
   parseFocusedRevisionRequest,
   projectFocusedOverviewFromPresentationRows,
   projectFocusedSupport,
@@ -35,7 +36,7 @@ import {
 import { buildTokenFlow, type TokenFlowContribution } from '@ai-usage/report-core/observatory';
 import { MAX_PORTABLE_USAGE_ROWS } from '@ai-usage/report-core/portable-usage';
 import { type ApiPriceMeasurement, apiPriceMeasurement } from '@ai-usage/report-core/provenance';
-import { localDayKeyForTime } from '@ai-usage/report-core/report-activity-range';
+import type { ReportActivityHour, ReportActivitySelection } from '@ai-usage/report-core/report-activity-range';
 import { decodeOwned } from '@ai-usage/report-core/schema-boundary';
 import type {
   SessionPresentationRow,
@@ -822,26 +823,57 @@ export const readLocalDayKey = (database: SessionQuerySqliteDatabase, time: numb
  */
 const LOCAL_DAY_MARGIN_MS = 3 * 86_400_000;
 
+interface LocalHourRecord {
+  day_key: string;
+  hour: number;
+  latest: number;
+  sessions: number;
+}
+
 /**
- * Unfiltered sessions per local day for the days `from`..`to`: the Overview's own day aggregate
- * (ADR 0018), keyed back to the local day it grouped by. The instant range only narrows the scan; it
- * is widened by a margin because the process clock behind the instants may differ from SQLite's, and
- * the answer may therefore name a few days outside `from`..`to`.
+ * Sessions per local day and hour for one selection: the harness, machine and origin filters in the
+ * scope of a focused report query (an absent origin is never excluded, ADR 0017), counted over the rows the
+ * Overview's day aggregate counts and grouped on its clock (SQLite `localtime`, ADR 0018). The instant
+ * range only narrows the scan; it is widened by a margin because the process clock behind the instants
+ * may differ from SQLite's, and the answer may therefore name a few days outside the period's days.
  */
-export const readSessionsByLocalDay = (
+export const readSessionsByLocalHour = (
   database: SessionQuerySqliteDatabase,
-  days: { readonly from: string; readonly to: string },
+  selection: Pick<ReportActivitySelection, 'harness' | 'machine' | 'origin'>,
+  days: { readonly from: string | null; readonly to: string | null },
   revision: string,
   trace?: SessionQuerySqliteTrace,
-): Map<string, number> => {
-  const range = {
-    from: new Date(timeForLocalDay(days.from) - LOCAL_DAY_MARGIN_MS).toISOString(),
-    to: new Date(timeForLocalDay(days.to) + LOCAL_DAY_MARGIN_MS).toISOString(),
-  };
-  const filter = buildSessionQuerySqlFilter(
-    sessionRequest({ filters: { fields: {}, harness: [], machine: [], query: '' }, range, revision }),
-  );
-  return new Map(readDays(database, filter, trace).map(({ sessions, time }) => [localDayKeyForTime(time), sessions]));
+): ReportActivityHour[] => {
+  const scope = parseFocusedReportQueryScope({
+    filters: {
+      fields: {},
+      harness: [...selection.harness],
+      machine: [...selection.machine],
+      origin: [...selection.origin],
+      query: '',
+    },
+    range: {
+      from: days.from === null ? null : new Date(timeForLocalDay(days.from) - LOCAL_DAY_MARGIN_MS).toISOString(),
+      to: days.to === null ? null : new Date(timeForLocalDay(days.to) + LOCAL_DAY_MARGIN_MS).toISOString(),
+    },
+    revision,
+  });
+  const filter = buildSessionQuerySqlFilter(sessionRequest(scope));
+  return executeAll<LocalHourRecord>(
+    database,
+    `SELECT
+      strftime('%Y-%m-%d', active_time / 1000, 'unixepoch', 'localtime') AS day_key,
+      CAST(strftime('%H', active_time / 1000, 'unixepoch', 'localtime') AS INTEGER) AS hour,
+      COUNT(*) AS sessions,
+      MAX(active_time) AS latest
+    FROM session_rows
+    WHERE ${filter.where} AND active_time IS NOT NULL
+      AND ordinal IN (SELECT ordinal FROM session_model_segments)
+    GROUP BY day_key, hour
+    ORDER BY day_key, hour`,
+    filter.params,
+    trace,
+  ).map(({ day_key: day, hour, latest, sessions }) => ({ day, hour, latest, sessions }));
 };
 
 const overviewSessionItemFromRecord = (

@@ -1,50 +1,55 @@
 <!--
   The ridgeline scene behind the shell, in the dark scheme only: a night glow and a faint grain fixed
-  to the viewport, and a terrain of ridgelines behind the top bar and the page head that scrolls with
-  the page. Decoration only: out of the accessibility tree, never hit by the pointer, absent in light,
-  print and forced colours. The geometry lives in `ridgeline-scene.ts`; this component measures the
-  page, paints the model on a 2D canvas and reports each completed paint on `data-scene-painted`.
+  to the viewport, and the relief of the selected period behind the top bar and the page head, which
+  scrolls with the page. Decoration only: out of the accessibility tree, never hit by the pointer,
+  absent in light, print and forced colours, and absent where the browser gives no WebGL2 context
+  (ADR 0121). The model lives in `ridgeline-scene.ts` and `ridgeline-relief.ts`, the drawing in
+  `ridgeline-scene-renderer.ts`; this component measures the page, runs the frames and reports each
+  settled paint on `data-scene-painted`.
 -->
 <script lang="ts">
   import { css } from '@ai-usage/design-system/css';
   import { onMount } from 'svelte';
   import { afterNavigate } from '$app/navigation';
+  import { blendReliefs, FLAT_RELIEF, morphShare, type SceneRelief } from './ridgeline-relief';
   import {
-    activityShares,
     clearingBoxes,
-    DISSOLVE_REACH,
     freeGap,
+    glintRow,
     grainTile,
     headGeometry,
-    lighten,
+    mix,
     parseSceneColour,
+    projectReliefPoint,
+    type RowLight,
     rangeBand,
-    rgba,
-    type SceneActivityDay,
+    reliefSampler,
+    rowLight,
     type SceneBox,
     type SceneColour,
     type SceneLayoutInput,
     type ScenePalette,
+    type SceneProjection,
     type SceneStage,
     sceneHeight,
     sceneIsDisplayed,
     scenePaintKey,
+    sceneProjection,
     sceneStage,
     sceneTextIsBare,
-    type Terrain,
-    type TerrainRow,
-    terrain,
-    tint,
+    smooth,
+    unit,
   } from './ridgeline-scene';
+  import { createSceneRenderer, type SceneFrame, type SceneRenderer } from './ridgeline-scene-renderer';
 
   let {
-    activity,
     content,
+    relief,
   }: {
-    /** Sessions per day, oldest first; `undefined` while there is none to draw. */
-    activity: readonly SceneActivityDay[] | undefined;
     /** The shell content the scene reads the page head and the bare text from. */
     content: HTMLElement | undefined;
+    /** The relief of the app-wide selection; the flat relief while there is none to draw. */
+    relief: SceneRelief;
   } = $props();
 
   // Shown in the dark scheme only, and never in print or under forced colours.
@@ -60,8 +65,8 @@
       'radial-gradient(58% 48% at 64% -10%, color-mix(in srgb, token(colors.scene.glow) 20%, transparent), transparent 72%), radial-gradient(42% 46% at 0% 100%, color-mix(in srgb, token(colors.scene.glow) 9%, transparent), transparent 72%)',
   });
   const grainLayer = css({ position: 'absolute', inset: 0, w: 'full', h: 'full', opacity: 0.05 });
-  // The palette the canvas paints with, carried by colour properties that paint nothing here (no
-  // text, no outline style, no decoration, no column rule, no caret): the canvas reads them back
+  // The palette the renderer paints with, carried by colour properties that paint nothing here (no
+  // text, no outline style, no decoration, no column rule, no caret): the scene reads them back
   // resolved, so every colour stays a semantic token of the current scheme.
   const scene = css(darkOnly, {
     position: 'absolute',
@@ -77,6 +82,7 @@
     caretColor: 'canvas',
   });
   const sceneCanvas = css({ display: 'block', w: 'full', h: 'full' });
+  const presentMark = css({ color: 'scene.range' });
 
   const GRAIN_TILE = 192;
   const GRAIN_SEED = 0x9e_37_79_b9;
@@ -84,18 +90,45 @@
   /** A short row hugging the head (a freshness line, a caption) still belongs to it. */
   const HUGGING_ROW_HEIGHT = 36;
   const HUGGING_ROW_GAP = 12;
+  /** A change of selection moves the relief over this long, the front rows first. */
+  const MORPH_MS = 1100;
+  /** The breath repaints at most this often. */
+  const BREATH_FRAME_MS = 1000 / 30;
+  /** The clearings are rasterised at this share of the scene's size: they are soft. */
+  const MASK_SCALE = 0.5;
+  const CLEARING_BLUR = 11;
 
   let host = $state<HTMLDivElement>();
   let canvas = $state<HTMLCanvasElement>();
   let grain = $state<HTMLCanvasElement>();
-  const shares = $derived(activityShares(activity));
-  let latestShares: readonly number[] = [];
-  let paintedKey = '';
+  let present = $state<HTMLSpanElement>();
   let grainSize = '';
-  let sheet: HTMLCanvasElement | undefined;
   let frame = 0;
   /** Set once the component is torn down: no frame outlives it. */
   let destroyed = false;
+  /** `undefined` until first asked for, `null` when the browser gives no WebGL2 context. */
+  let renderer: SceneRenderer | null | undefined;
+  let clearings: HTMLCanvasElement | undefined;
+  let stage: SceneStage | undefined;
+  let projection: SceneProjection | undefined;
+  let layoutKey = '';
+  let layoutStale = true;
+  /** The relief the props ask for, the one the rows are heading to, and the one they are leaving. */
+  let asked: SceneRelief = FLAT_RELIEF;
+  let heading: SceneRelief = FLAT_RELIEF;
+  let leaving: Pick<SceneRelief, 'heights' | 'wall'> = FLAT_RELIEF;
+  /** How much of the wall stood in the relief being left, and stands in the one headed to. */
+  let standingFrom = 0;
+  let standingTo = 0;
+  let morphStart = -1;
+  let lights: RowLight[] = [];
+  let lightsStale = true;
+  let paintStale = true;
+  let lastPaint = 0;
+  let painted = false;
+  let reducedMotion = false;
+  let glint: { from: number; life: number; row: number; start: number; strength: number; to: number } | null = null;
+  let glintNext = 0;
 
   // ── Measuring ──────────────────────────────────────────────────────────────────────────────
   const colourOf = (value: string, name: string): SceneColour => {
@@ -246,231 +279,33 @@
       head,
       palette: readPalette(element),
       ratio: window.devicePixelRatio || 1,
-      shares: latestShares,
       width: element.clientWidth,
     };
   };
 
-  // ── Painting ───────────────────────────────────────────────────────────────────────────────
-  const halo = (
-    context: CanvasRenderingContext2D,
-    at: { x: number; y: number; radius: number; squash: number },
-    colour: SceneColour,
-    alpha: number,
-  ): void => {
-    context.save();
-    context.globalCompositeOperation = 'lighter';
-    context.translate(at.x, at.y);
-    context.scale(1, at.squash);
-    const light = context.createRadialGradient(0, 0, 0, 0, 0, at.radius);
-    light.addColorStop(0, rgba(colour, alpha));
-    light.addColorStop(0.36, rgba(colour, alpha * 0.42));
-    light.addColorStop(1, rgba(colour, 0));
-    context.fillStyle = light;
-    context.fillRect(-at.radius, -at.radius, at.radius * 2, at.radius * 2);
-    context.restore();
-  };
-
-  const trace = (target: CanvasRenderingContext2D, xs: readonly number[], ys: readonly number[]): void => {
-    target.beginPath();
-    for (const [index, x] of xs.entries()) {
-      const y = ys[index] ?? 0;
-      if (index === 0) {
-        target.moveTo(x, y);
-      } else {
-        target.lineTo(x, y);
-      }
-    }
-  };
-
-  const traceGround = (
-    target: CanvasRenderingContext2D,
-    xs: readonly number[],
-    row: TerrainRow,
-    floor: number,
-  ): void => {
-    trace(target, xs, row.ys);
-    target.lineTo(xs.at(-1) ?? 0, floor);
-    target.lineTo(xs[0] ?? 0, floor);
-    target.closePath();
-  };
-
-  /** Night under the row, and the row's ground hiding the lines behind it. */
-  const paintGround = (
-    context: CanvasRenderingContext2D,
-    lines: CanvasRenderingContext2D,
-    stage: SceneStage,
-    xs: readonly number[],
-    row: TerrainRow,
-  ): void => {
-    const floor = Math.min(stage.height, stage.ground + DISSOLVE_REACH + 12);
-    traceGround(context, xs, row, floor);
-    context.fillStyle = rgba(stage.palette.base, row.groundAlpha);
-    context.fill();
-    lines.globalCompositeOperation = 'destination-out';
-    traceGround(lines, xs, row, floor);
-    lines.fillStyle = `rgba(0,0,0,${row.hideAlpha.toFixed(3)})`;
-    lines.fill();
-    lines.globalCompositeOperation = 'source-over';
-    if (row.strength > 0.03) {
-      const wash = lines.createLinearGradient(0, row.peak.y, 0, row.peak.y + row.peak.lift * row.scale);
-      wash.addColorStop(0, rgba(stage.palette.range, 0.26 * row.strength));
-      wash.addColorStop(1, rgba(stage.palette.range, 0));
-      lines.fillStyle = wash;
-      lines.fill();
-    }
-  };
-
-  /** Crests catch the light, hollows stay in shade. */
-  const strokeRow = (
-    lines: CanvasRenderingContext2D,
-    stage: SceneStage,
-    xs: readonly number[],
-    row: TerrainRow,
-  ): void => {
-    trace(lines, xs, row.ys);
-    const light = lines.createLinearGradient(0, row.highest, 0, Math.max(row.highest + 1, row.lowest));
-    light.addColorStop(0, rgba(tint(stage.palette.line, stage.palette.crest, 0.62), row.weight * 1.55));
-    light.addColorStop(1, rgba(stage.palette.line, row.weight * 0.55));
-    lines.lineJoin = 'round';
-    lines.lineWidth = row.lineWidth;
-    lines.strokeStyle = light;
-    lines.stroke();
-  };
-
-  /** Only the stretch that carries the range glows: a glow is the costly part of a repaint. */
-  const lightRange = (
-    lines: CanvasRenderingContext2D,
-    stage: SceneStage,
-    xs: readonly number[],
-    row: TerrainRow,
-  ): void => {
-    const span = stage.span;
-    if (!span || row.strength <= 0.03) {
-      return;
-    }
-    const lit = lines.createLinearGradient(0, row.peak.y, 0, row.peak.y + row.peak.lift * row.scale);
-    lit.addColorStop(0, rgba(lighten(stage.palette.range, 0.6), row.strength));
-    lit.addColorStop(0.6, rgba(stage.palette.range, 0.5 * row.strength));
-    lit.addColorStop(1, rgba(stage.palette.range, 0));
-    lines.beginPath();
-    let started = false;
-    for (const [index, x] of xs.entries()) {
-      if (x < span.left - 28 || x > span.right + 28) {
-        continue;
-      }
-      const y = row.ys[index] ?? 0;
-      if (started) {
-        lines.lineTo(x, y);
-      } else {
-        lines.moveTo(x, y);
-        started = true;
-      }
-    }
-    lines.save();
-    lines.strokeStyle = lit;
-    lines.lineWidth = 1 + 0.5 * row.strength;
-    lines.shadowColor = rgba(stage.palette.range, 0.8);
-    lines.shadowBlur = 12 * row.strength;
-    lines.stroke();
-    lines.restore();
-  };
-
-  /** The near ground dissolves under the page and the title side stays quiet. */
-  const recede = (context: CanvasRenderingContext2D, stage: SceneStage): void => {
-    context.save();
-    context.globalCompositeOperation = 'destination-out';
-    const top = stage.ground + 6;
-    const down = context.createLinearGradient(0, top, 0, stage.ground + DISSOLVE_REACH);
-    down.addColorStop(0, 'rgba(0,0,0,0)');
-    down.addColorStop(1, 'rgba(0,0,0,1)');
-    context.fillStyle = down;
-    context.fillRect(0, top, stage.width, stage.height);
-    if (stage.span) {
-      const side = context.createLinearGradient(stage.span.left - 220, 0, stage.span.left + 20, 0);
-      side.addColorStop(0, 'rgba(0,0,0,0.66)');
-      side.addColorStop(1, 'rgba(0,0,0,0)');
-      context.fillStyle = side;
-      context.fillRect(0, 0, stage.span.left + 20, stage.height);
-    } else {
-      context.fillStyle = 'rgba(0,0,0,0.5)';
-      context.fillRect(0, 0, stage.width, stage.height);
-    }
-    context.restore();
-  };
-
+  // ── Drawing ────────────────────────────────────────────────────────────────────────────────
   /** Bare text and controls keep a clearing: the lines give way around them instead of crossing. */
-  const clear = (lines: CanvasRenderingContext2D, stage: SceneStage): void => {
-    if (stage.clearings.length === 0) {
-      return;
+  const drawClearings = (to: SceneRenderer, measured: SceneStage): void => {
+    clearings ??= document.createElement('canvas');
+    clearings.width = Math.max(1, Math.ceil(measured.width * MASK_SCALE));
+    clearings.height = Math.max(1, Math.ceil(measured.height * MASK_SCALE));
+    const ink = clearings.getContext('2d');
+    if (!ink) {
+      throw new Error('The ridgeline scene has no 2D canvas context for its clearings.');
     }
-    lines.save();
-    lines.globalCompositeOperation = 'destination-out';
-    lines.filter = `blur(${(11 * stage.ratio).toFixed(1)}px)`;
-    lines.fillStyle = 'rgba(0,0,0,0.88)';
-    lines.beginPath();
-    for (const box of stage.clearings) {
-      lines.roundRect(box.left, box.top, box.width, box.height, 9);
+    ink.setTransform(MASK_SCALE, 0, 0, MASK_SCALE, 0, 0);
+    ink.filter = `blur(${(CLEARING_BLUR * MASK_SCALE).toFixed(1)}px)`;
+    ink.fillStyle = 'rgba(0,0,0,0.88)';
+    ink.beginPath();
+    for (const box of measured.clearings) {
+      ink.roundRect(box.left, box.top, box.width, box.height, 9);
     }
-    lines.fill();
-    lines.restore();
-  };
-
-  /** A 2D context sized to the stage, its drawing units in CSS pixels. */
-  const sized = (target: HTMLCanvasElement, stage: SceneStage): CanvasRenderingContext2D | null => {
-    target.width = Math.round(stage.width * stage.ratio);
-    target.height = Math.round(stage.height * stage.ratio);
-    const context = target.getContext('2d');
-    context?.setTransform(stage.ratio, 0, 0, stage.ratio, 0, 0);
-    return context;
-  };
-
-  const paintTerrain = (
-    context: CanvasRenderingContext2D,
-    lines: CanvasRenderingContext2D,
-    stage: SceneStage,
-    land: Terrain,
-  ): void => {
-    for (const row of land.rows) {
-      paintGround(context, lines, stage, land.xs, row);
-      strokeRow(lines, stage, land.xs, row);
-      lightRange(lines, stage, land.xs, row);
-    }
-  };
-
-  /**
-   * One complete paint. The lines live on their own sheet: each row's ground hides the lines behind
-   * it, and the clearings cut lines only, never the night or the light behind them. Resizing and
-   * painting happen in the same task, so no blank canvas is ever presented between two states.
-   */
-  const paint = (element: HTMLElement, target: HTMLCanvasElement, stage: SceneStage): void => {
-    sheet ??= document.createElement('canvas');
-    const lines = sized(sheet, stage);
-    element.style.height = `${stage.height}px`;
-    const context = sized(target, stage);
-    if (!(context && lines)) {
-      throw new Error('The ridgeline scene has no 2D canvas context.');
-    }
-    const land = terrain(stage);
-    const eye = land.view.eye;
-    halo(
-      context,
-      { radius: Math.max(420, stage.width * 0.46), squash: 0.4, x: stage.vpx, y: eye },
-      stage.palette.glow,
-      0.3,
-    );
-    paintTerrain(context, lines, stage, land);
-    if (land.halo) {
-      halo(context, { ...land.halo, squash: 0.2 }, stage.palette.range, 0.075);
-    }
-    recede(context, stage);
-    recede(lines, stage);
-    clear(lines, stage);
-    context.drawImage(sheet, 0, 0, stage.width, stage.height);
+    ink.fill();
+    to.setMask(clearings);
   };
 
   /** Fine grain over the night, so its gradients do not band. Repainted only when the viewport changes. */
-  const sow = (target: HTMLCanvasElement): void => {
+  const sow = (surface: HTMLCanvasElement): void => {
     const size = `${window.innerWidth}x${window.innerHeight}`;
     if (size === grainSize) {
       return;
@@ -479,17 +314,17 @@
     tile.width = GRAIN_TILE;
     tile.height = GRAIN_TILE;
     const ink = tile.getContext('2d');
-    const context = target.getContext('2d');
+    const context = surface.getContext('2d');
     if (!(ink && context)) {
       throw new Error('The ridgeline scene has no 2D canvas context for its grain.');
     }
     ink.putImageData(new ImageData(grainTile(GRAIN_TILE, GRAIN_SEED), GRAIN_TILE, GRAIN_TILE), 0, 0);
-    target.width = window.innerWidth;
-    target.height = window.innerHeight;
+    surface.width = window.innerWidth;
+    surface.height = window.innerHeight;
     const pattern = context.createPattern(tile, 'repeat');
     if (pattern) {
       context.fillStyle = pattern;
-      context.fillRect(0, 0, target.width, target.height);
+      context.fillRect(0, 0, surface.width, surface.height);
     }
     grainSize = size;
   };
@@ -497,68 +332,268 @@
   const forget = (element: HTMLElement): void => {
     delete element.dataset.scenePainted;
     delete element.dataset.sceneRange;
+    delete element.dataset.sceneMoving;
   };
 
   /**
    * Bare text that changes in place (the top bar's status, the head's freshness line) moves the
    * clearings without resizing anything: the top bar and the measured head are watched for it.
    */
-  const inkWatch = typeof MutationObserver === 'undefined' ? undefined : new MutationObserver(() => schedule());
+  const inkWatch = typeof MutationObserver === 'undefined' ? undefined : new MutationObserver(() => remeasure());
   let watched: readonly Element[] = [];
   const watchInk = (targets: readonly Element[]): void => {
     if (
       !inkWatch ||
-      (targets.length === watched.length && targets.every((target, index) => target === watched[index]))
+      (targets.length === watched.length && targets.every((element, index) => element === watched[index]))
     ) {
       return;
     }
     inkWatch.disconnect();
-    for (const target of targets) {
-      inkWatch.observe(target, { characterData: true, childList: true, subtree: true });
+    for (const element of targets) {
+      inkWatch.observe(element, { characterData: true, childList: true, subtree: true });
     }
     watched = targets;
   };
 
-  const run = (): void => {
+  /** Reads the page again when something asked for it; true when the layout a paint reads changed. */
+  const layOut = (to: SceneRenderer, element: HTMLDivElement, root: HTMLElement): void => {
+    if (!layoutStale) {
+      return;
+    }
+    layoutStale = false;
+    const headElement = findHead(root);
+    const topbar = root.querySelector('[data-workspace-topbar]');
+    watchInk([topbar, headElement].filter((found): found is Element => found !== null && found !== undefined));
+    const measured = sceneStage(measure(element, root, headElement));
+    const key = scenePaintKey(measured);
+    if (key === layoutKey) {
+      return;
+    }
+    // Resizing and drawing happen in the same task, so no blank canvas is ever presented between two states.
+    element.style.height = `${measured.height}px`;
+    to.resize(measured);
+    drawClearings(to, measured);
+    stage = measured;
+    projection = sceneProjection(measured);
+    layoutKey = key;
+    lightsStale = true;
+    paintStale = true;
+  };
+
+  /** Motion is for a real GPU and a reader who has not asked for less: otherwise the scene paints on change only. */
+  const animated = (to: SceneRenderer): boolean => !(to.software || reducedMotion);
+
+  const morphProgress = (now: number): number => (morphStart < 0 ? 1 : unit((now - morphStart) / MORPH_MS));
+
+  /** The wall rises or lies down over the whole change, while the rows move front first. */
+  const standing = (progress: number): number => mix(standingFrom, standingTo, smooth(0, 1, progress));
+
+  /** A new relief: the rows move to it from wherever they are, or stand in it at once without motion. */
+  const follow = (to: SceneRenderer, now: number): void => {
+    if (asked.key === heading.key) {
+      return;
+    }
+    const progress = morphProgress(now);
+    leaving = morphStart < 0 ? heading : blendReliefs(leaving, heading, progress);
+    standingFrom = standing(progress);
+    heading = asked;
+    standingTo = heading.flat ? 0 : 1;
+    morphStart = painted && animated(to) ? now : -1;
+    if (morphStart < 0) {
+      leaving = heading;
+      standingFrom = standingTo;
+    }
+    to.setReliefs(leaving, heading);
+    lightsStale = true;
+    paintStale = true;
+  };
+
+  /** One short light on one ridge at a time, never while the relief moves. */
+  const stepGlint = (
+    to: SceneRenderer,
+    measured: SceneStage,
+    view: SceneProjection,
+    now: number,
+    moving: boolean,
+  ): SceneFrame['glint'] => {
+    if (moving || heading.flat || !(animated(to) && measured.span)) {
+      glint = null;
+      glintNext = now + 600;
+      return null;
+    }
+    if (glint && now - glint.start >= glint.life) {
+      glint = null;
+    }
+    if (!glint && now >= glintNext) {
+      const chosen = glintRow(lights, view.camera, Math.random());
+      // It runs across part of the relief itself, never over the quiet side where the title sits.
+      const low = measured.span.left - 40;
+      const room = Math.min(measured.width, measured.span.right + 120) - low;
+      const start = low + room * Math.random() * 0.5;
+      const end = Math.min(low + room, start + room * (0.3 + Math.random() * 0.3));
+      const back = Math.random() < 0.5;
+      glint = chosen && {
+        from: back ? end : start,
+        life: 2600 + Math.random() * 1600,
+        row: chosen.row,
+        start: now,
+        strength: 0.34 + 0.36 * chosen.weight,
+        to: back ? start : end,
+      };
+      glintNext = now + 1500 + Math.random() * 2600;
+    }
+    if (!glint) {
+      return null;
+    }
+    const life = (now - glint.start) / glint.life;
+    return {
+      row: glint.row,
+      strength: Math.sin(Math.PI * life) * glint.strength,
+      x: mix(glint.from, glint.to, life * life * (3 - 2 * life)),
+    };
+  };
+
+  /** The present: one point that pulses where the latest session sits. It moves without a repaint. */
+  const placePresent = (point: { readonly x: number; readonly y: number } | null): void => {
+    if (!present) {
+      return;
+    }
+    present.hidden = point === null;
+    if (point) {
+      present.style.transform = `translate(${point.x.toFixed(1)}px, ${point.y.toFixed(1)}px)`;
+    }
+  };
+
+  /**
+   * The renderer of a scene that is on screen; null when nothing is to be drawn. Light, print, forced
+   * colours, or a scene no longer in the document (its page was replaced without unmounting the
+   * shell): nothing is shown, so nothing is measured or drawn. No WebGL2 context: no relief either.
+   */
+  const ready = (
+    element: HTMLDivElement,
+    surface: HTMLCanvasElement,
+    grainSurface: HTMLCanvasElement,
+    root: HTMLElement,
+  ): SceneRenderer | null => {
+    const connected = element.isConnected && root.isConnected;
+    if (!sceneIsDisplayed({ connected, display: getComputedStyle(element).display })) {
+      forget(element);
+      return null;
+    }
+    if (renderer === undefined) {
+      // A renderer that cannot be built is a defect: it throws once and is not asked for again.
+      renderer = null;
+      renderer = createSceneRenderer(surface);
+      renderer?.setReliefs(leaving, heading);
+    }
+    sow(grainSurface);
+    if (!renderer) {
+      forget(element);
+      return null;
+    }
+    return renderer;
+  };
+
+  /** Draws the scene as it stands at `now`: the relief at its progress, the breath, the light, the present. */
+  const paint = (to: SceneRenderer, measured: SceneStage, base: SceneProjection, now: number): void => {
+    const started = performance.now();
+    const progress = morphProgress(now);
+    const moving = progress < 1;
+    const time = animated(to) ? now / 1000 : 0;
+    const sample = reliefSampler(leaving, heading, (v) => morphShare(progress, v));
+    const view: SceneProjection = { ...base, camera: { ...base.camera, wall: base.camera.wall * standing(progress) } };
+    if (lightsStale || moving) {
+      lights = view.rows.map((row) => rowLight(measured, view, row, sample, time));
+      lightsStale = false;
+    }
+    to.draw({
+      glint: stepGlint(to, measured, view, now, moving),
+      lights,
+      projection: view,
+      shares: view.rows.map((row) => morphShare(progress, row.v)),
+      stage: measured,
+      time,
+    });
+    placePresent(heading.now ? projectReliefPoint(measured, view, sample, heading.now, time) : null);
+    performance.clearMeasures('ridgeline-scene-paint');
+    performance.measure('ridgeline-scene-paint', { end: performance.now(), start: started });
+    lastPaint = now;
+    painted = true;
+    paintStale = false;
+  };
+
+  /** A paint that ends a change of relief, or one that was not part of any: the scene reports it. */
+  const settle = (to: SceneRenderer, element: HTMLDivElement, measured: SceneStage): void => {
+    if (morphStart >= 0) {
+      morphStart = -1;
+      leaving = heading;
+      standingFrom = standingTo;
+      to.setReliefs(heading, heading);
+    }
+    // The breath repaints thirty times a second: the signal is written only when it changes.
+    const signal = {
+      scenePainted: `${layoutKey}/${heading.key}`,
+      sceneRange: measured.span && !heading.flat ? String(heading.days) : 'none',
+    };
+    if (element.dataset.sceneMoving !== undefined) {
+      delete element.dataset.sceneMoving;
+    }
+    if (element.dataset.scenePainted !== signal.scenePainted) {
+      element.dataset.scenePainted = signal.scenePainted;
+    }
+    if (element.dataset.sceneRange !== signal.sceneRange) {
+      element.dataset.sceneRange = signal.sceneRange;
+    }
+  };
+
+  const run = (now: number): void => {
     frame = 0;
     if (destroyed || !(host && canvas && grain && content)) {
       return;
     }
-    // Light, print, forced colours, or a scene no longer in the document (its page was replaced
-    // without unmounting the shell): nothing is shown, so nothing is measured or painted.
-    if (
-      !sceneIsDisplayed({ connected: host.isConnected && content.isConnected, display: getComputedStyle(host).display })
-    ) {
-      forget(host);
+    const to = ready(host, canvas, grain, content);
+    if (!to) {
       return;
     }
-    const headElement = findHead(content);
-    const topbar = content.querySelector('[data-workspace-topbar]');
-    watchInk([topbar, headElement].filter((element): element is Element => element !== null && element !== undefined));
-    const stage = sceneStage(measure(host, content, headElement));
-    const key = scenePaintKey(stage);
-    if (key !== paintedKey) {
-      const started = performance.now();
-      paint(host, canvas, stage);
-      performance.clearMeasures('ridgeline-scene-paint');
-      performance.measure('ridgeline-scene-paint', { end: performance.now(), start: started });
-      paintedKey = key;
+    layOut(to, host, content);
+    follow(to, now);
+    if (!(stage && projection)) {
+      return;
     }
-    sow(grain);
-    host.dataset.scenePainted = key;
-    host.dataset.sceneRange = stage.span ? String(stage.shares.length) : 'none';
+    const moving = morphProgress(now) < 1;
+    if (animated(to) && !document.hidden) {
+      schedule();
+    }
+    if (!(paintStale || moving) && now - lastPaint < BREATH_FRAME_MS - 2) {
+      return;
+    }
+    paint(to, stage, projection, now);
+    if (moving) {
+      if (host.dataset.sceneMoving !== 'true') {
+        host.dataset.sceneMoving = 'true';
+      }
+      schedule();
+      return;
+    }
+    settle(to, host, stage);
   };
 
-  /** At most one measure and paint per frame, however many changes asked for it. */
+  /** At most one frame at a time, however many changes asked for it. */
   const schedule = (): void => {
     if (frame === 0 && !destroyed) {
       frame = requestAnimationFrame(run);
     }
   };
 
-  // A new activity is a new paint input; the frame reads the latest one.
+  /** Something the layout reads may have changed: the next frame measures the page again. */
+  const remeasure = (): void => {
+    layoutStale = true;
+    schedule();
+  };
+
+  // A new relief is a new target; the frame reads the latest one.
   $effect(() => {
-    latestShares = shares;
+    asked = relief;
     schedule();
   });
 
@@ -567,21 +602,59 @@
     if (!content) {
       return;
     }
-    const resized = new ResizeObserver(schedule);
+    const resized = new ResizeObserver(remeasure);
     resized.observe(content);
     return () => resized.disconnect();
   });
 
+  // A lost context takes the renderer with it; a restored one starts from a new renderer.
+  $effect(() => {
+    if (!canvas) {
+      return;
+    }
+    const surface = canvas;
+    const lost = (event: Event): void => {
+      event.preventDefault();
+      cancelAnimationFrame(frame);
+      frame = 0;
+    };
+    const restored = (): void => {
+      renderer = undefined;
+      layoutKey = '';
+      painted = false;
+      morphStart = -1;
+      leaving = heading;
+      standingFrom = standingTo;
+      remeasure();
+    };
+    surface.addEventListener('webglcontextlost', lost);
+    surface.addEventListener('webglcontextrestored', restored);
+    return () => {
+      surface.removeEventListener('webglcontextlost', lost);
+      surface.removeEventListener('webglcontextrestored', restored);
+    };
+  });
+
   onMount(() => {
-    const theme = new MutationObserver(schedule);
+    const theme = new MutationObserver(remeasure);
     theme.observe(document.documentElement, { attributeFilter: ['data-theme'], attributes: true });
     const media = ['(prefers-color-scheme: dark)', '(forced-colors: active)'].map((query) => window.matchMedia(query));
     for (const query of media) {
-      query.addEventListener('change', schedule);
+      query.addEventListener('change', remeasure);
     }
-    window.addEventListener('resize', schedule);
-    document.fonts.ready.then(schedule, schedule);
-    schedule();
+    const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const readMotion = (): void => {
+      reducedMotion = motion.matches;
+      paintStale = true;
+      schedule();
+    };
+    motion.addEventListener('change', readMotion);
+    readMotion();
+    // The breath stops while the document is hidden and resumes with it.
+    document.addEventListener('visibilitychange', schedule);
+    window.addEventListener('resize', remeasure);
+    document.fonts.ready.then(remeasure, remeasure);
+    remeasure();
     return () => {
       destroyed = true;
       cancelAnimationFrame(frame);
@@ -589,12 +662,16 @@
       inkWatch?.disconnect();
       theme.disconnect();
       for (const query of media) {
-        query.removeEventListener('change', schedule);
+        query.removeEventListener('change', remeasure);
       }
-      window.removeEventListener('resize', schedule);
+      motion.removeEventListener('change', readMotion);
+      document.removeEventListener('visibilitychange', schedule);
+      window.removeEventListener('resize', remeasure);
+      renderer?.dispose();
+      renderer = null;
     };
   });
-  afterNavigate(schedule);
+  afterNavigate(remeasure);
 </script>
 
 <div aria-hidden="true" class={ambient} data-scene-ambient>
@@ -603,6 +680,7 @@
 </div>
 <div aria-hidden="true" class={scene} data-ridgeline-scene bind:this={host}>
   <canvas class={sceneCanvas} bind:this={canvas}></canvas>
+  <span class="present {presentMark}" data-scene-present hidden bind:this={present}></span>
 </div>
 
 <style>
@@ -613,5 +691,52 @@
    */
   :global(body) {
     isolation: isolate;
+  }
+
+  /* The present: a point of the range colour and a ring that leaves it, placed by a transform. */
+  .present {
+    position: absolute;
+    top: -4px;
+    left: -4px;
+    width: 8px;
+    height: 8px;
+  }
+
+  .present::before,
+  .present::after {
+    position: absolute;
+    inset: 0;
+    content: "";
+    border-radius: 50%;
+  }
+
+  .present::before {
+    background: color-mix(in srgb, currentcolor 25%, white);
+    box-shadow: 0 0 8px 2px color-mix(in srgb, currentcolor 90%, transparent);
+    transform: scale(0.5);
+  }
+
+  .present::after {
+    border: 1.5px solid color-mix(in srgb, currentcolor 90%, transparent);
+    animation: present-ring 2.6s ease-out infinite;
+  }
+
+  @keyframes present-ring {
+    0% {
+      opacity: 0.9;
+      transform: scale(0.6);
+    }
+
+    70%,
+    100% {
+      opacity: 0;
+      transform: scale(3.4);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .present::after {
+      animation: none;
+    }
   }
 </style>

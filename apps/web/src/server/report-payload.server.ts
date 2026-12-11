@@ -8,6 +8,7 @@ import {
 } from '@ai-usage/usage-store/reader';
 import type {
   ReportActivityRangeResult,
+  ReportActivitySelection,
   ReportUnavailableReason,
   RevisionUnavailableError,
 } from '@ai-usage/web-contract/report';
@@ -117,10 +118,11 @@ export const getReportRevisionBootstrapForServer = async (
 };
 
 /**
- * The shell's activity range of the current revision. A store that cannot answer is an answer with its
- * closed reason, exactly like the manifest; only a cancellation propagates.
+ * The shell's activity range of the current revision for one selection. A store that cannot answer is
+ * an answer with its closed reason, exactly like the manifest; only a cancellation propagates.
  */
 export const getReportActivityRangeForServer = async (
+  selection: ReportActivitySelection,
   readModel?: Pick<UsageReadModel, 'readCurrentActivityRange'>,
   resolveReadModel: () => Promise<Pick<UsageReadModel, 'readCurrentActivityRange'>> = resolveUsageReadModelForServer,
   options: UsageReadModelCallOptions = {},
@@ -128,7 +130,7 @@ export const getReportActivityRangeForServer = async (
   try {
     options.signal?.throwIfAborted();
     const activeReadModel = readModel ?? (await resolveReadModel());
-    const range = await activeReadModel.readCurrentActivityRange(options);
+    const range = await activeReadModel.readCurrentActivityRange(selection, options);
     options.signal?.throwIfAborted();
     return { ok: true, range };
   } catch (cause) {

@@ -1,9 +1,12 @@
 /**
- * The ridgeline scene's model: a decorative terrain behind the page head, drawn as ridgelines in a
- * pinhole projection, with the period's daily activity rising as a range in the widest free stretch
- * of the head band. Pure and deterministic: no DOM, no canvas. `ridgeline-scene.svelte` measures the
- * page, builds a stage from these functions and paints the rows they return.
+ * The ridgeline scene's model: where the relief of the selected period stands behind the page head and
+ * how it is seen. The eye stands low at the foot of a wall and looks up it: the relief's rows climb
+ * the wall (the front of the working night at its foot, the morning at its summit), each row a
+ * ridgeline. Pure and deterministic: no DOM, no canvas. `ridgeline-scene.svelte` measures the page and
+ * builds a stage from these functions; `ridgeline-scene-renderer.ts` draws the same projection on the
+ * GPU, and `traceRow` here is its twin, used for everything the page places itself.
  */
+import { RELIEF_COLUMNS, type ReliefPoint, type SceneRelief, sampleRelief } from './ridgeline-relief';
 
 /** A box in the scene's own coordinates (CSS pixels, origin at the scene's top-left corner). */
 export interface SceneBox {
@@ -31,12 +34,7 @@ export interface ScenePalette {
   readonly range: SceneColour;
 }
 
-export interface SceneActivityDay {
-  readonly date: string;
-  readonly sessions: number;
-}
-
-/** Everything one paint depends on. Two equal stages paint identical pixels. */
+/** Everything the layout gives one paint. Two equal stages and reliefs paint identical pixels. */
 export interface SceneStage {
   /** Text and controls that sit straight on the scene, already padded into clearings. */
   readonly clearings: readonly SceneBox[];
@@ -45,9 +43,7 @@ export interface SceneStage {
   readonly height: number;
   readonly palette: ScenePalette;
   readonly ratio: number;
-  /** Each drawn day as a share of the busiest one, oldest first; empty when no range is drawn. */
-  readonly shares: readonly number[];
-  /** Where the activity range stands, centred on the vanishing point; null when it is absent. */
+  /** Where the relief stands, centred on the vanishing point; null when the head leaves it no room. */
   readonly span: SceneSpan | null;
   /** How tall the head band is above the ground. */
   readonly tall: number;
@@ -57,23 +53,24 @@ export interface SceneStage {
 }
 
 export const FOCAL = 340;
-export const CAMERA = 90;
-export const ROW_COUNT = 46;
-export const NEAR_DEPTH = 100;
-export const FAR_DEPTH = 1100;
+const CAMERA = 90;
+/** Ridgelines drawn, far to near. */
+export const SCENE_ROWS = 88;
+const NEAR_DEPTH = 100;
+const FAR_DEPTH = 1100;
 /** How far under the ground the near terrain takes to dissolve. */
 export const DISSOLVE_REACH = 120;
 /** The scene ends this far under the ground: everything below it has dissolved. */
 export const SCENE_TAIL = 132;
 export const MIN_FREE_GAP = 220;
-export const MAX_RANGE_WIDTH = 800;
+export const MAX_RELIEF_WIDTH = 1240;
 /** Without a page head the scene keeps a band of its own. */
 export const FALLBACK_GROUND = 208;
-export const FALLBACK_TALL = 104;
+const FALLBACK_TALL = 104;
 /** Screen step between two sampled points of a ridgeline. */
 export const SAMPLE_STEP = 4;
-const SAMPLE_OVERSCAN = 24;
-const RANGE_SPREAD = 30;
+/** The rows run this far past both edges, so a rolled scene never shows where they end. */
+export const SAMPLE_OVERSCAN = 150;
 const RANGE_INSET = 48;
 const RANGE_CLOSED_INSET = 36;
 const GAP_START_SHARE = 0.36;
@@ -83,25 +80,37 @@ const PRIME_MODULUS = 2_147_483_647;
 /** Anything thinner than this is text kept for assistive technology, not ink. */
 const HAIRLINE = 3;
 
+// The low view. The wall starts `WALL_NEAR` away and ends `WALL_FAR` away; it is `WALL_HEIGHT` high by
+// itself and up to `WALL_STACK` more where activity piles up; the eye is `EYE_HEIGHT` above its foot.
+const WALL_NEAR = 150;
+const WALL_FAR = 640;
+const WALL_HEIGHT = 380;
+export const WALL_STACK = 560;
+export const EYE_HEIGHT = 14;
+const WALL_PROFILE = 1.3;
+const WIDTH_CONVERGENCE = 0.2;
+const REACH_SHRINK = 0.38;
+/** Screen height of the tallest ridge of the nearest row. */
+const RIDGE_REACH = 58;
+/** How far the rows in front of the wall fall below its foot. */
+export const APRON_DROP = 110;
+const PITCH_DEGREES = 37;
+const ROLL_DEGREES = -0.5;
+/** The summit of the tallest wall sits this far under the top of the scene. */
+const SUMMIT_TOP = 53;
+/** The wall's foot sits this far under the head's ground line. */
+const FOOT_DROP = 6;
+/** The lowest elevation angle the eye reads, so a point under the eye never folds over. */
+const LOWEST_ELEVATION = -1.35;
+/** The glow around a lit crest reaches about this far beyond the line. */
+const CREST_GLOW = 12;
+
 export const mix = (from: number, to: number, amount: number): number => from + (to - from) * amount;
 export const unit = (value: number): number => Math.min(1, Math.max(0, value));
 export const smooth = (from: number, to: number, value: number): number => {
   const amount = unit((value - from) / (to - from));
   return amount * amount * (3 - 2 * amount);
 };
-export const tint = (from: SceneColour, to: SceneColour, amount: number): SceneColour => [
-  Math.round(mix(from[0], to[0], amount)),
-  Math.round(mix(from[1], to[1], amount)),
-  Math.round(mix(from[2], to[2], amount)),
-];
-/** The same hue lifted towards full light: a highlight, not a theme colour of its own. */
-export const lighten = (colour: SceneColour, amount: number): SceneColour => [
-  Math.round(mix(colour[0], 255, amount)),
-  Math.round(mix(colour[1], 255, amount)),
-  Math.round(mix(colour[2], 255, amount)),
-];
-export const rgba = (colour: SceneColour, alpha: number): string =>
-  `rgba(${colour[0]},${colour[1]},${colour[2]},${unit(alpha).toFixed(3)})`;
 
 const RGB_PATTERN = /^rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)/u;
 const SRGB_PATTERN = /^color\(srgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)/u;
@@ -118,83 +127,25 @@ export const parseSceneColour = (value: string): SceneColour | undefined => {
   }
 };
 
-/**
- * Each day as a share of the busiest day, or an empty list when there is nothing to raise: no days,
- * a single day, or no session at all.
- */
-export const activityShares = (days: readonly SceneActivityDay[] | undefined): readonly number[] => {
-  if (!days || days.length < 2) {
-    return [];
-  }
-  const counts = days.map((day) => (Number.isFinite(day.sessions) ? Math.max(0, day.sessions) : 0));
-  const busiest = Math.max(...counts);
-  return busiest > 0 ? counts.map((count) => count / busiest) : [];
-};
-
-/**
- * Height of the activity along its span (0..1 across the span), 0..1. Square root, or one heavy day
- * flattens every other one; both ends ease into the ground.
- */
-export const rise = (shares: readonly number[], along: number): number => {
-  if (shares.length < 2 || along <= 0 || along >= 1) {
-    return 0;
-  }
-  const at = along * (shares.length - 1);
-  const index = Math.floor(at);
-  const value = mix(shares[index] ?? 0, shares[Math.min(shares.length - 1, index + 1)] ?? 0, at - index);
-  return Math.sqrt(value) * Math.min(1, along * 14, (1 - along) * 14);
-};
-
-/** Long, slow swell of the ground, in world units. */
-export const swell = (x: number, z: number): number =>
-  9 * Math.sin(x * 0.0126 + z * 0.021) +
-  6 * Math.sin(x * 0.027 - z * 0.034 + 1.3) +
-  3 * Math.sin(x * 0.058 + z * 0.047 + 4.2);
+/** Long, slow swell of the ground, in world units; `time` (seconds) makes it breathe. */
+const swell = (x: number, z: number, time: number): number =>
+  9 * Math.sin(x * 0.0126 + z * 0.021 + time * 0.21) +
+  6 * Math.sin(x * 0.027 - z * 0.034 + 1.3 - time * 0.13) +
+  3 * Math.sin(x * 0.058 + z * 0.047 + 4.2 + time * 0.09);
 
 /** Each ridgeline's own fine grain, so the eye reads terrain and not a ruled sheet. */
-export const rowGrain = (x: number, row: number): number =>
+const rowGrain = (x: number, row: number): number =>
   1.1 * Math.sin(x * 0.034 + row * 1.7) + 0.5 * Math.sin(x * 0.081 - row * 2.9);
 
-export interface SceneView {
-  /** World height of the range's crest at its depth. */
-  readonly crest: number;
-  /** Depth at which the range stands. */
-  readonly depth: number;
-  /** The horizon line. */
-  readonly eye: number;
-  /** Distance from the horizon to the range's foot. */
-  readonly foot: number;
-  /** Screen height of the range's crest above its foot. */
-  readonly reach: number;
-}
-
 /**
- * Where the eye stands: the horizon sits high in the head band, so the ground is seen from above, and
- * the activity range crosses the band half-way down.
+ * The vertical stretch the relief can occupy on screen, from the summit of the tallest wall (haloed
+ * by its glow) down to the ground. Text or a control anywhere in it keeps the relief out of that
+ * stretch of the head.
  */
-export const sceneView = (ground: number, tall: number): SceneView => {
-  const eye = Math.max(62, ground - tall * 1.6);
-  const band = ground - eye;
-  const foot = Math.max(1, band * 0.55);
-  const depth = (CAMERA * FOCAL) / foot;
-  const reach = Math.max(24, Math.min(tall * 0.96, eye + foot - 60));
-  return { crest: (reach * depth) / FOCAL, depth, eye, foot, reach };
-};
-
-/** The glow around the range's lit crest reaches about this far beyond the line. */
-const RANGE_GLOW = 12;
-
-/**
- * The vertical stretch the activity range can occupy on screen, from the top of its tallest crest
- * (lifted by the swell and haloed by its glow) down to the ground. Text or a control anywhere in it
- * keeps the range out of that stretch of the head.
- */
-export const rangeBand = (ground: number, tall: number): { readonly top: number; readonly bottom: number } => {
-  const view = sceneView(ground, tall);
-  // The swell lifts the ground by up to 18 world units: at the range's depth, a fifth of its foot.
-  const crestTop = view.eye + view.foot * 0.8 - view.reach - RANGE_GLOW;
-  return { bottom: ground, top: Math.floor(Math.min(ground - tall, crestTop)) };
-};
+export const rangeBand = (ground: number, tall: number): { readonly top: number; readonly bottom: number } => ({
+  bottom: ground,
+  top: Math.floor(Math.min(ground - tall, SUMMIT_TOP - CREST_GLOW)),
+});
 
 /**
  * Whether the scene is on screen at all: connected to the document with a computed style that shows
@@ -202,18 +153,6 @@ export const rangeBand = (ground: number, tall: number): { readonly top: number;
  */
 export const sceneIsDisplayed = (input: { readonly connected: boolean; readonly display: string }): boolean =>
   input.connected && input.display !== '' && input.display !== 'none';
-
-/** A world point (x across, height above the ground plane, z into the scene) on the screen. */
-export const project = (
-  view: SceneView,
-  vpx: number,
-  x: number,
-  height: number,
-  z: number,
-): { x: number; y: number } => {
-  const scale = FOCAL / z;
-  return { x: vpx + x * scale, y: view.eye + (CAMERA - height) * scale };
-};
 
 /**
  * The line the page head stands on and the height of its band, from the head's top, the bottom of
@@ -256,12 +195,12 @@ export const freeGap = (input: {
 };
 
 /**
- * The activity range inside a free gap: centred on it, at most `MAX_RANGE_WIDTH` wide, so on a very
- * wide head the days stay peaks instead of turning to downs. The vanishing point is its centre.
+ * The relief inside a free gap: centred on it, at most `MAX_RELIEF_WIDTH` wide, so on a very wide
+ * head the days stay peaks instead of turning to downs. The vanishing point is its centre.
  */
-export const rangeSpan = (gap: SceneSpan): SceneSpan & { readonly vpx: number } => {
+export const reliefSpan = (gap: SceneSpan): SceneSpan & { readonly vpx: number } => {
   const vpx = (gap.left + gap.right) / 2;
-  const half = Math.min((gap.right - gap.left) / 2, MAX_RANGE_WIDTH / 2);
+  const half = Math.min((gap.right - gap.left) / 2, MAX_RELIEF_WIDTH / 2);
   return { left: vpx - half, right: vpx + half, vpx };
 };
 
@@ -359,7 +298,6 @@ export interface SceneLayoutInput {
   } | null;
   readonly palette: ScenePalette;
   readonly ratio: number;
-  readonly shares: readonly number[];
   readonly width: number;
 }
 
@@ -371,115 +309,331 @@ export const sceneStage = (input: SceneLayoutInput): SceneStage => {
   const tall = Math.round(input.head?.tall ?? FALLBACK_TALL);
   const width = Math.max(0, Math.round(input.width));
   const gap = input.head?.gap ?? null;
-  const range = gap && input.shares.length > 0 ? rangeSpan(gap) : null;
+  const relief = gap ? reliefSpan(gap) : null;
   return {
     clearings: input.clearings,
     ground,
     height: sceneHeight(ground),
     palette: input.palette,
     ratio: Math.round(Math.min(2, Math.max(0.5, input.ratio)) * 100) / 100,
-    shares: range ? input.shares : [],
-    span: range ? { left: Math.round(range.left), right: Math.round(range.right) } : null,
+    span: relief ? { left: Math.round(relief.left), right: Math.round(relief.right) } : null,
     tall,
-    vpx: range ? Math.round(range.vpx) : Math.round(width * 0.56),
+    vpx: relief ? Math.round(relief.vpx) : Math.round(width * 0.56),
     width,
   };
 };
 
-/** One ridgeline, ready to paint. */
-export interface TerrainRow {
-  /** How close the row is, 0 at the far end and 1 at the near end. */
+/** How the wall is seen: everything the projection needs besides the row. */
+export interface SceneCamera {
+  /** Screen pixels per unit of elevation (negative: screen y runs down). */
+  readonly fit: number;
+  /** The rows' fills end here, under the dissolve. */
+  readonly floor: number;
+  /** The elevation of the wall's foot, the origin of every screen height. */
+  readonly footElevation: number;
+  /** Where the wall's foot sits on screen. */
+  readonly footY: number;
+  /** Radians the eye looks up by. */
+  readonly pitch: number;
+  /** Radians the whole view is rolled by, around the wall's foot at the vanishing point. */
+  readonly roll: number;
+  /** How much of the wall stands: 1 for a relief with room, 0 for the bare ground, between while it rises. */
+  readonly wall: number;
+}
+
+/** One ridgeline: where its row of the relief stands on the wall and how it reads from the eye. */
+export interface SceneRow {
+  /** How far the row falls in front of the wall's foot, 0 on the wall. */
+  readonly apron: number;
+  /** 1 in front, 0 at the summit. */
   readonly close: number;
+  /** The row's depth in the ground swell's own space. */
   readonly depth: number;
-  /** Opacity of the night that fills under the row. */
-  readonly groundAlpha: number;
-  /** How completely the row's ground hides the rows behind it. */
-  readonly hideAlpha: number;
-  readonly highest: number;
+  /** How much of its light the distance leaves the row. */
+  readonly fog: number;
+  /** Half the width of the relief at the row. */
+  readonly halfWidth: number;
+  /** The row's place in painter's order, 0 the farthest. */
+  readonly index: number;
   readonly lineWidth: number;
-  readonly lowest: number;
-  /** Highest point of the activity on this row, in world units, and where it sits on screen. */
-  readonly peak: { readonly lift: number; readonly y: number };
-  readonly scale: number;
-  /** Share of the range's crest this row carries, 0..1. */
-  readonly strength: number;
-  readonly weight: number;
-  readonly ys: readonly number[];
+  /** The row's unclamped depth: negative in front of the relief, above 1 behind it. */
+  readonly position: number;
+  /** The wall's own height at the row, before any activity piles up. */
+  readonly ramp: number;
+  /** Screen height of a full ridge at the row; 0 outside the relief. */
+  readonly reach: number;
+  /** Screen height of a full ridge at the row's distance, in or out of the relief. */
+  readonly ridge: number;
+  /** The row's depth in the relief, 0 in front and 1 at the back (clamped). */
+  readonly v: number;
+  /** The row's distance from the eye. */
+  readonly z: number;
 }
 
-export interface Terrain {
-  /** The range throws a little light on the ground around it: its centre, or null. */
-  readonly halo: { readonly x: number; readonly y: number; readonly radius: number } | null;
-  readonly rows: readonly TerrainRow[];
-  readonly view: SceneView;
-  /** The screen abscissa of every sampled point, shared by every row. */
-  readonly xs: readonly number[];
+export interface SceneProjection {
+  readonly camera: SceneCamera;
+  /** Screen height a ridge must reach to count as a full crest. */
+  readonly crest: number;
+  /** Far to near: painter's order. */
+  readonly rows: readonly SceneRow[];
 }
 
-const rangeLift = (stage: SceneStage, view: SceneView): ((x: number, z: number) => number) => {
-  const span = stage.span;
-  if (!span || stage.shares.length === 0) {
-    return () => 0;
-  }
-  const from = ((span.left - stage.vpx) * view.depth) / FOCAL;
-  const to = ((span.right - stage.vpx) * view.depth) / FOCAL;
-  return (x, z) =>
-    view.crest *
-    rise(stage.shares, (x - from) / (to - from)) *
-    Math.exp(-((z - view.depth) ** 2) / (2 * RANGE_SPREAD ** 2));
+const elevation = (camera: Pick<SceneCamera, 'pitch'>, height: number, z: number): number =>
+  Math.tan(Math.max(LOWEST_ELEVATION, Math.atan2(height - EYE_HEIGHT, z) - camera.pitch));
+
+const sceneRow = (
+  index: number,
+  position: number,
+  depth: number,
+  frame: { readonly footNearness: number; readonly halfFoot: number; readonly pitch: number; readonly wall: number },
+): SceneRow => {
+  const v = unit(position);
+  const z = WALL_NEAR + v * (WALL_FAR - WALL_NEAR);
+  const ramp = WALL_HEIGHT * v ** WALL_PROFILE;
+  const nearness = frame.footNearness / ((ramp - EYE_HEIGHT) * Math.sin(frame.pitch) + z * Math.cos(frame.pitch));
+  const apron = position < 0 ? Math.min(1.4, (-position / 0.36) ** 1.15) : 0;
+  const close = position < 0 ? 1 : 1 - v;
+  const ridge = RIDGE_REACH * nearness ** REACH_SHRINK;
+  const inRelief = smooth(-0.1, 0, position) * smooth(1.08, 1, position);
+  return {
+    apron,
+    close,
+    depth,
+    fog: mix(0.26, 1, close ** 0.7) * (position > 1.002 ? 0 : 1),
+    halfWidth: frame.halfFoot * nearness ** WIDTH_CONVERGENCE * (1 + 0.45 * apron),
+    index,
+    lineWidth: 0.7 + 0.85 * close,
+    position,
+    ramp,
+    reach: ridge * inRelief * frame.wall,
+    ridge,
+    v,
+    z,
+  };
 };
 
-/** The ridgelines, far to near (painter's order), with every per-row parameter the painter needs. */
-export const terrain = (stage: SceneStage): Terrain => {
-  const view = sceneView(stage.ground, stage.tall);
-  const lift = rangeLift(stage, view);
-  const xs: number[] = [];
-  for (let sx = -SAMPLE_OVERSCAN; sx <= stage.width + SAMPLE_OVERSCAN; sx += SAMPLE_STEP) {
-    xs.push(sx);
-  }
-  const growth = (FAR_DEPTH / NEAR_DEPTH) ** (1 / (ROW_COUNT - 1));
-  const rows: TerrainRow[] = [];
-  for (let row = ROW_COUNT - 1; row >= 0; row -= 1) {
-    const depth = NEAR_DEPTH * growth ** row;
-    const scale = FOCAL / depth;
-    const close = 1 - row / (ROW_COUNT - 1);
-    const ys: number[] = [];
-    let highest = Number.POSITIVE_INFINITY;
-    let lowest = Number.NEGATIVE_INFINITY;
-    let peak = { lift: 0, y: Number.POSITIVE_INFINITY };
-    for (const sx of xs) {
-      const x = (sx - stage.vpx) / scale;
-      const up = lift(x, depth);
-      const y = view.eye + (CAMERA - swell(x, depth) - rowGrain(x, row) - up) * scale;
-      ys.push(y);
-      highest = Math.min(highest, y);
-      lowest = Math.max(lowest, y);
-      if (up > peak.lift) {
-        peak = { lift: up, y };
-      }
+/**
+ * The camera and the rows of a stage. The rows keep the spacing of a ground seen in perspective
+ * (each a constant factor farther than the one before), laid along the wall from in front of its foot
+ * to just past its summit.
+ */
+export const sceneProjection = (stage: SceneStage): SceneProjection => {
+  const pitch = (PITCH_DEGREES * Math.PI) / 180;
+  const eye = Math.max(62, stage.ground - stage.tall * 1.6);
+  const band = Math.max(1, stage.ground - eye);
+  const nearest = (CAMERA * FOCAL) / band;
+  const span = Math.log((FAR_DEPTH * 0.9) / nearest);
+  const growth = (FAR_DEPTH / NEAR_DEPTH) ** (1 / (SCENE_ROWS - 1));
+  const footY = stage.ground + FOOT_DROP;
+  const footElevation = elevation({ pitch }, 0, WALL_NEAR);
+  const summit = Math.min(SUMMIT_TOP, footY - 40);
+  const halfSpan = stage.span ? (stage.span.right - stage.span.left) / 2 : MIN_FREE_GAP;
+  const frame = {
+    footNearness: WALL_NEAR * Math.cos(pitch) - EYE_HEIGHT * Math.sin(pitch),
+    halfFoot: Math.min(halfSpan * 1.45, stage.width * 0.56),
+    pitch,
+    wall: stage.span ? 1 : 0,
+  };
+  const rows = Array.from({ length: SCENE_ROWS }, (_, index) => {
+    const depth = NEAR_DEPTH * growth ** (SCENE_ROWS - 1 - index);
+    return sceneRow(index, Math.log(depth / nearest) / span, depth, frame);
+  });
+  return {
+    camera: {
+      fit: (summit - footY) / (elevation({ pitch }, WALL_HEIGHT + WALL_STACK, WALL_FAR) - footElevation),
+      floor: Math.min(stage.height + 40, footY + DISSOLVE_REACH + 102),
+      footElevation,
+      footY,
+      pitch,
+      roll: (ROLL_DEGREES * Math.PI) / 180,
+      wall: frame.wall,
+    },
+    crest: Math.max(24, Math.min(stage.tall * 0.96, eye + band * 0.55 - 60)),
+    rows,
+  };
+};
+
+/** A point of a ridgeline before the roll: where it is on screen and how high it rises off the wall. */
+export interface RidgePoint {
+  /** Screen height of the ridge above the wall at this point. */
+  readonly lift: number;
+  readonly x: number;
+  readonly y: number;
+}
+
+/** What a point of the relief holds, at the progress of a change from one relief to the next. */
+export type ReliefSampler = (u: number, v: number) => { readonly height: number; readonly wall: number };
+
+/** The relief on screen while it moves from one to the next: `share(v)` of the way, row by row. */
+export const reliefSampler =
+  (
+    from: Pick<SceneRelief, 'heights' | 'wall'>,
+    to: Pick<SceneRelief, 'heights' | 'wall'>,
+    share: (v: number) => number,
+  ): ReliefSampler =>
+  (u, v) => {
+    const amount = share(v);
+    const next = sampleRelief(to, u, v);
+    if (amount >= 1) {
+      return next;
     }
-    const fog = smooth(FAR_DEPTH, FAR_DEPTH * 0.36, depth);
-    rows.push({
-      close,
-      depth,
-      groundAlpha: 0.96 * smooth(FAR_DEPTH, FAR_DEPTH * 0.62, depth),
-      hideAlpha: mix(0.7, 1, smooth(FAR_DEPTH, FAR_DEPTH * 0.6, depth)),
-      highest,
-      lineWidth: 0.7 + 0.4 * close,
-      lowest,
-      peak,
-      scale,
-      strength: view.crest > 0 ? unit(peak.lift / view.crest) : 0,
-      weight: fog * (0.16 + 0.42 * close),
-      ys,
-    });
+    const before = sampleRelief(from, u, v);
+    return { height: mix(before.height, next.height, amount), wall: mix(before.wall, next.wall, amount) };
+  };
+
+/**
+ * One ridgeline at screen position `x`, before the roll: the twin of the renderer's vertex shader.
+ * The row follows the wall (taller where the relief piles up, easing to the ground at both
+ * shoulders), a breath of the ground swell moves it, and inside the relief its own heights lift it.
+ */
+export const traceRow = (
+  stage: Pick<SceneStage, 'vpx'>,
+  camera: SceneCamera,
+  row: SceneRow,
+  sample: ReliefSampler,
+  x: number,
+  time: number,
+): RidgePoint => {
+  const across = ((x - stage.vpx) * row.depth) / FOCAL;
+  const wobble = swell(across, row.depth, time) + rowGrain(across, row.index);
+  const u = (x - (stage.vpx - row.halfWidth)) / (2 * row.halfWidth);
+  const shoulder = smooth(-0.24, 0.06, u) * smooth(1.24, 0.94, u) * camera.wall;
+  const data = shoulder > 0 || row.reach > 0 ? sample(u, row.v) : { height: 0, wall: 0 };
+  const height = shoulder * (row.ramp + WALL_STACK * data.wall) + wobble * 0.3;
+  const base =
+    camera.footY + (elevation(camera, height, row.z) - camera.footElevation) * camera.fit + row.apron * APRON_DROP;
+  const lift = row.reach > 0 && u > 0 && u < 1 ? data.height * Math.min(1, u * 14, (1 - u) * 14) * row.reach : 0;
+  return { lift, x, y: base - lift };
+};
+
+/** A point as the rolled view shows it: turned around the wall's foot at the vanishing point. */
+export const rolled = (
+  stage: Pick<SceneStage, 'vpx'>,
+  camera: Pick<SceneCamera, 'footY' | 'roll'>,
+  point: { readonly x: number; readonly y: number },
+): { readonly x: number; readonly y: number } => {
+  const dx = point.x - stage.vpx;
+  const dy = point.y - camera.footY;
+  return {
+    x: stage.vpx + dx * Math.cos(camera.roll) - dy * Math.sin(camera.roll),
+    y: camera.footY + dx * Math.sin(camera.roll) + dy * Math.cos(camera.roll),
+  };
+};
+
+/** How one ridgeline is lit: what the renderer needs besides the row's own geometry. */
+export interface RowLight {
+  /** The row's highest and lowest screen points: its line is brighter towards the top. */
+  readonly highest: number;
+  readonly lowest: number;
+  /** Screen height of the row's tallest ridge, and where its summit is. */
+  readonly peak: number;
+  readonly peakY: number;
+  /** Where the row crosses the vanishing point's column. */
+  readonly seenAt: number;
+  /** The summits rule: 0 under 30 % of a full ridge, 1 above 85 %. */
+  readonly summit: number;
+  /** The line's own opacity. */
+  readonly weight: number;
+}
+
+const LIGHT_SAMPLES = 64;
+
+/** The tallest ridge of a row, read at the centre of every column so no summit falls between two samples. */
+const rowPeak = (
+  stage: Pick<SceneStage, 'vpx'>,
+  camera: SceneCamera,
+  row: SceneRow,
+  sample: ReliefSampler,
+  time: number,
+): RidgePoint => {
+  let peak: RidgePoint = { lift: 0, x: stage.vpx, y: camera.footY };
+  if (row.reach <= 0) {
+    return peak;
   }
-  const span = stage.span;
-  const halo =
-    span && stage.shares.length > 0
-      ? { radius: ((span.right - span.left) / 2) * 1.05, x: stage.vpx, y: view.eye + (CAMERA * FOCAL) / view.depth - 6 }
-      : null;
-  return { halo, rows, view, xs };
+  for (let column = 0; column < RELIEF_COLUMNS; column += 1) {
+    const u = column / (RELIEF_COLUMNS - 1);
+    const point = traceRow(stage, camera, row, sample, stage.vpx - row.halfWidth + u * 2 * row.halfWidth, time);
+    if (point.lift > peak.lift) {
+      peak = point;
+    }
+  }
+  return peak;
+};
+
+/** The light of one row for the relief on screen. */
+export const rowLight = (
+  stage: Pick<SceneStage, 'vpx' | 'width'>,
+  projection: SceneProjection,
+  row: SceneRow,
+  sample: ReliefSampler,
+  time: number,
+): RowLight => {
+  const { camera } = projection;
+  const peak = rowPeak(stage, camera, row, sample, time);
+  let highest = peak.y;
+  let lowest = peak.y;
+  for (let index = 0; index < LIGHT_SAMPLES; index += 1) {
+    const x = -SAMPLE_OVERSCAN + ((stage.width + 2 * SAMPLE_OVERSCAN) * index) / (LIGHT_SAMPLES - 1);
+    const { y } = traceRow(stage, camera, row, sample, x, time);
+    highest = Math.min(highest, y);
+    lowest = Math.max(lowest, y);
+  }
+  return {
+    highest,
+    lowest,
+    peak: peak.lift,
+    peakY: peak.y,
+    seenAt: traceRow(stage, camera, row, sample, stage.vpx, time).y,
+    summit: smooth(0.3, 0.85, unit(peak.lift / row.ridge)),
+    weight: row.fog * (0.16 + 0.42 * row.close) * (1 + 0.8 * unit(peak.lift / projection.crest)),
+  };
+};
+
+/**
+ * The row a light may run along: one the eye can see (a line with some weight, crossing the vanishing
+ * point's column inside the frame and above the dissolving ground), near rows more often than far
+ * ones. `draw` is a number in 0..1; null when no row qualifies.
+ */
+export const glintRow = (
+  lights: readonly RowLight[],
+  camera: Pick<SceneCamera, 'footY'>,
+  draw: number,
+): { readonly row: number; readonly weight: number } | null => {
+  const seen = lights
+    .map((light, row) => ({ light, row, weight: Math.min(1, light.weight * 1.6) }))
+    .filter(({ light }) => light.weight > 0.07 && light.seenAt > 6 && light.seenAt < camera.footY + 6);
+  let left = draw * seen.reduce((total, { weight }) => total + weight ** 2, 0);
+  for (const { row, weight } of seen) {
+    left -= weight ** 2;
+    if (left <= 0) {
+      return { row, weight };
+    }
+  }
+  const last = seen.at(-1);
+  return last ? { row: last.row, weight: last.weight } : null;
+};
+
+/** Where a point of the relief is on screen: on the nearest row at or in front of its depth. */
+export const projectReliefPoint = (
+  stage: Pick<SceneStage, 'vpx'>,
+  projection: SceneProjection,
+  sample: ReliefSampler,
+  point: ReliefPoint,
+  time: number,
+): { readonly x: number; readonly y: number } | null => {
+  const rows = projection.rows;
+  const first = rows[0];
+  const second = rows[1];
+  if (!(first && second && projection.camera.wall > 0)) {
+    return null;
+  }
+  const halfStep = (first.position - second.position) / 2;
+  const row = rows.find((candidate) => candidate.position <= point.v + halfStep);
+  if (!row) {
+    return null;
+  }
+  const x = stage.vpx - row.halfWidth + point.u * 2 * row.halfWidth;
+  return rolled(stage, projection.camera, traceRow(stage, projection.camera, row, sample, x, time));
 };
 
 /**
@@ -514,18 +668,17 @@ const hashText = (text: string): string => {
 };
 
 /**
- * The paint key: it changes exactly when something the paint depends on changes. Readable for the
- * layout (size, ratio, head geometry, range), hashed for the rest (clearings, activity, palette).
+ * The layout's paint key: it changes exactly when something a paint reads from the page changes.
+ * Readable for the layout (size, ratio, head geometry, span), hashed for the rest (clearings, palette).
  */
 export const scenePaintKey = (stage: SceneStage): string => {
-  const range = stage.span ? `${stage.span.left}-${stage.span.right}` : 'none';
+  const span = stage.span ? `${stage.span.left}-${stage.span.right}` : 'none';
   const detail = hashText(
     JSON.stringify([
       stage.clearings.map((box) => [box.left, box.top, box.width, box.height]),
-      stage.shares,
       stage.palette,
       stage.vpx,
     ]),
   );
-  return `${stage.width}x${stage.height}@${stage.ratio}-g${stage.ground}t${stage.tall}-r${range}-${detail}`;
+  return `${stage.width}x${stage.height}@${stage.ratio}-g${stage.ground}t${stage.tall}-r${span}-${detail}`;
 };

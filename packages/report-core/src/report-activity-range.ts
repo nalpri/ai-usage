@@ -1,36 +1,114 @@
+import * as Schema from 'effect/Schema';
 import { parseCanonicalInstant } from './canonical-instant';
 import { isRecord } from './datasets';
 import { parseServedRevision } from './served-revision';
+import { SessionQueryFiltersSchema } from './session-query';
+import { sessionOrigins } from './types';
 
-/** The activity range covers this many local days, ending on the local day of the report's `generatedAt`. */
-const REPORT_ACTIVITY_RANGE_DAYS = 30;
+/** The longest window one read answers (five years): a longer period keeps its most recent days. */
+export const REPORT_ACTIVITY_RANGE_MAX_DAYS = 1830;
 
 const DAY_KEY_PATTERN = /^\d{4}-\d{2}-\d{2}$/u;
+const RANGE_DAYS_PATTERN = /^(\d{4}-\d{2}-\d{2})?\.\.(\d{4}-\d{2}-\d{2})?$/u;
 const MILLISECONDS_PER_DAY = 86_400_000;
+const MILLISECONDS_PER_MINUTE = 60_000;
+const HOURS_PER_DAY = 24;
+const ROLLING_PERIOD_DAYS: Readonly<Record<string, number>> = { '7d': 7, '30d': 30, '90d': 90 };
 
-/** Sessions counted on one local calendar day (`YYYY-MM-DD`). */
-export interface ReportActivityDay {
-  readonly date: string;
-  readonly sessions: number;
+/** Sessions counted in one local hour: `[day, hour, sessions]`, the day as an index from the window's first day. */
+export type ReportActivityCell = readonly [day: number, hour: number, sessions: number];
+
+/** The latest session counted: its cell, and how many minutes before `generatedAt` it was active. */
+export interface ReportActivityLatest {
+  readonly day: number;
+  readonly hour: number;
+  readonly minutesAgo: number;
 }
 
 /**
- * Sessions per local day over the window ending on the local day of `generatedAt`: dense (every day
- * of the window, zero days included), oldest first. `from` and `to` are its first and last day.
+ * Sessions per local day and hour over the local days `from`..`to` of one selection, as sparse cells
+ * (only hours with sessions, ordered by day then hour). Bounded: at most
+ * `REPORT_ACTIVITY_RANGE_MAX_DAYS` days, so at most 24 cells per day of them.
  */
 export interface ReportActivityRange {
-  readonly days: readonly ReportActivityDay[];
+  readonly cells: readonly ReportActivityCell[];
   readonly from: string;
   readonly generatedAt: string;
+  readonly latest: ReportActivityLatest | null;
   readonly revision: string;
   readonly to: string;
 }
 
-/** The local days one report answers, oldest first. */
-interface ReportActivityWindow {
-  readonly dates: readonly string[];
-  readonly from: string;
-  readonly to: string;
+const calendarDayNumber = (dayKey: string): number => {
+  if (!DAY_KEY_PATTERN.test(dayKey)) {
+    throw new Error('Invalid activity day.');
+  }
+  const time = Date.parse(`${dayKey}T00:00:00.000Z`);
+  if (!Number.isFinite(time) || new Date(time).toISOString().slice(0, 10) !== dayKey) {
+    throw new Error('Invalid activity day.');
+  }
+  return time / MILLISECONDS_PER_DAY;
+};
+
+const isCalendarDay = (dayKey: string): boolean => {
+  try {
+    calendarDayNumber(dayKey);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/** Calendar arithmetic on day keys: no time zone takes part, so a DST change cannot skip or repeat a day. */
+const shiftDayKey = (dayKey: string, days: number): string =>
+  new Date((calendarDayNumber(dayKey) + days) * MILLISECONDS_PER_DAY).toISOString().slice(0, 10);
+
+/**
+ * The dashboard's range in its URL form (ADR 0019): `today`, `7d`, `30d`, `90d`, `all`, `custom`, or
+ * `<from>..<to>` in calendar days with either bound optional.
+ */
+const isActivityRangeForm = (range: string): boolean => {
+  if (range === 'today' || range === 'all' || range === 'custom' || range in ROLLING_PERIOD_DAYS) {
+    return true;
+  }
+  const match = RANGE_DAYS_PATTERN.exec(range);
+  return match !== null && [match[1], match[2]].every((day) => day === undefined || isCalendarDay(day));
+};
+
+/**
+ * The app-wide selection the activity range answers: the period in its URL form and the harness,
+ * machine and origin filters, with the meaning the focused report queries give them (an empty list
+ * filters nothing; a session without an origin is never excluded, ADR 0017).
+ */
+export const ReportActivitySelectionSchema = Schema.Struct({
+  harness: SessionQueryFiltersSchema.fields.harness,
+  machine: SessionQueryFiltersSchema.fields.machine,
+  origin: Schema.Array(Schema.Literals(sessionOrigins)).check(Schema.isMaxLength(sessionOrigins.length)),
+  range: Schema.String.check(Schema.makeFilter(isActivityRangeForm, { expected: 'a dashboard range in its URL form' })),
+});
+
+export type ReportActivitySelection = typeof ReportActivitySelectionSchema.Type;
+
+const decodeReportActivitySelection = Schema.decodeUnknownSync(ReportActivitySelectionSchema);
+
+/** Validates a selection at a boundary that did not go through the contract; throws on an invalid one. */
+export const parseReportActivitySelection = (value: unknown): ReportActivitySelection =>
+  decodeReportActivitySelection(value);
+
+/** The selection of an address that names none: the dashboard's default period, nothing filtered. */
+export const defaultReportActivitySelection: ReportActivitySelection = {
+  harness: [],
+  machine: [],
+  origin: [],
+  range: '30d',
+};
+
+/** The local days a period names; a null bound is open (the first activity day, or the report's day). */
+export interface ReportActivityPeriodDays {
+  readonly from: string | null;
+  readonly to: string | null;
+  /** The local day of the report's `generatedAt`. */
+  readonly today: string;
 }
 
 const pad = (value: number, width = 2): string => String(value).padStart(width, '0');
@@ -44,64 +122,120 @@ export const localDayKeyForTime = (time: number): string => {
   return `${pad(date.getFullYear(), 4)}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 };
 
-const calendarDayNumber = (dayKey: string): number => {
-  if (!DAY_KEY_PATTERN.test(dayKey)) {
-    throw new Error('Invalid activity day.');
-  }
-  const time = Date.parse(`${dayKey}T00:00:00.000Z`);
-  if (!Number.isFinite(time) || new Date(time).toISOString().slice(0, 10) !== dayKey) {
-    throw new Error('Invalid activity day.');
-  }
-  return time / MILLISECONDS_PER_DAY;
-};
-
-/** Calendar arithmetic on day keys: no time zone takes part, so a DST change cannot skip or repeat a day. */
-const shiftDayKey = (dayKey: string, days: number): string =>
-  new Date((calendarDayNumber(dayKey) + days) * MILLISECONDS_PER_DAY).toISOString().slice(0, 10);
-
 /**
- * The window ending on the local day `to`. The caller names that day with the clock that groups its
- * counts (SQLite `localtime` for the store), so the window and the day aggregate cannot disagree.
+ * The local days a range form names at `generatedAt`, with the report periods' arithmetic (ADR 0019):
+ * `today` is the report's own day; a rolling period opens on the local day of the instant that many
+ * days before `generatedAt` and stays open at its end; `all` and `custom` bound nothing. The caller
+ * names local days with the clock that groups its counts (SQLite `localtime` for the store).
  */
-export const reportActivityWindow = (to: string): ReportActivityWindow => {
-  const from = shiftDayKey(to, 1 - REPORT_ACTIVITY_RANGE_DAYS);
-  const dates = Array.from({ length: REPORT_ACTIVITY_RANGE_DAYS }, (_, index) => shiftDayKey(from, index));
-  return { dates, from, to };
-};
-
-/** No time zone is more than 14 hours from UTC: the local day of an instant is its UTC day or a neighbour. */
-const assertLocalDayOfInstant = (dayKey: string, instant: string): void => {
-  const distance = Math.abs(calendarDayNumber(dayKey) - calendarDayNumber(instant.slice(0, 10)));
-  if (distance > 1) {
-    throw new Error(`Activity day ${dayKey} is not a local day of ${instant}.`);
+export const reportActivityPeriodDays = (
+  range: string,
+  generatedAt: number,
+  localDayOf: (time: number) => string,
+): ReportActivityPeriodDays => {
+  if (!isActivityRangeForm(range)) {
+    throw new Error('Invalid activity range form.');
   }
+  const today = localDayOf(generatedAt);
+  if (range === 'today') {
+    return { from: today, to: today, today };
+  }
+  const rolling = ROLLING_PERIOD_DAYS[range];
+  if (rolling !== undefined) {
+    return { from: localDayOf(generatedAt - rolling * MILLISECONDS_PER_DAY), to: null, today };
+  }
+  const match = RANGE_DAYS_PATTERN.exec(range);
+  return { from: match?.[1] ?? null, to: match?.[2] ?? null, today };
 };
 
-const parseSessionCount = (value: unknown): number => {
-  if (!(Number.isSafeInteger(value) && Number(value) >= 0)) {
-    throw new Error('Invalid activity session count.');
+/** Sessions of one local hour as a reader counted them, with the latest activity instant among them. */
+export interface ReportActivityHour {
+  readonly day: string;
+  readonly hour: number;
+  readonly latest: number;
+  readonly sessions: number;
+}
+
+const parseCount = (value: unknown, minimum: number, label: string): number => {
+  if (!(Number.isSafeInteger(value) && Number(value) >= minimum)) {
+    throw new Error(`Invalid activity ${label}.`);
   }
   return Number(value);
 };
 
+const parseHourOfDay = (value: unknown): number => {
+  const hour = parseCount(value, 0, 'hour');
+  if (hour >= HOURS_PER_DAY) {
+    throw new Error('Invalid activity hour.');
+  }
+  return hour;
+};
+
+const withinPeriod = (day: string, period: ReportActivityPeriodDays): boolean =>
+  (period.from === null || day >= period.from) && (period.to === null || day <= period.to);
+
+/** The window a period covers: open bounds end at the activity it holds, and never before the report's day. */
+const activityWindow = (
+  period: ReportActivityPeriodDays,
+  days: readonly string[],
+): { readonly from: string; readonly to: string } => {
+  const active = days.filter((day) => withinPeriod(day, period)).sort();
+  const lastActive = active.at(-1);
+  const openEnd = lastActive !== undefined && lastActive > period.today ? lastActive : period.today;
+  const to = period.to ?? openEnd;
+  const first = period.from ?? active[0] ?? to;
+  const from = first > to ? to : first;
+  const oldest = shiftDayKey(to, 1 - REPORT_ACTIVITY_RANGE_MAX_DAYS);
+  return { from: from < oldest ? oldest : from, to };
+};
+
 /**
- * Lays per-day session counts onto the window ending on `to`, the local day of `generatedAt`: a day
- * without sessions is a zero. Counts may cover more days than the window (a reader widens its instant
- * range to absorb a clock difference); only the window's days are answered.
+ * Lays hourly session counts onto the window of a period: sparse cells, ordered by day then hour.
+ * Counts may cover more days than the window (a reader widens its instant range to absorb a clock
+ * difference); only the window's days are answered, and the latest session is the latest among them.
  */
 export const buildReportActivityRange = (input: {
   readonly generatedAt: string;
+  readonly hours: readonly ReportActivityHour[];
+  readonly period: ReportActivityPeriodDays;
   readonly revision: string;
-  readonly sessionsByDay: ReadonlyMap<string, number>;
-  readonly to: string;
 }): ReportActivityRange => {
   const generatedAt = parseCanonicalInstant(input.generatedAt, 'activity range generated timestamp');
-  assertLocalDayOfInstant(input.to, generatedAt);
-  const window = reportActivityWindow(input.to);
+  const window = activityWindow(
+    input.period,
+    input.hours.map(({ day }) => day),
+  );
+  const origin = calendarDayNumber(window.from);
+  const sessionsByCell = new Map<number, number>();
+  let latest: ReportActivityHour | undefined;
+  for (const entry of input.hours) {
+    if (entry.day < window.from || entry.day > window.to) {
+      continue;
+    }
+    const sessions = parseCount(entry.sessions, 1, 'session count');
+    const cell = (calendarDayNumber(entry.day) - origin) * HOURS_PER_DAY + parseHourOfDay(entry.hour);
+    sessionsByCell.set(cell, (sessionsByCell.get(cell) ?? 0) + sessions);
+    if (!Number.isFinite(entry.latest)) {
+      throw new Error('Invalid activity instant.');
+    }
+    if (latest === undefined || entry.latest > latest.latest) {
+      latest = entry;
+    }
+  }
   return {
-    days: window.dates.map((date) => ({ date, sessions: parseSessionCount(input.sessionsByDay.get(date) ?? 0) })),
+    cells: [...sessionsByCell]
+      .sort(([left], [right]) => left - right)
+      .map(([cell, sessions]) => [Math.floor(cell / HOURS_PER_DAY), cell % HOURS_PER_DAY, sessions]),
     from: window.from,
     generatedAt,
+    latest:
+      latest === undefined
+        ? null
+        : {
+            day: calendarDayNumber(latest.day) - origin,
+            hour: latest.hour,
+            minutesAgo: Math.max(0, Math.round((Date.parse(generatedAt) - latest.latest) / MILLISECONDS_PER_MINUTE)),
+          },
     revision: parseServedRevision(input.revision, 'activity range revision'),
     to: window.to,
   };
@@ -114,45 +248,75 @@ const assertExactKeys = (record: Record<string, unknown>, keys: readonly string[
   }
 };
 
-const parseActivityDay = (value: unknown, expectedDate: string): ReportActivityDay => {
-  if (!isRecord(value)) {
-    throw new Error('Invalid activity day.');
+const parseDayIndex = (value: unknown, dayCount: number): number => {
+  const day = parseCount(value, 0, 'day');
+  if (day >= dayCount) {
+    throw new Error('Activity day outside its window.');
   }
-  assertExactKeys(value, ['date', 'sessions'], 'activity day');
-  if (value.date !== expectedDate) {
-    throw new Error('Activity days must be consecutive, oldest first.');
-  }
-  return { date: expectedDate, sessions: parseSessionCount(value.sessions) };
+  return day;
 };
+
+const parseActivityCells = (value: unknown, dayCount: number): ReportActivityCell[] => {
+  if (!Array.isArray(value) || value.length > dayCount * HOURS_PER_DAY) {
+    throw new Error('Invalid activity cells.');
+  }
+  let previous = -1;
+  return value.map((cell: unknown): ReportActivityCell => {
+    if (!Array.isArray(cell) || cell.length !== 3) {
+      throw new Error('Invalid activity cell.');
+    }
+    const day = parseDayIndex(cell[0], dayCount);
+    const hour = parseHourOfDay(cell[1]);
+    const position = day * HOURS_PER_DAY + hour;
+    if (position <= previous) {
+      throw new Error('Activity cells must be ordered by day then hour, each hour once.');
+    }
+    previous = position;
+    return [day, hour, parseCount(cell[2], 1, 'session count')];
+  });
+};
+
+const parseActivityLatest = (value: unknown, dayCount: number): ReportActivityLatest | null => {
+  if (value === null) {
+    return null;
+  }
+  if (!isRecord(value)) {
+    throw new Error('Invalid latest activity.');
+  }
+  assertExactKeys(value, ['day', 'hour', 'minutesAgo'], 'latest activity');
+  return {
+    day: parseDayIndex(value.day, dayCount),
+    hour: parseHourOfDay(value.hour),
+    minutesAgo: parseCount(value.minutesAgo, 0, 'age'),
+  };
+};
+
+/** The number of local days a range covers, both ends counted (ADR 0019). */
+export const reportActivityDayCount = (range: Pick<ReportActivityRange, 'from' | 'to'>): number =>
+  calendarDayNumber(range.to) - calendarDayNumber(range.from) + 1;
 
 /**
  * Validates the wire shape without recomputing local days: the browser's time zone may differ from
- * the server's, so the window is checked as consecutive calendar days ending on `to`, and `to` only
- * as a possible local day of `generatedAt`.
+ * the server's, so the window is checked as calendar days only (`from` no later than `to`, no longer
+ * than the bound) and every cell as an hour inside it.
  */
 export const parseReportActivityRange = (value: unknown): ReportActivityRange => {
   if (!isRecord(value)) {
     throw new Error('Invalid activity range.');
   }
-  assertExactKeys(value, ['days', 'from', 'generatedAt', 'revision', 'to'], 'activity range');
-  if (
-    typeof value.from !== 'string' ||
-    typeof value.to !== 'string' ||
-    !Array.isArray(value.days) ||
-    value.days.length !== REPORT_ACTIVITY_RANGE_DAYS
-  ) {
+  assertExactKeys(value, ['cells', 'from', 'generatedAt', 'latest', 'revision', 'to'], 'activity range');
+  if (typeof value.from !== 'string' || typeof value.to !== 'string') {
     throw new Error('Invalid activity range.');
   }
-  const from = value.from;
-  if (shiftDayKey(from, REPORT_ACTIVITY_RANGE_DAYS - 1) !== value.to) {
+  const dayCount = reportActivityDayCount({ from: value.from, to: value.to });
+  if (dayCount < 1 || dayCount > REPORT_ACTIVITY_RANGE_MAX_DAYS) {
     throw new Error('Invalid activity range window.');
   }
-  const generatedAt = parseCanonicalInstant(value.generatedAt, 'activity range generated timestamp');
-  assertLocalDayOfInstant(value.to, generatedAt);
   return {
-    days: value.days.map((day: unknown, index) => parseActivityDay(day, shiftDayKey(from, index))),
-    from,
-    generatedAt,
+    cells: parseActivityCells(value.cells, dayCount),
+    from: value.from,
+    generatedAt: parseCanonicalInstant(value.generatedAt, 'activity range generated timestamp'),
+    latest: parseActivityLatest(value.latest, dayCount),
     revision: parseServedRevision(value.revision, 'activity range revision'),
     to: value.to,
   };
