@@ -1100,7 +1100,7 @@ Not a plan step: the `cost_known = 0` disagreement inside the report's SQLite ag
   groups (`focusedExecutiveGroupFromAnalytics`, `group.unpriced === 0`), the Breakdown priced and unpriced
   counts, the mean, the priced-session count and the Overview session item's `costKnown`. A harness
   whose only unpriced sessions carry no tokens still reads "partially measured" on both engines; aligning
-  that is a report-core change.
+  that is a report-core change (done since by the partial-price item below, #232).
 
 ### 2026-12-07: later item: sessions without token counters named beside the total
 
@@ -1207,14 +1207,13 @@ Built on main `825dad77`, read-only on the store (no schema, migration, served-r
 - No capture of "Usage not measured", "— API value · N of N", "Partial session counters", the Codex forks fact, or a
   marker in a list row.
 
-# Plan 150 note: report groups, one partial-price rule (r9-report-partial-price-one-rule)
+### 2026-12-11: later item: report groups, one partial-price rule
 
-Date: 2026-12-11. Branch `report-partial-price-needs-unpriced-tokens`, base 825dad77. This note stands in for the
-step-5 note at the end of `plans/150-work-thread-volume.md`; the branch changes nothing under `plans/`.
+Branch `report-partial-price-needs-unpriced-tokens`, base 825dad77.
 
 Later item: report groups, one partial-price rule (ADR 0018, ADR 0118).
 
-## What changed
+#### What changed
 
 - **One partial-price rule.** These report groups are a lower bound only when one of their sessions has tokens on a
   model without a price:
@@ -1245,7 +1244,7 @@ Later item: report groups, one partial-price rule (ADR 0018, ADR 0118).
   one line with its "≥".
 - **ADR 0118** records the new state of the group totals. Its Decision is unchanged.
 
-## Decisions and reasons
+#### Decisions and reasons
 
 - **`partialPriceSql` moved to its own module** (`packages/usage-store/src/price-measurement-sql.ts`).
   `focused-report-query-sqlite.ts` imports `session-query-sqlite.ts`, and the sort statements are built when that
@@ -1262,7 +1261,7 @@ Later item: report groups, one partial-price rule (ADR 0018, ADR 0118).
 - **Bench (synthetic store of 50,000 rows, median of 5).** The Breakdown takes 878 ms with no fork candidate and 967 ms with 5,000. Base
   takes about 810 ms in both cases. The Overview takes about 55–60 ms more than base.
 
-## Closing round
+#### Closing round
 
 The closing round added:
 - tests that pin the measured-root condition of the SQLite cover (an unmeasured root, and a measured non-root member,
@@ -1274,7 +1273,7 @@ The closing round added:
 - the Projects layout fix at 1024 px;
 - the ADR 0118 status update.
 
-## Left open
+#### Left open
 
 - The Overview and Sessions zeros for sessions without token counters are left to a later change:
   - the Busiest day card's `$0.00`;

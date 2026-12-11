@@ -2270,7 +2270,7 @@ Executed on `plan-148-remaining-contract-bridges`, on top of `4a0c6060` (main af
   returns through a transformation, and holds the bounds with one filter. The reader therefore runs
   twice per decode. Measured by the closing review (median of 5, on a machine also running other work):
   a 586 KB config, refused for its size, is checked in 7 ms against 4 ms on main; 8.9 MB of targets, refused for their number, in 95 ms against 60 ms.
-- **Work attention browser rules** (`a606e74d`, orchestrator addendum). Each rule of `keepsBrowserRules`
+- **Work attention browser rules** (`a606e74d`, a later addition to the item). Each rule of `keepsBrowserRules`
   was traced to the server's read path. Moved into `workAttentionDatasetSchema` (never broken by the
   read path; "blank" means whitespace-only, "empty" means `""`): non-blank root keys, fact ids, provenance machines, desktop and Codex session ids, pull
   request hosts, repositories and states, checkout paths, written branches, side-note sessions, Codex
@@ -2307,9 +2307,9 @@ Executed on `plan-148-remaining-contract-bridges`, on top of `4a0c6060` (main af
 - **First load** (`bun bundle/closure-delta.ts` against a build of `4a0c6060`): gzip 364,192 B to 363,983 B (-209 B), brotli -290 B, raw -1,929 B, almost all in the `report-client` chunk (-201 B): the browser does import `report.ts` (through `parseFocused*ServerResult`), so the change is not 0 B, but smaller. No `Bundle-Growth:` line needed.
 - **Published types** (`1f16d3c7`): each converted procedure publishes the type its bridge published; the schema type must fit it.
 - **Base**: every gate ran on the branch as cut from `4a0c6060`; main moved to `710efe47` meanwhile (one pull request, no file in common) and is not merged here.
-- **Closing gate** on `c4af85c3`, each run under a memory cap (6G for packages, 16G for the full gate): web-contract 777 pass; `apps/web` `src/lib/rpc` + `src/lib/server/rpc` 320 pass; `bun run check` exit 0; `with-gate-slot bun run verify` exit 0 (web 3,424 tests).
+- **Closing gate** on `c4af85c3`, each run under a memory cap (6G for packages, 16G for the full gate): web-contract 777 pass; `apps/web` `src/lib/rpc` + `src/lib/server/rpc` 320 pass; `bun run check` exit 0; `bun run verify` exit 0 (web 3,424 tests).
 
-# r9-web-contract-json-wire-depth — execution note (plan 148 notes)
+## Execution note (2026-12-11): the JSON wire check keeps one ancestor set
 
 Item: the JSON wire check (`isJsonWireValueInternal`, `packages/web-contract/src/schema-conventions.ts`)
 copied its ancestor set at every level, so memory held during one check grew with the square of the
@@ -2318,7 +2318,7 @@ nesting depth. Base `825dad77d2dea00e519e27a93ecbdb7ad18e6c85`, branch
 `3d1a7288b53a148282b216b38445559dc8dc841e` (fix) and `c5ceae79644126e9707c1c05078955e1db5a1a28` (tests only,
 closing round).
 
-## Change
+### Change
 
 One ancestor set for the whole walk: `ancestors.add(value)` on the way in, `ancestors.delete(value)` in a
 `finally`, so every return path (and a throw) removes it. The function body is otherwise the base body,
@@ -2332,7 +2332,7 @@ The `legacy, plan 127` complexity suppression stays: with it removed in a scratc
 a 1 MB stack, cold, that split accepts 2,800 and throws at 3,000, against the committed shape's 4,600
 accepted / 4,800 thrown; at the default 8 MB stack, cold, the split accepts 13,000 and throws at 20,000. Rejected, so the walk keeps one frame per level.
 
-## Measures (each run under `systemd-run -p MemoryMax=6G -p MemorySwapMax=0`, one process per row)
+### Measures (each run under `systemd-run -p MemoryMax=6G -p MemorySwapMax=0`, one process per row)
 
 `{ child: … }` nested `depth` deep; "Skills" = `skillManagementConfigSchema` (the Skills `saveConfig` input)
 validated through Standard Schema with `{ extra: deep }`. Peak RSS = `process.resourceUsage().maxRSS`
@@ -2351,7 +2351,7 @@ All twelve runs accepted the value. Depth 20,000 was not run on the base.
 
 Heap retained at the deepest level of a check 4,000 deep (the test's measure, five runs each): base 398.45 / 398.45 / 398.45 / 398.46 / 398.46 MB; head 0.47 MB × 5.
 
-## Tests and mutants
+### Tests and mutants
 
 - First commit: decision table, refused-child siblings, 2,000-deep value, memory case (bound 16 MB).
   Mutants killed: (a) no removal on the way out, (b) removal before recursing (ends by `RangeError` on
@@ -2361,7 +2361,7 @@ Heap retained at the deepest level of a check 4,000 deep (the test's measure, fi
   answer `true`, outer `true`). Base source: that row green, only the memory case red at 398.43 MB. Mutant "copy the set every 100th level" killed: memory case received 4.47 MB. Mutant "set hoisted to module level" killed: the new row received `false`. Head: 10 runs of the test file, 10/10 pass, 19 tests each. The every-100th-level margin is thin (4.47 vs 4 MB); a sparser copy would
   pass.
 
-## Stack overflow depth (left as is, accepted by the coordinator)
+### Stack overflow depth (left as is)
 
 A value nested deeper than the call stack allows makes the check throw `RangeError: Maximum call stack
 size exceeded` on both base and head (the walk stays recursive, one frame per level).
@@ -2370,7 +2370,7 @@ size exceeded` on both base and head (the walk stays recursive, one frame per le
   26,000 accepts cold and throws hot; throws at 30,000 cold and hot. The base was not run at these depths;
   its memory grows with the square of the depth.
 - 1 MB stack, one fresh process per depth:
-  - Cold: the boundary varies between runs within 4,600–4,800 for both base and head (my grid: both
+  - Cold: the boundary varies between runs within 4,600–4,800 for both base and head (the implementer's grid: both
     accept 4,600 and throw at 4,800, 4,700 varies; a reviewer measured base 4,700 accepted / 4,800 thrown
     and head 4,600 accepted / 4,700 thrown).
   - After JIT warm-up (200 checks 500 deep, or 20,000 checks 100 deep), one run per depth: base accepts
@@ -2381,7 +2381,7 @@ size exceeded` on both base and head (the walk stays recursive, one frame per le
 - One process bisecting: at 1 MB, base last accepted 3,762, head 4,687; at
   512 KB, 1,875 for both. The boundary depends on warm-up and on the process, in both directions.
 
-## Twins
+### Twins
 
 - `packages/report-data/src/work-thread-assembly.ts:211` — `const path = new Set([...ancestors, episode.linkKey])`
   in the recursive `nest` of the Work thread episode tree: a per-level copy of the ancestor keys
@@ -2390,7 +2390,7 @@ size exceeded` on both base and head (the walk stays recursive, one frame per le
   (`packages/effect-runtime/src/sanitize.ts` and the log-refusal test helpers share one `seen` set; the
   other cycle walks in the workspace are iterative parent-chain walks).
 
-## Follow-ups
+### Follow-ups
 
 - A throw from the check (a `RangeError` on a too-deep value, a `TypeError` on a revoked Proxy) is not a
   typed refusal: `Schema.declare` calls the predicate bare and oRPC turns a thrown error into a logged

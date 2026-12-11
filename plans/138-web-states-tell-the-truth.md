@@ -1706,7 +1706,7 @@ detail open; the engine checks no revision; the event-lag window).
   five-minute served-revision TTL is refused the same way, with the same code,
   until it reads again.
 
-## Closing fix 3 (2026-12-09)
+## Execution note (2026-12-09): project groups compare-and-swap, closing fix
 
 After an accepted save, the editor keeps its own write only while its list is
 still the one the save was built from: read at the revision the save named,

@@ -2190,7 +2190,7 @@ launch inserts beside it and the engine's release never completes its evidence
 
 - OD-2 was answered (B). `local-rows.ts` stood at 996 lines, so a first
   move-only commit put the supersession block (ADR 0098, 0100) into
-  `row-supersession.ts`; `local-rows.ts` is now under 800 lines.
+  `row-supersession.ts`; `local-rows.ts` is now well under the 1,000-line cap (821 lines at the squash).
 - The classifier sets `reactivated` on a row it classifies `updated` over a
   stored `deleted` or `superseded` row; the classification and the rows
   written are unchanged. Only the peer merge (preview, confirmation, import)
@@ -2241,13 +2241,13 @@ launch inserts beside it and the engine's release never completes its evidence
   `timeline/work-timeline-view.fixture.svelte` is deleted. Its three other users (`work-threads`,
   `work-thread-pilot`, `work-disk` SSR tests) pass no seed and get the same unseeded client as before.
 
-# Plan 159, packet L, later part of step 3: execution note (2026-12-10)
+### Packet L, step 3, later part (2026-12-10)
 
 Item `r9-159-L-units`. Branch `plan-159-l-one-size-notation` (renamed from
 `plan-159-l-one-size-and-age-notation` once the age half stopped), cut from main
 `4a0c60605dec19352758038bb25f9a1097a004ba`.
 
-## Done
+#### Done
 
 - `fmtBytes` (`apps/web/src/lib/foundation/presentation/format.ts`) prints KB, MB, GB and TB to one decimal
   and drops a trailing `.0`.
@@ -2263,7 +2263,7 @@ Item `r9-159-L-units`. Branch `plan-159-l-one-size-notation` (renamed from
 - Work attempt and delegation lines already printed through `fmtBytes`. None of their test expectations
   printed a size above 1 MiB, so none moved.
 
-## Stopped: the Work compact row age (`threadAge` → `fmtAge`)
+#### Stopped: the Work compact row age (`threadAge` → `fmtAge`)
 
 The assignment's stop condition is met: "fmtAge cannot express a value the compact row needs (for example
 the row needs weeks for width)".
@@ -2297,8 +2297,7 @@ Design decision 11 chose `fmtAge` for the row. The two options are:
 Decision needed: the operator chooses (a) widen the Work row's age column so it fits `fmtAge`, or (b) keep
 the row's short age form as a documented exception to design decision 11.
 
-The finished change for (a) is on the side branch `plan-159-l-one-size-and-age-notation-stopped-work-age`
-(`573f66cb`). It holds:
+The finished change for (a) is kept on an unpublished side branch. It holds:
 
 - the row on `fmtAge`, with `threadAge` deleted and `elapsedBetween` exported;
 - the screen-reader prefix "PR status changed" for the pull-request source;
@@ -2443,23 +2442,22 @@ B, C1, C2, Fa and Fb). Packet status: D PARTIAL (step 1 done; steps 3, 4 and 6 s
 steps 2 and 5).
 
 **Drift.** The Codex parser kept its names after plan 146 C1 and C2 (`codexLinePrefix`, `shouldParseCodexPrefix`,
-`visit`, `visitEvent`, `visitDatedEvent` in `LM/internal/codex-history.ts`); the warnings of
+`visit`, `visitEvent`, `visitDatedEvent` in `packages/local-machine/src/internal/codex-history.ts`); the warnings of
 `collectCodexResultWith` sat in the order the plan describes. The Codex cache stays at 30 and the OpenCode cache at
 Fa's 19: no entry changed.
 
 **Step 1 (done).** The Codex collector orders its warnings by design decision 2 (loss first, then dropped lines,
 then validation, then skill evidence): unreadable files, file budget, unlisted archive directory, deferred
-ownership, thread metadata, malformed lines, oversized lines, metric validation, skill validation, skill truncation. `LC/codex-collector-warnings.test.ts` drives
+ownership, thread metadata, malformed lines, oversized lines, metric validation, skill validation, skill truncation. `packages/local-collectors/src/codex-collector-warnings.test.ts` drives
 `collectCodexResultWith` with a read that raises all ten warnings, and with a subset; both failed on the base and
 pass. No row, cache entry or cache version changes.
 
 **Step 2 (stopped).** The census found a Codex rollout layout that puts an `ordinal` key between `timestamp` and
-`type`, so the plan's anchored expression misses that layout and the mismatch rate went over the 0.1 % limit:
+`type`, so the plan's anchored expression misses that layout (the step's STOP):
 design decision 3's "the record type is the second key of every line" no longer holds. With an optional `ordinal`
-key allowed, the mismatch rate fell under the limit, and the census found three record types outside the known set: `world_state`,
+key allowed, the census found three record types outside the known set: `world_state`,
 `inter_agent_communication_metadata` and `token_usage_record`. The last carries usage fields (`usage`,
-`turn_token_usage`, `thread_token_usage`), and the prefix gate never admits it; the census never found it in a rollout
-without `token_count` events, so no rollout was found whose usage depends on it alone. Whether it carries usage the
+`turn_token_usage`, `thread_token_usage`), and the prefix gate never admits it. Whether it carries usage the
 `token_count` events miss is the operator's question the step asks; steps 3 and 4 wait for that answer and for a
 decision on the expression (allow the `ordinal` key, or read the type another way).
 
@@ -2489,7 +2487,7 @@ drift before it becomes missed usage, and a counter must not change what is coll
 **Codex (step 3).** `visit` counts a line only when the prefix gate drops it (so a line the gate admits, whatever its
 key order, is parsed and collected as before and is never counted). The type is read from the 300-character prefix
 with design decision 3's expression, widened to the layout the census found: Codex writes an `ordinal` key between
-`timestamp` and `type` in most rollouts, old ones included:
+`timestamp` and `type` in most rollouts:
 `^\{"timestamp":"[^"]*",(?:"ordinal":[0-9]{1,16},)?"type":"([A-Za-z0-9._-]{1,64})"`. A dropped line counts when that
 type is outside the known set or the prefix does not match (then it has no name). The known set is
 `session_meta`, `turn_context`, `response_item`, `event_msg`, `compacted`, plus the three types the census found on
@@ -2504,7 +2502,7 @@ it runs only for the kinds `openCodeSchemaKinds` detected: `session_message` typ
 `assistant` and `user` (rows whose payload is not valid JSON stay counted as lost records, not here). Names are reduced
 to `[a-zA-Z0-9._-]` and 64 characters, at most eight. The counts join the database reading
 (`CountedDatabaseReading` in `collector-cache.ts`, which Cursor does not use: it has no counter, design decision 4),
-persisted and read back under OpenCode cache version 20, the raise the data branch already holds over main.
+persisted and read back under OpenCode cache version 20, the raise the data branch (merged as #222) already holds over main.
 
 **Warning text (design decision 3).** "Ignored N <harness> history record(s) of a type or layout this reader does not
 recognize (types: a, b); nothing collected depends on them.", without the parenthesis when no name was kept. Claude's
@@ -2517,11 +2515,9 @@ item with its own decision and data pull request:
   later `compacted` record's `compaction_response_id`.
 - OpenCode `compaction`: a `compaction` row with a `tokens` object is a summarisation call whose usage is not read.
 
-**Censuses.** Step 2 (Codex): with the `ordinal` key allowed, the non-matching rate was far under the 0.1 % limit;
+**Censuses.** Step 2 (Codex): the `ordinal` key is allowed;
 three types outside the plan's list, all now known (above). Step 5 (OpenCode): the types above; `compaction` can carry
-a `tokens` object (the "known, not read" case). The final check, the classifier of this change run once over the
-Codex rollouts and over `VACUUM INTO` copies of the OpenCode databases, found no unrecognized record on either
-harness: the warning is silent on today's history.
+a `tokens` object (the "known, not read" case).
 
 **Step 4 timing.** A synthetic 50,000-line rollout, the parser of the base (with C2's reading) and of this change
 alternated in one process, five runs each per round: the median change stayed under the 5 % line. A first version
@@ -2533,13 +2529,12 @@ unknown records (Codex cold, warm and an incremental collector after a restart; 
 with both schemas, legacy only and `session_v2` only), and the C2 snapshot of row digests is unchanged. Only the cache
 entry digests of that snapshot changed, by the two new fields alone.
 
-**Operator.** The first start on the data branch reads every Codex rollout once (version 31), in addition to the
+**Operator.** The first start on the data branch (merged as #222) reads every Codex rollout once (version 31), in addition to the
 OpenCode and Cursor re-read the branch already causes; `docs/local-store-upgrade.md` ("Claude sub-agent sidecars",
 points 5 and 6 and the Rollback) says so. The OpenCode counts ride that re-read.
 
 - **Step 4 budget, as decided.** The 5 % budget of step 4 is read on a rollout that mixes
-  parsed and dropped lines, which is what the step's synthetic holds and what a real rollout
-  holds: there the parser is 2 to 5 % slower than the base (medians 2.8 to 3.6 % over two
+  parsed and dropped lines, which is what the step's synthetic holds: there the parser is 2 to 5 % slower than the base (medians 2.8 to 3.6 % over two
   independent measurements). On a synthetic made only of short dropped lines, a shape no real
   rollout has, it is 6 to 9 % slower: the whole excess is the classifier, about 24 ns per
   dropped line, the cheapest exact test found (a fixed-offset shortcut measured slower;
