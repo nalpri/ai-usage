@@ -91,3 +91,25 @@ describe('work.readJournal by runtime mode', () => {
     expect(journal.sources[1]).toMatchObject({ filesRead: 1, key: 'claude-terminal', outcome: 'read', sessions: 1 });
   });
 });
+
+describe('work.readJournalSession by runtime mode', () => {
+  const readSession = async (cliSessionId: string): Promise<unknown> => {
+    const dependencies = await createWebRpcRouterDependencies(
+      new Request('http://127.0.0.1/rpc/work/journal/session', { method: 'POST' }),
+    );
+    return await dependencies.work.readJournalSession({ cliSessionId }, undefined);
+  };
+
+  test('the demo refuses: it has no store to read a session from', async () => {
+    process.env.VITE_AI_USAGE_DEMO = '1';
+    await expect(readSession('abc-123')).rejects.toMatchObject({ tag: 'ForbiddenDemo' });
+  });
+
+  test('the e2e runtime answers its synthetic card', async () => {
+    process.env.VITE_AI_USAGE_E2E = '1';
+    expect(await readSession('fixture-live-cli')).toMatchObject({
+      cliSessionId: 'fixture-live-cli',
+      report: { rowId: 'e2e-journal-live-row' },
+    });
+  });
+});

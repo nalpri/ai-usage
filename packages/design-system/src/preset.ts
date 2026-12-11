@@ -306,22 +306,21 @@ export const aiUsagePreset = definePreset({
             gemini: { fg: dual('#0F6FA8', '#5FB5E2'), bg: dual('#E1EFF8', '#102A3A') },
           },
 
-          // Project identity badges (the Work Journal): the reference data-viz palette's eight
+          // Project identity marks (the Work Journal): the reference data-viz palette's eight
           // categorical slots, each stepped separately for light and dark, validated against
           // `surface` and `canvas` in both schemes. The chart palette above fails the dark
-          // lightness band, so it is not reused here. A badge always carries a monogram and sits
-          // beside the project name, so the four light fills under 3:1 on white keep a visible
-          // label. `ink` is the monogram colour on its fill (WCAG >= 4.5:1). Never used for text
-          // outside a badge.
+          // lightness band, so it is not reused here. A mark is a fill only (a row spine, a filter
+          // dot) and the project's name is always written beside it, so the four light fills under
+          // 3:1 on white keep a visible label. Never used for text.
           project: {
-            p1: { fill: dual('#257DE0', '#338CED'), ink: dual('#0B0B0B', '#0B0B0B') },
-            p2: { fill: dual('#F47230', '#E76624'), ink: dual('#0B0B0B', '#0B0B0B') },
-            p3: { fill: dual('#00B894', '#00A888'), ink: dual('#0B0B0B', '#0B0B0B') },
-            p4: { fill: dual('#F2A600', '#D28E05'), ink: dual('#0B0B0B', '#0B0B0B') },
-            p5: { fill: dual('#EE7FAC', '#E24D8B'), ink: dual('#0B0B0B', '#0B0B0B') },
-            p6: { fill: dual('#008A17', '#0AAC23'), ink: dual('#FFFFFF', '#0B0B0B') },
-            p7: { fill: dual('#6A4CE2', '#9887EF'), ink: dual('#FFFFFF', '#0B0B0B') },
-            p8: { fill: dual('#EC4647', '#EB6263'), ink: dual('#0B0B0B', '#0B0B0B') },
+            p1: { fill: dual('#257DE0', '#338CED') },
+            p2: { fill: dual('#F47230', '#E76624') },
+            p3: { fill: dual('#00B894', '#00A888') },
+            p4: { fill: dual('#F2A600', '#D28E05') },
+            p5: { fill: dual('#EE7FAC', '#E24D8B') },
+            p6: { fill: dual('#008A17', '#0AAC23') },
+            p7: { fill: dual('#6A4CE2', '#9887EF') },
+            p8: { fill: dual('#EC4647', '#EB6263') },
           },
 
           status: {

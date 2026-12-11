@@ -340,6 +340,11 @@ const createWorkDependencies = (): WebRpcRouterDependencies['work'] => ({
       }
       return await server.readWorkJournalForServer(abortOptions(signal));
     }),
+  readJournalSession: async (input, signal) =>
+    await phaseBound(signal, async () => {
+      const server = await import('../../../server/work-journal-session.server');
+      return await server.readWorkJournalSessionForServer(input, abortOptions(signal));
+    }),
 });
 
 const createWorkAttemptsDependencies = (request: Request): WebRpcRouterDependencies['workAttempts'] => ({

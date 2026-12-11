@@ -1,7 +1,7 @@
 import { queryOptions } from '@tanstack/svelte-query';
 import type { WorkJournalClient } from '../../rpc/work-journal-client';
 import type { WebQueryRuntime } from '../composition';
-import { type LiveLocalReadQueryKey, liveLocalReadKey } from '../keys';
+import { type CollectionSwrQueryKey, collectionSwrKey, type LiveLocalReadQueryKey, liveLocalReadKey } from '../keys';
 import { webQueryPolicies } from '../policies';
 
 export interface WorkJournalQueryContext {
@@ -19,6 +19,26 @@ export const workJournalQueryOptions = (client: Pick<WorkJournalClient, 'read'>,
     enabled: context.browser && context.enabled,
     queryFn: ({ signal }) => client.read({ signal }),
     queryKey: workJournalKey(),
+  });
+
+/** One session's card: a store read, so it lives on the collection cadence, keyed by the CLI session. */
+export const workJournalSessionKey = (cliSessionId: string): CollectionSwrQueryKey =>
+  collectionSwrKey('work-journal-session', cliSessionId);
+
+/**
+ * The card of one Journal session. Its only producer is the engine's collection cycle, so it follows
+ * the collection-facts policy; it is read only while its entry is open.
+ */
+export const workJournalSessionQueryOptions = (
+  client: Pick<WorkJournalClient, 'session'>,
+  cliSessionId: string,
+  context: WorkJournalQueryContext,
+) =>
+  queryOptions({
+    ...webQueryPolicies.collectionFactsSwr,
+    enabled: context.browser && context.enabled,
+    queryFn: ({ signal }) => client.session(cliSessionId, { signal }),
+    queryKey: workJournalSessionKey(cliSessionId),
   });
 
 /**

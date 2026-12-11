@@ -186,6 +186,7 @@ describe('readWorkJournalSources', () => {
     expect(factsOf(reads.claudeDesktop)).toEqual([
       {
         archived: false,
+        cliSessionId: 'cli-new',
         commonDir: `${REPOSITORY}/.git`,
         cwd: `${REPOSITORY}/.claude/worktrees/journal`,
         desktopSessionId: 'one',
@@ -342,6 +343,51 @@ describe('registry files the normalizer does not accept', () => {
     const reads = await read(builder);
     expect(reads.claudeDesktop).toMatchObject({ skipped: [{ count: 1, reason: 'invalid-json' }] });
     expect(factsOf(reads.claudeTerminal).map((fact) => fact.cliSessionId)).toEqual(['orphaned']);
+  });
+});
+
+describe('the CLI session a Desktop session resumes', () => {
+  test('without any transcript it is the registry’s latest CLI session', async () => {
+    const builder = await newHome();
+    await builder.registry({
+      cliSessionId: 'cli-first',
+      lastActivityAt: NOW - 30 * MINUTE,
+      lastAssistantCliSessionId: 'cli-latest',
+      sessionId: 'one',
+      title: 'No transcript',
+    });
+    const [fact] = factsOf((await read(builder)).claudeDesktop);
+    expect(fact).toMatchObject({ cliSessionId: 'cli-latest', transcript: null });
+  });
+
+  test('with transcripts it is the one written last', async () => {
+    const builder = await newHome();
+    await builder.registry({
+      cliSessionId: 'cli-first',
+      lastActivityAt: NOW - 30 * MINUTE,
+      lastAssistantCliSessionId: 'cli-latest',
+      sessionId: 'one',
+      title: 'Two transcripts',
+    });
+    await builder.transcript('cli-first', [userLine('first')], NOW - 5 * MINUTE);
+    await builder.transcript('cli-latest', [userLine('latest')], NOW - 50 * MINUTE);
+    const [fact] = factsOf((await read(builder)).claudeDesktop);
+    expect(fact?.cliSessionId).toBe('cli-first');
+  });
+
+  test('with transcripts written at the same time it is the registry’s latest CLI session', async () => {
+    const builder = await newHome();
+    await builder.registry({
+      cliSessionId: 'cli-first',
+      lastActivityAt: NOW - 30 * MINUTE,
+      lastAssistantCliSessionId: 'cli-latest',
+      sessionId: 'one',
+      title: 'Rewritten together',
+    });
+    await builder.transcript('cli-first', [userLine('first')], NOW - 5 * MINUTE);
+    await builder.transcript('cli-latest', [userLine('latest')], NOW - 5 * MINUTE);
+    const [fact] = factsOf((await read(builder)).claudeDesktop);
+    expect(fact?.cliSessionId).toBe('cli-latest');
   });
 });
 

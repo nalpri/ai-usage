@@ -17,6 +17,7 @@ import {
   workJournalLastWrite,
   workJournalProjectName,
   workJournalRegistryCliSessionIds,
+  workJournalResume,
   workJournalStatus,
   workJournalSubAgentMeta,
   workJournalTranscriptHead,
@@ -36,6 +37,7 @@ const transcript = (overrides: Partial<WorkJournalTranscriptFact> = {}): WorkJou
 
 const desktop = (overrides: Partial<WorkJournalDesktopFact> = {}): WorkJournalDesktopFact => ({
   archived: false,
+  cliSessionId: '11111111-2222-4333-8444-555555555555',
   commonDir: '/home/operator/src/ai-usage/.git',
   cwd: '/home/operator/src/ai-usage/.claude/worktrees/feature',
   desktopSessionId: 'local_one',
@@ -179,7 +181,10 @@ describe('pull requests and status', () => {
         { number: 13, state: 'OPEN', url: 'javascript:alert(1)' },
       ]),
     ).toEqual({
-      merged: 2,
+      merged: [
+        { number: 9, url: 'https://github.com/o/r/pull/9' },
+        { number: 8, url: null },
+      ],
       open: [
         { number: 12, url: 'https://github.com/o/r/pull/12' },
         { number: 13, url: null },
@@ -497,5 +502,80 @@ describe('when a transcript was last written', () => {
   test('a record dated after the file itself is not believed, beyond a minute of clock skew', () => {
     expect(workJournalTranscriptWrittenAt(NOW - DAY, NOW)).toBe(NOW - DAY);
     expect(workJournalTranscriptWrittenAt(NOW - DAY, NOW - DAY + 30_000)).toBe(NOW - DAY + 30_000);
+  });
+});
+
+describe('the command that resumes a session', () => {
+  test('enters the directory, quoted, then resumes the CLI session', () => {
+    expect(workJournalResume('abc-123', "/home/operator/it's here")).toEqual({
+      cliSessionId: 'abc-123',
+      command: "cd '/home/operator/it'\\''s here' && claude --resume abc-123",
+      directory: "/home/operator/it's here",
+    });
+  });
+
+  test('without a directory the command only resumes', () => {
+    expect(workJournalResume('abc-123', null)).toEqual({
+      cliSessionId: 'abc-123',
+      command: 'claude --resume abc-123',
+      directory: null,
+    });
+    expect(workJournalResume('abc-123', '  ')).toEqual({
+      cliSessionId: 'abc-123',
+      command: 'claude --resume abc-123',
+      directory: null,
+    });
+  });
+
+  test('a directory with a backslash or a control character is not entered: fish and POSIX shells read it differently', () => {
+    const plain = { cliSessionId: 'abc-123', command: 'claude --resume abc-123', directory: null };
+    for (const directory of ['/tmp/a\\', "/tmp/a\\'; touch /tmp/x; #", '/tmp/a\\\\b', '/tmp/a\nb', '/tmp/a\u0007b']) {
+      expect(workJournalResume('abc-123', directory), JSON.stringify(directory)).toEqual(plain);
+    }
+  });
+
+  test('the directory is used as recorded, spaces included', () => {
+    expect(workJournalResume('abc-123', '/tmp/proj ')).toEqual({
+      cliSessionId: 'abc-123',
+      command: "cd '/tmp/proj ' && claude --resume abc-123",
+      directory: '/tmp/proj ',
+    });
+  });
+
+  test('an id that is not a plain identifier gives no command', () => {
+    for (const id of [null, '', 'a b', '$(reboot)', "x'y", '-rf', 'a'.repeat(129)]) {
+      expect(workJournalResume(id, '/home/operator'), String(id)).toBeNull();
+    }
+  });
+
+  test('a directory beyond the bound is left out, not cut', () => {
+    expect(workJournalResume('abc-123', `/${'d'.repeat(3000)}`)).toEqual({
+      cliSessionId: 'abc-123',
+      command: 'claude --resume abc-123',
+      directory: null,
+    });
+  });
+
+  test('a Desktop entry resumes its CLI session in its working directory, a terminal entry its own', () => {
+    const journal = assembleWorkJournal(
+      reads(
+        [desktop({ cliSessionId: 'cli-desktop', cwd: '/home/operator/src/ai-usage' })],
+        [terminal({ cliSessionId: 'cli-terminal', customTitle: 'Mine', cwd: null })],
+      ),
+      NOW,
+    );
+    expect(journal.entries.map((entry) => entry.resume)).toEqual([
+      {
+        cliSessionId: 'cli-desktop',
+        command: "cd '/home/operator/src/ai-usage' && claude --resume cli-desktop",
+        directory: '/home/operator/src/ai-usage',
+      },
+      { cliSessionId: 'cli-terminal', command: 'claude --resume cli-terminal', directory: null },
+    ]);
+  });
+
+  test('a Desktop session whose CLI session is unknown has no resume command', () => {
+    const journal = assembleWorkJournal(reads([desktop({ cliSessionId: null })], []), NOW);
+    expect(journal.entries[0]?.resume).toBeNull();
   });
 });

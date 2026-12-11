@@ -58,6 +58,7 @@
     "./work-attention-native": "./src/work-attention-native.ts",
     "./work-attempts": "./src/work-attempts.ts",
     "./work-journal": "./src/work-journal.ts",
+    "./work-journal-session": "./src/work-journal-session.ts",
     "./work-attempts-vocabulary": "./src/work-attempts-vocabulary.ts",
     "./work-executors": "./src/work-executors.ts",
     "./work-routing": "./src/work-routing.ts",

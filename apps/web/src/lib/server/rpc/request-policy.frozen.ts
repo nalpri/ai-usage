@@ -490,6 +490,16 @@ export const frozenRequestPolicyBehaviour = {
       transport: 'query',
       trustedLocal: 'required',
     },
+    '/work/journalSession': {
+      applicationErrorFamilies: ['ForbiddenDemo', 'IncompatibleStore', 'Unavailable'],
+      csrf: 'not-required',
+      demo: 'forbidden',
+      method: 'POST',
+      requestSize: 'bounded-rpc-json',
+      responseSize: 'bounded-json',
+      transport: 'query',
+      trustedLocal: 'required',
+    },
     '/workAttempts/list': {
       applicationErrorFamilies: ['ForbiddenDemo', 'IncompatibleStore', 'Unavailable'],
       csrf: 'not-required',

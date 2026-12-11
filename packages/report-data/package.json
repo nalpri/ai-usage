@@ -13,6 +13,7 @@
     "./skill-observation-read": "./src/skill-observation-read.ts",
     "./work-attention-read": "./src/work-attention-read.ts",
     "./work-context-read": "./src/work-context-read.ts",
+    "./work-journal-session-read": "./src/work-journal-session-read.ts",
     "./work-thread-read": "./src/work-thread-read.ts"
   },
   "scripts": {

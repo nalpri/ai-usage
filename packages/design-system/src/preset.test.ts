@@ -171,8 +171,6 @@ const normalTextPairs = [
   })),
   { background: 'canvas', foreground: 'harness.claude.fg' },
   { background: 'surfaceMuted', foreground: 'harness.claude.fg' },
-  // A project badge's monogram reads on its own fill (ADR 0120).
-  ...PROJECT_SLOTS.map((slot) => ({ background: `project.${slot}.fill`, foreground: `project.${slot}.ink` })),
 ];
 
 describe('semantic color contrast', () => {
@@ -387,7 +385,7 @@ test('reserves a stable scrollbar gutter on the document scroll root', () => {
 
 test('preset preserves the exact global CSS, keyframes, tokens, and semantic values', () => {
   const presetHash = new Bun.CryptoHasher('sha256').update(JSON.stringify(aiUsagePreset)).digest('hex');
-  expect(presetHash).toBe('b31ccc77fdbdb622cd44738c23203b8b043b5c46ff38c4b1bc4d54ccae6906d5');
+  expect(presetHash).toBe('9ffac3ddc1577f971bbfb46c78dee4cc9344df65da2da98974ce35338dc68482');
 });
 
 test('punchcard controls meet the minimum interactive target size', () => {

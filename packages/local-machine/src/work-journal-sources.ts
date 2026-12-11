@@ -393,7 +393,7 @@ const registryEpoch = (value: string): number | null => {
 
 interface RegistrySession {
   readonly cliSessionIds: readonly string[];
-  readonly fact: Omit<WorkJournalDesktopFact, 'transcript'>;
+  readonly fact: Omit<WorkJournalDesktopFact, 'cliSessionId' | 'transcript'>;
 }
 
 const registrySessionOf = (raw: unknown, file: RegistryFile, now: number, storageHome: string) => {
@@ -439,12 +439,15 @@ const registrySessionOf = (raw: unknown, file: RegistryFile, now: number, storag
   } satisfies RegistrySession;
 };
 
-/** The newest transcript among the CLI sessions a Desktop session wrote to. */
+/**
+ * The newest transcript among the CLI sessions a Desktop session wrote to. The ids come oldest
+ * first, so on equal file times (files rewritten together) the registry's latest session stands.
+ */
 const newestTranscript = (index: TranscriptIndex, ids: readonly string[]) => {
   let newest: { readonly file: TranscriptFile; readonly id: string } | null = null;
   for (const id of ids) {
     const file = index.files.get(id);
-    if (file !== undefined && (newest === null || file.mtimeMs > newest.file.mtimeMs)) {
+    if (file !== undefined && (newest === null || file.mtimeMs >= newest.file.mtimeMs)) {
       newest = { file, id };
     }
   }
@@ -460,7 +463,9 @@ const desktopFact = (
   Effect.gen(function* () {
     const transcript = newestTranscript(index, session.cliSessionIds);
     if (transcript === null) {
-      return { ...session.fact, transcript: null } satisfies WorkJournalDesktopFact;
+      // Without a transcript the registry's latest CLI session is the one to resume.
+      const cliSessionId = session.cliSessionIds.at(-1) ?? null;
+      return { ...session.fact, cliSessionId, transcript: null } satisfies WorkJournalDesktopFact;
     }
     const movedAt = Math.max(session.fact.registryActivityAt ?? 0, transcript.file.mtimeMs);
     const shown = !session.fact.archived;
@@ -471,6 +476,7 @@ const desktopFact = (
     };
     return {
       ...session.fact,
+      cliSessionId: transcript.id,
       transcript: yield* transcriptFact(transcript.file, transcript.id, read, options),
     } satisfies WorkJournalDesktopFact;
   });

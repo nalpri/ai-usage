@@ -1,8 +1,9 @@
 <script lang="ts">
   import { css } from '@ai-usage/design-system/css';
+  import { Notice } from '@ai-usage/design-system/svelte';
   import type { WorkJournalEntryWire } from '@ai-usage/web-contract/work';
   import { createQuery } from '@tanstack/svelte-query';
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { browser } from '$app/env';
   import { workJournalQueryOptions } from '../../../query/options/work-journal';
   import { LIVE_LOCAL_READ_INTERVAL_MS } from '../../../query/policies';
@@ -11,17 +12,30 @@
   import { createWorkJournalClient, type WorkJournalClient } from '../../../rpc/work-journal-client';
   import WorkspaceHeader from '../../shell/workspace-header.svelte';
   import WorkReadFailure from '../work-read-failure.svelte';
-  import ProjectBadge from './project-badge.svelte';
+  import {
+    workButton,
+    workChipButton,
+    workChipCount,
+    workInput,
+    workRowList,
+    workSectionCount,
+    workSectionTitle,
+  } from '../work-styles';
+  import JournalEntry from './journal-entry.svelte';
+  import ProjectSwatch from './project-swatch.svelte';
   import type { WorkJournalPageData } from './work-journal-load';
   import {
+    filterJournalEntries,
     groupJournalDays,
-    journalAge,
+    isJournalFiltered,
+    type JournalFilter,
     journalClock,
     journalProjectSlot,
     journalProjectSlots,
-    journalPullRequestCounts,
-    journalPullRequestKey,
+    journalProjectTally,
     journalSourceText,
+    NO_JOURNAL_FILTER,
+    steadyJournalOrder,
   } from './work-journal-model';
 
   let { data }: { data: WorkJournalPageData } = $props();
@@ -45,76 +59,76 @@
   });
   let content: HTMLElement | null = $state(null);
 
-  const writtenNow = $derived(journal?.entries.filter((entry) => entry.writtenNow) ?? []);
+  let filter: JournalFilter = $state(NO_JOURNAL_FILTER);
+  const filtered = $derived(isJournalFiltered(filter));
+  const entries = $derived(journal?.entries ?? []);
+  const slots = $derived(journal === undefined ? new Map<string, number>() : journalProjectSlots(journal));
+  const slotOf = (entry: WorkJournalEntryWire): number | null =>
+    entry.project === null ? null : journalProjectSlot(slots, entry.project);
+  const projects = $derived(journalProjectTally(entries, slots));
+  const yourMoveCount = $derived(entries.filter((entry) => entry.status?.kind === 'your-move').length);
+
+  // The order the Now rows were last shown in: a session that keeps writing keeps its place.
+  let nowShown: readonly string[] = [];
+  const writtenNow = $derived.by(() => {
+    const steady = steadyJournalOrder(
+      nowShown,
+      entries.filter((entry) => entry.writtenNow),
+    );
+    nowShown = steady.map((entry) => entry.id);
+    return filterJournalEntries(steady, filter);
+  });
   const days = $derived(
     journal === undefined
       ? []
       : groupJournalDays(
-          journal.entries.filter((entry) => !entry.writtenNow),
+          filterJournalEntries(
+            entries.filter((entry) => !entry.writtenNow),
+            filter,
+          ),
           journal.generatedAt,
           timeZone,
         ),
   );
-  const slots = $derived(journal === undefined ? new Map<string, number>() : journalProjectSlots(journal));
-  const slotOf = (entry: WorkJournalEntryWire): number | null =>
-    entry.project === null ? null : journalProjectSlot(slots, entry.project);
+  const shownCount = $derived(writtenNow.length + days.reduce((sum, day) => sum + day.entries.length, 0));
+  const workers = $derived(filterJournalEntries(journal?.workers ?? [], filter));
+  const failedSources = $derived(journal?.sources.filter((source) => source.outcome === 'failed') ?? []);
   const refreshSeconds = LIVE_LOCAL_READ_INTERVAL_MS / 1000;
 
-  const page = css({ display: 'grid', gap: '24px', minW: 0, pb: '48px' });
-  const provenance = css({ display: 'grid', gap: '4px', color: 'muted', fontSize: '12px', lineHeight: 1.6 });
-  const sourceList = css({ display: 'flex', flexWrap: 'wrap', gap: '4px 16px', listStyle: 'none', p: 0, m: 0 });
-  const sourceFailed = css({ color: 'ink', fontWeight: 600 });
-  const section = css({ display: 'grid', gap: '12px', minW: 0 });
-  const sectionHeading = css({ textStyle: 'sectionTitle', color: 'ink', display: 'flex', gap: '8px' });
-  const count = css({ color: 'muted', fontWeight: 400 });
-  const cards = css({
-    display: 'grid',
-    gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 320px), 1fr))',
-    gap: '12px',
-    listStyle: 'none',
-    p: 0,
-    m: 0,
-  });
-  const card = css({
-    display: 'grid',
-    gap: '8px',
-    p: '16px',
-    border: '1px solid token(colors.line)',
-    borderRadius: 'md',
-    bg: 'surface',
+  let copied: { readonly message: string; readonly tone: 'error' | 'success' } | null = $state(null);
+  const copy = async (text: string, what: string) => {
+    // Cleared first, so copying the same thing twice announces it twice.
+    copied = null;
+    await tick();
+    try {
+      await navigator.clipboard.writeText(text);
+      copied = { message: `${what} copied. Nothing was run.`, tone: 'success' };
+    } catch {
+      copied = { message: 'The clipboard is unavailable. Select the text and copy it instead.', tone: 'error' };
+    }
+  };
+
+  const page = css({ display: 'grid', gap: '28px', minW: 0, pb: '48px' });
+  const toolbar = css({ display: 'grid', gap: '10px', minW: 0 });
+  const controls = css({ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px 12px', minW: 0 });
+  const search = css({ flex: '1 1 240px', maxW: '360px', fontSize: '13px' });
+  const chips = css({
+    display: 'flex',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: '6px',
     minW: 0,
-  });
-  const title = css({ color: 'ink', fontSize: '15px', fontWeight: 600, overflowWrap: 'anywhere', m: 0 });
-  const meta = css({ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px 12px', minW: 0 });
-  const muted = css({ color: 'muted', fontSize: '12px' });
-  const written = css({ color: 'ink', fontSize: '12px', fontWeight: 600 });
-  const link = css({
-    color: 'accent',
-    fontSize: '12px',
-    textDecoration: 'underline',
-    _focusVisible: { outline: '2px solid token(colors.accent)', outlineOffset: '2px' },
-  });
-  const yourMove = css({
     m: 0,
-    pl: '10px',
-    borderLeft: '3px solid token(colors.ink)',
-    color: 'ink',
-    fontSize: '13px',
-    overflowWrap: 'anywhere',
+    p: 0,
+    border: '0',
   });
-  const detail = css({ m: 0, color: 'muted', fontSize: '13px', overflowWrap: 'anywhere' });
-  const agents = css({ display: 'grid', gap: '4px', m: 0, pl: '18px', color: 'muted', fontSize: '12px' });
-  const log = css({ display: 'grid', listStyle: 'none', p: 0, m: 0, borderTop: '1px solid token(colors.line)' });
-  const logEntry = css({
-    display: 'grid',
-    gridTemplateColumns: '48px minmax(0, 1fr)',
-    gap: '12px',
-    py: '10px',
-    borderBottom: '1px solid token(colors.line)',
-  });
-  const time = css({ color: 'muted', fontFamily: 'mono', fontSize: '12px', pt: '2px' });
-  const entryBody = css({ display: 'grid', gap: '4px', minW: 0 });
-  const empty = css({ color: 'muted', fontSize: '13px', m: 0 });
+  const tally = css({ m: 0, color: 'muted', fontSize: '12px', lineHeight: 1.6 });
+  const alert = css({ m: 0, color: 'ink', fontSize: '13px', fontWeight: 600 });
+  const section = css({ display: 'grid', gap: '10px', minW: 0 });
+  const sectionHead = css({ display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', gap: '4px 10px', m: 0 });
+  const sectionNote = css({ color: 'muted', fontSize: '12px' });
+  const empty = css({ m: 0, color: 'muted', fontSize: '13px' });
+  const emptyBlock = css({ display: 'grid', gap: '10px', justifyItems: 'start' });
   const backLink = css({
     color: 'accent',
     minH: '44px',
@@ -123,70 +137,48 @@
     textDecoration: 'underline',
     _focusVisible: { outline: '2px solid token(colors.accent)', outlineOffset: '2px' },
   });
-  const visuallyHidden = css({ srOnly: true });
+  const folded = css({
+    display: 'grid',
+    gap: '10px',
+    minW: 0,
+    '& > summary': {
+      cursor: 'pointer',
+      color: 'ink',
+      fontSize: '13px',
+      minH: '44px',
+      display: 'flex',
+      alignItems: 'center',
+      _focusVisible: { outline: '2px solid token(colors.accent)', outlineOffset: '2px' },
+    },
+  });
+  const sourceText = css({
+    display: 'grid',
+    gap: '6px',
+    color: 'muted',
+    fontSize: '12px',
+    lineHeight: 1.6,
+    maxW: '72ch',
+  });
+  const sourceList = css({ display: 'grid', gap: '2px', listStyle: 'none', p: 0, m: 0 });
   const plainLine = css({ m: 0 });
-  const folded = css({ '& summary': { cursor: 'pointer', color: 'ink', fontSize: '14px', minH: '44px' } });
+  const visuallyHidden = css({ srOnly: true });
 </script>
 
-{#snippet pullRequests(
-  entry: WorkJournalEntryWire,
-)}
-  {#each entry.pullRequests.open as pullRequest, index (journalPullRequestKey(pullRequest, index))}
-    {#if pullRequest.url === null}
-      <span class={muted}>#{pullRequest.number} open</span>
-    {:else}
-      <a class={link} href={pullRequest.url} rel="noreferrer" target="_blank"
-        >#{pullRequest.number}
-        open{' '}<span class={visuallyHidden}>(pull request, opens in a new tab)</span></a
-      >
-    {/if}
-  {/each}
-  {#each journalPullRequestCounts(entry) as words (words)}
-    <span class={muted}>{words}</span>
-  {/each}
-{/snippet}
-
-{#snippet status(
-  entry: WorkJournalEntryWire,
-)}
-  {#if entry.status?.kind === 'your-move'}
-    <p class={yourMove} data-journal-your-move><strong>Your move:</strong> {entry.status.text}</p>
-  {:else if entry.status?.kind === 'detail'}
-    <p class={detail}>{entry.status.text}</p>
-  {/if}
-{/snippet}
-
-{#snippet facts(
-  entry: WorkJournalEntryWire,
-)}
-  <ProjectBadge colourSlot={slotOf(entry)} name={entry.project} />
-  <span class={muted}>{entry.surface === 'desktop' ? 'Claude Desktop' : 'Claude terminal'}</span>
-  {@render pullRequests(entry)}
-{/snippet}
-
-{#snippet logList(
-  entries: readonly WorkJournalEntryWire[],
+{#snippet rows(
+  list: readonly WorkJournalEntryWire[],
   generatedAt: string,
+  when: 'age' | 'clock',
 )}
-  <ul class={log}>
-    {#each entries as entry (entry.id)}
-      <li class={logEntry}>
-        <time class={time} datetime={entry.lastWriteAt} title={journalAge(entry.lastWriteAt, generatedAt)}
-          >{journalClock(entry.lastWriteAt, timeZone)}</time
-        >
-        <div class={entryBody}>
-          <span class={title}>{entry.title}</span>
-          <div class={meta}>{@render facts(entry)}</div>
-          {@render status(entry)}
-        </div>
-      </li>
+  <ul class={workRowList}>
+    {#each list as entry (entry.id)}
+      <JournalEntry {client} colourSlot={slotOf(entry)} {entry} {generatedAt} onCopy={copy} {timeZone} {when} />
     {/each}
   </ul>
 {/snippet}
 
 <div class={page} data-work-journal>
   <WorkspaceHeader
-    description="What the harnesses wrote, read live from this machine's files. Nothing here is stored."
+    description="Your sessions by when they last wrote, read live from this machine. Nothing is stored."
     eyebrow="Work"
     heading="Journal"
   >
@@ -208,76 +200,151 @@
 
     {#if journal !== undefined}
       <div class={page}>
-        <section aria-label="Sources" class={provenance}>
-          <p class={plainLine}>
-            Read at <time datetime={journal.generatedAt}>{journalClock(journal.generatedAt, timeZone)}</time>, refreshed
-            every {refreshSeconds} s while this page is visible. "Written" is the age of the last record in a
-            transcript; it does not say whether a session is still at work.
-          </p>
-          <ul class={sourceList}>
-            {#each journal.sources as source (source.key)}
-              <li class={source.outcome === 'failed' ? sourceFailed : undefined} data-journal-source={source.key}>
-                {journalSourceText(source)}
-              </li>
-            {/each}
-          </ul>
-          {#if journal.omittedEntries > 0}
-            <p class={plainLine}>{journal.omittedEntries} more sessions are beyond the Journal’s bound.</p>
-          {/if}
+        <div class={toolbar}>
           {#if failure !== null}
-            <p class={plainLine} role="status">The latest refresh failed: {failure} This is the previous read.</p>
+            <p class={alert} role="status">The latest refresh failed: {failure} This is the previous read.</p>
           {/if}
-        </section>
+          {#each failedSources as source (source.key)}
+            <p class={alert} data-journal-source-failed={source.key}>{journalSourceText(source)}</p>
+          {/each}
+          <div class={controls}>
+            <input
+              aria-label="Search sessions"
+              class="{workInput} {search}"
+              oninput={(event) => {
+                filter = { ...filter, search: event.currentTarget.value };
+              }}
+              placeholder="Search titles and status"
+              type="search"
+              value={filter.search}
+            >
+            {#if projects.length > 0}
+              <fieldset class={chips}>
+                <legend class={visuallyHidden}>Show one project</legend>
+                {#each projects as project (project.key)}
+                  <button
+                    aria-pressed={filter.project === project.key}
+                    class={workChipButton}
+                    data-journal-project={project.key}
+                    onclick={() => {
+                      filter = { ...filter, project: filter.project === project.key ? null : project.key };
+                    }}
+                    type="button"
+                  >
+                    <ProjectSwatch colourSlot={project.slot} shape="dot" />
+                    {project.name}
+                    <span class={workChipCount}>{project.count}</span>
+                  </button>
+                {/each}
+              </fieldset>
+            {/if}
+            {#if yourMoveCount > 0}
+              <button
+                aria-pressed={filter.yourMoveOnly}
+                class={workChipButton}
+                data-journal-your-move-filter
+                onclick={() => {
+                  filter = { ...filter, yourMoveOnly: !filter.yourMoveOnly };
+                }}
+                type="button"
+              >
+                Your move
+                <span class={workChipCount}>{yourMoveCount}</span>
+              </button>
+            {/if}
+          </div>
+          <p class={tally} data-journal-tally>
+            {#if filtered}
+              {shownCount}
+              of {entries.length} sessions shown.
+            {:else}
+              {entries.length} {entries.length === 1 ? 'session' : 'sessions'} in the last {journal.windowDays} days.
+            {/if}
+            Read at <time datetime={journal.generatedAt}>{journalClock(journal.generatedAt, timeZone)}</time>.
+            {#if journal.omittedEntries > 0}
+              {journal.omittedEntries}
+              more sessions are beyond the Journal’s bound.
+            {/if}
+          </p>
+        </div>
 
         <section aria-labelledby="journal-now-heading" class={section}>
-          <h2 class={sectionHeading} id="journal-now-heading">Now <span class={count}>({writtenNow.length})</span></h2>
+          <h2 class={sectionHead} id="journal-now-heading">
+            <span class={workSectionTitle}>Now</span>
+            <span class={workSectionCount}>{writtenNow.length}</span>
+            <span class={sectionNote}>a record in the last three minutes</span>
+          </h2>
           {#if writtenNow.length === 0}
-            <p class={empty}>Nothing was written in the last three minutes.</p>
+            <p class={empty}>
+              {filtered
+                ? 'No session written in the last three minutes matches.'
+                : 'Nothing was written in the last three minutes.'}
+            </p>
           {:else}
-            <ul class={cards}>
-              {#each writtenNow as entry (entry.id)}
-                <li>
-                  <article aria-labelledby="journal-now-{entry.id}" class={card}>
-                    <h3 class={title} id="journal-now-{entry.id}">{entry.title}</h3>
-                    <p class={plainLine}>
-                      <span class={written}>written {journalAge(entry.lastWriteAt, journal.generatedAt)}</span>
-                    </p>
-                    <div class={meta}>{@render facts(entry)}</div>
-                    {@render status(entry)}
-                    {#if entry.subAgents.length > 0}
-                      <ul aria-label="Sub-agents written in the last three minutes" class={agents}>
-                        {#each entry.subAgents as agent, index (index)}
-                          <li>
-                            {agent.description}{agent.agentType === null ? '' : ` · ${agent.agentType}`}
-                            — written
-                            {journalAge(agent.writtenAt, journal.generatedAt)}
-                          </li>
-                        {/each}
-                      </ul>
-                    {/if}
-                  </article>
-                </li>
-              {/each}
-            </ul>
+            {@render rows(writtenNow, journal.generatedAt, 'age')}
           {/if}
         </section>
 
         {#each days as day (day.key)}
           <section aria-labelledby="journal-day-{day.key}" class={section}>
-            <h2 class={sectionHeading} id="journal-day-{day.key}">
-              {day.label} <span class={count}>({day.entries.length})</span>
+            <h2 class={sectionHead} id="journal-day-{day.key}">
+              <span class={workSectionTitle}>{day.label}</span>
+              <span class={workSectionCount}>{day.entries.length}</span>
             </h2>
-            {@render logList(day.entries, journal.generatedAt)}
+            {@render rows(day.entries, journal.generatedAt, 'clock')}
           </section>
         {/each}
 
-        {#if journal.workers.length > 0}
-          <details class={folded}>
-            <summary>Workers launched by other sessions ({journal.workers.length})</summary>
-            {@render logList(journal.workers, journal.generatedAt)}
+        {#if filtered && shownCount === 0}
+          <div class={emptyBlock}>
+            <p class={empty}>No session matches. The search reads titles, project names and status text.</p>
+            <button
+              class={workButton}
+              onclick={() => {
+                filter = NO_JOURNAL_FILTER;
+              }}
+              type="button"
+            >
+              Show every session
+            </button>
+          </div>
+        {/if}
+
+        {#if workers.length > 0}
+          <details class={folded} data-journal-workers>
+            <summary>Workers launched by other sessions ({workers.length})</summary>
+            {@render rows(workers, journal.generatedAt, 'clock')}
           </details>
         {/if}
+
+        <details class={folded} data-journal-sources>
+          <summary>What was read, and what “written” means</summary>
+          <section aria-label="Sources" class={sourceText}>
+            <p class={plainLine}>
+              The page reads the session lists again every {refreshSeconds} s while it is visible. A session’s time is
+              the last dated record in its transcript. It does not say whether the session is still at work: one that
+              stopped stays under Now for up to three minutes, and one that thinks for a long time without writing
+              leaves it.
+            </p>
+            <ul class={sourceList}>
+              {#each journal.sources as source (source.key)}
+                <li data-journal-source={source.key}>{journalSourceText(source)}</li>
+              {/each}
+            </ul>
+          </section>
+        </details>
       </div>
     {/if}
   </div>
 </div>
+
+<Notice
+  autoHideMs={4000}
+  data-journal-toast
+  message={copied?.message ?? null}
+  onDismiss={() => {
+    copied = null;
+  }}
+  placement="floating"
+  tone={copied?.tone ?? 'success'}
+/>

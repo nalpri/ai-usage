@@ -1,11 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import {
-  assignProjectColours,
-  fnv1a32,
-  PROJECT_COLOUR_SLOT_COUNT,
-  projectColourKey,
-  projectMonogram,
-} from './project-colour';
+import { assignProjectColours, fnv1a32, PROJECT_COLOUR_SLOT_COUNT, projectColourKey } from './project-colour';
 
 const NAMES = [
   'ai-usage',
@@ -102,22 +96,5 @@ describe('assignProjectColours', () => {
     expect(alone).toBe(fnv1a32(high) % PROJECT_COLOUR_SLOT_COUNT);
     expect(together.get(low)).toBe(alone);
     expect(together.get(high)).toBe(((alone ?? 0) + 1) % PROJECT_COLOUR_SLOT_COUNT);
-  });
-});
-
-describe('projectMonogram', () => {
-  test('two words give their initials, one word its first two letters', () => {
-    expect(projectMonogram('ai-usage')).toBe('AU');
-    expect(projectMonogram('nixos')).toBe('NI');
-    expect(projectMonogram('pixdesignsystem')).toBe('PI');
-    expect(projectMonogram('myProject')).toBe('MP');
-    expect(projectMonogram('HTTPServer')).toBe('HS');
-    expect(projectMonogram('dot_files.v2')).toBe('DF');
-  });
-
-  test('a one-letter or empty name still answers', () => {
-    expect(projectMonogram('x')).toBe('X');
-    expect(projectMonogram('--')).toBe('?');
-    expect(projectMonogram('')).toBe('?');
   });
 });

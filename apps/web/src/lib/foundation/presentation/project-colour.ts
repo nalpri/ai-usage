@@ -1,7 +1,7 @@
 /**
  * Project identity colours: a fixed categorical palette of eight slots (`project.p1`…`p8` in the
  * design-system preset) and a deterministic assignment of projects to slots. Colour is never the
- * only channel: a project is shown as a badge carrying its monogram beside its name in normal ink.
+ * only channel: the colour marks a row or a filter, and the project's name is written beside it.
  *
  * Assignment is stable for a project and distinct among the projects shown together: each key
  * hashes (32-bit FNV-1a over its normalised UTF-8 bytes) to a preferred slot; keys are processed in
@@ -84,29 +84,4 @@ export const assignProjectColours = (projectKeys: readonly string[]): ReadonlyMa
     slots.set(key, slot);
   }
   return slots;
-};
-
-const CAMEL_BOUNDARY = /(\p{Ll}|\p{N})(\p{Lu})/gu;
-const ACRONYM_BOUNDARY = /(\p{Lu})(\p{Lu}\p{Ll})/gu;
-const NON_ALPHANUMERIC = /[^\p{L}\p{N}]+/u;
-
-/**
- * Two letters naming a project on its badge: the first letters of its first two words, or the first
- * two letters of a one-word name, upper-cased. Words split on anything that is not a letter or a
- * digit, and on camelCase boundaries (`ai-usage` → `AU`, `nixos` → `NI`, `myProject` → `MP`).
- */
-export const projectMonogram = (name: string): string => {
-  const words = name
-    .replace(CAMEL_BOUNDARY, '$1 $2')
-    .replace(ACRONYM_BOUNDARY, '$1 $2')
-    .split(NON_ALPHANUMERIC)
-    .filter((word) => word !== '');
-  const [first, second] = words;
-  if (first === undefined) {
-    return '?';
-  }
-  if (second === undefined) {
-    return [...first].slice(0, 2).join('').toUpperCase();
-  }
-  return `${[...first][0] ?? ''}${[...second][0] ?? ''}`.toUpperCase();
 };

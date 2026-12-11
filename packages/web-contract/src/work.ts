@@ -1,5 +1,6 @@
 import { isCanonicalInstant } from '@ai-usage/report-core/canonical-instant';
 import { CODEX_WORK_BOUNDS } from '@ai-usage/report-core/codex-work-observation';
+import { ApiPriceMeasurementSchema } from '@ai-usage/report-core/provenance';
 import { contractSchema } from '@ai-usage/report-core/schema-boundary';
 import {
   CHECKOUT_STATUS_OUTCOMES,
@@ -19,10 +20,18 @@ import {
 } from '@ai-usage/report-core/work-attention';
 import {
   WORK_JOURNAL_BOUNDS,
+  WORK_JOURNAL_CLI_SESSION_ID_PATTERN,
   WORK_JOURNAL_LAST_WRITE_SOURCES,
   WORK_JOURNAL_SKIP_REASONS,
   WORK_JOURNAL_SOURCE_KEYS,
 } from '@ai-usage/report-core/work-journal';
+import {
+  WORK_JOURNAL_SESSION_BOUNDS,
+  WORK_JOURNAL_SESSION_CHECKS,
+  WORK_JOURNAL_SESSION_PULL_REQUEST_STATES,
+  WORK_JOURNAL_SESSION_PULL_REQUEST_TIES,
+  WORK_JOURNAL_SESSION_REVIEW_DECISIONS,
+} from '@ai-usage/report-core/work-journal-session';
 import type { ContractRouterClient } from '@orpc/contract';
 import * as Schema from 'effect/Schema';
 import { publicErrorMap } from './errors';
@@ -395,6 +404,13 @@ const journalSourceKeySchema = Schema.Literals(WORK_JOURNAL_SOURCE_KEYS);
 const journalSourceLabelSchema = boundedText(1, maxShortText);
 const journalMessageSchema = boundedText(1, WORK_JOURNAL_BOUNDS.maxMessage);
 
+const journalCliSessionIdSchema = Schema.String.check(Schema.isPattern(WORK_JOURNAL_CLI_SESSION_ID_PATTERN));
+
+const workJournalPullRequestLinkSchema = Schema.Struct({
+  number: positiveIntegerSchema,
+  url: Schema.NullOr(boundedText(1, WORK_JOURNAL_BOUNDS.maxUrl)),
+});
+
 const workJournalEntrySchema = Schema.Struct({
   harness: Schema.Literal('claude'),
   id: boundedText(1, WORK_JOURNAL_BOUNDS.maxId),
@@ -402,16 +418,17 @@ const workJournalEntrySchema = Schema.Struct({
   lastWriteSource: Schema.Literals(WORK_JOURNAL_LAST_WRITE_SOURCES),
   project: Schema.NullOr(boundedText(1, WORK_JOURNAL_BOUNDS.maxProject)),
   pullRequests: Schema.Struct({
-    merged: countSchema,
-    open: boundedArray(
-      Schema.Struct({
-        number: positiveIntegerSchema,
-        url: Schema.NullOr(boundedText(1, WORK_JOURNAL_BOUNDS.maxUrl)),
-      }),
-      WORK_JOURNAL_BOUNDS.maxPullRequests,
-    ),
+    merged: boundedArray(workJournalPullRequestLinkSchema, WORK_JOURNAL_BOUNDS.maxPullRequests),
+    open: boundedArray(workJournalPullRequestLinkSchema, WORK_JOURNAL_BOUNDS.maxPullRequests),
     other: countSchema,
   }),
+  resume: Schema.NullOr(
+    Schema.Struct({
+      cliSessionId: journalCliSessionIdSchema,
+      command: boundedText(1, WORK_JOURNAL_BOUNDS.maxCommand),
+      directory: Schema.NullOr(boundedText(1, WORK_JOURNAL_BOUNDS.maxDirectory)),
+    }),
+  ),
   status: Schema.NullOr(
     taggedUnion('kind', [
       Schema.Struct({ kind: Schema.Literal('your-move'), text: journalTextSchema }),
@@ -488,6 +505,108 @@ export const parseWorkJournalOutput: (value: unknown) => WorkJournalOutput = own
   'Work Journal',
 );
 
+/**
+ * `work.journalSession` (ADR 0120): what the usage store holds about one session of the Journal,
+ * read when its entry is opened. The output mirrors `WorkJournalSessionCard` from
+ * `@ai-usage/report-core/work-journal-session` under the same bounds.
+ */
+export const workJournalSessionInputSchema = contractSchema(Schema.Struct({ cliSessionId: journalCliSessionIdSchema }));
+export type WorkJournalSessionInput = typeof workJournalSessionInputSchema.Type;
+
+const sessionTitleSchema = Schema.NullOr(boundedText(0, WORK_JOURNAL_SESSION_BOUNDS.maxTitle));
+const sessionInstantSchema = Schema.NullOr(instantSchema);
+
+const workJournalSessionVolumeSchema = Schema.Struct({
+  apiValue: ApiPriceMeasurementSchema,
+  calls: countSchema,
+  tokens: Schema.Struct({
+    cacheRead: countSchema,
+    cacheWrite: countSchema,
+    input: countSchema,
+    output: countSchema,
+  }),
+});
+
+const workJournalSessionPullRequestSchema = Schema.Struct({
+  checks: Schema.NullOr(Schema.Literals(WORK_JOURNAL_SESSION_CHECKS)),
+  draft: Schema.NullOr(Schema.Boolean),
+  number: positiveIntegerSchema,
+  observedAt: sessionInstantSchema,
+  repository: boundedText(1, WORK_JOURNAL_SESSION_BOUNDS.maxName),
+  reviewDecision: Schema.NullOr(Schema.Literals(WORK_JOURNAL_SESSION_REVIEW_DECISIONS)),
+  state: Schema.NullOr(Schema.Literals(WORK_JOURNAL_SESSION_PULL_REQUEST_STATES)),
+  tie: Schema.Literals(WORK_JOURNAL_SESSION_PULL_REQUEST_TIES),
+  title: sessionTitleSchema,
+  unresolvedReviewThreads: Schema.NullOr(countSchema),
+  url: Schema.NullOr(boundedText(1, WORK_JOURNAL_SESSION_BOUNDS.maxUrl)),
+});
+
+const workJournalSessionLaunchSchema = Schema.Struct({
+  cliSessionId: Schema.NullOr(boundedText(1, WORK_JOURNAL_SESSION_BOUNDS.maxName)),
+  createdAt: sessionInstantSchema,
+  lastActivityAt: sessionInstantSchema,
+  title: sessionTitleSchema,
+});
+
+const workJournalSessionBranchSchema = Schema.Struct({
+  directory: Schema.NullOr(boundedText(1, WORK_JOURNAL_SESSION_BOUNDS.maxDirectory)),
+  firstSeenAt: sessionInstantSchema,
+  lastSeenAt: sessionInstantSchema,
+  name: boundedText(1, WORK_JOURNAL_SESSION_BOUNDS.maxName),
+  peerCount: countSchema,
+  peers: boundedArray(
+    Schema.Struct({
+      harness: boundedText(1, WORK_JOURNAL_SESSION_BOUNDS.maxName),
+      rowId: Schema.NullOr(boundedText(1, WORK_JOURNAL_SESSION_BOUNDS.maxName)),
+      startedAt: sessionInstantSchema,
+      title: sessionTitleSchema,
+    }),
+    WORK_JOURNAL_SESSION_BOUNDS.maxPeersPerBranch,
+  ),
+  pullRequests: boundedArray(workJournalSessionPullRequestSchema, WORK_JOURNAL_SESSION_BOUNDS.maxPullRequests),
+  shared: Schema.Boolean,
+});
+
+export const workJournalSessionOutputSchema = contractSchema(
+  Schema.Struct({
+    branches: boundedArray(workJournalSessionBranchSchema, WORK_JOURNAL_SESSION_BOUNDS.maxBranches),
+    branchesPartial: Schema.Boolean,
+    desktopRefused: countSchema,
+    cliSessionId: journalCliSessionIdSchema,
+    launched: boundedArray(workJournalSessionLaunchSchema, WORK_JOURNAL_SESSION_BOUNDS.maxLaunched),
+    launchedCount: countSchema,
+    launchedFrom: Schema.NullOr(workJournalSessionLaunchSchema),
+    omittedBranches: countSchema,
+    pullRequests: boundedArray(workJournalSessionPullRequestSchema, WORK_JOURNAL_SESSION_BOUNDS.maxPullRequests),
+    repository: Schema.NullOr(boundedText(1, WORK_JOURNAL_SESSION_BOUNDS.maxName)),
+    report: Schema.NullOr(
+      Schema.Struct({
+        endedAt: sessionInstantSchema,
+        own: workJournalSessionVolumeSchema,
+        rowId: boundedText(1, WORK_JOURNAL_SESSION_BOUNDS.maxName),
+        startedAt: sessionInstantSchema,
+        subAgents: Schema.Struct({
+          count: countSchema,
+          measured: countSchema,
+          volume: workJournalSessionVolumeSchema,
+        }),
+        turns: Schema.NullOr(countSchema),
+      }),
+    ),
+    reportGeneratedAt: sessionInstantSchema,
+  }),
+);
+
+export type WorkJournalSessionOutput = typeof workJournalSessionOutputSchema.Type;
+export type WorkJournalSessionBranchWire = typeof workJournalSessionBranchSchema.Type;
+export type WorkJournalSessionPullRequestWire = typeof workJournalSessionPullRequestSchema.Type;
+export type WorkJournalSessionVolumeWire = typeof workJournalSessionVolumeSchema.Type;
+
+export const parseWorkJournalSessionOutput: (value: unknown) => WorkJournalSessionOutput = ownedParser(
+  workJournalSessionOutputSchema,
+  'Work Journal session',
+);
+
 export const workContract = {
   attention: rpcProcedure({
     errors: {
@@ -515,6 +634,21 @@ export const workContract = {
   })
     .input(EmptyInput)
     .output(workJournalOutputSchema),
+  // The card of one Journal session, read from the usage store; the demo has no store to read.
+  journalSession: rpcProcedure({
+    errors: {
+      ForbiddenDemo: publicErrorMap.ForbiddenDemo,
+      IncompatibleStore: publicErrorMap.IncompatibleStore,
+      Unavailable: publicErrorMap.Unavailable,
+    },
+    method: 'POST',
+    path: '/work/journal/session',
+    requestSize: 'bounded-rpc-json',
+    responseSize: 'bounded-json',
+    transport: 'query',
+  })
+    .input(workJournalSessionInputSchema)
+    .output(workJournalSessionOutputSchema),
 } as const;
 
 export type WorkContractClient = ContractRouterClient<typeof workContract>;

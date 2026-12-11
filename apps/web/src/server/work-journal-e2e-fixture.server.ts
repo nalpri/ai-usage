@@ -2,6 +2,7 @@ import { rmSync } from 'node:fs';
 import { mkdir, mkdtemp, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import type { WorkJournalSessionCard } from '@ai-usage/report-core/work-journal-session';
 
 /**
  * The e2e home of `work.journal`: a disposable harness home written once per process under the
@@ -18,6 +19,9 @@ export const WORK_JOURNAL_E2E_EARLIER_TITLE = 'Fixture journal: earlier review';
 export const WORK_JOURNAL_E2E_EARLIER_DETAIL = 'Fixture review finished; nothing pending.';
 export const WORK_JOURNAL_E2E_TERMINAL_PROMPT = 'Fixture terminal: rebuild the flake';
 export const WORK_JOURNAL_E2E_PULL_REQUEST = 4242;
+export const WORK_JOURNAL_E2E_BRANCH = 'fixture/port-the-reader';
+export const WORK_JOURNAL_E2E_PEER_TITLE = 'Fixture peer: review the reader';
+export const WORK_JOURNAL_E2E_LAUNCHED_TITLE = 'Fixture side session: write the ADR';
 
 const LIVE_SESSION_ID = 'fixture-live';
 const LIVE_CLI_ID = 'fixture-live-cli';
@@ -145,4 +149,100 @@ export const e2eWorkJournalHome = async (now: number): Promise<string> => {
     }),
   );
   return seeded.home;
+};
+
+/**
+ * The card the e2e runtime answers for a Journal session: synthetic for the live fixture session,
+ * empty for any other. The e2e runtime never opens a usage store for it, the operator's least of all.
+ */
+export const e2eWorkJournalSessionCard = (cliSessionId: string, now: number): WorkJournalSessionCard => {
+  const at = (minutesAgo: number): string => new Date(now - minutesAgo * MINUTE).toISOString();
+  if (cliSessionId !== LIVE_CLI_ID) {
+    return {
+      branches: [],
+      branchesPartial: false,
+      desktopRefused: 0,
+      cliSessionId,
+      launched: [],
+      launchedCount: 0,
+      launchedFrom: null,
+      omittedBranches: 0,
+      pullRequests: [],
+      report: null,
+      reportGeneratedAt: at(5),
+      repository: null,
+    };
+  }
+  return {
+    branches: [
+      {
+        directory: '/e2e/home/src/ai-usage',
+        firstSeenAt: at(180),
+        lastSeenAt: at(2),
+        name: WORK_JOURNAL_E2E_BRANCH,
+        peerCount: 1,
+        peers: [
+          { harness: 'Codex', rowId: 'e2e-journal-peer-row', startedAt: at(90), title: WORK_JOURNAL_E2E_PEER_TITLE },
+        ],
+        pullRequests: [
+          {
+            checks: 'failure',
+            draft: true,
+            number: WORK_JOURNAL_E2E_PULL_REQUEST,
+            observedAt: at(6),
+            repository: 'fixture/ai-usage',
+            reviewDecision: null,
+            state: 'open',
+            tie: 'session',
+            title: 'Port the Journal reader',
+            unresolvedReviewThreads: 2,
+            url: `https://github.com/fixture/ai-usage/pull/${WORK_JOURNAL_E2E_PULL_REQUEST}`,
+          },
+        ],
+        shared: false,
+      },
+      {
+        directory: null,
+        firstSeenAt: at(240),
+        lastSeenAt: at(181),
+        name: 'main',
+        peerCount: 0,
+        peers: [],
+        pullRequests: [],
+        shared: true,
+      },
+    ],
+    branchesPartial: false,
+    desktopRefused: 0,
+    cliSessionId,
+    launched: [
+      { cliSessionId: null, createdAt: at(60), lastActivityAt: at(30), title: WORK_JOURNAL_E2E_LAUNCHED_TITLE },
+    ],
+    launchedCount: 1,
+    launchedFrom: null,
+    omittedBranches: 0,
+    pullRequests: [],
+    report: {
+      endedAt: at(2),
+      own: {
+        apiValue: { knownCost: 12.5, state: 'measured', unpricedFreshTokens: 0 },
+        calls: 42,
+        tokens: { cacheRead: 2_400_000, cacheWrite: 180_000, input: 900, output: 31_000 },
+      },
+      rowId: 'e2e-journal-live-row',
+      startedAt: at(240),
+      subAgents: {
+        count: 3,
+        measured: 3,
+        volume: {
+          apiValue: { knownCost: 4.25, state: 'measured', unpricedFreshTokens: 0 },
+          calls: 17,
+          tokens: { cacheRead: 600_000, cacheWrite: 40_000, input: 300, output: 9000 },
+        },
+      },
+      turns: 6,
+    },
+    reportGeneratedAt: at(5),
+    repository: 'fixture/ai-usage',
+  };
 };

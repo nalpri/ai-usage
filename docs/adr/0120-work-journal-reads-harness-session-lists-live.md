@@ -76,12 +76,53 @@ server.
    reads a disposable fixture home and never the operator's.
 10. Projects get a colour from an 8-slot categorical palette in the design
     system (`project.p1`…`p8`, separate light and dark steps). The colour
-    appears only as a filled badge carrying a two-letter monogram, next to the
-    project name in normal ink. `assignProjectColours` is deterministic and does
-    not depend on input order. Projects that hash to the same preferred slot are
-    moved to the next free one, so up to 8 projects get distinct colours. A
-    project's slot can change only when a project with a lower hash enters or
-    leaves the set. The colour is used on the Journal only.
+    appears as a spine down each row and as a dot on the project filters; the
+    project's name is always written beside it in normal ink.
+    `assignProjectColours` is deterministic and does not depend on input
+    order. Projects that hash to the same preferred slot are moved to the next
+    free one, so up to 8 projects get distinct colours. A project's slot can
+    change only when a project with a lower hash enters or leaves the set. The
+    colour is used on the Journal only.
+11. Each entry carries the command that resumes its session, built by the
+    assembly: `claude --resume <id>`, preceded by `cd '<directory>' &&` when
+    the working directory is known. The id is the Desktop session's CLI
+    session whose transcript file is the most recent (the registry's latest
+    one on equal file times, or when no transcript is found), or the terminal
+    session's own. An id that is not a plain identifier gives no command. The
+    directory is single-quoted as recorded; one holding a backslash or a
+    control character is left out, because fish and POSIX shells do not read
+    it the same way inside quotes. The page shows the command as text and
+    copies it to the clipboard; it runs nothing and opens no application.
+12. A row opens in place on what the read already holds: pull requests, the
+    sub-agents written in the last three minutes, the directory, the last
+    record and the command. Search, the project filter and the "Your move"
+    filter are held by the page and are lost on reload; they change neither
+    the read nor the URL. The rows under "Now" keep the place they were first
+    shown in while they stay there, so a refresh does not reorder them.
+13. An open row also shows the session's card: what the usage store holds
+    about that session. It is a second procedure, `work.journalSession`,
+    asked by CLI session id only while the row is open, and it is the
+    Journal's one read of the store: read-only, through one read model
+    (`@ai-usage/report-data/work-journal-session-read`), and it writes
+    nothing. The card carries the session's volume in the served report (API
+    value, tokens, calls, and its sub-agents' apart), the branches the session
+    recorded with the days they were seen, each branch's pull requests with
+    their last observed state and the other sessions recorded on that branch,
+    and the Claude Desktop sessions launched from it or that launched it.
+    Branches are taken from the session's own recorded context, not from the
+    branch index, so a session the index missed still lists them; shared
+    branches (`main` and the like) list no other session. The store is
+    collected, so the card can lag the Journal: a session the report has no
+    row for says so and keeps whatever else is known, and a failed read says
+    it does not establish that nothing is known. A Desktop record this
+    version refuses is counted on the card and the rest is still shown. The
+    registry's own pull-request list stays in the open row until the card
+    lists every pull request it names. Every list is bounded and a
+    cut is said; the sub-agent count stays whole while their volume covers
+    at most 4,000 rows, and the card says when it covers fewer than all. The card is a bounded
+    answer under the `collection-facts-swr` Query policy, one identity per
+    session. The demo refuses the procedure; the e2e runtime answers a
+    synthetic card and opens no store.
 
 ## What "written N ago" claims and does not claim
 

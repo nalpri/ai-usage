@@ -26,6 +26,9 @@ export const WORK_JOURNAL_BOUNDS = {
   /** An entry id, source prefix included: the Work contracts' identifier bound. */
   maxId: 512,
   maxMessage: 512,
+  /** A resume command line, its quoted directory included. */
+  maxCommand: 4096,
+  maxDirectory: 2048,
   maxProject: 256,
   maxPullRequests: 64,
   maxSkipReasons: 8,
@@ -108,6 +111,8 @@ export interface WorkJournalPullRequestFact {
 
 export interface WorkJournalDesktopFact {
   readonly archived: boolean;
+  /** The CLI session to resume: the one whose transcript is the newest, else the registry's latest. */
+  readonly cliSessionId: string | null;
   readonly commonDir: string | null;
   readonly cwd: string;
   readonly desktopSessionId: string;
@@ -155,10 +160,24 @@ export type WorkJournalStatus =
   | { readonly kind: 'your-move'; readonly text: string }
   | { readonly kind: 'detail'; readonly text: string };
 
+export interface WorkJournalPullRequestLink {
+  readonly number: number;
+  readonly url: string | null;
+}
+
 export interface WorkJournalPullRequestSummary {
-  readonly merged: number;
-  readonly open: readonly { readonly number: number; readonly url: string | null }[];
+  readonly merged: readonly WorkJournalPullRequestLink[];
+  readonly open: readonly WorkJournalPullRequestLink[];
   readonly other: number;
+}
+
+/** How to take a session up again in a terminal. Nothing is executed: the page only offers the text. */
+export interface WorkJournalResume {
+  /** The CLI session the command resumes; the session card is read by it. */
+  readonly cliSessionId: string;
+  /** One shell line: enter the directory when it is known, then resume the CLI session. */
+  readonly command: string;
+  readonly directory: string | null;
 }
 
 export interface WorkJournalSubAgent {
@@ -175,6 +194,8 @@ export interface WorkJournalEntry {
   /** The project's name (the git root's directory name), `null` when the session names no directory. */
   readonly project: string | null;
   readonly pullRequests: WorkJournalPullRequestSummary;
+  /** `null` when the session's CLI session is unknown or is not a plain identifier. */
+  readonly resume: WorkJournalResume | null;
   readonly status: WorkJournalStatus | null;
   /** Sub-agents written inside the Now window, newest first. */
   readonly subAgents: readonly WorkJournalSubAgent[];
@@ -291,25 +312,66 @@ export const workJournalProjectName = (cwd: string, commonDir: string | null): s
 export const isWorkJournalWorker = (customTitle: string | null, firstPrompt: string | null): boolean =>
   customTitle === null && firstPrompt !== null && WORKER_BRIEF.test(firstPrompt);
 
-/** Open pull requests one by one, then merged and the rest as counts. */
+const pullRequestLink = (pullRequest: WorkJournalPullRequestFact): WorkJournalPullRequestLink => {
+  const url = pullRequest.url?.startsWith('https://') ? pullRequest.url : null;
+  return { number: pullRequest.number, url: url === null ? null : clamp(url, WORK_JOURNAL_BOUNDS.maxUrl) };
+};
+
+/** Open and merged pull requests one by one, each with its link when it is an https one; the rest as a count. */
 export const summarizeWorkJournalPullRequests = (
   pullRequests: readonly WorkJournalPullRequestFact[],
 ): WorkJournalPullRequestSummary => {
-  const open: { number: number; url: string | null }[] = [];
-  let merged = 0;
+  const open: WorkJournalPullRequestLink[] = [];
+  const merged: WorkJournalPullRequestLink[] = [];
   let other = 0;
   for (const pullRequest of pullRequests.slice(0, WORK_JOURNAL_BOUNDS.maxPullRequests)) {
     const state = pullRequest.state.toUpperCase();
     if (state === 'OPEN') {
-      const url = pullRequest.url?.startsWith('https://') ? pullRequest.url : null;
-      open.push({ number: pullRequest.number, url: url === null ? null : clamp(url, WORK_JOURNAL_BOUNDS.maxUrl) });
+      open.push(pullRequestLink(pullRequest));
     } else if (state === 'MERGED') {
-      merged++;
+      merged.push(pullRequestLink(pullRequest));
     } else {
       other++;
     }
   }
   return { merged, open, other };
+};
+
+/**
+ * A CLI session id that needs no quoting: anything else is not turned into a command, and is not
+ * an id the session card can be read by.
+ */
+export const WORK_JOURNAL_CLI_SESSION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
+const shellQuote = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`;
+/**
+ * A backslash is an escape inside fish's single quotes and not inside a POSIX shell's, and a control
+ * character does not survive a paste: a directory holding either is not turned into a `cd`.
+ */
+const UNQUOTABLE_DIRECTORY = /[\\\p{Cc}]/u;
+const quotableDirectory = (directory: string | null): directory is string =>
+  directory !== null &&
+  directory.trim() !== '' &&
+  directory.length <= WORK_JOURNAL_BOUNDS.maxDirectory &&
+  !UNQUOTABLE_DIRECTORY.test(directory);
+
+/**
+ * The line that takes a Claude session up again: `claude --resume <id>`, after entering the session's
+ * directory when it is known, short enough, and reads the same quoted in a POSIX shell and in fish.
+ * The directory is used as it was recorded. `null` when there is no plain session id.
+ */
+export const workJournalResume = (cliSessionId: string | null, directory: string | null): WorkJournalResume | null => {
+  if (cliSessionId === null || !WORK_JOURNAL_CLI_SESSION_ID_PATTERN.test(cliSessionId)) {
+    return null;
+  }
+  const resume = `claude --resume ${cliSessionId}`;
+  if (!quotableDirectory(directory)) {
+    return { cliSessionId, command: resume, directory: null };
+  }
+  const command = `cd ${shellQuote(directory)} && ${resume}`;
+  if (command.length > WORK_JOURNAL_BOUNDS.maxCommand) {
+    return { cliSessionId, command: resume, directory: null };
+  }
+  return { cliSessionId, command, directory };
 };
 
 /** What the session asks of the operator, else what it last said it did; `null` when it declared nothing. */
@@ -405,6 +467,7 @@ const desktopCandidate = (fact: WorkJournalDesktopFact, now: number): Candidate 
       lastWriteSource: lastWrite.source,
       project: workJournalProjectName(fact.cwd, fact.commonDir),
       pullRequests: summarizeWorkJournalPullRequests(fact.pullRequests),
+      resume: workJournalResume(fact.cliSessionId, fact.cwd),
       status: workJournalStatus(fact.needsAction, fact.statusDetail),
       subAgents: recentSubAgents(fact.transcript, now),
       surface: 'desktop',
@@ -437,7 +500,8 @@ const terminalCandidate = (fact: WorkJournalTerminalFact, now: number): Candidat
       lastWriteAt: instantOf(lastWrite.at),
       lastWriteSource: lastWrite.source,
       project: fact.cwd === null ? null : workJournalProjectName(fact.cwd, null),
-      pullRequests: { merged: 0, open: [], other: 0 },
+      pullRequests: { merged: [], open: [], other: 0 },
+      resume: workJournalResume(fact.cliSessionId, fact.cwd),
       status: null,
       subAgents: recentSubAgents(fact.transcript, now),
       surface: 'terminal',

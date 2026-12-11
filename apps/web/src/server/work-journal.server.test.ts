@@ -50,7 +50,7 @@ describe('readWorkJournalForServer', () => {
     const live = journal.entries.find((entry) => entry.title === WORK_JOURNAL_E2E_LIVE_TITLE);
     expect(live).toMatchObject({
       project: 'ai-usage',
-      pullRequests: { merged: 1, open: [{ number: WORK_JOURNAL_E2E_PULL_REQUEST }], other: 0 },
+      pullRequests: { merged: [{}], open: [{ number: WORK_JOURNAL_E2E_PULL_REQUEST }], other: 0 },
       status: { kind: 'your-move', text: WORK_JOURNAL_E2E_LIVE_ACTION },
       subAgents: [{ agentType: 'implementer', description: WORK_JOURNAL_E2E_SUB_AGENT }],
       writtenNow: true,

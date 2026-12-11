@@ -8,8 +8,9 @@ import {
 
 /**
  * The Journal page's presentation: entries grouped by the reader's calendar day, ages and clock times
- * as text, each source's provenance in words, and each project's colour slot. Every time is read
- * against the Journal's own `generatedAt`, so the server render and the browser agree.
+ * as text, each source's provenance in words, each project's colour slot, and the page's own filters.
+ * Every time is read against the Journal's own `generatedAt`, so the server render and the browser
+ * agree.
  */
 
 export interface JournalDay {
@@ -68,20 +69,30 @@ export const groupJournalDays = (
     }));
 };
 
-/** How long before the read an instant was: seconds under 90 s, minutes under 90 min, hours under 36 h, then days. */
-export const journalAge = (at: string, generatedAt: string): string => {
-  const seconds = Math.max(0, Math.round((Date.parse(generatedAt) - Date.parse(at)) / SECOND));
-  if (seconds < 90) {
-    return `${seconds} s ago`;
+const NOW_AGE_STEP_SECONDS = 60;
+
+/**
+ * The age of a write inside the Now window, in whole minutes: it changes once a minute, not at every
+ * refresh, so a session that keeps writing reads "just now" without its label moving.
+ */
+export const journalNowAge = (at: string, generatedAt: string): string => {
+  const seconds = Math.max(0, (Date.parse(generatedAt) - Date.parse(at)) / SECOND);
+  if (seconds < NOW_AGE_STEP_SECONDS) {
+    return 'just now';
   }
-  if (seconds < 5400) {
-    return `${Math.round(seconds / 60)} min ago`;
-  }
-  if (seconds < 129_600) {
-    return `${Math.round(seconds / 3600)} h ago`;
-  }
-  return `${Math.round(seconds / 86_400)} d ago`;
+  return `${Math.floor(seconds / NOW_AGE_STEP_SECONDS)} min ago`;
 };
+
+/** The day and 24-hour time of an instant in `timeZone`, for a detail line. */
+export const journalDateTime = (at: string, timeZone: string): string =>
+  new Intl.DateTimeFormat('en-GB', {
+    day: 'numeric',
+    hour: '2-digit',
+    hour12: false,
+    minute: '2-digit',
+    month: 'short',
+    timeZone,
+  }).format(new Date(at));
 
 /** The 24-hour clock time of an instant in `timeZone`. */
 export const journalClock = (at: string, timeZone: string): string =>
@@ -133,11 +144,101 @@ export const journalPullRequestKey = (
   index: number,
 ): string => `${pullRequest.url ?? `#${pullRequest.number}`}@${index}`;
 
-/** The pull-request summary in words: each open one, then the merged and other counts. */
-export const journalPullRequestCounts = (entry: WorkJournalEntryWire): readonly string[] => [
-  ...(entry.pullRequests.merged > 0 ? [`${entry.pullRequests.merged} merged`] : []),
-  ...(entry.pullRequests.other > 0 ? [`${entry.pullRequests.other} closed or other`] : []),
-];
+/** The pull-request summary of a row in words, `null` when the session declared none. */
+export const journalPullRequestWords = (entry: WorkJournalEntryWire): string | null => {
+  const { merged, open, other } = entry.pullRequests;
+  const words = [
+    ...(open.length > 0 ? [`${open.length} open`] : []),
+    ...(merged.length > 0 ? [`${merged.length} merged`] : []),
+    ...(other > 0 ? [`${other} closed`] : []),
+  ];
+  return words.length === 0 ? null : words.join(', ');
+};
+
+/** What the operator narrowed the Journal to. Held by the page; nothing is stored. */
+export interface JournalFilter {
+  /** A project's colour key ({@link projectColourKey}), `null` for every project. */
+  readonly project: string | null;
+  readonly search: string;
+  readonly yourMoveOnly: boolean;
+}
+
+export const NO_JOURNAL_FILTER: JournalFilter = { project: null, search: '', yourMoveOnly: false };
+
+export const isJournalFiltered = (filter: JournalFilter): boolean =>
+  filter.project !== null || filter.yourMoveOnly || filter.search.trim() !== '';
+
+const matchesSearch = (entry: WorkJournalEntryWire, needle: string): boolean =>
+  [entry.title, entry.project ?? '', entry.status?.text ?? ''].some((text) => text.toLowerCase().includes(needle));
+
+/** The entries a filter keeps, in the order given. The search reads titles, project names and status text. */
+export const filterJournalEntries = (
+  entries: readonly WorkJournalEntryWire[],
+  filter: JournalFilter,
+): WorkJournalEntryWire[] => {
+  const needle = filter.search.trim().toLowerCase();
+  return entries.filter((entry) => {
+    if (filter.project !== null && (entry.project === null || projectColourKey(entry.project) !== filter.project)) {
+      return false;
+    }
+    if (filter.yourMoveOnly && entry.status?.kind !== 'your-move') {
+      return false;
+    }
+    return needle === '' || matchesSearch(entry, needle);
+  });
+};
+
+export interface JournalProjectTally {
+  readonly count: number;
+  /** The project's colour key, what a filter holds. */
+  readonly key: string;
+  readonly name: string;
+  readonly slot: ProjectColourSlot | null;
+}
+
+/** Each project of the operator's sessions with its session count, the busiest first, then by name. */
+export const journalProjectTally = (
+  entries: readonly WorkJournalEntryWire[],
+  slots: ReadonlyMap<string, ProjectColourSlot>,
+): JournalProjectTally[] => {
+  const tally = new Map<string, { count: number; name: string }>();
+  for (const entry of entries) {
+    if (entry.project === null) {
+      continue;
+    }
+    const key = projectColourKey(entry.project);
+    tally.set(key, { count: (tally.get(key)?.count ?? 0) + 1, name: tally.get(key)?.name ?? entry.project });
+  }
+  return [...tally.entries()]
+    .map(([key, { count, name }]) => ({ count, key, name, slot: slots.get(key) ?? null }))
+    .sort((left, right) => right.count - left.count || left.name.localeCompare(right.name, 'en'));
+};
+
+/**
+ * The Now entries in a steady order: an entry already shown keeps its place, a new one goes first.
+ * The Journal itself sorts by last write, which would swap two sessions that both keep writing at
+ * every refresh.
+ */
+export const steadyJournalOrder = (
+  shown: readonly string[],
+  entries: readonly WorkJournalEntryWire[],
+): WorkJournalEntryWire[] => {
+  const place = new Map(shown.map((id, index) => [id, index]));
+  return entries
+    .map((entry, index) => ({ entry, index }))
+    .sort((left, right) => {
+      const leftPlace = place.get(left.entry.id);
+      const rightPlace = place.get(right.entry.id);
+      if (leftPlace !== undefined && rightPlace !== undefined) {
+        return leftPlace - rightPlace;
+      }
+      if (leftPlace === undefined && rightPlace === undefined) {
+        return left.index - right.index;
+      }
+      return leftPlace === undefined ? -1 : 1;
+    })
+    .map(({ entry }) => entry);
+};
 
 /** The colour slot of every project the Journal shows, assigned over the whole set at once. */
 export const journalProjectSlots = (journal: WorkJournalOutput): ReadonlyMap<string, ProjectColourSlot> =>
