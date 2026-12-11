@@ -57,7 +57,7 @@ where it pays.
 
 | Packet | What | Write scope | Status |
 |---|---|---|---|
-| A | Gates are truthful inside nested worktrees | `biome.json`, `.gitignore`, `package.json` (`check`, `typecheck`, `test`), `tools/check-typescript-coverage.test.ts` (expected `typecheck` array only), `tools/check-workspace-root.ts` (create), `tools/check-workspace-root.test.ts` (create), `tools/biome-nested-worktree.test.ts` (create), the four walkers and their tests, `AGENTS.md` (one bullet) | TODO |
+| A | Gates are truthful inside nested worktrees | `biome.json`, `.gitignore`, `package.json` (`check`, `typecheck`, `test`), `tools/check-typescript-coverage.test.ts` (expected `typecheck` array only), `tools/check-workspace-root.ts` (create), `tools/check-workspace-root.test.ts` (create), `tools/biome-nested-worktree.test.ts` (create), the four walkers and their tests, `AGENTS.md` (one bullet) | MERGED to main as #118 (`cd3e6c45`, 2026-12-05) |
 | B | `verify` runs the build-output checks CI runs | `package.json` (`verify`), `AGENTS.md` (command list) | MERGED to main as #118 (`cd3e6c45`, 2026-12-05) |
 | C | The dev engine watches its whole workspace closure | `apps/usage-engine/src/dev.ts`, `apps/usage-engine/src/dev.test.ts`, `turbo.json` (`@ai-usage/usage-engine#dev`) | MERGED to main (C1, C2) as #118 (`cd3e6c45`, 2026-12-05); C3 with plan 159 packet M as #138 (`1695f484`, 2026-12-07) |
 | D | Commit and agent hooks format what `check` enforces | `.lintstagedrc.json`, `.cursor/hooks.json`, `tools/precommit-staged-only.test.ts`, `tools/agent-format-hooks.test.ts` (create) | MERGED to main as #118 (`cd3e6c45`, 2026-12-05) |
