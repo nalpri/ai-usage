@@ -67,7 +67,9 @@ const row = (patch: Partial<WorkThreadAssembledRow> = {}): WorkThreadAssembledRo
   volume: {
     apiValue: { knownCost: 0, state: 'zero', unpricedFreshTokens: 0 },
     coverage: 'complete',
+    incomplete: false,
     measuredSessions: 0,
+    partialSessions: 0,
     rootOwnedSessions: 0,
     unmeasuredSessions: 0,
   },

@@ -119,7 +119,9 @@ describe('work thread session tally', () => {
       volume: {
         apiValue: combineApiPriceMeasurements(sessions.flatMap((item) => (item.volume ? [item.volume.apiValue] : []))),
         coverage: 'complete',
+        incomplete: false,
         measuredSessions: 3,
+        partialSessions: 0,
         rootOwnedSessions: 0,
         unmeasuredSessions: 0,
       },
@@ -190,7 +192,9 @@ describe('work thread session tally', () => {
     expect(result.volume).toEqual({
       apiValue: priced(2).apiValue,
       coverage: 'complete',
+      incomplete: false,
       measuredSessions: 1,
+      partialSessions: 0,
       rootOwnedSessions: 1,
       unmeasuredSessions: 0,
     });
