@@ -310,6 +310,29 @@ describe('the JSON wire walk', () => {
     }
   });
 
+  test('a check started while another is walking sees only its own ancestors', () => {
+    const middle: Record<string, unknown> = {};
+    const outer = { middle };
+    let innerAnswer: boolean | undefined;
+    // A plain record whose prototype read, during the outer walk, checks one of its own ancestors: that
+    // ancestor is no cycle of the inner walk, which starts from it.
+    middle.leaf = new Proxy(
+      {},
+      {
+        getPrototypeOf: () => {
+          if (innerAnswer === undefined) {
+            innerAnswer = false;
+            innerAnswer = isJsonWireValue(middle);
+          }
+          return Object.prototype;
+        },
+      },
+    );
+
+    expect(isJsonWireValue(outer)).toBe(true);
+    expect(innerAnswer).toBe(true);
+  });
+
   test('accepts a value nested 2,000 deep', () => {
     expect(isJsonWireValue(nested(2000, [null, 'leaf']))).toBe(true);
     expect(accepts(JsonWireValue, nested(2000, [null, 'leaf']))).toBe(true);
@@ -337,6 +360,6 @@ describe('the JSON wire walk', () => {
     expect(isJsonWireValue(value)).toBe(true);
 
     const retainedMegabytes = (peakHeap - heapBefore) / (1024 * 1024);
-    expect(retainedMegabytes).toBeLessThan(16);
+    expect(retainedMegabytes).toBeLessThan(4);
   });
 });
