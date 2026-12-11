@@ -70,7 +70,7 @@ until declared, and the export checker fails in both directions.
 | A | Delete exports and modules production never reaches | 1 | MERGED to main, with step 3b (the `delegation.job` route), as #236 (`4e739ecb`, 2026-12-11); left: candidates in files other plans own and two Skills names for a later sweep (execution note of 2026-12-11) |
 | B | Prune package entry points; export checker in both directions; delete `auth.ts` | 1 (after A) | MERGED to main, without step B3, as #184 (`48d0e5e8`, 2026-12-07); step B3 as #236 (`4e739ecb`, 2026-12-11) |
 | D | `report-core` reads no host state; Biome enforces it | 1 (after A) | MERGED to main as #148 (`aae2afbb`, 2026-12-07) |
-| C | One copy of fnv1a64, the session cursor codec, canonical JSON, `isAbortError`, boolean columns | 2 | MERGED to main as #148 (`aae2afbb`, 2026-12-07), without its `isAbortError` step; left: that step, which waited for plan 148 B4 and plan 137 D, both now merged, and has no owner |
+| C | One copy of fnv1a64, the session cursor codec, canonical JSON, `isAbortError`, boolean columns | 2 | MERGED to main as #148 (`aae2afbb`, 2026-12-07), without its `isAbortError` step; that step (one `isRequestAbort` in `request-abort.ts`) by this change (execution note of 2026-12-11) |
 | E | One table/column probe in usage-store; every missing table has a stated answer | 2 (after C) | MERGED to main as #170 (`b9546b58`, 2026-12-07) |
 | G | One executor harness table; harness lists type-forced | 3 | MERGED to main as #209 (`5e357629`, 2026-12-09) |
 | F1 | Delegation and sync upload choose demo/e2e/live once | 3 (after G) | MERGED to main as #195 (`22b06c0d`, 2026-12-09) |
@@ -1956,3 +1956,19 @@ as #222), which this packet excluded as written.
 Left for a later sweep (found in review): `parseSkillMutationInput` (`packages/skills/src/config.ts`) and the type
 `SkillTokenDiagnosticCode` (`packages/skills/src/shared.ts`), reached only through the `index.ts` re-export and tests,
 already so before this change.
+
+### Packet C, the `isAbortError` step (2026-12-11)
+
+Cut from main at `e2257b72`. Plan 148 B4 and plan 137 D had merged, so the step ran on the files as they are.
+
+- The five copies were still the same expression, at `sync.ts:59`, `work-attempts.ts:62`, `work.ts:30`,
+  `work-routing.ts:18` and `delegation.ts:91` under `apps/web/src/lib/server/rpc/`.
+- Step C3 names the place: `apps/web/src/lib/server/rpc/request-abort.ts` exports `isRequestAbort` with that
+  expression, and the five modules import it. The copies in `apps/web/src/lib/rpc/delegation-client.ts`,
+  `apps/web/src/lib/features/delegation/delegation-load.ts` and `packages/usage-engine-control/src/client.ts` have
+  another signature and stay.
+- `request-abort.test.ts` pins the four cases: an aborted signal is an abort whatever the error; a `DOMException`
+  named `AbortError` is one without a signal; another error under a signal that is not aborted is not; a plain `Error`
+  named `AbortError` is not. The suites of the five modules pass unchanged (`bun test src/lib/server/rpc/` in
+  `apps/web`: 161 pass, 0 fail).
+- Done criterion: `rg -n "const isAbortError" apps/web/src/lib/server/rpc` finds no match.
