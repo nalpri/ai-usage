@@ -1875,9 +1875,7 @@ The near-limit byte-bound check now runs through the jobs list.
 - **(c) Excluded file edited, then restored.** `16a5c3c9` edited a file excluded as one of the plan 146 collection
   files (merged as #222): `skill-observation-extractors.test.ts`, along with `decodeCodexCommand`. `93c4baea` restores
   both byte for byte, and the decoder is left to that owner.
-- **(d) Test-local copies of the compositions of nine deleted wrappers, copied in eleven places.** Decision 2 does not
-  name this third way. Each copy
-  composes the same live parts, so the expected values are unchanged:
+- **(d) Test-local copies of the compositions of nine deleted wrappers, copied in eleven places.** Decision 2 does not name this third way. Each copy composes the same live parts, so the expected values are unchanged:
   - `breakdownRows` (`report/breakdown/model.test.ts`)
   - `storedReportPayload` (report-data `reporting.test.ts`)
   - `authorizeRows` (report-data `project-projection.test.ts`)
@@ -1937,7 +1935,7 @@ typecheck is clean (exit 0 inside verify).
 #### Candidates left to their owners
 
 These are candidates in files that other plans own (design decision 3), and in the plan 146 collection files (merged
-as #222), which the item excluded as written.
+as #222), which this packet excluded as written.
 
 - **Plan 146 collection files:**
   - local-collectors `codex-history.ts`: `createMemoryCodexSessionCacheStore`, `findLatestCodexQuotaSnapshot`, `readCodexUsageSessions`
@@ -1948,12 +1946,13 @@ as #222), which the item excluded as written.
   - local-machine `claude-session-facts.ts`: `parseClaudeSessionFacts`, `setClaudeSkillObservationCeilingForTesting`
   - local-machine `local-history.ts`: `LocalHistoryStorageLive`
   - local-machine `codex-skill-observation.ts`: `decodeCodexCommand`
-- **Left for a later sweep** (found in review): `parseSkillMutationInput` (`packages/skills/src/config.ts`) and the
-  type `SkillTokenDiagnosticCode` (`packages/skills/src/shared.ts`), reached only through the `index.ts` re-export
-  and tests, already so before this change.
 - **Plans 132/145:** usage-engine-runtime `noSourceProgress`, `sourceControlLayer`.
 - **Plan 137:**
   - report-core `Remainder`
   - web-contract `WorkContractClient`, `WorkAttentionDatasetWire`, `WorkFactWire`, `WorkRootWire` and the `work-threads-values` fixture
   - web `WorkRpcRouter`, `WorkAttemptsRpcRouter`, `WorkRoutingRpcRouter`
   - `syntheticWorkThreadSeed`
+
+Left for a later sweep (found in review): `parseSkillMutationInput` (`packages/skills/src/config.ts`) and the type
+`SkillTokenDiagnosticCode` (`packages/skills/src/shared.ts`), reached only through the `index.ts` re-export and tests,
+already so before this change.
