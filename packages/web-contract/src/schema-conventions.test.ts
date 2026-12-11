@@ -250,3 +250,116 @@ describe('shared contract schema helpers', () => {
     expect((thrown as Error).message).not.toContain('/home/operator/secret');
   });
 });
+
+/** `depth` objects nested inside one another, `leaf` at the bottom. */
+const nested = (depth: number, leaf: unknown): unknown => {
+  let value = leaf;
+  for (let level = 0; level < depth; level += 1) {
+    value = { child: value };
+  }
+  return value;
+};
+
+/** A child the check refuses, one per refusal rule. */
+const refusedChildren = (): readonly [string, unknown][] => [
+  ['a function', () => 'private'],
+  ['a Date', new Date('2026-08-02T00:00:00.000Z')],
+  ['a non-finite number', Number.POSITIVE_INFINITY],
+  ['a symbol key', { [Symbol('secret')]: 'private' }],
+  ['a non-enumerable key', Object.defineProperty({}, 'hidden', { enumerable: false, value: 'private' })],
+  ['an accessor', Object.defineProperty({}, 'secret', { enumerable: true, get: () => 'private' })],
+];
+
+describe('the JSON wire walk', () => {
+  test('refuses every cycle and accepts every shared reference that is not one', () => {
+    const selfCycle: Record<string, unknown> = {};
+    selfCycle.self = selfCycle;
+    const arrayCycle: unknown[] = [];
+    arrayCycle.push({ back: arrayCycle });
+    const twoLevelsUp: Record<string, unknown> = {};
+    twoLevelsUp.middle = { inner: { up: twoLevelsUp } };
+    const sharedObject = { id: 'shared', nested: [1, 2] };
+    const sharedArray = [{ id: 'a' }, { id: 'b' }];
+    const sharedInCycle: Record<string, unknown> = { first: sharedObject };
+    sharedInCycle.second = { again: sharedObject, back: sharedInCycle };
+
+    const table: readonly [string, unknown, boolean][] = [
+      ['a self-cycle', selfCycle, false],
+      ['a cycle through an array', arrayCycle, false],
+      ['a cycle two levels up', twoLevelsUp, false],
+      ['a cycle after a shared sibling', sharedInCycle, false],
+      ['the same object under two siblings', { left: sharedObject, right: sharedObject }, true],
+      ['the same array under two siblings', { left: sharedArray, right: [sharedArray, sharedArray] }, true],
+      ['the same object twice in one array', [sharedObject, sharedObject, { deeper: sharedObject }], true],
+      ['an object shared at two depths', { near: sharedObject, far: nested(5, sharedObject) }, true],
+    ];
+
+    for (const [label, value, accepted] of table) {
+      expect([label, isJsonWireValue(value)]).toEqual([label, accepted]);
+      expect([label, accepts(JsonWireValue, value)]).toEqual([label, accepted]);
+    }
+  });
+
+  test('a refused child deep inside a sibling refuses that value only: its siblings pass the next check', () => {
+    for (const [label, refused] of refusedChildren()) {
+      const shared = { id: 'shared', items: [{ id: 'a' }] };
+      const poisoned = { first: { shared, deep: nested(3, [shared, refused]) }, later: shared };
+      expect([label, isJsonWireValue(poisoned)]).toEqual([label, false]);
+      expect([label, isJsonWireValue({ first: shared, later: [shared, nested(3, shared)] })]).toEqual([label, true]);
+      expect([label, isJsonWireValue(shared)]).toEqual([label, true]);
+    }
+  });
+
+  test('a check started while another is walking sees only its own ancestors', () => {
+    const middle: Record<string, unknown> = {};
+    const outer = { middle };
+    let innerAnswer: boolean | undefined;
+    // A plain record whose prototype read, during the outer walk, checks one of its own ancestors: that
+    // ancestor is no cycle of the inner walk, which starts from it.
+    middle.leaf = new Proxy(
+      {},
+      {
+        getPrototypeOf: () => {
+          if (innerAnswer === undefined) {
+            innerAnswer = false;
+            innerAnswer = isJsonWireValue(middle);
+          }
+          return Object.prototype;
+        },
+      },
+    );
+
+    expect(isJsonWireValue(outer)).toBe(true);
+    expect(innerAnswer).toBe(true);
+  });
+
+  test('accepts a value nested 2,000 deep', () => {
+    expect(isJsonWireValue(nested(2000, [null, 'leaf']))).toBe(true);
+    expect(accepts(JsonWireValue, nested(2000, [null, 'leaf']))).toBe(true);
+  });
+
+  test('holds memory proportional to the nesting depth, not to its square', () => {
+    const depth = 4000;
+    let peakHeap = Number.NaN;
+    // A plain record whose prototype read runs at the deepest level of the walk, while every
+    // enclosing level is still on the stack: the heap measured there is what the walk retains.
+    const deepestLevel = new Proxy(
+      {},
+      {
+        getPrototypeOf: () => {
+          Bun.gc(true);
+          peakHeap = process.memoryUsage().heapUsed;
+          return Object.prototype;
+        },
+      },
+    );
+    const value = nested(depth, deepestLevel);
+    Bun.gc(true);
+    const heapBefore = process.memoryUsage().heapUsed;
+
+    expect(isJsonWireValue(value)).toBe(true);
+
+    const retainedMegabytes = (peakHeap - heapBefore) / (1024 * 1024);
+    expect(retainedMegabytes).toBeLessThan(4);
+  });
+});

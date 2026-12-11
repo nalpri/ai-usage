@@ -29,7 +29,7 @@ const isPlainRecord = (value: object): value is Record<string, unknown> => {
 };
 
 // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
-const isJsonWireValueInternal = (value: unknown, ancestors: ReadonlySet<object>): value is JsonWireValue => {
+const isJsonWireValueInternal = (value: unknown, ancestors: Set<object>): value is JsonWireValue => {
   if (value === null || typeof value === 'boolean' || typeof value === 'string') {
     return true;
   }
@@ -40,40 +40,47 @@ const isJsonWireValueInternal = (value: unknown, ancestors: ReadonlySet<object>)
     return false;
   }
 
-  const nextAncestors = new Set(ancestors).add(value);
-  if (Array.isArray(value)) {
-    const keys = Reflect.ownKeys(value);
-    if (keys.some((key) => typeof key !== 'string') || keys.length !== value.length + 1) {
+  // One set for the whole walk: `value` is added on the way in and removed on the way out, on every
+  // return path, so the set holds exactly the path from the root and the memory it keeps grows with the
+  // nesting depth, not with its square.
+  ancestors.add(value);
+  try {
+    if (Array.isArray(value)) {
+      const keys = Reflect.ownKeys(value);
+      if (keys.some((key) => typeof key !== 'string') || keys.length !== value.length + 1) {
+        return false;
+      }
+      for (const index of value.keys()) {
+        const descriptor = Object.getOwnPropertyDescriptor(value, index);
+        if (!(descriptor?.enumerable && 'value' in descriptor)) {
+          return false;
+        }
+        if (!isJsonWireValueInternal(descriptor.value, ancestors)) {
+          return false;
+        }
+      }
+      return true;
+    }
+    if (!isPlainRecord(value)) {
       return false;
     }
-    for (const index of value.keys()) {
-      const descriptor = Object.getOwnPropertyDescriptor(value, index);
+
+    for (const key of Reflect.ownKeys(value)) {
+      if (typeof key !== 'string') {
+        return false;
+      }
+      const descriptor = Object.getOwnPropertyDescriptor(value, key);
       if (!(descriptor?.enumerable && 'value' in descriptor)) {
         return false;
       }
-      if (!isJsonWireValueInternal(descriptor.value, nextAncestors)) {
+      if (!isJsonWireValueInternal(descriptor.value, ancestors)) {
         return false;
       }
     }
     return true;
+  } finally {
+    ancestors.delete(value);
   }
-  if (!isPlainRecord(value)) {
-    return false;
-  }
-
-  for (const key of Reflect.ownKeys(value)) {
-    if (typeof key !== 'string') {
-      return false;
-    }
-    const descriptor = Object.getOwnPropertyDescriptor(value, key);
-    if (!(descriptor?.enumerable && 'value' in descriptor)) {
-      return false;
-    }
-    if (!isJsonWireValueInternal(descriptor.value, nextAncestors)) {
-      return false;
-    }
-  }
-  return true;
 };
 
 export const isJsonWireValue = (value: unknown): value is JsonWireValue => isJsonWireValueInternal(value, new Set());
