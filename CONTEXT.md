@@ -262,7 +262,10 @@ A durable continuity container across Sessions and harnesses, with an explicit
 intent and lifecycle and an optional project label. It is not a Session, Project,
 issue, branch, pull request, or campaign. The Work view calls it a task; its
 sessions, branch, pull requests and Jira issues are links, and it carries the
-operator's follow state (ADR 0063).
+operator's follow state (ADR 0063). Its volume is the API value of the sessions
+it counts, read on request; sessions without token counters are named beside it,
+and volumes of two tasks do not add up, since a Session may belong to both
+(ADR 0117).
 _Avoid_: session thread, campaign, task inferred from prompts
 
 **Jira intake**:

@@ -226,7 +226,9 @@ export const workThreadRowSchema = Schema.Struct({
   volume: Schema.Struct({
     apiValue: frozenSchema(apiValue),
     coverage: Schema.Literals(['complete', 'partial']),
+    incomplete: Schema.Boolean,
     measuredSessions: count,
+    partialSessions: count,
     rootOwnedSessions: count,
     unmeasuredSessions: count,
   }),

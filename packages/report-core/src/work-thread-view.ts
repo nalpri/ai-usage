@@ -166,8 +166,15 @@ export interface WorkThreadVolume {
    * `apiValue.state`, which says that some measured tokens have no published price.
    */
   readonly coverage: 'complete' | 'partial';
+  /**
+   * The read did not reach every session of the task: its evidence was bounded, a linked session could not be
+   * read, or a campaign has members the read did not reach. One of the causes of `coverage: 'partial'`.
+   */
+  readonly incomplete: boolean;
   /** Sessions whose served row carried usage counters. */
   readonly measuredSessions: number;
+  /** Measured sessions whose harness recorded the counters only in part: counted, and a lower bound. */
+  readonly partialSessions: number;
   /** Codex forks whose usage is already counted in their measured root in this task. */
   readonly rootOwnedSessions: number;
   /** Counted sessions with no usage: no served row, usage unavailable, unreadable values. */
@@ -189,7 +196,7 @@ export const workThreadVolumeOf = (input: {
   }[];
 }): WorkThreadVolume => {
   const measured: ApiPriceMeasurement[] = [];
-  let partial = false;
+  let partialSessions = 0;
   let rootOwnedSessions = 0;
   let unmeasuredSessions = 0;
   for (const { volume, rootMeasuredInTask } of input.sessions) {
@@ -199,13 +206,15 @@ export const workThreadVolumeOf = (input: {
       unmeasuredSessions++;
     } else {
       measured.push(volume.apiValue);
-      partial ||= volume.partial;
+      partialSessions += volume.partial ? 1 : 0;
     }
   }
   return {
     apiValue: combineApiPriceMeasurements(measured),
-    coverage: input.incomplete || unmeasuredSessions > 0 || partial ? 'partial' : 'complete',
+    coverage: input.incomplete || unmeasuredSessions > 0 || partialSessions > 0 ? 'partial' : 'complete',
+    incomplete: input.incomplete,
     measuredSessions: measured.length,
+    partialSessions,
     rootOwnedSessions,
     unmeasuredSessions,
   };

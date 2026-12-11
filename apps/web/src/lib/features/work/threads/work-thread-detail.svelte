@@ -1,6 +1,6 @@
 <!-- biome-ignore-all lint/a11y/useValidAriaValues: Svelte emits closed true/false ARIA states; SSR and browser regressions assert their values. -->
 <script lang="ts">
-  import { Notice } from '@ai-usage/design-system/svelte';
+  import { Notice, ProvenanceMarker } from '@ai-usage/design-system/svelte';
   import type {
     WorkThreadCommandResult,
     WorkThreadFollowState,
@@ -42,6 +42,7 @@
   import WorkThreadEpisode from './work-thread-episode.svelte';
   import { captureFollowUndo, createFollowUndo, type FollowUndoAction } from './work-thread-follow-undo';
   import WorkThreadMarkers from './work-thread-markers.svelte';
+  import { workThreadVolumePresentation } from './work-thread-volume';
 
   export interface SessionChoice {
     readonly caption: string;
@@ -94,6 +95,7 @@
     onMoreSessions: () => void;
   } = $props();
   const row = $derived(data.row);
+  const volume = $derived(workThreadVolumePresentation(row.volume));
   const thread = $derived(row.thread);
   const situation = $derived(threadSituationCopy(row, timeZone));
   const linkedKeys = $derived(
@@ -728,6 +730,12 @@
     >{row.sessionCount}
     linked {row.sessionCount === 1 ? 'session' : 'sessions'}
     {row.delegatedSessionCount > 0 ? ` · ${row.delegatedSessionCount} delegated` : ''}
+    {#if volume !== null}
+      {` · ${volume.text}`}{volume.mention === null ? '' : ` · ${volume.mention}`}
+      {#if volume.facts.length > 0}
+        {' '}<ProvenanceMarker facts={volume.facts} />
+      {/if}
+    {/if}
     · one task</span
   ><button
     class="wt-link"

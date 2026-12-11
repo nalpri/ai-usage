@@ -97,7 +97,9 @@ const row = {
   volume: {
     apiValue: { knownCost: 1.25, state: 'partially measured', unpricedFreshTokens: 400 },
     coverage: 'partial',
+    incomplete: true,
     measuredSessions: 18,
+    partialSessions: 1,
     rootOwnedSessions: 1,
     unmeasuredSessions: 2,
   },
@@ -263,11 +265,18 @@ describe('Work thread wire contract', () => {
     });
     const { volume: _omitted, ...missingVolume } = row;
     expect(standardValidate(workThreadsListOutputSchema, listWith(missingVolume)).ok).toBe(false);
+    const { incomplete: _incomplete, ...missingIncomplete } = row.volume;
+    const { partialSessions: _partialSessions, ...missingPartialSessions } = row.volume;
     for (const volume of [
       { ...row.volume, extra: true },
       { ...row.volume, freshTokens: 400 },
       { ...row.volume, measuredSessions: -1 },
       { ...row.volume, rootOwnedSessions: 0.5 },
+      missingIncomplete,
+      missingPartialSessions,
+      { ...row.volume, incomplete: 'yes' },
+      { ...row.volume, partialSessions: -1 },
+      { ...row.volume, partialSessions: 1.5 },
       { ...row.volume, unmeasuredSessions: null },
       { ...row.volume, coverage: 'unknown' },
       { ...row.volume, apiValue: { knownCost: 1, state: 'zero', unpricedFreshTokens: 0 } },

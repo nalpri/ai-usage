@@ -835,7 +835,7 @@ test('links a recent served session of the project, detaches it, and can undo th
   const picker = page.getByRole('region', { name: 'Link an earlier session', exact: true });
   await expect(picker.getByRole('heading', { name: 'Recent sessions · ai-usage', exact: true })).toBeVisible();
   await picker.getByRole('button', { name: 'Link Build report UI', exact: true }).click();
-  await expect(page.getByText('1 linked session · one task', { exact: true })).toBeVisible();
+  await expect(page.getByText('1 linked session · $0.42 API value · one task', { exact: true })).toBeVisible();
   const linkedEvent = page.locator('.wt-event').filter({ hasText: 'Source linked' });
   await expect(linkedEvent).toHaveCount(0);
   await page.getByRole('checkbox', { name: 'Link changes', exact: true }).check();
@@ -861,7 +861,7 @@ test('links a recent served session of the project, detaches it, and can undo th
   expect(detached.detachedLinks).toHaveLength(1);
   expect(detached.events.at(-1)?.kind).toBe('link-detached');
   await workToast(page, 'Session detached').getByRole('button', { name: 'Undo', exact: true }).click();
-  await expect(page.getByText('1 linked session · one task', { exact: true })).toBeVisible();
+  await expect(page.getByText('1 linked session · $0.42 API value · one task', { exact: true })).toBeVisible();
   expect((await detail(request, task.threadId)).detachedLinks).toHaveLength(1);
 });
 
@@ -913,7 +913,12 @@ test('searches PR and session titles and preserves filters through task navigati
   await expect(page.getByRole('heading', { level: 1, name: 'Prevent duplicate payments', exact: true })).toBeVisible();
   await expect(pane(page)).toHaveCount(0);
   expect(new URL(page.url()).searchParams.has('detail')).toBe(false);
-  await expect(page.getByText('4 linked sessions · 1 delegated · one task', { exact: true })).toBeVisible();
+  await expect(
+    page.getByText(
+      '4 linked sessions · 1 delegated · $1.68 API value · 1 of 5 sessions without token counters · one task',
+      { exact: true },
+    ),
+  ).toBeVisible();
   // The sessions are a cascade by default; the journal is one press away and names itself in the URL.
   const history = page.locator('.wt-journal');
   await expect(history).toHaveAttribute('data-history-layout', 'cascade');
@@ -1023,7 +1028,7 @@ test('session intake creates a task through the inline form and opens its linked
   await hydrated(page);
   await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible();
   expect(new URL(page.url()).searchParams.get('task')).toBe(created.threadId);
-  await expect(page.getByText('1 linked session · one task', { exact: true })).toBeVisible();
+  await expect(page.getByText('1 linked session · $0.42 API value · one task', { exact: true })).toBeVisible();
   await expect(page.locator('[data-session-key="session:fixture-machine/codex/campaign-root"]')).toContainText(
     'Build report UI',
   );
@@ -1812,4 +1817,93 @@ test.describe('focus after a task read failure leaves', () => {
     await expect(failure).toHaveCount(0);
     await expect(main).toBeFocused();
   });
+});
+
+/** The ancestors that clip their overflow and cut the element, and the element itself when it cuts its own text. */
+const clippedBy = (target: Locator): Promise<string[]> =>
+  target.evaluate((element) => {
+    const box = element.getBoundingClientRect();
+    const cuts: string[] = [];
+    if (element.scrollWidth > element.clientWidth + 1 || element.scrollHeight > element.clientHeight + 1) {
+      cuts.push('itself');
+    }
+    for (let parent = element.parentElement; parent !== null; parent = parent.parentElement) {
+      const style = getComputedStyle(parent);
+      if (style.overflowX === 'visible' && style.overflowY === 'visible') {
+        continue;
+      }
+      const frame = parent.getBoundingClientRect();
+      if (
+        box.left < frame.left - 1 ||
+        box.right > frame.right + 1 ||
+        box.top < frame.top - 1 ||
+        box.bottom > frame.bottom + 1
+      ) {
+        cuts.push(parent.className || parent.tagName);
+      }
+    }
+    return cuts;
+  });
+
+test('a task shows the API value of its sessions, names those without token counters, and its marker opens from the keyboard', async ({
+  page,
+}) => {
+  await open(page);
+  // The synthetic payments task: four measured sessions and one without token counters (no readable volume).
+  // Its only gap is that session, so the value is exact and the sentence names it (ADR 0118): no lower bound, no
+  // marker.
+  const paymentsMeta = row(page, ids.payments).locator('.wt-meta');
+  await expect(paymentsMeta).toContainText(
+    '4 linked sessions · 1 delegated · $1.68 API value · 1 of 5 sessions without token counters',
+  );
+  await expect(paymentsMeta).not.toContainText('≥');
+  await expect(paymentsMeta.getByRole('button')).toHaveCount(0);
+  // A measured zero beside a session without counters is a known zero, named with the same sentence.
+  await expect(row(page, ids.uploads).locator('.wt-meta')).toContainText(
+    '2 linked sessions · $0.00 API value · 1 of 2 sessions without token counters',
+  );
+  // A task with no session states no value.
+  await expect(row(page, ids.review).locator('.wt-meta')).not.toContainText('API value');
+  await assertAxe(page);
+  for (const width of [320, 375, 768, 1024]) {
+    await page.setViewportSize({ width, height: 1000 });
+    await paymentsMeta.scrollIntoViewIfNeeded();
+    expect({ width, cuts: await clippedBy(paymentsMeta) }).toEqual({ width, cuts: [] });
+  }
+  await page.setViewportSize({ width: 1440, height: 1000 });
+
+  // The same task read with bounded evidence: its value becomes a lower bound and a marker names the gap.
+  await page.route('**/rpc/workThreads/detail', async (route) => {
+    const response = await route.fetch();
+    const output = parseWorkThreadsDetailOutput(decodeRpcResponseBody(await response.text()));
+    if (output === null) {
+      throw new Error('The payments task was not found.');
+    }
+    const bounded = { ...output, row: { ...output.row, volume: { ...output.row.volume, incomplete: true } } };
+    await route.fulfill({ response, body: encodeRpcResponseBody(bounded) });
+  });
+  await row(page, ids.payments).locator(':is(.wt-task-title, .wt-row-title)').first().click();
+  const detailPane = pane(page);
+  const summary = detailPane.locator('.wt-minor-ops > span');
+  await expect(summary).toContainText('≥ $1.68 API value · 1 of 5 sessions without token counters');
+  const marker = summary.getByRole('button', { name: 'Sessions not read', exact: true });
+  // The marker sits between the summary and the next control: one Shift+Tab from that control reaches it.
+  await detailPane.getByRole('button', { name: 'Link an earlier session', exact: true }).focus();
+  await page.keyboard.press('Shift+Tab');
+  await expect(marker).toBeFocused();
+  await page.keyboard.press('Enter');
+  const explanation = page.getByRole('dialog', { name: 'Sessions not read', exact: true });
+  await expect(explanation).toContainText('Some sessions of this task were not reached by the read');
+  await page.keyboard.press('Escape');
+  await expect(explanation).toBeHidden();
+  await expect(marker).toBeFocused();
+  await page.keyboard.press('Space');
+  await expect(explanation).toBeVisible();
+  await page.keyboard.press('Escape');
+  await assertAxe(page);
+  for (const width of [320, 375, 768]) {
+    await page.setViewportSize({ width, height: 1000 });
+    await summary.scrollIntoViewIfNeeded();
+    expect({ width, cuts: await clippedBy(summary) }).toEqual({ width, cuts: [] });
+  }
 });

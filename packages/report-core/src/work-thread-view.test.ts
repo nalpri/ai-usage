@@ -26,7 +26,9 @@ describe('work thread volume', () => {
     expect(workThreadVolumeOf({ incomplete: false, sessions: parts.map((part) => session(part)) })).toEqual({
       apiValue: combineApiPriceMeasurements(parts.map((part) => part.apiValue)),
       coverage: 'complete',
+      incomplete: false,
       measuredSessions: 3,
+      partialSessions: 0,
       rootOwnedSessions: 0,
       unmeasuredSessions: 0,
     });
@@ -54,7 +56,9 @@ describe('work thread volume', () => {
     expect(workThreadVolumeOf({ incomplete: false, sessions: [session(priced(1)), session(cursor)] })).toEqual({
       apiValue: combineApiPriceMeasurements([priced(1).apiValue, cursor.apiValue]),
       coverage: 'partial',
+      incomplete: false,
       measuredSessions: 2,
+      partialSessions: 1,
       rootOwnedSessions: 0,
       unmeasuredSessions: 0,
     });
@@ -85,7 +89,9 @@ describe('work thread volume', () => {
     expect(volume).toEqual({
       apiValue: priced(3).apiValue,
       coverage: 'complete',
+      incomplete: false,
       measuredSessions: 1,
+      partialSessions: 0,
       rootOwnedSessions: 1,
       unmeasuredSessions: 0,
     });
@@ -103,11 +109,45 @@ describe('work thread volume', () => {
     });
   });
 
+  test('the volume says which gap made it partial: bounded evidence, a partial row, or unmeasured sessions only', () => {
+    const bounded = workThreadVolumeOf({ incomplete: true, sessions: [session(priced(1)), session(null)] });
+    expect(bounded).toMatchObject({ coverage: 'partial', incomplete: true, partialSessions: 0, unmeasuredSessions: 1 });
+    const partialRow = workThreadVolumeOf({
+      incomplete: false,
+      sessions: [session(priced(1, { partial: true })), session(priced(2, { partial: true })), session(priced(3))],
+    });
+    expect(partialRow).toMatchObject({ coverage: 'partial', incomplete: false, partialSessions: 2 });
+    const unmeasuredOnly = workThreadVolumeOf({
+      incomplete: false,
+      sessions: [session(priced(1)), session(unavailable()), session(null)],
+    });
+    expect(unmeasuredOnly).toMatchObject({
+      coverage: 'partial',
+      incomplete: false,
+      partialSessions: 0,
+      unmeasuredSessions: 2,
+    });
+  });
+
+  test('a partial flag on a session that is not measured counts in no partial row', () => {
+    const volume = workThreadVolumeOf({
+      incomplete: false,
+      sessions: [
+        session(priced(3)),
+        session(priced(0, { partial: true, usageUnavailable: true })),
+        session(priced(0, { partial: true, rootOwnedCandidate: true, usageUnavailable: true }), true),
+      ],
+    });
+    expect(volume).toMatchObject({ partialSessions: 0, rootOwnedSessions: 1, unmeasuredSessions: 1 });
+  });
+
   test('a task without sessions is complete with a zero value', () => {
     expect(workThreadVolumeOf({ incomplete: false, sessions: [] })).toEqual({
       apiValue: { knownCost: 0, state: 'zero', unpricedFreshTokens: 0 },
       coverage: 'complete',
+      incomplete: false,
       measuredSessions: 0,
+      partialSessions: 0,
       rootOwnedSessions: 0,
       unmeasuredSessions: 0,
     });

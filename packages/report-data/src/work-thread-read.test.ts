@@ -3738,6 +3738,8 @@ describe('Work thread volume evidence (characterization)', () => {
       expect(row.volume).toMatchObject({
         coverage: 'partial',
         measuredSessions: measured.length,
+        // Rows 5 and 5b, the two Cursor rows marked partial.
+        partialSessions: 2,
         // Row 7, the fork whose usage its measured root owns.
         rootOwnedSessions: 1,
         // Rows 2, 5c, 5d (usage unavailable), row 8 (a Codex child without token usage) and the Desktop-only session.
@@ -3754,6 +3756,7 @@ describe('Work thread volume evidence (characterization)', () => {
       expect(row).toMatchObject({ sessionCount: 1, delegatedSessionCount: 1 });
       expect(row.volume).toMatchObject({
         coverage: 'partial',
+        incomplete: true,
         measuredSessions: 2,
         rootOwnedSessions: 0,
         unmeasuredSessions: 0,
@@ -3788,14 +3791,18 @@ describe('Work thread volume evidence (characterization)', () => {
       expect((await detail(tasks.unknown)).row.volume).toEqual({
         apiValue: { knownCost: 0, state: 'zero', unpricedFreshTokens: 0 },
         coverage: 'partial',
+        incomplete: true,
         measuredSessions: 0,
+        partialSessions: 0,
         rootOwnedSessions: 0,
         unmeasuredSessions: 0,
       });
       expect((await detail(tasks.empty)).row.volume).toEqual({
         apiValue: { knownCost: 0, state: 'zero', unpricedFreshTokens: 0 },
         coverage: 'complete',
+        incomplete: false,
         measuredSessions: 0,
+        partialSessions: 0,
         rootOwnedSessions: 0,
         unmeasuredSessions: 0,
       });
@@ -3808,6 +3815,7 @@ describe('Work thread volume evidence (characterization)', () => {
       expect(children).toHaveLength(WORK_THREAD_VIEW_BOUNDS.maxEpisodeChildren);
       expect(read.row.volume).toMatchObject({
         coverage: 'partial',
+        incomplete: true,
         measuredSessions: WORK_THREAD_VIEW_BOUNDS.maxEpisodeChildren + 1,
         unmeasuredSessions: 0,
       });
@@ -3822,7 +3830,9 @@ describe('Work thread volume evidence (characterization)', () => {
       expect((await detail(tasks.shared)).row.volume).toEqual({
         apiValue: claude,
         coverage: 'complete',
+        incomplete: false,
         measuredSessions: 1,
+        partialSessions: 0,
         rootOwnedSessions: 0,
         unmeasuredSessions: 0,
       });
@@ -3853,7 +3863,9 @@ describe('Work thread volume evidence (characterization)', () => {
       expect(row.volume).toEqual({
         apiValue: usageRowApiPriceMeasurement(extraRows.completeRoot),
         coverage: 'complete',
+        incomplete: false,
         measuredSessions: 1,
+        partialSessions: 0,
         rootOwnedSessions: 0,
         unmeasuredSessions: 0,
       });
