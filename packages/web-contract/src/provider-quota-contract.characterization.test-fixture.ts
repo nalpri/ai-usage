@@ -204,6 +204,15 @@ const resultCases = (): Case[] => {
     ],
     ['points with a hole', with_({ points: Object.assign(new Array(3), { 0: point(), 2: point() }) })],
     ['coverage with a fractional count', with_({ coverage: [{ ...coverage, pointCount: 1.5 }] })],
+    // A vocabulary field whose text cannot be read: one issue, as the hand parser bridge answered.
+    [
+      'coverage with an unreadable source confidence',
+      with_({ coverage: [{ ...coverage, sourceConfidence: { toString: 'x' } }] }),
+    ],
+    [
+      'a point with an unreadable source confidence',
+      with_({ points: [point({ source: { confidence: { toString: null }, key: 'k', mode: 'poll' } })] }),
+    ],
     ['coverage with a gap of Infinity', with_({ coverage: [{ ...coverage, largestGapMs: Number.POSITIVE_INFINITY }] })],
     ['latest without a window list', with_({ latest: [{ ...latest, windows: undefined }] })],
     ['latest with an unknown key', with_({ latest: [{ ...latest, raw: 1 }] })],

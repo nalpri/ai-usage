@@ -209,6 +209,17 @@ const observationInputs = (): Input[] => {
     ['257 windows', withWindows(Array.from({ length: 257 }, (_, index) => window(`w${index}`)))],
     ['the observation as a class instance', Object.assign(Object.create({ inherited: 1 }), deepCopy(codexScoped))],
     ['the observation with a symbol key', { ...deepCopy(codexScoped), [Symbol('extra')]: 1 }],
+    // A vocabulary field whose text cannot be read: `String()` throws on an object whose `toString` is not
+    // callable, which JSON can write. The answers of these cases differ from the hand guard's (see the test).
+    ['state as an object whose toString is null', { ...deepCopy(codexScoped), state: { toString: null } }],
+    [
+      'source confidence as an object whose toString is a string',
+      { ...deepCopy(codexScoped), source: { ...(codexScoped.source as Json), confidence: { toString: 'x' } } },
+    ],
+    [
+      'source mode as an object whose toString is null',
+      { ...deepCopy(codexScoped), source: { ...(codexScoped.source as Json), mode: { toString: null } } },
+    ],
     ['a list', [deepCopy(codexScoped)]],
     ['a string', 'observation'],
     ['undefined', undefined],
@@ -357,6 +368,20 @@ const historyResultInputs = (): Input[] => {
     ['coverage with pointCount unsafe', result({ coverage: [coverage({ pointCount: 2 ** 53 })] })],
     ['coverage with an unknown sourceConfidence', result({ coverage: [coverage({ sourceConfidence: 'guessed' })] })],
     ['coverage with sourceConfidence as a list', result({ coverage: [coverage({ sourceConfidence: ['derived'] })] })],
+    // A vocabulary field whose text cannot be read (see the observation cases above).
+    [
+      'coverage with sourceConfidence as an object whose toString is a string',
+      result({ coverage: [coverage({ sourceConfidence: { toString: 'x' } })] }),
+    ],
+    [
+      'a point source confidence as an object whose toString is null',
+      result({ points: [point({ source: { confidence: { toString: null }, key: 'k', mode: 'poll' } })] }),
+    ],
+    [
+      'coverage with sourceConfidence unreadable and skipped -1',
+      result({ coverage: [coverage({ sourceConfidence: { toString: 'x' } })], skipped: -1 }),
+    ],
+    ['a point with limitSeconds 0', result({ points: [point({ limitSeconds: 0 })] })],
     [
       'latest provider without optional fields',
       result({ latest: [{ ...latestProvider, machineId: undefined, machineLabel: undefined }] }),
@@ -461,6 +486,8 @@ const executorInputs = (): Input[] => {
     ['observedAt unreadable', observation({ observedAt: '2026-13-45T99:00:00Z' })],
     ['harness as a one-element list', observation({ harness: ['codex'] })],
     ['an inherited harness name', observation({ harness: 'toString' })],
+    ['a harness outside the vocabulary', observation({ harness: 'gemini-cli' })],
+    ['the observation with a symbol key', { ...deepCopy(executorObservation), [Symbol('extra')]: 1 }],
     ['a class instance', Object.assign(Object.create({ inherited: 1 }), deepCopy(executorObservation))],
     ['a list', [deepCopy(executorObservation)]],
     ...singleFaults('observation', executorObservation),

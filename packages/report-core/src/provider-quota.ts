@@ -692,9 +692,30 @@ const CanonicalTimestamp = Schema.String.check(
   Schema.makeFilter((value: string) => isTimestamp(value), { expected: 'a canonical instant' }),
 );
 
+/**
+ * The text `String(value)` reads, or `null` when it throws: an object whose `toString` is not callable (JSON
+ * can write `{"toString": null}`) has no text. The hand guards threw there; a value without text is refused here
+ * like any other malformed value, so a filter never throws out of a decode.
+ */
+const textOf = (value: unknown): string | null => {
+  try {
+    return String(value);
+  } catch {
+    return null;
+  }
+};
+
 /** A member of `values` as `String(value)` reads it: the store writes these columns as text. */
 const Vocabulary = (values: ReadonlySet<string>, expected: string) =>
-  Schema.Unknown.check(Schema.makeFilter((value: unknown) => values.has(String(value)), { expected }));
+  Schema.Unknown.check(
+    Schema.makeFilter(
+      (value: unknown) => {
+        const text = textOf(value);
+        return text !== null && values.has(text);
+      },
+      { expected },
+    ),
+  );
 
 const ObservationSourceSchema = KeyedStruct({
   confidence: Vocabulary(SOURCE_CONFIDENCES, 'a source confidence'),

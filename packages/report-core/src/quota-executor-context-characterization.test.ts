@@ -6,6 +6,12 @@
  * `false` are outputs too) or refused with its thrown class and exact message. A stored-fact schema accepts
  * exactly what the hand guard accepted (decision 6) and the wire parsers keep their answers: the tables must
  * pass unchanged after the conversion.
+ *
+ * One class of case answers differently, by decision: a vocabulary field whose text cannot be read (an object
+ * whose `toString` is not callable, which JSON can write) made the hand guard throw a `TypeError` out of
+ * `String()`. It is now refused like any other malformed value: the stored observation reads `null` and the
+ * history result throws `ProviderQuotaValidationError`. Each such entry carries the base answer in a comment.
+ * The cases added after the conversion were recorded on 1ebce183 too; only those differ.
  */
 import { describe, expect, test } from 'bun:test';
 import { outcomesOf } from './parser-characterization.test-fixture';
@@ -18,6 +24,15 @@ import {
 
 // recorded on 1ebce183, 2026-12-11
 const QUOTA_OBSERVATION_OUTCOMES: Readonly<Record<string, string>> = {
+  // Differs from the hand guard, which threw: base answer 'refused TypeError: No default value'.
+  'parseProviderQuotaObservation | observation: state as an object whose toString is null':
+    'accepted 74234e98afe7498fb5daf1f3',
+  // Differs from the hand guard, which threw: base answer 'refused TypeError: No default value'.
+  'parseProviderQuotaObservation | observation: source confidence as an object whose toString is a string':
+    'accepted 74234e98afe7498fb5daf1f3',
+  // Differs from the hand guard, which threw: base answer 'refused TypeError: No default value'.
+  'parseProviderQuotaObservation | observation: source mode as an object whose toString is null':
+    'accepted 74234e98afe7498fb5daf1f3',
   'parseProviderQuotaObservation | observation: codex fingerprint-scoped': 'accepted 2ce37fdbf6c7cc4d2d2b7d98',
   'parseProviderQuotaObservation | observation: claude unscoped': 'accepted b3ad8fe4202e791d030de8ec',
   'parseProviderQuotaObservation | observation: opencode empty scope': 'accepted ca1a7f1a898aa09a7312efd1',
@@ -2012,6 +2027,17 @@ const QUOTA_OBSERVATION_OUTCOMES: Readonly<Record<string, string>> = {
 };
 
 const QUOTA_HISTORY_OUTCOMES: Readonly<Record<string, string>> = {
+  // Differs from the hand guard, which threw: base answer 'refused TypeError: No default value'.
+  'parseProviderQuotaHistoryResult | coverage with sourceConfidence as an object whose toString is a string':
+    'refused ProviderQuotaValidationError: Invalid quota history result',
+  // Differs from the hand guard, which threw: base answer 'refused TypeError: No default value'.
+  'parseProviderQuotaHistoryResult | a point source confidence as an object whose toString is null':
+    'refused ProviderQuotaValidationError: Invalid quota history result',
+  // Differs from the hand guard, which threw: base answer 'refused TypeError: No default value'.
+  'parseProviderQuotaHistoryResult | coverage with sourceConfidence unreadable and skipped -1':
+    'refused ProviderQuotaValidationError: Invalid quota history result',
+  'parseProviderQuotaHistoryResult | a point with limitSeconds 0':
+    'refused ProviderQuotaValidationError: Invalid quota history result',
   'parseProviderQuotaHistoryRequest | valid': 'accepted 3118b556e42b26f24ff7481a',
   'parseProviderQuotaHistoryRequest | only the range': 'accepted b7fce285ac39b0316a6485ac',
   'parseProviderQuotaHistoryRequest | maximumPoints absent': 'accepted eaa190f9b7eb1e32ab67e5cb',
@@ -3106,6 +3132,8 @@ const QUOTA_HISTORY_OUTCOMES: Readonly<Record<string, string>> = {
 };
 
 const EXECUTOR_OBSERVATION_OUTCOMES: Readonly<Record<string, string>> = {
+  'parseExecutorObservation | a harness outside the vocabulary': 'accepted 74234e98afe7498fb5daf1f3',
+  'parseExecutorObservation | the observation with a symbol key': 'accepted d67ae4b23a60c3f5fa5e701f',
   'parseExecutorObservation | valid': 'accepted d67ae4b23a60c3f5fa5e701f',
   'parseExecutorObservation | legacy without authMethod and fingerprint': 'accepted 4cb8f63643f717af1d48351e',
   'parseExecutorObservation | claude-code logged-in observed': 'accepted e219715193c9b91da68c206f',

@@ -58,6 +58,11 @@ const PROVIDER_QUOTA_CONTRACT_OUTCOMES: Readonly<Record<string, string>> = {
   'result | points with a hole': 'refused [{"message":"Invalid provider quota history result.","path":""}]',
   'result | coverage with a fractional count':
     'refused [{"message":"Invalid provider quota history result.","path":""}]',
+  // Same single issue as the hand parser bridge gave; a vocabulary filter that threw made the contract throw.
+  'result | coverage with an unreadable source confidence':
+    'refused [{"message":"Invalid provider quota history result.","path":""}]',
+  'result | a point with an unreadable source confidence':
+    'refused [{"message":"Invalid provider quota history result.","path":""}]',
   'result | coverage with a gap of Infinity':
     'refused [{"message":"Invalid provider quota history result.","path":""}]',
   'result | latest without a window list': 'refused [{"message":"Invalid provider quota history result.","path":""}]',
