@@ -308,6 +308,27 @@ describe('Models analysis projection', () => {
     expect(row?.valuePerMillion.title).toContain('detailed local token counters are missing');
   });
 
+  test('names only the unmeasured sessions when a covered fork sits beside them', () => {
+    // Two stored usage-unavailable sessions: a Codex fork its measured root covers, and one without counters.
+    const [row] = modelAnalysisRows(
+      [
+        group('mixed', {
+          cache: 80,
+          costSum: 4,
+          fresh: 120,
+          priced: 3,
+          sessions: 3,
+          unmeasuredSessions: 1,
+          usageUnavailable: 2,
+        }),
+      ],
+      '',
+      'value',
+    );
+    expect(row?.valueQualification).toBe('1 of 3 sessions without token counters · API value is a lower bound');
+    expect(row?.value).toMatchObject({ label: '$4.00', status: 'exact' });
+  });
+
   test('reads the Breakdown count of sessions without token counters, never the stored one', () => {
     const rows = modelAnalysisRows(
       [

@@ -2558,7 +2558,7 @@ describe('focused report SQLite queries', () => {
     }
   });
 
-  test('never covers a fork by its measured root from another group of the same list', async () => {
+  test('covers a fork only by a measured campaign root in the same group', async () => {
     // The fork sits in another provider and model than its root: only the harness and project groups hold both.
     const strayFork = collectedRow({
       cost: approximateApiCost,
@@ -2574,7 +2574,40 @@ describe('focused report SQLite queries', () => {
       tokens: NO_TOKENS,
       usageUnavailable: true,
     });
-    const fixtureRows = [codexCampaignRoot, strayFork];
+    // Only a measured campaign root covers a fork: an unmeasured root covers none of its forks, and neither does a
+    // measured member of a campaign whose root is unmeasured.
+    const codexRow = (name: string, overrides: Partial<CollectedRowInput>) =>
+      collectedRow({
+        cost: approximateApiCost,
+        day: 5,
+        harness: 'Codex',
+        harnessKey: 'codex',
+        model: 'gpt-5.4',
+        name,
+        provider: 'Codex API',
+        tokens: NO_TOKENS,
+        usageUnavailable: true,
+        ...overrides,
+      });
+    const rootOwned = { costApprox: 0, costKnown: true } as const;
+    const unmeasuredRootCampaign = [
+      codexRow('codex-unmeasured-root', {}),
+      codexRow('codex-unmeasured-root-fork', { ...rootOwned, parentSourceSessionId: 'codex-unmeasured-root' }),
+    ];
+    const measuredMemberCampaign = [
+      codexRow('codex-unmeasured-root-b', {}),
+      codexRow('codex-measured-member', {
+        parentSourceSessionId: 'codex-unmeasured-root-b',
+        tokens: { cr: 10, cw: 0, in: 30, out: 20 },
+        usageUnavailable: false,
+      }),
+      codexRow('codex-member-fork', {
+        ...rootOwned,
+        parentSourceSessionId: 'codex-measured-member',
+        rootSourceSessionId: 'codex-unmeasured-root-b',
+      }),
+    ];
+    const fixtureRows = [codexCampaignRoot, strayFork, ...unmeasuredRootCampaign, ...measuredMemberCampaign];
     const revisionDirectory = await mkdtemp(path.join(tmpdir(), 'ai-usage-focused-stray-fork-'));
     temporaryDirectories.add(revisionDirectory);
     const database = openServedFixture(await publishFixture(revisionDirectory, fixtureRows, support), 'revision-a');
@@ -2582,13 +2615,18 @@ describe('focused report SQLite queries', () => {
       const request = { query: { ...overviewRequest.query, range: { from: null, to: null } } };
       const breakdown = breakdownOf(executeFocusedReportQuery(database, 'breakdown', request));
       expect(breakdown).toEqual(projectFocusedBreakdown(fixtureRows, support, request));
+      // Codex counts both rows of each campaign with an unmeasured root (4); the stray fork stays out of Codex.
       expect(breakdownUnmeasured(breakdown)).toEqual({
-        harnesses: { Codex: 0 },
-        harnessProviders: { '["Codex","Codex API"]': 0, '["Codex","Other API"]': 1 },
-        models: { 'gpt-5.4': 0, 'gpt-5.4-mini': 1 },
-        projects: { 'ai usage machine a': 0 },
-        providers: { 'Codex API': 0, 'Other API': 1 },
+        harnesses: { Codex: 4 },
+        harnessProviders: { '["Codex","Codex API"]': 4, '["Codex","Other API"]': 1 },
+        models: { 'gpt-5.4': 4, 'gpt-5.4-mini': 1 },
+        projects: { 'ai usage machine a': 4 },
+        providers: { 'Codex API': 4, 'Other API': 1 },
       });
+      const overviewRequestAllTime = { ...overviewRequest, query: request.query };
+      expect(executeFocusedReportQuery(database, 'overview', overviewRequestAllTime)).toEqual(
+        projectFocusedOverview(fixtureRows, support, overviewRequestAllTime),
+      );
     } finally {
       database.close();
     }

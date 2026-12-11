@@ -123,6 +123,8 @@ describe('responsive Models analysis', () => {
       }),
       group('zero', { cache: 0, costPercent: 0, costSum: 0, fresh: 0 }),
       group('counterless', { costSum: 4, priced: 3, sessions: 3, usageUnavailable: 1 }),
+      // A covered fork beside one unmeasured session: the stored count (2) and the Breakdown count (1) differ.
+      group('forked', { costSum: 2, priced: 3, sessions: 3, unmeasuredSessions: 1, usageUnavailable: 2 }),
     ];
     const { body } = render(component, {
       props: {
@@ -170,7 +172,8 @@ describe('responsive Models analysis', () => {
     expect(table).toContain('≥ 150');
     const mobileCards = body.slice(body.indexOf('data-model-analysis-cards'));
     expect(mobileCards).toContain('Processed tokens: cache read + cache write + input + output.');
-    expect(mobileCards.match(new RegExp(valueQualification, 'g'))).toHaveLength(1);
+    expect(mobileCards.match(new RegExp(valueQualification, 'g'))).toHaveLength(2);
+    expect(body).not.toContain('2 of 3 sessions without token counters');
   });
 
   test('keeps the Breakdown route contract behind the visible Analysis dimension', () => {
