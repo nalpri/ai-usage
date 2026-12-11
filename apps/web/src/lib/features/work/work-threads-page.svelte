@@ -27,6 +27,7 @@
   import { createSessionClientAdapter } from '../../rpc/session-client';
   import { ssrUnavailableClient } from '../../rpc/ssr-placeholder';
   import { createWorkThreadsClient, type WorkThreadsClient } from '../../rpc/work-threads-client';
+  import { destinationHref } from '../shell/navigation';
   import { useShellNavigationOwner } from '../shell/navigation-owner-context';
   import WorkspaceHeader from '../shell/workspace-header.svelte';
   import WorkDiskView from './disk/work-disk-view.svelte';
@@ -602,8 +603,10 @@
             {#if data.mode !== 'live'}
               <span>Synthetic demo</span>
             {/if}
-            <a class="wt-link" href="/work/sessions">Session intake&nbsp;<span aria-hidden="true">→</span></a>
-            <a class="wt-link" href="/work/sessions#work-delegations-heading"
+            <a class="wt-link" href={destinationHref(page, '/work/sessions')}
+              >Session intake&nbsp;<span aria-hidden="true">→</span></a
+            >
+            <a class="wt-link" href={destinationHref(page, '/work/sessions#work-delegations-heading')}
               >Delegation results&nbsp;<span aria-hidden="true">→</span></a
             >
           </div>
@@ -620,8 +623,10 @@
               {#if data.mode !== 'live'}
                 <span>Synthetic demo</span>
               {/if}
-              <a class="wt-link" href="/work/sessions">Session intake&nbsp;<span aria-hidden="true">→</span></a>
-              <a class="wt-link" href="/work/sessions#work-delegations-heading"
+              <a class="wt-link" href={destinationHref(page, '/work/sessions')}
+                >Session intake&nbsp;<span aria-hidden="true">→</span></a
+              >
+              <a class="wt-link" href={destinationHref(page, '/work/sessions#work-delegations-heading')}
                 >Delegation results&nbsp;<span aria-hidden="true">→</span></a
               >
             </div>

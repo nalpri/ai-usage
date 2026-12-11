@@ -1,11 +1,15 @@
 import { describe, expect, test } from 'bun:test';
 import { sessionSortFields } from '@ai-usage/report-core/session-query';
 import {
+  carriedSearchUrlFor,
   createDashboardSearchNavigation,
   createSearchEditRun,
   type DashboardSearchCodec,
   dashboardUrlFor,
+  isEncodedSelectionList,
   parseDashboardSearchUrl,
+  reportFilterKeys,
+  selectionKeys,
 } from './dashboard-url';
 import {
   createMemoryNavigationPort,
@@ -187,6 +191,80 @@ describe('a request is built on the address the page is heading to', () => {
     fixture.router('/work');
     expect(fixture.navigate((current) => ({ ...current, q: 'report' }))).toBe(false);
     expect(fixture.intents).toEqual([]);
+  });
+});
+
+describe('the keys a link carries to another page', () => {
+  const source = new URL(
+    'http://local/?tab=sessions&range=7d&harness=Codex&origin=%5B%22human%22%5D&machine=%5B%22m1%22%5D&q=report' +
+      '&filters=%7B%22model%22%3A%22gpt%22%7D&timeCell=MON-09&sort=%7B%22id%22%3A%22cost%22%2C%22desc%22%3Atrue%7D&foreign=1#anchor',
+  );
+
+  test('[url:selection.carry] writes the selection canonically and nothing else of the source', () => {
+    const carried = carriedSearchUrlFor(
+      source,
+      new URL('http://local/work?task=t1&tab=done#side'),
+      selectionKeys,
+      codec,
+    );
+    expect(carried.pathname).toBe('/work');
+    expect(carried.hash).toBe('#side');
+    expect(Object.fromEntries(carried.searchParams)).toEqual({
+      harness: '["Codex"]',
+      machine: '["m1"]',
+      origin: '["human"]',
+      range: '7d',
+      tab: 'done',
+      task: 't1',
+    });
+  });
+
+  test('[url:selection.carry] adds the report filters for a page that reads them', () => {
+    const carried = carriedSearchUrlFor(source, new URL('http://local/campaigns'), reportFilterKeys, codec);
+    expect(Object.fromEntries(carried.searchParams)).toEqual({
+      filters: '{"model":"gpt"}',
+      harness: '["Codex"]',
+      machine: '["m1"]',
+      origin: '["human"]',
+      q: 'report',
+      range: '7d',
+      timeCell: 'MON-09',
+    });
+  });
+
+  test('[url:selection.carry] a default selection leaves the destination as written', () => {
+    const destination = new URL('http://local/delegation?section=rules');
+    expect(
+      carriedSearchUrlFor(
+        new URL('http://local/?range=30d&harness=all&tab=sessions'),
+        destination,
+        selectionKeys,
+        codec,
+      ).href,
+    ).toBe(destination.href);
+  });
+
+  test('[url:selection.carry] replaces a selection already written on the destination', () => {
+    const carried = carriedSearchUrlFor(
+      new URL('http://local/?range=7d'),
+      new URL('http://local/work?range=90d&harness=%5B%22Codex%22%5D'),
+      selectionKeys,
+      codec,
+    );
+    expect(carried.search).toBe('?range=7d');
+  });
+
+  test('[url:selection.encoded-list] tells the list the codec writes from any other value', () => {
+    const written = dashboardUrlFor(
+      new URL('http://local/'),
+      { ...defaults, harness: ['Codex', 'Claude Code'] },
+      codec,
+    );
+    expect(isEncodedSelectionList(written.searchParams.get('harness') ?? '')).toBe(true);
+    expect(isEncodedSelectionList('[]')).toBe(true);
+    for (const other of ['', 'claude', 'claude,codex', '[broken', '{"a":1}', '"[]"', 'true']) {
+      expect(isEncodedSelectionList(other)).toBe(false);
+    }
   });
 });
 

@@ -20,6 +20,7 @@ import {
   workSessionKeyString,
 } from '@ai-usage/report-core/work-attention';
 import { isWorkRequestDeclaration } from '@ai-usage/report-core/work-attention-interpretation';
+import { isEncodedSelectionList } from '../../foundation/navigation/svelte/dashboard-url';
 import { displayTitle } from '../../foundation/presentation/display-title';
 import { fmtAge } from '../../foundation/presentation/format';
 
@@ -64,10 +65,9 @@ const TRAILING_PUNCTUATION = /[\s,;:.\u2014-]+$/;
 const isAttentionKind = (value: string): value is WorkAttentionKind =>
   (WORK_ATTENTION_KINDS as readonly string[]).includes(value);
 
-const readList = (params: URLSearchParams, name: string): readonly string[] => [
+const listValues = (occurrences: readonly string[]): readonly string[] => [
   ...new Set(
-    params
-      .getAll(name)
+    occurrences
       .flatMap((value) => value.split(LIST_SEPARATOR))
       .map((value) => value.trim())
       .filter((value) => value.length > 0)
@@ -75,10 +75,21 @@ const readList = (params: URLSearchParams, name: string): readonly string[] => [
   ),
 ];
 
+const readList = (params: URLSearchParams, name: string): readonly string[] => listValues(params.getAll(name));
+
+/**
+ * `harness` and `machine` also name two keys of the app-wide selection, which every link carries
+ * through this page as the list the dashboard codec writes (report labels in a JSON array). This
+ * page filters on registry keys and machine ids, so that list is not its filter: it is skipped
+ * here and kept in the address by `writeWorkAttentionSearch`, beside the page's own list.
+ */
+const readOwnList = (params: URLSearchParams, name: string): readonly string[] =>
+  listValues(params.getAll(name).filter((value) => !isEncodedSelectionList(value)));
+
 export const parseWorkAttentionSearch = (params: URLSearchParams): WorkAttentionSearch => ({
   attention: readList(params, 'attention').filter(isAttentionKind),
-  harness: readList(params, 'harness'),
-  machine: readList(params, 'machine'),
+  harness: readOwnList(params, 'harness'),
+  machine: readOwnList(params, 'machine'),
   project: readList(params, 'project'),
   query: (params.get('q') ?? '').trim().slice(0, MAX_QUERY_LENGTH),
   root: params.get('root')?.trim() || null,
@@ -93,13 +104,24 @@ export const writeWorkAttentionSearch = (url: URL, search: WorkAttentionSearch):
       next.searchParams.set(name, values.join(LIST_SEPARATOR));
     }
   };
+  /** The page's own list, after the carried selection of the same name (`readOwnList`). */
+  const writeOwn = (name: string, values: readonly string[]): void => {
+    const carried = next.searchParams.getAll(name).filter(isEncodedSelectionList);
+    next.searchParams.delete(name);
+    for (const value of carried) {
+      next.searchParams.append(name, value);
+    }
+    if (values.length > 0) {
+      next.searchParams.append(name, values.join(LIST_SEPARATOR));
+    }
+  };
   next.searchParams.delete('q');
   if (search.query.trim().length > 0) {
     next.searchParams.set('q', search.query.trim());
   }
   write('attention', search.attention);
-  write('harness', search.harness);
-  write('machine', search.machine);
+  writeOwn('harness', search.harness);
+  writeOwn('machine', search.machine);
   write('project', search.project);
   next.searchParams.delete('root');
   if (search.root) {

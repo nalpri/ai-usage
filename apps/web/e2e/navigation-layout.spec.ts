@@ -178,7 +178,8 @@ test('mobile Manage opens Campaigns, reports its active destination and preserve
   const destinations = page.getByRole('navigation', { name: 'Manage destinations', exact: true });
   await expect(destinations).toBeVisible();
   const campaigns = destinations.getByRole('link', { name: 'Campaigns', exact: true });
-  await expect(campaigns).toHaveAttribute('href', `/campaigns${new URL(page.url()).search}`);
+  // The report filters cross to Campaigns as the codec writes them, not as the address was typed.
+  await expect(campaigns).toHaveAttribute('href', '/campaigns?range=all&q=Build+report+UI');
   await page.evaluate(() => document.fonts.ready);
   await expectNavigationGeometry(destinations.getByRole('link'), true);
   expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
@@ -199,4 +200,48 @@ test('mobile Manage opens Campaigns, reports its active destination and preserve
   await expect(manage).not.toHaveAttribute('aria-current', 'page');
   expect(new URL(page.url()).searchParams.get('q')).toBe('Build report UI');
   expect(new URL(page.url()).searchParams.get('range')).toBe('all');
+});
+
+test('a selection set on Overview survives a detour through Work, the session intake and Skills', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto('/?harness=%5B%22Codex%22%5D');
+  await waitForHydratedReport(page);
+  const rail = page.locator('[data-app-navigation="desktop"][data-hydrated="true"]');
+  const sevenDays = page
+    .getByRole('region', { name: 'Report period' })
+    .getByRole('button', { exact: true, name: '7d' });
+  await sevenDays.click();
+  await expect(sevenDays).toHaveAttribute('aria-pressed', 'true');
+  const selection = 'range=7d&harness=%5B%22Codex%22%5D';
+  const railLink = (name: string): Locator => rail.getByRole('link', { name, exact: true });
+
+  // Work has no use for the selection: it keeps it in its address and in every link out.
+  await expect(railLink('Work')).toHaveAttribute('href', `/work?${selection}`);
+  await railLink('Work').click();
+  await expect(page.getByRole('heading', { level: 1, name: 'One thread per task.', exact: true })).toBeVisible();
+  await expect(page).toHaveURL(`/work?${selection}`);
+  const intake = page.getByRole('link', { name: 'Session intake' });
+  await expect(intake).toHaveAttribute('href', `/work/sessions?${selection}`);
+  await intake.click();
+  await expect(page).toHaveURL(`/work/sessions?${selection}`);
+  // The intake filters on its own harness list: the carried one is not its filter.
+  await expect(page.getByRole('button', { name: 'Clear filters' })).toHaveCount(0);
+
+  for (const name of ['Sync', 'Sources', 'Delegation']) {
+    await expect(railLink(name)).toHaveAttribute('href', `/${name.toLowerCase()}?${selection}`);
+  }
+  await railLink('Skills').click();
+  await expect(page.getByRole('region', { name: 'Skills worktable' })).toBeVisible();
+  await expect(page).toHaveURL(`/skills?${selection}`);
+  // Opening a skill is a page of the same view: the selection stays in the address.
+  await page.locator('[data-worktable-row="alpha-skill"]').getByRole('link', { name: 'alpha-skill' }).click();
+  await expect(page).toHaveURL(`/skills/global/alpha-skill?${selection}`);
+
+  await expect(railLink('Overview')).toHaveAttribute('href', new RegExp(`/\\?${selection}$`));
+  await railLink('Overview').click();
+  await waitForHydratedReport(page);
+  await expect(page).toHaveURL(`/?${selection}`);
+  await expect(
+    page.getByRole('region', { name: 'Report period' }).getByRole('button', { exact: true, name: '7d' }),
+  ).toHaveAttribute('aria-pressed', 'true');
 });

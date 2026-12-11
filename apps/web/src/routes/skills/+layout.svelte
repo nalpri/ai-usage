@@ -2,7 +2,7 @@
   import { css } from '@ai-usage/design-system/css';
   import { meta } from '@ai-usage/design-system/svelte';
   import { untrack } from 'svelte';
-  import { shellLocationFor } from '#lib/features/shell/navigation.ts';
+  import { destinationHref, shellLocationFor } from '#lib/features/shell/navigation.ts';
   import RouteFrame from '#lib/features/shell/route-frame.svelte';
   import SkillsEditorSlot from '#lib/features/skills/editor/skills-editor-slot.svelte';
   import SkillsHealthSlot from '#lib/features/skills/management/skills-health-slot.svelte';
@@ -95,6 +95,7 @@
     {editorSlot}
     {healthSlot}
     hydrationState={data.queryState}
+    linkTo={(destination) => destinationHref(page, destination)}
     navigationState={page.state}
     onSourceChange={(source) => (skillsSource = source)}
     pathname={page.url.pathname}
