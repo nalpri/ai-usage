@@ -43,6 +43,8 @@ import {
 } from '@ai-usage/usage-store/testing';
 import {
   importCodexWorkObservations,
+  importExecutorObservations,
+  importProviderQuotaBatch,
   importSessionLaunchEvidence,
   importSkillObservations,
   recordDelegationQualification,
@@ -50,6 +52,7 @@ import {
 } from '@ai-usage/usage-store/writer';
 import { Effect } from 'effect';
 import { compareStoredGuards, countSkillObservations, writeParsedJson } from './compare-stored-guards';
+import { countQuotaExecutorsContext } from './compare-stored-guards-quota-executors-context';
 import { countWorkThreads } from './compare-stored-guards-work-threads';
 
 const machine = { id: 'synthetic-machine', label: 'Synthetic machine' };
@@ -1661,5 +1664,181 @@ describe('compare-stored-guards: work threads', () => {
     expect(absent.tablesPresent).toBe(false);
     expect(absent.threads.rows).toBe(0);
     expect(absent.tabs.open.pages).toBe(0);
+  });
+});
+
+const QUOTA_MACHINES = ['synthetic-quota-a', 'synthetic-quota-b'] as const;
+
+const syntheticQuotaObservation = (machineId: string, minute: number, accountScope: string | null) => ({
+  accountScope,
+  machineId,
+  machineLabel: null,
+  observedAt: `2026-07-01T10:${String(minute).padStart(2, '0')}:00.000Z`,
+  plan: 'pro',
+  providerGeneratedAt: null,
+  providerKey: 'codex',
+  providerLabel: 'Codex',
+  source: { confidence: 'authoritative' as const, key: 'codex-app-server', mode: 'poll' as const },
+  state: 'ok' as const,
+  windows: [
+    {
+      blocked: false,
+      group: '5h',
+      id: 'primary',
+      label: '5h',
+      limitSeconds: 18_000,
+      remainingPercent: 100 - minute,
+      resetsAt: null,
+      scope: 'provider' as const,
+      usedPercent: minute,
+    },
+  ],
+});
+
+const syntheticExecutorObservation = (machineId: string, harness: 'claude-code' | 'codex', minute: number) => ({
+  authEvidence: `${harness} status exit 0`,
+  authMethod: null,
+  authState: 'logged-in' as const,
+  binaryPath: `/synthetic/bin/${harness}`,
+  harness,
+  machineId,
+  observedAt: `2026-07-01T10:${String(minute).padStart(2, '0')}:00.000Z`,
+  outcome: 'observed' as const,
+  version: '1.0.0',
+});
+
+/**
+ * A served store plus five quota observations on one machine (each its own instant, distinct readings, so none
+ * coalesces), two on another under an account scope, and three executor observations on two machines.
+ */
+const quotaExecutorStore = async (tamper: (db: Database) => void = () => undefined): Promise<string> => {
+  const dbPath = await servedStore();
+  await Effect.runPromise(
+    importProviderQuotaBatch({
+      checkpointUpdates: [],
+      dbPath,
+      items: [
+        ...[1, 2, 3, 4, 5].map((minute) => ({
+          observation: syntheticQuotaObservation(QUOTA_MACHINES[0], minute, null),
+          sourceEventKey: `a-${minute}`,
+        })),
+        ...[6, 7].map((minute) => ({
+          observation: syntheticQuotaObservation(QUOTA_MACHINES[1], minute, 'synthetic-account'),
+          sourceEventKey: `b-${minute}`,
+        })),
+      ],
+    }),
+  );
+  await Effect.runPromise(
+    importExecutorObservations({
+      dbPath,
+      observations: [
+        syntheticExecutorObservation('synthetic-executor-a', 'codex', 1),
+        syntheticExecutorObservation('synthetic-executor-a', 'codex', 2),
+        syntheticExecutorObservation('synthetic-executor-b', 'claude-code', 3),
+      ],
+    }),
+  );
+  const db = new Database(dbPath);
+  try {
+    db.exec('PRAGMA ignore_check_constraints = ON');
+    tamper(db);
+  } finally {
+    db.close();
+  }
+  return dbPath;
+};
+
+describe('compare-stored-guards: quota, executors and served local context', () => {
+  test('reads every quota, executor and local context row through the store, in reads no bound cuts', async () => {
+    const dbPath = await quotaExecutorStore();
+    const counts = await countQuotaExecutorsContext(dbPath, { quotaReadMaximum: 3 });
+
+    // Five rows in one partition, two per read at most (one anchor per read): three reads; two rows in the other.
+    expect(counts.quotaHistory).toMatchObject({
+      partitions: 2,
+      readFailures: {},
+      reads: 4,
+      rows: 7,
+      rowsInFailedReads: 0,
+      rowsNotReturned: 0,
+      skipped: 0,
+      truncatedReads: 0,
+    });
+    expect(counts.quotaLatest).toMatchObject({
+      heads: 2,
+      readFailures: {},
+      returned: 2,
+      skipped: 0,
+      truncatedReads: 0,
+    });
+    expect(counts.executorLatest).toMatchObject({ machines: 2, readFailures: {}, reads: 2, returned: 2, skipped: 0 });
+    expect(counts.executorHistory).toMatchObject({
+      partitions: 2,
+      readFailures: {},
+      returned: 3,
+      rows: 3,
+      rowsNotQueryable: 0,
+      skipped: 0,
+    });
+    expect(counts.servedLocalContext).toMatchObject({ readFailures: {}, reads: 1, returned: 1, revisions: 1 });
+    expect(await countQuotaExecutorsContext(dbPath, { quotaReadMaximum: 3 })).toEqual(counts);
+    expect((await compareStoredGuards(dbPath)).quotaExecutorsContext).toMatchObject({
+      quotaHistory: { reads: 2, rows: 7, rowsNotReturned: 0, truncatedReads: 0 },
+    });
+  });
+
+  test('a refused row changes the counts and the digests, under the policy of its read', async () => {
+    const dbPath = await quotaExecutorStore();
+    const before = await countQuotaExecutorsContext(dbPath, { quotaReadMaximum: 3 });
+    const tamperedPath = await quotaExecutorStore((db) => {
+      db.run("UPDATE provider_quota_observations SET state = 'unknown' WHERE first_observed_at = ?", [
+        '2026-07-01T10:05:00.000Z',
+      ]);
+      db.run("UPDATE executor_observations SET auth_evidence = ' ' WHERE machine_id = 'synthetic-executor-b'");
+      db.run("UPDATE served_report_local_context SET context_json = '{}', context_bytes = 2");
+    });
+    const after = await countQuotaExecutorsContext(tamperedPath, { quotaReadMaximum: 3 });
+
+    // The refused quota row is the latest of its partition: skipped by its own read and by the latest read.
+    expect(after.quotaHistory).toMatchObject({ readFailures: {}, rowsNotReturned: 1, skipped: 1, truncatedReads: 0 });
+    expect(after.quotaHistory.digest).not.toBe(before.quotaHistory.digest);
+    expect(after.quotaLatest).toMatchObject({ returned: 1, skipped: 1 });
+    expect(after.executorLatest).toMatchObject({ returned: 1, skipped: 1 });
+    expect(after.executorHistory).toMatchObject({ returned: 2, skipped: 1 });
+    expect(after.executorHistory.digest).not.toBe(before.executorHistory.digest);
+    expect(after.servedLocalContext).toMatchObject({
+      readFailures: { 'UsageStoreError, corrupt, Error': 1 },
+      returned: 0,
+    });
+  });
+
+  test('counts a quota instant holding more rows than one read returns as a truncated read', async () => {
+    const dbPath = await quotaExecutorStore((db) => {
+      db.run("UPDATE provider_quota_observations SET first_observed_at = '2026-07-01T10:01:00.000Z'");
+    });
+    const counts = await countQuotaExecutorsContext(dbPath, { quotaReadMaximum: 3 });
+    expect(counts.quotaHistory.truncatedReads).toBeGreaterThan(0);
+  });
+
+  test('counts a store without these tables as having none', async () => {
+    const dbPath = await syntheticStore(() => undefined);
+    const db = new Database(dbPath);
+    for (const table of [
+      'provider_quota_latest_heads',
+      'provider_quota_windows',
+      'provider_quota_source_events',
+      'provider_quota_observations',
+      'executor_observations',
+      'served_report_local_context',
+    ]) {
+      db.run(`DROP TABLE IF EXISTS ${table}`);
+    }
+    db.close();
+    const counts = await countQuotaExecutorsContext(dbPath);
+    expect(counts.quotaHistory).toMatchObject({ partitions: 0, reads: 0, rows: 0 });
+    expect(counts.executorHistory).toMatchObject({ partitions: 0, reads: 0, rows: 0 });
+    expect(counts.executorLatest).toMatchObject({ machines: 0, reads: 0 });
+    expect(counts.servedLocalContext).toMatchObject({ reads: 0, revisions: 0 });
   });
 });

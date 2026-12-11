@@ -16,7 +16,9 @@
  * request, checkout and Jira issue observations, the Jira checkpoints, the Claude Desktop sessions and their
  * turn declarations read through the store's own readers, partition by partition) and `workThreads` (the Work
  * threads, their links and events read through the store's own reads thread by thread, and every page of both
- * Work tabs, see `compare-stored-guards-work-threads.ts`).
+ * Work tabs, see `compare-stored-guards-work-threads.ts`) and `quotaExecutorsContext` (the provider quota observations,
+ * history and latest heads, the executor observations, latest and retained, and the served report local context of
+ * every revision, read through the store's own reads, see `compare-stored-guards-quota-executors-context.ts`).
  *
  * Read-only: the reads go through `@ai-usage/usage-store/reader` (`query_only`; the Jira checkpoint read is
  * exported from `@ai-usage/usage-store/writer` but opens a reader too); the census, the id enumeration and the
@@ -26,6 +28,10 @@
  */
 import { type CollectionFactsCount, countCollectionFacts } from './compare-stored-guards-collection-facts';
 import { censusDelegation, type DelegationComparison } from './compare-stored-guards-delegation';
+import {
+  countQuotaExecutorsContext,
+  type QuotaExecutorsContextCount,
+} from './compare-stored-guards-quota-executors-context';
 import { countReviewAttempts, type ReviewAttemptsCount } from './compare-stored-guards-review-attempts';
 import { compareServedRevision, type ServedRevisionComparison } from './compare-stored-guards-served-revision';
 import { describeFailure, nonEmptyString } from './compare-stored-guards-shared';
@@ -39,6 +45,7 @@ export { writeParsedJson } from './compare-stored-guards-usage-rows';
 export interface StoredGuardComparison {
   readonly collectionFacts: CollectionFactsCount;
   readonly delegation: DelegationComparison;
+  readonly quotaExecutorsContext: QuotaExecutorsContextCount;
   readonly reviewAttempts: ReviewAttemptsCount;
   readonly servedRevision: ServedRevisionComparison;
   readonly usageRows: UsageRowsComparison;
@@ -50,13 +57,15 @@ export interface StoredGuardComparison {
 const SERVED_PAGE_SIZE = 200;
 
 export interface StoredGuardOptions {
+  /** A smaller quota read bound, so a test store of a few rows still spans several reads. */
+  readonly quotaReadMaximum?: number;
   /** A smaller page size, so a test store of a few rows still spans several pages. */
   readonly servedPageSize?: number;
 }
 
 export const compareStoredGuards = async (
   dbPath: string,
-  { servedPageSize = SERVED_PAGE_SIZE }: StoredGuardOptions = {},
+  { quotaReadMaximum, servedPageSize = SERVED_PAGE_SIZE }: StoredGuardOptions = {},
 ): Promise<StoredGuardComparison> => {
   const usageRows = {
     census: censusUsageRows(dbPath),
@@ -66,6 +75,10 @@ export const compareStoredGuards = async (
   return {
     collectionFacts: await countCollectionFacts(dbPath),
     delegation: await censusDelegation(dbPath),
+    quotaExecutorsContext: await countQuotaExecutorsContext(
+      dbPath,
+      quotaReadMaximum === undefined ? {} : { quotaReadMaximum },
+    ),
     reviewAttempts: await countReviewAttempts(dbPath),
     servedRevision: await compareServedRevision(dbPath, servedPageSize),
     usageRows,
