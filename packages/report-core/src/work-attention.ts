@@ -3,7 +3,7 @@ import * as Schema from 'effect/Schema';
 import type { CanonicalInstant } from './canonical-instant';
 import type { CodexWorkRequest } from './codex-work-observation';
 import { normalizeIsoTimestamp } from './provider-status';
-import { storedGuard } from './schema-boundary';
+import { normalizedBy, storedGuard } from './schema-boundary';
 
 /**
  * Work attention: the shared contract between the collectors that observe what a Session
@@ -668,10 +668,7 @@ const pullRequestHistoryFrom = (history: typeof PullRequestHistorySchema.Type): 
   items: history.items.map((item) => ({ actor: item.actor ?? null, at: storedInstant(item.at), kind: item.kind })),
 });
 
-export const parsePullRequestObservation = (value: unknown): PullRequestObservation | null => {
-  if (!isStoredPullRequestObservation(value)) {
-    return null;
-  }
+const pullRequestObservationFrom = (value: typeof PullRequestObservationSchema.Type): PullRequestObservation => {
   const history = value.history ?? null;
   return {
     accountLabel: value.accountLabel ?? null,
@@ -702,6 +699,20 @@ export const parsePullRequestObservation = (value: unknown): PullRequestObservat
     url: value.url ?? null,
   };
 };
+
+export const parsePullRequestObservation = (value: unknown): PullRequestObservation | null => {
+  if (!isStoredPullRequestObservation(value)) {
+    return null;
+  }
+  return pullRequestObservationFrom(value);
+};
+
+/** A pull request as `parsePullRequestObservation` returns it: the same schema, the same normalization. */
+export const PullRequestObservationReadSchema = normalizedBy(
+  PullRequestObservationSchema,
+  pullRequestObservationFrom,
+  'a normalized pull request observation',
+);
 
 export const CHECKOUT_STATUS_OUTCOMES = [
   'observed',
@@ -753,27 +764,38 @@ const CheckoutStatusObservationSchema = Stored({
 
 const isStoredCheckoutStatusObservation = storedGuard(CheckoutStatusObservationSchema);
 
+const checkoutStatusObservationFrom = (
+  value: typeof CheckoutStatusObservationSchema.Type,
+): CheckoutStatusObservation => ({
+  ahead: value.ahead ?? null,
+  behind: value.behind ?? null,
+  branch: value.branch ?? null,
+  checkoutPath: value.checkoutPath,
+  dirty: value.dirty ?? null,
+  headSha: value.headSha ?? null,
+  lastCommitAt: storedOptionalInstant(value.lastCommitAt),
+  machineId: value.machineId,
+  modifiedCount: value.modifiedCount ?? null,
+  observedAt: storedInstant(value.observedAt),
+  outcome: value.outcome,
+  stagedCount: value.stagedCount ?? null,
+  untrackedCount: value.untrackedCount ?? null,
+  upstream: value.upstream ?? null,
+});
+
 export const parseCheckoutStatusObservation = (value: unknown): CheckoutStatusObservation | null => {
   if (!isStoredCheckoutStatusObservation(value)) {
     return null;
   }
-  return {
-    ahead: value.ahead ?? null,
-    behind: value.behind ?? null,
-    branch: value.branch ?? null,
-    checkoutPath: value.checkoutPath,
-    dirty: value.dirty ?? null,
-    headSha: value.headSha ?? null,
-    lastCommitAt: storedOptionalInstant(value.lastCommitAt),
-    machineId: value.machineId,
-    modifiedCount: value.modifiedCount ?? null,
-    observedAt: storedInstant(value.observedAt),
-    outcome: value.outcome,
-    stagedCount: value.stagedCount ?? null,
-    untrackedCount: value.untrackedCount ?? null,
-    upstream: value.upstream ?? null,
-  };
+  return checkoutStatusObservationFrom(value);
 };
+
+/** A checkout status as `parseCheckoutStatusObservation` returns it: the same schema, the same normalization. */
+export const CheckoutStatusObservationReadSchema = normalizedBy(
+  CheckoutStatusObservationSchema,
+  checkoutStatusObservationFrom,
+  'a normalized checkout status observation',
+);
 
 const CHECKOUT_OUTCOME_WORDS: Readonly<Record<CheckoutStatusOutcome, string>> = {
   denied: 'permission denied',
@@ -961,10 +983,7 @@ const JiraIssueObservationSchema = Stored({
 
 const isStoredJiraIssueObservation = storedGuard(JiraIssueObservationSchema);
 
-export const parseJiraIssueObservation = (value: unknown): JiraIssueObservation | null => {
-  if (!isStoredJiraIssueObservation(value)) {
-    return null;
-  }
+const jiraIssueObservationFrom = (value: typeof JiraIssueObservationSchema.Type): JiraIssueObservation => {
   const { key } = value;
   const url = jiraBrowseUrl(value.url, key);
   return {
@@ -991,6 +1010,20 @@ export const parseJiraIssueObservation = (value: unknown): JiraIssueObservation 
     ...(url ? { url } : {}),
   };
 };
+
+export const parseJiraIssueObservation = (value: unknown): JiraIssueObservation | null => {
+  if (!isStoredJiraIssueObservation(value)) {
+    return null;
+  }
+  return jiraIssueObservationFrom(value);
+};
+
+/** A Jira issue as `parseJiraIssueObservation` returns it: the same schema, the same normalization. */
+export const JiraIssueObservationReadSchema = normalizedBy(
+  JiraIssueObservationSchema,
+  jiraIssueObservationFrom,
+  'a normalized Jira issue observation',
+);
 
 // ---------------------------------------------------------------------------------------------
 // Read model — what the Work view receives (assembled in `packages/report-data`)

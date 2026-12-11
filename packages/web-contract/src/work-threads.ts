@@ -1,16 +1,13 @@
 import { isCanonicalInstant } from '@ai-usage/report-core/canonical-instant';
-import { type ApiPriceMeasurement, parseApiPriceMeasurement } from '@ai-usage/report-core/provenance';
-import { contractSchema, decodeOwned, handParser } from '@ai-usage/report-core/schema-boundary';
+import { ApiPriceMeasurementSchema } from '@ai-usage/report-core/provenance';
+import { contractSchema, decodeOwned } from '@ai-usage/report-core/schema-boundary';
 import {
-  parseCheckoutStatusObservation,
-  parseJiraIssueObservation,
-  parsePullRequestObservation,
+  CheckoutStatusObservationReadSchema,
+  JiraIssueObservationReadSchema,
+  PullRequestObservationReadSchema,
 } from '@ai-usage/report-core/work-attention';
 import {
   isWorkThreadId,
-  parseWorkThread,
-  parseWorkThreadEvent,
-  parseWorkThreadLink,
   WORK_THREAD_BOUNDS,
   WORK_THREAD_COMMAND_FAILURES,
   WORK_THREAD_ORIGINS,
@@ -18,6 +15,9 @@ import {
   type WorkThreadCommand,
   type WorkThreadCommandResult,
   WorkThreadCommandSchema,
+  WorkThreadEventReadSchema,
+  WorkThreadLinkReadSchema,
+  WorkThreadReadSchema,
 } from '@ai-usage/report-core/work-thread';
 import {
   WORK_THREAD_BANDS,
@@ -39,8 +39,10 @@ import {
   type WorkThreadListQuery,
 } from '@ai-usage/report-core/work-thread-view';
 import type { ContractRouterClient } from '@orpc/contract';
+import * as Exit from 'effect/Exit';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
+import * as SchemaIssue from 'effect/SchemaIssue';
 import { publicErrorMap } from './errors';
 import { rpcProcedure } from './rpc-procedure';
 import {
@@ -53,19 +55,31 @@ import {
   taggedUnion,
 } from './schema-conventions';
 
-const FROZEN_VALUE_MESSAGE = 'Invalid Work thread value.';
+const WORK_VALUE_REFUSAL = 'Invalid Work thread value.';
 /**
- * Frozen domain parsers remain the authority; normalize their accepted wire values once. A parser
- * answers `null` for a value it refuses, which `handParser` (a throw bridge) reads as a throw.
+ * A value report-core's schema decides and normalizes as its parser does (a Work thread, its links and
+ * events, a checkout status, pull request or Jira issue fact, an API value). A refusal is one issue at the
+ * value's path, whatever field the schema refused: the Work pages read only that the value is invalid,
+ * never which of its fields was. A step of the schema that throws is that same refusal, never an error
+ * text (with file paths) in the answer. It decodes with the owned format whatever options the caller
+ * passes, as the hand parsers it replaces took none. Exported for its tests.
  */
-const frozenSchema = <T>(parser: (value: unknown) => T | null) =>
-  handParser((value: unknown): T => {
-    const parsed = parser(value);
-    if (parsed === null) {
-      throw new Error(FROZEN_VALUE_MESSAGE);
+export const workValue = <S extends Schema.Top & Schema.ConstraintDecoder<unknown>>(schema: S) => {
+  const decode = decodeOwned(schema);
+  const refusal = () => Exit.fail(new SchemaIssue.InvalidValue({ message: WORK_VALUE_REFUSAL }));
+  return Schema.declareConstructor<S['Type'], S['Type']>()([], () => (input: unknown) => {
+    let decoded: ReturnType<typeof decode>;
+    try {
+      decoded = decode(input);
+    } catch {
+      return refusal();
     }
-    return parsed;
-  }, FROZEN_VALUE_MESSAGE);
+    if (Result.isFailure(decoded)) {
+      return refusal();
+    }
+    return Exit.succeed(decoded.success);
+  });
+};
 const instant = Schema.declare(isCanonicalInstant, { message: 'Expected a canonical ISO timestamp.' });
 const id = Schema.declare(isWorkThreadId, { message: 'Expected a UUID.' });
 const text = boundedText(1, WORK_THREAD_BOUNDS.maxKey);
@@ -73,18 +87,18 @@ const count = NonNegativeSafeInteger;
 // Stored session durations may be fractional milliseconds; reads only widen (ADR 0075).
 const duration = Schema.Number.check(Schema.isFinite(), Schema.isGreaterThanOrEqualTo(0));
 const revision = Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1));
-const thread = frozenSchema(parseWorkThread);
-const link = frozenSchema(parseWorkThreadLink);
-const event = frozenSchema(parseWorkThreadEvent);
+const thread = workValue(WorkThreadReadSchema);
+const link = workValue(WorkThreadLinkReadSchema);
+const event = workValue(WorkThreadEventReadSchema);
 const source = Schema.Struct({
   lastRunAt: Schema.NullOr(instant),
   message: Schema.NullOr(PublicMessage),
   source: Schema.Literals(['checkouts', 'github', 'jira', 'sessions']),
   state: Schema.Literals(WORK_THREAD_SOURCE_STATES),
 });
-const checkout = frozenSchema(parseCheckoutStatusObservation);
-const pr = frozenSchema(parsePullRequestObservation);
-const jira = frozenSchema(parseJiraIssueObservation);
+const checkout = workValue(CheckoutStatusObservationReadSchema);
+const pr = workValue(PullRequestObservationReadSchema);
+const jira = workValue(JiraIssueObservationReadSchema);
 const markers = Schema.Struct({
   local: boundedArray(
     Schema.Struct({
@@ -134,14 +148,6 @@ const nativeRequest = Schema.Struct({
   detail: PublicMessage,
 });
 const nativeRequests = boundedArray(nativeRequest, WORK_THREAD_VIEW_BOUNDS.maxNativeRequests);
-/** The domain parser stays the authority on a measurement; a refused one is `null` for `frozenSchema`. */
-const apiValue = (value: unknown): ApiPriceMeasurement | null => {
-  try {
-    return parseApiPriceMeasurement(value);
-  } catch {
-    return null;
-  }
-};
 /*
  * The most remainders one row can produce (`deriveWorkThreadSituation` plus the page's sessions
  * remainder): one per native request it serves; per linked or reached source, at most 5 for a
@@ -224,7 +230,7 @@ export const workThreadRowSchema = Schema.Struct({
   sessionCount: count,
   thread,
   volume: Schema.Struct({
-    apiValue: frozenSchema(apiValue),
+    apiValue: workValue(ApiPriceMeasurementSchema),
     coverage: Schema.Literals(['complete', 'partial']),
     incomplete: Schema.Boolean,
     measuredSessions: count,

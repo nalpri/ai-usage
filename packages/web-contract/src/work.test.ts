@@ -521,9 +521,11 @@ describe('Work attention contract characterization', () => {
     ['input with a project label', workAttentionInputSchema, { scope: { kind: 'project-label', projectLabel: 'p' } }],
   ];
   test.each(walked)('%s: every object refuses an undeclared key at its path', (_name, schema, value) => {
-    expect(standardValidate(schema, value).ok).toBe(true);
+    // `unknown`: inferring the output from a union of two schemas picks one member by type order, which
+    // moves when other modules are checked first.
+    expect(standardValidate<unknown>(schema, value).ok).toBe(true);
     const answers = objectPaths(value).map((path) => {
-      const result = standardValidate(schema, withExtraKey(value, path));
+      const result = standardValidate<unknown>(schema, withExtraKey(value, path));
       return [path.join('.'), result.ok ? 'accepted' : result.paths] as const;
     });
     expect(answers.length).toBeGreaterThan(1);

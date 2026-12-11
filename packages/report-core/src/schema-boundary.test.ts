@@ -3,12 +3,11 @@ import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
 import {
   boundaryFailureMessage,
-  boundaryIssues,
   contractSchema,
   decodeForeign,
   decodeOwned,
   EmptyObject,
-  handParser,
+  normalizedBy,
   storedGuard,
   utf8MaxBytes,
 } from './schema-boundary';
@@ -130,28 +129,28 @@ describe('utf8MaxBytes', () => {
   });
 });
 
-describe('handParser', () => {
-  const parseEven = (input: unknown): number => {
-    if (!(typeof input === 'number' && input % 2 === 0)) {
-      throw new Error(`odd: ${String(input)}`);
-    }
-    return input * 10;
-  };
-  const Even = handParser(parseEven, 'Expected an even number');
+describe('normalizedBy', () => {
+  const Stored = Schema.Struct({ at: Schema.String, note: Schema.optional(Schema.NullOr(Schema.String)) });
+  const Normalized = normalizedBy(
+    Stored,
+    (value): { readonly note: string | null; readonly at: string } => ({ note: value.note ?? null, at: value.at }),
+    'a normalized note',
+  );
 
-  test("returns the parser's output", () => {
-    const decoded = decodeOwned(Even)(4);
-    expect(Result.isSuccess(decoded) ? decoded.success : null).toBe(40);
+  test("decodes to the build's value, in the build's key order", () => {
+    const decoded = decodeOwned(Normalized)({ at: 'now' });
+    expect(Result.isSuccess(decoded) ? JSON.stringify(decoded.success) : null).toBe('{"note":null,"at":"now"}');
   });
 
-  test('maps a throw to one issue with the bridge message, never the thrown text', () => {
-    expect(failureOf(decodeOwned(Even)(3))).toEqual([{ message: 'Expected an even number', path: '' }]);
+  test('refuses what the stored schema refuses', () => {
+    expect(failureOf(decodeOwned(Normalized)({ at: 1 })).map(({ path }) => path)).toEqual(['at']);
+    expect(failureOf(decodeOwned(Normalized)({ at: 'now', extra: true })).map(({ path }) => path)).toEqual(['extra']);
   });
 
-  test('boundaryIssues formats a nested bridge failure with its path', () => {
-    const decoded = Schema.decodeUnknownResult(Schema.Struct({ value: Even }))({ value: 3 });
-    expect(Result.isFailure(decoded) ? boundaryIssues(decoded.failure.issue) : []).toEqual([
-      { message: 'Expected an even number', path: 'value' },
-    ]);
+  test('is for decoding only: encoding is refused and the type side checks only for an object', () => {
+    expect(Result.isFailure(Schema.encodeUnknownResult(Normalized)({ at: 'now', note: null }))).toBe(true);
+    const typeSide = storedGuard(Normalized);
+    expect(typeSide({ unrelated: true })).toBe(true);
+    expect(typeSide('now')).toBe(false);
   });
 });

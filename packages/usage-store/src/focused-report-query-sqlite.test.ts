@@ -26,6 +26,7 @@ import {
   isOverviewPresentationRow,
   localTimeCellForTimestamp,
   OVERVIEW_FAST_PATH_KEYS,
+  parseSessionPresentationRow,
   type SessionPresentationRow,
   type SessionQueryFilters,
   type SessionQueryRange,
@@ -1241,7 +1242,8 @@ describe('the advanced Overview read of every row of a served revision', () => {
     // other row.
     const targetOf = (kind: TargetKind): GuardTarget => {
       for (const stored of storedRows) {
-        const presentation = JSON.parse(stored.row_json) as SessionPresentationRow;
+        // Read as the served query reads a stored row: decided by the presentation row's parser.
+        const presentation = parseSessionPresentationRow(JSON.parse(stored.row_json), 'row_json');
         if (!isKind(kind, presentation)) {
           continue;
         }

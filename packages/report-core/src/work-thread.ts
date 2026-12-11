@@ -4,7 +4,7 @@ import * as Schema from 'effect/Schema';
 import * as SchemaIssue from 'effect/SchemaIssue';
 import type { CanonicalInstant } from './canonical-instant';
 import { normalizeIsoTimestamp } from './provider-status';
-import { decodeOwned, storedGuard } from './schema-boundary';
+import { decodeOwned, normalizedBy, storedGuard } from './schema-boundary';
 
 /**
  * Work thread: the durable unit of the Work view (CONTEXT.md "Work thread", plan 123). A thread
@@ -475,30 +475,35 @@ const WorkThreadSchema = Schema.Struct({
 );
 const isStoredWorkThread = storedGuard(WorkThreadSchema);
 
+const workThreadFrom = (value: typeof WorkThreadSchema.Type): WorkThread => ({
+  createdAt: storedInstant(value.createdAt),
+  doneAt: storedOptionalInstant(value.doneAt),
+  doneReason: value.doneReason ?? null,
+  followRevision: value.followRevision,
+  followState: value.followState,
+  intent: value.intent ?? null,
+  machineId: value.machineId,
+  note: value.note ?? null,
+  objective: value.objective ?? null,
+  origin: value.origin,
+  originKey: value.originKey ?? null,
+  projectLabel: value.projectLabel ?? null,
+  threadId: value.threadId,
+  title: value.title,
+  updatedAt: storedInstant(value.updatedAt),
+  waitingFor: value.waitingFor ?? null,
+  waitingOn: value.waitingOn === null || value.waitingOn === undefined ? null : waitFrom(value.waitingOn),
+});
+
 export const parseWorkThread = (value: unknown): WorkThread | null => {
   if (!isStoredWorkThread(value)) {
     return null;
   }
-  return {
-    createdAt: storedInstant(value.createdAt),
-    doneAt: storedOptionalInstant(value.doneAt),
-    doneReason: value.doneReason ?? null,
-    followRevision: value.followRevision,
-    followState: value.followState,
-    intent: value.intent ?? null,
-    machineId: value.machineId,
-    note: value.note ?? null,
-    objective: value.objective ?? null,
-    origin: value.origin,
-    originKey: value.originKey ?? null,
-    projectLabel: value.projectLabel ?? null,
-    threadId: value.threadId,
-    title: value.title,
-    updatedAt: storedInstant(value.updatedAt),
-    waitingFor: value.waitingFor ?? null,
-    waitingOn: value.waitingOn === null || value.waitingOn === undefined ? null : waitFrom(value.waitingOn),
-  };
+  return workThreadFrom(value);
 };
+
+/** A thread as `parseWorkThread` returns it, decided by the same schema and built by the same normalization. */
+export const WorkThreadReadSchema = normalizedBy(WorkThreadSchema, workThreadFrom, 'a normalized Work thread');
 
 const WorkThreadLinkSchema = Schema.Struct({
   createdAt: StoredInstant,
@@ -515,18 +520,25 @@ const WorkThreadLinkSchema = Schema.Struct({
 );
 const isStoredWorkThreadLink = storedGuard(WorkThreadLinkSchema);
 
+const workThreadLinkFrom = (value: typeof WorkThreadLinkSchema.Type): WorkThreadLink => ({
+  createdAt: storedInstant(value.createdAt),
+  detachedAt: storedOptionalInstant(value.detachedAt),
+  key: value.key,
+  kind: value.kind,
+  linkId: value.linkId,
+  provenance: value.provenance,
+  threadId: value.threadId,
+});
+
 export const parseWorkThreadLink = (value: unknown): WorkThreadLink | null =>
-  isStoredWorkThreadLink(value)
-    ? {
-        createdAt: storedInstant(value.createdAt),
-        detachedAt: storedOptionalInstant(value.detachedAt),
-        key: value.key,
-        kind: value.kind,
-        linkId: value.linkId,
-        provenance: value.provenance,
-        threadId: value.threadId,
-      }
-    : null;
+  isStoredWorkThreadLink(value) ? workThreadLinkFrom(value) : null;
+
+/** A link as `parseWorkThreadLink` returns it, decided by the same schema and built by the same normalization. */
+export const WorkThreadLinkReadSchema = normalizedBy(
+  WorkThreadLinkSchema,
+  workThreadLinkFrom,
+  'a normalized Work thread link',
+);
 
 const WorkThreadEventSchema = Schema.Struct({
   acknowledgedRemainders: Schema.optional(
@@ -548,21 +560,28 @@ const WorkThreadEventSchema = Schema.Struct({
 });
 const isStoredWorkThreadEvent = storedGuard(WorkThreadEventSchema);
 
+const workThreadEventFrom = (value: typeof WorkThreadEventSchema.Type): WorkThreadEvent => ({
+  // A copy, holes kept (`slice`, as the hand parser's `map` kept them); absent or `null` reads as empty.
+  acknowledgedRemainders: value.acknowledgedRemainders?.slice() ?? [],
+  at: storedInstant(value.at),
+  eventId: value.eventId,
+  fromState: value.fromState ?? null,
+  kind: value.kind,
+  linkKey: value.linkKey ?? null,
+  reason: value.reason ?? null,
+  threadId: value.threadId,
+  toState: value.toState ?? null,
+});
+
 export const parseWorkThreadEvent = (value: unknown): WorkThreadEvent | null =>
-  isStoredWorkThreadEvent(value)
-    ? {
-        // A copy, holes kept (`slice`, as the hand parser's `map` kept them); absent or `null` reads as empty.
-        acknowledgedRemainders: value.acknowledgedRemainders?.slice() ?? [],
-        at: storedInstant(value.at),
-        eventId: value.eventId,
-        fromState: value.fromState ?? null,
-        kind: value.kind,
-        linkKey: value.linkKey ?? null,
-        reason: value.reason ?? null,
-        threadId: value.threadId,
-        toState: value.toState ?? null,
-      }
-    : null;
+  isStoredWorkThreadEvent(value) ? workThreadEventFrom(value) : null;
+
+/** An event as `parseWorkThreadEvent` returns it, decided by the same schema and built by the same normalization. */
+export const WorkThreadEventReadSchema = normalizedBy(
+  WorkThreadEventSchema,
+  workThreadEventFrom,
+  'a normalized Work thread event',
+);
 
 // ---------------------------------------------------------------------------------------------
 // Commands from the wire, as Effect Schema (plan 148). The stored wait (`parseWait`) and the key

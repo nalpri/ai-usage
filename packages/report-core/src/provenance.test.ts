@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'bun:test';
+import * as Result from 'effect/Result';
 import {
+  ApiPriceMeasurementSchema,
   apiPriceMeasurement,
   combineApiPriceMeasurements,
   parseApiPriceMeasurement,
@@ -7,6 +9,7 @@ import {
   provenanceForMetric,
   provenanceForUsageRow,
 } from './provenance';
+import { decodeOwned } from './schema-boundary';
 import type { Row } from './types';
 
 const row = (overrides: Partial<Row> = {}): Row => ({
@@ -200,5 +203,70 @@ describe('usage row provenance', () => {
       },
     ]);
     expect(provenanceForMetric(row({ origin: 'human' }), 'origin')).toEqual([]);
+  });
+});
+
+describe('ApiPriceMeasurementSchema', () => {
+  const decode = decodeOwned(ApiPriceMeasurementSchema);
+  const parsed = (value: unknown): unknown => {
+    try {
+      return parseApiPriceMeasurement(value);
+    } catch {
+      return 'refused';
+    }
+  };
+  const decoded = (value: unknown): unknown => {
+    const result = decode(value);
+    return Result.isSuccess(result) ? result.success : 'refused';
+  };
+  const costs: unknown[] = [0, -0, 1.25, Number.MAX_VALUE, -1, Number.NaN, Number.POSITIVE_INFINITY, '1', null];
+  const states: unknown[] = ['measured', 'partially measured', 'zero', 'estimated', 'Zero', 1, null];
+  const tokens: unknown[] = [
+    0,
+    5,
+    Number.MAX_SAFE_INTEGER,
+    -1,
+    1.5,
+    Number.MAX_SAFE_INTEGER + 1,
+    Number.NaN,
+    '0',
+    null,
+  ];
+  const grid = costs.flatMap((knownCost) =>
+    states.flatMap((state) => tokens.map((unpricedFreshTokens) => ({ knownCost, state, unpricedFreshTokens }))),
+  );
+  const valid = { knownCost: 1.25, state: 'partially measured', unpricedFreshTokens: 400 };
+  const shapes: unknown[] = [
+    null,
+    undefined,
+    'measured',
+    0,
+    [],
+    [1.25, 'partially measured', 400],
+    {},
+    { unpricedFreshTokens: 400, state: 'partially measured', knownCost: 1.25 },
+    { ...valid, extra: 1 },
+    { ...valid, knownCost: undefined },
+    { knownCost: 1.25, state: 'partially measured' },
+    { knownCost: 1.25, unpricedFreshTokens: 400 },
+    { state: 'partially measured', unpricedFreshTokens: 400 },
+    Object.freeze({ ...valid }),
+  ];
+
+  // Plain JSON-like values only: `Object.keys` ignores a symbol key the schema refuses, and the contract
+  // that reads this schema refuses any symbol key before it.
+  test('decides every value as parseApiPriceMeasurement does and returns the same frozen value', () => {
+    const cases = [...grid, ...shapes];
+    expect(cases.filter((value) => parsed(value) !== 'refused')).toHaveLength(18);
+    for (const value of cases) {
+      const fromParser = parsed(value);
+      const fromSchema = decoded(value);
+      // `toStrictEqual` tells -0 from 0.
+      expect(fromSchema).toStrictEqual(fromParser);
+      if (fromParser !== 'refused') {
+        expect(JSON.stringify(fromSchema)).toBe(JSON.stringify(fromParser));
+        expect(Object.isFrozen(fromSchema)).toBe(true);
+      }
+    }
   });
 });

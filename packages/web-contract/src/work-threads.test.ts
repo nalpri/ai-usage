@@ -1,11 +1,14 @@
 import { describe, expect, test } from 'bun:test';
+import { contractSchema, normalizedBy } from '@ai-usage/report-core/schema-boundary';
 import { parseWorkThreadCommand, WORK_THREAD_BOUNDS } from '@ai-usage/report-core/work-thread';
 import {
   WORK_THREAD_PLAIN_REMAINDER_KINDS,
   WORK_THREAD_REMAINDER_KINDS,
 } from '@ai-usage/report-core/work-thread-situation';
 import { WORK_THREAD_VIEW_BOUNDS } from '@ai-usage/report-core/work-thread-view';
-import { type StandardSchemaLike, standardValidate } from './test-fixtures/standard-schema';
+import * as Schema from 'effect/Schema';
+import { ownedParser } from './schema-conventions';
+import { type StandardSchemaLike, standardOutcome, standardValidate } from './test-fixtures/standard-schema';
 import {
   workThreadsCommandInputSchema,
   workThreadsCommandOutputSchema,
@@ -14,6 +17,7 @@ import {
   workThreadsDetailOutputSchema,
   workThreadsListInputSchema,
   workThreadsListOutputSchema,
+  workValue,
 } from './work-threads';
 
 const id = '10000000-0000-4000-8000-000000000001';
@@ -1276,3 +1280,25 @@ const withExtraKey = (value: unknown, path: ObjectPath): unknown => {
   const record = value as Record<string, unknown>;
   return { ...record, [head]: withExtraKey(record[head], rest) };
 };
+
+describe('workValue', () => {
+  const throwing = (): never => {
+    throw new Error('a schema step failed');
+  };
+  const steps = {
+    'a filter': Schema.String.check(Schema.makeFilter(throwing)),
+    'a normalization': normalizedBy(Schema.String, throwing, 'a normalized text'),
+  };
+  for (const [step, schema] of Object.entries(steps)) {
+    test(`answers a throwing ${step} as the one refusal, at the server and in the browser`, () => {
+      const answer = contractSchema(Schema.Struct({ value: workValue(schema) }));
+      expect(standardOutcome(answer, { value: 'x' })).toStrictEqual({
+        issues: [{ message: 'Invalid Work thread value.', path: 'value' }],
+        ok: false,
+      });
+      expect(() => ownedParser(answer, 'Work value')({ value: 'x' })).toThrow(
+        new Error('Work value: value Invalid Work thread value.'),
+      );
+    });
+  }
+});

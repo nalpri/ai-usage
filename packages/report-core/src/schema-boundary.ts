@@ -7,7 +7,9 @@ import * as Exit from 'effect/Exit';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
 import type * as SchemaAST from 'effect/SchemaAST';
+import * as SchemaGetter from 'effect/SchemaGetter';
 import * as SchemaIssue from 'effect/SchemaIssue';
+import * as SchemaTransformation from 'effect/SchemaTransformation';
 
 /** Formats this repository owns: unknown keys rejected, every issue collected. */
 export const ownedFormat = { errors: 'all', onExcessProperty: 'error' } as const satisfies SchemaAST.ParseOptions;
@@ -83,6 +85,31 @@ export const storedGuard = <S extends Schema.Top>(schema: S): ((input: unknown) 
   return (input: unknown): input is S['Type'] => Exit.isSuccess(decode(input));
 };
 
+/**
+ * The values `schema` accepts, decoded to what `build` makes of them: a parser's own normalization
+ * (canonical instants, absent values read as `null`, its key order), so a contract and the parser answer
+ * with the same value. For decoding only. Encoding is refused (`forbiddenEncoding`): nothing writes a
+ * normalized value back. The type side checks only that the value is an object, so `Schema.is`,
+ * `Schema.toType` or `storedGuard` on the result decide nothing: checking the built value again would run `schema` a
+ * second time on every read, for a value `build` made from one `schema` already accepted.
+ */
+export const normalizedBy = <Stored extends Schema.Top, Normalized extends object>(
+  schema: Stored,
+  build: (value: Stored['Type']) => Normalized,
+  expected: string,
+) =>
+  schema.pipe(
+    Schema.decodeTo(
+      Schema.declare((value: unknown): value is Normalized => typeof value === 'object' && value !== null, {
+        expected,
+      }),
+      SchemaTransformation.makeTransformation({
+        decode: SchemaGetter.transform<Normalized, Stored['Type']>(build),
+        encode: SchemaGetter.forbiddenEncoding,
+      }),
+    ),
+  );
+
 const utf8 = new TextEncoder();
 
 /** A UTF-8 byte bound (not a UTF-16 length): `'éé'` is 4 bytes. */
@@ -96,16 +123,3 @@ export const utf8MaxBytes = (maximum: number): SchemaAST.Filter<string> =>
  * non-nullish value (extra keys, arrays, strings) even with unknown keys rejected.
  */
 export const EmptyObject = Schema.Record(Schema.String, Schema.Never);
-
-/**
- * Temporary bridge to a hand parser not converted yet (plan 148 decision 9): succeeds with the
- * parser's output, maps any throw to one issue carrying `message` (never the input or the thrown text).
- */
-export const handParser = <T>(parse: (input: unknown) => T, message: string) =>
-  Schema.declareConstructor<T>()([], () => (input: unknown) => {
-    try {
-      return Exit.succeed(parse(input));
-    } catch {
-      return Exit.fail(new SchemaIssue.InvalidValue({ message }));
-    }
-  });
