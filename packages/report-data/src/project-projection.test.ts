@@ -1,7 +1,12 @@
 import { describe, expect, test } from 'bun:test';
 import type { SourcedRow } from '@ai-usage/report-core/types';
 import { approximateApiCost, normalizeUsageRow } from '@ai-usage/report-core/usage-row';
-import { authorizeRows, buildProjectProjection } from './project-projection';
+import { buildProjectProjection } from './project-projection';
+
+type AuthorizedRows = Parameters<typeof buildProjectProjection>[0];
+
+const authorizeRows = (rows: readonly SourcedRow[], authority: AuthorizedRows[number]['authority']): AuthorizedRows =>
+  rows.map((row) => ({ authority, row }));
 
 const sourcedRow = (sessionId: string, sourcePath: string): SourcedRow => ({
   ...normalizeUsageRow({
