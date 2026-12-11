@@ -1238,6 +1238,12 @@ describe('skill markdown IO', () => {
       expect(() =>
         parseSkillMarkdownWriteInput({ baseSha256: document.sha256, content: oversized, skillName: 'example-skill' }),
       ).toThrow('262144 bytes');
+      expect(() =>
+        parseSkillMarkdownWriteInput({ baseSha256: 'not-a-sha', content: '# Edit\n', skillName: 'example-skill' }),
+      ).toThrow('baseSha256');
+      expect(() =>
+        parseSkillMarkdownWriteInput({ baseSha256: '0'.repeat(64), content: '# Edit\n', skillName: 'Example Skill' }),
+      ).toThrow('skill name');
       expect(
         await writeSkillMarkdown({
           baseSha256: document.sha256,
