@@ -9,6 +9,7 @@ import {
   decodeOwned,
   EmptyObject,
   handParser,
+  normalizedBy,
   storedGuard,
   utf8MaxBytes,
 } from './schema-boundary';
@@ -127,6 +128,31 @@ describe('utf8MaxBytes', () => {
     expect(Result.isSuccess(decodeOwned(Bounded)('éé'))).toBe(true);
     expect('ééé'.length).toBe(3);
     expect(Result.isFailure(decodeOwned(Bounded)('ééé'))).toBe(true);
+  });
+});
+
+describe('normalizedBy', () => {
+  const Stored = Schema.Struct({ at: Schema.String, note: Schema.optional(Schema.NullOr(Schema.String)) });
+  const Normalized = normalizedBy(
+    Stored,
+    (value): { readonly note: string | null; readonly at: string } => ({ note: value.note ?? null, at: value.at }),
+    'a normalized note',
+  );
+
+  test("decodes to the build's value, in the build's key order", () => {
+    const decoded = decodeOwned(Normalized)({ at: 'now' });
+    expect(Result.isSuccess(decoded) ? JSON.stringify(decoded.success) : null).toBe('{"note":null,"at":"now"}');
+  });
+
+  test('refuses what the stored schema refuses', () => {
+    expect(failureOf(decodeOwned(Normalized)({ at: 1 })).map(({ path }) => path)).toEqual(['at']);
+    expect(failureOf(decodeOwned(Normalized)({ at: 'now', extra: true })).map(({ path }) => path)).toEqual(['extra']);
+  });
+
+  test('is for decoding only: encoding is refused and the type side checks only for an object', () => {
+    expect(Result.isFailure(Schema.encodeUnknownResult(Normalized)({ at: 'now', note: null }))).toBe(true);
+    expect(Schema.is(Normalized)({ unrelated: true })).toBe(true);
+    expect(Schema.is(Normalized)('now')).toBe(false);
   });
 });
 

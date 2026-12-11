@@ -1,7 +1,6 @@
 import * as Schema from 'effect/Schema';
-import * as SchemaGetter from 'effect/SchemaGetter';
-import * as SchemaTransformation from 'effect/SchemaTransformation';
 import { rowHarnessKey } from './harness-metadata';
+import { normalizedBy } from './schema-boundary';
 import type { OriginProvenanceKind, UsageRow } from './types';
 
 export type UsageMetricKey =
@@ -94,41 +93,32 @@ export const parseApiPriceMeasurement = (value: unknown): ApiPriceMeasurement =>
 
 /**
  * `parseApiPriceMeasurement`'s decision as a schema, decoded to what the parser returns: a frozen value in
- * its key order. The parser keeps its own checks, on the hot path of every priced aggregate, and its
- * messages; `provenance.test.ts` holds the two to the same decision and value on plain JSON values (the
- * schema also refuses a symbol key, which the parser's `Object.keys` never sees). Decode only.
+ * its key order. The parser stays as it is: it also reads stored served-revision rows, and narrowing it
+ * needs plan 148's phase E store comparison. `provenance.test.ts` holds the two to the same decision and
+ * value on plain JSON values (the schema also refuses a symbol key, which the parser's `Object.keys` never
+ * sees). Decode only (`normalizedBy`).
  */
-export const ApiPriceMeasurementSchema = Schema.Struct({
-  knownCost: Schema.Number.check(Schema.isFinite(), Schema.isGreaterThanOrEqualTo(0)),
-  state: Schema.Literals(API_PRICE_MEASUREMENT_STATES),
-  unpricedFreshTokens: Schema.Number.check(
-    Schema.makeFilter((value: number) => Number.isSafeInteger(value) && value >= 0, {
-      expected: 'a non-negative safe integer',
-    }),
-  ),
-})
-  .check(
+export const ApiPriceMeasurementSchema = normalizedBy(
+  Schema.Struct({
+    knownCost: Schema.Number.check(Schema.isFinite(), Schema.isGreaterThanOrEqualTo(0)),
+    state: Schema.Literals(API_PRICE_MEASUREMENT_STATES),
+    unpricedFreshTokens: Schema.Number.check(
+      Schema.makeFilter((value: number) => Number.isSafeInteger(value) && value >= 0, {
+        expected: 'a non-negative safe integer',
+      }),
+    ),
+  }).check(
     Schema.makeFilter(
       ({ knownCost, state, unpricedFreshTokens }) =>
         (state === 'zero') === (knownCost === 0 && state !== 'partially measured') &&
         (state === 'partially measured' || unpricedFreshTokens === 0),
       { expected: 'a state that matches the known cost and the unpriced volume' },
     ),
-  )
-  .pipe(
-    Schema.decodeTo(
-      Schema.declare((value: unknown): value is ApiPriceMeasurement => typeof value === 'object' && value !== null, {
-        expected: 'a normalized API price measurement',
-      }),
-      SchemaTransformation.makeTransformation({
-        decode: SchemaGetter.transform(
-          ({ knownCost, state, unpricedFreshTokens }: ApiPriceMeasurement): ApiPriceMeasurement =>
-            Object.freeze({ knownCost, state, unpricedFreshTokens }),
-        ),
-        encode: SchemaGetter.forbiddenEncoding,
-      }),
-    ),
-  );
+  ),
+  ({ knownCost, state, unpricedFreshTokens }): ApiPriceMeasurement =>
+    Object.freeze({ knownCost, state, unpricedFreshTokens }),
+  'a normalized API price measurement',
+);
 
 const apiPriceMeasurementState = (costKnown: boolean, knownCost: number): ApiPriceMeasurementState => {
   if (!costKnown) {

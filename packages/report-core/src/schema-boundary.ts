@@ -7,7 +7,9 @@ import * as Exit from 'effect/Exit';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
 import type * as SchemaAST from 'effect/SchemaAST';
+import * as SchemaGetter from 'effect/SchemaGetter';
 import * as SchemaIssue from 'effect/SchemaIssue';
+import * as SchemaTransformation from 'effect/SchemaTransformation';
 
 /** Formats this repository owns: unknown keys rejected, every issue collected. */
 export const ownedFormat = { errors: 'all', onExcessProperty: 'error' } as const satisfies SchemaAST.ParseOptions;
@@ -82,6 +84,31 @@ export const storedGuard = <S extends Schema.Top>(schema: S): ((input: unknown) 
   });
   return (input: unknown): input is S['Type'] => Exit.isSuccess(decode(input));
 };
+
+/**
+ * The values `schema` accepts, decoded to what `build` makes of them: a parser's own normalization
+ * (canonical instants, absent values read as `null`, its key order), so a contract and the parser answer
+ * with the same value. For decoding only. Encoding is refused (`forbiddenEncoding`): nothing writes a
+ * normalized value back. The type side checks only that the value is an object, so `Schema.is` or
+ * `Schema.toType` on the result decide nothing: checking the built value again would run `schema` a
+ * second time on every read, for a value `build` made from one `schema` already accepted.
+ */
+export const normalizedBy = <Stored extends Schema.Top, Normalized extends object>(
+  schema: Stored,
+  build: (value: Stored['Type']) => Normalized,
+  expected: string,
+) =>
+  schema.pipe(
+    Schema.decodeTo(
+      Schema.declare((value: unknown): value is Normalized => typeof value === 'object' && value !== null, {
+        expected,
+      }),
+      SchemaTransformation.makeTransformation({
+        decode: SchemaGetter.transform<Normalized, Stored['Type']>(build),
+        encode: SchemaGetter.forbiddenEncoding,
+      }),
+    ),
+  );
 
 const utf8 = new TextEncoder();
 

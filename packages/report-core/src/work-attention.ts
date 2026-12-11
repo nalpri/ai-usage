@@ -1,11 +1,9 @@
 // biome-ignore-all lint/style/noExcessiveLinesPerFile: legacy, plan 127
 import * as Schema from 'effect/Schema';
-import * as SchemaGetter from 'effect/SchemaGetter';
-import * as SchemaTransformation from 'effect/SchemaTransformation';
 import type { CanonicalInstant } from './canonical-instant';
 import type { CodexWorkRequest } from './codex-work-observation';
 import { normalizeIsoTimestamp } from './provider-status';
-import { storedGuard } from './schema-boundary';
+import { normalizedBy, storedGuard } from './schema-boundary';
 
 /**
  * Work attention: the shared contract between the collectors that observe what a Session
@@ -249,28 +247,6 @@ const storedInstant = (value: unknown): CanonicalInstant => {
 };
 const storedOptionalInstant = (value: unknown): CanonicalInstant | null =>
   value === null || value === undefined ? null : storedInstant(value);
-
-/**
- * The values `schema` accepts, decoded to what their parser returns: `build` is the parser's own
- * normalization, so the decoded side is the value as built and is not checked a second time. Decode only:
- * nothing encodes these values back.
- */
-const normalizedBy = <Stored extends Schema.Top, Normalized>(
-  schema: Stored,
-  build: (value: Stored['Type']) => Normalized,
-  expected: string,
-) =>
-  schema.pipe(
-    Schema.decodeTo(
-      Schema.declare((value: unknown): value is Normalized => typeof value === 'object' && value !== null, {
-        expected,
-      }),
-      SchemaTransformation.makeTransformation({
-        decode: SchemaGetter.transform<Normalized, Stored['Type']>(build),
-        encode: SchemaGetter.forbiddenEncoding,
-      }),
-    ),
-  );
 
 const ClaudeDesktopTurnSummarySchema = Stored({
   detail: StoredText(maxDetailText),
@@ -724,8 +700,12 @@ const pullRequestObservationFrom = (value: typeof PullRequestObservationSchema.T
   };
 };
 
-export const parsePullRequestObservation = (value: unknown): PullRequestObservation | null =>
-  isStoredPullRequestObservation(value) ? pullRequestObservationFrom(value) : null;
+export const parsePullRequestObservation = (value: unknown): PullRequestObservation | null => {
+  if (!isStoredPullRequestObservation(value)) {
+    return null;
+  }
+  return pullRequestObservationFrom(value);
+};
 
 /** A pull request as `parsePullRequestObservation` returns it: the same schema, the same normalization. */
 export const PullRequestObservationReadSchema = normalizedBy(
@@ -803,8 +783,12 @@ const checkoutStatusObservationFrom = (
   upstream: value.upstream ?? null,
 });
 
-export const parseCheckoutStatusObservation = (value: unknown): CheckoutStatusObservation | null =>
-  isStoredCheckoutStatusObservation(value) ? checkoutStatusObservationFrom(value) : null;
+export const parseCheckoutStatusObservation = (value: unknown): CheckoutStatusObservation | null => {
+  if (!isStoredCheckoutStatusObservation(value)) {
+    return null;
+  }
+  return checkoutStatusObservationFrom(value);
+};
 
 /** A checkout status as `parseCheckoutStatusObservation` returns it: the same schema, the same normalization. */
 export const CheckoutStatusObservationReadSchema = normalizedBy(
@@ -1027,8 +1011,12 @@ const jiraIssueObservationFrom = (value: typeof JiraIssueObservationSchema.Type)
   };
 };
 
-export const parseJiraIssueObservation = (value: unknown): JiraIssueObservation | null =>
-  isStoredJiraIssueObservation(value) ? jiraIssueObservationFrom(value) : null;
+export const parseJiraIssueObservation = (value: unknown): JiraIssueObservation | null => {
+  if (!isStoredJiraIssueObservation(value)) {
+    return null;
+  }
+  return jiraIssueObservationFrom(value);
+};
 
 /** A Jira issue as `parseJiraIssueObservation` returns it: the same schema, the same normalization. */
 export const JiraIssueObservationReadSchema = normalizedBy(

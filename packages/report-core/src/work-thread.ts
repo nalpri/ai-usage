@@ -1,12 +1,10 @@
 import * as Exit from 'effect/Exit';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
-import * as SchemaGetter from 'effect/SchemaGetter';
 import * as SchemaIssue from 'effect/SchemaIssue';
-import * as SchemaTransformation from 'effect/SchemaTransformation';
 import type { CanonicalInstant } from './canonical-instant';
 import { normalizeIsoTimestamp } from './provider-status';
-import { decodeOwned, storedGuard } from './schema-boundary';
+import { decodeOwned, normalizedBy, storedGuard } from './schema-boundary';
 
 /**
  * Work thread: the durable unit of the Work view (CONTEXT.md "Work thread", plan 123). A thread
@@ -477,28 +475,6 @@ const WorkThreadSchema = Schema.Struct({
 );
 const isStoredWorkThread = storedGuard(WorkThreadSchema);
 
-/**
- * The values `schema` accepts, decoded to what their parser returns: `build` is the parser's own
- * normalization, so the decoded side is the value as built and is not checked a second time. Decode only:
- * nothing encodes these values back.
- */
-const normalizedBy = <Stored extends Schema.Top, Normalized>(
-  schema: Stored,
-  build: (value: Stored['Type']) => Normalized,
-  expected: string,
-) =>
-  schema.pipe(
-    Schema.decodeTo(
-      Schema.declare((value: unknown): value is Normalized => typeof value === 'object' && value !== null, {
-        expected,
-      }),
-      SchemaTransformation.makeTransformation({
-        decode: SchemaGetter.transform<Normalized, Stored['Type']>(build),
-        encode: SchemaGetter.forbiddenEncoding,
-      }),
-    ),
-  );
-
 const workThreadFrom = (value: typeof WorkThreadSchema.Type): WorkThread => ({
   createdAt: storedInstant(value.createdAt),
   doneAt: storedOptionalInstant(value.doneAt),
@@ -519,8 +495,12 @@ const workThreadFrom = (value: typeof WorkThreadSchema.Type): WorkThread => ({
   waitingOn: value.waitingOn === null || value.waitingOn === undefined ? null : waitFrom(value.waitingOn),
 });
 
-export const parseWorkThread = (value: unknown): WorkThread | null =>
-  isStoredWorkThread(value) ? workThreadFrom(value) : null;
+export const parseWorkThread = (value: unknown): WorkThread | null => {
+  if (!isStoredWorkThread(value)) {
+    return null;
+  }
+  return workThreadFrom(value);
+};
 
 /** A thread as `parseWorkThread` returns it, decided by the same schema and built by the same normalization. */
 export const WorkThreadReadSchema = normalizedBy(WorkThreadSchema, workThreadFrom, 'a normalized Work thread');
