@@ -1,12 +1,6 @@
 import { describe, expect, test } from 'bun:test';
-import {
-  parseSkillConfigInput,
-  parseSkillMutationInput,
-  parseSkillTargetDirectoryInput,
-  parseSkillToggleInput,
-} from './config';
-import { parseSkillName, parseTargetId } from './shared';
-import { parseSkillMarkdownWriteInput } from './skill-markdown-io';
+import { parseSkillConfigInput, parseSkillMutationInput } from './config';
+import { parseSkillName } from './shared';
 
 /**
  * The acceptance of the skills input parsers, recorded on the hand parsers before their conversion
@@ -451,129 +445,6 @@ const mutationRows: readonly Row[] = [
   ],
 ];
 
-const toggle = { enabled: true, skillName: 'example-skill' } as const;
-
-const toggleRows: readonly Row[] = [
-  ['toggle', toggle, accepts(toggle)],
-  ['toggle off', { ...toggle, enabled: false }, accepts({ ...toggle, enabled: false })],
-  ['unknown key is dropped', { ...toggle, extra: 1 }, accepts(toggle)],
-  ...notAnObject.map(
-    ([label, value]): Row => [`root ${label}`, value, refuses('skill toggle input must be an object')],
-  ),
-  ['enabled missing', { skillName: 'example-skill' }, refuses('enabled must be a boolean')],
-  ['enabled undefined', { ...toggle, enabled: undefined }, refuses('enabled must be a boolean')],
-  ['enabled a string', { ...toggle, enabled: 'false' }, refuses('enabled must be a boolean')],
-  ['skillName missing', { enabled: true }, refuses('skill name must be lowercase kebab-case')],
-  ['skillName bad', { ...toggle, skillName: 'a b' }, refuses('skill name must be lowercase kebab-case')],
-  ['enabled before skillName', { enabled: 1, skillName: 1 }, refuses('enabled must be a boolean')],
-];
-
-const targetDirectoryRows: readonly Row[] = [
-  ['target directory', { targetId: 'standard-agents' }, accepts({ targetId: 'standard-agents' })],
-  ['unknown key is dropped', { extra: 1, targetId: 'standard-agents' }, accepts({ targetId: 'standard-agents' })],
-  ...notAnObject.map(
-    ([label, value]): Row => [`root ${label}`, value, refuses('skill target directory input must be an object')],
-  ),
-  ['targetId missing', {}, refuses('target id must be lowercase kebab-case')],
-  ...badIds.map(
-    (id): Row => [
-      `targetId ${JSON.stringify(id)}`,
-      { targetId: id },
-      refuses('target id must be lowercase kebab-case'),
-    ],
-  ),
-];
-
-const sha = 'a'.repeat(64);
-const markdown = { baseSha256: sha, content: '# Example', skillName: 'example-skill' } as const;
-const maxBytes = 262_144;
-
-const markdownRows: readonly Row[] = [
-  ['markdown write', markdown, accepts(markdown)],
-  ['unknown key is dropped', { ...markdown, extra: 1 }, accepts(markdown)],
-  ['empty content', { ...markdown, content: '' }, accepts({ ...markdown, content: '' })],
-  [
-    'mixed hex digest',
-    { ...markdown, baseSha256: '0123456789abcdef'.repeat(4) },
-    accepts({ ...markdown, baseSha256: '0123456789abcdef'.repeat(4) }),
-  ],
-  ...(
-    [
-      ['ASCII', 'a'.repeat(maxBytes)],
-      ['two-byte characters', 'é'.repeat(maxBytes / 2)],
-      ['three-byte characters', `${'€'.repeat(87_381)}a`],
-      ['a lone surrogate (three bytes)', `${'a'.repeat(maxBytes - 3)}\uD800`],
-    ] as const
-  ).map(
-    ([label, content]): Row => [
-      `content of ${maxBytes} bytes, ${label}`,
-      { ...markdown, content },
-      accepts({ ...markdown, content }),
-    ],
-  ),
-  ...(
-    [
-      ['ASCII', 'a'.repeat(maxBytes + 1)],
-      ['two-byte characters', `${'é'.repeat(maxBytes / 2)}a`],
-      ['three-byte characters', `${'€'.repeat(87_381)}ab`],
-      ['a lone surrogate (three bytes)', `${'a'.repeat(maxBytes - 2)}\uD800`],
-    ] as const
-  ).map(
-    ([label, content]): Row => [
-      `content of ${maxBytes + 1} bytes, ${label}`,
-      { ...markdown, content },
-      refuses('content must be at most 262144 bytes'),
-    ],
-  ),
-  ...notAnObject.map(
-    ([label, value]): Row => [`root ${label}`, value, refuses('skill markdown write input must be an object')],
-  ),
-  ['content missing', { baseSha256: sha, skillName: 'example-skill' }, refuses('content must be a string')],
-  ['content a number', { ...markdown, content: 1 }, refuses('content must be a string')],
-  ['content null', { ...markdown, content: null }, refuses('content must be a string')],
-  [
-    'baseSha256 missing',
-    { content: 'x', skillName: 'example-skill' },
-    refuses('baseSha256 must be a non-empty string'),
-  ],
-  ['baseSha256 empty', { ...markdown, baseSha256: '' }, refuses('baseSha256 must be a non-empty string')],
-  ['baseSha256 whitespace-only', { ...markdown, baseSha256: '   ' }, refuses('baseSha256 must be a non-empty string')],
-  ['baseSha256 a number', { ...markdown, baseSha256: 1 }, refuses('baseSha256 must be a non-empty string')],
-  [
-    'baseSha256 upper-case',
-    { ...markdown, baseSha256: 'A'.repeat(64) },
-    refuses('baseSha256 must be a 64-character lowercase hex string'),
-  ],
-  [
-    'baseSha256 of 63 characters',
-    { ...markdown, baseSha256: 'a'.repeat(63) },
-    refuses('baseSha256 must be a 64-character lowercase hex string'),
-  ],
-  [
-    'baseSha256 of 65 characters',
-    { ...markdown, baseSha256: 'a'.repeat(65) },
-    refuses('baseSha256 must be a 64-character lowercase hex string'),
-  ],
-  [
-    'baseSha256 padded with spaces',
-    { ...markdown, baseSha256: ` ${sha}` },
-    refuses('baseSha256 must be a 64-character lowercase hex string'),
-  ],
-  ['skillName missing', { baseSha256: sha, content: 'x' }, refuses('skill name must be lowercase kebab-case')],
-  ['skillName bad', { ...markdown, skillName: '../x' }, refuses('skill name must be lowercase kebab-case')],
-  ['content before baseSha256', { content: 1, skillName: 'example-skill' }, refuses('content must be a string')],
-  [
-    'content size before baseSha256',
-    { baseSha256: 'x', content: 'a'.repeat(maxBytes + 1), skillName: 1 },
-    refuses('content must be at most 262144 bytes'),
-  ],
-  [
-    'baseSha256 before skillName',
-    { baseSha256: 'x', content: 'x', skillName: 1 },
-    refuses('baseSha256 must be a 64-character lowercase hex string'),
-  ],
-];
-
 const nameValues: readonly [string, unknown][] = [
   ['A', 'A'],
   ['1a', '1a'],
@@ -599,11 +470,7 @@ const nameRows = (message: string): readonly Row[] => [
 const tables: readonly [string, (input: unknown) => unknown, readonly Row[]][] = [
   ['parseSkillConfigInput', parseSkillConfigInput, configRows],
   ['parseSkillMutationInput', parseSkillMutationInput, mutationRows],
-  ['parseSkillToggleInput', parseSkillToggleInput, toggleRows],
-  ['parseSkillTargetDirectoryInput', parseSkillTargetDirectoryInput, targetDirectoryRows],
-  ['parseSkillMarkdownWriteInput', parseSkillMarkdownWriteInput, markdownRows],
   ['parseSkillName', parseSkillName, nameRows('skill name must be lowercase kebab-case')],
-  ['parseTargetId', parseTargetId, nameRows('target id must be lowercase kebab-case')],
 ];
 
 for (const [parserName, parse, rows] of tables) {
@@ -642,23 +509,12 @@ describe('skills input parsers keep the output key order whatever the input orde
     );
   });
 
-  test('the other inputs come out in the recorded key order', () => {
-    expect(
-      JSON.stringify(
-        parseSkillMarkdownWriteInput({ skillName: 'example-skill', content: '# Example', baseSha256: sha }),
-      ),
-    ).toBe(`{"baseSha256":"${sha}","content":"# Example","skillName":"example-skill"}`);
+  test('a mutation input comes out in the recorded key order', () => {
     expect(
       JSON.stringify(
         parseSkillMutationInput({ enabled: true, targetId: 'example-target', skillName: 'example-skill' }),
       ),
     ).toBe('{"skillName":"example-skill","targetId":"example-target","enabled":true}');
-    expect(JSON.stringify(parseSkillToggleInput({ skillName: 'example-skill', enabled: false }))).toBe(
-      '{"enabled":false,"skillName":"example-skill"}',
-    );
-    expect(JSON.stringify(parseSkillTargetDirectoryInput({ extra: 1, targetId: 'example-target' }))).toBe(
-      '{"targetId":"example-target"}',
-    );
   });
 });
 

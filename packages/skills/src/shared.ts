@@ -29,5 +29,3 @@ export const TargetIdSchema = required(Schema.String, targetIdMessage).check(
 );
 
 export const parseSkillName: (value: unknown) => string = decodeOrThrow(SkillNameSchema, 'skill name');
-
-export const parseTargetId: (value: unknown) => string = decodeOrThrow(TargetIdSchema, 'target id');

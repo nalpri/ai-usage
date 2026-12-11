@@ -3,13 +3,7 @@ import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
 import type * as SchemaAST from 'effect/SchemaAST';
 import * as SchemaIssue from 'effect/SchemaIssue';
-import type {
-  SkillManagementConfig,
-  SkillManagementTargetConfig,
-  SkillMutationInput,
-  SkillTargetDirectoryInput,
-  SkillToggleInput,
-} from './contracts';
+import type { SkillManagementConfig, SkillManagementTargetConfig, SkillMutationInput } from './contracts';
 import { isRecord } from './diagnostics';
 import { SkillNameSchema, TargetIdSchema } from './shared';
 import { decodeOrThrow, NonEmptyString, optionalField, required, withoutUndefined } from './validation';
@@ -162,31 +156,11 @@ const SkillMutationInputSchema = required(
   objectMessage,
 );
 
-const SkillToggleInputSchema = required(
-  Schema.Struct({
-    enabled: SkillBoolean,
-    skillName: SkillNameSchema,
-  }),
-  objectMessage,
-);
-
-const SkillTargetDirectoryInputSchema = required(Schema.Struct({ targetId: TargetIdSchema }), objectMessage);
-
 const decodeSkillConfig = decodeOrThrow(SkillConfigSchema, 'skills config');
 const decodeSkillMutationInput = decodeOrThrow(SkillMutationInputSchema, 'skill mutation input');
 
 export const parseSkillMutationInput = (value: unknown): SkillMutationInput =>
   withoutUndefined(decodeSkillMutationInput(value));
-
-export const parseSkillToggleInput: (value: unknown) => SkillToggleInput = decodeOrThrow(
-  SkillToggleInputSchema,
-  'skill toggle input',
-);
-
-export const parseSkillTargetDirectoryInput: (value: unknown) => SkillTargetDirectoryInput = decodeOrThrow(
-  SkillTargetDirectoryInputSchema,
-  'skill target directory input',
-);
 
 /**
  * Each target rebuilt in the key order the hand parser wrote (enabled, kind, path, scope): the
