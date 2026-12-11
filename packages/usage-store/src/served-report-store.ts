@@ -7,7 +7,11 @@ import {
 } from '@ai-usage/report-core/focused-report-query';
 import { MAX_PORTABLE_USAGE_ROWS } from '@ai-usage/report-core/portable-usage';
 import type { ProjectAliasEntry } from '@ai-usage/report-core/project-alias';
-import { type ProjectGroupConfig, parseProjectGroupConfigs } from '@ai-usage/report-core/project-group';
+import {
+  type ProjectGroupConfig,
+  ProjectGroupConfigsSchema,
+  parseProjectGroupConfigs,
+} from '@ai-usage/report-core/project-group';
 import {
   buildReportActivityRange,
   type ReportActivityRange,
@@ -23,10 +27,11 @@ import {
   reportCaptureFingerprintInput,
 } from '@ai-usage/report-core/report-capture-fingerprint';
 import { isSerializedUsageRow, type SerializedRow } from '@ai-usage/report-core/report-data';
+import { storedGuard } from '@ai-usage/report-core/schema-boundary';
 import type { SessionDetailSourceAuthority } from '@ai-usage/report-core/session-detail';
 import type { UsageMachine } from '@ai-usage/report-core/snapshot';
 import { parseWorkThreadLinkKey, pullRequestLinkKey, sessionLinkKey } from '@ai-usage/report-core/work-thread';
-import { Effect } from 'effect';
+import { Effect, Schema } from 'effect';
 import { withUsageStoreReader, withUsageStoreWriter } from './connections';
 import { UsageStoreError, usageStoreError, usageStoreServedReadError } from './errors';
 import { readLocalDayKey, readSessionsByLocalDay } from './focused-report-query-sqlite';
@@ -465,7 +470,55 @@ const parseServedProjectAliases = (value: unknown): readonly ProjectAliasEntry[]
   });
 };
 
-const parseServedReportLocalContext = (value: unknown): ServedReportLocalContext => {
+// The served local context schema (plan 148 packet E2, decision 6): a yes/no guard (`storedGuard`: unknown keys
+// refused) that accepts exactly what the hand guard it replaced accepted, pinned by
+// `quota-executor-context-stored-guards.test.ts`; the parser then builds its result from the original values,
+// as before. The guard read its objects with `Object.keys`, so a symbol key is let through by a symbol rest record.
+
+const SymbolKeys = [Schema.Record(Schema.Symbol, Schema.Unknown)] as const;
+
+const ServedUsageMachineSchema = Schema.StructWithRest(
+  Schema.Struct({ id: Schema.String.check(Schema.isMinLength(1)), label: Schema.String }),
+  SymbolKeys,
+);
+
+/** Match patterns as the hand guard read them: non-empty strings, a hole skipped. */
+const ServedAliasPatterns = Schema.declare(
+  (value: unknown): value is readonly (string | undefined)[] =>
+    Array.isArray(value) && !value.some((pattern) => typeof pattern !== 'string' || pattern.length === 0),
+  { expected: 'non-empty match patterns' },
+);
+
+const ServedProjectAliasSchema = Schema.StructWithRest(
+  Schema.Struct({ match: ServedAliasPatterns, name: Schema.String.check(Schema.isMinLength(1)) }),
+  SymbolKeys,
+);
+
+const isServedProjectAlias = storedGuard(ServedProjectAliasSchema);
+
+/** The aliases: each present entry valid, a hole skipped and kept (the hand parser's `map` kept it). */
+const ServedProjectAliases = Schema.declare(
+  (value: unknown): value is readonly (typeof ServedProjectAliasSchema.Type | undefined)[] =>
+    Array.isArray(value) && value.every(isServedProjectAlias),
+  { expected: 'project aliases' },
+);
+
+const ServedReportLocalContextSchema = Schema.StructWithRest(
+  Schema.Struct({
+    machine: ServedUsageMachineSchema,
+    projectAliases: ServedProjectAliases,
+    projectGroupConfigs: ProjectGroupConfigsSchema,
+  }),
+  SymbolKeys,
+);
+
+const isServedReportLocalContext = storedGuard(ServedReportLocalContextSchema);
+
+/**
+ * Throws the message of a refused local context: the first fault in the order it has always been read (object,
+ * keys, machine, aliases, project groups). It only picks the message; the schema has already refused the value.
+ */
+const refuseServedReportLocalContext = (value: unknown): never => {
   if (!(typeof value === 'object' && value !== null && !Array.isArray(value))) {
     throw new Error('Served report local context is invalid');
   }
@@ -476,10 +529,22 @@ const parseServedReportLocalContext = (value: unknown): ServedReportLocalContext
   if (!isServedUsageMachine(record.machine)) {
     throw new Error('Served report local context contains an invalid machine');
   }
+  parseServedProjectAliases(record.projectAliases);
+  parseProjectGroupConfigs(record.projectGroupConfigs);
+  throw new Error('Served report local context is invalid');
+};
+
+const parseServedReportLocalContext = (value: unknown): ServedReportLocalContext => {
+  if (!isServedReportLocalContext(value)) {
+    return refuseServedReportLocalContext(value);
+  }
+  // `map` never calls back for a hole, so each entry here is present; a hole stays a hole, as before.
+  const aliases = value.projectAliases as readonly (typeof ServedProjectAliasSchema.Type)[];
+  const groups = value.projectGroupConfigs as readonly ProjectGroupConfig[];
   return {
-    machine: { ...record.machine },
-    projectAliases: parseServedProjectAliases(record.projectAliases),
-    projectGroupConfigs: parseProjectGroupConfigs(record.projectGroupConfigs).map((group) => ({
+    machine: { ...value.machine },
+    projectAliases: aliases.map((entry) => ({ match: [...entry.match] as string[], name: entry.name })),
+    projectGroupConfigs: groups.map((group) => ({
       ...group,
       sources: group.sources.map((source) => ({ ...source })),
     })),
