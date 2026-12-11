@@ -3,12 +3,20 @@ import {
   SKILL_OBSERVATION_PRODUCER_MAX_AGE_MS,
   SKILL_OBSERVATION_PRODUCER_READ_MAX_AGE_MS,
 } from '@ai-usage/report-core/skill-observation-evidence';
-import { collectionSwrKey, controlPlaneKey, currentAliasKey, finiteSwrKey, immutableRevisionKey } from './keys';
+import {
+  collectionSwrKey,
+  controlPlaneKey,
+  currentAliasKey,
+  finiteSwrKey,
+  immutableRevisionKey,
+  liveLocalReadKey,
+} from './keys';
 import {
   COLLECTION_FACTS_STALE_TIME_MS,
   COLLECTION_SWR_STALE_TIME_MS,
   DEFAULT_BOUNDED_GC_TIME_MS,
   FINITE_SWR_STALE_TIME_MS,
+  LIVE_LOCAL_READ_INTERVAL_MS,
   queryPolicy,
   SHORT_CONTROL_GC_TIME_MS,
   SHORT_CONTROL_STALE_TIME_MS,
@@ -34,6 +42,7 @@ describe('Web query key and policy vocabulary', () => {
       'skill-observations',
       'all',
     ]);
+    expect(liveLocalReadKey('work-journal')).toEqual(['web', 'live-local-read', 'work-journal']);
   });
 
   test('requires named policies with explicit lifecycle behavior and bounded collection', () => {
@@ -43,6 +52,20 @@ describe('Web query key and policy vocabulary', () => {
     expect(queryPolicy('bounded-control-plane')).toBe(webQueryPolicies.boundedControlPlane);
     expect(queryPolicy('collection-swr')).toBe(webQueryPolicies.collectionSwr);
     expect(queryPolicy('collection-facts-swr')).toBe(webQueryPolicies.collectionFactsSwr);
+    expect(queryPolicy('live-local-read')).toBe(webQueryPolicies.liveLocalRead);
+
+    // A live read of local files (the Work Journal): every ten seconds while visible, on focus, and on
+    // mount only when stale, so the server-rendered answer is not read again at hydration.
+    expect(LIVE_LOCAL_READ_INTERVAL_MS).toBe(10_000);
+    expect(webQueryPolicies.liveLocalRead).toMatchObject({
+      gcTime: SHORT_CONTROL_GC_TIME_MS,
+      refetchInterval: LIVE_LOCAL_READ_INTERVAL_MS,
+      refetchOnMount: true,
+      refetchOnReconnect: false,
+      refetchOnWindowFocus: true,
+      retry: false,
+      staleTime: LIVE_LOCAL_READ_INTERVAL_MS,
+    });
 
     // The answer contains a time-bounded producer-completeness proof. It must therefore revalidate
     // when that proof can expire, even if no collection event arrives, and on focus after a tab was

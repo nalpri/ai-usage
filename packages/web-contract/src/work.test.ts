@@ -1,14 +1,19 @@
 import { describe, expect, test } from 'bun:test';
-import { standardValidate } from './test-fixtures/standard-schema';
+import { type StandardSchemaLike, standardValidate } from './test-fixtures/standard-schema';
 import {
   parseWorkAttentionOutput,
+  parseWorkJournalOutput,
+  parseWorkJournalSessionOutput,
   type WorkAttentionDatasetWire,
   type WorkAttentionOutput,
   type WorkFactWire,
+  type WorkJournalEntryWire,
+  type WorkJournalOutput,
   type WorkRootWire,
   workAttentionInputSchema,
   workAttentionOutputSchema,
   workContract,
+  workJournalOutputSchema,
 } from './work';
 
 const AT = '2026-10-20T12:00:00.000Z';
@@ -556,3 +561,200 @@ const withExtraKey = (value: unknown, path: ObjectPath): unknown => {
   const record = value as Record<string, unknown>;
   return { ...record, [head]: withExtraKey(record[head], rest) };
 };
+
+describe('Work Journal contract (ADR 0120)', () => {
+  const entry = (overrides: Partial<WorkJournalEntryWire> = {}): WorkJournalEntryWire => ({
+    harness: 'claude',
+    id: 'claude-desktop:local_one',
+    lastWriteAt: AT,
+    lastWriteSource: 'transcript',
+    project: 'ai-usage',
+    pullRequests: {
+      merged: [{ number: 9, url: null }],
+      open: [{ number: 12, url: 'https://github.com/o/r/pull/12' }],
+      other: 0,
+    },
+    resume: {
+      cliSessionId: 'abc-123',
+      command: "cd '/home/operator/src/ai-usage' && claude --resume abc-123",
+      directory: '/home/operator/src/ai-usage',
+    },
+    status: { kind: 'your-move', text: 'Approve the merge' },
+    subAgents: [{ agentType: 'implementer', description: 'Write the reader', writtenAt: AT }],
+    surface: 'desktop',
+    title: 'Port the journal',
+    writtenNow: true,
+    ...overrides,
+  });
+  const journal = (overrides: Partial<WorkJournalOutput> = {}): WorkJournalOutput => ({
+    entries: [entry()],
+    generatedAt: AT,
+    nowWindowSeconds: 180,
+    omittedEntries: 0,
+    sources: [
+      {
+        filesRead: 3,
+        key: 'claude-desktop',
+        label: 'Claude Desktop',
+        outcome: 'read',
+        sessions: 1,
+        skipped: [{ count: 1, reason: 'duplicate-session' }],
+        windowDays: 14,
+      },
+      {
+        key: 'claude-terminal',
+        label: 'Claude terminal',
+        message: 'Listing Claude transcripts failed.',
+        outcome: 'failed',
+      },
+      { key: 'codex', label: 'Codex', message: 'Not read in this version of the Journal.', outcome: 'not-read' },
+    ],
+    windowDays: 14,
+    workers: [],
+    ...overrides,
+  });
+
+  test('declares one GET procedure the demo may answer from synthetic data', () => {
+    expect(workContract.journal['~orpc'].route).toEqual({ method: 'GET', path: '/work/journal' });
+    expect(workContract.journal['~orpc'].meta).toMatchObject({ demo: 'synthetic-only', transport: 'query' });
+    expect(Object.keys(workContract.journal['~orpc'].errorMap)).toEqual(['Unavailable']);
+  });
+
+  test('accepts a journal whose sources answer apart, each with its own outcome', () => {
+    expect(parseWorkJournalOutput(journal())).toEqual(journal());
+  });
+
+  test('refuses an unknown source outcome, a blank title and a negative count', () => {
+    const unknownOutcome = {
+      ...journal(),
+      sources: [{ key: 'codex', label: 'Codex', message: 'x', outcome: 'running' }],
+    };
+    expect(standardValidate(workJournalOutputSchema, unknownOutcome).ok).toBe(false);
+    expect(standardValidate(workJournalOutputSchema, journal({ entries: [entry({ title: '' })] })).ok).toBe(false);
+    expect(standardValidate(workJournalOutputSchema, journal({ omittedEntries: -1 })).ok).toBe(false);
+  });
+
+  test('a read source says how many files it read and its window; an id stays inside the identifier bound', () => {
+    const [read] = journal().sources;
+    const withoutCounts = { ...journal(), sources: [{ ...read, filesRead: undefined, windowDays: undefined }] };
+    expect(standardValidate(workJournalOutputSchema, withoutCounts).ok).toBe(false);
+    const longId = journal({ entries: [entry({ id: `claude-desktop:${'x'.repeat(512)}` })] });
+    expect(standardValidate(workJournalOutputSchema, longId).ok).toBe(false);
+  });
+
+  test('refuses a liveness claim the Journal never makes', () => {
+    const claimed = { ...journal(), entries: [{ ...entry(), running: true }] };
+    expect(standardValidate(workJournalOutputSchema, claimed).ok).toBe(false);
+  });
+});
+
+describe('Work Journal session contract (ADR 0120)', () => {
+  const volume = {
+    apiValue: { knownCost: 12.5, state: 'measured', unpricedFreshTokens: 0 },
+    calls: 42,
+    tokens: { cacheRead: 2_400_000, cacheWrite: 180_000, input: 900, output: 31_000 },
+  } as const;
+  const pullRequest = {
+    checks: 'failure',
+    draft: true,
+    number: 12,
+    observedAt: AT,
+    repository: 'o/r',
+    reviewDecision: 'changes-requested',
+    state: 'open',
+    tie: 'session',
+    title: 'Port the journal',
+    unresolvedReviewThreads: 2,
+    url: 'https://github.com/o/r/pull/12',
+  } as const;
+  const card = (overrides: Record<string, unknown> = {}): Record<string, unknown> => ({
+    branches: [
+      {
+        directory: '/home/operator/src/ai-usage',
+        firstSeenAt: AT,
+        lastSeenAt: AT,
+        name: 'port-the-journal',
+        peerCount: 3,
+        peers: [{ harness: 'Codex', rowId: 'row-2', startedAt: AT, title: 'Review the journal' }],
+        pullRequests: [pullRequest],
+        shared: false,
+      },
+    ],
+    branchesPartial: false,
+    desktopRefused: 0,
+    cliSessionId: 'abc-123',
+    launched: [{ cliSessionId: null, createdAt: AT, lastActivityAt: null, title: 'Side session' }],
+    launchedCount: 4,
+    launchedFrom: null,
+    omittedBranches: 0,
+    pullRequests: [],
+    report: {
+      endedAt: AT,
+      own: volume,
+      rowId: 'row-1',
+      startedAt: AT,
+      subAgents: { count: 2, measured: 2, volume },
+      turns: 6,
+    },
+    reportGeneratedAt: AT,
+    repository: 'o/r',
+    ...overrides,
+  });
+  const input = (value: unknown) =>
+    standardValidate(workContract.journalSession['~orpc'].inputSchema as StandardSchemaLike, value);
+
+  test('declares one POST procedure the demo may not call', () => {
+    expect(workContract.journalSession['~orpc'].route).toEqual({ method: 'POST', path: '/work/journal/session' });
+    expect(workContract.journalSession['~orpc'].meta).toMatchObject({ transport: 'query' });
+    expect(Object.keys(workContract.journalSession['~orpc'].errorMap)).toEqual([
+      'ForbiddenDemo',
+      'IncompatibleStore',
+      'Unavailable',
+    ]);
+  });
+
+  test('is asked by a plain CLI session id only', async () => {
+    expect((await input({ cliSessionId: '6f2c1d4e-1111-4222-8333-944455556666' })).ok).toBe(true);
+    for (const cliSessionId of ['', 'a b', "x'y", '-rf', '../etc', 'a'.repeat(129)]) {
+      expect((await input({ cliSessionId })).ok, cliSessionId).toBe(false);
+    }
+    expect((await input({ cliSessionId: 'abc', machineId: 'other' })).ok).toBe(false);
+  });
+
+  test('accepts a whole card, one with no row in the report, and one the store knows nothing about', () => {
+    expect<unknown>(parseWorkJournalSessionOutput(card())).toEqual(card());
+    expect<unknown>(parseWorkJournalSessionOutput(card({ report: null }))).toEqual(card({ report: null }));
+    const unknown = card({
+      branches: [],
+      launched: [],
+      launchedCount: 0,
+      report: null,
+      reportGeneratedAt: null,
+      repository: null,
+    });
+    expect<unknown>(parseWorkJournalSessionOutput(unknown)).toEqual(unknown);
+  });
+
+  test('refuses a state GitHub does not have, a negative volume and an unknown key', () => {
+    const withPullRequest = (overrides: Record<string, unknown>) =>
+      card({ pullRequests: [{ ...pullRequest, ...overrides }] });
+    expect(() => parseWorkJournalSessionOutput(withPullRequest({ state: 'running' }))).toThrow();
+    expect(() => parseWorkJournalSessionOutput(withPullRequest({ tie: 'created' }))).toThrow();
+    expect(() => parseWorkJournalSessionOutput(withPullRequest({ number: 0 }))).toThrow();
+    expect(() =>
+      parseWorkJournalSessionOutput(
+        card({
+          report: {
+            endedAt: AT,
+            own: { ...volume, calls: -1 },
+            rowId: 'r',
+            startedAt: AT,
+            subAgents: { count: 0, measured: 0, volume },
+            turns: null,
+          },
+        }),
+      ),
+    ).toThrow();
+    expect(() => parseWorkJournalSessionOutput(card({ running: true }))).toThrow();
+  });
+});

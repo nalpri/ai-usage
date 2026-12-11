@@ -16,6 +16,12 @@ export const COLLECTION_SWR_STALE_TIME_MS = SKILL_OBSERVATION_PRODUCER_REVALIDAT
  * cadence class (one minute), never because a surface mounted while its answer was still fresh.
  */
 export const COLLECTION_FACTS_STALE_TIME_MS = 60 * MILLISECONDS_PER_SECOND;
+/**
+ * A read the server answers from local files on every request, with nothing stored behind it (the
+ * Work Journal, ADR 0120): what it shows ages by the second, so an open tab re-reads on this
+ * interval while it is visible.
+ */
+export const LIVE_LOCAL_READ_INTERVAL_MS = 10 * MILLISECONDS_PER_SECOND;
 export const SHORT_CONTROL_GC_TIME_MS = 2 * SECONDS_PER_MINUTE * MILLISECONDS_PER_SECOND;
 export const DEFAULT_BOUNDED_GC_TIME_MS = 10 * SECONDS_PER_MINUTE * MILLISECONDS_PER_SECOND;
 
@@ -25,7 +31,8 @@ export type WebQueryPolicyName =
   | 'collection-swr'
   | 'current-alias-swr'
   | 'finite-swr'
-  | 'immutable-revision';
+  | 'immutable-revision'
+  | 'live-local-read';
 
 export interface WebQueryPolicy {
   readonly gcTime: number;
@@ -121,6 +128,20 @@ export const webQueryPolicies = {
     retry: false,
     staleTime: FINITE_SWR_STALE_TIME_MS,
   }),
+  /**
+   * Re-read every ten seconds while the tab is visible (TanStack pauses the interval in a hidden tab)
+   * and on focus, so a returning reader sees the present at once. A mount refetches only a stale
+   * answer, so the server-rendered answer is not read a second time at hydration.
+   */
+  liveLocalRead: policy({
+    gcTime: SHORT_CONTROL_GC_TIME_MS,
+    refetchInterval: LIVE_LOCAL_READ_INTERVAL_MS,
+    refetchOnMount: true,
+    refetchOnReconnect: false,
+    refetchOnWindowFocus: true,
+    retry: false,
+    staleTime: LIVE_LOCAL_READ_INTERVAL_MS,
+  }),
   immutableRevision: policy({
     gcTime: DEFAULT_BOUNDED_GC_TIME_MS,
     refetchOnMount: false,
@@ -140,6 +161,7 @@ const policiesByName = {
   'current-alias-swr': webQueryPolicies.currentAliasSwr,
   'finite-swr': webQueryPolicies.finiteSwr,
   'immutable-revision': webQueryPolicies.immutableRevision,
+  'live-local-read': webQueryPolicies.liveLocalRead,
 } as const satisfies Record<WebQueryPolicyName, PolicyQueryOptions>;
 
 export const queryPolicy = (name: WebQueryPolicyName): PolicyQueryOptions => policiesByName[name];

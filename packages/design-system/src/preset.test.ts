@@ -148,6 +148,8 @@ const contrastRatio = (foreground: string, background: string): number => {
   return (lighter + CONTRAST_LUMINANCE_OFFSET) / (darker + CONTRAST_LUMINANCE_OFFSET);
 };
 
+const PROJECT_SLOTS = ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7', 'p8'] as const;
+
 const normalTextPairs = [
   ...['muted', 'faint'].flatMap((foreground) =>
     ['canvas', 'surface', 'surfaceMuted'].map((background) => ({ background, foreground })),
@@ -267,6 +269,24 @@ describe('light theme pins', () => {
   });
 });
 
+describe('project palette', () => {
+  for (const scheme of ['_light', '_dark'] as const) {
+    test(`${scheme.slice(1)} gives eight distinct fills, none of them a status colour`, () => {
+      const fills = PROJECT_SLOTS.map((slot) => colorFor(`project.${slot}.fill`, scheme));
+      expect(new Set(fills).size).toBe(PROJECT_SLOTS.length);
+      for (const tone of ['ok', 'warn', 'danger'] as const) {
+        expect(fills).not.toContain(colorFor(`status.${tone}`, scheme));
+      }
+    });
+  }
+
+  test('each slot has its own light and dark fill', () => {
+    for (const slot of PROJECT_SLOTS) {
+      expect(colorFor(`project.${slot}.fill`, '_light'), slot).not.toBe(colorFor(`project.${slot}.fill`, '_dark'));
+    }
+  });
+});
+
 describe('semantic palette roles', () => {
   for (const scheme of ['_light', '_dark'] as const) {
     test(`${scheme.slice(1)} separates interaction, categorical, and default-control colors`, () => {
@@ -365,7 +385,7 @@ test('reserves a stable scrollbar gutter on the document scroll root', () => {
 
 test('preset preserves the exact global CSS, keyframes, tokens, and semantic values', () => {
   const presetHash = new Bun.CryptoHasher('sha256').update(JSON.stringify(aiUsagePreset)).digest('hex');
-  expect(presetHash).toBe('e0d33b0bb541e2561482ff18875969c45ff84c5978da94e9b613fb437b3d49eb');
+  expect(presetHash).toBe('9ffac3ddc1577f971bbfb46c78dee4cc9344df65da2da98974ce35338dc68482');
 });
 
 test('punchcard controls meet the minimum interactive target size', () => {

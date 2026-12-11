@@ -120,6 +120,7 @@ type RouteOwner =
   | null;
 
 const SESSION_INTAKE_LABEL = 'Session intake';
+const JOURNAL_LABEL = 'Journal';
 const [campaignsDestination, observatoryDestination] = reportExtraDestinations;
 const [skillsDestination, syncDestination, sourcesDestination, delegationDestination] = shellManagementDestinations;
 
@@ -151,6 +152,7 @@ const routeOwners: Readonly<Record<RouteId, RouteOwner>> = {
   '/sources': ownedBy(sourcesDestination),
   '/sync': ownedBy(syncDestination),
   '/work': ownedBy(workDestination),
+  '/work/journal': ownedBy(workDestination, JOURNAL_LABEL),
   '/work/sessions': ownedBy(workDestination, SESSION_INTAKE_LABEL),
 };
 

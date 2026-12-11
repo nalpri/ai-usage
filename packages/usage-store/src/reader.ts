@@ -87,6 +87,18 @@ export {
   queryWorkFactRunStates,
 } from './work-fact-store';
 export type {
+  WorkJournalBranchPeer,
+  WorkJournalDesktopSessions,
+  WorkJournalPullRequestIdentity,
+  WorkJournalServedSession,
+} from './work-journal-session-store';
+export {
+  queryWorkJournalBranchPeers,
+  queryWorkJournalBranchPullRequests,
+  queryWorkJournalDesktopSessions,
+  queryWorkJournalServedSession,
+} from './work-journal-session-store';
+export type {
   QueryRecentServedHarnessSessionsResult,
   ServedHarnessSessionFamily,
   ServedHarnessSessionMember,

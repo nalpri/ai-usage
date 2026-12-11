@@ -602,6 +602,7 @@
             {#if data.mode !== 'live'}
               <span>Synthetic demo</span>
             {/if}
+            <a class="wt-link" href="/work/journal">Journal&nbsp;<span aria-hidden="true">→</span></a>
             <a class="wt-link" href="/work/sessions">Session intake&nbsp;<span aria-hidden="true">→</span></a>
             <a class="wt-link" href="/work/sessions#work-delegations-heading"
               >Delegation results&nbsp;<span aria-hidden="true">→</span></a
@@ -620,6 +621,7 @@
               {#if data.mode !== 'live'}
                 <span>Synthetic demo</span>
               {/if}
+              <a class="wt-link" href="/work/journal">Journal&nbsp;<span aria-hidden="true">→</span></a>
               <a class="wt-link" href="/work/sessions">Session intake&nbsp;<span aria-hidden="true">→</span></a>
               <a class="wt-link" href="/work/sessions#work-delegations-heading"
                 >Delegation results&nbsp;<span aria-hidden="true">→</span></a
