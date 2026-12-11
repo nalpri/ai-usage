@@ -6,6 +6,7 @@ import {
   workRoutingContract,
 } from '@ai-usage/web-contract/work-routing';
 import { implement } from '@orpc/server';
+import { isRequestAbort } from './request-abort';
 import { runWorkEngineCommand } from './work-attempts';
 
 export interface WorkRoutingRpcDependencies {
@@ -14,9 +15,6 @@ export interface WorkRoutingRpcDependencies {
   readonly qualify: (input: WorkRoutingQualifyInput, signal: AbortSignal | undefined) => Promise<unknown>;
   readonly readContext: (signal: AbortSignal | undefined) => Promise<unknown>;
 }
-
-const isAbortError = (error: unknown, signal: AbortSignal | undefined): boolean =>
-  signal?.aborted === true || (error instanceof DOMException && error.name === 'AbortError');
 
 export const createWorkRoutingRpcRouter = (dependencies: WorkRoutingRpcDependencies) => {
   const workRouting = implement(workRoutingContract);
@@ -32,7 +30,7 @@ export const createWorkRoutingRpcRouter = (dependencies: WorkRoutingRpcDependenc
         return parseWorkRoutingContext(await dependencies.readContext(signal));
       } catch (error) {
         signal?.throwIfAborted();
-        if (isAbortError(error, signal)) {
+        if (isRequestAbort(error, signal)) {
           throw error;
         }
         // Config and store problems stay server-side; paths and values never reach the browser.

@@ -15,6 +15,7 @@ import {
   workAttemptsContract,
 } from '@ai-usage/web-contract/work-attempts';
 import { implement } from '@orpc/server';
+import { isRequestAbort } from './request-abort';
 
 /**
  * A `workAttempts.list` read that failed for a reason the server already worded for the browser: the
@@ -59,9 +60,6 @@ export interface WorkAttemptsRpcDependencies {
   readonly stop: (input: WorkAttemptsStopInput, signal: AbortSignal | undefined) => Promise<unknown>;
 }
 
-const isAbortError = (error: unknown, signal: AbortSignal | undefined): boolean =>
-  signal?.aborted === true || (error instanceof DOMException && error.name === 'AbortError');
-
 /** The declared-error constructors a Work engine command's handler receives from oRPC. */
 interface WorkEngineCommandErrors {
   readonly EngineUnavailable: (options: { cause: unknown; data: object; message: string }) => Error;
@@ -85,7 +83,7 @@ export const runWorkEngineCommand = async <Output>(
     answer = await command();
   } catch (error) {
     signal?.throwIfAborted();
-    if (isAbortError(error, signal)) {
+    if (isRequestAbort(error, signal)) {
       throw error;
     }
     if (error instanceof WorkEngineCommandError) {
@@ -124,7 +122,7 @@ export const createWorkAttemptsRpcRouter = (dependencies: WorkAttemptsRpcDepende
         answer = await dependencies.list(input, signal);
       } catch (error) {
         signal?.throwIfAborted();
-        if (isAbortError(error, signal)) {
+        if (isRequestAbort(error, signal)) {
           throw error;
         }
         if (error instanceof WorkAttemptsReadError) {
