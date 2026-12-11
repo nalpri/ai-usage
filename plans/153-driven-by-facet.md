@@ -241,10 +241,10 @@ not start a packet until D1–D4 are answered. Then, before any code:
 
 | Packet | What | Status |
 |---|---|---|
-| Step 0 | Census of launch declarations per harness | TODO |
-| Gate + G | Operator decisions, ADR and `CONTEXT.md` term | TODO |
-| A | Claude declares its launch mode from `entrypoint` (unambiguous values only) | TODO |
-| B | The Sessions row says "Non-interactive" when the harness declared it | TODO |
+| Step 0 | Census of launch declarations per harness | MERGED to main as #130 (`a97ac18e`, 2026-12-06) |
+| Gate + G | Operator decisions, ADR and `CONTEXT.md` term | MERGED to main as #130 (`a97ac18e`, 2026-12-06) (ADR 0110) |
+| A | Claude declares its launch mode from `entrypoint` (unambiguous values only) | MERGED to main as #130 (`a97ac18e`, 2026-12-06) |
+| B | The Sessions row says "Non-interactive" when the harness declared it | MERGED to main as #130 (`a97ac18e`, 2026-12-06) |
 
 A and B share no file and may run in parallel after step G. B alone already
 shows Codex `exec` runs, and Claude rows join it once A lands.

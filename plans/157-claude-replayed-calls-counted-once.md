@@ -65,9 +65,9 @@ transcript alone, so pruning the origin later changes nothing.
 
 | Packet | What | Findings | Branch | Status |
 |---|---|---|---|---|
-| A | The Claude parser reads a session's own records only; the cache version moves once | D5-1, D5-2, D5-3 | `fix/claude-replayed-calls-counted-once` | TODO |
-| B | ADR, upgrade note and vocabulary for replayed calls | D5-1 | same branch, separate commit | TODO |
-| C | Counts on copies of real data, before the change and after the operator's first start | D5-1 residuals | none (no code) | TODO |
+| A | The Claude parser reads a session's own records only; the cache version moves once | D5-1, D5-2, D5-3 | `fix/claude-replayed-calls-counted-once` | MERGED to main as #130 (`a97ac18e`, 2026-12-06) |
+| B | ADR, upgrade note and vocabulary for replayed calls | D5-1 | same branch, separate commit | MERGED to main as #130 (`a97ac18e`, 2026-12-06) |
+| C | Counts on copies of real data, before the change and after the operator's first start | D5-1 residuals | none (no code) | DONE, no code: counts on a store copy before the change (2026-12-06) and after the operator's first start; still to count: replayed Skill calls whose `tool_use` block has no id |
 
 A and B land in one pull request: B documents the store behaviour A changes.
 Run C1–C3 before the operator's first real start on this code, and C4 after it.
