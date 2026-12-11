@@ -184,7 +184,7 @@ export const webQueryOwnership = [
   {
     // Delegation jobs are written by the engine when an MCP client or the CLI starts one, never by
     // this page: the list polls every five seconds while a job is live and every thirty seconds
-    // otherwise, so work started elsewhere appears; a detail polls while its job is live and stops.
+    // otherwise, so work started elsewhere appears.
     family: 'delegation-jobs',
     policy: 'finite-swr',
     publication: 'none',

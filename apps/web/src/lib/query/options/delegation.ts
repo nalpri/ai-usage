@@ -53,9 +53,6 @@ export const delegationJobsKey = (input: DelegationJobsInput): FiniteSwrQueryKey
     input.liveOnly === true ? 'live' : 'all',
   );
 
-/** Prefix of every job detail identity, for invalidation; `job` is not a prefix of `jobs`. */
-export const delegationJobScopeKey = (): FiniteSwrQueryKey => finiteSwrKey('delegation', 'job');
-
 /** Whether a listed job is live, read from the list Query holds (kept through a failed re-read). */
 export const delegationJobsHaveLive = (output: DelegationJobsOutput | undefined): boolean =>
   output?.jobs.some((job) => job.live) === true;
@@ -105,12 +102,9 @@ export const invalidateDelegationSettings = async (queryClient: QueryClient): Pr
   await queryClient.invalidateQueries({ exact: true, queryKey: delegationSettingsKey() });
 };
 
-/** Every jobs list and every job detail: a cancel or an acceptance changes a job and nothing else. */
+/** Every jobs list: a cancel or an acceptance changes a job and nothing else. */
 export const invalidateDelegationJobs = async (queryClient: QueryClient): Promise<void> => {
-  await Promise.all([
-    queryClient.invalidateQueries({ queryKey: delegationJobsScopeKey() }),
-    queryClient.invalidateQueries({ queryKey: delegationJobScopeKey() }),
-  ]);
+  await queryClient.invalidateQueries({ queryKey: delegationJobsScopeKey() });
 };
 
 export interface DelegationMutations {

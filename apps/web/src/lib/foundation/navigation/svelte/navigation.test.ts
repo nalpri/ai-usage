@@ -299,7 +299,7 @@ describe('navigation and scroll adapters', () => {
     expect(port.entries().map((url) => url.pathname)).toEqual(['/', '/replacement', '/last']);
   });
 
-  test('[url:session.drawer-identity] maps drawer keys without adding URL state', async () => {
+  test('maps drawer keys to drawer commands, and a traversal back restores the URL without adding state', async () => {
     const port = createMemoryNavigationPort('http://local/?tab=sessions');
     await port.navigate({ url: '/?tab=overview' });
     port.traverse(-1);

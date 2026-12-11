@@ -76,7 +76,7 @@ const REVIEW_TARGET = '/fixture/src';
 const GITHUB_ACCOUNTS = [{ ghUser: 'fixture-operator', owner: 'acme' }] as const;
 const CLAUDE_ROUTE_ID = 'declared:["fixture-machine","claude-code","personal"]';
 
-export const E2E_DELEGATION_JOB_IDS = {
+const E2E_DELEGATION_JOB_IDS = {
   finished: '11111111-1111-4111-8111-111111111111',
   lost: '33333333-3333-4333-8333-333333333333',
   refused: '22222222-2222-4222-8222-222222222222',
