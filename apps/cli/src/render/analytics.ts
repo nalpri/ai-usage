@@ -127,7 +127,7 @@ export const renderAnalytics = (rows: Row[]) => {
       (analytics.unpricedCount ? clr.dim(` (${analytics.unpricedCount} unpriced)`) : '') +
       ` · ~API total ${clr.yellowB(apiValueText(analytics.totalCost, totalMeasurement.state === 'partially measured'))} · ` +
       `mean ${clr.bold(`$${analytics.meanCost.toFixed(2)}`)}/sess · ` +
-      `median ${clr.bold(`${analytics.medianCost.toFixed(2)}`)}/sess`,
+      `median ${clr.bold(`$${analytics.medianCost.toFixed(2)}`)}/sess`,
   );
   if (unmeasured.total > 0) {
     out.push(clr.dim(`  ${sessionsWithoutTokenCountersText(unmeasured.total, analytics.sessionCount)}`));

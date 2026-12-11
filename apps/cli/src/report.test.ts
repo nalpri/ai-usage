@@ -356,6 +356,7 @@ describe('Data analysis API values', () => {
     ]);
 
     expect(output).toContain('~API total $3.00 ·');
+    expect(output).toContain('median $1.50/sess');
     expect(output).toContain('(1 unpriced)');
     expect(lineOf(output, 'Claude Code')).toContain(' $1.00 ');
     expect(lineOf(output, 'Claude Code')).not.toContain('≥');
