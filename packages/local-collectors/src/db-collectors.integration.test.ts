@@ -1,5 +1,6 @@
 import { Database } from 'bun:sqlite';
 import { afterEach, describe, expect, test } from 'bun:test';
+import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -555,6 +556,40 @@ describe('real SQLite harness collectors', () => {
     });
     expect(walResult.warnings[0]?.message).toContain('Failed to read Cursor database');
     expect(walResult.warnings[0]?.message).not.toContain(walFixture.ids.cursor);
+  });
+
+  test('reads a cleanly closed WAL-mode OpenCode database without a warning, then serves it from the cache', async () => {
+    const home = await makeHome();
+    const fixture = await seedHarnessHome(home, { harnesses: ['opencode'] });
+    const databasePath = fixture.paths.opencodeDatabase;
+    const writer = new Database(databasePath);
+    writer.exec('PRAGMA journal_mode = WAL');
+    writer.close();
+    // The last writer's clean close checkpoints and removes the WAL.
+    expect(existsSync(`${databasePath}-wal`)).toBe(false);
+
+    const inner = createLocalHistoryStorage(home);
+    let databaseOpens = 0;
+    const storage: LocalHistoryStorage = {
+      ...inner,
+      openDatabase: (dbPath) => {
+        databaseOpens += 1;
+        return inner.openDatabase(dbPath);
+      },
+    };
+    const collect = () =>
+      Effect.runPromise(collectOpenCodeResult.pipe(Effect.provideService(LocalHistoryStorage, storage)));
+
+    const first = await collect();
+    expect(first.warnings).toEqual([]);
+    expect(first.rows.map((row) => row.source?.sourceSessionId)).toContain(fixture.ids.opencode);
+    expect(databaseOpens).toBeGreaterThan(0);
+
+    databaseOpens = 0;
+    const second = await collect();
+    expect(second.warnings).toEqual([]);
+    expect(second.rows).toEqual(first.rows);
+    expect(databaseOpens).toBe(0);
   });
 
   test('rejects OpenCode database main and WAL symlink redirection', async () => {

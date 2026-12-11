@@ -408,6 +408,25 @@ describe('database fingerprint', () => {
     expect(await fingerprint()).toBeNull();
   });
 
+  test('fingerprints an empty -wal like an absent one, and a -wal with content apart from both', async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'collector-cache-'));
+    const dbPath = path.join(home, 'history.db');
+    fs.writeFileSync(dbPath, 'db-bytes');
+    const storage = createLocalHistoryStorage(home);
+    const fingerprint = () => Effect.runPromise(databaseFingerprint(storage, dbPath));
+    const absent = await fingerprint();
+    expect(absent).not.toBeNull();
+
+    // A read-only open of a WAL-mode database creates an empty -wal: it holds no frame to read.
+    fs.writeFileSync(`${dbPath}-wal`, '');
+    expect(await fingerprint()).toBe(absent);
+
+    fs.writeFileSync(`${dbPath}-wal`, 'frames');
+    const withContent = await fingerprint();
+    expect(withContent).not.toBeNull();
+    expect(withContent).not.toBe(absent);
+  });
+
   test('tells a database or a -wal replaced by the same bytes at the same mtime apart by its inode alone', () => {
     const storage = new TestMemoryStorage();
     const dbPath = path.join(storage.home, 'history.db');

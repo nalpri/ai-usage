@@ -182,6 +182,11 @@ const changedSqliteIdentityPath = (
   if (!sqliteFileIdentitiesMatch(before.main, after.main)) {
     return dbPath;
   }
+  // A read-only open of a WAL-mode database creates an empty `-wal` when the last writer
+  // closed cleanly. It holds no frame, so the snapshot is the main file checked above.
+  if (before.wal === null && after.wal?.size === 0n) {
+    return null;
+  }
   if (before.wal === null || after.wal === null) {
     return before.wal === after.wal ? null : `${dbPath}-wal`;
   }
@@ -898,7 +903,9 @@ export const createLocalHistoryStorage = (home = os.homedir()): LocalHistoryStor
         // lstat/open/post-lstat fallback rejects static redirection and
         // ordinary replacement, but not a hostile same-UID pathname race.
         // Read-only SQLite connections include committed WAL pages without
-        // checkpointing or mutating the harness-owned database.
+        // checkpointing or mutating the harness-owned database. On a WAL-mode
+        // database without a `-wal` (its last writer closed cleanly), the open
+        // creates an empty one; the identity check accepts that transition only.
         const db = new Database(dbPath, { readonly: true });
         // Harness databases reach GBs (Codex logs); with SQLite's default ~2 MB page cache,
         // any sort or group over them spills a transient B-tree to disk on every query.

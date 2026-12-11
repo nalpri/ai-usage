@@ -466,8 +466,10 @@ const walFileMetadata = (
 
 /**
  * The fingerprint of a harness database: the identity, size and modification time of the database file and
- * of its `-wal` file (absent is a value). `null` when either is not a regular file, or the database cannot be
- * inspected: its reading is then served but never stored. A `-shm` file is coordination, not content.
+ * of its `-wal` file (absent is a value). An empty `-wal` holds no frame and fingerprints like an absent one:
+ * a read-only open of a cleanly closed WAL-mode database creates it. `null` when either is not a regular file,
+ * or the database cannot be inspected: its reading is then served but never stored. A `-shm` file is
+ * coordination, not content.
  */
 export const databaseFingerprint = (
   storage: LocalHistoryStorage,
@@ -476,6 +478,7 @@ export const databaseFingerprint = (
   storage.readFileMetadata(dbPath).pipe(
     Effect.flatMap((main) =>
       walFileMetadata(storage, `${dbPath}-wal`).pipe(
+        Effect.map((metadata) => (metadata?.size === 0 ? null : metadata)),
         Effect.map((wal) =>
           JSON.stringify([
             main.dev,
