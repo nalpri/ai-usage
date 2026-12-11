@@ -17,13 +17,16 @@ import {
   delegationSimulateInputSchema,
   parseDelegationCancelOutput,
   parseDelegationJobsOutput,
-  parseDelegationJobView,
   parseDelegationQualificationWire,
   parseDelegationRecordAcceptanceOutput,
   parseDelegationSaveSettingsOutput,
   parseDelegationSettingsView,
 } from './delegation';
+import { ownedParser } from './schema-conventions';
 import { standardValidate } from './test-fixtures/standard-schema';
+
+// The job view has no parser of its own on the wire; the jobs list parses each view with this schema.
+const parseDelegationJobView = ownedParser(delegationJobViewSchema, 'Delegation job view');
 
 const JOB_VIEW_ROW_ID_REFUSAL = /^Delegation job view: nativeSessionRowId /;
 

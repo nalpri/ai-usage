@@ -900,10 +900,6 @@ export const parseDelegationJobsOutput: (value: unknown) => DelegationJobsOutput
   delegationJobsOutputSchema,
   'Delegation jobs',
 );
-export const parseDelegationJobView: (value: unknown) => DelegationJobViewWire = ownedParser(
-  delegationJobViewSchema,
-  'Delegation job view',
-);
 export const parseDelegationCancelOutput: (value: unknown) => DelegationCancelOutput = ownedParser(
   delegationCancelOutputSchema,
   'Delegation cancellation',

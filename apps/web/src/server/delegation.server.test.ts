@@ -8,7 +8,8 @@ import { DEFAULT_DELEGATION_CONFIG } from '@ai-usage/report-core/delegation-poli
 import { DELEGATION_BOUNDS } from '@ai-usage/report-core/delegation-vocabulary';
 import type { UsageEngineCommandCompletion, UsageEngineCommandId } from '@ai-usage/usage-engine-control';
 import { UsageStoreError } from '@ai-usage/usage-store/reader';
-import { DELEGATION_WEB_BOUNDS, parseDelegationJobView } from '@ai-usage/web-contract/delegation';
+import { DELEGATION_WEB_BOUNDS, delegationJobViewSchema } from '@ai-usage/web-contract/delegation';
+import { ownedParser } from '@ai-usage/web-contract/schema-conventions';
 import {
   cancelDelegationForServer,
   createDelegationServerReaders,
@@ -24,6 +25,9 @@ import {
   simulateDelegationForServer,
 } from './delegation.server';
 import { E2E_DELEGATION_SESSION_ROW_ID, resetE2EDelegationFixture } from './delegation-e2e-fixture.server';
+
+// The job view has no parser of its own on the wire; the jobs list parses each view with this schema.
+const parseDelegationJobView = ownedParser(delegationJobViewSchema, 'Delegation job view');
 
 const NOW = new Date('2026-10-25T10:00:00.000Z');
 const JOB_ID = '0f2c2b0e-6b1a-4c3e-9f1d-2a7b8c9d0e1f';
