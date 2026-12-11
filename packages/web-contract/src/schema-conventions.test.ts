@@ -4,7 +4,6 @@ import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
 import {
   EmptyInput,
-  handParserContract,
   isJsonWireValue,
   JsonWireValue,
   jsonWire,
@@ -223,17 +222,6 @@ describe('shared contract schema helpers', () => {
     const schema = Schema.String.check(jsonWithinBytes(6, 'Too large.'));
     expect(accepts(schema, 'éé')).toBe(true); // "éé" with quotes: 6 bytes
     expect(accepts(schema, 'ééé')).toBe(false);
-  });
-
-  test('handParserContract returns the parser output and maps a throw to one root issue', () => {
-    const schema = handParserContract((input: unknown) => {
-      if (input !== 'ok') {
-        throw new Error('private detail /home/operator');
-      }
-      return { parsed: true };
-    }, 'Expected ok.');
-    expect(standardValidate(schema, 'ok')).toEqual({ ok: true, value: { parsed: true } });
-    expect(standardValidate(schema, 'no')).toEqual({ ok: false, paths: [''] });
   });
 
   test('ownedParser throws an Error naming the label and the first faulty path, never the value', () => {

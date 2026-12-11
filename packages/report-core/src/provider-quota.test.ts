@@ -325,6 +325,15 @@ test('compares window ids as the store holds them, never refusing an ill-formed 
   expect(parseProviderQuotaObservation(alone)).toEqual(alone);
 });
 
+test('returns a new window list holding the windows it read, as the hand parser did', () => {
+  const valid = observation('2026-07-15T10:00:00.000Z');
+  const parsed = parseProviderQuotaObservation(valid);
+  // The list is the parser's own: a caller that edits it does not edit the stored value it came from.
+  expect(parsed?.windows).not.toBe(valid.windows);
+  expect(parsed?.windows).toEqual(valid.windows);
+  expect(parsed?.windows[0]).toBe(valid.windows[0]);
+});
+
 test('strictly parses observations and history request bounds', () => {
   const valid = observation('2026-07-15T10:00:00.000Z');
   expect(parseProviderQuotaObservation(valid)).toEqual(valid);

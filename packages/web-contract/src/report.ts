@@ -26,8 +26,8 @@ import {
 import {
   type ProviderQuotaHistoryRequest as CoreProviderQuotaHistoryRequest,
   type ProviderQuotaHistoryResult as CoreProviderQuotaHistoryResult,
-  parseProviderQuotaHistoryRequest,
-  parseProviderQuotaHistoryResult,
+  ProviderQuotaHistoryRequestSchema,
+  ProviderQuotaHistoryResultSchema,
 } from '@ai-usage/report-core/provider-quota';
 import { parseReportActivityRange, type ReportActivityRange } from '@ai-usage/report-core/report-activity-range';
 import {
@@ -48,7 +48,6 @@ import { rpcProcedure } from './rpc-procedure';
 import {
   boundedText,
   EmptyInput,
-  handParserContract,
   isJsonWireValue,
   jsonWire,
   jsonWithinBytes,
@@ -75,10 +74,6 @@ const assertBoundedJson = (value: unknown, maximumBytes: number, label: string):
     throw new Error(`Invalid ${label}.`);
   }
 };
-
-/** A contract schema over a hand parser not converted yet: one issue, `Invalid <label>.` */
-const parsedSchema = <Output>(label: string, parser: (value: unknown) => Output) =>
-  handParserContract(parser, `Invalid ${label}.`);
 
 /**
  * `schema`, refusing with one issue at the root that reads `Invalid <label>.` whichever of its checks
@@ -486,16 +481,24 @@ const saveProjectGroupsInputSchema = contractSchema(
 const acceptedOutputSchema = contractSchema(Schema.Struct({ accepted: Schema.Literal(true) }));
 // A copy of `Schema.Boolean`: `contractSchema` writes onto its argument, never onto the shared primitive.
 const reportPerfEnabledOutputSchema = contractSchema(Schema.Boolean.annotate({}));
-const providerQuotaRequestSchema = parsedSchema<CoreProviderQuotaHistoryRequest>(
-  'provider quota history request',
-  parseProviderQuotaHistoryRequest,
+const providerQuotaRequestSchema = contractSchema(
+  refusedAsOneIssue<CoreProviderQuotaHistoryRequest>(
+    ProviderQuotaHistoryRequestSchema,
+    'provider quota history request',
+  ),
 );
-const providerQuotaResultSchema = parsedSchema<CoreProviderQuotaHistoryResult>(
-  'provider quota history result',
-  (value) => {
-    assertBoundedJson(value, MAX_OVERVIEW_REFRESH_BYTES, 'provider quota history result');
-    return parseProviderQuotaHistoryResult(value);
-  },
+// The byte bound runs on the wire value before the decode, as the hand parser bridge measured it first: an
+// oversized result is refused without being decoded. One serialization, no second parse.
+const providerQuotaResultSchema = contractSchema(
+  refusedAsOneIssue<CoreProviderQuotaHistoryResult>(
+    Schema.declare(
+      (input: unknown): input is (typeof ProviderQuotaHistoryResultSchema)['Encoded'] => isJsonWireValue(input),
+      { message: 'Invalid provider quota history result.' },
+    )
+      .check(jsonWithinBytes(MAX_OVERVIEW_REFRESH_BYTES, 'Invalid provider quota history result.'))
+      .pipe(Schema.decodeTo(ProviderQuotaHistoryResultSchema)),
+    'provider quota history result',
+  ),
 );
 
 const reportReadErrors = {
