@@ -835,7 +835,7 @@ test('links a recent served session of the project, detaches it, and can undo th
   const picker = page.getByRole('region', { name: 'Link an earlier session', exact: true });
   await expect(picker.getByRole('heading', { name: 'Recent sessions · ai-usage', exact: true })).toBeVisible();
   await picker.getByRole('button', { name: 'Link Build report UI', exact: true }).click();
-  await expect(page.getByText('1 linked session · one task', { exact: true })).toBeVisible();
+  await expect(page.getByText('1 linked session · $0.42 API value · one task', { exact: true })).toBeVisible();
   const linkedEvent = page.locator('.wt-event').filter({ hasText: 'Source linked' });
   await expect(linkedEvent).toHaveCount(0);
   await page.getByRole('checkbox', { name: 'Link changes', exact: true }).check();
@@ -861,7 +861,7 @@ test('links a recent served session of the project, detaches it, and can undo th
   expect(detached.detachedLinks).toHaveLength(1);
   expect(detached.events.at(-1)?.kind).toBe('link-detached');
   await workToast(page, 'Session detached').getByRole('button', { name: 'Undo', exact: true }).click();
-  await expect(page.getByText('1 linked session · one task', { exact: true })).toBeVisible();
+  await expect(page.getByText('1 linked session · $0.42 API value · one task', { exact: true })).toBeVisible();
   expect((await detail(request, task.threadId)).detachedLinks).toHaveLength(1);
 });
 
@@ -913,7 +913,12 @@ test('searches PR and session titles and preserves filters through task navigati
   await expect(page.getByRole('heading', { level: 1, name: 'Prevent duplicate payments', exact: true })).toBeVisible();
   await expect(pane(page)).toHaveCount(0);
   expect(new URL(page.url()).searchParams.has('detail')).toBe(false);
-  await expect(page.getByText('4 linked sessions · 1 delegated · one task', { exact: true })).toBeVisible();
+  await expect(
+    page.getByText(
+      '4 linked sessions · 1 delegated · $1.68 API value · 1 of 5 sessions without token counters · one task',
+      { exact: true },
+    ),
+  ).toBeVisible();
   // The sessions are a cascade by default; the journal is one press away and names itself in the URL.
   const history = page.locator('.wt-journal');
   await expect(history).toHaveAttribute('data-history-layout', 'cascade');
@@ -1023,7 +1028,7 @@ test('session intake creates a task through the inline form and opens its linked
   await hydrated(page);
   await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible();
   expect(new URL(page.url()).searchParams.get('task')).toBe(created.threadId);
-  await expect(page.getByText('1 linked session · one task', { exact: true })).toBeVisible();
+  await expect(page.getByText('1 linked session · $0.42 API value · one task', { exact: true })).toBeVisible();
   await expect(page.locator('[data-session-key="session:fixture-machine/codex/campaign-root"]')).toContainText(
     'Build report UI',
   );
