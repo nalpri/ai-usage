@@ -74,7 +74,11 @@ The scene is drawn by one module on a WebGL2 context, without a dependency.
 The geometry is static. The heights of the previous and the next selection
 are two textures sampled in the vertex shader, where the projection also
 lives. Rows are drawn far to near, each as an opaque night curtain and then
-its line, so nearer rows hide farther ones without a depth buffer. Line
+its line, so nearer rows hide farther ones without a depth buffer. A curtain
+stops just under the line of the row in front, which fills the night under its
+own; only the nearest row's reaches the floor. Filled down to the floor, every
+curtain shaded the ground once per row, and a software rasteriser paid that in
+full: one paint held the page for 1.7 s on two cores, 0.4 s since. Line
 anti-aliasing, the glow, the clearings around text (a mask texture), the
 bottom dissolve and the fade toward the title are computed in the fragment
 shader.

@@ -70,6 +70,9 @@ uniform vec4 uView;
 uniform vec4 uRowA;
 uniform vec4 uRowB;
 uniform vec4 uRowC;
+uniform vec4 uFrontA;
+uniform vec4 uFrontB;
+uniform vec2 uFront;
 uniform highp int uPass;
 out vec4 vTrace;
 const float FOCAL = ${FOCAL.toFixed(1)};
@@ -77,14 +80,16 @@ const float EYE = ${EYE_HEIGHT.toFixed(1)};
 const float STACK = ${WALL_STACK.toFixed(1)};
 const float APRON = ${APRON_DROP.toFixed(1)};
 const vec2 GRID = vec2(${RELIEF_COLUMNS.toFixed(1)}, ${RELIEF_ROWS.toFixed(1)});
+// How far a curtain goes under the line of the row in front, so no seam shows between the two.
+const float CURTAIN_OVERLAP = 2.0;
 
 float ease(float from, float to, float value) {
   float amount = clamp((value - from) / (to - from), 0.0, 1.0);
   return amount * amount * (3.0 - 2.0 * amount);
 }
-vec2 relief(float u, float v) {
+vec2 relief(float u, float v, float share) {
   vec2 at = (vec2(clamp(u, 0.0, 1.0), v) * (GRID - 1.0) + 0.5) / GRID;
-  return mix(textureLod(uPrev, at, 0.0).rg, textureLod(uNext, at, 0.0).rg, uRowC.x);
+  return mix(textureLod(uPrev, at, 0.0).rg, textureLod(uNext, at, 0.0).rg, share);
 }
 float swell(float x, float z, float time) {
   return 9.0 * sin(x * 0.0126 + z * 0.021 + time * 0.21)
@@ -97,21 +102,25 @@ float grain(float x, float row) {
 float elevation(float height, float z) {
   return tan(max(-1.35, atan(height - EYE, z) - uCamera.x));
 }
-// (x, y, lift) of the ridgeline at 0..1 along the strip, before the roll.
-vec3 trace(float along) {
+// (x, y, lift) of a row's ridgeline at 0..1 along the strip, before the roll. The row's own figures
+// come as a and b (uRowA and uRowB), and share is how far it has moved towards the next relief.
+vec3 traceRow(float along, vec4 a, vec4 b, float share) {
   float x = mix(-uView.x, uStage.x + uView.x, along);
-  float across = (x - uStage.z) * uRowB.z / FOCAL;
-  float wobble = swell(across, uRowB.z, uRowC.w) + grain(across, uRowB.w);
-  float u = (x - (uStage.z - uRowA.w)) / (2.0 * uRowA.w);
+  float across = (x - uStage.z) * b.z / FOCAL;
+  float wobble = swell(across, b.z, uRowC.w) + grain(across, b.w);
+  float u = (x - (uStage.z - a.w)) / (2.0 * a.w);
   float shoulder = ease(-0.24, 0.06, u) * ease(1.24, 0.94, u) * uCamera.w;
-  vec2 data = relief(u, uRowA.x);
-  float height = shoulder * (uRowA.z + STACK * data.y) + wobble * 0.3;
-  float base = uStage.w + (elevation(height, uRowA.y) - uCamera.y) * uCamera.z + uRowB.y * APRON;
+  vec2 data = relief(u, a.x, share);
+  float height = shoulder * (a.z + STACK * data.y) + wobble * 0.3;
+  float base = uStage.w + (elevation(height, a.y) - uCamera.y) * uCamera.z + b.y * APRON;
   float lift = 0.0;
-  if (uRowB.x > 0.0 && u > 0.0 && u < 1.0) {
-    lift = data.x * min(1.0, min(u * 14.0, (1.0 - u) * 14.0)) * uRowB.x;
+  if (b.x > 0.0 && u > 0.0 && u < 1.0) {
+    lift = data.x * min(1.0, min(u * 14.0, (1.0 - u) * 14.0)) * b.x;
   }
   return vec3(x, base - lift, lift);
+}
+vec3 trace(float along) {
+  return traceRow(along, uRowA, uRowB, uRowC.x);
 }
 vec2 rolled(vec2 point) {
   vec2 pivot = vec2(uStage.z, uStage.w);
@@ -125,8 +134,13 @@ void main() {
   float flatY = here.y;
   if (uPass == ${PASS_CURTAIN}) {
     if (aPoint.y > 0.0) {
+      // Only the nearest row is filled down to the floor. Any other stops just under the line of the
+      // row in front, which fills the night under its own: lower, every row in front paints it over.
       flatY = uView.y;
-      point = rolled(vec2(here.x, uView.y));
+      if (uFront.y > 0.5) {
+        flatY = min(uView.y, max(here.y, traceRow(aPoint.x, uFrontA, uFrontB, uFront.x).y) + CURTAIN_OVERLAP);
+      }
+      point = rolled(vec2(here.x, flatY));
     }
   } else {
     vec2 tangent = normalize(rolled(trace(aPoint.x + uRowC.z).xy) - rolled(trace(aPoint.x - uRowC.z).xy));
@@ -167,13 +181,14 @@ vec4 crest() {
 }
 void main() {
   if (uPass == ${PASS_CURTAIN}) {
-    // Night under the row: it hides the lines behind. Under a lit crest, a veil of its colour.
+    // Night under the row: it hides the lines behind, and one curtain is all a pixel gets, so it is
+    // opaque. Under a lit crest, a veil of its colour.
     float veil = 0.0;
     if (uInk.z > 0.02 && uLight.w > 1.2) {
       veil = mix(0.2, 0.08, uInk.w) * uInk.z * clamp(1.0 - (vTrace.z - uLight.z) / uLight.w, 0.0, 1.0)
         * step(uLight.z, vTrace.z) * kept();
     }
-    outColour = vec4(uRange * veil, veil) + vec4(uBase * 0.96, 0.96) * (1.0 - veil);
+    outColour = vec4(uRange * veil, veil) + vec4(uBase, 1.0) * (1.0 - veil);
     return;
   }
   float away = abs(vTrace.x) * uDevice.z;
@@ -279,6 +294,9 @@ const ROW_UNIFORMS = [
   'uRowA',
   'uRowB',
   'uRowC',
+  'uFrontA',
+  'uFrontB',
+  'uFront',
   'uPass',
   'uDevice',
   'uLight',
@@ -394,8 +412,11 @@ export const createSceneRenderer = (canvas: HTMLCanvasElement): SceneRenderer | 
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   };
 
-  /** One ridgeline: its night curtain, its line, and under a summit its glow and its lit crest. */
-  const drawRow = (frame: SceneFrame, row: SceneRow, light: RowLight): void => {
+  /**
+   * One ridgeline: its night curtain, its line, and under a summit its glow and its lit crest. `front`
+   * is the row drawn next, where the curtain stops; the nearest row has none.
+   */
+  const drawRow = (frame: SceneFrame, row: SceneRow, light: RowLight, front: SceneRow | null): void => {
     const { ratio } = frame.stage;
     const pass = (kind: number, extrude: number, ink: readonly [number, number, number, number]): void => {
       gl.uniform1i(rows.at.uPass, kind);
@@ -409,6 +430,10 @@ export const createSceneRenderer = (canvas: HTMLCanvasElement): SceneRenderer | 
     gl.uniform4f(rows.at.uRowB, row.reach, row.apron, row.depth, row.index);
     gl.uniform4f(rows.at.uLight, light.highest, light.lowest, light.peakY, light.peak);
     gl.uniform4f(rows.at.uGlint, glint?.x ?? 0, GLINT_REACH, glint?.strength ?? 0, 0);
+    const ahead = front ?? row;
+    gl.uniform4f(rows.at.uFrontA, ahead.v, ahead.z, ahead.ramp, ahead.halfWidth);
+    gl.uniform4f(rows.at.uFrontB, ahead.reach, ahead.apron, ahead.depth, ahead.index);
+    gl.uniform2f(rows.at.uFront, frame.shares[ahead.index] ?? 1, front ? 1 : 0);
     pass(PASS_CURTAIN, 0, [0, 0, lit ? light.summit : 0, row.close]);
     if (light.weight > 0.003) {
       pass(PASS_LINE, row.lineWidth / 2 + 1 / ratio, [row.lineWidth / 2, light.weight, light.summit, row.close]);
@@ -422,12 +447,13 @@ export const createSceneRenderer = (canvas: HTMLCanvasElement): SceneRenderer | 
     }
   };
 
-  /** Far to near: painter's order. */
+  /** Far to near: painter's order. Each row is told the row drawn after it. */
   const drawRows = (frame: SceneFrame): void => {
-    for (const row of frame.projection.rows) {
+    const drawn = frame.projection.rows.filter((row) => frame.lights[row.index] !== undefined);
+    for (const [index, row] of drawn.entries()) {
       const light = frame.lights[row.index];
       if (light) {
-        drawRow(frame, row, light);
+        drawRow(frame, row, light, drawn[index + 1] ?? null);
       }
     }
   };

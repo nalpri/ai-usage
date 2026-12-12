@@ -305,7 +305,7 @@
     ink.fill();
     // Under the text itself nothing is left of a line.
     ink.filter = `blur(${MASK_SCALE.toFixed(1)}px)`;
-    ink.fillStyle = '#000';
+    ink.fillStyle = 'rgba(0,0,0,1)';
     ink.beginPath();
     for (const box of measured.clearings) {
       const core = clearingCore(box);
