@@ -756,7 +756,8 @@ test('provides one accessible responsive source-control surface', async ({ page 
 
 test('keeps the Report range mounted while focused chart options refresh', async ({ page }) => {
   await page.goto('/');
-  const dateRange = page.locator('.period');
+  // The server places the controls in the route. Track the live header instance after hydration.
+  const dateRange = page.locator('[data-workspace-topbar] .period');
   const activity = page.getByRole('region', { name: 'Activity' });
   const timeline = activity.getByRole('button', {
     name: 'Inspect activity timeline. Use arrow keys to inspect days.',
@@ -784,7 +785,7 @@ test('keeps the Report range mounted while focused chart options refresh', async
 
 test('keeps the last complete report visible while the report range changes', async ({ page }) => {
   await page.goto('/');
-  const dateRange = page.locator('.period');
+  const dateRange = page.locator('[data-workspace-topbar] .period');
   const timeline = page.getByRole('region', { name: 'Activity' }).getByRole('button', {
     name: 'Inspect activity timeline. Use arrow keys to inspect days.',
   });
