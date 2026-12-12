@@ -44,6 +44,34 @@ export const syntheticSnapshot = (
   unmanagedEntries: [],
 });
 
+export const syntheticTarget = (id: string, label: string, enabled = true) => ({
+  enabled,
+  id,
+  kind: 'standard-interop' as const,
+  label,
+  missing: false,
+  observed: true,
+  path: `/synthetic/runtime/${id}/skills`,
+  scope: 'system' as const,
+});
+
+export const syntheticRepairSnapshot = (names: readonly string[]): SkillManagementSnapshot => {
+  const snapshot = syntheticSnapshot(names.map(skill));
+  const target = syntheticTarget('codex', 'Codex');
+  return {
+    ...snapshot,
+    projections: names.map((skillName) => ({
+      diagnostics: [],
+      expectedPath: `${target.path}/${skillName}`,
+      skillName,
+      state: 'broken-link',
+      targetId: target.id,
+    })),
+    summary: { ...snapshot.summary, targetCount: 1, unhealthyProjectionCount: names.length },
+    targets: [target],
+  };
+};
+
 /**
  * The already-joined observation payload, as the server produces it: one skill of each verdict, and
  * Cursor enumerated as unable to observe. Written out rather than derived so the fixture states

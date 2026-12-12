@@ -110,9 +110,6 @@
       ? `${globalSkill.path} · Managed — source of truth in the skills repository`
       : `${projectSkill?.observations.at(0)?.path ?? ''} · Owned by its project repository — read-only here`,
   );
-  const issueCount = $derived(
-    presentation.attention.entries.find((entry) => entry.skill.name === selected.name)?.attention.issueCount ?? 0,
-  );
   const placementActionLabel = (state: string, canReconcile: boolean): string | undefined => {
     if (!canReconcile) {
       return;
@@ -426,6 +423,7 @@
       <div class={titleRow}>
         <h2 class={drawerTitleText}>{selected.name}</h2>
         {#if globalSkill}
+          {@const issueCount = presentation.globalIssueCounts.get(globalSkill.name) ?? 0}
           <SkillSwitch
             disabled={pendingOperation !== null}
             enabled={globalSkill.enabled}
@@ -482,7 +480,7 @@
             <div class={placementRow} data-skill-drawer-placement={item.targetId}>
               <span class={strongCell}>
                 <span aria-hidden="true" class={glyphMark} data-tone={tone}>{MATRIX_DOT_GLYPHS[tone]}</span>
-                {presentation.targetLabelById.get(item.targetId) ?? item.targetId}
+                {item.targetLabel}
               </span>
               <span class={muted}>{item.label} — {item.expectedPath}</span>
               {#if action}

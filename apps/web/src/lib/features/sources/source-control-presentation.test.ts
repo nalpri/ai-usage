@@ -4,8 +4,8 @@ import {
   presentSourceProgress,
   presentSourceState,
   type SourcePresentationTone,
-} from '../../foundation/source-control-presentation-model';
-import { sourceToneClass } from './source-control-presentation';
+  sourceToneClass,
+} from './presentation';
 
 const source = (overrides: Partial<SourceControlEntryView> = {}): SourceControlEntryView => ({
   availability: 'detected',

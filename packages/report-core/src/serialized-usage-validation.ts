@@ -2,7 +2,7 @@ import { isRecord } from './datasets';
 import type { SerializedUsageRow, UsageReportWarning } from './report-data';
 import { isSessionVcsContext } from './session-vcs';
 import { isOriginProvenanceKind, isSessionOrigin, type UsageRowSource } from './types';
-import { MAX_USAGE_MODEL_SEGMENTS } from './usage-row';
+import { hasCoherentModelIdentity, MAX_USAGE_MODEL_SEGMENTS } from './usage-row';
 
 type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 
@@ -381,51 +381,6 @@ const hasExpectedSessionLabel = (value: Record<string, unknown>): boolean =>
 
 const numbersEqual = (left: number, right: number): boolean =>
   Math.abs(left - right) <= Number.EPSILON * Math.max(1, Math.abs(left), Math.abs(right)) * 16;
-const parseUniqueModelList = (value: unknown): string[] | null => {
-  if (!(Array.isArray(value) && value.length > 0)) {
-    return null;
-  }
-  const models: string[] = [];
-  const seen = new Set<string>();
-  for (const candidate of value) {
-    if (typeof candidate !== 'string' || candidate.length === 0 || seen.has(candidate)) {
-      return null;
-    }
-    seen.add(candidate);
-    models.push(candidate);
-  }
-  return models;
-};
-
-const hasCoherentModelIdentity = (value: Record<string, unknown>): boolean => {
-  const model = value.model;
-  if (!(typeof model === 'string' && model.length > 0)) {
-    return false;
-  }
-  const models = value.models === undefined ? undefined : parseUniqueModelList(value.models);
-  if (models === null || (models !== undefined && !models.includes(model))) {
-    return false;
-  }
-  if (value.modelSegments === undefined) {
-    return true;
-  }
-  if (!Array.isArray(value.modelSegments)) {
-    return false;
-  }
-  const segmentModels = value.modelSegments.flatMap((segment) =>
-    isRecord(segment) && typeof segment.model === 'string' ? [segment.model] : [],
-  );
-  const uniqueSegmentModels = parseUniqueModelList(segmentModels);
-  if (uniqueSegmentModels === null || !uniqueSegmentModels.includes(model)) {
-    return false;
-  }
-  return (
-    models === undefined ||
-    (models.length === uniqueSegmentModels.length &&
-      models.every((candidate, index) => candidate === uniqueSegmentModels[index]))
-  );
-};
-
 const hasValidModelSegmentTotals = (value: Record<string, unknown>): boolean => {
   if (value.modelSegments === undefined) {
     return true;

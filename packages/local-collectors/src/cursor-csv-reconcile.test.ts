@@ -4,7 +4,8 @@ import { TestMemoryStorage } from '@ai-usage/local-machine/testing/memory-storag
 import { actualCost } from '@ai-usage/report-core/usage-row';
 import { Effect } from 'effect';
 import type { CollectedSession } from './collected-session';
-import { collectCursorCsvTurns, collectCursorCsvTurnsResult } from './collectors/cursor-csv';
+import { collectCursorResult } from './collectors/cursor';
+import { collectCursorCsvTurnsResult } from './collectors/cursor-csv';
 import { reconcileCursorSessions } from './collectors/cursor-reconcile';
 
 const csv = (rows: string[]) =>
@@ -43,21 +44,14 @@ describe('Cursor CSV reconciliation', () => {
     const missingFile = `${storage.home}/gone.csv`;
 
     const missing = runWithStorage(
-      collectCursorCsvTurnsResult({ usageExportDir: missingDir, usageExportPaths: [missingFile], clusterGapMs: 1 }),
+      collectCursorCsvTurnsResult({ usageExportDir: missingDir, usageExportPaths: [missingFile] }),
       storage,
     );
-    const empty = runWithStorage(
-      collectCursorCsvTurnsResult({ usageExportDir: `${storage.home}/exports`, clusterGapMs: 1 }),
-      storage,
-    );
+    const empty = runWithStorage(collectCursorCsvTurnsResult({ usageExportDir: `${storage.home}/exports` }), storage);
 
     expect(missing.turns).toEqual([]);
     expect(missing.missingInputs).toEqual([missingDir, missingFile]);
-    expect(missing.warnings.map((warning) => [warning.operation, warning.path])).toEqual([
-      ['cursorCsv.input', missingDir],
-      ['cursorCsv.input', missingFile],
-    ]);
-    expect(empty).toEqual({ missingInputs: [], rejectedMetricRecords: 0, turns: [], turnsByFile: [], warnings: [] });
+    expect(empty).toEqual({ missingInputs: [], rejectedMetricRecords: 0, turns: [], turnsByFile: [] });
   });
 
   test('keeps valid CSV rows and reports malformed metrics without leaking values', () => {
@@ -72,16 +66,14 @@ describe('Cursor CSV reconciliation', () => {
     );
 
     const result = runWithStorage(
-      collectCursorCsvTurnsResult({
+      collectCursorResult({
         usageExportPaths: [exportPath],
-        clusterGapMs: 5 * 60_000,
         user: 'alex@example.com',
       }),
       storage,
     );
 
-    expect(result.turns).toHaveLength(1);
-    expect(result.rejectedMetricRecords).toBe(1);
+    expect(result.rows).toHaveLength(1);
     expect(result.warnings[0]?.message).toBe('Rejected 1 malformed cursor metric record(s).');
     expect(JSON.stringify(result.warnings)).not.toContain('private-model');
   });
@@ -97,8 +89,8 @@ describe('Cursor CSV reconciliation', () => {
       ]),
     );
 
-    const turns = runWithStorage(
-      collectCursorCsvTurns({ usageExportPaths: [exportPath], clusterGapMs: 5 * 60_000, user: 'alex@example.com' }),
+    const { turns } = runWithStorage(
+      collectCursorCsvTurnsResult({ usageExportPaths: [exportPath], user: 'alex@example.com' }),
       storage,
     );
     const [session] = reconcileCursorSessions([localCursorSession('2026-06-03T09:00:00.000Z', 2)], turns, {
@@ -155,8 +147,8 @@ describe('Cursor CSV reconciliation', () => {
       ]),
     );
 
-    const turns = runWithStorage(
-      collectCursorCsvTurns({ usageExportPaths: [exportPath], clusterGapMs: 5 * 60_000, user: 'alex@example.com' }),
+    const { turns } = runWithStorage(
+      collectCursorCsvTurnsResult({ usageExportPaths: [exportPath], user: 'alex@example.com' }),
       storage,
     );
     const sessions = reconcileCursorSessions(
@@ -178,8 +170,8 @@ describe('Cursor CSV reconciliation', () => {
       ]),
     );
 
-    const turns = runWithStorage(
-      collectCursorCsvTurns({ usageExportPaths: [exportPath], clusterGapMs: 5 * 60_000, user: 'alex@example.com' }),
+    const { turns } = runWithStorage(
+      collectCursorCsvTurnsResult({ usageExportPaths: [exportPath], user: 'alex@example.com' }),
       storage,
     );
     const sessions = reconcileCursorSessions([localCursorSession('2026-06-03T09:00:00.000Z')], turns, {
@@ -206,8 +198,8 @@ describe('Cursor CSV reconciliation', () => {
         '"2026-06-03T12:00:00.000Z","alex@example.com","","","Included","composer-2.5-fast","No","0","12","20","3","35","0.10"',
       ]),
     );
-    const turns = runWithStorage(
-      collectCursorCsvTurns({ usageExportPaths: [exportPath], clusterGapMs: 5 * 60_000, user: 'alex@example.com' }),
+    const { turns } = runWithStorage(
+      collectCursorCsvTurnsResult({ usageExportPaths: [exportPath], user: 'alex@example.com' }),
       storage,
     );
 

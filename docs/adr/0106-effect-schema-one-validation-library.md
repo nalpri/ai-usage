@@ -32,7 +32,9 @@ Effect Schema (`effect/Schema`, Effect 4) is the one library that validates
 data crossing a boundary this repository owns: control-plane payloads and the
 rendezvous document, the oRPC contract, report-core wire vocabularies,
 served-revision JSON, environment values that are parsed, foreign tool
-outputs, and stored facts. The MCP tools keep zod until plan 149 moves them.
+outputs, and stored facts. The MCP adapter also uses Effect Schema.
+It rejects unknown arguments at every level. The temporary Zod exception
+ended with [the SDK transition](0107-mcp-sdk-v2-effect-schema-tool-inputs.md).
 
 1. **One module owns decoding policy.** `@ai-usage/report-core/schema-boundary`
    defines the parse options, the issue mapping, the decoders, the Standard
@@ -185,7 +187,6 @@ initial closure 34,388 B and 34,388 B (the same method as the table; before phas
   read tolerantly on purpose (plan 130 owns per-file degradation).
 - The skills front matter parser, a text parser that emits diagnostics.
 - `isJsonWireValue`: kept as a custom check and wrapped as a declared schema.
-- MCP tool shapes and zod, until plan 149.
 - Typed SQLite columns: only JSON payload columns and the schema version are
   decoded (operator decision 1 (a) of plan 148).
 - The CLI argument parser, which is typed already.

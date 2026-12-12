@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
   collectServerStateOwnership,
-  imperativeQueryFindings,
+  inspectServerState,
   serverStateOwnershipViolations,
 } from './check-server-state-ownership';
 
@@ -80,6 +80,59 @@ describe('the server-state ownership checker on a fixture tree', () => {
     expect(runChecker(sourceRoot)).toEqual({ exitCode: 0, stderr: '' });
   });
 
+  test('only counts executable constructors, including imports under different names and template expressions', async () => {
+    const sourceRoot = await sourceTree({
+      'lib/query/client.ts':
+        "import { QueryClient as Cache } from '@tanstack/svelte-query'; export const make = () => new Cache();",
+      'lib/alias.ts': "import { QueryClient as Other } from '@tanstack/query-core'; export const client = new Other();",
+      'lib/view.svelte':
+        '<script lang="ts">import * as Query from "@tanstack/svelte-query";</script>{new Query.QueryClient()}',
+      'lib/direct.ts': 'export const client = new QueryClient ({})',
+      'lib/help.svelte': '<p>new QueryClient() and client.query(options)</p>',
+      'lib/example.ts':
+        "// new TanStackQueryClient()\nexport const example = 'new QueryClient() or client.fetchQuery()';",
+    });
+    expect(serverStateOwnershipViolations(await collectServerStateOwnership(sourceRoot))).toEqual([
+      'lib/alias.ts:new QueryClient',
+      'lib/direct.ts:new QueryClient',
+      'lib/view.svelte:new QueryClient',
+    ]);
+  });
+
+  test('checks acquisitions in template markup and destructured Svelte constants', () => {
+    const file = 'lib/panel.svelte';
+    const template = [
+      '<!-- queryClient.fetchQuery(options) -->',
+      '{#if ready}',
+      '  {@const { getQueryData: read } = queryClient}',
+      '  {queryClient.query(options)}',
+      '{/if}',
+    ].join('\n');
+    expect(inspectServerState(file, template).acquisitions).toEqual([`${file}:getQueryData`, `${file}:query`]);
+  });
+
+  test('resolves a parenthesized constructor without flagging a shadowed import', () => {
+    const imported = "import { QueryClient as Cache } from '@tanstack/svelte-query';";
+    expect(inspectServerState('panel.ts', `${imported} new (Cache)();`).constructsClient).toBe(true);
+    const shadow = 'function make(Cache: new () => object) { return new Cache(); }';
+    expect(inspectServerState('panel.ts', `${imported} ${shadow}`).constructsClient).toBe(false);
+  });
+
+  test('a trailing line comment in a script cannot hide template calls on the same line', () => {
+    const code = '<script>const f = () => null // note</script>{new QueryClient()}{client.fetchQuery(opts)}';
+    expect(inspectServerState('panel.svelte', code)).toEqual({
+      acquisitions: ['panel.svelte:fetchQuery'],
+      constructsClient: true,
+    });
+  });
+
+  test('a constructor in a comment cannot stand in for the factory', async () => {
+    const root = await sourceTree({ 'lib/query/client.ts': '// new QueryClient()' });
+    expect(serverStateOwnershipViolations(await collectServerStateOwnership(root))).toEqual([
+      'lib/query/client.ts:no QueryClient construction (the factory moved or was removed)',
+    ]);
+  });
+
   test('flags a QueryClient constructed outside the factory, and a factory that no longer constructs it', async () => {
     const sourceRoot = await sourceTree({
       'lib/features/report/report-client.ts': 'export const client = new QueryClient();\n',
@@ -95,6 +148,36 @@ describe('the server-state ownership checker on a fixture tree', () => {
 });
 
 describe('imperative Query acquisition patterns', () => {
+  const inComponent = (script: string) =>
+    inspectServerState('lib/features/report/report-page.svelte', `<script lang="ts">\n${script}\n</script>`)
+      .acquisitions;
+  test('recognizes client hooks and fallback expressions when destructuring', () => {
+    expect(
+      inComponent(
+        [
+          'const { fetchQuery } = useQueryClient();',
+          'const { query: load } = queryClient ?? fallback;',
+          'const { getQueryData } = await runtime.client;',
+          'const { query } = $props();',
+        ].join('\n'),
+      ),
+    ).toEqual([
+      'lib/features/report/report-page.svelte:fetchQuery',
+      'lib/features/report/report-page.svelte:query',
+      'lib/features/report/report-page.svelte:getQueryData',
+    ]);
+  });
+
+  test('checks destructuring assignments to existing variables in scripts and event handlers', () => {
+    const assignment = '({ query, fetchQuery: load } = runtime.client)';
+    const expected = ['panel.svelte:query', 'panel.svelte:fetchQuery'];
+    const script = `<script>let query, load; ${assignment};</script>`;
+    const template = `<button onclick={() => ${assignment}}>Load</button>`;
+    expect(inspectServerState('panel.svelte', script).acquisitions).toEqual(expected);
+    expect(inspectServerState('panel.svelte', template).acquisitions).toEqual(expected);
+    expect(inComponent('let query; ({ query } = filters);')).toEqual([]);
+  });
+
   test('flags the query() and infiniteQuery() acquisitions outside their owners', () => {
     const source = [
       'const report = await queryClient.query(reportOptions);',
@@ -103,13 +186,13 @@ describe('imperative Query acquisition patterns', () => {
       'const options = queryOptions({ queryKey, queryFn });',
     ].join('\n');
 
-    expect(imperativeQueryFindings('lib/features/report/report-page.svelte', source)).toEqual([
+    expect(inComponent(source)).toEqual([
       'lib/features/report/report-page.svelte:query',
       'lib/features/report/report-page.svelte:infiniteQuery',
       'lib/features/report/report-page.svelte:fetchQuery',
     ]);
-    expect(imperativeQueryFindings('lib/query/options/report.ts', source)).toEqual([]);
-    expect(imperativeQueryFindings('lib/features/campaigns/campaigns-load.ts', source)).toEqual([]);
+    expect(inspectServerState('lib/query/options/report.ts', source).acquisitions).toEqual([]);
+    expect(inspectServerState('lib/features/campaigns/campaigns-load.ts', source).acquisitions).toEqual([]);
   });
 
   test('flags acquisitions written with type arguments, across lines, bound or destructured', () => {
@@ -125,7 +208,7 @@ describe('imperative Query acquisition patterns', () => {
       'const { query, text } = $props();',
     ].join('\n');
 
-    expect(imperativeQueryFindings('lib/features/report/report-page.svelte', source)).toEqual([
+    expect(inComponent(source)).toEqual([
       'lib/features/report/report-page.svelte:query',
       'lib/features/report/report-page.svelte:infiniteQuery',
       'lib/features/report/report-page.svelte:getQueryData',
@@ -145,7 +228,7 @@ describe('imperative Query acquisition patterns', () => {
       "const key = queryClient['queryKey'](reportKey);",
     ].join('\n');
 
-    expect(imperativeQueryFindings('lib/features/report/report-page.svelte', source)).toEqual([
+    expect(inComponent(source)).toEqual([
       'lib/features/report/report-page.svelte:fetchQuery',
       'lib/features/report/report-page.svelte:query',
       'lib/features/report/report-page.svelte:infiniteQuery',
@@ -162,12 +245,12 @@ describe('imperative Query acquisition patterns', () => {
       ' * Prefetch with queryClient.prefetchQuery(options) in the load, never here;',
       ' * const { ensureQueryData } = queryClient;',
       ' */',
-      '<!-- queryClient.infiniteQuery(sessionOptions) -->',
+      "const example = 'queryClient.infiniteQuery(sessionOptions)';",
       "const endpoint = 'http://127.0.0.1/rpc'; const cached = queryClient.getQueryData(reportKey);",
       'const marker = "/* not a comment */"; await queryClient.ensureQueryData(reportOptions);',
     ].join('\n');
 
-    expect(imperativeQueryFindings('lib/features/report/report-page.svelte', source)).toEqual([
+    expect(inComponent(source)).toEqual([
       'lib/features/report/report-page.svelte:getQueryData',
       'lib/features/report/report-page.svelte:ensureQueryData',
     ]);

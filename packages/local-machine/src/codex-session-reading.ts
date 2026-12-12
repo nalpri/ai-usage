@@ -72,7 +72,6 @@ export {
   isCodexExternalImport,
   isCodexRolloutFileName,
   listCodexRolloutFilesWith,
-  listCodexSessionFiles,
   MAX_UNRECOGNIZED_CODEX_TYPES,
   readCodexRolloutWithFallback,
   resolveCodexRolloutFiles,

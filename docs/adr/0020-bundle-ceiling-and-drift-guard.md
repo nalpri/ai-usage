@@ -1,7 +1,6 @@
 # ADR 0020: A bundle ceiling and a drift guard, not a per-feature ledger
 
-- **Status**: Accepted; guard clauses superseded by
-  [ADR 0105](0105-client-closure-delta-against-the-base.md) (2026-12-06)
+- **Status**: Superseded by [0105](0105-client-closure-delta-against-the-base.md) and the [CI policy](../development.md#implementation-choices) (2026-12-12)
 - **Date**: 2026-08-25 (records the decision merged as PR #41, commit
   `fb5b0048`, 2026-08-23); amended 2026-10-24 (ceiling restated with a
   headroom expectation) and 2026-11-08 (315,000 B ceiling)

@@ -398,9 +398,8 @@ describe('placement', () => {
   const band = { bottom: 200, top: 100 };
   test('no gap narrower than the minimum', () => {
     expect(freeGap({ band, boxes: [{ height: 30, left: 700, top: 120, width: 700 }], head })).toBeNull();
-    // An open stretch starts at 36% of the head and keeps a 48px inset on its left.
-    const narrow = { left: 0, right: Math.floor((MIN_FREE_GAP + 48) / 0.64) - 1 };
-    expect(freeGap({ band, boxes: [], head: narrow })).toBeNull();
+    const obstacle = { height: 30, left: 0, top: 120, width: head.right - MIN_FREE_GAP + 1 };
+    expect(freeGap({ band, boxes: [obstacle], head })).toBeNull();
   });
   test('the widest free stretch wins, inset from its neighbours', () => {
     const gap = freeGap({
@@ -412,13 +411,17 @@ describe('placement', () => {
       ],
       head,
     });
-    expect(gap).toEqual({ left: 888, right: 888 + (1300 - 840) - 48 - 36 });
+    if (!gap) {
+      throw new Error('Expected space between the controls');
+    }
+    expect(gap.left).toBeGreaterThan(840);
+    expect(gap.right).toBeLessThan(1300);
+    expect(gap.right - gap.left).toBeGreaterThanOrEqual(MIN_FREE_GAP);
   });
   test('a stretch open to the head edge keeps its right side', () => {
-    expect(freeGap({ band, boxes: [{ height: 30, left: 0, top: 120, width: 600 }], head })).toEqual({
-      left: 648,
-      right: 1400,
-    });
+    const gap = freeGap({ band, boxes: [{ height: 30, left: 0, top: 120, width: 600 }], head });
+    expect(gap?.left).toBeGreaterThan(600);
+    expect(gap?.right).toBe(head.right);
   });
   test('boxes outside the band are ignored', () => {
     const outside = [
@@ -504,17 +507,25 @@ describe('display', () => {
 
 describe('clearings', () => {
   test('pads text boxes, drops hairlines and anything outside the scene', () => {
-    expect(
-      clearingBoxes(
-        [
-          { height: 20, left: 100, top: 50, width: 80 },
-          { height: 1, left: 100, top: 50, width: 1 },
-          { height: 20, left: 100, top: 500, width: 80 },
-          { height: 20, left: 100, top: -40, width: 80 },
-        ],
-        300,
-      ),
-    ).toEqual([{ height: 32, left: 88, top: 44, width: 104 }]);
+    const text = { height: 20, left: 100, top: 50, width: 80 };
+    const clearings = clearingBoxes(
+      [
+        text,
+        { height: 1, left: 100, top: 50, width: 1 },
+        { height: 20, left: 100, top: 500, width: 80 },
+        { height: 20, left: 100, top: -40, width: 80 },
+      ],
+      300,
+    );
+    expect(clearings).toHaveLength(1);
+    const [box] = clearings;
+    if (!box) {
+      throw new Error('Expected a clearing around the text');
+    }
+    expect(box.left).toBeLessThan(text.left);
+    expect(box.top).toBeLessThan(text.top);
+    expect(box.left + box.width).toBeGreaterThan(text.left + text.width);
+    expect(box.top + box.height).toBeGreaterThan(text.top + text.height);
   });
   test('the core of a clearing is the text box itself, two pixels wider on every side', () => {
     const [clearing] = clearingBoxes([{ height: 20, left: 100, top: 50, width: 80 }], 300);

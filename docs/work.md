@@ -2,9 +2,11 @@
 
 The Work view shows what is waiting on you across your sessions, pull requests
 and tickets, and can launch a read-only review of a session in a local harness.
-Everything on this page is optional and declared by you in the home config,
-`~/.config/ai-usage/config.json`; repository config cannot declare any of it.
-The usage report itself needs none of this.
+The usage report works without Work. Some sources run by default. The home
+configuration lives at `~/.config/ai-usage/config.json`. Only the operator can
+configure provider access and review routes.
+
+- [Background collection](#background-collection)
 
 - [Declare which local harness may run a read-only review](#declare-which-local-harness-may-run-a-read-only-review)
 - [Declare which checkouts a launched review may run in](#declare-which-checkouts-a-launched-review-may-run-in)
@@ -12,6 +14,31 @@ The usage report itself needs none of this.
 - [Join sessions to tasks through their branch](#join-sessions-to-tasks-through-their-branch)
 - [Give a harness session the Work context of its checkout](#give-a-harness-session-the-work-context-of-its-checkout)
 - [Delegate a read-only review from any MCP client](#delegate-a-read-only-review-from-any-mcp-client)
+
+## Background collection
+
+The engine can read these sources even while Work is closed. In **Sources**,
+clear **Enabled** for a source to stop its scheduled collection. Allow an
+in-flight read to finish. Disabling reads trades freshness for fewer background
+processes. The [source catalogue](../packages/report-core/src/source-control.ts)
+sets the default intervals. Local policy and available tools determine what runs.
+
+| Source | Default interval | Why it runs |
+| --- | --- | --- |
+| Claude Desktop sessions | 1 minute | Read local session outcomes, proposals and declared pull requests. |
+| Executor capabilities | 15 minutes | Check installed tools and route eligibility without starting a review. |
+| Checkout status | 5 minutes | Detect local changes and unpushed work. |
+| GitHub pull requests | 10 minutes | Read linked pull requests and discover your pull requests and requests for your review or your team’s review, via `gh`. |
+| Jira issues | 2 minutes | Find assigned issues and refresh linked tickets via `acli`. Pending batches may continue between polls. |
+
+To disable GitHub and Jira discovery before the first run, set
+`github.enabled` and `jira.enabled` to `false` in the home configuration.
+Both sources can discover work without an existing task link.
+
+The timeline uses GitHub's dates for approvals, change requests, transitions
+between draft and ready, reopening, closing and merging. A merge gets one
+mark. A bounded history can omit older events. An unavailable history leaves
+a gap in the evidence.
 
 ## Declare which local harness may run a read-only review
 
@@ -84,8 +111,7 @@ action uses the declared checkout authorization
   same account and the same quota reading, never an extra reserve: a window
   scoped to one model (`model:Fable`) excludes only that model, while an
   exhausted all-models window excludes every model of the account.
-- `accountFingerprint`: pins the route to the account the CLI is signed in to
-  (ADR 0057/0062). The engine keeps a 16-character domain-separated hash of
+- `accountFingerprint`: pins the route to the account the CLI is signed in to. The engine keeps a 16-character domain-separated hash of
   identity reported by the CLI's supported account interface, never the raw
   identifiers, and reads no credential file. Codex uses `account/read` and
   `account/rateLimits/read` on its own app-server connection. While the CLI
@@ -98,13 +124,12 @@ action uses the declared checkout authorization
   statement, not a current observation.
 
 An invalid entry is reported on the Work view with its config path and reason
-and does not hide the other entries. Declarations are read, never written, by
-the app.
+and does not hide the other entries. The [Delegation settings](delegation.md) write the home
+configuration only when you explicitly save a change.
 
 ## Declare which checkouts a launched review may run in
 
-A qualified recommendation for Claude Code or Codex can become one execution
-(ADR 0053/0062). The engine uses the selected harness's own subscription sign-in
+A qualified recommendation for Claude Code or Codex can become one execution. The engine uses the selected harness's own subscription sign-in
 and records the attempt. Claude uses its existing read-only launcher; Codex
 uses an owned app-server turn with verified model, policy and capacity.
 It does so only when that checkout is equal to, or below, an entry you
@@ -147,8 +172,7 @@ settings, activate resets or silently choose another model or account.
 ## Show Jira replies on linked tickets
 
 Optional. When the Atlassian CLI (`acli`) is installed and signed in, the engine
-reads, every two minutes
-([ADR 0088](adr/0088-incremental-jira-synchronization.md)), the Jira tickets
+[refreshes](#background-collection) the Jira tickets
 your Claude Desktop sessions linked **explicitly**: a key written as a whole
 segment of a branch name (`feat/XYZ-2090/slug`, `fix/XYZ-2091/nav`, `XYZ-2092`)
 in the session's written branches, its own branch, or the branch of a pull
@@ -162,20 +186,18 @@ elsewhere.
 
 The open issues assigned to you are also listed above the tasks as a Jira
 intake: you follow, attach or dismiss each one, and an assigned issue never
-becomes a task on its own
-([ADR 0079](adr/0079-ticket-routing-and-jira-intake.md)).
+becomes a task on its own.
 
-Only the read-only `acli jira workitem search` and `acli jira workitem view`
-commands are ever run; nothing is written to Jira. The engine never reads or
-stores a Jira token: `acli`'s own sign-in answers, and a signed-out CLI is
-reported as `unauthenticated` with the last successful read kept beside it.
+The engine uses `acli jira workitem search` and `acli jira workitem view`.
+It can also read `acli jira auth status` to build ticket links. These commands
+are read-only. The CLI owns authentication. A signed-out CLI is reported as
+`unauthenticated` alongside the last successful read.
 
 ```json
 {
   "jira": {
     "enabled": true,
-    "handedOffStatuses": ["To Review (IT)"],
-    "site": "example.atlassian.net"
+    "handedOffStatuses": ["To Review (IT)"]
   }
 }
 ```
@@ -194,12 +216,12 @@ reported as `unauthenticated` with the last successful read kept beside it.
 The section lives in the home config only (`~/.config/ai-usage/config.json`);
 repository config cannot enable provider communication. The `acli` command
 shape is taken from the Atlassian CLI documentation and was not exercised on
-the machine this feature was built on (ADR 0054); an unexpected response is
+the machine this feature was built on; an unexpected response is
 recorded as `invalid`, never as a fact.
 
 ## Join sessions to tasks through their branch
 
-Sessions also join tasks through the branch their harness recorded (ADR 0081): Codex records the
+Sessions also join tasks through the branch their harness recorded: Codex records the
 repository and branch, Claude Code the branch and the folder whose `origin` remote names the
 repository. A followed PR's head branch and recent interactive work on a branch without a task
 are enough; the folder alone never is. Two optional `github` keys of the home config tune it:
@@ -224,7 +246,7 @@ Detaching a session from a task keeps it out of that task, even when its branch 
 
 A Claude Code or Codex session can ask what is waiting, what was decided and
 what is linked for the checkout or project it works in, from the same data as
-the Work view ([ADR 0058](adr/0058-harness-sessions-read-work-context-through-one-bounded-projection.md)).
+the Work view.
 Both forms read the usage store read-only, start no engine and never write:
 
 ```sh
@@ -266,8 +288,7 @@ transcript is read, and quiet roots older than the window are left out. Lists ar
 `truncation` says what was left out. A missing or not-yet-upgraded store is an
 error (exit 1, or an MCP error such as `store-missing`), never an empty answer.
 
-For a checkout scope the answer also lists candidate tasks in `threads`
-([ADR 0108](adr/0108-harness-sessions-see-candidate-work-threads-through-branch-evidence.md)):
+For a checkout scope the answer also lists candidate tasks in `threads`:
 the Work threads holding a branch that Claude Code or Codex sessions recorded
 in the checkout or inside it, with their title, objective, note, follow state
 (Done included) and links. Each scope path gets one resolution: one candidate,
@@ -293,5 +314,4 @@ attempts, identity proof) and the model catalog are edited in **Manage ›
 Delegation**, which also simulates a request. Claude Code and Codex run as
 workers with their own read-only controls; OpenCode and Cursor are listed as
 callers only. Setup, MCP registration for each client, the instruction to give
-your agent and the limits are in [delegation](delegation.md)
-([ADR 0077](adr/0077-delegation-independent-of-the-calling-harness.md)).
+your agent and the limits are in [delegation](delegation.md).

@@ -1,13 +1,6 @@
 # ADR 0043: Browse Session accounts and explicitly promote local knowledge
 
-- **Status**: Accepted; superseded in part by [ADR 0049](0049-retire-session-distillation.md)
-  for the retired feature. The `local-only` publication policy guards against replication, which
-  stays dormant until [ADR 0074](0074-local-only-single-operator-product.md) phase B removes it
-  (the client still starts when `AI_USAGE_PLATFORM_BASE_URL` is set), so the guard stays until
-  then; the no-deletion obligation is the general rule of
-  [ADR 0075](0075-local-store-schema-evolution.md). [ADR 0084](0084-retire-memory-checkout-resolution-and-replication.md)
-  (2026-10-27) removed replication and accepted Memory, so the guard has nothing left to
-  guard; the stored rows stay in the unopened Memory store file.
+- **Status**: Retired. Historical data remains protected under [0075](0075-local-store-schema-evolution.md) (2026-12-12)
 - **Date**: 2026-10-06
 - **Amends**: 0042
 

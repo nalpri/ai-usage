@@ -347,9 +347,8 @@ const buildManagedRows = (
   context: RowContext,
   presentation: SkillsPresentationProjection,
   snapshot: SkillManagementSnapshot,
-): readonly SkillsWorktableSkillRow[] => {
-  const attentionByName = new Map(presentation.attention.entries.map((entry) => [entry.skill.name, entry.attention]));
-  return snapshot.skills
+): readonly SkillsWorktableSkillRow[] =>
+  snapshot.skills
     .toSorted((left, right) => left.name.localeCompare(right.name))
     .map((skill) => {
       const observationRow = context.observations.rowsByName.get(skill.name);
@@ -364,7 +363,7 @@ const buildManagedRows = (
         enabled: skill.enabled,
         href: `/skills/global/${encodeURIComponent(skill.name)}`,
         invocationLabel: skillInvocation(skill) === 'auto' ? ('Auto' as const) : ('Manual' as const),
-        issueCount: attentionByName.get(skill.name)?.issueCount ?? 0,
+        issueCount: presentation.globalIssueCounts.get(skill.name) ?? 0,
         kind: 'managed' as const,
         lastObservedAt: observationRow?.lastObservedAt ?? null,
         lastSignalRecency:
@@ -382,7 +381,6 @@ const buildManagedRows = (
         validationStatus: skill.validationStatus,
       };
     });
-};
 
 const adoptionRowFrom = (context: RowContext, row: SkillObservationRow): SkillsWorktableSkillRow => ({
   cells: cellsFor(context, {

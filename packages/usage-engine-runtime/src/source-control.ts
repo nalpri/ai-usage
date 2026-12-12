@@ -30,7 +30,6 @@ import {
   Exit,
   FiberHandle,
   FiberMap,
-  Layer,
   Option,
   Queue,
   Semaphore,
@@ -982,8 +981,3 @@ export const createSourceControl = (
       ...commands,
     };
   });
-
-export const sourceControlLayer = (
-  options: SourceControlOptions,
-): Layer.Layer<SourceControl, SourceControlStartupError, WideEventResourceService | WideEventSink> =>
-  Layer.effect(SourceControl, createSourceControl(options));

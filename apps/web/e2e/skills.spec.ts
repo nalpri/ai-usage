@@ -1,4 +1,5 @@
 import type { Locator, Page } from '@playwright/test';
+import { syntheticRepairSnapshot } from '../src/lib/features/skills/shell/synthetic-fixture.test-helper';
 import { expect, openHydratedSkills, test, waitForHydratedSkills } from './browser-test';
 import {
   decodeRpcResponseBody,
@@ -141,6 +142,20 @@ test('spells every count out in words for assistive technology', async ({ page }
   const alpha = worktableRow(page, 'alpha-skill');
   await expect(alpha).toContainText('3 recorded invocations in Claude Code');
   await expect(alpha).toContainText('1 invocation reconstructed from traces in Codex');
+});
+
+test('shows the seventh issue in the worktable and the skill drawer', async ({ page }) => {
+  const names = Array.from({ length: 7 }, (_, index) => `broken-${index + 1}`);
+  await page.route(SKILLS_REFRESH_RPC_ROUTE, (route) =>
+    route.fulfill({ body: encodeRpcResponseBody(syntheticRepairSnapshot(names)), contentType: 'application/json' }),
+  );
+  await openHydratedSkills(page, '/skills');
+  await page.getByRole('button', { name: 'Refresh skills' }).click();
+
+  const row = worktableRow(page, 'broken-7');
+  await expect(row.getByText('1 issue', { exact: true })).toBeVisible();
+  await row.getByRole('link', { exact: true, name: 'broken-7' }).press('Enter');
+  await expect(skillDrawer(page, 'broken-7').getByText('1 issue', { exact: true })).toBeVisible();
 });
 
 test('keeps a disabled managed skill in the table with its history and no placement claim', async ({ page }) => {

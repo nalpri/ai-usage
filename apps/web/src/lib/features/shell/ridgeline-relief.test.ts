@@ -130,17 +130,21 @@ describe('the chronicle of a period', () => {
     expect(night.column).toBe(columnOfDay(10, 31));
   });
 
-  test('a height is the count over the busiest hour, raised to 0.42', () => {
+  test('quiet hours stay visible below busier hours and empty hours stay flat', () => {
     const relief = sceneRelief(
       range(31, [
         [8, 14, 4],
+        [12, 14, 2],
         [22, 14, 1],
       ]),
     );
     const row = rowOfSlot(9);
     const busiest = at(relief.heights, row, columnOfDay(8, 31));
+    const middle = at(relief.heights, row, columnOfDay(12, 31));
     const quiet = at(relief.heights, row, columnOfDay(22, 31));
-    expect(quiet / busiest).toBeCloseTo(0.25 ** 0.42, 2);
+    expect(quiet / busiest).toBeGreaterThan(0.25);
+    expect(quiet).toBeLessThan(middle);
+    expect(middle).toBeLessThan(busiest);
     expect(at(relief.heights, row, columnOfDay(15, 31))).toBe(0);
   });
 

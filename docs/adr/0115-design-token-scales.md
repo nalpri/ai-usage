@@ -3,6 +3,9 @@
 - **Status**: Accepted
 - **Date**: 2026-12-08
 
+The [current token check](../../tools/check-design-token-usage.ts) derives scales
+from the preset. The hash described below belonged to the original rollout.
+
 ## Context
 
 The audit of 2026-12-08 found the colour system mature (semantic dual-scheme

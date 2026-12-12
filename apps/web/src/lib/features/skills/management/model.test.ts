@@ -1,7 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import type { ProjectionAction } from '@ai-usage/skills';
 import {
-  buildSkillsMatrixView,
   editSourceRepositoryDraft,
   matrixDotTone,
   reconcileSkillOperation,
@@ -17,19 +16,8 @@ import {
 import { syntheticManagementSnapshot } from './synthetic-fixture.test-helper';
 
 describe('Skills management presentation and mutation seam', () => {
-  test('preserves matrix sorting, filtering, origin, invocation, and projection tones', () => {
-    const snapshot = syntheticManagementSnapshot();
-    const all = buildSkillsMatrixView(snapshot, { query: '' });
-    expect(all.rows.map((row) => row.name)).toEqual(['alpha-skill', 'beta-skill']);
-    expect(all.autoCount).toBe(1);
-    expect(all.manualCount).toBe(1);
-    expect(all.origins).toEqual(['github', 'skills.sh']);
-    expect(buildSkillsMatrixView(snapshot, { invocation: 'manual', query: '' }).rows.map((row) => row.name)).toEqual([
-      'beta-skill',
-    ]);
-    expect(buildSkillsMatrixView(snapshot, { cellState: 'not-linked', query: '' }).rows.map((row) => row.name)).toEqual(
-      ['alpha-skill'],
-    );
+  test('maps placement states to worktable glyph tones', () => {
+    expect(matrixDotTone('missing')).toBe('missing');
     expect(matrixDotTone('linked')).toBe('linked');
     expect(matrixDotTone('unmanaged-copy')).toBe('copy');
     expect(matrixDotTone('wrong-target')).toBe('broken');

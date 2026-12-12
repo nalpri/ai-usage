@@ -4,9 +4,7 @@ import type { SourcePresentationTone } from '../../foundation/source-control-pre
 export {
   presentSourceProgress,
   presentSourceState,
-  type SourcePresentation,
   type SourcePresentationTone,
-  type SourceProgressPresentation,
 } from '../../foundation/source-control-presentation-model';
 
 export const sourceToneClass = (tone: SourcePresentationTone): string => {

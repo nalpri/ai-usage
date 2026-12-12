@@ -2,7 +2,7 @@ import fs, { type BigIntStats } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { Context, Effect, Layer } from 'effect';
+import { Context, Effect } from 'effect';
 import { LocalHistoryError } from './errors';
 import {
   HISTORY_ARCHIVE_MAX_DECOMPRESSED_BYTES,
@@ -965,8 +965,6 @@ export const createLocalHistoryStorage = (home = os.homedir()): LocalHistoryStor
         cause instanceof LocalHistoryError ? cause : localHistoryError('openDatabase', { path: dbPath })(cause),
     }),
 });
-
-export const LocalHistoryStorageLive = Layer.succeed(LocalHistoryStorage, createLocalHistoryStorage());
 
 export const historyPath = (storage: LocalHistoryStorage, ...segments: string[]) =>
   path.join(storage.home, ...segments);

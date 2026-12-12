@@ -69,17 +69,24 @@ export const outcomeOf = (run: () => unknown): string => {
   }
 };
 
-/** The outcome of every case by name; a repeated name would hide a case, so it is refused. */
-export const outcomesOf = (cases: readonly CharacterizationCase[]): Record<string, string> => {
-  const outcomes: Record<string, string> = {};
-  for (const [name, run] of cases) {
+/** Never let a repeated name hide a case in either the inputs or the recorded answers. */
+const byCaseName = (entries: readonly (readonly [string, string])[]): Readonly<Record<string, string>> => {
+  const outcomes: Record<string, string> = Object.create(null);
+  for (const [name, outcome] of entries) {
     if (Object.hasOwn(outcomes, name)) {
       throw new Error(`Two characterization cases share a name: ${name}`);
     }
-    outcomes[name] = outcomeOf(run);
+    outcomes[name] = outcome;
   }
   return outcomes;
 };
+
+export const outcomesOf = (cases: readonly CharacterizationCase[]) =>
+  byCaseName(cases.map(([name, run]) => [name, outcomeOf(run)]));
+
+/** Expand the frozen answers for a full comparison by name, including missing and unexpected cases. */
+export const recordedOutcomes = (groups: Readonly<Record<string, readonly string[]>>) =>
+  byCaseName(Object.entries(groups).flatMap(([outcome, names]) => names.map((name) => [name, outcome] as const)));
 
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);

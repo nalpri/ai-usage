@@ -1,7 +1,6 @@
 <script lang="ts">
   import { css, cx } from '@ai-usage/design-system/css';
   import {
-    ghostButton,
     HarnessBadge,
     meta,
     muted,
@@ -40,14 +39,11 @@
 
   let {
     groups,
-    onReviewEntry,
     total,
     usageByName,
     usageEvidenceComplete = false,
   }: {
     groups: readonly UnmanagedGroup[];
-    /** Optional: the worktable already lists these entries, so it offers no second destination. */
-    onReviewEntry?: () => void;
     total: number;
     /**
      * Skill signals per name, joined in by the caller. This is what turns the backlog from a file
@@ -73,11 +69,6 @@
       symlinks whose targets are outside the source repository. Adopting one means moving it into the source repo and
       symlinking back. Nothing is ever deleted automatically.
     </p>
-    {#if onReviewEntry}
-      <div>
-        <button class={ghostButton} onclick={onReviewEntry} type="button">Review in the matrix</button>
-      </div>
-    {/if}
     {#if groups.length === 0}
       <p class={meta}>No unmanaged target entries.</p>
     {:else}

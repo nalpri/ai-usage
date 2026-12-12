@@ -2,17 +2,18 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { decodeCodexRateLimitLine } from '@ai-usage/local-machine/codex-session-reading';
 import { HISTORY_LINE_MAX_BYTES } from '@ai-usage/local-machine/history-budgets';
 import { createLocalHistoryStorage, LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
 import { type ProviderQuotaObservation, parseProviderQuotaObservation } from '@ai-usage/report-core/provider-quota';
 import {
   createProviderStatusDataset,
   isProviderStatusDataset,
+  normalizeCodexRateLimitStatus,
   type ProviderLimitWindow,
   type ProviderStatus,
 } from '@ai-usage/report-core/provider-status';
 import { Effect, Result } from 'effect';
-import { findLatestCodexProviderStatus } from './codex-history';
 import { type CodexRolloutQuotaOptions, collectCodexRolloutQuotaBatch } from './codex-quota-history';
 import type { ProviderQuotaBatch } from './provider-quota';
 
@@ -489,7 +490,7 @@ describe('Codex rollout quota backfill', () => {
   });
 });
 
-describe('the two Codex rate-limit readers', () => {
+describe('Codex rollout rate-limit parsing', () => {
   const limits = { primary: { resets_at: '2026-07-15T15:00:00.000Z', used_percent: 30, window_minutes: 300 } };
   const at = '2026-07-15T10:10:00.000Z';
   const line = (payload: unknown, timestamp: unknown = at) => JSON.stringify({ payload, timestamp, type: 'event_msg' });
@@ -574,7 +575,7 @@ describe('the two Codex rate-limit readers', () => {
     }
   });
 
-  test.each(lines)('$name: both readers agree', async ({ accepted, text }) => {
+  test.each(lines)('$name', async ({ accepted, text }) => {
     const home = mkdtempSync(path.join(tmpdir(), 'ai-usage-codex-rate-limit-readers-'));
     try {
       const sessions = path.join(home, '.codex', 'sessions', '2026', '07', '15');
@@ -586,14 +587,7 @@ describe('the two Codex rate-limit readers', () => {
           Effect.provideService(LocalHistoryStorage, storage),
         ),
       );
-      const latest = await Effect.runPromise(
-        findLatestCodexProviderStatus().pipe(Effect.provideService(LocalHistoryStorage, storage)),
-      );
-      expect({ backfill: backfill.observations.length === 1, latest: latest !== null }).toEqual({
-        backfill: accepted,
-        latest: accepted,
-      });
-      expect(latest === null || isProviderStatusDataset(createProviderStatusDataset([latest]))).toBe(true);
+      expect(backfill.observations).toHaveLength(accepted ? 1 : 0);
     } finally {
       rmSync(home, { force: true, recursive: true });
     }
@@ -603,7 +597,7 @@ describe('the two Codex rate-limit readers', () => {
 // Cells that need only the validators. The sequences through the real store (import, committed cursor,
 // second refresh) live in `usage-engine-runtime/src/codex-quota-backfill.integration.test.ts`, because
 // this package does not depend on the store.
-describe('what the two Codex rate-limit readers emit is what their consumers accept', () => {
+describe('Codex quota normalization and storage validation', () => {
   const at = '2026-07-15T10:10:00.000Z';
   const neighbourAt = '2026-07-15T10:11:00.000Z';
   const from = new Date('2026-07-01T00:00:00.000Z');
@@ -629,7 +623,7 @@ describe('what the two Codex rate-limit readers emit is what their consumers acc
   ];
 
   interface FieldRule {
-    /** The control: a valid value and what both readers make of it. */
+    /** The control: a valid value and its normalized value. */
     control: { expected: unknown; value: unknown };
     rateLimits: (value: unknown) => Record<string, unknown>;
     /** What a poison value reads as when a valid value can still be read from it; absent otherwise. */
@@ -741,16 +735,14 @@ describe('what the two Codex rate-limit readers emit is what their consumers acc
     try {
       const poisonLine = rolloutLine(rule.rateLimits(value), at);
 
-      // The latest status of a rollout holding only the line passes the status validator.
-      const statusHome = path.join(root, 'status');
-      writeRollout(statusHome, `${poisonLine}\n`);
-      const status = await Effect.runPromise(
-        findLatestCodexProviderStatus({ machineId }).pipe(
-          Effect.provideService(LocalHistoryStorage, createLocalHistoryStorage(statusHome)),
-        ),
-      );
-      if (status === null) {
-        throw new Error('the latest-status reader refused a line the backfill reads');
+      const status = normalizeCodexRateLimitStatus({
+        machineId,
+        generatedAt: at,
+        source: 'local-history',
+        rateLimits: rule.rateLimits(value),
+      });
+      if (!status) {
+        throw new Error('Expected a normalized status for the rollout');
       }
       expect(isProviderStatusDataset(createProviderStatusDataset([status], new Date(at)))).toBe(true);
       expect(rule.readStatus(status)).toEqual(expected);
@@ -774,7 +766,7 @@ describe('what the two Codex rate-limit readers emit is what their consumers acc
       );
       if (!expired) {
         const poison = batch.observations[0];
-        // The two readers give the same windows for the same line.
+        // Storage preserves the normalized windows.
         expect(poison?.windows).toEqual(status.windows);
         if (rule.readWindow) {
           expect(rule.readWindow(poison?.windows[0])).toEqual(expected);
@@ -794,7 +786,7 @@ describe('a machine label from the request never makes a Codex rate-limit reader
     { label: 'Laptop', name: 'an ordinary label', stored: 'Laptop' },
   ];
 
-  test.each(labels)('$name: both readers read both lines', async ({ label, stored }) => {
+  test.each(labels)('$name keeps both lines', async ({ label, stored }) => {
     const home = mkdtempSync(path.join(tmpdir(), 'ai-usage-codex-machine-label-'));
     try {
       const sessions = path.join(home, '.codex', 'sessions', '2026', '07', '15');
@@ -810,44 +802,11 @@ describe('a machine label from the request never makes a Codex rate-limit reader
           Effect.provideService(LocalHistoryStorage, storage),
         ),
       );
-      const latest = await Effect.runPromise(
-        findLatestCodexProviderStatus(identity).pipe(Effect.provideService(LocalHistoryStorage, storage)),
-      );
-
       expect(backfill.observations.map(parseProviderQuotaObservation)).toEqual(backfill.observations);
       expect(backfill.observations.map(({ machineLabel, observedAt }) => [observedAt, machineLabel])).toEqual([
         ['2026-07-15T10:00:00.000Z', stored],
         ['2026-07-15T10:10:00.000Z', stored],
       ]);
-      // A blank label is carried as no label: the status has none, and it passes the status validator.
-      expect(latest === null || isProviderStatusDataset(createProviderStatusDataset([latest]))).toBe(true);
-      const last = backfill.observations.at(-1);
-      expect({ generatedAt: latest?.generatedAt, label: latest?.machineLabel, windows: latest?.windows }).toEqual({
-        generatedAt: last?.observedAt,
-        label: stored ?? undefined,
-        windows: last?.windows,
-      });
-    } finally {
-      rmSync(home, { force: true, recursive: true });
-    }
-  });
-
-  // A status needs no machine id: a blank one from the request is carried as none. (The backfill, whose
-  // observations the store holds only with a machine id, fails instead; see the integration test.)
-  test.each(['  ', '\t'])('the latest status carries a blank machine id %j as none', async (machineId) => {
-    const home = mkdtempSync(path.join(tmpdir(), 'ai-usage-codex-machine-id-'));
-    try {
-      const sessions = path.join(home, '.codex', 'sessions', '2026', '07', '15');
-      mkdirSync(sessions, { recursive: true });
-      writeFileSync(path.join(sessions, 'rollout.jsonl'), `${event('2026-07-15T10:10:00.000Z', 30)}\n`);
-      const latest = await Effect.runPromise(
-        findLatestCodexProviderStatus({ machineId }).pipe(
-          Effect.provideService(LocalHistoryStorage, createLocalHistoryStorage(home)),
-        ),
-      );
-      expect(latest?.generatedAt).toBe('2026-07-15T10:10:00.000Z');
-      expect(latest).not.toHaveProperty('machineId');
-      expect(latest === null || isProviderStatusDataset(createProviderStatusDataset([latest]))).toBe(true);
     } finally {
       rmSync(home, { force: true, recursive: true });
     }
@@ -858,8 +817,6 @@ describe('the instant of a Codex rate-limit line', () => {
   const limits = { primary: { resets_at: '2026-07-15T15:00:00.000Z', used_percent: 30, window_minutes: 300 } };
   const line = (timestamp: unknown) =>
     JSON.stringify({ payload: { rate_limits: limits, type: 'token_count' }, timestamp, type: 'event_msg' });
-  const olderAt = '2026-07-15T10:00:00.000Z';
-  const validAt = '2026-07-15T10:10:00.000Z';
 
   const withRollouts = async <A>(
     files: Readonly<Record<string, readonly unknown[]>>,
@@ -877,59 +834,39 @@ describe('the instant of a Codex rate-limit line', () => {
       rmSync(home, { force: true, recursive: true });
     }
   };
-  const latestStatus = (storage: ReturnType<typeof createLocalHistoryStorage>) =>
-    Effect.runPromise(findLatestCodexProviderStatus().pipe(Effect.provideService(LocalHistoryStorage, storage)));
 
-  // The latest-status reader reads the newest file (by path) that holds a line it accepts, and in it the
-  // line with the latest instant. Each cell puts its lines in the newer file `b-rollout.jsonl` and a valid
-  // line in the older file `a-rollout.jsonl`: an accepted line gives its own instant, a refused one leaves
-  // the reading of the other lines.
-  const cells: ReadonlyArray<{ expected: string; name: string; newer: readonly unknown[] }> = [
-    { expected: validAt, name: 'a valid line, then one in year 275760', newer: [validAt, '+275760-09-13T00:00:00Z'] },
-    { expected: validAt, name: 'a valid line, then a numeric instant past year 9999', newer: [validAt, 3e14] },
-    { expected: validAt, name: 'a valid line, then one in year 10000', newer: [validAt, '+010000-01-01T00:00:00Z'] },
-    { expected: olderAt, name: 'only a line in a negative year', newer: ['-000001-01-01T00:00:00Z'] },
-    {
-      expected: '9999-12-31T23:59:59.999Z',
-      name: 'the last instant of year 9999',
-      newer: ['9999-12-31T23:59:59.999Z'],
-    },
-    { expected: olderAt, name: 'one millisecond after year 9999', newer: ['+010000-01-01T00:00:00.000Z'] },
-    {
-      expected: '0000-01-01T00:00:00.000Z',
-      name: 'the first instant of year 0000',
-      newer: ['0000-01-01T00:00:00.000Z'],
-    },
-    { expected: olderAt, name: 'one millisecond before year 0000', newer: ['-000001-12-31T23:59:59.999Z'] },
-  ];
+  test.each([
+    '+275760-09-13T00:00:00Z',
+    3e14,
+    '+010000-01-01T00:00:00.000Z',
+    '-000001-01-01T00:00:00Z',
+    '-000001-12-31T23:59:59.999Z',
+  ])('rejects out-of-range instant %s', (instant) => {
+    expect(decodeCodexRateLimitLine(line(instant))).toBeNull();
+  });
 
-  test.each(cells)('the latest status of $name', async ({ expected, newer }) => {
-    const status = await withRollouts({ 'a-rollout.jsonl': [olderAt], 'b-rollout.jsonl': newer }, latestStatus);
-    expect(status?.generatedAt).toBe(expected);
+  test.each(['0000-01-01T00:00:00.000Z', '9999-12-31T23:59:59.999Z'])('accepts boundary %s', (instant) => {
+    expect(decodeCodexRateLimitLine(line(instant))?.observedAt.toISOString()).toBe(instant);
   });
 
   test.each(['2026-07-15T10:05:00.789Z', '0050-06-01T00:00:00.000Z'])(
-    'both readers give the line at %s the same instant',
+    'preserves the exact instant %s in storage',
     async (instant) => {
-      const { observedAt, generatedAt } = await withRollouts({ 'rollout.jsonl': [instant] }, async (storage) => {
+      const observedAt = await withRollouts({ 'rollout.jsonl': [instant] }, async (storage) => {
         // A backfill window open since year 0000, so that the line of year 0050 is inside it.
         const backfill = await Effect.runPromise(
           collectCodexRolloutQuotaBatch({ from: new Date('0000-01-01T00:00:00.000Z'), machineId: 'machine-1' }).pipe(
             Effect.provideService(LocalHistoryStorage, storage),
           ),
         );
-        return {
-          generatedAt: (await latestStatus(storage))?.generatedAt,
-          observedAt: backfill.observations[0]?.observedAt,
-        };
+        return backfill.observations[0]?.observedAt;
       });
       expect(observedAt).toBe(instant);
-      expect(generatedAt).toBe(observedAt);
     },
   );
 });
 
-describe('one window bound for both Codex rate-limit readers', () => {
+describe('Codex rollout window bound', () => {
   const validAt = '2026-07-15T10:00:00.000Z';
   const wideAt = '2026-07-15T10:10:00.000Z';
   /** A line with `count` model windows: one additional limit carries a primary and a secondary window. */
@@ -968,16 +905,10 @@ describe('one window bound for both Codex rate-limit readers', () => {
           Effect.provideService(LocalHistoryStorage, storage),
         ),
       );
-      const latest = await Effect.runPromise(
-        findLatestCodexProviderStatus().pipe(Effect.provideService(LocalHistoryStorage, storage)),
-      );
-
       expect(backfill.observations.map(({ observedAt }) => observedAt)).toEqual(
         accepted ? [validAt, wideAt] : [validAt],
       );
-      // The latest status is the wide line when both readers accept it, and the valid line when both leave it out.
-      expect(latest?.generatedAt).toBe(accepted ? wideAt : validAt);
-      expect(latest?.windows).toEqual(backfill.observations.at(-1)?.windows);
+      expect(backfill.observations.at(-1)?.windows).toHaveLength(accepted ? count : 1);
     } finally {
       rmSync(home, { force: true, recursive: true });
     }

@@ -250,6 +250,37 @@ describe('Skills oRPC contract', () => {
     ).toBe(false);
   });
 
+  test('preflights Skills lists once and still checks the shape of every entry', () => {
+    const inventory = { diagnostics: [], observations: [], projectPath: '/synthetic/project' };
+    const path = { label: 'Synthetic', path: '/synthetic/project', project: 'synthetic', sessions: 1 };
+    for (const [schema, entry] of [
+      [projectSkillInventoriesSchema, inventory],
+      [knownSkillProjectPathsSchema, path],
+    ] as const) {
+      let visits = 0;
+      const item = new Proxy(entry, {
+        getPrototypeOf(target) {
+          visits += 1;
+          return Reflect.getPrototypeOf(target);
+        },
+      });
+      const result = standardValidate<unknown>(schema, [item]);
+      expect(visits).toBe(1);
+      expect(result).toEqual({ ok: true, value: [entry] });
+      expect(standardValidate<unknown>(schema, [entry, { ...entry, extra: true }])).toEqual({
+        ok: false,
+        paths: ['1.extra'],
+      });
+      const accessor = Object.defineProperty({ ...entry }, 'extra', {
+        enumerable: true,
+        get: () => {
+          throw new Error('An entry accessor must never run');
+        },
+      });
+      expect(standardValidate<unknown>(schema, [accessor])).toEqual({ ok: false, paths: [''] });
+    }
+  });
+
   test('enforces explicit collection and aggregate output budgets', () => {
     const knownPath = {
       label: 'Synthetic',

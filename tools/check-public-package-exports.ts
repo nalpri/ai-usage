@@ -1,6 +1,8 @@
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { isRecord } from '@ai-usage/report-core/datasets';
+import ts from 'typescript';
+import { moduleSource } from './module-source';
 
 const ignoredDirectories = new Set([
   '.claude',
@@ -17,12 +19,6 @@ const ignoredDirectories = new Set([
 ]);
 const checkedExtensions = new Set(['.cjs', '.js', '.jsx', '.mjs', '.svelte', '.ts', '.tsx']);
 const workspacePackageParents = ['apps', 'packages'];
-const workspaceImportPattern =
-  /\b(?:import|export)\s+(?:type\s+)?(?:[^'";]+?\s+from\s*)?['"](@ai-usage\/[^'"]+)['"]|\bimport\(\s*['"](@ai-usage\/[^'"]+)['"]\s*\)|\bimport\.meta\.resolve\(\s*['"](@ai-usage\/[^'"]+)['"]\s*\)/g;
-// `Bun.resolveSync` names an export by specifier without importing it (a tool locating a package's sources). It counts
-// as an importer of that export, but is not held to the declared-key rule: a test may resolve an undeclared key on
-// purpose to assert that it fails.
-const workspaceResolutionPattern = /\bBun\.resolveSync\(\s*['"](@ai-usage\/[^'"]+)['"]/g;
 
 interface PackageInterface {
   /** Each declared export key and the file it names, relative to the package directory (`null` when it names none). */
@@ -138,8 +134,6 @@ async function collectSourceFiles(directory: string): Promise<string[]> {
   return files;
 }
 
-const lineNumberFor = (text: string, index: number) => text.slice(0, index).split('\n').length;
-
 const parseWorkspaceSpecifier = (specifier: string) => {
   const [, packageSegment, ...subpathParts] = specifier.split('/');
   if (!packageSegment) {
@@ -151,22 +145,65 @@ const parseWorkspaceSpecifier = (specifier: string) => {
   };
 };
 
-const specifierMatches = (file: string, text: string, pattern: RegExp, kind: WorkspaceImport['kind']) =>
-  [...text.matchAll(pattern)].flatMap((match): WorkspaceImport[] => {
-    const specifier = match[1] ?? match[2] ?? match[3];
-    const parsed = specifier ? parseWorkspaceSpecifier(specifier) : null;
-    return specifier && parsed ? [{ ...parsed, file, kind, line: lineNumberFor(text, match.index), specifier }] : [];
-  });
+const callKind = (callee: ts.Expression): WorkspaceImport['kind'] | undefined => {
+  if (callee.kind === ts.SyntaxKind.ImportKeyword) {
+    return 'import';
+  }
+  if (!ts.isPropertyAccessExpression(callee)) {
+    return;
+  }
+  const owner = callee.expression;
+  if (
+    ts.isMetaProperty(owner) &&
+    owner.keywordToken === ts.SyntaxKind.ImportKeyword &&
+    callee.name.text === 'resolve'
+  ) {
+    return 'import';
+  }
+  // Tests may intentionally resolve an undeclared key to assert that it fails.
+  if (ts.isIdentifier(owner) && owner.text === 'Bun' && callee.name.text === 'resolveSync') {
+    return 'resolution';
+  }
+};
+
+const specifierMatches = (file: string, text: string): WorkspaceImport[] => {
+  const source = moduleSource(file, text);
+  const imports: WorkspaceImport[] = [];
+  const record = (node: ts.Node | undefined, kind: WorkspaceImport['kind']) => {
+    if (!(node && ts.isStringLiteralLike(node) && node.text.startsWith('@ai-usage/'))) {
+      return;
+    }
+    const parsed = parseWorkspaceSpecifier(node.text);
+    if (parsed) {
+      const line = source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
+      imports.push({ ...parsed, file, kind, line, specifier: node.text });
+    }
+  };
+  const visit = (node: ts.Node): void => {
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+      record(node.moduleSpecifier, 'import');
+    } else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) {
+      record(node.argument.literal, 'import');
+    } else if (ts.isCallExpression(node)) {
+      const kind = callKind(node.expression);
+      if (kind) {
+        record(node.arguments[0], kind);
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return imports;
+};
 
 /** Every `@ai-usage/*` specifier a source file of the workspace imports or resolves, with where it does. */
 async function collectWorkspaceImports(): Promise<WorkspaceImport[]> {
   const imports: WorkspaceImport[] = [];
   for (const file of await collectSourceFiles(root)) {
     const text = await readFile(file, 'utf8');
-    imports.push(
-      ...specifierMatches(file, text, workspaceImportPattern, 'import'),
-      ...specifierMatches(file, text, workspaceResolutionPattern, 'resolution'),
-    );
+    if (text.includes('@ai-usage/')) {
+      imports.push(...specifierMatches(file, text));
+    }
   }
   return imports;
 }

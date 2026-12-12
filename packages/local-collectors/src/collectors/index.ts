@@ -14,8 +14,7 @@ import type { Effect } from 'effect';
 import type { CollectorRow } from '../rtk-enrichment';
 import { collectClaudeResult } from './claude';
 import { collectCodexResult, createCodexIncrementalCollector } from './codex';
-import { collectCursorResult } from './cursor';
-import type { CursorCsvOptions } from './cursor-csv';
+import { type CursorCsvIngestionOptions, collectCursorResult } from './cursor';
 import { collectOpenCodeResult } from './opencode';
 
 /** Everything one collection pass of one harness returned; the only result a pass has. */
@@ -80,7 +79,7 @@ export interface HarnessAdapter {
 }
 
 export interface HarnessSelection {
-  cursorCsv?: Partial<CursorCsvOptions> & { maxSessionSpanMs?: number; reconcileWindowMs?: number };
+  cursorCsv?: CursorCsvIngestionOptions;
   harness: HarnessKey | null;
   includeCursor: boolean;
 }
