@@ -206,11 +206,21 @@ describe('buildReportActivityRange', () => {
   test('a period that ends before it starts answers its last day', () => {
     const range = buildReportActivityRange({
       generatedAt,
-      hours: [counted('2026-06-08', 9, 1)],
+      hours: [counted('2026-06-08', 9, 1), counted('2026-06-01', 9, 1)],
       period: period('2026-06-09', '2026-06-01'),
       revision: 'revision-1',
     });
-    expect(range).toMatchObject({ cells: [], from: '2026-06-01', to: '2026-06-01' });
+    expect(range).toMatchObject({ cells: [], from: '2026-06-01', latest: null, to: '2026-06-01' });
+  });
+
+  test('a period that starts after the report holds nothing, whatever the reader scanned around it', () => {
+    const range = buildReportActivityRange({
+      generatedAt,
+      hours: [counted('2026-06-11', 9, 3, 45)],
+      period: period('2026-06-12', null),
+      revision: 'revision-1',
+    });
+    expect(range).toMatchObject({ cells: [], from: '2026-06-11', latest: null, to: '2026-06-11' });
   });
 
   test('keeps the most recent days of a period longer than the bound', () => {

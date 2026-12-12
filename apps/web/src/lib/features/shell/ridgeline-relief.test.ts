@@ -154,6 +154,17 @@ describe('the chronicle of a period', () => {
     expect(summit(sceneRelief(range(days, [[209, 14, 1]])).heights).column).toBe(RELIEF_COLUMNS - 1);
   });
 
+  test('a short last week stands as high as a full week of the same daily rate', () => {
+    // 121 days: seventeen full weeks, then a week of two days.
+    const days = 121;
+    const everyDay = Array.from({ length: days }, (_, day): ReportActivityCell => [day, 14, 1]);
+    const relief = sceneRelief(range(days, everyDay));
+    const row = rowOfSlot(9);
+    const fullWeek = at(relief.heights, row, Math.round(RELIEF_COLUMNS / 2));
+    expect(fullWeek).toBeGreaterThan(0.9);
+    expect(at(relief.heights, row, RELIEF_COLUMNS - 1)).toBeCloseTo(fullWeek, 2);
+  });
+
   test('is deterministic and never mutates the range', () => {
     const cells: ReportActivityCell[] = [
       [3, 9, 2],

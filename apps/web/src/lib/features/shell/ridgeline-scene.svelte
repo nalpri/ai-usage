@@ -14,6 +14,7 @@
   import { blendReliefs, FLAT_RELIEF, morphShare, type SceneRelief } from './ridgeline-relief';
   import {
     clearingBoxes,
+    clearingCore,
     freeGap,
     glintRow,
     grainTile,
@@ -108,6 +109,7 @@
   let destroyed = false;
   /** `undefined` until first asked for, `null` when the browser gives no WebGL2 context. */
   let renderer: SceneRenderer | null | undefined;
+  let contextLost = false;
   let clearings: HTMLCanvasElement | undefined;
   let stage: SceneStage | undefined;
   let projection: SceneProjection | undefined;
@@ -301,6 +303,15 @@
       ink.roundRect(box.left, box.top, box.width, box.height, 9);
     }
     ink.fill();
+    // Under the text itself nothing is left of a line.
+    ink.filter = `blur(${MASK_SCALE.toFixed(1)}px)`;
+    ink.fillStyle = '#000';
+    ink.beginPath();
+    for (const box of measured.clearings) {
+      const core = clearingCore(box);
+      ink.rect(core.left, core.top, core.width, core.height);
+    }
+    ink.fill();
     to.setMask(clearings);
   };
 
@@ -476,7 +487,8 @@
     root: HTMLElement,
   ): SceneRenderer | null => {
     const connected = element.isConnected && root.isConnected;
-    if (!sceneIsDisplayed({ connected, display: getComputedStyle(element).display })) {
+    // A lost context draws nothing: until the browser restores it the scene reports no paint.
+    if (contextLost || !sceneIsDisplayed({ connected, display: getComputedStyle(element).display })) {
       forget(element);
       return null;
     }
@@ -617,8 +629,13 @@
       event.preventDefault();
       cancelAnimationFrame(frame);
       frame = 0;
+      contextLost = true;
+      if (host) {
+        forget(host);
+      }
     };
     const restored = (): void => {
+      contextLost = false;
       renderer = undefined;
       layoutKey = '';
       painted = false;

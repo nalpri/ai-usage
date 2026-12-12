@@ -266,33 +266,39 @@ test.describe('in the dark scheme', () => {
     const before = await settledKey(page);
     const title = page.locator('[data-scene-head] h1');
     await expect(title).toHaveText('Usage overview');
-    // The second word of the title: cleared now, open ground once it is gone.
-    const word = await title.evaluate((element) => {
+    const height = await title.evaluate((element) => element.getBoundingClientRect().height);
+    const write = (words: string): Promise<void> =>
+      title.evaluate((element, next) => {
+        const text = element.firstChild;
+        if (!(text instanceof Text)) {
+          throw new Error('Expected the title to start with its text');
+        }
+        text.data = next;
+      }, words);
+    // The title grows in place, onto ground the ridgelines cross. Same height, same content box: only
+    // the ink moves, which no resize would report.
+    await write('Usage overview of every tool');
+    await expect(sceneOf(page)).not.toHaveAttribute('data-scene-painted', before);
+    await settledKey(page);
+    expect(await title.evaluate((element) => element.getBoundingClientRect().height)).toBe(height);
+    const added = await title.evaluate((element) => {
       const text = element.firstChild;
       if (!(text instanceof Text)) {
         throw new Error('Expected the title to start with its text');
       }
       const range = document.createRange();
-      range.setStart(text, text.data.indexOf('overview'));
-      range.setEnd(text, text.data.indexOf('overview') + 'overview'.length);
+      range.setStart(text, 'Usage overview '.length);
+      range.setEnd(text, text.data.length);
       const box = range.getBoundingClientRect();
       return { height: box.height, left: box.left, top: box.top, width: box.width };
     });
-    const cleared = await lineUnder(page, word);
-    const height = await title.evaluate((element) => element.getBoundingClientRect().height);
-    // Same height, same content box: only the ink moves, which no resize would report.
-    await title.evaluate((element) => {
-      const text = element.firstChild;
-      if (text instanceof Text) {
-        text.data = 'Usage';
-      }
-    });
-    await expect(sceneOf(page)).not.toHaveAttribute('data-scene-painted', before);
+    const cleared = await lineUnder(page, added);
+    await write('Usage overview');
+    await expect(sceneOf(page)).toHaveAttribute('data-scene-painted', before);
     await settledKey(page);
-    expect(await title.evaluate((element) => element.getBoundingClientRect().height)).toBe(height);
-    // Before: the clearing keeps the word free of ridgelines. After: the lines run there again.
+    // Under the new words the clearing keeps the ridgelines away. Once they are gone, the lines run there again.
     expect(cleared).toBeLessThan(10);
-    expect(await lineUnder(page, word)).toBeGreaterThan(cleared + 50);
+    expect(await lineUnder(page, added)).toBeGreaterThan(cleared + 50);
   });
 
   for (const width of [390, 768, 1280, 1920]) {
@@ -709,7 +715,7 @@ test.describe('legibility over the scene', () => {
           type: `worst contrast ${entry.name} ${width}`,
         });
         expect(result.runs).toBeGreaterThan(5);
-        expect(result.worst).toBeGreaterThanOrEqual(result.floor);
+        expect(result.worst, `the least legible text is "${result.worstText}"`).toBeGreaterThanOrEqual(result.floor);
       });
     }
   }

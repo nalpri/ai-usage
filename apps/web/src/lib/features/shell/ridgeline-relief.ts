@@ -88,8 +88,11 @@ const chronicle = (
   for (const [day, hour, sessions] of range.cells) {
     const cell = workingCell(day, hour);
     if (cell.day >= 0) {
-      const index = cell.slot * count + Math.floor(cell.day / size);
-      hourly[index] = (hourly[index] ?? 0) + sessions / size;
+      const column = Math.floor(cell.day / size);
+      // A column is the daily rate of the days it holds: the last week of a period may be a short one.
+      const held = Math.min(size, days - column * size);
+      const index = cell.slot * count + column;
+      hourly[index] = (hourly[index] ?? 0) + sessions / held;
     }
   }
   const raw = new Float32Array(RELIEF_ROWS * count);

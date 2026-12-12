@@ -191,8 +191,10 @@ const activityWindow = (
 
 /**
  * Lays hourly session counts onto the window of a period: sparse cells, ordered by day then hour.
- * Counts may cover more days than the window (a reader widens its instant range to absorb a clock
- * difference); only the window's days are answered, and the latest session is the latest among them.
+ * Counts may cover more days than the period (a reader widens its instant range to absorb a clock
+ * difference); only the period's days inside the window are answered, and the latest session is the
+ * latest among them. A period that holds no day up to the report's day (it starts later, or its bounds
+ * are reversed) answers an empty window on that day.
  */
 export const buildReportActivityRange = (input: {
   readonly generatedAt: string;
@@ -209,7 +211,7 @@ export const buildReportActivityRange = (input: {
   const sessionsByCell = new Map<number, number>();
   let latest: ReportActivityHour | undefined;
   for (const entry of input.hours) {
-    if (entry.day < window.from || entry.day > window.to) {
+    if (!withinPeriod(entry.day, input.period) || entry.day < window.from || entry.day > window.to) {
       continue;
     }
     const sessions = parseCount(entry.sessions, 1, 'session count');

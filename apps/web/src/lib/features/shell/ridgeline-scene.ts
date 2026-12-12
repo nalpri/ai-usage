@@ -76,6 +76,7 @@ const RANGE_CLOSED_INSET = 36;
 const GAP_START_SHARE = 0.36;
 const CLEARING_PAD_X = 12;
 const CLEARING_PAD_Y = 6;
+const CLEARING_CORE_MARGIN = 2;
 const PRIME_MODULUS = 2_147_483_647;
 /** Anything thinner than this is text kept for assistive technology, not ink. */
 const HAIRLINE = 3;
@@ -217,6 +218,18 @@ export const clearingBoxes = (boxes: readonly SceneBox[], height: number): reado
       top: Math.round(box.top - CLEARING_PAD_Y),
       width: Math.round(box.width + CLEARING_PAD_X * 2),
     }));
+
+/**
+ * The part of a clearing no line crosses at all: the text's own box, a hair wider. The soft clearing
+ * around it only dims a line, and a bright ridge dimmed across one line of text still costs it its
+ * contrast.
+ */
+export const clearingCore = (clearing: SceneBox): SceneBox => ({
+  height: clearing.height - 2 * (CLEARING_PAD_Y - CLEARING_CORE_MARGIN),
+  left: clearing.left + CLEARING_PAD_X - CLEARING_CORE_MARGIN,
+  top: clearing.top + CLEARING_PAD_Y - CLEARING_CORE_MARGIN,
+  width: clearing.width - 2 * (CLEARING_PAD_X - CLEARING_CORE_MARGIN),
+});
 
 const COLOUR_FUNCTION_PATTERN = /^(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\((.*)\)$/u;
 

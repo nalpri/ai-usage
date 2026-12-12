@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { FLAT_RELIEF, RELIEF_COLUMNS, RELIEF_ROWS, type SceneRelief } from './ridgeline-relief';
 import {
   clearingBoxes,
+  clearingCore,
   colourAlpha,
   FALLBACK_GROUND,
   freeGap,
@@ -514,6 +515,13 @@ describe('clearings', () => {
         300,
       ),
     ).toEqual([{ height: 32, left: 88, top: 44, width: 104 }]);
+  });
+  test('the core of a clearing is the text box itself, two pixels wider on every side', () => {
+    const [clearing] = clearingBoxes([{ height: 20, left: 100, top: 50, width: 80 }], 300);
+    if (!clearing) {
+      throw new Error('Expected one clearing');
+    }
+    expect(clearingCore(clearing)).toEqual({ height: 24, left: 98, top: 48, width: 84 });
   });
 });
 
