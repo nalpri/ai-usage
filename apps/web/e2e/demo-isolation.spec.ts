@@ -40,7 +40,7 @@ test('mobile demo opens Campaigns through Manage without exposing business desti
   const destinations = page.getByRole('navigation', { name: 'Manage destinations', exact: true });
   await expect(destinations.getByRole('link')).toHaveText(['Campaigns', 'Observatory']);
   const campaigns = destinations.getByRole('link', { name: 'Campaigns', exact: true });
-  await expect(campaigns).toHaveAttribute('href', `/campaigns${new URL(page.url()).search}`);
+  await expect(campaigns).toHaveAttribute('href', '/campaigns?range=all&q=Build+report+UI');
   await campaigns.click();
   await expect(page.getByRole('heading', { level: 1, name: 'Campaigns', exact: true })).toBeVisible();
   expect(new URL(page.url()).searchParams.get('q')).toBe('Build report UI');

@@ -120,3 +120,4 @@ Gaps reflect parallel work and reservations.
 - [0117 · Reading Work volume with incomplete evidence](0117-work-thread-volume-is-read-not-stored.md)
 - [0118 · Sessions without token counters beside the total](0118-sessions-without-token-counters-are-named-beside-the-total.md)
 - [0119 · Floating dock and ridgeline scene](0119-floating-dock-and-ridgeline-scene.md)
+- [0120 · One selection, carried by every link](0120-one-selection-carried-by-every-link.md)
