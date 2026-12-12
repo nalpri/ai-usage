@@ -39,6 +39,7 @@
   import { resolveWorkAttentionClient, type WorkAttentionClient } from '../../rpc/work-attention-client';
   import { useShellNavigationOwner } from '../shell/navigation-owner-context';
   import WorkspaceHeader from '../shell/workspace-header.svelte';
+  import AnalysisContext from './analysis-context.svelte';
   import WorkAttentionBoard from './attention/work-attention-board.svelte';
   import WorkAttentionDetail from './attention/work-attention-detail.svelte';
   import { createSyntheticWorkAttentionClient } from './attention/work-attention-synthetic';
@@ -377,6 +378,7 @@
         {/if}
       {/snippet}
     </WorkspaceHeader>
+    <AnalysisContext />
     <div class={workStack}>
       {#if data.mode !== 'live'}
         <p class={workMuted}>

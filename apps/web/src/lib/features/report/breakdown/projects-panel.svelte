@@ -45,6 +45,10 @@
   } = $props();
 
   let disclosure = $state<HTMLDetailsElement>();
+  const findInTable = css({
+    '& summary': { cursor: 'pointer', color: 'muted', fontSize: '13px', py: '8px' },
+    '& input': { maxW: 'full' },
+  });
   let query = $state('');
   let summary = $state<HTMLElement>();
   const sources = $derived((payload.projectGroups ?? []).flatMap(({ sources: groupSources }) => groupSources));
@@ -80,15 +84,21 @@
   <section class={groupPanel} data-breakdown-panel="projects">
     <header class={groupHeader}>
       <h2 class={groupTitle}>Projects</h2>
-      <span class={groupCount} title={`${fmtNum(visible.length)} projects`}>{fmtNum(visible.length)} projects</span>
+      <span class={groupCount} title={`${fmtNum(visible.length)} projects`}
+        >{fmtNum(visible.length)}{query ? ` of ${fmtNum(groups.length)}` : ''}
+        projects</span
+      >
       <div class={cx(actionRow, analysisActions)}>
-        <input
-          aria-label="Search this breakdown"
-          class={searchInput}
-          placeholder="Search this breakdown"
-          type="search"
-          bind:value={query}
-        >
+        <details class={findInTable}>
+          <summary>Find in projects{query ? ' · active' : ''}</summary>
+          <input
+            aria-label="Find in projects"
+            class={searchInput}
+            placeholder="Find in projects"
+            type="search"
+            bind:value={query}
+          >
+        </details>
         <ReportSharingActions {createExport} />
       </div>
     </header>

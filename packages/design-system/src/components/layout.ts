@@ -66,6 +66,8 @@ export const summaryPill = css({
 });
 
 export const activeFilters = css({
+  maxW: '100%',
+  '& button': { maxW: '100%', overflowWrap: 'anywhere', borderRadius: '14px' },
   display: 'flex',
   flexWrap: 'wrap',
   gap: '8px',

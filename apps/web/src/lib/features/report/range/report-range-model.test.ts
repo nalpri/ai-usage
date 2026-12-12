@@ -14,6 +14,7 @@ import {
   reportRangeProjection,
   resolveTimelineGranularity,
   validateCustomRangeInputs,
+  widerReportRange,
 } from './report-range-model';
 
 const generatedAt = new Date('2026-06-11T12:00:00.000Z');
@@ -544,5 +545,36 @@ describe('the address decision of a range brush', () => {
     expect(reportBrushRangeKey(range, reportRangeProjection(range, generatedAt, domain))).not.toBe(
       reportBrushRangeKey(range, reportRangeProjection(range, generatedAt, wider)),
     );
+  });
+});
+
+describe('widening a shared link without a previous wave selection', () => {
+  test('keeps historical activity in view across a clock change', () => {
+    const day = { mode: 'custom', from: '2026-03-29', to: '2026-03-29' } as const;
+    const week = widerReportRange(day, generatedAt);
+    expect(week).toEqual({ mode: 'custom', from: '2026-03-26', to: '2026-04-01' });
+    const month = widerReportRange(week, generatedAt);
+    expect(month).toEqual({ mode: 'custom', from: '2026-03-15', to: '2026-04-13' });
+    const quarter = widerReportRange(month, generatedAt);
+    expect(quarter).toEqual({ mode: 'custom', from: '2026-02-13', to: '2026-05-13' });
+    expect(widerReportRange(quarter, generatedAt)).toEqual({ mode: 'all' });
+  });
+  test('stops at the report date without losing days', () => {
+    expect(widerReportRange({ mode: 'custom', from: '2026-06-11', to: '2026-06-11' }, new Date(2026, 5, 11))).toEqual({
+      mode: 'custom',
+      from: '2026-06-05',
+      to: '2026-06-11',
+    });
+  });
+  test('keeps rolling ranges rolling and expands open ranges to the full history', () => {
+    const modes = ['today', '7d', '30d', '90d', 'all'] as const;
+    expect(modes.map((mode) => widerReportRange({ mode }, generatedAt).mode)).toEqual([
+      '7d',
+      '30d',
+      '90d',
+      'all',
+      'all',
+    ]);
+    expect(widerReportRange({ mode: 'custom', to: '2026-04-11' }, generatedAt)).toEqual({ mode: 'all' });
   });
 });

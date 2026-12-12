@@ -72,7 +72,7 @@ export const rangeSearchForQuery = (range: FocusedQuerySnapshot['range']): Dashb
 export const periodSearchedSummary = (range: FocusedQuerySnapshot['range'], generatedAt: string): string =>
   reportRangeProjection(rangeSearchForQuery(range), new Date(generatedAt), null).summary;
 
-const scopesForSearch = (
+export const scopesForSearch = (
   search: DashboardSearch,
   generatedAt: string,
 ): { readonly focused: FocusedQuerySnapshot; readonly sessions: SessionQueryScopeSnapshot } => {
@@ -110,9 +110,10 @@ const scopesForSearch = (
 export const reportDestinationForSearch = (
   search: DashboardSearch,
   generatedAt: string,
-  timeline: FocusedOverviewRequest['timeline'],
+  requestedTimeline: FocusedOverviewRequest['timeline'],
 ): ReportDestinationSnapshot => {
   const scopes = scopesForSearch(search, generatedAt);
+  const timeline = { ...requestedTimeline, dimension: search.group?.[0] ?? requestedTimeline.dimension };
   const primary = primaryDashboardTabFor(search.tab);
   if (primary === 'sessions') {
     return {

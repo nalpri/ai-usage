@@ -6,13 +6,14 @@ test('makes the neutral origin default and keeps singleton campaigns unqualified
   await page.setViewportSize({ height: 900, width: 1024 });
   await openHydratedReport(page, '/?tab=sessions');
 
-  const originFilter = page.getByRole('button', { name: 'Filter by origin' });
-  await expect(originFilter).toContainText('Origin: all');
-  await originFilter.click();
-  await expect(page.getByRole('dialog', { name: 'Session origin' })).toBeVisible();
+  await expect(page.getByTitle('Clear Origin filter')).toHaveCount(0);
+  await page.locator('[data-dashboard-filter-stack] input[role=combobox]').click();
+  await page.getByRole('option', { name: 'Origin ›' }).click();
+  const list = page.getByRole('listbox', { name: 'Session filters' });
   for (const origin of ['Human', 'Delegated', 'Automated review']) {
-    await expect(page.getByText(origin, { exact: true })).toBeVisible();
+    await expect(list.getByText(origin, { exact: true })).toBeVisible();
   }
+  await page.keyboard.press('Escape');
   await page.keyboard.press('Escape');
 
   // Only the session whose harness declared a non-interactive launch says so (ADR 0110).

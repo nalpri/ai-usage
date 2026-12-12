@@ -31,8 +31,18 @@ const EXPECTED_TOKEN_PREFIXES = ['--breakpoints-', '--colors-', '--font-sizes-',
  * A new one is listed here, so a reference to a variable nobody declares cannot pass as local.
  */
 export const APP_LOCAL_CUSTOM_PROPERTIES: ReadonlySet<string> = new Set([
+  // The selection toolbar and group list share the palette extracted in breakdown/styles.ts.
+  '--analysis-ink',
+  '--analysis-surface',
+  '--analysis-line',
+  '--analysis-line-strong',
+  '--analysis-muted',
+  '--analysis-accent',
+  '--analysis-accent-soft',
   // Shell and table geometry.
   '--ai-usage-shell-header-height',
+  '--analysis-slot-height',
+  '--breadcrumb-height',
   '--ai-usage-table-max-height',
   '--ai-usage-table-min-height',
   '--session-members-height',
@@ -44,9 +54,6 @@ export const APP_LOCAL_CUSTOM_PROPERTIES: ReadonlySet<string> = new Set([
   '--punch-size',
   '--slider-range-end',
   '--slider-range-start',
-  // Set by Ark UI's positioner on the popover it places.
-  '--available-width',
-  '--reference-width',
   // Work thread aliases, each set from a theme token by the extracted `threadSurface` style
   // (work-thread-styles.ts), so the route-only stylesheet can use the pruned semantic palette.
   '--wt-accent',

@@ -1,7 +1,7 @@
 <!--
   The ridgeline scene behind the shell, in the dark scheme only: a night glow and a faint grain fixed
   to the viewport, and the relief of the selected period behind the top bar and the page head, which
-  scrolls with the page. Decoration only: out of the accessibility tree, never hit by the pointer,
+  scrolls with the page. The canvas stays inert. A separate inspector spans the open area of the head,
   absent in light, print and forced colours, and absent where the browser gives no WebGL2 context
   (ADR 0121). The model lives in `ridgeline-scene.ts` and `ridgeline-relief.ts`, the drawing in
   `ridgeline-scene-renderer.ts`; this component measures the page, runs the frames and reports each
@@ -9,8 +9,11 @@
 -->
 <script lang="ts">
   import { css } from '@ai-usage/design-system/css';
+  import type { ReportActivityRange } from '@ai-usage/report-core/report-activity-range';
   import { onMount } from 'svelte';
   import { afterNavigate } from '$app/navigation';
+  import type { AnalysisToolbar } from './analysis-toolbar';
+  import RidgelineInspector from './ridgeline-inspector.svelte';
   import { blendReliefs, FLAT_RELIEF, morphShare, type SceneRelief } from './ridgeline-relief';
   import {
     clearingBoxes,
@@ -31,6 +34,7 @@
     type SceneLayoutInput,
     type ScenePalette,
     type SceneProjection,
+    type SceneSpan,
     type SceneStage,
     sceneHeight,
     sceneIsDisplayed,
@@ -46,7 +50,13 @@
   let {
     content,
     relief,
+    pending,
+    range: activityRange,
+    analysis,
   }: {
+    analysis: AnalysisToolbar | undefined;
+    pending: boolean;
+    range: ReportActivityRange | undefined;
     /** The shell content the scene reads the page head and the bare text from. */
     content: HTMLElement | undefined;
     /** The relief of the app-wide selection; the flat relief while there is none to draw. */
@@ -63,9 +73,9 @@
     position: 'absolute',
     inset: 0,
     bgImage:
-      'radial-gradient(58% 48% at 64% -10%, color-mix(in srgb, token(colors.scene.glow) 20%, transparent), transparent 72%), radial-gradient(42% 46% at 0% 100%, color-mix(in srgb, token(colors.scene.glow) 9%, transparent), transparent 72%)',
+      'radial-gradient(58% 48% at 64% -10%, color-mix(in srgb, token(colors.scene.glow) 7%, transparent), transparent 72%), radial-gradient(42% 46% at 0% 100%, color-mix(in srgb, token(colors.scene.glow) 2%, transparent), transparent 72%)',
   });
-  const grainLayer = css({ position: 'absolute', inset: 0, w: 'full', h: 'full', opacity: 0.05 });
+  const grainLayer = css({ position: 'absolute', inset: 0, w: 'full', h: 'full', opacity: 0.014 });
   // The palette the renderer paints with, carried by colour properties that paint nothing here (no
   // text, no outline style, no decoration, no column rule, no caret): the scene reads them back
   // resolved, so every colour stays a semantic token of the current scheme.
@@ -112,6 +122,32 @@
   let contextLost = false;
   let clearings: HTMLCanvasElement | undefined;
   let stage: SceneStage | undefined;
+  let inspectorStage = $state.raw<SceneStage>();
+  let settledRelief = $state('');
+  let inspectorTop = $state(0);
+  // Keep the toolbar, bounds and data together until the outgoing inspector is
+  // destroyed. A route change can unregister the toolbar before its last update.
+  const inspectionTargets = $derived.by(() => {
+    if (
+      !inspectorStage?.span ||
+      relief.flat ||
+      !activityRange ||
+      !analysis?.canInspect ||
+      inspectorStage.ground - inspectorTop <= 64
+    ) {
+      return [];
+    }
+    return [{ analysis, range: activityRange, span: inspectorStage.span, bottom: inspectorStage.ground - 8 }];
+  });
+  let inspection: SceneSpan | null = null;
+  const illuminate = (area: SceneSpan | null) => {
+    if (!(area || inspection)) {
+      return;
+    }
+    inspection = area;
+    paintStale = true;
+    schedule();
+  };
   let projection: SceneProjection | undefined;
   let layoutKey = '';
   let layoutStale = true;
@@ -341,6 +377,7 @@
   };
 
   const forget = (element: HTMLElement): void => {
+    inspectorStage = undefined;
     delete element.dataset.scenePainted;
     delete element.dataset.sceneRange;
     delete element.dataset.sceneMoving;
@@ -376,6 +413,7 @@
     const topbar = root.querySelector('[data-workspace-topbar]');
     watchInk([topbar, headElement].filter((found): found is Element => found !== null && found !== undefined));
     const measured = sceneStage(measure(element, root, headElement));
+    inspectorTop = Math.max(0, (topbar?.getBoundingClientRect().bottom ?? 0) - element.getBoundingClientRect().top) + 4;
     const key = scenePaintKey(measured);
     if (key === layoutKey) {
       return;
@@ -519,7 +557,8 @@
       lightsStale = false;
     }
     to.draw({
-      glint: stepGlint(to, measured, view, now, moving),
+      inspection,
+      glint: inspection ? null : stepGlint(to, measured, view, now, moving),
       lights,
       projection: view,
       shares: view.rows.map((row) => morphShare(progress, row.v)),
@@ -581,6 +620,7 @@
     }
     paint(to, stage, projection, now);
     if (moving) {
+      settledRelief = '';
       if (host.dataset.sceneMoving !== 'true') {
         host.dataset.sceneMoving = 'true';
       }
@@ -588,6 +628,8 @@
       return;
     }
     settle(to, host, stage);
+    inspectorStage = stage;
+    settledRelief = heading.key;
   };
 
   /** At most one frame at a time, however many changes asked for it. */
@@ -695,11 +737,28 @@
   <div class={glow}></div>
   <canvas class={grainLayer} bind:this={grain}></canvas>
 </div>
-<div aria-hidden="true" class={scene} data-ridgeline-scene bind:this={host}>
+<div
+  aria-hidden="true"
+  class={scene}
+  data-activity-revision={activityRange?.revision}
+  data-ridgeline-scene
+  bind:this={host}
+>
   <canvas class={sceneCanvas} bind:this={canvas}></canvas>
   <span class="present {presentMark}" data-scene-present hidden bind:this={present}></span>
 </div>
 
+<!-- Only the open band of the heading is interactive. Never put the hit target over a title, a control or a pending range. -->
+{#each inspectionTargets as target (target.analysis)}
+  <section aria-label="Explore usage over time">
+    <RidgelineInspector
+      {...target}
+      disabled={pending || settledRelief !== relief.key}
+      {illuminate}
+      top={inspectorTop}
+    />
+  </section>
+{/each}
 <style>
   /*
    * The scene sits under the content at a negative z-index. The body becomes the stacking context it

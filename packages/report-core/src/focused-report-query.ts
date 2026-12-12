@@ -33,12 +33,13 @@ import { type BoundaryIssue, boundaryFailureMessage, decodeOwned } from './schem
 import { isStrictIsoTimestamp, isUsageReportWarnings } from './serialized-usage-validation';
 import { isServedRevision, parseServedRevision } from './served-revision';
 import {
-  activeTimeMatchesLocalTimeCell,
   buildSessionCampaignTimelineIdentities,
   buildSessionCampaignViews,
   canonicalSessionQueryFilters,
   enrichSessionPresentationRow,
+  fieldValues,
   localTimeCellForTimestamp,
+  matchesSessionQuery,
   NormalizedSessionQueryFiltersSchema,
   parseSessionPresentationRow,
   parseSessionQueryRequest,
@@ -133,8 +134,14 @@ export interface FocusedOverviewRequest {
   timeline: { dimension: FocusedTimelineDimension; granularity: FocusedTimelineGranularity };
 }
 
+// A partition request without Observatory asks only for counts. The standard
+// breakdown groups and context remain empty, avoiding analytics on each keystroke.
+// An empty list asks for the value suggestions of every dimension. One or two
+// dimensions request counts for those levels over the complete filtered set.
 export interface FocusedBreakdownRequest {
   includeObservatory?: true;
+  partition?: readonly FocusedTimelineDimension[];
+  partitionText?: string;
   query: FocusedReportQueryScope;
 }
 
@@ -418,6 +425,15 @@ export type FocusedBreakdownGroup = AnalyticsGroup & {
   unmeasuredSessions: number;
 };
 
+export const MAX_SELECTION_GROUPS = 200;
+const SelectionGroupSchema = Schema.Struct({
+  dimension: Schema.Literals(focusedTimelineDimensions),
+  key: Schema.NullOr(Schema.String),
+  label: Schema.String,
+  parent: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  sessions: Schema.Number.check(Schema.isInt(), Schema.isGreaterThan(0)),
+});
+export type SelectionGroup = typeof SelectionGroupSchema.Type;
 export interface FocusedBreakdownResult {
   context: {
     projectGroupConfigs?: NonNullable<FocusedReportSupport['projectGroupConfigs']>;
@@ -431,6 +447,7 @@ export interface FocusedBreakdownResult {
     projects: FocusedProjectGroup[];
     providers: FocusedBreakdownGroup[];
   };
+  partitions?: readonly SelectionGroup[];
   requestFingerprint: string;
   revision: string;
   tokenFlow?: TokenFlow;
@@ -632,6 +649,15 @@ export const parseFocusedOverviewRequest = (value: unknown): FocusedOverviewRequ
 };
 
 const FocusedBreakdownRequestInputSchema = Schema.Struct({
+  partitionText: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(512))),
+  partition: Schema.optionalKey(
+    Schema.Array(Schema.Literals(focusedTimelineDimensions)).check(
+      Schema.isMaxLength(2),
+      Schema.makeFilter((values) => new Set(values).size === values.length, {
+        expected: 'distinct grouping dimensions',
+      }),
+    ),
+  ),
   includeObservatory: Schema.optional(Schema.Literal(true)),
   query: FocusedReportQueryScopeInputSchema,
 });
@@ -646,6 +672,8 @@ const decodeNormalizedFocusedBreakdownRequest = decodeOwned(
 
 const buildFocusedBreakdownRequest = (request: FocusedBreakdownRequestInput): FocusedBreakdownRequest => ({
   query: buildFocusedReportQueryScope(request.query),
+  ...(request.partition ? { partition: request.partition } : {}),
+  ...(request.partitionText ? { partitionText: request.partitionText } : {}),
   ...(request.includeObservatory === true ? { includeObservatory: true } : {}),
 });
 
@@ -667,7 +695,7 @@ export const FocusedBreakdownRequestSchema = FocusedBreakdownRequestInputSchema.
 
 const refuseFocusedBreakdownRequest = (value: unknown, issues: readonly BoundaryIssue[]): never => {
   const record = requireRecord(value, 'breakdown request');
-  assertAllowedKeys(record, ['query'], ['includeObservatory'], 'breakdown request');
+  assertAllowedKeys(record, ['query'], ['includeObservatory', 'partition', 'partitionText'], 'breakdown request');
   if (record.includeObservatory !== undefined && record.includeObservatory !== true) {
     throw new Error('Invalid observatory request');
   }
@@ -723,6 +751,8 @@ export const focusedBreakdownFingerprint = (input: FocusedBreakdownRequest): str
   const request = parseFocusedBreakdownRequest(input);
   return fingerprint('breakdown', {
     query: canonicalFocusedScope(request.query),
+    ...(request.partition ? { partition: request.partition } : {}),
+    ...(request.partitionText ? { partitionText: request.partitionText } : {}),
     ...(request.includeObservatory === true ? { includeObservatory: true } : {}),
   });
 };
@@ -734,22 +764,7 @@ export const matchesFocusedReportQuery = (
   row: SessionPresentationRow,
   query: FocusedReportQueryScope,
   timeZone = 'UTC',
-): boolean => {
-  const { fields } = query.filters;
-  return (
-    (!query.filters.query || row.searchText.includes(query.filters.query)) &&
-    (query.filters.harness.length === 0 || query.filters.harness.includes(row.harness)) &&
-    (query.filters.machine.length === 0 || query.filters.machine.includes(row.source?.machineId ?? '')) &&
-    activeTimeMatchesLocalTimeCell(row.activeTime, query.filters.localTimeCell, timeZone) &&
-    (!query.filters.origin?.length || row.origin === undefined || query.filters.origin.includes(row.origin)) &&
-    (fields.campaign === undefined || sessionCampaignIdentityForRow(row).campaignKey === fields.campaign) &&
-    (fields.provider === undefined || row.providerDisplay === fields.provider) &&
-    (fields.model === undefined || sessionModelKeys(row).includes(fields.model)) &&
-    (fields.project === undefined || row.projectKey === fields.project) &&
-    (!query.range.from || (row.activeTime !== null && row.activeTime >= Date.parse(query.range.from))) &&
-    (!query.range.to || (row.activeTime !== null && row.activeTime <= Date.parse(query.range.to)))
-  );
-};
+): boolean => matchesSessionQuery(row, query, timeZone);
 
 const emptySummary = (): FocusedReportSummary => ({
   actualCost: 0,
@@ -2056,6 +2071,17 @@ export const projectFocusedOverview = (
 ): FocusedOverviewResult =>
   projectFocusedOverviewFromPresentationRows(rows.map(enrichSessionPresentationRow), support, input);
 
+export const selectionBreakdown = (
+  request: FocusedBreakdownRequest,
+  partitions: readonly SelectionGroup[],
+): FocusedBreakdownResult => ({
+  context: {},
+  groups: { harnesses: [], harnessProviders: [], models: [], projects: [], providers: [] },
+  partitions,
+  requestFingerprint: focusedBreakdownFingerprint(request),
+  revision: request.query.revision,
+});
+
 export const projectFocusedBreakdown = (
   rows: SerializedRow[],
   support: FocusedReportSupport,
@@ -2064,9 +2090,21 @@ export const projectFocusedBreakdown = (
   const request = parseFocusedBreakdownRequest(input);
   const allRows = rows.map(enrichSessionPresentationRow);
   const visible = allRows.filter((row) => matchesFocusedReportQuery(row, request.query, support.timeZone));
+  const partitions = request.partition
+    ? projectSelectionGroups(
+        visible,
+        request.partition,
+        request.partitionText,
+        fieldValues(request.query.filters.fields.model),
+      )
+    : undefined;
+  if (partitions && !request.includeObservatory) {
+    return selectionBreakdown(request, partitions);
+  }
   const membership = campaignMembership(buildSessionCampaignViews(allRows, visible));
   const totalCost = visible.reduce((sum, row) => sum + usageRowApiPriceMeasurement(row).knownCost, 0);
   return {
+    ...(partitions ? { partitions } : {}),
     ...(request.includeObservatory
       ? {
           tokenFlow: buildTokenFlow(
@@ -3954,6 +3992,11 @@ const FocusedBreakdownResultSchema = finiteJson(
       projectGroups: Schema.optionalKey(Schema.Array(ReportProjectGroupSchema)),
       warnings: Schema.optionalKey(UsageReportWarningsSchema),
     }),
+    partitions: Schema.optionalKey(
+      Schema.Array(SelectionGroupSchema).check(
+        Schema.isMaxLength((MAX_SELECTION_GROUPS + 1) * focusedTimelineDimensions.length),
+      ),
+    ),
     groups: BreakdownGroupsSchema,
     requestFingerprint: Schema.String,
     revision: Schema.String,
@@ -4167,7 +4210,14 @@ const refuseFocusedReportQueryResult = (
     const parsed = request as FocusedBreakdownRequest;
     const record = assertResultEnvelope(
       value,
-      ['context', 'groups', 'requestFingerprint', 'revision', ...(parsed.includeObservatory ? ['tokenFlow'] : [])],
+      [
+        'context',
+        'groups',
+        'requestFingerprint',
+        'revision',
+        ...(parsed.includeObservatory ? ['tokenFlow'] : []),
+        ...(parsed.partition ? ['partitions'] : []),
+      ],
       parsed.query.revision,
       focusedBreakdownFingerprint(parsed),
     );
@@ -4271,6 +4321,7 @@ const parseFocusedBreakdownResult = (value: unknown, input: FocusedBreakdownRequ
   }
   if (
     !answersRequest(decoded.success, request.query.revision, requestFingerprint) ||
+    Object.hasOwn(decoded.success, 'partitions') !== Boolean(request.partition) ||
     Object.hasOwn(decoded.success, 'tokenFlow') !== (request.includeObservatory === true)
   ) {
     return refuseFocusedReportQueryResult('breakdown', value, request, UNANSWERED_REQUEST);
@@ -4327,3 +4378,70 @@ export function parseFocusedReportQueryResult(
   }
   return parseFocusedSupportResult(value, request as FocusedRevisionRequest);
 }
+
+interface SelectionValue {
+  key: string | null;
+  label: string;
+}
+const selectionValues = (
+  row: SessionPresentationRow,
+  dimension: FocusedTimelineDimension,
+  models: readonly string[],
+): SelectionValue[] => {
+  const one = (key?: string | null, label?: string) => [{ key: key || null, label: label || key || 'Not recorded' }];
+  switch (dimension) {
+    case 'campaign':
+      return one(sessionCampaignIdentityForRow(row).campaignKey, row.sessionLabel);
+    case 'harness':
+      return one(row.harness);
+    case 'machine':
+      return one(row.source?.machineId, row.source?.machineLabel);
+    case 'model':
+      return sessionModelKeys(row)
+        .filter((key) => !models.length || models.includes(key))
+        .map((key) => ({ key, label: key }));
+    case 'origin':
+      return one(row.origin);
+    case 'project':
+      return one(row.projectKey, row.projectLabel);
+    case 'provider':
+      return one(row.providerDisplay);
+    default:
+      throw new Error('Unrecognized selection dimension');
+  }
+};
+
+export const projectSelectionGroups = (
+  rows: readonly SessionPresentationRow[],
+  dimensions: readonly FocusedTimelineDimension[],
+  text = '',
+  models: readonly string[] = [],
+): SelectionGroup[] => {
+  const parent = dimensions[0];
+  return (dimensions.length ? dimensions : focusedTimelineDimensions).flatMap((dimension) => {
+    const groups = new Map<string, SelectionGroup>();
+    for (const row of rows) {
+      const ancestors = parent && dimension !== parent ? selectionValues(row, parent, models) : [undefined];
+      for (const ancestor of ancestors) {
+        for (const item of selectionValues(row, dimension, models)) {
+          const id = JSON.stringify([ancestor?.key, item.key]);
+          const prior = groups.get(id);
+          groups.set(id, {
+            dimension,
+            ...item,
+            ...(ancestor ? { parent: ancestor.key } : {}),
+            sessions: (prior?.sessions ?? 0) + 1,
+          });
+        }
+      }
+    }
+    return [...groups.values()]
+      .filter(
+        (item) =>
+          dimension === 'origin' ||
+          [dimension, item.label, item.key].join(' ').toLowerCase().includes(text.toLowerCase()),
+      )
+      .sort((a, b) => b.sessions - a.sessions || a.label.localeCompare(b.label))
+      .slice(0, MAX_SELECTION_GROUPS + 1);
+  });
+};

@@ -13,9 +13,6 @@ import {
   campaignRefreshFor,
   campaignTimelineContext,
   detailNavigationRowsFor,
-  filteredSearchFrom,
-  inheritedFiltersFor,
-  MULTIPLE_HARNESSES,
   matchingRestorationFor,
   mergeRowsById,
   optionalSessionLookupRequest,
@@ -29,33 +26,9 @@ import { campaignsRequest } from './campaigns-query';
 
 const search = dashboardSearchDefaultsFor('date');
 const row = (rowId: string, label = rowId) => ({ rowId, label });
-const form = (entries: Record<string, string>): FormData => {
-  const data = new FormData();
-  for (const [name, value] of Object.entries(entries)) {
-    data.set(name, value);
-  }
-  return data;
-};
 const forecast = campaignMapFixtureRows
   .filter((entry) => entry.source?.rootSourceSessionId === 'forecast-root')
   .map(enrichSessionPresentationRow);
-
-describe('inheritedFiltersFor', () => {
-  test('names every filter the page controls do not edit, in a stable order', () => {
-    expect(
-      inheritedFiltersFor({
-        filters: { model: 'gpt-5' },
-        machine: ['MacBook'],
-        origin: ['human'],
-        timeCell: 'Mon 09',
-      }),
-    ).toEqual(['model: gpt-5', 'machine: MacBook', 'origin: human', 'local time: Mon 09']);
-  });
-
-  test('is empty for the default search', () => {
-    expect(inheritedFiltersFor(search)).toEqual([]);
-  });
-});
 
 describe('campaign revisions', () => {
   test('the synthetic revision is fixed but a fresh value per call', () => {
@@ -248,37 +221,6 @@ describe('campaignRefreshFor', () => {
     expect(campaignRefreshFor({ ...input, campaignView: 'timeline', matchingDepth: null })).toMatchObject({
       matchingRestoration: null,
       anchors: { campaignKeys: ['campaign-a'], memberRowIds: { 'campaign-a': ['member-2'] } },
-    });
-  });
-});
-
-describe('filteredSearchFrom', () => {
-  test('applies the query, one harness and a preset period over the current search', () => {
-    const next = filteredSearchFrom(
-      { ...search, origin: ['human'] },
-      form({ harness: 'Codex', q: 'forecast', range: '7d' }),
-    );
-    expect(next).toEqual({ ...search, origin: ['human'], harness: ['Codex'], q: 'forecast', range: { mode: '7d' } });
-  });
-
-  test('keeps a multiple-harness URL selection and a custom period', () => {
-    const current = {
-      ...search,
-      harness: ['Codex', 'Claude'],
-      range: { mode: 'custom' as const, from: '2026-06-01' },
-    };
-    expect(filteredSearchFrom(current, form({ harness: MULTIPLE_HARNESSES, range: 'custom' }))).toEqual({
-      ...current,
-      q: '',
-    });
-  });
-
-  test('falls back to all harnesses and thirty days for absent or unknown values', () => {
-    expect(filteredSearchFrom({ ...search, harness: ['Codex'] }, form({ range: 'decade' }))).toEqual({
-      ...search,
-      harness: [],
-      q: '',
-      range: { mode: '30d' },
     });
   });
 });

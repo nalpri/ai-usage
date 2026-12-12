@@ -48,6 +48,7 @@
     query,
     timeZone,
     href,
+    intakeHref = '/work/sessions',
     onOpen,
     onFilter,
     onMore,
@@ -63,6 +64,7 @@
     rows: readonly WorkThreadRow[];
     query: WorkThreadListQuery;
     timeZone: string;
+    intakeHref?: string;
     href: (id: string, day?: string) => string;
     onOpen: (event: MouseEvent, id: string, day?: string) => void;
     onFilter: (patch: Partial<WorkThreadListQuery>) => Promise<void>;
@@ -512,7 +514,7 @@
             Clear filters
           </button>
         {/if}
-        <a class="wt-link" href="/work/sessions">Browse sessions</a>
+        <a class="wt-link" href={intakeHref}>Browse sessions</a>
       </div>
     {/each}
   </section>

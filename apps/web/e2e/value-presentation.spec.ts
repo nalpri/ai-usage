@@ -13,6 +13,7 @@ const LOWER_BOUND_PATTERN = /^≥/;
 test('renders measured, partially measured, and zero Analysis values distinctly', async ({ page }) => {
   await page.setViewportSize({ height: 1200, width: 1440 });
   await openHydratedReport(page, '/?origin=%5B%5D');
+  await page.locator('[data-dashboard-filter-stack] .period summary').click();
   await page
     .getByRole('region', { name: 'Report period' })
     .getByRole('button', { exact: true, name: 'All time' })

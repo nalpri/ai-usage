@@ -44,3 +44,18 @@ for (const width of PRINT_WIDTHS) {
     await expect(cards).toBeVisible();
   });
 }
+
+test('the Work heading prints without its view switch or action links', async ({ page }) => {
+  await page.goto('/work');
+  const header = page.locator('[data-workspace-header]');
+  const views = header.getByRole('navigation', { name: 'Work views' });
+  const intake = header.getByRole('link', { name: 'Session intake' });
+  await expect(views).toBeVisible();
+  await expect(intake).toBeVisible();
+
+  await page.emulateMedia({ media: 'print' });
+  await expect(header.getByRole('heading', { level: 1, name: 'Work', exact: true })).toBeVisible();
+  await expect(views).toBeHidden();
+  await expect(intake).toBeHidden();
+  await expect(header.getByRole('link')).toHaveCount(0);
+});

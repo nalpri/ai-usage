@@ -142,6 +142,11 @@ describe('buildReportActivityRange', () => {
       revision: 'revision-1',
     });
     expect(range.cells).toEqual([[0, 9, 5]]);
+    expect(range.hourBoundaries).toHaveLength(25);
+    expect(range.hourBoundaries?.[9]).toBe(new Date(2026, 5, 11, 9).getTime());
+    expect(parseReportActivityRange(range)).toEqual(range);
+    expect(() => parseReportActivityRange({ ...range, hourBoundaries: [] })).toThrow();
+    expect(() => parseReportActivityRange({ ...range, hourBoundaries: range.hourBoundaries?.toReversed() })).toThrow();
   });
 
   test('answers only the period days when the counts cover a wider scan', () => {

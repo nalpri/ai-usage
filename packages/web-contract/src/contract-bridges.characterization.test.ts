@@ -551,7 +551,21 @@ describe('report activity range result', () => {
       'a range whose window ends after its generated time',
       available({ ...range, generatedAt: '2026-07-20T23:00:00.000Z' }),
     ),
-    accepted('a range of one day', available({ ...range, cells: [[0, 9, 1]], latest: null, to: range.from })),
+    accepted(
+      'a range of one day with local hour boundaries',
+      available(
+        buildReportActivityRange({
+          generatedAt: range.generatedAt,
+          hours: [{ day: range.from, hour: 9, latest: Date.parse('2026-07-02T09:10:00.000Z'), sessions: 1 }],
+          period: { from: range.from, to: range.from, today: '2026-08-01' },
+          revision: REVISION,
+        }),
+      ),
+    ),
+    refused(
+      'one day without hour boundaries',
+      available({ ...range, cells: [[0, 9, 1]], latest: null, to: range.from }),
+    ),
     accepted('a range with large counts', available(withCell(0, [1, 9, Number.MAX_SAFE_INTEGER]))),
     ...reportUnavailableReasons.map((reason) =>
       accepted(`unavailable: ${reason}`, unavailable(unavailableError(reason))),

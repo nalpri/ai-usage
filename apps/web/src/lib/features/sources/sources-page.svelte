@@ -15,6 +15,7 @@
   import type { CollectionSourceGroup, SourceControlCommand } from '@ai-usage/report-core/source-control';
   import { onDestroy } from 'svelte';
   import { fmtDate, fmtNum } from '../../foundation/presentation/format';
+  import { useDestinationHref } from '../shell/navigation-owner-context';
   import WorkspaceHeader from '../shell/workspace-header.svelte';
   import { useSourceControl } from './context.svelte';
   import { createCopyFeedback, registerCopyFeedbackDisposal } from './copy-feedback';
@@ -38,6 +39,8 @@
   } from './publication-status';
   import SourceActions from './source-actions.svelte';
   import SourceCard from './source-card.svelte';
+
+  const hrefFor = useDestinationHref();
 
   const sourceControl = useSourceControl();
   const controlState = $derived(sourceControl.state());
@@ -292,7 +295,7 @@
               >
                 Detect all
               </button>
-              <a class={ghostButton} href="/sync">Open Sync</a>
+              <a class={ghostButton} href={hrefFor('/sync')}>Open Sync</a>
             </div>
           </section>
         {/if}

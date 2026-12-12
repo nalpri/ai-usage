@@ -19,13 +19,13 @@ test('compact workspace geometry', async ({ page }) => {
     await expect(header.locator('svg')).toHaveAttribute('viewBox', '0 -140 720 560');
     await expect(header.locator('svg')).toHaveAttribute('preserveAspectRatio', 'none');
     const height = await header.evaluate((el) => el.getBoundingClientRect().height);
-    // Measured 2026-12-09 after the type-scale refresh: report heads and Sources about 133.6px,
-    // Skills 108.3px. The bounds stay tight so an unintended recipe change still fails.
+    // At 1440px the Manrope headings measure 113.4px on reports, 140.4px on Skills and
+    // 171.7px on Sources. Keep the same four-pixel window for each header.
     const bounds: Record<string, { max: number; min: number }> = {
-      '/': { min: 132, max: 136 },
-      '/?tab=sessions': { min: 132, max: 136 },
-      '/skills': { min: 106, max: 110 },
-      '/sources': { min: 132, max: 136 },
+      '/': { min: 111, max: 115 },
+      '/?tab=sessions': { min: 111, max: 115 },
+      '/skills': { min: 138, max: 142 },
+      '/sources': { min: 170, max: 174 },
     };
     const expected = bounds[path];
     if (expected === undefined) {
@@ -170,12 +170,18 @@ test('compact atmosphere keeps the whole crest at desktop and mobile widths', as
       expect(fits).toBe(true);
       if (name === 'campaigns') {
         const description = await page.locator('[data-workspace-header] p').last().boundingBox();
+        const period = await page.locator('[data-analysis-period]').boundingBox();
         const control = await page.getByRole('button', { name: 'Agent Map', exact: true }).boundingBox();
-        if (!(description && control)) {
+        if (!(description && period && control)) {
           throw new Error('Campaign header controls are missing');
         }
-        expect(control.y - description.y - description.height).toBeGreaterThanOrEqual(12);
-        expect(control.y - description.y - description.height).toBeLessThanOrEqual(16);
+        // The period can wrap on mobile. Measure the space on each side of it.
+        const beforePeriod = period.y - description.y - description.height;
+        const afterPeriod = control.y - period.y - period.height;
+        expect(beforePeriod).toBeGreaterThanOrEqual(19);
+        expect(beforePeriod).toBeLessThanOrEqual(23);
+        expect(afterPeriod).toBeGreaterThanOrEqual(0);
+        expect(afterPeriod).toBeLessThanOrEqual(4);
       }
       // These contours are deliberately faint; the default pixel threshold can
       // otherwise treat a clipped crest as equivalent to an intact one.

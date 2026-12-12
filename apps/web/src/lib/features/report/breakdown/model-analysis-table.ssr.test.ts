@@ -149,7 +149,7 @@ describe('responsive Models analysis', () => {
     expect(body).toContain('Known API-equivalent value divided by processed tokens');
     expect(body).toContain('an observed aggregate comparison, not a published model price');
     expect(body).toContain('cache read + cache write + input + output');
-    expect(body).toContain('aria-label="Search this breakdown"');
+    expect(body).toContain('aria-label="Find in models"');
     expect(body).toContain('aria-label="Sort breakdown"');
     expect(body).toContain('data-price-state="partially measured"');
     expect(body).toContain('Partially measured · 25 unpriced fresh tokens');

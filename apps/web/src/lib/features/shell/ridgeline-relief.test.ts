@@ -59,13 +59,13 @@ describe('bins and working days', () => {
     expect(reliefBins(365)).toEqual({ count: 53, size: 7 });
   });
 
-  test('a working day runs from 05:00 to 05:00: the small hours belong to the day before', () => {
+  test('05:00 is at the back, and early hours stay in the same calendar column', () => {
     expect(workingCell(3, 5)).toEqual({ day: 3, slot: 0 });
     expect(workingCell(3, 14)).toEqual({ day: 3, slot: 9 });
     expect(workingCell(3, 23)).toEqual({ day: 3, slot: 18 });
-    expect(workingCell(3, 0)).toEqual({ day: 2, slot: 19 });
-    expect(workingCell(3, 4)).toEqual({ day: 2, slot: 23 });
-    expect(workingCell(0, 2)).toEqual({ day: -1, slot: 21 });
+    expect(workingCell(3, 0)).toEqual({ day: 3, slot: 19 });
+    expect(workingCell(3, 4)).toEqual({ day: 3, slot: 23 });
+    expect(workingCell(0, 2)).toEqual({ day: 0, slot: 21 });
   });
 });
 
@@ -85,10 +85,10 @@ describe('the flat relief', () => {
     expect(relief.key).not.toBe(FLAT_RELIEF.key);
   });
 
-  test('a session in the small hours of the first day belongs to the day before the period: it draws nothing', () => {
+  test('early activity on the first day contributes to the relief', () => {
     const relief = sceneRelief(range(31, [[0, 2, 9]], { day: 0, hour: 2, minutesAgo: 1 }));
-    expect(relief.flat).toBe(true);
-    expect(relief.now).toBeNull();
+    expect(relief.flat).toBe(false);
+    expect(relief.now?.u).toBe(0);
   });
 });
 
@@ -124,10 +124,10 @@ describe('the chronicle of a period', () => {
     expect(summit(sceneRelief(range(31, [[10, 5, 1]])).heights).row).toBe(RELIEF_ROWS - 1);
     expect(summit(sceneRelief(range(31, [[10, 14, 1]])).heights).row).toBe(rowOfSlot(9));
     expect(summit(sceneRelief(range(31, [[10, 23, 1]])).heights).row).toBe(rowOfSlot(18));
-    // 04:00 on the eleventh closes the working day of the tenth, in the front row.
+    // 04:00 on the eleventh stays on the eleventh, in the front row.
     const night = summit(sceneRelief(range(31, [[11, 4, 1]])).heights);
     expect(night.row).toBe(0);
-    expect(night.column).toBe(columnOfDay(10, 31));
+    expect(night.column).toBe(columnOfDay(11, 31));
   });
 
   test('quiet hours stay visible below busier hours and empty hours stay flat', () => {
@@ -256,6 +256,20 @@ describe('the wall', () => {
     }
   });
 
+  test('a single hour lifts its neighbours while the wall still rises fastest at that hour', () => {
+    const spike = new Float32Array(CELLS);
+    const row = Math.floor(RELIEF_ROWS / 2);
+    spike.fill(1, row * RELIEF_COLUMNS, (row + 1) * RELIEF_COLUMNS);
+    const wall = reliefWall(spike);
+    const before = at(wall, row - 1, 10);
+    const crest = at(wall, row, 10);
+    const after = at(wall, row + 1, 10);
+    expect(before).toBeGreaterThan(0);
+    expect(crest - before).toBeGreaterThan(after - crest);
+    expect(after).toBeLessThan(1);
+    expect(at(wall, RELIEF_ROWS - 1, 10)).toBeCloseTo(1);
+  });
+
   test('flat heights raise no wall', () => {
     expect(reliefWall(new Float32Array(CELLS)).every((share) => share === 0)).toBe(true);
   });
@@ -339,7 +353,7 @@ describe('the present', () => {
     expect(sceneRelief(range(31, cells)).now).toBeNull();
   });
 
-  test('a session in the small hours sits at the front of the day before', () => {
+  test('an early session sits at the front of its own date', () => {
     const relief = sceneRelief(
       range(
         31,
@@ -350,7 +364,7 @@ describe('the present', () => {
         { day: 30, hour: 2, minutesAgo: 5 },
       ),
     );
-    expect(relief.now).toEqual({ u: 29 / 30, v: 1 - 21 / 23 });
+    expect(relief.now).toEqual({ u: 1, v: 1 - 21 / 23 });
   });
 
   test('on a single day it sits on the chain at its plain hour', () => {
@@ -431,4 +445,10 @@ describe('moving from one relief to the next', () => {
     expect(sampleRelief(relief, -4, -4).height).toBe(1);
     expect(sampleRelief(relief, 9, 9).height).toBe(0);
   });
+});
+
+test('an isolated week is still visible at the five-year limit', () => {
+  const days = 1830;
+  expect(sceneRelief(range(days, [[7, 12, 42]])).flat).toBe(false);
+  expect(reliefBins(days).count).toBeLessThanOrEqual(RELIEF_COLUMNS);
 });

@@ -127,7 +127,7 @@ const expectViewportProfile = async (
 };
 
 const expectAtelierOverviewAtTop = async (page: Page) => {
-  const period = page.getByRole('region', { name: 'Report period' });
+  const period = page.locator('.period');
   const kpi = page.locator('[data-executive-kpi]');
   const chart = page.locator('[data-executive-chart]');
   const chartPlot = chart.locator('[data-report-range-part="chart"]');
@@ -249,6 +249,7 @@ test('matches the initial narrow dark Overview at 390x844', async ({ page }) => 
   expect(kpiBottom).toBeLessThanOrEqual(navigationTop);
   expect(metricsTop).toBeGreaterThanOrEqual(kpiBottom);
 
+  await period.locator('summary').click();
   const presetGeometry = await period
     .locator('button')
     .visible()
@@ -262,6 +263,7 @@ test('matches the initial narrow dark Overview at 390x844', async ({ page }) => 
         };
       }),
     );
+  await page.keyboard.press('Escape');
   expect(presetGeometry).toHaveLength(6);
   expect(
     presetGeometry.every(

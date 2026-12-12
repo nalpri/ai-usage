@@ -24,9 +24,9 @@ const WORKTREE_CHECKOUT = '/synthetic/example-shop/.claude/worktrees/uploads';
 const OTHER_REPOSITORY_CHECKOUT = '/synthetic/ai-usage';
 
 const LENSES = [
-  { view: 'lanes', label: 'Lanes', heading: 'One thread per task.' },
+  { view: 'lanes', label: 'Lanes', heading: 'Work' },
   { view: 'pilot', label: 'Pilot', heading: 'Work' },
-  { view: 'timeline', label: 'Timeline', heading: 'One thread per task.' },
+  { view: 'timeline', label: 'Timeline', heading: 'Work' },
   { view: 'disk', label: 'Disk', heading: 'Checkouts on this machine' },
 ] as const;
 type Lens = (typeof LENSES)[number];
@@ -335,7 +335,7 @@ test('a plain click opens the task beside the lanes, arrows move the selection, 
   expect(param(page, 'task')).toBe(ids.payments);
   expect(param(page, 'detail')).toBe('side');
   // The list is still the page: its heading and its rows stay, and the row of the task is current.
-  await expect(page.getByRole('heading', { level: 1, name: 'One thread per task.', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1, name: 'Work', exact: true })).toBeVisible();
   await expect(row).toHaveAttribute('aria-current', 'true');
   await expect(page.locator('[data-work-thread][aria-current="true"]')).toHaveCount(1);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
@@ -471,7 +471,7 @@ test('a modified click and the pane’s own link open the task as a full page', 
   expect(param(page, 'detail')).toBeNull();
   // Back from the full page is the list, with the focus on the row it was opened from.
   await page.goBack();
-  await expect(page.getByRole('heading', { level: 1, name: 'One thread per task.', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1, name: 'Work', exact: true })).toBeVisible();
   await expect(pane(page)).toHaveCount(0);
   await expect(title).toBeFocused();
 });

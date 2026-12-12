@@ -22,6 +22,7 @@ import type {
   SessionSortField,
 } from '@ai-usage/report-core/session-query';
 import {
+  fieldValues,
   isOverviewPresentationRow,
   parseSessionCampaignChildrenRequest,
   parseSessionLookupRequest,
@@ -207,25 +208,25 @@ export const buildSessionQuerySqlFilter = (request: SessionQueryRequest, alias =
       ...request.filters.origin,
     );
   }
-  if (request.filters.fields.campaign !== undefined) {
-    add(`${alias}.campaign_key = ?`, request.filters.fields.campaign);
-  }
-  if (request.filters.fields.provider !== undefined) {
-    add(`${alias}.provider_display = ?`, request.filters.fields.provider);
-  }
-  if (request.filters.fields.model !== undefined) {
+  const { fields } = request.filters;
+  const exact = (column: string, values: readonly string[]) => {
+    if (values.length > 0) {
+      add(`${alias}.${column} IN (${values.map(() => '?').join(', ')})`, ...values);
+    }
+  };
+  exact('campaign_key', fieldValues(fields.campaign));
+  exact('provider_display', fieldValues(fields.provider));
+  exact('project_key', fieldValues(fields.project));
+  const models = fieldValues(fields.model);
+  if (models.length > 0) {
     add(
       `EXISTS (
-        SELECT 1
-        FROM session_model_filter_keys AS filtered_model_keys
+        SELECT 1 FROM session_model_filter_keys AS filtered_model_keys
         WHERE filtered_model_keys.ordinal = ${alias}.ordinal
-          AND filtered_model_keys.model_key = ?
+          AND filtered_model_keys.model_key IN (${models.map(() => '?').join(', ')})
       )`,
-      request.filters.fields.model,
+      ...models,
     );
-  }
-  if (request.filters.fields.project !== undefined) {
-    add(`${alias}.project_key = ?`, request.filters.fields.project);
   }
   if (request.range.from !== null) {
     add(`${alias}.active_time IS NOT NULL AND ${alias}.active_time >= ?`, Date.parse(request.range.from));

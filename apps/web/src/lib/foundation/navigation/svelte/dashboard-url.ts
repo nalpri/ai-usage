@@ -7,6 +7,7 @@ const dashboardKeys = [
   'cols',
   'colsBase',
   'filters',
+  'group',
   'harness',
   'machine',
   'origin',
@@ -35,6 +36,7 @@ export const reportFilterKeys = [
   ...selectionKeys,
   'q',
   'filters',
+  'group',
   'timeCell',
 ] as const satisfies readonly DashboardSearchKey[];
 

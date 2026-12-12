@@ -1,8 +1,11 @@
 <script lang="ts">
   import { useQueryClient } from '@tanstack/svelte-query';
   import { collectionSwrKey } from '../../../query/keys';
+  import { useDestinationHref } from '../../shell/navigation-owner-context';
   import { useSourceControl } from '../../sources/context.svelte';
   import { presentJiraSync } from './work-jira-sync-model';
+
+  const hrefFor = useDestinationHref();
 
   let { timeZone }: { timeZone: string } = $props();
   const control = useSourceControl();
@@ -29,5 +32,5 @@
       )}</time
     >
   {/if}
-  · <a class="wt-link" href="/sources">Sources</a>
+  · <a class="wt-link" href={hrefFor('/sources')}>Sources</a>
 </p>

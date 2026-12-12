@@ -25,7 +25,7 @@ export interface ReportSessionWindowState {
 }
 
 export const reportTimelineForSearch = (search: DashboardSearch, generatedAt: string, state: ReportTimelineState) => ({
-  dimension: state.dimension,
+  dimension: search.group?.[0] ?? state.dimension,
   granularity: resolveTimelineGranularity(
     state.granularityPreference,
     reportRangeProjection(search.range, new Date(generatedAt), state.knownDateDomain).dayCount,

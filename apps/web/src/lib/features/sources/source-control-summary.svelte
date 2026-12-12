@@ -5,10 +5,13 @@
   import { Portal } from '@ark-ui/svelte/portal';
   import { onDestroy } from 'svelte';
   import { fmtDate } from '../../foundation/presentation/format';
+  import { useDestinationHref } from '../shell/navigation-owner-context';
   import { useSourceControl } from './context.svelte';
   import { pendingAriaBusyAttributes } from './model';
   import { presentSourceState, sourceToneClass } from './presentation';
   import { summarizeSourceControlStatus } from './source-control-summary-model';
+
+  const hrefFor = useDestinationHref();
 
   let { navigationKey = '' }: { navigationKey?: string } = $props();
 
@@ -307,7 +310,9 @@
             <p role="alert">{controlState.commandError}</p>
           {/if}
           <div class={actions}>
-            <a class={link} href="/sources" onclick={closeForNavigation} bind:this={viewSourcesLink}>View sources</a>
+            <a class={link} href={hrefFor('/sources')} onclick={closeForNavigation} bind:this={viewSourcesLink}
+              >View sources</a
+            >
             <button
               {...pendingAriaBusyAttributes(runPending)}
               class={ghostButton}

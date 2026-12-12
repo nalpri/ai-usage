@@ -477,8 +477,9 @@ const runSample = async (page: Page, request: APIRequestContext): Promise<Sessio
     const sortedFingerprint = await report.getAttribute('data-request-fingerprint');
     const filterStartedAt = performance.now();
     await page
-      .getByRole('textbox', { name: 'Filter sessions by title, project, model, provider, or harness' })
+      .getByRole('combobox', { name: 'Filter sessions by title, project, model, provider, or harness' })
       .fill(SESSION_SCROLL_FILTER_QUERY);
+    await page.keyboard.press('Enter');
     await expect(page.getByText('1 / 5,000 sessions', { exact: true })).toBeVisible();
     await expect(report).not.toHaveAttribute('data-request-fingerprint', sortedFingerprint ?? '');
     await afterAnimationFrame(page);

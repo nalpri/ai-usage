@@ -8,44 +8,12 @@ import {
   prefetchActivityRange,
 } from '../../query/options/activity-range';
 import { createReportClient } from '../../rpc/report-client';
-import { dashboardSearchCodec } from './navigation';
+import { dashboardSearchCodec, selectionSourceUrl } from './navigation';
 import { reportUnexpectedPrefetchFailure } from './prefetch-errors';
 import { createAwaitedRouteQueryState } from './query-load';
 
-const SESSION_INTAKE_ROUTE = '/work/sessions';
-const SESSION_INTAKE_OWN_KEYS = ['harness', 'machine'] as const;
-
-/** Whether a raw parameter is a list as the dashboard codec writes it: a JSON array. */
-const isCodecList = (value: string): boolean => {
-  if (!value.startsWith('[')) {
-    return false;
-  }
-  try {
-    return Array.isArray(JSON.parse(value));
-  } catch {
-    return false;
-  }
-};
-
-/**
- * The app-wide selection carried by the address of the page the router matched, read through the
- * dashboard codec. The session intake filters on `harness` and `machine` parameters of its own
- * (registry keys and machine ids in a comma-separated list): they are that page's filter, not the
- * selection, so there only a list in the codec's own form is read.
- */
-export const activitySelectionForPage = (routeId: string | null, address: URL): ReportActivitySelection => {
-  const url = new URL(address);
-  if (routeId === SESSION_INTAKE_ROUTE) {
-    for (const key of SESSION_INTAKE_OWN_KEYS) {
-      const carried = url.searchParams.getAll(key).find(isCodecList);
-      url.searchParams.delete(key);
-      if (carried !== undefined) {
-        url.searchParams.set(key, carried);
-      }
-    }
-  }
-  return activitySelectionForSearch(parseDashboardSearchUrl(url, dashboardSearchCodec));
-};
+export const activitySelectionForPage = (routeId: string | null, address: URL): ReportActivitySelection =>
+  activitySelectionForSearch(parseDashboardSearchUrl(selectionSourceUrl(routeId, address), dashboardSearchCodec));
 
 /**
  * Optional decoration data (SSR rule 7, like the quota rail): the activity range of the document's

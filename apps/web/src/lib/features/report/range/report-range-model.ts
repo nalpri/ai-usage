@@ -262,6 +262,36 @@ export const reportRangeProjection = (
   };
 };
 
+/**
+ * A direct link or a reload has no previous brush to restore. Expand around the
+ * selected calendar dates, even for a day far in the past or a report with no hits.
+ */
+export const widerReportRange = (range: DashboardDateRangeSearch, generatedAt: Date): DashboardDateRangeSearch => {
+  if (range.mode === 'today') {
+    return { mode: '7d' };
+  }
+  if (range.mode === '7d') {
+    return { mode: '30d' };
+  }
+  if (range.mode === '30d') {
+    return { mode: '90d' };
+  }
+  const { from, to } = rangeBounds(range, generatedAt);
+  if (!(from && to)) {
+    return { mode: 'all' };
+  }
+  const first = startOfDay(from);
+  const days = dateIndexFrom(to, first) + 1;
+  const size = [7, 30, 90].find((length) => length > days);
+  if (!size || days < 1) {
+    return { mode: 'all' };
+  }
+  const left = dateFromIndex(first, -Math.floor((size - days) / 2));
+  const last = Math.max(startOfDay(generatedAt).getTime(), startOfDay(to).getTime());
+  const end = new Date(Math.min(dateFromIndex(left, size - 1).getTime(), last));
+  return { mode: 'custom', from: toDateInputValue(dateFromIndex(end, 1 - size)), to: toDateInputValue(end) };
+};
+
 export type CustomRangeValidation =
   | {
       readonly invalidField: 'from' | 'range' | 'to';

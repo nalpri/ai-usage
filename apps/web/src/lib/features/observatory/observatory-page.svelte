@@ -1,6 +1,6 @@
 <script lang="ts">
   import { css } from '@ai-usage/design-system/css';
-  import { field, ghostButton, page as pageClass, shell } from '@ai-usage/design-system/svelte';
+  import { ghostButton, page as pageClass, shell } from '@ai-usage/design-system/svelte';
   import { createQuery } from '@tanstack/svelte-query';
   import { untrack } from 'svelte';
   import { browser } from '$app/env';
@@ -9,6 +9,7 @@
   import { useOptionalWebQueryRpcContext } from '../../query/rpc-context.svelte';
   import { createReportClient } from '../../rpc/report-client';
   import { ssrUnavailableClient } from '../../rpc/ssr-placeholder';
+  import LinkedFilters from '../report/breakdown/linked-filters.svelte';
   import { destinationHref } from '../shell/navigation';
   import WorkspaceHeader from '../shell/workspace-header.svelte';
   import type { ObservatoryPageData } from './observatory-load';
@@ -41,13 +42,6 @@
   }));
   const flow = $derived(query.data?.tokenFlow);
   const content = css({ display: 'grid', gap: '24px', minW: 0 });
-  const controls = css({
-    display: 'flex',
-    flexWrap: 'wrap',
-    gap: '12px',
-    alignItems: 'end',
-    '& label': { display: 'grid', gap: '6px', fontSize: '12px' },
-  });
   const muted = css({ color: 'muted', fontSize: '13px', overflowWrap: 'anywhere' });
 </script>
 <main class={pageClass}>
@@ -58,35 +52,18 @@
       heading="Observatory"
     />
     <div class={content}>
-      <form action="/observatory" class={controls} method="GET">
-        {#each [...page.url.searchParams].filter(([key]) => key !== 'range' && key !== 'q') as [key, value]}
-          <input name={key} type="hidden" {value}>
-        {/each}
-        <label
-          >Period<select class={field} name="range" value={page.url.searchParams.get('range') ?? '30d'}>
-            <option value="today">Today</option>
-            {#if page.url.searchParams.get('range')?.includes('..')}
-              <option value={page.url.searchParams.get('range')!}>
-                Custom period: {page.url.searchParams.get('range')}
-              </option>
-            {/if}
-            <option value="7d">7 days</option>
-            <option value="30d">30 days</option>
-            <option value="90d">90 days</option>
-            <option value="all">All history</option>
-          </select></label
-        >
-        <label
-          >Search sessions<input
-            class={field}
-            name="q"
-            type="search"
-            value={page.url.searchParams.get('q') ?? ''}
-          ></label
-        >
-        <button class={ghostButton} type="submit">Apply filters</button>
-        <a class={ghostButton} href={destinationHref(page, '/campaigns')}>Explore campaigns</a>
-      </form>
+      {#if revision}
+        <LinkedFilters
+          {client}
+          dateDomain={bootstrap.data?.bootstrap.dateDomain ?? null}
+          {generatedAt}
+          machines={bootstrap.data?.bootstrap.filterOptions.machine ?? []}
+          mode={data.mode}
+          {revision}
+          timeZone={bootstrap.data?.bootstrap.support.timeZone}
+        />
+      {/if}
+      <div><a class={ghostButton} href={destinationHref(page, '/campaigns')}>Explore campaigns</a></div>
       {#if data.mode !== 'live'}
         <p class={muted}>Synthetic demonstration · no local history is read.</p>
       {/if}

@@ -1,7 +1,7 @@
 <script lang="ts" module>
   import { css } from '@ai-usage/design-system/css';
 
-  const reportToolbar = css({ display: 'grid', gap: '10px' });
+  const reportToolbar = css({ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)' });
 </script>
 
 <script lang="ts">
@@ -11,7 +11,7 @@
   import ReportRegion from '../core/report-region.svelte';
   import ReportWorkspace from '../core/report-workspace.svelte';
   import OverviewPage from '../overview/overview-page.svelte';
-  import ReportPeriodControl from '../range/report-period-control.svelte';
+  import type ReportPeriodControl from '../range/report-period-control.svelte';
   import type { ReportRegionStaleness } from './report-region-staleness';
 
   interface RangePresentation {
@@ -73,14 +73,8 @@
 </script>
 
 <div class={reportToolbar} data-report-toolbar>
-  <FilterBar {...filters} />
-  {#if range}
-    <div hidden={range.hidden}>
-      <ReportPeriodControl {...range.props} />
-    </div>
-  {/if}
+  <FilterBar {...filters} children={summary} period={range?.props} />
 </div>
-{@render summary()}
 <!-- One region while the module failure lasts, whichever view the results show beside it. -->
 {#if moduleFailed}
   <UnavailableRegion label="Report view" onRetry={onRetryModule} recoveredFocus={reportResults} />

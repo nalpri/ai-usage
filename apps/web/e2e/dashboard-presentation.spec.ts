@@ -54,7 +54,7 @@ for (const scenario of FIRST_READ_SCENARIOS) {
     await page.setViewportSize(scenario.viewport);
     await openHydratedReport(page);
 
-    const period = page.getByRole('region', { name: 'Report period' });
+    const period = page.locator('.period summary');
     const kpi = page.locator('[data-executive-kpi]');
     const chart = page.locator('[data-executive-chart]');
     const metrics = page.locator('[data-executive-metrics]');
@@ -166,6 +166,7 @@ test('keeps four supporting metrics aligned beside the dominant API value', asyn
   const valueOffsets = await valueOffsetsOf();
   expect(Math.max(...valueOffsets) - Math.min(...valueOffsets)).toBeLessThanOrEqual(MAX_ALIGNMENT_DRIFT_PX);
   await waitForHydratedReport(page);
+  await page.locator('[data-dashboard-filter-stack] .period summary').click();
   await page
     .getByRole('region', { name: 'Report period' })
     .getByRole('button', { exact: true, name: 'All time' })
@@ -197,6 +198,7 @@ test('keeps partial pricing qualification visible without a disclosure', async (
   await openHydratedReport(page);
   const kpi = page.locator('[data-executive-kpi]');
   await expect(kpi).not.toContainText(PERIOD_DIRECTION_PATTERN);
+  await page.locator('[data-dashboard-filter-stack] .period summary').click();
   await page
     .getByRole('region', { name: 'Report period' })
     .getByRole('button', { exact: true, name: 'All time' })
@@ -215,14 +217,16 @@ test('keeps partial pricing qualification visible without a disclosure', async (
 
 test('keeps a fully unpriced selection unknown instead of presenting an exact zero', async ({ page }) => {
   await openHydratedReport(page, '/?origin=%5B%5D');
+  await page.locator('[data-dashboard-filter-stack] .period summary').click();
   await page
     .getByRole('region', { name: 'Report period' })
     .getByRole('button', { exact: true, name: 'All time' })
     .click();
   await waitForFocusedReportSettled(page);
   await page
-    .getByRole('textbox', { name: 'Filter sessions by title, project, model, provider, or harness' })
+    .getByRole('combobox', { name: 'Filter sessions by title, project, model, provider, or harness' })
     .fill('Explore report sketch');
+  await page.keyboard.press('Enter');
   await waitForFocusedReportSettled(page);
 
   const kpi = page.locator('[data-executive-kpi]');
@@ -254,35 +258,63 @@ test('distinguishes no local usage from a filtered empty result', async ({ page 
   await expect(page.locator('[data-period-insight]')).toHaveCount(0);
 });
 
-test('explains unavailable source freshness without replacing its compact pill', async ({
-  browserFailureGate,
-  page,
-}) => {
-  await page.goto('/skills');
-  await waitForHydratedNavigation(page);
-  await page.evaluate((enabledKey) => {
-    Reflect.set(globalThis, enabledKey, true);
-  }, FOCUSED_REPORT_E2E_ENABLED_KEY);
-  const releaseOverviewDataAbort = browserFailureGate.allowRequestAbortOnce({
-    pathname: '/__data.json',
-    resourceType: 'fetch',
-  });
-  try {
-    await reportViewsFor(page).getByRole('link', { exact: true, name: 'Overview' }).click();
-    await waitForHydratedReport(page);
-  } finally {
-    releaseOverviewDataAbort();
-  }
+test.describe('unavailable source status', () => {
+  test.use({ hasTouch: true });
+  for (const interaction of ['hover', 'keyboard', 'touch'] as const) {
+    test(`explains unavailable source freshness on ${interaction} without replacing its compact pill`, async ({
+      browserFailureGate,
+      page,
+    }) => {
+      await page.goto('/skills');
+      await waitForHydratedNavigation(page);
+      await page.evaluate((enabledKey) => {
+        Reflect.set(globalThis, enabledKey, true);
+      }, FOCUSED_REPORT_E2E_ENABLED_KEY);
+      const releaseOverviewDataAbort = browserFailureGate.allowRequestAbortOnce({
+        pathname: '/__data.json',
+        resourceType: 'fetch',
+      });
+      try {
+        await reportViewsFor(page).getByRole('link', { exact: true, name: 'Overview' }).click();
+        await waitForHydratedReport(page);
+      } finally {
+        releaseOverviewDataAbort();
+      }
 
-  const freshnessPill = page.getByText('Freshness unavailable', { exact: true });
-  await expect(freshnessPill).toBeVisible();
-  // While the route transition runs, the document root takes the pointer: the hover is retried with
-  // a forced scroll, and the tooltip closes on that scroll. Hover only once the transition is over.
-  await settleAnimations(page);
-  await freshnessPill.hover();
-  await expect(
-    page.getByText('No source freshness observation is available for this report revision.', { exact: true }),
-  ).toBeVisible();
+      const freshnessPill = page.getByRole('button', { name: 'Collection source status: Freshness unavailable' });
+      if (interaction === 'touch') {
+        await page.setViewportSize({ width: 390, height: 844 });
+      }
+      const explanation = page.getByText('No source freshness observation is available for this report revision.', {
+        exact: true,
+      });
+      await expect(freshnessPill).toBeVisible();
+      await expect(freshnessPill).toHaveText('Freshness unavailable');
+      // While the route transition runs, the document root takes the pointer: the hover is retried with
+      // a forced scroll, and the tooltip closes on that scroll. Hover only once the transition is over.
+      await settleAnimations(page);
+      if (interaction === 'touch') {
+        await freshnessPill.tap();
+        await expect(explanation).toBeVisible();
+        await expect(explanation).toBeInViewport({ ratio: 1 });
+        await freshnessPill.tap();
+        await expect(explanation).toBeHidden();
+        return;
+      }
+      if (interaction === 'hover') {
+        await freshnessPill.hover();
+        await expect(explanation).toBeVisible();
+        return;
+      }
+      await page.keyboard.press('Tab');
+      await freshnessPill.focus();
+      await expect(freshnessPill).toBeFocused();
+      await expect(explanation).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(explanation).toBeHidden();
+      await expect(freshnessPill).toBeFocused();
+    });
+  }
 });
 
 test('keeps pricing coverage textual without presenting actual spend or subscription value', async ({ page }) => {
@@ -370,15 +402,15 @@ test('renders secondary status only on Overview and puts Projects before closed 
   await page.getByRole('tablist', { name: 'Analysis dimension' }).getByRole('tab', { name: 'Projects' }).click();
   const projectsPanel = page.locator('[data-projects-panel]');
   const projectSummary = projectsPanel.getByRole('table');
-  const management = projectsPanel.locator('details');
+  const management = projectsPanel.locator(':scope > details');
   await expect(projectSummary).toBeVisible();
   await expect(management.locator('summary')).toHaveText('Manage project groups');
   await expect(management).not.toHaveAttribute('open', '');
   expect(
     await projectsPanel.evaluate((element) => {
       const summary = element.querySelector('table');
-      const details = element.querySelector('details');
-      const orderedElements = [...element.querySelectorAll('table, details')];
+      const details = element.querySelector(':scope > details');
+      const orderedElements = [...element.querySelectorAll('table, :scope > details')];
       return summary !== null && details !== null && orderedElements[0] === summary && orderedElements[1] === details;
     }),
   ).toBe(true);
@@ -394,7 +426,8 @@ test('renders secondary status only on Overview and puts Projects before closed 
   await expect(sessionsHeader).toHaveCSS('text-align', 'right');
   await expect(projectsPanel.getByRole('columnheader', { name: 'Lines changed' })).toBeVisible();
 
-  const search = projectsPanel.getByRole('searchbox', { name: 'Search this breakdown' });
+  await projectsPanel.locator('summary').filter({ hasText: 'Find in projects' }).click();
+  const search = projectsPanel.getByRole('searchbox', { name: 'Find in projects' });
   await expect(search).toBeVisible();
   await search.fill('no-such-project');
   await expect(projectsPanel.getByRole('table').getByRole('status')).toHaveText('No breakdown rows match this search');
@@ -720,6 +753,7 @@ test('separates timeline boundary dates and retains no horizontally intersecting
   const before = await tickTexts();
   const visibleBefore = await visibleTickTexts();
   expect(visibleBefore.length).toBeGreaterThan(0);
+  await page.locator('[data-dashboard-filter-stack] .period summary').click();
   await page
     .getByRole('region', { name: 'Report period' })
     .getByRole('button', { exact: true, name: 'All time' })
@@ -737,27 +771,33 @@ test('keeps the mobile filter stack coherent with content above the fold', async
   await page.setViewportSize(MOBILE_VIEWPORT);
   await openHydratedReport(page);
   const toolbar = page.locator('[data-dashboard-filter-stack]');
-  const search = page.getByRole('textbox', { name: 'Filter sessions by title, project, model, provider, or harness' });
-  const toggle = page.getByRole('button', { name: 'Filters', exact: true });
-  await expect(page.getByRole('button', { name: 'Filter by harness' })).toBeHidden();
+  const search = page.getByRole('combobox', { name: 'Filter sessions by title, project, model, provider, or harness' });
+  const toggle = toolbar.locator('.period summary');
+  await expect(page.getByLabel('Group by', { exact: true })).toBeVisible();
   const [searchBox, toggleBox, toolbarBox, heroBox] = await Promise.all([
     search.boundingBox(),
     toggle.boundingBox(),
     toolbar.boundingBox(),
     page.locator('[data-executive-kpi]').boundingBox(),
   ]);
-  expect(Math.abs((searchBox?.y ?? 0) - (toggleBox?.y ?? 0))).toBeLessThanOrEqual(MAX_ALIGNMENT_DRIFT_PX);
-  expect(toolbarBox?.height).toBeLessThanOrEqual(64);
+  if (!(searchBox && toggleBox)) {
+    throw new Error('The query field and period selector must both be visible');
+  }
+  const searchCenter = searchBox.y + searchBox.height / 2;
+  const periodCenter = toggleBox.y + toggleBox.height / 2;
+  expect(Math.abs(searchCenter - periodCenter)).toBeLessThanOrEqual(MAX_ALIGNMENT_DRIFT_PX);
+  expect(toolbarBox?.height).toBeLessThanOrEqual(155);
   const mobileNavigationBox = await page.locator('[data-app-navigation="mobile"]').boundingBox();
   expect((heroBox?.y ?? Number.POSITIVE_INFINITY) + (heroBox?.height ?? 0)).toBeLessThanOrEqual(
     mobileNavigationBox?.y ?? 0,
   );
-  await toggle.click();
-  await expect(page.getByRole('button', { name: 'Filter by harness' })).toBeVisible();
+  await search.click();
+  await expect(page.getByRole('option', { name: 'Harness ›' })).toBeVisible();
+  await page.keyboard.press('Escape');
   expect(searchBox?.width ?? Number.POSITIVE_INFINITY).toBeLessThanOrEqual(MOBILE_VIEWPORT.width - 32);
   const filterControlGeometry = await page
     .locator('[data-dashboard-filter-stack]')
-    .locator('input, button, a, [role="combobox"]')
+    .locator('input, summary, select, button, a, [role="combobox"]')
     .visible()
     .evaluateAll((elements) =>
       elements.map((element) => {
@@ -777,7 +817,7 @@ test('keeps the mobile filter stack coherent with content above the fold', async
     ),
   ).toBe(true);
 
-  const dateRange = page.getByRole('region', { name: 'Report period' });
+  const dateRange = page.locator('.period summary');
   const dateRangeBox = await dateRange.boundingBox();
   expect(MOBILE_VIEWPORT.height - (dateRangeBox?.y ?? MOBILE_VIEWPORT.height)).toBeGreaterThanOrEqual(
     MIN_CONTENT_ABOVE_FOLD_PX,
@@ -791,10 +831,9 @@ for (const width of [1280, 1080]) {
 
     const toolbar = page.locator('[data-dashboard-filter-stack]');
     const controls = [
-      page.getByRole('textbox', { name: 'Filter sessions by title, project, model, provider, or harness' }),
-      page.getByRole('button', { name: 'Filter by harness' }),
-      page.getByRole('button', { name: 'Filter by origin' }),
-      page.getByRole('button', { name: 'Filter by machine' }),
+      page.getByRole('combobox', { name: 'Filter sessions by title, project, model, provider, or harness' }),
+      toolbar.locator('.period summary'),
+      page.getByLabel('Group by', { exact: true }),
     ];
     // Collection status moved to the workspace header; it is no longer one of this row's controls.
     await expect(toolbar.locator('[data-source-summary]')).toHaveCount(0);
@@ -949,6 +988,7 @@ test('names the sessions without token counters beside each Breakdown harness va
     { enabledKey: FOCUSED_REPORT_E2E_ENABLED_KEY, missingKey: FOCUSED_REPORT_E2E_MISSING_TOKEN_COUNTERS_KEY },
   );
   await openHydratedReport(page, '/?tab=harnesses');
+  await page.locator('[data-dashboard-filter-stack] .period summary').click();
   await page
     .getByRole('region', { name: 'Report period' })
     .getByRole('button', { exact: true, name: 'All time' })

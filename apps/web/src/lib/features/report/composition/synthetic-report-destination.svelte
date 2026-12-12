@@ -11,6 +11,7 @@
   } from '@ai-usage/report-core/focused-report-query';
   import {
     enrichSessionPresentationRow,
+    fieldValues,
     type SessionPresentationRow,
     sessionQueryFingerprint,
   } from '@ai-usage/report-core/session-query';
@@ -221,7 +222,7 @@
     ]),
   );
   const providers = buildProviderStatusViews(reportSupport, allRows, reportSupport.generatedAt);
-  let dimension = $state<'campaign' | 'harness' | 'machine' | 'model' | 'origin' | 'provider' | 'project'>('harness');
+  const dimension = $derived(renderedSearch.group?.[0] ?? 'harness');
   let granularityPreference = $state<TimelineGranularityPreference>('auto');
   const syntheticDateDomain = buildFocusedDateDomain(
     allRows.flatMap((row) => (row.activeTime === null ? [] : [row.activeTime])),
@@ -454,8 +455,8 @@
         totalCount: selectedCampaignView.totalCount,
       }}
       onClearCampaignFilter={(campaignKey) => {
-        if (renderedSearch.filters.campaign === campaignKey) {
-          navigation.clearFieldFilter('campaign');
+        if (fieldValues(renderedSearch.filters.campaign).includes(campaignKey)) {
+          navigation.setFieldFilter('campaign', campaignKey);
         }
       }}
       onLoadMoreCampaignSessions={() => undefined}
@@ -565,12 +566,13 @@
   filters={{
     freshnessStatus: displayedFreshnessStatus,
     freshnessUnavailable: displayedFreshnessUnavailable,
-    harnessOptions,
-    isDemo: mode === 'demo',
-    machineAttention:
-      runtimeMode === 'e2e' &&
-      machineOptions.some(({ value }) => machinePresentations.get(value)?.freshness !== 'fresh'),
-    machineOptions: machineOptions.map(({ value }) => value),
+    source: {
+      revision,
+      generatedAt: reportSupport.generatedAt,
+      timeZone: reportSupport.timeZone,
+      read: (request) => Promise.resolve(projectFocusedBreakdown(serializedRows, reportSupport, request)),
+    },
+    navigate,
     navigation,
     presentMachineLabel,
     search,
@@ -592,7 +594,6 @@
           navigate,
           onDimensionFilter: navigation.setTimelineDimensionFilter,
           onOptionsChange: (options) => {
-            dimension = options.dimension;
             granularityPreference = options.granularity;
             timelineValue = options.value;
           },

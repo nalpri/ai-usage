@@ -121,16 +121,16 @@ describe('Svelte application shell navigation', () => {
     ]);
     expect(views.find(({ active }) => active)?.label).toBe('Sessions');
     // Every other link follows the same address: Campaigns and Observatory read the report filters,
-    // the remaining pages take the selection alone.
+    // the remaining pages park the report query separately from their local search.
     expect(navigation.overflow.map(({ href }) => href)).toEqual([
       '/campaigns?range=2026-01-20..2026-05-18&q=report',
       '/observatory?range=2026-01-20..2026-05-18&q=report',
-      '/skills?range=2026-01-20..2026-05-18',
-      '/sync?range=2026-01-20..2026-05-18',
-      '/sources?range=2026-01-20..2026-05-18',
-      '/delegation?range=2026-01-20..2026-05-18',
+      '/skills?range=2026-01-20..2026-05-18&analysis.q=report',
+      '/sync?range=2026-01-20..2026-05-18&analysis.q=report',
+      '/sources?range=2026-01-20..2026-05-18&analysis.q=report',
+      '/delegation?range=2026-01-20..2026-05-18&analysis.q=report',
     ]);
-    expect(navigation.primary[0]?.href).toBe('/work?range=2026-01-20..2026-05-18');
+    expect(navigation.primary[0]?.href).toBe('/work?range=2026-01-20..2026-05-18&analysis.q=report');
   });
 
   test('reuses the frozen dashboard codec and preserves unrelated URL state', () => {
@@ -226,7 +226,7 @@ describe('links carry the selection across views', () => {
     );
   });
 
-  test('the report filters reach Campaigns and Observatory, and no other page', () => {
+  test('analysis criteria are parked outside reports and restored on return', () => {
     const report = routedPage(`/?${selection}&q=report&filters=%7B%22model%22%3A%22gpt%22%7D&timeCell=MON-09`);
     const filters = `${selection}&q=report&filters=%7B%22model%22%3A%22gpt%22%7D&timeCell=MON-09`;
     expect(destinationHref(report, '/campaigns')).toBe(`/campaigns?${filters}`);
@@ -237,7 +237,9 @@ describe('links carry the selection across views', () => {
     expect(reportTabHref(`/campaigns?${filters}&campaignView=timeline&selectedSession=s1`, 'sessions')).toBe(
       `/?tab=sessions&${filters}`,
     );
-    expect(destinationHref(report, '/work')).toBe(`/work?${selection}`);
+    const work = destinationHref(report, '/work');
+    expect(new URL(work, 'http://localhost').searchParams.get('q')).toBeNull();
+    expect(reportTabHref(`${work}&q=local`, 'overview')).toBe(`/?${filters}`);
   });
 
   test('a view with no use for the selection hands it on, without its own keys', () => {

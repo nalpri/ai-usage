@@ -85,7 +85,8 @@ export const aiUsagePreset = definePreset({
       tokens: {
         fonts: {
           sans: {
-            value: 'ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif',
+            value:
+              'Manrope, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif',
           },
           mono: {
             value:
@@ -187,16 +188,13 @@ export const aiUsagePreset = definePreset({
             letterSpacing: '-0.01em',
           },
         },
-        // Page display heading: the 42px/450 recipe every route already renders
-        // through the app-local workspace header (ADR 0115). Weight 450 is the
-        // one sanctioned fractional step outside the fontWeights scale.
         display: {
           value: {
             fontFamily: 'sans',
-            fontSize: { base: '30px', md: '42px' },
-            fontWeight: 450,
-            letterSpacing: '-0.045em',
-            lineHeight: 1.15,
+            fontSize: { base: '36px', md: 'clamp(44px, 4.4vw, 68px)' },
+            fontWeight: 600,
+            letterSpacing: '-0.056em',
+            lineHeight: 1.08,
           },
         },
         sectionTitle: {
@@ -226,40 +224,38 @@ export const aiUsagePreset = definePreset({
         colors: {
           // Atelier surfaces: soft mineral paper by day, a violet night in the dark scheme.
           // The accent belongs to navigation and interaction, not status or chart identity.
-          canvas: dual('#F2F0F6', '#07061A'),
-          surface: dual('#FFFFFF', '#131129'),
+          canvas: dual('#F2F0F6', '#090914'),
+          surface: dual('#FFFFFF', '#10101F'),
           // Frosted card-like panels (`glassPanelStyle`): translucent over the night canvas, the
           // plain opaque surface by day. Floating layers keep the opaque `surface`.
-          surfaceGlass: dual('#FFFFFF', 'rgba(22, 20, 50, 0.72)'),
-          surfaceMuted: dual('#EEECF2', '#231F4A'),
-          controlDefault: dual('#EEECF2', '#231F4A'),
-          // Dark track and line: the opaque equivalents of rgba(150, 140, 255, 0.15) and
-          // rgba(178, 168, 255, 0.15) over the night canvas.
-          track: dual('#E5E1ED', '#1C1A3C'),
+          surfaceGlass: dual('#FFFFFF', 'rgba(18, 18, 36, 0.78)'),
+          surfaceMuted: dual('#EEECF2', '#1A1A2D'),
+          controlDefault: dual('#EEECF2', '#1A1A2D'),
+          track: dual('#E5E1ED', '#212035'),
 
           // Ink.
-          ink: dual('#27232F', '#EAE8F1'),
+          ink: dual('#27232F', '#F7F6FF'),
           inkHover: dual('#41384D', '#D6CCE5'),
-          muted: dual('#676170', '#A6A2B4'),
+          muted: dual('#676170', '#B8B7CA'),
           faint: dual('#6A6273', '#A19DAF'),
 
           // Hairlines and control borders.
-          line: dual('#D5CFE0', '#211E3C'),
+          line: dual('#D5CFE0', '#29283C'),
           lineStrong: dual('#8A8195', '#7E768C'),
 
-          // Lavender is the Atelier interaction accent. Tinted surfaces stay quiet
+          // Lavender by day and mint at night mark interactions. Tinted surfaces stay quiet
           // enough for dense tables and long-form session and Skill detail.
-          accent: dual('#735095', '#C5ADEE'),
+          accent: dual('#735095', '#CDFFF1'),
           accentContrast: dual('#FFFFFF', '#111116'),
-          accentSoft: dual('#EDE3F7', '#332A43'),
-          accentTint: dual('#F2ECF8', '#25202F'),
-          focusRing: dual('rgba(115, 80, 149, 0.28)', 'rgba(197, 173, 238, 0.35)'),
+          accentSoft: dual('#EDE3F7', '#1E3837'),
+          accentTint: dual('#F2ECF8', '#172829'),
+          focusRing: dual('rgba(115, 80, 149, 0.28)', 'rgba(205, 255, 241, 0.35)'),
 
-          // Translucent lavender is reserved for active interaction feedback. It
+          // Translucent accent is reserved for active interaction feedback. It
           // stays separate from categorical and status roles in both schemes.
           interaction: {
-            brush: dual('rgba(115, 80, 149, 0.13)', 'rgba(197, 173, 238, 0.16)'),
-            brushHover: dual('rgba(115, 80, 149, 0.06)', 'rgba(197, 173, 238, 0.09)'),
+            brush: dual('rgba(115, 80, 149, 0.13)', 'rgba(205, 255, 241, 0.16)'),
+            brushHover: dual('rgba(115, 80, 149, 0.06)', 'rgba(205, 255, 241, 0.09)'),
           },
 
           // Categorical series palette for charts (model migration, etc.).
@@ -321,7 +317,7 @@ export const aiUsagePreset = definePreset({
           scene: {
             line: dual('#735095', '#8D7BFF'),
             crest: dual('#EDE3F7', '#D4CBFF'),
-            range: dual('#2C7858', '#4DFFB0'),
+            range: dual('#2C7858', '#87FFD6'),
             glow: dual('#6A47C8', '#7662FA'),
           },
         },

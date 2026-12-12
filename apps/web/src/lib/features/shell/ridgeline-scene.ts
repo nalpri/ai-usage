@@ -89,7 +89,7 @@ const WALL_HEIGHT = 380;
 export const WALL_STACK = 560;
 export const EYE_HEIGHT = 14;
 const WALL_PROFILE = 1.3;
-const WIDTH_CONVERGENCE = 0.2;
+const WIDTH_CONVERGENCE = 0.09;
 const REACH_SHRINK = 0.38;
 /** Screen height of the tallest ridge of the nearest row. */
 const RIDGE_REACH = 58;
@@ -413,9 +413,11 @@ const sceneRow = (
     close,
     depth,
     fog: mix(0.26, 1, close ** 0.7) * (position > 1.002 ? 0 : 1),
-    halfWidth: frame.halfFoot * nearness ** WIDTH_CONVERGENCE * (1 + 0.45 * apron),
+    // Across the relief time is an orthographic axis. Depth changes the
+    // height and spacing of the contours, never the date under the cursor.
+    halfWidth: frame.wall ? frame.halfFoot : frame.halfFoot * nearness ** WIDTH_CONVERGENCE * (1 + 0.45 * apron),
     index,
-    lineWidth: 0.7 + 0.85 * close,
+    lineWidth: 0.72 + 0.36 * close,
     position,
     ramp,
     reach: ridge * inRelief * frame.wall,
@@ -443,7 +445,7 @@ export const sceneProjection = (stage: SceneStage): SceneProjection => {
   const halfSpan = stage.span ? (stage.span.right - stage.span.left) / 2 : MIN_FREE_GAP;
   const frame = {
     footNearness: WALL_NEAR * Math.cos(pitch) - EYE_HEIGHT * Math.sin(pitch),
-    halfFoot: Math.min(halfSpan * 1.45, stage.width * 0.56),
+    halfFoot: stage.span ? halfSpan : Math.min(halfSpan * 1.12, stage.width * 0.56),
     pitch,
     wall: stage.span ? 1 : 0,
   };
@@ -458,7 +460,7 @@ export const sceneProjection = (stage: SceneStage): SceneProjection => {
       footElevation,
       footY,
       pitch,
-      roll: (ROLL_DEGREES * Math.PI) / 180,
+      roll: stage.span ? 0 : (ROLL_DEGREES * Math.PI) / 180,
       wall: frame.wall,
     },
     crest: Math.max(24, Math.min(stage.tall * 0.96, eye + band * 0.55 - 60)),
@@ -512,11 +514,21 @@ export const traceRow = (
   const u = (x - (stage.vpx - row.halfWidth)) / (2 * row.halfWidth);
   const shoulder = smooth(-0.24, 0.06, u) * smooth(1.24, 0.94, u) * camera.wall;
   const data = shoulder > 0 || row.reach > 0 ? sample(u, row.v) : { height: 0, wall: 0 };
-  const height = shoulder * (row.ramp + WALL_STACK * data.wall) + wobble * 0.3;
+  // Fold the ground underneath the data. Short waves break up the far skyline, longer
+  // waves roll across the foreground. The height of the actual activity stays independent.
+  const depth = row.v - row.apron * 0.4;
+  const ridge = Math.cos((u - 0.5) * 17 + (1 - depth) * 5);
+  const height = shoulder * (row.ramp * (0.63 + 0.37 * ridge) + WALL_STACK * data.wall) + wobble * 0.3;
+  // A low, unlit swell continues through the margins and across a narrow head with no
+  // room for data. It can never turn into a highlighted peak (only `lift` can do that).
+  const offset = x - stage.vpx;
+  const wave = Math.sin(0.017 * offset + 8 * depth);
+  const folds = swell(offset * 0.48, depth * 260, time);
+  const ripple = (1 - row.v) * (folds + 11 * wave + (1 - shoulder) * (25 + 10 * wave));
   const base =
     camera.footY + (elevation(camera, height, row.z) - camera.footElevation) * camera.fit + row.apron * APRON_DROP;
   const lift = row.reach > 0 && u > 0 && u < 1 ? data.height * Math.min(1, u * 14, (1 - u) * 14) * row.reach : 0;
-  return { lift, x, y: base - lift };
+  return { lift, x, y: base - lift - ripple };
 };
 
 /** A point as the rolled view shows it: turned around the wall's foot at the vanishing point. */

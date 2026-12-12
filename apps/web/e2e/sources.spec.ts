@@ -32,8 +32,8 @@ const controlFocusedResponse = async (page: Page, action: FocusedResponseControl
   );
 };
 
-const openHydratedSources = async (page: Page): Promise<void> => {
-  await page.goto('/sources');
+const openHydratedSources = async (page: Page, path = '/sources'): Promise<void> => {
+  await page.goto(path);
   await expect(page.locator('main[data-hydrated="true"]')).toBeVisible();
 };
 
@@ -205,11 +205,12 @@ test('records a publication while a report destination is pending', async ({ con
   trace.checkpoint('pending-publication');
 
   await controlFocusedResponse(reportPage, 'arm');
-  const search = reportPage.getByRole('textbox', {
+  const search = reportPage.getByRole('combobox', {
     name: 'Filter sessions by title, project, model, provider, or harness',
   });
   try {
     await search.fill('pending-publication');
+    await search.press('Enter');
     await controlFocusedResponse(reportPage, 'waitUntilBlocked');
     await sessions.getByRole('button', { name: 'Run now' }).click();
     await expect(sessions.getByText('Running', { exact: true })).toBeVisible();
@@ -461,7 +462,7 @@ test('answers the first run when no session source has detected input', async ({
     });
   });
 
-  await openHydratedSources(page);
+  await openHydratedSources(page, '/sources?range=all&analysis.q=codex');
   const guidance = page.locator('[data-first-run-guidance]');
   await expect(guidance).toBeVisible();
   await expect(guidance.getByRole('heading', { level: 2, name: 'No local history detected yet' })).toBeVisible();
@@ -501,7 +502,11 @@ test('answers the first run when no session source has detected input', async ({
   await expect(page.getByRole('main').getByRole('status')).toContainText('Connection interrupted');
 
   // The alternative path for usage that lives on another machine has to be reachable, not just described.
-  await expect(guidance.getByRole('link', { name: 'Open Sync' })).toHaveAttribute('href', '/sync');
+  const sync = guidance.getByRole('link', { name: 'Open Sync' });
+  const destination = new URL(await sync.evaluate((anchor: HTMLAnchorElement) => anchor.href));
+  expect(destination.pathname).toBe('/sync');
+  expect(destination.searchParams.get('range')).toBe('all');
+  expect(destination.searchParams.get('analysis.q')).toBe('codex');
   // The panel answers "what now"; the per-source deviation cards still state each source's own outcome.
   await expect(page.getByRole('heading', { level: 2, name: 'Sessions' })).toBeVisible();
   await expect(page.locator('main [data-source-card]')).toHaveCount(sessionSourceIds.size);

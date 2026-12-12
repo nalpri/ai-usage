@@ -1,34 +1,28 @@
 import type { Locator } from '@playwright/test';
 import { expect, openHydratedReport, test } from './browser-test';
 
-const FILTER_TOGGLE = /^Filters/;
-/** The filter trigger is named "Filter by harness: <current selection>" so its visible text is part of the name. */
-const HARNESS_FILTER = /^Filter by harness: /;
-
-test('mobile filters retain their selection when folded and remain available on desktop', async ({ page }) => {
+test('the mobile filter survives closing suggestions and switching to desktop', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await openHydratedReport(page);
-  const toggle = page.getByRole('button', { name: FILTER_TOGGLE });
-  const harness = page.getByRole('button', { name: HARNESS_FILTER });
-  await expect(harness).toBeHidden();
-  await toggle.click();
-  await harness.click();
-  await page.getByRole('dialog', { name: 'Harness', exact: true }).getByTitle('Codex', { exact: true }).click();
-  await page.keyboard.press('Escape');
-  await expect(toggle).toContainText('1');
+  const input = page.locator('[data-dashboard-filter-stack] input[role=combobox]');
+  await input.fill('codex');
+  await page.getByRole('option', { name: 'Harness Codex' }).click();
+  const chip = page.getByTitle('Clear Harness filter');
+  await expect(chip).toContainText('Codex');
   const selectedUrl = page.url();
-  await toggle.click();
-  await expect(harness).toBeHidden();
+  await input.click();
+  await page.keyboard.press('Escape');
+  await expect(input).toHaveAttribute('aria-expanded', 'false');
   expect(page.url()).toBe(selectedUrl);
   await page.setViewportSize({ width: 1440, height: 1000 });
-  await expect(harness).toBeVisible();
-  await expect(toggle).toBeHidden();
+  await expect(chip).toBeVisible();
   expect(page.url()).toBe(selectedUrl);
 });
 
 test('custom period labels stay beside their own field on narrow screens', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await openHydratedReport(page);
+  await page.locator('.period summary').click();
   await page.getByRole('button', { name: 'Choose a custom report period', exact: true }).click();
   for (const edge of ['from', 'to']) {
     const label = page.locator(`label[for="report-period-${edge}"] > span`);

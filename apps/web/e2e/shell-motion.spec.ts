@@ -10,8 +10,8 @@ test('Skills intentionally omits the report description line instead of padding 
   await page.goto('/skills');
   await page.evaluate(() => document.fonts.ready);
   const height = await page.locator('[data-workspace-header]').evaluate((el) => el.getBoundingClientRect().height);
-  expect(height).toBeGreaterThanOrEqual(105);
-  expect(height).toBeLessThanOrEqual(109);
+  expect(height).toBeGreaterThanOrEqual(138);
+  expect(height).toBeLessThanOrEqual(142);
 });
 
 const observeTransitions = async (page: Page): Promise<void> => {
@@ -73,13 +73,16 @@ test('shell transitions preserve geometry and do not replay the stroke entrance'
   await expect(page.locator('html')).toHaveAttribute('data-transition-count', '1');
   await page.getByRole('link', { exact: true, name: 'Sources' }).click();
   await expect(page.getByRole('heading', { level: 1, name: 'Sources' })).toBeVisible();
-  expect(await header.evaluate((element) => element.getBoundingClientRect().height)).toBe(initialHeight);
+  const sourcesHeight = await header.evaluate((element) => element.getBoundingClientRect().height);
+  expect(sourcesHeight).toBeGreaterThan(initialHeight);
   await expect(page.locator('[data-workspace-atmosphere]')).not.toHaveClass(DRAW_CLASS);
   await expect(page.locator('html')).toHaveAttribute('data-transition-finished-count', '2');
+  expect(await header.evaluate((element) => element.getBoundingClientRect().height)).toBe(sourcesHeight);
   await page.goBack();
   await expect(page.getByRole('heading', { level: 1, name: 'Sessions' })).toBeVisible();
   await expect(page.locator('html')).toHaveAttribute('data-transition-direction', 'backwards');
   await expect(page.locator('html')).toHaveAttribute('data-transition-finished-count', '3');
+  expect(await header.evaluate((element) => element.getBoundingClientRect().height)).toBe(initialHeight);
   await expect(page.locator('html')).not.toHaveAttribute('data-transition-failure');
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await reportViewsFor(page).getByRole('link', { exact: true, name: 'Overview' }).click();

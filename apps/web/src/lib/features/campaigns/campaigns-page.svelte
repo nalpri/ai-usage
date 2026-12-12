@@ -1,13 +1,7 @@
 <!-- biome-ignore-all lint/a11y/useValidAriaValues: Svelte emits string ARIA states verified by the browser regressions -->
 <script lang="ts">
   import { css, cx } from '@ai-usage/design-system/css';
-  import {
-    field as fieldInput,
-    ghostButton,
-    page as pageClass,
-    shell,
-    toggleButton,
-  } from '@ai-usage/design-system/svelte';
+  import { ghostButton, page as pageClass, shell, toggleButton } from '@ai-usage/design-system/svelte';
   import { campaignMapTitle } from '@ai-usage/report-core/campaign-map';
   import { sessionQueryFingerprint } from '@ai-usage/report-core/session-query';
   import {
@@ -37,6 +31,7 @@
   import { SessionRevisionExpiredError, type SessionWindowIntent } from '../../query/options/session-window';
   import { createRetainedQueryFailure } from '../../query/retained-failure.svelte';
   import { useOptionalWebQueryRpcContext } from '../../query/rpc-context.svelte';
+  import LinkedFilters from '../report/breakdown/linked-filters.svelte';
   import SessionDetailQuerySlot from '../sessions/detail/session-detail-query-slot.svelte';
   import { dashboardSearchCodec } from '../shell/navigation';
   import { useShellNavigationOwner } from '../shell/navigation-owner-context';
@@ -57,13 +52,11 @@
     cardStyle,
     detail,
     empty,
-    field,
     layout,
     mobileBack,
     muted,
     notice,
     title,
-    toolbar,
     viewControls,
   } from './campaigns-page.styles';
   import { campaignPageClientsFor } from './campaigns-page-clients';
@@ -73,8 +66,6 @@
     campaignRefreshFor,
     campaignTimelineContext,
     detailNavigationRowsFor,
-    inheritedFiltersFor,
-    MULTIPLE_HARNESSES,
     mergeRowsById,
     optionalSessionLookupRequest,
     recordedAt,
@@ -130,23 +121,12 @@
     href: () => page.url.href,
     latest: () => latest,
     pageState: () => page.state,
-    pageUrl: () => pageUrl,
     rowRevisionFor: (rowId) => rowRevisionFor(rowId),
-    search: () => search,
     selectedKey: () => selectedKey,
     selectedSessionId: () => selectedSessionId,
     selectionRowId: () => selection?.row.rowId,
   });
-  const {
-    applyFilters,
-    changeSelection,
-    clearFilters,
-    clearSelection,
-    openSession,
-    restart,
-    selectCampaign,
-    selectView,
-  } = campaignNavigation;
+  const { changeSelection, clearSelection, openSession, restart, selectCampaign, selectView } = campaignNavigation;
   let checkedExpiredRevision = '';
   const bootstrapQuery = createQuery(() =>
     reportBootstrapQueryOptions(clients.report, { browser: browser && data.mode === 'live' }),
@@ -168,9 +148,7 @@
   const pageUrl = $derived(new URL(page.url.href));
   const search = $derived(parseDashboardSearchUrl(pageUrl, dashboardSearchCodec));
   const scope = $derived(JSON.stringify(search));
-  const harnessSelection = $derived(search.harness.length > 1 ? MULTIPLE_HARNESSES : (search.harness[0] ?? ''));
   const campaignView = $derived(page.url.searchParams.get('campaignView') === 'timeline' ? 'timeline' : 'list');
-  const inheritedFilters = $derived(inheritedFiltersFor(search));
   const request = $derived(
     campaignsRequest(
       search,
@@ -464,6 +442,18 @@
       eyebrow="Agent work"
       heading="Campaigns"
     />
+    <!-- A text filter belongs to the URL and can change while the initial publication is unavailable. -->
+    <LinkedFilters
+      activityRevision={visibleRevision ?? revision}
+      awaitingRevision={revision === undefined}
+      client={clients.report}
+      dateDomain={bootstrap?.bootstrap.dateDomain ?? null}
+      generatedAt={explorationState.inspected?.generatedAt ?? latest?.generatedAt ?? campaignMapFixtureGeneratedAt}
+      machines={bootstrap?.bootstrap.filterOptions.machine ?? []}
+      mode={data.mode}
+      revision={request.revision}
+      timeZone={bootstrap?.bootstrap.support.timeZone}
+    />
     <nav aria-label="Campaign view" class={viewControls}>
       <button
         aria-pressed={campaignView === 'list' ? 'true' : 'false'}
@@ -482,49 +472,6 @@
         Project timeline
       </button>
     </nav>
-    <form class={toolbar} onsubmit={applyFilters}>
-      <label class={field}
-        >Find a campaign<input
-          class={fieldInput}
-          name="q"
-          placeholder="Title, project, model…"
-          title="Search matches source title text, project and model. Display titles omit some Markdown formatting."
-          type="search"
-          value={search.q}
-        ></label
-      >
-      <label class={field}
-        >Period<select class={fieldInput} name="range" value={search.range.mode}>
-          <option value="today">Today</option>
-          <option value="7d">Last 7 days</option>
-          <option value="30d">Last 30 days</option>
-          <option value="90d">Last 90 days</option>
-          <option value="all">All history</option>
-          {#if search.range.mode === 'custom'}
-            <option value="custom">Custom: {search.range.from ?? 'start'} – {search.range.to ?? 'end'}</option>
-          {/if}
-        </select></label
-      >
-      <label class={field}
-        >Harness<select class={fieldInput} name="harness" value={harnessSelection}>
-          {#if search.harness.length > 1}
-            <option value={MULTIPLE_HARNESSES}>Multiple harnesses ({search.harness.join(', ')})</option>
-          {/if}
-          <option value="">All harnesses</option>
-          <option>Codex</option>
-          <option>Claude</option>
-          <option>OpenCode</option>
-          <option>Cursor</option>
-        </select></label
-      >
-      <button class={ghostButton} type="submit">Apply filters</button>
-    </form>
-    {#if inheritedFilters.length > 0}
-      <p class={notice}>
-        Other filters: {inheritedFilters.join(' · ')}
-        <button class={ghostButton} onclick={clearFilters} type="button">Clear all filters</button>
-      </p>
-    {/if}
     {#if data.mode !== 'live'}
       <p class={notice}>Synthetic demonstration · no local history is read.</p>
     {/if}

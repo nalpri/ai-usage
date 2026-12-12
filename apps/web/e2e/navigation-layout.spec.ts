@@ -127,7 +127,7 @@ for (const width of [320, 375, 390]) {
     await navigation.getByRole('link', { name: 'Overview', exact: true }).click();
     await waitForHydratedReport(page);
     await work.click();
-    await expect(page.getByRole('heading', { level: 1, name: 'One thread per task.', exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: 'Work', exact: true })).toBeVisible();
     await expectNavigationGeometry(navigation.locator('a, button'), true);
   });
 }
@@ -160,7 +160,7 @@ for (const width of [768, 1024, 1279, 1280, 1440]) {
     await work.hover();
     await expectReadableRailTooltip(work);
     await work.click();
-    await expect(page.getByRole('heading', { level: 1, name: 'One thread per task.', exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: 'Work', exact: true })).toBeVisible();
     await expect(work).toHaveAttribute('aria-current', 'page');
   });
 }
@@ -178,7 +178,6 @@ test('mobile Manage opens Campaigns, reports its active destination and preserve
   const destinations = page.getByRole('navigation', { name: 'Manage destinations', exact: true });
   await expect(destinations).toBeVisible();
   const campaigns = destinations.getByRole('link', { name: 'Campaigns', exact: true });
-  // The report filters cross to Campaigns as the codec writes them, not as the address was typed.
   await expect(campaigns).toHaveAttribute('href', '/campaigns?range=all&q=Build+report+UI');
   await page.evaluate(() => document.fonts.ready);
   await expectNavigationGeometry(destinations.getByRole('link'), true);
@@ -207,18 +206,20 @@ test('a selection set on Overview survives a detour through Work, the session in
   await page.goto('/?harness=%5B%22Codex%22%5D');
   await waitForHydratedReport(page);
   const rail = page.locator('[data-app-navigation="desktop"][data-hydrated="true"]');
+  const period = page.locator('[data-dashboard-filter-stack] .period summary');
+  await period.click();
   const sevenDays = page
     .getByRole('region', { name: 'Report period' })
     .getByRole('button', { exact: true, name: '7d' });
   await sevenDays.click();
-  await expect(sevenDays).toHaveAttribute('aria-pressed', 'true');
+  await expect(page).toHaveURL((url) => url.searchParams.get('range') === '7d');
   const selection = 'range=7d&harness=%5B%22Codex%22%5D';
   const railLink = (name: string): Locator => rail.getByRole('link', { name, exact: true });
 
   // Work has no use for the selection: it keeps it in its address and in every link out.
   await expect(railLink('Work')).toHaveAttribute('href', `/work?${selection}`);
   await railLink('Work').click();
-  await expect(page.getByRole('heading', { level: 1, name: 'One thread per task.', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1, name: 'Work', exact: true })).toBeVisible();
   await expect(page).toHaveURL(`/work?${selection}`);
   const intake = page.getByRole('link', { name: 'Session intake' });
   await expect(intake).toHaveAttribute('href', `/work/sessions?${selection}`);
@@ -241,6 +242,7 @@ test('a selection set on Overview survives a detour through Work, the session in
   await railLink('Overview').click();
   await waitForHydratedReport(page);
   await expect(page).toHaveURL(`/?${selection}`);
+  await period.click();
   await expect(
     page.getByRole('region', { name: 'Report period' }).getByRole('button', { exact: true, name: '7d' }),
   ).toHaveAttribute('aria-pressed', 'true');

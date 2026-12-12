@@ -141,8 +141,9 @@ describe('the wall as the eye sees it', () => {
   const { camera } = projection;
   // The ground swell moves a row by under 6 world units (18 × 0.3), a few pixels at any distance.
   const SWELL = 9;
-  // Flat ground rises towards the horizon: its farthest row is this far above the foot line at most.
-  const GROUND_RISE = 30;
+  // The horizon rises up to 30px. The low swell adds 25 + 21 * sin + folds (±18px).
+  const GROUND_RISE = 30 + 25 + 21 + 18;
+  const GROUND_DROP = SWELL + 21 + 18 - 25;
 
   test('the foot of the wall sits just under the ground line of the head', () => {
     expect(camera.footY).toBe(stage.ground + 6);
@@ -225,10 +226,23 @@ describe('the wall as the eye sees it', () => {
         const point = traceRow(gapless, gaplessProjection.camera, row, flat, x, 0);
         expect(Number.isFinite(point.y)).toBe(true);
         expect(point.lift).toBe(0);
-        expect(point.y).toBeLessThan(gaplessProjection.camera.footY + row.apron * 110 + SWELL);
+        expect(point.y).toBeLessThan(gaplessProjection.camera.footY + row.apron * 110 + GROUND_DROP);
         expect(point.y).toBeGreaterThan(gaplessProjection.camera.footY + row.apron * 110 - GROUND_RISE);
       }
     }
+  });
+
+  test('a narrow head keeps a rolling foreground without lighting a session peak', () => {
+    const mobile = sceneStage(layout({ head: { gap: null, ground: 190, tall: 96 }, width: 390 }));
+    const view = sceneProjection(mobile);
+    const row = view.rows.find((candidate) => candidate.v === 0);
+    if (!row) {
+      throw new Error('Expected the foreground to reach the foot of the scene');
+    }
+    const points = Array.from({ length: 39 }, (_, x) => traceRow(mobile, view.camera, row, holding(1, 1), x * 10, 0));
+    const heights = points.map((point) => point.y);
+    expect(Math.max(...heights) - Math.min(...heights)).toBeGreaterThan(20);
+    expect(points.every((point) => point.lift === 0)).toBe(true);
   });
 
   test('the breath moves the ground, never the relief itself', () => {
@@ -240,15 +254,26 @@ describe('the wall as the eye sees it', () => {
     expect(later.lift).toBe(still.lift);
   });
 
-  test('the view is rolled around the foot of the wall at the vanishing point', () => {
-    const pivot = { x: stage.vpx, y: camera.footY };
-    expect(rolled(stage, camera, pivot)).toEqual(pivot);
-    const right = rolled(stage, camera, { x: stage.vpx + 400, y: camera.footY });
-    const left = rolled(stage, camera, { x: stage.vpx - 400, y: camera.footY });
-    expect(right.y).toBeLessThan(camera.footY);
-    expect(left.y).toBeGreaterThan(camera.footY);
+  test('every depth has the same horizontal time scale as the inspector', () => {
+    if (!stage.span) {
+      throw new Error('Expected a visible timeline');
+    }
+    for (const row of sceneProjection(stage).rows) {
+      expect(stage.vpx - row.halfWidth).toBe(stage.span.left);
+      expect(stage.vpx + row.halfWidth).toBe(stage.span.right);
+    }
+    expect(camera.roll).toBe(0);
+  });
+  test('the decorative foreground rolls around the vanishing point', () => {
+    const background = sceneProjection(sceneStage(layout({ head: null }))).camera;
+    const pivot = { x: stage.vpx, y: background.footY };
+    expect(rolled(stage, background, pivot)).toEqual(pivot);
+    const right = rolled(stage, background, { x: stage.vpx + 400, y: background.footY });
+    const left = rolled(stage, background, { x: stage.vpx - 400, y: background.footY });
+    expect(right.y).toBeLessThan(background.footY);
+    expect(left.y).toBeGreaterThan(background.footY);
     expect(Math.hypot(right.x - pivot.x, right.y - pivot.y)).toBeCloseTo(400, 6);
-    expect(camera.footY - right.y).toBeCloseTo(400 * Math.sin((0.5 * Math.PI) / 180), 6);
+    expect(background.footY - right.y).toBeCloseTo(400 * Math.sin((0.5 * Math.PI) / 180), 6);
   });
 });
 

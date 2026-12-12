@@ -187,7 +187,12 @@
     if (event.key !== 'Escape') {
       return;
     }
-    restoreCommittedDraft();
+    // Let Escape close the period menu only when there is no edit to undo.
+    if (validationError || draftFrom !== committedInput('start') || draftTo !== committedInput('end')) {
+      event.preventDefault();
+      event.stopPropagation();
+      restoreCommittedDraft();
+    }
   };
 </script>
 

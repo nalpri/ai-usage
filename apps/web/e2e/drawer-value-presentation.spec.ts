@@ -100,6 +100,7 @@ test('uses one token magnitude and accessible drawer explanations', async ({ pag
   await expect(drawer).not.toBeVisible();
   await expect(taskOpenExplanation).not.toBeVisible();
   await expect(topSessionTrigger).toBeFocused();
+  await page.locator('[data-dashboard-filter-stack] .period summary').click();
   await page
     .getByRole('region', { name: 'Report period' })
     .getByRole('button', { exact: true, name: 'All time' })

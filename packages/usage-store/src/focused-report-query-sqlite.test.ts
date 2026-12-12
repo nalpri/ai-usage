@@ -2350,6 +2350,48 @@ describe('focused report SQLite queries', () => {
 
       const breakdownRequest = { query: request.query };
       const breakdown = executeFocusedReportQuery(database, 'breakdown', breakdownRequest);
+      const partitionRequest = {
+        query: {
+          ...request.query,
+          filters: { ...request.query.filters, fields: { model: ['claude-opus-4-6', 'gpt-5.4'] } },
+        },
+        partition: ['harness', 'model'] as const,
+      };
+      const partitionReads: string[] = [];
+      const grouped = executeFocusedReportQuery(database, 'breakdown', partitionRequest, ({ sql }) =>
+        partitionReads.push(sql),
+      );
+      expect(partitionReads).toHaveLength(partitionRequest.partition.length);
+      expect(grouped).toEqual(projectFocusedBreakdown(fixtureRows, support, partitionRequest));
+      if (!('partitions' in grouped)) {
+        throw new Error('A requested partition must be present');
+      }
+      expect(grouped.partitions).toEqual(
+        projectFocusedBreakdown(fixtureRows, support, partitionRequest).partitions ?? [],
+      );
+      expect(grouped.partitions?.filter((item) => item.dimension === 'harness')).toEqual([
+        { dimension: 'harness', label: 'Codex', key: 'Codex', sessions: 1 },
+      ]);
+      expect(grouped.partitions?.filter((item) => item.parent === 'Codex')).toHaveLength(2);
+      for (const partition of [
+        ['harness', 'model'],
+        ['model', 'harness'],
+      ] as const) {
+        const filteredRequest = {
+          query: { ...request.query, filters: { ...request.query.filters, fields: { model: 'gpt-5.4' } } },
+          partition,
+        };
+        const scoped = executeFocusedReportQuery(database, 'breakdown', filteredRequest);
+        if (!('partitions' in scoped)) {
+          throw new Error('Expected model partitions');
+        }
+        const projected = projectFocusedBreakdown(fixtureRows, support, filteredRequest);
+        expect(scoped.partitions).toEqual(projected.partitions ?? []);
+        expect(scoped.partitions?.filter((item) => item.dimension === 'model').map((item) => item.key)).toEqual([
+          'gpt-5.4',
+        ]);
+      }
+      expect(parseFocusedReportQueryResult('breakdown', grouped, partitionRequest)).toEqual(grouped);
       expect(breakdown).toEqual(projectFocusedBreakdown(fixtureRows, support, breakdownRequest));
       if (!('groups' in breakdown)) {
         throw new Error('The segmented focused query must return Breakdown groups');

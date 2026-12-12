@@ -913,7 +913,7 @@ export const queryCurrentServedReportRevisionBootstrap = (
   }));
 
 /**
- * Sessions per local day and hour of the current revision for one selection. The period is resolved
+ * Sessions per local day and hour of the current or inspected revision. The period is resolved
  * against the revision's `generatedAt` (not the wall clock) on SQLite's local clock, the one that
  * groups the counts, so the window and its cells cannot disagree.
  */
@@ -925,18 +925,21 @@ export const queryCurrentServedReportActivityRange = (
     catch: (cause) => usageStoreError('queryCurrentServedReportActivityRange', input.dbPath, cause, 'invalid-input'),
   }).pipe(
     Effect.flatMap((selection) =>
-      readServedReportRevision(input, ({ database, manifest, revision, storeDatabase }) => {
-        // Scalar clock reads, no table: they run on the snapshot connection, outside the logical catalog.
-        const period = reportActivityPeriodDays(selection.range, Date.parse(manifest.generatedAt), (time) =>
-          readLocalDayKey(storeDatabase, time),
-        );
-        return buildReportActivityRange({
-          generatedAt: manifest.generatedAt,
-          hours: readSessionsByLocalHour(database, selection, period, revision),
-          period,
-          revision,
-        });
-      }),
+      readServedReportRevision(
+        selection.revision ? { ...input, revision: selection.revision } : input,
+        ({ database, manifest, revision, storeDatabase }) => {
+          // Scalar clock reads, no table: they run on the snapshot connection, outside the logical catalog.
+          const period = reportActivityPeriodDays(selection.range, Date.parse(manifest.generatedAt), (time) =>
+            readLocalDayKey(storeDatabase, time),
+          );
+          return buildReportActivityRange({
+            generatedAt: manifest.generatedAt,
+            hours: readSessionsByLocalHour(database, selection, period, revision),
+            period,
+            revision,
+          });
+        },
+      ),
     ),
   );
 

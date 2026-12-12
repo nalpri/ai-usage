@@ -1,8 +1,6 @@
 import { css } from '@ai-usage/design-system/css';
 
-export const toolbar = css({ display: 'flex', alignItems: 'end', flexWrap: 'wrap', gap: '12px', mb: '24px' });
 export const viewControls = css({ display: 'flex', flexWrap: 'wrap', gap: '8px', mt: '2px', mb: '20px' });
-export const field = css({ display: 'grid', gap: '5px', color: 'muted', fontSize: '12px' });
 export const layout = css({
   display: 'grid',
   gridTemplateColumns: { base: 'minmax(0, 1fr)', lg: 'minmax(230px, 0.38fr) minmax(0, 1fr)' },

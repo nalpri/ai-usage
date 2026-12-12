@@ -11,10 +11,12 @@
     content: Snippet | string;
     contentClass?: string;
     openDelay?: number;
+    /** An explanation-only button can also toggle on tap. Keep action triggers unchanged. */
+    toggleOnClick?: boolean;
     trigger: Snippet<[TriggerProps]>;
   }
 
-  let { content, contentClass, openDelay = 300, trigger }: Props = $props();
+  let { content, contentClass, openDelay = 300, toggleOnClick = false, trigger }: Props = $props();
 </script>
 
 {#snippet triggerElement(
@@ -23,8 +25,23 @@
   {@render trigger(_getTriggerProps())}
 {/snippet}
 
-<Tooltip.Root lazyMount {openDelay} unmountOnExit>
-  <Tooltip.Trigger asChild={triggerElement} />
+<Tooltip.Root
+  {...toggleOnClick ? { closeOnClick: false, closeOnPointerDown: false } : {}}
+  lazyMount
+  {openDelay}
+  unmountOnExit
+>
+  {#if toggleOnClick}
+    <Tooltip.Context>
+      {#snippet render(
+        api,
+      )}
+        <Tooltip.Trigger asChild={triggerElement} onclick={() => api().setOpen(!api().open)} />
+      {/snippet}
+    </Tooltip.Context>
+  {:else}
+    <Tooltip.Trigger asChild={triggerElement} />
+  {/if}
   <Portal>
     <Tooltip.Positioner>
       <Tooltip.Content class={contentClass ?? tooltipContentClass}>

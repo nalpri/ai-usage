@@ -11,12 +11,10 @@ export interface QueryCurrentReportActivityRangeInput {
 }
 
 /**
- * The application shell's activity range: sessions per local day and hour of the current served
- * revision for one selection (period, harness, machine, origin), as sparse bounded cells. It counts the
- * rows of the Overview's day aggregate on its clock (ADR 0018), with the periods of ADR 0019 and the
- * filters of the focused report queries, inside one read-only snapshot of the current revision. A missing store,
- * a store without a publication and an incompatible store stay typed `UsageStoreError`s; the read
- * never answers an empty range in their place.
+ * The shell reads sparse session counts for the selected period and focused filters.
+ * A single read-only snapshot of the current or inspected revision supplies both the
+ * period (ADR 0019) and the local day and hour counts (ADR 0018). Unavailable stores
+ * and revisions surface as typed `UsageStoreError` failures.
  */
 export const queryCurrentReportActivityRange = (
   input: QueryCurrentReportActivityRangeInput,

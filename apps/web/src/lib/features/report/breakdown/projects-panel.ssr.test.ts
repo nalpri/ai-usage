@@ -141,11 +141,11 @@ const props = {
 describe('Projects breakdown render', () => {
   test('separates project and machine identity with semantic headers and line provenance', () => {
     const { body } = render(component, { props });
-    const breakdownBody = body.slice(0, body.indexOf('<details class='));
+    const breakdownBody = body.slice(0, body.lastIndexOf('<details class='));
 
     expect(body).toContain('data-breakdown-panel="projects"');
-    expect(body).toContain('aria-label="Search this breakdown"');
-    expect(body).toContain('>3 projects<');
+    expect(body).toContain('aria-label="Find in projects"');
+    expect(body.replace(/\s+/g, ' ')).toContain('>3 projects<');
     expect(body.match(/scope="col"/g)).toHaveLength(8);
     expect(body.match(/scope="row"/g)).toHaveLength(3);
     expect(body).toContain('>Lines changed</th>');

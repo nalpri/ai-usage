@@ -64,6 +64,7 @@
   import type { StateChangeHandler, TableSortingState, TableVisibilityState } from '../../../foundation/table/state';
   import type { SessionCampaignPage } from '../../../query/options/session-window';
   import type { ReportEmptyState } from '../../report/report-empty-state';
+  import { useDestinationHref } from '../../shell/navigation-owner-context';
   import { calculateSessionViewportHeight } from '../session-row-window';
   import {
     browserSessionSurfaceModeEnvironment,
@@ -94,6 +95,8 @@
     projectSessionVirtualRows,
     sessionVirtualBudgets,
   } from './session-virtualization';
+
+  const hrefFor = useDestinationHref();
 
   const SESSION_VIEWPORT_FALLBACK_HEIGHT = 520;
   const MIN_SESSION_TABLE_WIDTH = 720;
@@ -527,7 +530,7 @@
       <div class={emptyActions} data-session-empty-kind={emptyState?.kind ?? 'filtered-zero'}>
         {#if emptyState?.actionIntent === 'open-sources'}
           <span>{emptyState.title}</span>
-          <a class={ghostButton} href="/sources">{emptyState.actionLabel}</a>
+          <a class={ghostButton} href={hrefFor('/sources')}>{emptyState.actionLabel}</a>
         {:else}
           <span>{emptyState?.title ?? 'No sessions match these filters'}</span>
           <button class={ghostButton} onclick={onClearFilters} type="button">Clear filters</button>

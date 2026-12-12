@@ -7,20 +7,18 @@
 /* The lens switch (Lanes, Pilot, Timeline, Disk), shared by every page header. */
 .wt-views {
   display: inline-flex;
-  flex-shrink: 0;
-  padding: 1px;
-  border: 1px solid var(--wt-line);
-  border-radius: 7px;
+  flex-wrap: wrap;
+  gap: 18px;
+  width: fit-content;
 }
 .wt-surface .wt-views a {
   display: inline-flex;
   align-items: center;
-  min-height: 26px;
-  padding: 0 10px;
-  font-size: 12px;
+  min-height: 30px;
+  font-size: 14px;
   color: var(--wt-muted);
   white-space: nowrap;
-  border-radius: 5px;
+  border-bottom: 2px solid transparent;
 }
 .wt-surface .wt-views a:hover {
   color: var(--wt-ink);
@@ -28,7 +26,7 @@
 .wt-surface .wt-views a[aria-current="page"] {
   font-weight: 600;
   color: var(--wt-accent);
-  background: var(--wt-tint);
+  border-bottom-color: currentcolor;
 }
 
 /* One-line page head of the Pilot view. */

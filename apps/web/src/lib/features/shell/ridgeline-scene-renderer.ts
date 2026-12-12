@@ -18,6 +18,7 @@ import {
   type SceneColour,
   type SceneProjection,
   type SceneRow,
+  type SceneSpan,
   type SceneStage,
   WALL_STACK,
 } from './ridgeline-scene';
@@ -26,6 +27,7 @@ import {
 export interface SceneFrame {
   /** The one ridge a light runs along, if any: its row, where the light is and how strong. */
   readonly glint: { readonly row: number; readonly strength: number; readonly x: number } | null;
+  readonly inspection: SceneSpan | null;
   readonly lights: readonly RowLight[];
   readonly projection: SceneProjection;
   /** Per row, the share of the way from the previous relief to the next. */
@@ -81,7 +83,7 @@ const float STACK = ${WALL_STACK.toFixed(1)};
 const float APRON = ${APRON_DROP.toFixed(1)};
 const vec2 GRID = vec2(${RELIEF_COLUMNS.toFixed(1)}, ${RELIEF_ROWS.toFixed(1)});
 // How far a curtain goes under the line of the row in front, so no seam shows between the two.
-const float CURTAIN_OVERLAP = 2.0;
+const float CURTAIN_OVERLAP = 4.0;
 
 float ease(float from, float to, float value) {
   float amount = clamp((value - from) / (to - from), 0.0, 1.0);
@@ -111,13 +113,19 @@ vec3 traceRow(float along, vec4 a, vec4 b, float share) {
   float u = (x - (uStage.z - a.w)) / (2.0 * a.w);
   float shoulder = ease(-0.24, 0.06, u) * ease(1.24, 0.94, u) * uCamera.w;
   vec2 data = relief(u, a.x, share);
-  float height = shoulder * (a.z + STACK * data.y) + wobble * 0.3;
+  float depth = a.x - b.y * 0.4;
+  float ridge = cos((u - 0.5) * 17.0 + (1.0 - depth) * 5.0);
+  float height = shoulder * (a.z * (0.63 + 0.37 * ridge) + STACK * data.y) + wobble * 0.3;
+  float offset = x - uStage.z;
+  float wave = sin(0.017 * offset + 8.0 * depth);
+  float folds = swell(offset * 0.48, depth * 260.0, uRowC.w);
+  float ripple = (1.0 - a.x) * (folds + 11.0 * wave + (1.0 - shoulder) * (25.0 + 10.0 * wave));
   float base = uStage.w + (elevation(height, a.y) - uCamera.y) * uCamera.z + b.y * APRON;
   float lift = 0.0;
   if (b.x > 0.0 && u > 0.0 && u < 1.0) {
     lift = data.x * min(1.0, min(u * 14.0, (1.0 - u) * 14.0)) * b.x;
   }
-  return vec3(x, base - lift, lift);
+  return vec3(x, base - lift - ripple, lift);
 }
 vec3 trace(float along) {
   return traceRow(along, uRowA, uRowB, uRowC.x);
@@ -165,6 +173,7 @@ uniform vec3 uLine;
 uniform vec3 uCrest;
 uniform vec3 uRange;
 uniform vec3 uGlintLight;
+uniform vec3 uInspection;
 out vec4 outColour;
 
 // How much of a line a clearing leaves: 1 away from bare text.
@@ -211,7 +220,15 @@ void main() {
   float shade = clamp((vTrace.z - uLight.x) / max(1.0, uLight.y - uLight.x), 0.0, 1.0);
   float alpha = clamp(mix(uInk.y * 1.55, uInk.y * 0.55, shade), 0.0, 1.0) * cover;
   float glint = uGlint.z * max(0.0, 1.0 - abs(vTrace.w - uGlint.x) / uGlint.y);
-  outColour = vec4(mix(mix(uLine, uCrest, 0.62), uLine, shade) * alpha + uGlintLight * glint * alpha * 1.6, alpha);
+  // Illuminate the contours themselves under the pointer. No displacement: the heights remain data.
+  float x = gl_FragCoord.x / uDevice.z;
+  float distanceToSelection = max(0.0, max(uInspection.x-x, x-uInspection.y));
+  float focus = uInspection.z * (1.0-smoothstep(0.0, 48.0, distanceToSelection));
+  float rim = 1.0-smoothstep(0.0, 9.0, min(abs(x-uInspection.x),abs(x-uInspection.y)));
+  vec3 stroke = mix(mix(uLine, uCrest, 0.62), uLine, shade);
+  stroke = mix(stroke, uRange, focus * 0.76);
+  alpha = mix(alpha, cover, focus * 0.5);
+  outColour = vec4((stroke + uGlintLight * (glint * 1.6 + rim * focus * 0.62)) * alpha, alpha);
 }`;
 
 const SCREEN_VERTEX = `#version 300 es
@@ -307,6 +324,7 @@ const ROW_UNIFORMS = [
   'uCrest',
   'uRange',
   'uGlintLight',
+  'uInspection',
 ] as const;
 const SCREEN_UNIFORMS = ['uMode', 'uDevice', 'uHalo', 'uTint', 'uFade', 'uSide'] as const;
 
@@ -473,7 +491,7 @@ export const createSceneRenderer = (canvas: HTMLCanvasElement): SceneRenderer | 
     gl.bindVertexArray(empty);
     gl.uniform4f(screen.at.uDevice, ...device);
     gl.uniform4f(screen.at.uHalo, stage.vpx, 20, Math.max(420, stage.width * 0.46), 0.55);
-    gl.uniform4f(screen.at.uTint, ...shade(stage.palette.glow), 0.42);
+    gl.uniform4f(screen.at.uTint, ...shade(stage.palette.glow), 0.13);
     drawScreen(0);
 
     gl.useProgram(rows.program);
@@ -496,6 +514,8 @@ export const createSceneRenderer = (canvas: HTMLCanvasElement): SceneRenderer | 
     gl.uniform3f(rows.at.uCrest, ...shade(stage.palette.crest));
     gl.uniform3f(rows.at.uRange, ...shade(stage.palette.range));
     gl.uniform3f(rows.at.uGlintLight, ...shade(GLINT_LIGHT));
+    const bounds = frame.inspection;
+    gl.uniform3f(rows.at.uInspection, bounds?.left ?? 0, bounds?.right ?? 0, bounds ? 1 : 0);
     drawRows(frame);
 
     gl.useProgram(screen.program);
@@ -507,7 +527,7 @@ export const createSceneRenderer = (canvas: HTMLCanvasElement): SceneRenderer | 
       drawScreen(0);
     }
     const quiet = stage.span ? stage.span.left - 220 : stage.width + 1;
-    gl.uniform4f(screen.at.uFade, camera.footY + 6, camera.footY + DISSOLVE_REACH, quiet, quiet + 240);
+    gl.uniform4f(screen.at.uFade, camera.footY - 44, camera.footY + DISSOLVE_REACH * 0.45, quiet, quiet + 240);
     gl.uniform1f(screen.at.uSide, stage.span ? 0.34 : 0.5);
     gl.blendFunc(gl.ZERO, gl.SRC_ALPHA);
     drawScreen(1);

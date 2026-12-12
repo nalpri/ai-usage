@@ -61,6 +61,14 @@
   outline-offset: 3px;
   border-radius: 4px;
 }
+@media (forced-colors: none) {
+  .wt-surface :is(.wt-input, .wt-field textarea):focus-visible {
+    outline: none;
+    border-color: var(--wt-accent);
+    border-radius: 6px;
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--wt-accent) 15%, transparent);
+  }
+}
 .wt-surface:focus {
   outline: none;
 }
@@ -89,16 +97,19 @@
   color: var(--wt-muted);
 }
 .wt-head-actions {
-  display: grid;
-  gap: 4px;
-  align-content: start;
-  justify-items: end;
-  padding-top: 8px;
-  font-size: 11px;
-  color: var(--wt-muted);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+  align-items: center;
 }
 :where(.wt-head-actions) .wt-link {
   white-space: nowrap;
+}
+@media print {
+  [data-workspace-header] .wt-views,
+  .wt-head-actions {
+    display: none;
+  }
 }
 .wt-toolbar {
   display: flex;
@@ -173,8 +184,7 @@
   scroll-padding-inline: calc(var(--wt-task-w) + 8px)
     calc(var(--wt-next-w) + 8px);
   background: var(--wt-paper);
-  border: 1px solid var(--wt-line);
-  border-radius: 12px;
+  border-block: 1px solid var(--wt-line);
 }
 .wt-board:focus-visible {
   outline: 2px solid var(--wt-accent);
@@ -316,7 +326,7 @@
   -webkit-box-orient: vertical;
   overflow: hidden;
   -webkit-line-clamp: 2;
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 550;
   line-height: 1.4;
   overflow-wrap: anywhere;
@@ -1375,13 +1385,6 @@
   }
 }
 @media (max-width: 640px) {
-  .wt-head-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px 20px;
-    align-items: center;
-    padding-top: 0;
-  }
   .wt-head-actions .wt-link {
     display: inline-flex;
     align-items: center;
@@ -1547,7 +1550,6 @@
 .wt-project-tag {
   display: inline-block;
   max-width: 100%;
-  padding: 1px 7px;
   margin-bottom: 4px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1558,13 +1560,10 @@
   color: var(--wt-accent);
   letter-spacing: 0.01em;
   white-space: nowrap;
-  background: var(--wt-tint);
-  border-radius: 4px;
 }
 .wt-project-tag.wt-no-project {
   font-weight: 500;
   color: var(--wt-muted);
-  background: var(--wt-soft);
 }
 .wt-task-summary > .wt-meta {
   margin-top: 5px;
@@ -1671,10 +1670,7 @@
 
 /* Assigned Jira issues wait above the tasks, folded: assignment is a candidate, not a commitment. */
 .wt-intake {
-  margin: 0 0 14px;
-  background: var(--wt-paper);
-  border: 1px solid var(--wt-line);
-  border-radius: 12px;
+  border-top: 1px solid var(--wt-line);
 }
 .wt-intake summary {
   display: flex;
@@ -1702,9 +1698,8 @@
   color: var(--wt-warn);
 }
 .wt-intake-hint {
-  flex-basis: 100%;
-  padding-left: 18px;
-  font-size: 10px;
+  padding-left: 8px;
+  font-size: 11px;
   color: var(--wt-muted);
 }
 .wt-intake ul {

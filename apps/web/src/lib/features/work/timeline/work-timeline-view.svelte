@@ -30,6 +30,7 @@
   interface Props {
     client: Pick<WorkThreadsClient, 'detail' | 'list'>;
     href: (id: string) => string;
+    intakeHref: string;
     navigate: (url: URL, replaceState?: boolean) => Promise<void>;
     onFilter: (patch: { project?: string | null; search?: string | null }) => Promise<void>;
     onOpen: (event: MouseEvent, id: string) => void;
@@ -42,7 +43,8 @@
     url: URL;
   }
 
-  let { client, href, navigate, onFilter, onOpen, onReady, query, recoveredFocus, timeZone, url }: Props = $props();
+  let { client, intakeHref, href, navigate, onFilter, onOpen, onReady, query, recoveredFocus, timeZone, url }: Props =
+    $props();
 
   const filter = $derived({ project: query.project, search: query.search });
   const timelineOptions = $derived(workThreadTimelineQueryOptions(client, filter, { browser, enabled: true }));
@@ -166,6 +168,7 @@
     {detail}
     {domain}
     {href}
+    {intakeHref}
     {lanes}
     {loadedCopy}
     now={data.generatedAt}

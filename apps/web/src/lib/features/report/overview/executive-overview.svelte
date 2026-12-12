@@ -55,7 +55,7 @@
     '& dd, & dt': { m: 0 },
   });
   const metricValue = css({
-    textStyle: 'numeric',
+    fontVariantNumeric: 'tabular-nums',
     fontSize: { base: '25px', md: '30px' },
     fontWeight: 500,
     letterSpacing: '-0.035em',
@@ -126,10 +126,13 @@
   import type { ComponentProps } from 'svelte';
   import { fmtMoney } from '../../../foundation/presentation/format';
   import { aggregateApiValueMarkerFacts } from '../../../foundation/presentation/report-value';
+  import { useDestinationHref } from '../../shell/navigation-owner-context';
   import ActivityExplorer from '../range/activity-explorer.svelte';
   import type { ExecutiveOverviewModel } from './executive-overview-model';
   import { explanationWithCaveat } from './period-comparison-presentation';
   import { lowerBoundWindowLabel, type TimelineWindowPreview } from './timeline-window';
+
+  const hrefFor = useDestinationHref();
 
   let {
     activity,
@@ -197,7 +200,7 @@
     <h2 class={emptyTitle} id="executive-empty-title">{model.emptyState.title}</h2>
     <p class={qualification}>{model.emptyState.description}</p>
     {#if model.emptyState.actionIntent === 'open-sources'}
-      <a class={cx(ghostButton, action)} href="/sources">{model.emptyState.actionLabel}</a>
+      <a class={cx(ghostButton, action)} href={hrefFor('/sources')}>{model.emptyState.actionLabel}</a>
     {:else}
       <button class={cx(ghostButton, action)} onclick={onClearFilters} type="button">
         {model.emptyState.actionLabel}

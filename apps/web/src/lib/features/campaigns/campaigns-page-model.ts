@@ -6,13 +6,9 @@ import {
   sessionQueryFingerprint,
 } from '@ai-usage/report-core/session-query';
 import { campaignMapFixtureGeneratedAt } from '../../foundation/campaign-map-fixture';
-import type { DashboardSearch } from '../../foundation/dashboard/dashboard-search';
 import type { CampaignScrollState } from './campaign-virtual-window';
 import type { CampaignExplorationRefresh } from './campaigns-exploration-state.svelte';
 import type { CampaignExplorationAnchors, CampaignExplorationData } from './campaigns-query';
-
-/** The Harness select value that stands for a URL selecting more than one harness. */
-export const MULTIPLE_HARNESSES = 'inherited-harnesses';
 
 /** The report revision the page explores: what it last inspected, or the latest it can acquire. */
 export interface CampaignRevision {
@@ -39,14 +35,6 @@ export interface CampaignMemberPage {
 }
 
 const isKey = (key: string | undefined): key is string => Boolean(key);
-
-/** The URL filters the page's own controls do not edit, each as one readable line. */
-export const inheritedFiltersFor = (search: Pick<DashboardSearch, 'filters' | 'machine' | 'origin' | 'timeCell'>) => [
-  ...Object.entries(search.filters).map(([name, value]) => `${name}: ${value}`),
-  ...search.machine.map((value) => `machine: ${value}`),
-  ...search.origin.map((value) => `origin: ${value}`),
-  ...(search.timeCell ? [`local time: ${search.timeCell}`] : []),
-];
 
 /** The fixed revision of the synthetic campaign map; a fresh value per call. */
 export const syntheticCampaignRevision = (): CampaignRevision => ({
@@ -209,25 +197,6 @@ export const campaignRefreshFor = (input: {
     memberPageCount: input.memberPageCount,
     selectedKey,
     inspected: input.latest,
-  };
-};
-
-/** The search the filter form submits: its query, period and harness over the current search. */
-export const filteredSearchFrom = (search: DashboardSearch, form: FormData): DashboardSearch => {
-  const range = form.get('range');
-  const harness = String(form.get('harness') ?? '');
-  let nextHarness = harness ? [harness] : [];
-  if (harness === MULTIPLE_HARNESSES) {
-    nextHarness = search.harness;
-  }
-  return {
-    ...search,
-    q: String(form.get('q') ?? ''),
-    harness: nextHarness,
-    range:
-      range === 'custom'
-        ? search.range
-        : { mode: range === '7d' || range === '90d' || range === 'all' || range === 'today' ? range : '30d' },
   };
 };
 

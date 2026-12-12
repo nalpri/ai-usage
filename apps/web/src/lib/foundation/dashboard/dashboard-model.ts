@@ -341,7 +341,9 @@ export interface PeriodRecordedHistoryInput {
 
 const filtersBeyondHarness = ({ fields, localTimeCell, machine, origin, query }: SessionQueryFilters): boolean =>
   query.trim() !== '' ||
-  Object.values(fields).some((value) => value !== undefined && value.trim() !== '') ||
+  Object.values(fields).some(
+    (value) => value !== undefined && (typeof value === 'string' ? value.trim() !== '' : value.length > 0),
+  ) ||
   machine.length > 0 ||
   (origin?.length ?? 0) > 0 ||
   localTimeCell !== undefined;

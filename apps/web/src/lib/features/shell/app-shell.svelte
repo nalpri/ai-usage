@@ -5,10 +5,15 @@
   import { navigating, page } from '$app/state';
   import type { SentNavigation } from '../../foundation/navigation/svelte/navigation';
   import type { RuntimeMode } from '../../foundation/runtime-mode';
+  import { type AnalysisToolbar, provideAnalysisToolbar } from './analysis-toolbar';
   import AppNavigation from './app-navigation.svelte';
   import { createDirtyGuardRegistry, provideDirtyGuardRegistry } from './dirty-navigation-context';
-  import { PRODUCT_NAME, routedPageUrl, shellLocationFor } from './navigation';
-  import { createShellNavigationOwner, provideShellNavigationOwner } from './navigation-owner-context';
+  import { destinationHref, PRODUCT_NAME, routedPageUrl, shellLocationFor } from './navigation';
+  import {
+    createShellNavigationOwner,
+    provideDestinationHref,
+    provideShellNavigationOwner,
+  } from './navigation-owner-context';
   import { createPageStateWriter, providePageStateWriter } from './page-state-writer';
   import ProductMark from './product-mark.svelte';
   import type { ProviderQuotaRailEntry } from './provider-quota-rail';
@@ -63,6 +68,7 @@
     },
   });
   provideShellNavigationOwner(shellNavigation);
+  provideDestinationHref((href) => destinationHref(page, href, shellNavigation.headingUrl() ?? pageUrl));
   afterNavigate(() => shellNavigation.landed());
   const pageState = createPageStateWriter({
     href: () => page.url.href,
@@ -102,9 +108,9 @@
     bg: 'canvas',
     // The ridgeline scene shows through in the dark scheme; the bar scrolls with the page, so no
     // content ever runs under it. Where the scene is not drawn (forced colours) it keeps the canvas.
-    _darkScheme: { bg: 'transparent', _highContrast: { bg: 'canvas' } },
+    _darkScheme: { bg: 'transparent', borderBottomColor: 'transparent', _highContrast: { bg: 'canvas' } },
     color: 'muted',
-    fontSize: '12px',
+    fontSize: 'body',
     _print: { display: 'none' },
   });
   const topbarLocation = css({ display: 'flex', alignItems: 'center', gap: '10px', minW: 0 });
@@ -125,11 +131,25 @@
     // Where the scene is not drawn (forced colours, print) the page keeps its canvas.
     '& main': { _darkScheme: { bg: 'transparent', _highContrast: { bg: 'canvas' }, _print: { bg: 'canvas' } } },
   });
+  let analysis = $state.raw<AnalysisToolbar>();
+  provideAnalysisToolbar((toolbar) => {
+    analysis = toolbar;
+    return () => {
+      if (analysis === toolbar) {
+        analysis = undefined;
+      }
+    };
+  });
   let contentElement = $state<HTMLDivElement>();
 </script>
 
 <AppNavigation {pageStateFailure} {providerQuota} {...quotaRail === undefined ? {} : { quotaRail }} {runtimeMode} />
-<RidgelineSceneQuery content={contentElement} {runtimeMode} />
+<RidgelineSceneQuery
+  {analysis}
+  content={contentElement}
+  pending={Boolean(sentNavigation || navigating.to)}
+  {runtimeMode}
+/>
 <div class={content} data-app-shell-content bind:this={contentElement}>
   <header class={topbar} data-workspace-topbar style:view-transition-name="workspace-topbar">
     <ReportProgress pending={visibleReportPending?.() ?? false} />
@@ -145,6 +165,7 @@
       {/each}
       <span class={locationCurrent}>{breadcrumbCurrent}</span>
     </div>
+    <div class="analysis-slot">{@render analysis?.controls()}</div>
     {#if runtimeMode !== 'demo' && sourceControlSummary}
       {@render sourceControlSummary()}
     {:else if runtimeMode === 'demo'}
@@ -153,3 +174,77 @@
   </header>
   {@render children()}
 </div>
+
+<style>
+  [data-app-shell-content]:has(:global([data-dashboard-filter-stack])) [data-workspace-topbar] {
+    z-index: 22;
+  }
+  /* The server renders the destination's markup after its parent. Reserve the exact header
+     slot before hydration so the heading and the first result do not move on mount. */
+  [data-app-shell-content] {
+    --analysis-slot-height: 42px;
+  }
+  .analysis-slot {
+    anchor-name: --analysis-toolbar;
+    min-height: var(--analysis-slot-height);
+    flex: 1 1 0;
+    min-width: 0;
+    max-width: 940px;
+    margin-inline: auto;
+  }
+  [data-app-shell-content]:not(:has(:global([data-dashboard-filter-stack]))) .analysis-slot {
+    display: none;
+  }
+  /* The non-modal desktop drawer leaves the left side of the report interactive.
+     Keep the period trigger there and let the open menu clear the drawer. */
+  @media screen and (min-width: 1041px) {
+    [data-app-shell-content]:has(:global([data-session-detail-slot][data-selected-row-id])) .analysis-slot {
+      order: -1;
+      margin-inline-start: 0;
+    }
+  }
+  @media screen and (min-width: 48rem) {
+    [data-app-shell-content]:has(:global([data-session-detail-slot][data-selected-row-id]))
+      [data-workspace-topbar]:has(:global([data-dashboard-filter-stack] details[open])) {
+      z-index: 61;
+    }
+  }
+  @media screen and (max-width: 1040px) {
+    [data-app-shell-content]:has(:global([data-dashboard-filter-stack])) {
+      --breadcrumb-height: 48px;
+      /* Both rows and the bottom border count towards the page's available height. */
+      --ai-usage-shell-header-height: calc(var(--breadcrumb-height) + var(--analysis-slot-height) + 1px);
+    }
+    [data-app-shell-content]:has(:global([data-dashboard-filter-stack])) [data-workspace-topbar] {
+      flex-wrap: wrap;
+      row-gap: 0;
+    }
+    .analysis-slot {
+      flex-basis: 100%;
+      order: 3;
+      max-width: none;
+    }
+    [data-app-shell-content]:has(:global([data-dashboard-filter-stack]))
+      [data-workspace-topbar]
+      [data-shell-breadcrumb] {
+      min-height: var(--breadcrumb-height);
+    }
+  }
+  @media screen and (max-width: 980px) {
+    [data-app-shell-content] {
+      --analysis-slot-height: 91px;
+    }
+  }
+  @font-face {
+    font-family: Manrope;
+    src: url("./fonts/Manrope500.ttf") format("truetype");
+    font-weight: 400 500;
+    font-display: swap;
+  }
+  @font-face {
+    font-family: Manrope;
+    src: url("./fonts/Manrope600.ttf") format("truetype");
+    font-weight: 550 700;
+    font-display: swap;
+  }
+</style>

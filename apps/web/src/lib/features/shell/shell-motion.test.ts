@@ -9,7 +9,7 @@ const end = routedPage;
 
 describe('workspace atmosphere', () => {
   test('geometry is bounded, deterministic and varied by section', () => {
-    const sections = ['Usage overview', 'One thread per task.', 'Campaigns', 'Skills', 'Sources', 'Sync', 'Delegation'];
+    const sections = ['Usage overview', 'Work', 'Campaigns', 'Skills', 'Sources', 'Sync', 'Delegation'];
     const geometries = sections.map((section) => atmosphereContours(section));
     for (const [index, section] of sections.entries()) {
       expect(geometries[index]).toEqual(atmosphereContours(section));

@@ -85,7 +85,14 @@ export type SessionTextSortField = (typeof sessionTextSortFields)[number];
 
 export const sessionFieldFilterKeys = ['campaign', 'provider', 'model', 'project'] as const;
 export type SessionFieldFilterKey = (typeof sessionFieldFilterKeys)[number];
-export type SessionFieldFilters = Partial<Record<SessionFieldFilterKey, string>>;
+export type SessionFieldFilters = Partial<Record<SessionFieldFilterKey, string | readonly string[]>>;
+
+export const fieldValues = (value: SessionFieldFilters[SessionFieldFilterKey]): readonly string[] => {
+  if (typeof value === 'string') {
+    return [value];
+  }
+  return value ?? [];
+};
 
 export type LocalTimeHour =
   | 0
@@ -463,7 +470,12 @@ const parseFieldFilters = (value: unknown): SessionFieldFilters => {
     if (!isSessionFieldFilterKey(key)) {
       throw new SessionQueryValidationError(`Unknown session field filter: ${key}`);
     }
-    filters[key] = requireTrimmedString(fieldValue, `filters.fields.${key}`);
+    if (Array.isArray(fieldValue) && fieldValue.length > 0) {
+      const values = normalizeStringList(fieldValue, `filters.fields.${key}`);
+      filters[key] = values.length === 1 ? values[0]! : values;
+    } else {
+      filters[key] = requireTrimmedString(fieldValue, `filters.fields.${key}`);
+    }
   }
   return Object.fromEntries(
     sessionFieldFilterKeys.flatMap((key) => (filters[key] === undefined ? [] : [[key, filters[key]]])),
@@ -611,13 +623,15 @@ const OriginListSchema = Schema.Array(
   ),
 ).check(Schema.isMaxLength(MAX_FILTER_LIST_LENGTH));
 
+const exactValues = Schema.optionalKey(
+  Schema.Union([trimmedText(MAX_STRING_LENGTH), FilterListSchema.check(Schema.isMinLength(1))]),
+);
 const SessionFieldFiltersSchema = Schema.Struct({
-  campaign: Schema.optionalKey(trimmedText(MAX_STRING_LENGTH)),
-  model: Schema.optionalKey(trimmedText(MAX_STRING_LENGTH)),
-  project: Schema.optionalKey(trimmedText(MAX_STRING_LENGTH)),
-  provider: Schema.optionalKey(trimmedText(MAX_STRING_LENGTH)),
+  campaign: exactValues,
+  model: exactValues,
+  project: exactValues,
+  provider: exactValues,
 });
-
 const LocalTimeCellSchema = Schema.Struct({
   hour: Schema.Number.check(Schema.makeFilter(isLocalTimeHour, { expected: 'an hour from 0 to 23' })),
   weekday: Schema.Number.check(Schema.makeFilter(isLocalTimeWeekday, { expected: 'a weekday from 0 to 6' })),
@@ -701,9 +715,7 @@ const buildSessionQueryRequest = (request: SessionQueryRequestInput): SessionQue
   return {
     cursor: request.cursor,
     filters: {
-      fields: Object.fromEntries(
-        sessionFieldFilterKeys.flatMap((key) => (fields[key] === undefined ? [] : [[key, fields[key]]])),
-      ),
+      fields: parseFieldFilters(fields),
       harness: normalizedStringList(request.filters.harness),
       ...(localTimeCell === undefined
         ? {}
@@ -2585,8 +2597,30 @@ export const classifierRollupLabelForSessionRow = (row: SessionPresentationRow):
   return count > 0 ? `+ ${count} automated ${count === 1 ? 'review' : 'reviews'}` : null;
 };
 
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
-const matchesSessionQuery = (row: SessionPresentationRow, request: SessionQueryRequest, timeZone: string): boolean => {
+const matchesExactFields = (row: SessionPresentationRow, fields: SessionFieldFilters): boolean => {
+  if (
+    fields.campaign !== undefined &&
+    !fieldValues(fields.campaign).includes(sessionCampaignIdentityForRow(row).campaignKey)
+  ) {
+    return false;
+  }
+  if (fields.provider !== undefined && !fieldValues(fields.provider).includes(row.providerDisplay)) {
+    return false;
+  }
+  if (fields.model !== undefined && !sessionModelKeys(row).some((key) => fieldValues(fields.model).includes(key))) {
+    return false;
+  }
+  if (fields.project !== undefined && !fieldValues(fields.project).includes(row.projectKey)) {
+    return false;
+  }
+  return true;
+};
+
+export const matchesSessionQuery = (
+  row: SessionPresentationRow,
+  request: Pick<SessionQueryRequest, 'filters' | 'range'>,
+  timeZone: string,
+): boolean => {
   const { fields } = request.filters;
   if (request.filters.query && !row.searchText.includes(request.filters.query)) {
     return false;
@@ -2603,16 +2637,7 @@ const matchesSessionQuery = (row: SessionPresentationRow, request: SessionQueryR
   if (request.filters.origin?.length && row.origin !== undefined && !request.filters.origin.includes(row.origin)) {
     return false;
   }
-  if (fields.campaign !== undefined && sessionCampaignIdentityForRow(row).campaignKey !== fields.campaign) {
-    return false;
-  }
-  if (fields.provider !== undefined && row.providerDisplay !== fields.provider) {
-    return false;
-  }
-  if (fields.model !== undefined && !sessionModelKeys(row).includes(fields.model)) {
-    return false;
-  }
-  if (fields.project !== undefined && row.projectKey !== fields.project) {
+  if (!matchesExactFields(row, fields)) {
     return false;
   }
   if (request.range.from && (row.activeTime === null || row.activeTime < Date.parse(request.range.from))) {

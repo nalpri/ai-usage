@@ -1,5 +1,23 @@
 @import "../styled-system/styles.css";
 
+/* Apply the same pointer behaviour to native controls, component styles and
+   delegated focus targets, including focus restored by the router. Keep system
+   contrast themes and explicit keyboard navigation under their own rules. */
+@media (forced-colors: none) {
+  :root:not([data-keyboard-navigation]) :focus,
+  :root:not([data-keyboard-navigation])
+    :focus
+    > :is([data-detail-hint-glyph], .wc-row) {
+    outline: none !important;
+  }
+  :root:not([data-keyboard-navigation]) :is(input, textarea, select):focus,
+  :root:not([data-keyboard-navigation])
+    [data-report-range-part$="brush"]
+    > :focus-within {
+    box-shadow: none !important;
+  }
+}
+
 ::view-transition-group(*) {
   animation-duration: 200ms;
   animation-timing-function: ease-in-out;

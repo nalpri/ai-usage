@@ -1,11 +1,8 @@
 import type { SessionPresentationRow } from '@ai-usage/report-core/session-query';
-import { type DashboardSearch, dashboardSearchDefaultsFor } from '../../foundation/dashboard/dashboard-search';
-import { dashboardUrlFor } from '../../foundation/navigation/svelte/dashboard-url';
 import { panelOpenedFromReport, sessionPanelHistoryState } from '../sessions/detail/session-route';
-import { dashboardSearchCodec } from '../shell/navigation';
 import type { ShellNavigationOwner } from '../shell/navigation-owner-context';
 import type { CampaignExplorationState } from './campaigns-exploration-state.svelte';
-import { type CampaignRevision, filteredSearchFrom } from './campaigns-page-model';
+import type { CampaignRevision } from './campaigns-page-model';
 
 export interface CampaignNavigationActionsOptions {
   /** The exploration fields a selection resets or reveals, and the restart onto the latest results. */
@@ -26,11 +23,8 @@ export interface CampaignNavigationActionsOptions {
   readonly href: () => string;
   readonly latest: () => CampaignRevision | null;
   readonly pageState: () => App.PageState;
-  /** The current page URL as the dashboard URL helpers take it. */
-  readonly pageUrl: () => URL;
   /** The revision a loaded row was read at; none for a row the page has not acquired. */
   readonly rowRevisionFor: (rowId: string) => string | undefined;
-  readonly search: () => DashboardSearch;
   readonly selectedKey: () => string;
   readonly selectedSessionId: () => string;
   /** The row of the open session panel, when it is open. */
@@ -80,17 +74,6 @@ export const createCampaignNavigationActions = (options: CampaignNavigationActio
   };
 
   return {
-    applyFilters: (event: SubmitEvent): void => {
-      event.preventDefault();
-      if (!(event.currentTarget instanceof HTMLFormElement)) {
-        return;
-      }
-      const next = filteredSearchFrom(options.search(), new FormData(event.currentTarget));
-      const url = dashboardUrlFor(options.pageUrl(), next, dashboardSearchCodec);
-      url.searchParams.delete('selectedCampaign');
-      url.searchParams.delete('selectedSession');
-      navigate(url);
-    },
     /** Opens the given session, or closes the panel and returns focus to its row. */
     changeSelection: (next: { readonly row: Pick<SessionPresentationRow, 'rowId'> } | null): void => {
       if (next) {
@@ -105,12 +88,6 @@ export const createCampaignNavigationActions = (options: CampaignNavigationActio
       const url = new URL(options.href());
       url.searchParams.delete('selectedSession');
       navigate(url, { replace: true });
-    },
-    clearFilters: (): void => {
-      const url = dashboardUrlFor(options.pageUrl(), dashboardSearchDefaultsFor('date'), dashboardSearchCodec);
-      url.searchParams.delete('selectedCampaign');
-      url.searchParams.delete('selectedSession');
-      navigate(url);
     },
     clearSelection: (): void => {
       exploration.automaticCampaign = '';

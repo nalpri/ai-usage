@@ -9,7 +9,7 @@ import {
 } from './browser-test';
 
 /**
- * The ridgeline scene behind the shell (`ridgeline-scene.svelte`): dark scheme only, decoration only.
+ * The ridgeline scene behind the shell (`ridgeline-scene.svelte`): the inert artwork and its separate range inspector.
  * Every wait is on the scene's own paint signal (`data-scene-painted`, `data-scene-range`) or on the
  * page's frames, never on a timeout.
  */
@@ -240,6 +240,7 @@ test.describe('in the dark scheme', () => {
     await expect(sceneOf(page)).not.toHaveAttribute('data-scene-painted', first);
     const second = await settledKey(page);
     expect(second).not.toBe(first);
+    await expect(page.locator('[data-ridgeline-inspector]')).toHaveCount(0);
     const watched = await page.evaluate(() => {
       const watch = window as unknown as { sceneBlankFrames: number; sceneFrames: number; sceneWatching: boolean };
       watch.sceneWatching = false;
@@ -358,6 +359,7 @@ test.describe('in the dark scheme', () => {
       }
     });
     // A change of period in the page: the scene asks for that selection and draws it.
+    await page.locator('[data-dashboard-filter-stack] .period summary').click();
     await page.getByRole('region', { name: 'Report period' }).getByRole('button', { exact: true, name: '7d' }).click();
     await expect(sceneOf(page)).toHaveAttribute('data-scene-range', '8');
     const week = await settledKey(page);
@@ -369,6 +371,158 @@ test.describe('in the dark scheme', () => {
     await openHydratedReport(page, `/?harness=${encodeURIComponent(JSON.stringify(['No such harness']))}`);
     await settledKey(page);
     await expect(sceneOf(page)).toHaveAttribute('data-scene-range', 'none');
+  });
+
+  test('hover reads activity, a drag commits once and a click zooms down to an hour', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await openHydratedReport(page, '/?range=7d');
+    await settledKey(page);
+    const slider = page.getByRole('slider', { name: 'Explore activity', exact: true });
+    const tip = page.locator('[data-activity-readout]');
+    const point = async (u: number) => {
+      const box = await slider.boundingBox();
+      if (!box) {
+        throw new Error('Expected room to inspect the relief');
+      }
+      await page.mouse.move(box.x + box.width * u, box.y + box.height / 2);
+    };
+    const param = (key: string) => new URL(page.url()).searchParams.get(key);
+    await point(0.99);
+    await expect(tip).toContainText('Jun 11');
+    await page.mouse.down();
+    await point(0.55);
+    await expect(tip).toContainText('Jun 8');
+    expect(param('range')).toBe('7d');
+    await page.keyboard.press('Escape');
+    await page.mouse.up();
+    await expect(tip).toBeHidden();
+    expect(param('range')).toBe('7d');
+    await point(0.99);
+    await page.mouse.down();
+    await point(0.55);
+    await page.mouse.up();
+    await expect.poll(() => param('range')).toBe('2026-06-08..2026-06-11');
+    await expect(sceneOf(page)).toHaveAttribute('data-scene-range', '4');
+    await point(0.99);
+    await page.mouse.down();
+    await page.mouse.up();
+    await expect.poll(() => param('range')).toBe('2026-06-11..2026-06-11');
+    await expect(sceneOf(page)).toHaveAttribute('data-scene-range', '1');
+    await slider.press('Home');
+    await slider.press('ArrowRight');
+    await expect(slider).toHaveAttribute('aria-valuenow', '1');
+    await slider.press('Enter');
+    await expect.poll(() => param('timeCell')).toBe('THU-01');
+    await page.goBack();
+    await expect.poll(() => param('timeCell')).toBeNull();
+    await expect(slider).toBeVisible();
+    await expect(slider).toHaveAttribute('aria-disabled', 'false');
+    await slider.click({ modifiers: ['Shift'] });
+    await expect.poll(() => param('range')).toBe('2026-06-08..2026-06-11');
+    await expect(slider).toHaveAttribute('aria-disabled', 'false');
+    await page.keyboard.press('Escape');
+    await expect(slider).toHaveCSS('outline-style', 'none');
+    await page.getByRole('button', { name: 'Zoom out', exact: true }).click();
+    await expect.poll(() => param('range')).toBe('7d');
+  });
+
+  test('zoom works from an empty shared hour on desktop and mobile without losing other filters', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const query = new URLSearchParams({
+      range: '2026-02-12..2026-02-12',
+      timeCell: 'THU-01',
+      q: 'no-such-session',
+      group: '["model"]',
+    });
+    await openHydratedReport(page, `/?${query}`);
+    const param = (key: string) => new URL(page.url()).searchParams.get(key);
+    await settledKey(page);
+    await expect(page.locator('[data-ridgeline-inspector]')).toHaveCount(0);
+    const controls = page.locator('[data-activity-zoom]');
+    const out = controls.getByRole('button', { name: 'Zoom out' });
+    await out.click();
+    await expect.poll(() => param('timeCell')).toBeNull();
+    expect(param('range')).toBe('2026-02-12..2026-02-12');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await out.click();
+    await expect.poll(() => param('range')).toBe('2026-02-09..2026-02-15');
+    await controls.getByRole('button', { name: 'All time' }).press('Enter');
+    await expect.poll(() => param('range')).toBe('all');
+    expect(param('group')).toBe(query.get('group'));
+    expect(param('q')).toBe(query.get('q'));
+    await expect(controls).toHaveCount(0);
+    await expect(page.locator('[data-dashboard-filter-stack] summary')).toBeFocused();
+  });
+
+  test('zooming dates preserves the hour already applied to the wider range', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await openHydratedReport(page, '/?range=7d&timeCell=THU-09');
+    const slider = page.locator('[data-ridgeline-inspector]');
+    const param = (name: string) => new URL(page.url()).searchParams.get(name);
+    await slider.press('End');
+    await slider.press('Enter');
+    await expect.poll(() => param('range')).toBe('2026-06-11..2026-06-11');
+    expect(param('timeCell')).toBe('THU-09');
+    await page.getByRole('button', { name: 'Zoom out' }).click();
+    await expect.poll(() => param('range')).toBe('7d');
+    expect(param('timeCell')).toBe('THU-09');
+    await page.getByRole('button', { name: 'Zoom out' }).click();
+    await expect.poll(() => param('timeCell')).toBeNull();
+  });
+
+  test('editing the same date by hand starts a fresh zoom path', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await openHydratedReport(page, '/?range=90d');
+    const slider = page.locator('[data-ridgeline-inspector]');
+    const range = () => new URL(page.url()).searchParams.get('range');
+    await slider.press('End');
+    await slider.press('Enter');
+    await expect.poll(range).toBe('2026-06-11..2026-06-11');
+    const summary = page.locator('[data-dashboard-filter-stack] summary');
+    const period = page.getByRole('region', { name: 'Report period' });
+    await summary.click();
+    await period.getByRole('button', { name: 'All time', exact: true }).click();
+    await expect.poll(range).toBe('all');
+    await summary.click();
+    await period.getByRole('button', { name: 'Choose a custom report period' }).click();
+    const from = period.getByLabel('From', { exact: true });
+    await from.fill('2026-06-11');
+    await from.press('Tab');
+    await expect.poll(range).toBe('2026-06-11..2026-06-11');
+    await page.keyboard.press('Escape');
+    await page.getByRole('button', { name: 'Zoom out' }).click();
+    await expect.poll(range).toBe('2026-06-05..2026-06-11');
+  });
+
+  test('keyboard selection uses the same bounds, with no inspector over a narrow title', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await openHydratedReport(page, '/?range=7d');
+    await settledKey(page);
+    const slider = page.getByRole('slider', { name: 'Explore activity', exact: true });
+    await slider.press('End');
+    await slider.press('Shift+ArrowLeft');
+    await slider.press('Enter');
+    await expect.poll(() => new URL(page.url()).searchParams.get('range')).toBe('2026-06-10..2026-06-11');
+    await expect(slider).toHaveAttribute('aria-disabled', 'false');
+    await expect(slider).toBeFocused();
+    await expect(slider).toHaveCSS('outline-style', 'none');
+    await expect(page.locator('[data-activity-readout]')).toBeVisible();
+    const selected = await slider.getAttribute('aria-valuenow');
+    await slider.hover();
+    await page.mouse.move(0, 0);
+    await expect(page.locator('[data-activity-readout]')).toBeVisible();
+    expect(await slider.getAttribute('aria-valuenow')).toBe(selected);
+    await page.keyboard.press('-');
+    await expect.poll(() => new URL(page.url()).searchParams.get('range')).toBe('7d');
+    await expect(slider).toHaveAttribute('aria-disabled', 'false');
+    await page.keyboard.press('0');
+    await expect.poll(() => new URL(page.url()).searchParams.get('range')).toBe('all');
+    await expect(slider).toHaveAttribute('aria-disabled', 'false');
+    await page.keyboard.press('0');
+    await expect(page.locator('[data-activity-readout]')).toBeVisible();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(slider).toHaveCount(0);
   });
 
   test('the report filter toolbar frosts the scene instead of cutting it, and is opaque under forced colours', async ({

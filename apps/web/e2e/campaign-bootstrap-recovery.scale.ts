@@ -182,14 +182,27 @@ test('uses the latest filters when a delayed bootstrap retry recovers', async ({
     await enterCampaigns(page);
     await page.getByRole('button', { name: 'Retry', exact: true }).click({ timeout: 20_000 });
     await expect.poll(bootstrap.attempts).toBe(2);
-    await page.getByRole('searchbox', { name: 'Find a campaign', exact: true }).fill('Continuity campaign 0159');
-    await page.getByRole('button', { name: 'Apply filters', exact: true }).click();
+    const breakdownReads: string[] = [];
+    page.on('request', (request) => {
+      if (new URL(request.url()).pathname === '/rpc/report/focusedBreakdown') {
+        breakdownReads.push(request.url());
+      }
+    });
+    const search = page.locator('[data-dashboard-filter-stack] input[role=combobox]');
+    await search.fill('Continuity campaign 0159');
+    await expect(page.getByRole('option', { name: 'Continuity campaign 0159' })).toBeVisible();
+    // Leave the menu open past the 150 ms suggestion debounce. Enter would cancel that timer.
+    await page.waitForTimeout(350);
+    expect(breakdownReads).toEqual([]);
+    await search.press('Enter');
     await expect.poll(() => new URL(page.url()).searchParams.get('q')).toBe('Continuity campaign 0159');
     expect(requests.campaigns).toEqual([]);
+    expect(breakdownReads).toEqual([]);
     bootstrap.release();
 
     await expect(page.locator('[data-campaign-card]')).toHaveCount(1);
     await expect(page.locator('[data-campaign-card]')).toContainText('Continuity campaign 0159');
+    await expect(page.locator('[data-dashboard-filter-stack] .period summary')).toBeVisible();
     await expect(page.locator('[data-campaign-scroll="map"] [data-campaign-node]')).toHaveCount(1);
     await expect(page.getByRole('button', { name: 'Retry', exact: true })).toHaveCount(0);
     expect(bootstrap.attempts()).toBe(2);
@@ -697,7 +710,7 @@ test('shows one refusal of a kept report, keeps it through a held Retry and clea
     // names that failure, and the reader moves keyboard focus to its Retry.
     await page.locator('main h1').hover();
     destination.fail();
-    const filter = page.getByRole('textbox', { name: FILTER_INPUT, exact: true });
+    const filter = page.getByRole('combobox', { name: FILTER_INPUT, exact: true });
     await filter.fill('Continuity campaign 0001');
     await filter.press('Enter');
     await expect.poll(() => new URL(page.url()).searchParams.get('q')).toBe('Continuity campaign 0001');

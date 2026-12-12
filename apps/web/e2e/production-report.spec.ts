@@ -272,7 +272,7 @@ test('renders the report timeline on the initial production Overview', async ({ 
   const navigationResponse = await page.goto('/');
   await expect(page.locator('main[data-hydrated="true"]')).toBeVisible();
   const navigationToHydratedMs = performance.now() - navigationStartedAt;
-  const dateRange = page.getByRole('region', { name: 'Report period' });
+  const dateRange = page.locator('.period');
   const activity = page.getByRole('region', { name: 'Activity' });
   try {
     await expect(dateRange).toContainText('Jun 3 → Jul 03, 2026');
@@ -513,18 +513,20 @@ test('reuses the current revision bootstrap across Sessions filter and sort with
   browserBootstrapRequests.length = 0;
   routeDataRequests.length = 0;
 
-  const search = page.getByRole('textbox', {
+  const search = page.getByRole('combobox', {
     name: 'Filter sessions by title, project, model, provider, or harness',
   });
   const filteredSessionsResponse = page.waitForResponse(
     (response) => new URL(response.url()).pathname === SESSION_PAGE_PATH,
   );
   await search.fill('codex');
+  await search.press('Enter');
   await filteredSessionsResponse;
   await expect.poll(() => new URL(page.url()).searchParams.get('q')).toBe('codex');
   await expect.poll(() => browserBootstrapRequests.length).toBe(0);
   await expect(page.locator('[data-report-refresh-pending]')).toHaveCount(0);
   await expect.poll(() => trace.counts('session-actions').operations['session.page'] ?? 0).toBe(1);
+  await expect.poll(() => trace.counts('session-actions').operations['report.activityRange']).toBe(1);
   expect(browserBootstrapRequests).toHaveLength(0);
 
   const sortedSessionsResponse = page.waitForResponse(
@@ -539,7 +541,8 @@ test('reuses the current revision bootstrap across Sessions filter and sort with
   expect(browserBootstrapRequests).toHaveLength(0);
   expect(routeDataRequests).toEqual([]);
   const counts = trace.counts('session-actions');
-  expect(counts.operations).toEqual({ 'report.focusedOverview': 1, 'session.page': 2 });
+  // Search changes the scene selection. Sorting only changes the Sessions page.
+  expect(counts.operations).toEqual({ 'report.activityRange': 1, 'report.focusedOverview': 1, 'session.page': 2 });
   expect(counts.routeData).toBe(0);
   writeCharacterization('sessions-filter-sort', counts);
   trace.dispose();
@@ -589,13 +592,14 @@ test('records filter range sort and history request counts without route data', 
   await workspace.evaluate((element) => element.setAttribute('data-plan-069-workspace', 'history'));
   trace.checkpoint('filter-range-sort-history');
 
-  const search = page.getByRole('textbox', {
+  const search = page.getByRole('combobox', {
     name: 'Filter sessions by title, project, model, provider, or harness',
   });
   const filteredSessionsResponse = page.waitForResponse(
     (response) => new URL(response.url()).pathname === SESSION_PAGE_PATH,
   );
   await search.fill('codex');
+  await search.press('Enter');
   await filteredSessionsResponse;
   await expect.poll(() => new URL(page.url()).searchParams.get('q')).toBe('codex');
   await expect(page.locator('[data-report-refresh-pending]')).toHaveCount(0);
@@ -609,6 +613,7 @@ test('records filter range sort and history request counts without route data', 
   const rangedSessionsResponse = page.waitForResponse(
     (response) => new URL(response.url()).pathname === SESSION_PAGE_PATH,
   );
+  await page.locator('[data-dashboard-filter-stack] .period summary').click();
   await page.getByRole('region', { name: 'Report period' }).getByRole('button', { exact: true, name: '7d' }).click();
   await rangedSessionsResponse;
   await expect.poll(() => new URL(page.url()).searchParams.get('range')).not.toBeNull();
@@ -625,10 +630,10 @@ test('records filter range sort and history request counts without route data', 
   await expect(workspace).toHaveAttribute('data-plan-069-workspace', 'history');
   const counts = trace.counts('filter-range-sort-history');
   // Filter, sort, and range have distinct semantic query identities. History reuses those
-  // completed entries without adding route data or another Sessions request. The new period is a new
-  // selection, so the shell's scene asks for its activity range once.
+  // completed entries without adding route data or another Sessions request. The scene reads
+  // activity once for the text filter and once for the new period.
   expect(counts.operations).toEqual({
-    'report.activityRange': 1,
+    'report.activityRange': 2,
     'report.focusedOverview': 2,
     'session.page': 3,
   });
@@ -679,6 +684,7 @@ test('records one exact expiry and one failed background refresh while retaining
   });
 
   trace.checkpoint('expiry');
+  await page.locator('[data-dashboard-filter-stack] .period summary').click();
   await page.getByRole('region', { name: 'Report period' }).getByRole('button', { exact: true, name: '7d' }).click();
   await expect(page.locator('[data-report-refresh-error]')).toBeVisible();
   await expect(completeOutput).toBeVisible();
@@ -698,12 +704,14 @@ test('records one exact expiry and one failed background refresh while retaining
   trace.checkpoint('background-failure');
   const chartOptions = page.getByRole('region', { name: 'Activity' }).locator('details[aria-label="Explore activity"]');
   await chartOptions.locator('summary').click();
-  await page.getByRole('region', { name: 'Activity' }).getByLabel('Group by').selectOption({ label: 'Model' });
+  await page.getByLabel('Group by', { exact: true }).selectOption({ label: 'Model' });
+  await expect(page.locator('[data-selection-groups] > summary')).toContainText('Model');
   await expect(page.locator('[data-report-refresh-error]')).toBeVisible();
   await expect(completeOutput).toBeVisible();
   await expect(workspace).toHaveAttribute('data-plan-069-workspace', 'last-good');
   const failureCounts = trace.counts('background-failure');
-  expect(failureCounts.operations).toEqual({ 'report.focusedOverview': 1 });
+  // The model groups have their own breakdown read alongside the failed Overview refresh.
+  expect(failureCounts.operations).toEqual({ 'report.focusedBreakdown': 1, 'report.focusedOverview': 1 });
   writeCharacterization('failed-background-refresh', failureCounts);
   trace.dispose();
 });
@@ -748,7 +756,7 @@ test('provides one accessible responsive source-control surface', async ({ page 
 
 test('keeps the Report range mounted while focused chart options refresh', async ({ page }) => {
   await page.goto('/');
-  const dateRange = page.getByRole('region', { name: 'Report period' });
+  const dateRange = page.locator('.period');
   const activity = page.getByRole('region', { name: 'Activity' });
   const timeline = activity.getByRole('button', {
     name: 'Inspect activity timeline. Use arrow keys to inspect days.',
@@ -766,7 +774,7 @@ test('keeps the Report range mounted while focused chart options refresh', async
   });
   const chartOptions = activity.locator('details[aria-label="Explore activity"]');
   await chartOptions.locator('summary').click();
-  await activity.getByLabel('Group by').selectOption({ label: 'Model' });
+  await page.getByLabel('Group by', { exact: true }).selectOption({ label: 'Model' });
   await expect(dateRange).toHaveAttribute('data-stability-marker', 'original-range', { timeout: 1000 });
   await expect(timeline).toHaveAttribute('data-stability-marker', 'original-chart');
   await expect(dateRange).toHaveAttribute('data-stability-marker', 'original-range');
@@ -776,7 +784,7 @@ test('keeps the Report range mounted while focused chart options refresh', async
 
 test('keeps the last complete report visible while the report range changes', async ({ page }) => {
   await page.goto('/');
-  const dateRange = page.getByRole('region', { name: 'Report period' });
+  const dateRange = page.locator('.period');
   const timeline = page.getByRole('region', { name: 'Activity' }).getByRole('button', {
     name: 'Inspect activity timeline. Use arrow keys to inspect days.',
   });
@@ -791,6 +799,7 @@ test('keeps the last complete report visible while the report range changes', as
   });
 
   try {
+    await dateRange.locator('summary').click();
     await dateRange.getByRole('button', { exact: true, name: '7d' }).click();
     await expect(dateRange).toHaveAttribute('data-stability-marker', 'original-range');
     await expect(timeline).toHaveAttribute('data-stability-marker', 'original-chart');
@@ -800,6 +809,7 @@ test('keeps the last complete report visible while the report range changes', as
     overviewGate.resolve();
   }
 
+  await dateRange.locator('summary').click();
   await expect(dateRange.getByRole('button', { exact: true, name: '7d' })).toHaveAttribute('aria-pressed', 'true');
   await expect(dateRange).toContainText('Jun 26 → Jul 03, 2026 · 8 days');
   await expect(timeline).toHaveAttribute('data-stability-marker', 'original-chart');

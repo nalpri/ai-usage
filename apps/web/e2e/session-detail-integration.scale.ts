@@ -348,7 +348,7 @@ test('updates Overview automatically and resumes after closing a preserved detai
   });
   expect(await announcementsWritten(), 'a committed brush announces nothing').toBe(2);
   await commitReportControl(page, async () => {
-    const filter = page.getByRole('textbox', {
+    const filter = page.getByRole('combobox', {
       name: 'Filter sessions by title, project, model, provider, or harness',
     });
     await filter.fill('continuity');
@@ -356,6 +356,7 @@ test('updates Overview automatically and resumes after closing a preserved detai
   });
   expect(await announcementsWritten(), 'a typed filter announces nothing').toBe(2);
   await commitReportControl(page, async () => {
+    await page.locator('[data-dashboard-filter-stack] .period summary').click();
     await page.getByRole('region', { name: 'Report period' }).getByRole('button', { exact: true, name: '30d' }).click();
   });
   expect(await announcementsWritten(), 'a period preset announces nothing').toBe(2);

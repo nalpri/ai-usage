@@ -1,8 +1,8 @@
 import * as Schema from 'effect/Schema';
 import { parseCanonicalInstant } from './canonical-instant';
 import { isRecord } from './datasets';
-import { parseServedRevision } from './served-revision';
-import { SessionQueryFiltersSchema } from './session-query';
+import { isServedRevision, parseServedRevision } from './served-revision';
+import { parseSessionQueryRequest, SessionQueryFiltersSchema } from './session-query';
 import { sessionOrigins } from './types';
 
 /** The longest window one read answers (five years): a longer period keeps its most recent days. */
@@ -34,6 +34,8 @@ export interface ReportActivityRange {
   readonly cells: readonly ReportActivityCell[];
   readonly from: string;
   readonly generatedAt: string;
+  /** Instants of the 25 local hour boundaries on a single-day axis, including the next midnight. */
+  readonly hourBoundaries?: readonly number[];
   readonly latest: ReportActivityLatest | null;
   readonly revision: string;
   readonly to: string;
@@ -81,6 +83,10 @@ const isActivityRangeForm = (range: string): boolean => {
  * filters nothing; a session without an origin is never excluded, ADR 0017).
  */
 export const ReportActivitySelectionSchema = Schema.Struct({
+  revision: Schema.optionalKey(Schema.declare((value: unknown): value is string => isServedRevision(value))),
+  fields: Schema.optionalKey(SessionQueryFiltersSchema.fields.fields),
+  query: Schema.optionalKey(SessionQueryFiltersSchema.fields.query),
+  localTimeCell: SessionQueryFiltersSchema.fields.localTimeCell,
   harness: SessionQueryFiltersSchema.fields.harness,
   machine: SessionQueryFiltersSchema.fields.machine,
   origin: Schema.Array(Schema.Literals(sessionOrigins)).check(Schema.isMaxLength(sessionOrigins.length)),
@@ -88,6 +94,21 @@ export const ReportActivitySelectionSchema = Schema.Struct({
 });
 
 export type ReportActivitySelection = typeof ReportActivitySelectionSchema.Type;
+
+// As in the report, rolling presets cover the whole first calendar day.
+// buildReportActivityRange clips cells after grouping them on the local clock.
+export const activitySessionScope = (selection: ReportActivitySelection, revision: string) => {
+  const { range: _period, revision: _revision, ...filters } = selection;
+  const request = parseSessionQueryRequest({
+    revision,
+    cursor: null,
+    pageSize: 1,
+    sort: [{ id: 'date', desc: true }],
+    filters: { fields: {}, query: '', ...filters },
+    range: { from: null, to: null },
+  });
+  return { filters: request.filters, range: request.range, revision };
+};
 
 const decodeReportActivitySelection = Schema.decodeUnknownSync(ReportActivitySelectionSchema);
 
@@ -155,6 +176,16 @@ export interface ReportActivityHour {
   readonly latest: number;
   readonly sessions: number;
 }
+
+// Use the same clock as the producer of the grid. A skipped hour has equal
+// boundaries, and both occurrences of a repeated hour belong to one bin.
+const localHourBoundaries = (day: string): number[] => {
+  const midnight = new Date(`${day}T00:00:00`);
+  return Array.from({ length: HOURS_PER_DAY + 1 }, (_, hour) => {
+    const instant = new Date(midnight);
+    return instant.setHours(hour, 0, 0, 0);
+  });
+};
 
 const parseCount = (value: unknown, minimum: number, label: string): number => {
   if (!(Number.isSafeInteger(value) && Number(value) >= minimum)) {
@@ -230,6 +261,7 @@ export const buildReportActivityRange = (input: {
       .map(([cell, sessions]) => [Math.floor(cell / HOURS_PER_DAY), cell % HOURS_PER_DAY, sessions]),
     from: window.from,
     generatedAt,
+    ...(window.from === window.to ? { hourBoundaries: localHourBoundaries(window.from) } : {}),
     latest:
       latest === undefined
         ? null
@@ -278,6 +310,27 @@ const parseActivityCells = (value: unknown, dayCount: number): ReportActivityCel
   });
 };
 
+const parseHourBoundaries = (value: unknown, day: string): number[] => {
+  if (!Array.isArray(value) || value.length !== HOURS_PER_DAY + 1) {
+    throw new Error('Invalid activity hour boundaries.');
+  }
+  const start = Date.parse(day);
+  let previous = start - MILLISECONDS_PER_DAY;
+  return value.map((instant: unknown, index) => {
+    const nominal = start + index * (MILLISECONDS_PER_DAY / HOURS_PER_DAY);
+    if (
+      typeof instant !== 'number' ||
+      !Number.isSafeInteger(instant) ||
+      instant < previous ||
+      Math.abs(instant - nominal) > MILLISECONDS_PER_DAY
+    ) {
+      throw new Error('Invalid activity hour boundary.');
+    }
+    previous = instant;
+    return instant;
+  });
+};
+
 const parseActivityLatest = (value: unknown, dayCount: number): ReportActivityLatest | null => {
   if (value === null) {
     return null;
@@ -306,7 +359,11 @@ export const parseReportActivityRange = (value: unknown): ReportActivityRange =>
   if (!isRecord(value)) {
     throw new Error('Invalid activity range.');
   }
-  assertExactKeys(value, ['cells', 'from', 'generatedAt', 'latest', 'revision', 'to'], 'activity range');
+  const keys = ['cells', 'from', 'generatedAt', 'latest', 'revision', 'to'];
+  if (value.from === value.to) {
+    keys.push('hourBoundaries');
+  }
+  assertExactKeys(value, keys, 'activity range');
   if (typeof value.from !== 'string' || typeof value.to !== 'string') {
     throw new Error('Invalid activity range.');
   }
@@ -316,6 +373,7 @@ export const parseReportActivityRange = (value: unknown): ReportActivityRange =>
   }
   return {
     cells: parseActivityCells(value.cells, dayCount),
+    ...(dayCount === 1 ? { hourBoundaries: parseHourBoundaries(value.hourBoundaries, value.from) } : {}),
     from: value.from,
     generatedAt: parseCanonicalInstant(value.generatedAt, 'activity range generated timestamp'),
     latest: parseActivityLatest(value.latest, dayCount),

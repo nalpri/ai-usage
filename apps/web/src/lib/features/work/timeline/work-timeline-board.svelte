@@ -56,6 +56,7 @@
     /** Every day the window can reach, oldest first. */
     domain: readonly string[];
     href: (id: string) => string;
+    intakeHref?: string;
     lanes: readonly TimelineLane[];
     /** What the read loaded, or that the tasks shown still answer an earlier filter. */
     loadedCopy: string;
@@ -81,6 +82,7 @@
     detail,
     domain,
     href,
+    intakeHref = '/work/sessions',
     lanes,
     loadedCopy,
     now,
@@ -342,7 +344,7 @@
           Clear filters
         </button>
       {/if}
-      <a class="wt-link" href="/work/sessions">Browse sessions</a>
+      <a class="wt-link" href={intakeHref}>Browse sessions</a>
     </div>
   {:else}
     <div aria-hidden="true" class="wtl-gridlines">
