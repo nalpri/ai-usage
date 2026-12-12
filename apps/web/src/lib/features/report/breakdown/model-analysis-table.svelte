@@ -60,6 +60,10 @@
     sort: BreakdownSort;
   } = $props();
 
+  const findInTable = css({
+    '& summary': { cursor: 'pointer', color: 'muted', fontSize: '13px', py: '8px' },
+    '& input': { maxW: 'full' },
+  });
   let query = $state('');
   const sortLabels: Record<BreakdownSort, string> = { sessions: 'Sessions', tokens: 'Tokens', value: 'Value' };
   const sortValues = ['value', 'tokens', 'sessions'] as const satisfies readonly BreakdownSort[];
@@ -145,15 +149,21 @@
 <section class={analysisPanel} data-breakdown-panel="models">
   <header class={groupHeader}>
     <h2 class={groupTitle}>Models</h2>
-    <span class={groupCount} title={`${fmtNum(visibleRows.length)} models`}>{fmtNum(visibleRows.length)} models</span>
+    <span class={groupCount} title={`${fmtNum(visibleRows.length)} models`}
+      >{fmtNum(visibleRows.length)}{query ? ` of ${fmtNum(groups.length)}` : ''}
+      models</span
+    >
     <div class={cx(actionRow, analysisActions)}>
-      <input
-        aria-label="Search this breakdown"
-        class={searchInput}
-        placeholder="Search this breakdown"
-        type="search"
-        bind:value={query}
-      >
+      <details class={findInTable}>
+        <summary>Find in models{query ? ' · active' : ''}</summary>
+        <input
+          aria-label="Find in models"
+          class={searchInput}
+          placeholder="Find in models"
+          type="search"
+          bind:value={query}
+        >
+      </details>
       <SegmentedControl
         ariaLabel="Sort breakdown"
         defaultValue="value"

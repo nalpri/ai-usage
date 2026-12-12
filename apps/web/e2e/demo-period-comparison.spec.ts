@@ -44,7 +44,7 @@ const comparisonFor = (page: Page): Locator => heroFor(page).locator('[data-peri
 const processedTokensDeltaFor = (page: Page): Locator =>
   page.locator('[data-executive-metrics] > div').filter({ hasText: 'Processed tokens' }).locator('[data-period-delta]');
 const sessionFilterFor = (page: Page): Locator =>
-  page.getByRole('textbox', { name: 'Filter sessions by title, project, model, provider, or harness' });
+  page.getByRole('combobox', { name: 'Filter sessions by title, project, model, provider, or harness' });
 const markerFor = (scope: Locator, name: string): Locator => scope.getByRole('button', { exact: true, name });
 const explanationFor = (page: Page, name: string): Locator => page.getByRole('dialog', { exact: true, name });
 /** Each line of an open explanation, in order. */
@@ -61,6 +61,7 @@ const expectExplanation = async (page: Page, marker: Locator, name: string, line
 };
 
 const selectPeriod = async (page: Page, name: string): Promise<void> => {
+  await page.locator('[data-dashboard-filter-stack] summary').first().click();
   await page.getByRole('region', { name: 'Report period' }).getByRole('button', { exact: true, name }).click();
   await waitForFocusedReportSettled(page);
 };
@@ -105,12 +106,13 @@ test('compares each period with the previous one, or says why it cannot', async 
   // The comparison follows the filter set: this title only matches the session of today. Recorded
   // history still covers yesterday, so yesterday simply holds no matching session.
   await sessionFilterFor(page).fill('Build report UI');
+  await sessionFilterFor(page).press('Enter');
   await expect.poll(() => new URL(page.url()).searchParams.get('q')).toBe('Build report UI');
   await waitForFocusedReportSettled(page);
   await expect(comparison).toHaveAttribute('data-period-comparison', 'no-previous-sessions');
   await expect(comparison).toContainText(NO_PREVIOUS_SESSIONS);
   await expect(delta).toHaveCount(0);
-  await sessionFilterFor(page).fill('');
+  await page.getByTitle('Clear Query filter').click();
   await expect.poll(() => new URL(page.url()).searchParams.get('q')).toBeNull();
   await waitForFocusedReportSettled(page);
   await expect(delta).toHaveCount(1);
@@ -161,6 +163,7 @@ test('explains the processed-token delta to keyboard, pointer and assistive tech
   await expect(marker).toHaveAttribute('aria-haspopup', 'dialog');
   expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
 
+  await page.locator('[data-dashboard-filter-stack] summary').first().click();
   await page.getByRole('region', { name: 'Report period' }).getByRole('button', { exact: true, name: 'Today' }).focus();
   await tabTo(page, marker);
   await expect(explanation).toHaveCount(0);

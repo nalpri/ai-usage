@@ -23,30 +23,31 @@ import {
   type FocusedRevisionRequest,
   type FocusedSupportResult,
   type FocusedTimelineAggregate,
-  type FocusedTimelineDimension,
   focusedBreakdownFingerprint,
   focusedOverviewFingerprint,
   parseFocusedBreakdownRequest,
   parseFocusedOverviewRequest,
-  parseFocusedReportQueryScope,
   parseFocusedRevisionRequest,
   projectFocusedOverviewFromPresentationRows,
   projectFocusedSupport,
+  selectionBreakdown,
 } from '@ai-usage/report-core/focused-report-query';
 import { buildTokenFlow, type TokenFlowContribution } from '@ai-usage/report-core/observatory';
 import { MAX_PORTABLE_USAGE_ROWS } from '@ai-usage/report-core/portable-usage';
 import { type ApiPriceMeasurement, apiPriceMeasurement } from '@ai-usage/report-core/provenance';
 import type { ReportActivityHour, ReportActivitySelection } from '@ai-usage/report-core/report-activity-range';
+import { activitySessionScope } from '@ai-usage/report-core/report-activity-range';
 import { decodeOwned } from '@ai-usage/report-core/schema-boundary';
 import type {
   SessionPresentationRow,
   SessionQueryRequest,
   SessionQuerySort,
 } from '@ai-usage/report-core/session-query';
-import { isSessionOrigin, sessionOriginLabel } from '@ai-usage/report-core/session-query';
+import { fieldValues, isSessionOrigin, sessionOriginLabel } from '@ai-usage/report-core/session-query';
 import { isOriginProvenanceKind } from '@ai-usage/report-core/types';
 import { Result } from 'effect';
 import { partialPriceSql } from './price-measurement-sql';
+import { readSelectionGroups, timelineDimensionProjections } from './selection-groups';
 import type { SqliteQueryBinding } from './served-revision';
 import {
   buildSessionQuerySqlFilter,
@@ -463,34 +464,6 @@ const readExecutiveOverview = (
   };
 };
 
-interface TimelineDimensionProjection {
-  cause: string;
-  key: string;
-  label: string;
-}
-
-const timelineDimensionProjections: Record<FocusedTimelineDimension, TimelineDimensionProjection> = {
-  campaign: {
-    cause: 'NULL',
-    key: "CASE WHEN session_rows.campaign_key IS NULL THEN 'session:' || session_rows.row_id ELSE 'campaign:' || session_rows.campaign_key END",
-    label: 'session_rows.campaign_label',
-  },
-  harness: { cause: 'NULL', key: 'session_rows.harness', label: 'session_rows.harness' },
-  machine: {
-    cause: 'NULL',
-    key: 'session_rows.machine_id',
-    label: "CASE WHEN session_rows.machine_label = '' THEN 'Unknown machine' ELSE session_rows.machine_label END",
-  },
-  model: { cause: 'NULL', key: 'session_rows.model_key', label: 'session_rows.model_key' },
-  origin: {
-    cause: 'session_rows.origin_provenance',
-    key: 'session_rows.origin',
-    label: 'session_rows.origin',
-  },
-  project: { cause: 'NULL', key: 'session_rows.project_key', label: 'session_rows.project_label' },
-  provider: { cause: 'NULL', key: 'session_rows.provider_display', label: 'session_rows.provider_display' },
-};
-
 const timelineLabelFromRecord = (
   dimension: FocusedOverviewRequest['timeline']['dimension'],
   key: string,
@@ -830,34 +803,19 @@ interface LocalHourRecord {
   sessions: number;
 }
 
-/**
- * Sessions per local day and hour for one selection: the harness, machine and origin filters in the
- * scope of a focused report query (an absent origin is never excluded, ADR 0017), counted over the rows the
- * Overview's day aggregate counts and grouped on its clock (SQLite `localtime`, ADR 0018). The instant
- * range only narrows the scan; it is widened by a margin because the process clock behind the instants
- * may differ from SQLite's, and the answer may therefore name a few days outside the period's days.
- */
+// Narrow the scan without clipping the first calendar day. The final grid uses SQLite local time.
 export const readSessionsByLocalHour = (
   database: SessionQuerySqliteDatabase,
-  selection: Pick<ReportActivitySelection, 'harness' | 'machine' | 'origin'>,
+  selection: ReportActivitySelection,
   days: { readonly from: string | null; readonly to: string | null },
   revision: string,
   trace?: SessionQuerySqliteTrace,
 ): ReportActivityHour[] => {
-  const scope = parseFocusedReportQueryScope({
-    filters: {
-      fields: {},
-      harness: [...selection.harness],
-      machine: [...selection.machine],
-      origin: [...selection.origin],
-      query: '',
-    },
-    range: {
-      from: days.from === null ? null : new Date(timeForLocalDay(days.from) - LOCAL_DAY_MARGIN_MS).toISOString(),
-      to: days.to === null ? null : new Date(timeForLocalDay(days.to) + LOCAL_DAY_MARGIN_MS).toISOString(),
-    },
-    revision,
-  });
+  const scope = activitySessionScope(selection, revision);
+  scope.range = {
+    from: days.from === null ? null : new Date(timeForLocalDay(days.from) - LOCAL_DAY_MARGIN_MS).toISOString(),
+    to: days.to === null ? null : new Date(timeForLocalDay(days.to) + LOCAL_DAY_MARGIN_MS).toISOString(),
+  };
   const filter = buildSessionQuerySqlFilter(sessionRequest(scope));
   return executeAll<LocalHourRecord>(
     database,
@@ -868,7 +826,6 @@ export const readSessionsByLocalHour = (
       MAX(active_time) AS latest
     FROM session_rows
     WHERE ${filter.where} AND active_time IS NOT NULL
-      AND ordinal IN (SELECT ordinal FROM session_model_segments)
     GROUP BY day_key, hour
     ORDER BY day_key, hour`,
     filter.params,
@@ -1556,8 +1513,21 @@ const runBreakdown = (
   trace?: SessionQuerySqliteTrace,
 ): FocusedBreakdownResult => {
   const request = parseFocusedBreakdownRequest(input);
-  const support = readSupport(database, trace);
   const filter = buildSessionQuerySqlFilter(sessionRequest(request.query));
+  const partitions = request.partition
+    ? readSelectionGroups(
+        database,
+        filter,
+        request.partition,
+        trace,
+        request.partitionText,
+        fieldValues(request.query.filters.fields.model),
+      )
+    : undefined;
+  if (partitions && !request.includeObservatory) {
+    return selectionBreakdown(request, partitions);
+  }
+  const support = readSupport(database, trace);
   const groups = readAnalyticsGroups(database, filter, trace);
   return {
     context: {
@@ -1566,6 +1536,7 @@ const runBreakdown = (
       ...(support.warnings === undefined ? {} : { warnings: support.warnings }),
     },
     groups: { ...groups, projects: readProjectGroups(database, filter, trace) },
+    ...(partitions ? { partitions } : {}),
     ...(request.includeObservatory ? { tokenFlow: readTokenFlow(database, filter, trace) } : {}),
     requestFingerprint: focusedBreakdownFingerprint(request),
     revision: request.query.revision,

@@ -14,11 +14,13 @@ test('observatory conserves global tokens across multiple projects and keeps fil
   expect(await table.locator('tbody tr').count()).toBeGreaterThan(1);
   const projects = await table.locator('tbody th').allTextContents();
   expect(new Set(projects).size).toBeGreaterThan(1);
-  await page.getByRole('searchbox', { name: 'Search sessions' }).fill('forecast');
-  await page.getByRole('button', { name: 'Apply filters', exact: true }).click();
+  await page
+    .getByRole('combobox', { name: 'Filter sessions by title, project, model, provider, or harness' })
+    .fill('forecast');
+  await page.keyboard.press('Enter');
   await expect(page).toHaveURL(forecastQuery);
   await page.reload();
-  await expect(page.getByRole('searchbox', { name: 'Search sessions' })).toHaveValue('forecast');
+  await expect(page.getByTitle('Clear Query filter')).toContainText('forecast');
   await expect(page.getByRole('region', { name: 'Token flow', exact: true })).toBeVisible();
   expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
 });
@@ -39,13 +41,15 @@ for (const range of ['today', '2026-06-01..2026-06-30']) {
   test(`observatory preserves the ${range} period through search and reload`, async ({ page }) => {
     await page.goto(`/observatory?range=${range}`);
     await waitForHydratedNavigation(page);
-    await expect(page.getByRole('combobox', { name: 'Period', exact: true })).toHaveValue(range);
-    await page.getByRole('searchbox', { name: 'Search sessions' }).fill('forecast');
-    await page.getByRole('button', { name: 'Apply filters', exact: true }).click();
+    await expect(page.locator('.period summary')).toContainText(range === 'today' ? 'Today' : 'Custom');
+    await page
+      .getByRole('combobox', { name: 'Filter sessions by title, project, model, provider, or harness' })
+      .fill('forecast');
+    await page.keyboard.press('Enter');
     await expect(page).toHaveURL(forecastQuery);
     expect(new URL(page.url()).searchParams.get('range')).toBe(range);
     await page.reload();
-    await expect(page.getByRole('combobox', { name: 'Period', exact: true })).toHaveValue(range);
-    await expect(page.getByRole('searchbox', { name: 'Search sessions' })).toHaveValue('forecast');
+    await expect(page.locator('.period summary')).toContainText(range === 'today' ? 'Today' : 'Custom');
+    await expect(page.getByTitle('Clear Query filter')).toContainText('forecast');
   });
 }

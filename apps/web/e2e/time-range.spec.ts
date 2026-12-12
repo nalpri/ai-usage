@@ -133,7 +133,19 @@ const nextNavigationEntryKey = async (page: Page, previous: string | null): Prom
   return key;
 };
 
-const reportPeriodFor = (page: Page): Locator => page.getByRole('region', { name: 'Report period' });
+const openReportPeriod = async (page: Page, options?: { readonly keepFocus: boolean }): Promise<Locator> => {
+  const menu = page.locator('[data-dashboard-filter-stack] .period');
+  if ((await menu.getAttribute('open')) === null) {
+    const trigger = menu.locator('summary');
+    if (options?.keepFocus) {
+      // Activate the disclosure without stealing focus or sending a second pointer press mid-gesture.
+      await trigger.evaluate((element: HTMLElement) => element.click());
+    } else {
+      await trigger.click();
+    }
+  }
+  return page.getByRole('region', { name: 'Report period' });
+};
 const activityFor = (page: Page): Locator => page.getByRole('region', { name: 'Activity' });
 const activityMetricFor = (page: Page): Locator => activityFor(page).getByRole('group', { name: 'Activity metric' });
 const activityExplorerFor = (page: Page): Locator =>
@@ -147,7 +159,7 @@ const openActivityExplorer = async (page: Page): Promise<Locator> => {
   return explorer;
 };
 const openCustomPeriod = async (page: Page): Promise<{ from: Locator; to: Locator }> => {
-  await reportPeriodFor(page).getByRole('button', { name: 'Choose a custom report period' }).click();
+  await (await openReportPeriod(page)).getByRole('button', { name: 'Choose a custom report period' }).click();
   return {
     from: page.getByLabel('From', { exact: true }),
     to: page.getByLabel('To', { exact: true }),
@@ -165,7 +177,7 @@ test('uses one report range for the dashboard and activity chart', async ({ page
   await openHydratedReport(page);
   await waitForFocusedReportSettled(page);
 
-  const period = reportPeriodFor(page);
+  const period = await openReportPeriod(page);
   const activity = activityFor(page);
   await expect(period.getByRole('button', { exact: true, name: 'All time' })).toBeVisible();
   await expect(period.getByRole('button', { exact: true, name: 'Today' })).toBeVisible();
@@ -197,7 +209,7 @@ test('uses one report range for the dashboard and activity chart', async ({ page
     activityFor(page).getByText('Harness · Day · Estimated API-equivalent value', { exact: true }),
   ).toBeVisible();
   // Grouping is a toolbar question, answered without opening the explorer.
-  await expect(activityFor(page).getByText('Group by', { exact: true })).toBeVisible();
+  await expect(page.getByLabel('Group by', { exact: true })).toBeVisible();
 
   await chartOptions.locator('summary').click();
 
@@ -283,7 +295,7 @@ test('keeps period targets tactile and wraps chart options below the narrow view
   await openHydratedReport(page);
   await waitForFocusedReportSettled(page);
 
-  const period = reportPeriodFor(page);
+  const period = await openReportPeriod(page);
   const periodButtons = period.getByRole('button');
   await expect(periodButtons).toHaveCount(6);
   for (const button of await periodButtons.all()) {
@@ -348,21 +360,23 @@ test('restores a bounded 90d period from a mobile deep link, reload, and history
   await openHydratedReport(page, ninetyDayReportUrl());
   await waitForFocusedReportSettled(page);
 
-  let period = reportPeriodFor(page);
+  let period = await openReportPeriod(page);
   await expect(period.getByRole('button', { exact: true, name: '90d' })).toHaveAttribute('aria-pressed', 'true');
-  await expect(period.getByText('Mar 13 → Jun 11, 2026 · 91 days', { exact: true })).toBeVisible();
+  await expect(
+    (await openReportPeriod(page)).getByText('Mar 13 → Jun 11, 2026 · 91 days', { exact: true }),
+  ).toBeVisible();
   const executiveValue = page.getByRole('region', { name: 'Estimated API-equivalent value' });
   await expect(executiveValue).toContainText('last 90 days');
   await expect(executiveValue).toContainText('No previous period exists before the full recorded range.');
 
   await page.reload();
   await waitForFocusedReportSettled(page);
-  period = reportPeriodFor(page);
+  period = await openReportPeriod(page);
   await expect(period.getByRole('button', { exact: true, name: '90d' })).toHaveAttribute('aria-pressed', 'true');
 
   await page.goto('/?range=90d');
   await waitForFocusedReportSettled(page);
-  await expect(reportPeriodFor(page).getByRole('button', { exact: true, name: '90d' })).toHaveAttribute(
+  await expect((await openReportPeriod(page)).getByRole('button', { exact: true, name: '90d' })).toHaveAttribute(
     'aria-pressed',
     'true',
   );
@@ -374,7 +388,7 @@ test('restores a bounded 90d period from a mobile deep link, reload, and history
   await page.goBack();
   await waitForFocusedReportSettled(page);
   await expect.poll(() => reportRangeValue(page)).toContain('90d');
-  await expect(reportPeriodFor(page).getByRole('button', { exact: true, name: '90d' })).toHaveAttribute(
+  await expect((await openReportPeriod(page)).getByRole('button', { exact: true, name: '90d' })).toHaveAttribute(
     'aria-pressed',
     'true',
   );
@@ -382,7 +396,7 @@ test('restores a bounded 90d period from a mobile deep link, reload, and history
   await page.goForward();
   await waitForFocusedReportSettled(page);
   await expect.poll(() => reportRangeValue(page)).toContain('7d');
-  await expect(reportPeriodFor(page).getByRole('button', { exact: true, name: '7d' })).toHaveAttribute(
+  await expect((await openReportPeriod(page)).getByRole('button', { exact: true, name: '7d' })).toHaveAttribute(
     'aria-pressed',
     'true',
   );
@@ -401,7 +415,7 @@ test('compares 90d with the previous equal-length period when that boundary has 
   );
   await openHydratedReport(page);
 
-  await reportPeriodFor(page).getByRole('button', { exact: true, name: '90d' }).click();
+  await (await openReportPeriod(page)).getByRole('button', { exact: true, name: '90d' }).click();
   await waitForFocusedReportSettled(page);
 
   const executiveValue = page.getByRole('region', { name: 'Estimated API-equivalent value' });
@@ -498,7 +512,7 @@ test('changes every chart option from its segmented controls', async ({ page }) 
   await openHydratedReport(page);
 
   const chartOptions = await openActivityExplorer(page);
-  const groupBy = activityFor(page).getByLabel('Group by');
+  const groupBy = page.getByLabel('Group by', { exact: true });
 
   for (const option of ['Campaign', 'Machine', 'Origin', 'Model', 'Provider', 'Project', 'Harness']) {
     await groupBy.selectOption({ label: option });
@@ -553,11 +567,11 @@ test('resolves Auto to Week for a long readable custom range and permits a Day o
 test('keeps readable open ranges ordered outside the known report domain', async ({ page }) => {
   await openHydratedReport(page, '/?range=..2025-01-01');
   await waitForFocusedReportSettled(page);
-  await expect(reportPeriodFor(page).getByText('Jan 1 → Jan 01, 2025 · 1 day', { exact: true })).toBeVisible();
+  await expect((await openReportPeriod(page)).getByText('Jan 1 → Jan 01, 2025 · 1 day', { exact: true })).toBeVisible();
 
   await page.goto('/?range=2027-01-01..');
   await waitForFocusedReportSettled(page);
-  await expect(reportPeriodFor(page).getByText('Jan 1 → Jan 01, 2027 · 1 day', { exact: true })).toBeVisible();
+  await expect((await openReportPeriod(page)).getByText('Jan 1 → Jan 01, 2027 · 1 day', { exact: true })).toBeVisible();
 });
 
 test('groups the timeline by campaign, machine, and origin with matching legends', async ({ page }) => {
@@ -566,7 +580,7 @@ test('groups the timeline by campaign, machine, and origin with matching legends
   const activity = activityFor(page);
   await openActivityExplorer(page);
 
-  await activity.getByLabel('Group by').selectOption({ label: 'Campaign' });
+  await page.getByLabel('Group by', { exact: true }).selectOption({ label: 'Campaign' });
   await expect(activity.getByText('Campaign · Day · Estimated API-equivalent value', { exact: true })).toBeVisible();
   await expect(activity.getByTitle('Build report UI', { exact: true })).toContainText('Build report UI');
   await expect(activity.getByTitle('Recover Claude history', { exact: true })).toContainText('Recover Claude history');
@@ -577,7 +591,7 @@ test('groups the timeline by campaign, machine, and origin with matching legends
   await expect(activity.getByTitle('Inspect OpenCode root', { exact: true })).toContainText('Inspect OpenCode root');
   await activityMetricFor(page).getByRole('button', { exact: true, name: 'API value' }).click();
 
-  await activity.getByLabel('Group by').selectOption({ label: 'Machine' });
+  await page.getByLabel('Group by', { exact: true }).selectOption({ label: 'Machine' });
   await expect(activity.getByText('Machine · Day · Estimated API-equivalent value', { exact: true })).toBeVisible();
   await expect(activity.getByTitle('Filter by Fixture Machine · Stale')).toContainText('Fixture Machine · Stale');
   // The unattributed session is the free-model one, so the value legend drops it for the same reason
@@ -586,7 +600,7 @@ test('groups the timeline by campaign, machine, and origin with matching legends
 
   await activityMetricFor(page).getByRole('button', { exact: true, name: 'Sessions' }).click();
   await expect(activity.getByTitle('Unknown machine')).toContainText('Unknown machine');
-  await activity.getByLabel('Group by').selectOption({ label: 'Origin' });
+  await page.getByLabel('Group by', { exact: true }).selectOption({ label: 'Origin' });
   await expect(activity.getByText('Origin · Day · Sessions', { exact: true })).toBeVisible();
   await expect(activity.getByRole('button', { name: HUMAN_LEGEND_PATTERN })).toContainText('Human');
   await expect(activity.getByRole('button', { name: DELEGATED_LEGEND_PATTERN })).toContainText('Delegated');
@@ -638,7 +652,7 @@ test('a history traversal during a keyboard series drops the series', async ({ p
   await page.clock.install();
   await openHydratedReport(page);
   const restoredUrl = page.url();
-  const period = reportPeriodFor(page);
+  const period = await openReportPeriod(page);
   await period.getByRole('button', { exact: true, name: '90d' }).click();
   await expect.poll(() => reportRangeValue(page)).toContain('90d');
   await waitForFocusedReportSettled(page);
@@ -677,7 +691,7 @@ test('a dropped keyboard series retires its headline preview', async ({ page }) 
   const settledRange = reportRangeValue(page);
 
   // An edit that keeps the range, so Back restores an entry with the range already rendered.
-  const query = page.getByRole('textbox', { name: 'Filter sessions by title, project, model, provider, or harness' });
+  const query = page.getByRole('combobox', { name: 'Filter sessions by title, project, model, provider, or harness' });
   await query.click();
   await query.pressSequentially('a');
   await query.press('Enter');
@@ -705,7 +719,7 @@ test('a pointer gesture on one brush settles a keyboard series on the other', as
   await page.clock.runFor(600);
   await expect.poll(() => reportRangeValue(page)).not.toBeNull();
   await waitForFocusedReportSettled(page);
-  const periodBrush = reportPeriodFor(page).locator('[data-report-range-part="period-brush"]');
+  const periodBrush = (await openReportPeriod(page)).locator('[data-report-range-part="period-brush"]');
   await expect(periodBrush).toBeVisible();
   const settledRange = reportRangeValue(page);
   const periodStart = periodBrush.getByRole('slider', { name: 'Start date' });
@@ -744,6 +758,7 @@ test('a pointer gesture on one brush settles a keyboard series on the other', as
   expect(reportRangeValue(page)).toBe(afterDrag);
   // Both edits survive: the keyed period start and the dragged Activity end.
   await waitForFocusedReportSettled(page);
+  await openReportPeriod(page);
   await expect(periodStart).toHaveAttribute('aria-valuetext', keyedStart ?? '');
   await expect(explorer.getByRole('slider', { name: 'Start date' })).toHaveAttribute(
     'aria-valuetext',
@@ -769,7 +784,9 @@ test('a key on one brush during a pointer drag on the other edits nothing', asyn
   await page.clock.runFor(600);
   await expect.poll(() => reportRangeValue(page)).not.toBeNull();
   await waitForFocusedReportSettled(page);
-  const periodBrush = reportPeriodFor(page).locator('[data-report-range-part="period-brush"]');
+  const periodBrush = (await openReportPeriod(page, { keepFocus: true })).locator(
+    '[data-report-range-part="period-brush"]',
+  );
   await expect(periodBrush).toBeVisible();
   const settledStart = await activityStart.getAttribute('aria-valuetext');
   // Focus stays on the Activity handle: a press on the period brush does not move it.
@@ -822,7 +839,7 @@ const expectBothEditsAcrossAnIntervalChange = async (page: Page, crossing: Inter
   const startRange = reportRangeValue(page);
   const startInterval = crossing.crossedTo === 'Week' ? 'Day' : 'Week';
   await expect(explorer.getByRole('radio', { exact: true, name: `Auto (${startInterval})` })).toBeChecked();
-  const periodBrush = reportPeriodFor(page).locator('[data-report-range-part="period-brush"]');
+  const periodBrush = (await openReportPeriod(page)).locator('[data-report-range-part="period-brush"]');
   await expect(periodBrush).toBeVisible();
   const keyedBrush = crossing.keyed === 'period' ? periodBrush : explorer;
   const draggedBrush = crossing.keyed === 'period' ? explorer : periodBrush;
@@ -834,6 +851,9 @@ const expectBothEditsAcrossAnIntervalChange = async (page: Page, crossing: Inter
   }
   const keyedValue = await keyed.getAttribute('aria-valuetext');
   const dragged = draggedBrush.getByRole('slider', { name: draggedHandle });
+  if (crossing.keyed === 'activity') {
+    await openReportPeriod(page, { keepFocus: true });
+  }
   await dragged.scrollIntoViewIfNeeded();
   const box = await dragged.boundingBox();
   if (!box) {
@@ -870,6 +890,7 @@ const expectBothEditsAcrossAnIntervalChange = async (page: Page, crossing: Inter
   expect(reportRangeValue(page)).toBe(afterDrag);
   await waitForFocusedReportSettled(page);
   // Both edits survive on both brushes: the keyed endpoint and the dragged one.
+  await openReportPeriod(page);
   for (const brush of [periodBrush, explorer]) {
     await expect(brush.getByRole('slider', { name: crossing.keyedHandle })).toHaveAttribute(
       'aria-valuetext',
@@ -938,7 +959,7 @@ test('a drag released before the series it settled has landed keeps both edits',
   const explorer = await openActivityExplorer(page);
   await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000);
   const startRange = reportRangeValue(page);
-  const periodBrush = reportPeriodFor(page).locator('[data-report-range-part="period-brush"]');
+  const periodBrush = (await openReportPeriod(page)).locator('[data-report-range-part="period-brush"]');
   await expect(periodBrush).toBeVisible();
   const keyed = periodBrush.getByRole('slider', { name: 'End date' });
   await keyed.focus();
@@ -991,6 +1012,7 @@ test('a drag released before the series it settled has landed keeps both edits',
   await page.clock.runFor(1000);
   await page.waitForTimeout(500);
   expect(reportRangeValue(page)).toBe(landed);
+  await openReportPeriod(page);
   for (const brush of [periodBrush, explorer]) {
     await expect(brush.getByRole('slider', { name: 'End date' })).toHaveAttribute('aria-valuetext', keyedValue ?? '');
     await expect(brush.getByRole('slider', { name: 'Start date' })).toHaveAttribute(
@@ -1013,7 +1035,7 @@ for (const keyed of ['period', 'Activity'] as const) {
     await openHydratedReport(page, '/?range=2026-01-20..2026-05-15');
     await waitForFocusedReportSettled(page);
     const explorer = await openActivityExplorer(page);
-    const periodBrush = reportPeriodFor(page).locator('[data-report-range-part="period-brush"]');
+    const periodBrush = (await openReportPeriod(page)).locator('[data-report-range-part="period-brush"]');
     await expect(periodBrush).toBeVisible();
     const brush = keyed === 'period' ? periodBrush : explorer;
     const entriesBefore = await page.evaluate(() => window.history.length);
@@ -1033,6 +1055,7 @@ for (const keyed of ['period', 'Activity'] as const) {
     await expect.poll(() => page.evaluate(() => window.history.length)).toBe(entriesBefore + 1);
     await waitForFocusedReportSettled(page);
     expect(reportRangeValue(page)).toBe('2026-01-20..2026-05-15');
+    await openReportPeriod(page);
     for (const shown of [periodBrush, explorer]) {
       await expect(shown.getByRole('slider', { name: 'End date' })).toHaveAttribute('aria-valuetext', 'May 15, 2026');
     }
@@ -1046,6 +1069,7 @@ for (const keyed of ['period', 'Activity'] as const) {
     });
     await expect.poll(() => reportRangeValue(page)).toBe('2026-01-20..2026-05-18');
     await waitForFocusedReportSettled(page);
+    await openReportPeriod(page);
     for (const shown of [periodBrush, explorer]) {
       await expect(shown.getByRole('slider', { name: 'End date' })).toHaveAttribute('aria-valuetext', 'May 18, 2026');
     }
@@ -1062,7 +1086,7 @@ for (const [written, address] of [
   test(`a commit back to an address ${written} is sent and waited for`, async ({ page }) => {
     await openHydratedReport(page, address);
     await waitForFocusedReportSettled(page);
-    const period = reportPeriodFor(page);
+    const period = await openReportPeriod(page);
     const periodBrush = period.locator('[data-report-range-part="period-brush"]');
     await expect(periodBrush).toBeVisible();
     // All in one task, before anything lands: May 18, then May 15 again (the page is heading to May
@@ -1107,7 +1131,7 @@ for (const keyed of ['period', 'Activity'] as const) {
     await openHydratedReport(page, '/?range=2026-01-20..2026-05-15');
     await waitForFocusedReportSettled(page);
     const explorer = await openActivityExplorer(page);
-    const periodBrush = reportPeriodFor(page).locator('[data-report-range-part="period-brush"]');
+    const periodBrush = (await openReportPeriod(page)).locator('[data-report-range-part="period-brush"]');
     await expect(periodBrush).toBeVisible();
     const brush = keyed === 'period' ? periodBrush : explorer;
     const sessionsLink = reportViewsFor(page).getByRole('link', { exact: true, name: 'Sessions' });
@@ -1129,6 +1153,7 @@ for (const keyed of ['period', 'Activity'] as const) {
     await expect.poll(() => new URL(page.url()).searchParams.get('tab')).toBe('sessions');
     await waitForFocusedReportSettled(page);
     expect(reportRangeValue(page)).toBe('2026-01-20..2026-05-18');
+    await openReportPeriod(page);
     await expect(periodBrush.getByRole('slider', { name: 'End date' })).toHaveAttribute(
       'aria-valuetext',
       'May 18, 2026',
@@ -1152,7 +1177,7 @@ const pressHeldWhileACommitIsAborted = async (
   await openHydratedReport(page, '/?range=2026-01-20..2026-05-15');
   await waitForFocusedReportSettled(page);
   const explorer = await openActivityExplorer(page);
-  const period = reportPeriodFor(page);
+  const period = await openReportPeriod(page);
   const periodBrush = period.locator('[data-report-range-part="period-brush"]');
   await expect(periodBrush).toBeVisible();
   const brush = keyed === 'period' ? periodBrush : explorer;
@@ -1177,15 +1202,19 @@ const pressHeldWhileACommitIsAborted = async (
   // clicked before its address could follow the heading, so it still names May 15, or Back to May
   // 15), and the Start handle is pressed before anything lands.
   await end.evaluate(
-    (element: HTMLElement, { abortWith, linkElement, pressCount, startElement }) => {
+    async (element: HTMLElement, { abortWith, linkElement, pressCount, startElement }) => {
       element.focus();
       for (let press = 0; press < pressCount; press += 1) {
         element.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowRight' }));
       }
       element.blur();
+      let traversal: Promise<void> | undefined;
       if (abortWith === 'link') {
         (linkElement as HTMLElement).click();
       } else {
+        // The address already says May 15 before Back. Wait for popstate to dismiss the menu
+        // before reopening it, while still pressing the handle in the same task as Back.
+        traversal = new Promise((resolve) => window.addEventListener('popstate', () => resolve(), { once: true }));
         window.history.back();
       }
       const box = (startElement as HTMLElement).getBoundingClientRect();
@@ -1202,13 +1231,16 @@ const pressHeldWhileACommitIsAborted = async (
           pointerType: 'mouse',
         }),
       );
+      await traversal;
     },
     { abortWith: abort, linkElement: link, pressCount: presses, startElement: await start.elementHandle() },
   );
   // The abort has landed once the page renders its address: the Sessions view, or the period of May 15.
   if (abort === 'link') {
     await expect(page.getByRole('heading', { level: 1, name: 'Sessions' })).toBeVisible();
+    await openReportPeriod(page, { keepFocus: true });
   } else {
+    await openReportPeriod(page, { keepFocus: true });
     await expect(period.locator('[data-report-range-part="summary"]')).toHaveText('Jan 20 → May 15, 2026 · 116 days');
   }
   expect(reportRangeValue(page)).toBe('2026-01-20..2026-05-15');
@@ -1281,17 +1313,19 @@ for (const [keyed, abort] of [
 test('commits preset, text, keyboard, and pointer report ranges to the URL', async ({ page }) => {
   await openHydratedReport(page);
 
-  const period = reportPeriodFor(page);
+  const period = await openReportPeriod(page);
   await period.getByRole('button', { exact: true, name: 'All time' }).click();
   await expect.poll(() => reportRangeValue(page)).not.toBeNull();
   await waitForFocusedReportSettled(page);
-  await period.getByRole('button', { exact: true, name: '30d' }).click();
+  await (await openReportPeriod(page)).getByRole('button', { exact: true, name: '30d' }).click();
   await expect.poll(() => reportRangeValue(page)).toBeNull();
   await waitForFocusedReportSettled(page);
-  await period.getByRole('button', { exact: true, name: '90d' }).click();
+  await (await openReportPeriod(page)).getByRole('button', { exact: true, name: '90d' }).click();
   await expect.poll(() => reportRangeValue(page)).toContain('90d');
   await waitForFocusedReportSettled(page);
-  await expect(period.getByText('Mar 13 → Jun 11, 2026 · 91 days', { exact: true })).toBeVisible();
+  await expect(
+    (await openReportPeriod(page)).getByText('Mar 13 → Jun 11, 2026 · 91 days', { exact: true }),
+  ).toBeVisible();
   await expect(page.getByRole('region', { name: 'Estimated API-equivalent value' })).toContainText('last 90 days');
 
   let custom = await openCustomPeriod(page);
@@ -1340,7 +1374,7 @@ test('commits preset, text, keyboard, and pointer report ranges to the URL', asy
   // Keep the interaction checks on a non-empty window: moving the May 25
   // boundary by one day intentionally produces the filtered-zero state, where
   // Activity is no longer rendered.
-  await period.getByRole('button', { exact: true, name: '30d' }).click();
+  await (await openReportPeriod(page)).getByRole('button', { exact: true, name: '30d' }).click();
   await waitForFocusedReportSettled(page);
 
   const explorer = await openActivityExplorer(page);
@@ -1381,10 +1415,14 @@ test('commits preset, text, keyboard, and pointer report ranges to the URL', asy
   await expect(startHandle).not.toHaveAttribute('aria-valuetext', pointerStart ?? '');
   await expect.poll(() => page.url()).not.toBe(keyboardUrl);
 
-  const committedPointerSummary = await period.locator('[data-report-range-part="summary"]').innerText();
+  const committedPointerSummary = await (await openReportPeriod(page))
+    .locator('[data-report-range-part="summary"]')
+    .innerText();
   await page.reload();
   await waitForFocusedReportSettled(page);
-  await expect(reportPeriodFor(page).locator('[data-report-range-part="summary"]')).toHaveText(committedPointerSummary);
+  await expect((await openReportPeriod(page)).locator('[data-report-range-part="summary"]')).toHaveText(
+    committedPointerSummary,
+  );
 
   const beforeFirstBlurKey = await navigationEntryKey(page);
   custom = await openCustomPeriod(page);
@@ -1410,7 +1448,9 @@ test('commits preset, text, keyboard, and pointer report ranges to the URL', asy
   await expect.poll(() => navigationEntryKey(page)).not.toBe(secondBlurredEditKey);
   await waitForFocusedReportSettled(page);
   await expect.poll(() => page.url()).toBe(firstBlurredEditUrl);
-  await expect(reportPeriodFor(page).getByText('May 20 → Jun 05, 2026 · 17 days', { exact: true })).toBeVisible();
+  await expect(
+    (await openReportPeriod(page)).getByText('May 20 → Jun 05, 2026 · 17 days', { exact: true }),
+  ).toBeVisible();
 });
 
 test('does not capture wheel scrolling over the activity chart', async ({ page }) => {
@@ -1428,7 +1468,7 @@ test('does not capture wheel scrolling over the activity chart', async ({ page }
 test('keeps the report range canonical across granularity and domain changes', async ({ page }) => {
   await openHydratedReport(page);
 
-  const period = reportPeriodFor(page);
+  const period = await openReportPeriod(page);
   const activity = activityFor(page);
   await period.getByRole('button', { exact: true, name: '7d' }).click();
   await waitForFocusedReportSettled(page);
@@ -1601,7 +1641,6 @@ test('ends a brush drag when the browser cancels the pointer or takes its captur
 test('draws only the selected report range and never overflows the plot', async ({ page }) => {
   await openHydratedReport(page);
 
-  const period = reportPeriodFor(page);
   const chart = activityFor(page).locator('[data-report-range-part="chart"]');
   const readChart = () =>
     chart.evaluate((element) => {
@@ -1619,10 +1658,10 @@ test('draws only the selected report range and never overflows the plot', async 
     });
 
   for (const preset of ['30d', '7d', 'All time'] as const) {
-    await period.getByRole('button', { exact: true, name: preset }).click();
+    await (await openReportPeriod(page)).getByRole('button', { exact: true, name: preset }).click();
     await waitForFocusedReportSettled(page);
 
-    const summary = await period.locator('[data-report-range-part="summary"]').innerText();
+    const summary = await page.locator('[data-analysis-period] span').first().innerText();
     const days = Number(RANGE_DAYS_PATTERN.exec(summary)?.[1] ?? Number.NaN);
     expect(days, summary).not.toBeNaN();
 
@@ -1751,7 +1790,7 @@ test('reports legend shares and the range total over the selected window', async
   expect(initial.series.filter((entry) => entry.endsWith('0.0%'))).toEqual([]);
   expect(initial.series.length).toBeGreaterThan(0);
 
-  await reportPeriodFor(page).getByRole('button', { exact: true, name: 'Today' }).click();
+  await (await openReportPeriod(page)).getByRole('button', { exact: true, name: 'Today' }).click();
   await waitForFocusedReportSettled(page);
   await expect(page.locator('[data-period-comparison-caveat]')).toHaveText(
     'This period is still in progress, so the comparison is provisional.',
@@ -1857,7 +1896,7 @@ test('assigns each ranked model series a distinct palette token and keeps the gr
   await openHydratedReport(page);
 
   const activity = activityFor(page);
-  await activity.getByLabel('Group by').selectOption({ label: 'Model' });
+  await page.getByLabel('Group by', { exact: true }).selectOption({ label: 'Model' });
   const entries = activity.locator('[data-report-range-part="total-legend"] [data-series-key]');
   await waitForFocusedReportSettled(page);
   await expect(entries).toHaveCount(12);

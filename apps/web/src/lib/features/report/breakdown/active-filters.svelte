@@ -4,7 +4,7 @@
   import {
     type DashboardSearch,
     dashboardTimeCellLabel,
-    hasActiveDashboardFilters,
+    hasDashboardCriteria,
   } from '../../../foundation/dashboard/dashboard-search';
   import { fmtNum } from '../../../foundation/presentation/format';
   import type { BreakdownNavigation } from './navigation';
@@ -12,6 +12,7 @@
 
   let {
     hidden,
+    hideCounts = false,
     navigation,
     pending = false,
     stale = pending,
@@ -21,6 +22,7 @@
     visible,
   }: {
     hidden: number;
+    hideCounts?: boolean;
     navigation: BreakdownNavigation;
     pending?: boolean;
     stale?: boolean;
@@ -32,7 +34,7 @@
   const timeCell = $derived(selectedTimeCell(search));
   const fieldLabels = { campaign: 'Campaign', model: 'Model', project: 'Project', provider: 'Provider' } as const;
   // A pending response must not restate counts it can no longer vouch for, but dropping them
-  // collapsed the row and threw "Clear all" ~300px sideways for the length of the request. Holding
+  // collapsed the row and threw "Clear filters" ~300px sideways for the length of the request. Holding
   // each slot at the width it last measured empties the text without moving anything around it.
   //
   // `offsetWidth`, not `clientWidth`: these boxes are border-box, so reserving a border-excluding
@@ -51,25 +53,27 @@
 </script>
 
 <div class={filterSummary} data-active-filters data-pending={pending}>
-  <span
-    {...busyAttributes}
-    aria-live="polite"
-    class={summaryPill}
-    style:min-width={reserved(reservedWidths.visible)}
-    bind:offsetWidth={visibleCountWidth}
-  >
-    {#if !stale}
-      {fmtNum(visible)}
-      / {fmtNum(total)} sessions
-    {/if}
-  </span>
-  {#if hidden > 0}
-    <span {...busyAttributes} style:min-width={reserved(reservedWidths.hidden)} bind:offsetWidth={hiddenCountWidth}>
+  {#if !hideCounts}
+    <span
+      {...busyAttributes}
+      aria-live="polite"
+      class={summaryPill}
+      style:min-width={reserved(reservedWidths.visible)}
+      bind:offsetWidth={visibleCountWidth}
+    >
       {#if !stale}
-        {fmtNum(hidden)}
-        hidden by filters
+        {fmtNum(visible)}
+        / {fmtNum(total)} sessions
       {/if}
     </span>
+    {#if hidden > 0}
+      <span {...busyAttributes} style:min-width={reserved(reservedWidths.hidden)} bind:offsetWidth={hiddenCountWidth}>
+        {#if !stale}
+          {fmtNum(hidden)}
+          hidden by filters
+        {/if}
+      </span>
+    {/if}
   {/if}
   <div class={activeFilters}>
     {#if search.q}
@@ -108,10 +112,10 @@
         Origin: {search.origin.map(sessionOriginLabel).join(' + ')} ×
       </button>
     {/if}
-    {#each activeFieldFilters(search) as filter (filter.key)}
+    {#each activeFieldFilters(search) as filter (JSON.stringify(filter))}
       <button
         class={filterChip}
-        onclick={() => navigation.clearFieldFilter(filter.key)}
+        onclick={() => navigation.setFieldFilter(filter.key, filter.value)}
         title={`Clear ${fieldLabels[filter.key]} filter`}
         type="button"
       >
@@ -119,7 +123,7 @@
       </button>
     {/each}
   </div>
-  {#if hasActiveDashboardFilters(search)}
-    <button class={ghostButton} onclick={navigation.clearAllFilters} type="button">Clear all</button>
+  {#if hasDashboardCriteria(search)}
+    <button class={ghostButton} onclick={navigation.clearCriteria} type="button">Clear filters</button>
   {/if}
 </div>

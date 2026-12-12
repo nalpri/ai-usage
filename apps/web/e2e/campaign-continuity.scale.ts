@@ -325,8 +325,8 @@ test('scrolls every campaign once with bounded DOM and acquisition, then finds a
   expect(acquired.length).toBeGreaterThanOrEqual(120);
   await saveMeasurements(testInfo, 'campaign-continuous-scroll.json', { ...result, observations });
 
-  await page.getByRole('searchbox', { name: 'Find a campaign', exact: true }).fill('Continuity child 0359');
-  await page.getByRole('button', { name: 'Apply filters', exact: true }).click();
+  await page.locator('[data-dashboard-filter-stack] input[role=combobox]').fill('Continuity child 0359');
+  await page.keyboard.press('Enter');
   await expect(page.locator('[data-campaign-card]')).toHaveCount(1);
   await expect(page.locator('[data-campaign-card]')).toContainText(CONTINUITY_ROOT_TITLE);
   await expect(page.getByText('Map scope: full campaign.', { exact: false })).toBeVisible();
@@ -558,8 +558,8 @@ test('keeps a late page out of new search results', async ({ page }) => {
       await wheel(page, list, 5000);
     }
     await blocked.promise;
-    await page.getByRole('searchbox', { name: 'Find a campaign', exact: true }).fill('Continuity campaign 0159');
-    await page.getByRole('button', { name: 'Apply filters', exact: true }).click();
+    await page.locator('[data-dashboard-filter-stack] input[role=combobox]').fill('Continuity campaign 0159');
+    await page.keyboard.press('Enter');
     await expect(page.locator('[data-campaign-card]')).toHaveCount(1);
     await expect(page.locator('[data-campaign-card]')).toContainText('Continuity campaign 0159');
     release.resolve();
@@ -682,6 +682,8 @@ test('pins deep exploration through a real publication and explicitly restores i
   const sessionAnchor = await visibleAnchor(map, '[data-campaign-node]', 'data-row-id');
   const report = page.locator('main[data-route-shell="campaigns"]');
   const revision = await report.getAttribute('data-report-revision');
+  const scene = page.locator('[data-ridgeline-scene]');
+  await expect(scene).toHaveAttribute('data-activity-revision', revision!);
   await publishContinuityRevision(request, baseURL!);
   const refresh = page.getByRole('button', { name: REFRESH_PATTERN });
   await expect(refresh).toBeVisible();
@@ -698,8 +700,28 @@ test('pins deep exploration through a real publication and explicitly restores i
   });
   expect(beforeApply.key).toBe(anchor.key);
   expect(Math.abs(beforeApply.offset - anchor.offset)).toBeLessThanOrEqual(2);
-  await refresh.click();
+  // Hold the replacement list. Activity can answer immediately, but the
+  // operator must still see the counts for the list on screen.
+  await expect(scene).toHaveAttribute('data-activity-revision', revision!);
+  const release = Promise.withResolvers<void>();
+  await page.route(
+    '**/rpc/session/page**',
+    async (route) => {
+      await release.promise;
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  try {
+    await refresh.click();
+    await expect(report).toContainText('Showing last loaded campaigns');
+    await expect(report).toHaveAttribute('data-report-revision', revision!);
+    await expect(scene).toHaveAttribute('data-activity-revision', revision!);
+  } finally {
+    release.resolve();
+  }
   await expect(report).not.toHaveAttribute('data-report-revision', revision!);
+  await expect(scene).toHaveAttribute('data-activity-revision', (await report.getAttribute('data-report-revision'))!);
   const restored = await visibleAnchor(list, '[data-campaign-card]', 'data-campaign-key');
   await saveMeasurements(testInfo, 'campaign-revision-list-anchors.json', {
     anchor,

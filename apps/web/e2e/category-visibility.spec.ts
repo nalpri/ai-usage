@@ -16,6 +16,7 @@ test('keeps every populated harness and machine visible with default dimension f
   const reportPeriod = page.getByRole('region', { name: 'Report period' });
   // Use the all-time fixture range so every synthetic category is in scope while
   // origin, harness, and machine retain their dashboard defaults.
+  await page.locator('.period summary').click();
   await reportPeriod.getByRole('button', { exact: true, name: 'All time' }).click();
   await waitForFocusedReportSettled(page);
 
@@ -27,10 +28,10 @@ test('keeps every populated harness and machine visible with default dimension f
   const harnessPanel = page.getByRole('tabpanel', { name: 'Harnesses & providers' });
   await expect(harnessPanel).toBeVisible();
 
-  const harnessFilter = page.getByRole('button', { name: 'Filter by harness' });
-  await harnessFilter.click();
-  const harnessOptions = page.getByRole('dialog', { name: 'Harness' });
-  await expect(harnessOptions.getByRole('button', { name: 'All harnesses' })).toHaveAttribute('aria-pressed', 'true');
+  await page.locator('[data-dashboard-filter-stack] input').first().click();
+  await page.getByRole('option', { name: 'Harness ›' }).click();
+  const harnessOptions = page.locator('#analysis-options [role=option] .value');
+  await expect(harnessOptions.first()).toBeVisible();
   const harnessSnapshot = await harnessPanel.evaluate<CategorySnapshot, string[]>(
     (panel, options) => {
       const categories: string[] = [];
@@ -42,17 +43,15 @@ test('keeps every populated harness and machine visible with default dimension f
       }
       return { categories, options };
     },
-    await harnessOptions
-      .locator('li')
-      .allTextContents()
-      .then((labels) => labels.slice(1).map((label) => label.replace('✓', '').trim())),
+    await harnessOptions.allTextContents(),
   );
 
   expect(harnessSnapshot.options.length).toBeGreaterThan(0);
   expect(sortedCategoryLabels(harnessSnapshot.categories)).toEqual(sortedCategoryLabels(harnessSnapshot.options));
   await page.keyboard.press('Escape');
 
-  const breakdownSearch = harnessPanel.getByRole('searchbox', { name: 'Search this breakdown' });
+  await harnessPanel.locator('summary').filter({ hasText: 'Find in harnesses' }).click();
+  const breakdownSearch = harnessPanel.getByRole('searchbox', { name: 'Find in harnesses' });
   await breakdownSearch.fill('claude sub');
   await expect(harnessPanel.locator('[data-harness-total]')).toHaveCount(1);
   await expect(harnessPanel.locator('[data-harness-total="Claude"]')).toBeVisible();
@@ -68,7 +67,7 @@ test('keeps every populated harness and machine visible with default dimension f
   const activity = page.getByRole('region', { name: 'Activity' });
   const chartOptions = activity.locator('details[aria-label="Explore activity"]');
   await chartOptions.locator('summary').click();
-  const groupBy = activity.getByLabel('Group by');
+  const groupBy = page.getByLabel('Group by', { exact: true });
   await groupBy.selectOption({ label: 'Machine' });
   await expect(groupBy).toHaveValue('machine');
   const sessionsButton = activity
@@ -78,10 +77,10 @@ test('keeps every populated harness and machine visible with default dimension f
   await expect(sessionsButton).toHaveAttribute('aria-pressed', 'true');
   await expect(activity.getByText('Machine · Day · Sessions', { exact: true })).toBeVisible();
 
-  const machineFilter = page.getByRole('button', { name: 'Filter by machine' });
-  await machineFilter.click();
-  const machineOptions = page.getByRole('dialog', { name: 'Machine' });
-  await expect(machineOptions.getByRole('button', { name: 'All machines' })).toHaveAttribute('aria-pressed', 'true');
+  await page.locator('[data-dashboard-filter-stack] input').first().click();
+  await page.getByRole('option', { name: 'Machine ›' }).click();
+  const machineOptions = page.locator('#analysis-options [role=option] .value');
+  await expect(machineOptions.first()).toBeVisible();
   const machineSnapshot = await activity.evaluate<CategorySnapshot, string[]>(
     (range, options) => {
       const legend = range.querySelector('[aria-label="machine timeline legend"]');
@@ -105,10 +104,7 @@ test('keeps every populated harness and machine visible with default dimension f
       }
       return { categories, options };
     },
-    await machineOptions
-      .locator('li')
-      .allTextContents()
-      .then((labels) => labels.slice(1).map((label) => label.replace('✓', '').trim())),
+    await machineOptions.allTextContents(),
   );
 
   expect(machineSnapshot.options.length).toBeGreaterThan(1);

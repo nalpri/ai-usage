@@ -103,10 +103,8 @@
     '& [data-provider-quota-compact-value]': { display: 'none' },
   } as const;
   const documentDock = { position: 'absolute', insetBlockEnd: 'auto', my: 0 } as const;
-  // In the dark scheme the dock is frosted like the glass panels, with a lighter violet edge (the
-  // navigation accent) and the night glow around it. Translucency falls back to the opaque light
-  // construction wherever it is unwanted or cannot render faithfully, as the glass panels do (print
-  // needs no fallback: the dock is not printed).
+  // A fine edge and a soft glow separate the frosted dock from the ridges. Keep the dock
+  // opaque when transparency is reduced or the browser paints in forced colours.
   const opaqueDock = { bg: 'surface', backdropFilter: 'none', borderColor: 'line', boxShadow: 'popover' } as const;
   const desktopRail = css({
     position: 'fixed',
@@ -141,8 +139,8 @@
     _darkScheme: {
       bg: 'surfaceGlass',
       backdropFilter: 'blur(18px) saturate(1.4)',
-      borderColor: 'color-mix(in srgb, token(colors.accent) 30%, transparent)',
-      boxShadow: 'token(shadows.card), 0 0 40px -12px color-mix(in srgb, token(colors.scene.glow) 40%, transparent)',
+      borderColor: 'color-mix(in srgb, token(colors.ink) 16%, transparent)',
+      boxShadow: 'token(shadows.card), 0 0 40px -12px color-mix(in srgb, token(colors.scene.glow) 18%, transparent)',
       _reducedTransparency: opaqueDock,
       _highContrast: opaqueDock,
     },

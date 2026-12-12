@@ -65,8 +65,7 @@ export interface UsageReadModel {
     options?: UsageReadModelCallOptions,
   ) => Promise<ServedRevisionQueryResult>;
   /**
-   * The shell's activity range of the current revision. It bypasses the bootstrap: every route draws
-   * it, and the support blob would make each of them pay for 30 numbers.
+   * The shell reads the current or inspected revision's activity without loading the bootstrap.
    */
   readonly readCurrentActivityRange: (
     selection: ReportActivitySelection,

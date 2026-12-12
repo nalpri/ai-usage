@@ -40,21 +40,12 @@
     minW: 0,
     order: { md: -1 },
   });
-  const groupByField = css({ display: 'inline-flex', alignItems: 'center', gap: '8px', minW: 0 });
-  const groupByLabel = css({ color: 'muted', fontSize: '12px', fontWeight: 600, whiteSpace: 'nowrap' });
-  const groupBySelect = css({
-    minH: { base: '44px', md: '32px' },
-    fontSize: '12px',
-    fontWeight: 600,
-    cursor: 'pointer',
-  });
   const executiveMetricButton = css({ minH: '44px' });
 </script>
 
 <script lang="ts">
   import { cx } from '@ai-usage/design-system/css';
   import {
-    field,
     monthGridline,
     panelSub,
     panelTitle,
@@ -77,9 +68,7 @@
     type FocusedDateDomain,
     type FocusedTimelineData,
     type FocusedTimelineSeries,
-    focusedTimelineDimensionDefinitions,
     focusedTimelineDimensionLabel,
-    isFocusedTimelineDimension,
   } from '@ai-usage/report-core/focused-report-query';
   import { untrack } from 'svelte';
   import { afterNavigate } from '$app/navigation';
@@ -324,7 +313,6 @@
     untrack(() => onWindowPreview(apiValue === null ? null : { apiValue, lowerBound }));
   });
 
-  const dimensionItems = focusedTimelineDimensionDefinitions;
   const rangeHandles = [
     { edge: 'start', label: 'Start date' },
     { edge: 'end', label: 'End date' },
@@ -536,11 +524,6 @@
     scheduleSettle: () => keyboardSettle.schedule(undefined),
   });
 
-  const changeDimension = (next: string): void => {
-    if (isFocusedTimelineDimension(next)) {
-      onOptionsChange({ dimension: next, granularity: granularityPreference, value });
-    }
-  };
   const changeGranularity = (next: string): void => {
     if (next === 'auto' || next === 'day' || next === 'week' || next === 'month') {
       onOptionsChange({ dimension, granularity: next, value });
@@ -590,23 +573,6 @@
         </button>
       {/each}
     </fieldset>
-    <!-- A native select: seven dimensions as a segmented control wrapped the toolbar at 1280px and
-         pushed the hero past the first screen. The metric keeps its segments; the grouping is one
-         labelled control the keyboard already knows. -->
-    <label class={groupByField}>
-      <span class={groupByLabel}>Group by</span>
-      <select
-        aria-label="Group by"
-        class={cx(field, groupBySelect)}
-        data-activity-group-by
-        onchange={(event) => changeDimension(event.currentTarget.value)}
-        value={dimension}
-      >
-        {#each dimensionItems as item (item.value)}
-          <option value={item.value}>{item.label}</option>
-        {/each}
-      </select>
-    </label>
   </div>
   <details aria-label="Explore activity" class={timeChartOptions} data-report-range-part="activity-explorer">
     <summary class={timeChartOptionsSummary}>

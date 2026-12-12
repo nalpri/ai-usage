@@ -72,9 +72,10 @@ describe('activity selection of an address', () => {
     expect(selectionOf('/?range=all').range).toBe('all');
   });
 
-  test('ignores what is not the selection: the tab, the sort, a search text', () => {
+  test('includes search text but ignores presentation settings', () => {
     expect(selectionOf('/?tab=models&q=refactor&range=90d')).toEqual({
       ...defaultReportActivitySelection,
+      query: 'refactor',
       range: '90d',
     });
   });
@@ -245,4 +246,16 @@ describe('activity range query options', () => {
     expect(isCancelledError(await pending)).toBe(true);
     queryClient.clear();
   });
+});
+
+test('inspected activity is cached by exact revision and cannot receive a different revision', async () => {
+  const queryClient = createWebQueryClient();
+  const client = clientAnswering(async () => ({ ok: true, range }));
+  const pinned = activityRangeQueryOptions(client, { ...week, revision: 'revision-a' }, { browser: true });
+  expect(pinned.queryKey[1]).toBe('immutable-revision');
+  expect(await queryClient.fetchQuery(pinned)).toEqual(range);
+  const other = activityRangeQueryOptions(client, { ...week, revision: 'revision-b' }, { browser: true });
+  expect(other.queryKey).not.toEqual(pinned.queryKey);
+  await expect(queryClient.fetchQuery(other)).rejects.toThrow();
+  queryClient.clear();
 });

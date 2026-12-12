@@ -14,6 +14,7 @@
     createWorkThreadCommandAction,
     type WorkThreadTaskCommandActionInput,
   } from '../../../rpc/work-threads-client';
+  import { useDestinationHref } from '../../shell/navigation-owner-context';
   import { createWorkCommandEpisode } from '../work-command-episode.svelte';
   import WorkMilestoneGlyph from '../work-milestone-glyph.svelte';
   import WorkSkippedHistory from '../work-skipped-history.svelte';
@@ -43,6 +44,8 @@
   import { captureFollowUndo, createFollowUndo, type FollowUndoAction } from './work-thread-follow-undo';
   import WorkThreadMarkers from './work-thread-markers.svelte';
   import { workThreadVolumePresentation } from './work-thread-volume';
+
+  const hrefFor = useDestinationHref();
 
   export interface SessionChoice {
     readonly caption: string;
@@ -476,7 +479,9 @@
       Its links and history read as part of that task, which also holds its follow-up. Separate them there to follow
       this one on its own again.
     </p>
-    <a class="wt-link" href={`/work?task=${data.combinedInto.threadId}`}>Open “{data.combinedInto.title}” →</a>
+    <a class="wt-link" href={hrefFor(`/work?task=${encodeURIComponent(data.combinedInto.threadId)}`)}
+      >Open “{data.combinedInto.title}” →</a
+    >
   </div>
 {:else if row.combinedThreads.length > 0}
   <div class="wt-combined-banner">

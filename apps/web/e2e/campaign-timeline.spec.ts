@@ -194,19 +194,20 @@ test('aligns campaigns and parallel sessions on the shared observed time axis', 
 
 test('keeps full campaign chronology when a child matches search and preserves timeline filters', async ({ page }) => {
   await openTimeline(page);
-  const search = page.getByRole('searchbox', { exact: true, name: 'Find a campaign' });
+  const search = page.locator('[data-dashboard-filter-stack] input[role=combobox]');
   await search.fill('edge cases');
-  await page.getByRole('button', { exact: true, name: 'Apply filters' }).click();
+  await page.keyboard.press('Enter');
   await expect(page.locator('[data-timeline-campaign]')).toHaveCount(1);
   await expect(campaign(page, ROOT_TITLE)).toHaveAttribute('data-start', '2026-06-11T08:00:00.000Z');
   await expect(campaign(page, ROOT_TITLE)).toHaveAttribute('data-end', '2026-06-11T09:20:00.000Z');
   await expect(page.locator('[data-timeline-session]')).toHaveCount(5);
   await expect.poll(() => new URL(page.url()).searchParams.get('campaignView')).toBe('timeline');
 
-  await search.fill('');
+  await page.getByTitle('Clear Query filter').click();
+  await expect(page.getByTitle('Clear Query filter')).toHaveCount(0);
   for (const range of ['today', '7d']) {
-    await page.getByRole('combobox', { exact: true, name: 'Period' }).selectOption(range);
-    await page.getByRole('button', { exact: true, name: 'Apply filters' }).click();
+    await page.locator('.period summary').click();
+    await page.getByRole('button', { name: range === 'today' ? 'Today' : range, exact: true }).click();
     await expect.poll(() => new URL(page.url()).searchParams.get('range')).toBe(range);
     await expect(page.getByText('4 of 4 campaigns loaded.', { exact: false })).toBeVisible();
     for (const title of [ROOT_TITLE, STANDALONE_TITLE, CURSOR_TITLE, ORPHAN_TITLE]) {
@@ -228,7 +229,7 @@ test('keeps full campaign chronology when a child matches search and preserves t
     await page.locator('[data-campaign-scroll="timeline"]').evaluate((element) => element.scrollTop),
   ).toBeGreaterThan(100);
   await search.fill('no-campaign-matches-this-query');
-  await page.getByRole('button', { exact: true, name: 'Apply filters' }).click();
+  await page.keyboard.press('Enter');
   await expect(
     page.getByText('No campaigns match this period and search. Try a wider period or clear the search.'),
   ).toBeVisible();

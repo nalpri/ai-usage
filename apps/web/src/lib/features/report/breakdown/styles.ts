@@ -22,10 +22,10 @@ export const fieldStyle = css.raw({
   h: { base: '44px', sm: '36px' },
   border: '1px solid token(colors.lineStrong)',
   borderRadius: 'sm',
-  bg: 'surfaceMuted',
+  bg: 'surface',
   color: 'ink',
   px: '12px',
-  fontSize: '12px',
+  fontSize: 'bodySm',
   outline: 'none',
   _placeholder: { color: 'faint' },
   _focusVisible: {
@@ -63,66 +63,6 @@ export const item = css({
   pt: '10px',
 });
 export const partialBarTrack = css({ border: '1px dashed token(colors.accent)' });
-export const toolbar = css({
-  position: { base: 'static', md: 'sticky' },
-  top: 0,
-  zIndex: 20,
-  display: { base: 'grid', sm: 'flex' },
-  gridTemplateColumns: 'minmax(0, 1fr) auto',
-  flexDirection: { base: 'column', sm: 'row' },
-  flexWrap: { base: 'nowrap', sm: 'wrap', xl: 'nowrap' },
-  gap: { base: '8px', sm: '10px' },
-  alignItems: 'center',
-  py: { base: '8px', sm: '12px' },
-  bg: 'canvas',
-  // In the dark scheme the ridgeline scene runs behind the toolbar: a frosted night fill lets it
-  // through without a hard-edged band, and still blurs the rows it covers once stuck. Opaque where
-  // translucency is unwanted or cannot render (reduced transparency, forced colours).
-  _darkScheme: {
-    bg: 'color-mix(in srgb, token(colors.canvas) 72%, transparent)',
-    backdropFilter: 'blur(18px) saturate(1.3)',
-    _reducedTransparency: { bg: 'canvas', backdropFilter: 'none' },
-    _highContrast: { bg: 'canvas', backdropFilter: 'none' },
-  },
-  borderBottom: '1px solid token(colors.line)',
-  _print: { display: 'none' },
-  '& > input': {
-    flex: { base: 'none', sm: '1 1 240px', lg: '1 1 180px' },
-    minH: { base: '44px', sm: '36px' },
-    minW: { base: 0, sm: '180px' },
-    w: { base: 'full', sm: 'auto' },
-  },
-});
-export const controls = css({
-  display: { base: 'none', sm: 'contents' },
-  '&[data-expanded=true]': { display: { base: 'grid', sm: 'contents' } },
-  gridColumn: '1 / -1',
-  gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
-  w: { base: 'full', sm: 'auto' },
-  gap: { base: '8px', sm: '0' },
-  alignItems: 'center',
-  '& > *': {
-    minW: 0,
-    w: { base: 'full', sm: 'auto' },
-  },
-  '& button, & a': { minH: { base: '44px', sm: '36px' } },
-  '& > :last-child:nth-child(odd)': { gridColumn: { base: '1 / -1', sm: 'auto' } },
-});
-export const actions = css({
-  alignItems: 'center',
-  display: { base: 'contents', sm: 'flex' },
-  flexShrink: 0,
-  gap: { base: '8px', sm: '6px' },
-  ml: { base: 0, sm: 'auto' },
-  minW: 0,
-  '& > [aria-label="Collection source status"]': {
-    ml: 0,
-    gap: { base: '4px', sm: '8px' },
-    '& > a, & > button': { px: { base: '4px', sm: '10px' } },
-    '& > button': { whiteSpace: 'nowrap' },
-  },
-});
-
 export const table = css({ w: 'full', borderCollapse: 'collapse', fontSize: '12px' });
 export const tableCell = css({ borderTop: '1px solid token(colors.line)', p: '6px', textAlign: 'left' });
 
@@ -328,4 +268,23 @@ export const modelEmpty = css({
   color: 'muted',
   fontSize: '12px',
   textAlign: 'center',
+});
+
+export const analysisBar = css({
+  bg: 'surface',
+  _darkScheme: {
+    bg: 'color-mix(in srgb, token(colors.surface) 78%, transparent)',
+    backdropFilter: 'blur(18px)',
+    _highContrast: { bg: 'surface', backdropFilter: 'none' },
+  },
+});
+
+export const selectionPalette = css({
+  '--analysis-ink': 'token(colors.ink)',
+  '--analysis-surface': 'token(colors.surface)',
+  '--analysis-line': 'token(colors.line)',
+  '--analysis-line-strong': 'token(colors.lineStrong)',
+  '--analysis-muted': 'token(colors.muted)',
+  '--analysis-accent': 'token(colors.accent)',
+  '--analysis-accent-soft': 'token(colors.accentSoft)',
 });

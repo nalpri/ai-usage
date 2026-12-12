@@ -1,4 +1,4 @@
-import type { LocalTimeCell, SessionOrigin } from '@ai-usage/report-core/session-query';
+import { fieldValues, type LocalTimeCell, type SessionOrigin } from '@ai-usage/report-core/session-query';
 import {
   type BreakdownSort,
   type BreakdownTab,
@@ -17,6 +17,7 @@ import { applyTimelineDimensionFilter } from '../dashboard-filter-navigation';
 export interface BreakdownNavigation {
   readonly clearAllFilters: () => void;
   readonly clearColumnDiffs: () => void;
+  readonly clearCriteria: () => void;
   readonly clearDateRange: () => void;
   readonly clearFieldFilter: (key: FieldFilterKey) => void;
   readonly clearHarness: (value: string) => void;
@@ -71,6 +72,7 @@ export const createBreakdownNavigation = (
     updateSearch(transform, replace === undefined ? undefined : { replace });
   };
   return {
+    clearCriteria: () => update((search) => ({ ...clearDashboardFilters(search), range: search.range })),
     clearAllFilters: () => update(clearDashboardFilters),
     clearColumnDiffs: () => update((search) => ({ ...search, cols: [] }), true),
     clearDateRange: () => update((search) => ({ ...search, range: { mode: '30d' } })),
@@ -108,7 +110,7 @@ export const activeFieldFilters = (
 ): readonly { readonly key: FieldFilterKey; readonly value: string }[] =>
   fieldFilterKeys.flatMap((key) => {
     const value = search.filters[key];
-    return value === undefined ? [] : [{ key, value }];
+    return fieldValues(value).map((item) => ({ key, value: item }));
   });
 
 export const selectedTimeCell = (search: DashboardSearch): LocalTimeCell | undefined =>

@@ -86,14 +86,15 @@ const selectionCloseCount = async (page: Page): Promise<number> =>
   });
 
 const viewportCases = [
-  {
+  // The analysis toolbar occupies one row at 1024px and two at 960px.
+  ...[1024, 960].map((width) => ({
     height: 900,
     maximumRowHeight: 96,
     minimumRowHeight: 43,
-    mode: 'desktop',
+    mode: 'desktop' as const,
     rowSelector: 'tr[data-index]',
-    width: 1024,
-  },
+    width,
+  })),
   {
     height: 844,
     maximumRowHeight: 228,

@@ -5,7 +5,7 @@ import { syntheticCampaignRow, syntheticSessionRow } from '../../sessions/table/
 import { campaignSessionControlsModel, campaignSessionControlsState } from './campaign-session-controls-model';
 
 const campaignKey = 'machine-a:codex:root-a';
-const query = (campaign: string | null = campaignKey): SessionQueryRequest => ({
+const query = (campaign: string | string[] | null = campaignKey): SessionQueryRequest => ({
   cursor: null,
   filters: {
     fields: campaign === null ? {} : { campaign },
@@ -156,7 +156,7 @@ describe('campaign session controls model', () => {
       campaignSessionControlsModel({
         campaign: fullyVisibleCampaign,
         collection: { items: [root, visibleChild], loading: false, nextCursor: null, totalCount: 2 },
-        query: query(),
+        query: query([campaignKey, 'another-campaign']),
         showAll: false,
         visibleRows: [root, visibleChild],
       }),

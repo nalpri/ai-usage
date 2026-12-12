@@ -1,9 +1,12 @@
 import { isRecord } from '@ai-usage/report-core/datasets';
+import { type FocusedTimelineDimension, isFocusedTimelineDimension } from '@ai-usage/report-core/focused-report-query';
 import {
+  fieldValues,
   isLocalTimeHour,
   isLocalTimeWeekday,
   isSessionOrigin,
   type LocalTimeCell,
+  type SessionFieldFilters,
   type SessionOrigin,
   sessionOrigins,
 } from '@ai-usage/report-core/session-query';
@@ -20,15 +23,17 @@ import type { TableSortingState } from '../table/state';
 
 export const fieldFilterKeys = ['campaign', 'provider', 'model', 'project'] as const;
 export type FieldFilterKey = (typeof fieldFilterKeys)[number];
-export type FieldFilters = Partial<Record<FieldFilterKey, string>>;
+export type FieldFilters = SessionFieldFilters;
 
 export const toggleExactFieldFilter = (filters: FieldFilters, key: FieldFilterKey, value: string): FieldFilters => {
   const next = { ...filters };
-  if (next[key] === value) {
+  const active = fieldValues(next[key]);
+  const values = active.includes(value) ? active.filter((entry) => entry !== value) : [...active, value];
+  if (values.length === 0) {
     delete next[key];
     return next;
   }
-  next[key] = value;
+  next[key] = values.length === 1 ? values[0]! : values;
   return next;
 };
 
@@ -133,6 +138,7 @@ export interface DashboardSearch {
   cols: SearchableColumnDiffId[];
   colsBase: SessionColumnVisibilityBase;
   filters: FieldFilters;
+  group?: FocusedTimelineDimension[];
   harness: string[];
   machine: string[];
   origin: SessionOrigin[];
@@ -154,12 +160,14 @@ export const withoutDashboardTimeCell = (search: DashboardSearch): DashboardSear
 };
 
 export const hasActiveDashboardFilters = (search: DashboardSearch): boolean =>
+  search.range.mode !== defaultDashboardDateRangeMode || hasDashboardCriteria(search);
+
+export const hasDashboardCriteria = (search: DashboardSearch): boolean =>
   search.q !== '' ||
   search.harness.length > 0 ||
   search.machine.length > 0 ||
   !isDefaultDashboardOriginSelection(search.origin) ||
   Object.keys(search.filters).length > 0 ||
-  search.range.mode !== defaultDashboardDateRangeMode ||
   search.timeCell !== undefined;
 
 const breakdownSortSet = new Set<string>(breakdownSorts);
@@ -266,6 +274,13 @@ const parseFilters = (value: unknown): FieldFilters => {
     if (!fieldFilterKeySet.has(key)) {
       continue;
     }
+    if (Array.isArray(rawFilter)) {
+      const values = [...new Set(rawFilter.map(cleanString).filter(Boolean))];
+      if (values.length > 0) {
+        filters[key as FieldFilterKey] = values.length === 1 ? values[0]! : values;
+      }
+      continue;
+    }
     const filter = cleanString(rawFilter);
     if (filter) {
       filters[key as FieldFilterKey] = filter;
@@ -335,6 +350,7 @@ export const validateDashboardSearch = (
   defaults: DashboardSearch,
 ): DashboardSearch => {
   const q = cleanString(search.q);
+  const group = uniqueValidStrings(search.group, isFocusedTimelineDimension).slice(0, 2);
   const cols = uniqueValidStrings(search.cols, isSearchableColumnDiffId);
   const colsBase = isSessionColumnVisibilityBase(search.colsBase) ? search.colsBase : defaults.colsBase;
   const timeCell = parseDashboardTimeCell(search.timeCell);
@@ -345,6 +361,7 @@ export const validateDashboardSearch = (
     breakdownSort: isBreakdownSort(search.breakdownSort) ? search.breakdownSort : defaults.breakdownSort,
     cols,
     colsBase,
+    ...(group.length ? { group } : {}),
     filters: parseFilters(search.filters),
     harness: parseStringArray(search.harness),
     machine: parseStringArray(search.machine),

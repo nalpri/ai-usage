@@ -843,6 +843,7 @@ test.describe('the shell follows the page the router matched', () => {
     const dialog = sessionDialogOf(page);
     await expect(dialog).toBeVisible();
 
+    await page.locator('[data-dashboard-filter-stack] .period summary').click();
     await page.getByRole('region', { name: 'Report period' }).getByRole('button', { exact: true, name: '7d' }).click();
 
     await expect.poll(() => new URL(page.url()).searchParams.get('range')).toBe('7d');

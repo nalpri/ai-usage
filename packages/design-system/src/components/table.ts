@@ -113,6 +113,12 @@ export const sessionViewportSurfaceStyle = css.raw({
 export const sessionViewportSurface = css(sessionViewportSurfaceStyle);
 
 export const desktopTableSurface = css({
+  _darkScheme: {
+    bgColor: 'canvas',
+    borderInline: 0,
+    borderRadius: 0,
+    '& thead th': { bg: 'canvas', textTransform: 'none', letterSpacing: 'normal', fontSize: 'bodySm' },
+  },
   display: { base: 'none', md: 'block' },
   maxW: 'full',
   minW: 0,

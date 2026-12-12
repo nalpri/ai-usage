@@ -1,4 +1,8 @@
-import type { SessionPresentationRow, SessionQueryRequest } from '@ai-usage/report-core/session-query';
+import {
+  fieldValues,
+  type SessionPresentationRow,
+  type SessionQueryRequest,
+} from '@ai-usage/report-core/session-query';
 import type { SessionWindowView } from '../../../query/options/session-window';
 
 export interface CampaignSessionControlItem {
@@ -111,7 +115,7 @@ export const campaignSessionControlsModel = (
   return {
     allSessionsLoaded: input.collection.nextCursor === null,
     campaignKey,
-    canClearCampaignFilter: input.query.filters.fields.campaign === campaignKey,
+    canClearCampaignFilter: fieldValues(input.query.filters.fields.campaign).includes(campaignKey),
     canLoadMore: input.collection.nextCursor !== null,
     hiddenCount: Math.max(0, totalCount - visibleCount - rolledUpClassifierCount),
     loadedCount: campaignRows.length,

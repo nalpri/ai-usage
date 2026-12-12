@@ -2,8 +2,13 @@ import { sessionOrigins } from '@ai-usage/report-core/session-query';
 import type { ReportActivityRange, ReportActivitySelection } from '@ai-usage/web-contract/report';
 import { keepPreviousData, type QueryClient, queryOptions } from '@tanstack/svelte-query';
 import { ReportBootstrapUnavailableError } from '../../features/report/core/report-errors';
-import { type DashboardSearch, serializeDashboardDateRange } from '../../foundation/dashboard/dashboard-search';
+import {
+  type DashboardSearch,
+  parseDashboardTimeCell,
+  serializeDashboardDateRange,
+} from '../../foundation/dashboard/dashboard-search';
 import type { ReportClient } from '../../rpc/report-client';
+import { immutableRevisionKey } from '../keys';
 import { webQueryPolicies } from '../policies';
 import { reportActivityRangeSelectionKey } from '../publication';
 
@@ -11,6 +16,7 @@ export { reportActivityRangeKey, reportActivityRangeSelectionKey } from '../publ
 
 export interface ActivityRangeQueryExecution {
   readonly browser: boolean;
+  readonly campaignFixture?: boolean;
 }
 
 export type ActivityRangeQueryClient = Pick<ReportClient, 'getReportActivityRange'>;
@@ -22,27 +28,35 @@ const sorted = (values: readonly string[]): string[] => [...new Set(values)].sor
  * form and the harness, machine and origin filters. Lists are ordered, so two addresses that select
  * the same sessions name the same selection.
  */
-export const activitySelectionForSearch = (
-  search: Pick<DashboardSearch, 'harness' | 'machine' | 'origin' | 'range'>,
-): ReportActivitySelection => ({
-  harness: sorted(search.harness),
-  machine: sorted(search.machine),
-  origin: sessionOrigins.filter((origin) => search.origin.includes(origin)),
-  range: serializeDashboardDateRange(search.range),
-});
+export const activitySelectionForSearch = (search: DashboardSearch): ReportActivitySelection => {
+  const localTimeCell = parseDashboardTimeCell(search.timeCell);
+  return {
+    ...(localTimeCell ? { localTimeCell } : {}),
+    ...(search.q ? { query: search.q } : {}),
+    ...(Object.keys(search.filters).length ? { fields: search.filters } : {}),
+    harness: sorted(search.harness),
+    machine: sorted(search.machine),
+    origin: sessionOrigins.filter((origin) => search.origin.includes(origin)),
+    range: serializeDashboardDateRange(search.range),
+  };
+};
 
 /** One string per selection: the identity of its query. */
 export const activitySelectionIdentity = (selection: ReportActivitySelection): string =>
-  JSON.stringify([selection.range, selection.harness, selection.machine, selection.origin]);
+  JSON.stringify([
+    selection.range,
+    selection.harness,
+    selection.machine,
+    selection.origin,
+    selection.query?.trim().toLowerCase(),
+    selection.fields,
+    selection.localTimeCell,
+  ]);
 
 /**
- * The shell's activity range of one selection, on the current-alias policy of the report it is read
- * from: a publication invalidates every selection's range (`publicationInvalidatedKeys`), focus and
- * reconnect revalidate a stale answer, and a mount refetches only once the server-rendered answer is
- * stale. While a new selection is being read the previous selection's range stays the answer, so the
- * scene moves from one relief to the next instead of going flat in between. Only an available range
- * is cached; an unavailable report rejects with its closed reason (an expected failure, never reported
- * as a defect), and the decoration is simply absent.
+ * Most views follow the latest publication. Campaigns pins its inspected revision until the
+ * operator applies new data, so its range uses an immutable key. A previous selection can
+ * keep the scene visible while the next range loads but never accepts interaction.
  */
 export const activityRangeQueryOptions = (
   client: ActivityRangeQueryClient,
@@ -50,7 +64,7 @@ export const activityRangeQueryOptions = (
   execution: ActivityRangeQueryExecution,
 ) =>
   queryOptions({
-    ...webQueryPolicies.currentAliasSwr,
+    ...(selection.revision ? webQueryPolicies.immutableRevision : webQueryPolicies.currentAliasSwr),
     enabled: execution.browser,
     placeholderData: keepPreviousData,
     retryOnMount: false,
@@ -59,9 +73,23 @@ export const activityRangeQueryOptions = (
       if (!result.ok) {
         throw new ReportBootstrapUnavailableError(result.error.reason);
       }
+      if (selection.revision && result.range.revision !== selection.revision) {
+        throw new ReportBootstrapUnavailableError('read-failed');
+      }
       return result.range;
     },
-    queryKey: reportActivityRangeSelectionKey(activitySelectionIdentity(selection)),
+    queryKey: selection.revision
+      ? immutableRevisionKey(
+          'report-activity-range',
+          selection.revision,
+          activitySelectionIdentity(selection),
+          'activity',
+        )
+      : reportActivityRangeSelectionKey(
+          execution.campaignFixture
+            ? `campaign-demo:${activitySelectionIdentity(selection)}`
+            : activitySelectionIdentity(selection),
+        ),
   });
 
 export const prefetchActivityRange = async (

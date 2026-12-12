@@ -18,7 +18,7 @@ test('navigation intent starts the destination Query before clicking the link', 
   await expect(page.getByRole('heading', { name: 'Machine fleet', exact: true })).toBeVisible();
 });
 
-test('report timeline state persists between tabs but resets after leaving the report layout', async ({ page }) => {
+test('report grouping persists between tabs and across Sync', async ({ page }) => {
   await page.goto('/');
   await waitForHydratedReport(page);
   const rail = page.locator('[data-app-navigation="desktop"]');
@@ -31,5 +31,5 @@ test('report timeline state persists between tabs but resets after leaving the r
   await rail.getByRole('link', { name: 'Sync', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Machine fleet', exact: true })).toBeVisible();
   await rail.getByRole('link', { name: 'Overview', exact: true }).click();
-  await expect(grouping).toHaveValue('harness');
+  await expect(grouping).toHaveValue('model');
 });

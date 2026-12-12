@@ -23,7 +23,7 @@ test('opens collection details on hover and keyboard without shifting focus, and
   const header = page.locator('[data-workspace-topbar]');
   const trigger = header.getByRole('button', { name: 'Collection status' });
   const details = page.getByRole('dialog', { name: 'Collection details' });
-  const search = page.getByRole('textbox', { name: 'Filter sessions by title, project, model, provider, or harness' });
+  const search = page.getByRole('combobox', { name: 'Filter sessions by title, project, model, provider, or harness' });
   await search.focus();
   await trigger.hover();
   await expect(details).toBeVisible();
@@ -151,7 +151,9 @@ test('keeps the mobile header compact and collection actions usable by touch', a
     await expect(runAll).toHaveAttribute('aria-busy', 'true');
     release.resolve();
     await expect(runAll).toBeEnabled();
-    expect(await header.evaluate((element) => element.getBoundingClientRect().height)).toBeLessThanOrEqual(54);
+    const controls = header.locator('[data-dashboard-filter-stack]');
+    expect((await controls.boundingBox())?.y).toBeLessThanOrEqual(54);
+    expect((await header.boundingBox())?.height).toBeLessThanOrEqual(150);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     const { violations } = await new AxeBuilder({ page })
       .include('[data-workspace-topbar]')
@@ -257,4 +259,18 @@ test('keeps dated historical uncertainty in the details and promotes current pro
     generation: 3,
   });
   await expect(trigger).toHaveText('Up to date');
+});
+
+test('View sources and the dock carry the report selection through a round trip', async ({ page }) => {
+  const query = new URLSearchParams({ range: 'all', q: 'codex', group: '["project"]' });
+  await openHydratedReport(page, `/?${query}`);
+  await page.getByRole('button', { name: 'Collection status' }).hover();
+  await page.getByRole('link', { name: 'View sources' }).click();
+  await page.waitForURL((url) => url.pathname === '/sources');
+  expect(new URL(page.url()).searchParams.get('analysis.q')).toBe('codex');
+  await page.locator('[data-app-navigation="desktop"]').getByRole('link', { name: 'Overview', exact: true }).click();
+  await page.waitForURL((url) => url.pathname === '/');
+  for (const [key, value] of query) {
+    expect(new URL(page.url()).searchParams.get(key)).toBe(value);
+  }
 });

@@ -1,4 +1,4 @@
-import { createContext } from 'svelte';
+import { createContext, getContext, setContext } from 'svelte';
 import {
   createNavigationHeading,
   type SentNavigationCell,
@@ -108,3 +108,13 @@ export const createShellNavigationOwner = (port: {
 };
 
 export const [useShellNavigationOwner, provideShellNavigationOwner] = createContext<ShellNavigationOwner>();
+
+// The shell owns the address in flight. Standalone surfaces rendered without
+// a router have no selection and link directly to the supplied destination.
+type DestinationHref = (destination: string) => string;
+const destinationKey = Symbol('destination-href');
+export const provideDestinationHref = (href: DestinationHref): void => {
+  setContext(destinationKey, href);
+};
+export const useDestinationHref = (): DestinationHref =>
+  getContext<DestinationHref | undefined>(destinationKey) ?? ((destination) => destination);

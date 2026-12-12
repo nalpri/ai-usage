@@ -39,6 +39,10 @@
     sort: BreakdownSort;
   } = $props();
 
+  const findInTable = css({
+    '& summary': { cursor: 'pointer', color: 'muted', fontSize: '13px', py: '8px' },
+    '& input': { maxW: 'full' },
+  });
   let query = $state('');
   let expandedHarnesses: readonly string[] = $state([]);
   const view = $derived(harnessProviderView(groups, harnessProviderGroups, query, sort, expandedHarnesses));
@@ -79,13 +83,16 @@
       harnesses · {providerPairCountLabel(view.pairCount)}</span
     >
     <div class={actionRow} style:grid-column="1 / -1">
-      <input
-        aria-label="Search this breakdown"
-        class={searchInput}
-        placeholder="Search this breakdown"
-        type="search"
-        bind:value={query}
-      >
+      <details class={findInTable}>
+        <summary>Find in harnesses{query ? ' · active' : ''}</summary>
+        <input
+          aria-label="Find in harnesses"
+          class={searchInput}
+          placeholder="Find in harnesses"
+          type="search"
+          bind:value={query}
+        >
+      </details>
       <SegmentedControl
         ariaLabel="Sort breakdown"
         defaultValue="value"

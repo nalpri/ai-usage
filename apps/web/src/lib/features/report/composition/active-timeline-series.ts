@@ -1,3 +1,4 @@
+import { fieldValues } from '@ai-usage/report-core/session-query';
 import type { DashboardSearch } from '../../../foundation/dashboard/dashboard-search';
 import type { TimelineDimension } from '../../../foundation/overview-model';
 
@@ -10,7 +11,7 @@ export const activeTimelineSeriesKeys = (search: DashboardSearch, dimension: Tim
   }
   if (dimension === 'model' || dimension === 'project' || dimension === 'provider') {
     const value = search.filters[dimension];
-    return value === undefined ? [] : [value];
+    return fieldValues(value);
   }
   return [];
 };

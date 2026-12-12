@@ -205,9 +205,9 @@ test('keeps standalone, missing timing, and unavailable parents distinct and pre
 
 test('filters through the URL, shows an empty result, and restores the prior campaign with Back', async ({ page }) => {
   await openCampaigns(page);
-  const search = page.getByRole('searchbox', { name: 'Find a campaign', exact: true });
+  const search = page.locator('[data-dashboard-filter-stack] input[role=combobox]');
   await search.fill('no-campaign-matches-this-query');
-  await page.getByRole('button', { name: 'Apply filters', exact: true }).click();
+  await page.keyboard.press('Enter');
   await expect.poll(() => new URL(page.url()).searchParams.get('q')).toBe('no-campaign-matches-this-query');
   await expect(
     page.getByText('No campaigns match this period and search. Try a wider period or clear the search.'),
@@ -225,12 +225,12 @@ test('preserves multiple inherited harnesses when changing search and allows cho
   const search = new URLSearchParams({ harness: JSON.stringify(['Codex', 'Claude']) });
   await page.goto(`/campaigns?${search.toString()}`);
   await waitForHydratedNavigation(page);
-  const harness = page.getByRole('combobox', { name: 'Harness', exact: true });
-  await expect(harness.locator('option:checked')).toHaveText('Multiple harnesses (Codex, Claude)');
+  const harness = page.getByTitle('Clear Harness filter');
+  await expect(harness).toHaveCount(2);
   await expect(page.locator('[data-campaign-card]')).toHaveCount(3);
 
-  await page.getByRole('searchbox', { name: 'Find a campaign', exact: true }).fill('release');
-  await page.getByRole('button', { name: 'Apply filters', exact: true }).click();
+  await page.locator('[data-dashboard-filter-stack] input[role=combobox]').fill('release');
+  await page.keyboard.press('Enter');
   await expect.poll(() => new URL(page.url()).searchParams.get('q')).toBe('release');
   await expect
     .poll(() => JSON.parse(new URL(page.url()).searchParams.get('harness') ?? '[]'))
@@ -238,10 +238,9 @@ test('preserves multiple inherited harnesses when changing search and allows cho
   await expect(page.locator('[data-campaign-card]')).toHaveCount(1);
   await expect(agentMap(page)).toContainText(STANDALONE_TITLE);
 
-  await harness.selectOption('Claude');
-  await page.getByRole('button', { name: 'Apply filters', exact: true }).click();
+  await harness.filter({ hasText: 'Codex' }).click();
   await expect.poll(() => JSON.parse(new URL(page.url()).searchParams.get('harness') ?? '[]')).toEqual(['Claude']);
-  await expect(harness).toHaveValue('Claude');
+  await expect(harness).toContainText('Claude');
   await expect(page.locator('[data-campaign-card]')).toHaveCount(1);
 });
 

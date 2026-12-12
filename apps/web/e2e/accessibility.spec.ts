@@ -30,7 +30,7 @@ const NAVIGATION_DESTINATIONS = [
   'Delegation',
 ] as const;
 const routes = [
-  { heading: 'One thread per task.', path: '/work' },
+  { heading: 'Work', path: '/work' },
   { heading: 'Usage overview', path: '/' },
   { heading: 'Skills', path: '/skills' },
   { heading: 'Sources', path: '/sources' },
@@ -300,6 +300,13 @@ test('shows the report panel focus indicator only for keyboard navigation', asyn
   await page.keyboard.press('Tab');
   await expect(dashboardPanel).toBeFocused();
   await expect(dashboardPanel).toHaveCSS('outline-style', 'solid');
+  // Clicking the already focused element must also leave keyboard navigation,
+  // even when the browser keeps :focus-visible on the same element.
+  await dashboardPanel.click();
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('ArrowDown');
+  await expect(dashboardPanel).toBeFocused();
+  await expect(dashboardPanel).toHaveCSS('outline-style', 'none');
 });
 
 for (const { label, media } of ACCESSIBILITY_MEDIA) {
@@ -516,6 +523,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
 
     test('the report period, the Analysis tab and a segmented control', async ({ page }) => {
       await openHydratedReport(page, '/?tab=models');
+      await page.locator('.period summary').click();
       const period = page.getByRole('region', { name: 'Report period' });
       await expectForcedSelectionRing(
         page,
@@ -635,11 +643,14 @@ for (const colorScheme of ['light', 'dark'] as const) {
 
     test('the report filter fields and the custom period fields', async ({ page }) => {
       await openHydratedReport(page);
-      await expectForcedFieldFocusRing(
-        page,
-        page.getByRole('textbox', { name: 'Filter sessions by title, project, model, provider, or harness' }),
-      );
-      await expectForcedFieldFocusRing(page, page.getByRole('button', { name: 'Filter by harness: All harnesses' }));
+      const query = page.locator('[data-dashboard-filter-stack] input[role=combobox]');
+      await focusByKeyboard(page, query);
+      await expectSolidRing(query);
+      await page.keyboard.press('Escape');
+      const group = page.getByLabel('Group by', { exact: true });
+      await focusByKeyboard(page, group);
+      await expectSolidRing(group);
+      await page.locator('.period summary').click();
       const period = page.getByRole('region', { name: 'Report period' });
       await period.getByRole('button', { exact: true, name: 'Choose a custom report period' }).click();
       await expectForcedFieldFocusRing(page, period.locator('#report-period-from'));
@@ -648,49 +659,44 @@ for (const colorScheme of ['light', 'dark'] as const) {
 
     test('the breakdown search field', async ({ page }) => {
       await openHydratedReport(page, '/?tab=models');
-      await expectForcedFieldFocusRing(page, page.getByRole('searchbox', { name: 'Search this breakdown' }));
+      await page.locator('summary').filter({ hasText: 'Find in models' }).click();
+      await expectForcedFieldFocusRing(page, page.getByRole('searchbox', { name: 'Find in models' }));
     });
   });
 }
 
-/** Opens the harness filter from the keyboard; its first item, the All row, takes focus. */
 const openHarnessFilterByKeyboard = async (page: Page): Promise<Locator> => {
-  await page.getByRole('button', { name: 'Filter by harness: All harnesses' }).focus();
+  await page.keyboard.press('/');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowDown');
   await page.keyboard.press('Enter');
-  const dialog = page.getByRole('dialog', { exact: true, name: 'Harness' });
-  await expect(dialog.getByRole('button', { name: 'All harnesses' })).toBeFocused();
-  return dialog;
-};
-
-/** A filter option's visually hidden native checkbox and the box drawn in its place. */
-const filterOptionFor = (dialog: Locator, name: string): { box: Locator; input: Locator } => {
-  // A `has` locator is resolved inside each candidate item, so it starts from the page, not the dialog.
-  const option = dialog.locator('li').filter({ has: dialog.page().getByRole('checkbox', { exact: true, name }) });
-  return { box: option.locator('[data-part="control"]'), input: option.getByRole('checkbox') };
+  const list = page.getByRole('listbox', { name: 'Session filters' });
+  await expect(list.getByRole('option', { name: 'Harness Codex' })).toBeVisible();
+  return list;
 };
 
 for (const colorScheme of ['light', 'dark'] as const) {
   for (const forcedColors of ['none', 'active'] as const) {
-    const mode = forcedColors === 'active' ? `${colorScheme} forced-colors` : colorScheme;
-    test(`keyboard focus on a filter option draws a ring on its checkbox box in ${mode} mode`, async ({ page }) => {
-      // Focus lands on the visually hidden native input, so without a ring on the box it mirrors
-      // nothing on screen would show which option has focus (WCAG 2.4.7).
+    test(`keyboard focus on a filter option stays visible in ${colorScheme}, forced colors ${forcedColors}`, async ({
+      page,
+    }) => {
       await page.emulateMedia({ colorScheme, forcedColors });
       await openHydratedReport(page);
-      const dialog = await openHarnessFilterByKeyboard(page);
-      const claude = filterOptionFor(dialog, 'Claude');
-      await expect(claude.box).toHaveCSS('outline-style', 'none');
-
-      await page.keyboard.press('Tab');
-      await expect(claude.input).toBeFocused();
-      const ring = await expectSolidRing(claude.box);
-      expect(ring.color).toBe(
+      const list = await openHarnessFilterByKeyboard(page);
+      const query = page.locator('[data-dashboard-filter-stack] input[role=combobox]');
+      const first = list.getByRole('option').first();
+      await expect(first).toHaveCSS('outline-style', 'none');
+      await page.keyboard.press('ArrowDown');
+      await expect(query).toBeFocused();
+      await expect(query).toHaveAttribute('aria-activedescendant', 'suggestion-0');
+      await expectSolidRing(first);
+      await expect(first).toHaveCSS(
+        'outline-color',
         await resolveSystemColor(page, forcedColors === 'active' ? 'Highlight' : 'var(--colors-accent)'),
       );
-
-      await page.keyboard.press('Tab');
-      await expect(filterOptionFor(dialog, 'Codex').input).toBeFocused();
-      await expect(claude.box).toHaveCSS('outline-style', 'none');
+      await page.keyboard.press('ArrowDown');
+      await expect(first).toHaveCSS('outline-style', 'none');
+      await expectSolidRing(list.getByRole('option').nth(1));
     });
   }
 }
@@ -835,36 +841,22 @@ for (const colorScheme of ['light', 'dark'] as const) {
   }
 }
 
-test('a pointer click on a filter option draws no focus ring on its checkbox box', async ({ page }) => {
+test('a pointer selection closes the keyboard list and clears its active descendant', async ({ page }) => {
   await openHydratedReport(page);
-  // The keyboard opens the popover, so the pointer click below has to take over the modality.
-  const dialog = await openHarnessFilterByKeyboard(page);
-  const codex = filterOptionFor(dialog, 'Codex');
-  // Choosing an option navigates and the navigation moves focus on, so the box is watched from the
-  // click onwards instead of being read once after it.
-  await codex.box.evaluate((box) => {
-    const states: { focused: boolean; focusVisible: boolean; outlineStyle: string }[] = [];
-    new MutationObserver(() => {
-      states.push({
-        focused: box.hasAttribute('data-focus'),
-        focusVisible: box.hasAttribute('data-focus-visible'),
-        outlineStyle: getComputedStyle(box).outlineStyle,
-      });
-    }).observe(box, { attributeFilter: ['data-focus', 'data-focus-visible'] });
-    Reflect.set(window, '__codexBoxFocusStates', states);
-  });
-
-  await dialog.getByTitle('Codex', { exact: true }).click();
+  const list = await openHarnessFilterByKeyboard(page);
+  await page.keyboard.press('ArrowDown');
+  await list.getByRole('option', { name: 'Harness Codex' }).click();
   await expect(page).toHaveURL(HARNESS_FILTER_URL_PATTERN);
-  const states = await page.evaluate(() => Reflect.get(window, '__codexBoxFocusStates') as unknown);
-  expect(states).toContainEqual({ focused: true, focusVisible: false, outlineStyle: 'none' });
-  expect(states).not.toContainEqual(expect.objectContaining({ focusVisible: true }));
-  expect(states).not.toContainEqual(expect.objectContaining({ outlineStyle: 'solid' }));
+  await expect(list).toBeHidden();
+  await expect(page.locator('[data-dashboard-filter-stack] input[role=combobox]')).not.toHaveAttribute(
+    'aria-activedescendant',
+  );
 });
 
 test('choosing a custom period moves focus to its From date by keyboard and by pointer', async ({ page }) => {
   await openHydratedReport(page);
   await waitForFocusedReportSettled(page);
+  await page.locator('.period summary').click();
   const period = page.getByRole('region', { name: 'Report period' });
   const custom = period.getByRole('button', { exact: true, name: 'Choose a custom report period' });
   const from = period.getByRole('textbox', { exact: true, name: 'From' });
@@ -887,6 +879,7 @@ test('choosing a custom period moves focus to its From date by keyboard and by p
 
   await period.getByRole('button', { exact: true, name: '30d' }).click();
   await expect(from).toHaveCount(0);
+  await page.locator('.period summary').click();
   await custom.click();
   await expect(page).toHaveURL(CUSTOM_RANGE_URL_PATTERN);
   await waitForFocusedReportSettled(page);

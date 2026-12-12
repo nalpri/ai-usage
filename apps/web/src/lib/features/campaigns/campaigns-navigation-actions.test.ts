@@ -1,7 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { dashboardSearchDefaultsFor } from '../../foundation/dashboard/dashboard-search';
 import type { CampaignNavigationActionsOptions } from './campaigns-navigation-actions.svelte';
-import { MULTIPLE_HARNESSES } from './campaigns-page-model';
 import { compileCampaignRuneModulesForClient } from './campaigns-rune-modules.fixture';
 
 compileCampaignRuneModulesForClient();
@@ -41,9 +39,7 @@ const setup = (overrides: { href?: string; pageState?: App.PageState; selectedSe
     href: () => environment.href,
     latest: () => latestRevision,
     pageState: () => environment.pageState,
-    pageUrl: () => new URL(environment.href),
     rowRevisionFor: (rowId) => environment.revisions[rowId],
-    search: () => dashboardSearchDefaultsFor('date'),
     selectedKey: () => environment.selectedKey,
     selectedSessionId: () => environment.selectedSessionId,
     selectionRowId: () => environment.selectionRowId,
@@ -56,9 +52,8 @@ const setup = (overrides: { href?: string; pageState?: App.PageState; selectedSe
 const path = (goto: Goto | undefined): string => (goto ? goto.url.slice(ORIGIN.length) : '');
 const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 
-const globals = globalThis as { HTMLFormElement?: unknown; window?: unknown };
+const globals = globalThis as { window?: unknown };
 afterEach(() => {
-  Reflect.deleteProperty(globalThis, 'HTMLFormElement');
   Reflect.deleteProperty(globalThis, 'window');
 });
 
@@ -108,54 +103,6 @@ describe('campaign navigation actions', () => {
     actions.clearSelection();
     expect(exploration.automaticCampaign).toBe('');
     expect(path(gotos[0])).toBe('/campaigns?q=x');
-  });
-
-  test('clearing the filters returns to the default search without a selection', () => {
-    const { actions, gotos } = setup({ href: `${ORIGIN}/campaigns?selectedCampaign=c-1&selectedSession=r&q=x` });
-    actions.clearFilters();
-    const url = new URL(gotos[0]?.url ?? '');
-    expect(url.pathname).toBe('/campaigns');
-    expect(url.searchParams.has('q')).toBe(false);
-    expect(url.searchParams.has('selectedCampaign')).toBe(false);
-    expect(url.searchParams.has('selectedSession')).toBe(false);
-  });
-
-  test('applying the filter form submits its search without a selection', () => {
-    class FakeForm {}
-    globals.HTMLFormElement = FakeForm;
-    const { actions, gotos } = setup();
-    let prevented = false;
-    const submit = (currentTarget: unknown) =>
-      ({
-        currentTarget,
-        preventDefault: () => {
-          prevented = true;
-        },
-      }) as unknown as SubmitEvent;
-    actions.applyFilters(submit({}));
-    expect(prevented).toBe(true);
-    expect(gotos).toEqual([]);
-    const OriginalFormData = globalThis.FormData;
-    const entries = new OriginalFormData();
-    entries.set('q', 'forecast');
-    entries.set('harness', MULTIPLE_HARNESSES);
-    entries.set('range', '7d');
-    globalThis.FormData = class extends OriginalFormData {
-      constructor() {
-        super();
-        for (const [name, value] of entries) {
-          this.set(name, value);
-        }
-      }
-    } as typeof FormData;
-    try {
-      actions.applyFilters(submit(new FakeForm()));
-    } finally {
-      globalThis.FormData = OriginalFormData;
-    }
-    const url = new URL(gotos[0]?.url ?? '');
-    expect(url.searchParams.get('q')).toBe('forecast');
-    expect(url.searchParams.has('selectedCampaign')).toBe(false);
   });
 
   test('opening a session from the list records its row as the panel opener', () => {

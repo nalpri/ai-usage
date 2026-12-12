@@ -30,6 +30,7 @@
   import { destinationHref } from '../shell/navigation';
   import { useShellNavigationOwner } from '../shell/navigation-owner-context';
   import WorkspaceHeader from '../shell/workspace-header.svelte';
+  import AnalysisContext from './analysis-context.svelte';
   import WorkDiskView from './disk/work-disk-view.svelte';
   import WorkJiraSync from './jira/work-jira-sync.svelte';
   import WorkThreadDetail, { type HistoryLayout } from './threads/work-thread-detail.svelte';
@@ -105,6 +106,7 @@
     media.addEventListener('change', sync);
     return () => media.removeEventListener('change', sync);
   });
+  const intakeHref = $derived(destinationHref(page, '/work/sessions'));
   const currentUrl = $derived(new URL(page.url.href));
   const taskId = $derived(currentUrl.searchParams.get('task'));
   const view = $derived(threadView(currentUrl.searchParams));
@@ -603,29 +605,18 @@
             {#if data.mode !== 'live'}
               <span>Synthetic demo</span>
             {/if}
-            <a class="wt-link" href={destinationHref(page, '/work/sessions')}
-              >Session intake&nbsp;<span aria-hidden="true">→</span></a
-            >
+            <a class="wt-link" href={intakeHref}>Session intake&nbsp;<span aria-hidden="true">→</span></a>
             <a class="wt-link" href={destinationHref(page, '/work/sessions#work-delegations-heading')}
               >Delegation results&nbsp;<span aria-hidden="true">→</span></a
             >
           </div>
         </header>
       {:else}
-        <WorkspaceHeader
-          description="Sessions pass. The follow-up stays, until you end it."
-          eyebrow="Work"
-          heading="One thread per task."
-        >
-          {#snippet actions()}
+        <WorkspaceHeader heading="Work">
+          {#snippet meta()}
+            {@render viewSwitch()}
             <div class="wt-head-actions">
-              {@render viewSwitch()}
-              {#if data.mode !== 'live'}
-                <span>Synthetic demo</span>
-              {/if}
-              <a class="wt-link" href={destinationHref(page, '/work/sessions')}
-                >Session intake&nbsp;<span aria-hidden="true">→</span></a
-              >
+              <a class="wt-link" href={intakeHref}>Session intake&nbsp;<span aria-hidden="true">→</span></a>
               <a class="wt-link" href={destinationHref(page, '/work/sessions#work-delegations-heading')}
                 >Delegation results&nbsp;<span aria-hidden="true">→</span></a
               >
@@ -633,6 +624,7 @@
           {/snippet}
         </WorkspaceHeader>
       {/if}
+      <AnalysisContext />
       {#if listError && view !== 'timeline'}
         <WorkReadFailure
           caveat="This does not establish that there are no tasks."
@@ -650,6 +642,7 @@
         <WorkTimelineView
           client={clients.threads}
           {href}
+          {intakeHref}
           {navigate}
           onFilter={updateFilter}
           onOpen={openPage}
@@ -666,6 +659,7 @@
           {dataset}
           focusId={currentUrl.searchParams.get('focus')}
           {href}
+          {intakeHref}
           loadingMore={loadingMore || listFetching}
           {moreUnavailable}
           onBand={updateBand}
@@ -685,6 +679,7 @@
           {dataset}
           grouping={currentUrl.searchParams.get('group') === 'bands' ? 'band' : 'situation'}
           {href}
+          {intakeHref}
           loadingMore={loadingMore || listFetching}
           {moreUnavailable}
           onCommand={command}

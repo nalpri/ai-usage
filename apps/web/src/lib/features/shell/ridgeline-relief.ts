@@ -11,7 +11,7 @@ export const RELIEF_ROWS = 80;
 export const RELIEF_COLUMNS = 120;
 const CELLS = RELIEF_ROWS * RELIEF_COLUMNS;
 const HOURS = 24;
-/** A working day runs from 05:00 to 05:00: the small hours belong to the day before. */
+/** Rotate the depth to put 05:00 at the back without changing the calendar date. */
 const WORKING_DAY_START = 5;
 /** Daily bins up to this many days, weekly bins beyond (the timeline's own limit). */
 const DAILY_BIN_LIMIT = 120;
@@ -19,7 +19,9 @@ const WEEK = 7;
 /** Heights are a count over the busiest cell, raised to this exponent so quiet hours still read. */
 const HEIGHT_EXPONENT = 0.42;
 const WALL_EXPONENT = 0.7;
-const WALL_SOFTENING = 12;
+const WALL_SOFTENING = 44;
+// A single busy hour should lift the surrounding contours without cutting a vertical cliff.
+const LOCAL_RISE = 0.28;
 /** One day draws a single chain across its hours, standing at this depth. */
 const DAY_CHAIN_DEPTH = 0.34;
 const DAY_CHAIN_SPREAD = 0.1;
@@ -46,7 +48,7 @@ export interface SceneRelief {
   readonly now: ReliefPoint | null;
   /**
    * `RELIEF_ROWS × RELIEF_COLUMNS` shares in 0..1: how high on the wall each cell stands, the heights
-   * piled up from the front row to its own, so the wall is tall where activity piles up.
+   * piled up from the front row and eased along the slope of their column.
    */
   readonly wall: Float32Array;
 }
@@ -63,18 +65,16 @@ export const FLAT_RELIEF: SceneRelief = {
   wall: new Float32Array(CELLS),
 };
 
-/** How the period is cut along the width: one column per day, or per week once days would crowd. */
+/** Use whole weeks once days crowd. Never shrink more source bins than there
+ * are grid columns: interpolation would skip some of them entirely. */
 export const reliefBins = (days: number): { readonly count: number; readonly size: number } => {
-  const size = days <= DAILY_BIN_LIMIT ? 1 : WEEK;
+  const size = days <= DAILY_BIN_LIMIT ? 1 : WEEK * Math.ceil(days / (WEEK * RELIEF_COLUMNS));
   return { count: Math.ceil(days / size), size };
 };
 
-/**
- * The working-day cell of a local hour: the small hours move to the night of the day before, and
- * the slot counts hours from 05:00. A day before the window (index -1) is outside the relief.
- */
+/* The horizontal axis uses the same dates as the calendar and the interactive selection. */
 export const workingCell = (day: number, hour: number): { readonly day: number; readonly slot: number } => ({
-  day: hour < WORKING_DAY_START ? day - 1 : day,
+  day,
   slot: (hour + HOURS - WORKING_DAY_START) % HOURS,
 });
 
@@ -87,13 +87,11 @@ const chronicle = (
   const hourly = new Float32Array(HOURS * count);
   for (const [day, hour, sessions] of range.cells) {
     const cell = workingCell(day, hour);
-    if (cell.day >= 0) {
-      const column = Math.floor(cell.day / size);
-      // A column is the daily rate of the days it holds: the last week of a period may be a short one.
-      const held = Math.min(size, days - column * size);
-      const index = cell.slot * count + column;
-      hourly[index] = (hourly[index] ?? 0) + sessions / held;
-    }
+    const column = Math.floor(cell.day / size);
+    // A column is the daily rate of the days it holds: the last week may be short.
+    const held = Math.min(size, days - column * size);
+    const index = cell.slot * count + column;
+    hourly[index] = (hourly[index] ?? 0) + sessions / held;
   }
   const raw = new Float32Array(RELIEF_ROWS * count);
   for (let row = 0; row < RELIEF_ROWS; row += 1) {
@@ -193,7 +191,8 @@ export const reliefWall = (heights: Float32Array): Float32Array => {
     const scale = total > 0 ? (total / tallest) ** WALL_EXPONENT / total : 0;
     for (let row = 0; row < RELIEF_ROWS; row += 1) {
       const index = row * RELIEF_COLUMNS + column;
-      wall[index] = (wall[index] ?? 0) * scale;
+      const slope = (total * (row + 1)) / RELIEF_ROWS;
+      wall[index] = (slope + ((wall[index] ?? 0) - slope) * LOCAL_RISE) * scale;
     }
   }
   return soften(wall, WALL_SOFTENING);
@@ -218,13 +217,13 @@ const presentPoint = (range: ReportActivityRange, days: number): ReliefPoint | n
     return { u: latest.hour / (HOURS - 1), v: DAY_CHAIN_DEPTH };
   }
   const cell = workingCell(latest.day, latest.hour);
-  return { u: unit(cell.day / (days - 1)), v: 1 - cell.slot / (HOURS - 1) };
+  const { count, size } = reliefBins(days);
+  return { u: unit(Math.floor(cell.day / size) / (count - 1)), v: 1 - cell.slot / (HOURS - 1) };
 };
 
 /**
  * The relief of an activity range; the flat relief when there is none. A single day draws one chain
- * across its hours; any longer period draws the chronicle, where the small hours of the window's first
- * day are left out (they belong to the working day before it).
+ * across its hours. Longer periods keep whole calendar days, matching the report and its date control.
  */
 export const sceneRelief = (range: ReportActivityRange | undefined): SceneRelief => {
   if (range === undefined) {

@@ -174,7 +174,7 @@ test('a compact row opens the full page from its pane and Back returns to the ro
 test('the lanes view stays the default and links to the Pilot view', async ({ page }) => {
   await page.goto('/work');
   await expect(page.locator('[data-work-threads][data-work-hydrated="true"]')).toBeVisible({ timeout: 15_000 });
-  await expect(page.getByRole('heading', { level: 1, name: 'One thread per task.' })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1, name: 'Work' })).toBeVisible();
   const views = page.getByRole('navigation', { name: 'Work views' });
   await expect(views.getByRole('link', { name: 'Lanes', exact: true })).toHaveAttribute('aria-current', 'page');
   const lanesHead = page.locator('[data-workspace-header]');

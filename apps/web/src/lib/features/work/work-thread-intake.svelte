@@ -8,8 +8,11 @@
   import { invalidateWorkThreadQueries } from '../../query/options/work-threads';
   import { useOptionalWebQueryRpcContext } from '../../query/rpc-context.svelte';
   import { createWorkThreadCommandAction, createWorkThreadsClient } from '../../rpc/work-threads-client';
+  import { useDestinationHref } from '../shell/navigation-owner-context';
   import { createWorkCommandEpisode } from './work-command-episode.svelte';
   import { workButton, workInput, workLink, workMuted, workRow, workStack } from './work-styles';
+
+  const hrefFor = useDestinationHref();
 
   let { row }: { row: SessionPresentationRow } = $props();
   const rpc = useOptionalWebQueryRpcContext()?.rpc;
@@ -84,7 +87,8 @@
 {#if row.source?.machineId && row.source.sourceSessionId}
   {#if createdId}
     <p class={workMuted} role="status">
-      Task created. <a class={workLink} href={`/work?task=${encodeURIComponent(createdId)}`}>Open task</a>
+      Task created.
+      <a class={workLink} href={hrefFor(`/work?task=${encodeURIComponent(createdId)}`)}>Open task</a>
     </p>
   {:else}
     <div class={workStack}>

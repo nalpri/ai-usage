@@ -223,8 +223,9 @@ export const isActiveReportTab = (page: ShellPage, tab: PrimaryDashboardTab): bo
 /** The paths whose pages read the report filters: the report itself, Campaigns and Observatory. */
 const reportFilterPathnames: readonly string[] = ['/', ...reportExtraDestinations.map(({ href }) => href)];
 
-const readsReportFilters = (page: ShellPage): boolean =>
-  page.kind === 'report' || (page.kind === 'destination' && reportFilterPathnames.includes(page.href));
+const reportOnlyKeys = ['q', 'filters', 'timeCell', 'group'] as const;
+const readsReportFilters = (routeId: string | null) =>
+  routeId?.startsWith('/(report)') || reportFilterPathnames.includes(routeId ?? '');
 
 /**
  * The session intake filters on `harness` and `machine` parameters of its own: registry keys and
@@ -237,16 +238,24 @@ const sessionIntakeRouteId: RouteId = '/work/sessions';
 const sessionIntakeOwnKeys = ['harness', 'machine'] as const;
 
 /** The address the selection is read from: on the session intake, without that page's own filter. */
-const selectionSourceUrl = (page: RoutedPage, url: URL): URL => {
-  if (page.route.id !== sessionIntakeRouteId) {
-    return url;
-  }
+export const selectionSourceUrl = (routeId: string | null, url: URL): URL => {
   const source = new URL(url);
-  for (const key of sessionIntakeOwnKeys) {
-    const carried = source.searchParams.getAll(key).find(isEncodedSelectionList);
-    source.searchParams.delete(key);
-    if (carried !== undefined) {
-      source.searchParams.set(key, carried);
+  if (!readsReportFilters(routeId)) {
+    for (const key of reportOnlyKeys) {
+      const saved = source.searchParams.get(`analysis.${key}`);
+      source.searchParams.delete(key);
+      if (saved !== null) {
+        source.searchParams.set(key, saved);
+      }
+    }
+  }
+  if (routeId === sessionIntakeRouteId) {
+    for (const key of sessionIntakeOwnKeys) {
+      const carried = source.searchParams.getAll(key).find(isEncodedSelectionList);
+      source.searchParams.delete(key);
+      if (carried !== undefined) {
+        source.searchParams.set(key, carried);
+      }
     }
   }
   return source;
@@ -265,13 +274,20 @@ const selectionSourceUrl = (page: RoutedPage, url: URL): URL => {
  */
 export const destinationUrl = (page: RoutedPage, selectionUrl: URL, destination: string): URL => {
   const target = new URL(destination, selectionUrl);
-  const sharesReportFilters = readsReportFilters(shellPageFor(page)) && reportFilterPathnames.includes(target.pathname);
-  return carriedSearchUrlFor(
-    selectionSourceUrl(page, selectionUrl),
-    target,
-    sharesReportFilters ? reportFilterKeys : selectionKeys,
-    dashboardSearchCodec,
-  );
+  const source = selectionSourceUrl(page.route.id, selectionUrl);
+  const carried = carriedSearchUrlFor(source, target, reportFilterKeys, dashboardSearchCodec);
+  if (reportFilterPathnames.includes(target.pathname)) {
+    return carried;
+  }
+  // Work owns its own search. Park report-only keys separately until the next report link.
+  const result = carriedSearchUrlFor(source, target, selectionKeys, dashboardSearchCodec);
+  for (const key of reportOnlyKeys) {
+    const value = carried.searchParams.get(key);
+    if (value !== null) {
+      result.searchParams.set(`analysis.${key}`, value);
+    }
+  }
+  return result;
 };
 
 /**

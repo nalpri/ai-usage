@@ -87,7 +87,7 @@ test('loads a deterministic report overview', async ({ page }) => {
   await expect(page.getByRole('heading', { level: 1, name: 'Usage overview' })).toBeVisible();
   await expect(page.locator('[data-report-freshness]')).toHaveText('Data as of Jun 11, 12:00');
   await expect(page.locator('[data-report-freshness] time')).toHaveAttribute('datetime', '2026-06-11T12:00:00.000Z');
-  await expect(page.getByRole('region', { name: 'Report period' })).toBeVisible();
+  await expect(page.locator('.period summary')).toBeVisible();
   await expect(page.getByText('5 / 6 sessions', { exact: true })).toBeVisible();
   await expect(reportViewsFor(page).getByRole('link', { exact: true, name: 'Overview' })).toHaveAttribute(
     'aria-current',
@@ -129,12 +129,13 @@ test('locks definitive output while a focused filter response is pending', async
     .evaluate((element) => element.getBoundingClientRect().height);
 
   const query = 'pending-filter';
-  const search = page.getByRole('textbox', {
+  const search = page.getByRole('combobox', {
     name: 'Filter sessions by title, project, model, provider, or harness',
   });
   await controlFocusedResponse(page, 'arm');
   try {
     await search.fill(query);
+    await search.press('Enter');
     await controlFocusedResponse(page, 'waitUntilBlocked');
 
     await expect(pendingSurface).toHaveCount(0);
@@ -176,7 +177,7 @@ test('locks definitive output while a focused filter response is pending', async
     await expect(page.getByText(SESSION_COUNTER_PATTERN)).toHaveCount(0);
     await expect(page.getByText(HIDDEN_FILTERS_PATTERN)).toHaveCount(0);
     await expect(page.getByText(NO_SESSIONS_PATTERN)).toHaveCount(0);
-    await expect(page.getByRole('region', { name: 'Report period' })).toBeVisible();
+    await expect(page.locator('.period summary')).toBeVisible();
     // Withholding the counts must not collapse their slot: dropping the boxes threw "Clear all"
     // ~300px sideways for the length of the request. The pills stay, emptied and marked busy.
     const counterSlot = page.locator('[data-active-filters] > span').first();
@@ -190,10 +191,10 @@ test('locks definitive output while a focused filter response is pending', async
   await expect(completeOutput).not.toHaveAttribute('aria-busy');
   await expect(changedRegion).not.toHaveAttribute('aria-busy');
   await expect(page.locator('[data-report-progress]')).toHaveCount(0);
-  await expect(page.getByRole('region', { name: 'Report period' })).toBeVisible();
+  await expect(page.locator('.period summary')).toBeVisible();
   await expect(page.getByText('0 / 6 sessions', { exact: true })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'No sessions match these filters' })).toBeVisible();
-  await page.getByRole('button', { name: 'Clear filters' }).click();
+  await page.locator('[data-active-filters]').getByRole('button', { name: 'Clear filters' }).click();
   await expect(page.getByText('5 / 6 sessions', { exact: true })).toBeVisible();
   await expect(kpi).toBeVisible();
 });
@@ -205,8 +206,9 @@ test('a failed filter request keeps retained figures stale until a successful re
   const retained = await page.locator('[data-executive-kpi]').textContent();
   await page.evaluate((key) => Reflect.set(globalThis, key, true), FOCUSED_REPORT_E2E_FAILURE_KEY);
   await page
-    .getByRole('textbox', { name: 'Filter sessions by title, project, model, provider, or harness' })
+    .getByRole('combobox', { name: 'Filter sessions by title, project, model, provider, or harness' })
     .fill('failure-filter');
+  await page.keyboard.press('Enter');
   await expect(page.locator('[data-report-refresh-error]')).toContainText(
     'The report request is temporarily unavailable.',
   );
@@ -268,7 +270,7 @@ test('keeps the period control on every report destination and activity explorat
   page,
 }) => {
   await openHydratedReport(page);
-  const period = page.getByRole('region', { name: 'Report period' });
+  const period = page.locator('.period summary');
   const activity = page.getByRole('region', { name: 'Activity' });
 
   await expect(period).toBeVisible();
@@ -294,8 +296,9 @@ test('publishes the accepted Sessions query identity on the report and follows a
   const fingerprint = await report.getAttribute('data-request-fingerprint');
 
   await page
-    .getByRole('textbox', { name: 'Filter sessions by title, project, model, provider, or harness' })
+    .getByRole('combobox', { name: 'Filter sessions by title, project, model, provider, or harness' })
     .fill('codex');
+  await page.keyboard.press('Enter');
   await waitForFocusedReportSettled(page);
   await expect(report).toHaveAttribute('data-request-fingerprint', SESSION_QUERY_FINGERPRINT_PATTERN);
   await expect(report).not.toHaveAttribute('data-request-fingerprint', fingerprint ?? '');
@@ -303,12 +306,13 @@ test('publishes the accepted Sessions query identity on the report and follows a
 
 test('clears every filter from the Overview of a filtered empty result', async ({ page }) => {
   await openHydratedReport(page);
-  const search = page.getByRole('textbox', { name: 'Filter sessions by title, project, model, provider, or harness' });
+  const search = page.getByRole('combobox', { name: 'Filter sessions by title, project, model, provider, or harness' });
   await search.fill('no session is named like this');
+  await search.press('Enter');
   await waitForFocusedReportSettled(page);
   await expect(page.locator('[data-executive-kpi]')).toHaveCount(0);
 
-  await page.getByRole('button', { exact: true, name: 'Clear filters' }).click();
+  await page.locator('[data-active-filters]').getByRole('button', { exact: true, name: 'Clear filters' }).click();
   await waitForFocusedReportSettled(page);
   await expect(search).toHaveValue('');
   await expect(page.locator('[data-executive-kpi]')).toBeVisible();
@@ -353,7 +357,7 @@ test('uses one primary navigation while preserving Breakdown deep links behind t
     'page',
   );
   await expect(page.getByRole('table')).toBeVisible();
-  await expect(page.getByRole('region', { name: 'Report period' })).toBeVisible();
+  await expect(page.locator('.period summary')).toBeVisible();
   await expect(page.getByRole('region', { name: 'Activity' })).toHaveCount(0);
 
   await openHydratedReport(page, '/?tab=models');
@@ -364,7 +368,7 @@ test('uses one primary navigation while preserving Breakdown deep links behind t
   const breakdownTabs = page.getByRole('tablist', { name: 'Analysis dimension' });
   await expect(breakdownTabs.getByRole('tab', { name: 'Models' })).toHaveAttribute('aria-selected', 'true');
   await expect(page.getByRole('heading', { exact: true, name: 'Models' })).toBeVisible();
-  await expect(page.getByRole('region', { name: 'Report period' })).toBeVisible();
+  await expect(page.locator('.period summary')).toBeVisible();
   await expect(page.getByRole('region', { name: 'Activity' })).toHaveCount(0);
 
   await breakdownTabs.getByRole('tab', { name: 'Projects' }).click();
@@ -388,7 +392,8 @@ test('copies the exact breakdown URL and exports only visible sorted model rows'
   await openHydratedReport(page, '/?tab=models&breakdownSort=sessions');
   await expect(page.getByRole('heading', { exact: true, name: 'Models' })).toBeVisible();
 
-  const localSearch = page.getByRole('searchbox', { name: 'Search this breakdown' });
+  await page.locator('summary').filter({ hasText: 'Find in models' }).click();
+  const localSearch = page.getByRole('searchbox', { name: 'Find in models' });
   await localSearch.fill('cod');
   const visibleRows = page.getByRole('table', { name: 'Model API-value analysis' }).locator('[data-price-state]');
   await expect(visibleRows).toHaveCount(2);
@@ -521,7 +526,7 @@ test('summarizes providers with no limit reading per machine and shows details o
   const providerPanel = page
     .getByRole('heading', { level: 2, name: 'Provider status' })
     .locator('xpath=ancestor::section[1]');
-  const dateRange = page.getByRole('region', { name: 'Report period' });
+  const dateRange = page.locator('.period summary');
   const activeFilters = page.locator('[data-active-filters]');
   const overviewHero = page.getByRole('region', { name: 'Estimated API-equivalent value' });
   const executiveMetrics = page.locator('[data-executive-metrics]');
@@ -730,7 +735,7 @@ test('keeps the collection source pill independent of the report filter', async 
   // than through the harness dropdown: what this guards is that *a report filter transition* leaves
   // the engine-owned pill untouched, and plan 092 replaces the dropdown's mechanic. Both controls
   // used here are already pinned by sibling tests in this file, so the guard survives that change.
-  const search = page.getByRole('textbox', {
+  const search = page.getByRole('combobox', {
     name: 'Filter sessions by title, project, model, provider, or harness',
   });
   await page.keyboard.press('/');
@@ -756,7 +761,7 @@ test('persists exploration state in the URL', async ({ page }) => {
   await expect.poll(() => page.evaluate(() => Reflect.get(globalThis, '__aiUsageE2EReportOwnerLoads'))).toBeUndefined();
   await page.keyboard.press('/');
 
-  const search = page.getByRole('textbox', {
+  const search = page.getByRole('combobox', {
     name: 'Filter sessions by title, project, model, provider, or harness',
   });
   await search.fill('ai-usage');
@@ -765,16 +770,17 @@ test('persists exploration state in the URL', async ({ page }) => {
   await expect(page).toHaveURL(QUERY_URL_PATTERN);
   await expect.poll(() => page.evaluate(() => Reflect.get(globalThis, '__aiUsageE2EReportOwnerLoads'))).toBeUndefined();
   await page.reload();
-  await expect(search).toHaveValue('ai-usage');
+  await expect(page.getByTitle('Clear Query filter')).toContainText('ai-usage');
 });
 
 test('shows the text query as a directly removable active filter', async ({ page }) => {
   await openHydratedReport(page);
 
-  const search = page.getByRole('textbox', {
+  const search = page.getByRole('combobox', {
     name: 'Filter sessions by title, project, model, provider, or harness',
   });
   await search.fill('ai-usage');
+  await search.press('Enter');
   await expect(page).toHaveURL(QUERY_URL_PATTERN);
 
   const queryFilter = page.getByRole('button', { name: 'Query: ai-usage ×' });
@@ -786,11 +792,14 @@ test('shows the text query as a directly removable active filter', async ({ page
 
 test('updates the date range and opens a session drawer', async ({ page }) => {
   await openHydratedReport(page, '/?origin=%5B%5D');
+  await page.locator('.period summary').click();
   const range = page.getByRole('region', { name: 'Report period' });
 
   await range.getByRole('button', { exact: true, name: 'All time' }).click();
   await expect(page).toHaveURL(RANGE_URL_PATTERN);
-  await expect(range.getByText('Apr 12 → Jun 11, 2026 · 61 days', { exact: true })).toBeVisible();
+  await expect(
+    page.locator('[data-analysis-period]').getByText('Apr 12 → Jun 11, 2026 · 61 days', { exact: true }),
+  ).toBeVisible();
 
   await reportViewsFor(page).getByRole('link', { exact: true, name: 'Sessions' }).click();
   await page.locator('tbody tr').first().locator('td').first().click();
@@ -865,19 +874,19 @@ test('opens a session from Overview without leaving the current analysis', async
 
 test('a session row pressed before the typed filter landed keeps the filter', async ({ page }) => {
   await openHydratedReport(page);
-  const search = page.getByRole('textbox', {
+  const search = page.getByRole('combobox', {
     name: 'Filter sessions by title, project, model, provider, or harness',
   });
   const sessionTrigger = page.getByRole('button', { name: OPEN_BUILD_REPORT_UI_PATTERN });
   await expect(sessionTrigger).toHaveCount(1);
-  // One task: the typed query is committed by the box's blur, and the row opens its detail before
+  // One task: the typed query is committed with Enter, and the row opens its detail before
   // that query can land.
   await search.evaluate(
     (input: HTMLInputElement, trigger) => {
       input.focus();
       input.value = 'Build';
       input.dispatchEvent(new Event('input', { bubbles: true }));
-      input.blur();
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
       (trigger as HTMLElement).click();
     },
     await sessionTrigger.elementHandle(),
@@ -885,24 +894,24 @@ test('a session row pressed before the typed filter landed keeps the filter', as
   await expect(page.getByRole('dialog', { name: 'Session details' })).toBeVisible();
   await expect.poll(() => new URL(page.url()).pathname).not.toBe('/');
   expect(new URL(page.url()).searchParams.get('q')).toBe('Build');
-  await expect(search).toHaveValue('Build');
+  await expect(page.getByTitle('Clear Query filter')).toContainText('Build');
 });
 
 test('a Report views link clicked before the typed filter landed keeps the filter', async ({ page }) => {
   await openHydratedReport(page);
-  const search = page.getByRole('textbox', {
+  const search = page.getByRole('combobox', {
     name: 'Filter sessions by title, project, model, provider, or harness',
   });
   const sessionsLink = reportViewsFor(page).getByRole('link', { exact: true, name: 'Sessions' });
   await expect(sessionsLink).toBeVisible();
-  // The typed query is committed by the box's blur; the link is clicked once the page has rendered
+  // The typed query is committed with Enter; the link is clicked once the page has rendered
   // again (one microtask), long before that query can land.
   await search.evaluate(
     async (input: HTMLInputElement, link) => {
       input.focus();
       input.value = 'Build';
       input.dispatchEvent(new Event('input', { bubbles: true }));
-      input.blur();
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
       await Promise.resolve();
       (link as HTMLElement).click();
     },
@@ -910,7 +919,7 @@ test('a Report views link clicked before the typed filter landed keeps the filte
   );
   await expect.poll(() => new URL(page.url()).searchParams.get('tab')).toBe('sessions');
   expect(new URL(page.url()).searchParams.get('q')).toBe('Build');
-  await expect(search).toHaveValue('Build');
+  await expect(page.getByTitle('Clear Query filter')).toContainText('Build');
 });
 
 test('navigates and closes the selected session with drawer keyboard commands', async ({ page }) => {
@@ -1221,6 +1230,7 @@ test('selects the same heatmap day with mouse and keyboard', async ({ page }) =>
       'aria-current',
       'page',
     );
+    await page.locator('.period summary').click();
     const range = page.getByRole('region', { name: 'Report period' });
     await range.getByRole('button', { name: 'Choose a custom report period' }).click();
     await expect(page.getByRole('textbox', { name: 'From' })).toHaveValue(selectedDay);
@@ -1756,8 +1766,9 @@ for (const colorScheme of ['light', 'dark'] as const) {
     await controlFocusedResponse(page, 'arm');
     try {
       await page
-        .getByRole('textbox', { name: 'Filter sessions by title, project, model, provider, or harness' })
+        .getByRole('combobox', { name: 'Filter sessions by title, project, model, provider, or harness' })
         .fill('held-filter');
+      await page.keyboard.press('Enter');
       await controlFocusedResponse(page, 'waitUntilBlocked');
       await expect(region).toHaveAttribute('aria-busy', 'true');
       await expectFrameWaitedAtOnset(readOnset, page);
@@ -1787,8 +1798,9 @@ for (const colorScheme of ['light', 'dark'] as const) {
     await page.evaluate((key) => Reflect.set(globalThis, key, true), FOCUSED_REPORT_E2E_FAILURE_KEY);
     const readOnset = await watchFrameOnset(page);
     await page
-      .getByRole('textbox', { name: 'Filter sessions by title, project, model, provider, or harness' })
+      .getByRole('combobox', { name: 'Filter sessions by title, project, model, provider, or harness' })
       .fill('failure-filter');
+    await page.keyboard.press('Enter');
     await expect(page.locator('[data-report-refresh-error]')).toContainText(
       'The report request is temporarily unavailable.',
     );
@@ -1815,8 +1827,9 @@ for (const colorScheme of ['light', 'dark'] as const) {
       await controlFocusedResponse(page, 'arm');
       try {
         await page
-          .getByRole('textbox', { name: 'Filter sessions by title, project, model, provider, or harness' })
+          .getByRole('combobox', { name: 'Filter sessions by title, project, model, provider, or harness' })
           .fill('held-filter');
+        await page.keyboard.press('Enter');
         await controlFocusedResponse(page, 'waitUntilBlocked');
         await expect(region).toHaveAttribute('aria-busy', 'true');
         await expectFrameWaitedAtOnset(readOnset, page, PANEL_REGION);

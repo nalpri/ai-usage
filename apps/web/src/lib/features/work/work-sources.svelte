@@ -4,8 +4,11 @@
   import { fmtDate } from '../../foundation/presentation/format';
   import type { RuntimeMode } from '../../foundation/runtime-mode';
   import { presentSourceState } from '../../foundation/source-control-presentation-model';
+  import { useDestinationHref } from '../shell/navigation-owner-context';
   import { useSourceControl } from '../sources/context.svelte';
   import { workHeading, workLink, workMuted, workPanel, workStack } from './work-styles';
+
+  const hrefFor = useDestinationHref();
 
   let {
     mode,
@@ -105,7 +108,7 @@
           Collection coverage is unavailable. Missing observations do not mean there is nothing to do.
         </p>
       {/if}
-      <a class={workLink} href="/sources">Open collection sources</a>
+      <a class={workLink} href={hrefFor('/sources')}>Open collection sources</a>
     {/if}
     <p class={workMuted}>
       Jira outcomes are not collected. Details are read only when opened; the lists use bounded stored metadata.

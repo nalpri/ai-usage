@@ -122,7 +122,12 @@ const support = (sessionCount: number): FocusedReportSupport => ({
   timeZone: 'UTC',
 });
 
-const publish = async (dbPath: string, rows: readonly SerializedRow[]): Promise<void> => {
+const publish = async (
+  dbPath: string,
+  rows: readonly SerializedRow[],
+  revision = 'revision-activity',
+  now = 1000,
+): Promise<void> => {
   await Effect.runPromise(
     publishServedReportRevision({
       assemble: () => ({
@@ -135,8 +140,8 @@ const publish = async (dbPath: string, rows: readonly SerializedRow[]): Promise<
         support: support(rows.length),
       }),
       dbPath,
-      now: 1000,
-      revision: 'revision-activity',
+      now,
+      revision,
       ttlMs: 300_000,
     }),
   );
@@ -158,6 +163,16 @@ const countedSessions = (range: ReportActivityRange): number =>
   range.cells.reduce((total, [, , sessions]) => total + sessions, 0);
 
 describe('current served report activity range', () => {
+  test('a pinned campaign still counts its inspected revision after a publication', async () => {
+    const dbPath = await createStore();
+    await publish(dbPath, [row('older', local(7, 29, 8))]);
+    await publish(dbPath, [row('newer', local(7, 29, 9)), row('second', local(7, 29, 10))], 'revision-next', 1500);
+    const pinned = await Effect.runPromise(read(dbPath, { revision: 'revision-activity' }));
+    expect(pinned.revision).toBe('revision-activity');
+    expect(countedSessions(pinned)).toBe(1);
+    expect(countedSessions(await Effect.runPromise(read(dbPath)))).toBe(2);
+    expect(await failureReason(read(dbPath, { revision: 'missing-revision' }))).toBe('revision-unavailable');
+  });
   test('answers the default period as sparse local hours ending on the local day of generatedAt', async () => {
     const dbPath = await createStore();
     await publish(dbPath, [
@@ -170,7 +185,7 @@ describe('current served report activity range', () => {
 
     const range = await Effect.runPromise(read(dbPath));
 
-    // Thirty days back from 09:30 is 09:30 on 29 June: the period covers that day whole (ADR 0019).
+    // Thirty days back from 09:30 is 09:30 on 29 June: the first day is included in full.
     expect(range).toEqual({
       cells: [
         [0, 12, 1],
@@ -191,7 +206,8 @@ describe('current served report activity range', () => {
     const dbPath = await createStore();
     await publish(dbPath, [
       row('before-period', local(6, 28, 23, 59, 59, 999)),
-      row('period-start', local(6, 29, 0, 0, 0, 0)),
+      row('midnight', local(6, 29)),
+      row('period-start', local(6, 29, 9, 30)),
       row('day-end', local(7, 15, 23, 59, 59, 0)),
       row('next-day-start', local(7, 16, 0, 0, 0, 0)),
       row('anchor-day-end', local(7, 29, 23, 59, 59, 0)),
@@ -201,6 +217,7 @@ describe('current served report activity range', () => {
 
     expect(range.cells).toEqual([
       [0, 0, 1],
+      [0, 9, 1],
       [16, 23, 1],
       [17, 0, 1],
       [30, 23, 1],
@@ -263,6 +280,13 @@ describe('current served report activity range', () => {
       [29, 14, 1],
       [30, 8, 2],
     ]);
+    expect(await cells({ query: 'CLAUDE-here' })).toEqual([[30, 8, 1]]);
+    expect(await cells({ fields: { model: ['different', 'gpt-5'] }, query: 'there' })).toEqual([
+      [28, 14, 1],
+      [29, 14, 1],
+    ]);
+    expect(await cells({ fields: { model: 'different' } })).toEqual([]);
+    expect(await cells({ localTimeCell: { hour: 7, weekday: 3 } })).toEqual([]);
     expect(await cells({ harness: ['Claude Code'] })).toEqual([
       [29, 14, 1],
       [30, 8, 1],

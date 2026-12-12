@@ -23,9 +23,9 @@ paint.
 
 ### 1. `report.activityRange` reads one selection
 
-The read keeps its name and stays a GET on the current revision. Its input is
-the selection: `range` in its URL form (ADR 0019) and the `harness`,
-`machine` and `origin` lists. The contract refuses any other input.
+The GET reads the period in its URL form (ADR 0019), the harness, machine
+and origin lists, free text, field filters and the selected hour. It reads
+the current publication unless the page requests an inspected revision.
 
 - The server resolves the period against the served revision's `generatedAt`,
   with the day boundaries of SQLite's clock. A rolling period starts on the
@@ -38,9 +38,12 @@ the selection: `range` in its URL form (ADR 0019) and the `harness`,
 - The answer is the sessions per local day and hour as sparse cells
   (`[day index, hour, sessions]`), the bounds of the range, and the most
   recent hour with a session and its distance to `generatedAt`.
-- The browser holds one query per selection under the `current-alias-swr`
-  policy; a publication invalidates every selection's answer (ADR 0076).
-  While a new selection is read, the previous answer stays on screen.
+- For a single day the answer also carries its 25 local hour boundaries as
+  instants. The inspector can detect a missing hour and convert a complete
+  interval to the report clock independently of the browser's time zone.
+- A publication invalidates the current selection queries (ADR 0076).
+  Campaigns uses an immutable query for the inspected revision until the
+  operator applies new data. A pending selection disables the inspector.
 
 The scene reads the selection from the address of the page on screen through
 the dashboard codec. The session intake filters on `harness` and `machine`
@@ -49,10 +52,10 @@ list in the codec's own form is read.
 
 ### 2. The relief is the selection's activity by day and hour
 
-- Across is time: one column per day up to 120 days, one per week beyond.
-- Depth is the hour of the working day, from 05:00 to 05:00. An hour before
-  05:00 belongs to the previous day's column, so the small hours of the first
-  day of a range are not drawn.
+- The time axis uses days up to 120 days and whole weeks beyond. Long
+  periods group enough weeks per column to fit the 120-column grid. The
+  inspector and the scene use the same boundaries.
+- Depth starts at 05:00. Early hours keep their calendar day's column.
 - Height is `(sessions / busiest cell) ^ 0.42`, resampled to 80 rows by 120
   columns.
 - Behind the rows stands a wall: the cumulative activity of each column,
@@ -96,11 +99,12 @@ the renderer only uploads and draws.
   `prefers-reduced-motion: reduce` there is no breath, no glint and no blend:
   a new selection is painted at once.
 
-The guards of ADR 0119 section 3 are unchanged: decoration only, dark scheme
-only, not displayed in print or forced colours, colours from semantic tokens,
-text kept legible by clearings, and a deterministic paint signal on the scene
-element. The signal now names the layout and the relief, and the element
-carries `data-scene-moving` while a blend runs.
+The canvas remains decorative. A separate inspector lets the operator
+hover for counts, click or drag to select a period, and zoom out with
+Shift-click. The keyboard and the header also expose these actions.
+The scene stays hidden in light mode, print and forced colours. Clearings
+keep text legible. The deterministic paint signal names the layout and
+the relief, and the element carries `data-scene-moving` while a blend runs.
 
 ### 5. Without a GPU
 

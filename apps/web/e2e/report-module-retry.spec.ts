@@ -87,8 +87,9 @@ test('a held data Retry that fails again keeps the same refusal region and its f
   await openHydratedReport(page);
   await page.evaluate((key) => Reflect.set(globalThis, key, true), FOCUSED_REPORT_E2E_FAILURE_KEY);
   await page
-    .getByRole('textbox', { name: 'Filter sessions by title, project, model, provider, or harness' })
+    .getByRole('combobox', { name: 'Filter sessions by title, project, model, provider, or harness' })
     .fill('failure-filter');
+  await page.keyboard.press('Enter');
   const refusal = page.locator('[data-report-refresh-error]');
   await expect(refusal).toHaveText(FIRST_REFUSAL_PATTERN);
   await refusal.evaluate((element) => element.setAttribute('data-test-mounted', 'before-retry'));
@@ -133,8 +134,9 @@ test('a data Retry the read answers hands its focus to the report results, not t
   await openHydratedReport(page);
   await page.evaluate((key) => Reflect.set(globalThis, key, true), FOCUSED_REPORT_E2E_FAILURE_KEY);
   await page
-    .getByRole('textbox', { name: 'Filter sessions by title, project, model, provider, or harness' })
+    .getByRole('combobox', { name: 'Filter sessions by title, project, model, provider, or harness' })
     .fill('failure-filter');
+  await page.keyboard.press('Enter');
   const refusal = page.locator('[data-report-refresh-error]');
   await expect(refusal).toHaveText(FIRST_REFUSAL_PATTERN);
   await refusal.getByRole('button', { exact: true, name: 'Retry' }).focus();
@@ -155,8 +157,9 @@ test('the refusal region says nothing while each Retry runs, then exactly what t
   await openHydratedReport(page);
   await page.evaluate((key) => Reflect.set(globalThis, key, true), FOCUSED_REPORT_E2E_FAILURE_KEY);
   await page
-    .getByRole('textbox', { name: 'Filter sessions by title, project, model, provider, or harness' })
+    .getByRole('combobox', { name: 'Filter sessions by title, project, model, provider, or harness' })
     .fill('failure-filter');
+  await page.keyboard.press('Enter');
   const refusal = page.locator('[data-report-refresh-error]');
   await expect(refusal).toHaveText(FIRST_REFUSAL_PATTERN);
   await refusal.evaluate((element) => element.setAttribute('data-test-mounted', 'before-retry'));

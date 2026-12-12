@@ -150,8 +150,8 @@ test('retains the visible campaign on a mismatched response and recovers through
     }
     await route.fulfill({ response, body: encodeRpcResponseBody({ ...decoded, revision: 'mismatched-revision' }) });
   });
-  await page.getByRole('searchbox', { name: 'Find a campaign', exact: true }).fill('Implement fixture root');
-  await page.getByRole('button', { name: 'Apply filters', exact: true }).click();
+  await page.locator('[data-dashboard-filter-stack] input[role=combobox]').fill('Implement fixture root');
+  await page.keyboard.press('Enter');
   await expect(
     page.getByText('session query server result has a mismatched revision or request fingerprint', { exact: false }),
   ).toBeVisible();
@@ -265,11 +265,9 @@ test('keeps the retained timeline on its original period until a failed filter c
       }
       await route.fulfill({ response, body: encodeRpcResponseBody({ ...decoded, revision: 'mismatched-revision' }) });
     });
-    const period = page.getByRole('combobox', { name: 'Period', exact: true });
-    await period.selectOption('today');
-    await expect(period).toHaveValue('today');
+    await page.locator('.period summary').click();
     phase = 'filter';
-    await page.getByRole('button', { name: 'Apply filters', exact: true }).click();
+    await page.getByRole('button', { name: 'Today', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Retry', exact: true })).toBeVisible();
     expect(new URL(page.url()).searchParams.get('range')).toBe('today');
     // The production fixture is July 3; this browser's calendar is Europe/Paris.

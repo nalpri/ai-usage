@@ -94,6 +94,7 @@
   import { reportMutationsEnabled } from '../actions/report-mutation-availability';
   import ActiveFilters from '../breakdown/active-filters.svelte';
   import { createBreakdownNavigation } from '../breakdown/navigation';
+  import { readSelection } from '../breakdown/selection';
   import ReportFreshness from '../core/report-freshness.svelte';
   import { installReportIntentResolver } from '../core/report-intent';
   import ReportWarnings from '../core/report-warnings.svelte';
@@ -165,7 +166,7 @@
   } = $props();
 
   const sessionWindowAnchorOwner = useSessionWindowAnchorOwner();
-  let dimension = $state<TimelineDimension>(INITIAL_REPORT_TIMELINE.dimension);
+  const dimension = $derived(search.group?.[0] ?? INITIAL_REPORT_TIMELINE.dimension);
   let granularityPreference = $state<TimelineGranularityPreference>('auto');
   let knownDateDomain = $state<FocusedDateDomain | null>(null);
   let timelineValue = $state<TimelineValue>('cost');
@@ -609,7 +610,6 @@
     granularity: TimelineGranularityPreference;
     value: TimelineValue;
   }): void => {
-    dimension = options.dimension;
     granularityPreference = options.granularity;
     timelineValue = options.value;
   };
@@ -783,10 +783,13 @@
   filters={{
     freshnessStatus: machineFreshnessStatusLabel(machineSnapshot),
     freshnessUnavailable: machineSnapshot.kind === 'unavailable',
-    harnessOptions: bootstrap.filterOptions.harness,
-    isDemo: false,
-    machineAttention: machineSnapshot.kind === 'unavailable',
-    machineOptions: bootstrap.filterOptions.machine.map(({ value }) => value),
+    source: {
+      revision: bootstrap.revision,
+      generatedAt: bootstrap.support.generatedAt,
+      timeZone: bootstrap.support.timeZone,
+      read: readSelection(reportClient),
+    },
+    navigate,
     navigation,
     presentMachineLabel,
     search,

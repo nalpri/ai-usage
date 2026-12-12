@@ -2,6 +2,7 @@ import { expect, reportViewsFor, test, waitForHydratedNavigation, waitForHydrate
 import { MANUAL_MERGE_DOWNLOAD_PATH, MANUAL_MERGE_UPLOAD_PATH } from './rpc-test-transport';
 
 const BUSINESS_RESOURCE_TYPES = new Set(['eventsource', 'fetch', 'xhr']);
+const twoCells = /2026-06-04.*\/2\//;
 const KNOWN_RPC_PROBE_PATH = '/rpc/report/revisionManifest';
 const NON_REPORT_NAVIGATION_PATTERN = /Skills|Sources|Sync/;
 const OPEN_BUILD_REPORT_UI_PATTERN = /^Open details for Build report UI\./;
@@ -10,6 +11,39 @@ const OPEN_NESTED_SESSION_PATTERN = /^Open session Verify ingestion edge cases(?
 const STANDALONE_CAMPAIGN_PATTERN = /^Review release notes /;
 const INCOMPLETE_CAMPAIGN_PATTERN = /^Explore dashboard layout /;
 const UNKNOWN_RPC_PROBE_PATH = '/rpc/demo-boundary-probe';
+
+test('the shared scene follows the demo period without fetching local activity', async ({ page }) => {
+  const requests: string[] = [];
+  page.on('request', (request) => {
+    if (new URL(request.url()).pathname.startsWith('/rpc/')) {
+      requests.push(request.url());
+    }
+  });
+  await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
+  await page.goto('/');
+  await waitForHydratedReport(page);
+  const scene = page.locator('[data-ridgeline-scene]');
+  await expect(scene).toHaveAttribute('data-scene-range', '31');
+  await page.locator('[data-dashboard-filter-stack] summary').first().click();
+  await page.getByRole('region', { name: 'Report period' }).getByRole('button', { exact: true, name: '7d' }).click();
+  await expect(scene).toHaveAttribute('data-scene-range', '8');
+  const search = page.getByRole('combobox', { name: 'Filter sessions by title, project, model, provider, or harness' });
+  await search.fill('claude');
+  await expect(page.getByRole('option', { name: 'Model claude-sonnet' })).toBeVisible();
+  await page.getByRole('option', { name: 'Harness Claude' }).click();
+  await expect(page.getByText('2 / 6 sessions', { exact: true })).toBeVisible();
+  await expect(scene).toHaveAttribute('data-scene-painted', twoCells);
+  await page.getByLabel('Group by', { exact: true }).selectOption('project');
+  await page.getByRole('button', { name: '+ Then by', exact: true }).click();
+  await page.getByLabel('Then by', { exact: true }).selectOption('model');
+  await expect(page.locator('[data-selection-groups]')).toContainText('claude-sonnet');
+  await expect(page.getByText('2 / 6 sessions', { exact: true })).toBeVisible();
+  await expect(scene).toHaveAttribute('data-scene-painted', twoCells);
+  await page.getByRole('button', { name: 'Clear filters', exact: true }).first().click();
+  await expect(page.getByText('3 / 6 sessions', { exact: true })).toBeVisible();
+  expect(new URL(page.url()).searchParams.get('range')).toBe('7d');
+  expect(requests).toEqual([]);
+});
 
 test('mobile demo opens Campaigns through Manage without exposing business destinations or making business requests', async ({
   page,
@@ -40,7 +74,7 @@ test('mobile demo opens Campaigns through Manage without exposing business desti
   const destinations = page.getByRole('navigation', { name: 'Manage destinations', exact: true });
   await expect(destinations.getByRole('link')).toHaveText(['Campaigns', 'Observatory']);
   const campaigns = destinations.getByRole('link', { name: 'Campaigns', exact: true });
-  await expect(campaigns).toHaveAttribute('href', '/campaigns?range=all&q=Build+report+UI');
+  await expect(campaigns).toHaveAttribute('href', `/campaigns?${new URL(page.url()).searchParams}`);
   await campaigns.click();
   await expect(page.getByRole('heading', { level: 1, name: 'Campaigns', exact: true })).toBeVisible();
   expect(new URL(page.url()).searchParams.get('q')).toBe('Build report UI');
@@ -116,7 +150,7 @@ test('isolates the synthetic demo from every local data and control capability',
 
   await page.goto('/');
   await waitForHydratedReport(page);
-  // The workspace header names the demo where live mode shows collection status; the report header keeps its badge.
+  // The workspace header names the demo where live mode shows collection status; the report itself also identifies the data.
   await expect(page.getByRole('banner').getByText('Demo data', { exact: true })).toBeVisible();
   await expect(page.getByRole('main').getByText('Demo data', { exact: true })).toBeVisible();
   await expect(page.getByRole('heading', { level: 1, name: 'Usage overview' })).toBeVisible();
@@ -125,13 +159,14 @@ test('isolates the synthetic demo from every local data and control capability',
     'page',
   );
 
-  const filter = page.getByRole('textbox', {
+  const filter = page.getByRole('combobox', {
     name: 'Filter sessions by title, project, model, provider, or harness',
   });
   await filter.fill('Build report UI');
+  await filter.press('Enter');
   await expect.poll(() => new URL(page.url()).searchParams.get('q')).toBe('Build report UI');
   await expect(page.getByText('1 / 6 sessions', { exact: true })).toBeVisible();
-  await filter.fill('');
+  await page.getByTitle('Clear Query filter').click();
 
   await page.getByRole('button', { name: OPEN_BUILD_REPORT_UI_PATTERN }).click();
   const drawer = page.getByRole('dialog', { name: 'Session details' });

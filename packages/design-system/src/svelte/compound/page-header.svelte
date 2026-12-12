@@ -13,9 +13,16 @@
     flexWrap: 'wrap',
     gap: '20px',
     minW: 0,
-    pb: '12px',
+    pb: '3',
+    _darkScheme: {
+      alignItems: 'flex-start',
+      minH: { base: 'auto', md: 'clamp(160px, 23vh, 244px)' },
+      pt: { md: '4' },
+      pb: { base: '6', md: '10' },
+      _highContrast: { minH: 'auto' },
+    },
   });
-  const copy = css({ position: 'relative', zIndex: 1, display: 'grid', gap: '6px', minW: 0, maxW: '100%' });
+  const copy = css({ position: 'relative', zIndex: 1, display: 'grid', gap: '3', minW: 0, maxW: '100%' });
   const label = css({ textStyle: 'eyebrow', color: 'muted' });
   const title = css({ color: 'ink', textStyle: 'display', overflowWrap: 'anywhere' });
   const subtitle = css({ color: 'muted', textStyle: 'bodySm', lineHeight: 1.6, maxW: '65ch' });

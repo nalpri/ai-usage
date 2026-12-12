@@ -34,7 +34,8 @@ export const sectionDivider = css({
 });
 
 export const numericDisplay = css({
-  textStyle: 'numeric',
+  fontVariantNumeric: 'tabular-nums',
+  letterSpacing: '-0.045em',
   color: 'ink',
   fontSize: {
     base: 'clamp(28px, calc(150cqi / var(--hero-chars, 8)), 40px)',
@@ -54,8 +55,8 @@ export const executiveCaption = css({
 });
 
 export const executiveEssentialLabel = css({
-  textStyle: 'label',
-  color: 'ink',
-  fontSize: '12px',
+  fontWeight: 500,
+  color: 'muted',
+  fontSize: 'body',
   lineHeight: 1.35,
 });

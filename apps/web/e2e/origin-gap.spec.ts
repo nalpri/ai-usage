@@ -7,13 +7,14 @@ test('renders undeclared origin outside the stack with its three causes', async 
   await openHydratedReport(page, '/?origin=[]');
 
   const reportPeriod = page.getByRole('region', { name: 'Report period' });
+  await page.locator('.period summary').click();
   await reportPeriod.getByRole('button', { exact: true, name: 'All time' }).click();
   await waitForFocusedReportSettled(page);
 
   const activity = page.getByRole('region', { name: 'Activity' });
   const chartOptions = activity.locator('details[aria-label="Explore activity"]');
   await chartOptions.locator('summary').click();
-  await activity.getByLabel('Group by').selectOption({ label: 'Origin' });
+  await page.getByLabel('Group by', { exact: true }).selectOption({ label: 'Origin' });
   await activity
     .getByRole('group', { name: 'Activity metric' })
     .getByRole('button', { exact: true, name: 'Sessions' })
@@ -56,6 +57,7 @@ test('renders undeclared origin outside the stack with its three causes', async 
     expect(appearance.borderColor).not.toBe('rgba(0, 0, 0, 0)');
   }
 
+  await page.locator('.period summary').click();
   await reportPeriod.getByRole('button', { name: 'Choose a custom report period' }).click();
   await page.getByLabel('To', { exact: true }).fill('2026-06-09');
   await page.getByLabel('To', { exact: true }).press('Tab');
