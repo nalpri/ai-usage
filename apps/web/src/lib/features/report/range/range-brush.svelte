@@ -33,7 +33,7 @@
     type TimeRangeSelectionIndexes,
     transitionTimeRangeControl,
   } from '../../../foundation/time-range-control-state';
-  import { type ReportRangeInput, reportRangeInputs } from './report-range-inputs';
+  import { createReportRangeHandlers, type ReportRangeInput, reportRangeInputs } from './report-range-inputs';
   import {
     brushAxisTicks,
     customRangeFromIndexes,
@@ -44,7 +44,6 @@
     reportBrushPendingAfter,
     reportBrushRangeKey,
     reportRangeEditKey,
-    reportRangePointerFinishType,
     reportRangeProjection,
   } from './report-range-model';
 
@@ -304,83 +303,11 @@
     keyboardSettle.flush();
   };
 
-  const captureHandledPointer = (event: PointerEvent, handled: boolean): void => {
-    if (!handled) {
-      return;
-    }
-    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
-    event.preventDefault();
-  };
-
-  const beginHandle = (event: PointerEvent, handle: 'start' | 'end'): void => {
-    const target = event.currentTarget as HTMLElement;
-    const trackWidth = target.parentElement?.getBoundingClientRect().width ?? 0;
-    captureHandledPointer(
-      event,
-      applyTransition({
-        button: event.button,
-        clientX: event.clientX,
-        handle,
-        interaction: 'selection-handle',
-        pointerId: event.pointerId,
-        trackWidth,
-        type: 'pointerStart',
-      }),
-    );
-  };
-
-  const beginPan = (event: PointerEvent): void => {
-    const target = event.currentTarget as HTMLElement;
-    const trackWidth = target.parentElement?.getBoundingClientRect().width ?? 0;
-    captureHandledPointer(
-      event,
-      applyTransition({
-        button: event.button,
-        clientX: event.clientX,
-        interaction: 'selection-pan',
-        pointerId: event.pointerId,
-        trackWidth,
-        type: 'pointerStart',
-      }),
-    );
-  };
-
-  const onPointerMove = (event: PointerEvent): void => {
-    if (applyTransition({ clientX: event.clientX, pointerId: event.pointerId, type: 'pointerMove' })) {
-      event.preventDefault();
-    }
-  };
-
-  const finishPointer = (event: PointerEvent): void => {
-    const finishType = reportRangePointerFinishType(event.type);
-    if (!applyTransition({ pointerId: event.pointerId, type: finishType })) {
-      return;
-    }
-    const target = event.currentTarget as HTMLElement;
-    if (finishType !== 'pointerCaptureLost' && target.hasPointerCapture(event.pointerId)) {
-      target.releasePointerCapture(event.pointerId);
-    }
-    event.preventDefault();
-  };
-
-  const onHandleKeydown = (event: KeyboardEvent, edge: 'end' | 'start'): void => {
-    // One input at a time across the page: a pointer drag on the other brush owns the range.
-    if (
-      rangeInput?.blockedByOtherPointer() ||
-      !applyTransition({
-        axis: 'selection',
-        handle: edge,
-        key: event.key,
-        shiftKey: event.shiftKey,
-        type: 'keyboardMove',
-      })
-    ) {
-      return;
-    }
-    event.preventDefault();
-    event.stopPropagation();
-    keyboardSettle.schedule(undefined);
-  };
+  const { beginHandle, beginPan, finishPointer, onHandleKeydown, onPointerMove } = createReportRangeHandlers({
+    applyTransition,
+    blockedByOtherPointer: () => rangeInput?.blockedByOtherPointer() ?? false,
+    scheduleSettle: () => keyboardSettle.schedule(undefined),
+  });
 </script>
 
 <svelte:window onpointerdowncapture={settleKeyboardSeriesOnPress} onpopstate={dropKeyboardSeries} />

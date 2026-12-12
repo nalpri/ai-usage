@@ -1,4 +1,6 @@
 import type { DashboardDateRangeSearch } from '../../../foundation/dashboard/dashboard-search';
+import type { TimeRangeControlEvent } from '../../../foundation/time-range-control-state';
+import { reportRangePointerFinishType } from './report-range-model';
 
 /**
  * One range brush of the page, as the other brushes see it.
@@ -60,3 +62,93 @@ export const createReportRangeInputs = (): ReportRangeInputs => {
 
 /** The brushes of the one report page in this browser tab; brushes register from an effect only. */
 export const reportRangeInputs = createReportRangeInputs();
+
+/** Both brushes translate DOM input identically. Each owns its selection, navigation and timer. */
+export const createReportRangeHandlers = ({
+  applyTransition,
+  blockedByOtherPointer,
+  scheduleSettle,
+}: {
+  applyTransition: (event: TimeRangeControlEvent) => boolean;
+  blockedByOtherPointer: () => boolean;
+  scheduleSettle: () => void;
+}) => {
+  const captureHandledPointer = (event: PointerEvent, handled: boolean): void => {
+    if (!handled) {
+      return;
+    }
+    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+    event.preventDefault();
+  };
+
+  const beginHandle = (event: PointerEvent, handle: 'start' | 'end'): void => {
+    const target = event.currentTarget as HTMLElement;
+    const trackWidth = target.parentElement?.getBoundingClientRect().width ?? 0;
+    captureHandledPointer(
+      event,
+      applyTransition({
+        button: event.button,
+        clientX: event.clientX,
+        handle,
+        interaction: 'selection-handle',
+        pointerId: event.pointerId,
+        trackWidth,
+        type: 'pointerStart',
+      }),
+    );
+  };
+
+  const beginPan = (event: PointerEvent): void => {
+    const target = event.currentTarget as HTMLElement;
+    const trackWidth = target.parentElement?.getBoundingClientRect().width ?? 0;
+    captureHandledPointer(
+      event,
+      applyTransition({
+        button: event.button,
+        clientX: event.clientX,
+        interaction: 'selection-pan',
+        pointerId: event.pointerId,
+        trackWidth,
+        type: 'pointerStart',
+      }),
+    );
+  };
+
+  const onPointerMove = (event: PointerEvent): void => {
+    if (applyTransition({ clientX: event.clientX, pointerId: event.pointerId, type: 'pointerMove' })) {
+      event.preventDefault();
+    }
+  };
+
+  const finishPointer = (event: PointerEvent): void => {
+    const finishType = reportRangePointerFinishType(event.type);
+    if (!applyTransition({ pointerId: event.pointerId, type: finishType })) {
+      return;
+    }
+    const target = event.currentTarget as HTMLElement;
+    if (finishType !== 'pointerCaptureLost' && target.hasPointerCapture(event.pointerId)) {
+      target.releasePointerCapture(event.pointerId);
+    }
+    event.preventDefault();
+  };
+
+  const onHandleKeydown = (event: KeyboardEvent, edge: 'end' | 'start'): void => {
+    // One input at a time across the page: a pointer drag on the other brush owns the range.
+    if (
+      blockedByOtherPointer() ||
+      !applyTransition({
+        axis: 'selection',
+        handle: edge,
+        key: event.key,
+        shiftKey: event.shiftKey,
+        type: 'keyboardMove',
+      })
+    ) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    scheduleSettle();
+  };
+  return { beginHandle, beginPan, finishPointer, onHandleKeydown, onPointerMove };
+};

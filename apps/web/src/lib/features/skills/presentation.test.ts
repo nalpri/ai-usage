@@ -29,7 +29,6 @@ describe('Skills presentation projection', () => {
     expect(presentation.selected.name).toBe('alpha-skill');
     expect(presentation.selected.observationRow).toBe(presentation.observations.rowsByName.get('alpha-skill'));
     expect(presentation.selected.verdict).toBe('Invocation evidence from at least one harness.');
-    expect(presentation.matrix.rows.map((row) => row.name)).toEqual(['alpha-skill']);
     expect(presentation.health).toEqual({
       blockedCount: 0,
       consolidateCopies: 0,

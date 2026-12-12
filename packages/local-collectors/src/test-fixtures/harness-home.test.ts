@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { createLocalHistoryStorage, LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
 import { appendCodexRootUsage, seedHarnessHome } from '@ai-usage/local-machine/testing/harness-home';
 import { Effect } from 'effect';
-import { readCodexUsageSessions } from '../codex-history';
+import { readCodexUsageSessionsResult } from '../codex-history';
 
 const temporaryHomes: string[] = [];
 
@@ -85,8 +85,8 @@ describe('seedHarnessHome', () => {
   test('seeds 205 Codex sessions without changing the root scenario', async () => {
     const home = await makeHome();
     const fixture = await seedHarnessHome(home, { codexSessionCount: 205, harnesses: ['codex'] });
-    const sessions = await Effect.runPromise(
-      readCodexUsageSessions.pipe(Effect.provideService(LocalHistoryStorage, createLocalHistoryStorage(home))),
+    const { sessions } = await Effect.runPromise(
+      readCodexUsageSessionsResult.pipe(Effect.provideService(LocalHistoryStorage, createLocalHistoryStorage(home))),
     );
 
     expect(sessions).toHaveLength(205);

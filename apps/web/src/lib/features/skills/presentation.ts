@@ -3,14 +3,11 @@ import type { SkillObservations } from '@ai-usage/web-contract/skills';
 import {
   buildGlobalSkillExposure,
   buildSkillHealthSummary,
-  buildSkillMatrix,
   describeProjectSkillPlacement,
   type GlobalSkillExposure,
-  globalSkillAttention,
   groupUnmanagedEntries,
   type ProjectSkillRow,
   type SkillHealthSummary,
-  type SkillMatrix,
   type UnmanagedGroup,
 } from '../../foundation/skills-page-model';
 import { matrixDotTone } from './management/model';
@@ -34,8 +31,6 @@ import {
   type InstallationAction,
 } from './skill-document-inspector-model';
 
-const ATTENTION_SKILL_LIMIT = 6;
-
 type GlobalSkill = SkillManagementSnapshot['skills'][number];
 
 export interface SkillsObservationPresentation {
@@ -44,15 +39,6 @@ export interface SkillsObservationPresentation {
   readonly rowsByName: ReadonlyMap<string, SkillObservationRow>;
   readonly state: SkillObservationsPresentationState;
   readonly view: SkillObservationsView | undefined;
-}
-
-export interface SkillsAttentionEntry {
-  readonly attention: {
-    readonly attentionSummary: string;
-    readonly issueCount: number;
-    readonly pendingLinkCount: number;
-  };
-  readonly skill: GlobalSkill;
 }
 
 export interface SkillsSelectedPresentation {
@@ -75,16 +61,10 @@ export interface SkillsSelectedPresentation {
 }
 
 export interface SkillsPresentationProjection {
-  readonly attention: {
-    readonly entries: readonly SkillsAttentionEntry[];
-    readonly overflow: number;
-  };
-  readonly disabledSkills: readonly GlobalSkill[];
+  readonly globalIssueCounts: ReadonlyMap<string, number>;
   readonly health: SkillHealthSummary;
-  readonly matrix: SkillMatrix;
   readonly observations: SkillsObservationPresentation;
   readonly selected: SkillsSelectedPresentation;
-  readonly targetLabelById: ReadonlyMap<string, string>;
   readonly unmanagedGroups: readonly UnmanagedGroup[];
   readonly unmanagedUsageByName:
     | ReadonlyMap<string, { readonly lastObservedAt: string | null; readonly summary: string }>
@@ -172,28 +152,22 @@ export const createSkillsPresentationProjection = (input: {
   readonly producerProofCurrent?: boolean;
   readonly view: SkillsShellViewModel;
 }): SkillsPresentationProjection => {
-  const expectedObservationSkillNames = new Set([
-    ...input.view.snapshot.skills.map((skill) => skill.name),
-    ...input.view.tree.scopes.flatMap((scope) => scope.skills.map((skill) => skill.name)),
-  ]);
+  const expectedObservationSkillNames = new Set<string>();
+  const globalIssueCounts = new Map<string, number>();
+  for (const scope of input.view.tree.scopes) {
+    for (const skill of scope.skills) {
+      expectedObservationSkillNames.add(skill.name);
+      if (scope.type === 'global') {
+        globalIssueCounts.set(skill.name, skill.issueCount);
+      }
+    }
+  }
   const observations = buildObservationPresentation(
     input.observations,
     input.observationsError,
     expectedObservationSkillNames,
     input.producerProofCurrent ?? true,
   );
-  const allAttention = input.view.snapshot.skills
-    .map((skill) => ({ attention: globalSkillAttention(input.view.snapshot, skill), skill }))
-    .filter(
-      (entry) => entry.attention.issueCount > 0 || entry.skill.validationStatus !== 'valid' || !entry.skill.enabled,
-    )
-    .sort((left, right) => {
-      if (left.attention.issueCount !== right.attention.issueCount) {
-        return right.attention.issueCount - left.attention.issueCount;
-      }
-      return left.skill.name.localeCompare(right.skill.name);
-    });
-  const matrix = buildSkillMatrix(input.view.snapshot);
   const unmanagedUsageByName =
     observations.view === undefined
       ? undefined
@@ -203,18 +177,11 @@ export const createSkillsPresentationProjection = (input: {
             { lastObservedAt: row.lastObservedAt, summary: observedHarnessSummary(row) },
           ]),
         );
-  const attentionEntries = allAttention.slice(0, ATTENTION_SKILL_LIMIT);
   return {
-    attention: {
-      entries: attentionEntries,
-      overflow: allAttention.length - attentionEntries.length,
-    },
-    disabledSkills: input.view.snapshot.skills.filter((skill) => !skill.enabled),
+    globalIssueCounts,
     health: buildSkillHealthSummary(input.view.snapshot),
-    matrix,
     observations,
     selected: buildSelectedPresentation(input.view, observations),
-    targetLabelById: new Map(matrix.targets.map((target) => [target.id, target.label])),
     unmanagedGroups: groupUnmanagedEntries(input.view.snapshot),
     unmanagedUsageByName,
   };

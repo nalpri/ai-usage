@@ -1,3 +1,4 @@
+import { isRecord } from './datasets';
 import { modelGroupKey } from './model-identity';
 import { approxCost, priceFor } from './pricing';
 import { type ApiPriceMeasurement, apiPriceMeasurement, combineApiPriceMeasurements } from './provenance';
@@ -17,6 +18,52 @@ import type {
  * load and the Work attention contract is not (a test pins the two equal).
  */
 export const MAX_CLAUDE_DESKTOP_TITLE_LENGTH = 256;
+
+const parseUniqueModelList = (value: unknown): string[] | null => {
+  if (!(Array.isArray(value) && value.length > 0)) {
+    return null;
+  }
+  const models: string[] = [];
+  const seen = new Set<string>();
+  for (const candidate of value) {
+    if (typeof candidate !== 'string' || candidate.length === 0 || seen.has(candidate)) {
+      return null;
+    }
+    seen.add(candidate);
+    models.push(candidate);
+  }
+  return models;
+};
+
+/** Check the model and segment names in stored reports and collector caches before revival. */
+export const hasCoherentModelIdentity = (value: Record<string, unknown>): boolean => {
+  const model = value.model;
+  if (!(typeof model === 'string' && model.length > 0)) {
+    return false;
+  }
+  const models = value.models === undefined ? undefined : parseUniqueModelList(value.models);
+  if (models === null || (models !== undefined && !models.includes(model))) {
+    return false;
+  }
+  if (value.modelSegments === undefined) {
+    return true;
+  }
+  if (!Array.isArray(value.modelSegments)) {
+    return false;
+  }
+  const segmentModels = value.modelSegments.flatMap((segment) =>
+    isRecord(segment) && typeof segment.model === 'string' ? [segment.model] : [],
+  );
+  const uniqueSegmentModels = parseUniqueModelList(segmentModels);
+  if (uniqueSegmentModels === null || !uniqueSegmentModels.includes(model)) {
+    return false;
+  }
+  return (
+    models === undefined ||
+    (models.length === uniqueSegmentModels.length &&
+      models.every((candidate, index) => candidate === uniqueSegmentModels[index]))
+  );
+};
 
 export interface TokenCounts {
   cr: number;

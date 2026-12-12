@@ -82,6 +82,7 @@ const CURSOR_DB_CACHE_VERSION = 11;
 const CURSOR_DB_CACHE_FILE = 'cursor-db-cache.json';
 
 export type CursorCsvIngestionOptions = Partial<CursorCsvOptions> & {
+  clusterGapMs?: number;
   maxSessionSpanMs?: number;
   reconcileWindowMs?: number;
 };
@@ -190,7 +191,6 @@ const hasCursorCsvInput = (cursorCsv: CursorCsvIngestionOptions | undefined) =>
 const cursorCsvTurnsOptions = (cursorCsv: CursorCsvIngestionOptions): CursorCsvOptions => ({
   usageExportPaths: cursorCsv.usageExportPaths ?? [],
   ...(cursorCsv.usageExportDir ? { usageExportDir: cursorCsv.usageExportDir } : {}),
-  clusterGapMs: cursorCsv.clusterGapMs ?? 5 * 60_000,
   ...(cursorCsv.user ? { user: cursorCsv.user } : {}),
 });
 

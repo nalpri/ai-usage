@@ -1,7 +1,6 @@
 export {
   commandButton,
   commandButtonStyle,
-  dangerButton,
   drawerClose,
   filterTextButton,
   ghostButton,
@@ -48,10 +47,7 @@ export {
 export {
   actionRow,
   activeFilters,
-  eyebrow,
   filterSummary,
-  header,
-  headerActions,
   meta,
   metaStyle,
   page,
@@ -59,7 +55,6 @@ export {
   section,
   shell,
   summaryPill,
-  title,
   toolbarStack,
 } from './components/layout';
 // Report-app surfaces (overview, executive summary, skills disclosures).

@@ -1,3 +1,4 @@
+import { hasCodexHistory } from '@ai-usage/local-machine/codex-session-reading';
 import type { LocalHistoryError, LocalHistoryWarning } from '@ai-usage/local-machine/errors';
 import type { LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
 import type { CodexWorkObservation } from '@ai-usage/report-core/codex-work-observation';
@@ -11,7 +12,6 @@ import { Effect } from 'effect';
 import {
   type CodexUsageSessionsResult,
   createCodexResidentIndex,
-  hasCodexHistory,
   readCodexUsageSessionsIncrementally,
   readCodexUsageSessionsResult,
 } from '../codex-history';

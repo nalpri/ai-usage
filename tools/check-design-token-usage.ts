@@ -1,8 +1,9 @@
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
+import { aiUsagePreset } from '@ai-usage/design-system/preset';
 
 /**
- * Distribution guard for raw design values (ADR 0115).
+ * Distribution guard for raw design values.
  *
  * The design system owns closed scales for spacing, type, radii and stacking,
  * but call sites historically wrote raw px strings, so the scales drifted into
@@ -11,10 +12,6 @@ import path from 'node:path';
  * itself, by category. It is report-only by default — the migration is in
  * flight — and `--strict` turns every off-scale value into a failure.
  * Raw hex colors in the web app fail in both modes: color tokens own color.
- *
- * The allowed sets below mirror the preset tokens; check-design-token-usage.test.ts
- * asserts that mirroring against the preset itself, so a scale change cannot drift
- * past this gate silently (preset.test.ts also pins the preset by hash).
  */
 
 export type TokenCategory =
@@ -56,126 +53,37 @@ const Z_INDEX_PATTERN = /\bzIndex\s*:\s*(?:(\d+)|'([^']+)'|"([^"]+)")/g;
 const BOX_SHADOW_PATTERN = /\bboxShadow\s*:\s*(['"])([^'"]+)\1/g;
 const HEX_COLOR_PATTERN = /#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3})\b/g;
 
-export const SPACING_VALUES = new Set([
-  '0',
-  '0px',
-  '1px',
-  '2px',
-  '4px',
-  '6px',
-  '8px',
-  '10px',
-  '12px',
-  '14px',
-  '16px',
-  '20px',
-  '24px',
-  '28px',
-  '32px',
-  '36px',
-  '40px',
-  '44px',
-  '48px',
-  '56px',
-  '64px',
-  '80px',
-  '96px',
-  // Numeric spacing keys (the preset scale, referenced by key).
-  '0.5',
-  '1',
-  '1.5',
-  '2',
-  '2.5',
-  '3',
-  '3.5',
-  '4',
-  '5',
-  '6',
-  '7',
-  '8',
-  '9',
-  '10',
-  '11',
-  '12',
-  '14',
-  '16',
-  '20',
-  '24',
-  'px',
-  'auto',
-  'full',
-]);
-export const FONT_SIZE_VALUES = new Set([
-  '10px',
-  '11px',
-  '12px',
-  '13px',
-  '14px',
-  '15px',
-  '16px',
-  '20px',
-  '24px',
-  '30px',
-  '42px',
-  'micro',
-  'caption',
-  'label',
-  'bodySm',
-  'body',
-  'title',
-  'section',
-  'displaySm',
-  'display',
-]);
-export const FONT_WEIGHT_VALUES = new Set([
-  '400',
-  '450',
-  '500',
-  '550',
-  '600',
-  '700',
-  'regular',
-  'medium',
-  'strong',
-  'semibold',
-  'bold',
-]);
-export const BORDER_RADIUS_VALUES = new Set([
-  '0',
-  '0px',
-  '4px',
-  '8px',
-  '12px',
-  '16px',
-  '24px',
-  '999px',
-  'xs',
-  'sm',
-  'md',
-  'lg',
-  'xl',
-  'full',
-  'none',
-]);
-export const Z_INDEX_VALUES = new Set([
-  '0',
-  '20',
-  '40',
-  '50',
-  '60',
-  '70',
-  '80',
-  '90',
-  'content',
-  'sticky',
-  'nav',
-  'menu',
-  'drawer',
-  'tooltip',
-  'modal',
-  'toast',
-]);
-export const BOX_SHADOW_VALUES = new Set(['card', 'overlay', 'popover', 'modal', 'none']);
+const { tokens, textStyles, semanticTokens } = aiUsagePreset.theme.extend;
+const scale = (table: Record<string, { value: string }>, normalize = (value: string) => value) =>
+  new Set(Object.entries(table).flatMap(([name, token]) => [name, normalize(token.value)]));
+
+// Compare raw pixel spacing at the browser's default root size. Utilities also accept step keys.
+const SPACING_VALUES = scale(tokens.spacing, (value) => {
+  if (value.endsWith('rem')) {
+    return `${Number.parseFloat(value) * 16}px`;
+  }
+  return value;
+})
+  .add('auto')
+  .add('full');
+const FONT_SIZE_VALUES = scale(tokens.fontSizes);
+const FONT_WEIGHT_VALUES = scale(tokens.fontWeights);
+const BORDER_RADIUS_VALUES = scale(tokens.radii).add('0').add('0px').add('none');
+const Z_INDEX_VALUES = scale(tokens.zIndex);
+const BOX_SHADOW_VALUES = new Set(Object.keys(semanticTokens.shadows));
+
+// A role may specify responsive sizes or a weight outside the named utility scale.
+for (const { value } of Object.values(textStyles)) {
+  if ('fontSize' in value) {
+    const size = value.fontSize;
+    for (const step of typeof size === 'string' ? [size] : Object.values(size)) {
+      FONT_SIZE_VALUES.add(step);
+    }
+  }
+  if ('fontWeight' in value) {
+    FONT_WEIGHT_VALUES.add(String(value.fontWeight));
+  }
+}
 
 const isDynamic = (value: string): boolean =>
   DYNAMIC_VALUE_PATTERN.test(value) ||

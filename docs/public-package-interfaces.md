@@ -4,16 +4,6 @@ Existing workspace packages expose only their current seams below.
 Cross-package imports must use declared package exports, never private `src`
 paths or relative workspace paths.
 
-All entries describe current interfaces. Of the packages plans 101–107 added in
-PR #53, only `mcp-adapter` and `mcp` remain. Plan 120 removed the connected
-entries, and its phase B
-([ADR 0084](adr/0084-retire-memory-checkout-resolution-and-replication.md))
-removed `platform-core`, `authorization-contract`, `authorization`,
-`identity`, `project-registry`, `replication-client`, `replication-outbox`,
-`replication-protocol`, `memory-service`, `memory-sqlite`, and
-`memory-search`, with the modules the retired Session distillation feature had
-left behind.
-
 ## `@ai-usage/effect-runtime`
 
 - `.`: domain-free schema-v2 wide-event model, process resource service,
@@ -53,7 +43,7 @@ This package imports no other `@ai-usage/*` package.
 - `./report-capture-fingerprint`: semantic capture fingerprinting, and the one
   definition of what a fingerprint leaves out (the publication clocks).
 - `./report-data`: serialized report payloads and preparation.
-- `./schema-boundary`: the one boundary decoding policy (ADR 0106): owned and
+- `./schema-boundary`: the one boundary decoding policy: owned and
   foreign parse options, issue paths, the Standard Schema adapter, the
   stored-fact guard, the UTF-8 byte bound and the exact empty object.
 - `./session-detail-request`: lightweight canonical detail request parsing,
@@ -77,12 +67,13 @@ This package imports no other `@ai-usage/*` package.
 - `./source-control`: canonical source identifiers, policies, status, command,
   and event contracts.
 - `./types`: usage-row and provenance types.
-- `./usage-row`: usage-row derivations.
+- `./usage-row`: usage-row derivations and shared model identity checks for
+  stored rows and collector caches.
 
 `report-core` is pure: no filesystem, SQLite, host identity, process
 environment, Effect runtime, browser, or app state; it may use the validation
 modules `effect/Schema`, `effect/SchemaIssue`, `effect/SchemaAST`, `effect/Exit`
-and `effect/Result` (ADR 0106). Its callers read host facts and pass them in
+and `effect/Result`. Its callers read host facts and pass them in
 (the snapshot's platform and host name come from the CLI). It may hash
 (`node:crypto` `createHash`, Web Crypto), manipulate paths as strings
 (`node:path`), generate identifiers, default a clock that callers can pass, and
@@ -134,14 +125,11 @@ not name, such as `Intl`, which `systemReportTimeZone` reads on purpose,
 - `./platform-paths`: supported local input locations.
 - `./private-storage`: owner-only/no-follow file primitives.
 - `./session-detail`: harness-dispatched exact local analysis.
-- `./session-label`: safe session labels.
 - `./skills-config`: field-scoped Skills config store; reads/writes only the
   `skills` field while preserving unrelated config.
 - `./source-policy-config`: read-only current-machine source-policy overrides
   for server-side composition.
 - `./text`: bounded text helpers.
-- `./test-fixtures/skill-observation-transcripts`: deterministic synthetic
-  Claude, Codex, and OpenCode observation transcripts for cross-package tests.
 - `./testing/codex-review-app-server`: executable fake Codex protocol for isolated
   collector and browser tests; resolve its path without importing it into a production runtime.
 - `./testing/harness-home`: deterministic synthetic harness homes and mutation
@@ -160,7 +148,6 @@ restricted exactly to `@ai-usage/local-machine/campaign-label-config`,
 - `.`: the provider quota batch sources the engine runs (Claude Agent SDK,
   Codex app server and rollouts, OpenCode usage limits), their collection
   errors and batch types; exactly the names other packages import.
-- `./codex-history`: collector-side Codex rollout/cache writer and conversion.
 - `./codex-app-server-client`: bounded native stdio transport and account identity
   qualification shared by quota observation and owned Codex review.
 - `./codex-review-launcher`: one fixed-patch review with explicit account, capacity,
@@ -186,17 +173,17 @@ not belong here.
   the read-only store.
 - `./report-activity-range`: the shell's activity range of the current served
   revision (sessions per local day, 30 dense days ending on the local day of
-  its `generatedAt`), counted by the Overview's day aggregate (ADR 0018)
+  its `generatedAt`), counted by the Overview's day aggregate
   through the read-only store; store failures stay typed.
 - `./skill-observation-read`: the one bounded read of durable skill
   observations, folded and clamped to the caller's response caps.
 - `./served-revision-query`: strict bounded support/focused/Session query
   validation and direct revision-keyed execution through the read-only store.
 - `./work-context-read`: the bounded Work context for one checkout or project
-  label (ADR 0058), a projection of the Work attention read through the
+  label, a projection of the Work attention read through the
   read-only store, shared by `ai-usage work context` and the `work.context`
   MCP tool; typed, path-free failures.
-- `./delegation-read`: delegation job views and lists for one store (ADR 0077),
+- `./delegation-read`: delegation job views and lists for one store,
   read-only, projected with `report-core/delegation-job`; used by the MCP
   delegation tools; a missing store is a typed failure, never an empty list.
 
@@ -338,7 +325,7 @@ storage API.
   against the contract.
 
 There is no Memory, Projects, replication or Session-distillation export or
-router branch (ADR 0084). Browser imports remain contract-first.
+router branch. Browser imports remain contract-first.
 
 ## `@ai-usage/skills`
 
@@ -352,7 +339,6 @@ router branch (ADR 0084). Browser imports remain contract-first.
 - `.`: framework-neutral Panda preset entry.
 - `./svelte`: tested Svelte components and helpers.
 - `./preset`: Panda preset.
-- `./report`: report-specific styles/primitives.
 - `./css`: generated Panda CSS runtime.
 - `./styles.css`: generated stylesheet.
 - `./panda/*`: the `panda lib` design-system manifest (`lib.json`, its preset,

@@ -273,8 +273,7 @@ immutable revision. It derives:
   replays from its origin (marked by `forkedFrom`, or by the origin's
   `sessionId` kept on a top-level copy) are not read, so that session's
   prompts, calls, rounds and window start at its first own record, and the
-  replayed rounds belong to the origin session's analysis
-  ([ADR 0099](adr/0099-replayed-claude-calls-belong-to-their-origin.md));
+  replayed rounds belong to the origin session's analysis;
 - direct human prompts from eligible user events, excluding tool results,
   metadata, and synthetic messages;
 - usage-bearing assistant responses by stable message/request identity, so

@@ -4,7 +4,7 @@ AI Usage lets the agent you work with today (Claude Code, Codex, or any other
 MCP client) hand a bounded **read-only review** of a commit or a commit range
 to another local harness, under rules you set once in AI Usage. The calling
 agent chooses among the routes AI Usage admits; AI Usage owns the rules, the
-jobs and their results ([ADR 0077](adr/0077-delegation-independent-of-the-calling-harness.md)).
+jobs and their results.
 Changing your main client changes neither the rules nor the jobs AI Usage
 follows.
 
@@ -261,8 +261,7 @@ change per executor when it imports the observations; the record outlives the
 pruning of the observation history and engine restarts. The route waits for a
 quota observation made after the change.
 
-**One policy for every launch.** The review button of the Work view (the
-session review of ADR 0053, engine command `start-review-attempt`) passes the
+**One policy for every launch.** The review button of the Work view (`start-review-attempt`) passes the
 same qualification before anything runs. The session leads to its canonical
 checkout, `HEAD` is frozen to a commit, and the candidate's route must be
 admissible under these rules; a forced candidate is judged as its route. A

@@ -107,6 +107,30 @@ Set by tooling; do not set by hand:
 | `AI_USAGE_PRODUCTION_SMOKE`, `AI_USAGE_CODEX_FIXTURE_LOG` | The production smoke and the runtime I/O measurement |
 | `AI_USAGE_PRODUCTION_E2E_*`, `AI_USAGE_*_E2E`, `AI_USAGE_*_RECORD`, `AI_USAGE_NATIVE_CODEX_*`, `AI_USAGE_CODEX_NATIVE_REFUSAL`, `AI_USAGE_PLAN073_SMOKE_DIR`, `AI_USAGE_WORK_CAPTURES_DIR`, `AI_USAGE_SESSION_BENCHMARK_OUTPUT` | The browser suites and their fixtures (`apps/web/playwright.*.config.ts`, `apps/web/e2e/`) |
 
+## Implementation choices
+
+Explain a surprising trade-off close to the code or in the relevant guide.
+If a tempting alternative could bring back a serious problem, describe what
+would make it safe to reconsider. Routine changes can use the PR description.
+
+- The root [manifest](../package.json) pins Bun. Vite owns the adapter
+  configuration. Keep development and production outputs isolated.
+- Use typed Effect failures and per-execution observability. Keep lint
+  exceptions local and removable. The [Biome config](../biome.json) owns the limits.
+- Use Playwright and axe for browser regressions. Check keyboard access,
+  focus and assistive technology support alongside visual changes.
+- Compare the initial client bundle with the actual base. The [CI workflow](../.github/workflows/pr-checks.yml)
+  defines the comparison policy and exceptions.
+- Prefer Panda recipes and [preset scales](../packages/design-system/README.md#token-scales).
+  Keep existing Work CSS scoped to its route and use theme aliases.
+  Check contrast, motion preferences and navigation with and without the
+  decorative scene. Geometry and palette belong with the rendering code.
+
+A reliable check protects an observable outcome across implementations.
+For instance, test that the client build excludes server code and that
+changing a theme keeps text legible. Prefer an existing type, schema or
+test over a new instruction. Use review for choices that require judgment.
+
 ## Checks
 
 `bun run verify` is the broad local gate: check, lint, typecheck (with Effect
@@ -138,7 +162,7 @@ The non-Svelte projects are type-checked by the native TypeScript 7 compiler,
 installed as `@typescript/native`. The Svelte project stays on `svelte-check`
 with TypeScript 6, which remains installed as `typescript`. Both packages
 publish a `tsc` binary, so scripts select one explicitly:
-`bun x --no-install --package @typescript/native tsc …` (ADR 0093).
+`bun x --no-install --package @typescript/native tsc …`.
 
 ### Effect diagnostics
 

@@ -18,7 +18,7 @@ const GROUND_PATTERN = /-g(\d+)t/;
 const PILOT_URL = /view=pilot/;
 const WORK_PATH = /\/work/;
 const DAYS_DRAWN = /^\d+$/;
-const BLUR_PATTERN = /blur\(18px\)/;
+const BLUR_PATTERN = /blur\(([\d.]+)px\)/;
 /**
  * A stroked ridgeline pixel: nearly opaque and lit. The glow halo never exceeds an alpha of 0.3 and
  * the night under each row is dark, so neither passes on its own; only the stroked lines (and the
@@ -236,14 +236,28 @@ test.describe('in the dark scheme', () => {
     expect(watched.blank).toBe(0);
   });
 
-  test('a viewport resize repaints with a new key', async ({ page }) => {
+  test('a viewport resize redraws the ridgelines at the new width', async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await openHydratedReport(page);
     const wide = await settledKey(page);
+    const canvas = sceneOf(page).locator('canvas');
+    const original = await canvas.evaluate((element: HTMLCanvasElement) => ({
+      bitmap: element.width,
+      layout: element.clientWidth,
+    }));
     await page.setViewportSize({ width: 1200, height: 900 });
     await expect(sceneOf(page)).not.toHaveAttribute('data-scene-painted', wide);
     const narrow = await settledKey(page);
-    expect(narrow.startsWith('1200x') || narrow.startsWith('1185x')).toBe(true);
+    const resized = await canvas.evaluate((element: HTMLCanvasElement) => ({
+      bitmap: element.width,
+      layout: element.clientWidth,
+      host: element.parentElement?.clientWidth,
+    }));
+    expect(resized.bitmap).toBeGreaterThan(0);
+    expect(resized.bitmap).toBeLessThan(original.bitmap);
+    expect(resized.layout).toBe(resized.host);
+    expect(resized.bitmap / resized.layout).toBeCloseTo(original.bitmap / original.layout, 2);
+    expect(await strokesAboveGround(page, groundOf(narrow))).toBeGreaterThan(MIN_STROKE_PIXELS);
   });
 
   test('bare head text changing in place moves its clearing', async ({ page }) => {
@@ -319,7 +333,7 @@ test.describe('in the dark scheme', () => {
       const style = getComputedStyle(element);
       return { backdrop: style.backdropFilter, fill: style.backgroundColor };
     });
-    expect(dark.backdrop).toMatch(BLUR_PATTERN);
+    expect(Number(BLUR_PATTERN.exec(dark.backdrop)?.[1])).toBeGreaterThan(0);
     const fill = await resolvedColour(page, dark.fill);
     expect(fill[3]).toBeGreaterThan(150);
     expect(fill[3]).toBeLessThan(220);

@@ -1,22 +1,5 @@
 import type { ProjectionAction, SkillManagementConfig, SkillManagementSnapshot } from '@ai-usage/skills';
-import {
-  buildSkillMatrix,
-  count,
-  filterMatrixRows,
-  type MatrixCellState,
-  type ReconcilePlanSummary,
-  type SkillCellStateFilter,
-  type SkillInvocation,
-  type SkillRowFilter,
-} from '../../../foundation/skills-page-model';
-
-export const skillStateFilterOrder = [
-  'linked',
-  'not-linked',
-  'broken',
-  'blocked',
-  'disabled',
-] as const satisfies readonly SkillCellStateFilter[];
+import { count, type MatrixCellState, type ReconcilePlanSummary } from '../../../foundation/skills-page-model';
 
 export type MatrixDotTone = 'broken' | 'copy' | 'linked' | 'missing' | 'none';
 
@@ -53,40 +36,6 @@ export const matrixDotTone = (state: MatrixCellState): MatrixDotTone => {
     return 'copy';
   }
   return 'none';
-};
-
-export interface SkillsMatrixFilters {
-  readonly cellState?: SkillCellStateFilter;
-  readonly invocation?: SkillInvocation;
-  readonly origin?: string;
-  readonly query: string;
-}
-
-export const buildSkillsMatrixView = (snapshot: SkillManagementSnapshot, filters: SkillsMatrixFilters) => {
-  const matrix = buildSkillMatrix(snapshot);
-  const rowFilter: SkillRowFilter = { query: filters.query };
-  if (filters.cellState !== undefined) {
-    rowFilter.cellState = filters.cellState;
-  }
-  if (filters.invocation !== undefined) {
-    rowFilter.invocation = filters.invocation;
-  }
-  if (filters.origin !== undefined) {
-    rowFilter.origin = filters.origin;
-  }
-  const counts = new Map<SkillCellStateFilter, number>();
-  for (const state of skillStateFilterOrder) {
-    counts.set(state, filterMatrixRows(matrix.rows, { cellState: state }).length);
-  }
-  return {
-    allCount: matrix.rows.length,
-    autoCount: matrix.rows.filter((row) => row.invocation === 'auto').length,
-    manualCount: matrix.rows.filter((row) => row.invocation === 'manual').length,
-    matrix,
-    origins: [...new Set(matrix.rows.flatMap((row) => (row.origin === null ? [] : [row.origin])))].sort(),
-    rows: filterMatrixRows(matrix.rows, rowFilter),
-    stateFilterCounts: counts,
-  };
 };
 
 export type SkillsManagementOperation =

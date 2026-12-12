@@ -33,15 +33,11 @@ import {
   sessionProjectionFactsForSerializedRow,
 } from '@ai-usage/report-core/session-detail';
 import { Effect } from 'effect';
-import {
-  findLatestCodexProviderStatus,
-  findLatestCodexQuotaSnapshot,
-  readCodexUsageSessions,
-  readCodexUsageSessionsResult,
-  readCodexUsageSessionsResultWith,
-} from './codex-history';
+import { readCodexUsageSessionsResult, readCodexUsageSessionsResultWith } from './codex-history';
 import { sessionToUsageRow } from './collected-session';
 import { collectCodexResult, collectCodexResultWith, createCodexIncrementalCollector } from './collectors/codex';
+
+const readCodexUsageSessions = readCodexUsageSessionsResult.pipe(Effect.map((result) => result.sessions));
 
 const SIMULATED_LARGE_SESSION_BYTES = 600 * 1024 * 1024;
 
@@ -290,7 +286,7 @@ describe('Codex local history', () => {
     expect(closed).toBe(true);
   });
 
-  test('parses sessions, child sessions, names, and quota snapshots through fixture storage', async () => {
+  test('parses sessions, child sessions and names through fixture storage', async () => {
     const storage = new TestMemoryStorage();
     storage.writeText('.codex/session_index.jsonl', jsonl({ id: 'parent-thread', thread_name: 'Fixture thread' }));
     storage.writeText(
@@ -426,26 +422,6 @@ Preserve the existing aggregation semantics.`,
     expect(sessions[1]?.turns).toBe(1);
     expect(sessions[1]?.subagent).toBe(true);
     expect(sessions[1]?.usageUnavailable).toBe(false);
-
-    const quota = await runWithStorage(findLatestCodexQuotaSnapshot(), storage);
-    expect(quota?.planType).toBe('pro');
-    expect(quota?.primary?.usedPercent).toBe(50);
-    expect(quota?.primary?.windowMinutes).toBe(300);
-
-    const status = await runWithStorage(
-      findLatestCodexProviderStatus({ machineId: 'machine-1', machineLabel: 'Test Machine' }),
-      storage,
-    );
-    expect(status).toMatchObject({
-      key: 'codex',
-      label: 'Codex',
-      machineId: 'machine-1',
-      machineLabel: 'Test Machine',
-      plan: 'pro',
-      source: 'local-history',
-      state: 'ok',
-    });
-    expect(status?.windows[0]).toMatchObject({ id: 'primary', label: '5h', usedPercent: 50, limitSeconds: 18_000 });
 
     const rows = await runWithStorage(collectCodexRows, storage);
     expect(rows).toHaveLength(2);
@@ -3655,110 +3631,6 @@ describe('Codex compressed rollouts', () => {
     expect(rowFor(result, 'both-thread')).toMatchObject({ turns: 2, tokOut: 24 });
     expect(rowFor(result, 'archived-thread')).toMatchObject({ turns: 1, tokOut: 12 });
     expect(idFreeFacts(rowFor(result, 'compressed-thread'))).toEqual(idFreeFacts(rowFor(result, 'plain-thread')));
-  });
-
-  test('skips a corrupt archive when looking for the latest quota snapshot and fails when nothing else is read', async () => {
-    const storage = new TestMemoryStorage();
-    storage.writeText(
-      '.codex/sessions/2026/09/01/rollout-2026-09-01-quota.jsonl',
-      jsonl(...rolloutEvents('quota-thread', 1), {
-        timestamp: '2026-09-01T08:05:00.000Z',
-        type: 'event_msg',
-        payload: {
-          type: 'token_count',
-          info: {
-            total_token_usage: { total_tokens: 42, input_tokens: 30, cached_input_tokens: 10, output_tokens: 12 },
-          },
-          rate_limits: { plan_type: 'pro', primary: { used_percent: 37, window_minutes: 300 } },
-        },
-      }),
-    );
-    // Sorts after the plain rollout, so the newest-first search reads it first
-    // and must step over it to reach the snapshot.
-    storage.writeBytes('.codex/sessions/2026/09/02/rollout-2026-09-02-corrupt.jsonl.zst', Buffer.alloc(48, 0xff));
-
-    const quota = await runWithStorage(findLatestCodexQuotaSnapshot(), storage);
-    expect(quota?.planType).toBe('pro');
-    expect(quota?.primary?.usedPercent).toBe(37);
-    expect(quota?.primary?.windowMinutes).toBe(300);
-    expect(await runWithStorage(findLatestCodexProviderStatus(), storage)).toMatchObject({ key: 'codex', state: 'ok' });
-
-    // With nothing else read, "no snapshot" would claim an absence the reader
-    // could not observe, so the skipped archive's failure is the answer.
-    const corruptOnly = new TestMemoryStorage();
-    corruptOnly.writeBytes('.codex/sessions/2026/09/02/rollout-2026-09-02-corrupt.jsonl.zst', Buffer.alloc(48, 0xff));
-    const quotaRead = await runWithStorage(Effect.result(findLatestCodexQuotaSnapshot()), corruptOnly);
-    const statusRead = await runWithStorage(Effect.result(findLatestCodexProviderStatus()), corruptOnly);
-    for (const read of [quotaRead, statusRead]) {
-      expect(read._tag).toBe('Failure');
-      if (read._tag === 'Failure') {
-        expect(read.failure).toMatchObject({
-          operation: 'readLines.decompress',
-          path: path.join(corruptOnly.home, '.codex/sessions/2026/09/02/rollout-2026-09-02-corrupt.jsonl.zst'),
-        });
-      }
-    }
-
-    const empty = new TestMemoryStorage();
-    empty.writeText('.codex/sessions/2026/09/01/rollout-2026-09-01-plain.jsonl', jsonl(...rolloutEvents('plain', 1)));
-    expect(await runWithStorage(findLatestCodexQuotaSnapshot(), empty)).toBeNull();
-  });
-
-  test('fails the latest quota snapshot on a read failure other than a corrupt or vanished rollout', async () => {
-    class DeniedRolloutStorage extends TestMemoryStorage {
-      override readLines(
-        filePath: string,
-        visit: (line: string) => void,
-        limits: { maxBytes?: number; maxLineBytes?: number } = {},
-      ) {
-        return filePath.endsWith('denied.jsonl')
-          ? Effect.fail(
-              new LocalHistoryError({ operation: 'readLines', path: filePath, cause: new Error('Permission denied') }),
-            )
-          : super.readLines(filePath, visit, limits);
-      }
-    }
-    const storage = new DeniedRolloutStorage();
-    storage.writeText(
-      '.codex/sessions/2026/09/01/rollout-2026-09-01-quota.jsonl',
-      jsonl({
-        timestamp: '2026-09-01T08:05:00.000Z',
-        type: 'event_msg',
-        payload: { type: 'token_count', rate_limits: { plan_type: 'pro', primary: { used_percent: 37 } } },
-      }),
-    );
-    storage.writeText('.codex/sessions/2026/09/02/rollout-2026-09-02-denied.jsonl', jsonl(...rolloutEvents('d', 1)));
-
-    const read = await runWithStorage(Effect.result(findLatestCodexQuotaSnapshot()), storage);
-    expect(read._tag).toBe('Failure');
-    if (read._tag === 'Failure') {
-      expect(read.failure).toMatchObject({ operation: 'readLines' });
-      expect(read.failure.path?.endsWith('rollout-2026-09-02-denied.jsonl')).toBe(true);
-    }
-  });
-
-  test('reads the latest quota snapshot recorded under info, of any payload type, with a numeric timestamp', async () => {
-    const storage = new TestMemoryStorage();
-    const limits = { plan_type: 'pro', primary: { used_percent: 37, window_minutes: 300 } };
-    storage.writeText(
-      '.codex/sessions/2026/09/01/rollout-2026-09-01-quota.jsonl',
-      jsonl(
-        {
-          timestamp: '2026-09-01T08:05:00.000Z',
-          type: 'event_msg',
-          payload: { type: 'token_count', rate_limits: limits },
-        },
-        {
-          timestamp: Date.parse('2026-09-01T08:10:00.000Z'),
-          type: 'event_msg',
-          payload: { type: 'other_event', info: { rate_limits: { ...limits, primary: { used_percent: 41 } } } },
-        },
-      ),
-    );
-
-    const status = await runWithStorage(findLatestCodexProviderStatus(), storage);
-    expect(status?.generatedAt).toBe('2026-09-01T08:10:00.000Z');
-    expect(status?.windows.find((window) => window.id === 'primary')?.usedPercent).toBe(41);
   });
 
   test('skips a corrupt archive with a warning and keeps collecting the rollouts beside it', async () => {

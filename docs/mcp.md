@@ -1,25 +1,21 @@
 # Local MCP server
 
 `ai-usage` ships one local stdio MCP server. `apps/mcp` is the process and its
-registration command; `@ai-usage/mcp-adapter` is the protocol edge (ADR 0027):
+registration command; `@ai-usage/mcp-adapter` is the protocol edge:
 tool names, strict input schemas, annotations, response bounds and sanitized
 errors. The adapter owns no store and no engine client; the composition in
 `apps/mcp/src/main.ts` supplies the ports behind each tool.
 
 The server reads the usage store only through read-only `query_only`
 connections and sends delegation commands to a running usage engine. It never
-writes a database, never starts an engine and never spawns a worker. The
-accepted-Memory tools it once served (`memory.search`, `memory.get`,
-`memory.project_context`) were removed with Memory by
-[ADR 0084](adr/0084-retire-memory-checkout-resolution-and-replication.md); the
-server needs no Memory service.
+writes a database, never starts an engine and never spawns a worker.
 
 ## Tools
 
 | Tool | Input | Output |
 | --- | --- | --- |
-| `work.context` | exactly one scope: an absolute `checkoutPath`, `checkoutPaths` (1–10 explicitly known worktrees) or a `projectLabel` (directory name); optional `branches` (your current branch, one per checkout path, in order; omit it when a checkout is detached) with a checkout scope; optional `sinceDays` 1–3650, default 30 | the bounded Work context of that scope, `schemaVersion` 2 (waits, decisions, linked pull request, checkout and Jira facts, session references, candidate Work threads by branch evidence for a checkout scope, coverage) from the read-only usage store (ADR 0058, ADR 0108) |
-| `delegation.qualify`, `delegation.start`, `delegation.status`, `delegation.list`, `delegation.cancel`, `delegation.evaluate` | see [Delegation](delegation.md#4-the-operations) | see [Delegation](delegation.md#4-the-operations) (ADR 0077) |
+| `work.context` | exactly one scope: an absolute `checkoutPath`, `checkoutPaths` (1–10 explicitly known worktrees) or a `projectLabel` (directory name); optional `branches` (your current branch, one per checkout path, in order; omit it when a checkout is detached) with a checkout scope; optional `sinceDays` 1–3650, default 30 | the bounded Work context of that scope, `schemaVersion` 2 (waits, decisions, linked pull request, checkout and Jira facts, session references, candidate Work threads by branch evidence for a checkout scope, coverage) from the read-only usage store |
+| `delegation.qualify`, `delegation.start`, `delegation.status`, `delegation.list`, `delegation.cancel`, `delegation.evaluate` | see [Delegation](delegation.md#4-the-operations) | see [Delegation](delegation.md#4-the-operations) |
 
 `work.context` is annotated read-only, idempotent and closed-world. It opens
 the store per call and never creates it; it answers while the engine is down.
@@ -58,8 +54,7 @@ bun apps/mcp/src/register.ts json /absolute/project/.mcp.json
 All register the stdio command `<bun executable> <checkout>/apps/mcp/src/main.ts`
 under the server name `ai-usage-memory`. The name is kept from the Memory era
 on purpose: it is the identity existing operator configurations already hold,
-and renaming it would leave the old entry behind and register a duplicate
-(ADR 0084). The server itself reports `ai-usage` in its MCP handshake. A
+and renaming it would leave the old entry behind and register a duplicate. The server itself reports `ai-usage` in its MCP handshake. A
 hand-written registration may use any name;
 [Delegation](delegation.md#2-register-the-mcp-server-in-your-client) shows
 Claude Code, Codex, OpenCode and generic `mcpServers` examples.
@@ -163,8 +158,7 @@ operator can delete the hidden `.<file name>.<id>.tmp` file by hand.
 
 - Tool inputs are bounded before validation: the SDK refuses a call carrying
   more than 64 array elements and object members before any schema runs.
-- Each tool input is one Effect Schema struct (`packages/mcp-adapter/src/tool-input.ts`,
-  ADR 0107) that both validates the call and is advertised in `tools/list` as
+- Each tool input is one Effect Schema struct (`packages/mcp-adapter/src/tool-input.ts`) that both validates the call and is advertised in `tools/list` as
   JSON Schema draft 2020-12. Unknown keys are refused at every level, the top
   level included, so an argument a tool does not know is refused rather than
   dropped; the one open object is the reserved `working-tree` delegation

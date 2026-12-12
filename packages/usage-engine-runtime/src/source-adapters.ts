@@ -20,7 +20,6 @@ import {
   notDetected,
   type ScheduledSource,
   type SourceAdapterOptions,
-  type SourceRunContext,
   type SourceRunError,
   sourceFailure,
 } from './collection-source';
@@ -377,5 +376,3 @@ export const createScheduledSourceRegistry = (
     }
     return registry;
   });
-
-export const noSourceProgress: SourceRunContext['reportProgress'] = () => Effect.void;

@@ -16,7 +16,7 @@ Global backlog for known follow-ups that should survive individual refactor logs
 
 - Improve `/sync` file import review with clearer bundle identity, generated-at, row-count, and conflict summaries before the user confirms a bounded import.
 - Consider a documented encrypted-file workflow for users whose existing file-transfer tools do not already protect merge bundles at rest.
-- Keep transfer explicit and file-based. Machine discovery, non-loopback listeners, and background publication stay excluded; the connected platform and its outbound Device replication were removed (plan 120, ADR 0084).
+- Keep transfer explicit and file-based. Machine discovery, non-loopback listeners, and background publication stay excluded.
 
 ## Skill Management
 
@@ -32,7 +32,7 @@ Global backlog for known follow-ups that should survive individual refactor logs
 
 ## Web Session Performance
 
-- Keyset pagination for session pages needs a separate ADR: Plan 071 removed CTE rebuild cost via exact-revision projection materialization; further OFFSET elimination would change the public cursor contract.
+- Revisit keyset pagination if Session paging is still slow. Plan 071 removed the CTE rebuild through exact-revision projections. Replacing OFFSET changes the public cursor contract, so account for existing callers.
 - Revisit direct Sessions/Breakdown SSR shells only with fresh traces showing ≥10% usable-render gain without growing Overview initial gzip by more than 5 KiB.
 
 ## Tooling And Generated Files

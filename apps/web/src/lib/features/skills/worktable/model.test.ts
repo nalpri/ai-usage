@@ -12,7 +12,9 @@ import {
   syntheticKnownPaths,
   syntheticObservations,
   syntheticProvisionalObservations,
+  syntheticRepairSnapshot,
   syntheticSnapshot,
+  syntheticTarget,
 } from '../shell/synthetic-fixture.test-helper';
 import { createSkillsWorktableModel, worktableHistorySentence, worktableManagedEmptyText } from './model';
 
@@ -309,15 +311,44 @@ describe('Skills worktable per-harness evidence scoping', () => {
   });
 });
 
-const syntheticTarget = (id: string, label: string, enabled = true) => ({
-  enabled,
-  id,
-  kind: 'standard-interop' as const,
-  label,
-  missing: false,
-  observed: true,
-  path: `/synthetic/runtime/${id}/skills`,
-  scope: 'system' as const,
+describe('Skills worktable issues', () => {
+  test.each([6, 7, 8])('keeps the count on every row with %i broken links', (count) => {
+    const names = Array.from({ length: count }, (_, index) => `broken-${index + 1}`);
+    const { model, presentation } = projection(undefined, undefined, syntheticRepairSnapshot(names));
+
+    expect(presentation.health.toRepairCount).toBe(count);
+    expect(model.managedRows.map((row) => row.issueCount)).toEqual(names.map(() => 1));
+  });
+
+  test('keeps unequal global counts separate from healthy skills and project homonyms', () => {
+    const snapshot = syntheticRepairSnapshot(['two-issues', 'project-review', 'healthy']);
+    const targets = [...snapshot.targets, syntheticTarget('opencode', 'OpenCode')];
+    const { model } = projection(undefined, undefined, {
+      ...snapshot,
+      summary: { ...snapshot.summary, healthyProjectionCount: 3, targetCount: 2 },
+      targets,
+      projections: targets.flatMap((target) =>
+        snapshot.projections.map((item) => ({
+          ...item,
+          expectedPath: `${target.path}/${item.skillName}`,
+          targetId: target.id,
+          state:
+            item.skillName === 'two-issues' || (item.skillName === 'project-review' && target.id === 'codex')
+              ? 'broken-link'
+              : 'linked',
+        })),
+      ),
+    });
+
+    expect(model.managedRows.map((row) => [row.name, row.issueCount])).toEqual([
+      ['healthy', 0],
+      ['project-review', 1],
+      ['two-issues', 2],
+    ]);
+    expect(model.projectRows[0]?.expandedRows).toContainEqual(
+      expect.objectContaining({ name: 'project-review', issueCount: 0 }),
+    );
+  });
 });
 
 const snapshotWithTargets = (targets: readonly ReturnType<typeof syntheticTarget>[]) => ({

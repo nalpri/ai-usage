@@ -279,7 +279,7 @@ export interface CodexRecordedRateLimits {
 
 /**
  * The instants an RFC 3339 timestamp spells with a four-digit year. Past them `toISOString` writes an
- * extended year (`+275760-…`) that neither reader's consumer accepts as an observation time.
+ * extended year (`+275760-…`) outside the quota observation format.
  */
 const EARLIEST_RECORDED_MS = Date.parse('0000-01-01T00:00:00.000Z');
 const LATEST_RECORDED_MS = Date.parse('9999-12-31T23:59:59.999Z');
@@ -335,7 +335,7 @@ const mayHoldCodexRateLimitRecord = (line: string): boolean =>
 
 /**
  * `decodeCodexRateLimitRecord` of one raw rollout line, parsing only a line
- * that may hold one: the one line decoder of both Codex rate-limit readers.
+ * that may hold one. The quota backfill uses this for plain and archived rollouts.
  * Malformed JSON is `null`.
  */
 export const decodeCodexRateLimitLine = (line: string): CodexRecordedRateLimits | null =>
@@ -410,15 +410,6 @@ export const listCodexRolloutFilesWith = (budgets: {
 
 export const listCodexRolloutFiles: Effect.Effect<CodexRolloutFileList, LocalHistoryError, LocalHistoryStorageService> =
   listCodexRolloutFilesWith({});
-
-/** The rollout list for readers without a warning channel: an incomplete list fails it. */
-export const listCodexSessionFiles: Effect.Effect<string[], LocalHistoryError, LocalHistoryStorageService> =
-  listCodexRolloutFiles.pipe(
-    Effect.flatMap((list) => {
-      const failure = codexRolloutListFailure(list);
-      return failure ? Effect.fail(failure) : Effect.succeed(list.files);
-    }),
-  );
 
 /**
  * Where a listed rollout can have gone before it was read: Codex compresses a

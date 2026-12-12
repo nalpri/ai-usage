@@ -21,13 +21,13 @@ shared `RouteFrame`. Nested Skills route leaves retain addressability and typed
 parameters; the layout owns the workspace. The root query provider remains the
 only Query client owner.
 
-The layout composes the frozen `SkillsShellSlotContext` once across these slots:
+The layout provides two slots that share one `SkillsShellSlotContext` from
+`SkillsWorkspace`.
 
 - `editorSlot` renders `SkillsEditorSlot`.
 - `healthSlot` renders `SkillsHealthSlot`.
-- `matrixSlot` renders `SkillsMatrixSlot`.
 
-All slots consume the same canonical snapshot and publish mutation results
+Both slots consume the same canonical snapshot and publish mutation results
 through its Query cache. They do not create another snapshot owner. Draft
 navigation registers and unregisters one identity-stable guard. Keeping a draft
 retains and refocuses it; discarding awaits cleanup before committing the

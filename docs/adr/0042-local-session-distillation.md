@@ -1,10 +1,6 @@
 # ADR 0042: Keep generated session accounts local and distinct from accepted Memory
 
-- **Status**: Accepted; superseded in part by [ADR 0049](0049-retire-session-distillation.md)
-  for the retired feature. Its data-preservation obligation, keeping the analysis tables and
-  rows, is the general rule of [ADR 0075](0075-local-store-schema-evolution.md). Since
-  [ADR 0084](0084-retire-memory-checkout-resolution-and-replication.md) (2026-10-27) the Memory store holding
-  those tables is no longer opened; its file is kept.
+- **Status**: Retired. Historical data remains protected under [0075](0075-local-store-schema-evolution.md) (2026-12-12)
 - **Date**: 2026-10-04
 - **Extends**: 0024, 0026, 0038, 0040, 0041
 
