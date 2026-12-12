@@ -19,5 +19,5 @@
 
 <p class={meta}>Source {source}</p>
 <WebQueryProvider {hydrationState}>
-  <SkillsShell {hydrationState} {navigationState} {pathname} runtimeMode="e2e" />
+  <SkillsShell {hydrationState} linkTo={(destination) => destination} {navigationState} {pathname} runtimeMode="e2e" />
 </WebQueryProvider>

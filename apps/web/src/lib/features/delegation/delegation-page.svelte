@@ -16,7 +16,14 @@
   import DelegationWorkbench from './delegation-workbench.svelte';
   import SettingsReadFailure from './settings-read-failure.svelte';
 
-  let { data }: { data: DelegationPageData } = $props();
+  let {
+    data,
+    linkTo,
+  }: {
+    data: DelegationPageData;
+    /** The address of a page of the app as a link on this page writes it (`destinationHref`). */
+    linkTo: (destination: string) => string;
+  } = $props();
   const queryClient = useQueryClient();
   const settingsQuery = createHydratedDelegationSettingsQuery(browser);
   const client = createDelegationPageClientForBrowser(browser);
@@ -53,7 +60,7 @@
       return;
     }
     section = next;
-    await goto(delegationSectionHref(next), { replace: true, reset: false });
+    await goto(linkTo(delegationSectionHref(next)), { replace: true, reset: false });
   };
   const reload = async (): Promise<void> => {
     await invalidateDelegationSettings(queryClient);

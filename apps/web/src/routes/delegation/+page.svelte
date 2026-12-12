@@ -1,6 +1,6 @@
 <script lang="ts">
   import DelegationPage from '#lib/features/delegation/delegation-page.svelte';
-  import { shellLocationFor } from '#lib/features/shell/navigation.ts';
+  import { destinationHref, shellLocationFor } from '#lib/features/shell/navigation.ts';
   import { page } from '$app/state';
   import type { PageProps } from './$types';
 
@@ -8,4 +8,4 @@
 </script>
 
 <svelte:head><title>{shellLocationFor(page).documentTitle}</title></svelte:head>
-<DelegationPage {data} />
+<DelegationPage {data} linkTo={(destination) => destinationHref(page, destination)} />

@@ -9,6 +9,7 @@
   import { useOptionalWebQueryRpcContext } from '../../query/rpc-context.svelte';
   import { createReportClient } from '../../rpc/report-client';
   import { ssrUnavailableClient } from '../../rpc/ssr-placeholder';
+  import { destinationHref } from '../shell/navigation';
   import WorkspaceHeader from '../shell/workspace-header.svelte';
   import type { ObservatoryPageData } from './observatory-load';
   import {
@@ -84,7 +85,7 @@
           ></label
         >
         <button class={ghostButton} type="submit">Apply filters</button>
-        <a class={ghostButton} href={`/campaigns${page.url.search}`}>Explore campaigns</a>
+        <a class={ghostButton} href={destinationHref(page, '/campaigns')}>Explore campaigns</a>
       </form>
       {#if data.mode !== 'live'}
         <p class={muted}>Synthetic demonstration · no local history is read.</p>
