@@ -1,9 +1,7 @@
 # Documentation map
 
-Two kinds of documents live here. **Living reference** is kept current and is
-safe to rely on. **Dated records** are measurement snapshots that were true at
-their stated date; they are retained for provenance, not maintained. When they
-disagree with living reference, the living reference wins.
+Start with the guide for the task. The [architecture overview](architecture.md)
+explains how the pieces fit together and why the design works this way.
 
 ## Living reference
 
@@ -26,8 +24,6 @@ disagree with living reference, the living reference wins.
 - [`local-store-upgrade.md`](local-store-upgrade.md) — operator procedure for
   moving the local usage store across code versions (backup, update, verify,
   recover) and its limits.
-- [`adr/`](adr/README.md) — current decisions by topic and a collapsible
-  history of the original records.
 - [`../CONTEXT.md`](../CONTEXT.md) — the ubiquitous language of the domain.
 - [`public-package-interfaces.md`](public-package-interfaces.md) — current
   import seams.
@@ -40,10 +36,13 @@ disagree with living reference, the living reference wins.
 - [`provider-quota-data-sources.md`](provider-quota-data-sources.md) — quota
   windows and supported sources per provider (research, re-verified
   2026-08-08).
-- [`future-work.md`](future-work.md) — the standing backlog and product
-  guardrails.
+- [`future-work.md`](future-work.md) — the product backlog.
 
 ## Dated records
+
+These records describe their original context. Use the living guides for current behavior.
+
+- [Decision archive](adr/README.md) — historical trade-offs and links from older work.
 
 - [`session-scroll-benchmark.md`](session-scroll-benchmark.md) — the plan 031
   decision measurements.

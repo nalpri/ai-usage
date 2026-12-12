@@ -1,6 +1,6 @@
 # ADR 0072: Run SvelteKit 3 on the official `@sveltejs/adapter-bun`
 
-- **Status**: Guidance in [development](../development.md#implementation-choices) (2026-12-12)
+- **Status**: Accepted
 - **Date**: 2026-10-22
 - **Amends**: [ADR 0011](0011-sveltekit-bun-runtime.md) (supersedes its adapter selection, its
   TypeScript 5.9.3 peer pin and `IDLE_TIMEOUT=45`)

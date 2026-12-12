@@ -1,8 +1,10 @@
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
+import ts from 'typescript';
+import { moduleSource } from './module-source';
 
 /**
- * The browser server-state boundary (ADR 0076): TanStack Query owns browser server state, so an
+ * The browser server-state boundary: TanStack Query owns browser server state, so an
  * imperative acquisition (`queryClient.query(…)`, `fetchQuery`, `getQueryData`, …) belongs in a Query
  * module under `lib/query/` or in one of the SSR prefetch helpers, and the `QueryClient` itself is
  * constructed only by the document/request-scoped factory in `lib/query/client.ts`. Biome cannot see
@@ -26,31 +28,6 @@ const IMPERATIVE_QUERY_METHODS: ReadonlySet<string> = new Set([
   'prefetchQuery',
   'query',
 ]);
-const IMPERATIVE_QUERY_NAMES = [...IMPERATIVE_QUERY_METHODS].join('|');
-// A member call, named with a dot (`.query(`) or computed in any quote style (`['query'](`), also
-// with type arguments (`.query<Report>(`), optional (`.query?.(`), with whitespace or a line break
-// before the call, or through `.call`/`.apply`/`.bind`.
-const IMPERATIVE_QUERY_PATTERN = new RegExp(
-  `(?:\\.(${IMPERATIVE_QUERY_NAMES})|\\[\\s*(['"\`])(${IMPERATIVE_QUERY_NAMES})\\2\\s*\\])` +
-    '\\s*(?:\\?\\.\\s*)?(?:<[^()]*>)?\\s*(?:\\??\\.\\s*(?:apply|bind|call)\\s*)?(?:\\?\\.\\s*)?\\(',
-  'g',
-);
-// A method destructured off a client (`const { fetchQuery } = queryClient`) leaves no member call
-// for the pattern above, so the names destructured from a `…Client`/`…client` binding are read.
-const CLIENT_DESTRUCTURING_PATTERN = /\{([^{}]*)\}\s*=\s*(?:await\s+)?[\w$.]*[Cc]lient\b/g;
-const DESTRUCTURED_NAME_PATTERN = /(?:^|,)\s*(?:\.\.\.)?([\w$]+)/g;
-// Line, block and markup comments are blanked before either pattern runs, so prose such as
-// `// runtime.query (once)` is not read as a call. String and template literals are matched first
-// and kept, so a `//` or `/*` inside one does not start a comment.
-const COMMENT_OR_LITERAL_PATTERN =
-  /'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`|\/\*[\s\S]*?\*\/|<!--[\s\S]*?-->|\/\/[^\n]*/g;
-// Known limits of this text scan, accepted rather than growing it into a parser: a method aliased
-// without a call (`const fetch = queryClient.fetchQuery;`), a method destructured from a binding
-// not named `…client` (`const { fetchQuery } = runtime;`), a method destructured in a parameter
-// (`({ fetchQuery }) => …`), a computed member built from a template with substitutions, and a
-// regular-expression literal holding a quote or a comment marker, which can throw the comment
-// blanking off for the rest of its line.
-
 const SERVER_PREFETCH_HELPERS: ReadonlySet<string> = new Set([
   'lib/features/campaigns/campaigns-load.ts',
   'lib/features/delegation/delegation-load.ts',
@@ -62,29 +39,138 @@ const SERVER_PREFETCH_HELPERS: ReadonlySet<string> = new Set([
 /** The only module that may construct the TanStack `QueryClient`, relative to the source root. */
 export const QUERY_CLIENT_FACTORY = 'lib/query/client.ts';
 
-const withoutComments = (source: string): string =>
-  source.replace(COMMENT_OR_LITERAL_PATTERN, (token) => (token.startsWith('/') || token.startsWith('<') ? ' ' : token));
+const CLIENT_NAME = /[Cc]lient$/;
+const QUERY_PACKAGES = new Set(['@tanstack/svelte-query', '@tanstack/query-core']);
 
-/** Imperative Query acquisitions in one source file, as `path:method`; Query modules and SSR prefetch own theirs. */
-export const imperativeQueryFindings = (relativePath: string, source: string): string[] => {
-  if (relativePath.startsWith('lib/query/') || SERVER_PREFETCH_HELPERS.has(relativePath)) {
-    return [];
+const unwrap = (expr: ts.Expression): ts.Expression => {
+  if (ts.isParenthesizedExpression(expr) || ts.isAsExpression(expr) || ts.isNonNullExpression(expr)) {
+    return unwrap(expr.expression);
   }
-  const code = withoutComments(source);
-  const calls = [...code.matchAll(IMPERATIVE_QUERY_PATTERN)].flatMap((match) => {
-    const method = match[1] ?? match[3];
-    return method ? [method] : [];
-  });
-  const destructured = [...code.matchAll(CLIENT_DESTRUCTURING_PATTERN)].flatMap((match) =>
-    [...(match[1] ?? '').matchAll(DESTRUCTURED_NAME_PATTERN)].flatMap((name) =>
-      name[1] && IMPERATIVE_QUERY_METHODS.has(name[1]) ? [name[1]] : [],
-    ),
-  );
-  return [...calls, ...destructured].map((method) => `${relativePath}:${method}`);
+  return expr;
 };
 
-const constructsQueryClient = (source: string): boolean =>
-  source.includes('new TanStackQueryClient(') || source.includes('new QueryClient(');
+const member = (expression: ts.Expression) => {
+  const expr = unwrap(expression);
+  if (ts.isPropertyAccessExpression(expr)) {
+    return { target: expr.expression, key: expr.name.text };
+  }
+  if (ts.isElementAccessExpression(expr) && ts.isStringLiteralLike(expr.argumentExpression)) {
+    return { target: expr.expression, key: expr.argumentExpression.text };
+  }
+};
+
+// Resolve only the local binding: a parameter can shadow an imported constructor.
+const clientConstructor = (file: ts.SourceFile) => {
+  const options: ts.CompilerOptions = { noLib: true, noResolve: true, types: [] };
+  let checker: ts.TypeChecker | undefined;
+  return (expression: ts.Expression): boolean => {
+    const expr = unwrap(expression);
+    const access = member(expr);
+    const name = access ? unwrap(access.target) : expr;
+    if (!ts.isIdentifier(name) || (access && access.key !== 'QueryClient')) {
+      return false;
+    }
+    checker ??= ts
+      .createProgram([file.fileName], options, {
+        ...ts.createCompilerHost(options),
+        getSourceFile: () => file,
+      })
+      .getTypeChecker();
+    const binding = checker.getSymbolAtLocation(name)?.declarations?.[0];
+    if (!binding) {
+      return !access && (name.text === 'QueryClient' || name.text === 'TanStackQueryClient');
+    }
+    if (access && ts.isNamespaceImport(binding)) {
+      return isQueryImport(binding.parent);
+    }
+    return (
+      !access &&
+      ts.isImportSpecifier(binding) &&
+      !binding.isTypeOnly &&
+      (binding.propertyName ?? binding.name).text === 'QueryClient' &&
+      isQueryImport(binding.parent.parent)
+    );
+  };
+};
+
+const isQueryImport = (clause: ts.ImportClause): boolean => {
+  const source = clause.parent.moduleSpecifier;
+  return !clause.isTypeOnly && ts.isStringLiteral(source) && QUERY_PACKAGES.has(source.text);
+};
+
+const isClientSource = (expression: ts.Expression): boolean => {
+  const expr = unwrap(expression);
+  if (ts.isAwaitExpression(expr) || ts.isCallExpression(expr)) {
+    return isClientSource(expr.expression);
+  }
+  if (
+    ts.isBinaryExpression(expr) &&
+    [ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken].includes(expr.operatorToken.kind)
+  ) {
+    return isClientSource(expr.left) || isClientSource(expr.right);
+  }
+  if (ts.isIdentifier(expr)) {
+    return CLIENT_NAME.test(expr.text);
+  }
+  return CLIENT_NAME.test(member(expr)?.key ?? '');
+};
+
+// A declaration and an assignment to existing variables have different syntax trees.
+const clientKeys = (node: ts.VariableDeclaration | ts.BinaryExpression) => {
+  if (ts.isVariableDeclaration(node)) {
+    if (ts.isObjectBindingPattern(node.name) && node.initializer && isClientSource(node.initializer)) {
+      return node.name.elements.map((entry) => entry.propertyName ?? entry.name);
+    }
+  } else if (
+    node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+    ts.isObjectLiteralExpression(node.left) &&
+    isClientSource(node.right)
+  ) {
+    return node.left.properties.map((entry) => entry.name);
+  }
+  return [];
+};
+
+const queryMethod = (expr: ts.Expression) => {
+  const access = member(expr);
+  if (access && ['apply', 'bind', 'call'].includes(access.key)) {
+    return member(access.target)?.key;
+  }
+  return access?.key;
+};
+
+// Inspect executable syntax in both scripts and templates. Acquisitions use the method
+// vocabulary across clients. The constructor check also follows direct TanStack imports.
+export const inspectServerState = (relativePath: string, source: string) => {
+  const file = moduleSource(relativePath, source);
+  const isClientConstructor = clientConstructor(file);
+  const checkCalls = !(relativePath.startsWith('lib/query/') || SERVER_PREFETCH_HELPERS.has(relativePath));
+  const acquisitions: string[] = [];
+  let constructsClient = false;
+  const record = (method: string | undefined) => {
+    if (method && IMPERATIVE_QUERY_METHODS.has(method)) {
+      acquisitions.push(`${relativePath}:${method}`);
+    }
+  };
+  const visit = (node: ts.Node): void => {
+    if (ts.isNewExpression(node)) {
+      constructsClient ||= isClientConstructor(node.expression);
+    }
+    if (checkCalls && ts.isCallExpression(node)) {
+      record(queryMethod(node.expression));
+    }
+    if (checkCalls && (ts.isVariableDeclaration(node) || ts.isBinaryExpression(node))) {
+      for (const key of clientKeys(node)) {
+        if (key && (ts.isIdentifier(key) || ts.isStringLiteralLike(key))) {
+          record(key.text);
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  return { acquisitions, constructsClient };
+};
 
 const sourceFilesUnder = async (directory: string): Promise<string[]> => {
   const files: string[] = [];
@@ -113,8 +199,9 @@ export const collectServerStateOwnership = async (sourceRoot: string): Promise<S
   for (const file of await sourceFilesUnder(sourceRoot)) {
     const relativePath = path.relative(sourceRoot, file).replaceAll('\\', '/');
     const source = await readFile(file, 'utf8');
-    imperativeAcquisitions.push(...imperativeQueryFindings(relativePath, source));
-    if (constructsQueryClient(source)) {
+    const scan = inspectServerState(relativePath, source);
+    imperativeAcquisitions.push(...scan.acquisitions);
+    if (scan.constructsClient) {
       queryClientConstructors.push(relativePath);
     }
   }
@@ -141,7 +228,7 @@ if (import.meta.main) {
   const violations = serverStateOwnershipViolations(await collectServerStateOwnership(sourceRoot));
   if (violations.length > 0) {
     console.error(
-      `Browser server state crosses its ownership boundary (ADR 0076) under ${sourceRoot}. Move imperative Query acquisition into a lib/query module or an SSR prefetch helper, and construct the QueryClient only in ${QUERY_CLIENT_FACTORY}.`,
+      `Browser server state crosses its ownership boundary under ${sourceRoot}. Move imperative Query acquisition into a lib/query module or an SSR prefetch helper, and construct the QueryClient only in ${QUERY_CLIENT_FACTORY}.`,
     );
     for (const violation of violations) {
       console.error(violation);

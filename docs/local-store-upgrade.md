@@ -4,8 +4,7 @@ This is the operator procedure for moving the local usage store across code
 versions. It applies to every checkout that runs the real store, not to the
 demo runtime.
 
-The engine opens one store (ADR 0009,
-[ADR 0084](adr/0084-retire-memory-checkout-resolution-and-replication.md)):
+The engine opens one store.
 
 | Store | Location | Writer | Lock file |
 | --- | --- | --- | --- |
@@ -19,9 +18,9 @@ migrate it. While it runs, the engine publishes one rendezvous file,
 **Retired Memory store.** Revisions before usage schema 5 also opened
 `<state directory>/memory.sqlite` (accepted Memory, Project and Checkout
 identities, and the rows of the retired Session distillation) behind a second
-lease, `memory.sqlite.engine.lock`, and published `memory-service.json`. Since
-ADR 0084 the engine no longer opens, migrates, locks or deletes that file
-(ADR 0075 rule 4). It stays on disk untouched with its WAL siblings, and
+lease, `memory.sqlite.engine.lock`, and published `memory-service.json`. The
+current engine never opens, migrates, locks or deletes that file. It stays on
+disk untouched with its WAL siblings, and
 reading its content again means running a revision from before usage schema 5
 against a copy. A `memory-service.json` or `memory.sqlite.engine.lock` left by
 an older engine is inert and may be removed by hand once no older engine runs.
@@ -44,10 +43,33 @@ reason `schema-too-new`, and any other failure raised while migrating (an
 incompatible projection, the quota stream budget, an SQL error) with
 `migration-failure`, except lock contention (`SQLITE_BUSY`/`SQLITE_LOCKED`),
 which keeps `storage-failure`. Read-only readers (Web, CLI, MCP)
-refuse every version but their own (ADR 0075 rule 1): an older store answers
+require an exact version match. An older store answers
 `schema-too-old` until the engine has migrated it, a newer one
 `schema-too-new`. An older binary therefore cannot reopen a migrated store;
 rollback means restoring the backup together with the code that wrote it.
+
+## Changing the schema
+
+Only the engine migrates a store. Back up before migration and keep old rows
+readable, including formats that collectors no longer produce. A stricter
+decoder can hide valid history even when no SQL row changes.
+
+- An additive table or index can keep the version if older binaries can
+  ignore it. Check for its presence on open. A nullable column with no default
+  or backfill also qualifies if all readers and writers use named columns.
+- Advance the version for other changes to existing tables or to the meaning
+  of stored rows. Record one-time data rewrites at the same version with a
+  named `migration.*` key in `usage_store_metadata`.
+- Preserve stored shapes, vocabulary and bounds. Narrow them only through a
+  versioned migration that handles all affected rows. Report refused rows in
+  the read result. Served revisions have their own projection schema check.
+- Retiring a feature removes its writers and UI while preserving its tables
+  and rows. Leave retired stores unopened and keep their files. Dropping a
+  table requires an explicit operator decision, row counts on a copy,
+  disposable-store tests and a versioned forward migration after backup.
+- Exercise old and upgraded fixtures, including an interrupted migration.
+  Upgrading a real store requires operator authorization. Use the
+  [backup](#backup), [verification](#verify) and [recovery](#recover) procedures below.
 
 ## Version history
 
@@ -763,7 +785,7 @@ the whole supervised stack restarts together.
 1. Back up before updating the checkout, with the revision that last wrote the
    store still checked out: the backup and that revision are one pair. The
    engine may keep running.
-2. Take a store backup (ADR 0094):
+2. Take a store backup:
    `bun --no-env-file apps/usage-engine/src/main.ts backup --to <directory>`.
    It works whether the engine runs or is stopped: it opens the store
    read-only, at any schema version, and never takes the writer lease. A
@@ -802,7 +824,7 @@ the whole supervised stack restarts together.
 
 ### Pre-migration snapshot
 
-The engine also takes a store backup on its own (ADR 0094): when its writer
+The engine also takes a store backup on its own. When its writer
 open finds migration work on an existing store, it copies the store as it was
 before committing the migration, under the writer lease. The copy goes to
 `<store dir>/backups/pre-migration/` (for the default store,
@@ -849,7 +871,7 @@ is not part of the development shell (`flake.nix`).
   copy: `AI_USAGE_DATABASE_PATH=<copy>` plus a distinct, `0700`, owned
   `AI_USAGE_ENGINE_STATE_DIR`, and a distinct `AI_USAGE_HOME` if the harness
   caches must stay separate too. Two engines targeting one database are refused
-  by the writer lock (ADR 0009).
+  by the writer lock.
 
 ## Start / migrate
 

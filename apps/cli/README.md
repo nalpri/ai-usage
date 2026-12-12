@@ -27,8 +27,7 @@ quota observations: they issue no `collect-fresh-quota`, start no engine, and
 read a missing store as the empty state. `quota --json`, refreshed or stored,
 prints one `ProviderStatusDataset` (`schemaVersion` 1) with freshness already
 applied by the CLI. `quota --stored --json` is the supported seam for desktop
-and status-bar consumers; they never read SQLite or the control plane
-([ADR 0045](../../docs/adr/0045-desktop-quota-feed-through-the-cli.md)).
+and status-bar consumers; they never read SQLite or the control plane.
 
 Explicit portable output remains a CLI file write after a read. Snapshot inputs
 and operator files are bounded, explicit, regular/no-follow paths, and the

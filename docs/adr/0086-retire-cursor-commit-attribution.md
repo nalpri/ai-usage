@@ -1,6 +1,6 @@
 # ADR 0086: Retire Cursor commit attribution
 
-- **Status**: Consolidated under [ADR 0075](README.md#product-and-storage) (2026-12-12)
+- **Status**: Accepted
 - **Date**: 2026-11-02
 - **Extends**: 0075 (preservation and widen-only reads)
 

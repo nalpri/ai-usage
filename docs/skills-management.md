@@ -154,8 +154,29 @@ only the affected harness and tier; exposure-only incompleteness does not weaken
 an otherwise complete invocation verdict. Adopting unmanaged evidence into the
 source repository remains future work.
 
-See [ADR 0022](adr/0022-skill-observation-tiers-and-observability.md) for the
-invariants and the per-harness coverage table.
+### Evidence behind a verdict
+
+Claude Code and OpenCode can report explicit invocations. Codex can expose a
+catalogue and provide evidence of use through shell activity. Cursor has no
+observable producer. Keep each observation's tier and harness, including names
+that do not resolve to an inventory entry. Never persist Skill arguments.
+
+The engine stores observations and producer completeness together, including
+empty sweeps. The reader spends its budget on invocations before catalogue
+exposure. The store retains invocation history and limits exposure to 400 days.
+An exposure-only loss weakens counts. An unknown or invocation loss also
+weakens any claim that a Skill was never invoked.
+
+The [evidence policy](../packages/report-core/src/skill-observation-evidence.ts)
+combines collection gaps, read limits and refusals. The web server joins
+inventory and reports any further truncation. Unavailable storage produces an
+error. The current machine needs a recent answer from every applicable
+producer, even one disabled by policy. The four-minute server window leaves
+one minute for browser revalidation. Neither the join nor a browser remount
+can extend the producer deadline. A completed publication cycle, even a
+renewal, or an inventory mutation invalidates the observation query.
+
+### Applying changes
 
 Bulk runtime reconciliation remains preview-first and is distinct from saving a
 source document. "Reconcile all…" plans the actions server-side without mutating

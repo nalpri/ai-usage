@@ -1,6 +1,6 @@
 # ADR 0091: Imported transcripts are not usage of the importing harness
 
-- **Status**: Consolidated under [ADR 0089](README.md#collection-and-reporting) (2026-12-12)
+- **Status**: Accepted
 - **Date**: 2026-11-10
 - **Extends**: 0009 (one durable store, collectors as the only writers' input), 0075 (preservation and widen-only reads)
 

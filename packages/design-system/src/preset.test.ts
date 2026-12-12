@@ -363,9 +363,19 @@ test('reserves a stable scrollbar gutter on the document scroll root', () => {
   expect((aiUsagePreset.globalCss as { html: { scrollbarGutter?: string } }).html.scrollbarGutter).toBe('stable');
 });
 
-test('preset preserves the exact global CSS, keyframes, tokens, and semantic values', () => {
-  const presetHash = new Bun.CryptoHasher('sha256').update(JSON.stringify(aiUsagePreset)).digest('hex');
-  expect(presetHash).toBe('e0d33b0bb541e2561482ff18875969c45ff84c5978da94e9b613fb437b3d49eb');
+test('following the OS and explicitly choosing the same theme give the same surfaces and text', () => {
+  const { colors, shadows } = aiUsagePreset.theme.extend.semanticTokens;
+  for (const [role, { value }] of Object.entries({
+    canvas: colors.canvas,
+    surface: colors.surface,
+    glass: colors.surfaceGlass,
+    ink: colors.ink,
+    accent: colors.accent,
+    card: shadows.card,
+  })) {
+    expect(value.base, role).toBe(value._light);
+    expect(value._osDark, role).toBe(value._dark);
+  }
 });
 
 test('punchcard controls meet the minimum interactive target size', () => {

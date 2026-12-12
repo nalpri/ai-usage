@@ -1,6 +1,6 @@
 # ADR 0071: Run every Effect surface on Effect 4
 
-- **Status**: Guidance in [development](../development.md#implementation-choices) (2026-12-12)
+- **Status**: Accepted
 - **Date**: 2026-10-22
 - **Amends**: [ADR 0001](0001-boundary-scoped-observability-on-bounded-workers.md)
 

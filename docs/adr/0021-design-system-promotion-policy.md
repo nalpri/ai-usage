@@ -47,5 +47,5 @@ must be re-reviewed anyway when the second one arrives.
 ## Evidence
 
 - [Design-system root entry](../../packages/design-system/src/index.ts)
-- [Report entry](../../packages/design-system/src/report.ts)
+- [Report slots in the current Svelte entry](../../packages/design-system/src/svelte.ts)
 - [Future-work guardrails](../future-work.md)

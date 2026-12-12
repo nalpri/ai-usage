@@ -1,6 +1,6 @@
 # ADR 0083: A task's timeline shows its pull request milestones, dated by GitHub
 
-- **Status**: Guidance in [work](../work.md#background-collection) (2026-12-12)
+- **Status**: Accepted
 - **Date**: 2026-10-27
 - **Amends**: 0051, 0063
 

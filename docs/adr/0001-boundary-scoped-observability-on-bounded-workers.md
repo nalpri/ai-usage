@@ -1,6 +1,6 @@
 # ADR 0001: Keep bounded workers and isolate observability per execution
 
-- **Status**: Consolidated under [ADR 0014](README.md#browser-and-software-boundaries) (2026-12-12)
+- **Status**: Accepted
 - **Date**: 2026-07-21
 - **Amended by**: [ADR 0009](0009-sole-writer-usage-engine-and-direct-sqlite-readers.md),
   [ADR 0071](0071-effect-4.md)

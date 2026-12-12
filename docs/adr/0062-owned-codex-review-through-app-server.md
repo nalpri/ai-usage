@@ -1,6 +1,6 @@
 # ADR 0062: Run owned Codex reviews through the subscription app-server
 
-- **Status**: Consolidated under [ADR 0055](README.md#work-and-execution) (2026-12-12)
+- **Status:** Accepted
 - **Date:** 2026-10-22
 - **Amends:** [0053](0053-first-read-only-review-attempt-launched-by-the-engine.md), [0055](0055-review-attempt-reservation-scope-and-harness-guarantee.md)
 - **Extends:** [0057](0057-observed-account-identity-and-on-demand-routing-qualification.md)

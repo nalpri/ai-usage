@@ -109,28 +109,27 @@ Set by tooling; do not set by hand:
 
 ## Implementation choices
 
-Use the current source and its tests for implementation details. The linked
-records explain the trade-offs that led to the defaults.
+Explain a surprising trade-off close to the code or in the relevant guide.
+If a tempting alternative could bring back a serious problem, describe what
+would make it safe to reconsider. Routine changes can use the PR description.
 
-- The root [manifest](../package.json) pins Bun. Keep the SvelteKit development
-  and production outputs isolated. Vite owns the adapter configuration. See
-  [0070](adr/0070-bun-1-4-runtime.md) and [0072](adr/0072-sveltekit-3-official-bun-adapter.md).
-- Use typed Effect failures and per-execution observability. The Effect upgrade
-  is complete. Follow the diagnostic and compiler split below and keep lint
-  exceptions local, justified and removable. The [Biome config](../biome.json)
-  owns the limits. See [0071](adr/0071-effect-4.md), [0073](adr/0073-ultracite-8-rule-policy.md) and [0093](adr/0093-typescript-7-native-type-check.md).
-- Use the existing Playwright and axe suite for browser behavior. The specs
-  own the screenshot inventory. See [0006](adr/0006-one-browser-regression-stack.md).
-- Measure the initial client closure against the actual base to expose cost
-  without continually resetting a fixed ceiling. Use the [CI workflow](../.github/workflows/pr-checks.yml)
-  for comparison policy and exceptions. See [0105](adr/0105-client-closure-delta-against-the-base.md).
-- Prefer Panda recipes and preset scales. Scope existing Work CSS to its route
-  and use the theme aliases. Extract a shared style when it helps the feature.
-  File counts and exact dimensions can change. Check token references and
-  affected views when changing the styles. See [0114](adr/0114-work-route-stylesheets.md) and [0115](adr/0115-design-token-scales.md).
-- Keep navigation usable without the decorative scene, respect motion preferences
-  and preserve contrast when the scene or its optional data is unavailable.
-  Geometry and palette belong with the rendering code. See [0119](adr/0119-floating-dock-and-ridgeline-scene.md).
+- The root [manifest](../package.json) pins Bun. Vite owns the adapter
+  configuration. Keep development and production outputs isolated.
+- Use typed Effect failures and per-execution observability. Keep lint
+  exceptions local and removable. The [Biome config](../biome.json) owns the limits.
+- Use Playwright and axe for browser regressions. Check keyboard access,
+  focus and assistive technology support alongside visual changes.
+- Compare the initial client bundle with the actual base. The [CI workflow](../.github/workflows/pr-checks.yml)
+  defines the comparison policy and exceptions.
+- Prefer Panda recipes and [preset scales](../packages/design-system/README.md#token-scales).
+  Keep existing Work CSS scoped to its route and use theme aliases.
+  Check contrast, motion preferences and navigation with and without the
+  decorative scene. Geometry and palette belong with the rendering code.
+
+A reliable check protects an observable outcome across implementations.
+For instance, test that the client build excludes server code and that
+changing a theme keeps text legible. Prefer an existing type, schema or
+test over a new instruction. Use review for choices that require judgment.
 
 ## Checks
 
@@ -163,7 +162,7 @@ The non-Svelte projects are type-checked by the native TypeScript 7 compiler,
 installed as `@typescript/native`. The Svelte project stays on `svelte-check`
 with TypeScript 6, which remains installed as `typescript`. Both packages
 publish a `tsc` binary, so scripts select one explicitly:
-`bun x --no-install --package @typescript/native tsc …` (ADR 0093).
+`bun x --no-install --package @typescript/native tsc …`.
 
 ### Effect diagnostics
 

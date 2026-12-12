@@ -1,7 +1,10 @@
 # ADR 0115: The preset owns closed design-token scales
 
-- **Status**: Guidance in [development](../development.md#implementation-choices) (2026-12-12)
+- **Status**: Accepted
 - **Date**: 2026-12-08
+
+The [current token check](../../tools/check-design-token-usage.ts) derives scales
+from the preset. The hash described below belonged to the original rollout.
 
 ## Context
 

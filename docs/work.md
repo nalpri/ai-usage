@@ -111,8 +111,7 @@ action uses the declared checkout authorization
   same account and the same quota reading, never an extra reserve: a window
   scoped to one model (`model:Fable`) excludes only that model, while an
   exhausted all-models window excludes every model of the account.
-- `accountFingerprint`: pins the route to the account the CLI is signed in to
-  (ADR 0057/0062). The engine keeps a 16-character domain-separated hash of
+- `accountFingerprint`: pins the route to the account the CLI is signed in to. The engine keeps a 16-character domain-separated hash of
   identity reported by the CLI's supported account interface, never the raw
   identifiers, and reads no credential file. Codex uses `account/read` and
   `account/rateLimits/read` on its own app-server connection. While the CLI
@@ -130,8 +129,7 @@ configuration only when you explicitly save a change.
 
 ## Declare which checkouts a launched review may run in
 
-A qualified recommendation for Claude Code or Codex can become one execution
-(ADR 0053/0062). The engine uses the selected harness's own subscription sign-in
+A qualified recommendation for Claude Code or Codex can become one execution. The engine uses the selected harness's own subscription sign-in
 and records the attempt. Claude uses its existing read-only launcher; Codex
 uses an owned app-server turn with verified model, policy and capacity.
 It does so only when that checkout is equal to, or below, an entry you
@@ -188,8 +186,7 @@ elsewhere.
 
 The open issues assigned to you are also listed above the tasks as a Jira
 intake: you follow, attach or dismiss each one, and an assigned issue never
-becomes a task on its own
-([ADR 0079](adr/0079-ticket-routing-and-jira-intake.md)).
+becomes a task on its own.
 
 The engine uses `acli jira workitem search` and `acli jira workitem view`.
 It can also read `acli jira auth status` to build ticket links. These commands
@@ -219,12 +216,12 @@ are read-only. The CLI owns authentication. A signed-out CLI is reported as
 The section lives in the home config only (`~/.config/ai-usage/config.json`);
 repository config cannot enable provider communication. The `acli` command
 shape is taken from the Atlassian CLI documentation and was not exercised on
-the machine this feature was built on (ADR 0054); an unexpected response is
+the machine this feature was built on; an unexpected response is
 recorded as `invalid`, never as a fact.
 
 ## Join sessions to tasks through their branch
 
-Sessions also join tasks through the branch their harness recorded (ADR 0081): Codex records the
+Sessions also join tasks through the branch their harness recorded: Codex records the
 repository and branch, Claude Code the branch and the folder whose `origin` remote names the
 repository. A followed PR's head branch and recent interactive work on a branch without a task
 are enough; the folder alone never is. Two optional `github` keys of the home config tune it:
@@ -249,7 +246,7 @@ Detaching a session from a task keeps it out of that task, even when its branch 
 
 A Claude Code or Codex session can ask what is waiting, what was decided and
 what is linked for the checkout or project it works in, from the same data as
-the Work view ([ADR 0058](adr/0058-harness-sessions-read-work-context-through-one-bounded-projection.md)).
+the Work view.
 Both forms read the usage store read-only, start no engine and never write:
 
 ```sh
@@ -291,8 +288,7 @@ transcript is read, and quiet roots older than the window are left out. Lists ar
 `truncation` says what was left out. A missing or not-yet-upgraded store is an
 error (exit 1, or an MCP error such as `store-missing`), never an empty answer.
 
-For a checkout scope the answer also lists candidate tasks in `threads`
-([ADR 0108](adr/0108-harness-sessions-see-candidate-work-threads-through-branch-evidence.md)):
+For a checkout scope the answer also lists candidate tasks in `threads`:
 the Work threads holding a branch that Claude Code or Codex sessions recorded
 in the checkout or inside it, with their title, objective, note, follow state
 (Done included) and links. Each scope path gets one resolution: one candidate,
@@ -318,5 +314,4 @@ attempts, identity proof) and the model catalog are edited in **Manage ›
 Delegation**, which also simulates a request. Claude Code and Codex run as
 workers with their own read-only controls; OpenCode and Cursor are listed as
 callers only. Setup, MCP registration for each client, the instruction to give
-your agent and the limits are in [delegation](delegation.md)
-([ADR 0077](adr/0077-delegation-independent-of-the-calling-harness.md)).
+your agent and the limits are in [delegation](delegation.md).

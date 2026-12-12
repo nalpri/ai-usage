@@ -1,6 +1,6 @@
 # ADR 0098: Export rows a newer read reproduces exactly are superseded
 
-- **Status**: Consolidated under [ADR 0100](README.md#collection-and-reporting) (2026-12-12)
+- **Status**: Accepted
 - **Date**: 2026-12-05
 - **Extends**: 0089 (collector-declared retirement), 0075 (preservation)
 

@@ -6,37 +6,50 @@ import ts from 'typescript';
 const requireDesign = createRequire(Bun.resolveSync('@ai-usage/design-system/svelte', import.meta.dir));
 const { parse, compile }: typeof import('svelte/compiler') = requireDesign('svelte/compiler');
 
-/** Keep both scripts and executable template calls in source order, preserving diagnostic lines. */
+/** Keep both scripts and executable template declarations and calls in source order, preserving diagnostic lines. */
 const scriptText = (file: string, text: string): string => {
   const { instance, module, fragment } = parse(text, { filename: file, modern: true });
-  const spans: { start: number; end: number }[] = [];
-  // Svelte attaches source offsets to ESTree nodes, including their script programs.
+  const spans: { start: number; end: number; assignment: boolean }[] = [];
+  const addSpan = (node: object) => {
+    if (!('start' in node && typeof node.start === 'number' && 'end' in node && typeof node.end === 'number')) {
+      throw new Error(`Missing Svelte expression offsets in ${file}`);
+    }
+    spans.push({
+      start: node.start,
+      end: node.end,
+      assignment: 'type' in node && node.type === 'AssignmentExpression',
+    });
+  };
   const collect = (node: unknown): void => {
     if (!node || typeof node !== 'object') {
       return;
     }
     if (
       'type' in node &&
-      (node.type === 'Program' || node.type === 'ImportExpression' || node.type === 'CallExpression')
+      (node.type === 'VariableDeclaration' ||
+        node.type === 'AssignmentExpression' ||
+        node.type === 'ImportExpression' ||
+        node.type === 'CallExpression' ||
+        node.type === 'NewExpression')
     ) {
-      if (!('start' in node && typeof node.start === 'number' && 'end' in node && typeof node.end === 'number')) {
-        throw new Error(`Missing Svelte expression offsets in ${file}`);
-      }
-      spans.push({ start: node.start, end: node.end });
+      addSpan(node);
       return; // TypeScript visits nested calls in the same span.
     }
     for (const child of Object.values(node)) {
       collect(child);
     }
   };
-  collect(instance?.content);
-  collect(module?.content);
+  // Taking statements omits trailing // comments that could swallow a same-line template expression.
+  instance?.content.body.forEach(addSpan);
+  module?.content.body.forEach(addSpan);
   collect(fragment);
   let code = '';
   let offset = 0;
-  for (const { start, end } of spans.sort((a, b) => a.start - b.start)) {
+  for (const { start, end, assignment } of spans.sort((a, b) => a.start - b.start)) {
     const separator = text.slice(offset, start).replace(/[^\n]/g, '');
-    code += `${separator}${text.slice(start, end)};`;
+    // Object destructuring at the start of a statement needs its surrounding parentheses.
+    const part = text.slice(start, end);
+    code += `${separator}${assignment ? `(${part})` : part};`;
     offset = end;
   }
   return code;

@@ -1,6 +1,6 @@
 # ADR 0118: Sessions without token counters are named beside the total
 
-- **Status**: Consolidated under [ADR 0018](README.md#collection-and-reporting) (2026-12-12)
+- **Status**: Accepted
 - **Date**: 2026-12-07
 - **Extends**: 0015 (the API value is a legibility proxy), 0016 (collect everything, present faithfully), 0018 (one canonical number per concept)
 

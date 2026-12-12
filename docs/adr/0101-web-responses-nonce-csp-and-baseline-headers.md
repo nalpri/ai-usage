@@ -1,6 +1,6 @@
 # ADR 0101: Web responses carry a nonce CSP and baseline headers
 
-- **Status**: Consolidated under [ADR 0102](README.md#product-and-storage) (2026-12-12)
+- **Status**: Accepted
 - **Date**: 2026-12-06
 
 ## Context

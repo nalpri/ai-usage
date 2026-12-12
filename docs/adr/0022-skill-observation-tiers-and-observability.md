@@ -1,6 +1,6 @@
 # ADR 0022: Skill observations carry a tier, and an unobservable harness is never a zero
 
-- **Status**: Consolidated under [ADR 0037](README.md#collection-and-reporting) (2026-12-12)
+- **Status**: Accepted
 - **Date**: 2026-08-28
 - **Amends**: none
 - **Amended by**: [0037](0037-current-producers-and-durable-skill-invocations.md)

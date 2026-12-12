@@ -1,6 +1,7 @@
 # ADR 0027: MCP is an edge adapter
 
-- **Status**: Consolidated under [ADR 0058](README.md#work-and-execution) (2026-12-12)
+- **Status**: Accepted; amended by
+  [ADR 0074](0074-local-only-single-operator-product.md) and [ADR 0084](0084-retire-memory-checkout-resolution-and-replication.md)
 - **Date**: 2026-08-29
 - **Amended by**: [ADR 0074](0074-local-only-single-operator-product.md),
   [ADR 0084](0084-retire-memory-checkout-resolution-and-replication.md)

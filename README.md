@@ -96,7 +96,7 @@ Working on ai-usage:
 
 - [Development](docs/development.md): run modes, environment variables, checks, and the test suites.
 - [Architecture](docs/architecture.md): how the engine, the database, the web app and the CLI fit together.
-- [Documentation map](docs/README.md): everything else, including the decision records and the project vocabulary in [CONTEXT.md](CONTEXT.md).
+- [Documentation map](docs/README.md) and [product vocabulary](CONTEXT.md) for feature-specific guidance.
 
 ## How it is built
 

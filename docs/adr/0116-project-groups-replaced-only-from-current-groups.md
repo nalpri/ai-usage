@@ -1,6 +1,6 @@
 # ADR 0116: Project groups are replaced only from the groups the config still holds
 
-- **Status**: Consolidated under [ADR 0009](README.md#product-and-storage) (2026-12-12)
+- **Status**: Accepted
 - **Date**: 2026-12-07
 - **Extends**: 0009 (the engine is the sole writer), 0076 (browser boundary)
 

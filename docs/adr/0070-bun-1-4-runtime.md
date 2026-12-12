@@ -1,6 +1,6 @@
 # ADR 0070: Run on the Bun 1.4 line, pinned once in `packageManager`
 
-- **Status**: Guidance in [development](../development.md#implementation-choices) (2026-12-12)
+- **Status**: Accepted
 - **Date**: 2026-10-22
 - **Extends**: 0011
 

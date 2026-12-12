@@ -1,6 +1,6 @@
 # ADR 0099: A replayed Claude call belongs to the session it was replayed from
 
-- **Status**: Consolidated under [ADR 0089](README.md#collection-and-reporting) (2026-12-12)
+- **Status**: Accepted
 - **Date**: 2026-12-06
 - **Extends**: 0089 (collector-declared retirement), 0090 (cross-harness usage ownership)
 

@@ -1,6 +1,6 @@
 # ADR 0085: A superseded unscoped quota head is omitted at the latest read
 
-- **Status**: Consolidated under [ADR 0045](README.md#collection-and-reporting) (2026-12-12)
+- **Status**: Accepted
 - **Date**: 2026-10-27
 - **Amends**: 0045
 - **Extends**: 0057, 0062

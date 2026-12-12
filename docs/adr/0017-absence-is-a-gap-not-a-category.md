@@ -1,6 +1,6 @@
 # ADR 0017: Absence is a gap, not a category, and defaults never hide it
 
-- **Status**: Consolidated under [ADR 0016](README.md#collection-and-reporting) (2026-12-12)
+- **Status**: Accepted
 - **Date**: 2026-08-25 (records the invariant established by plans 048 and 049,
   implemented 2026-07-27)
 

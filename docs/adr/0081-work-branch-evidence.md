@@ -1,6 +1,6 @@
 # ADR 0081: Sessions join tasks through the branch their harness recorded
 
-- **Status**: Consolidated under [ADR 0063](README.md#work-and-execution) (2026-12-12)
+- **Status**: Accepted
 - **Date**: 2026-10-27
 - **Amends**: 0063, 0078, 0079
 

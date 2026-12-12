@@ -1,6 +1,6 @@
 # ADR 0090: One harness owns a session's usage
 
-- **Status**: Consolidated under [ADR 0089](README.md#collection-and-reporting) (2026-12-12)
+- **Status**: Accepted
 - **Date**: 2026-11-10
 - **Extends**: 0075 (preservation and widen-only reads)
 

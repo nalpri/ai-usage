@@ -1,6 +1,6 @@
 # ADR 0119: The shell navigates through a floating dock and, in the dark scheme, sits on a ridgeline scene
 
-- **Status**: Guidance in [development](../development.md#implementation-choices) (2026-12-12)
+- **Status**: Accepted
 - **Date**: 2026-12-10
 
 ## Context

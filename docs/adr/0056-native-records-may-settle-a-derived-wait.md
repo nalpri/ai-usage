@@ -1,6 +1,6 @@
 # ADR 0056: A dated native record may settle a derived wait; an inference may not
 
-- **Status**: Consolidated under [ADR 0050](README.md#work-and-execution) (2026-12-12)
+- **Status**: Accepted
 - **Date**: 2026-10-22
 - **Amends**: 0050
 - **Amended by**: [ADR 0082](0082-work-priorities-reports-team-reviews-handed-off-tickets.md)

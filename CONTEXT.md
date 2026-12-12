@@ -1,15 +1,10 @@
 # ai-usage Context
 
-This context describes the local AI usage reporting domain. The CLI turns provider-free local history from installed AI coding tools into usage rows, analytics, and CSV. Quota collection is the explicit exception: the usage engine may ask the installed `codex app-server` or the experimental Claude Agent SDK for a fresh usage-limit observation before readers project the durable local result. Those provider clients own communication and authentication.
+This context describes the local AI usage reporting domain. The CLI turns provider-free local history from installed AI coding tools into usage rows, analytics, and CSV. Quota collection is the explicit exception: the usage engine may ask the installed `codex app-server` or the experimental Claude Agent SDK or OpenCode CLI for a fresh usage-limit observation before readers project the durable local result. Those provider clients own communication and authentication.
 
-The product is local-only and single-operator. Plan 120 removed the connected
-platform, and its phase B
-([ADR 0084](docs/adr/0084-retire-memory-checkout-resolution-and-replication.md))
-removed accepted Memory, Checkout resolution and replication; their terms are
-listed under [Retired vocabulary](#retired-vocabulary) so historical records
-stay readable. Work handoff names a feature that was never built. A term's
-presence records the settled vocabulary, not feature availability;
-[`plans/README.md`](plans/README.md) is the implementation-status authority.
+The product is local-only and single-operator. [Retired vocabulary](#retired-vocabulary)
+explains names in historical records. Work handoff names a feature that was
+never built. A term can describe a concept before it ships.
 
 ## Language
 
@@ -150,7 +145,7 @@ A bounded task that a caller (any MCP client or the CLI) hands to AI Usage,
 which decides from its own rules and fresh observations which routes may run
 it. This version executes one action, a read-only review of a commit or an
 explicit commit range in an admitted local checkout. The caller's name and
-session are metadata; they never authorize, route or bill (ADR 0077).
+session are metadata; they never authorize, route or bill.
 _Avoid_: handoff, leader, sub-agent call, work thread
 
 **Route**:
@@ -181,7 +176,7 @@ facts, bounded result and evaluations. It belongs to AI Usage, not to the
 caller's connection; it is not a Round or a Session. Jobs and the Work view's
 review attempts pass one admission policy and share one target and pool
 reservation rule.
-_Avoid_: attempt (the session review of ADR 0053), task, thread
+_Avoid_: attempt (a Work session review), task, thread
 
 **Delegation evaluation**:
 A dated statement about a finished job, kept apart from its execution: a
@@ -237,13 +232,12 @@ The working directory a Session ran in, as reports present it: a Project source
 (a local linked worktree counts under its parent checkout) shown under its
 directory name, or under the explicit Project group that contains it. The Work
 view and `work.context` name a project by its directory name (project label).
-There is no stable cross-device Project identity; the one the Memory store held
-was retired by ADR 0084.
+Projects have no stable cross-device identity.
 _Avoid_: project registry, Project identity, repository URL, checkout path
 
 **Checkout**:
 A working copy of a repository on this machine, named by its absolute path. The
-Work view observes the status of known checkouts (ADR 0051), review and
+Work view observes the status of known checkouts, review and
 delegation targets admit checkouts and the worktrees below them, and
 `work.context` scopes a read by checkout path. A path is a locator on this
 machine, never an identity or filesystem authority on another one.
@@ -262,30 +256,29 @@ A durable continuity container across Sessions and harnesses, with an explicit
 intent and lifecycle and an optional project label. It is not a Session, Project,
 issue, branch, pull request, or campaign. The Work view calls it a task; its
 sessions, branch, pull requests and Jira issues are links, and it carries the
-operator's follow state (ADR 0063). Its volume is the API value of the sessions
+operator's follow state. Its volume is the API value of the sessions
 it counts, read on request; sessions without token counters are named beside it,
-and volumes of two tasks do not add up, since a Session may belong to both
-(ADR 0117).
+and volumes of two tasks do not add up, since a Session may belong to both.
 _Avoid_: session thread, campaign, task inferred from prompts
 
 **Jira intake**:
 Issues Jira assigns to the operator that no open Work thread follows yet, listed
 above the tasks until the operator follows, attaches or dismisses each one.
-Assignment alone never creates a Work thread (ADR 0079).
+Assignment alone never creates a Work thread.
 _Avoid_: backlog task, inbox, auto-followed ticket
 
 **Branch evidence**:
 The repository and branch a Session's harness recorded, equal to a branch a Work thread holds:
 the Session reads as part of that thread, and recent interactive work on a branch no thread holds
-creates one. A folder, a title or a time window is never branch evidence (ADR 0081).
+creates one. A folder, a title or a time window is never branch evidence.
 The Work context lists the Work threads holding branches recorded in a checkout as candidate
-Work threads, never as a link (ADR 0108).
+Work threads, never as a link.
 _Avoid_: checkout match, inferred branch, guessed association
 
 **Combined task**:
 A Work thread whose members, other threads following the same ticket, read as
 part of it until the operator separates them. Members keep their links and
-history; they are not ended (ADR 0080).
+history; they are not ended.
 _Avoid_: merged task, duplicate, absorbed (in UI copy)
 
 **Follow state**:
@@ -361,24 +354,22 @@ _Avoid_: carrier fiber identity, enqueue-only command, nested Effect.gen helper,
 ## Retired vocabulary
 
 These terms name code that no longer exists. They stay defined in one line so
-historical ADRs and plans remain readable; do not use them for current
-behaviour.
+historical records remain readable. Avoid these terms for current behavior.
 
 - **Historical Session account**, **Work episode**: a generated Session
-  interpretation and its interpreted unit, from Session distillation (retired
-  by ADR 0049). Their stored rows remain only in the untouched `memory.sqlite`;
+  interpretation and its interpreted unit, from Session distillation. Their stored rows remain only in the untouched `memory.sqlite`;
   no code reads them. A Work episode was never a Round, Campaign or Work thread.
 - **Memory observation**, **Memory proposal**, **Memory item**, **Memory
   revision**, **Memory service**: accepted Agent Memory and the loopback
-  service that carried it, removed by ADR 0084. A Session's harness
+  service that carried it. A Session's harness
   **Proposal** above is unrelated.
 - **Resolution review**: the `/projects` decision binding a Checkout to a
-  Project identity, removed by ADR 0084 with Checkout resolution.
+  Project identity.
 - **Person**, **Device**, **Space**: the identities of the retired local
-  identity kernel in `memory.sqlite` (ADR 0084). Machine identity in reports is
+  identity kernel in `memory.sqlite`. Machine identity in reports is
   the usage machine record, not a Device.
 - **Authorizer**, **Authorized-resource scope**: the permission port and its
-  opaque scope (ADR 0029, retired by ADR 0084).
+  opaque scope.
 - **Replication outbox**, **Replication generation**, **Capture context**: the
   outbound replication queue, its stream position and the ownership context it
-  published, removed by ADR 0084 (usage schema 5 drops the outbox tables).
+  published (usage schema 5 drops the outbox tables).

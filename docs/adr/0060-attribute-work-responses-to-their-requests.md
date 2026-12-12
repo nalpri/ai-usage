@@ -1,6 +1,6 @@
 # ADR 0060: Attribute Work responses to their requests
 
-- **Status**: Consolidated under [ADR 0050](README.md#work-and-execution) (2026-12-12)
+- **Status:** Accepted
 - **Date:** 2026-10-22
 - **Amends:** [0056](0056-native-records-may-settle-a-derived-wait.md)
 

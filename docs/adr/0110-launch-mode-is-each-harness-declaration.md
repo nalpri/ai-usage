@@ -1,6 +1,6 @@
 # ADR 0110: Launch mode is each harness's own declaration
 
-- **Status**: Consolidated under [ADR 0050](README.md#work-and-execution) (2026-12-12)
+- **Status**: Accepted
 - **Date**: 2026-12-06
 - **Extends**: 0016 (collect everything, present faithfully), 0017 (absence is a gap), 0081 (Work branch evidence)
 

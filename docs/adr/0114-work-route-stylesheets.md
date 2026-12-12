@@ -1,6 +1,6 @@
 # ADR 0114: The Work route stylesheets are a bounded exception to Panda styling
 
-- **Status**: Guidance in [development](../development.md#implementation-choices) (2026-12-12)
+- **Status**: Accepted
 - **Date**: 2026-12-07
 
 ## Context
