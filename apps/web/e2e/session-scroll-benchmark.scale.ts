@@ -2,9 +2,9 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { isRecord } from '@ai-usage/report-core/datasets';
 import type { APIRequestContext, CDPSession, Page, Request, Response } from '@playwright/test';
+import { measureInitialStaticClosureBytes } from '../bundle/initial-closure';
 import { expect, test } from './browser-test';
 import { rpcStringFieldValues } from './rpc-test-transport';
-import { measureInitialStaticClosureBytes } from './session-scroll-benchmark-closure';
 import {
   afterAnimationFrame,
   moveSessionSurface,

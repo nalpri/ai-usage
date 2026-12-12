@@ -1,5 +1,6 @@
 <script lang="ts">
   import { css } from '@ai-usage/design-system/css';
+  import { actionRow, ghostButton } from '@ai-usage/design-system/svelte';
   import type { SourceControlCommand, SourceControlEntryView } from '@ai-usage/report-core/source-control';
   import {
     pendingAriaBusyAttributes,
@@ -7,7 +8,6 @@
     sourceMutationDisabledReason,
     sourceRunDisabledReason,
   } from './model';
-  import { actionRow, ghostButton } from './styles';
 
   let {
     available,
@@ -26,18 +26,22 @@
     alignItems: 'center',
     gap: '7px',
     fontSize: '12px',
-    fontWeight: 650,
+    fontWeight: 600,
   });
 
-  const setEnabled = (event: Event): void => {
-    if (!(event.currentTarget instanceof HTMLInputElement)) {
+  const setEnabled = async (event: Event): Promise<void> => {
+    const input = event.currentTarget;
+    if (!(input instanceof HTMLInputElement)) {
       return;
     }
-    execute({
-      command: 'set-enabled',
-      enabled: event.currentTarget.checked,
-      sourceId: source.id,
-    }).catch(() => undefined);
+    // The native checkbox flips on click. `checked` is re-applied only when the stored policy changes,
+    // so a refused command must put the box back on the stored policy itself.
+    const accepted = await execute({ command: 'set-enabled', enabled: input.checked, sourceId: source.id }).catch(
+      () => false,
+    );
+    if (!accepted) {
+      input.checked = source.policy === 'enabled';
+    }
   };
 </script>
 

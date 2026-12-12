@@ -7,32 +7,50 @@
     projectSourceSelectorsEqual,
   } from '@ai-usage/report-core/project-group';
   import type { UsageReportProjectSource } from '@ai-usage/report-core/report-data';
+  import { useQueryClient } from '@tanstack/svelte-query';
   import { untrack } from 'svelte';
   import { button, field, item, list, muted, panel, panelHeader, row, stack, title } from '../breakdown/styles';
   import { moveProjectSourcesToGroup } from '../project-group-actions';
+  import {
+    projectGroupEditorListAfterSave,
+    projectGroupEditorListAfterView,
+    projectGroupEditorListFrom,
+  } from './project-group-editor-list';
+  import { createProjectGroupSave } from './project-group-save';
 
   let {
     createGroupId = () => globalThis.crypto.randomUUID(),
     disabled = false,
     initialGroups,
     onSave,
+    revision,
     sources,
   }: {
     createGroupId?: () => string;
     disabled?: boolean;
     initialGroups: readonly ProjectGroupConfig[];
     onSave: (groups: readonly ProjectGroupConfig[]) => Promise<void>;
+    /** The revision `initialGroups` were read at: the one the editor's next save names. */
+    revision: string;
     sources: readonly UsageReportProjectSource[];
   } = $props();
 
-  let configs = $state<ProjectGroupConfig[]>(untrack(() => [...initialGroups]));
+  let editorList = $state(untrack(() => projectGroupEditorListFrom({ groups: initialGroups, revision })));
+  const configs = $derived(editorList.groups);
   let selectedIds = $state<string[]>([]);
   let draftName = $state('');
   let renames = $state<Record<string, string>>({});
-  let saving = $state(false);
+  const save = createProjectGroupSave({ onSave: (groups) => onSave(groups), queryClient: useQueryClient() });
+  const saving = $derived(save.saving);
   let status = $state<string | null>(null);
+  // The list is read again from the view when the revision on screen or its groups change. Only the list:
+  // the name being typed, the selected sources, the renames being typed and the focus stay.
   $effect(() => {
-    configs = [...initialGroups];
+    const view = { groups: initialGroups, revision };
+    editorList = projectGroupEditorListAfterView(
+      untrack(() => editorList),
+      view,
+    );
   });
 
   const sortedSources = $derived(
@@ -48,21 +66,22 @@
   const selectSource = (id: string, checked: boolean): void => {
     selectedIds = checked ? [...new Set([...selectedIds, id])] : selectedIds.filter((value) => value !== id);
   };
-  const persist = async (next: readonly ProjectGroupConfig[], message: string): Promise<void> => {
-    if (saving) {
-      return;
-    }
-    saving = true;
+  /** Saves `next` and says what happened; true only when the groups were saved. */
+  const persist = async (next: readonly ProjectGroupConfig[], message: string): Promise<boolean> => {
     status = null;
-    try {
-      await onSave(next);
-      configs = [...next];
-      status = message;
-    } catch (error) {
-      status = error instanceof Error ? error.message : 'Project groups could not be saved.';
-    } finally {
-      saving = false;
+    // The revision this save names, read before it is sent: the prop may change while the save is pending.
+    const savedAt = revision;
+    const result = await save.save(next);
+    // A refusal (another project group save in flight) or a failure, said in the same status line.
+    if (result.kind !== 'saved') {
+      status = result.message;
+      return false;
     }
+    // Its own write only while the list is still the one read at that revision; once the view has moved,
+    // the list it gave stays (ADR 0116).
+    editorList = projectGroupEditorListAfterSave(editorList, next, savedAt);
+    status = message;
+    return true;
   };
   const createOrExtend = async (): Promise<void> => {
     const name = draftName.trim();
@@ -72,13 +91,14 @@
     const next = moveProjectSourcesToGroup({
       createGroupId: createGroupId(),
       groupName: name,
-      projectGroups: configs,
+      projectGroups: [...configs],
       projectSources: [...sources],
       selectedSources,
     });
-    await persist(next, `Saved ${name}`);
-    draftName = '';
-    selectedIds = [];
+    if (await persist(next, `Saved ${name}`)) {
+      draftName = '';
+      selectedIds = [];
+    }
   };
   const rename = async (group: ProjectGroupConfig): Promise<void> => {
     const name = (renames[group.id] ?? group.name).trim();
@@ -90,11 +110,12 @@
       `Renamed ${group.name}`,
     );
   };
-  const deleteGroup = async (group: ProjectGroupConfig): Promise<void> =>
+  const deleteGroup = async (group: ProjectGroupConfig): Promise<void> => {
     await persist(
       configs.filter((config) => config.id !== group.id),
       `Deleted ${group.name}`,
     );
+  };
   const removeSelector = async (group: ProjectGroupConfig, selector: ProjectSourceSelector): Promise<void> => {
     const remaining = group.sources.filter((candidate) => !projectSourceSelectorsEqual(candidate, selector));
     await persist(

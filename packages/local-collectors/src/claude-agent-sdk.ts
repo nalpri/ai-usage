@@ -1,4 +1,3 @@
-import { tmpdir } from 'node:os';
 import { normalizeClaudeAgentSdkQuotaObservation } from '@ai-usage/report-core/provider-quota';
 import type {
   Options as ClaudeAgentSdkQueryOptions,
@@ -125,9 +124,14 @@ export interface ClaudeAgentSdkSourceOptions {
    * on the caller's wide event. Collectors do not own observability, so the runtime injects it.
    */
   annotate?: (fields: ClaudeQuotaAnnotations) => Effect.Effect<void>;
-  /** Injected in tests. Production resolves the published SDK lazily. */
-  openQuery?: () => Promise<ClaudeUsageQuery>;
+  /** Injected in tests. Production resolves the published SDK lazily, opened in `workingDirectory`. */
+  openQuery?: (workingDirectory: string) => Promise<ClaudeUsageQuery>;
   timeoutMs?: number;
+  /**
+   * The quota session's working directory: an empty, owner-only directory the engine owns. Required,
+   * so no caller falls back to a shared or world-writable one.
+   */
+  workingDirectory: string;
 }
 
 /**
@@ -148,12 +152,13 @@ const silentPrompt = async function* (): AsyncGenerator<never> {
  * added: without it, startup failures that predate the typed result end with stderr alone.
  */
 export const createClaudeQuotaQueryOptions = (
-  environment: Readonly<Record<string, string | undefined>> = process.env,
+  environment: Readonly<Record<string, string | undefined>>,
+  workingDirectory: string,
 ): ClaudeAgentSdkQueryOptions => ({
   additionalDirectories: [],
   agents: {},
   allowedTools: [],
-  cwd: tmpdir(),
+  cwd: workingDirectory,
   env: { ...environment, CLAUDE_CODE_STARTUP_FAILURE_RESULTS: '1' },
   hooks: {},
   mcpServers: {},
@@ -167,14 +172,17 @@ export const createClaudeQuotaQueryOptions = (
   tools: [],
 });
 
-const openPublishedQuery = async (): Promise<ClaudeUsageQuery> => {
+const openPublishedQuery = async (workingDirectory: string): Promise<ClaudeUsageQuery> => {
   const sdk = (await import('@anthropic-ai/claude-agent-sdk')) as {
     query?: (input: { options?: ClaudeAgentSdkQueryOptions; prompt: AsyncIterable<never> }) => unknown;
   };
   if (typeof sdk.query !== 'function') {
     throw collectionError('unsupported', 'The Claude Agent SDK does not expose query().');
   }
-  const session = sdk.query({ options: createClaudeQuotaQueryOptions(), prompt: silentPrompt() });
+  const session = sdk.query({
+    options: createClaudeQuotaQueryOptions(process.env, workingDirectory),
+    prompt: silentPrompt(),
+  });
   if (
     typeof session !== 'object' ||
     session === null ||
@@ -278,7 +286,7 @@ interface ClaudeUsageReading {
 
 const readUsage = async (
   request: ProviderQuotaCollectRequest,
-  options: Required<Pick<ClaudeAgentSdkSourceOptions, 'openQuery' | 'timeoutMs'>>,
+  options: Required<Pick<ClaudeAgentSdkSourceOptions, 'openQuery' | 'timeoutMs' | 'workingDirectory'>>,
 ): Promise<ClaudeUsageReading> => {
   if (request.signal?.aborted) {
     throw collectionError('aborted', 'The Claude quota read was aborted.');
@@ -289,7 +297,7 @@ const readUsage = async (
   let session: ClaudeUsageQuery | undefined;
   let acceptOpenedSession = true;
   const read = (async () => {
-    const openedSession = await options.openQuery();
+    const openedSession = await options.openQuery(options.workingDirectory);
     if (!acceptOpenedSession) {
       await disposeSession(openedSession, options.timeoutMs);
       const reason = request.signal?.aborted ? 'aborted' : 'timeout';
@@ -341,11 +349,12 @@ const readUsage = async (
 };
 
 export const createClaudeAgentSdkBatchSource = (
-  options: ClaudeAgentSdkSourceOptions = {},
+  options: ClaudeAgentSdkSourceOptions,
 ): ProviderQuotaBatchSource<ClaudeQuotaCollectionError> => {
   const resolved = {
     openQuery: options.openQuery ?? openPublishedQuery,
     timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+    workingDirectory: options.workingDirectory,
   };
   const annotate = options.annotate ?? (() => Effect.void);
   return {

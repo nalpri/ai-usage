@@ -12,5 +12,5 @@ export const POST: RequestHandler = async ({ locals, request }) =>
     },
     pathname: '/api/source-control/command',
     request,
-    runtimeMode: locals.runtimeMode ?? 'live',
+    runtimeMode: locals.runtimeMode,
   });

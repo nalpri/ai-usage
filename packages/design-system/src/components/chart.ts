@@ -102,7 +102,7 @@ export const migrationCrosshair = css({
   pointerEvents: 'none',
 });
 
-export const migrationTrend = css({ textStyle: 'numeric', fontSize: '10px' });
+export const migrationTrend = css({ textStyle: 'numeric', fontSize: '12px' });
 export const migrationTrendUp = css({ color: 'chart.c2' });
 export const migrationTrendDown = css({ color: 'accent' });
 

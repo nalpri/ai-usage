@@ -22,6 +22,13 @@
 > (ADR 0010, ADR 0072). The decision is unchanged. ADR 0074 makes the manual
 > file transfer preserved below the product's only cross-machine path.
 
+> Amended 2026-12-07: the writer lock decides whether an owner is alive from
+> its process id and process start time, read on the host that starts. So one
+> store is written from one host and one PID namespace. A start in another PID
+> namespace that shares the store directory (a container, for example) reads a
+> live owner there as dead and may recover its lock; that setup is not
+> supported. The decision is unchanged.
+
 ## Context
 
 Collection, scheduling, source/config mutation, and revision publication were

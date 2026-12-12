@@ -1,4 +1,6 @@
 // biome-ignore-all lint/style/noExcessiveLinesPerFile: legacy, plan 127
+import * as Result from 'effect/Result';
+import * as Schema from 'effect/Schema';
 import { isRecord } from './datasets';
 import type {
   DelegationAppliedRule,
@@ -16,7 +18,7 @@ import type {
   DelegationRule,
   DelegationRuleMatch,
 } from './delegation-contracts';
-import { canonicalJson, sha256Hex } from './delegation-request';
+import { acceptedBy, BoundedList, BoundedText, canonicalJson, sha256Hex } from './delegation-request';
 import {
   DELEGATION_CONTEXTS,
   DELEGATION_EXECUTOR_HARNESSES,
@@ -31,7 +33,7 @@ import {
   type DelegationRouteBlocker,
 } from './delegation-vocabulary';
 import { normalizeIsoTimestamp } from './provider-status';
-import { isPrintableSkillObservationText } from './skill-observation';
+import { decodeOwned } from './schema-boundary';
 import { normalizeCheckoutPath } from './work-attempts';
 
 /**
@@ -96,7 +98,6 @@ export interface DelegationConfigParseResult {
   readonly issues: readonly DelegationConfigIssue[];
 }
 
-const CONFIG_KEYS: ReadonlySet<string> = new Set(['defaults', 'models', 'preferences', 'routes', 'rules']);
 const DEFAULTS_KEYS: ReadonlySet<string> = new Set([
   'identityEvidence',
   'maxAttempts',
@@ -148,12 +149,6 @@ const DATE_TIME_PREFIX_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/u;
 const isOneOf = <const Values extends readonly string[]>(values: Values, value: unknown): value is Values[number] =>
   typeof value === 'string' && (values as readonly string[]).includes(value);
 
-const isBoundedText = (value: unknown, maximum: number): value is string =>
-  typeof value === 'string' &&
-  value.trim().length > 0 &&
-  value.length <= maximum &&
-  isPrintableSkillObservationText(value);
-
 const textReason = (maximum: number): string => `must be a non-empty string of at most ${maximum} characters`;
 
 const unknownKeys = (record: Record<string, unknown>, keys: ReadonlySet<string>): string[] =>
@@ -161,119 +156,156 @@ const unknownKeys = (record: Record<string, unknown>, keys: ReadonlySet<string>)
 
 const quoted = (values: readonly string[]): string => values.map((value) => `'${value}'`).join(', ');
 
+/** Any object that is not an array, whatever its prototype: a section or an entry before its keys are read. */
+const ObjectValue = Schema.declare(isRecord);
+
+/**
+ * The section's shape, decoded with unknown keys refused: the known sections only, arrays where lists are
+ * expected and objects where maps are. Entries are checked later by `parseDelegationConfig`.
+ */
+const DelegationConfigShapeSchema = Schema.Struct({
+  defaults: Schema.optional(ObjectValue),
+  models: Schema.optional(Schema.Array(Schema.Unknown)),
+  preferences: Schema.optional(ObjectValue),
+  routes: Schema.optional(Schema.Array(Schema.Unknown)),
+  rules: Schema.optional(Schema.Array(Schema.Unknown)),
+});
+const isConfigShape = acceptedBy(DelegationConfigShapeSchema);
+
 /**
  * The section's shape: an object whose keys are the known sections, with arrays where lists are
  * expected and objects where maps are. Entries are checked later by `parseDelegationConfig`.
  */
-export const isDelegationConfigShape = (value: unknown): boolean =>
-  isRecord(value) &&
-  unknownKeys(value, CONFIG_KEYS).length === 0 &&
-  (value.routes === undefined || Array.isArray(value.routes)) &&
-  (value.rules === undefined || Array.isArray(value.rules)) &&
-  (value.models === undefined || Array.isArray(value.models)) &&
-  (value.defaults === undefined || isRecord(value.defaults)) &&
-  (value.preferences === undefined || isRecord(value.preferences));
+export const isDelegationConfigShape = (value: unknown): boolean => isConfigShape(value);
 
 type Issues = DelegationConfigIssue[];
 
-const parseInteger = (
-  value: unknown,
-  path: string,
-  range: { readonly max: number; readonly min: number },
-  issues: Issues,
-): number | undefined => {
-  if (value === undefined) {
-    return;
-  }
-  if (typeof value === 'number' && Number.isSafeInteger(value) && value >= range.min && value <= range.max) {
-    return value;
-  }
-  issues.push({ path, reason: `must be an integer between ${range.min} and ${range.max}` });
-};
+const ShortText = BoundedText(DELEGATION_CONFIG_BOUNDS.maxText);
+const isShortText = acceptedBy(ShortText);
+const LongText = BoundedText(DELEGATION_CONFIG_BOUNDS.maxLongText);
+/** Absent and `null` both mean "not given". */
+const OptionalText = (text: typeof ShortText) => Schema.optional(Schema.NullOr(text));
 
-const parsePercent = (value: unknown, path: string, issues: Issues): number | undefined => {
-  if (value === undefined) {
-    return;
-  }
-  const { max, min } = DELEGATION_CONFIG_BOUNDS.range.reservePercent;
-  if (typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max) {
-    return value;
-  }
-  issues.push({ path, reason: `must be a number between ${min} and ${max}` });
-};
+const Integer = (range: { readonly max: number; readonly min: number }) =>
+  Schema.Number.check(Schema.isInt(), Schema.isBetween({ maximum: range.max, minimum: range.min }));
+const RANGES = DELEGATION_CONFIG_BOUNDS.range;
+const MaxAttempts = Integer(RANGES.maxAttempts);
+const MaxConcurrent = Integer(RANGES.maxConcurrent);
+const QualificationTtlSeconds = Integer(RANGES.qualificationTtlSeconds);
+const Percent = Schema.Finite.check(
+  Schema.isBetween({ maximum: RANGES.reservePercent.max, minimum: RANGES.reservePercent.min }),
+);
+const isPercent = acceptedBy(Percent);
+const NearResetMinutes = Schema.Finite.check(
+  Schema.isBetween({ exclusiveMinimum: true, maximum: DELEGATION_CONFIG_BOUNDS.maxNearResetMinutes, minimum: 0 }),
+);
+const isNearResetMinutes = acceptedBy(NearResetMinutes);
+const IdentityEvidence = Schema.Literals(DELEGATION_IDENTITY_EVIDENCE);
+const isIdentityEvidence = acceptedBy(IdentityEvidence);
+const RuleId = Schema.String.check(Schema.isPattern(DELEGATION_RULE_ID_PATTERN));
+const isRuleId = acceptedBy(RuleId);
 
-const parseIdentityEvidence = (
-  value: unknown,
-  path: string,
-  issues: Issues,
-): DelegationIdentityEvidence | undefined => {
-  if (value === undefined) {
-    return;
-  }
-  if (isOneOf(DELEGATION_IDENTITY_EVIDENCE, value)) {
-    return value;
-  }
-  issues.push({ path, reason: `must be ${quoted(DELEGATION_IDENTITY_EVIDENCE)}` });
-};
+const Harness = Schema.Literals(DELEGATION_EXECUTOR_HARNESSES);
+const Context = Schema.Literals(DELEGATION_CONTEXTS);
+const Provider = Schema.Literals(DELEGATION_PROVIDERS);
+const Category = Schema.Literals(DELEGATION_TASK_CATEGORIES);
+const isHarness = acceptedBy(Harness);
+const isContext = acceptedBy(Context);
+const isProvider = acceptedBy(Provider);
+const isCategory = acceptedBy(Category);
 
-const parseOptionalText = (
-  value: unknown,
-  path: string,
-  maximum: number,
-  issues: Issues,
-): { readonly ok: boolean; readonly value: string | null } => {
-  if (value === undefined || value === null) {
-    return { ok: true, value: null };
-  }
-  if (!isBoundedText(value, maximum)) {
-    issues.push({ path, reason: textReason(maximum) });
-    return { ok: false, value: null };
-  }
-  return { ok: true, value };
-};
-
+/** A canonical checkout path prefix: absolute, without `.` or `..` segments (normalized when read). */
+const CheckoutPrefix = Schema.String.check(Schema.makeFilter((value: string) => normalizeCheckoutPath(value) !== null));
+const isCheckoutPrefix = acceptedBy(CheckoutPrefix);
+const Repository = ShortText.check(Schema.isPattern(REPOSITORY_PATTERN));
+const isRepository = acceptedBy(Repository);
 const parseDeclaredAt = (value: unknown): string | null =>
   typeof value === 'string' && DATE_TIME_PREFIX_PATTERN.test(value) ? normalizeIsoTimestamp(value) : null;
 
-/** A bounded list of distinct values; the length is judged before any element. */
-const parseList = <Value>(
+/** A date-time from its first minute on, read as a canonical instant. */
+const DeclaredAt = Schema.String.check(Schema.makeFilter((value: string) => parseDeclaredAt(value) !== null));
+
+/** A list of at most `maxListEntries`, judged before any entry; repeated entries are kept once, in order. */
+const List = <Entry extends Schema.Top>(entry: Entry) => BoundedList(entry, DELEGATION_CONFIG_BOUNDS.maxListEntries);
+
+const distinct = <Value>(values: readonly Value[] | undefined): Value[] => [...new Set(values ?? [])];
+
+const checkInteger = (
+  value: unknown,
+  path: string,
+  range: { readonly max: number; readonly min: number },
+  isValid: (value: unknown) => boolean,
+  issues: Issues,
+): void => {
+  if (value !== undefined && !isValid(value)) {
+    issues.push({ path, reason: `must be an integer between ${range.min} and ${range.max}` });
+  }
+};
+const isMaxAttempts = acceptedBy(MaxAttempts);
+const isMaxConcurrent = acceptedBy(MaxConcurrent);
+const isQualificationTtlSeconds = acceptedBy(QualificationTtlSeconds);
+
+const checkPercent = (value: unknown, path: string, issues: Issues): void => {
+  if (value !== undefined && !isPercent(value)) {
+    const { max, min } = RANGES.reservePercent;
+    issues.push({ path, reason: `must be a number between ${min} and ${max}` });
+  }
+};
+
+const checkIdentityEvidence = (value: unknown, path: string, issues: Issues): void => {
+  if (value !== undefined && !isIdentityEvidence(value)) {
+    issues.push({ path, reason: `must be ${quoted(DELEGATION_IDENTITY_EVIDENCE)}` });
+  }
+};
+
+const isLongText = acceptedBy(LongText);
+
+/** Absent and `null` are fine; anything else must be a bounded text (`maxText`, or `maxLongText` when `long`). */
+const checkOptionalText = (value: unknown, path: string, long: boolean, issues: Issues): void => {
+  if (value !== undefined && value !== null && !(long ? isLongText(value) : isShortText(value))) {
+    issues.push({
+      path,
+      reason: textReason(long ? DELEGATION_CONFIG_BOUNDS.maxLongText : DELEGATION_CONFIG_BOUNDS.maxText),
+    });
+  }
+};
+
+/** A bounded list; the length is judged before any element, and only the first refused one is located. */
+const checkList = (
   value: unknown,
   path: string,
   issues: Issues,
-  accept: (entry: unknown) => entry is Value,
+  accept: (entry: unknown) => boolean,
   reason: string,
-): readonly Value[] | null => {
+): boolean => {
   if (value === undefined) {
-    return [];
+    return true;
   }
   if (!Array.isArray(value)) {
     issues.push({ path, reason: 'must be an array' });
-    return null;
+    return false;
   }
   if (value.length > DELEGATION_CONFIG_BOUNDS.maxListEntries) {
     issues.push({ path, reason: `must list at most ${DELEGATION_CONFIG_BOUNDS.maxListEntries} entries` });
-    return null;
+    return false;
   }
-  const entries: Value[] = [];
   for (const [index, entry] of value.entries()) {
     if (!accept(entry)) {
       issues.push({ path: `${path}[${index}]`, reason });
-      return null;
-    }
-    if (!entries.includes(entry)) {
-      entries.push(entry);
+      return false;
     }
   }
-  return entries;
+  return true;
 };
 
-const isHarness = (value: unknown): value is DelegationExecutorHarness => isOneOf(DELEGATION_EXECUTOR_HARNESSES, value);
-const isContext = (value: unknown): value is DelegationContext => isOneOf(DELEGATION_CONTEXTS, value);
-const isProvider = (value: unknown): value is DelegationProvider => isOneOf(DELEGATION_PROVIDERS, value);
-const isCategory = (value: unknown): value is (typeof DELEGATION_TASK_CATEGORIES)[number] =>
-  isOneOf(DELEGATION_TASK_CATEGORIES, value);
-const isShortText = (value: unknown): value is string => isBoundedText(value, DELEGATION_CONFIG_BOUNDS.maxText);
+const HARNESS_REASON = `must be ${quoted(DELEGATION_EXECUTOR_HARNESSES)}`;
+const CONTEXT_REASON = `must be ${quoted(DELEGATION_CONTEXTS)}`;
+const PROVIDER_REASON = `must be ${quoted(DELEGATION_PROVIDERS)}`;
+const CATEGORY_REASON = `must be ${quoted(DELEGATION_TASK_CATEGORIES)}`;
+const SHORT_TEXT_REASON = textReason(DELEGATION_CONFIG_BOUNDS.maxText);
+const RULE_ID_REASON = 'must match ^[a-z0-9][a-z0-9-]{0,63}$';
 
+/** Each default field on its own: an invalid one is reported and keeps its default. */
 const parseDefaults = (value: unknown, path: string, issues: Issues): DelegationDefaults => {
   if (value === undefined) {
     return DEFAULT_DELEGATION_DEFAULTS;
@@ -286,29 +318,50 @@ const parseDefaults = (value: unknown, path: string, issues: Issues): Delegation
   if (extra.length > 0) {
     issues.push({ path, reason: `unknown field(s): ${extra.join(', ')}` });
   }
-  const { range } = DELEGATION_CONFIG_BOUNDS;
+  checkIdentityEvidence(value.identityEvidence, `${path}.identityEvidence`, issues);
+  checkInteger(value.maxAttempts, `${path}.maxAttempts`, RANGES.maxAttempts, isMaxAttempts, issues);
+  checkInteger(
+    value.maxConcurrentPerPool,
+    `${path}.maxConcurrentPerPool`,
+    RANGES.maxConcurrent,
+    isMaxConcurrent,
+    issues,
+  );
+  checkInteger(
+    value.qualificationTtlSeconds,
+    `${path}.qualificationTtlSeconds`,
+    RANGES.qualificationTtlSeconds,
+    isQualificationTtlSeconds,
+    issues,
+  );
+  checkPercent(value.reservePercent, `${path}.reservePercent`, issues);
+  const { identityEvidence, maxAttempts, maxConcurrentPerPool, qualificationTtlSeconds, reservePercent } = value;
   return {
-    identityEvidence:
-      parseIdentityEvidence(value.identityEvidence, `${path}.identityEvidence`, issues) ??
-      DEFAULT_DELEGATION_DEFAULTS.identityEvidence,
-    maxAttempts:
-      parseInteger(value.maxAttempts, `${path}.maxAttempts`, range.maxAttempts, issues) ??
-      DEFAULT_DELEGATION_DEFAULTS.maxAttempts,
-    maxConcurrentPerPool:
-      parseInteger(value.maxConcurrentPerPool, `${path}.maxConcurrentPerPool`, range.maxConcurrent, issues) ??
-      DEFAULT_DELEGATION_DEFAULTS.maxConcurrentPerPool,
-    qualificationTtlSeconds:
-      parseInteger(
-        value.qualificationTtlSeconds,
-        `${path}.qualificationTtlSeconds`,
-        range.qualificationTtlSeconds,
-        issues,
-      ) ?? DEFAULT_DELEGATION_DEFAULTS.qualificationTtlSeconds,
-    reservePercent:
-      parsePercent(value.reservePercent, `${path}.reservePercent`, issues) ??
-      DEFAULT_DELEGATION_DEFAULTS.reservePercent,
+    identityEvidence: isIdentityEvidence(identityEvidence)
+      ? identityEvidence
+      : DEFAULT_DELEGATION_DEFAULTS.identityEvidence,
+    maxAttempts: isMaxAttempts(maxAttempts) ? maxAttempts : DEFAULT_DELEGATION_DEFAULTS.maxAttempts,
+    maxConcurrentPerPool: isMaxConcurrent(maxConcurrentPerPool)
+      ? maxConcurrentPerPool
+      : DEFAULT_DELEGATION_DEFAULTS.maxConcurrentPerPool,
+    qualificationTtlSeconds: isQualificationTtlSeconds(qualificationTtlSeconds)
+      ? qualificationTtlSeconds
+      : DEFAULT_DELEGATION_DEFAULTS.qualificationTtlSeconds,
+    reservePercent: isPercent(reservePercent) ? reservePercent : DEFAULT_DELEGATION_DEFAULTS.reservePercent,
   };
 };
+
+/** One route annotation, decoded with unknown keys refused; its machine id may default to this machine's. */
+const RouteEntrySchema = Schema.Struct({
+  accountScope: ShortText,
+  context: Context,
+  harness: Harness,
+  label: OptionalText(ShortText),
+  machineId: Schema.optional(ShortText),
+  maxConcurrent: Schema.optional(MaxConcurrent),
+  reservePercent: Schema.optional(Percent),
+});
+const decodeRouteEntry = decodeOwned(RouteEntrySchema);
 
 const parseRoute = (
   value: unknown,
@@ -326,192 +379,199 @@ const parseRoute = (
     issues.push({ path, reason: `unknown field(s): ${extra.join(', ')}` });
   }
   if (!isHarness(value.harness)) {
-    issues.push({ path: `${path}.harness`, reason: `must be ${quoted(DELEGATION_EXECUTOR_HARNESSES)}` });
+    issues.push({ path: `${path}.harness`, reason: HARNESS_REASON });
   }
   if (!isShortText(value.accountScope)) {
-    issues.push({ path: `${path}.accountScope`, reason: textReason(DELEGATION_CONFIG_BOUNDS.maxText) });
+    issues.push({ path: `${path}.accountScope`, reason: SHORT_TEXT_REASON });
   }
   if (!isContext(value.context)) {
-    issues.push({ path: `${path}.context`, reason: `must be ${quoted(DELEGATION_CONTEXTS)}` });
+    issues.push({ path: `${path}.context`, reason: CONTEXT_REASON });
   }
-  let machineId: string | null = null;
   if (value.machineId === undefined) {
-    machineId = defaultMachineId;
-    if (machineId === null) {
+    if (defaultMachineId === null) {
       issues.push({ path: `${path}.machineId`, reason: 'is required because no local machine identity is known' });
     }
-  } else if (isShortText(value.machineId)) {
-    machineId = value.machineId;
-  } else {
-    issues.push({ path: `${path}.machineId`, reason: textReason(DELEGATION_CONFIG_BOUNDS.maxText) });
+  } else if (!isShortText(value.machineId)) {
+    issues.push({ path: `${path}.machineId`, reason: SHORT_TEXT_REASON });
   }
-  const label = parseOptionalText(value.label, `${path}.label`, DELEGATION_CONFIG_BOUNDS.maxText, issues);
-  const reservePercent = parsePercent(value.reservePercent, `${path}.reservePercent`, issues);
-  const maxConcurrent = parseInteger(
-    value.maxConcurrent,
-    `${path}.maxConcurrent`,
-    DELEGATION_CONFIG_BOUNDS.range.maxConcurrent,
-    issues,
-  );
-  if (
-    issues.length > before ||
-    !isHarness(value.harness) ||
-    !isShortText(value.accountScope) ||
-    !isContext(value.context) ||
-    machineId === null
-  ) {
+  checkOptionalText(value.label, `${path}.label`, false, issues);
+  checkPercent(value.reservePercent, `${path}.reservePercent`, issues);
+  checkInteger(value.maxConcurrent, `${path}.maxConcurrent`, RANGES.maxConcurrent, isMaxConcurrent, issues);
+  const decoded = decodeRouteEntry(value);
+  const machineId = Result.isSuccess(decoded) ? (decoded.success.machineId ?? defaultMachineId) : null;
+  if (issues.length > before || Result.isFailure(decoded) || machineId === null) {
     return null;
   }
+  const route = decoded.success;
   return {
-    accountScope: value.accountScope,
-    context: value.context,
-    harness: value.harness,
-    ...(label.value === null ? {} : { label: label.value }),
+    accountScope: route.accountScope,
+    context: route.context,
+    harness: route.harness,
+    ...(route.label === undefined || route.label === null ? {} : { label: route.label }),
     machineId,
-    ...(maxConcurrent === undefined ? {} : { maxConcurrent }),
-    ...(reservePercent === undefined ? {} : { reservePercent }),
+    ...(route.maxConcurrent === undefined ? {} : { maxConcurrent: route.maxConcurrent }),
+    ...(route.reservePercent === undefined ? {} : { reservePercent: route.reservePercent }),
   };
 };
 
-const parseMatch = (value: unknown, path: string, issues: Issues): DelegationRuleMatch | null => {
+const MatchSchema = Schema.Struct({
+  checkoutPath: Schema.optional(CheckoutPrefix),
+  gitAuthorEmail: Schema.optional(ShortText),
+  githubAccount: Schema.optional(ShortText),
+  githubOwner: Schema.optional(ShortText),
+  repository: Schema.optional(Repository),
+});
+
+const checkMatch = (value: unknown, path: string, issues: Issues): void => {
   if (value === undefined) {
-    return {};
+    return;
   }
   if (!isRecord(value)) {
     issues.push({ path, reason: 'must be an object of match conditions' });
-    return null;
+    return;
   }
   const extra = unknownKeys(value, MATCH_KEYS);
   if (extra.length > 0) {
     issues.push({ path, reason: `unknown field(s): ${extra.join(', ')}` });
-    return null;
+    return;
   }
-  const before = issues.length;
-  const match: { -readonly [Key in keyof DelegationRuleMatch]?: string } = {};
-  if (value.checkoutPath !== undefined) {
-    const checkoutPath = normalizeCheckoutPath(value.checkoutPath);
-    if (checkoutPath === null) {
-      issues.push({ path: `${path}.checkoutPath`, reason: 'must be an absolute path without . or .. segments' });
-    } else {
-      match.checkoutPath = checkoutPath;
-    }
+  if (value.checkoutPath !== undefined && !isCheckoutPrefix(value.checkoutPath)) {
+    issues.push({ path: `${path}.checkoutPath`, reason: 'must be an absolute path without . or .. segments' });
   }
-  if (value.repository !== undefined) {
-    if (isShortText(value.repository) && REPOSITORY_PATTERN.test(value.repository)) {
-      match.repository = value.repository;
-    } else {
-      issues.push({ path: `${path}.repository`, reason: "must be 'owner/name'" });
-    }
+  if (value.repository !== undefined && !isRepository(value.repository)) {
+    issues.push({ path: `${path}.repository`, reason: "must be 'owner/name'" });
   }
   for (const key of ['gitAuthorEmail', 'githubAccount', 'githubOwner'] as const) {
-    if (value[key] === undefined) {
-      continue;
-    }
-    if (isShortText(value[key])) {
-      match[key] = value[key];
-    } else {
-      issues.push({ path: `${path}.${key}`, reason: textReason(DELEGATION_CONFIG_BOUNDS.maxText) });
+    if (value[key] !== undefined && !isShortText(value[key])) {
+      issues.push({ path: `${path}.${key}`, reason: SHORT_TEXT_REASON });
     }
   }
-  return issues.length === before ? match : null;
 };
 
-const parseSelector = (value: unknown, path: string, issues: Issues): DelegationRouteSelector | null | undefined => {
+/** The match conditions given, in a fixed order; the checkout path prefix normalized. */
+const matchOf = (match: typeof MatchSchema.Type | undefined): DelegationRuleMatch => {
+  if (match === undefined) {
+    return {};
+  }
+  const kept: { -readonly [Key in keyof DelegationRuleMatch]?: string } = {};
+  const checkoutPath = match.checkoutPath === undefined ? null : normalizeCheckoutPath(match.checkoutPath);
+  if (checkoutPath !== null) {
+    kept.checkoutPath = checkoutPath;
+  }
+  if (match.repository !== undefined) {
+    kept.repository = match.repository;
+  }
+  for (const key of ['gitAuthorEmail', 'githubAccount', 'githubOwner'] as const) {
+    const condition = match[key];
+    if (condition !== undefined) {
+      kept[key] = condition;
+    }
+  }
+  return kept;
+};
+
+const SelectorSchema = Schema.Struct({
+  accountScopes: Schema.optional(List(ShortText)),
+  contexts: Schema.optional(List(Context)),
+  harnesses: Schema.optional(List(Harness)),
+  providers: Schema.optional(List(Provider)),
+});
+
+const checkSelector = (value: unknown, path: string, issues: Issues): void => {
   if (value === undefined) {
     return;
   }
   if (!isRecord(value)) {
     issues.push({ path, reason: 'must be an object of route selectors' });
-    return null;
+    return;
   }
   const extra = unknownKeys(value, SELECTOR_KEYS);
   if (extra.length > 0) {
     issues.push({ path, reason: `unknown field(s): ${extra.join(', ')}` });
-    return null;
+    return;
   }
-  const contexts = parseList(
-    value.contexts,
-    `${path}.contexts`,
-    issues,
-    isContext,
-    `must be ${quoted(DELEGATION_CONTEXTS)}`,
-  );
-  const harnesses = parseList(
-    value.harnesses,
-    `${path}.harnesses`,
-    issues,
-    isHarness,
-    `must be ${quoted(DELEGATION_EXECUTOR_HARNESSES)}`,
-  );
-  const accountScopes = parseList(
-    value.accountScopes,
-    `${path}.accountScopes`,
-    issues,
-    isShortText,
-    textReason(DELEGATION_CONFIG_BOUNDS.maxText),
-  );
-  const providers = parseList(
-    value.providers,
-    `${path}.providers`,
-    issues,
-    isProvider,
-    `must be ${quoted(DELEGATION_PROVIDERS)}`,
-  );
-  if (contexts === null || harnesses === null || accountScopes === null || providers === null) {
-    return null;
-  }
-  return {
-    ...(value.accountScopes === undefined ? {} : { accountScopes }),
-    ...(value.contexts === undefined ? {} : { contexts }),
-    ...(value.harnesses === undefined ? {} : { harnesses }),
-    ...(value.providers === undefined ? {} : { providers }),
-  };
+  checkList(value.contexts, `${path}.contexts`, issues, isContext, CONTEXT_REASON);
+  checkList(value.harnesses, `${path}.harnesses`, issues, isHarness, HARNESS_REASON);
+  checkList(value.accountScopes, `${path}.accountScopes`, issues, isShortText, SHORT_TEXT_REASON);
+  checkList(value.providers, `${path}.providers`, issues, isProvider, PROVIDER_REASON);
 };
 
-const parseRequirements = (value: unknown, path: string, issues: Issues): DelegationRequirements | null | undefined => {
+/** The selector dimensions given, in a fixed order, each list without repeats. */
+const selectorOf = (selector: typeof SelectorSchema.Type): DelegationRouteSelector => ({
+  ...(selector.accountScopes === undefined ? {} : { accountScopes: distinct(selector.accountScopes) }),
+  ...(selector.contexts === undefined ? {} : { contexts: distinct(selector.contexts) }),
+  ...(selector.harnesses === undefined ? {} : { harnesses: distinct(selector.harnesses) }),
+  ...(selector.providers === undefined ? {} : { providers: distinct(selector.providers) }),
+});
+
+/** Requirements of a `require` rule: at least one of them given. */
+const RequirementsSchema = Schema.Struct({
+  identityEvidence: Schema.optional(IdentityEvidence),
+  maxAttempts: Schema.optional(MaxAttempts),
+  maxConcurrent: Schema.optional(MaxConcurrent),
+  reservePercent: Schema.optional(Percent),
+}).check(
+  Schema.makeFilter(
+    (requirements) =>
+      requirements.identityEvidence !== undefined ||
+      requirements.maxAttempts !== undefined ||
+      requirements.maxConcurrent !== undefined ||
+      requirements.reservePercent !== undefined,
+  ),
+);
+
+/** Whether the requirements are given (absent: `false`); every issue is located on the way. */
+const checkRequirements = (value: unknown, path: string, issues: Issues): boolean => {
   if (value === undefined) {
-    return;
+    return false;
   }
   if (!isRecord(value)) {
     issues.push({ path, reason: 'must be an object of requirements' });
-    return null;
+    return true;
   }
   const extra = unknownKeys(value, REQUIRE_KEYS);
   if (extra.length > 0) {
     issues.push({ path, reason: `unknown field(s): ${extra.join(', ')}` });
-    return null;
+    return true;
   }
   const before = issues.length;
-  const { range } = DELEGATION_CONFIG_BOUNDS;
-  const identityEvidence = parseIdentityEvidence(value.identityEvidence, `${path}.identityEvidence`, issues);
-  const reservePercent = parsePercent(value.reservePercent, `${path}.reservePercent`, issues);
-  const maxConcurrent = parseInteger(value.maxConcurrent, `${path}.maxConcurrent`, range.maxConcurrent, issues);
-  const maxAttempts = parseInteger(value.maxAttempts, `${path}.maxAttempts`, range.maxAttempts, issues);
-  if (issues.length > before) {
-    return null;
-  }
-  const requirements: { -readonly [Key in keyof DelegationRequirements]?: DelegationRequirements[Key] } = {};
-  if (identityEvidence !== undefined) {
-    requirements.identityEvidence = identityEvidence;
-  }
-  if (reservePercent !== undefined) {
-    requirements.reservePercent = reservePercent;
-  }
-  if (maxConcurrent !== undefined) {
-    requirements.maxConcurrent = maxConcurrent;
-  }
-  if (maxAttempts !== undefined) {
-    requirements.maxAttempts = maxAttempts;
-  }
-  if (Object.keys(requirements).length === 0) {
+  checkIdentityEvidence(value.identityEvidence, `${path}.identityEvidence`, issues);
+  checkPercent(value.reservePercent, `${path}.reservePercent`, issues);
+  checkInteger(value.maxConcurrent, `${path}.maxConcurrent`, RANGES.maxConcurrent, isMaxConcurrent, issues);
+  checkInteger(value.maxAttempts, `${path}.maxAttempts`, RANGES.maxAttempts, isMaxAttempts, issues);
+  if (
+    issues.length === before &&
+    value.identityEvidence === undefined &&
+    value.reservePercent === undefined &&
+    value.maxConcurrent === undefined &&
+    value.maxAttempts === undefined
+  ) {
     issues.push({
       path,
       reason: 'must require at least one of identityEvidence, reservePercent, maxConcurrent, maxAttempts',
     });
-    return null;
   }
-  return requirements;
+  return true;
 };
+
+/** The requirements given, in the order the policy applies them. */
+const requirementsOf = (requirements: typeof RequirementsSchema.Type): DelegationRequirements => ({
+  ...(requirements.identityEvidence === undefined ? {} : { identityEvidence: requirements.identityEvidence }),
+  ...(requirements.reservePercent === undefined ? {} : { reservePercent: requirements.reservePercent }),
+  ...(requirements.maxConcurrent === undefined ? {} : { maxConcurrent: requirements.maxConcurrent }),
+  ...(requirements.maxAttempts === undefined ? {} : { maxAttempts: requirements.maxAttempts }),
+});
+
+/** One rule, decoded with unknown keys refused: requirements exactly on a `require` rule. */
+const RuleEntrySchema = Schema.Struct({
+  description: OptionalText(LongText),
+  effect: Schema.Literals(DELEGATION_RULE_EFFECTS),
+  id: RuleId,
+  match: Schema.optional(MatchSchema),
+  require: Schema.optional(RequirementsSchema),
+  routes: Schema.optional(SelectorSchema),
+}).check(Schema.makeFilter((rule) => (rule.effect === 'require') === (rule.require !== undefined)));
+const decodeRuleEntry = decodeOwned(RuleEntrySchema);
 
 const parseRule = (value: unknown, path: string, issues: Issues): DelegationRule | null => {
   if (!isRecord(value)) {
@@ -523,46 +583,42 @@ const parseRule = (value: unknown, path: string, issues: Issues): DelegationRule
   if (extra.length > 0) {
     issues.push({ path, reason: `unknown field(s): ${extra.join(', ')}` });
   }
-  if (!(typeof value.id === 'string' && DELEGATION_RULE_ID_PATTERN.test(value.id))) {
-    issues.push({ path: `${path}.id`, reason: 'must match ^[a-z0-9][a-z0-9-]{0,63}$' });
+  if (!isRuleId(value.id)) {
+    issues.push({ path: `${path}.id`, reason: RULE_ID_REASON });
   }
   if (!isOneOf(DELEGATION_RULE_EFFECTS, value.effect)) {
     issues.push({ path: `${path}.effect`, reason: `must be ${quoted(DELEGATION_RULE_EFFECTS)}` });
   }
-  const description = parseOptionalText(
-    value.description,
-    `${path}.description`,
-    DELEGATION_CONFIG_BOUNDS.maxLongText,
-    issues,
-  );
-  const match = parseMatch(value.match, `${path}.match`, issues);
-  const routes = parseSelector(value.routes, `${path}.routes`, issues);
-  const require = parseRequirements(value.require, `${path}.require`, issues);
-  if (value.effect === 'require' && require === undefined) {
+  checkOptionalText(value.description, `${path}.description`, true, issues);
+  checkMatch(value.match, `${path}.match`, issues);
+  checkSelector(value.routes, `${path}.routes`, issues);
+  const required = checkRequirements(value.require, `${path}.require`, issues);
+  if (value.effect === 'require' && !required) {
     issues.push({ path: `${path}.require`, reason: "is required for a 'require' rule" });
-  } else if (value.effect !== 'require' && isOneOf(DELEGATION_RULE_EFFECTS, value.effect) && require !== undefined) {
+  } else if (value.effect !== 'require' && isOneOf(DELEGATION_RULE_EFFECTS, value.effect) && required) {
     issues.push({ path: `${path}.require`, reason: "is only read on a 'require' rule" });
   }
-  if (
-    issues.length > before ||
-    typeof value.id !== 'string' ||
-    !isOneOf(DELEGATION_RULE_EFFECTS, value.effect) ||
-    match === null ||
-    routes === null ||
-    require === null
-  ) {
+  const decoded = decodeRuleEntry(value);
+  if (issues.length > before || Result.isFailure(decoded)) {
     return null;
   }
+  const rule = decoded.success;
   return {
-    ...(description.value === null ? {} : { description: description.value }),
-    effect: value.effect,
-    id: value.id,
-    match,
-    ...(require === undefined ? {} : { require }),
-    ...(routes === undefined ? {} : { routes }),
+    ...(rule.description === undefined || rule.description === null ? {} : { description: rule.description }),
+    effect: rule.effect,
+    id: rule.id,
+    match: matchOf(rule.match),
+    ...(rule.require === undefined ? {} : { require: requirementsOf(rule.require) }),
+    ...(rule.routes === undefined ? {} : { routes: selectorOf(rule.routes) }),
   };
 };
 
+const ModelsPreference = List(ShortText);
+const HarnessesPreference = List(Harness);
+const isModelsPreference = acceptedBy(ModelsPreference);
+const isHarnessesPreference = acceptedBy(HarnessesPreference);
+
+/** Each preference on its own: an invalid one is reported and stays empty. */
 const parsePreferences = (value: unknown, path: string, issues: Issues): DelegationPreferences => {
   if (value === undefined) {
     return EMPTY_DELEGATION_PREFERENCES;
@@ -575,38 +631,42 @@ const parsePreferences = (value: unknown, path: string, issues: Issues): Delegat
   if (extra.length > 0) {
     issues.push({ path, reason: `unknown field(s): ${extra.join(', ')}` });
   }
-  const models = parseList(
-    value.models,
-    `${path}.models`,
-    issues,
-    isShortText,
-    textReason(DELEGATION_CONFIG_BOUNDS.maxText),
-  );
-  const harnesses = parseList(
-    value.harnesses,
-    `${path}.harnesses`,
-    issues,
-    isHarness,
-    `must be ${quoted(DELEGATION_EXECUTOR_HARNESSES)}`,
-  );
-  let nearResetMinutes: number | null = null;
-  if (value.nearResetMinutes !== undefined && value.nearResetMinutes !== null) {
-    if (
-      typeof value.nearResetMinutes === 'number' &&
-      Number.isFinite(value.nearResetMinutes) &&
-      value.nearResetMinutes > 0 &&
-      value.nearResetMinutes <= DELEGATION_CONFIG_BOUNDS.maxNearResetMinutes
-    ) {
-      nearResetMinutes = value.nearResetMinutes;
-    } else {
-      issues.push({
-        path: `${path}.nearResetMinutes`,
-        reason: `must be null or a number of minutes between 0 (exclusive) and ${DELEGATION_CONFIG_BOUNDS.maxNearResetMinutes}`,
-      });
-    }
+  checkList(value.models, `${path}.models`, issues, isShortText, SHORT_TEXT_REASON);
+  checkList(value.harnesses, `${path}.harnesses`, issues, isHarness, HARNESS_REASON);
+  const { harnesses, models, nearResetMinutes } = value;
+  const nearReset = nearResetMinutes === undefined || nearResetMinutes === null ? null : nearResetMinutes;
+  if (nearReset !== null && !isNearResetMinutes(nearReset)) {
+    issues.push({
+      path: `${path}.nearResetMinutes`,
+      reason: `must be null or a number of minutes between 0 (exclusive) and ${DELEGATION_CONFIG_BOUNDS.maxNearResetMinutes}`,
+    });
   }
-  return { harnesses: harnesses ?? [], models: models ?? [], nearResetMinutes };
+  return {
+    harnesses: isHarnessesPreference(harnesses) ? distinct(harnesses) : [],
+    models: isModelsPreference(models) ? distinct(models) : [],
+    nearResetMinutes: isNearResetMinutes(nearReset) ? nearReset : null,
+  };
 };
+
+/** One catalog entry, decoded with unknown keys refused: no category both recommended and discouraged. */
+const ModelEntrySchema = Schema.Struct({
+  alias: OptionalText(ShortText),
+  declaredAt: DeclaredAt,
+  discouragedFor: Schema.optional(List(Category)),
+  harnesses: Schema.optional(List(Harness)),
+  id: RuleId,
+  nativeId: ShortText,
+  note: OptionalText(LongText),
+  provider: Provider,
+  recommendedFor: Schema.optional(List(Category)),
+  resolvedVersion: OptionalText(ShortText),
+}).check(
+  Schema.makeFilter(
+    (model) => !(model.recommendedFor ?? []).some((category) => (model.discouragedFor ?? []).includes(category)),
+  ),
+);
+const decodeModelEntry = decodeOwned(ModelEntrySchema);
+const isCategoryList = acceptedBy(List(Category));
 
 const parseModel = (value: unknown, path: string, issues: Issues): DelegationModelEntry | null => {
   if (!isRecord(value)) {
@@ -618,35 +678,25 @@ const parseModel = (value: unknown, path: string, issues: Issues): DelegationMod
   if (extra.length > 0) {
     issues.push({ path, reason: `unknown field(s): ${extra.join(', ')}` });
   }
-  if (!(typeof value.id === 'string' && DELEGATION_RULE_ID_PATTERN.test(value.id))) {
-    issues.push({ path: `${path}.id`, reason: 'must match ^[a-z0-9][a-z0-9-]{0,63}$' });
+  if (!isRuleId(value.id)) {
+    issues.push({ path: `${path}.id`, reason: RULE_ID_REASON });
   }
   if (!isProvider(value.provider)) {
-    issues.push({ path: `${path}.provider`, reason: `must be ${quoted(DELEGATION_PROVIDERS)}` });
+    issues.push({ path: `${path}.provider`, reason: PROVIDER_REASON });
   }
   if (!isShortText(value.nativeId)) {
-    issues.push({ path: `${path}.nativeId`, reason: textReason(DELEGATION_CONFIG_BOUNDS.maxText) });
+    issues.push({ path: `${path}.nativeId`, reason: SHORT_TEXT_REASON });
   }
-  const alias = parseOptionalText(value.alias, `${path}.alias`, DELEGATION_CONFIG_BOUNDS.maxText, issues);
-  const resolvedVersion = parseOptionalText(
-    value.resolvedVersion,
-    `${path}.resolvedVersion`,
-    DELEGATION_CONFIG_BOUNDS.maxText,
-    issues,
-  );
-  const note = parseOptionalText(value.note, `${path}.note`, DELEGATION_CONFIG_BOUNDS.maxLongText, issues);
-  const harnesses = parseList(
-    value.harnesses,
-    `${path}.harnesses`,
-    issues,
-    isHarness,
-    `must be ${quoted(DELEGATION_EXECUTOR_HARNESSES)}`,
-  );
-  const categoryReason = `must be ${quoted(DELEGATION_TASK_CATEGORIES)}`;
-  const recommendedFor = parseList(value.recommendedFor, `${path}.recommendedFor`, issues, isCategory, categoryReason);
-  const discouragedFor = parseList(value.discouragedFor, `${path}.discouragedFor`, issues, isCategory, categoryReason);
-  if (recommendedFor && discouragedFor) {
-    const both = recommendedFor.filter((category) => discouragedFor.includes(category));
+  checkOptionalText(value.alias, `${path}.alias`, false, issues);
+  checkOptionalText(value.resolvedVersion, `${path}.resolvedVersion`, false, issues);
+  checkOptionalText(value.note, `${path}.note`, true, issues);
+  checkList(value.harnesses, `${path}.harnesses`, issues, isHarness, HARNESS_REASON);
+  const recommendedOk = checkList(value.recommendedFor, `${path}.recommendedFor`, issues, isCategory, CATEGORY_REASON);
+  const discouragedOk = checkList(value.discouragedFor, `${path}.discouragedFor`, issues, isCategory, CATEGORY_REASON);
+  if (recommendedOk && discouragedOk) {
+    const recommended = isCategoryList(value.recommendedFor) ? distinct(value.recommendedFor) : [];
+    const discouraged = isCategoryList(value.discouragedFor) ? value.discouragedFor : [];
+    const both = recommended.filter((category) => discouraged.includes(category));
     if (both.length > 0) {
       issues.push({ path: `${path}.discouragedFor`, reason: `repeats recommendedFor: ${both.join(', ')}` });
     }
@@ -655,29 +705,22 @@ const parseModel = (value: unknown, path: string, issues: Issues): DelegationMod
   if (declaredAt === null) {
     issues.push({ path: `${path}.declaredAt`, reason: 'is required and must be an RFC 3339 date-time' });
   }
-  if (
-    issues.length > before ||
-    typeof value.id !== 'string' ||
-    !isProvider(value.provider) ||
-    !isShortText(value.nativeId) ||
-    harnesses === null ||
-    recommendedFor === null ||
-    discouragedFor === null ||
-    declaredAt === null
-  ) {
+  const decoded = decodeModelEntry(value);
+  if (issues.length > before || Result.isFailure(decoded) || declaredAt === null) {
     return null;
   }
+  const model = decoded.success;
   return {
-    alias: alias.value,
+    alias: model.alias ?? null,
     declaredAt,
-    discouragedFor,
-    harnesses,
-    id: value.id,
-    nativeId: value.nativeId,
-    note: note.value,
-    provider: value.provider,
-    recommendedFor,
-    resolvedVersion: resolvedVersion.value,
+    discouragedFor: distinct(model.discouragedFor),
+    harnesses: distinct(model.harnesses),
+    id: model.id,
+    nativeId: model.nativeId,
+    note: model.note ?? null,
+    provider: model.provider,
+    recommendedFor: distinct(model.recommendedFor),
+    resolvedVersion: model.resolvedVersion ?? null,
   };
 };
 

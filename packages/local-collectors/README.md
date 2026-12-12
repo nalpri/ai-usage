@@ -15,9 +15,10 @@ HTTP, or final output.
 
 ## Public interface
 
-The root exposes collection orchestration. Focused exports cover Codex
-collector history, per-harness collectors, datasets, and RTK
-enrichment. Neutral history/config/fact exports were moved to
+The root exposes the provider quota batch sources the engine runs, their
+collection errors and batch types. Focused exports cover Codex collector
+history, per-harness collectors, and RTK enrichment; the canonical list lives
+in [`docs/public-package-interfaces.md`](../../docs/public-package-interfaces.md#ai-usagelocal-collectors). Neutral history/config/fact exports were moved to
 `@ai-usage/local-machine` and are not compatibility-reexported.
 
 ## Dependency rules

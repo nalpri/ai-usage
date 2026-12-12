@@ -10,6 +10,7 @@
     ghostButton,
     HarnessBadge,
     highlightMark,
+    left,
     mobileSummarySurface,
     modelCell,
     muted,
@@ -21,6 +22,7 @@
     sessionCell,
     sessionPagingLoadMore,
     sessionSummaryCard,
+    sessionSummaryCardHeight,
     sessionSummaryDate,
     sessionSummaryFilter,
     sessionSummaryFilters,
@@ -31,18 +33,19 @@
     sessionSummaryMobileSortSelect,
     sessionSummaryOpen,
     sessionSummaryRow,
+    sessionSummaryRowHeight,
     sessionSummaryStats,
     sessionSummaryTitle,
     sessionSummaryValue,
     sessionSummaryViewport,
     sessionsTable,
     sessionViewportSurface,
-    sessionViewportSurfaceStyle,
     sortArrow,
     sortButton,
     table as tableClass,
     tableControls,
-    tableWrapStyle,
+    tableWrap,
+    toolbarStack,
   } from '@ai-usage/design-system/svelte';
   import type { SessionPresentationRow } from '@ai-usage/report-core/session-query';
   import type { ExpandedState } from '@tanstack/table-core';
@@ -60,6 +63,7 @@
   } from '../../../foundation/session/session-table-schema';
   import type { StateChangeHandler, TableSortingState, TableVisibilityState } from '../../../foundation/table/state';
   import type { SessionCampaignPage } from '../../../query/options/session-window';
+  import type { ReportEmptyState } from '../../report/report-empty-state';
   import { calculateSessionViewportHeight } from '../session-row-window';
   import {
     browserSessionSurfaceModeEnvironment,
@@ -77,7 +81,13 @@
   } from './session-cell-projection';
   import { sessionTableColumns, visibleSessionTableColumns } from './session-columns';
   import { captureSessionTableAnchor, restoreSessionTableAnchor } from './session-table-anchor';
-  import { createSessionTableModel, toggleSessionRowExpanded } from './session-table-model';
+  import {
+    createSessionTableModel,
+    isTextSelectionGesture,
+    type SelectionSnapshot,
+    snapshotSelection,
+    toggleSessionRowExpanded,
+  } from './session-table-model';
   import { mobileSessionSummaryHeader, popoverGrid, popoverHeader } from './session-table-styles';
   import {
     isSessionPagePrefetchRequired,
@@ -101,6 +111,8 @@
   interface Props {
     campaignChildren?: ReadonlyMap<string, SessionCampaignPage>;
     columnVisibility: TableVisibilityState;
+    /** Why the table is empty; without one an empty table reads as filtered to zero. */
+    emptyState?: ReportEmptyState | null;
     hasMoreRows?: boolean;
     initialExpanded?: ExpandedState;
     initialSurfaceMode?: Exclude<SessionSurfaceMode, 'pending'>;
@@ -127,6 +139,7 @@
   let {
     campaignChildren = new Map(),
     columnVisibility,
+    emptyState = null,
     hasMoreRows = false,
     initialExpanded = {},
     initialWindowAnchor,
@@ -272,6 +285,16 @@
     if (element.style.getPropertyValue('--session-surface-height') !== cssHeight) {
       element.style.setProperty('--session-surface-height', cssHeight);
     }
+    // Publish the scroller's scrollbar gutter so control rows above the surface can end where the
+    // table content ends, on any platform (overlay scrollbars measure 0).
+    const gutter = `${element.offsetWidth - element.clientWidth}px`;
+    const destination = element.closest('[data-sessions-destination]');
+    if (
+      destination instanceof HTMLElement &&
+      destination.style.getPropertyValue('--table-scrollbar-gutter') !== gutter
+    ) {
+      destination.style.setProperty('--table-scrollbar-gutter', gutter);
+    }
     scrollTop = element.scrollTop;
     viewportHeight = element.clientHeight || SESSION_VIEWPORT_FALLBACK_HEIGHT;
   };
@@ -279,6 +302,11 @@
   const updateViewport = (): void => {
     if (surfaceElement) {
       updateViewportFor(surfaceElement, activeMode);
+      return;
+    }
+    const destination = sessionRegionStartElement?.closest('[data-sessions-destination]');
+    if (destination instanceof HTMLElement) {
+      destination.style.setProperty('--table-scrollbar-gutter', '0px');
     }
   };
 
@@ -442,6 +470,14 @@
     }
   };
 
+  // The selection when a row press began: a click that only ends a drag selection copies text, it
+  // does not open the row (see isTextSelectionGesture).
+  let selectedAtRowPress: SelectionSnapshot | null = null;
+  const onRowClick = (event: MouseEvent & { currentTarget: HTMLElement }, row: SessionPresentationRow): void => {
+    if (!isTextSelectionGesture(window.getSelection(), event.currentTarget, selectedAtRowPress)) {
+      onSelect(row);
+    }
+  };
   const onRowKeydown = (event: KeyboardEvent, row: SessionPresentationRow, index: number, activate = true): void => {
     if (shouldSelectSessionRowForKey(event.key, !activate)) {
       event.preventDefault();
@@ -460,7 +496,7 @@
       return;
     }
     pendingFocusIndex = targetIndex;
-    surfaceElement?.scrollTo({ top: targetIndex * (activeMode === 'desktop' ? 43 : 188) });
+    surfaceElement?.scrollTo({ top: targetIndex * (activeMode === 'desktop' ? 43 : sessionSummaryRowHeight) });
   };
 
   $effect(() => {
@@ -488,14 +524,24 @@
     {#if loading}
       <span aria-live="polite">Loading sessions…</span>
     {:else}
-      <div class={emptyActions}>
-        <span>No sessions match the current filters</span>
-        <button class={ghostButton} onclick={onClearFilters} type="button">Clear filters</button>
+      <div class={emptyActions} data-session-empty-kind={emptyState?.kind ?? 'filtered-zero'}>
+        {#if emptyState?.actionIntent === 'open-sources'}
+          <span>{emptyState.title}</span>
+          <a class={ghostButton} href="/sources">{emptyState.actionLabel}</a>
+        {:else}
+          <span>{emptyState?.title ?? 'No sessions match these filters'}</span>
+          <button class={ghostButton} onclick={onClearFilters} type="button">Clear filters</button>
+        {/if}
       </div>
     {/if}
   </div>
 {:else}
-  <section aria-label="Sessions" class={sessionTableOwner} data-session-mode={activeMode} data-session-table-owner>
+  <section
+    aria-label="Sessions"
+    class={cx(toolbarStack, sessionTableOwner)}
+    data-session-mode={activeMode}
+    data-session-table-owner
+  >
     {#if anchorNotice}
       <p aria-live="polite" role="status">{anchorNotice}</p>
     {/if}
@@ -570,7 +616,7 @@
 
     {#if activeMode === 'desktop'}
       <div
-        class={cx(css(tableWrapStyle, sessionViewportSurfaceStyle), desktopTableSurface)}
+        class={cx(tableWrap, sessionViewportSurface, desktopTableSurface)}
         data-session-surface="desktop"
         onscroll={updateViewport}
         bind:this={surfaceElement}
@@ -586,7 +632,7 @@
               {#each visibleColumns as entry (entry.id)}
                 <th
                   aria-sort={ariaSortFor(entry.id)}
-                  class={entry.meta.align === 'right' ? right : undefined}
+                  class={entry.meta.align === 'right' ? right : left}
                   scope="col"
                   title={entry.meta.title}
                   style:width={columnWidth(entry.meta.widthPx)}
@@ -621,8 +667,11 @@
                 data-selected={selectedRowId === virtualRow.row.id}
                 data-session-index={virtualRow.index}
                 data-session-row-id={virtualRow.row.id}
-                onclick={() => onSelect(virtualRow.row.original)}
+                onclick={(event) => onRowClick(event, virtualRow.row.original)}
                 onkeydown={(event) => onRowKeydown(event, virtualRow.row.original, virtualRow.index)}
+                onpointerdown={() => {
+                  selectedAtRowPress = snapshotSelection(window.getSelection());
+                }}
                 tabindex="0"
               >
                 {#each visibleColumns as entry (entry.id)}
@@ -689,14 +738,14 @@
             class={sessionSummaryRow}
             data-depth={virtualRow.row.depth}
             data-index={virtualRow.index}
-            data-session-row-height="188"
+            data-session-row-height={sessionSummaryRowHeight}
             data-session-row-id={virtualRow.row.id}
           >
             <article
               class={sessionSummaryCard}
               data-depth={virtualRow.row.depth}
               data-selected={selectedRowId === virtualRow.row.id}
-              data-session-card-height="180"
+              data-session-card-height={sessionSummaryCardHeight}
             >
               <header class={cx(sessionSummaryHeader, mobileSessionSummaryHeader)}>
                 <span class={sessionSummaryDate}>{fmtDate(virtualRow.row.original.activeDate)}</span>

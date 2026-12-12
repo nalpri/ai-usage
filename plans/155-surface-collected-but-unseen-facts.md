@@ -385,10 +385,10 @@ symlink first on `PATH` rather than skipping hooks.
 
 | Packet | What | Gate | Status |
 |---|---|---|---|
-| 0 | Characterization tests: data availability and fidelity per harness | none | TODO |
-| A | Session analysis says when the usage was last read from local history | D3 (default copy) | TODO |
-| B | Claude Desktop title names id-titled Claude Sessions | D1 | TODO |
-| C | Retired-row count on the Sync machine fleet | D2 = (b) only | TODO (not recommended) |
+| 0 | Characterization tests: data availability and fidelity per harness | none | MERGED to main as #133 (`cc84abe8`, 2026-12-06) |
+| A | Session analysis says when the usage was last read from local history | D3 (default copy) | MERGED to main as #133 (`cc84abe8`, 2026-12-06) |
+| B | Claude Desktop title names id-titled Claude Sessions | D1 | MERGED to main as #133 (`cc84abe8`, 2026-12-06) |
+| C | Retired-row count on the Sync machine fleet | D2 = (b) only | NOT BUILT (D2 (a)) |
 
 Order: 0 → A → B. A and B both touch `report-rows.ts` and `reader.ts`: run
 them sequentially. C touches `machine-fleet.ts` and the sync feature only and

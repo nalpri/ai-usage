@@ -1,6 +1,6 @@
 import { type HarnessColor, harnessMetadataForLabel } from '@ai-usage/report-core/harness-metadata';
 import type { Row } from '@ai-usage/report-core/types';
-import { usageRowPricedCost } from '@ai-usage/report-core/usage-row';
+import { usageRowApiPriceMeasurement } from '@ai-usage/report-core/usage-row';
 
 let colorEnabled = true;
 
@@ -47,9 +47,18 @@ const API_PROVIDER_PATTERN = /API/;
 
 export const provColor = (p: string) => (API_PROVIDER_PATTERN.test(p) ? clr.yellow : clr.green);
 
+/**
+ * The colour of a session's `$API` cell, keyed off the figure the cell prints: grey only when it
+ * prints no amount (`n/a`, or `?` when nothing of the session is priced); an exact cost or a `≥`
+ * known subtotal is coloured by its amount.
+ */
 export const costStyle = (row: Row) => {
-  const cost = usageRowPricedCost(row);
-  if (cost == null) {
+  if (row.usageUnavailable) {
+    return clr.grey;
+  }
+  const measurement = usageRowApiPriceMeasurement(row);
+  const cost = measurement.knownCost;
+  if (measurement.state === 'partially measured' && cost <= 0) {
     return clr.grey;
   }
   if (cost >= 20) {

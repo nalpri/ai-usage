@@ -409,6 +409,26 @@ describe('qualifyDelegation', () => {
     expect(routeOf(wider, OPUS_ID).admissible).toBe(true);
   });
 
+  test('a quota fact reads the remaining share from whichever direction the window publishes', () => {
+    const oneDirectional = qualify({
+      providers: [
+        quota({
+          windows: [
+            window({ remainingPercent: null, usedPercent: 30 }),
+            { ...WEEKLY, remainingPercent: 40, usedPercent: null },
+            { ...OPUS_WEEKLY, remainingPercent: null, usedPercent: null },
+          ],
+        }),
+      ],
+    });
+
+    expect(routeOf(oneDirectional, OPUS_ID).quota.map((entry) => [entry.label, entry.remainingPercent])).toEqual([
+      ['5h', 70],
+      ['Weekly', 40],
+      ['Opus · Weekly', null],
+    ]);
+  });
+
   test('the reserve is judged per applicable window, never averaged: one low window excludes', () => {
     const lopsided = qualify({
       providers: [

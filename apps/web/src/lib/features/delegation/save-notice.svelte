@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { cx } from '@ai-usage/design-system/css';
-  import { banner, bannerError, bannerOk } from '@ai-usage/design-system/svelte';
+  import { Notice } from '@ai-usage/design-system/svelte';
+  import type { Snippet } from 'svelte';
   import type { DelegationSaveOutcome } from './delegation-contract';
   import { conflictText, reappliedText } from './delegation-model';
   import type { DraftResolution } from './delegation-rebase';
@@ -41,51 +41,83 @@
     return outcome?.kind === 'conflict' ? outcome.revision : null;
   });
   const conflict = $derived(stale || outcome?.kind === 'conflict');
+
+  interface Shown {
+    readonly details?: Snippet | undefined;
+    readonly marker?: 'conflict' | 'reapplied';
+    readonly message: string;
+    readonly tone: 'error' | 'info' | 'success';
+  }
+  const shown = $derived.by<Shown | null>(() => {
+    if (pending) {
+      return { message: 'Saving…', tone: 'info' };
+    }
+    if (conflict) {
+      return {
+        details: conflictActions,
+        marker: 'conflict',
+        message: conflictText(conflictRevision),
+        tone: 'error',
+      };
+    }
+    if (outcome?.kind === 'written') {
+      const kept = dirty ? ' Edits made since are kept below and not saved yet.' : '';
+      return { message: `Saved. The configuration is now at revision ${outcome.revision}.${kept}`, tone: 'success' };
+    }
+    if (outcome?.kind === 'invalid') {
+      return {
+        details: outcome.issues.length > 0 ? invalidIssues : undefined,
+        message: outcome.message,
+        tone: 'error',
+      };
+    }
+    if (outcome?.kind === 'unavailable') {
+      return { message: `${outcome.message} (${outcome.tag})`, tone: 'error' };
+    }
+    if (resolution !== null) {
+      const conflicted = resolution.conflicts.length > 0;
+      return {
+        details: conflicted ? reapplyConflicts : undefined,
+        marker: 'reapplied',
+        message: reappliedText(resolution),
+        tone: conflicted ? 'error' : 'success',
+      };
+    }
+    return null;
+  });
 </script>
 
-<div class={noticeStack} data-delegation-save-notice>
-  {#if pending}
-    <p aria-live="polite" class={banner} role="status">Saving…</p>
-  {:else if conflict}
-    <div class={cx(banner, bannerError)} data-delegation-conflict role="alert">
-      <p>{conflictText(conflictRevision)}</p>
-      <div class={formActions}>
-        <button class={workButton} onclick={onDiscard} type="button">Discard my edits and load the latest</button>
-        <button class={workButton} onclick={onReapply} type="button">Re-apply my edits to the latest</button>
-      </div>
-    </div>
-  {:else if outcome?.kind === 'written'}
-    <p aria-live="polite" class={cx(banner, bannerOk)} role="status">
-      Saved. The configuration is now at revision {outcome.revision}.
-      {#if dirty}
-        Edits made since are kept below and not saved yet.
-      {/if}
-    </p>
-  {:else if outcome?.kind === 'invalid'}
-    <div class={cx(banner, bannerError)} role="alert">
-      <p>{outcome.message}</p>
-      {#if outcome.issues.length > 0}
-        <ul class={compactList}>
-          {#each outcome.issues as issue, index (`${issue.path}:${index}`)}
-            <li><code>{issue.path}</code>: {issue.reason}</li>
-          {/each}
-        </ul>
-      {/if}
-    </div>
-  {:else if outcome?.kind === 'unavailable'}
-    <p class={cx(banner, bannerError)} role="alert">{outcome.message} ({outcome.tag})</p>
-  {:else if resolution !== null && resolution.conflicts.length === 0}
-    <p aria-live="polite" class={cx(banner, bannerOk)} data-delegation-reapplied role="status">
-      {reappliedText(resolution)}
-    </p>
-  {:else if resolution !== null}
-    <div class={cx(banner, bannerError)} data-delegation-reapplied role="alert">
-      <p>{reappliedText(resolution)}</p>
-      <ul class={compactList}>
-        {#each resolution.conflicts as entry, index (`${entry.path}:${index}`)}
-          <li><code>{entry.path}</code>: yours {entry.mine}, latest {entry.theirs}</li>
-        {/each}
-      </ul>
-    </div>
+{#snippet conflictActions()}
+  <div class={formActions}>
+    <button class={workButton} onclick={onDiscard} type="button">Discard my edits and load the latest</button>
+    <button class={workButton} onclick={onReapply} type="button">Re-apply my edits to the latest</button>
+  </div>
+{/snippet}
+
+{#snippet invalidIssues()}
+  {#if outcome?.kind === 'invalid'}
+    <ul class={compactList}>
+      {#each outcome.issues as issue, index (`${issue.path}:${index}`)}
+        <li><code>{issue.path}</code>: {issue.reason}</li>
+      {/each}
+    </ul>
   {/if}
+{/snippet}
+
+{#snippet reapplyConflicts()}
+  <ul class={compactList}>
+    {#each resolution?.conflicts ?? [] as entry, index (`${entry.path}:${index}`)}
+      <li><code>{entry.path}</code>: yours {entry.mine}, latest {entry.theirs}</li>
+    {/each}
+  </ul>
+{/snippet}
+
+<div class={noticeStack} data-delegation-save-notice>
+  <Notice
+    data-delegation-conflict={shown?.marker === 'conflict' ? '' : undefined}
+    data-delegation-reapplied={shown?.marker === 'reapplied' ? '' : undefined}
+    details={shown?.details}
+    message={shown?.message ?? null}
+    tone={shown?.tone ?? 'info'}
+  />
 </div>

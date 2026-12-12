@@ -8,6 +8,7 @@ import { reportBreakdownKey } from '../../query/options/report';
 import { webQueryPolicies } from '../../query/policies';
 import type { ReportClient } from '../../rpc/report-client';
 import { campaignsRequest } from '../campaigns/campaigns-query';
+import { requireFocusedBreakdown } from '../report/composition/report-destination';
 import { dashboardSearchCodec } from '../shell/navigation';
 
 export const observatoryFixtureRevision = 'synthetic-observatory-v1';
@@ -32,10 +33,6 @@ export const observatoryQueryOptions = (
           request,
         );
       }
-      const result = await client.getFocusedReportBreakdown(request, { signal });
-      if (!result.ok) {
-        throw new Error(result.error.message);
-      }
-      return result.data;
+      return requireFocusedBreakdown(await client.getFocusedReportBreakdown(request, { signal }), request);
     },
   });

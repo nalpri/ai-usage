@@ -26,6 +26,11 @@ const PRICING: Readonly<Record<string, Rates>> = {
   // uncached input; earlier families do not, so their `cw` stays the input rate.
   // Requests above 272k input tokens bill at a long-context tier (2x input) that
   // is not represented. Rates checked 2026-10-15.
+  // `codex-auto-review` is deliberately absent: it is an internal Codex routing
+  // alias with no published API rate, so its cost stays unknown.
+  // GPT-6.2 Sol: Standard short-context rates checked 2026-12-07 at
+  // https://developers.openai.com/api/docs/pricing (`cw` is the 30-minute write).
+  'gpt-6.2-sol': { in: 2, out: 10, cr: 0.1, cw: 2.5 },
   // GPT-6.1 Sol: Standard short-context rates checked 2026-10-06 at
   // https://developers.openai.com/api/docs/pricing (cache reads are 0.05x input).
   'gpt-6.1-sol': { in: 2, out: 10, cr: 0.1, cw: 2.5 },

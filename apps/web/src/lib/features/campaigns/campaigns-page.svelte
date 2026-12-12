@@ -1,8 +1,13 @@
 <!-- biome-ignore-all lint/a11y/useValidAriaValues: Svelte emits string ARIA states verified by the browser regressions -->
 <script lang="ts">
   import { css, cx } from '@ai-usage/design-system/css';
-  import { ghostButton, ghostButtonStyle } from '@ai-usage/design-system/report';
-  import { page as pageClass, shell } from '@ai-usage/design-system/svelte';
+  import {
+    field as fieldInput,
+    ghostButton,
+    page as pageClass,
+    shell,
+    toggleButton,
+  } from '@ai-usage/design-system/svelte';
   import { campaignMapTitle } from '@ai-usage/report-core/campaign-map';
   import { sessionQueryFingerprint } from '@ai-usage/report-core/session-query';
   import {
@@ -30,6 +35,7 @@
   import { campaignLabelOverridesQueryOptions, reportBootstrapQueryOptions } from '../../query/options/report';
   import { optionalSessionLookupQueryOptions } from '../../query/options/session';
   import { SessionRevisionExpiredError, type SessionWindowIntent } from '../../query/options/session-window';
+  import { createRetainedQueryFailure } from '../../query/retained-failure.svelte';
   import { useOptionalWebQueryRpcContext } from '../../query/rpc-context.svelte';
   import SessionDetailQuerySlot from '../sessions/detail/session-detail-query-slot.svelte';
   import { dashboardSearchCodec } from '../shell/navigation';
@@ -46,14 +52,12 @@
   import { createCampaignNavigationActions } from './campaigns-navigation-actions.svelte';
   import {
     activeCard,
-    activeViewButton,
     campaignList,
     card,
     cardStyle,
     detail,
     empty,
     field,
-    input,
     layout,
     mobileBack,
     muted,
@@ -147,10 +151,11 @@
   const bootstrapQuery = createQuery(() =>
     reportBootstrapQueryOptions(clients.report, { browser: browser && data.mode === 'live' }),
   );
-  const bootstrap = $derived(bootstrapQuery.data?.ok ? bootstrapQuery.data : null);
-  const bootstrapUnavailable = $derived(
-    bootstrapQuery.data && !bootstrapQuery.data.ok ? bootstrapQuery.data.error.message : null,
-  );
+  const bootstrap = $derived(bootstrapQuery.data ?? null);
+  // A refused bootstrap is a Query error, and Query clears the error of a query without data while it
+  // asks again. The failure stays shown, its Retry busy, until an answer settles.
+  const retainedBootstrapFailure = createRetainedQueryFailure(() => bootstrapQuery);
+  const bootstrapFailure = $derived(retainedBootstrapFailure.current);
   const labelsQuery = createQuery(() =>
     campaignLabelOverridesQueryOptions(clients.report, { browser: browser && data.mode === 'live' }),
   );
@@ -452,8 +457,6 @@
   snapshot({ capture: explorationState.capture, id: 'campaigns-page', restore: explorationState.restore });
 </script>
 
-<svelte:head><title>Campaigns · ai-usage</title></svelte:head>
-
 <main aria-busy={shellBusy} class={pageClass} data-report-revision={visibleRevision} data-route-shell="campaigns">
   <div class={shell}>
     <WorkspaceHeader
@@ -464,7 +467,7 @@
     <nav aria-label="Campaign view" class={viewControls}>
       <button
         aria-pressed={campaignView === 'list' ? 'true' : 'false'}
-        class={css(ghostButtonStyle, campaignView === 'list' && activeViewButton)}
+        class={toggleButton}
         onclick={() => selectView('list')}
         type="button"
       >
@@ -472,7 +475,7 @@
       </button>
       <button
         aria-pressed={campaignView === 'timeline' ? 'true' : 'false'}
-        class={css(ghostButtonStyle, campaignView === 'timeline' && activeViewButton)}
+        class={toggleButton}
         onclick={() => selectView('timeline')}
         type="button"
       >
@@ -482,7 +485,7 @@
     <form class={toolbar} onsubmit={applyFilters}>
       <label class={field}
         >Find a campaign<input
-          class={input}
+          class={fieldInput}
           name="q"
           placeholder="Title, project, model…"
           title="Search matches source title text, project and model. Display titles omit some Markdown formatting."
@@ -491,7 +494,7 @@
         ></label
       >
       <label class={field}
-        >Period<select class={input} name="range" value={search.range.mode}>
+        >Period<select class={fieldInput} name="range" value={search.range.mode}>
           <option value="today">Today</option>
           <option value="7d">Last 7 days</option>
           <option value="30d">Last 30 days</option>
@@ -503,7 +506,7 @@
         </select></label
       >
       <label class={field}
-        >Harness<select class={input} name="harness" value={harnessSelection}>
+        >Harness<select class={fieldInput} name="harness" value={harnessSelection}>
           {#if search.harness.length > 1}
             <option value={MULTIPLE_HARNESSES}>Multiple harnesses ({search.harness.join(', ')})</option>
           {/if}
@@ -550,9 +553,9 @@
         <button class={ghostButton} onclick={clearSelection} type="button">Clear selection</button>
       </p>
     {/if}
-    {#if bootstrapUnavailable || bootstrapQuery.error || exploration.error}
+    {#if bootstrapFailure || exploration.error}
       <div class={notice} role="status">
-        {bootstrapQuery.error?.message ?? bootstrapUnavailable ?? exploration.error?.message}
+        {bootstrapFailure?.message ?? exploration.error?.message}
         <button aria-busy={recoveryBusy} class={ghostButton} disabled={recoveryBusy} onclick={retry} type="button">
           Retry
         </button>
@@ -561,7 +564,7 @@
     {#if labelsQuery.error}
       <p class={notice} role="status">Saved campaign labels are unavailable. Showing derived titles.</p>
     {/if}
-    {#if data.mode === 'live' && bootstrapQuery.isPending}
+    {#if data.mode === 'live' && bootstrapQuery.isPending && !bootstrapFailure}
       <p aria-live="polite" class={notice} role="status">Loading report…</p>
     {/if}
     {#if listPages.length > 0 && !listAnswersRequest}

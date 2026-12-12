@@ -1,10 +1,10 @@
-import { describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, test } from 'bun:test';
 import {
   buildCampaignChronology,
   parseSessionQueryRequest,
   sessionQueryFingerprint,
 } from '@ai-usage/report-core/session-query';
-import { QueryObserver } from '@tanstack/svelte-query';
+import { MutationObserver, onlineManager, QueryObserver } from '@tanstack/svelte-query';
 import {
   countDehydratedSessionPagePayloads,
   createHydratedWebQueryClient,
@@ -15,6 +15,11 @@ import {
 import { currentAliasKey, immutableRevisionKey } from './keys';
 import { DEFAULT_BOUNDED_GC_TIME_MS, webQueryPolicies } from './policies';
 import { createQueryTestHarness } from './test-harness';
+
+// A test that times out must not leave the process offline for the next one.
+afterEach(() => {
+  onlineManager.setOnline(true);
+});
 
 describe('request-scoped Web QueryClient', () => {
   test('QUERY-CORE-REQUEST-ISOLATION: isolates overlapping same-key request work and caches', async () => {
@@ -106,13 +111,49 @@ describe('request-scoped Web QueryClient', () => {
 
     expect(defaults.queries).toMatchObject({
       gcTime: DEFAULT_BOUNDED_GC_TIME_MS,
+      networkMode: 'always',
       refetchOnReconnect: false,
       refetchOnWindowFocus: false,
       retry: false,
     });
-    expect(defaults.mutations).toMatchObject({ retry: false });
+    expect(defaults.mutations).toMatchObject({ networkMode: 'always', retry: false });
     expect(Object.hasOwn(defaults.queries ?? {}, 'staleTime')).toBe(false);
     expect(Number.isFinite(defaults.queries?.gcTime)).toBe(true);
+  });
+
+  test('a mutation that sets no network mode runs while the browser reports itself offline', async () => {
+    // The server and engine are on loopback: the browser's online state says nothing about them.
+    let calls = 0;
+    const mutation = new MutationObserver(createWebQueryClient(), {
+      mutationFn: () => {
+        calls += 1;
+        return Promise.resolve('written');
+      },
+    });
+    onlineManager.setOnline(false);
+    const run = mutation.mutate(undefined);
+    await Bun.sleep(0);
+    expect(calls).toBe(1);
+    expect(await run).toBe('written');
+  });
+
+  test('a query that sets no network mode reaches its function and settles while the browser reports itself offline', async () => {
+    let calls = 0;
+    const queryClient = createWebQueryClient();
+    const observer = new QueryObserver(queryClient, {
+      queryFn: () => {
+        calls += 1;
+        return Promise.resolve('read');
+      },
+      queryKey: ['web', 'test', 'offline-read'],
+    });
+    onlineManager.setOnline(false);
+    const unsubscribe = observer.subscribe(() => undefined);
+    await Bun.sleep(0);
+    expect(calls).toBe(1);
+    expect(observer.getCurrentResult()).toMatchObject({ data: 'read', fetchStatus: 'idle', status: 'success' });
+    unsubscribe();
+    queryClient.clear();
   });
 
   test('QUERY-CORE-HYDRATION-TIMESTAMP: preserves authoritative time and avoids a duplicate query', async () => {

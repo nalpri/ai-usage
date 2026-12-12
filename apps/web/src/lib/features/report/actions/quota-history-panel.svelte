@@ -18,7 +18,7 @@
     m: 0,
     p: 0,
     gridColumn: '1 / -1',
-    '& > legend': { color: 'muted', fontSize: '11px', mb: '8px' },
+    '& > legend': { color: 'muted', fontSize: '12px', mb: '8px' },
     '& > button[aria-pressed]': { minW: '56px' },
   });
   const historyControls = css({

@@ -1,7 +1,9 @@
 import { SessionQueryValidationError } from '@ai-usage/report-core/session-query';
 import { ORPCError } from '@orpc/client';
-import { isCancelledError } from '@tanstack/svelte-query';
+import { CancelledError } from '@tanstack/svelte-query';
+import { SkillsQueryError } from '../../query/identities/skills';
 import { SessionReadUnavailableError, SessionRevisionExpiredError } from '../../query/options/session-window';
+import { LazyModuleUnavailableError } from '../report/composition/lazy-module-loader';
 import { FocusedReportRevisionExpiredError } from '../report/composition/report-destination';
 import { ReportBootstrapUnavailableError, ReportReadUnavailableError } from '../report/core/report-errors';
 
@@ -28,7 +30,9 @@ const EXPECTED_RPC_CODES = new Set([
 
 export const isExpectedPrefetchFailure = (cause: unknown): boolean =>
   (cause instanceof ORPCError && EXPECTED_RPC_CODES.has(cause.code)) ||
-  isCancelledError(cause) ||
+  // The Skills client turns a defined contract failure into a value its queries rethrow with the same code.
+  (cause instanceof SkillsQueryError && EXPECTED_RPC_CODES.has(cause.tag)) ||
+  cause instanceof CancelledError ||
   (cause instanceof Error && cause.name === 'AbortError') ||
   (cause instanceof TypeError && NETWORK_FAILURE_PATTERN.test(cause.message)) ||
   cause instanceof ReportBootstrapUnavailableError ||
@@ -36,6 +40,7 @@ export const isExpectedPrefetchFailure = (cause: unknown): boolean =>
   cause instanceof SessionReadUnavailableError ||
   cause instanceof SessionRevisionExpiredError ||
   cause instanceof FocusedReportRevisionExpiredError ||
+  cause instanceof LazyModuleUnavailableError ||
   cause instanceof SessionQueryValidationError;
 
 /** Expected request failures stay in Query; defects must remain observable without breaking routing. */

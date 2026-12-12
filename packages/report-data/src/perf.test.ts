@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { PerfFlagError } from '@ai-usage/report-core/perf-flag';
 import { Cause, Console, Data, Effect, Exit } from 'effect';
 import { withPerfSpan } from './perf';
 
@@ -64,9 +65,24 @@ describe('perf spans', () => {
 
     const spanned = withPerfSpan('aiUsage.test.disabled', effect, () => ({ rows: 1 }));
 
-    expect(spanned).toBe(effect);
-    await runCaptured(spanned, capture);
+    expect(await runCaptured(spanned, capture)).toEqual(Exit.succeed(7));
     expect(lines).toEqual([]);
+  });
+
+  test('reads AI_USAGE_PERF when the span runs, not when it is built', async () => {
+    process.env.AI_USAGE_PERF = 'yes';
+    const spanned = withPerfSpan('aiUsage.test.lazy', Effect.succeed(7));
+    delete process.env.AI_USAGE_PERF;
+    const { capture, lines } = captureConsole();
+
+    expect(await runCaptured(spanned, capture)).toEqual(Exit.succeed(7));
+    expect(lines).toEqual([]);
+  });
+
+  test('fails with the typed flag error when AI_USAGE_PERF holds an unrecognised value', async () => {
+    process.env.AI_USAGE_PERF = 'yes';
+    const exit = await Effect.runPromiseExit(withPerfSpan('aiUsage.test.invalid', Effect.succeed(7)));
+    expect(Exit.isFailure(exit) && Cause.squash(exit.cause)).toBeInstanceOf(PerfFlagError);
   });
 
   test('reports duration, CPU, resident and heap figures with the summary when enabled', async () => {

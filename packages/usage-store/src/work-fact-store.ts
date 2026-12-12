@@ -1,7 +1,7 @@
 // biome-ignore-all lint/style/noExcessiveLinesPerFile: legacy, plan 127
 import type { CanonicalInstant } from '@ai-usage/report-core/canonical-instant';
-import { isRecord } from '@ai-usage/report-core/datasets';
 import { normalizeIsoTimestamp } from '@ai-usage/report-core/provider-status';
+import { storedGuard } from '@ai-usage/report-core/schema-boundary';
 import {
   type CheckoutStatusObservation,
   JIRA_ISSUE_KEY_PATTERN,
@@ -14,17 +14,22 @@ import {
 } from '@ai-usage/report-core/work-attention';
 import { WORK_THREAD_BOUNDS } from '@ai-usage/report-core/work-thread';
 import { WORK_THREAD_VIEW_BOUNDS } from '@ai-usage/report-core/work-thread-view';
-import { Effect } from 'effect';
-import { withUsageStoreReader, withUsageStoreWriter } from './connections';
+import { Effect, Schema } from 'effect';
+import {
+  type UsageStoreWriteInput,
+  usageStoreWriteTargetOf,
+  withUsageStoreReader,
+  withUsageStoreWriter,
+  withUsageStoreWriteTarget,
+} from './connections';
 import { type UsageStoreError, usageStoreError, usageStoreReadError } from './errors';
+import { booleanColumn, booleanFromColumn, inTransaction } from './sqlite-database';
 import { anyJsonValue, decodeNullableStoredJson, decodeStoredJson } from './stored-json';
-import { migrateWorkFactSchema } from './work-fact-schema';
 
-export interface ImportPullRequestObservationsInput {
-  readonly dbPath: string;
+export type ImportPullRequestObservationsInput = UsageStoreWriteInput & {
   /** Re-validated with `parsePullRequestObservation`; a row that fails is counted as rejected. */
   readonly observations: readonly unknown[];
-}
+};
 
 export interface ImportCheckoutStatusObservationsInput {
   readonly dbPath: string;
@@ -47,8 +52,7 @@ export interface WorkFactImportResult {
   readonly unchanged: number;
 }
 
-export interface RecordWorkFactRunInput {
-  readonly dbPath: string;
+export type RecordWorkFactRunInput = UsageStoreWriteInput & {
   readonly disabled: boolean;
   readonly failed: number;
   readonly machineId: string;
@@ -57,7 +61,7 @@ export interface RecordWorkFactRunInput {
   readonly outcomeCode?: 'unauthenticated' | null;
   readonly ranAt: Date | string;
   readonly sourceId: WorkFactSourceId;
-}
+};
 
 export interface WorkFactRunState {
   readonly disabled: boolean;
@@ -184,32 +188,40 @@ export interface JiraSyncState {
   readonly knownKeys: readonly string[];
   readonly pendingKeys: readonly string[];
 }
-const validJiraSyncState = (state: unknown): state is JiraSyncState =>
-  isRecord(state) &&
-  typeof state.checkedThrough === 'string' &&
-  normalizeIsoTimestamp(state.checkedThrough) !== null &&
-  typeof state.fullScanAt === 'string' &&
-  normalizeIsoTimestamp(state.fullScanAt) !== null &&
-  Array.isArray(state.pendingKeys) &&
-  state.pendingKeys.length <= MAX_WORK_FACT_QUERY_LIMIT &&
-  state.pendingKeys.every(
-    (key) =>
-      typeof key === 'string' &&
-      key.length <= WORK_ATTENTION_BOUNDS.maxShortText &&
-      JIRA_ISSUE_KEY_PATTERN.test(key) &&
-      Number(key.split('-').at(-1)) > 0,
-  ) &&
-  new Set(state.pendingKeys).size === state.pendingKeys.length &&
-  Array.isArray(state.knownKeys) &&
-  state.knownKeys.length <= MAX_WORK_FACT_QUERY_LIMIT &&
-  state.knownKeys.every(
-    (key) =>
-      typeof key === 'string' &&
-      key.length <= WORK_ATTENTION_BOUNDS.maxShortText &&
-      JIRA_ISSUE_KEY_PATTERN.test(key) &&
-      Number(key.split('-').at(-1)) > 0,
-  ) &&
-  new Set(state.knownKeys).size === state.knownKeys.length;
+// The stored-fact schema of a Jira synchronization checkpoint (plan 148 packet E2, decision 6), checked on every
+// read of `jira_sync_state.state_json` and on record: a yes/no guard (`storedGuard`) that accepts exactly what the
+// hand guard it replaced accepted, pinned by the characterization cases of `work-fact-store.test.ts`. The reader
+// returns the stored value itself, unknown keys included, as before.
+const isJiraSyncKey = (key: unknown): boolean =>
+  typeof key === 'string' &&
+  key.length <= WORK_ATTENTION_BOUNDS.maxShortText &&
+  JIRA_ISSUE_KEY_PATTERN.test(key) &&
+  Number(key.split('-').at(-1)) > 0;
+/**
+ * Distinct issue keys, at most one query's worth. A declared list rather than `Schema.Array`: the hand guard's
+ * `every` skipped an array hole an in-process caller can pass, which `Schema.Array` would refuse.
+ */
+const JiraSyncKeyList = Schema.declare(
+  (value: unknown): value is readonly string[] =>
+    Array.isArray(value) &&
+    value.length <= MAX_WORK_FACT_QUERY_LIMIT &&
+    value.every(isJiraSyncKey) &&
+    new Set(value).size === value.length,
+  { expected: `at most ${MAX_WORK_FACT_QUERY_LIMIT} distinct Jira issue keys` },
+);
+const JiraSyncInstant = Schema.String.check(
+  Schema.makeFilter((value: string) => normalizeIsoTimestamp(value) !== null, { expected: 'a readable instant' }),
+);
+const JiraSyncStateSchema = Schema.StructWithRest(
+  Schema.Struct({
+    checkedThrough: JiraSyncInstant,
+    fullScanAt: JiraSyncInstant,
+    knownKeys: JiraSyncKeyList,
+    pendingKeys: JiraSyncKeyList,
+  }),
+  [Schema.Record(Schema.String, Schema.Unknown)],
+);
+const validJiraSyncState: (state: unknown) => state is JiraSyncState = storedGuard(JiraSyncStateSchema);
 
 interface SqliteStatement {
   all: (...params: unknown[]) => unknown[];
@@ -310,20 +322,6 @@ interface RunStateRecord {
   ran_at: string;
   source_id: string;
 }
-
-const booleanColumn = (value: boolean | null): number | null => {
-  if (value === null) {
-    return null;
-  }
-  return value ? 1 : 0;
-};
-
-const booleanFromColumn = (value: number | null): boolean | null => {
-  if (value === null) {
-    return null;
-  }
-  return value === 1;
-};
 
 const pullRequestValue = (record: PullRequestRecord, history: unknown): unknown => ({
   accountLabel: record.account_label,
@@ -650,25 +648,24 @@ const retainJiraIssue = (db: SqliteDatabase, key: Pick<JiraIssueObservation, 'ke
 export const importPullRequestObservations = (
   input: ImportPullRequestObservationsInput,
 ): Effect.Effect<WorkFactImportResult, UsageStoreError> => {
+  const target = usageStoreWriteTargetOf(input);
   if (input.observations.length > MAX_WORK_FACT_BATCH) {
     return Effect.fail(
       usageStoreError(
         'importPullRequestObservations',
-        input.dbPath,
+        target.dbPath,
         `Pull request observation batch exceeds ${MAX_WORK_FACT_BATCH} rows`,
         'invalid-input',
       ),
     );
   }
-  return withUsageStoreWriter(input.dbPath, (db) =>
+  return withUsageStoreWriteTarget(target, 'importPullRequestObservations', (db) =>
     Effect.try({
-      // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
       try: () => {
         const result = { inserted: 0, pruned: 0, rejected: 0, unchanged: 0 };
         const touched = new Map<string, Pick<PullRequestObservation, 'host' | 'machineId' | 'number' | 'repository'>>();
-        db.exec('BEGIN IMMEDIATE');
-        try {
-          migrateWorkFactSchema(db);
+        // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
+        inTransaction(db, () => {
           const insert = db.query(`
               INSERT OR IGNORE INTO pull_request_observations (
                 machine_id, host, repository, number, observed_at, outcome, outcome_message, account_label,
@@ -724,14 +721,10 @@ export const importPullRequestObservations = (
           for (const key of touched.values()) {
             result.pruned += retainPullRequest(db, key);
           }
-          db.exec('COMMIT');
-        } catch (cause) {
-          db.exec('ROLLBACK');
-          throw cause;
-        }
+        });
         return result;
       },
-      catch: (cause) => usageStoreError('importPullRequestObservations', input.dbPath, cause, 'storage-failure'),
+      catch: (cause) => usageStoreError('importPullRequestObservations', target.dbPath, cause, 'storage-failure'),
     }),
   );
 };
@@ -751,16 +744,14 @@ export const importCheckoutStatusObservations = (
   }
   return withUsageStoreWriter(input.dbPath, (db) =>
     Effect.try({
-      // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
       try: () => {
         const result = { inserted: 0, pruned: 0, rejected: 0, unchanged: 0 };
         const touched = new Map<
           string,
           Pick<CheckoutStatusObservation, 'checkoutPath' | 'machineId'> & { baselineId: number | null }
         >();
-        db.exec('BEGIN IMMEDIATE');
-        try {
-          migrateWorkFactSchema(db);
+        // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
+        inTransaction(db, () => {
           const insert = db.query(`
               INSERT OR IGNORE INTO checkout_status_observations (
                 machine_id, checkout_path, observed_at, outcome, branch, head_sha, upstream, ahead, behind,
@@ -808,11 +799,7 @@ export const importCheckoutStatusObservations = (
             updateCheckoutCountChanges(db, key, key.baselineId);
             result.pruned += retainCheckout(db, key);
           }
-          db.exec('COMMIT');
-        } catch (cause) {
-          db.exec('ROLLBACK');
-          throw cause;
-        }
+        });
         return result;
       },
       catch: (cause) => usageStoreError('importCheckoutStatusObservations', input.dbPath, cause, 'storage-failure'),
@@ -835,12 +822,11 @@ export const importJiraIssueObservations = (
   }
   return withUsageStoreWriter(input.dbPath, (db) =>
     Effect.try({
-      // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
       try: () => {
         const result = { inserted: 0, pruned: 0, rejected: 0, unchanged: 0 };
         const touched = new Map<string, Pick<JiraIssueObservation, 'key' | 'machineId'>>();
-        db.exec('BEGIN IMMEDIATE');
-        try {
+        // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
+        inTransaction(db, () => {
           const insert = db.query(`
               INSERT OR IGNORE INTO jira_issue_observations (
                 machine_id, issue_key, observed_at, outcome, outcome_message, status, status_category, summary,
@@ -881,11 +867,7 @@ export const importJiraIssueObservations = (
           for (const key of touched.values()) {
             result.pruned += retainJiraIssue(db, key);
           }
-          db.exec('COMMIT');
-        } catch (cause) {
-          db.exec('ROLLBACK');
-          throw cause;
-        }
+        });
         return result;
       },
       catch: (cause) => usageStoreError('importJiraIssueObservations', input.dbPath, cause, 'storage-failure'),
@@ -896,6 +878,7 @@ export const importJiraIssueObservations = (
 export const recordWorkFactRun = (
   input: RecordWorkFactRunInput,
 ): Effect.Effect<{ changed: boolean }, UsageStoreError> => {
+  const target = usageStoreWriteTargetOf(input);
   const ranAt = normalizeIsoTimestamp(input.ranAt);
   const outcomeCode = input.outcomeCode ?? null;
   if (
@@ -909,14 +892,13 @@ export const recordWorkFactRun = (
     !(outcomeCode === null || outcomeCode === 'unauthenticated')
   ) {
     return Effect.fail(
-      usageStoreError('recordWorkFactRun', input.dbPath, 'Work fact run state is invalid', 'invalid-input'),
+      usageStoreError('recordWorkFactRun', target.dbPath, 'Work fact run state is invalid', 'invalid-input'),
     );
   }
   const message = input.message === null ? null : input.message.slice(0, WORK_ATTENTION_BOUNDS.maxDetailText);
-  return withUsageStoreWriter(input.dbPath, (db) =>
+  return withUsageStoreWriteTarget(target, 'recordWorkFactRun', (db) =>
     Effect.try({
       try: () => {
-        migrateWorkFactSchema(db);
         const existing = db
           .query('SELECT * FROM work_fact_run_state WHERE source_id = ?')
           .get(input.sourceId) as RunStateRecord | null;
@@ -952,7 +934,7 @@ export const recordWorkFactRun = (
           (existing.outcome_code ?? null) !== outcomeCode;
         return { changed };
       },
-      catch: (cause) => usageStoreError('recordWorkFactRun', input.dbPath, cause, 'storage-failure'),
+      catch: (cause) => usageStoreError('recordWorkFactRun', target.dbPath, cause, 'storage-failure'),
     }),
   );
 };

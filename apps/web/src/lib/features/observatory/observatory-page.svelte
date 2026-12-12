@@ -1,7 +1,6 @@
 <script lang="ts">
   import { css } from '@ai-usage/design-system/css';
-  import { ghostButton } from '@ai-usage/design-system/report';
-  import { page as pageClass, shell } from '@ai-usage/design-system/svelte';
+  import { field, ghostButton, page as pageClass, shell } from '@ai-usage/design-system/svelte';
   import { createQuery } from '@tanstack/svelte-query';
   import { untrack } from 'svelte';
   import { browser } from '$app/env';
@@ -10,6 +9,7 @@
   import { useOptionalWebQueryRpcContext } from '../../query/rpc-context.svelte';
   import { createReportClient } from '../../rpc/report-client';
   import { ssrUnavailableClient } from '../../rpc/ssr-placeholder';
+  import { destinationHref } from '../shell/navigation';
   import WorkspaceHeader from '../shell/workspace-header.svelte';
   import type { ObservatoryPageData } from './observatory-load';
   import {
@@ -31,7 +31,7 @@
     ...reportBootstrapQueryOptions(client, { browser }),
     enabled: browser && data.mode === 'live',
   }));
-  const manifest = $derived(bootstrap.data?.ok ? bootstrap.data.manifest : null);
+  const manifest = $derived(bootstrap.data?.manifest ?? null);
   const revision = $derived(data.mode === 'live' ? manifest?.revision : observatoryFixtureRevision);
   const generatedAt = $derived(manifest?.generatedAt ?? observatoryFixtureDate);
   const request = $derived(observatoryRequest(new URL(page.url.href), revision ?? 'pending-observatory', generatedAt));
@@ -47,28 +47,23 @@
     gap: '12px',
     alignItems: 'end',
     '& label': { display: 'grid', gap: '6px', fontSize: '12px' },
-    '& input, & select': {
-      p: '8px',
-      maxW: 'full',
-      border: '1px solid token(colors.line)',
-      borderRadius: 'sm',
-      bg: 'surface',
-      color: 'ink',
-    },
   });
   const muted = css({ color: 'muted', fontSize: '13px', overflowWrap: 'anywhere' });
 </script>
-<svelte:head><title>Observatory · AI Usage</title></svelte:head>
 <main class={pageClass}>
   <div class={shell}>
-    <WorkspaceHeader description="Follow observed tokens across projects, models and sessions." heading="Observatory" />
+    <WorkspaceHeader
+      description="Follow observed tokens across projects, models and sessions."
+      eyebrow="Observed tokens"
+      heading="Observatory"
+    />
     <div class={content}>
       <form action="/observatory" class={controls} method="GET">
         {#each [...page.url.searchParams].filter(([key]) => key !== 'range' && key !== 'q') as [key, value]}
           <input name={key} type="hidden" {value}>
         {/each}
         <label
-          >Period<select name="range" value={page.url.searchParams.get('range') ?? '30d'}>
+          >Period<select class={field} name="range" value={page.url.searchParams.get('range') ?? '30d'}>
             <option value="today">Today</option>
             {#if page.url.searchParams.get('range')?.includes('..')}
               <option value={page.url.searchParams.get('range')!}>
@@ -81,14 +76,21 @@
             <option value="all">All history</option>
           </select></label
         >
-        <label>Search sessions<input name="q" type="search" value={page.url.searchParams.get('q') ?? ''}></label>
+        <label
+          >Search sessions<input
+            class={field}
+            name="q"
+            type="search"
+            value={page.url.searchParams.get('q') ?? ''}
+          ></label
+        >
         <button class={ghostButton} type="submit">Apply filters</button>
-        <a class={ghostButton} href={`/campaigns${page.url.search}`}>Explore campaigns</a>
+        <a class={ghostButton} href={destinationHref(page, '/campaigns')}>Explore campaigns</a>
       </form>
       {#if data.mode !== 'live'}
         <p class={muted}>Synthetic demonstration · no local history is read.</p>
       {/if}
-      {#if query.error || bootstrap.error || bootstrap.data?.ok === false}
+      {#if query.error || bootstrap.error}
         <p role="alert">{query.error?.message ?? bootstrap.error?.message ?? 'The report revision is unavailable.'}</p>
         <button
           class={ghostButton}
@@ -105,7 +107,7 @@
           Report captured {generatedAt}. The diagram uses all matching recorded sessions. Automated reviews follow the
           selected origin filters. Tokens do not measure cost or current activity.
         </p>
-        {#if bootstrap.data?.ok && bootstrap.data.bootstrap.support.omittedRows > 0}
+        {#if bootstrap.data && bootstrap.data.bootstrap.support.omittedRows > 0}
           <p class={muted} role="status">
             The report omitted {bootstrap.data.bootstrap.support.omittedRows} rows before filtering. Coverage is
             incomplete.

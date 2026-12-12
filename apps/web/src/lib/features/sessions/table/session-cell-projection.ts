@@ -45,6 +45,8 @@ export type SessionCellProjection =
       readonly classifierLabel: string | null;
       readonly inheritedTitle: string | null;
       readonly kind: 'session';
+      /** "Non-interactive" when the harness declared a non-interactive launch (ADR 0110), at every depth. */
+      readonly launchLabel: string | null;
       readonly originLabel: string | null;
       readonly provenanceFacts: readonly UsageRowProvenance[];
       readonly segments: readonly SessionHighlightSegment[];
@@ -56,6 +58,8 @@ export type SessionCellProjection =
       readonly title: string | undefined;
     };
 
+// `interactive` is the common case and absence is a gap (ADR 0017): neither shows a label.
+const NON_INTERACTIVE_LAUNCH_LABEL = 'Non-interactive';
 const TEXT_COLUMNS = new Set<SessionColumnId>(['session', 'harness', 'machine', 'provider', 'project', 'model']);
 const USAGE_UNAVAILABLE_COLUMNS = new Set<SessionColumnId>([
   'tokIn',
@@ -302,6 +306,7 @@ export const projectSessionCell = (
           : `${classifierRollup} · ${fmtCompactColumn(row.campaignClassifierFreshTokens ?? 0)} fresh`,
       inheritedTitle: inheritedCampaignTitle(row, campaignRootLabel),
       kind: 'session',
+      launchLabel: row.source?.launchMode === 'exec' ? NON_INTERACTIVE_LAUNCH_LABEL : null,
       originLabel: row.origin === 'classifier' ? sessionOriginLabel(row.origin) : null,
       provenanceFacts: provenanceFacts(row, 'title'),
       segments: highlightedSegments(sessionDisplayTitle(row), query),

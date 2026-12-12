@@ -1,18 +1,6 @@
 import { rtkSavingsPct as coreRtkSavingsPct } from '@ai-usage/report-core/csv';
 import type { SerializedRow } from '@ai-usage/report-core/report-data';
-import {
-  compareSessionPresentationRows,
-  sortValueForSessionColumn as sortValueForCoreSessionColumn,
-} from '@ai-usage/report-core/session-query';
 import { fmtMaybeNum, fmtNum, fmtPct } from '../../foundation/presentation/format';
-import type { DashboardRow } from '../../foundation/presentation/report-value';
-import type { SessionColumnId } from '../../foundation/session/session-table-schema';
-import type { TableSortingState } from '../../foundation/table/state';
-
-export const sortValueForRow = (row: DashboardRow, columnId: SessionColumnId): number | string =>
-  sortValueForCoreSessionColumn(row, columnId);
-
-export const compareRows = (sorting: TableSortingState) => compareSessionPresentationRows(sorting);
 
 export const lineDeltaLabel = (row: Pick<SerializedRow, 'lineDelta' | 'linesAdded' | 'linesDeleted'>) => {
   if (row.lineDelta == null) {

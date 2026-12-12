@@ -1,8 +1,8 @@
 <script lang="ts">
   import { css, cx } from '@ai-usage/design-system/css';
   import { panelSub } from '@ai-usage/design-system/svelte';
+  import { fmtBytes } from '../../foundation/presentation/format';
   import type { ManualTransferOperation, ManualUploadProgress } from './manual-transfer-client';
-  import { formatTransferBytes } from './manual-transfer-model';
 
   let {
     now,
@@ -64,16 +64,16 @@
   const progressFillProcessing = css({ opacity: 0.55 });
   const progressHint = css({
     color: 'muted',
-    fontSize: '11px',
+    fontSize: '12px',
     lineHeight: 1.5,
   });
 </script>
 
 <div aria-live="polite" class={progressRegion}>
-  <div class={panelSub}>{progress.fileName} · {formatTransferBytes(progress.fileSize)}</div>
+  <div class={panelSub}>{progress.fileName} · {fmtBytes(progress.fileSize)}</div>
   <div class={progressHeader}>
     {#if progress.phase === 'uploading'}
-      <span>Uploading {formatTransferBytes(progress.loaded)} / {formatTransferBytes(progress.total)}</span>
+      <span>Uploading {fmtBytes(progress.loaded)} / {fmtBytes(progress.total)}</span>
       <span>{percent ?? 0}%</span>
     {:else}
       <span>{processingLabel}</span>

@@ -1,8 +1,9 @@
 import { describe, expect, test } from 'bun:test';
-import type { WorkThreadsContractClient } from '@ai-usage/web-contract/work-threads';
+import { parseWorkThreadsListOutput, type WorkThreadsContractClient } from '@ai-usage/web-contract/work-threads';
 import { createORPCClient, ORPCError } from '@orpc/client';
 import { RPCLink } from '@orpc/client/fetch';
-import { createWorkThreadsClient } from './work-threads-client';
+import { StandardRPCJsonSerializer, StandardRPCSerializer } from '@orpc/client/standard';
+import { createWorkThreadsClient, WorkThreadsReadError } from './work-threads-client';
 
 const query = { cursor: null, limit: 50, project: null, search: null, tab: 'open' } as const;
 const transport = (answer: () => Promise<unknown>) =>
@@ -12,19 +13,56 @@ const transport = (answer: () => Promise<unknown>) =>
     list: answer,
   } as unknown as WorkThreadsContractClient);
 
-const message = async (answer: () => Promise<unknown>): Promise<string | null> => {
-  const result = await transport(answer).list(query);
-  return result.ok ? null : result.error.message;
+const rejectionOf = async (read: Promise<unknown>): Promise<Error> => {
+  try {
+    await read;
+  } catch (error) {
+    if (error instanceof Error) {
+      return error;
+    }
+    throw error;
+  }
+  throw new Error('Expected the read to reject; no failure is ever answered as a value.');
 };
 
+const message = async (answer: () => Promise<unknown>): Promise<string> =>
+  (await rejectionOf(transport(answer).list(query))).message;
+
+const serializer = new StandardRPCSerializer(new StandardRPCJsonSerializer());
+
 describe('Work threads browser client reads', () => {
-  test('passes a typed read failure through unchanged', async () => {
-    const failure = {
-      ok: false,
-      error: { tag: 'Unavailable', message: 'The usage store has not been upgraded.' },
-    } as const;
-    expect(await transport(() => Promise.resolve(failure)).list(query)).toEqual(failure);
-    expect(await transport(() => Promise.resolve(failure)).detail({ threadId: 'x' })).toEqual(failure);
+  test('answers the data itself, and a null detail for a task that does not exist', async () => {
+    const list = parseWorkThreadsListOutput({
+      combineSuggestions: { items: [], truncated: false },
+      counts: { done: 0, open: 0 },
+      generatedAt: '2026-10-24T10:00:00.000Z',
+      jiraIntake: { items: [], truncated: false },
+      machineId: 'test',
+      nextCursor: null,
+      projects: [],
+      rows: [],
+      skippedEvents: 0,
+      sources: [],
+    });
+    expect(await transport(() => Promise.resolve(list)).list(query)).toEqual(list);
+    expect(await transport(() => Promise.resolve(null)).detail({ threadId: 'x' })).toBeNull();
+  });
+
+  test('a defined server error rejects the call with its code and message, unchanged', async () => {
+    const defined = new ORPCError('Unavailable', {
+      defined: true,
+      message: 'The usage store has not been upgraded.',
+      status: 503,
+    });
+    expect(await rejectionOf(transport(() => Promise.reject(defined)).list(query))).toBe(defined);
+    expect(await rejectionOf(transport(() => Promise.reject(defined)).detail({ threadId: 'x' }))).toBe(defined);
+  });
+
+  test('a legacy failure envelope is not an answer: it rejects as unreadable', async () => {
+    const envelope = { ok: false, error: { tag: 'Unavailable', message: 'The usage store has not been upgraded.' } };
+    const failure = await rejectionOf(transport(() => Promise.resolve(envelope)).list(query));
+    expect(failure).toBeInstanceOf(WorkThreadsReadError);
+    expect(failure.message).toContain('reload the page');
   });
 
   test('names a server that cannot be reached, apart from one that answered an error', async () => {
@@ -42,11 +80,34 @@ describe('Work threads browser client reads', () => {
     expect(defined).toBe('The engine is not running.');
   });
 
+  test('through the real RPC link, a defined error arrives defined, with its code and message', async () => {
+    const body = serializer.serialize({
+      code: 'Unavailable',
+      data: {},
+      defined: true,
+      message: 'Tasks could not be read from the usage store.',
+      status: 503,
+    });
+    const link = new RPCLink({
+      fetch: () =>
+        Promise.resolve(
+          new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' }, status: 503 }),
+        ),
+      url: 'http://127.0.0.1/rpc',
+    });
+    const failure = await rejectionOf(
+      createWorkThreadsClient(createORPCClient<WorkThreadsContractClient>(link)).list(query),
+    );
+    expect(failure).toBeInstanceOf(ORPCError);
+    expect(failure instanceof ORPCError && [failure.code, failure.defined]).toEqual(['Unavailable', true]);
+    expect(failure.message).toBe('Tasks could not be read from the usage store.');
+  });
+
   test('through the real RPC link, tells an unreachable server from an answer this page cannot decode', async () => {
-    const throughLink = async (fetch: () => Promise<Response>): Promise<string | null> => {
+    const throughLink = async (fetch: () => Promise<Response>): Promise<string> => {
       const link = new RPCLink({ fetch, url: 'http://127.0.0.1/rpc' });
-      const result = await createWorkThreadsClient(createORPCClient<WorkThreadsContractClient>(link)).list(query);
-      return result.ok ? null : result.error.message;
+      return (await rejectionOf(createWorkThreadsClient(createORPCClient<WorkThreadsContractClient>(link)).list(query)))
+        .message;
     };
     const html = (status: number) => () =>
       Promise.resolve(new Response('<html>Vite error</html>', { headers: { 'content-type': 'text/html' }, status }));
@@ -87,7 +148,7 @@ describe('Work threads browser client reads', () => {
   });
 
   test('names an answer this page cannot read, apart from a transport failure', async () => {
-    const result = await message(() => Promise.resolve({ ok: true, data: { unexpected: true } }));
+    const result = await message(() => Promise.resolve({ unexpected: true }));
     expect(result).toContain('reload the page');
   });
 
@@ -97,6 +158,7 @@ describe('Work threads browser client reads', () => {
       controller.abort();
       return Promise.reject(new DOMException('Aborted', 'AbortError'));
     }).list(query, { signal: controller.signal });
-    await expect(pending).rejects.toThrow();
+    const failure = await rejectionOf(pending);
+    expect(failure).not.toBeInstanceOf(WorkThreadsReadError);
   });
 });

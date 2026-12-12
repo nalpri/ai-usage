@@ -2,10 +2,16 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { Schema } from 'effect';
+import { logEnvironmentReader } from './log-environment';
+
 const WORKSPACE_NAME = 'ai-usage';
 
-const isAbsoluteOverride = (value: string | undefined): value is string =>
-  typeof value === 'string' && value.length > 0 && path.isAbsolute(value);
+const readLogDirectoryOverride = logEnvironmentReader(
+  'AI_USAGE_LOG_DIR',
+  Schema.String.check(Schema.makeFilter((value: string) => path.isAbsolute(value), { expected: 'an absolute path' })),
+  'an absolute path',
+);
 
 const packageJsonAt = async (directory: string): Promise<{ name?: string } | null> => {
   try {
@@ -21,12 +27,16 @@ const packageJsonAt = async (directory: string): Promise<{ name?: string } | nul
   }
 };
 
+/**
+ * An absolute `AI_USAGE_LOG_DIR` as given; unset, `logs/` of the enclosing `ai-usage` workspace, else
+ * `null`. Any other value rejects with `LogEnvironmentError`.
+ */
 export const resolveWideEventLogDirectory = async (
   env: NodeJS.ProcessEnv = process.env,
   startDirectory: string = path.dirname(fileURLToPath(import.meta.url)),
 ): Promise<string | null> => {
-  const override = env.AI_USAGE_LOG_DIR;
-  if (isAbsoluteOverride(override)) {
+  const override = readLogDirectoryOverride(env);
+  if (override !== undefined) {
     return override;
   }
 

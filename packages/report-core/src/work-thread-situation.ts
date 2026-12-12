@@ -1,11 +1,93 @@
 import type { CanonicalInstant } from './canonical-instant';
 import type { CheckoutStatusObservation } from './work-attention';
-import type { WorkThreadFact, WorkThreadNativeRequest, WorkThreadRow } from './work-thread-view';
+import type {
+  WorkThreadAssembledRow,
+  WorkThreadFact,
+  WorkThreadNativeRequest,
+  WorkThreadSourceStatus,
+} from './work-thread-view';
 
 /** Matches the Work attention freshness horizon; freshness is interpreted, never persisted. */
 export const WORK_THREAD_STALE_AFTER_MS = 7 * 86_400_000;
 
-type RemainderSource = 'local' | 'github' | 'jira' | 'sessions';
+/*
+ * The vocabularies of a reading, as runtime lists: the types below are derived from them, so the
+ * wire contract that validates a served reading checks exactly the values this module produces.
+ */
+export const WORK_THREAD_REMAINDER_SOURCES = ['local', 'github', 'jira', 'sessions'] as const;
+// unresolved-review-threads: the count of review threads GitHub reports as unresolved, never ordinary comments.
+export const WORK_THREAD_COUNTED_REMAINDER_KINDS = [
+  'unpushed-commits',
+  'running-session',
+  'unresolved-review-threads',
+] as const;
+export const WORK_THREAD_BASE_REMAINDER_KINDS = ['merge-conflict', 'behind-base'] as const;
+/** Remainders that carry nothing beyond their evidence. */
+export const WORK_THREAD_PLAIN_REMAINDER_KINDS = [
+  // open-pr: the pull request is open but no more specific next step can be established.
+  'open-pr',
+  // awaiting-review: GitHub requires another review and has not requested the operator's review.
+  'awaiting-review',
+  'changes-requested',
+  // draft-pr: the pull request is still a draft and needs the operator's preparation.
+  'draft-pr',
+  'failing-checks',
+  'pending-checks',
+  // ready-to-merge: observed review, checks and mergeability leave the merge as the operator's move.
+  'ready-to-merge',
+  'review-requested',
+  // A review requested from one of the operator's teams: theirs to take or leave, not owed.
+  'team-review-requested',
+  'jira-open',
+  // Every linked PR merged and the ticket in a status the operator's config names as handed
+  // off (a review or QA column): the workflow's next step is someone else's.
+  'jira-after-merge',
+  'source-stale',
+  'source-unknown',
+] as const;
+export const WORK_THREAD_REMAINDER_KINDS = [
+  'native-request',
+  'local-files',
+  ...WORK_THREAD_COUNTED_REMAINDER_KINDS,
+  ...WORK_THREAD_BASE_REMAINDER_KINDS,
+  'source-unavailable',
+  ...WORK_THREAD_PLAIN_REMAINDER_KINDS,
+] as const;
+export const WORK_THREAD_SITUATION_HINTS = [
+  'to-resume',
+  'in-progress',
+  'ready-to-close',
+  'waiting',
+  'undecided',
+  'done',
+] as const;
+export const WORK_THREAD_SITUATION_ACTIONS = [
+  'reopen',
+  'end-follow-up',
+  'resume-session',
+  'open-pr',
+  'open-jira',
+  'copy-context',
+] as const;
+export const WORK_THREAD_SITUATION_REASONS = [
+  ...WORK_THREAD_REMAINDER_KINDS,
+  'follow-up-ended',
+  'explicit-wait',
+  'no-remainder',
+  'merged-complete',
+  'closed-unmerged',
+  // Every pull request is settled, but a linked checkout was not read (never, failed, stale, or
+  // gone after its last read held work): what it holds is unknown, so no end is suggested.
+  'unread-checkout',
+  'next-step',
+] as const;
+/** Whose move it is (ADR 0092): presentation derived per read, never a stored state. */
+export const WORK_THREAD_BANDS = ['yours', 'in-flight', 'to-tidy', 'dormant', 'done'] as const;
+export type WorkThreadBand = (typeof WORK_THREAD_BANDS)[number];
+/** Which source date the current wait is counted from. */
+export const WORK_THREAD_WAIT_BASES = ['asked', 'pull-request', 'merged', 'closed', 'last-commit', 'activity'] as const;
+
+type RemainderSource = (typeof WORK_THREAD_REMAINDER_SOURCES)[number];
 interface RemainderEvidence {
   readonly key: string;
   readonly observedAt: CanonicalInstant | null;
@@ -20,33 +102,10 @@ export type WorkThreadRemainder = RemainderEvidence &
         readonly staged: number | null;
         readonly untracked: number | null;
       }
-    // unresolved-review-threads: the count of review threads GitHub reports as unresolved, never ordinary comments.
-    | { readonly kind: 'unpushed-commits' | 'running-session' | 'unresolved-review-threads'; readonly count: number }
-    | { readonly kind: 'merge-conflict' | 'behind-base'; readonly baseRef: string | null }
+    | { readonly kind: (typeof WORK_THREAD_COUNTED_REMAINDER_KINDS)[number]; readonly count: number }
+    | { readonly kind: (typeof WORK_THREAD_BASE_REMAINDER_KINDS)[number]; readonly baseRef: string | null }
     | { readonly kind: 'source-unavailable'; readonly outcome: string }
-    | {
-        // awaiting-review: GitHub requires another review and has not requested the operator's review.
-        // draft-pr: the pull request is still a draft and needs the operator's preparation.
-        // ready-to-merge: observed review, checks and mergeability leave the merge as the operator's move.
-        // open-pr: the pull request is open but no more specific next step can be established.
-        readonly kind:
-          | 'open-pr'
-          | 'awaiting-review'
-          | 'changes-requested'
-          | 'draft-pr'
-          | 'failing-checks'
-          | 'pending-checks'
-          | 'ready-to-merge'
-          | 'review-requested'
-          // A review requested from one of the operator's teams: theirs to take or leave, not owed.
-          | 'team-review-requested'
-          | 'jira-open'
-          // Every linked PR merged and the ticket in a status the operator's config names as handed
-          // off (a review or QA column): the workflow's next step is someone else's.
-          | 'jira-after-merge'
-          | 'source-stale'
-          | 'source-unknown';
-      }
+    | { readonly kind: (typeof WORK_THREAD_PLAIN_REMAINDER_KINDS)[number] }
   );
 export type Remainder = WorkThreadRemainder;
 const UNREAD_KINDS = ['source-unavailable', 'source-stale', 'source-unknown'] as const;
@@ -55,20 +114,24 @@ export type WorkThreadUnreadRemainder = WorkThreadRemainder & { readonly kind: (
 export const isUnreadRemainder = (remainder: WorkThreadRemainder): remainder is WorkThreadUnreadRemainder =>
   UNREAD_KINDS.some((kind) => kind === remainder.kind);
 export interface WorkThreadSituation {
-  readonly action: 'reopen' | 'end-follow-up' | 'resume-session' | 'open-pr' | 'open-jira' | 'copy-context';
-  readonly hint: 'to-resume' | 'in-progress' | 'ready-to-close' | 'waiting' | 'undecided' | 'done';
-  readonly reason:
-    | WorkThreadRemainder['kind']
-    | 'follow-up-ended'
-    | 'explicit-wait'
-    | 'no-remainder'
-    | 'merged-complete'
-    | 'closed-unmerged'
-    // Every pull request is settled, but a linked checkout was not read (never, failed, stale, or
-    // gone after its last read held work): what it holds is unknown, so no end is suggested.
-    | 'unread-checkout'
-    | 'next-step';
+  readonly action: (typeof WORK_THREAD_SITUATION_ACTIONS)[number];
+  readonly hint: (typeof WORK_THREAD_SITUATION_HINTS)[number];
+  readonly reason: (typeof WORK_THREAD_SITUATION_REASONS)[number];
   readonly remainders: readonly WorkThreadRemainder[];
+}
+/** When the current wait began, from a source's own date, and which date that is. */
+export interface WorkThreadWaitSince {
+  readonly at: CanonicalInstant;
+  readonly basis: (typeof WORK_THREAD_WAIT_BASES)[number];
+}
+/**
+ * A task's reading: what it waits for, whose move it is and since when. Computed per read from the
+ * row, the source statuses and the `generatedAt` of the page it was read in; never stored.
+ */
+export interface WorkThreadReading {
+  readonly band: WorkThreadBand;
+  readonly situation: WorkThreadSituation;
+  readonly waitSince: WorkThreadWaitSince;
 }
 interface DatedObservation {
   readonly observedAt: CanonicalInstant;
@@ -108,7 +171,7 @@ const heldLocalWork = (fact: CheckoutStatusObservation): boolean =>
   (fact.ahead ?? 0) > 0;
 
 // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
-const localRemainders = (row: WorkThreadRow, now: number, remainders: WorkThreadRemainder[]) => {
+const localRemainders = (row: WorkThreadAssembledRow, now: number, remainders: WorkThreadRemainder[]) => {
   for (const marker of row.markers.local) {
     // A missing checkout is an observed absence: the read succeeded and found the checkout gone, so
     // its last successful observation is history, neither current work nor a stale read. When that
@@ -156,7 +219,7 @@ const localRemainders = (row: WorkThreadRow, now: number, remainders: WorkThread
 };
 
 // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
-const pullRequestRemainders = (row: WorkThreadRow, now: number, remainders: WorkThreadRemainder[]) => {
+const pullRequestRemainders = (row: WorkThreadAssembledRow, now: number, remainders: WorkThreadRemainder[]) => {
   for (const marker of row.markers.pullRequests) {
     const fact = observation(marker, 'github', now, remainders);
     if (fact === null) {
@@ -220,7 +283,7 @@ const pullRequestRemainders = (row: WorkThreadRow, now: number, remainders: Work
  * as the task's next action; the original report remains available on its session.
  * This does not resolve a request or change the operator's follow state.
  */
-export const taskNativeRequests = (row: WorkThreadRow): readonly WorkThreadNativeRequest[] => {
+export const taskNativeRequests = (row: WorkThreadAssembledRow): readonly WorkThreadNativeRequest[] => {
   const numbers = new Set(
     row.markers.pullRequests.flatMap((marker) => {
       const fact = marker.latestSuccessful ?? marker.latest;
@@ -259,7 +322,7 @@ export const taskNativeRequests = (row: WorkThreadRow): readonly WorkThreadNativ
  * while one is open or of unknown state, or while an active pull request link has no observation
  * at all.
  */
-export const settledPullRequests = (row: WorkThreadRow): 'merged' | 'closed' | null => {
+export const settledPullRequests = (row: WorkThreadAssembledRow): 'merged' | 'closed' | null => {
   const markers = row.markers.pullRequests;
   const unobservedLink = row.links.some(
     (link) =>
@@ -282,7 +345,7 @@ export const settledPullRequests = (row: WorkThreadRow): 'merged' | 'closed' | n
  * Whether GitHub is read and current for every pull request last known as closed. A closed pull
  * request can reopen, so beside a merged one it still counts as settled only on a current read.
  */
-const closedPullRequestsRead = (row: WorkThreadRow, remainders: readonly WorkThreadRemainder[]): boolean => {
+const closedPullRequestsRead = (row: WorkThreadAssembledRow, remainders: readonly WorkThreadRemainder[]): boolean => {
   const closed = new Set(
     row.markers.pullRequests.filter((marker) => lastKnown(marker)?.state === 'CLOSED').map((marker) => marker.key),
   );
@@ -292,7 +355,7 @@ const closedPullRequestsRead = (row: WorkThreadRow, remainders: readonly WorkThr
 };
 
 // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
-const deriveRemainders = (row: WorkThreadRow, now: number): readonly WorkThreadRemainder[] => {
+const deriveRemainders = (row: WorkThreadAssembledRow, now: number): readonly WorkThreadRemainder[] => {
   const remainders: WorkThreadRemainder[] = [];
   for (const request of taskNativeRequests(row)) {
     if (request.state === 'open' || request.state === 'uncertain') {
@@ -366,6 +429,16 @@ const deriveRemainders = (row: WorkThreadRow, now: number): readonly WorkThreadR
   return remainders;
 };
 
+/**
+ * Whether anything of the task was read: a linked session, or a source whose latest read, or an
+ * earlier one, succeeded. Without it no end is suggested, whatever the intent.
+ */
+const hasReadEvidence = (row: WorkThreadAssembledRow): boolean =>
+  row.sessionCount + row.delegatedSessionCount > 0 ||
+  [...row.markers.local, ...row.markers.pullRequests, ...row.markers.jiraIssues].some(
+    (marker) => marker.latest?.outcome === 'observed' || marker.latestSuccessful !== null,
+  );
+
 const PRIORITY: readonly WorkThreadRemainder['kind'][] = [
   'merge-conflict',
   // A counted set of review threads is the concrete work behind a CHANGES_REQUESTED decision.
@@ -398,7 +471,7 @@ const PRIORITY: readonly WorkThreadRemainder['kind'][] = [
  * `remainders` to be acknowledged. One unread source withholds a suggested end: a linked checkout.
  */
 export const deriveWorkThreadSituation = (
-  row: WorkThreadRow,
+  row: WorkThreadAssembledRow,
   now: string | number | Date,
   additionalRemainders: readonly WorkThreadRemainder[] = [],
   // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
@@ -418,8 +491,13 @@ export const deriveWorkThreadSituation = (
     return { hint: 'in-progress', reason: 'running-session', action: 'resume-session', remainders };
   }
   if (remainders.every(isUnreadRemainder)) {
-    // Absence cannot be asserted through an unread source, so only a fully read task has "nothing left".
-    if (remainders.length === 0 && (row.thread.intent === 'analysis' || row.thread.intent === 'review')) {
+    // Absence cannot be asserted through an unread source, so only a fully read task has "nothing left";
+    // and a task with nothing read at all has no evidence to end on (ADR 0092 point 5).
+    if (
+      remainders.length === 0 &&
+      (row.thread.intent === 'analysis' || row.thread.intent === 'review') &&
+      hasReadEvidence(row)
+    ) {
       return { hint: 'ready-to-close', reason: 'no-remainder', action: 'end-follow-up', remainders };
     }
     // Merged is terminal: its last known state ranks the task whatever GitHub, the sessions or a
@@ -461,5 +539,188 @@ export const deriveWorkThreadSituation = (
     reason,
     action: reason === 'native-request' ? 'resume-session' : sourceAction,
     remainders,
+  };
+};
+
+/**
+ * What the page's sessions source says of a task that has sessions: nothing when it was read and
+ * is current, else one unread remainder. A task without a linked or counted session is not
+ * concerned by that source.
+ */
+const sessionSourceRemainder = (
+  row: WorkThreadAssembledRow,
+  sources: readonly WorkThreadSourceStatus[],
+  now: string,
+): WorkThreadRemainder | null => {
+  const link = row.links.find((item) => item.kind === 'session' && item.detachedAt === null);
+  if (!link && row.sessionCount === 0 && row.delegatedSessionCount === 0) {
+    return null;
+  }
+  const source = sources.find((item) => item.source === 'sessions');
+  if (!source) {
+    return { key: link?.key ?? row.thread.threadId, source: 'sessions', observedAt: null, kind: 'source-unknown' };
+  }
+  const evidence = { key: link?.key ?? row.thread.threadId, source: 'sessions' as const, observedAt: source.lastRunAt };
+  if (source.state !== 'ok') {
+    return { ...evidence, kind: 'source-unavailable', outcome: source.state };
+  }
+  if (source.lastRunAt === null) {
+    return { ...evidence, kind: 'source-unknown' };
+  }
+  return Date.parse(now) - Date.parse(source.lastRunAt) > WORK_THREAD_STALE_AFTER_MS
+    ? { ...evidence, kind: 'source-stale' }
+    : null;
+};
+
+const elapsedBetween = (at: string, now: string): number => {
+  const elapsed = Date.parse(now) - Date.parse(at);
+  if (!Number.isFinite(elapsed)) {
+    throw new RangeError('Two valid instants are required.');
+  }
+  return elapsed;
+};
+
+const instantAtEdge = (
+  instants: readonly (CanonicalInstant | null | undefined)[],
+  edge: 'earliest' | 'latest',
+): CanonicalInstant | null => {
+  const direction = edge === 'latest' ? 1 : -1;
+  let found: CanonicalInstant | null = null;
+  for (const at of instants) {
+    if (typeof at === 'string' && (found === null || direction * (Date.parse(at) - Date.parse(found)) > 0)) {
+      found = at;
+    }
+  }
+  return found;
+};
+
+type WaitStart = { readonly at: CanonicalInstant | null; readonly basis: WorkThreadWaitSince['basis'] } | null;
+
+/** The wait start of a step read from a source: a pull request's latest milestone, or a checkout's last commit. */
+const remainderWaitStart = (
+  row: WorkThreadAssembledRow,
+  primary: WorkThreadRemainder | undefined,
+  createdAt: (key: string) => CanonicalInstant | null | undefined,
+): WaitStart => {
+  if (primary?.source === 'github') {
+    const milestones = row.marks.flatMap((mark) =>
+      mark.fact !== null && mark.source?.key === primary.key ? [mark.at] : [],
+    );
+    return { at: instantAtEdge(milestones, 'latest') ?? createdAt(primary.key) ?? null, basis: 'pull-request' };
+  }
+  if (primary !== undefined && (primary.kind === 'local-files' || primary.kind === 'unpushed-commits')) {
+    const commits = row.markers.local.flatMap((marker) =>
+      marker.key === primary.key && marker.latest?.outcome === 'observed' ? [marker.latest.lastCommitAt] : [],
+    );
+    return { at: instantAtEdge(commits, 'latest'), basis: 'last-commit' };
+  }
+  return null;
+};
+
+const sourceWaitStart = (
+  row: WorkThreadAssembledRow,
+  { reason, remainders }: Pick<WorkThreadSituation, 'reason' | 'remainders'>,
+): WaitStart => {
+  const pullRequests = row.markers.pullRequests.flatMap((marker) => {
+    const fact = lastKnown(marker);
+    return fact === null ? [] : [{ key: marker.key, fact }];
+  });
+  const latestMerge = () =>
+    instantAtEdge(
+      pullRequests.map(({ fact }) => fact.mergedAt),
+      'latest',
+    );
+  const latestClosing = () =>
+    instantAtEdge(
+      pullRequests.map(({ fact }) => fact.closedAt),
+      'latest',
+    );
+  if (reason === 'native-request') {
+    const asked = remainders.flatMap((item) => (item.kind === 'native-request' ? [item.request.askedAt] : []));
+    return { at: instantAtEdge(asked, 'earliest'), basis: 'asked' };
+  }
+  if (reason === 'merged-complete') {
+    return { at: latestMerge(), basis: 'merged' };
+  }
+  if (reason === 'closed-unmerged') {
+    return { at: latestClosing(), basis: 'closed' };
+  }
+  if (reason === 'unread-checkout') {
+    // The checkout has waited to be looked at since the pull requests settled.
+    const merged = latestMerge();
+    return merged === null ? { at: latestClosing(), basis: 'closed' } : { at: merged, basis: 'merged' };
+  }
+  return remainderWaitStart(
+    row,
+    remainders.find((item) => item.kind === reason),
+    (key) => pullRequests.find((item) => item.key === key)?.fact.createdAt,
+  );
+};
+
+/**
+ * When the current wait began, from the sources' own dates (a question asked, a merge, a milestone,
+ * a commit), never from the date the product observed them. Without one, the last activity.
+ */
+export const deriveWorkThreadWaitSince = (
+  row: WorkThreadAssembledRow,
+  situation: Pick<WorkThreadSituation, 'reason' | 'remainders'>,
+): WorkThreadWaitSince => {
+  const start = sourceWaitStart(row, situation);
+  return start === null || start.at === null
+    ? { at: row.lastActivityAt, basis: 'activity' }
+    : { at: start.at, basis: start.basis };
+};
+
+/**
+ * Whose move it is, first match first: an end, something left behind, silence, a step that waits
+ * on the operator. Any other recent task is in flight: nothing known waits on the operator.
+ */
+export const deriveWorkThreadBand = (
+  row: WorkThreadAssembledRow,
+  situation: Pick<WorkThreadSituation, 'hint' | 'reason' | 'remainders'>,
+  now: string,
+): WorkThreadBand => {
+  if (situation.hint === 'done') {
+    return 'done';
+  }
+  if (situation.hint === 'ready-to-close') {
+    return 'to-tidy';
+  }
+  // Silence is measured from the later of the last session activity and the source's own date
+  // for the current wait: a commit made today is activity, whatever the age of the last session.
+  const since = deriveWorkThreadWaitSince(row, situation).at;
+  const lastMove = Date.parse(since) > Date.parse(row.lastActivityAt) ? since : row.lastActivityAt;
+  const stale = elapsedBetween(lastMove, now) > WORK_THREAD_STALE_AFTER_MS;
+  // A delivered task whose checkout was not read is tidying too: the checkout is what is left to look at.
+  const leftBehind =
+    situation.reason === 'local-files' ||
+    situation.reason === 'jira-open' ||
+    situation.reason === 'unread-checkout' ||
+    stale;
+  if (leftBehind && settledPullRequests(row) !== null) {
+    return 'to-tidy';
+  }
+  if (stale) {
+    return 'dormant';
+  }
+  return situation.hint === 'to-resume' ? 'yours' : 'in-flight';
+};
+
+/**
+ * A task's reading, from the row, the source statuses of the page it was read in and that page's
+ * `generatedAt`: the sessions source joins the row's own remainders, then the band and the wait
+ * start follow from the situation.
+ */
+export const readWorkThread = (
+  row: WorkThreadAssembledRow,
+  sources: readonly WorkThreadSourceStatus[],
+  now: string,
+): WorkThreadReading => {
+  const sessionRemainder = sessionSourceRemainder(row, sources, now);
+  const situation = deriveWorkThreadSituation(row, now, sessionRemainder ? [sessionRemainder] : []);
+  return {
+    band: deriveWorkThreadBand(row, situation, now),
+    situation,
+    waitSince: deriveWorkThreadWaitSince(row, situation),
   };
 };

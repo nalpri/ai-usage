@@ -278,5 +278,177 @@ describe('source control client', () => {
     expect(client.getState()).toMatchObject({ connection: 'protocol-mismatch', snapshot: { generation: 2 } });
     expect(await client.execute({ command: 'run-all' })).toBe(false);
     expect(commandCount).toBe(1);
+    client.stop();
+  });
+});
+
+describe('source control stream recovery (K32)', () => {
+  const manualClock = () => {
+    const pending: { callback: () => void; cancelled: boolean; delayMs: number }[] = [];
+    const visible: (() => void)[] = [];
+    return {
+      delays: () => pending.filter((entry) => !entry.cancelled).map((entry) => entry.delayMs),
+      fire: () => {
+        const next = pending.find((entry) => !entry.cancelled);
+        if (next === undefined) {
+          throw new Error('No reopen is scheduled.');
+        }
+        next.cancelled = true;
+        next.callback();
+      },
+      onVisible: (callback: () => void) => {
+        visible.push(callback);
+        return () => {
+          visible.splice(visible.indexOf(callback), 1);
+        };
+      },
+      schedule: (callback: () => void, delayMs: number) => {
+        const entry = { callback, cancelled: false, delayMs };
+        pending.push(entry);
+        return () => {
+          entry.cancelled = true;
+        };
+      },
+      showDocument: () => {
+        for (const callback of [...visible]) {
+          callback();
+        }
+      },
+      visibilityListeners: () => visible.length,
+    };
+  };
+
+  const recoveringClient = () => {
+    const clock = manualClock();
+    const sources: (FakeEventSource & { readyState: number })[] = [];
+    const client = createSourceControlClient({
+      createEventSource: () => {
+        const source = Object.assign(new FakeEventSource(), { readyState: 1 });
+        sources.push(source);
+        return source;
+      },
+      onVisible: clock.onVisible,
+      schedule: clock.schedule,
+    });
+    const current = () => {
+      const source = sources.at(-1);
+      if (source === undefined) {
+        throw new Error('No event source was opened.');
+      }
+      return source;
+    };
+    return { client, clock, current, sources };
+  };
+
+  test('reopens after a protocol mismatch with a bounded doubling backoff that a snapshot resets', () => {
+    const { client, clock, current, sources } = recoveringClient();
+    client.start();
+    current().emit(snapshot(1));
+    current().emitControlState('protocol-mismatch');
+
+    expect(sources[0]?.closed).toBe(true);
+    expect(client.getState().connection).toBe('protocol-mismatch');
+    expect(clock.delays()).toEqual([5000]);
+
+    clock.fire();
+    expect(sources).toHaveLength(2);
+    expect(client.getState().connection).toBe('protocol-mismatch');
+    for (const expected of [10_000, 20_000, 40_000, 60_000, 60_000]) {
+      current().emitControlState('protocol-mismatch');
+      expect(clock.delays()).toEqual([expected]);
+      clock.fire();
+    }
+
+    current().emit(snapshot(2));
+    current().emitControlState('live');
+    expect(client.getState().connection).toBe('live');
+    current().emitControlState('protocol-mismatch');
+    expect(clock.delays()).toEqual([5000]);
+    client.stop();
+  });
+
+  test('keeps doubling and never reports live while an incompatible engine sends a snapshot before each mismatch', () => {
+    const { client, clock, current } = recoveringClient();
+    const connections: string[] = [];
+    client.subscribe((state) => connections.push(state.connection));
+    client.start();
+    current().emit(snapshot(1));
+    current().emitControlState('protocol-mismatch');
+    expect(clock.delays()).toEqual([5000]);
+
+    for (const [index, expected] of [10_000, 20_000, 40_000, 60_000].entries()) {
+      clock.fire();
+      connections.length = 0;
+      current().emit(snapshot(index + 2));
+      current().emitControlState('protocol-mismatch');
+      expect(connections).not.toContain('live');
+      expect(client.getState()).toMatchObject({
+        connection: 'protocol-mismatch',
+        snapshot: { generation: index + 2 },
+      });
+      expect(clock.delays()).toEqual([expected]);
+    }
+
+    clock.fire();
+    current().emit(snapshot(9));
+    current().emitControlState('live');
+    expect(client.getState().connection).toBe('live');
+    current().emitControlState('protocol-mismatch');
+    expect(clock.delays()).toEqual([5000]);
+    client.stop();
+  });
+
+  test('reopens a native stream that reports CLOSED, but leaves its own retry to a connecting one', () => {
+    const { client, clock, current, sources } = recoveringClient();
+    client.start();
+    current().emit(snapshot(1));
+
+    current().readyState = 0;
+    current().onerror?.(new Event('error'));
+    expect(client.getState().connection).toBe('disconnected');
+    expect(clock.delays()).toEqual([]);
+    expect(sources[0]?.closed).toBe(false);
+
+    current().readyState = 2;
+    current().onerror?.(new Event('error'));
+    expect(sources[0]?.closed).toBe(true);
+    expect(clock.delays()).toEqual([5000]);
+    clock.fire();
+    expect(sources).toHaveLength(2);
+    expect(client.getState().connection).toBe('disconnected');
+    current().emit(snapshot(2));
+    expect(client.getState().connection).toBe('live');
+    client.stop();
+  });
+
+  test('reopens immediately when the document becomes visible while a reopen waits', () => {
+    const { client, clock, current, sources } = recoveringClient();
+    client.start();
+    clock.showDocument();
+    expect(sources).toHaveLength(1);
+
+    current().emitControlState('protocol-mismatch');
+    clock.showDocument();
+    expect(sources).toHaveLength(2);
+    expect(clock.delays()).toEqual([]);
+    client.stop();
+  });
+
+  test('stop cancels a pending reopen and removes the visibility listener', () => {
+    const { client, clock, current, sources } = recoveringClient();
+    client.start();
+    expect(clock.visibilityListeners()).toBe(1);
+    current().emitControlState('protocol-mismatch');
+    expect(clock.delays()).toEqual([5000]);
+
+    client.stop();
+    expect(clock.delays()).toEqual([]);
+    expect(clock.visibilityListeners()).toBe(0);
+    expect(client.getState().connection).toBe('stopped');
+
+    const stale = sources[0];
+    stale?.emitControlState('protocol-mismatch');
+    expect(clock.delays()).toEqual([]);
+    expect(sources).toHaveLength(1);
   });
 });

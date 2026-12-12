@@ -1,3 +1,4 @@
+import { Database } from 'bun:sqlite';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -17,6 +18,7 @@ import type { WorkThreadListQuery } from '@ai-usage/report-core/work-thread-view
 import { queryWorkThreadLinks } from '@ai-usage/usage-store/reader';
 import {
   applyWorkThreadCommand,
+  importClaudeDesktopSessions,
   importPullRequestObservations,
   initializeUsageStore,
   publishServedReportRevision,
@@ -239,6 +241,66 @@ const observePr = async (
 };
 
 describe('branch evidence (ADR 0081)', () => {
+  test('counts a Desktop row the title read refuses when the index is rebuilt, never a silent drop', async () => {
+    const dbPath = await fixture();
+    await run(
+      importClaudeDesktopSessions({
+        completeness: { filesParsed: 1, filesSeen: 1, rejected: 0, truncated: false, unsupported: 0 },
+        dbPath,
+        machineId: MACHINE,
+        observations: [
+          {
+            accountDirectory: 'account',
+            archived: false,
+            branch: null,
+            cliSessionId: 'untitled',
+            completedTurns: null,
+            createdAt: at(-3),
+            cwd: '/work/repo',
+            declaredPullRequests: [],
+            desktopSessionId: 'local_untitled',
+            effort: null,
+            fileModifiedAt: at(-3),
+            filePath: '.config/Claude/claude-code-sessions/account/org/local_untitled.json',
+            format: 'claude-desktop-session-v1',
+            lastActivityAt: at(-3),
+            lastTurnReport: null,
+            machineId: MACHINE,
+            model: null,
+            observedAt: at(-3),
+            openSuggestions: [],
+            organizationDirectory: 'org',
+            originCwd: null,
+            priorCliSessionIds: ['untitled-earlier'],
+            resolvedSuggestions: {},
+            sideSessionNotes: [],
+            sourceBranch: null,
+            spawnedFrom: null,
+            title: 'Fixture: desktop title',
+            titleSource: 'auto',
+            turnSummary: null,
+            unsupportedReason: null,
+            worktreePath: null,
+            wrapUpDescription: null,
+            writtenBranches: [],
+          },
+        ],
+      }),
+    );
+    const writable = new Database(dbPath);
+    try {
+      writable
+        .query('UPDATE claude_desktop_sessions SET prior_cli_session_ids_json = ? WHERE desktop_session_id = ?')
+        .run('not json', 'local_untitled');
+    } finally {
+      writable.close(true);
+    }
+    await publish(dbPath, [onBranch('untitled', ['feat/untitled'], { titleSource: 'id' })]);
+    expect(await reconcile(dbPath)).toMatchObject({ desktopTitlesSkipped: 1, indexed: true });
+    // An index already built for the revision reads no Desktop row, so it refuses none.
+    expect(await reconcile(dbPath)).toMatchObject({ desktopTitlesSkipped: 0, indexed: false });
+  });
+
   test('recent interactive work on a branch becomes one task, read through its SSH alias', async () => {
     const dbPath = await fixture();
     await publish(dbPath, [
@@ -246,7 +308,12 @@ describe('branch evidence (ADR 0081)', () => {
       onBranch('second', ['feat/parser'], { date: at(-3) }),
       onBranch('untitled', ['feat/untitled'], { titleSource: 'id' }),
     ]);
-    expect(await reconcile(dbPath)).toMatchObject({ created: 2, indexed: true, truncated: false });
+    expect(await reconcile(dbPath)).toMatchObject({
+      created: 2,
+      desktopTitlesSkipped: 0,
+      indexed: true,
+      truncated: false,
+    });
     const row = await rowOf(dbPath, 'Write the parser');
     expect(row.thread).toMatchObject({ origin: 'session', originKey: 'branch:github.com/fixture/repo@feat/parser' });
     expect(row.thread.projectLabel).toBe('Fixture/Repo');
@@ -285,6 +352,24 @@ describe('branch evidence (ADR 0081)', () => {
     expect(result.created).toBe(0);
     expect(result.suppressed).toBe(4);
     expect(await openTitles(dbPath)).toEqual([]);
+  });
+
+  test('a Claude session declared non-interactive creates no task, one without a launch mode still does (ADR 0110)', async () => {
+    const claude = (id: string) => ({
+      harness: 'Claude',
+      source: { harnessKey: 'claude', machineId: MACHINE, rootSourceSessionId: id, sourceSessionId: id },
+    });
+    const dbPath = await fixture();
+    await publish(dbPath, [
+      onBranch('claude-print', ['feat/claude-print'], { ...claude('claude-print'), launchMode: 'exec' }),
+      onBranch('claude-terminal', ['feat/claude-terminal'], {
+        ...claude('claude-terminal'),
+        launchMode: 'unrecorded',
+        sessionLabel: 'Claude terminal work',
+      }),
+    ]);
+    expect(await reconcile(dbPath)).toMatchObject({ created: 1 });
+    expect(await openTitles(dbPath)).toEqual(['Claude terminal work']);
   });
 
   test("a followed PR holds its head branch, and that branch's sessions join it until detached", async () => {

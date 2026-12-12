@@ -2,7 +2,6 @@ import {
   isSessionSortField,
   type SessionPresentationRow,
   type SessionSortField,
-  sessionSortFields,
   sortValueForSessionColumn as sortValueForCoreSessionColumn,
 } from '@ai-usage/report-core/session-query';
 import type { TableSortingState, TableVisibilityState } from '../table/state';
@@ -95,8 +94,6 @@ const legacyDefaultVisibleColumnIds = new Set<string>([
   'cost',
   'duration',
 ]);
-
-export const sessionColumnIds: SessionColumnId[] = [...sessionSortFields];
 export const searchableColumnDiffIds = sessionColumnEntries.flatMap((column) =>
   column.hideable === false ? [] : [column.id as SearchableColumnDiffId],
 );

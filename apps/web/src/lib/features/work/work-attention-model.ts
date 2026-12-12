@@ -9,6 +9,7 @@ import {
   WORK_ATTENTION_BOUNDS,
   WORK_ATTENTION_KINDS,
   WORK_REQUEST_DORMANT_AFTER_MS,
+  WORK_SETTLING_INTERPRETATION_KINDS,
   type WorkAttentionDataset,
   type WorkAttentionKind,
   type WorkFact,
@@ -18,6 +19,8 @@ import {
   type WorkRoot,
   workSessionKeyString,
 } from '@ai-usage/report-core/work-attention';
+import { isWorkRequestDeclaration } from '@ai-usage/report-core/work-attention-interpretation';
+import { isEncodedSelectionList } from '../../foundation/navigation/svelte/dashboard-url';
 import { displayTitle } from '../../foundation/presentation/display-title';
 import { fmtAge } from '../../foundation/presentation/format';
 
@@ -62,10 +65,9 @@ const TRAILING_PUNCTUATION = /[\s,;:.\u2014-]+$/;
 const isAttentionKind = (value: string): value is WorkAttentionKind =>
   (WORK_ATTENTION_KINDS as readonly string[]).includes(value);
 
-const readList = (params: URLSearchParams, name: string): readonly string[] => [
+const listValues = (occurrences: readonly string[]): readonly string[] => [
   ...new Set(
-    params
-      .getAll(name)
+    occurrences
       .flatMap((value) => value.split(LIST_SEPARATOR))
       .map((value) => value.trim())
       .filter((value) => value.length > 0)
@@ -73,10 +75,21 @@ const readList = (params: URLSearchParams, name: string): readonly string[] => [
   ),
 ];
 
+const readList = (params: URLSearchParams, name: string): readonly string[] => listValues(params.getAll(name));
+
+/**
+ * `harness` and `machine` also name two keys of the app-wide selection, which every link carries
+ * through this page as the list the dashboard codec writes (report labels in a JSON array). This
+ * page filters on registry keys and machine ids, so that list is not its filter: it is skipped
+ * here and kept in the address by `writeWorkAttentionSearch`, beside the page's own list.
+ */
+const readOwnList = (params: URLSearchParams, name: string): readonly string[] =>
+  listValues(params.getAll(name).filter((value) => !isEncodedSelectionList(value)));
+
 export const parseWorkAttentionSearch = (params: URLSearchParams): WorkAttentionSearch => ({
   attention: readList(params, 'attention').filter(isAttentionKind),
-  harness: readList(params, 'harness'),
-  machine: readList(params, 'machine'),
+  harness: readOwnList(params, 'harness'),
+  machine: readOwnList(params, 'machine'),
   project: readList(params, 'project'),
   query: (params.get('q') ?? '').trim().slice(0, MAX_QUERY_LENGTH),
   root: params.get('root')?.trim() || null,
@@ -91,13 +104,24 @@ export const writeWorkAttentionSearch = (url: URL, search: WorkAttentionSearch):
       next.searchParams.set(name, values.join(LIST_SEPARATOR));
     }
   };
+  /** The page's own list, after the carried selection of the same name (`readOwnList`). */
+  const writeOwn = (name: string, values: readonly string[]): void => {
+    const carried = next.searchParams.getAll(name).filter(isEncodedSelectionList);
+    next.searchParams.delete(name);
+    for (const value of carried) {
+      next.searchParams.append(name, value);
+    }
+    if (values.length > 0) {
+      next.searchParams.append(name, values.join(LIST_SEPARATOR));
+    }
+  };
   next.searchParams.delete('q');
   if (search.query.trim().length > 0) {
     next.searchParams.set('q', search.query.trim());
   }
   write('attention', search.attention);
-  write('harness', search.harness);
-  write('machine', search.machine);
+  writeOwn('harness', search.harness);
+  writeOwn('machine', search.machine);
   write('project', search.project);
   next.searchParams.delete('root');
   if (search.root) {
@@ -414,11 +438,13 @@ export const workUndeclaredSituation = (root: WorkRoot): string => {
  */
 export type WorkRootStanding = 'answered' | 'archived' | 'current' | 'handled' | 'none' | 'not-declared' | 'reconsider';
 
+// The settling kinds of the current request. The keys are written here; `satisfies` checks them, at
+// compile time only, against the list's kinds minus `earlier-*` (those settle a replaced declaration).
 const CLOSING_STANDINGS: Partial<Record<WorkInterpretationKind, WorkRootStanding>> = {
   'request-answered': 'answered',
   'request-archived': 'archived',
   'request-handled-elsewhere': 'handled',
-};
+} satisfies Record<Exclude<(typeof WORK_SETTLING_INTERPRETATION_KINDS)[number], `earlier-${string}`>, WorkRootStanding>;
 
 export const workRootStanding = (root: WorkRoot): WorkRootStanding => {
   if (root.key.harness === 'codex') {
@@ -430,10 +456,13 @@ export const workRootStanding = (root: WorkRoot): WorkRootStanding => {
       return standing;
     }
   }
-  if (root.attention === 'human-request') {
+  // The session's own request (ADR 0082), never `attention` alone: a Jira reply also raises it.
+  if (root.attention === 'human-request' && workRootDeclaredRequest(root) !== null) {
     return root.reconsidered ? 'reconsider' : 'current';
   }
-  return root.attention === 'not-observable' ? 'not-declared' : 'none';
+  // Only Claude Desktop declares turns (ADR 0059): a Jira reply on another harness's root is no "nothing asked".
+  const undeclared = root.attention === 'human-request' && root.key.harness !== 'claude';
+  return root.attention === 'not-observable' || undeclared ? 'not-declared' : 'none';
 };
 
 export const WORK_STANDING_LABELS: Readonly<Record<WorkRootStanding, string>> = {
@@ -523,12 +552,8 @@ const decisionOf = (root: WorkRoot, entry: WorkInterpretation): WorkRootDecision
   }
 };
 
-const DECISION_ORDER: readonly WorkInterpretationKind[] = [
-  'request-answered',
-  'request-handled-elsewhere',
-  'request-archived',
-  'earlier-request-answered',
-];
+// The one list, omitting `earlier-request-superseded`: a replaced declaration records no decision.
+const DECISION_ORDER = WORK_SETTLING_INTERPRETATION_KINDS.filter((kind) => kind !== 'earlier-request-superseded');
 
 export const workRootLastDecision = (root: WorkRoot): WorkRootDecision | null => {
   if (root.key.harness === 'codex') {
@@ -551,19 +576,24 @@ export const workRootPastProposalIds = (root: WorkRoot): ReadonlySet<string> =>
       .flatMap(({ evidence }) => evidence),
   );
 
+/** What the declaration asks, read as the interpretation read it (ADR 0082), never by its raw status. */
+export const workRootDeclaredRequest = ({ declared }: WorkRoot): string | null =>
+  declared && isWorkRequestDeclaration(declared.status, declared.needsAction) ? declared.needsAction : null;
 /** What the person can do next, in one line; `null` when nothing is asked of them. */
 export const workRootNextAction = (root: WorkRoot): string | null => {
   if (root.key.harness === 'codex' && root.attention === 'human-request') {
     return 'Open the question in Codex and answer there; this view only observes its evidence.';
   }
-  switch (workRootStanding(root)) {
+  const standing = workRootStanding(root);
+  // Waiting on the person without a current request of its own: the Jira reply is the reason.
+  if (root.attention === 'human-request' && standing !== 'current' && standing !== 'reconsider') {
+    return 'Read the new Jira reply, then resume the session.';
+  }
+  switch (standing) {
     case 'current':
-      if (root.declared?.status === 'review_ready') {
-        return 'Review the change, then tell the session in Claude Desktop.';
-      }
-      return root.declared?.needsAction
-        ? 'Answer in Claude Desktop.'
-        : 'Read the new Jira reply, then resume the session.';
+      return root.declared?.status === 'review_ready'
+        ? 'Review the change, then tell the session in Claude Desktop.'
+        : 'Answer in Claude Desktop.';
     case 'reconsider':
       return isDormant(root)
         ? `Nothing happened in it for over ${DORMANT_DAYS} days; answer or archive the session in Claude Desktop to settle it.`

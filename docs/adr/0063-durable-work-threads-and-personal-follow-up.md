@@ -4,7 +4,7 @@
 - **Date:** 2026-10-24
 - **Extends:** [0050](0050-work-attention-facts-outside-the-served-revision.md), [0051](0051-engine-read-only-github-and-checkout-observation.md), [0054](0054-jira-issue-facts-explicit-keys-read-only.md)
 - **Plan:** [123](../../plans/123-work-thread-convergence.md)
-- **Amended by:** [0078](0078-work-association-evidence-and-activity.md), [0079](0079-ticket-routing-and-jira-intake.md) (assigned issues enter an intake, not tasks), [0080](0080-combined-work-threads.md) (combined tasks), [0081](0081-work-branch-evidence.md) (sessions by recorded branch), [0082](0082-work-priorities-reports-team-reviews-handed-off-tickets.md) (team reviews, handed-off tickets), [0083](0083-pull-request-status-history-milestones.md) (pull request milestones on the timeline)
+- **Amended by:** [0078](0078-work-association-evidence-and-activity.md), [0079](0079-ticket-routing-and-jira-intake.md) (assigned issues enter an intake, not tasks), [0080](0080-combined-work-threads.md) (combined tasks), [0081](0081-work-branch-evidence.md) (sessions by recorded branch), [0082](0082-work-priorities-reports-team-reviews-handed-off-tickets.md) (team reviews, handed-off tickets), [0083](0083-pull-request-status-history-milestones.md) (pull request milestones on the timeline), [0117](0117-work-thread-volume-is-read-not-stored.md) (a task's volume, read on request)
 
 > Amended 2026-12-05 (plan 141): the decision said "the web and the CLI read it
 > through `query_only` connections". Only the web reads Work threads; no CLI
@@ -12,6 +12,11 @@
 > projection, ADR 0058). A future CLI or MCP read stays read-only through
 > `query_only`. The replication outbox named in the same clause was removed by
 > ADR 0084; Work threads were never in it. The decision is otherwise unchanged.
+>
+> Amended 2026-12-06 (plan 151): the CLI and the MCP server now read candidate
+> Work threads, read-only, through the Work context
+> ([ADR 0108](0108-harness-sessions-see-candidate-work-threads-through-branch-evidence.md));
+> the web remains the only reader of the Work thread view.
 
 ## Context
 

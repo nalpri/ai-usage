@@ -46,5 +46,3 @@ export const createWebRpcRouter = (dependencies: WebRpcRouterDependencies) =>
     workRouting: createWorkRoutingRpcRouter(dependencies.workRouting),
     workThreads: createWorkThreadsRpcRouter(dependencies.workThreads),
   }) satisfies Router<WebContract, Record<never, never>>;
-
-export type WebRpcRouter = ReturnType<typeof createWebRpcRouter>;

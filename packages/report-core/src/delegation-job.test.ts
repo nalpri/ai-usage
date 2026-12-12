@@ -10,7 +10,13 @@ import {
   summarizeDelegationJobView,
 } from './delegation-job';
 import { DELEGATION_RESULT_BOUNDS } from './delegation-result';
-import { DELEGATION_BOUNDS, DELEGATION_ROUTE_BLOCKERS } from './delegation-vocabulary';
+import {
+  DELEGATION_BOUNDS,
+  DELEGATION_JOB_STATES,
+  DELEGATION_JOB_TRANSITIONS,
+  DELEGATION_ROUTE_BLOCKERS,
+  delegationJobStatesReaching,
+} from './delegation-vocabulary';
 
 const NOW = '2026-10-25T10:00:00.000Z';
 const LATER = '2026-10-25T10:05:00.000Z';
@@ -272,6 +278,7 @@ const maximalJob = (char = FILL): DelegationJob => {
     machineId: text(DELEGATION_JOB_BOUNDS.maxTextCharacters),
     modelRequested: text(DELEGATION_JOB_BOUNDS.maxTextCharacters),
     modelResolved: text(DELEGATION_JOB_BOUNDS.maxTextCharacters),
+    nativeSessionId: text(DELEGATION_JOB_BOUNDS.maxIdCharacters),
     poolId: text(DELEGATION_JOB_BOUNDS.maxIdCharacters),
     qualification: {
       ...job.qualification,
@@ -631,6 +638,27 @@ describe('parseDelegationEvaluationInput', () => {
       kind: 'ok',
     });
   });
+
+  test('refuses an over-long checks list without reading its entries', () => {
+    let reads = 0;
+    const checks: unknown[] = [];
+    for (let index = 0; index <= DELEGATION_BOUNDS.maxEvaluationChecks; index += 1) {
+      Object.defineProperty(checks, index, {
+        enumerable: true,
+        get: () => {
+          reads += 1;
+          return 'bun test';
+        },
+      });
+    }
+    expect(parseDelegationEvaluationInput({ checks, kind: 'verification', verdict: 'refuted' }, edge)).toEqual({
+      issues: [
+        `checks must be at most ${DELEGATION_BOUNDS.maxEvaluationChecks} lines of at most ${DELEGATION_BOUNDS.maxEvaluationCheckCharacters} characters`,
+      ],
+      kind: 'invalid',
+    });
+    expect(reads).toBe(0);
+  });
 });
 
 describe('projectDelegationJobView', () => {
@@ -976,6 +1004,7 @@ describe('projectDelegationJobView', () => {
       frozenScope: heavy.scope,
       jobId: JOB_ID,
       machineId: heavy.machineId,
+      nativeSessionId: heavy.nativeSessionId,
       request: { checkoutPath: heavy.request.checkout.path, scope: heavy.request.scope },
       retryOf: RETRY_OF,
       route: { poolId: heavy.poolId, routeId: heavy.routeId },
@@ -1051,6 +1080,35 @@ describe('projectDelegationJobView', () => {
     expect(bare.truncation.scopeFiles).toBeGreaterThan(0);
     expect(bare.executedScope?.fileCount).toBe(256);
     expect(bare.frozenScope).toEqual(base.scope);
+  });
+
+  test("carries the worker's own session id, null when the harness reported none", () => {
+    expect(projectDelegationJobView({ ...job, nativeSessionId: 'abc' }, [], { now: LATER }).nativeSessionId).toBe(
+      'abc',
+    );
+    expect(projectDelegationJobView({ ...job, nativeSessionId: null }, [], { now: LATER }).nativeSessionId).toBeNull();
+  });
+
+  test('keeps the reserved bytes free under the bound for a field an edge appends, and refuses an invalid reservation', () => {
+    const heavy = maximalJob();
+    const crowd = maximalCrowd();
+    const reserved = projectDelegationJobView(heavy, crowd, { now: LATER, reservedBytes: 2048 });
+    expect(bytesOf(reserved)).toBeLessThanOrEqual(DELEGATION_BOUNDS.maxJobViewBytes - 2048);
+    expect(reserved.nativeSessionId).toBe(heavy.nativeSessionId);
+    // Without a reservation the same record uses the space it was given back.
+    expect(bytesOf(projectDelegationJobView(heavy, crowd, { now: LATER }))).toBeGreaterThan(bytesOf(reserved));
+    for (const reservedBytes of [-1, 1.5, Number.NaN]) {
+      expect(() => projectDelegationJobView(job, [], { now: LATER, reservedBytes })).toThrow(RangeError);
+    }
+  });
+
+  test('states the bound it applied, after the reservation, when no reduction fits', () => {
+    const reservedBytes = DELEGATION_BOUNDS.maxJobViewBytes - 1;
+    expect(() => projectDelegationJobView(job, [], { now: LATER, reservedBytes })).toThrow(
+      new RegExp(
+        `over its bound of 1 \\(${String(DELEGATION_BOUNDS.maxJobViewBytes)} bytes less ${String(reservedBytes)} reserved\\)\\.$`,
+      ),
+    );
   });
 });
 
@@ -1172,5 +1230,33 @@ describe('summarizeDelegationJobView', () => {
     expect(summary.scope).toEqual({ base: 'r'.repeat(256), head: 'h'.repeat(256), kind: 'range' });
     // The list answer wraps the entries in its envelope (notice, counts); one KiB covers it.
     expect(50 * bytesOf(summary) + 1024).toBeLessThanOrEqual(MCP_TOOL_OUTPUT_BYTES);
+  });
+});
+
+describe('delegation job transitions', () => {
+  test('pins every state change a delegation job may make through a transition (ADR 0077)', () => {
+    expect(DELEGATION_JOB_TRANSITIONS).toEqual({
+      requested: ['starting', 'running', 'finished', 'failed', 'cancelled'],
+      starting: ['running', 'finished', 'failed', 'cancelled'],
+      running: ['running', 'finished', 'failed', 'cancelled'],
+      finished: [],
+      failed: [],
+      cancelled: [],
+      refused: [],
+      abstained: [],
+      lost: [],
+    });
+    expect(Object.keys(DELEGATION_JOB_TRANSITIONS).sort()).toEqual([...DELEGATION_JOB_STATES].sort());
+  });
+
+  test('derives the states a target may be reached from', () => {
+    expect(delegationJobStatesReaching('starting')).toEqual(['requested']);
+    expect(delegationJobStatesReaching('running')).toEqual(['requested', 'starting', 'running']);
+    for (const ended of ['finished', 'failed', 'cancelled'] as const) {
+      expect(delegationJobStatesReaching(ended)).toEqual(['requested', 'starting', 'running']);
+    }
+    for (const unreachable of ['requested', 'refused', 'abstained', 'lost'] as const) {
+      expect(delegationJobStatesReaching(unreachable)).toEqual([]);
+    }
   });
 });

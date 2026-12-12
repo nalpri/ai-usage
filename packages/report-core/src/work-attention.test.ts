@@ -11,6 +11,8 @@ import {
   parseJiraIssueObservation,
   parsePullRequestObservation,
   WORK_ATTENTION_BOUNDS,
+  WORK_INTERPRETATION_KINDS,
+  WORK_SETTLING_INTERPRETATION_KINDS,
 } from './work-attention';
 
 const desktop = {
@@ -66,6 +68,21 @@ const desktop = {
   wrapUpDescription: null,
   writtenBranches: ['feat/example'],
 };
+
+describe('WORK_SETTLING_INTERPRETATION_KINDS', () => {
+  test('lists the five kinds that settle a request (ADR 0056, ADR 0058), once each, in their reading order', () => {
+    expect(WORK_SETTLING_INTERPRETATION_KINDS).toEqual([
+      'request-answered',
+      'request-handled-elsewhere',
+      'request-archived',
+      'earlier-request-answered',
+      'earlier-request-superseded',
+    ]);
+    // Every one belongs to the interpretation vocabulary the wire contract carries.
+    const vocabulary: readonly string[] = WORK_INTERPRETATION_KINDS;
+    expect(WORK_SETTLING_INTERPRETATION_KINDS.every((kind) => vocabulary.includes(kind))).toBe(true);
+  });
+});
 
 describe('parseClaudeDesktopSessionObservation', () => {
   test('accepts a complete row and normalizes epoch timestamps', () => {

@@ -9,6 +9,7 @@
   "scripts": {
     "benchmark:session-scroll": "bun --bun playwright test --config playwright.session-scroll.config.ts e2e/session-scroll-benchmark.scale.ts",
     "build": "bun --no-env-file sveltekit-production-build.ts",
+    "bundle:closure": "bun bundle/closure-delta.ts --head .",
     "check": "bun --filter @ai-usage/design-system build && bun run dev:prepare && bun run typecheck && bun ../../tools/check-theme-token-references.ts",
     "check:svelte": "AI_USAGE_SVELTEKIT_PHASE=check bun --no-env-file svelte-kit sync && AI_USAGE_SVELTEKIT_PHASE=check bun --no-env-file svelte-check --tsconfig ./tsconfig.json",
     "dev": "AI_USAGE_SVELTEKIT_PHASE=dev bun --no-env-file --bun vite --host 127.0.0.1",
@@ -18,7 +19,7 @@
     "lint": "biome check .",
     "preview": "AI_USAGE_SVELTEKIT_PHASE=build bun --no-env-file --bun vite preview --host 127.0.0.1",
     "start:web-only": "bun --no-env-file start.mjs",
-    "test": "bun --filter @ai-usage/design-system build && bun run dev:prepare && bun test src ./*.test.ts",
+    "test": "bun --filter @ai-usage/design-system build && bun run dev:prepare && bun test src ./*.test.ts bundle/initial-closure.test.ts bundle/closure-delta.test.ts",
     "test:bundle": "bun test bundle",
     "test:e2e": "bun --filter @ai-usage/design-system build && bun run dev:prepare && bun --bun playwright test && bun --bun playwright test --config playwright.work-pagination.config.ts",
     "test:e2e-demo": "bun --no-env-file ../../tools/run-web-demo.ts --prepare-only && bun --bun playwright test --config playwright.demo.config.ts",
@@ -43,8 +44,7 @@
     "@tanstack/svelte-query": "6.3.5",
     "@tanstack/table-core": "9.3.1",
     "effect": "^4.0.5",
-    "svelte": "5.57.2",
-    "valibot": "1.5.0"
+    "svelte": "5.57.2"
   },
   "devDependencies": {
     "@axe-core/playwright": "4.14.0",
@@ -53,7 +53,7 @@
     "@pandacss/preset-panda": "2.3.0",
     "@playwright/test": "1.64.1",
     "@sveltejs/adapter-bun": "1.0.0",
-    "@sveltejs/kit": "3.1.0",
+    "@sveltejs/kit": "3.1.1",
     "@sveltejs/vite-plugin-svelte": "7.3.1",
     "svelte-check": "4.7.7",
     "typescript": "6.0.3",

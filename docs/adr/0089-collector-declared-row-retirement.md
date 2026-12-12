@@ -124,6 +124,9 @@ row, because the classifier does not order rows by source time and tombstones
 for unknown rows are not kept. The `/sync` preview shows the rollback as
 `updated` before confirmation. Ordering by each origin machine's bundle
 `generatedAt` needs a stored per-machine watermark and is left to a later plan.
+Amended 2026-12-07 (plan 159 packet F): the preview and the import now count
+those rows as `reactivated`, a part of `updated`, and `/sync` names them
+before confirmation; the ordering itself stays open.
 
 Why: the export read active rows only and stamped every row active, so a
 session retired on one machine stayed active on every machine that had merged

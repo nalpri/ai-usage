@@ -81,6 +81,10 @@ const withheldSessionsSentence = (withheldSessions: number): string =>
     ? ` ${withheldSessions} session(s) with a copy among them were held back and keep their stored rows.`
     : '';
 
+/** The count itself, for the control plane, which never forwards the local message. */
+const withheldSessionsField = (withheldSessions: number): Pick<LocalHistoryWarning, 'withheldSessions'> =>
+  withheldSessions > 0 ? { withheldSessions } : {};
+
 /**
  * History files the reader could not open or decompress, so the sessions they
  * hold are missing from this pass. One warning carries the count because the
@@ -102,6 +106,7 @@ export const unreadableHistoryFileWarning = (
     operation: 'unreadableHistoryFile',
     message: `Skipped ${failures.length} ${harness} history file(s) that could not be read; their sessions are missing from this pass.${withheldSessionsSentence(withheldSessions)} First: ${formatLocalHistoryError(first)}`,
     rejectedRecords: failures.length,
+    ...withheldSessionsField(withheldSessions),
     ...(first.path ? { path: first.path } : {}),
   };
 };
@@ -124,6 +129,7 @@ export const omittedHistoryFilesWarning = (
         operation: 'historyFileBudget',
         message: `Read the ${kept} most recently changed ${harness} history files of ${kept + omitted}; ${omitted} older file(s) were not read this pass and their stored sessions are unchanged.${withheldSessionsSentence(withheldSessions)}`,
         rejectedRecords: omitted,
+        ...withheldSessionsField(withheldSessions),
       }
     : null;
 
@@ -147,7 +153,7 @@ export const recordBudgetHistoryFileWarning = (
     : null;
 
 /**
- * Records of a declared type the parser does not know. They change nothing it collected; the
+ * Records of a type or layout the parser does not recognize. They change nothing it collected; the
  * warning makes a harness format change visible and names the types (at most eight) locally.
  */
 export const unrecognizedHistoryRecordWarning = (
@@ -159,7 +165,7 @@ export const unrecognizedHistoryRecordWarning = (
     ? {
         harness,
         operation: 'unrecognizedRecordType',
-        message: `Ignored ${records} ${harness} history record(s) of a type this reader does not know (${types.join(', ')}); nothing collected depends on them.`,
+        message: `Ignored ${records} ${harness} history record(s) of a type or layout this reader does not recognize${types.length > 0 ? ` (types: ${types.join(', ')})` : ''}; nothing collected depends on them.`,
         rejectedRecords: records,
       }
     : null;

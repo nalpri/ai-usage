@@ -18,8 +18,12 @@ import {
   type ApiValuePresentation,
   aggregateApiPriceProvenance,
   aggregateApiValuePresentation,
+  noMeasuredSession,
+  sessionsWithoutTokenCountersLabel,
 } from '../../../foundation/presentation/report-value';
+import { type ReportEmptyState, reportEmptyStateFor } from '../report-empty-state';
 import {
+  type PeriodComparisonCounters,
   type PeriodComparisonMetricCopy,
   type PeriodComparisonPresentation,
   presentPeriodComparison,
@@ -55,8 +59,11 @@ export interface ExecutiveOverviewModelInput {
 
 export interface ExecutivePrimaryPresentation {
   readonly comparison: PeriodComparisonPresentation;
-  readonly periodScope: string;
+  /** "N of M sessions without token counters" beside the value (ADR 0118), or null when none is missing. */
+  readonly missingCounters: string | null;
   readonly provenance: ReturnType<typeof aggregateApiPriceProvenance>;
+  /** The line under the value: how it is estimated, then the period it covers. */
+  readonly qualification: string;
   readonly value: ApiValuePresentation;
 }
 
@@ -78,6 +85,8 @@ export interface ExecutiveSupportMetric {
 
 export interface ExecutiveGroupPresentation {
   readonly group: FocusedExecutiveGroup;
+  /** "N of M sessions without token counters" under a harness row (ADR 0118); always null for a model row. */
+  readonly missingCounters: string | null;
   readonly processedTokensLabel: string;
   readonly sessionsLabel: string;
   readonly shareLabel: string;
@@ -91,24 +100,8 @@ export interface ExecutivePeriodInsight {
   readonly text: string;
 }
 
-export type ExecutiveEmptyState =
-  | {
-      readonly actionIntent: 'open-sources';
-      readonly actionLabel: 'Open Sources';
-      readonly description: string;
-      readonly kind: 'no-local-data';
-      readonly title: 'No local usage yet';
-    }
-  | {
-      readonly actionIntent: 'clear-filters';
-      readonly actionLabel: 'Clear filters';
-      readonly description: string;
-      readonly kind: 'filtered-zero';
-      readonly title: 'No sessions match these filters';
-    };
-
 export interface ExecutiveOverviewModel {
-  readonly emptyState: ExecutiveEmptyState | null;
+  readonly emptyState: ReportEmptyState | null;
   readonly harnesses: readonly ExecutiveGroupPresentation[];
   readonly insight: ExecutivePeriodInsight | null;
   readonly models: readonly ExecutiveGroupPresentation[];
@@ -213,6 +206,7 @@ const groupPresentation = (group: FocusedExecutiveGroup, measuredTotal: number):
   const sharePercent = measuredTotal > 0 ? (group.total / measuredTotal) * 100 : null;
   return {
     group,
+    missingCounters: null,
     processedTokensLabel: fmtCompact(group.processedTokens),
     sessionsLabel: `${fmtNum(group.sessions)} ${group.sessions === 1 ? 'session' : 'sessions'}`,
     shareLabel: sharePercent === null ? '—' : fmtPct(sharePercent),
@@ -220,6 +214,22 @@ const groupPresentation = (group: FocusedExecutiveGroup, measuredTotal: number):
     value: aggregateApiValuePresentation(group.priceMeasurement),
     valuePerMillion: valuePerMillionPresentation(group),
   };
+};
+
+/**
+ * A harness row names its sessions without token counters (ADR 0118); one with no measured session reads "—", never
+ * a zero it does not know, with that sentence as its title. Top models keep the plain group presentation.
+ */
+const harnessPresentation = (group: FocusedExecutiveGroup, measuredTotal: number): ExecutiveGroupPresentation => {
+  const presentation = groupPresentation(group, measuredTotal);
+  const missingCounters = sessionsWithoutTokenCountersLabel(group.unmeasuredSessions, group.sessions);
+  if (missingCounters === null) {
+    return presentation;
+  }
+  if (!noMeasuredSession(group.unmeasuredSessions, group.sessions)) {
+    return { ...presentation, missingCounters };
+  }
+  return { ...presentation, missingCounters, value: { label: '—', status: 'unknown', title: missingCounters } };
 };
 
 const leadingItemsNoun = (items: readonly [ExecutiveInsightItem, ExecutiveInsightItem]): string => {
@@ -259,26 +269,50 @@ const periodInsight = (
   return { sentences, text: sentences.join(' ') };
 };
 
-const emptyStateFor = (summary: FocusedReportSummary, totalSessionCount: number): ExecutiveEmptyState | null => {
-  if (summary.sessionCount > 0) {
-    return null;
+const missingCountersOf = (summary: FocusedReportSummary): string | null =>
+  sessionsWithoutTokenCountersLabel(summary.unmeasuredSessions, summary.sessionCount);
+
+const summaryHasNoMeasuredSession = (summary: FocusedReportSummary): boolean =>
+  noMeasuredSession(summary.unmeasuredSessions, summary.sessionCount);
+
+const apiValueCounters = (
+  summary: FocusedReportSummary,
+  previousSummary: FocusedReportSummary | null,
+): PeriodComparisonCounters => ({
+  currentNoMeasuredSession: summaryHasNoMeasuredSession(summary),
+  previousNoMeasuredSession: previousSummary !== null && summaryHasNoMeasuredSession(previousSummary),
+  previousNote: previousSummary === null ? null : missingCountersOf(previousSummary),
+});
+
+/**
+ * The headline value. A period none of whose sessions has token counters reads "—" beside its mention, never a
+ * zero it does not know, and without the price marker: it has no tokens to price (ADR 0118).
+ */
+const primaryValue = (
+  summary: FocusedReportSummary,
+  missingCounters: string | null,
+): Pick<ExecutivePrimaryPresentation, 'provenance' | 'value'> =>
+  summaryHasNoMeasuredSession(summary) && missingCounters !== null
+    ? { provenance: null, value: { label: '—', status: 'unknown', title: missingCounters } }
+    : {
+        provenance: aggregateApiPriceProvenance(summary.priceMeasurement),
+        value: aggregateApiValuePresentation(summary.priceMeasurement),
+      };
+
+/**
+ * The qualification line: the partial-price description when some tokens have no price, no estimate wording when
+ * no session is measured (the value reads "—"), the standard estimate otherwise; then the period sentence.
+ */
+const primaryQualification = (
+  summary: FocusedReportSummary,
+  provenance: ExecutivePrimaryPresentation['provenance'],
+  periodScope: string,
+): string => {
+  const periodSentence = `This estimate covers work ${periodScope}.`;
+  if (provenance) {
+    return `${provenance.description} ${periodSentence}`;
   }
-  if (totalSessionCount === 0) {
-    return {
-      actionIntent: 'open-sources',
-      actionLabel: 'Open Sources',
-      description: 'Connect or refresh a source to begin analyzing local usage.',
-      kind: 'no-local-data',
-      title: 'No local usage yet',
-    };
-  }
-  return {
-    actionIntent: 'clear-filters',
-    actionLabel: 'Clear filters',
-    description: 'Change or clear the active filters to restore matching sessions.',
-    kind: 'filtered-zero',
-    title: 'No sessions match these filters',
-  };
+  return summaryHasNoMeasuredSession(summary) ? periodSentence : `Standard API-price estimate. ${periodSentence}`;
 };
 
 export const buildExecutiveOverviewModel = ({
@@ -297,17 +331,21 @@ export const buildExecutiveOverviewModel = ({
   const apiValueComparison = presentPeriodComparison(
     comparePeriodMetric(baseline, summary, totalApiValueReading, periodInProgress),
     API_VALUE_COMPARISON_COPY,
+    apiValueCounters(summary, previousSummary),
   );
+  const missingCounters = missingCountersOf(summary);
+  const periodScope = periodScopeFor(rangeMode);
+  const primaryPresentation = primaryValue(summary, missingCounters);
   return {
-    emptyState: emptyStateFor(summary, totalSessionCount),
-    harnesses: executive.harnesses.map((group) => groupPresentation(group, summary.totalCost)),
+    emptyState: reportEmptyStateFor({ matchingSessionCount: summary.sessionCount, totalSessionCount }),
+    harnesses: executive.harnesses.map((group) => harnessPresentation(group, summary.totalCost)),
     insight: periodInsight(apiValueComparison, topItems),
     models: executive.models.map((group) => groupPresentation(group, summary.totalCost)),
     primary: {
       comparison: apiValueComparison,
-      periodScope: periodScopeFor(rangeMode),
-      provenance: aggregateApiPriceProvenance(summary.priceMeasurement),
-      value: aggregateApiValuePresentation(summary.priceMeasurement),
+      missingCounters,
+      qualification: primaryQualification(summary, primaryPresentation.provenance, periodScope),
+      ...primaryPresentation,
     },
     supportMetrics: buildSupportMetrics(
       summary,

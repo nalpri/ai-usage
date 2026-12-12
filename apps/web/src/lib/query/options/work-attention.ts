@@ -1,10 +1,11 @@
 import { WORK_ATTENTION_BOUNDS } from '@ai-usage/report-core/work-attention';
 import { queryOptions } from '@tanstack/svelte-query';
 import type { WorkAttentionClient } from '../../rpc/work-attention-client';
-import { unwrapWorkAttentionResult, type WorkAttentionIdentity, workAttentionKey } from '../identities/work-attention';
+import { type WorkAttentionIdentity, workAttentionKey } from '../identities/work-attention';
 import { webQueryPolicies } from '../policies';
 
-export { WorkAttentionQueryError, workAttentionKey } from '../identities/work-attention';
+export { WorkAttentionQueryError } from '../../rpc/work-attention-client';
+export { workAttentionKey } from '../identities/work-attention';
 
 export interface WorkAttentionQueryContext {
   readonly browser: boolean;
@@ -33,17 +34,15 @@ export const workAttentionQueryOptions = (
   queryOptions({
     ...webQueryPolicies.collectionFactsSwr,
     enabled: context.browser && context.enabled,
-    queryFn: async ({ signal }) =>
-      unwrapWorkAttentionResult(
-        await client.attention(
-          {
-            limit: identity.limit,
-            machineId: identity.machineId,
-            ...(identity.scope === undefined ? {} : { scope: identity.scope }),
-            ...(identity.sinceDays === undefined ? {} : { sinceDays: identity.sinceDays }),
-          },
-          { signal },
-        ),
+    queryFn: ({ signal }) =>
+      client.attention(
+        {
+          limit: identity.limit,
+          machineId: identity.machineId,
+          ...(identity.scope === undefined ? {} : { scope: identity.scope }),
+          ...(identity.sinceDays === undefined ? {} : { sinceDays: identity.sinceDays }),
+        },
+        { signal },
       ),
     queryKey: workAttentionKey(identity),
   });

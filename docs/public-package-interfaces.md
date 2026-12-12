@@ -27,9 +27,7 @@ This package imports no other `@ai-usage/*` package.
 
 ## `@ai-usage/report-core`
 
-- `.`: stable pure-domain facade.
 - `./analytics`: analytics summary and grouping.
-- `./auth`: authentication/session provenance helpers.
 - `./csv`: usage-row CSV serialization.
 - `./codex-work-observation`: bounded local native request, acknowledgement,
   exact-answer and provenance contracts; never portable usage-row content.
@@ -38,7 +36,8 @@ This package imports no other `@ai-usage/*` package.
   contracts.
 - `./harness-metadata`: harness keys, labels, and metadata.
 - `./merge-bundle`: portable merge-bundle contracts.
-- `./model-identity`: model-family/provider identity.
+- `./perf-flag`: the one typed reader of the `AI_USAGE_PERF` benchmark flag,
+  over an environment its caller passes in.
 - `./portable-usage`: portable usage helpers.
 - `./pricing`: pricing and cost approximation.
 - `./project-alias`: legacy project-alias configuration.
@@ -46,10 +45,17 @@ This package imports no other `@ai-usage/*` package.
 - `./provenance`: usage-row provenance.
 - `./provider-quota`: provider-neutral quota observations/history.
 - `./provider-status`: provider status windows and reset helpers.
+- `./report-activity-range`: the shell's activity range contract (sessions per
+  local day over the 30 days ending on the local day of a report's
+  `generatedAt`, dense): window arithmetic, assembly from day counts, and the
+  strict wire parser.
 - `./report-budgets`: frozen row/byte/query/import budgets.
 - `./report-capture-fingerprint`: semantic capture fingerprinting, and the one
   definition of what a fingerprint leaves out (the publication clocks).
 - `./report-data`: serialized report payloads and preparation.
+- `./schema-boundary`: the one boundary decoding policy (ADR 0106): owned and
+  foreign parse options, issue paths, the Standard Schema adapter, the
+  stored-fact guard, the UTF-8 byte bound and the exact empty object.
 - `./session-detail-request`: lightweight canonical detail request parsing,
   fingerprint, and shared validation error, without loading response validation.
   These exports remain available through `./session-detail`.
@@ -73,8 +79,35 @@ This package imports no other `@ai-usage/*` package.
 - `./types`: usage-row and provenance types.
 - `./usage-row`: usage-row derivations.
 
-`report-core` is pure: no filesystem, SQLite, Effect runtime, browser, or app
-state.
+`report-core` is pure: no filesystem, SQLite, host identity, process
+environment, Effect runtime, browser, or app state; it may use the validation
+modules `effect/Schema`, `effect/SchemaIssue`, `effect/SchemaAST`, `effect/Exit`
+and `effect/Result` (ADR 0106). Its callers read host facts and pass them in
+(the snapshot's platform and host name come from the CLI). It may hash
+(`node:crypto` `createHash`, Web Crypto), manipulate paths as strings
+(`node:path`), generate identifiers, default a clock that callers can pass, and
+default the report time zone to the host's (`systemReportTimeZone`, which reads
+`Intl` and so follows `TZ`). A Biome override for the package guards against
+an accidental host read. It is a deny list, and `biome.json` (the report-core
+override) is the list. It rejects host modules: every `node:` and `bun:`
+specifier, subpaths such as `node:dns/promises` or `node:path/posix` included,
+except exactly `node:crypto`, `node:path` and `bun:test` (`bun run lint`
+reports imports, re-exports and literal `import()` of these; a bare built-in
+name such as `net` fails `bun run check` through `useNodejsImportProtocol`),
+and it denies
+host, network, worker and browser globals, with `Function`, which can rebuild
+them from a string (`bun run check` reports these). Because `require`,
+`globalThis` and `global` are denied, a `require` or a read through
+`globalThis` or `global` is rejected. The package boundary check separately
+keeps `bun:sqlite` to the storage packages (`sqliteDriverPackages` in
+`tools/package-boundary-reviewed-rules.ts`). A deny list is not a proof:
+anything it does not name passes lint and is kept out by review. Forms it does
+not catch include, for example, `import.meta`, an `import()` whose specifier is
+not a string literal, an expression that reaches a denied global without
+naming it (`(() => 0).constructor` is `Function`), and a global the list does
+not name, such as `Intl`, which `systemReportTimeZone` reads on purpose,
+`performance`, left allowed as a clock like `Date`, or a browser global such as
+`screen`.
 
 ## `@ai-usage/local-machine`
 
@@ -83,12 +116,13 @@ state.
 - `./claude-session-analysis`: bounded exact-session Claude reader.
 - `./claude-session-facts`: pure Claude semantic facts.
 - `./codex-session-analysis`: bounded exact-session Codex reader.
+- `./codex-session-reading`: the Codex session reading shared by collection
+  and the exact reader: one rollout read, the copy rule, the state-database
+  metadata and the usage ownership decision.
 - `./codex-skill-observation`: pure Codex catalogue and `SKILL.md` read
   observation extractors.
 - `./errors`: local-history error/warning contracts.
 - `./history-budgets`: shared local-history budgets.
-- `./internal/codex-history`: shared Codex parser/projection core for the
-  collector and exact reader; application code must not use this subpath.
 - `./local-git`: bounded local Git metadata helpers.
 - `./local-history`: injected hardened local-history storage.
 - `./machine-config`: shared machine/config read and serialized transaction
@@ -123,14 +157,15 @@ restricted exactly to `@ai-usage/local-machine/campaign-label-config`,
 
 ## `@ai-usage/local-collectors`
 
-- `.`: collection orchestration and Codex app-server/quota batch collection.
+- `.`: the provider quota batch sources the engine runs (Claude Agent SDK,
+  Codex app server and rollouts, OpenCode usage limits), their collection
+  errors and batch types; exactly the names other packages import.
 - `./codex-history`: collector-side Codex rollout/cache writer and conversion.
 - `./codex-app-server-client`: bounded native stdio transport and account identity
   qualification shared by quota observation and owned Codex review.
 - `./codex-review-launcher`: one fixed-patch review with explicit account, capacity,
   model and policy qualification; owned interruption and partial-result evidence.
 - `./collectors`: per-harness normalized collectors.
-- `./datasets`: collected report datasets.
 - `./rtk-enrichment`: RTK enrichment collection.
 - `./perf`: the `AI_USAGE_PERF` span helpers (duration, CPU, resident set and
   JS heap around an effect or a promise; off by default, the wrapped work is
@@ -149,6 +184,10 @@ not belong here.
 - `./portable-report`: pure snapshot merge and project-source assembly.
 - `./provider-quota-history`: bounded provider-quota history projection through
   the read-only store.
+- `./report-activity-range`: the shell's activity range of the current served
+  revision (sessions per local day, 30 dense days ending on the local day of
+  its `generatedAt`), counted by the Overview's day aggregate (ADR 0018)
+  through the read-only store; store failures stay typed.
 - `./skill-observation-read`: the one bounded read of durable skill
   observations, folded and clamped to the caller's response caps.
 - `./served-revision-query`: strict bounded support/focused/Session query
@@ -173,14 +212,15 @@ lease, or subprocess exports. Production `report-data` code may import only
   is restricted to `apps/web/src/hooks.server.ts`; it must never enter a client
   chunk or become a general report API.
 - `./reader`: compatible-schema inspection, current/exact served-revision
-  queries, stored report/quota/fleet reads, time-anchored skill-observation
+  queries (including the current revision's activity range),
+  stored report/quota/fleet reads, time-anchored skill-observation
   proof expiry, and typed read failures. Opens only an existing database
   read-only and query-only; never creates, migrates, checkpoints, changes
   journal mode, or writes.
-- `./writer`: migrations, normalized imports, enrichment, transfer mutations,
-  source checkpoints/attempts, atomic served-revision publication, recovery,
-  retention, and explicit checkpointing. Production use is restricted to the
-  deep `usage-engine-runtime` and `usage-merge` owners.
+- `./writer`: migrations, normalized imports, write units, enrichment,
+  transfer mutations, source checkpoints/attempts, atomic served-revision
+  publication, recovery, and retention. Production use
+  is restricted to the deep `usage-engine-runtime` and `usage-merge` owners.
 - `./testing`: temporary mixed read/write fixtures for tests and E2E only.
 
 There is deliberately no root export.
@@ -223,6 +263,9 @@ errors, never the store ([Local MCP server](mcp.md)).
   `loadStaleUsageEngineRendezvousOwner`, for the engine's stale-lock recovery
   only, returns the owner of a rendezvous of any protocol version and nothing
   a client could connect with.
+- `./startup-diagnostic`: the engine's closed startup-failure stderr line, its
+  formatter for the engine and its strict, length-bounded parser for the CLI
+  that launched it.
 - `./testing`: parser-backed in-memory client for tests/fixtures only.
 
 The protocol surface carries commands, status, and bounded events only. It must
@@ -288,8 +331,6 @@ storage API.
   `./work-attempts`, `./work-routing`, `./work-threads`, `./errors`, and
   `./schema-conventions`: the remaining pure browser contracts and shared
   validation/error schemas.
-- `./rpc-procedure`: `rpcProcedure`, the one transport declaration every
-  procedure starts from (ADR 0076).
 - `./rpc-procedure-table`: the procedure table derived from the contract, for
   the Web request policy, its path table and tests.
 - `./rpc-get-paths`: the generated, import-free table of GET procedure paths
@@ -335,7 +376,8 @@ router branch (ADR 0084). Browser imports remain contract-first.
   or transitively.
 - `apps/cli` may import effect-runtime, report-core,
   `@ai-usage/report-data/portable-report`,
-  `@ai-usage/report-data/work-context-read`, usage-engine-control,
+  `@ai-usage/report-data/work-context-read`,
+  `@ai-usage/report-data/provider-quota-history`, usage-engine-control,
   `usage-store/reader`, and `@ai-usage/usage-engine/main` for a bounded
   foreground process. The executable is a terminal process boundary, not an
   in-process runtime dependency. CLI must not import collectors,

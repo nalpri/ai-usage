@@ -1,28 +1,21 @@
 import { describe, expect, test } from 'bun:test';
 import { projectFocusedOverview } from '@ai-usage/report-core/focused-report-query';
 import type { SerializedRow } from '@ai-usage/report-core/report-data';
-import { projectSessionPage, type SessionQueryFilters } from '@ai-usage/report-core/session-query';
+import {
+  enrichSessionPresentationRow,
+  projectSessionPage,
+  type SessionQueryFilters,
+} from '@ai-usage/report-core/session-query';
 import type { DateBounds } from '../date-range';
 import type { ReportSummary } from '../presentation/report-value';
 import { demoReportPayload } from '../report-data';
-import { enrichReportRow } from '../shared';
 import {
   buildCampaignTableItems,
   buildCampaignTableRows,
   buildCampaignViews,
-  buildDashboardMetrics,
-  buildHarnessProviderGroups,
-  buildModelGroups,
-  buildPreviousPeriodBounds,
-  buildPreviousPeriodSummary,
-  buildProjectGroupRows,
   buildSortedDashboardRows,
   buildVisibleSummary,
   comparePeriodMetric,
-  createFilterSnapshot,
-  filterRowsByDateBounds,
-  filterTimelineRows,
-  machineFilterOptionsForRows,
   type PeriodBaseline,
   type PeriodBaselineInput,
   type PeriodRecordedHistory,
@@ -61,7 +54,7 @@ const baseRow: SerializedRow = {
   lineDelta: 5,
 };
 
-const row = (overrides: Partial<SerializedRow> = {}) => enrichReportRow({ ...baseRow, ...overrides });
+const row = (overrides: Partial<SerializedRow> = {}) => enrichSessionPresentationRow({ ...baseRow, ...overrides });
 
 const sourcedRow = (sessionId: string, overrides: Partial<SerializedRow> = {}) =>
   row({
@@ -79,109 +72,6 @@ const sourcedRow = (sessionId: string, overrides: Partial<SerializedRow> = {}) =
   });
 
 describe('dashboard model', () => {
-  test('filters timeline rows from a search snapshot', () => {
-    const rows = [
-      row({ name: 'Alpha build', sessionLabel: 'Alpha build', project: 'alpha', harness: 'Codex' }),
-      row({
-        name: 'Beta review',
-        sessionLabel: 'Beta review',
-        project: 'beta',
-        harness: 'Claude',
-        provider: 'Claude sub',
-      }),
-    ];
-
-    const filtered = filterTimelineRows(rows, createFilterSnapshot('alpha', ['Codex'], [], { project: 'alpha' }));
-
-    expect(filtered.map((item) => item.sessionLabel)).toEqual(['Alpha build']);
-  });
-
-  test('keeps a session with no origin in every origin selection', () => {
-    const unclassified = row({ name: 'Unclassified', originProvenance: 'origin-unsupported' });
-    const selections = [[], ['human'], ['subagent'], ['classifier'], ['human', 'subagent']] as const;
-
-    for (const selection of selections) {
-      const filtered = filterTimelineRows([unclassified], createFilterSnapshot('', [], [], {}, [...selection]));
-      expect(filtered).toEqual([unclassified]);
-    }
-  });
-
-  test('filters duplicate machine labels by stable machine ID', () => {
-    const rows = [
-      sourcedRow('machine-a', {
-        source: {
-          harnessKey: 'codex',
-          machineId: 'machine-a',
-          machineLabel: 'Shared machine',
-          rootSourceSessionId: 'machine-a',
-          sourceSessionId: 'machine-a',
-        },
-      }),
-      sourcedRow('machine-b', {
-        source: {
-          harnessKey: 'codex',
-          machineId: 'machine-b',
-          machineLabel: 'Shared machine',
-          rootSourceSessionId: 'machine-b',
-          sourceSessionId: 'machine-b',
-        },
-      }),
-    ];
-    const filtered = filterTimelineRows(rows, createFilterSnapshot('', [], ['machine-b'], {}));
-    expect(filtered.map((item) => item.sessionLabel)).toEqual(['machine-b']);
-    expect(machineFilterOptionsForRows(rows)).toEqual([
-      { label: 'Shared machine', value: 'machine-a' },
-      { label: 'Shared machine', value: 'machine-b' },
-    ]);
-  });
-
-  test('builds visible and previous summaries from date bounds', () => {
-    const rows = [
-      row({
-        name: 'Current expensive',
-        sessionLabel: 'Current expensive',
-        activeDate: '2026-06-10T12:00:00.000Z',
-        date: '2026-06-10T12:00:00.000Z',
-        costApprox: 2,
-        freshTokens: 30,
-      }),
-      row({
-        name: 'Previous day',
-        sessionLabel: 'Previous day',
-        activeDate: '2026-06-09T12:00:00.000Z',
-        date: '2026-06-09T12:00:00.000Z',
-        costApprox: 1,
-        freshTokens: 15,
-      }),
-      row({
-        name: 'Older day',
-        sessionLabel: 'Older day',
-        activeDate: '2026-06-08T12:00:00.000Z',
-        date: '2026-06-08T12:00:00.000Z',
-        costApprox: 5,
-        freshTokens: 50,
-      }),
-    ];
-    const bounds: DateBounds = {
-      from: new Date('2026-06-10T00:00:00.000Z'),
-      to: new Date('2026-06-10T23:59:59.999Z'),
-    };
-
-    expect(filterRowsByDateBounds(rows, bounds).map((item) => item.sessionLabel)).toEqual(['Current expensive']);
-
-    const summary = buildVisibleSummary(rows, bounds);
-    const previous = buildPreviousPeriodSummary(rows, bounds, new Date('2026-06-11T12:00:00.000Z'));
-    const metrics = buildDashboardMetrics(summary, previous);
-
-    expect(summary.sessionCount).toBe(1);
-    expect(summary.totalCost).toBe(2);
-    expect(summary.fresh).toBe(30);
-    expect(previous?.sessionCount).toBe(1);
-    expect(previous?.totalCost).toBe(1);
-    expect(metrics.find((metric) => metric.label === 'API value')?.delta?.pct).toBe(100);
-    expect(metrics.find((metric) => metric.label === 'Subscription value')?.value).toBe('$0.00');
-  });
-
   test('sorts export rows without mutating the filtered row order', () => {
     const rows = [
       row({ name: 'Low cost', sessionLabel: 'Low cost', costApprox: 1 }),
@@ -192,137 +82,6 @@ describe('dashboard model', () => {
 
     expect(sorted.map((item) => item.sessionLabel)).toEqual(['High cost', 'Low cost']);
     expect(rows.map((item) => item.sessionLabel)).toEqual(['Low cost', 'High cost']);
-  });
-
-  test('groups projects by the native projected project name from the report payload', () => {
-    const bounds: DateBounds = { from: null, to: null };
-    const rows = [
-      row({
-        project: 'meridian — Machine A',
-        projectGroupId: 'source:machine-a|/work/meridian',
-        projectSourceId: 'machine-a|/work/meridian',
-        rawProject: 'meridian',
-        source: {
-          harnessKey: 'codex',
-          sourceSessionId: 'machine-a-session',
-          machineId: 'machine-a',
-          machineLabel: 'Machine A',
-        },
-      }),
-      row({
-        project: 'meridian — Machine B',
-        projectGroupId: 'source:machine-b|/work/meridian',
-        projectSourceId: 'machine-b|/work/meridian',
-        rawProject: 'meridian',
-        source: {
-          harnessKey: 'codex',
-          sourceSessionId: 'machine-b-session',
-          machineId: 'machine-b',
-          machineLabel: 'Machine B',
-        },
-      }),
-      row({
-        project: 'meridian',
-        projectGroupId: 'group:meridian',
-        projectSourceId: 'machine-c|/work/meridian2',
-        rawProject: 'meridian2',
-        source: {
-          harnessKey: 'codex',
-          sourceSessionId: 'aliased-session',
-          machineId: 'machine-c',
-          machineLabel: 'Machine C',
-        },
-      }),
-    ];
-
-    const groups = buildProjectGroupRows(rows, bounds);
-
-    expect(
-      groups.map(({ key, label }) => ({ key, label })).sort((left, right) => left.key.localeCompare(right.key)),
-    ).toEqual([
-      { key: 'group:meridian', label: 'meridian' },
-      { key: 'source:machine-a|/work/meridian', label: 'meridian — Machine A' },
-      { key: 'source:machine-b|/work/meridian', label: 'meridian — Machine B' },
-    ]);
-  });
-
-  test('preserves complete, partial, absent, and measured-zero project line coverage', () => {
-    const bounds: DateBounds = { from: null, to: null };
-    const rows = [
-      row({ project: 'complete', linesAdded: 3, linesDeleted: 1 }),
-      row({ project: 'complete', linesAdded: 0, linesDeleted: 2 }),
-      row({ project: 'partial', linesAdded: 4, linesDeleted: 1 }),
-      row({ project: 'partial', linesAdded: null, linesDeleted: 2 }),
-      row({ project: 'unmeasured', linesAdded: null, linesDeleted: null }),
-      row({ project: 'measured-zero', linesAdded: 0, linesDeleted: 0 }),
-    ];
-
-    const lineGroups = Object.fromEntries(
-      buildProjectGroupRows(rows, bounds).map(({ key, lineMeasurement, linesAdded, linesDeleted }) => [
-        key,
-        { lineMeasurement, linesAdded, linesDeleted },
-      ]),
-    );
-
-    expect(lineGroups).toEqual({
-      complete: {
-        lineMeasurement: { measuredSessions: 2, totalSessions: 2 },
-        linesAdded: 3,
-        linesDeleted: 3,
-      },
-      'measured zero': {
-        lineMeasurement: { measuredSessions: 1, totalSessions: 1 },
-        linesAdded: 0,
-        linesDeleted: 0,
-      },
-      partial: {
-        lineMeasurement: { measuredSessions: 1, totalSessions: 2 },
-        linesAdded: 4,
-        linesDeleted: 1,
-      },
-      unmeasured: {
-        lineMeasurement: { measuredSessions: 0, totalSessions: 1 },
-        linesAdded: 0,
-        linesDeleted: 0,
-      },
-    });
-  });
-
-  test('groups model rows by shared base model identity', () => {
-    const bounds: DateBounds = { from: null, to: null };
-    const rows = [
-      row({ model: 'openai/gpt-5.4', costApprox: 2 }),
-      row({ model: 'cursor/gpt-5.4-high', costApprox: 3 }),
-      row({ model: 'gpt-5-codex', costApprox: 5 }),
-    ];
-
-    const groups = buildModelGroups(rows, bounds, 10);
-
-    const gpt54 = groups.find((group) => group.key === 'gpt-5.4');
-    expect(gpt54?.sessions).toBe(2);
-    expect(gpt54?.costSum).toBe(5);
-    expect(groups.find((group) => group.key === 'gpt-5-codex')?.sessions).toBe(1);
-  });
-
-  test('builds exact harness-provider groups for the local dashboard fallback', () => {
-    const bounds: DateBounds = { from: null, to: null };
-    const rows = [
-      row({ costApprox: 1, harness: 'Codex', provider: 'Codex API' }),
-      row({ costApprox: 2, harness: 'Codex', provider: 'Anthropic' }),
-      row({ costApprox: 3, harness: 'Claude Code', provider: 'Anthropic' }),
-    ];
-
-    expect(
-      buildHarnessProviderGroups(rows, bounds, 6).map(({ harness, provider, sessions }) => ({
-        harness,
-        provider,
-        sessions,
-      })),
-    ).toEqual([
-      { harness: 'Claude Code', provider: 'Anthropic', sessions: 1 },
-      { harness: 'Codex', provider: 'Anthropic', sessions: 1 },
-      { harness: 'Codex', provider: 'Codex API', sessions: 1 },
-    ]);
   });
 
   test('builds campaign views by machine and root source id without merging rows', () => {
@@ -402,7 +161,7 @@ describe('dashboard model', () => {
     expect(renamedRow?.costApprox).toBe(baselineRow?.costApprox);
   });
 
-  test('filters campaign origins before rolling classifier usage into the parent and keeps singletons', () => {
+  test('rolls classifier usage into the parent and keeps singletons', () => {
     const parent = sourcedRow('parent', { freshTokens: 30, origin: 'human' });
     const child = sourcedRow('child', {
       freshTokens: 15,
@@ -429,13 +188,9 @@ describe('dashboard model', () => {
     const singleton = row({ name: 'singleton', sessionLabel: 'singleton' });
     const campaignKey = 'machine-a:codex:parent';
     const allRows = [parent, child, classifier, singleton];
-    const visible = filterTimelineRows(
-      allRows,
-      createFilterSnapshot('', [], [], { campaign: campaignKey }, ['human', 'subagent']),
-    );
+    const visible = [parent, child];
     const campaign = buildCampaignViews(allRows, visible)[0];
 
-    expect(visible).toEqual([parent, child]);
     expect(campaign).toMatchObject({
       allClassifiers: [classifier],
       campaignKey,
@@ -726,7 +481,6 @@ describe('period-over-period comparison', () => {
       const expected = { from: new Date('2026-05-27T12:00:00.000Z'), to: new Date('2026-06-03T23:59:59.999Z') };
 
       expect(previousPeriodWindow(open, generatedAt)).toEqual(expected);
-      expect(buildPreviousPeriodBounds(open, generatedAt)).toEqual(expected);
     });
 
     test('never shrinks below one day', () => {
@@ -1003,35 +757,6 @@ describe('period-over-period comparison', () => {
       baselineFor({ previousSummary: null }),
     ])('carries the missing baseline through unchanged: $kind', (baseline) => {
       expect<unknown>(comparePeriodMetric(baseline, current, processedTokensReading, false)).toBe(baseline);
-    });
-  });
-
-  test('compares the same aggregation over both windows under the current filter set', () => {
-    const rows = [
-      datedRow('Codex current', '2026-06-08T12:00:00.000Z', { tokIn: 90 }),
-      datedRow('Codex previous', '2026-06-01T12:00:00.000Z', { tokIn: 40 }),
-      datedRow('Claude current', '2026-06-09T12:00:00.000Z', { harness: 'Claude', tokIn: 10 }),
-      datedRow('Claude previous', '2026-06-02T12:00:00.000Z', { harness: 'Claude', tokIn: 190 }),
-    ];
-    const processedTokensChange = (filtered: typeof rows) =>
-      comparePeriodMetric(
-        resolvePeriodBaseline({
-          bounds: week,
-          generatedAt,
-          previousSummary: buildPreviousPeriodSummary(filtered, week, generatedAt),
-          recordedHistory: everyHarness(new Date('2026-01-01T00:00:00.000Z')),
-        }),
-        buildVisibleSummary(filtered, week),
-        processedTokensReading,
-        false,
-      );
-
-    expect(processedTokensChange(rows)).toMatchObject({ current: 120, kind: 'change', percent: -52, previous: 250 });
-    expect(processedTokensChange(filterTimelineRows(rows, createFilterSnapshot('', ['Codex'], [], {})))).toMatchObject({
-      current: 100,
-      kind: 'change',
-      percent: 100,
-      previous: 50,
     });
   });
 });

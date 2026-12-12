@@ -142,3 +142,13 @@ every row. Rows stored before it stay under this rule.
 - [Store regression](../../packages/usage-store/src/index.test.ts) ("sessionless row supersession")
 - [Collector regression](../../packages/local-collectors/src/db-collectors.test.ts) ("Cursor export supersession", "defers Cursor CSV import while the Cursor database cannot be read")
 - [Engine regression](../../packages/usage-engine-runtime/src/collected-usage-preservation.integration.test.ts) ("overlapping Cursor exports count each turn once")
+
+## Amendment 2026-12-06: recorded rows
+
+This decision applies to rows without a source turn record ([ADR 0100](0100-source-turn-records-prove-cursor-duplicates.md)).
+When the collection that carries the pairs also declares a source turn key version,
+`supersedeReproducedLocalRows` counts a pair `unmatched` when the stored row has a record of
+that version for its exact content hash; a record of another version is treated as absent. Such
+a row is decided by its record alone, which removes the residual above (a stored row whose
+turns differ from the rebuilt ones) for every row recorded since. The status rewrite itself is
+shared with ADR 0100 (`rewriteActiveRowAsSuperseded`), still restricted to sessionless rows here.

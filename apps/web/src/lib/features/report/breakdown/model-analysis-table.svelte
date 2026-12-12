@@ -10,11 +10,12 @@
     searchInput,
     stableSeriesColor,
   } from '@ai-usage/design-system/svelte';
-  import type { AnalyticsGroup } from '@ai-usage/report-core/analytics';
   import { analyticsBreakdownCsv, reportCsvFilename } from '@ai-usage/report-core/csv';
+  import type { FocusedBreakdownGroup } from '@ai-usage/report-core/focused-report-query';
   import type { BreakdownSort } from '../../../foundation/dashboard/dashboard-search';
   import { fmtNum } from '../../../foundation/presentation/format';
   import ReportSharingActions from '../actions/report-sharing-actions.svelte';
+  import type { ReportEmptyState } from '../report-empty-state';
   import { analyticsExportRows, modelAnalysisEmptyMessage, modelAnalysisRows, modelComparisonBars } from './model';
   import {
     analysisActions,
@@ -44,14 +45,16 @@
   } from './styles';
 
   let {
+    emptyState = null,
     generatedAt,
     groups,
     onModelFilter,
     onSortChange,
     sort,
   }: {
+    emptyState?: ReportEmptyState | null;
     generatedAt: string;
-    groups: readonly AnalyticsGroup[];
+    groups: readonly FocusedBreakdownGroup[];
     onModelFilter: (value: string) => void;
     onSortChange: (sort: BreakdownSort) => void;
     sort: BreakdownSort;
@@ -77,7 +80,7 @@
   const comparison = css({
     display: 'grid',
     gap: '6px',
-    p: '12px 16px',
+    p: { base: '12px 16px', md: '12px 22px' },
     borderBottom: '1px solid token(colors.line)',
     minW: 0,
     overflow: 'hidden',
@@ -85,7 +88,7 @@
   const comparisonTitle = css({
     m: 0,
     color: 'muted',
-    fontSize: '11px',
+    fontSize: '12px',
     fontWeight: 700,
     letterSpacing: '0.06em',
     textTransform: 'uppercase',
@@ -128,7 +131,7 @@
     },
   });
   const barValue = css({ gridArea: 'value', textStyle: 'numeric', color: 'ink', whiteSpace: 'nowrap' });
-  const barNone = css({ color: 'faint', fontSize: '11px' });
+  const barNone = css({ color: 'faint', fontSize: '12px' });
   const createExport = async (): Promise<{ csv: string; filename: string }> => ({
     csv: analyticsBreakdownCsv(analyticsExportRows(visibleRows)),
     filename: reportCsvFilename('models', generatedAt),
@@ -136,7 +139,7 @@
 
   const tableDescription =
     'Known API-equivalent value divided by processed tokens, multiplied by 1,000,000. API value / 1M tokens is an observed aggregate comparison, not a published model price. Processed tokens are cache read + cache write + input + output. Share is calculated from the known API-value subtotal.';
-  const emptyMessage = $derived(modelAnalysisEmptyMessage(query));
+  const emptyMessage = $derived(modelAnalysisEmptyMessage(query, emptyState));
 </script>
 
 <section class={analysisPanel} data-breakdown-panel="models">

@@ -14,6 +14,19 @@ export interface PeriodComparisonMetricCopy {
   readonly partly: string;
 }
 
+/**
+ * Sessions without token counters around the API-value comparison (ADR 0118). Only that comparison passes them:
+ * processed tokens never carried a price mark.
+ */
+export interface PeriodComparisonCounters {
+  /** No session of the selected period has token counters: its value is unknown, so no percentage exists. */
+  readonly currentNoMeasuredSession: boolean;
+  /** No session of the previous period has token counters: its value reads "—". */
+  readonly previousNoMeasuredSession: boolean;
+  /** The previous period's "N of M sessions without token counters", or null when none is missing. */
+  readonly previousNote: string | null;
+}
+
 export interface PeriodComparisonPresentation {
   /** Present only with a percentage, while the selected period is still in progress. */
   readonly caveat: string | null;
@@ -35,6 +48,7 @@ const IN_PROGRESS_CAVEAT = 'This period is still in progress, so the comparison 
 const NO_PREVIOUS_PERIOD = 'No previous period exists before the full recorded range.';
 const PARTLY_RECORDED = 'No percentage: the previous period is only partly recorded.';
 const PREVIOUS_EQUAL_PERIOD = 'the previous equal-length period';
+const NO_MEASURED_SESSION = 'No percentage: no session in this period has token counters.';
 
 // One decimal below ten percent, where it carries information, and grouped whole numbers from ten
 // percent up, where it does not: "8.5%", "12%", "1,782%".
@@ -95,13 +109,28 @@ const withoutPercentage = (statement: string, explanation: readonly string[]): E
   statement,
 });
 
-const explain = (outcome: MetricPeriodComparison, copy: PeriodComparisonMetricCopy): Explanation => {
+/** The previous period's measured value, as "—" when none of its sessions has token counters, then its mention. */
+const previousValue = (value: string, copy: PeriodComparisonMetricCopy, counters: PeriodComparisonCounters | null) => {
+  const shown = counters?.previousNoMeasuredSession ? `— ${copy.noun}` : value;
+  return counters?.previousNote ? `${shown} · ${counters.previousNote}` : shown;
+};
+
+const explain = (
+  outcome: MetricPeriodComparison,
+  copy: PeriodComparisonMetricCopy,
+  counters: PeriodComparisonCounters | null,
+): Explanation => {
   switch (outcome.kind) {
     case 'change': {
       const { figure, relation } = changeWording(outcome.percent);
       return {
         caveat: outcome.provisional ? IN_PROGRESS_CAVEAT : null,
-        explanation: [previousPeriod(outcome.window, `${copy.format(outcome.previous)} ${copy.noun}`)],
+        explanation: [
+          previousPeriod(
+            outcome.window,
+            previousValue(`${copy.format(outcome.previous)} ${copy.noun}`, copy, counters),
+          ),
+        ],
         figure,
         relation,
         statement: `${relation.charAt(0).toUpperCase()}${relation.slice(1)}.`,
@@ -109,13 +138,19 @@ const explain = (outcome: MetricPeriodComparison, copy: PeriodComparisonMetricCo
     }
     case 'zero-baseline':
       return withoutPercentage(`No percentage: the previous period has no ${copy.noun}.`, [
-        previousPeriod(outcome.window),
+        counters?.previousNote
+          ? previousPeriod(outcome.window, previousValue(`${copy.format(0)} ${copy.noun}`, copy, counters))
+          : previousPeriod(outcome.window),
       ]);
     case 'partial-measurement':
       return withoutPercentage(`No percentage: the ${copy.noun} is only partly ${copy.partly}.`, [
         previousPeriod(
           outcome.window,
-          `${outcome.previous.complete ? '' : '≥ '}${copy.format(outcome.previous.value)} ${copy.noun}`,
+          previousValue(
+            `${outcome.previous.complete ? '' : '≥ '}${copy.format(outcome.previous.value)} ${copy.noun}`,
+            copy,
+            counters,
+          ),
         ),
       ]);
     case 'full-range':
@@ -133,10 +168,22 @@ const explain = (outcome: MetricPeriodComparison, copy: PeriodComparisonMetricCo
   }
 };
 
+/** An outcome measured against an available previous period, which a percentage could come from. */
+const comparedOutcome = (outcome: MetricPeriodComparison): boolean =>
+  outcome.kind === 'change' || outcome.kind === 'partial-measurement' || outcome.kind === 'zero-baseline';
+
 export const presentPeriodComparison = (
   outcome: MetricPeriodComparison,
   copy: PeriodComparisonMetricCopy,
-): PeriodComparisonPresentation => ({ ...explain(outcome, copy), outcome });
+  counters: PeriodComparisonCounters | null = null,
+): PeriodComparisonPresentation => {
+  const explanation = explain(outcome, copy, counters);
+  // A period with no measured session has an unknown value, not a zero one: no percentage exists against it.
+  if (counters?.currentNoMeasuredSession && comparedOutcome(outcome)) {
+    return { ...withoutPercentage(NO_MEASURED_SESSION, explanation.explanation), outcome };
+  }
+  return { ...explanation, outcome };
+};
 
 /** Every explanation line for a surface that does not write the caveat out beside the figure. */
 export const explanationWithCaveat = ({ caveat, explanation }: PeriodComparisonPresentation): readonly string[] =>

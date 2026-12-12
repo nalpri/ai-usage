@@ -270,3 +270,32 @@ describe('executor account-change barrier', () => {
     expect(await changesOf(dbPath)).toEqual({ changes: [], persisted: false, skipped: 0, truncated: false });
   });
 });
+
+describe('an executor observation import SQLite already rolled back', () => {
+  test('fails with that failure as its cause, and the row it wrote first is gone', async () => {
+    const dbPath = await emptyStore();
+    const raw = new Database(dbPath, { create: false, readwrite: true });
+    raw.exec(`CREATE TRIGGER refuse_codex_executor BEFORE INSERT ON executor_observations WHEN NEW.harness = 'codex' BEGIN
+        SELECT RAISE(ROLLBACK, 'the store refused the Codex executor observation');
+      END`);
+    raw.close();
+
+    const failure = await Effect.runPromise(
+      Effect.flip(
+        importExecutorObservations({
+          dbPath,
+          observations: [observation('claude-code', at(1), ACCOUNT_A), observation('codex', at(2))],
+        }),
+      ),
+    );
+    expect(failure.reason).toBe('storage-failure');
+    expect(failure.message).toContain('the store refused the Codex executor observation');
+    expect(failure.message).not.toContain('no transaction is active');
+    const read = new Database(dbPath, { readonly: true });
+    try {
+      expect(read.query('SELECT COUNT(*) AS count FROM executor_observations').get()).toEqual({ count: 0 });
+    } finally {
+      read.close();
+    }
+  });
+});

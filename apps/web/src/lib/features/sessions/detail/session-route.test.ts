@@ -2,7 +2,6 @@ import { describe, expect, test } from 'bun:test';
 import {
   isReportPathname,
   panelOpenedFromReport,
-  sameSessionRoute,
   sessionListUrl,
   sessionPanelHistoryState,
   sessionRouteFor,
@@ -39,14 +38,6 @@ describe('session detail routes', () => {
     const list = sessionListUrl(detail);
     expect(list.pathname).toBe('/');
     expect(list.search).toBe(current.search);
-  });
-
-  test('compares routes by kind and identity', () => {
-    expect(sameSessionRoute(null, null)).toBe(true);
-    expect(sameSessionRoute({ kind: 'session', rowId: 'a' }, { kind: 'session', rowId: 'a' })).toBe(true);
-    expect(sameSessionRoute({ kind: 'session', rowId: 'a' }, { kind: 'session', rowId: 'b' })).toBe(false);
-    expect(sameSessionRoute({ kind: 'session', rowId: 'a' }, { campaignKey: 'a', kind: 'campaign' })).toBe(false);
-    expect(sameSessionRoute({ kind: 'session', rowId: 'a' }, null)).toBe(false);
   });
 
   test('marks history entries the panel opened from the report', () => {

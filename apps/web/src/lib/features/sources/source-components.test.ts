@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { compactRevision, pendingAriaBusyAttributes, revisionDisplayBounds } from './model';
+import { compactRevision, pendingAriaBusyAttributes, revisionDisplayBounds, sourceControlPlaceholder } from './model';
 
 describe('Sources presentation model', () => {
   test('exposes pending state only while a source command is active', () => {
@@ -13,5 +13,22 @@ describe('Sources presentation model', () => {
     expect(compactRevision(`${boundaryRevision}x`)).toBe(
       `${'r'.repeat(revisionDisplayBounds.prefixLength)}…${'r'.repeat(revisionDisplayBounds.suffixLength - 1)}x`,
     );
+  });
+
+  test('K37: says why there is no snapshot instead of always "Connecting"', () => {
+    const state = (connection: Parameters<typeof sourceControlPlaceholder>[0]['connection']) => ({
+      commandError: null,
+      connection,
+      pendingCommand: null,
+      publication: null,
+      snapshot: null,
+    });
+    expect(sourceControlPlaceholder(state('protocol-mismatch'))).toBe(
+      'The usage engine is incompatible with this web app. Restart both on the same version; this page reconnects by itself.',
+    );
+    expect(sourceControlPlaceholder(state('disconnected'))).toBe('The usage engine is unreachable. Reconnecting…');
+    for (const connection of ['connecting', 'live', 'stopped'] as const) {
+      expect(sourceControlPlaceholder(state(connection))).toBe('Connecting to the source control plane…');
+    }
   });
 });

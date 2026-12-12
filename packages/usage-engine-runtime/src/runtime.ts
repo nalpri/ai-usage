@@ -116,6 +116,7 @@ export type UsageEngineMergeConfirmTrace = {
   readonly mergeDeleted: number;
   readonly mergeFleetChanged: boolean;
   readonly mergeInserted: number;
+  readonly mergeReactivated: number;
   readonly mergeRows: number;
   readonly mergeSuperseded: number;
   readonly mergeUnchanged: number;

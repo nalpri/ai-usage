@@ -1,6 +1,6 @@
 // Work fact tables and their additive migration. Imports no store module, so `migration.ts` can import it.
 
-import type { SqliteDatabase } from './sqlite-database';
+import { type SqliteDatabase, tableColumns } from './sqlite-database';
 
 /** The outcome codes a run state row may carry; the column's CHECK and the rebuild's row filter. */
 const OUTCOME_CODE_ACCEPTED_SQL = "outcome_code IS NULL OR outcome_code = 'unauthenticated'";
@@ -132,9 +132,9 @@ export const migrateWorkFactSchema = (db: Pick<SqliteDatabase, 'exec' | 'query'>
     ['jira_issue_observations', ['url', 'handed_off']],
     ['work_fact_run_state', ['outcome_code']],
   ] as const) {
-    const columns = db.query(`PRAGMA table_info(${table})`).all() as { name: string }[];
+    const columns = new Set(tableColumns(db, table));
     for (const name of additions) {
-      if (!columns.some((column) => column.name === name)) {
+      if (!columns.has(name)) {
         const type = ['unresolved_review_threads', 'handed_off', 'cross_repository'].includes(name)
           ? 'INTEGER'
           : 'TEXT';
@@ -169,10 +169,7 @@ export const rebuildWorkFactRunStateForOutcomeCode = (db: Pick<SqliteDatabase, '
   }
   db.exec('DROP TABLE IF EXISTS work_fact_run_state_rebuilt');
   db.exec(`CREATE TABLE work_fact_run_state_rebuilt (${workFactRunStateColumnsSql}) WITHOUT ROWID`);
-  const names = (db.query('PRAGMA table_info(work_fact_run_state_rebuilt)').all() as { name?: unknown }[])
-    .map((column) => column.name)
-    .filter((name): name is string => typeof name === 'string')
-    .join(', ');
+  const names = tableColumns(db, 'work_fact_run_state_rebuilt').join(', ');
   db.exec(
     `INSERT INTO work_fact_run_state_rebuilt (${names}) SELECT ${names} FROM work_fact_run_state WHERE (${OUTCOME_CODE_ACCEPTED_SQL})`,
   );

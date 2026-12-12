@@ -38,7 +38,10 @@ export interface LocalHistoryDatabase {
   close: Effect.Effect<void>;
 }
 
+/** A regular file's own `lstat` facts; `dev` and `ino` tell a replaced file from the one it replaced. */
 export interface LocalHistoryFileMetadata {
+  dev: number;
+  ino: number;
   mtimeMs: number;
   size: number;
 }
@@ -60,7 +63,8 @@ export interface LocalHistoryStorage {
    */
   readConfigText: (filePath: string, maxBytes?: number) => Effect.Effect<string, LocalHistoryError>;
   readDir: (dirPath: string) => Effect.Effect<LocalHistoryDirEntry[], LocalHistoryError>;
-  readFileMetadata?: (filePath: string) => Effect.Effect<LocalHistoryFileMetadata, LocalHistoryError>;
+  /** Identity, size and modification time of a regular history file; a symlink or a non-file fails it. */
+  readFileMetadata: (filePath: string) => Effect.Effect<LocalHistoryFileMetadata, LocalHistoryError>;
   /**
    * `oversizedLines` counts records dropped for exceeding `maxLineBytes`. They
    * are reported rather than thrown so one unreadable record costs its own
@@ -81,7 +85,8 @@ export interface LocalHistoryStorage {
     limits?: { maxBytes?: number; maxLineBytes?: number },
   ) => Effect.Effect<LocalHistoryLinesRead, LocalHistoryError>;
   readText: (filePath: string, maxBytes?: number) => Effect.Effect<string, LocalHistoryError>;
-  readTextRange?: (
+  /** At most `maximumBytes` bytes of a regular file from `offset`, decoded as UTF-8; never decompresses. */
+  readTextRange: (
     filePath: string,
     offset: number,
     maximumBytes: number,
@@ -177,6 +182,11 @@ const changedSqliteIdentityPath = (
   if (!sqliteFileIdentitiesMatch(before.main, after.main)) {
     return dbPath;
   }
+  // A read-only open of a WAL-mode database creates an empty `-wal` when the last writer
+  // closed cleanly. It holds no frame, so the snapshot is the main file checked above.
+  if (before.wal === null && after.wal?.size === 0n) {
+    return null;
+  }
   if (before.wal === null || after.wal === null) {
     return before.wal === after.wal ? null : `${dbPath}-wal`;
   }
@@ -248,7 +258,7 @@ export const readRegularFileMetadata = (filePath: string): LocalHistoryFileMetad
   if (metadata.isSymbolicLink() || !metadata.isFile()) {
     throw new Error(`History input is not a regular file: ${filePath}`);
   }
-  return { mtimeMs: metadata.mtimeMs, size: metadata.size };
+  return { dev: metadata.dev, ino: metadata.ino, mtimeMs: metadata.mtimeMs, size: metadata.size };
 };
 
 export const readRegularFileTextRange = (
@@ -893,7 +903,9 @@ export const createLocalHistoryStorage = (home = os.homedir()): LocalHistoryStor
         // lstat/open/post-lstat fallback rejects static redirection and
         // ordinary replacement, but not a hostile same-UID pathname race.
         // Read-only SQLite connections include committed WAL pages without
-        // checkpointing or mutating the harness-owned database.
+        // checkpointing or mutating the harness-owned database. On a WAL-mode
+        // database without a `-wal` (its last writer closed cleanly), the open
+        // creates an empty one; the identity check accepts that transition only.
         const db = new Database(dbPath, { readonly: true });
         // Harness databases reach GBs (Codex logs); with SQLite's default ~2 MB page cache,
         // any sort or group over them spills a transient B-tree to disk on every query.

@@ -94,7 +94,7 @@ export const workFilterGroup = css({
 });
 export const workFilterLabel = css({
   color: 'faint',
-  fontSize: '10px',
+  fontSize: '11px',
   fontWeight: 550,
   letterSpacing: '0.12em',
   textTransform: 'uppercase',
@@ -117,7 +117,7 @@ export const workChipButton = css({
   _focusVisible: { outline: '2px solid token(colors.accent)', outlineOffset: '2px' },
   '&[aria-pressed="true"]': { bg: 'ink', borderColor: 'ink', color: 'canvas' },
 });
-export const workChipCount = css({ color: 'inherit', opacity: 0.7, textStyle: 'numeric', fontSize: '11px' });
+export const workChipCount = css({ color: 'inherit', opacity: 0.7, textStyle: 'numeric', fontSize: '12px' });
 export const workSearchField = css({ minH: '44px', flex: '1 1 260px', maxW: '520px' });
 export const workSection = css({ display: 'grid', gap: '6px', minW: 0 });
 export const workSectionHeader = css({
@@ -167,7 +167,7 @@ export const workRowTop = css({ display: 'flex', flexWrap: 'wrap', alignItems: '
 export const workRowTitle = css({ fontSize: '14px', fontWeight: 550, lineHeight: 1.35, overflowWrap: 'anywhere' });
 export const workMarker = css({
   color: 'faint',
-  fontSize: '10px',
+  fontSize: '11px',
   fontWeight: 550,
   letterSpacing: '0.1em',
   textTransform: 'uppercase',
@@ -201,7 +201,7 @@ export const workChip = css({
   borderRadius: 'sm',
   bg: 'surfaceMuted',
   color: 'muted',
-  fontSize: '11px',
+  fontSize: '12px',
   lineHeight: 1.3,
   whiteSpace: 'nowrap',
 });
@@ -238,7 +238,7 @@ export const workDetailTitle = css({
 });
 export const workDetailLabel = css({
   color: 'faint',
-  fontSize: '10px',
+  fontSize: '11px',
   fontWeight: 550,
   letterSpacing: '0.12em',
   textTransform: 'uppercase',
@@ -336,7 +336,7 @@ export const workStandingMarker = css({
   borderRadius: 'sm',
   border: '1px dashed token(colors.line)',
   color: 'muted',
-  fontSize: '11px',
+  fontSize: '12px',
   lineHeight: 1.5,
   whiteSpace: 'nowrap',
 });

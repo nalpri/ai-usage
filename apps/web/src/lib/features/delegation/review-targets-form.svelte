@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { fieldError, TextField } from '@ai-usage/design-system/svelte';
+  import { useQueryClient } from '@tanstack/svelte-query';
   import type { DelegationConfigIssue, DelegationPageClient, DelegationSettingsView } from './delegation-contract';
   import { createDraftSync, createSaveEpisode } from './delegation-draft.svelte';
   import {
@@ -16,7 +18,6 @@
     entryCard,
     entryHeader,
     entryList,
-    fieldError,
     fieldGrid,
     formActions,
     primaryButton,
@@ -27,7 +28,6 @@
     workStack,
   } from './delegation-styles';
   import SaveNotice from './save-notice.svelte';
-  import TextField from './text-field.svelte';
 
   let {
     client,
@@ -52,6 +52,7 @@
       sync.settle(written);
       await onReload();
     },
+    queryClient: useQueryClient(),
   });
   let localIssues = $state<readonly DelegationConfigIssue[]>([]);
   const issues = $derived<readonly DelegationConfigIssue[]>(issuesToShow(localIssues, episode.outcome));

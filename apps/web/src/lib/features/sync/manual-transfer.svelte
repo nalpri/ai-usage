@@ -1,17 +1,26 @@
 <script lang="ts">
-  import { css, cx } from '@ai-usage/design-system/css';
-  import { commandButton, panelSub, panelTitle } from '@ai-usage/design-system/svelte';
+  import { css } from '@ai-usage/design-system/css';
+  import {
+    actionRow,
+    commandButton,
+    ghostButton,
+    Notice,
+    panelHeader,
+    panelSub,
+    panelTitle,
+  } from '@ai-usage/design-system/svelte';
   import type { UsageEngineMergePreviewOutput } from '@ai-usage/usage-engine-control';
   import { onDestroy } from 'svelte';
+  import { fmtBytes } from '../../foundation/presentation/format';
   import {
     createManualTransferClient,
     type ManualTransferOperation,
     type ManualUploadProgress,
   } from './manual-transfer-client';
   import { MANUAL_TRANSFER_EXPORT_ACTION } from './manual-transfer-contract';
-  import { formatManualImportSummary, formatTransferBytes } from './manual-transfer-model';
+  import { formatManualImportSummary, mergeReactivationNotice } from './manual-transfer-model';
   import ManualTransferProgress from './manual-transfer-progress.svelte';
-  import { actionRow, ghostButton, panelHeader, strongCell } from './styles';
+  import { strongCell } from './styles';
 
   let { mutationAvailable, onCompleted }: { mutationAvailable: boolean; onCompleted?: () => Promise<void> | void } =
     $props();
@@ -47,7 +56,7 @@
   });
   const sectionLabel = css({
     color: 'muted',
-    fontSize: '10px',
+    fontSize: '11px',
     letterSpacing: '0.12em',
     textTransform: 'uppercase',
     fontWeight: 600,
@@ -70,7 +79,6 @@
   });
   const dropZoneActive = css.raw({ bg: 'surfaceElevated', borderColor: 'accent' });
   const dropZoneCompact = css.raw({ minH: '140px' });
-  const errorPanel = css({ color: 'status.danger', borderColor: 'status.danger' });
   const operationPanelStyle = css.raw({
     bg: 'surface',
     border: '1px solid token(colors.line)',
@@ -79,7 +87,6 @@
     gap: '8px',
     p: '18px 20px',
   });
-  const operationPanel = css(operationPanelStyle);
   const previewPanel = css.raw({ borderLeft: '2px solid token(colors.accent)', bg: 'accentTint' });
   const cursorSection = css({
     borderTop: '1px solid token(colors.line)',
@@ -169,7 +176,7 @@
       }
       notice = {
         kind: 'status',
-        message: `Exported ${download.filename}: ${download.rows.toLocaleString()} rows, ${formatTransferBytes(blob.size)}.`,
+        message: `Exported ${download.filename}: ${download.rows.toLocaleString()} rows, ${fmtBytes(blob.size)}.`,
       };
     } catch {
       showUnexpectedFailure(signal);
@@ -278,11 +285,7 @@
     <h2 class={panelTitle}>Manual transfer</h2>
     <div class={panelSub}>Export usage as a file or import a file from another machine.</div>
   </div>
-  {#if notice?.kind === 'error'}
-    <div class={cx(operationPanel, errorPanel)} role="alert">{notice.message}</div>
-  {:else if notice}
-    <div class={operationPanel} role="status">{notice.message}</div>
-  {/if}
+  <Notice message={notice?.message ?? null} tone={notice?.kind === 'error' ? 'error' : 'info'} />
   <div class={transferGrid}>
     <div class={exportSection}>
       <span class={sectionLabel}>Export</span>
@@ -328,12 +331,10 @@
     </button>
   </div>
   {#if preview}
+    {@const reactivationNotice = mergeReactivationNotice(preview.data.result.reactivated)}
     <div class={css(operationPanelStyle, previewPanel)} data-merge-import-preview role="status">
       <div class={strongCell}>Review merge import</div>
-      <div>
-        {preview.file.name}
-        · {preview.data.rows.toLocaleString()} rows · {formatTransferBytes(preview.data.bytes)}
-      </div>
+      <div>{preview.file.name} · {preview.data.rows.toLocaleString()} rows · {fmtBytes(preview.data.bytes)}</div>
       <div class={panelSub}>
         From {preview.data.bundle.machineLabel} · generated {formatBundleGeneratedAt(preview.data.bundle.generatedAt)}
       </div>
@@ -345,6 +346,9 @@
         {preview.data.result.deleted}
         deleted
       </div>
+      {#if reactivationNotice !== null}
+        <div>{reactivationNotice}</div>
+      {/if}
       {#if preview.data.warningCount === 0}
         <div>0 warnings</div>
       {:else}

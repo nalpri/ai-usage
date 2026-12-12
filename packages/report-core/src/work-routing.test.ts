@@ -14,7 +14,6 @@ import {
   declarationForReviewCandidate,
   evaluateReviewCandidates,
   MAX_REVIEW_ROUTING_CANDIDATES,
-  observedReviewCandidates,
   parseRoutingQualification,
   type QualifyReviewCandidatesInput,
   qualifyReviewCandidates,
@@ -25,7 +24,6 @@ import {
   type ReviewTarget,
   ROUTING_QUALIFICATION_BOUNDS,
   type RoutingTarget,
-  recommendationKind,
   simulateWorkReviewRouting,
   unsettledReviewFacts,
 } from './work-routing';
@@ -123,6 +121,16 @@ const simulate = (candidates: readonly ReviewCandidate[], overrides: Partial<Rev
 
 const excluded = (result: ReturnType<typeof simulate>, id: string) =>
   result.evaluations.find((entry) => entry.candidateId === id)?.exclusionReasons.join(' ');
+
+describe('unsupported candidate harness', () => {
+  test('is excluded as unsupported and is never matched to a quota family it does not have', () => {
+    const unsupported = candidate('codex', { harness: 'cursor' as ReviewCandidate['harness'], id: 'cursor' });
+    const result = simulate([unsupported]);
+    expect(result.chosenCandidateId).toBeNull();
+    expect(excluded(result, 'cursor')).toContain('Candidate harness is unsupported.');
+    expect(excluded(result, 'cursor')).toContain('Quota provider does not match the candidate harness.');
+  });
+});
 
 describe('native Codex quota applicability in routing', () => {
   const nativeQuota = (model: string | null, overrides: Record<string, unknown> = {}) => {
@@ -394,13 +402,24 @@ describe('read-only review routing simulation', () => {
 });
 
 describe('observed review candidates', () => {
+  // Quota observations alone, with no declaration or executor observation: candidates to inspect,
+  // never permission or execution qualification.
+  const observedCandidates = (providers: QualifyReviewCandidatesInput['providers']) =>
+    qualifyReviewCandidates({
+      declarations: [],
+      executorObservations: [],
+      now: new Date().toISOString(),
+      providers,
+      target: null,
+    });
+
   test('preserves real scopes including colons and leaves every execution qualification unknown', () => {
     const providers = [
       quotaFixture('claude-code', { key: 'claude', accountLabel: 'display label is not an identity' }),
       quotaFixture('codex', { key: 'codex:scope:with:colons' }),
       { ...quotaFixture('codex'), key: 'cursor:irrelevant' },
     ];
-    const observed = observedReviewCandidates(providers);
+    const observed = observedCandidates(providers);
     expect(observed).toHaveLength(2);
     expect(observed.find((entry) => entry.harness === 'claude-code')?.accountScope).toBeNull();
     expect(observed.find((entry) => entry.harness === 'codex')?.accountScope).toBe('scope:with:colons');
@@ -415,19 +434,19 @@ describe('observed review candidates', () => {
       ),
     ).toBe(true);
     expect(simulate(observed).chosenCandidateId).toBeNull();
-    expect(observedReviewCandidates([...providers].reverse())).toEqual(observed);
-    expect(observedReviewCandidates([])).toEqual([]);
+    expect(observedCandidates([...providers].reverse())).toEqual(observed);
+    expect(observedCandidates([])).toEqual([]);
   });
 
   test('does not invent a machine or account and marks duplicate observed scopes ambiguous', () => {
     const provider = quotaFixture('codex');
     const { machineId: _machineId, ...withoutMachine } = provider;
-    expect(observedReviewCandidates([withoutMachine])[0]?.machineId).toBeNull();
-    const ambiguous = observedReviewCandidates([provider, { ...provider, generatedAt: NOW }]);
+    expect(observedCandidates([withoutMachine])[0]?.machineId).toBeNull();
+    const ambiguous = observedCandidates([provider, { ...provider, generatedAt: NOW }]);
     expect(ambiguous).toHaveLength(1);
     expect(ambiguous[0]?.quota).toBeNull();
     expect(ambiguous[0]?.evidence.source).toContain('Ambiguous');
-    expect(observedReviewCandidates([{ ...provider, generatedAt: NOW }, provider])).toEqual(ambiguous);
+    expect(observedCandidates([{ ...provider, generatedAt: NOW }, provider])).toEqual(ambiguous);
   });
 });
 
@@ -523,7 +542,7 @@ describe('qualifyReviewCandidates', () => {
     const { recommendation, result } = run(candidates);
     expect(result.chosenCandidateId).toBe(claude.id);
     expect(recommendation).toEqual({ candidateId: claude.id, kind: 'real', missing: null });
-    expect(recommendationKind(result, candidates)).toBe('real');
+    expect(assessReviewRecommendation(result, candidates).kind).toBe('real');
   });
 
   test('is deterministic for identical inputs regardless of input order', () => {
@@ -637,6 +656,26 @@ describe('qualifyReviewCandidates', () => {
     for (const entry of [loggedOut, absent, codexOut]) {
       expect(run([entry]).recommendation.kind).toBe('none');
     }
+  });
+
+  test('an unreadable sign-in state names the status command of each CLI', () => {
+    const claudeUnknown = only(
+      qualify({ executorObservations: [observation({ authEvidence: 'exit 2 (unparsed)', authState: 'unknown' })] }),
+    );
+    expect(claudeUnknown).toMatchObject({ availability: 'unknown', provenance: { availability: 'unknown' } });
+    expect(claudeUnknown.qualificationActions).toEqual([
+      `Check \`claude auth status\` on machine ${MACHINE}: the collector could not read the sign-in state (exit 2 (unparsed))`,
+    ]);
+    const codexUnknown = only(
+      qualify({
+        declarations: [declaration({ harness: 'codex' })],
+        executorObservations: [codexObservation({ authEvidence: 'exit 2 (unparsed)', authState: 'unknown' })],
+        providers: [bareQuota('codex')],
+      }),
+    );
+    expect(codexUnknown.qualificationActions).toEqual([
+      `Check \`codex login status\` on machine ${MACHINE}: the collector could not read the sign-in state (exit 2 (unparsed))`,
+    ]);
   });
 
   test('a stale or crossed-reset quota is named precisely and never restored', () => {

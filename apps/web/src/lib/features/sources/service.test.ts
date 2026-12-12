@@ -6,7 +6,7 @@ import type {
 } from '@ai-usage/report-core/source-control';
 import type { SourceControlClient, SourceControlClientState } from '../../foundation/source-control-client';
 import { skillObservationsKey } from '../../query/identities/skills';
-import { currentReportAliasKeys, publicationInvalidatedKeys } from '../../query/publication';
+import { currentReportAliasKeys, publicationInvalidatedKeys, reportActivityRangeKey } from '../../query/publication';
 import { createSourceControlService, type PublicationQueryKey } from './service';
 
 const initialState: SourceControlClientState = {
@@ -149,7 +149,11 @@ describe('Svelte source-control service', () => {
     // The collection cycle that produced this publication is the same one that wrote the
     // observations, so a completed publication is exactly when an open tab's copy goes stale.
     expect(invalidated).toContainEqual(skillObservationsKey());
-    expect(publicationInvalidatedKeys()).toEqual([...currentReportAliasKeys(), skillObservationsKey()]);
+    expect(publicationInvalidatedKeys()).toEqual([
+      ...currentReportAliasKeys(),
+      reportActivityRangeKey(),
+      skillObservationsKey(),
+    ]);
   });
 
   test('an observation-only cycle that renews the revision still reaches the browser', () => {

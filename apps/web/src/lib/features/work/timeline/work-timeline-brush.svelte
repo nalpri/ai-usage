@@ -25,8 +25,10 @@
     timeSliderRangeDrag,
     timeSliderThumb,
   } from '@ai-usage/design-system/svelte';
+  import { createDebouncedCommit } from '../../../foundation/navigation/debounced-commit';
   import {
     createTimeRangeControlState,
+    KEYBOARD_RANGE_SETTLE_MS,
     type TimeRangeControlEvent,
     type TimeRangeControlState,
     type TimeRangeHandle,
@@ -44,7 +46,7 @@
   interface Props {
     /** Every day the window can reach, oldest first. */
     domain: readonly string[];
-    /** Called once per gesture: on pointer end and on each keyboard move. */
+    /** Called once per gesture: on pointer end and once a keyboard series settles. */
     onChange: (window: TimelineWindow) => void;
     /** Sessions started per domain day, drawn faintly behind the selection. */
     overview: readonly number[];
@@ -121,7 +123,10 @@
     if (event.type === 'keyboardMove') {
       return event.handle;
     }
-    return controlState.interaction.type === 'selection-handle' ? controlState.interaction.handle : null;
+    // A settling keyboard series keeps its moving edge, so the one-day floor holds the other edge.
+    return controlState.interaction.type === 'selection-handle' || controlState.interaction.type === 'keyboard-run'
+      ? controlState.interaction.handle
+      : null;
   };
 
   const applyTransition = (event: TimeRangeControlEvent): boolean => {
@@ -145,10 +150,24 @@
     return true;
   };
 
+  // A keyboard series commits once, after its last key settles; blur and a pointer press settle it
+  // at once, and an unmounted brush leaves no commit behind.
+  const keyboardSettle = createDebouncedCommit(() => {
+    applyTransition({ type: 'keyboardSettle' });
+  }, KEYBOARD_RANGE_SETTLE_MS);
+  $effect(() => () => keyboardSettle.cancel());
+  // A history traversal restores another address: the series is dropped, not committed over it.
+  // The shell blurs the focused handle during the traversal, so this runs before that blur flushes.
+  const dropKeyboardSeries = (): void => {
+    keyboardSettle.cancel();
+    applyTransition({ type: 'keyboardCancel' });
+  };
+
   const elementOf = (event: Event): HTMLElement | null =>
     event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
 
   const beginPointer = (event: PointerEvent, handle: TimeRangeHandle | null): void => {
+    keyboardSettle.flush();
     const target = elementOf(event);
     const pointer = {
       button: event.button,
@@ -201,8 +220,11 @@
     }
     event.preventDefault();
     event.stopPropagation();
+    keyboardSettle.schedule(undefined);
   };
 </script>
+
+<svelte:window onpopstate={dropKeyboardSeries} />
 
 <div class={`${timeSliderBrushColumn} wtl-brush`}>
   <div
@@ -249,6 +271,7 @@
         aria-valuenow={index}
         aria-valuetext={dayText(edge === 'start' ? selected.from : selected.to)}
         class={timeSliderThumb}
+        onblur={() => keyboardSettle.flush()}
         onkeydown={(event) => onHandleKeydown(event, edge)}
         onlostpointercapture={finishPointer}
         onpointercancel={finishPointer}

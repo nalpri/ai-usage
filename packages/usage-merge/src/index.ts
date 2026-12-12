@@ -6,7 +6,7 @@ import {
   parseMergeDocumentDigest,
 } from '@ai-usage/report-core/merge-proof';
 import type { UsageMachine } from '@ai-usage/report-core/snapshot';
-import { confirmPeerMergeBundle, type ImportResult, previewPeerMergeBundle } from '@ai-usage/usage-store/writer';
+import { confirmPeerMergeBundle, type MergeImportResult, previewPeerMergeBundle } from '@ai-usage/usage-store/writer';
 import { Data, Effect } from 'effect';
 
 export interface ManualMergeDocumentInput {
@@ -14,7 +14,7 @@ export interface ManualMergeDocumentInput {
   readonly text: string;
 }
 
-export interface ManualMergePreviewResult extends ImportResult, MergePreviewProof {
+export interface ManualMergePreviewResult extends MergeImportResult, MergePreviewProof {
   readonly bytes: number;
   readonly generatedAt: string;
   readonly machine: UsageMachine;
@@ -28,7 +28,7 @@ export interface ManualMergeConfirmInput extends ManualMergeDocumentInput, Merge
 export interface ManualMergeConfirmResult {
   readonly generatedAt: string;
   readonly machine: UsageMachine;
-  readonly result: ImportResult;
+  readonly result: MergeImportResult;
   readonly rows: number;
   readonly warnings: number;
 }

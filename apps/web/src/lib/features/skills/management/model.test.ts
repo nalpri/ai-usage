@@ -4,7 +4,6 @@ import {
   buildSkillsMatrixView,
   editSourceRepositoryDraft,
   matrixDotTone,
-  observeInspectorDisclosure,
   reconcileSkillOperation,
   resolveSkillsRefreshAcceptance,
   skillsConfigInput,
@@ -132,31 +131,5 @@ describe('Skills management presentation and mutation seam', () => {
     const config = skillsConfigInput(snapshot, { sourceRepoPath: '/synthetic/replacement' });
     expect(skillsConfigurationRefreshesDependents({ config, type: 'save-config' })).toBe(true);
     expect(skillsConfigurationRefreshesDependents({ targetId: 'codex', type: 'create-target' })).toBe(false);
-  });
-
-  test('synchronizes responsive Inspector disclosures and removes the media listener', () => {
-    let matches = true;
-    let listener: (() => void) | undefined;
-    let removedListener: (() => void) | undefined;
-    const mediaQuery = {
-      addEventListener: (_type: 'change', nextListener: () => void) => {
-        listener = nextListener;
-      },
-      get matches() {
-        return matches;
-      },
-      removeEventListener: (_type: 'change', nextListener: () => void) => {
-        removedListener = nextListener;
-      },
-    };
-    const observed: boolean[] = [];
-    const cleanup = observeInspectorDisclosure(mediaQuery, (open) => observed.push(open));
-
-    matches = false;
-    listener?.();
-    cleanup();
-
-    expect(observed).toEqual([true, false]);
-    expect(removedListener).toBe(listener);
   });
 });

@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import { fileURLToPath } from 'node:url';
+import { readWorkThread } from '@ai-usage/report-core/work-thread-situation';
 import {
   WORK_THREAD_VIEW_BOUNDS,
   type WorkThreadMark,
@@ -10,7 +11,10 @@ import { svelte } from '@sveltejs/vite-plugin-svelte';
 import type { Component } from 'svelte';
 import { createServer } from 'vite';
 import { createSyntheticWorkThreadStore } from '../../../../server/work-threads-e2e-fixture.server';
+import { workThreadTimelineQueryOptions } from '../../../query/options/work-threads';
+import type { WorkThreadsClient } from '../../../rpc/work-threads-client';
 import { threadDayKey, threadListQuery } from '../work-thread-model';
+import type { WorkTimelineDataset } from './work-timeline-load';
 import {
   resolveTimelineWindow,
   TIMELINE_CAPPED_COPY,
@@ -38,7 +42,11 @@ const server = await createServer({
   configFile: false,
   optimizeDeps: { exclude: ['svelte'], noDiscovery: true },
   plugins: [svelte()],
-  resolve: { conditions: ['svelte'], dedupe: ['svelte'] },
+  resolve: {
+    alias: { '$app/env': fileURLToPath(new URL('../../sync/sync-ssr-environment.fixture.ts', import.meta.url)) },
+    conditions: ['svelte'],
+    dedupe: ['svelte'],
+  },
   root: fileURLToPath(new URL('../../../../../../../', import.meta.url)),
   server: { hmr: false, middlewareMode: true, watch: null, ws: false },
   ssr: { noExternal: true },
@@ -62,8 +70,12 @@ const render = renderer.render as (
   component: Component,
   options: { props: Record<string, unknown> },
 ) => { body: string };
-const [Board, Track] = await Promise.all(['work-timeline-board', 'work-timeline-track'].map(component));
-if (!(Board && Track)) {
+const [Board, Track, View, SeededView] = await Promise.all(
+  ['work-timeline-board', 'work-timeline-track', 'work-timeline-view', '../threads/work-query-client.fixture'].map(
+    component,
+  ),
+);
+if (!(Board && Track && View && SeededView)) {
   throw new Error('Incomplete components');
 }
 const html = (view: Component, props: Record<string, unknown>) =>
@@ -94,7 +106,13 @@ const frame = (options: {
   );
   const windowIndexes = resolveTimelineWindow(domain, options.window ?? view.window);
   const scale = timelineScale(domain.slice(windowIndexes.fromIndex, windowIndexes.toIndex + 1), now, 'UTC');
-  const lanes = timelineLanes({ grouping: view.grouping, now, rows, scale, sourcesOf: () => list.sources });
+  // A row the test made is read as production reads the page's rows: with its sources and time.
+  const lanes = timelineLanes({
+    grouping: view.grouping,
+    now,
+    rows: rows.map((row) => ({ ...row, reading: readWorkThread(row, list.sources, now) })),
+    scale,
+  });
   return { domain, lanes, scale, view, windowIndexes };
 };
 const sessionStart: WorkThreadMark = {
@@ -346,7 +364,7 @@ describe('work timeline SSR presentation', () => {
     const body = html(
       Board,
       boardProps(value, {
-        detail: { failed: 1, read: 1, skipped: 3, targets: 15 },
+        detail: { failed: 1, kept: 0, read: 1, skipped: 3, targets: 15 },
         sessionBars: new Map([[task.row.thread.threadId, { bars, rows: 2 }]]),
       }),
     );
@@ -359,8 +377,14 @@ describe('work timeline SSR presentation', () => {
     );
     expect(body).toContain('class="wtl-session" data-harness="codex"');
     expect(body).toContain('class="wtl-session wtl-point" data-harness="claude"');
-    expect(html(Board, boardProps(value, { detail: { failed: 0, read: 1, skipped: 0, targets: 1 } }))).toContain(
-      'Sat, Oct 24, 2026 · session spans read for 1 of 1 task that may have sessions that day</p>',
+    expect(
+      html(Board, boardProps(value, { detail: { failed: 0, kept: 0, read: 1, skipped: 0, targets: 1 } })),
+    ).toContain('Sat, Oct 24, 2026 · session spans read for 1 of 1 task that may have sessions that day</p>');
+    // A task whose refresh failed after an answer is counted once, and its spans are said to be the last read.
+    expect(
+      html(Board, boardProps(value, { detail: { failed: 1, kept: 1, read: 1, skipped: 0, targets: 3 } })),
+    ).toContain(
+      'Sat, Oct 24, 2026 · session spans read for 1 of 3 tasks that may have sessions that day · 1 shows the last spans read, its refresh failed · 1 could not be read</p>',
     );
     expect(body).toContain('class="wtl-child" data-harness="claude"');
     expect(body).toContain('title="Claude · Review the diff · 09:30–09:40"');
@@ -617,5 +641,54 @@ describe('work timeline SSR presentation', () => {
     expect(body.match(SLIDER_PATTERN)?.length).toBe(2);
     const filtered = html(Board, boardProps(value, { query: { project: null, search: 'nothing' } }));
     expect(filtered).toContain('Clear filters');
+  });
+
+  test('the timeline states the history entries its pages could not read, in the words of the list', () => {
+    const client: Pick<WorkThreadsClient, 'detail' | 'list'> = {
+      detail: () => Promise.reject(new Error('SSR must not read a task')),
+      list: () => Promise.reject(new Error('SSR must not read tasks')),
+    };
+    const query = threadListQuery(new URLSearchParams('view=timeline'));
+    const timeline = (skippedEvents: number): string => {
+      const data: WorkTimelineDataset = {
+        complete: true,
+        counts: list.counts,
+        generatedAt: list.generatedAt,
+        loaded: { done: 0, open: list.rows.length },
+        projects: list.projects,
+        rows: list.rows,
+        skippedEvents,
+        sources: list.sources,
+      };
+      const { queryKey } = workThreadTimelineQueryOptions(
+        client,
+        { project: query.project, search: query.search },
+        { browser: false, enabled: true },
+      );
+      return html(SeededView, {
+        props: {
+          client,
+          href: (id: string) => `/work?view=timeline&task=${id}`,
+          navigate: settled,
+          onFilter: settled,
+          onOpen: noop,
+          onReady: noop,
+          query,
+          timeZone: 'UTC',
+          url: new URL('http://127.0.0.1/work?view=timeline'),
+        },
+        seed: { data, key: queryKey },
+        view: View,
+      });
+    };
+    const one = timeline(1);
+    // The seeded answer is drawn: the sentence sits above the lanes it qualifies.
+    expect(one).toContain('class="wtl-status"');
+    expect(one).toContain('<p>1 history entry could not be read and is not shown.</p>');
+    expect(one.indexOf('history entry could not be read')).toBeLessThan(one.indexOf('class="wtl-status"'));
+    expect(timeline(3)).toContain('<p>3 history entries could not be read and are not shown.</p>');
+    const none = timeline(0);
+    expect(none).toContain('class="wtl-status"');
+    expect(none).not.toContain('could not be read and');
   });
 });

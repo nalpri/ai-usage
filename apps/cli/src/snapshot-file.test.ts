@@ -41,6 +41,7 @@ describe('usage snapshot files', () => {
         generatedAt: new Date('2026-01-02T00:00:00.000Z'),
         machine: { id: 'machine-1', label: 'Machine 1' },
         rows: [row()],
+        source: { hostname: 'host-test', platform: 'linux' },
       });
       writeFileSync(filePath, JSON.stringify(snapshot), 'utf8');
 

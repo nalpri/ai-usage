@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { activeFilters, filterSummary, ghostButton, summaryPill } from '@ai-usage/design-system/svelte';
+  import { activeFilters, filterChip, filterSummary, ghostButton, summaryPill } from '@ai-usage/design-system/svelte';
   import { sessionOriginLabel } from '@ai-usage/report-core/session-query';
   import {
     type DashboardSearch,
@@ -9,7 +9,6 @@
   import { fmtNum } from '../../../foundation/presentation/format';
   import type { BreakdownNavigation } from './navigation';
   import { activeFieldFilters, selectedTimeCell } from './navigation';
-  import { pill } from './styles';
 
   let {
     hidden,
@@ -74,23 +73,28 @@
   {/if}
   <div class={activeFilters}>
     {#if search.q}
-      <button class={pill} onclick={() => navigation.setQuery('')} title="Clear Query filter" type="button">
+      <button class={filterChip} onclick={() => navigation.setQuery('')} title="Clear Query filter" type="button">
         Query: {search.q} ×
       </button>
     {/if}
     {#if timeCell}
-      <button class={pill} onclick={navigation.clearTimeCell} title="Clear Time filter" type="button">
+      <button class={filterChip} onclick={navigation.clearTimeCell} title="Clear Time filter" type="button">
         Time · {dashboardTimeCellLabel(timeCell)} ×
       </button>
     {/if}
     {#each search.harness as value (value)}
-      <button class={pill} onclick={() => navigation.clearHarness(value)} title="Clear Harness filter" type="button">
+      <button
+        class={filterChip}
+        onclick={() => navigation.clearHarness(value)}
+        title="Clear Harness filter"
+        type="button"
+      >
         Harness: {value} ×
       </button>
     {/each}
     {#each search.machine as value (value)}
       <button
-        class={pill}
+        class={filterChip}
         data-machine-id={value}
         onclick={() => navigation.clearMachine(value)}
         title="Clear Machine filter"
@@ -100,13 +104,13 @@
       </button>
     {/each}
     {#if search.origin.length > 0}
-      <button class={pill} onclick={navigation.clearOrigin} title="Clear Origin filter" type="button">
+      <button class={filterChip} onclick={navigation.clearOrigin} title="Clear Origin filter" type="button">
         Origin: {search.origin.map(sessionOriginLabel).join(' + ')} ×
       </button>
     {/if}
     {#each activeFieldFilters(search) as filter (filter.key)}
       <button
-        class={pill}
+        class={filterChip}
         onclick={() => navigation.clearFieldFilter(filter.key)}
         title={`Clear ${fieldLabels[filter.key]} filter`}
         type="button"

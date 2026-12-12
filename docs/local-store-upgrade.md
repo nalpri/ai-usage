@@ -38,7 +38,8 @@ Schema versions are the SQLite `user_version` pragma:
 Migrations are forward-only and run inside one transaction, so an interrupted
 upgrade leaves the previous version in place. The engine refuses a store newer
 than it supports with `Usage store schema <n> is newer than supported schema
-<m>` (`packages/usage-store/src/migration.ts`); its writer open fails with the
+<m>` (`packages/usage-store/src/migration.ts`) and releases its writer lease, so
+`check` reports no lock afterwards; its writer open fails with the
 reason `schema-too-new`, and any other failure raised while migrating (an
 incompatible projection, the quota stream budget, an SQL error) with
 `migration-failure`, except lock contention (`SQLITE_BUSY`/`SQLITE_LOCKED`),
@@ -519,6 +520,244 @@ non-active: back up the usage store first (see [Backup](#backup)). Plan 129's
 packet D gives an upper bound beforehand (check D3, interval containment).
 These changes were validated on disposable stores only.
 
+## Claude replayed calls, launch mode and launch evidence (2026-12-06, plans 157, 153, 154)
+
+Plans 157, 153 and 154 land together and share one first start. Usage stays at
+version 5: no row key change and no merge bundle version change. That first
+start does four things:
+
+1. **One re-read of every Claude transcript.** The Claude collector cache
+   version rises to 27 once for the three plans, so the first Claude pass
+   parses every transcript still on disk once.
+2. **Two new empty tables, so a pre-migration snapshot is taken.** The start
+   creates `session_launch_edges` and `session_launch_edge_sessions` empty (see
+   [Pre-migration snapshot](#pre-migration-snapshot)).
+3. **Stored usage of replaying sessions is lowered.** The pass rewrites those
+   rows as `updated`.
+4. **Claude root rows gain a launch mode.** It is written by the same pass.
+
+The rest of this section gives each change in detail.
+
+**Replayed calls** (plan 157,
+[ADR 0099](adr/0099-replayed-claude-calls-belong-to-their-origin.md)). The
+re-read rewrites, as `updated`, the rows of sessions that replay another
+session's calls after a fork or a resume. Their tokens, calls, rounds and tools
+drop, and their start dates move to their first own record. On the operator's
+store on 2026-12-06 that was 73 rows and 1,496,170,653 tokens. A transcript
+holding only replayed records, possibly followed by undated housekeeping, is
+retired; on 2026-12-05 the one such transcript had no stored row, and on
+2026-12-06 none was left.
+
+Skill observations are not rewritten: a declared observation already stored
+for a replayed `Skill` call under the fork's session id stays stored (ADR 0099,
+residuals). On 2026-12-06 the operator's store held none under the fork's
+session id; that count did not cover a replayed `Skill` call whose `tool_use`
+block has no id: the origin's observation is shared by a kept-origin copy only
+when the block carries an id.
+
+**Launch mode** (plan 153,
+[ADR 0110](adr/0110-launch-mode-is-each-harness-declaration.md)). A root
+Claude row whose own first `entrypoint` is `sdk-cli` gains the launch mode
+`exec`: it shows "Non-interactive" in the Sessions table and no longer creates
+a Work task from its branch. A root row whose own first `entrypoint` is `cli`
+gains `interactive`, which changes nothing visible. Every other value, and
+every sub-agent transcript, keeps no launch mode. Codex rows are not rewritten;
+their stored `exec` value now shows "Non-interactive" as well.
+
+**Launch evidence** (plan 154,
+[ADR 0111](adr/0111-lineage-evidence-that-outlives-the-transcript.md)).
+`session_launch_edges` holds the dated launches and messages a Claude session
+declared, text-free. `session_launch_edge_sessions` records whether the latest
+capture of a parent session was complete. The re-read stores the edges of every
+transcript still on disk. Edges of transcripts Claude Code already deleted are
+gone, and their parents have no coverage row. Edges are never deleted
+afterwards, even when Claude Code prunes the transcript. The edges are not
+report data: no row, total or store generation changes because of them.
+
+Rollback: an older binary ignores the newer cache version and re-reads every
+transcript. It stores the old totals again, which brings back the double
+count but loses no data; running the newer code fixes it again. At usage
+version 5 it ignores both tables and keeps them. Back up the usage store first
+(see [Backup](#backup)). These changes were validated on disposable stores
+only. Packet C of plan 157 gives the expected counts on a copy.
+
+## Source turn records (2026-12-06, plan 158)
+
+An additive table, `usage_row_source_turns`, under usage version 5
+([ADR 0100](adr/0100-source-turn-records-prove-cursor-duplicates.md)): an
+older binary still opens the store and ignores the table. Creating it counts as
+migration work, so the first start takes a pre-migration snapshot (see
+[Pre-migration snapshot](#pre-migration-snapshot)) before any row changes.
+
+On a machine that reads Cursor exports, the first Cursor pass records the
+export turns each emitted row holds and marks `superseded` the stored Cursor
+rows it does not emit whose turns it proves held elsewhere: by their record, or,
+for rows stored before this change, by an exact match of their totals with the
+turns in their interval. Session rows left behind by a vanished composer count
+too. That lowers Cursor totals by those duplicates only; a row it cannot prove
+stays active, and a superseded row becomes active again when a later pass
+leaves one of its recorded turns counted nowhere. The engine's wide event
+reports the counts as attributes of the
+`aiUsage.engine.cursor.sessions.supersedeHeldSourceTurnRows` span. Other
+machines get the new statuses through that machine's next merge bundle, which
+the `/sync` preview shows as `superseded`. There is no downgrade path: back up
+the usage store first (see [Backup](#backup)). These changes were validated on
+disposable stores only.
+
+## GPT-6.2 Sol priced (2026-12-07, plan 159 packet E)
+
+The price list gains `gpt-6.2-sol` at its published Standard short-context
+rate. Usage stays at version 5: no schema change, no migration, no row key
+change, so the first start takes no pre-migration snapshot. Stored rows of that
+model, which carried no API value, get one on the first pass of each harness:
+
+- **OpenCode and Cursor** keep costed rows in their database caches, whose
+  versions rise (OpenCode 19, Cursor 10). (The Claude sub-agent sidecars
+  section below raises them once more, to 20 and 11.) The first pass re-reads
+  the OpenCode and Cursor databases once, with the CPU and time of a cold pass.
+- **Codex** keeps token counts, not costs, in its session cache and prices
+  every row again on each pass, so its cache version does not move and no
+  rollout is re-read: the first pass prices the cached sessions. (The Claude
+  sub-agent sidecars section below raises it to 31 for another reason.)
+
+Only rows of `gpt-6.2-sol` change, and only their cost fields (`costApprox`,
+`costKnown`, `costActual` where it is the approximate API cost, and the same
+fields of each model segment); the engine rewrites a row only when its content
+hash changed, so the other rows are re-emitted but not rewritten. No row is
+accepted or rejected differently. The other machine receives the re-costed rows
+of this machine through its next merge bundle, which the `/sync` preview counts
+as `updated`, and re-costs its own rows only when it runs this code. Rollback:
+an older binary ignores the newer OpenCode and Cursor cache versions and
+re-reads those databases, and in every harness it stores those rows without an
+API value again, losing no data. Back up the usage
+store first (see [Backup](#backup)). This change was validated on disposable
+stores only.
+
+## Claude sub-agent sidecars (2026-12-07, plan 146 packet A)
+
+Collection and the session detail now read a Claude transcript the same way:
+one parse, given the `agent-<id>.meta.json` sidecars of the session's
+sub-agents (its `subagents` directory and each `workflows/<run>/` directory).
+Usage stays at version 5: no table, column, row key or merge bundle change, so
+no migration and no pre-migration snapshot. The first start does six things:
+
+1. **One re-read of every Claude transcript.** The Claude collector cache
+   version rises to 29, so the first Claude pass parses once every transcript
+   within the walk's file budget (`HISTORY_SCAN_MAX_FILES`), as the raise to 27
+   did. A later pass re-reads a transcript when a sidecar of its session is
+   added, changed or removed. The re-read
+   also re-costs the Claude rows cached before GPT-6.2 Sol had a price: Claude
+   rows are priced when parsed and the cost is stored in the entry, so such an
+   entry held that model's rows without an API value. Version 29, not 28,
+   because an earlier build of this change wrote such entries at 28.
+2. **Child rows gain their parent where only a sidecar proves it.** A
+   sub-agent launched by a Workflow fan-out, or by a call whose result was not
+   recorded, gains its parent session, and the parent's
+   `claude.lineage-partial` warning drops accordingly. Those rows are rewritten
+   as `updated`. A sidecar never overrides a parent the child's own transcript
+   records or a launch the parent declares; a child that only the sidecars of
+   two sessions name (for example a sidecar copied under a second session) gets
+   no parent and is reported as a lineage conflict (`claude.lineage-conflict`),
+   which the older collector, reading no sidecar, could not raise for it. A
+   sub-agent whose own transcript records no parent can lose the parent the
+   older collector gave it from a launch result. When a second session holds
+   the same launch without its result and a sidecar whose `toolUseId` names
+   that launch, both sessions declare the child: the row shows no parent and
+   `claude.lineage-conflict` counts it. When the children named by sidecars of
+   earlier calls (the agents of an earlier Workflow run, or a launch named only
+   through a sidecar's `toolUseId`), together with the parent's other earlier
+   children, fill its bound of 512 children before the launch, the launched
+   child is not retained: the row shows no parent and the parent raises
+   `claude.lineage-partial`.
+3. **Launch evidence changes in both directions.** A launch call whose result
+   was not recorded gains its child when a sidecar's `toolUseId` names it; a
+   child only a sidecar names (a Workflow fan-out's agents) gets its parent
+   link but no launch edge, since edges come from the parent's own calls. A
+   parent's coverage row flips from partial to complete when the sidecars
+   complete its capture. It can also flip from complete to partial: a sidecar
+   collection cannot read (not a JSON object, unreadable, a directory it cannot
+   list) or past the budget (512 sidecars, 64 Workflow runs per session) may
+   hide a child, so the capture is partial and the parent raises
+   `claude.lineage-partial`. A child that a readable sidecar names but whose
+   transcript is not on disk raises `claude.lineage-unresolved`, unless
+   `~/.claude/history.jsonl` names it: collection then holds a row without
+   token counters for it, and that row gains the sidecar's parent with no
+   warning. Edges are still never deleted.
+4. **Codex rows of a session that two rollouts carry may switch copy once**
+   (packet C1). Collection and the session detail now read a Codex session the
+   same way: the same size limits, the same reading of Codex's state database,
+   and one choice when two rollouts carry one session id (a thread and the
+   rollout it was resumed into): the copy with the larger cumulative token
+   counter, and on equal counters the later rollout by file name. Collection
+   used to emit the last copy in session order, which could be the shorter
+   one. Such a row is rewritten once as `updated` when its kept copy changes,
+   and the row takes the kept copy's whole reading (tokens, cost, rounds,
+   tools, dates, duration, model, title); it is a fidelity gain, not new
+   usage. A child session of such a session takes its parent's subscription
+   and usage ownership from the kept copy, so its row may be rewritten once
+   with it. No other Codex row changes, and the Codex row count does not
+   change.
+5. **One re-read of every OpenCode and Cursor database** (packet F). The
+   OpenCode and Cursor collector caches move to one entry layout (OpenCode
+   cache version 20, Cursor 11: one above the GPT-6.2 Sol raise to 19 and 10
+   in the section above, because an earlier build of this change wrote entries
+   at 19 and 10 in the new layout before GPT-6.2 Sol had a price, and the raise
+   retires them; an entry the GPT-6.2 Sol change wrote at 19 or 10 has the
+   older layout and is never served), so the first start reads every OpenCode
+   and Cursor database once more, whatever version the previous start wrote
+   (18 and 9 before the GPT-6.2 Sol change, 19 and 10 after it). The Claude
+   cache change rides the re-read version 29 already announces. A pass that
+   reuses the cache now reports the same warnings as the pass that read the
+   files (a Cursor pass served from its cache used to drop them). The OpenCode
+   entry also carries the count of messages of a type the reader does not
+   recognize (plan 159 packet D), under the same version 20. This change alters
+   no OpenCode or Cursor row; when the GPT-6.2 Sol change arrives in the same
+   update, only its re-cost of the section above changes rows.
+6. **One re-read of every Codex rollout** (packet F, plan 159 packet D). Codex
+   uses the same cache rule as the other harnesses: a cached entry keeps
+   everything a read found, and the check that a rollout is unchanged goes
+   through the same file access as everything else. The key is still the
+   rollout's path, size and mtime, with the same values as before. An entry now
+   also holds how many lines of the rollout the reader dropped without
+   recognizing their type or layout, and their type names, so the Codex cache
+   version rises to 31 and the first start reads every Codex rollout once. A
+   reading made while the rollout was being written is no longer stored; as
+   before, the next pass reads that rollout again. No Codex row changes. Codex
+   and OpenCode now raise one warning, listed after their other warnings, when
+   their history holds records of a type or layout the reader does not
+   recognize; nothing collected depends on those records. A history that holds
+   such records shows that source as needing attention on every pass (a
+   `degraded` run outcome), a pass served from the cache included, for as long
+   as its history holds such records, as Claude's already does.
+
+Claude's tokens, calls and rounds do not change, nor its cost outside the
+GPT-6.2 Sol rows point 1 re-costs; Codex totals change only on the rows of
+point 4 and their children. OpenCode and Cursor rows do not change because of
+this section (the GPT-6.2 Sol re-cost above is separate).
+
+Rollback: an older binary ignores cache version 29 and re-reads every
+transcript. It stores the rows again without the sidecar links and loses no
+usage; the launch edges already stored stay. Coverage rows return to what the
+older reading finds: those the sidecars completed flip back to partial, and
+those an unread sidecar made partial flip back to complete. An older binary
+emits the last Codex copy in session order again and rewrites the rows of
+point 4 back once; no usage is lost. The OpenCode and Cursor cache files keep
+their names; their content is new (versions 20 and 11, the new entry layout),
+which an older binary ignores, so it reads those databases once more. It
+ignores the Codex cache entries this change wrote (version 31) and re-reads
+every Codex rollout once. Back up the usage
+store first (see [Backup](#backup)). These changes were validated on
+disposable stores only.
+
+## Reactivated rows in the merge preview (2026-12-07, plan 159)
+
+No store change: no schema, migration or row changes. The merge preview and
+the import count the updated rows they bring back to active from `deleted` or
+`superseded` (`reactivated`), and `/sync` names them before confirmation.
+The engine control protocol moves from 4 to 5 for that new count, so a Web or
+CLI process from an earlier revision fails closed against the new engine and
+the whole supervised stack restarts together.
+
 ## Backup
 
 1. Back up before updating the checkout, with the revision that last wrote the
@@ -584,6 +823,24 @@ Restore steps below, with the code revision that wrote the snapshot's schema.
 A pre-migration snapshot does not replace step 3: it does not record the code
 revision.
 
+A start killed while it took the snapshot can leave a `.sqlite` without its
+`.json` manifest in `backups/pre-migration/`:
+
+- An empty `.sqlite` (0 bytes), often beside a `<same stem>.<key>.partial`:
+  the file that reserved the copy's name. It is not a snapshot. The next
+  snapshot of the same store removes it with its `.partial`; one without a
+  `.partial` is never removed by code and may be deleted by hand.
+- A non-empty `.sqlite` with no `.partial` of the same stem: the copy, already
+  verified with `PRAGMA quick_check` and renamed into place, whose manifest
+  was not written (no `.json`, or an empty one). It is a complete snapshot,
+  kept like any other.
+
+Before relying on a snapshot without a manifest, check that the file is not
+empty (an empty file passes the check below too), then run
+`bun --print 'new (require("bun:sqlite").Database)(process.argv.at(-1), { readonly: true }).query("PRAGMA quick_check").get().quick_check' <file>`,
+which must print `ok`. The check uses Bun because the `sqlite3` command line
+is not part of the development shell (`flake.nix`).
+
 ## Update
 
 - Check out the target revision and run `bun install --frozen-lockfile`
@@ -611,24 +868,52 @@ migrated the store, their read-only connections refuse it as `schema-too-old`.
 - `PRAGMA user_version` reads 5, `PRAGMA integrity_check` returns `ok`, and
   `sqlite_schema` lists no `replication_outbox` object.
 - The `usage_rows` count matches the pre-upgrade figure, and the report
-  Overview renders the same totals.
+  Overview renders the same totals, except where the version history above
+  announces a change for this upgrade. The source turn records release
+  (plan 158) lowers Cursor totals, on a machine that reads Cursor exports, by
+  the duplicates it supersedes (the `superseded` attribute of the engine's
+  wide event).
 - `memory.sqlite`, when present, still has the checksum recorded at backup.
 
 ## Recover
+
+An engine start or `once` run that fails with an error prints
+`Usage engine failed to start or complete its command.` on stderr, then one
+line:
+`usage-engine startupFailureKind=<kind>[ startupPhase=<phase>][ startupReason=<reason>]`,
+where `<kind>` is `startup-failure | writer-lock-contended | command-failure`.
+`startupPhase=` names the startup step that failed; `startupReason=`, when
+present, is a closed reason such as the usage store's `schema-too-new` or
+`storage-failure`. A `once` run whose command was rejected at admission or did
+not succeed prints no such line as long as releasing the store afterwards
+succeeds: it writes its JSON outcome on stdout and exits with code 1, so a
+missing stderr line does not mean success. If that release fails, the run
+writes the JSON outcome and then prints the `command-failure` line below.
 
 - `startupFailureKind=writer-lock-contended`: another engine is alive on the
   usage store. Stop it; do not delete a lock whose PID is alive.
 - `startupFailureKind=startup-failure` with `check` reporting the store as
   `unavailable`: a schema or store problem. Stop and restore; do not edit the
   database.
+- `startupFailureKind=command-failure`: a `once` run whose engine had started,
+  then failed in its command or while releasing the store after it. The line
+  has no `startupPhase=`, and has `startupReason=` only when a usage store
+  error caused the failure, naming its closed reason (for example
+  `storage-failure` for a disk I/O error or a full disk). The store's last
+  committed revision is intact. Check free space, and run `check` before
+  running the command again; a
+  store it reports as `unavailable` with `store.reason` `busy` is in use by
+  another process, so run `check` again once that process has stopped; any
+  other `unavailable` store is handled as above.
 - Restore: stop the engine, put the backup files back (the usage store, and
   `memory.sqlite` when the target revision predates usage schema 5), remove
   any `-wal`/`-shm` siblings left beside the restored files, check out the
   recorded code revision, then start.
-- An older binary that was pointed at a migrated usage store refuses it but can
-  leave a dead `<database>.engine.lock` behind; the next compatible start
-  recovers that lease automatically. The same holds for the lock and
-  `rendezvous.json` an engine of an earlier protocol left after a crash: the
+- A binary from before the lease release described above that was pointed at a
+  migrated usage store refuses it but can leave a dead `<database>.engine.lock`
+  behind; the next compatible start recovers that lease automatically. The same
+  holds for the lock and `rendezvous.json` an engine of an earlier protocol
+  left after a crash: the
   next start checks only that the rendezvous belongs to the dead lock owner,
   whatever its protocol version, and removes both. Until then `check` reports
   that rendezvous as `unsafe`.

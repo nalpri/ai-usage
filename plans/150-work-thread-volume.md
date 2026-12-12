@@ -971,3 +971,317 @@ fixes the words "API value"; the label itself is the operator's.
   unbounded per-campaign aggregate (D3 option b); a task dimension in the
   report (rejected: ADR 0050 keeps Work facts out of the served revision);
   per-route delegation volume (plan 152; no cost per route, ADR 0077).
+
+## Execution notes
+
+### 2026-12-07: Step 0 (synthetic results only)
+
+Characterization: `describe('Work thread volume evidence (characterization)')` at the end of
+`packages/report-data/src/work-thread-read.test.ts`, two tests, passing on main `aae2afbb`.
+Each row is built through the collector's own normalization (`normalizeUsageRow`, then
+`serializeUsageRow`), published with `publishServedReportRevision`, and read back from the
+served columns read-only. Collector shapes re-located on this tree: Claude prompt-history
+rows in `collectors/claude.ts` (`readClaudeHistoryFallbacks` loop, around `:864`), Codex
+rows in `local-collectors/src/codex-history.ts` (`codexCollectedSession`, around
+`:1432-1478`), `codexModelSegments` in `local-machine/src/internal/codex-history.ts`
+(around `:2125`), `isCodexUsageOwnedByRoot` (around `:2220`).
+
+| Harness shape | API value known (`cost_known`) | Unpriced tokens | Usage unavailable | Partial | Reached by the evidence |
+|---|---|---|---|---|---|
+| 1 Claude, priced | yes (1), `cost_approx` > 0 | 0 | 0 | 0 | yes (linked) |
+| 2 Claude, prompt history only | **0**, `cost_approx` 0, zero tokens | 0 | 1 | 0 | yes (linked) |
+| 3 Codex root, one priced + one unpriced model | 0, `cost_approx` > 0 (priced part) | 500 | 0 | 0 | yes (linked) |
+| 3b Codex root, only an unpriced model | 0, `cost_approx` 0 | 500 | 0 | 0 | yes (linked) |
+| 4a Codex direct child | yes (1) | 0 | 0 | 0 | yes (direct child) |
+| 4b Codex grandchild | yes (1) | 0 | 0 | 0 | **no** |
+| 5 Cursor, partial, composer names a priced model | yes (1), `cost_approx` > 0 | 0 | 0 | 1 | yes (linked) |
+| 5b Cursor, partial, fallback model `cursor` | 0, `cost_approx` 0 | 1050 (all fresh tokens) | 0 | 1 | yes (linked) |
+| 5c Cursor, no per-bubble tokens, fallback model `cursor` | **0**, `cost_approx` 0, zero tokens | 0 | 1 | 0 | yes (linked) |
+| 5d Cursor, no per-bubble tokens, priced model | yes (1), `cost_approx` 0, zero tokens | 0 | 1 | 0 | yes (linked) |
+| 6 OpenCode, priced | yes (1) | 0 | 0 | 0 | yes (linked) |
+| 7 Codex fork, usage owned by root | yes (1), `cost_approx` 0, zero tokens | 0 | 1 | 0 | yes (direct child) |
+| 8 Codex child, no token usage | yes (1), `cost_approx` 0, zero tokens | 0 | 1 | 0 | yes (direct child) |
+| 9 Codex classifier (guardian) | yes (1) | 0 | 0 | 0 | **no** |
+| Claude Desktop only (no served row) | no served row | n/a | n/a | n/a | yes, `member.rowId === null` |
+| Codex withheld / ownership undecided (plan 130) | never emitted, no served row | n/a | n/a | n/a | **no** (an explicit link to one is unresolved) |
+
+- `cost_approx` equals `usageRowApiPriceMeasurement(row).knownCost` and
+  `unpriced_fresh_tokens` equals its `unpricedFreshTokens` on every row; no
+  `usage_unavailable` row carries cost or tokens; row 7 is served with
+  `cost_known = 1` and `usage_unavailable = 1`.
+- **Disagreement (plan STOP, first condition)**: on rows 2 and 5c `cost_known = 0` while
+  `usageRowApiPriceMeasurement(row).state` is `zero`. The collector leaves
+  `costKnown` to `priceFor(model).known`, false for the `usage unavailable` sentinel and
+  for the Cursor fallback model `cursor`, while the canonical measurement treats a
+  zero-token segment as priced. Among the shapes tested, these two (usage-unavailable
+  rows on an unpriced model) are the only ones that disagree; row 5d, the same Cursor
+  shape on a priced model, agrees.
+- Whether a Cursor row has a known API value depends on whether the composer names a
+  priced model (rows 5 and 5b; 5c and 5d), not on the Cursor shape itself.
+- Rows are priced at their own end (2026-10-24 in the fixture), as `normalizeUsageRow`
+  and the Codex collector price them.
+- Row 3 is `campaign_root = 1` with `campaign_total_count = 6` (root, child,
+  grandchild, rows 7, 8 and the classifier).
+- Discriminator: rows 7 and 8 have the same volume columns and the same `model_key`.
+  Only `json_type(source_row_json, '$.modelSegments')` differs: `NULL` on the
+  root-owned fork, `array` (one zero segment) on the session without token usage.
+- The single form (`machineId`, `links`) and the batched form (`threads`) of
+  `queryWorkThreadSessionEvidence` reach the same sessions for this task; neither
+  sets `truncated`.
+
+### 2026-12-07: Step 0 gate (operator decision D1)
+
+The real-store check ran on a read-only copy of the operator's store, deleted afterwards.
+Of the tasks that have at least one linked session, about two thirds would show an exact
+figure, about a third a lower bound (`≥`), and none "Usage not measured". The causes of a
+lower bound do not overlap: a linked session with more than 20 direct children (the most
+frequent), a row whose sort data is partial, and a model without a price. No link was
+unresolved and no campaign fell short. Caveats: the check reads explicitly linked sessions
+only, so it under-counts children and branch sessions, and the population is small.
+Verdict: D1's test for stopping ("most tasks would read 'Usage not measured' or `≥` on
+nearly every row") is not met, so the slice is built as planned (D1 (a)). D3 stays (a);
+its follow-up (b) is worth planning after the slice, since the bound of 20 direct children
+is the first cause of a lower bound. The STOP of Step 0 that fired on a synthetic row (a
+Claude session found only in prompt history is served with `cost_known = 0` while its
+measured state is zero) does not block the gate: that row is `usage_unavailable`, which
+the slice keeps out of the API value. Step 2 no longer waits for plan 143 packet C, which
+was not taken.
+
+### 2026-12-07: Steps 2 to 5 (synthetic results only)
+
+Built on main `f9f963c1`, read-only on the store (no schema, migration, served-revision or cache change).
+
+- Step 2: the Work evidence query (`work-thread-session-evidence.ts`) reads each session's served volume
+  columns (`cost_approx`, `cost_known`, `unpriced_fresh_tokens`, the four token counters,
+  `usage_unavailable`, `sort_partial`, `campaign_key`) and the Step 0 discriminator
+  (`json_type(source_row_json, '$.modelSegments') IS NULL`). Each evidence session gains `volume`
+  (`WorkThreadSessionVolume | null`, from report-core's `work-thread-view.ts`) and `campaign`
+  (`{ key, root, shownMembers } | null`). A campaign root's `shownMembers` is a scalar count of its
+  served campaign members without classifiers, served by `idx_served_report_rows_campaign`
+  (`SEARCH campaign_member USING INDEX idx_served_report_rows_campaign (revision=? AND campaign_key=?)`).
+  It sits in the shared member details rather than the materialized `members` CTE, so it runs only for
+  the rows the read keeps. An out-of-shape column gives that session `volume: null`, never a failed read.
+- The `costKnown` rule: a session's price is known when `cost_known = 1` or its four token counters
+  are all zero. The canonical measurement treats a zero-token segment as priced (`segmentCostKnown`)
+  while the collector writes `cost_known = 0` for zero tokens on an unpriced model, so this rule keeps
+  each session's measurement equal to `usageRowApiPriceMeasurement` of its source row (ADR 0018).
+  A zero-token, `cost_known = 0` row that is not usage-unavailable proves it (store and read tests).
+- Step 3: `workThreadVolumeOf` in `work-thread-view.ts` sums the measured sessions with
+  `combineApiPriceMeasurements`. `WorkThreadVolume` has no `freshTokens` (D2 (a)).
+- Step 4: `WorkThreadRow.volume`. The row's session tally moved from `work-thread-assembly.ts` (at the
+  file-size cap) to a new sibling, `packages/report-data/src/work-thread-session-tally.ts`, which counts
+  and sums one resolved session set. No existing module fits: report-core cannot see the store's
+  evidence type or the episode keys, and `work-thread-read.ts` is the store-reading half. `keyOf` moved
+  with it and the assembly imports it back (no cycle). A linked root with more than 20 direct children
+  is `partial`, its value the root plus the 20 children read (D3 (a)).
+- Step 5: the strict Work contract carries `volume` (its `apiValue` through `parseApiPriceMeasurement`);
+  the synthetic store seeds session volumes and campaigns, and the production assembly computes each
+  row's volume. The fixture holds complete tasks, a partial task with a known value, and a partial task
+  whose known part is zero. Nothing renders the volume yet.
+
+Steps 6 (presentation), 7 (ADR 0115, index, the 0063 header line, `CONTEXT.md`) and 8 remain.
+
+### 2026-12-07: later item: report aggregate (synthetic results only)
+
+Not a plan step: the `cost_known = 0` disagreement inside the report's SQLite aggregates
+(`packages/usage-store/src/focused-report-query-sqlite.ts`), recorded while Step 0 ran.
+
+- The rule is the Work volume's: a session row or model segment leaves a price measurement partial
+  only when `cost_known = 0` and its four token counters are not all zero (`segmentCostKnown`,
+  ADR 0018). One SQL fragment, `partialPriceSql`, carries it to every site.
+- Sites that disagreed with the pure engine, shown by a new pure/SQLite parity test (a priced session,
+  a prompt-history Claude session, a usage-unavailable Cursor session, then a session with tokens on an
+  unpriced model): the summary (and the previous-period summary), and the Overview campaign item's
+  `costKnown` (`MIN(cost_known)` over the campaign; the pure item takes its campaign totals' measurement).
+- Sites that already agreed: the four segment coverages (model timeline, other timelines, days) and the
+  executive model groups. A served segment's `cost_known` is written from `usageRowModelContributions`,
+  which already applies `segmentCostKnown`; the fragment there changes no served answer.
+- Left on the row's own `cost_known`, because the pure engine counts it there too: the executive harness
+  groups (`focusedExecutiveGroupFromAnalytics`, `group.unpriced === 0`), the Breakdown priced and unpriced
+  counts, the mean, the priced-session count and the Overview session item's `costKnown`. A harness
+  whose only unpriced sessions carry no tokens still reads "partially measured" on both engines; aligning
+  that is a report-core change (done since by the partial-price item below, #232).
+
+### 2026-12-07: later item: sessions without token counters named beside the total
+
+Not a plan step: the follow-up of the report aggregate note above, recorded by ADR 0118 (operator
+decision of 2026-12-07). A report total that holds sessions without token counters stays a lower bound of
+real usage and says so in words beside it, "N of M sessions without token counters"; "≥" on a total's API
+value now means only tokens without a price.
+
+- The root-owned fork test of this plan's Work volume moved into one report-core predicate,
+  `codexForkUsageOwnedByRoot` (`packages/report-core/src/usage-row.ts`). `sessionVolumeOf` calls it with
+  its former inputs, so no Work result changes. Report-core's `unmeasuredSessionCount` counts an
+  aggregate's usage-unavailable sessions minus the candidates whose campaign root is a measured session of
+  the same aggregate; the SQLite engine mirrors it with `rootOwnedForkCandidateSql` and a measured-roots set
+  per aggregate.
+- The Overview summary, the previous-period summary and every Overview session item carry
+  `unmeasuredSessions` (request-time results; nothing stored, served or fingerprinted changes). The Overview
+  headline, its previous-period line, the Top sessions campaign rows and the Top session card show the
+  sentence; a headline with no measured session reads "—" and gives no percentage.
+- Gate G1: the frozen 50,000-row Overview read test now allows `source_row_json` only inside the candidate
+  fragment's guard (Codex usage-unavailable, cost-known, non-root campaign members); `LIMIT 50001` stays
+  forbidden and the byte budgets stay.
+- An empty `modelSegments` list counts as segments, as this plan's `json_type ... IS NULL` test reads it;
+  the store never holds one (normalization drops it and publication refuses it).
+- The harness, provider, project and model groups, the Breakdown CSV exports and the CLI report follow in
+  `r9-report-partial-price-one-rule`; the Work task volume in this plan's Step 6.
+
+### 2026-12-11: Steps 6 to 8 (synthetic results only)
+
+Built on main `825dad77`, read-only on the store (no schema, migration, served-revision or cache change).
+
+- Gate W1: `WorkThreadVolume` (`packages/report-core/src/work-thread-view.ts`) carries two request-time fields
+  beside `coverage`, computed by `workThreadVolumeOf` from what it already had: `incomplete` (the read was bounded,
+  a linked session was unread, or a campaign fell short) and `partialSessions` (measured sessions whose row is
+  marked partial). `coverage` keeps its value. The strict Work contract requires both keys. Nothing is stored.
+- Step 6: `apps/web/src/lib/features/work/threads/work-thread-volume.ts`, `workThreadVolumePresentation`, built on
+  the shared helpers of `report-value.ts` (`aggregateApiValuePresentation`, `aggregateApiValueMarkerFacts`,
+  `sessionsWithoutTokenCountersLabel`, `noMeasuredSession`). ADR 0118 applied to the task volume (coordinator
+  decision of 2026-12-07): unmeasured sessions are named in words, "N of M sessions without token counters", with M
+  the sessions the volume covers (measured, covered Codex forks, unmeasured); they never make the value a lower bound
+  by themselves; a task none of whose sessions is measured reads "— API value" with the sentence. "≥" keeps three
+  causes, each named by a provenance marker: tokens without a price, bounded or unread evidence ("Sessions not
+  read"), partial counters ("Partial session counters"). A lower bound whose known part is zero reads "—". A task none
+  of whose sessions could be read reads "Usage not measured" alone. Covered Codex forks add an `info` fact. A task
+  with no session states nothing. Step 6.1's warning fact for unmeasured sessions was never built: the sentence
+  replaces it.
+- Placement (D4): the task list's meta line and the task summary line, after the session counts:
+  "4 linked sessions · 1 delegated · $1.68 API value · 1 of 5 sessions without token counters". Copy decision: the
+  suffix " API value" follows a figure; "Usage not measured" stands alone; no "cost" or "spend".
+- Synthetic fixture as served: payments reads `$1.68 API value · 1 of 5 sessions without token counters` (its only
+  gap is one session without token counters, seeded with `volume: null`; it is read, not unread, so no `≥` and no
+  marker under ADR 0118); uploads reads
+  `$0.00 API value · 1 of 2 sessions without token counters` (a measured zero beside an unmeasured session is a known
+  zero); complete tasks read `$0.42 API value`; tasks with no session are unchanged. No synthetic task carries a
+  Work lower-bound cause, so the browser test reads the payments task through an intercepted detail answer marked
+  bounded to reach its marker by keyboard.
+- Step 7: ADR 0117 (`docs/adr/0117-work-thread-volume-is-read-not-stored.md`; the plan's 0115 was taken by the design
+  token scales), its index row, 0117 in ADR 0063's "Amended by" line, and one sentence under **Work thread** in
+  `CONTEXT.md`.
+- Captures (before on `825dad77`, after on the branch head; synthetic store; light and dark; 1600, 1280, 1024, 768,
+  375 and 320 px) were taken.
+- Step 8: `bun run check` checked 1995 files with no fixes; the web type check found 0 errors; the volume and Work
+  SSR tests 67 pass; the Work thread browser spec 56 passed; `bun run verify` exit 0 (web 3448 tests, report-core
+  2064, usage-store 1263, local-collectors 949 (1 skipped), web-contract 777, usage-engine-runtime 708, local-machine 696, skills
+  435, report-data 363, usage-engine 318, usage-engine-control 204, cli 162, effect-runtime 111, design-system 111,
+  mcp-adapter 95, mcp 25, usage-merge 4). Before the closing round: Work, Pilot and lenses specs 83 passed, the Work
+  pagination config 3 passed, the production browser runs 78 passed, the default browser suite 594 passed with one
+  known local-Chrome failure (the Punchcard `flow-end` row). Report first load +679 B gzip; Work route static closure
+  372,741 → 377,485 B gzip (+4,744 B, 59 → 63 assets: the Work page node +860 B, new popover, `report-value`,
+  styles and toggle chunks and the popover stylesheet, and a regrouping of shared chunks).
+
+### 2026-12-11: closing round
+
+- Copy: one partial session and one Codex fork read in the singular; a task none of whose sessions could be read
+  ("Usage not measured") has its own "Sessions not read" fact without a lower bound; the incomplete-read fact named
+  two kinds of cause; the last retouch dropped that list (below).
+- ADR 0117 tells an unread session (a link resolving to no served row or to several) from an unmeasured one (a
+  Claude Desktop session known only from its Desktop record, a usage-unavailable or unreadable row), names every
+  cause of an incomplete read, amends 0063 in one word everywhere, and rows 0015, 0016 and 0018 of the index say
+  "extended by 0117".
+- The open marker's popover is the shared marker's placement (centred under its trigger, kept inside the viewport,
+  not inside the pane), as on every other provenance marker.
+
+### 2026-12-11: last retouch
+
+- Copy: the incomplete-read fact now reads "Some sessions of this task were not reached by the read: the API value
+  is a lower bound." It names no cause, since an incomplete read also comes from a campaign shortfall and from
+  assembly gaps (a lineage cycle, an unplaced session, an episode that cannot be built). The test pinning the whole
+  text failed on the previous wording before the change.
+- ADR 0117 lists one more cause of truncated evidence: a Claude session whose list of delegated sessions is too large
+  or cannot be decoded. "More than 20 checkouts of a branch" stays: a branch link with more than 20 checkout paths
+  sets the evidence's `truncated` in the usage store's session evidence read, which the task's session tally reads
+  into the volume's `incomplete`.
+- Gates and captures rerun on the new head.
+
+### Left open
+
+- Volume in the Pilot, compact row, Timeline and Disk lenses.
+- The synthetic fixture's comment on the uploads task still says "a lower bound whose known part is zero". So does the one above the payments session without counters ("the task's value is a lower bound"): payments now reads an exact figure with the mention.
+- `coverage` is read by no page and the contract does not check it against `incomplete`, `partialSessions` and
+  `unmeasuredSessions`.
+- A lineage cycle in the assembly sets `incomplete` although every session was counted.
+- The Work route closure delta was measured with a local script, not the CI tool (which measures the report only).
+- axe ran on the Work list and task in the light scheme only for this change.
+- No capture of "Usage not measured", "— API value · N of N", "Partial session counters", the Codex forks fact, or a
+  marker in a list row.
+
+### 2026-12-11: later item: report groups, one partial-price rule
+
+Branch `report-partial-price-needs-unpriced-tokens`, base 825dad77.
+
+Later item: report groups, one partial-price rule (ADR 0018, ADR 0118).
+
+#### What changed
+
+- **One partial-price rule.** These report groups are a lower bound only when one of their sessions has tokens on a
+  model without a price:
+  - the Overview executive harness and model groups;
+  - the five Breakdown lists and the project groups;
+  - the Breakdown CSV exports;
+  - the CLI Data analysis.
+
+  The pure engine computes it with report-core `groupApiPriceMeasurements`. SQLite uses the one fragment
+  `partialPriceSql`, including in the Sessions campaign cost sort.
+- **What no longer marks a group.** A session without token counters no longer makes a group "partially measured" or
+  "≥". No API value, token or session figure changed; priced and unpriced counts are unchanged.
+- **Where the sentence shows.** "N of M sessions without token counters" appears beside the value of:
+  - the Overview harness rows;
+  - the Breakdown harness, provider, harness-provider and project rows;
+  - the Analysis Models table;
+  - the Breakdown CSV exports (an appended `sessions_without_token_counters` column);
+  - the CLI's totals and its harness and provider tables.
+
+  The Overview's Top models and the CLI's model table carry no sentence.
+- **Who counts.** A Codex fork whose usage its root holds is left out only when that root is a measured campaign root
+  in the same group, on both engines. A group with no measured session keeps "—" and says "M of M".
+- **Analysis → Models.**
+  - The missing-counter "≥" and "partially measured" state are gone.
+  - The existing words "N of M sessions without token counters · API value is a lower bound" carry the bound.
+  - The count leaves covered Codex forks out.
+- **Projects table.** At 1024 px the sentence wraps in a narrow box at the end of the Sessions cell. A value stays on
+  one line with its "≥".
+- **ADR 0118** records the new state of the group totals. Its Decision is unchanged.
+
+#### Decisions and reasons
+
+- **`partialPriceSql` moved to its own module** (`packages/usage-store/src/price-measurement-sql.ts`).
+  `focused-report-query-sqlite.ts` imports `session-query-sqlite.ts`, and the sort statements are built when that
+  module loads, so either host module made an import cycle.
+- **New export `groupApiPriceMeasurements`** (report-core `analytics.ts`). No existing export measures rows by group:
+  `usageRowModelApiPriceMeasurements` works per row and per model.
+- **New export `unmeasuredSessionCounter`** (report-core `focused-report-query.ts`). The CLI counts its totals and
+  groups with the same campaign resolution as the Breakdown, and the exported `unmeasuredSessionCount` takes sessions whose campaign is already resolved; the campaign resolution is private.
+- **Type export `FocusedBreakdownGroup`.** The web Breakdown models and tests name the group that now carries
+  `priceMeasurement` and `unmeasuredSessions`.
+- **The SQLite count starts from the fork candidates.** It uses MATERIALIZED CTEs and skips the measured-root scan
+  when there is no candidate. The projects query materializes its projected rows once. A first version that joined
+  every measured root to every row was O(roots × rows).
+- **Bench (synthetic store of 50,000 rows, median of 5).** The Breakdown takes 878 ms with no fork candidate and 967 ms with 5,000. Base
+  takes about 810 ms in both cases. The Overview takes about 55–60 ms more than base.
+
+#### Closing round
+
+The closing round added:
+- tests that pin the measured-root condition of the SQLite cover (an unmeasured root, and a measured non-root member,
+  cover nothing);
+- tests that pin the Models count beside a covered fork;
+- the bench-confirmed cost cut;
+- an unread sort expression put back to the base's;
+- a narrowing in place of a type assertion;
+- the Projects layout fix at 1024 px;
+- the ADR 0118 status update.
+
+#### Left open
+
+- The Overview and Sessions zeros for sessions without token counters are left to a later change:
+  - the Busiest day card's `$0.00`;
+  - the Punchcard and calendar heatmap tooltip's `$0.00`;
+  - the session drawer's "API value $0.00" for a campaign made only of such sessions;
+  - the Overview's Pricing coverage, which still counts such a session as not fully priced.
+- The Models row still says "API value is a lower bound" beside the sentence, while the Harnesses row says the
+  sentence alone.
+- A remaining read cost: the fork scan runs on every Breakdown and Overview read (about +8% on the Breakdown with no
+  candidate).
+- The captures were taken in the light theme only.

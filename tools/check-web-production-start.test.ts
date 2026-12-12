@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test';
 import { createServer } from 'node:net';
 import path from 'node:path';
 import {
+  assertDocumentSecurityHeaders,
   assertSyntheticSkillsProductionPrivacy,
   parseProcfsListeningAddresses,
   SKILLS_PRODUCTION_SMOKE_PATH,
@@ -22,6 +23,122 @@ test('rejects synthetic private paths in the canonical Skills HTML', () => {
   expect(() =>
     assertSyntheticSkillsProductionPrivacy('<div>/synthetic/private/project</div>', ['/synthetic/private']),
   ).toThrow('/skills embedded synthetic private data in its initial HTML.');
+});
+
+const SECURE_DOCUMENT_HEADERS = {
+  'content-security-policy':
+    "default-src 'self'; frame-ancestors 'none'; script-src 'nonce-abc123' 'self'; object-src 'none'; style-src 'self' 'unsafe-inline'",
+  'referrer-policy': 'same-origin',
+  'x-content-type-options': 'nosniff',
+} as const;
+
+test('accepts a document whose CSP and baseline headers meet the contract in any directive order', () => {
+  expect(() => assertDocumentSecurityHeaders(SECURE_DOCUMENT_HEADERS)).not.toThrow();
+  expect(() =>
+    assertDocumentSecurityHeaders({
+      ...SECURE_DOCUMENT_HEADERS,
+      'content-security-policy': "  object-src 'none' ;script-src   'self' 'nonce-xyz';frame-ancestors 'none';  ",
+    }),
+  ).not.toThrow();
+});
+
+test('rejects a document that breaks one rule of the security header contract', () => {
+  const cases: readonly [string, Record<string, string | string[] | undefined>, string][] = [
+    ['missing CSP', { ...SECURE_DOCUMENT_HEADERS, 'content-security-policy': undefined }, 'content-security-policy'],
+    [
+      'script-src without self',
+      {
+        ...SECURE_DOCUMENT_HEADERS,
+        'content-security-policy': "script-src 'nonce-a'; frame-ancestors 'none'; object-src 'none'",
+      },
+      'script-src',
+    ],
+    [
+      'script-src without a nonce',
+      {
+        ...SECURE_DOCUMENT_HEADERS,
+        'content-security-policy': "script-src 'self'; frame-ancestors 'none'; object-src 'none'",
+      },
+      'nonce',
+    ],
+    [
+      'framing allowed',
+      { ...SECURE_DOCUMENT_HEADERS, 'content-security-policy': "script-src 'self' 'nonce-a'; object-src 'none'" },
+      'frame-ancestors',
+    ],
+    [
+      'plugins allowed',
+      { ...SECURE_DOCUMENT_HEADERS, 'content-security-policy': "script-src 'self' 'nonce-a'; frame-ancestors 'none'" },
+      'object-src',
+    ],
+    [
+      // 'none' counts only as the sole source of its list; next to another source a browser ignores it.
+      'framing allowed beside none',
+      {
+        ...SECURE_DOCUMENT_HEADERS,
+        'content-security-policy': "script-src 'self' 'nonce-a'; frame-ancestors 'none' *; object-src 'none'",
+      },
+      "frame-ancestors must hold exactly 'none'",
+    ],
+    [
+      'plugins allowed beside none',
+      {
+        ...SECURE_DOCUMENT_HEADERS,
+        'content-security-policy': "script-src 'self' 'nonce-a'; frame-ancestors 'none'; object-src 'none' *",
+      },
+      "object-src must hold exactly 'none'",
+    ],
+    [
+      'unsafe-eval anywhere',
+      {
+        ...SECURE_DOCUMENT_HEADERS,
+        'content-security-policy':
+          "script-src 'self' 'nonce-a'; frame-ancestors 'none'; object-src 'none'; default-src 'unsafe-eval'",
+      },
+      "'unsafe-eval'",
+    ],
+    [
+      'strict-dynamic',
+      {
+        ...SECURE_DOCUMENT_HEADERS,
+        'content-security-policy':
+          "script-src 'self' 'nonce-a' 'strict-dynamic'; frame-ancestors 'none'; object-src 'none'",
+      },
+      "'strict-dynamic'",
+    ],
+    [
+      // Browsers enforce the first occurrence and ignore later ones, so a repeat would hide it.
+      'repeated script-src directive',
+      {
+        ...SECURE_DOCUMENT_HEADERS,
+        'content-security-policy':
+          "script-src 'unsafe-eval'; script-src 'self' 'nonce-a'; object-src 'none'; frame-ancestors 'none'",
+      },
+      'repeats the script-src directive',
+    ],
+    [
+      'repeated directive under another case',
+      {
+        ...SECURE_DOCUMENT_HEADERS,
+        'content-security-policy':
+          "frame-ancestors *; script-src 'self' 'nonce-a'; object-src 'none'; FRAME-ANCESTORS 'none'",
+      },
+      'repeats the frame-ancestors directive',
+    ],
+    ['sniffing allowed', { ...SECURE_DOCUMENT_HEADERS, 'x-content-type-options': undefined }, 'x-content-type-options'],
+    ['full referrer', { ...SECURE_DOCUMENT_HEADERS, 'referrer-policy': 'unsafe-url' }, 'referrer-policy'],
+    [
+      'repeated CSP header',
+      {
+        ...SECURE_DOCUMENT_HEADERS,
+        'content-security-policy': [SECURE_DOCUMENT_HEADERS['content-security-policy'], 'script-src *'],
+      },
+      'content-security-policy',
+    ],
+  ];
+  for (const [label, headers, message] of cases) {
+    expect(() => assertDocumentSecurityHeaders(headers), label).toThrow(message);
+  }
 });
 
 test('reads the local address of each socket listening on a port from the procfs TCP tables', () => {

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { isRecord } from '@ai-usage/report-core/datasets';
 import { normalizeIsoTimestamp } from '@ai-usage/report-core/provider-status';
+import { claudeDesktopTitleKey } from '@ai-usage/report-core/usage-row';
 import {
   type ClaudeDesktopCollectionCompleteness,
   type ClaudeDesktopSessionObservation,
@@ -16,6 +17,7 @@ import {
 import { Effect } from 'effect';
 import { withUsageStoreReader, withUsageStoreWriter } from './connections';
 import { UsageStoreError, usageStoreError, usageStoreReadError } from './errors';
+import { booleanColumn, booleanFromColumn, inTransaction, tableExists } from './sqlite-database';
 import { anyJsonValue, decodeStoredJson } from './stored-json';
 import { validWorkSessionReadScope, type WorkSessionReadScope, workSessionScopeSql } from './work-session-scope';
 
@@ -26,10 +28,12 @@ import { validWorkSessionReadScope, type WorkSessionReadScope, workSessionScopeS
  *
  * What is different from the skill family, and deliberately so:
  *
- * - **The family stays outside the served revision.** Nothing here touches `usage_rows`,
- *   `served_report_*` or the merge bundle, and an import does not advance
- *   the store generation: the served revision is not stale because a Desktop registry file moved.
- *   The Work view reads this table directly on a collection-SWR policy.
+ * - **The family stays outside the served revision**, except for one field. Nothing here touches
+ *   `usage_rows`, `served_report_*` or the merge bundle, and an import does not advance the store
+ *   generation: the served revision is not stale because a Desktop registry file moved. The Work
+ *   view reads this table directly on a collection-SWR policy. The exception (ADR 0050, amended
+ *   2026-12-06): the report capture names id-titled Claude Sessions with their Desktop title, so an
+ *   import that changes the title some CLI session resolves to advances the generation once.
  * - **One row per desktop session, overwritten in place.** The registry file is the app's current
  *   view of a session and is rewritten on every turn; keeping each rewrite would be history the
  *   product has not asked for. `file_modified_at` plus a hash of the normalized content decide
@@ -49,7 +53,10 @@ export const MAX_CLAUDE_DESKTOP_SESSION_READ = 500;
 /** Session ids one history or by-id read accepts. */
 export const MAX_CLAUDE_DESKTOP_SESSION_ID_FILTER = 500;
 const MAX_COLLECTION_STATES = 64;
-/** The statuses that ask something of the person; the Work read keeps them beyond its recency bound. */
+/**
+ * The statuses a request can have; the Work read keeps them beyond its recency bound. Whether a row
+ * is a request is decided afterwards by the one predicate (`isWorkRequestDeclaration`, ADR 0082).
+ */
 const PENDING_STATUS_CATEGORIES = ['blocked', 'review_ready'] as const;
 
 export interface ImportClaudeDesktopSessionsInput {
@@ -65,6 +72,8 @@ export interface ClaudeDesktopSessionImportResult {
   readonly inserted: number;
   /** Candidates the contract parser refused, or that named another machine. Never dropped silently. */
   readonly skipped: number;
+  /** The title some CLI session resolves to changed, so the import advanced the store generation. */
+  readonly titleIdentityChanged: boolean;
   readonly unchanged: number;
   readonly updated: number;
 }
@@ -234,20 +243,6 @@ const DECLARATION_FIELDS = [
 const sameDeclaration = (left: ClaudeDesktopTurnDeclaration, right: ClaudeDesktopTurnDeclaration): boolean =>
   DECLARATION_FIELDS.every((field) => left[field] === right[field]);
 
-const booleanColumn = (value: boolean | null): number | null => {
-  if (value === null) {
-    return null;
-  }
-  return value ? 1 : 0;
-};
-
-const booleanFromColumn = (value: number | null): boolean | null => {
-  if (value === null) {
-    return null;
-  }
-  return value === 1;
-};
-
 /**
  * Identity of the content, excluding `observedAt` (the sweep time, which changes on every import
  * without the file changing) and `fileModifiedAt` (compared separately). The contract parser
@@ -357,10 +352,60 @@ const stateFromRecord = (record: ClaudeDesktopCollectionStateRecord): ClaudeDesk
     : { collectedAt, completeness, machineId: record.machine_id };
 };
 
+/** A connection that can run one read query; the writer and the reader transactions both qualify. */
+interface ClaudeDesktopTitleReadDatabase {
+  query: (sql: string) => { all: () => unknown[] };
+}
+
+export interface ClaudeDesktopTitleRead {
+  /** Stored Desktop rows the contract parser refused; none of their ids or title is trusted. */
+  readonly skipped: number;
+  readonly titles: Map<string, string>;
+}
+
+/**
+ * The Desktop title of every Claude CLI session a Desktop row names, current or prior, keyed by
+ * `claudeDesktopTitleKey` (ADR 0050, amended 2026-12-06). When one CLI id appears in two Desktop
+ * sessions the most recently active one wins; empty titles are skipped. Work's branch index and the
+ * report capture both read titles through here, so they can never disagree on a winner. Each row is
+ * re-validated by the same decode the Work read uses: a row it refuses is refused whole and counted
+ * in `skipped`, never partially trusted.
+ */
+export const readClaudeDesktopTitlesWithDatabase = (db: ClaudeDesktopTitleReadDatabase): ClaudeDesktopTitleRead => {
+  const titles = new Map<string, string>();
+  let skipped = 0;
+  const records = db
+    .query('SELECT * FROM claude_desktop_sessions ORDER BY last_activity_at DESC, id DESC')
+    .all() as ClaudeDesktopSessionRecord[];
+  for (const record of records) {
+    const observation = observationFromRecord(record);
+    if (observation === null) {
+      skipped++;
+      continue;
+    }
+    const title = observation.title.trim().slice(0, WORK_ATTENTION_BOUNDS.maxShortText).trim();
+    if (title.length === 0) {
+      continue;
+    }
+    for (const cliSessionId of [observation.cliSessionId, ...observation.priorCliSessionIds]) {
+      const key = claudeDesktopTitleKey(observation.machineId, cliSessionId);
+      if (!titles.has(key)) {
+        titles.set(key, title);
+      }
+    }
+  }
+  return { skipped, titles };
+};
+
+/** Whether an import changed the title any CLI session resolves to: the only Desktop change the report shows. */
+const resolvedTitlesChanged = (before: ReadonlyMap<string, string>, after: ReadonlyMap<string, string>): boolean =>
+  before.size !== after.size || [...after].some(([key, title]) => before.get(key) !== title);
+
 /**
  * Re-import of an unchanged registry is the normal case: the engine sweeps it every minute. A
  * row whose file mtime and normalized content both match counts as unchanged and issues no
- * write. The store generation is left alone either way (see the module note).
+ * write. The store generation advances only when the resolved Desktop titles changed (see the
+ * module note).
  */
 export const importClaudeDesktopSessions = (
   input: ImportClaudeDesktopSessionsInput,
@@ -381,12 +426,12 @@ export const importClaudeDesktopSessions = (
   }
   return withUsageStoreWriter(input.dbPath, (db) =>
     Effect.try({
-      // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
       try: () => {
-        const result = { inserted: 0, skipped: 0, unchanged: 0, updated: 0 };
+        const result = { inserted: 0, skipped: 0, titleIdentityChanged: false, unchanged: 0, updated: 0 };
         const importedAt = (input.collectedAt ?? new Date()).toISOString();
-        db.exec('BEGIN IMMEDIATE');
-        try {
+        // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
+        inTransaction(db, () => {
+          const titlesBefore = readClaudeDesktopTitlesWithDatabase(db).titles;
           const existing = db.query(`
               SELECT file_modified_at, content_hash
               FROM claude_desktop_sessions
@@ -631,11 +676,15 @@ export const importClaudeDesktopSessions = (
             input.completeness.rejected,
             Number(input.completeness.truncated),
           );
-          db.exec('COMMIT');
-        } catch (error) {
-          db.exec('ROLLBACK');
-          throw error;
-        }
+          result.titleIdentityChanged = resolvedTitlesChanged(
+            titlesBefore,
+            readClaudeDesktopTitlesWithDatabase(db).titles,
+          );
+          if (result.titleIdentityChanged) {
+            // The served revision names id-titled Claude Sessions with these titles: it is stale now.
+            db.query("UPDATE usage_store_metadata SET value = value + 1 WHERE key = 'generation'").run();
+          }
+        });
         return result;
       },
       catch: (cause) =>
@@ -771,11 +820,7 @@ export const queryClaudeDesktopTurnDeclarations = (
         }
         // The query-only reader cannot create the table (ADR 0056): a store the engine has not
         // reopened since is reported as typed `schema-too-old`, never as a raw storage failure.
-        if (
-          db
-            .query("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'claude_desktop_turn_declarations'")
-            .get() === null
-        ) {
+        if (!tableExists(db, 'claude_desktop_turn_declarations')) {
           throw usageStoreError(
             'queryClaudeDesktopTurnDeclarations',
             input.dbPath,

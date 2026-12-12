@@ -49,10 +49,71 @@ bun run start
 `bun run start:web-only` is an explicit diagnostic that reads an existing store
 and never starts an engine.
 
+## Environment variables
+
+Paths must be absolute. The engine, web, CLI and MCP server refuse a relative
+value. A relative or empty `AI_USAGE_LOG_DIR`, a `LOG_LEVEL` other than `debug`,
+`info`, `warn` or `error`, and a `LOG_FORMAT` other than `json` or `pretty` fail
+with `LogEnvironmentError`, which names the variable and never the value. The
+engine refuses to start, its last stderr line naming
+`startupReason=log-dir-invalid`, `log-level-invalid` or `log-format-invalid`.
+The CLI itself reads only `AI_USAGE_LOG_DIR`: a relative or empty value refuses
+every command, `--help` and the store-only reads included, with exit code 1
+and the one line `Error: AI_USAGE_LOG_DIR must be unset or an absolute path.`
+A CLI command that needs the engine and finds none running starts a foreground
+engine with the CLI's whole environment, so with `LOG_LEVEL`, `LOG_FORMAT` or
+`AI_USAGE_PERF` outside its vocabulary that engine refuses and the command
+fails with the engine's closed startup fields, for example
+`Error: Usage engine foreground process failed (startupFailureKind=startup-failure startupReason=log-level-invalid).`
+The CLI relays only those parsed fields and still discards the rest of the
+engine's stderr. A store-only read starts no engine and ignores `LOG_LEVEL`
+and `LOG_FORMAT`. The demo (`bun run demo`) and the production browser harness
+build their own environment, so a log setting exported in the shell does not
+reach them. The production web server refuses to start (its startup hook
+reads the three values), while the Vite dev server keeps running and fails
+every request with the error. The web server refuses in every runtime mode,
+including the e2e mode whose log sink is silent, so a value exported in
+the shell also breaks the dev server the browser tests start. `bun run dev`
+passes `AI_USAGE_LOG_DIR` through to the engine and the web server but not
+`LOG_LEVEL` or `LOG_FORMAT` (turbo runs its dev tasks in strict environment
+mode), so under it those two are neither honoured nor refused.
+
+Operator settings:
+
+| Name | What it changes | Default |
+|---|---|---|
+| `PORT` | Port of the web listener, always bound to `127.0.0.1` | `3000` (`5173` for `bun run dev`) |
+| `AI_USAGE_HOME` | Home directory whose harness histories are read and under which the store and engine state live | `HOME` |
+| `AI_USAGE_DATABASE_PATH` | The usage store file | `.config/ai-usage/usage-store.sqlite` under the usage home |
+| `AI_USAGE_ENGINE_STATE_DIR` | Engine state directory: rendezvous file, upload inbox and the working directory of the quota helpers | `.config/ai-usage/engine` under the usage home |
+| `AI_USAGE_ROOT_DIR` | Config root: where `ai-usage.config.ts` is read and the root the engine identifies itself with | the installation (`bun run start`, the CLI and the MCP server) |
+| `AI_USAGE_LOG_DIR` | Directory of the wide-event logs | `logs/` in the installation |
+| `AI_USAGE_TEMP_ROOT` | Temporary root of the engine and its workers | `TMPDIR`, else the system temporary directory |
+| `AI_USAGE_ENGINE_PORT` | Port of the engine control plane under `bun run start` | a free port chosen at start |
+| `AI_USAGE_CLAUDE_EXECUTABLE` | The Claude Code CLI the engine probes and launches reviews with: an absolute path or a bare name | `claude` on the allow-listed `PATH` |
+| `AI_USAGE_CODEX_EXECUTABLE` | The Codex CLI the engine probes and launches workers with | `codex` |
+| `AI_USAGE_PERF` | `1` or `true` prints benchmark timings and opens the benchmark-only Session query counters route; unset, empty, `0` and `false` leave it off; any other value fails with `PerfFlagError` (the engine refuses to start, with `startupReason=perf-flag-invalid`; the production web server refuses to start; under `bun run dev` the web server keeps running and every request fails with it) | off |
+
+Set by tooling; do not set by hand:
+
+| Name | Who sets it |
+|---|---|
+| `AI_USAGE_ENGINE_INSTANCE_ID` | `bun run start`, a fresh id per start, which the engine echoes so the supervisor knows its own engine |
+| `AI_USAGE_DELEGATION_DEPTH` | The engine, on every delegated or review worker; a process that has it never delegates |
+| `AI_USAGE_SVELTEKIT_PHASE` | The web scripts (`dev`, `build`, `check`), to keep each phase's generated output apart |
+| `AI_USAGE_SVELTEKIT_PRIVATE_E2E_OVERRIDES` | The dev Playwright configs; honoured only in E2E mode, and `bun run start` pins it to `0` |
+| `VITE_AI_USAGE_DEMO`, `VITE_AI_USAGE_E2E` | The demo launcher and the dev Playwright configs select the synthetic modes; `bun run start` pins both to `0` |
+| `AI_USAGE_WEB_ADAPTER_*` | Owned by `apps/web/start.mjs`; inherited values are deleted |
+| `AI_USAGE_PRODUCTION_SMOKE`, `AI_USAGE_CODEX_FIXTURE_LOG` | The production smoke and the runtime I/O measurement |
+| `AI_USAGE_PRODUCTION_E2E_*`, `AI_USAGE_*_E2E`, `AI_USAGE_*_RECORD`, `AI_USAGE_NATIVE_CODEX_*`, `AI_USAGE_CODEX_NATIVE_REFUSAL`, `AI_USAGE_PLAN073_SMOKE_DIR`, `AI_USAGE_WORK_CAPTURES_DIR`, `AI_USAGE_SESSION_BENCHMARK_OUTPUT` | The browser suites and their fixtures (`apps/web/playwright.*.config.ts`, `apps/web/e2e/`) |
+
 ## Checks
 
-`bun run verify` is the broad gate: check, lint, typecheck, tests and build.
-The individual gates follow.
+`bun run verify` is the broad local gate: check, lint, typecheck (with Effect
+diagnostics), tests, build, client manifest and client bundle. The production
+start and dev/build isolation checks (`test:web-production`,
+`test:web-dev-build-isolation`) and the browser suites run in CI only. The
+individual gates follow.
 
 Formatting and static checks (Biome through the Ultracite preset), then autofix:
 
@@ -183,8 +244,7 @@ Stryker copies the package into a sandbox under `<package-dir>/.stryker-tmp/`,
 two directories deeper than the package itself, so any test that resolves a path
 above its package relative to its own file (`import.meta.dir` or
 `import.meta.url` followed by `..`) fails the initial run. That holds today for
-`apps/web` (the README checks of `first-run.test.ts` and the SSR tests that
-locate the repository root), `apps/cli` (`src/main.integration.test.ts`, which
+`apps/web` (the SSR tests that locate the repository root), `apps/cli` (`src/main.integration.test.ts`, which
 spawns the usage-engine entry point), `apps/usage-engine`
 (`src/process-child.test.ts` and `src/process-child-stores.test.ts`),
 `apps/mcp` (`src/main.test.ts`, which checks the installation root) and

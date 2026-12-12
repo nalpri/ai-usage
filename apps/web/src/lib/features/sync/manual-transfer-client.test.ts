@@ -17,6 +17,7 @@ const preview = parseUsageEngineMergePreviewOutput({
     deleted: 0,
     fleetChanged: true,
     inserted: 1,
+    reactivated: 0,
     superseded: 0,
     unchanged: 0,
     updated: 0,

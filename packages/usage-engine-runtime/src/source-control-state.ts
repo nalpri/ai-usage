@@ -24,21 +24,22 @@ export interface InternalSourceState {
   readonly durationMs?: number;
   readonly enabled: boolean;
   readonly inputCount?: number;
+  /** The source's one job, if any: queued until it starts, then running until it finishes. */
+  readonly job: SourceJobPhase;
   readonly lastFinishedAt?: string;
   readonly lastOutcome: SourceLastOutcome;
   readonly lastStartedAt?: string;
   readonly lastSuccessAt?: string;
-  readonly lifecycle: SourceLifecycle;
   readonly nextDueAt?: string;
   readonly outputCount?: number;
   readonly policyRevision: number;
   readonly progress?: SourceProgress;
   readonly queueDelayMs?: number;
-  readonly queued: boolean;
   readonly reason: SourceReason;
-  readonly running: boolean;
   readonly warnings: readonly SourceWarning[];
 }
+
+type SourceJobPhase = 'none' | 'queued' | 'running';
 
 export interface InternalPublicationState {
   readonly acknowledgedRequestGeneration: number;
@@ -46,9 +47,11 @@ export interface InternalPublicationState {
   readonly consecutiveFailures: number;
   readonly dirtyGeneration: number;
   /**
-   * An explicit publication request arrived while a job was already queued or
-   * running. The queued job object cannot be re-tagged, so the settle decision
-   * reads this instead: explicit demand is never deferred behind a burst.
+   * An explicit publication request arrived that no started attempt has
+   * captured yet: every request sets it, an attempt's start clears it. A queued
+   * job cannot be re-tagged, so the settle decision reads this: explicit demand
+   * is never deferred behind a burst. Admission reads it too: while it is set,
+   * the retry backoff does not refuse a source wake (ADR 0097).
    */
   readonly explicitRequestPending: boolean;
   readonly lastDurationMs?: number;
@@ -58,11 +61,13 @@ export interface InternalPublicationState {
   readonly queued: boolean;
   readonly requestedGeneration: number;
   /**
-   * When the scheduled automatic retry is due (milliseconds). A source wake
-   * before it is refused: the retry covers its data. Internal only, never in
-   * the view.
+   * The deadline of the open backoff (milliseconds), set from a failure until
+   * its timer fires or the next attempt ends. A source wake before it is
+   * refused: the retry covers its data. Internal only, never in the view.
    */
   readonly retryDueAt?: number;
+  /** Counts the backoffs opened; the open one's timer carries its count (ADR 0097). */
+  readonly retryGeneration: number;
   readonly revision?: string;
   readonly running: boolean;
 }
@@ -80,7 +85,12 @@ export interface InternalControlState {
 
 export type SourceExecutionCompletion =
   // The projected cause only: a raw error object never enters control state (plan 037).
-  | { readonly _tag: 'failed'; readonly cause: SanitizedTaggedError; readonly failureKind: 'source-run-error' }
+  // `config-invalid`: the run could not use the ai-usage config (`SourceRunError.kind`).
+  | {
+      readonly _tag: 'failed';
+      readonly cause: SanitizedTaggedError;
+      readonly failureKind: 'config-invalid' | 'source-run-error';
+    }
   | { readonly _tag: 'success'; readonly result: SourceRunResult }
   | { readonly _tag: 'timed-out'; readonly failureKind: 'source-timeout' };
 
@@ -111,12 +121,19 @@ export interface PublicationRetryPolicy {
 export type PublicationFinishDecision =
   | { readonly requeue: 'none' }
   | { readonly requeue: 'now' }
-  | { readonly delayMs: number; readonly requeue: 'after' };
+  | { readonly delayMs: number; readonly generation: number; readonly requeue: 'after' };
+
+/** What a retry timer does when it fires: queue the retry, sleep again for the open backoff, or stop. */
+export type PublicationRetryAdmission =
+  | { readonly _tag: 'admitted'; readonly job: PublicationJob }
+  | { readonly _tag: 'rearm'; readonly delayMs: number; readonly generation: number }
+  | { readonly _tag: 'refused' };
 
 export interface SourceStartDecision {
+  /** The job a stale-revision skip admitted again in the same step, for the runtime to offer to its queue. */
+  readonly requeuedJob?: SourceJob;
   readonly rtkTargetGeneration: number;
   readonly run: boolean;
-  readonly staleRequeue: boolean;
   readonly startedAt: number;
 }
 
@@ -135,8 +152,6 @@ export interface SourceFinishDecision {
   readonly detected: boolean;
   readonly enabled: boolean;
   readonly needsPublicationWake: boolean;
-  readonly needsRtk: boolean;
-  readonly needsRtkRerun: boolean;
   readonly publicationDataGeneration?: number;
   /**
    * The data generation a publication must cover to serve what this run released: defined
@@ -145,6 +160,8 @@ export interface SourceFinishDecision {
    * dependency (the producer data that release lets through).
    */
   readonly publicationWaitGeneration?: number;
+  /** The RTK dependency job the finish admitted itself (a producer change, or RTK still behind), for the runtime to offer to its queue. */
+  readonly rtkJob?: SourceJob;
   readonly servedProjectionChanged: boolean;
 }
 
@@ -156,35 +173,25 @@ export interface StateTransition<Decision> {
 export const toIso = (milliseconds: number): string => new Date(milliseconds).toISOString();
 
 /**
- * The lifecycle of a source that is not running. A queued job stays queued whatever detection or
- * policy say: it still owes its waiter an outcome, and `startSourceJobTransition` skips it when the
- * source is no longer eligible, or skips and requeues it after a policy change. So the lifecycle
- * shows `queued` only while that job leads to a run, and `dormant` while the source is disabled or
- * not detected.
+ * The lifecycle a source shows, derived from its job, policy and availability, never stored. A
+ * running job runs to its end, `pausing` once the policy disabled it. A queued job stays queued
+ * whatever detection or policy say: it still owes its waiter an outcome, and
+ * `startSourceJobTransition` skips it when the source is no longer eligible, or skips and requeues
+ * it after a policy change. So the lifecycle shows `queued` only while that job leads to a run, and
+ * `dormant` while the source is disabled or not detected.
  */
-const lifecycleAtRest = ({
+export const sourceLifecycle = ({
   availability,
   enabled,
-  queued,
-}: Pick<InternalSourceState, 'availability' | 'enabled' | 'queued'>): SourceLifecycle => {
+  job,
+}: Pick<InternalSourceState, 'availability' | 'enabled' | 'job'>): SourceLifecycle => {
+  if (job === 'running') {
+    return enabled ? 'running' : 'pausing';
+  }
   if (!(enabled && availability === 'detected')) {
     return 'dormant';
   }
-  return queued ? 'queued' : 'scheduled';
-};
-
-/** The lifecycle of a source whose queued job just left the queue (skipped or cancelled). */
-export const lifecycleForIdleSource = (state: InternalSourceState): SourceLifecycle =>
-  lifecycleAtRest({ ...state, queued: false });
-
-export const lifecycleAfterDetection = (
-  source: InternalSourceState,
-  availability: SourceAvailability,
-): SourceLifecycle => {
-  if (source.running) {
-    return source.enabled ? 'running' : 'pausing';
-  }
-  return lifecycleAtRest({ ...source, availability });
+  return job === 'queued' ? 'queued' : 'scheduled';
 };
 
 export const outcomeAfterRun = (
@@ -222,14 +229,11 @@ export const reasonAfterCompletion = (
   if (completion._tag === 'timed-out') {
     return { code: 'timed-out', message: 'The source run timed out; previously stored data was preserved.' };
   }
-  return reasonAfterRun(completion._tag === 'failed', unavailable, enabled);
-};
-
-export const lifecycleAfterPolicyChange = (source: InternalSourceState, enabled: boolean): SourceLifecycle => {
-  if (source.running) {
-    return enabled ? 'running' : 'pausing';
+  // The config is the operator's to fix: the reason sends them there, not to a generic run failure.
+  if (completion._tag === 'failed' && completion.failureKind === 'config-invalid') {
+    return reasonForAvailability('misconfigured');
   }
-  return lifecycleAtRest({ ...source, enabled });
+  return reasonAfterRun(completion._tag === 'failed', unavailable, enabled);
 };
 
 export const reasonForAvailability = (availability: SourceAvailability): SourceReason => {
@@ -273,14 +277,12 @@ export const sanitizeProgress = (progress: SourceProgress): SourceProgress => ({
 const initialSourceState = (enabled: boolean): InternalSourceState => ({
   availability: 'not-detected',
   enabled,
+  job: 'none',
   lastOutcome: 'not-run',
-  lifecycle: 'dormant',
   policyRevision: 0,
-  queued: false,
   reason: enabled
     ? { code: 'input-missing', message: 'Source detection has not completed.' }
     : { code: 'policy-disabled', message: 'Collection is disabled.' },
-  running: false,
   warnings: [],
 });
 
@@ -309,6 +311,7 @@ export const initialSourceControlState = (
       publishedGeneration: 0,
       queued: false,
       requestedGeneration: 0,
+      retryGeneration: 0,
       running: false,
     },
     queueDepth: 0,
@@ -326,7 +329,7 @@ const sourceEntryView = (sourceId: CollectionSourceId, state: InternalSourceStat
     id: sourceId,
     label: definition.label,
     lastOutcome: state.lastOutcome,
-    lifecycle: state.lifecycle,
+    lifecycle: sourceLifecycle(state),
     policy: state.enabled ? 'enabled' : 'disabled',
     reason: state.reason,
     warnings: state.warnings,
@@ -351,9 +354,7 @@ export const sourceControlView = (state: InternalControlState): SourceControlVie
     dirty: state.publication.dirtyGeneration > state.publication.publishedGeneration,
     dirtyGeneration: state.publication.dirtyGeneration,
     lastOutcome: state.publication.lastOutcome,
-    pendingDemand:
-      state.publication.requestedGeneration > state.publication.acknowledgedRequestGeneration ||
-      state.publication.dirtyGeneration > state.publication.publishedGeneration,
+    pendingDemand: publicationDemandPending(state.publication),
     publishedGeneration: state.publication.publishedGeneration,
     queued: state.publication.queued,
     requestedGeneration: state.publication.requestedGeneration,
@@ -365,7 +366,7 @@ export const sourceControlView = (state: InternalControlState): SourceControlVie
     ...(state.publication.revision === undefined ? {} : { revision: state.publication.revision }),
   },
   queueDepth: state.queueDepth,
-  runningCount: collectionSourceDefinitions.filter(({ id }) => state.sources[id].running).length,
+  runningCount: collectionSourceDefinitions.filter(({ id }) => state.sources[id].job === 'running').length,
   sources: collectionSourceDefinitions.map(({ id }) => sourceEntryView(id, state.sources[id])),
 });
 
@@ -411,7 +412,7 @@ export const admitSourceJob = (
   trigger: SourceJobTrigger,
 ): StateTransition<SourceJob | undefined> => {
   const source = state.sources[sourceId];
-  if (!(sourceExists && source.enabled) || source.availability !== 'detected' || source.queued || source.running) {
+  if (!(sourceExists && source.enabled) || source.availability !== 'detected' || source.job !== 'none') {
     return transition(state, state, undefined, queuedAt);
   }
   const job: SourceJob = {
@@ -425,49 +426,65 @@ export const admitSourceJob = (
     const { nextDueAt: _nextDueAt, ...rest } = current;
     return {
       ...rest,
-      lifecycle: 'queued',
-      queued: true,
+      job: 'queued',
       reason: { code: 'none' },
     };
   });
   return transition(state, next, job, queuedAt);
 };
 
-const publicationDemandPending = (publication: InternalPublicationState): boolean =>
+/** Whether a publication attempt is owed: data or a request no successful attempt covered yet (ADR 0097). */
+export const publicationDemandPending = (publication: InternalPublicationState): boolean =>
   publication.dirtyGeneration > publication.publishedGeneration ||
   publication.requestedGeneration > publication.acknowledgedRequestGeneration;
 
+/** RTK holds publications back: enabled, detected, behind, with a job queued or running to catch up. */
+const rtkHoldsPublication = (state: InternalControlState): boolean => {
+  const rtk = state.sources['rtk.savings'];
+  return (
+    rtk.enabled &&
+    rtk.availability === 'detected' &&
+    state.rtkRequiredGeneration > state.rtkCompletedGeneration &&
+    rtk.job !== 'none'
+  );
+};
+
+/** Whether `before` to `after` ended an RTK hold with an attempt owed and none queued or running: wake one (ADR 0097). */
+const rtkHoldEndedWithDemand = (before: InternalControlState, after: InternalControlState): boolean =>
+  rtkHoldsPublication(before) &&
+  !rtkHoldsPublication(after) &&
+  !(after.publication.queued || after.publication.running) &&
+  publicationDemandPending(after.publication);
+
 /**
- * A source wake waits for a scheduled retry, which covers its data; a retry
- * whose backoff was ended (by a success or an explicit attempt) or that finds
- * no demand admits nothing. An explicit request is never refused here.
+ * A wake is admitted only while an attempt is owed now, wherever it was computed:
+ * one delayed past the attempt that served its demand starts nothing. A source
+ * wake also waits for a scheduled retry, which covers its data, unless an
+ * explicit request is pending: one that RTK held back is attempted on RTK's
+ * wake. A pending explicit request is never refused here: it is owed demand.
  */
 const publicationAdmissionRefused = (
   publication: InternalPublicationState,
   queuedAt: number,
-  reason: PublicationJob['reason'],
+  reason: Exclude<PublicationJob['reason'], 'retry'>,
 ): boolean => {
-  if (publication.queued || publication.running) {
+  if (publication.queued || publication.running || !publicationDemandPending(publication)) {
     return true;
   }
-  if (reason === 'source-wake') {
-    return publication.retryDueAt !== undefined && queuedAt < publication.retryDueAt;
-  }
-  if (reason === 'retry') {
-    return publication.retryDueAt === undefined || !publicationDemandPending(publication);
-  }
-  return false;
+  return (
+    reason === 'source-wake' &&
+    !publication.explicitRequestPending &&
+    publication.retryDueAt !== undefined &&
+    queuedAt < publication.retryDueAt
+  );
 };
 
-export const admitPublicationJob = (
+const queuePublicationJob = (
   state: InternalControlState,
   queuedAt: number,
   reason: PublicationJob['reason'],
-): StateTransition<PublicationJob | undefined> => {
-  if (publicationAdmissionRefused(state.publication, queuedAt, reason)) {
-    return transition(state, state, undefined, queuedAt);
-  }
-  return transition(
+): StateTransition<PublicationJob> =>
+  transition(
     state,
     {
       ...state,
@@ -477,6 +494,52 @@ export const admitPublicationJob = (
     { _tag: 'publication', deferrals: 0, queuedAt, reason },
     queuedAt,
   );
+
+export const admitPublicationJob = (
+  state: InternalControlState,
+  queuedAt: number,
+  reason: Exclude<PublicationJob['reason'], 'retry'>,
+): StateTransition<PublicationJob | undefined> =>
+  publicationAdmissionRefused(state.publication, queuedAt, reason)
+    ? transition(state, state, undefined, queuedAt)
+    : queuePublicationJob(state, queuedAt, reason);
+
+/** Whether backoff `generation` is the open one: only its timer admits a retry (ADR 0097). */
+export const publicationBackoffOpen = ({ publication }: InternalControlState, generation: number): boolean =>
+  publication.retryDueAt !== undefined && publication.retryGeneration === generation;
+
+/**
+ * The firing of the timer armed for backoff `armedFor`. The open backoff's
+ * timer closes it, whatever the wall clock reads, and admits the retry unless
+ * a publication is queued or running or no demand is pending. Another timer
+ * admits nothing; while a backoff is open and no attempt is running (whose end
+ * arms the next timer; a queued job may be held back for RTK) it sleeps on
+ * until that deadline by the wall clock (at most `maxDelayMs`): a backward step
+ * of the wall clock makes that retry later, a forward step earlier, by at most
+ * the step.
+ */
+export const admitPublicationRetry = (
+  state: InternalControlState,
+  queuedAt: number,
+  armedFor: number,
+  policy: PublicationRetryPolicy,
+): StateTransition<PublicationRetryAdmission> => {
+  const { retryDueAt, ...publication } = state.publication;
+  const busy = publication.queued || publication.running;
+  const open = publicationBackoffOpen(state, armedFor);
+  if (retryDueAt === undefined || (publication.running && !open)) {
+    return transition(state, state, { _tag: 'refused' }, queuedAt);
+  }
+  if (!open) {
+    const delayMs = Math.min(Math.max(retryDueAt - queuedAt, 0), policy.maxDelayMs);
+    return transition(state, state, { _tag: 'rearm', delayMs, generation: publication.retryGeneration }, queuedAt);
+  }
+  const closed = { ...state, publication };
+  if (busy || !publicationDemandPending(publication)) {
+    return transition(state, closed, { _tag: 'refused' }, queuedAt);
+  }
+  const queued = queuePublicationJob(closed, queuedAt, 'retry');
+  return transition(state, queued.state, { _tag: 'admitted', job: queued.decision }, queuedAt);
 };
 
 export const publicationSettleDecision = (
@@ -495,7 +558,7 @@ export const publicationSettleDecision = (
     if (!source.enabled || source.availability !== 'detected') {
       continue;
     }
-    if (source.queued) {
+    if (source.job === 'queued') {
       return { defer: true, waitMs: 0 };
     }
     if (source.nextDueAt !== undefined) {
@@ -523,9 +586,10 @@ export const requestPublicationTransition = (
       ...state,
       publication: {
         ...state.publication,
-        // A request that joins an already queued or running job rides it; the
-        // marker keeps that job from settling behind other sources.
-        explicitRequestPending: state.publication.explicitRequestPending || !shouldQueue,
+        // The marker stays until an attempt starts: a request that joins a queued
+        // or running job rides it, and one whose own job RTK held back is
+        // attempted on RTK's wake; neither settles nor waits for a retry.
+        explicitRequestPending: true,
         requestedGeneration: requestGeneration,
       },
     },
@@ -541,14 +605,13 @@ export const scheduleSourceTransition = (
   modifiedAt: number,
 ): StateTransition<boolean> => {
   const source = state.sources[sourceId];
-  if (!source.enabled || source.availability !== 'detected' || source.queued || source.running) {
+  if (!source.enabled || source.availability !== 'detected' || source.job !== 'none') {
     return transition(state, state, false, modifiedAt);
   }
   return transition(
     state,
     withSourceState(state, sourceId, (entry) => ({
       ...entry,
-      lifecycle: 'scheduled',
       nextDueAt: toIso(dueAt),
     })),
     true,
@@ -561,16 +624,18 @@ export const applyDetectionTransition = (
   sourceId: CollectionSourceId,
   detection: SourceDetectionResult,
   modifiedAt: number,
-): StateTransition<{ readonly cancelTimer: boolean; readonly shouldQueue: boolean }> => {
+): StateTransition<{
+  readonly cancelTimer: boolean;
+  readonly shouldQueue: boolean;
+  readonly wakePublication: boolean;
+}> => {
   const current = state.sources[sourceId];
   const cancelTimer = detection.availability !== 'detected';
-  const lifecycle = lifecycleAfterDetection(current, detection.availability);
   const next = withSourceState(state, sourceId, (entry) => {
     const { nextDueAt: _nextDueAt, ...entryWithoutDueAt } = entry;
     return {
       ...(cancelTimer ? entryWithoutDueAt : entry),
       availability: detection.availability,
-      lifecycle,
       reason: entry.enabled ? detection.reason : { code: 'policy-disabled', message: 'Collection is disabled.' },
     };
   });
@@ -579,7 +644,8 @@ export const applyDetectionTransition = (
     next,
     {
       cancelTimer,
-      shouldQueue: current.enabled && detection.availability === 'detected' && !current.queued && !current.running,
+      shouldQueue: current.enabled && detection.availability === 'detected' && current.job === 'none',
+      wakePublication: rtkHoldEndedWithDemand(state, next),
     },
     modifiedAt,
   );
@@ -603,25 +669,32 @@ export const startSourceJobTransition = (
 ): StateTransition<SourceStartDecision> => {
   const source = state.sources[job.sourceId];
   const valid =
-    source.queued &&
+    source.job === 'queued' &&
     source.enabled &&
     source.availability === 'detected' &&
     source.policyRevision === job.policyRevision;
   const queueDepth = Math.max(0, state.queueDepth - 1);
   if (!valid) {
-    const staleRequeue =
-      source.enabled && source.availability === 'detected' && source.policyRevision !== job.policyRevision;
-    const next = withSourceState({ ...state, queueDepth }, job.sourceId, (entry) => ({
+    const skipped = withSourceState({ ...state, queueDepth }, job.sourceId, (entry) => ({
       ...entry,
+      job: 'none',
       lastOutcome: 'skipped',
-      lifecycle: lifecycleForIdleSource(entry),
-      queued: false,
       reason: skippedJobReason(entry),
     }));
+    // A stale revision is admitted again in this step: no other step sees the source, RTK included, without its job.
+    const requeued =
+      source.policyRevision === job.policyRevision
+        ? { decision: undefined, state: skipped }
+        : admitSourceJob(skipped, job.sourceId, true, startedAt, job.trigger);
     return transition(
       state,
-      next,
-      { rtkTargetGeneration: state.rtkRequiredGeneration, run: false, staleRequeue, startedAt },
+      requeued.state,
+      {
+        ...(requeued.decision === undefined ? {} : { requeuedJob: requeued.decision }),
+        rtkTargetGeneration: state.rtkRequiredGeneration,
+        run: false,
+        startedAt,
+      },
       startedAt,
     );
   }
@@ -629,41 +702,30 @@ export const startSourceJobTransition = (
     const { progress: _progress, ...rest } = entry;
     return {
       ...rest,
+      job: 'running',
       lastStartedAt: toIso(startedAt),
-      lifecycle: 'running',
       queueDelayMs: sanitizeDuration(startedAt - job.queuedAt, sourceControlBounds.maxQueueDelayMs),
-      queued: false,
       reason: { code: 'none' },
-      running: true,
       warnings: [],
     };
   });
-  return transition(
-    state,
-    next,
-    { rtkTargetGeneration: state.rtkRequiredGeneration, run: true, staleRequeue: false, startedAt },
-    startedAt,
-  );
+  return transition(state, next, { rtkTargetGeneration: state.rtkRequiredGeneration, run: true, startedAt }, startedAt);
 };
 
 export const cancelQueuedSourceJobTransition = (
   state: InternalControlState,
   job: SourceJob,
   modifiedAt: number,
-): StateTransition<void> => {
+): StateTransition<{ readonly wakePublication: boolean }> => {
   const source = state.sources[job.sourceId];
-  if (!source.queued) {
-    return transition(state, state, undefined, modifiedAt);
+  if (source.job !== 'queued') {
+    return transition(state, state, { wakePublication: false }, modifiedAt);
   }
   const next = withSourceState({ ...state, queueDepth: Math.max(0, state.queueDepth - 1) }, job.sourceId, (entry) => {
     const { nextDueAt: _nextDueAt, ...entryWithoutDueAt } = entry;
-    return {
-      ...entryWithoutDueAt,
-      lifecycle: lifecycleForIdleSource(entry),
-      queued: false,
-    };
+    return { ...entryWithoutDueAt, job: 'none' };
   });
-  return transition(state, next, undefined, modifiedAt);
+  return transition(state, next, { wakePublication: rtkHoldEndedWithDemand(state, next) }, modifiedAt);
 };
 
 export const updateSourceProgressTransition = (
@@ -672,7 +734,7 @@ export const updateSourceProgressTransition = (
   progress: SourceProgress,
   modifiedAt: number,
 ): StateTransition<void> => {
-  if (!state.sources[sourceId].running) {
+  if (state.sources[sourceId].job !== 'running') {
     return transition(state, state, undefined, modifiedAt);
   }
   return transition(
@@ -725,18 +787,16 @@ export const finishSourceJobTransition = (
     ...sourceWithoutProgress,
     availability,
     durationMs: sanitizeDuration(finishedAt - startedAt, sourceControlBounds.maxDurationMs),
+    job: 'none',
     lastFinishedAt: toIso(finishedAt),
     lastOutcome,
-    lifecycle: source.enabled && availability === 'detected' ? 'scheduled' : 'dormant',
     reason: reasonAfterCompletion(completion, unavailable, source.enabled),
-    running: false,
     warnings,
     ...(result === undefined
       ? {}
       : { inputCount: sanitizeCount(result.inputCount), outputCount: sanitizeCount(result.outputCount) }),
     ...(successfulAvailable ? { lastSuccessAt: toIso(finishedAt) } : {}),
   };
-  const needsPublicationWake = servedProjectionChanged || releasedRtkDependency;
   const nextState = withSourceState(
     {
       ...state,
@@ -751,16 +811,24 @@ export const finishSourceJobTransition = (
     job.sourceId,
     () => nextSource,
   );
+  const needsRtkRerun = job.sourceId === 'rtk.savings' && rtkRequiredGeneration > rtkCompletedGeneration;
+  // The RTK dependency is admitted in this step: no other worker sees the target raised without its job.
+  // RTK is enabled whenever it is needed, so it is a configured source.
+  const rtk =
+    needsRtk || needsRtkRerun
+      ? admitSourceJob(nextState, 'rtk.savings', true, finishedAt, 'dependency')
+      : { decision: undefined, state: nextState };
+  const needsPublicationWake =
+    servedProjectionChanged || releasedRtkDependency || rtkHoldEndedWithDemand(state, rtk.state);
   return transition(
     state,
-    nextState,
+    rtk.state,
     {
       changed,
       detected: availability === 'detected',
       enabled: source.enabled,
       needsPublicationWake,
-      needsRtk,
-      needsRtkRerun: job.sourceId === 'rtk.savings' && rtkRequiredGeneration > rtkCompletedGeneration,
+      ...(rtk.decision === undefined ? {} : { rtkJob: rtk.decision }),
       servedProjectionChanged,
       ...(servedProjectionChanged ? { publicationDataGeneration: dirtyGeneration } : {}),
       // Unchanged by an RTK-only release, `dirtyGeneration` is then the producer data it lets through.
@@ -775,10 +843,7 @@ export const startPublicationJobTransition = (
   startedAt: number,
 ): StateTransition<PublicationStartDecision> => {
   const queueDepth = Math.max(0, state.queueDepth - 1);
-  const rtk = state.sources['rtk.savings'];
-  const waitingForRtk =
-    rtk.enabled && rtk.availability === 'detected' && state.rtkRequiredGeneration > state.rtkCompletedGeneration;
-  if (waitingForRtk) {
+  if (rtkHoldsPublication(state)) {
     return transition(
       state,
       { ...state, publication: { ...state.publication, queued: false }, queueDepth },
@@ -820,18 +885,17 @@ export const publicationRetryDelayMs = (
 const failedPublicationFollowUp = (
   publication: InternalPublicationState,
   pending: boolean,
-  finishedAt: number,
   policy: PublicationRetryPolicy,
-): { readonly decision: PublicationFinishDecision; readonly retryDueAt?: number } => {
+): PublicationFinishDecision => {
   // An explicit request that joined this attempt queued no job of its own and
   // lies beyond its request target: it is attempted now, whatever the budget.
   if (publication.explicitRequestPending) {
-    return { decision: { requeue: 'now' } };
+    return { requeue: 'now' };
   }
   const delayMs = publicationRetryDelayMs(publication.consecutiveFailures + 1, policy);
   return pending && delayMs !== undefined
-    ? { decision: { delayMs, requeue: 'after' }, retryDueAt: finishedAt + delayMs }
-    : { decision: { requeue: 'none' } };
+    ? { delayMs, generation: publication.retryGeneration + 1, requeue: 'after' }
+    : { requeue: 'none' };
 };
 
 export const finishPublicationJobTransition = (
@@ -849,12 +913,14 @@ export const finishPublicationJobTransition = (
   const acknowledgedRequestGeneration = result
     ? Math.max(state.publication.acknowledgedRequestGeneration, requestTarget)
     : state.publication.acknowledgedRequestGeneration;
-  const pending =
-    state.publication.dirtyGeneration > publishedGeneration ||
-    state.publication.requestedGeneration > acknowledgedRequestGeneration;
-  const followUp = result
-    ? { decision: pending ? ({ requeue: 'now' } as const) : ({ requeue: 'none' } as const) }
-    : failedPublicationFollowUp(state.publication, pending, finishedAt, policy);
+  const pending = publicationDemandPending({
+    ...state.publication,
+    acknowledgedRequestGeneration,
+    publishedGeneration,
+  });
+  const followUp: PublicationFinishDecision = result
+    ? { requeue: pending ? 'now' : 'none' }
+    : failedPublicationFollowUp(state.publication, pending, policy);
   const { retryDueAt: _previousRetryDueAt, ...publication } = state.publication;
   const next = {
     ...state,
@@ -866,7 +932,9 @@ export const finishPublicationJobTransition = (
       lastOutcome: result ? ('success' as const) : ('failed' as const),
       publishedGeneration,
       running: false,
-      ...(followUp.retryDueAt === undefined ? {} : { retryDueAt: followUp.retryDueAt }),
+      ...(followUp.requeue === 'after'
+        ? { retryDueAt: finishedAt + followUp.delayMs, retryGeneration: followUp.generation }
+        : {}),
       ...(result
         ? {
             lastPublishedAt: result.publishedAt ?? toIso(finishedAt),
@@ -875,7 +943,7 @@ export const finishPublicationJobTransition = (
         : {}),
     },
   };
-  return transition(state, next, followUp.decision, finishedAt);
+  return transition(state, next, followUp, finishedAt);
 };
 
 export const setSourcePolicyTransition = (
@@ -883,17 +951,16 @@ export const setSourcePolicyTransition = (
   sourceId: CollectionSourceId,
   enabled: boolean,
   modifiedAt: number,
-): StateTransition<{ readonly shouldQueue: boolean }> => {
+): StateTransition<{ readonly shouldQueue: boolean; readonly wakePublication: boolean }> => {
   const current = state.sources[sourceId];
   if (current.enabled === enabled) {
-    return transition(state, state, { shouldQueue: false }, modifiedAt);
+    return transition(state, state, { shouldQueue: false, wakePublication: false }, modifiedAt);
   }
   const next = withSourceState(state, sourceId, (entry) => {
     const { nextDueAt: _nextDueAt, ...entryWithoutDueAt } = entry;
     return {
       ...(enabled ? entry : entryWithoutDueAt),
       enabled,
-      lifecycle: lifecycleAfterPolicyChange(entry, enabled),
       policyRevision: entry.policyRevision + 1,
       reason: enabled
         ? reasonForAvailability(entry.availability)
@@ -903,7 +970,10 @@ export const setSourcePolicyTransition = (
   return transition(
     state,
     next,
-    { shouldQueue: enabled && current.availability === 'detected' && !current.queued && !current.running },
+    {
+      shouldQueue: enabled && current.availability === 'detected' && current.job === 'none',
+      wakePublication: rtkHoldEndedWithDemand(state, next),
+    },
     modifiedAt,
   );
 };

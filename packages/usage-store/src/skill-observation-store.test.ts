@@ -6,7 +6,8 @@ import path from 'node:path';
 import { completeSkillObservationCollection, type SkillObservation } from '@ai-usage/report-core/skill-observation';
 import { SKILL_OBSERVATION_OBSERVABLE_HARNESS_KEYS } from '@ai-usage/report-core/skill-observation-evidence';
 import { Effect } from 'effect';
-import { querySkillObservations, queryUsageStoreGeneration, type UsageStoreError } from './reader';
+import { querySkillObservations, type UsageStoreError } from './reader';
+import { queryUsageStoreGeneration } from './report-rows';
 import { importSkillObservations, initializeUsageStore, retainSkillObservations } from './writer';
 
 const temporaryRoots: string[] = [];
@@ -1120,5 +1121,76 @@ describe('skill observation read budgets, at the ratio a real store has', () => 
     expect(tierCounts(inferred)).toEqual({ inferred: 5 });
     expect(inferred.truncated).toBe(true);
     expect(inferred.invocationTruncated).toBe(true);
+  });
+});
+
+test('a stored skill observation is re-read as the guard judges it, each refusal counted by its tier', async () => {
+  const dbPath = await createStore('skill-stored-guard');
+  const keys = ['kept', 'padded', 'respelled', 'blank-harness', 'long-session', 'blank-path', 'bad-instant'];
+  await Effect.runPromise(
+    importSkillObservations({
+      dbPath,
+      machineId: MACHINE,
+      observations: keys.map((observationKey, index) =>
+        observation({
+          observationKey,
+          observedAt: `2026-08-01T09:0${index}:00.000Z`,
+          tier: index % 2 === 0 ? 'declared' : 'exposed',
+        }),
+      ),
+    }),
+  );
+  const db = new Database(dbPath, { create: false, readwrite: true });
+  const update = (assignment: string, observationKey: string, value: string | null) =>
+    db.query(`UPDATE skill_observations SET ${assignment} = ? WHERE observation_key = ?`).run(value, observationKey);
+  update('skill_name', 'padded', '  improve  ');
+  update('args_present', 'padded', null);
+  update('observed_at', 'respelled', '2026-08-01T11:02:00+02:00');
+  update('harness_key', 'blank-harness', '   ');
+  update('session_id', 'long-session', 'x'.repeat(513));
+  update('project_path', 'blank-path', ' ');
+  update('observed_at', 'bad-instant', 'not-a-timestamp');
+  db.close(true);
+
+  const read = await Effect.runPromise(querySkillObservations({ dbPath }));
+
+  // Declared rows sit at even indexes, exposed rows at odd ones.
+  expect(read.refusedRows).toEqual({ exposure: 2, invocation: 2, unknown: 0 });
+  expect(read.skipped).toBe(4);
+  expect(read.observations.map(({ observation: value }) => value)).toEqual([
+    observation({ observationKey: 'respelled', observedAt: '2026-08-01T09:02:00.000Z', tier: 'declared' }),
+    observation({
+      argsPresent: null,
+      observationKey: 'padded',
+      observedAt: '2026-08-01T09:01:00.000Z',
+      tier: 'exposed',
+    }),
+    observation({ observationKey: 'kept', observedAt: '2026-08-01T09:00:00.000Z', tier: 'declared' }),
+  ]);
+});
+
+describe('a skill observation import SQLite already rolled back', () => {
+  test('fails with that failure as its cause, and the observation it wrote first is gone', async () => {
+    const dbPath = await createStore('skill-rolled-back');
+    await Effect.runPromise(initializeUsageStore({ dbPath }));
+    const raw = new Database(dbPath, { create: false, readwrite: true });
+    raw.exec(`CREATE TRIGGER refuse_second_skill BEFORE INSERT ON skill_observations WHEN NEW.observation_key = 'second' BEGIN
+        SELECT RAISE(ROLLBACK, 'the store refused the second skill observation');
+      END`);
+    raw.close();
+
+    const failure = await Effect.runPromise(
+      Effect.flip(
+        importSkillObservations({
+          dbPath,
+          machineId: MACHINE,
+          observations: [observation({ observationKey: 'first' }), observation({ observationKey: 'second' })],
+        }),
+      ),
+    );
+    expect(failure.reason).toBe('storage-failure');
+    expect(failure.message).toContain('the store refused the second skill observation');
+    expect(failure.message).not.toContain('no transaction is active');
+    expect((await Effect.runPromise(querySkillObservations({ dbPath }))).observations).toEqual([]);
   });
 });

@@ -3,11 +3,9 @@ import { enrichSessionPresentationRow } from '@ai-usage/report-core/session-quer
 import { buildCampaignViews } from '../dashboard/dashboard-model';
 import { demoReportPayload } from '../report-data';
 import {
-  sessionAnalysisTargetForCampaign,
   sessionAnalysisTargetForOverviewRow,
   sessionAnalysisTargetForPageItem,
   sessionAnalysisTargetForSession,
-  sessionAnalysisTargetForTopLevelRow,
 } from './session-analysis-target';
 
 const requireValue = <Value>(value: Value | undefined, label: string): Value => {
@@ -44,27 +42,6 @@ describe('session analysis target', () => {
       kind: 'session',
       reportRowId: simpleRow.rowId,
       summaryRow: simpleRow,
-    });
-  });
-
-  test('adapts complete and filtered in-memory campaigns with root identity', () => {
-    const complete = requireValue(buildCampaignViews(campaignRows, campaignRows)[0], 'complete campaign');
-    const filtered = requireValue(buildCampaignViews(campaignRows, campaignRows.slice(0, 6))[0], 'filtered campaign');
-    const completeSummary = { ...complete.root, campaignTotalCount: 15, campaignVisibleCount: 15 };
-    const filteredSummary = { ...filtered.root, campaignTotalCount: 15, campaignVisibleCount: 6 };
-
-    expect(sessionAnalysisTargetForCampaign(completeSummary, complete)).toMatchObject({
-      kind: 'campaign-root',
-      reportRowId: 'campaign-root-row',
-      totalCount: 15,
-      visibleCount: 15,
-    });
-    expect(sessionAnalysisTargetForCampaign(filteredSummary, filtered)).toMatchObject({
-      kind: 'campaign-root',
-      reportRowId: 'campaign-root-row',
-      summaryRow: filteredSummary,
-      totalCount: 15,
-      visibleCount: 6,
     });
   });
 
@@ -119,12 +96,6 @@ describe('session analysis target', () => {
     expect(sessionAnalysisTargetForSession(child)).toMatchObject({
       kind: 'session',
       reportRowId: child.rowId,
-    });
-    expect(
-      sessionAnalysisTargetForTopLevelRow({ campaigns: [campaign], pageItems: [], row: campaign.root }),
-    ).toMatchObject({
-      kind: 'campaign-root',
-      reportRowId: campaign.root.rowId,
     });
 
     const neighborWithCampaignFields = {

@@ -1,6 +1,12 @@
 import { describe, expect, test } from 'bun:test';
 import { UsageStoreError } from './errors';
-import { anyJsonValue, decodeNullableStoredJson, decodeStoredJson, storedJsonOrFail } from './stored-json';
+import {
+  anyJsonValue,
+  decodeNullableStoredJson,
+  decodeStoredJson,
+  refusedWhenCorrupt,
+  storedJsonOrFail,
+} from './stored-json';
 
 const COLUMN = 'example_table.payload_json';
 const listOfNumbers = (value: unknown): number[] | null =>
@@ -77,5 +83,27 @@ describe('decodeNullableStoredJson', () => {
 
   test('decodes present text through the parse step', () => {
     expect(decodeNullableStoredJson(COLUMN, '[4]', listOfNumbers)).toEqual({ ok: true, value: [4] });
+  });
+});
+
+describe('refusedWhenCorrupt', () => {
+  const readsColumn = (text: string): number[] | null =>
+    storedJsonOrFail(decodeStoredJson(COLUMN, text, listOfNumbers), 'readExample');
+
+  test('returns the record a fail-read decoder reads', () => {
+    expect(refusedWhenCorrupt(() => readsColumn('[5]'))).toEqual([5]);
+  });
+
+  test('reads a corrupt column as the refused record', () => {
+    expect(refusedWhenCorrupt(() => readsColumn('{'))).toBeNull();
+  });
+
+  test('lets every other failure through', () => {
+    const busy = new UsageStoreError({ message: 'locked', operation: 'readExample', reason: 'busy' });
+    expect(() =>
+      refusedWhenCorrupt(() => {
+        throw busy;
+      }),
+    ).toThrow(busy);
   });
 });

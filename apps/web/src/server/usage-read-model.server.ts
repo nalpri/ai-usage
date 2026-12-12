@@ -1,11 +1,10 @@
 import type { FocusedSupportResult } from '@ai-usage/report-core/focused-report-query';
 import type { UsageMergeBundle } from '@ai-usage/report-core/merge-bundle';
-import { projectLatestProviderQuotaObservation } from '@ai-usage/report-core/provider-quota';
-import { createProviderStatusDataset, type ProviderStatusDataset } from '@ai-usage/report-core/provider-status';
+import type { ReportActivityRange } from '@ai-usage/report-core/report-activity-range';
 import type { SkillObservationDataset } from '@ai-usage/report-core/skill-observation-summary';
+import { queryCurrentReportActivityRange } from '@ai-usage/report-data/report-activity-range';
 import {
   queryServedRevisionData,
-  type ServedRevisionQueryError,
   type ServedRevisionQueryKind,
   type ServedRevisionQueryResult,
 } from '@ai-usage/report-data/served-revision-query';
@@ -16,13 +15,12 @@ import {
   queryCurrentServedLocalProjectSources,
   queryCurrentServedReportRevision,
   queryCurrentServedReportRevisionBootstrap,
-  queryLatestProviderQuotaObservations,
   queryLocalMergeBundle,
+  queryLocalRowLastSeen,
   queryUsageLocalMachine,
   queryUsageSyncFleet,
   type ServedReportRevisionManifest,
   type ServedRevisionQueryTrace,
-  type UsageStoreError,
 } from '@ai-usage/usage-store/reader';
 import {
   MAX_SKILL_OBSERVATION_SKILLS as MAX_CONTRACT_COLLECTION_ITEMS,
@@ -55,30 +53,40 @@ export interface SkillObservationReadOptions extends UsageReadModelCallOptions {
   readonly minimumProducerCollectedAt?: string;
 }
 
+export interface UsageLocalRowIdentity {
+  readonly harnessKey: string;
+  readonly machineId: string;
+  readonly sourceSessionId: string;
+}
+
 export interface UsageReadModel {
   readonly queryRevision: (
     input: UsageReadModelQuery,
     options?: UsageReadModelCallOptions,
   ) => Promise<ServedRevisionQueryResult>;
+  /**
+   * The shell's activity range of the current revision. It bypasses the bootstrap: every route draws
+   * it, and the support blob would make each of them pay for 30 numbers.
+   */
+  readonly readCurrentActivityRange: (options?: UsageReadModelCallOptions) => Promise<ReportActivityRange>;
   readonly readCurrentBootstrap: (options?: UsageReadModelCallOptions) => Promise<UsageReadModelBootstrap>;
   readonly readCurrentLocalProjectSources: (
     options?: UsageReadModelCallOptions,
   ) => Promise<CurrentServedLocalProjectSources>;
   readonly readCurrentManifest: (options?: UsageReadModelCallOptions) => Promise<ServedReportRevisionManifest>;
-  /**
-   * Current quota heads only. This deliberately bypasses the report bootstrap: the navigation rail
-   * renders on every route, and `readCurrentBootstrap` would make each of them pay for the whole
-   * support blob to read a handful of percentages.
-   */
-  readonly readLatestProviderQuota: (options?: UsageReadModelCallOptions) => Promise<ProviderStatusDataset>;
   readonly readLocalMachine: (
     options?: UsageReadModelCallOptions,
   ) => Promise<{ readonly id: string; readonly label: string }>;
   readonly readLocalMergeBundle: (options?: UsageReadModelCallOptions) => Promise<UsageMergeBundle>;
+  /** When local history last confirmed this machine's active stored row of one session; `null` without one. */
+  readonly readLocalRowLastSeen: (
+    input: UsageLocalRowIdentity,
+    options?: UsageReadModelCallOptions,
+  ) => Promise<string | null>;
   /**
    * The skill-observation fact family (ADR 0022), folded into its presented dataset.
    *
-   * Like `readLatestProviderQuota` this deliberately bypasses the report bootstrap, and for a
+   * Like `readCurrentActivityRange` this deliberately bypasses the report bootstrap, and for a
    * sharper reason than cost: observations are collected on their own cycle and answer a question
    * about the *skills inventory*, not about a report revision. Routing them through the bootstrap
    * would make an inventory fact expire with a revision it has nothing to do with, and would make
@@ -87,13 +95,6 @@ export interface UsageReadModel {
   readonly readSkillObservations: (options?: SkillObservationReadOptions) => Promise<SkillObservationDataset>;
   readonly readSyncFleet: (options?: UsageReadModelCallOptions) => Promise<QueryUsageSyncFleetResult>;
 }
-
-/**
- * One head exists per provider × machine × account scope. A handful is the realistic ceiling, and
- * the rail collapses them per provider anyway, so a small budget keeps a corrupt table from being
- * read into the shell of every page.
- */
-const MAXIMUM_RAIL_QUOTA_OBSERVATIONS = 64;
 
 /**
  * Skill exposure observations are retained for 400 days while the much rarer invocation facts are
@@ -160,6 +161,14 @@ export const createSqliteUsageReadModel = (options: SqliteUsageReadModelOptions)
       }),
       callOptions,
     ),
+  readCurrentActivityRange: (callOptions) =>
+    runReadEffect(
+      queryCurrentReportActivityRange({
+        dbPath: options.dbPath,
+        ...optionalNow(options.now),
+      }),
+      callOptions,
+    ),
   readCurrentBootstrap: (callOptions) =>
     runReadEffect(
       queryCurrentServedReportRevisionBootstrap({
@@ -184,19 +193,6 @@ export const createSqliteUsageReadModel = (options: SqliteUsageReadModelOptions)
       }),
       callOptions,
     ),
-  readLatestProviderQuota: async (callOptions) => {
-    const result = await runReadEffect(
-      queryLatestProviderQuotaObservations({
-        dbPath: options.dbPath,
-        maximumObservations: MAXIMUM_RAIL_QUOTA_OBSERVATIONS,
-      }),
-      callOptions,
-    );
-    return createProviderStatusDataset(
-      result.observations.map(projectLatestProviderQuotaObservation),
-      options.now === undefined ? undefined : new Date(options.now()),
-    );
-  },
   readLocalMergeBundle: (callOptions) =>
     runReadEffect(
       queryLocalMergeBundle({
@@ -206,6 +202,8 @@ export const createSqliteUsageReadModel = (options: SqliteUsageReadModelOptions)
       callOptions,
     ),
   readLocalMachine: (callOptions) => runReadEffect(queryUsageLocalMachine({ dbPath: options.dbPath }), callOptions),
+  readLocalRowLastSeen: (input, callOptions) =>
+    runReadEffect(queryLocalRowLastSeen({ dbPath: options.dbPath, ...input }), callOptions),
   readSkillObservations: (callOptions = {}) =>
     runReadEffect(
       querySkillObservationDataset({
@@ -232,5 +230,3 @@ export const createSqliteUsageReadModel = (options: SqliteUsageReadModelOptions)
 
 export const createLiveUsageReadModel = (): UsageReadModel =>
   createSqliteUsageReadModel({ dbPath: resolveUsageWebRuntimePaths().databasePath });
-
-export type UsageReadModelError = ServedRevisionQueryError | UsageStoreError;

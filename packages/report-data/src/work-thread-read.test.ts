@@ -6,7 +6,17 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { canonicalInstantFromDate } from '@ai-usage/report-core/canonical-instant';
 import type { FocusedReportSupport } from '@ai-usage/report-core/focused-report-query';
+import { approxCost, priceFor } from '@ai-usage/report-core/pricing';
+import { type ApiPriceMeasurement, combineApiPriceMeasurements } from '@ai-usage/report-core/provenance';
 import type { SerializedRow } from '@ai-usage/report-core/report-data';
+import { serializeUsageRow } from '@ai-usage/report-core/report-data';
+import {
+  actualCost,
+  approximateApiCost,
+  normalizeUsageRow,
+  type UsageRowInput,
+  usageRowApiPriceMeasurement,
+} from '@ai-usage/report-core/usage-row';
 import {
   type PullRequestObservation,
   parseCheckoutStatusObservation,
@@ -21,7 +31,7 @@ import {
   type WorkThreadLinkInput,
   type WorkThreadTaskCommand,
 } from '@ai-usage/report-core/work-thread';
-import { deriveWorkThreadSituation } from '@ai-usage/report-core/work-thread-situation';
+import { deriveWorkThreadSituation, readWorkThread } from '@ai-usage/report-core/work-thread-situation';
 import { WORK_THREAD_VIEW_BOUNDS, type WorkThreadListQuery } from '@ai-usage/report-core/work-thread-view';
 import {
   queryServedSessionPullRequestLinks,
@@ -38,6 +48,7 @@ import {
   initializeUsageStore,
   publishServedReportRevision,
   recordWorkFactRun,
+  setUsageStoreConnectionsForTesting,
   updateUsageMachineLabel,
 } from '@ai-usage/usage-store/testing';
 import { Effect } from 'effect';
@@ -1860,6 +1871,9 @@ describe('work-thread reader', () => {
         queries.mockRestore();
       }
     };
+    // A first read validates the store's schema once for this process (the reader open memo); after it,
+    // both reads below open the same validated store and count only their own queries.
+    await readQueries(1);
     const single = await readQueries(1);
     const page = await readQueries(9);
     expect(page.queries.length).toBe(single.queries.length);
@@ -2747,6 +2761,82 @@ describe('work-thread reader', () => {
     );
     expect(invalid._tag).toBe('Failure');
   });
+
+  test('measures an open-tab first page and a full timeline refresh over 300 open and 1500 done tasks', async () => {
+    const wallStart = performance.now();
+    const dbPath = await fixture();
+    await publish(
+      dbPath,
+      Array.from({ length: 20_000 }, (_, index) =>
+        session(`timeline-${index}`, { name: `Session ${index}`, sessionLabel: `Session ${index}` }),
+      ),
+    );
+    const db = new Database(dbPath);
+    try {
+      const insert = db.query(
+        `INSERT INTO work_threads (thread_id,machine_id,title,objective,project_label,intent,origin,origin_key,follow_state,follow_revision,waiting_for,waiting_on_json,done_at,done_reason,note,created_at,updated_at,last_activity_at) VALUES (?,?,'Fixture task',NULL,'load',NULL,'user',NULL,?,1,NULL,NULL,?,NULL,NULL,?,?,?)`,
+      );
+      const link = db.query(`INSERT INTO work_thread_links VALUES (?,?,?,?,'user',?,NULL)`);
+      db.transaction(() => {
+        for (let index = 0; index < 1800; index++) {
+          const id = randomUUID();
+          const created = at(-2 - index / 60);
+          const done = index >= 300;
+          insert.run(id, MACHINE, done ? 'done' : 'following', done ? created : null, created, created, created);
+          link.run(randomUUID(), id, 'session', sessionLink(`timeline-${index}`).key, created);
+          for (let key = 0; key < 4; key++) {
+            link.run(randomUUID(), id, 'pull-request', `github.com/fixture/repo#${index * 4 + key + 1}`, created);
+          }
+        }
+      })();
+    } finally {
+      db.close();
+    }
+    const median = (values: readonly number[]) =>
+      [...values].sort((left, right) => left - right)[Math.floor(values.length / 2)];
+    const format = (values: readonly number[]) => values.map((value) => value.toFixed(1)).join(', ');
+    const firstPages: number[] = [];
+    for (let iteration = 0; iteration < 5; iteration++) {
+      const start = performance.now();
+      const list = await run(queryWorkThreadList({ dbPath, query: { ...QUERY, limit: 100 }, now: NOW }));
+      firstPages.push(performance.now() - start);
+      expect(list.rows).toHaveLength(100);
+      expect(list.counts).toEqual({ open: 300, done: 1500 });
+    }
+    // The loop of readWorkTimeline (apps/web work-timeline-load.ts), which report-data cannot import:
+    // per tab, open then done, follow nextCursor for at most 10 pages of the maximum page size.
+    const refreshes: number[] = [];
+    for (let iteration = 0; iteration < 3; iteration++) {
+      let reads = 0;
+      const start = performance.now();
+      for (const tab of ['open', 'done'] as const) {
+        let cursor: string | null = null;
+        for (let page = 0; page < 10; page++) {
+          // Annotated: the cursor feeds the next query, so inference alone would be circular.
+          const list: { readonly nextCursor: string | null } = await run(
+            queryWorkThreadList({
+              dbPath,
+              query: { ...QUERY, cursor, limit: WORK_THREAD_VIEW_BOUNDS.maxPageSize, tab },
+              now: NOW,
+            }),
+          );
+          reads += 1;
+          cursor = list.nextCursor;
+          if (cursor === null) {
+            break;
+          }
+        }
+      }
+      refreshes.push(performance.now() - start);
+      expect(reads).toBe(13);
+    }
+    console.info(
+      `Work open-tab first page, 300 open + 1500 done tasks x 5 links, 20000 served sessions: samples=[${format(firstPages)}] ms; median=${median(firstPages)?.toFixed(1)} ms`,
+    );
+    console.info(
+      `Work timeline refresh (13 list reads), same store: samples=[${format(refreshes)}] ms; median=${median(refreshes)?.toFixed(1)} ms; test wall=${(performance.now() - wallStart).toFixed(0)} ms`,
+    );
+  }, 120_000);
 });
 
 test('a PR branch supplies an exact Jira reference and its observed URL without guessing a site', async () => {
@@ -2952,5 +3042,859 @@ describe('combined tasks read as one (ADR 0080)', () => {
     expect(after.rows[0]?.combinedThreads).toEqual([{ threadId: member, title: 'Corrupt task' }]);
     expect(after.skippedEvents).toBe(2);
     expect((await run(queryWorkThreadDetail({ dbPath, threadId: kept, now: NOW })))?.skippedEvents).toBe(2);
+  });
+});
+
+describe('one read snapshot per Work read', () => {
+  // A real reader per call: a read-only `query_only` connection to the test store, closed after use.
+  const countReaderOpens = (dbPath: string) => {
+    const counter = { opens: 0 };
+    const dispose = setUsageStoreConnectionsForTesting(dbPath, {
+      withUsageStoreReader: (storePath, use) =>
+        Effect.acquireUseRelease(
+          Effect.sync(() => {
+            counter.opens += 1;
+            const db = new Database(storePath, { readonly: true });
+            db.exec('PRAGMA query_only = ON');
+            return db;
+          }),
+          (db) => use(db as unknown as Parameters<typeof use>[0]),
+          (db) => Effect.sync(() => db.close(true)),
+        ),
+    });
+    return { counter, dispose };
+  };
+
+  test('a list page, an empty page and a detail each open exactly one reader', async () => {
+    const dbPath = await fixture();
+    await publish(dbPath, [session('linked')]);
+    const threadId = await create(dbPath, [
+      sessionLink('linked'),
+      { kind: 'pull-request', key: 'github.com/fixture/repo#7' },
+      { kind: 'jira-issue', key: 'jira:default/SHOP-7' },
+    ]);
+    await run(importPullRequestObservations({ dbPath, observations: [pr(-2)] }));
+    const doneTab: WorkThreadListQuery = { ...QUERY, tab: 'done' };
+    const expected = {
+      detail: await run(queryWorkThreadDetail({ dbPath, threadId, now: NOW })),
+      empty: await run(queryWorkThreadList({ dbPath, query: doneTab, now: NOW })),
+      list: await run(queryWorkThreadList({ dbPath, query: QUERY, now: NOW })),
+    };
+    expect(expected.list.rows).toHaveLength(1);
+    expect(expected.empty.rows).toEqual([]);
+
+    const { counter, dispose } = countReaderOpens(dbPath);
+    try {
+      expect(await run(queryWorkThreadList({ dbPath, query: QUERY, now: NOW }))).toEqual(expected.list);
+      expect(counter.opens).toBe(1);
+      expect(await run(queryWorkThreadList({ dbPath, query: doneTab, now: NOW }))).toEqual(expected.empty);
+      expect(counter.opens).toBe(2);
+      expect(await run(queryWorkThreadDetail({ dbPath, threadId, now: NOW }))).toEqual(expected.detail);
+      expect(counter.opens).toBe(3);
+      expect(await run(queryWorkThreadDetail({ dbPath, threadId: randomUUID(), now: NOW }))).toBeNull();
+      expect(counter.opens).toBe(4);
+    } finally {
+      dispose();
+    }
+  });
+});
+
+describe('Work thread volume evidence (characterization)', () => {
+  // Plan 150, Step 0. Each row is built the way its collector builds it (`normalizeUsageRow`, then
+  // `serializeUsageRow`), published through `publishServedReportRevision`, and read back from the served
+  // columns. `publish` skips `normalizeSessionLineage`, so every Codex row names its root itself.
+  const ROOT = 'volume-codex-root';
+  const DESKTOP_ONLY = 'volume-desktop-only';
+  // Every row ends here and is priced here: `normalizeUsageRow` prices at the row's end, and the Codex
+  // collector prices each segment at its phase end. Pricing at the wall clock would drift with the table.
+  const ENDED_AT = new Date(at(-2));
+  const priced = (model: string, tokens: { in: number; out: number; cr: number; cw: number }) =>
+    approxCost(priceFor(model, { at: ENDED_AT }).rates, tokens);
+  const collected = (
+    id: string,
+    input: Omit<UsageRowInput, 'date' | 'endDate' | 'name' | 'provider'>,
+    source: Partial<NonNullable<SerializedRow['source']>> = {},
+  ): SerializedRow => ({
+    ...serializeUsageRow(
+      normalizeUsageRow({ date: new Date(at(-3)), endDate: ENDED_AT, name: id, provider: 'fixture', ...input }),
+    ),
+    source: {
+      harnessKey: 'codex',
+      machineId: MACHINE,
+      rootSourceSessionId: id,
+      sourcePath: '/fixture/project',
+      ...source,
+      sourceSessionId: id,
+    },
+  });
+  const codexSegment = (model: string, tokens: { in: number; out: number; cr: number }) => {
+    const pricing = priceFor(model, { at: ENDED_AT });
+    const tokenBearing = tokens.in + tokens.out + tokens.cr > 0;
+    return {
+      costApprox: approxCost(pricing.rates, { ...tokens, cw: 0 }),
+      costKnown: !tokenBearing || pricing.known,
+      model,
+      tokCr: tokens.cr,
+      tokCw: 0,
+      tokIn: tokens.in,
+      tokOut: tokens.out,
+    };
+  };
+  // Shaped like `codexCollectedSession` (local-collectors codex-history.ts): segments from `codexModelSegments`.
+  const codex = (
+    id: string,
+    segments: ReturnType<typeof codexSegment>[],
+    extra: Partial<UsageRowInput> = {},
+    source: Partial<NonNullable<SerializedRow['source']>> = {},
+  ) =>
+    collected(
+      id,
+      {
+        calls: 1,
+        cost: approximateApiCost,
+        costApprox: segments.reduce((total, segment) => total + segment.costApprox, 0),
+        costKnown: segments.every((segment) => segment.costKnown),
+        harness: 'Codex',
+        model: segments[0]?.model ?? 'gpt-5',
+        modelSegments: segments,
+        models: segments.map((segment) => segment.model),
+        tokens: {
+          cr: segments.reduce((total, segment) => total + segment.tokCr, 0),
+          cw: 0,
+          in: segments.reduce((total, segment) => total + segment.tokIn, 0),
+          out: segments.reduce((total, segment) => total + segment.tokOut, 0),
+        },
+        usageUnavailable: false,
+        ...extra,
+      },
+      { rootSourceSessionId: ROOT, ...source },
+    );
+  const claudeTokens = { in: 1200, out: 300, cr: 4000, cw: 500 };
+  const rows = {
+    // 1. Claude, priced.
+    claudePriced: collected(
+      'volume-claude-priced',
+      {
+        calls: 3,
+        cost: approximateApiCost,
+        harness: 'Claude Code',
+        model: 'claude-sonnet-4-5',
+        tokens: claudeTokens,
+      },
+      { harnessKey: 'claude' },
+    ),
+    // 2. Claude, found in prompt history only (collectors/claude.ts, `readClaudeHistoryFallbacks`).
+    claudeHistory: collected(
+      'volume-claude-history',
+      {
+        calls: 0,
+        cost: actualCost(null),
+        harness: 'Claude Code',
+        linesAdded: null,
+        linesDeleted: null,
+        model: 'usage unavailable',
+        originProvenance: 'origin-degraded',
+        titleSource: 'id',
+        tokens: { in: 0, out: 0, cr: 0, cw: 0 },
+        tools: 0,
+        turns: 2,
+        usageUnavailable: true,
+      },
+      { harnessKey: 'claude' },
+    ),
+    // 3. Codex root with one priced model and one model without a published price.
+    codexRoot: codex(ROOT, [
+      codexSegment('gpt-5', { in: 800, out: 200, cr: 1600 }),
+      codexSegment('fixture-unpriced-model', { in: 400, out: 100, cr: 0 }),
+    ]),
+    // 3b. Codex root (its own campaign) whose only model has no published price: an API value of 0 that
+    // is not a measured zero.
+    codexUnpriced: codex(
+      'volume-codex-unpriced',
+      [codexSegment('fixture-unpriced-model', { in: 400, out: 100, cr: 0 })],
+      {},
+      { rootSourceSessionId: 'volume-codex-unpriced' },
+    ),
+    // 4. A Codex child of the root and a grandchild under that child.
+    codexChild: codex(
+      'volume-codex-child',
+      [codexSegment('gpt-5', { in: 300, out: 60, cr: 900 })],
+      {},
+      {
+        parentSourceSessionId: ROOT,
+      },
+    ),
+    codexGrandchild: codex(
+      'volume-codex-grandchild',
+      [codexSegment('gpt-5', { in: 200, out: 40, cr: 500 })],
+      {},
+      {
+        parentSourceSessionId: 'volume-codex-child',
+      },
+    ),
+    // 5. Cursor, partial counters (collectors/cursor.ts, the per-bubble aggregate): subscription cost
+    // `actualCost(0)`, model from `composerModelFields`. Here the composer names a priced model.
+    cursorPartial: collected(
+      'volume-cursor-partial',
+      {
+        calls: 1,
+        cost: actualCost(0),
+        harness: 'Cursor',
+        model: 'claude-sonnet-4-5',
+        partial: true,
+        tokens: { in: 900, out: 150, cr: 0, cw: 0 },
+      },
+      { harnessKey: 'cursor' },
+    ),
+    // 5b. The same partial shape when the composer names no model: `composerModelFields` falls back to `cursor`.
+    cursorPartialFallback: collected(
+      'volume-cursor-partial-fallback',
+      {
+        calls: 1,
+        cost: actualCost(0),
+        harness: 'Cursor',
+        model: 'cursor',
+        partial: true,
+        tokens: { in: 900, out: 150, cr: 0, cw: 0 },
+      },
+      { harnessKey: 'cursor' },
+    ),
+    // 5c. Cursor composer without per-bubble tokens (collectors/cursor.ts, usage-unavailable loop): zero
+    // tokens, `actualCost(null)`, no calls, on the fallback model `cursor`.
+    cursorUnavailable: collected(
+      'volume-cursor-unavailable',
+      {
+        calls: 0,
+        cost: actualCost(null),
+        harness: 'Cursor',
+        model: 'cursor',
+        tokens: { in: 0, out: 0, cr: 0, cw: 0 },
+        tools: 0,
+        turns: 2,
+        usageUnavailable: true,
+      },
+      { harnessKey: 'cursor' },
+    ),
+    // 5d. The same usage-unavailable shape when the composer names a priced model.
+    cursorUnavailablePriced: collected(
+      'volume-cursor-unavailable-priced',
+      {
+        calls: 0,
+        cost: actualCost(null),
+        harness: 'Cursor',
+        model: 'claude-sonnet-4-5',
+        tokens: { in: 0, out: 0, cr: 0, cw: 0 },
+        tools: 0,
+        turns: 2,
+        usageUnavailable: true,
+      },
+      { harnessKey: 'cursor' },
+    ),
+    // 6. OpenCode, priced.
+    openCodePriced: collected(
+      'volume-opencode-priced',
+      {
+        calls: 2,
+        cost: approximateApiCost,
+        harness: 'OpenCode',
+        model: 'claude-sonnet-4-5',
+        tokens: { in: 700, out: 120, cr: 2000, cw: 0 },
+      },
+      { harnessKey: 'opencode' },
+    ),
+    // 7. Codex fork whose usage the root owns (`usageOwnedByRoot`): no segments, zero tokens, cost known.
+    codexRootOwned: collected(
+      'volume-codex-root-owned',
+      {
+        calls: 1,
+        cost: approximateApiCost,
+        costApprox: 0,
+        costKnown: true,
+        harness: 'Codex',
+        model: 'gpt-5',
+        models: ['gpt-5'],
+        tokens: { in: 0, out: 0, cr: 0, cw: 0 },
+        usageUnavailable: true,
+      },
+      { parentSourceSessionId: ROOT, rootSourceSessionId: ROOT },
+    ),
+    // 8. Codex child that recorded no token usage (`!hasTokenUsage`): `codexModelSegments` still emits one
+    // zero segment for `session.model`, with the cost known.
+    codexNoUsage: codex(
+      'volume-codex-no-usage',
+      [codexSegment('gpt-5', { in: 0, out: 0, cr: 0 })],
+      { usageUnavailable: true },
+      { parentSourceSessionId: ROOT },
+    ),
+    // 9. Codex classifier (guardian): joins the root's campaign through the root id only, no parent.
+    codexClassifier: codex('volume-codex-classifier', [codexSegment('gpt-5', { in: 100, out: 20, cr: 0 })], {
+      origin: 'classifier',
+    }),
+  } satisfies Record<string, SerializedRow>;
+  const desktopOnly = () => {
+    const observation = parseClaudeDesktopSessionObservation({
+      accountDirectory: 'account',
+      archived: false,
+      branch: null,
+      cliSessionId: DESKTOP_ONLY,
+      completedTurns: 1,
+      createdAt: at(-4),
+      cwd: '/fixture/desktop',
+      declaredPullRequests: [],
+      desktopSessionId: 'volume-desktop-id',
+      effort: null,
+      fileModifiedAt: at(-1),
+      filePath: 'account/volume-session.json',
+      format: 'claude-desktop-session-v1',
+      lastActivityAt: at(-1),
+      lastTurnReport: null,
+      machineId: MACHINE,
+      model: null,
+      observedAt: at(0),
+      openSuggestions: [],
+      organizationDirectory: 'org',
+      originCwd: null,
+      priorCliSessionIds: [],
+      resolvedSuggestions: {},
+      sideSessionNotes: [],
+      sourceBranch: null,
+      spawnedFrom: null,
+      title: 'Desktop only',
+      titleSource: 'auto',
+      turnSummary: null,
+      unsupportedReason: null,
+      worktreePath: null,
+      wrapUpDescription: null,
+      writtenBranches: [],
+    });
+    if (observation === null) {
+      throw new Error('Invalid Desktop fixture');
+    }
+    return observation;
+  };
+  interface ServedVolume {
+    readonly campaign_key: string | null;
+    readonly campaign_root: number;
+    readonly campaign_total_count: number | null;
+    readonly cost_approx: number;
+    readonly cost_known: number;
+    readonly fresh_tokens: number;
+    readonly model_key: string;
+    readonly model_segments_type: string | null;
+    readonly session_id: string;
+    readonly sort_partial: number;
+    readonly token_total: number;
+    readonly unpriced_fresh_tokens: number;
+    readonly usage_unavailable: number;
+  }
+  const servedVolumes = (dbPath: string): ReadonlyMap<string, ServedVolume> => {
+    const db = new Database(dbPath, { readonly: true });
+    try {
+      db.exec('PRAGMA query_only = ON');
+      const served = db
+        .query(
+          `SELECT json_extract(r.source_row_json, '$.source.sourceSessionId') AS session_id,
+             r.cost_approx, r.cost_known, r.unpriced_fresh_tokens, r.fresh_tokens, r.token_total,
+             r.usage_unavailable, r.sort_partial, r.campaign_key, r.campaign_root, r.campaign_total_count,
+             r.model_key, json_type(r.source_row_json, '$.modelSegments') AS model_segments_type
+           FROM served_report_rows r
+           JOIN served_report_current c ON c.singleton = 1 AND c.revision = r.revision`,
+        )
+        .all() as ServedVolume[];
+      return new Map(served.map((row) => [row.session_id, row]));
+    } finally {
+      db.close();
+    }
+  };
+  const seeded = async () => {
+    const dbPath = await fixture();
+    await publish(dbPath, Object.values(rows));
+    await run(
+      importClaudeDesktopSessions({
+        dbPath,
+        machineId: MACHINE,
+        collectedAt: NOW,
+        completeness: { filesParsed: 1, filesSeen: 1, rejected: 0, truncated: false, unsupported: 0 },
+        observations: [desktopOnly()],
+      }),
+    );
+    const threadId = await create(dbPath, [
+      sessionLink('volume-claude-priced', 'claude'),
+      sessionLink('volume-claude-history', 'claude'),
+      sessionLink(ROOT),
+      sessionLink('volume-codex-unpriced'),
+      sessionLink('volume-cursor-partial', 'cursor'),
+      sessionLink('volume-cursor-partial-fallback', 'cursor'),
+      sessionLink('volume-cursor-unavailable', 'cursor'),
+      sessionLink('volume-cursor-unavailable-priced', 'cursor'),
+      sessionLink('volume-opencode-priced', 'opencode'),
+      sessionLink(DESKTOP_ONLY, 'claude'),
+    ]);
+    return { dbPath, threadId };
+  };
+
+  test('the served columns carry each harness shape as its row measures it', async () => {
+    const { dbPath } = await seeded();
+    const served = servedVolumes(dbPath);
+    expect(served.size).toBe(Object.keys(rows).length);
+    const servedOf = (row: SerializedRow): ServedVolume => {
+      const value = served.get(row.source?.sourceSessionId ?? '');
+      if (value === undefined) {
+        throw new Error(`No served row for ${row.name}`);
+      }
+      return value;
+    };
+
+    for (const row of Object.values(rows)) {
+      const measurement = usageRowApiPriceMeasurement(row);
+      const value = servedOf(row);
+      expect({ id: row.name, costApprox: value.cost_approx }).toEqual({
+        id: row.name,
+        costApprox: measurement.knownCost,
+      });
+      expect({ id: row.name, unpriced: value.unpriced_fresh_tokens }).toEqual({
+        id: row.name,
+        unpriced: measurement.unpricedFreshTokens,
+      });
+      if (value.usage_unavailable === 1) {
+        expect({ id: row.name, cost: value.cost_approx, tokens: value.token_total }).toEqual({
+          id: row.name,
+          cost: 0,
+          tokens: 0,
+        });
+      }
+    }
+    // `cost_known` agrees with the canonical measurement state on every row but the usage-unavailable rows
+    // whose model has no price: the prompt-history Claude row (`usage unavailable` sentinel) and the Cursor
+    // row on the fallback model `cursor`. The collector leaves `costKnown` to `priceFor(model).known` (false),
+    // while their single zero-token segment measures as `zero`. Both are `usage_unavailable`, kept out of any
+    // value. With a priced model the Cursor usage-unavailable row agrees.
+    const disagreeing = Object.values(rows)
+      .filter(
+        (row) => (servedOf(row).cost_known === 1) !== (usageRowApiPriceMeasurement(row).state !== 'partially measured'),
+      )
+      .map((row) => row.name)
+      .toSorted();
+    expect(disagreeing).toEqual(['volume-claude-history', 'volume-cursor-unavailable']);
+    expect(servedOf(rows.claudeHistory)).toMatchObject({ cost_known: 0, usage_unavailable: 1, token_total: 0 });
+    expect(usageRowApiPriceMeasurement(rows.claudeHistory).state).toBe('zero');
+    expect(servedOf(rows.cursorUnavailable)).toMatchObject({ cost_known: 0, usage_unavailable: 1, token_total: 0 });
+    expect(usageRowApiPriceMeasurement(rows.cursorUnavailable).state).toBe('zero');
+    expect(servedOf(rows.cursorUnavailablePriced)).toMatchObject({
+      cost_known: 1,
+      usage_unavailable: 1,
+      token_total: 0,
+    });
+
+    expect(
+      Object.values(rows)
+        .filter((row) => servedOf(row).unpriced_fresh_tokens > 0)
+        .map((row) => row.name)
+        .toSorted(),
+    ).toEqual([ROOT, 'volume-codex-unpriced', 'volume-cursor-partial-fallback'].toSorted());
+    expect(servedOf(rows.codexRoot)).toMatchObject({ cost_known: 0, unpriced_fresh_tokens: 500 });
+    expect(servedOf(rows.codexRoot).cost_approx).toBeGreaterThan(0);
+    // A root whose only model is unpriced: API value 0, price not known, the fresh tokens counted as unpriced.
+    expect(servedOf(rows.codexUnpriced)).toMatchObject({
+      cost_approx: 0,
+      cost_known: 0,
+      unpriced_fresh_tokens: 500,
+      usage_unavailable: 0,
+    });
+    expect(usageRowApiPriceMeasurement(rows.codexUnpriced).state).toBe('partially measured');
+    expect(
+      Object.values(rows)
+        .filter((row) => servedOf(row).sort_partial === 1)
+        .map((row) => row.name)
+        .toSorted(),
+    ).toEqual(['volume-cursor-partial', 'volume-cursor-partial-fallback']);
+    // Whether a partial Cursor row has a known API value depends on the composer naming a priced model.
+    expect(servedOf(rows.cursorPartial)).toMatchObject({ cost_known: 1, unpriced_fresh_tokens: 0 });
+    expect(servedOf(rows.cursorPartial).cost_approx).toBeGreaterThan(0);
+    expect(servedOf(rows.cursorPartialFallback)).toMatchObject({
+      cost_approx: 0,
+      cost_known: 0,
+      unpriced_fresh_tokens: 1050,
+    });
+    expect(usageRowApiPriceMeasurement(rows.cursorPartialFallback).state).toBe('partially measured');
+    expect(
+      Object.values(rows)
+        .filter((row) => servedOf(row).usage_unavailable === 1)
+        .map((row) => row.name)
+        .toSorted(),
+    ).toEqual([
+      'volume-claude-history',
+      'volume-codex-no-usage',
+      'volume-codex-root-owned',
+      'volume-cursor-unavailable',
+      'volume-cursor-unavailable-priced',
+    ]);
+    expect(servedOf(rows.claudePriced)).toMatchObject({ cost_known: 1, usage_unavailable: 0, sort_partial: 0 });
+    expect(servedOf(rows.claudePriced).cost_approx).toBeGreaterThan(0);
+    expect(servedOf(rows.claudePriced).cost_approx).toBeCloseTo(priced('claude-sonnet-4-5', claudeTokens), 10);
+
+    // The root carries the campaign: itself, child, grandchild, root-owned fork, no-usage child, classifier.
+    const root = servedOf(rows.codexRoot);
+    expect(root).toMatchObject({ campaign_root: 1, campaign_total_count: 6 });
+    const campaignMembers = Object.values(rows)
+      .filter((row) => servedOf(row).campaign_key === root.campaign_key)
+      .map((row) => row.name)
+      .toSorted();
+    expect(campaignMembers).toEqual(
+      [
+        ROOT,
+        'volume-codex-child',
+        'volume-codex-classifier',
+        'volume-codex-grandchild',
+        'volume-codex-no-usage',
+        'volume-codex-root-owned',
+      ].toSorted(),
+    );
+
+    // Row 7 is the shape the slice's root-owned candidate rule needs: cost known, usage unavailable.
+    const rootOwned = servedOf(rows.codexRootOwned);
+    const noUsage = servedOf(rows.codexNoUsage);
+    expect(rootOwned).toMatchObject({ cost_approx: 0, cost_known: 1, token_total: 0, usage_unavailable: 1 });
+    // Row 8 shares every volume column with row 7, and the model key.
+    expect(noUsage).toMatchObject({ cost_approx: 0, cost_known: 1, token_total: 0, usage_unavailable: 1 });
+    expect(noUsage.model_key).toBe(rootOwned.model_key);
+    // Discriminator: only the source row's `modelSegments` tells them apart. The root-owned fork has none,
+    // the session without token usage keeps `codexModelSegments`' one zero segment.
+    expect(rootOwned.model_segments_type).toBeNull();
+    expect(noUsage.model_segments_type).toBe('array');
+  });
+
+  test('the evidence reaches linked rows, direct children and Desktop-only sessions, not grandchildren or classifiers', async () => {
+    const { dbPath, threadId } = await seeded();
+    const links = await run(queryWorkThreadLinks({ dbPath, threadIds: [threadId] }));
+    const single = await run(queryWorkThreadSessionEvidence({ dbPath, machineId: MACHINE, links }));
+    const batch = await run(
+      queryWorkThreadSessionEvidence({ dbPath, threads: [{ threadId, machineId: MACHINE, links }] }),
+    );
+    const reached = (evidence: typeof single) =>
+      evidence.sessions.map((entry) => `${entry.harness}/${entry.member.sourceSessionId}`).toSorted();
+
+    expect(reached(single)).toEqual(
+      [
+        'claude/volume-claude-history',
+        'claude/volume-claude-priced',
+        `claude/${DESKTOP_ONLY}`,
+        `codex/${ROOT}`,
+        'codex/volume-codex-child',
+        'codex/volume-codex-no-usage',
+        'codex/volume-codex-root-owned',
+        'codex/volume-codex-unpriced',
+        'cursor/volume-cursor-partial',
+        'cursor/volume-cursor-partial-fallback',
+        'cursor/volume-cursor-unavailable',
+        'cursor/volume-cursor-unavailable-priced',
+        'opencode/volume-opencode-priced',
+      ].toSorted(),
+    );
+    expect(single.truncated).toBe(false);
+    expect(single.sessions.find((entry) => entry.member.sourceSessionId === DESKTOP_ONLY)?.member.rowId).toBeNull();
+    for (const absent of ['volume-codex-grandchild', 'volume-codex-classifier']) {
+      expect(single.sessions.some((entry) => entry.member.sourceSessionId === absent)).toBe(false);
+    }
+    // The batched form the list read uses reaches the same sessions for this task.
+    expect(batch.map((entry) => entry.threadId)).toEqual([threadId]);
+    expect(reached(batch[0]?.evidence ?? single)).toEqual(reached(single));
+    expect(batch[0]?.evidence.truncated).toBe(single.truncated);
+  });
+
+  // Plan 150, Step 4: the task row's volume over the same publication, plus the families the volume rules need.
+  describe('Work thread volume', () => {
+    const family = (rootId: string) => ({
+      child: (id: string, tokens: { in: number; out: number; cr: number }, extra: Partial<UsageRowInput> = {}) =>
+        codex(id, [codexSegment('gpt-5', tokens)], extra, {
+          parentSourceSessionId: rootId,
+          rootSourceSessionId: rootId,
+        }),
+      root: (tokens: { in: number; out: number; cr: number }) =>
+        codex(rootId, [codexSegment('gpt-5', tokens)], {}, { rootSourceSessionId: rootId }),
+    });
+    const shortfall = family('volume-family-root');
+    const complete = family('volume-complete-root');
+    const wide = family('volume-wide-root');
+    const extraRows = {
+      // A row with no tokens on a model without a price: served `cost_known = 0`, canonically a measured zero.
+      claudeZeroUnpriced: collected(
+        'volume-claude-zero-unpriced',
+        {
+          calls: 1,
+          cost: approximateApiCost,
+          harness: 'Claude Code',
+          model: 'fixture-unpriced-model',
+          tokens: { in: 0, out: 0, cr: 0, cw: 0 },
+        },
+        { harnessKey: 'claude' },
+      ),
+      familyRoot: shortfall.root({ in: 500, out: 50, cr: 0 }),
+      familyChild: shortfall.child('volume-family-child', { in: 200, out: 20, cr: 0 }),
+      familyGrandchild: codex(
+        'volume-family-grandchild',
+        [codexSegment('gpt-5', { in: 100, out: 10, cr: 0 })],
+        {},
+        { parentSourceSessionId: 'volume-family-child', rootSourceSessionId: 'volume-family-root' },
+      ),
+      completeRoot: complete.root({ in: 600, out: 60, cr: 0 }),
+      completeChild: complete.child('volume-complete-child', { in: 300, out: 30, cr: 0 }),
+      completeClassifier: codex(
+        'volume-complete-classifier',
+        [codexSegment('gpt-5', { in: 50, out: 5, cr: 0 })],
+        { origin: 'classifier' },
+        { rootSourceSessionId: 'volume-complete-root' },
+      ),
+      wideRoot: wide.root({ in: 700, out: 70, cr: 0 }),
+    } satisfies Record<string, SerializedRow>;
+    const wideChildren = Array.from({ length: WORK_THREAD_VIEW_BOUNDS.maxEpisodeChildren + 1 }, (_, index) =>
+      wide.child(`volume-wide-child-${String(index).padStart(2, '0')}`, { in: 10 + index, out: 1, cr: 0 }),
+    );
+    const allRows = [...Object.values(rows), ...Object.values(extraRows), ...wideChildren];
+    const rowsById = new Map(allRows.map((row) => [row.source?.sourceSessionId ?? '', row]));
+    const measuredValue = (sessionIds: readonly string[]) =>
+      combineApiPriceMeasurements(
+        sessionIds.flatMap((id) => {
+          const row = rowsById.get(id);
+          if (row === undefined) {
+            throw new Error(`No published row for ${id}`);
+          }
+          return row.usageUnavailable ? [] : [usageRowApiPriceMeasurement(row)];
+        }),
+      );
+    // Summing in another order may move the last bits of the known cost: compare it to the nano-unit.
+    const comparable = (value: ApiPriceMeasurement) => ({ ...value, knownCost: Math.round(value.knownCost * 1e9) });
+    const MAIN_LINKS = [
+      sessionLink('volume-claude-priced', 'claude'),
+      sessionLink('volume-claude-history', 'claude'),
+      sessionLink('volume-claude-zero-unpriced', 'claude'),
+      sessionLink(ROOT),
+      sessionLink('volume-codex-unpriced'),
+      sessionLink('volume-cursor-partial', 'cursor'),
+      sessionLink('volume-cursor-partial-fallback', 'cursor'),
+      sessionLink('volume-cursor-unavailable', 'cursor'),
+      sessionLink('volume-cursor-unavailable-priced', 'cursor'),
+      sessionLink('volume-opencode-priced', 'opencode'),
+      sessionLink(DESKTOP_ONLY, 'claude'),
+    ];
+    const seededVolumes = async () => {
+      const dbPath = await fixture();
+      await publish(dbPath, allRows);
+      await run(
+        importClaudeDesktopSessions({
+          dbPath,
+          machineId: MACHINE,
+          collectedAt: NOW,
+          completeness: { filesParsed: 1, filesSeen: 1, rejected: 0, truncated: false, unsupported: 0 },
+          observations: [desktopOnly()],
+        }),
+      );
+      const tasks = {
+        main: await create(dbPath, MAIN_LINKS, 'Every harness shape'),
+        shortfall: await create(dbPath, [sessionLink('volume-family-root')], 'A family with a grandchild'),
+        complete: await create(dbPath, [sessionLink('volume-complete-root')], 'A complete Codex family'),
+        simple: await create(
+          dbPath,
+          [sessionLink('volume-claude-priced', 'claude'), sessionLink('volume-opencode-priced', 'opencode')],
+          'Two priced sessions',
+        ),
+        unknown: await create(dbPath, [sessionLink('volume-not-served')], 'An unknown session'),
+        shared: await create(dbPath, [sessionLink('volume-claude-priced', 'claude')], 'A shared session'),
+        empty: await create(dbPath, [], 'No session'),
+        wide: await create(dbPath, [sessionLink('volume-wide-root')], 'A root with too many children'),
+      };
+      const detail = async (threadId: string) => {
+        const read = await run(queryWorkThreadDetail({ dbPath, threadId, now: NOW }));
+        if (read === null) {
+          throw new Error(`No detail for ${threadId}`);
+        }
+        return read;
+      };
+      return { dbPath, tasks, detail };
+    };
+
+    test('the task value is the canonical sum of its measured sessions, and every counted session is accounted for', async () => {
+      const { dbPath, tasks, detail } = await seededVolumes();
+      // Premise of the parity: the collector serves the zero-token unpriced row as `cost_known = 0`.
+      expect(servedVolumes(dbPath).get('volume-claude-zero-unpriced')).toMatchObject({
+        cost_known: 0,
+        token_total: 0,
+        usage_unavailable: 0,
+      });
+      expect(usageRowApiPriceMeasurement(extraRows.claudeZeroUnpriced).state).toBe('zero');
+      const { row } = await detail(tasks.main);
+      const measured = [
+        'volume-claude-priced',
+        'volume-claude-zero-unpriced',
+        ROOT,
+        'volume-codex-unpriced',
+        'volume-codex-child',
+        'volume-cursor-partial',
+        'volume-cursor-partial-fallback',
+        'volume-opencode-priced',
+      ];
+      expect(comparable(row.volume.apiValue)).toEqual(comparable(measuredValue(measured)));
+      expect(row.volume.apiValue.state).toBe('partially measured');
+      expect(row.volume).toMatchObject({
+        coverage: 'partial',
+        measuredSessions: measured.length,
+        // Rows 5 and 5b, the two Cursor rows marked partial.
+        partialSessions: 2,
+        // Row 7, the fork whose usage its measured root owns.
+        rootOwnedSessions: 1,
+        // Rows 2, 5c, 5d (usage unavailable), row 8 (a Codex child without token usage) and the Desktop-only session.
+        unmeasuredSessions: 5,
+      });
+      expect(row.volume.measuredSessions + row.volume.rootOwnedSessions + row.volume.unmeasuredSessions).toBe(
+        row.sessionCount + row.delegatedSessionCount,
+      );
+    });
+
+    test('a campaign grandchild the evidence does not read makes the task partial', async () => {
+      const { tasks, detail } = await seededVolumes();
+      const { row } = await detail(tasks.shortfall);
+      expect(row).toMatchObject({ sessionCount: 1, delegatedSessionCount: 1 });
+      expect(row.volume).toMatchObject({
+        coverage: 'partial',
+        incomplete: true,
+        measuredSessions: 2,
+        rootOwnedSessions: 0,
+        unmeasuredSessions: 0,
+      });
+      expect(comparable(row.volume.apiValue)).toEqual(
+        comparable(measuredValue(['volume-family-root', 'volume-family-child'])),
+      );
+    });
+
+    test('a complete Codex family is complete: its classifier raises no shortfall', async () => {
+      const { tasks, detail } = await seededVolumes();
+      const { row } = await detail(tasks.complete);
+      expect(row.volume).toMatchObject({
+        coverage: 'complete',
+        measuredSessions: 2,
+        rootOwnedSessions: 0,
+        unmeasuredSessions: 0,
+      });
+      expect(comparable(row.volume.apiValue)).toEqual(
+        comparable(measuredValue(['volume-complete-root', 'volume-complete-child'])),
+      );
+    });
+
+    test('measured priced sessions alone are complete; an unread or absent session set is told apart', async () => {
+      const { tasks, detail } = await seededVolumes();
+      const simple = (await detail(tasks.simple)).row;
+      expect(simple.volume).toMatchObject({ coverage: 'complete', measuredSessions: 2, unmeasuredSessions: 0 });
+      expect(comparable(simple.volume.apiValue)).toEqual(
+        comparable(measuredValue(['volume-claude-priced', 'volume-opencode-priced'])),
+      );
+      // The only linked session has no served row: nothing measured, nothing counted, and a lower bound.
+      expect((await detail(tasks.unknown)).row.volume).toEqual({
+        apiValue: { knownCost: 0, state: 'zero', unpricedFreshTokens: 0 },
+        coverage: 'partial',
+        incomplete: true,
+        measuredSessions: 0,
+        partialSessions: 0,
+        rootOwnedSessions: 0,
+        unmeasuredSessions: 0,
+      });
+      expect((await detail(tasks.empty)).row.volume).toEqual({
+        apiValue: { knownCost: 0, state: 'zero', unpricedFreshTokens: 0 },
+        coverage: 'complete',
+        incomplete: false,
+        measuredSessions: 0,
+        partialSessions: 0,
+        rootOwnedSessions: 0,
+        unmeasuredSessions: 0,
+      });
+    });
+
+    test('a root with more direct children than the bound sums the root and the children the evidence read', async () => {
+      const { tasks, detail } = await seededVolumes();
+      const read = await detail(tasks.wide);
+      const children = read.episodes[0]?.children.map((child) => child.sourceSessionId) ?? [];
+      expect(children).toHaveLength(WORK_THREAD_VIEW_BOUNDS.maxEpisodeChildren);
+      expect(read.row.volume).toMatchObject({
+        coverage: 'partial',
+        incomplete: true,
+        measuredSessions: WORK_THREAD_VIEW_BOUNDS.maxEpisodeChildren + 1,
+        unmeasuredSessions: 0,
+      });
+      expect(comparable(read.row.volume.apiValue)).toEqual(
+        comparable(measuredValue(['volume-wide-root', ...children])),
+      );
+    });
+
+    test('a session linked to several tasks counts in each, and the list carries the detail volume', async () => {
+      const { dbPath, tasks, detail } = await seededVolumes();
+      const claude = usageRowApiPriceMeasurement(rows.claudePriced);
+      expect((await detail(tasks.shared)).row.volume).toEqual({
+        apiValue: claude,
+        coverage: 'complete',
+        incomplete: false,
+        measuredSessions: 1,
+        partialSessions: 0,
+        rootOwnedSessions: 0,
+        unmeasuredSessions: 0,
+      });
+      expect((await detail(tasks.simple)).row.volume.apiValue.knownCost).toBeGreaterThan(claude.knownCost);
+      expect((await detail(tasks.main)).row.volume.apiValue.knownCost).toBeGreaterThan(claude.knownCost);
+      const list = await run(queryWorkThreadList({ dbPath, query: QUERY, now: NOW }));
+      for (const threadId of Object.values(tasks)) {
+        const listed = list.rows.find((row) => row.thread.threadId === threadId);
+        expect({ threadId, volume: listed?.volume }).toEqual({ threadId, volume: (await detail(threadId)).row.volume });
+      }
+    });
+
+    test('a campaign member the task detached is an intentional exclusion: the task stays complete', async () => {
+      const { dbPath, tasks, detail } = await seededVolumes();
+      const threadId = await create(
+        dbPath,
+        [sessionLink('volume-complete-root'), sessionLink('volume-complete-child')],
+        'A family with a detached child',
+      );
+      const links = await run(queryWorkThreadLinks({ dbPath, threadIds: [threadId] }));
+      const child = links.find((link) => link.key === sessionLink('volume-complete-child').key);
+      if (child === undefined) {
+        throw new Error('Missing the child link');
+      }
+      await command(dbPath, { commandId: randomUUID(), op: 'detach-link', threadId, linkId: child.linkId });
+      const { row } = await detail(threadId);
+      expect(row).toMatchObject({ sessionCount: 1, delegatedSessionCount: 0 });
+      expect(row.volume).toEqual({
+        apiValue: usageRowApiPriceMeasurement(extraRows.completeRoot),
+        coverage: 'complete',
+        incomplete: false,
+        measuredSessions: 1,
+        partialSessions: 0,
+        rootOwnedSessions: 0,
+        unmeasuredSessions: 0,
+      });
+      // The task that keeps the child still reads the whole campaign.
+      expect((await detail(tasks.complete)).row.volume).toMatchObject({ coverage: 'complete', measuredSessions: 2 });
+      const list = await run(queryWorkThreadList({ dbPath, query: QUERY, now: NOW }));
+      expect(list.rows.find((listed) => listed.thread.threadId === threadId)?.volume).toEqual(row.volume);
+    });
+  });
+});
+
+describe('a served row carries its reading (plan 137 packet F)', () => {
+  test('the list and the detail read each row with the sources and the time of their own read', async () => {
+    const dbPath = await fixture();
+    const threadId = await create(dbPath, [{ kind: 'pull-request', key: 'github.com/fixture/repo#7' }]);
+    const list = await run(queryWorkThreadList({ dbPath, query: QUERY, now: NOW }));
+    const listed = list.rows.find((row) => row.thread.threadId === threadId);
+    if (listed === undefined) {
+      throw new Error('Missing the listed task');
+    }
+    const { reading, ...assembled } = listed;
+    expect(reading).toEqual(readWorkThread(assembled, list.sources, list.generatedAt));
+    // A linked pull request never read: what it says is unknown, so no end is suggested.
+    expect(reading.situation).toMatchObject({ hint: 'undecided', reason: 'source-unknown' });
+    const detail = await run(queryWorkThreadDetail({ dbPath, threadId, now: NOW }));
+    if (detail === null) {
+      throw new Error('Missing the task detail');
+    }
+    const { reading: detailReading, ...detailRow } = detail.row;
+    expect(detailReading).toEqual(readWorkThread(detailRow, detail.sources, detail.generatedAt));
   });
 });

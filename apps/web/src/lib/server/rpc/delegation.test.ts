@@ -10,7 +10,6 @@ const cancelOutput: DelegationCancelOutput = { jobId: JOB_ID, result: 'cancellin
 const router = (dependencies: Partial<DelegationRpcDependencies>) =>
   createDelegationRpcRouter({
     cancel: () => Promise.resolve({ data: cancelOutput, kind: 'ok' }),
-    readJob: () => Promise.reject(new Error('readJob is not part of this test')),
     readJobs: () => Promise.resolve({ data: { jobs: [], omitted: 0, skipped: 0 }, kind: 'ok' }),
     readSettings: () => Promise.reject(new Error('readSettings is not part of this test')),
     recordAcceptance: () => Promise.resolve({ data: { evaluationId: 'eval-1' }, kind: 'ok' }),
@@ -106,7 +105,7 @@ describe('Delegation RPC server adapter', () => {
     expect(jobsConflict.data).toEqual({ reason: 'revision-conflict' });
 
     const missing = await catchError(
-      call(router({ readJob: () => Promise.resolve({ kind: 'not-found', message: 'No such job.' }) }).job, {
+      call(router({ cancel: () => Promise.resolve({ kind: 'not-found', message: 'No such job.' }) }).cancel, {
         jobId: JOB_ID,
       }),
     );
@@ -129,7 +128,30 @@ describe('Delegation RPC server adapter', () => {
       expect(error.code).toBe('Unavailable');
       expect(error.message).not.toContain(privatePath);
       expect(JSON.stringify(error.data)).not.toContain(privatePath);
+      // The rejection or the schema refusal travels as the server-only cause the wide event projects.
+      expect(error.cause).toBeInstanceOf(Error);
     }
+  });
+
+  test('turns an answer the decoder throws on into the typed Unavailable of the procedure', async () => {
+    const throwing = {
+      issues: [],
+      result: 'written',
+      get revision(): string {
+        throw new Error('getter failure');
+      },
+    };
+    const error = await catchError(
+      call(router({ saveSettings: () => Promise.resolve({ data: throwing, kind: 'ok' }) }).saveSettings, {
+        delegation: {},
+        expectedRevision: 'b'.repeat(16),
+      }),
+    );
+    expect(error.code).toBe('Unavailable');
+    expect(error.defined).toBe(true);
+    expect(error.data).toEqual({ reason: 'delegation-save-unavailable' });
+    expect(error.message).toBe('The delegation settings could not be written.');
+    expect(error.cause).toBeInstanceOf(Error);
   });
 
   test('propagates cancellation instead of reporting it as unavailable', async () => {

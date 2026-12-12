@@ -23,14 +23,14 @@
     flexWrap: 'wrap',
     gap: '8px 12px',
     color: 'muted',
-    fontSize: '11px',
+    fontSize: '12px',
     lineHeight: 1.5,
   });
   const demoBadge = css({
     border: '1px solid token(colors.lineStrong)',
     borderRadius: 'sm',
     color: 'muted',
-    fontSize: '10px',
+    fontSize: '12px',
     px: '7px',
     py: '3px',
   });

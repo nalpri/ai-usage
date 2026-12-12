@@ -13,6 +13,10 @@ bun run cli -- snapshot --out ~/Desktop/mac-usage.json
 
 Transfer the file to this machine (AirDrop, scp, Syncthing, USB...).
 
+A snapshot contains usage rows with their project paths, session titles, the
+machine label and the exporting machine's hostname; it is meant to move between
+your own machines, not to be shared.
+
 The first export creates a stable machine identity in `~/.config/ai-usage/machine.json`. Rename it for friendlier labels:
 
 ```sh

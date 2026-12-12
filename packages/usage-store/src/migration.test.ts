@@ -7,19 +7,19 @@ import type { ProviderQuotaObservation } from '@ai-usage/report-core/provider-qu
 import { completeSkillObservationCollection } from '@ai-usage/report-core/skill-observation';
 import { actualCost, normalizeUsageRow } from '@ai-usage/report-core/usage-row';
 import { Effect } from 'effect';
+import { queryExecutorAccountChanges } from './executor-observation-store';
 import { MAX_PROVIDER_QUOTA_STREAMS } from './provider-quota-store';
 import {
   queryClaudeDesktopSessions,
-  queryExecutorAccountChanges,
   queryLatestExecutorObservations,
   queryLatestProviderQuotaObservations,
   queryProviderQuotaObservations,
   querySkillObservations,
   queryUsageLocalMachine,
-  queryUsageStoreGeneration,
   USAGE_STORE_SCHEMA_VERSION,
   type UsageStoreError,
 } from './reader';
+import { queryUsageStoreGeneration } from './report-rows';
 import { SERVED_REPORT_PROJECTION_SCHEMA_VERSION } from './served-revision';
 import {
   importClaudeDesktopSessions,
@@ -1206,7 +1206,7 @@ describe('usage-store forward migration', () => {
         ],
       }),
     );
-    expect(imported).toEqual({ inserted: 1, skipped: 0, unchanged: 0, updated: 0 });
+    expect(imported).toEqual({ inserted: 1, skipped: 0, titleIdentityChanged: true, unchanged: 0, updated: 0 });
     const read = await Effect.runPromise(queryClaudeDesktopSessions({ dbPath, machineId: machine.id }));
     expect(read.skipped).toBe(0);
     expect(read.observations.map(({ desktopSessionId }) => desktopSessionId)).toEqual(['local_legacy']);
@@ -1217,7 +1217,6 @@ describe('usage-store forward migration', () => {
     temporaryRoots.push(root);
     const dbPath = path.join(root, 'usage-store.sqlite');
     await Effect.runPromise(initializeUsageStore({ dbPath }));
-    const generationBefore = await Effect.runPromise(queryUsageStoreGeneration({ dbPath }));
     await Effect.runPromise(
       importClaudeDesktopSessions({
         completeness: { filesParsed: 1, filesSeen: 1, rejected: 0, truncated: false, unsupported: 0 },
@@ -1251,6 +1250,8 @@ describe('usage-store forward migration', () => {
       }),
     );
 
+    // The import named a CLI session with a title and advanced the generation; the migration must not.
+    const generationBefore = await Effect.runPromise(queryUsageStoreGeneration({ dbPath }));
     // The family as ADR 0050 created it: no history table, no message-time column.
     const before = new Database(dbPath, { create: false, readwrite: true });
     before.exec('DROP TABLE claude_desktop_turn_declarations;');
@@ -1603,5 +1604,40 @@ describe('a failed writer open carries a typed reason', () => {
       operation: 'openUsageStoreWriter',
       reason: 'storage-failure',
     });
+  });
+});
+
+describe('a store upgrade SQLite already rolled back', () => {
+  test('fails the writer open with migration-failure naming that failure, and leaves both markers unset', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'usage-store-writer-migration-rolled-back-'));
+    temporaryRoots.push(root);
+    const dbPath = path.join(root, 'usage-store.sqlite');
+    await Effect.runPromise(initializeUsageStore({ dbPath }));
+    const marker = 'migration.rtk-contributions-v1';
+    // An earlier marker-guarded step runs first and writes its own marker inside the same transaction.
+    const earlierMarker = 'migration.merge-row-v3-vcs';
+    const store = new Database(dbPath, { create: false, readwrite: true });
+    store.query('UPDATE usage_store_metadata SET value = 0 WHERE key IN (?, ?)').run(marker, earlierMarker);
+    store.exec(`CREATE TRIGGER refuse_marker BEFORE UPDATE ON usage_store_metadata WHEN NEW.key = '${marker}' BEGIN
+        SELECT RAISE(ROLLBACK, 'the store refused the migration marker');
+      END`);
+    store.close(true);
+
+    const failed = await Effect.runPromise(Effect.flip(initializeUsageStore({ dbPath })));
+    expect(failed).toMatchObject({
+      _tag: 'UsageStoreError',
+      operation: 'openUsageStoreWriter',
+      reason: 'migration-failure',
+    });
+    expect(failed.message).toContain('the store refused the migration marker');
+    expect(failed.message).not.toContain('no transaction is active');
+    const after = new Database(dbPath, { readonly: true });
+    try {
+      expect(readMetadata(after).find(({ key }) => key === marker)?.value).toBe(0);
+      expect(readMetadata(after).find(({ key }) => key === earlierMarker)?.value).toBe(0);
+      expect(readUserVersion(after)).toBe(USAGE_STORE_SCHEMA_VERSION);
+    } finally {
+      after.close();
+    }
   });
 });

@@ -1,4 +1,8 @@
 // biome-ignore-all lint/style/noExcessiveLinesPerFile: legacy, plan 127
+
+import * as Result from 'effect/Result';
+import * as Schema from 'effect/Schema';
+import * as SchemaTransformation from 'effect/SchemaTransformation';
 import {
   type AnalyticsGroup,
   type AnalyticsRowInput,
@@ -6,12 +10,14 @@ import {
   compareAnalyticsKeys,
   createLineMeasurementAccumulator,
   groupAnalytics,
+  groupApiPriceMeasurements,
   groupModelAnalytics,
   harnessProviderAnalyticsKey,
   type LineMeasurementAccumulator,
   processedTokensForAnalytics,
 } from './analytics';
 import { isRecord, parseReportDatasets, withoutRetiredCursorFacet } from './datasets';
+import { fnv1a64 } from './fnv1a64';
 import { buildTokenFlow, parseTokenFlow, type TokenFlow } from './observatory';
 import { parseProjectGroupConfigs } from './project-group';
 import {
@@ -23,19 +29,26 @@ import {
 import { parseProviderStatusDataset } from './provider-status';
 import { MAX_SERVED_BOOTSTRAP_BYTES } from './report-budgets';
 import { parseUsageReportPayload, type SerializedRow, type UsageReportPayload } from './report-data';
+import { type BoundaryIssue, boundaryFailureMessage, decodeOwned } from './schema-boundary';
 import { isStrictIsoTimestamp, isUsageReportWarnings } from './serialized-usage-validation';
-import { parseServedRevision } from './served-revision';
+import { isServedRevision, parseServedRevision } from './served-revision';
 import {
   activeTimeMatchesLocalTimeCell,
   buildSessionCampaignTimelineIdentities,
   buildSessionCampaignViews,
+  canonicalSessionQueryFilters,
   enrichSessionPresentationRow,
   localTimeCellForTimestamp,
+  NormalizedSessionQueryFiltersSchema,
   parseSessionPresentationRow,
   parseSessionQueryRequest,
+  type SessionCampaignView,
   type SessionPresentationRow,
+  SessionPresentationRowSchema,
   type SessionQueryFilters,
+  SessionQueryFiltersSchema,
   type SessionQueryRange,
+  SessionQueryRangeSchema,
   sessionCampaignDisplayRow,
   sessionCampaignIdentityForRow,
   sessionModelKeys,
@@ -44,6 +57,7 @@ import {
 import { isReportTimeZone } from './time-zone';
 import { isOriginProvenanceKind, type OriginProvenanceKind } from './types';
 import {
+  codexForkUsageOwnedByRoot,
   usageModelSegmentApiPriceMeasurement,
   usageRowApiPriceMeasurement,
   usageRowModelApiPriceMeasurements,
@@ -148,6 +162,8 @@ export interface FocusedReportSummary {
   totalCost: number;
   turns: number;
   unknownActual: number;
+  /** Sessions among `sessionCount` without token counters, as `unmeasuredSessionCount` counts them (ADR 0118). */
+  unmeasuredSessions: number;
 }
 
 export interface FocusedTimelineBucketEntry {
@@ -310,6 +326,8 @@ export interface FocusedOverviewSessionItem {
   label: string;
   row: SessionPresentationRow;
   sessionCount: number;
+  /** Sessions among `sessionCount` without token counters, as `unmeasuredSessionCount` counts them (ADR 0118). */
+  unmeasuredSessions: number;
 }
 
 export interface FocusedSessionShape {
@@ -347,6 +365,8 @@ export interface FocusedExecutiveGroup {
   processedTokens: number;
   sessions: number;
   total: number;
+  /** Sessions among `sessions` without token counters, as `unmeasuredSessionCount` counts them (ADR 0118). */
+  unmeasuredSessions: number;
 }
 
 export interface FocusedExecutiveOverview {
@@ -376,11 +396,27 @@ export interface FocusedProjectGroup extends LineMeasurementAccumulator {
   fresh: number;
   key: string;
   label: string;
+  /** Sessions whose own model has a price (`row.costKnown`), as `AnalyticsGroup.priced` counts them. */
   priced: number;
+  /** The project's price measurement: partial only when a session has tokens on a model without a price. */
+  priceMeasurement: ApiPriceMeasurement;
   sessions: number;
   tools: number;
   turns: number;
+  /** Sessions among `sessions` without token counters, as `unmeasuredSessionCount` counts them (ADR 0118). */
+  unmeasuredSessions: number;
 }
+
+/**
+ * One group of a Breakdown answer, computed per request and never stored: the analytics group (its counts keep
+ * counting a session by its own price flag), the group's price measurement, which alone says whether its API
+ * value is a lower bound (ADR 0018), and its sessions without token counters (ADR 0118), which exclude the Codex
+ * forks whose usage a measured root of the same group holds (`AnalyticsGroup.usageUnavailable` counts them).
+ */
+export type FocusedBreakdownGroup = AnalyticsGroup & {
+  priceMeasurement: ApiPriceMeasurement;
+  unmeasuredSessions: number;
+};
 
 export interface FocusedBreakdownResult {
   context: {
@@ -389,11 +425,11 @@ export interface FocusedBreakdownResult {
     warnings?: NonNullable<FocusedReportSupport['warnings']>;
   };
   groups: {
-    harnesses: AnalyticsGroup[];
-    harnessProviders: AnalyticsGroup[];
-    models: AnalyticsGroup[];
+    harnesses: FocusedBreakdownGroup[];
+    harnessProviders: FocusedBreakdownGroup[];
+    models: FocusedBreakdownGroup[];
     projects: FocusedProjectGroup[];
-    providers: AnalyticsGroup[];
+    providers: FocusedBreakdownGroup[];
   };
   requestFingerprint: string;
   revision: string;
@@ -450,7 +486,8 @@ const OTHER_TIMELINE_SERIES_KEY = '__ai_usage_other__';
  * pathological store can push hundreds of categories into that tail.
  */
 const OTHER_MEMBER_SUMMARY_LIMIT = 10;
-const timelineGranularities = new Set<FocusedTimelineGranularity>(['day', 'month', 'week']);
+const focusedTimelineGranularities = ['day', 'month', 'week'] as const satisfies readonly FocusedTimelineGranularity[];
+const timelineGranularities = new Set<FocusedTimelineGranularity>(focusedTimelineGranularities);
 
 const requireRecord = (value: unknown, label: string): Record<string, unknown> => {
   if (!isRecord(value)) {
@@ -468,10 +505,69 @@ const assertExactKeys = (value: Record<string, unknown>, keys: readonly string[]
 
 const parseRevision = (value: unknown): string => parseServedRevision(value, 'revision');
 
-export const parseFocusedReportQueryScope = (value: unknown): FocusedReportQueryScope => {
+// ---------------------------------------------------------------------------------------------------
+// Request schemas. They decide whether a request is valid; the parsers then build the request from the
+// value they were given. A refused request keeps its message: the checks run in the order they always
+// have, after the schema refused it (the fallback, never reached while the two agree, names the first
+// schema issue).
+// ---------------------------------------------------------------------------------------------------
+
+const ServedRevisionSchema = Schema.declare((value: unknown): value is string => isServedRevision(value), {
+  expected: 'a canonical opaque identifier',
+});
+
+/** The scope every focused read shares: the Session filters and range at one served revision. */
+const FocusedReportQueryScopeInputSchema = Schema.Struct({
+  filters: SessionQueryFiltersSchema,
+  range: SessionQueryRangeSchema,
+  revision: ServedRevisionSchema,
+});
+
+type FocusedReportQueryScopeInput = (typeof FocusedReportQueryScopeInputSchema)['Type'];
+
+const decodeFocusedReportQueryScope = decodeOwned(FocusedReportQueryScopeInputSchema);
+
+/** The scope a valid input reads as, normalized as a Session query normalizes its filters. */
+const buildFocusedReportQueryScope = (scope: FocusedReportQueryScopeInput): FocusedReportQueryScope => {
+  const parsed = parseSessionQueryRequest({
+    cursor: null,
+    filters: scope.filters,
+    pageSize: 1,
+    range: scope.range,
+    revision: scope.revision,
+    sort: [{ desc: true, id: 'date' }],
+  });
+  return { filters: parsed.filters, range: parsed.range, revision: parsed.revision };
+};
+
+/** A scope once normalized: its query carries no bound, as a normalized Session query's does not. */
+const NormalizedFocusedReportQueryScopeSchema = Schema.Struct({
+  ...FocusedReportQueryScopeInputSchema.fields,
+  filters: NormalizedSessionQueryFiltersSchema,
+});
+
+const decodeNormalizedFocusedReportQueryScope = decodeOwned(NormalizedFocusedReportQueryScopeSchema);
+
+/** The scope as `parseFocusedReportQueryScope` returns it: decided by the same schema, normalized by the same build. */
+const FocusedReportQueryScopeSchema = FocusedReportQueryScopeInputSchema.pipe(
+  Schema.decodeTo(
+    // A normalized scope has the shape of a scope, its query unbounded.
+    Schema.declare(
+      (value: unknown): value is FocusedReportQueryScope =>
+        Result.isSuccess(decodeNormalizedFocusedReportQueryScope(value)),
+      { expected: 'a normalized focused report scope' },
+    ),
+    SchemaTransformation.transform<FocusedReportQueryScope, FocusedReportQueryScopeInput>({
+      decode: (scope) => buildFocusedReportQueryScope(scope),
+      encode: (scope) => scope,
+    }),
+  ),
+);
+
+const refuseFocusedReportQueryScope = (value: unknown, issues: readonly BoundaryIssue[]): never => {
   const record = requireRecord(value, 'focused report query');
   assertExactKeys(record, ['filters', 'range', 'revision'], 'focused report query');
-  const parsed = parseSessionQueryRequest({
+  parseSessionQueryRequest({
     cursor: null,
     filters: record.filters,
     pageSize: 1,
@@ -479,10 +575,30 @@ export const parseFocusedReportQueryScope = (value: unknown): FocusedReportQuery
     revision: record.revision,
     sort: [{ desc: true, id: 'date' }],
   });
-  return { filters: parsed.filters, range: parsed.range, revision: parsed.revision };
+  throw new Error(boundaryFailureMessage('focused report query', issues));
 };
 
-export const parseFocusedOverviewRequest = (value: unknown): FocusedOverviewRequest => {
+export const parseFocusedReportQueryScope = (value: unknown): FocusedReportQueryScope => {
+  const decoded = decodeFocusedReportQueryScope(value);
+  if (Result.isFailure(decoded)) {
+    return refuseFocusedReportQueryScope(value, decoded.failure);
+  }
+  return buildFocusedReportQueryScope(value as FocusedReportQueryScopeInput);
+};
+
+/** An overview request, its scope normalized as the parser normalizes it. Exported for the web contract. */
+export const FocusedOverviewRequestSchema = Schema.Struct({
+  includeAdvanced: Schema.Boolean,
+  query: FocusedReportQueryScopeSchema,
+  timeline: Schema.Struct({
+    dimension: Schema.Literals(focusedTimelineDimensions),
+    granularity: Schema.Literals(focusedTimelineGranularities),
+  }),
+});
+
+const decodeFocusedOverviewRequest = decodeOwned(FocusedOverviewRequestSchema);
+
+const refuseFocusedOverviewRequest = (value: unknown, issues: readonly BoundaryIssue[]): never => {
   const record = requireRecord(value, 'overview request');
   assertExactKeys(record, ['includeAdvanced', 'query', 'timeline'], 'overview request');
   if (typeof record.includeAdvanced !== 'boolean') {
@@ -498,62 +614,121 @@ export const parseFocusedOverviewRequest = (value: unknown): FocusedOverviewRequ
   ) {
     throw new Error('timeline contains an unsupported dimension or granularity');
   }
+  parseFocusedReportQueryScope(record.query);
+  throw new Error(boundaryFailureMessage('overview request', issues));
+};
+
+export const parseFocusedOverviewRequest = (value: unknown): FocusedOverviewRequest => {
+  const decoded = decodeFocusedOverviewRequest(value);
+  if (Result.isFailure(decoded)) {
+    return refuseFocusedOverviewRequest(value, decoded.failure);
+  }
+  const request = value as Omit<FocusedOverviewRequest, 'query'> & { readonly query: FocusedReportQueryScopeInput };
   return {
-    includeAdvanced: record.includeAdvanced,
-    query: parseFocusedReportQueryScope(record.query),
-    timeline: {
-      dimension: timeline.dimension,
-      granularity: timeline.granularity as FocusedTimelineGranularity,
-    },
+    includeAdvanced: request.includeAdvanced,
+    query: buildFocusedReportQueryScope(request.query),
+    timeline: { dimension: request.timeline.dimension, granularity: request.timeline.granularity },
   };
 };
 
-export const parseFocusedBreakdownRequest = (value: unknown): FocusedBreakdownRequest => {
+const FocusedBreakdownRequestInputSchema = Schema.Struct({
+  includeObservatory: Schema.optional(Schema.Literal(true)),
+  query: FocusedReportQueryScopeInputSchema,
+});
+
+type FocusedBreakdownRequestInput = (typeof FocusedBreakdownRequestInputSchema)['Type'];
+
+const decodeFocusedBreakdownRequest = decodeOwned(FocusedBreakdownRequestInputSchema);
+
+const decodeNormalizedFocusedBreakdownRequest = decodeOwned(
+  Schema.Struct({ ...FocusedBreakdownRequestInputSchema.fields, query: NormalizedFocusedReportQueryScopeSchema }),
+);
+
+const buildFocusedBreakdownRequest = (request: FocusedBreakdownRequestInput): FocusedBreakdownRequest => ({
+  query: buildFocusedReportQueryScope(request.query),
+  ...(request.includeObservatory === true ? { includeObservatory: true } : {}),
+});
+
+/** A breakdown request as `parseFocusedBreakdownRequest` returns it. Exported for the web contract. */
+export const FocusedBreakdownRequestSchema = FocusedBreakdownRequestInputSchema.pipe(
+  Schema.decodeTo(
+    // A normalized request has the shape of a request, its query unbounded.
+    Schema.declare(
+      (value: unknown): value is FocusedBreakdownRequest =>
+        Result.isSuccess(decodeNormalizedFocusedBreakdownRequest(value)),
+      { expected: 'a normalized breakdown request' },
+    ),
+    SchemaTransformation.transform<FocusedBreakdownRequest, FocusedBreakdownRequestInput>({
+      decode: (request) => buildFocusedBreakdownRequest(request),
+      encode: (request) => request,
+    }),
+  ),
+);
+
+const refuseFocusedBreakdownRequest = (value: unknown, issues: readonly BoundaryIssue[]): never => {
   const record = requireRecord(value, 'breakdown request');
   assertAllowedKeys(record, ['query'], ['includeObservatory'], 'breakdown request');
   if (record.includeObservatory !== undefined && record.includeObservatory !== true) {
     throw new Error('Invalid observatory request');
   }
-  return {
-    query: parseFocusedReportQueryScope(record.query),
-    ...(record.includeObservatory === true ? { includeObservatory: true } : {}),
-  };
+  parseFocusedReportQueryScope(record.query);
+  throw new Error(boundaryFailureMessage('breakdown request', issues));
 };
+
+export const parseFocusedBreakdownRequest = (value: unknown): FocusedBreakdownRequest => {
+  const decoded = decodeFocusedBreakdownRequest(value);
+  if (Result.isFailure(decoded)) {
+    return refuseFocusedBreakdownRequest(value, decoded.failure);
+  }
+  return buildFocusedBreakdownRequest(value as FocusedBreakdownRequestInput);
+};
+
+/** A request for the support of one served revision. Exported for the web contract. */
+export const FocusedRevisionRequestSchema = Schema.Struct({ revision: ServedRevisionSchema });
+
+const decodeFocusedRevisionRequest = decodeOwned(FocusedRevisionRequestSchema);
 
 export const parseFocusedRevisionRequest = (value: unknown): FocusedRevisionRequest => {
-  const record = requireRecord(value, 'focused revision request');
-  assertExactKeys(record, ['revision'], 'focused revision request');
-  return { revision: parseRevision(record.revision) };
-};
-
-const fnv1a64 = (value: string): string => {
-  let hash = 0xcbf29ce484222325n;
-  for (const character of value) {
-    // biome-ignore lint/suspicious/noBitwiseOperators: The XOR step is intrinsic to FNV-1a.
-    hash ^= BigInt(character.codePointAt(0) ?? 0);
-    hash = BigInt.asUintN(64, hash * 0x100000001b3n);
+  const decoded = decodeFocusedRevisionRequest(value);
+  if (Result.isFailure(decoded)) {
+    const record = requireRecord(value, 'focused revision request');
+    assertExactKeys(record, ['revision'], 'focused revision request');
+    parseRevision(record.revision);
+    throw new Error(boundaryFailureMessage('focused revision request', decoded.failure));
   }
-  return hash.toString(16).padStart(16, '0');
+  return { revision: (value as FocusedRevisionRequest).revision };
 };
 
 const fingerprint = (kind: FocusedReportQueryKind, scope: unknown): string =>
   `focused-${kind}-v1:${fnv1a64(JSON.stringify(scope))}`;
 
+// Each fingerprint hashes the parsed request rebuilt with its keys in one fixed order, so the text never
+// depends on the order in which a parsed (or decoded) object holds its keys.
+const canonicalFocusedScope = (scope: FocusedReportQueryScope) => ({
+  filters: canonicalSessionQueryFilters(scope.filters),
+  range: { from: scope.range.from, to: scope.range.to },
+  revision: scope.revision,
+});
+
 export const focusedOverviewFingerprint = (input: FocusedOverviewRequest): string => {
   const request = parseFocusedOverviewRequest(input);
-  return fingerprint('overview', request);
+  return fingerprint('overview', {
+    includeAdvanced: request.includeAdvanced,
+    query: canonicalFocusedScope(request.query),
+    timeline: { dimension: request.timeline.dimension, granularity: request.timeline.granularity },
+  });
 };
-
-export const focusedAdvancedAnalysisFingerprint = (input: FocusedReportQueryScope): string =>
-  `focused-advanced-analysis-v1:${fnv1a64(JSON.stringify(parseFocusedReportQueryScope(input)))}`;
 
 export const focusedBreakdownFingerprint = (input: FocusedBreakdownRequest): string => {
   const request = parseFocusedBreakdownRequest(input);
-  return fingerprint('breakdown', request);
+  return fingerprint('breakdown', {
+    query: canonicalFocusedScope(request.query),
+    ...(request.includeObservatory === true ? { includeObservatory: true } : {}),
+  });
 };
 
 export const focusedRevisionFingerprint = (kind: 'support', input: FocusedRevisionRequest): string =>
-  fingerprint(kind, parseFocusedRevisionRequest(input));
+  fingerprint(kind, { revision: parseFocusedRevisionRequest(input).revision });
 
 export const matchesFocusedReportQuery = (
   row: SessionPresentationRow,
@@ -596,10 +771,86 @@ const emptySummary = (): FocusedReportSummary => ({
   totalCost: 0,
   turns: 0,
   unknownActual: 0,
+  unmeasuredSessions: 0,
 });
 
-export const buildFocusedReportSummary = (rows: readonly SessionPresentationRow[]): FocusedReportSummary => {
+/** One session of an aggregate, as the unmeasured count reads it (the SQLite engine reads the same served columns). */
+export interface UnmeasuredSessionFacts {
+  /** The served campaign of the session (`campaign_key`), or null when it has none. */
+  readonly campaignKey: string | null;
+  /** The session is its campaign's root (`campaign_root`), resolved over every row of the revision. */
+  readonly campaignRoot: boolean;
+  /** `codexForkUsageOwnedByRoot` holds for the session. */
+  readonly rootOwnedFork: boolean;
+  /** The harness recorded no token counters for the session (`usage_unavailable`). */
+  readonly usageUnavailable: boolean;
+}
+
+/**
+ * The sessions of one aggregate without token counters (ADR 0118): every usage-unavailable session, except a
+ * Codex fork whose usage its root owns when that campaign root is a session of the same aggregate and is
+ * measured. Its zeros mean "counted in the root", so it lowers nothing.
+ */
+export const unmeasuredSessionCount = (sessions: readonly UnmeasuredSessionFacts[]): number => {
+  const measuredRoots = new Set<string>();
+  for (const session of sessions) {
+    if (session.campaignRoot && !session.usageUnavailable && session.campaignKey !== null) {
+      measuredRoots.add(session.campaignKey);
+    }
+  }
+  let unmeasured = 0;
+  for (const session of sessions) {
+    const covered =
+      session.rootOwnedFork &&
+      !session.campaignRoot &&
+      session.campaignKey !== null &&
+      measuredRoots.has(session.campaignKey);
+    if (session.usageUnavailable && !covered) {
+      unmeasured++;
+    }
+  }
+  return unmeasured;
+};
+
+/** Each row's served campaign, keyed by row id, as the served revision writes `campaign_key` and `campaign_root`. */
+type CampaignMembership = ReadonlyMap<string, { readonly key: string; readonly root: boolean }>;
+
+const campaignMembership = (campaigns: readonly SessionCampaignView[]): CampaignMembership => {
+  const membership = new Map<string, { key: string; root: boolean }>();
+  for (const campaign of campaigns) {
+    for (const row of campaign.allRows) {
+      membership.set(row.rowId, { key: campaign.campaignKey, root: row === campaign.root });
+    }
+  }
+  return membership;
+};
+
+const unmeasuredSessionsIn = (rows: readonly SessionPresentationRow[], membership: CampaignMembership): number =>
+  unmeasuredSessionCount(
+    rows.map((row) => {
+      const campaign = membership.get(row.rowId);
+      const usageUnavailable = row.usageUnavailable === true;
+      return {
+        campaignKey: campaign?.key ?? null,
+        campaignRoot: campaign?.root ?? false,
+        rootOwnedFork: codexForkUsageOwnedByRoot({
+          costKnown: row.costKnown,
+          harness: row.source?.harnessKey ?? '',
+          hasModelSegments: row.modelSegments !== undefined,
+          hasParent: row.source?.parentSourceSessionId != null,
+          usageUnavailable,
+        }),
+        usageUnavailable,
+      };
+    }),
+  );
+
+export const buildFocusedReportSummary = (
+  rows: readonly SessionPresentationRow[],
+  membership: CampaignMembership,
+): FocusedReportSummary => {
   const summary = emptySummary();
+  summary.unmeasuredSessions = unmeasuredSessionsIn(rows, membership);
   const priceMeasurements: ApiPriceMeasurement[] = [];
   let fullyPricedCost = 0;
   for (const row of rows) {
@@ -1107,21 +1358,117 @@ const analyticsInput = (row: SessionPresentationRow): AnalyticsRowInput => ({
   usageUnavailable: row.usageUnavailable ?? false,
 });
 
-const focusedExecutiveGroupFromAnalytics = (group: AnalyticsGroup): FocusedExecutiveGroup => {
-  const priceMeasurement = apiPriceMeasurement({
-    costKnown: group.unpriced === 0,
-    freshTokens: group.unpricedFreshTokens,
-    knownCost: group.costSum,
-  });
+/**
+ * The price measurement of an analytics group: its known cost and unpriced fresh tokens, partial only when `partial`
+ * says one of its rows (or model segments) has tokens on a model without a price.
+ */
+const analyticsGroupPriceMeasurement = (
+  group: Pick<AnalyticsGroup, 'costSum' | 'unpricedFreshTokens'>,
+  partial: boolean,
+): ApiPriceMeasurement =>
+  apiPriceMeasurement({ costKnown: !partial, freshTokens: group.unpricedFreshTokens, knownCost: group.costSum });
+
+/**
+ * The sessions without token counters of each group (`unmeasuredSessionCount` over the group's own rows), keyed as
+ * `keysOf` places a row: a Codex fork is covered only by a measured root in the same group.
+ */
+const groupUnmeasuredSessions = (
+  rows: readonly SessionPresentationRow[],
+  keysOf: (row: SessionPresentationRow) => readonly string[],
+  membership: CampaignMembership,
+): ReadonlyMap<string, number> => {
+  const rowsByKey = new Map<string, SessionPresentationRow[]>();
+  for (const row of rows) {
+    for (const key of keysOf(row)) {
+      const groupRows = rowsByKey.get(key) ?? [];
+      groupRows.push(row);
+      rowsByKey.set(key, groupRows);
+    }
+  }
+  return new Map([...rowsByKey].map(([key, groupRows]) => [key, unmeasuredSessionsIn(groupRows, membership)] as const));
+};
+
+/**
+ * The sessions without token counters of a whole set of session rows and of its groups (ADR 0118), with each campaign
+ * resolved over that same set: the CLI text report counts its totals and its harness and provider groups this way, as
+ * the Breakdown counts its groups.
+ */
+export const unmeasuredSessionCounter = (
+  rows: readonly SessionPresentationRow[],
+): {
+  readonly byKey: (keyFn: (row: SessionPresentationRow) => string) => ReadonlyMap<string, number>;
+  readonly total: number;
+} => {
+  const membership = campaignMembership(buildSessionCampaignViews([...rows], [...rows]));
   return {
-    key: group.key,
-    label: group.key,
-    priceMeasurement,
-    processedTokens: processedTokensForAnalytics(group),
-    sessions: group.sessions,
-    total: priceMeasurement.knownCost,
+    byKey: (keyFn) => groupUnmeasuredSessions(rows, (row) => [keyFn(row)], membership),
+    total: unmeasuredSessionsIn(rows, membership),
   };
 };
+
+const groupCount = (counts: ReadonlyMap<string, number>, key: string): number => {
+  const count = counts.get(key);
+  if (count === undefined) {
+    throw new Error(`analytics group ${key} has no rows to count`);
+  }
+  return count;
+};
+
+/**
+ * Session-level groups measured by their rows (`groupApiPriceMeasurements` over the same rows and keys), with each
+ * group's sessions without token counters.
+ */
+const measuredSessionGroups = (
+  groups: readonly AnalyticsGroup[],
+  rows: readonly SessionPresentationRow[],
+  keyFn: (row: SessionPresentationRow) => string,
+  membership: CampaignMembership,
+): FocusedBreakdownGroup[] => {
+  const measurements = groupApiPriceMeasurements(rows, keyFn);
+  const unmeasured = groupUnmeasuredSessions(rows, (row) => [keyFn(row)], membership);
+  return groups.map((group) => {
+    const measured = measurements.get(group.key);
+    if (measured === undefined) {
+      throw new Error(`analytics group ${group.key} has no rows to measure`);
+    }
+    return {
+      ...group,
+      priceMeasurement: analyticsGroupPriceMeasurement(group, measured.state === 'partially measured'),
+      unmeasuredSessions: groupCount(unmeasured, group.key),
+    };
+  });
+};
+
+/** The model groups a row belongs to: one per model it contributes a segment to, as `groupModelAnalytics` places it. */
+const modelKeysOf = (row: SessionPresentationRow): readonly string[] =>
+  usageRowModelContributions(row).map(({ key }) => key);
+
+/**
+ * Model groups are already on the rule: `groupModelAnalytics` counts a model segment as unpriced only when it has
+ * tokens without a price (`segmentCostKnown`), so `unpriced` is the measurement's partiality. A fork is covered
+ * by a measured root with a segment on the same model.
+ */
+const measuredModelGroups = (
+  rows: readonly SessionPresentationRow[],
+  membership: CampaignMembership,
+): FocusedBreakdownGroup[] => {
+  const unmeasured = groupUnmeasuredSessions(rows, modelKeysOf, membership);
+  return groupModelAnalytics(rows).map((group) => ({
+    ...group,
+    priceMeasurement: analyticsGroupPriceMeasurement(group, group.unpriced > 0),
+    unmeasuredSessions: groupCount(unmeasured, group.key),
+  }));
+};
+
+const focusedExecutiveGroupFromBreakdown = (group: FocusedBreakdownGroup): FocusedExecutiveGroup => ({
+  key: group.key,
+  label: group.key,
+  priceMeasurement: group.priceMeasurement,
+  processedTokens: processedTokensForAnalytics(group),
+  sessions: group.sessions,
+  total: group.priceMeasurement.knownCost,
+  unmeasuredSessions: group.unmeasuredSessions,
+});
 
 const unusedExecutiveGroupKey = (groups: readonly FocusedExecutiveGroup[]): string => {
   const keys = new Set(groups.map(({ key: groupKey }) => groupKey));
@@ -1157,18 +1504,31 @@ export const buildFocusedExecutiveGroups = (
       processedTokens: remainder.reduce((total, group) => total + group.processedTokens, 0),
       sessions: remainder.reduce((total, group) => total + group.sessions, 0),
       total: priceMeasurement.knownCost,
+      // The sum of its groups' counts: exact for harnesses, whose forks share their root's group.
+      unmeasuredSessions: remainder.reduce((total, group) => total + group.unmeasuredSessions, 0),
     },
   ];
 };
 
-const buildFocusedExecutiveOverview = (rows: readonly SessionPresentationRow[]): FocusedExecutiveOverview => {
+const buildFocusedExecutiveOverview = (
+  rows: readonly SessionPresentationRow[],
+  membership: CampaignMembership,
+): FocusedExecutiveOverview => {
   const knownCost = rows.reduce((total, row) => total + usageRowApiPriceMeasurement(row).knownCost, 0);
   return {
     harnesses: buildFocusedExecutiveGroups(
-      groupAnalytics(rows, analyticsInput, (row) => row.harness, knownCost).map(focusedExecutiveGroupFromAnalytics),
+      measuredSessionGroups(
+        groupAnalytics(rows, analyticsInput, harnessKey, knownCost),
+        rows,
+        harnessKey,
+        membership,
+      ).map(focusedExecutiveGroupFromBreakdown),
       true,
     ),
-    models: buildFocusedExecutiveGroups(groupModelAnalytics(rows).map(focusedExecutiveGroupFromAnalytics), false),
+    models: buildFocusedExecutiveGroups(
+      measuredModelGroups(rows, membership).map(focusedExecutiveGroupFromBreakdown),
+      false,
+    ),
   };
 };
 
@@ -1178,9 +1538,17 @@ const harnessProviderAnalyticsInput = (row: SessionPresentationRow): AnalyticsRo
 });
 const harnessProviderKey = (row: SessionPresentationRow): string =>
   harnessProviderAnalyticsKey(row.harness, row.providerDisplay);
+const harnessKey = (row: SessionPresentationRow): string => row.harness;
+const providerKey = (row: SessionPresentationRow): string => row.providerDisplay;
+const projectKey = (row: SessionPresentationRow): string => row.projectKey;
 
-const projectGroups = (rows: readonly SessionPresentationRow[]): FocusedProjectGroup[] => {
-  const groups = new Map<string, FocusedProjectGroup>();
+type ProjectGroupDraft = Omit<FocusedProjectGroup, 'priceMeasurement' | 'unmeasuredSessions'>;
+
+const projectGroups = (
+  rows: readonly SessionPresentationRow[],
+  membership: CampaignMembership,
+): FocusedProjectGroup[] => {
+  const groups = new Map<string, ProjectGroupDraft>();
   for (const row of rows) {
     const group = groups.get(row.projectKey) ?? {
       ...createLineMeasurementAccumulator(),
@@ -1206,7 +1574,25 @@ const projectGroups = (rows: readonly SessionPresentationRow[]): FocusedProjectG
     }
     groups.set(row.projectKey, group);
   }
-  return [...groups.values()].sort((left, right) => right.cost - left.cost || right.fresh - left.fresh);
+  const measurements = groupApiPriceMeasurements(rows, projectKey);
+  const unmeasured = groupUnmeasuredSessions(rows, (row) => [projectKey(row)], membership);
+  return [...groups.values()]
+    .map((group) => {
+      const measured = measurements.get(group.key);
+      if (measured === undefined) {
+        throw new Error(`project group ${group.key} has no rows to measure`);
+      }
+      return {
+        ...group,
+        priceMeasurement: apiPriceMeasurement({
+          costKnown: measured.state !== 'partially measured',
+          freshTokens: measured.unpricedFreshTokens,
+          knownCost: group.cost,
+        }),
+        unmeasuredSessions: groupCount(unmeasured, group.key),
+      };
+    })
+    .sort((left, right) => right.cost - left.cost || right.fresh - left.fresh);
 };
 
 export const buildFocusedHeatmapFromAggregates = (
@@ -1310,6 +1696,7 @@ const OVERVIEW_ITEM_SORT = [{ desc: true, id: 'date' }] as const;
 const overviewSessionItems = (
   rows: readonly SessionPresentationRow[],
   campaigns: ReturnType<typeof buildSessionCampaignViews>,
+  membership: CampaignMembership,
 ): FocusedOverviewSessionItem[] => {
   const campaignRows = new Set(campaigns.flatMap((campaign) => campaign.visibleRows.map((row) => row.rowId)));
   return [
@@ -1323,6 +1710,7 @@ const overviewSessionItems = (
         label: campaign.root.sessionLabel,
         row: sessionCampaignDisplayRow(campaign, OVERVIEW_ITEM_SORT, false),
         sessionCount: campaign.visibleCount,
+        unmeasuredSessions: unmeasuredSessionsIn(campaign.matchedRows, membership),
       }),
     ),
     ...rows
@@ -1337,6 +1725,7 @@ const overviewSessionItems = (
           label: row.sessionLabel,
           row,
           sessionCount: 1,
+          unmeasuredSessions: row.usageUnavailable === true ? 1 : 0,
         }),
       ),
   ];
@@ -1495,6 +1884,7 @@ const focusedOverviewRecordItem = (candidate: FocusedRecordCandidate | null): Fo
     label: candidate.sessionLabel,
     row: candidate,
     sessionCount: 1,
+    unmeasuredSessions: candidate.usageUnavailable === true ? 1 : 0,
   };
 };
 
@@ -1584,6 +1974,7 @@ const buildRecords = (
 };
 
 const previousPeriodSummary = (
+  allRows: SessionPresentationRow[],
   timelineRows: readonly SessionPresentationRow[],
   query: FocusedReportQueryScope,
   generatedAt: string,
@@ -1597,7 +1988,9 @@ const previousPeriodSummary = (
   const rows = timelineRows.filter(
     (row) => row.activeTime !== null && row.activeTime >= from - span && row.activeTime <= from - 1,
   );
-  return rows.length > 0 ? buildFocusedReportSummary(rows) : null;
+  return rows.length > 0
+    ? buildFocusedReportSummary(rows, campaignMembership(buildSessionCampaignViews(allRows, rows)))
+    : null;
 };
 
 export const projectFocusedOverviewFromPresentationRows = (
@@ -1610,7 +2003,8 @@ export const projectFocusedOverviewFromPresentationRows = (
   const timelineRows = allRows.filter((row) => matchesFocusedReportQuery(row, timelineQuery, support.timeZone));
   const visible = timelineRows.filter((row) => matchesFocusedReportQuery(row, request.query, support.timeZone));
   const campaigns = buildSessionCampaignViews(allRows, visible);
-  const sessionItems = overviewSessionItems(visible, campaigns);
+  const membership = campaignMembership(campaigns);
+  const sessionItems = overviewSessionItems(visible, campaigns, membership);
   const sessionShape = request.includeAdvanced ? buildSessionShape(sessionItems) : null;
   const punchcard = request.includeAdvanced ? buildPunchcard(visible, support.timeZone) : null;
   const availableAnalyses = [
@@ -1630,7 +2024,7 @@ export const projectFocusedOverviewFromPresentationRows = (
     },
     requestFingerprint: focusedOverviewFingerprint(request),
     revision: request.query.revision,
-    summary: buildFocusedReportSummary(visible),
+    summary: buildFocusedReportSummary(visible, membership),
     timeline: buildFocusedTimeline(timelineRows, request.timeline, allRows, request.query.range),
     view: {
       advancedSummary:
@@ -1641,9 +2035,9 @@ export const projectFocusedOverviewFromPresentationRows = (
               hasSessionShape: sessionShape !== null,
               summary: `${analysisSummary.charAt(0).toUpperCase()}${analysisSummary.slice(1)} · ${visible.length} ${visible.length === 1 ? 'session' : 'sessions'}`,
             },
-      executive: buildFocusedExecutiveOverview(visible),
+      executive: buildFocusedExecutiveOverview(visible, membership),
       heatmap: buildHeatmap(timelineRows),
-      previousSummary: previousPeriodSummary(timelineRows, request.query, support.generatedAt),
+      previousSummary: previousPeriodSummary(allRows, timelineRows, request.query, support.generatedAt),
       punchcard,
       records: buildRecords(visible, timelineRows, sessionItems),
       sessionShape,
@@ -1668,9 +2062,9 @@ export const projectFocusedBreakdown = (
   input: FocusedBreakdownRequest,
 ): FocusedBreakdownResult => {
   const request = parseFocusedBreakdownRequest(input);
-  const visible = rows
-    .map(enrichSessionPresentationRow)
-    .filter((row) => matchesFocusedReportQuery(row, request.query, support.timeZone));
+  const allRows = rows.map(enrichSessionPresentationRow);
+  const visible = allRows.filter((row) => matchesFocusedReportQuery(row, request.query, support.timeZone));
+  const membership = campaignMembership(buildSessionCampaignViews(allRows, visible));
   const totalCost = visible.reduce((sum, row) => sum + usageRowApiPriceMeasurement(row).knownCost, 0);
   return {
     ...(request.includeObservatory
@@ -1698,11 +2092,26 @@ export const projectFocusedBreakdown = (
       ...(support.warnings === undefined ? {} : { warnings: support.warnings }),
     },
     groups: {
-      harnesses: groupAnalytics(visible, analyticsInput, (row) => row.harness, totalCost),
-      harnessProviders: groupAnalytics(visible, harnessProviderAnalyticsInput, harnessProviderKey, totalCost),
-      models: groupModelAnalytics(visible),
-      projects: projectGroups(visible),
-      providers: groupAnalytics(visible, analyticsInput, (row) => row.providerDisplay, totalCost),
+      harnesses: measuredSessionGroups(
+        groupAnalytics(visible, analyticsInput, harnessKey, totalCost),
+        visible,
+        harnessKey,
+        membership,
+      ),
+      harnessProviders: measuredSessionGroups(
+        groupAnalytics(visible, harnessProviderAnalyticsInput, harnessProviderKey, totalCost),
+        visible,
+        harnessProviderKey,
+        membership,
+      ),
+      models: measuredModelGroups(visible, membership),
+      projects: projectGroups(visible, membership),
+      providers: measuredSessionGroups(
+        groupAnalytics(visible, analyticsInput, providerKey, totalCost),
+        visible,
+        providerKey,
+        membership,
+      ),
     },
     requestFingerprint: focusedBreakdownFingerprint(request),
     revision: request.query.revision,
@@ -2017,7 +2426,14 @@ const FOCUSED_REPORT_SUMMARY_KEYS = [
   'totalCost',
   'turns',
   'unknownActual',
+  'unmeasuredSessions',
 ] as const;
+
+const requireAtMostSessionCount = (value: Record<string, unknown>, label: string): void => {
+  if (Number(value.unmeasuredSessions) > Number(value.sessionCount)) {
+    throw new Error(`${label}.unmeasuredSessions exceeds its sessionCount`);
+  }
+};
 
 const assertFocusedSummary = (value: unknown, label: string): void => {
   const summary = requireRecord(value, label);
@@ -2028,9 +2444,10 @@ const assertFocusedSummary = (value: unknown, label: string): void => {
     }
   }
   assertApiPriceMeasurement(summary.priceMeasurement, `${label}.priceMeasurement`, Number(summary.totalCost));
-  for (const key of ['pricedSessions', 'rtkSessions', 'sessionCount', 'unknownActual'] as const) {
+  for (const key of ['pricedSessions', 'rtkSessions', 'sessionCount', 'unknownActual', 'unmeasuredSessions'] as const) {
     requireNonNegativeSafeInteger(summary[key], `${label}.${key}`);
   }
+  requireAtMostSessionCount(summary, label);
 };
 
 const assertTimelineMemberSummaries = (value: unknown, label: string): void => {
@@ -2226,7 +2643,17 @@ const assertFocusedTimeline = (value: unknown, expected: FocusedOverviewRequest[
 
 const assertOverviewSessionItem = (value: unknown, label: string, requireAggregateCount = false): void => {
   const item = requireRecord(value, label);
-  const requiredKeys = ['costApprox', 'costKnown', 'durationMs', 'harness', 'kind', 'label', 'row', 'sessionCount'];
+  const requiredKeys = [
+    'costApprox',
+    'costKnown',
+    'durationMs',
+    'harness',
+    'kind',
+    'label',
+    'row',
+    'sessionCount',
+    'unmeasuredSessions',
+  ];
   assertExactKeys(item, requireAggregateCount ? [...requiredKeys, 'aggregateCount'] : requiredKeys, label);
   requireFiniteNumber(item.costApprox, `${label}.costApprox`);
   if (typeof item.costKnown !== 'boolean') {
@@ -2242,6 +2669,8 @@ const assertOverviewSessionItem = (value: unknown, label: string, requireAggrega
   }
   parseSessionPresentationRow(item.row, `${label}.row`);
   requirePositiveSafeInteger(item.sessionCount, `${label}.sessionCount`);
+  requireNonNegativeSafeInteger(item.unmeasuredSessions, `${label}.unmeasuredSessions`);
+  requireAtMostSessionCount(item, label);
   if (requireAggregateCount) {
     requirePositiveSafeInteger(item.aggregateCount, `${label}.aggregateCount`);
   }
@@ -2421,7 +2850,11 @@ const assertExecutiveGroups = (value: unknown, label: string): void => {
   for (const [index, rawGroup] of value.entries()) {
     const groupLabel = `${label}[${index}]`;
     const group = requireRecord(rawGroup, groupLabel);
-    assertExactKeys(group, ['key', 'label', 'priceMeasurement', 'processedTokens', 'sessions', 'total'], groupLabel);
+    assertExactKeys(
+      group,
+      ['key', 'label', 'priceMeasurement', 'processedTokens', 'sessions', 'total', 'unmeasuredSessions'],
+      groupLabel,
+    );
     const key = requireString(group.key, `${groupLabel}.key`);
     const displayLabel = requireString(group.label, `${groupLabel}.label`);
     if (key.length === 0 || key !== key.trim() || keys.has(key)) {
@@ -2431,7 +2864,11 @@ const assertExecutiveGroups = (value: unknown, label: string): void => {
       throw new Error(`${groupLabel}.label must be a non-empty trimmed string`);
     }
     keys.add(key);
-    requireNonNegativeSafeInteger(group.sessions, `${groupLabel}.sessions`);
+    assertUnmeasuredWithinSessions(
+      group.unmeasuredSessions,
+      requireNonNegativeSafeInteger(group.sessions, `${groupLabel}.sessions`),
+      groupLabel,
+    );
     requireFiniteNumber(group.processedTokens, `${groupLabel}.processedTokens`);
     const total = requireFiniteNumber(group.total, `${groupLabel}.total`);
     assertApiPriceMeasurement(group.priceMeasurement, `${groupLabel}.priceMeasurement`, total);
@@ -2553,6 +2990,30 @@ const assertAnalyticsGroup = (value: unknown, label: string): void => {
   }
 };
 
+/** A partial measurement needs a session (or model segment) counted unpriced: it has tokens without a price. */
+const assertPartialBesideUnpriced = (measurement: unknown, unpriced: boolean, label: string): void => {
+  if (requireRecord(measurement, label).state === 'partially measured' && !unpriced) {
+    throw new Error(`${label} is partially measured without an unpriced session`);
+  }
+};
+
+/** A group's sessions without token counters: a non-negative safe integer not above its sessions (ADR 0118). */
+const assertUnmeasuredWithinSessions = (value: unknown, sessions: number, label: string): void => {
+  if (requireNonNegativeSafeInteger(value, `${label}.unmeasuredSessions`) > sessions) {
+    throw new Error(`${label}.unmeasuredSessions exceeds its sessions`);
+  }
+};
+
+const assertBreakdownGroup = (value: unknown, label: string): void => {
+  const group = requireRecord(value, label);
+  assertExactKeys(group, [...ANALYTICS_GROUP_KEYS, 'priceMeasurement', 'unmeasuredSessions'], label);
+  const { priceMeasurement, unmeasuredSessions, ...analytics } = group;
+  assertAnalyticsGroup(analytics, label);
+  assertUnmeasuredWithinSessions(unmeasuredSessions, analytics.sessions as number, label);
+  assertApiPriceMeasurement(priceMeasurement, `${label}.priceMeasurement`, analytics.costSum as number);
+  assertPartialBesideUnpriced(priceMeasurement, (analytics.unpriced as number) > 0, `${label}.priceMeasurement`);
+};
+
 const ANALYTICS_SUMMARY_KEYS = [
   'averageDurationMs',
   'byHarness',
@@ -2619,9 +3080,11 @@ const PROJECT_GROUP_KEYS = [
   'linesAdded',
   'linesDeleted',
   'priced',
+  'priceMeasurement',
   'sessions',
   'tools',
   'turns',
+  'unmeasuredSessions',
 ] as const;
 
 const assertFocusedProjectGroup = (value: unknown, label: string): void => {
@@ -2630,13 +3093,26 @@ const assertFocusedProjectGroup = (value: unknown, label: string): void => {
   requireString(group.key, `${label}.key`);
   requireString(group.label, `${label}.label`);
   for (const key of PROJECT_GROUP_KEYS) {
-    if (key !== 'key' && key !== 'label' && key !== 'lineMeasurement') {
+    if (
+      key !== 'key' &&
+      key !== 'label' &&
+      key !== 'lineMeasurement' &&
+      key !== 'priceMeasurement' &&
+      key !== 'unmeasuredSessions'
+    ) {
       requireFiniteNumber(group[key], `${label}.${key}`);
     }
   }
   for (const key of ['priced', 'sessions'] as const) {
     requireNonNegativeSafeInteger(group[key], `${label}.${key}`);
   }
+  assertUnmeasuredWithinSessions(group.unmeasuredSessions, group.sessions as number, label);
+  assertApiPriceMeasurement(group.priceMeasurement, `${label}.priceMeasurement`, group.cost as number);
+  assertPartialBesideUnpriced(
+    group.priceMeasurement,
+    (group.priced as number) < (group.sessions as number),
+    `${label}.priceMeasurement`,
+  );
   const lineMeasurement = requireRecord(group.lineMeasurement, `${label}.lineMeasurement`);
   assertExactKeys(lineMeasurement, ['measuredSessions', 'totalSessions'], `${label}.lineMeasurement`);
   const measuredSessions = requireNonNegativeSafeInteger(
@@ -2660,7 +3136,7 @@ const assertBreakdownGroups = (value: unknown): void => {
       throw new Error(`breakdown groups.${key} must be an array`);
     }
     for (const [index, group] of groups[key].entries()) {
-      assertAnalyticsGroup(group, `breakdown groups.${key}[${index}]`);
+      assertBreakdownGroup(group, `breakdown groups.${key}[${index}]`);
     }
   }
   if (!Array.isArray(groups.projects)) {
@@ -2814,25 +3290,6 @@ const assertFocusedMachineFreshness = (value: unknown): void => {
   }
 };
 
-export const parseFocusedReportSupport = (value: unknown): FocusedReportSupport => {
-  const support = requireRecord(value, 'focused report support');
-  if (Object.hasOwn(support, 'rows') || Object.hasOwn(support, 'tableRows')) {
-    throw new Error('Focused report support must not contain report rows');
-  }
-  const { machineFreshness, ...usageReportSupport } = support;
-  parseUsageReportPayload({ ...usageReportSupport, rows: [], tableRows: [] });
-  if (machineFreshness !== undefined) {
-    assertFocusedMachineFreshness(machineFreshness);
-  }
-  return {
-    ...support,
-    ...(support.datasets === undefined ? {} : { datasets: parseReportDatasets(support.datasets) }),
-    ...(support.facets === undefined
-      ? {}
-      : { facets: withoutRetiredCursorFacet(requireRecord(support.facets, 'support facets')) }),
-  } as unknown as FocusedReportSupport;
-};
-
 const assertBootstrapSupport = (value: unknown): void => {
   const support = requireRecord(value, 'bootstrap support');
   assertAllowedKeys(
@@ -2890,33 +3347,802 @@ const assertFocusedDateDomain = (value: unknown, label: string): void => {
   }
 };
 
-export function parseFocusedReportQueryResult(
-  kind: 'overview',
-  value: unknown,
-  request: FocusedOverviewRequest,
-): FocusedOverviewResult;
-export function parseFocusedReportQueryResult(
-  kind: 'breakdown',
-  value: unknown,
-  request: FocusedBreakdownRequest,
-): FocusedBreakdownResult;
-export function parseFocusedReportQueryResult(
-  kind: 'support',
-  value: unknown,
-  request: FocusedRevisionRequest,
-): FocusedSupportResult;
-export function parseFocusedReportQueryResult(
+// ---------------------------------------------------------------------------------------------------
+// Result schemas: request-independent structure (what any focused answer must be). The parsers add the
+// checks that tie an answer to its request (revision, fingerprint, timeline, advanced analyses, token
+// flow) and return the answer built from the value they were given. Refused answers keep the message of
+// the first fault in the order the `assert*` checks above have always run.
+// ---------------------------------------------------------------------------------------------------
+
+/** Whether `parse` (a hand guard of another module, embedded as it is) accepts the value. */
+const accepts =
+  (parse: (value: unknown) => unknown) =>
+  (value: unknown): boolean => {
+    try {
+      parse(value);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+const finiteBetween = (minimum: number, maximum = Number.POSITIVE_INFINITY) =>
+  Schema.Number.check(
+    Schema.makeFilter((value: number) => Number.isFinite(value) && value >= minimum && value <= maximum, {
+      expected: `a finite number between ${minimum} and ${maximum}`,
+    }),
+  );
+const FiniteNonNegativeSchema = finiteBetween(0);
+const FiniteSchema = finiteBetween(Number.NEGATIVE_INFINITY);
+const NonNegativeSafeIntegerSchema = Schema.Number.check(
+  Schema.makeFilter((value: number) => Number.isSafeInteger(value) && value >= 0, {
+    expected: 'a non-negative safe integer',
+  }),
+);
+const PositiveSafeIntegerSchema = Schema.Number.check(
+  Schema.makeFilter((value: number) => Number.isSafeInteger(value) && value > 0, {
+    expected: 'a positive safe integer',
+  }),
+);
+const NonEmptyStringSchema = Schema.String.check(Schema.isMinLength(1));
+const NonEmptyTrimmedStringSchema = Schema.String.check(
+  Schema.makeFilter((value: string) => value.length > 0 && value === value.trim(), {
+    expected: 'a non-empty trimmed string',
+  }),
+);
+const IsoTimestampSchema = Schema.declare(isStrictIsoTimestamp, { expected: 'a strict ISO timestamp' });
+const PriceMeasurementSchema = Schema.declare(
+  (value: unknown): value is ApiPriceMeasurement => accepts(parseApiPriceMeasurement)(value),
+  { expected: 'an API price measurement' },
+);
+const JsonValueSchema = Schema.declare((value: unknown): value is unknown => isJsonValue(value), {
+  expected: 'a finite JSON value',
+});
+const ReportTimeZoneSchema = Schema.declare(isReportTimeZone, { expected: 'a report time zone' });
+const UsageReportWarningsSchema = Schema.declare(isUsageReportWarnings, { expected: 'usage report warnings' });
+
+/** A count of unmeasured sessions that does not exceed the session count beside it (ADR 0118). */
+const unmeasuredWithinSessionCount = Schema.makeFilter(
+  ({ sessionCount, unmeasuredSessions }: { readonly sessionCount: number; readonly unmeasuredSessions: number }) =>
+    unmeasuredSessions <= sessionCount,
+  { expected: 'unmeasured sessions that do not exceed the session count' },
+);
+
+/** A group's count of unmeasured sessions that does not exceed its sessions (ADR 0118). */
+const unmeasuredWithinSessions = Schema.makeFilter(
+  ({ sessions, unmeasuredSessions }: { readonly sessions: number; readonly unmeasuredSessions: number }) =>
+    unmeasuredSessions <= sessions,
+  { expected: 'unmeasured sessions that do not exceed the sessions' },
+);
+
+/** A measurement whose known cost is the aggregate cost beside it. */
+const pricedAt = <T>(cost: (value: T) => number, measurement: (value: T) => ApiPriceMeasurement) =>
+  Schema.makeFilter((value: T) => measurement(value).knownCost === cost(value), {
+    expected: 'a price measurement whose known cost matches its aggregate cost',
+  });
+
+const exactLength = (length: number) =>
+  Schema.makeFilter((value: readonly unknown[]) => value.length === length, {
+    expected: `an array of exactly ${length} entries`,
+  });
+
+const uniqueBy = <T>(key: (value: T) => string, expected: string) =>
+  Schema.makeFilter((values: readonly T[]) => new Set(values.map(key)).size === values.length, { expected });
+
+/**
+ * A string list read as the answer has always read it: holes are skipped (and kept), every present entry
+ * is a string. A declared list rather than `Schema.Array`, which refuses holes.
+ */
+const presentStringList = (maximumLength = Number.POSITIVE_INFINITY) =>
+  Schema.declare(
+    (value: unknown): value is readonly string[] =>
+      Array.isArray(value) && value.length <= maximumLength && !value.some((entry) => typeof entry !== 'string'),
+    { expected: `a list of at most ${maximumLength} strings` },
+  );
+
+/**
+ * Checks that the whole answer is finite JSON before the structure reads it, as the answer has always
+ * been checked (holes are skipped).
+ */
+const finiteJson = <S extends Schema.Top>(schema: S) =>
+  Schema.declare((value: unknown): value is S['Encoded'] => isJsonValue(value), {
+    expected: 'a finite JSON value',
+  }).pipe(Schema.decodeTo(schema));
+
+const ReportFiltersSchema = Schema.Struct({
+  limit: Schema.NullOr(NonNegativeSafeIntegerSchema),
+  minTokens: NonNegativeSafeIntegerSchema,
+  project: Schema.NullOr(Schema.String),
+  since: Schema.NullOr(IsoTimestampSchema),
+  sort: Schema.Literals(['cost', 'date', 'tokens']),
+});
+
+const FocusedReportSummarySchema = Schema.Struct({
+  actualCost: FiniteNonNegativeSchema,
+  cacheRead: FiniteNonNegativeSchema,
+  cacheWrite: FiniteNonNegativeSchema,
+  costQuota: FiniteNonNegativeSchema,
+  fresh: FiniteNonNegativeSchema,
+  meanCost: FiniteNonNegativeSchema,
+  priceMeasurement: PriceMeasurementSchema,
+  pricedSessions: NonNegativeSafeIntegerSchema,
+  rtkInput: FiniteNonNegativeSchema,
+  rtkOutput: FiniteNonNegativeSchema,
+  rtkSaved: FiniteNonNegativeSchema,
+  rtkSessions: NonNegativeSafeIntegerSchema,
+  sessionCount: NonNegativeSafeIntegerSchema,
+  tokIn: FiniteNonNegativeSchema,
+  tokOut: FiniteNonNegativeSchema,
+  tools: FiniteNonNegativeSchema,
+  totalCost: FiniteNonNegativeSchema,
+  turns: FiniteNonNegativeSchema,
+  unknownActual: NonNegativeSafeIntegerSchema,
+  unmeasuredSessions: NonNegativeSafeIntegerSchema,
+}).check(
+  pricedAt(
+    (summary) => summary.totalCost,
+    (summary) => summary.priceMeasurement,
+  ),
+  unmeasuredWithinSessionCount,
+);
+
+const TimelineMemberSummarySchema = Schema.Struct({
+  label: Schema.String,
+  sessions: NonNegativeSafeIntegerSchema,
+  total: FiniteNonNegativeSchema,
+});
+
+const TimelineSeriesSchema = Schema.Struct({
+  key: Schema.String,
+  label: Schema.String,
+  labelConflict: Schema.optionalKey(Schema.Literal(true)),
+  memberKeys: Schema.optionalKey(presentStringList()),
+  memberSummaries: Schema.optionalKey(
+    Schema.Array(TimelineMemberSummarySchema).check(Schema.isMaxLength(OTHER_MEMBER_SUMMARY_LIMIT)),
+  ),
+  priceMeasurement: PriceMeasurementSchema,
+  sessions: NonNegativeSafeIntegerSchema,
+  tokens: NonNegativeSafeIntegerSchema,
+  total: FiniteNonNegativeSchema,
+}).check(
+  pricedAt(
+    (series) => series.total,
+    (series) => series.priceMeasurement,
+  ),
+);
+
+const TimelineGapSchema = Schema.NullOr(
+  Schema.Struct({
+    causes: Schema.Array(
+      Schema.Struct({
+        kind: Schema.declare(isOriginProvenanceKind, { expected: 'an origin provenance kind' }),
+        sessions: NonNegativeSafeIntegerSchema,
+      }),
+    ).check(
+      Schema.isMaxLength(3),
+      uniqueBy((cause: { readonly kind: string }) => cause.kind, 'causes of distinct kinds'),
+    ),
+    priceMeasurement: PriceMeasurementSchema,
+    sessions: NonNegativeSafeIntegerSchema,
+    tokens: NonNegativeSafeIntegerSchema,
+    total: FiniteNonNegativeSchema,
+  }).check(
+    pricedAt(
+      (gap) => gap.total,
+      (gap) => gap.priceMeasurement,
+    ),
+  ),
+);
+
+const TimelineEntriesSchema = Schema.Record(
+  Schema.String,
+  Schema.Struct({
+    cost: FiniteNonNegativeSchema,
+    priceMeasurement: PriceMeasurementSchema,
+    sessions: NonNegativeSafeIntegerSchema,
+    tokens: NonNegativeSafeIntegerSchema,
+  }).check(
+    pricedAt(
+      (entry) => entry.cost,
+      (entry) => entry.priceMeasurement,
+    ),
+  ),
+).check(
+  Schema.makeFilter((byKey: Readonly<Record<string, unknown>>) => Object.keys(byKey).length <= MAX_TIMELINE_SERIES, {
+    expected: `at most ${MAX_TIMELINE_SERIES} series entries`,
+  }),
+);
+
+const TimelineBucketSchema = Schema.Struct({
+  byKey: TimelineEntriesSchema,
+  date: IsoTimestampSchema,
+  priceMeasurement: PriceMeasurementSchema,
+  sessions: NonNegativeSafeIntegerSchema,
+  tokens: NonNegativeSafeIntegerSchema,
+  total: FiniteNonNegativeSchema,
+  unclassified: TimelineGapSchema,
+}).check(
+  pricedAt(
+    (bucket) => bucket.total,
+    (bucket) => bucket.priceMeasurement,
+  ),
+);
+
+const TimelineRangeTotalsSchema = Schema.NullOr(
+  Schema.Struct({
+    byKey: TimelineEntriesSchema,
+    firstDay: Schema.String.check(Schema.isPattern(LOCAL_DAY_KEY)),
+    lastDay: Schema.String.check(Schema.isPattern(LOCAL_DAY_KEY)),
+    priceMeasurement: PriceMeasurementSchema,
+    sessions: NonNegativeSafeIntegerSchema,
+    tokens: NonNegativeSafeIntegerSchema,
+    total: FiniteNonNegativeSchema,
+    unclassified: TimelineGapSchema,
+  }).check(
+    Schema.makeFilter(({ firstDay, lastDay }) => firstDay <= lastDay, { expected: 'days in order' }),
+    pricedAt(
+      (totals) => totals.total,
+      (totals) => totals.priceMeasurement,
+    ),
+  ),
+);
+
+/** Every series key a bucket or the range totals name is one of the timeline's series. */
+const timelineKeysAreSeries = (timeline: {
+  readonly buckets: readonly { readonly byKey: Readonly<Record<string, unknown>> }[];
+  readonly rangeTotals: { readonly byKey: Readonly<Record<string, unknown>> } | null;
+  readonly series: readonly { readonly key: string }[];
+}): boolean => {
+  const seriesKeys = new Set(timeline.series.map(({ key }) => key));
+  const named = [
+    ...timeline.buckets.map(({ byKey }) => byKey),
+    ...(timeline.rangeTotals ? [timeline.rangeTotals.byKey] : []),
+  ];
+  return named.every((byKey) => Object.keys(byKey).every((key) => seriesKeys.has(key)));
+};
+
+const FocusedTimelineSchema = Schema.NullOr(
+  Schema.Struct({
+    buckets: Schema.Array(TimelineBucketSchema),
+    dimension: Schema.Literals(focusedTimelineDimensions),
+    first: IsoTimestampSchema,
+    grandSessions: NonNegativeSafeIntegerSchema,
+    grandTokens: NonNegativeSafeIntegerSchema,
+    grandTotal: FiniteNonNegativeSchema,
+    granularity: Schema.Literals(focusedTimelineGranularities),
+    last: IsoTimestampSchema,
+    maxBucketSessions: NonNegativeSafeIntegerSchema,
+    maxBucketTokens: NonNegativeSafeIntegerSchema,
+    maxBucketTotal: FiniteNonNegativeSchema,
+    priceMeasurement: PriceMeasurementSchema,
+    rangeTotals: TimelineRangeTotalsSchema,
+    series: Schema.Array(TimelineSeriesSchema).check(
+      Schema.isMaxLength(MAX_TIMELINE_SERIES),
+      uniqueBy((series: { readonly key: string }) => series.key, 'series with unique keys'),
+    ),
+    unclassified: TimelineGapSchema,
+  }).check(
+    pricedAt(
+      (timeline) => timeline.grandTotal,
+      (timeline) => timeline.priceMeasurement,
+    ),
+    Schema.makeFilter(timelineKeysAreSeries, { expected: 'entries keyed by the timeline series' }),
+  ),
+);
+
+const overviewSessionItemFields = {
+  costApprox: FiniteNonNegativeSchema,
+  costKnown: Schema.Boolean,
+  durationMs: Schema.NullOr(FiniteNonNegativeSchema),
+  harness: Schema.String,
+  kind: Schema.Literals(['campaign', 'session']),
+  label: Schema.String,
+  row: SessionPresentationRowSchema,
+  sessionCount: PositiveSafeIntegerSchema,
+  unmeasuredSessions: NonNegativeSafeIntegerSchema,
+};
+const OverviewSessionItemSchema = Schema.Struct(overviewSessionItemFields).check(unmeasuredWithinSessionCount);
+const OverviewSessionPointSchema = Schema.Struct({
+  ...overviewSessionItemFields,
+  aggregateCount: PositiveSafeIntegerSchema,
+}).check(unmeasuredWithinSessionCount);
+
+const HeatmapSchema = Schema.NullOr(
+  Schema.Struct({
+    monthLabels: presentStringList(106),
+    todayKey: Schema.String,
+    weeks: Schema.Array(
+      Schema.Struct({
+        days: Schema.Array(
+          Schema.NullOr(
+            Schema.Struct({
+              cost: FiniteNonNegativeSchema,
+              date: IsoTimestampSchema,
+              level: NonNegativeSafeIntegerSchema.check(Schema.makeFilter((level: number) => level <= 4)),
+              priceMeasurement: PriceMeasurementSchema,
+              sessions: NonNegativeSafeIntegerSchema,
+            }).check(
+              pricedAt(
+                (day) => day.cost,
+                (day) => day.priceMeasurement,
+              ),
+            ),
+          ),
+        ).check(exactLength(7)),
+      }),
+    ).check(Schema.isMaxLength(106)),
+  }).check(
+    Schema.makeFilter(({ monthLabels, weeks }) => monthLabels.length === weeks.length, {
+      expected: 'one month label per week',
+    }),
+  ),
+);
+
+const PunchcardSchema = Schema.NullOr(
+  Schema.Struct({
+    cells: Schema.Array(
+      Schema.Array(Schema.Struct({ cost: FiniteNonNegativeSchema, sessions: NonNegativeSafeIntegerSchema })).check(
+        exactLength(24),
+      ),
+    ).check(exactLength(7)),
+    maxSessions: NonNegativeSafeIntegerSchema,
+  }),
+);
+
+const OverviewRecordsSchema = Schema.NullOr(
+  Schema.Struct({
+    busiest: Schema.NullOr(
+      Schema.Struct({ cost: FiniteNonNegativeSchema, date: IsoTimestampSchema, sessions: PositiveSafeIntegerSchema }),
+    ),
+    longest: Schema.NullOr(OverviewSessionItemSchema),
+    streak: NonNegativeSafeIntegerSchema,
+    streakEnd: Schema.NullOr(IsoTimestampSchema),
+    topCost: Schema.NullOr(OverviewSessionItemSchema),
+  }),
+);
+
+const AxisDomainSchema = Schema.Struct({ max: FiniteSchema, min: FiniteSchema }).check(
+  Schema.makeFilter(({ max, min }) => min <= max, { expected: 'a minimum that does not exceed its maximum' }),
+);
+const axisTicks = (maximumLength: number) =>
+  Schema.Array(Schema.Struct({ label: Schema.String, value: FiniteNonNegativeSchema })).check(
+    Schema.isMaxLength(maximumLength),
+  );
+
+const SessionShapeSchema = Schema.NullOr(
+  Schema.Struct({
+    harnesses: presentStringList(240),
+    harnessSummaries: Schema.Array(
+      Schema.Struct({
+        costMax: FiniteNonNegativeSchema,
+        costMin: FiniteNonNegativeSchema,
+        durationMax: FiniteNonNegativeSchema,
+        durationMin: FiniteNonNegativeSchema,
+        groups: NonNegativeSafeIntegerSchema,
+        harness: Schema.String,
+        sessions: NonNegativeSafeIntegerSchema,
+      }),
+    ).check(Schema.isMaxLength(240)),
+    outliers: Schema.Array(OverviewSessionItemSchema).check(Schema.isMaxLength(6)),
+    points: Schema.Array(OverviewSessionPointSchema).check(Schema.isMaxLength(240)),
+    totalPoints: NonNegativeSafeIntegerSchema,
+    xDomain: AxisDomainSchema,
+    xTicks: axisTicks(4),
+    yDomain: AxisDomainSchema,
+    yTicks: axisTicks(5),
+  }),
+);
+
+const ExecutiveGroupsSchema = Schema.Array(
+  Schema.Struct({
+    key: NonEmptyTrimmedStringSchema,
+    label: NonEmptyTrimmedStringSchema,
+    priceMeasurement: PriceMeasurementSchema,
+    processedTokens: FiniteNonNegativeSchema,
+    sessions: NonNegativeSafeIntegerSchema,
+    total: FiniteNonNegativeSchema,
+    unmeasuredSessions: NonNegativeSafeIntegerSchema,
+  }).check(
+    pricedAt(
+      (group) => group.total,
+      (group) => group.priceMeasurement,
+    ),
+    unmeasuredWithinSessions,
+  ),
+).check(
+  Schema.isMaxLength(MAX_EXECUTIVE_GROUPS),
+  uniqueBy((group: { readonly key: string }) => group.key, 'groups with unique keys'),
+);
+
+const OverviewViewSchema = Schema.Struct({
+  advancedSummary: Schema.NullOr(
+    Schema.Struct({ hasPunchcard: Schema.Boolean, hasSessionShape: Schema.Boolean, summary: Schema.String }),
+  ),
+  executive: Schema.Struct({ harnesses: ExecutiveGroupsSchema, models: ExecutiveGroupsSchema }),
+  heatmap: HeatmapSchema,
+  previousSummary: Schema.NullOr(FocusedReportSummarySchema),
+  punchcard: PunchcardSchema,
+  records: OverviewRecordsSchema,
+  sessionShape: SessionShapeSchema,
+  topSessions: Schema.Array(OverviewSessionItemSchema).check(Schema.isMaxLength(5)),
+}).check(
+  Schema.makeFilter(
+    ({ advancedSummary, punchcard, sessionShape }) =>
+      advancedSummary === null
+        ? punchcard === null && sessionShape === null
+        : advancedSummary.hasPunchcard === (punchcard !== null) &&
+          advancedSummary.hasSessionShape === (sessionShape !== null),
+    { expected: 'an advanced summary that names exactly the included analyses' },
+  ),
+);
+
+const FocusedDateDomainSchema = Schema.NullOr(
+  Schema.Struct({ first: IsoTimestampSchema, last: IsoTimestampSchema }).check(
+    Schema.makeFilter(({ first, last }) => Date.parse(first) <= Date.parse(last), {
+      expected: 'a first date not later than the last',
+    }),
+  ),
+);
+
+const FocusedOverviewResultSchema = finiteJson(
+  Schema.Struct({
+    dateDomain: FocusedDateDomainSchema,
+    metadata: Schema.Struct({
+      filters: ReportFiltersSchema,
+      generatedAt: IsoTimestampSchema,
+      omittedRows: NonNegativeSafeIntegerSchema,
+      timeZone: ReportTimeZoneSchema,
+    }),
+    requestFingerprint: Schema.String,
+    revision: Schema.String,
+    summary: FocusedReportSummarySchema,
+    timeline: FocusedTimelineSchema,
+    view: OverviewViewSchema,
+  }),
+);
+
+const decodeFocusedOverviewResult = decodeOwned(FocusedOverviewResultSchema);
+
+const analyticsGroupFields = {
+  ambiguous: NonNegativeSafeIntegerSchema,
+  cache: FiniteNonNegativeSchema,
+  cacheHitPct: finiteBetween(0, 100),
+  costPer100Lines: Schema.NullOr(FiniteNonNegativeSchema),
+  costPercent: finiteBetween(0, 100),
+  costPerSession: Schema.NullOr(FiniteNonNegativeSchema),
+  costSum: FiniteNonNegativeSchema,
+  fresh: FiniteNonNegativeSchema,
+  harness: Schema.String,
+  inp: FiniteNonNegativeSchema,
+  key: Schema.String,
+  lineCount: FiniteNonNegativeSchema,
+  linesA: FiniteNonNegativeSchema,
+  linesD: FiniteNonNegativeSchema,
+  medianCost: Schema.NullOr(FiniteNonNegativeSchema),
+  priced: NonNegativeSafeIntegerSchema,
+  provider: Schema.String,
+  sessions: NonNegativeSafeIntegerSchema,
+  tools: FiniteNonNegativeSchema,
+  turns: FiniteNonNegativeSchema,
+  unpriced: NonNegativeSafeIntegerSchema,
+  unpricedFreshTokens: NonNegativeSafeIntegerSchema,
+  usageUnavailable: NonNegativeSafeIntegerSchema,
+};
+const unpricedFreshTokensBesideUnpriced = Schema.makeFilter(
+  ({ unpriced, unpricedFreshTokens }: { readonly unpriced: number; readonly unpricedFreshTokens: number }) =>
+    unpriced !== 0 || unpricedFreshTokens === 0,
+  { expected: 'unpriced fresh tokens only beside an unpriced session' },
+);
+const AnalyticsGroupSchema = Schema.Struct(analyticsGroupFields).check(unpricedFreshTokensBesideUnpriced);
+
+/** A partial measurement only beside a session (or model segment) counted unpriced. */
+const partialBesideUnpriced = <T>(unpriced: (value: T) => boolean, measurement: (value: T) => ApiPriceMeasurement) =>
+  Schema.makeFilter((value: T) => measurement(value).state !== 'partially measured' || unpriced(value), {
+    expected: 'a partial price measurement only beside an unpriced session',
+  });
+
+const BreakdownGroupSchema = Schema.Struct({
+  ...analyticsGroupFields,
+  priceMeasurement: PriceMeasurementSchema,
+  unmeasuredSessions: NonNegativeSafeIntegerSchema,
+}).check(
+  unpricedFreshTokensBesideUnpriced,
+  unmeasuredWithinSessions,
+  pricedAt(
+    (group) => group.costSum,
+    (group) => group.priceMeasurement,
+  ),
+  partialBesideUnpriced(
+    (group) => group.unpriced > 0,
+    (group) => group.priceMeasurement,
+  ),
+);
+
+const FocusedProjectGroupSchema = Schema.Struct({
+  cache: FiniteNonNegativeSchema,
+  cost: FiniteNonNegativeSchema,
+  fresh: FiniteNonNegativeSchema,
+  key: Schema.String,
+  label: Schema.String,
+  lineMeasurement: Schema.Struct({
+    measuredSessions: NonNegativeSafeIntegerSchema,
+    totalSessions: NonNegativeSafeIntegerSchema,
+  }),
+  linesAdded: FiniteNonNegativeSchema,
+  linesDeleted: FiniteNonNegativeSchema,
+  priced: NonNegativeSafeIntegerSchema,
+  priceMeasurement: PriceMeasurementSchema,
+  sessions: NonNegativeSafeIntegerSchema,
+  tools: FiniteNonNegativeSchema,
+  turns: FiniteNonNegativeSchema,
+  unmeasuredSessions: NonNegativeSafeIntegerSchema,
+}).check(
+  unmeasuredWithinSessions,
+  Schema.makeFilter(
+    ({ lineMeasurement, sessions }) =>
+      lineMeasurement.measuredSessions <= lineMeasurement.totalSessions && lineMeasurement.totalSessions === sessions,
+    { expected: 'a line measurement consistent with its sessions' },
+  ),
+  pricedAt(
+    (group) => group.cost,
+    (group) => group.priceMeasurement,
+  ),
+  partialBesideUnpriced(
+    (group) => group.priced < group.sessions,
+    (group) => group.priceMeasurement,
+  ),
+);
+
+const BreakdownGroupsSchema = Schema.Struct({
+  harnesses: Schema.Array(BreakdownGroupSchema),
+  harnessProviders: Schema.Array(BreakdownGroupSchema),
+  models: Schema.Array(BreakdownGroupSchema),
+  projects: Schema.Array(FocusedProjectGroupSchema),
+  providers: Schema.Array(BreakdownGroupSchema),
+});
+
+/** Project group configs: each selector key from the known set, the whole read by `parseProjectGroupConfigs`. */
+const ProjectGroupConfigsSchema = Schema.Array(
+  Schema.Struct({
+    id: JsonValueSchema,
+    name: JsonValueSchema,
+    sources: Schema.Array(
+      Schema.Struct({
+        gitRemote: Schema.optionalKey(JsonValueSchema),
+        machineId: Schema.optionalKey(JsonValueSchema),
+        project: Schema.optionalKey(JsonValueSchema),
+        sourcePath: Schema.optionalKey(JsonValueSchema),
+      }),
+    ),
+  }),
+).check(Schema.makeFilter(accepts(parseProjectGroupConfigs), { expected: 'valid project group configs' }));
+
+const ReportProjectGroupSchema = Schema.Struct({
+  cache: FiniteNonNegativeSchema,
+  cost: FiniteNonNegativeSchema,
+  fresh: FiniteNonNegativeSchema,
+  grouped: Schema.Boolean,
+  id: Schema.String,
+  linesAdded: FiniteNonNegativeSchema,
+  linesDeleted: FiniteNonNegativeSchema,
+  name: Schema.String,
+  priced: NonNegativeSafeIntegerSchema,
+  sessions: NonNegativeSafeIntegerSchema,
+  sources: Schema.Array(
+    Schema.Struct({
+      gitRemote: Schema.String,
+      id: Schema.String,
+      machineId: Schema.String,
+      machineLabel: Schema.String,
+      project: Schema.String,
+      sessions: NonNegativeSafeIntegerSchema,
+      sourcePath: Schema.String,
+      tokens: FiniteNonNegativeSchema,
+    }),
+  ),
+  tokens: FiniteNonNegativeSchema,
+  tools: FiniteNonNegativeSchema,
+  turns: FiniteNonNegativeSchema,
+});
+
+const FocusedBreakdownResultSchema = finiteJson(
+  Schema.Struct({
+    context: Schema.Struct({
+      // Older immutable projections include retired attribution; readers intentionally ignore it.
+      cursorCommitAttribution: Schema.optionalKey(JsonValueSchema),
+      projectGroupConfigs: Schema.optionalKey(ProjectGroupConfigsSchema),
+      projectGroups: Schema.optionalKey(Schema.Array(ReportProjectGroupSchema)),
+      warnings: Schema.optionalKey(UsageReportWarningsSchema),
+    }),
+    groups: BreakdownGroupsSchema,
+    requestFingerprint: Schema.String,
+    revision: Schema.String,
+    tokenFlow: Schema.optionalKey(
+      Schema.declare((value: unknown): value is TokenFlow => accepts(parseTokenFlow)(value), {
+        expected: 'a token flow',
+      }),
+    ),
+  }),
+);
+
+const decodeFocusedBreakdownResult = decodeOwned(FocusedBreakdownResultSchema);
+
+const FocusedMachineFreshnessSchema = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal('unavailable'),
+    observedAt: IsoTimestampSchema,
+    omittedMachines: NonNegativeSafeIntegerSchema,
+    reason: Schema.Literals(['bootstrap-budget', 'not-captured']),
+    skippedRows: NonNegativeSafeIntegerSchema,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal('available'),
+    machines: Schema.Array(
+      Schema.Struct({ id: NonEmptyStringSchema, label: NonEmptyStringSchema, lastSeenAt: IsoTimestampSchema }),
+    ).check(
+      Schema.isMaxLength(100),
+      uniqueBy((machine: { readonly id: string }) => machine.id, 'machines with unique IDs'),
+    ),
+    observedAt: IsoTimestampSchema,
+    omittedMachines: NonNegativeSafeIntegerSchema,
+    skippedRows: NonNegativeSafeIntegerSchema,
+  }),
+]);
+
+const decodeFocusedMachineFreshness = decodeOwned(FocusedMachineFreshnessSchema);
+
+const AnalyticsSummarySchema = Schema.Struct({
+  averageDurationMs: Schema.NullOr(FiniteNonNegativeSchema),
+  byHarness: Schema.Array(AnalyticsGroupSchema),
+  byModel: Schema.Array(AnalyticsGroupSchema),
+  byProvider: Schema.Array(AnalyticsGroupSchema),
+  costPer100Lines: Schema.NullOr(FiniteNonNegativeSchema),
+  durationMs: FiniteNonNegativeSchema,
+  durationRows: NonNegativeSafeIntegerSchema,
+  lineCount: FiniteNonNegativeSchema,
+  linesA: FiniteNonNegativeSchema,
+  linesD: FiniteNonNegativeSchema,
+  meanCost: FiniteNonNegativeSchema,
+  medianCost: FiniteNonNegativeSchema,
+  pricedCount: NonNegativeSafeIntegerSchema,
+  recentSessions: NonNegativeSafeIntegerSchema,
+  sessionCount: NonNegativeSafeIntegerSchema,
+  tools: FiniteNonNegativeSchema,
+  totalCost: FiniteNonNegativeSchema,
+  turns: FiniteNonNegativeSchema,
+  unpricedCount: NonNegativeSafeIntegerSchema,
+});
+
+const BootstrapSupportSchema = Schema.Struct({
+  analytics: AnalyticsSummarySchema,
+  datasets: Schema.optionalKey(
+    Schema.Struct({
+      providerStatus: Schema.optionalKey(
+        Schema.declare((value: unknown): value is unknown => parseProviderStatusDataset(value) !== null, {
+          expected: 'a provider status dataset',
+        }),
+      ),
+    }),
+  ),
+  filters: ReportFiltersSchema,
+  generatedAt: IsoTimestampSchema,
+  omittedRows: NonNegativeSafeIntegerSchema,
+  timeZone: ReportTimeZoneSchema,
+  warnings: Schema.optionalKey(UsageReportWarningsSchema),
+});
+
+const decodeSessionPresentationRow = decodeOwned(SessionPresentationRowSchema);
+
+/** At most 100 presentation rows. A declared list: the rows have always been read with holes skipped (and kept). */
+const SupportProviderRowsSchema = Schema.declare(
+  (value: unknown): value is readonly SessionPresentationRow[] =>
+    Array.isArray(value) &&
+    value.length <= 100 &&
+    value.every((row) => Result.isSuccess(decodeSessionPresentationRow(row))),
+  { expected: 'at most 100 presentation rows' },
+);
+
+const FocusedSupportResultSchema = finiteJson(
+  Schema.Struct({
+    dateDomain: FocusedDateDomainSchema,
+    filterOptions: Schema.Struct({
+      harness: presentStringList(100),
+      machine: Schema.Array(Schema.Struct({ label: NonEmptyStringSchema, value: NonEmptyStringSchema })).check(
+        Schema.isMaxLength(100),
+        uniqueBy((option: { readonly value: string }) => option.value, 'machine options with unique values'),
+      ),
+      truncated: Schema.Boolean,
+    }),
+    machineFreshness: FocusedMachineFreshnessSchema,
+    providerRows: SupportProviderRowsSchema,
+    requestFingerprint: Schema.String,
+    revision: Schema.String,
+    support: BootstrapSupportSchema,
+    truncation: Schema.Struct({
+      filterProjectOmitted: NonNegativeSafeIntegerSchema,
+      filterSinceOmitted: NonNegativeSafeIntegerSchema,
+      harnessOptionsOmitted: NonNegativeSafeIntegerSchema,
+      machineOptionsOmitted: NonNegativeSafeIntegerSchema,
+      providerRowsOmitted: NonNegativeSafeIntegerSchema,
+      providerStatusesOmitted: NonNegativeSafeIntegerSchema,
+      warningsOmitted: NonNegativeSafeIntegerSchema,
+    }),
+  }).check(
+    Schema.makeFilter(({ machineFreshness, support }) => machineFreshness.observedAt === support.generatedAt, {
+      expected: 'machine freshness observed at the bootstrap generation timestamp',
+    }),
+  ),
+);
+
+const decodeFocusedSupportResult = decodeOwned(FocusedSupportResultSchema);
+
+/**
+ * Stored report support: a usage report payload without rows (read by `parseUsageReportPayload`, embedded
+ * as it is), with an optional machine freshness.
+ */
+const isFocusedReportSupportShape = (value: unknown): value is Record<string, unknown> => {
+  if (!isRecord(value) || Object.hasOwn(value, 'rows') || Object.hasOwn(value, 'tableRows')) {
+    return false;
+  }
+  const { machineFreshness: _machineFreshness, ...usageReportSupport } = value;
+  return (
+    accepts(parseUsageReportPayload)({ ...usageReportSupport, rows: [], tableRows: [] }) &&
+    (value.facets === undefined || isRecord(value.facets))
+  );
+};
+
+export const FocusedReportSupportSchema = Schema.declare(isFocusedReportSupportShape, {
+  expected: 'a usage report payload without rows',
+}).check(
+  Schema.makeFilter(
+    (support: Record<string, unknown>) =>
+      support.machineFreshness === undefined ||
+      Result.isSuccess(decodeFocusedMachineFreshness(support.machineFreshness)),
+    { expected: 'a valid machine freshness' },
+  ),
+);
+
+const decodeFocusedReportSupport = decodeOwned(FocusedReportSupportSchema);
+
+const refuseFocusedReportSupport = (value: unknown, issues: readonly BoundaryIssue[]): never => {
+  const support = requireRecord(value, 'focused report support');
+  if (Object.hasOwn(support, 'rows') || Object.hasOwn(support, 'tableRows')) {
+    throw new Error('Focused report support must not contain report rows');
+  }
+  const { machineFreshness, ...usageReportSupport } = support;
+  parseUsageReportPayload({ ...usageReportSupport, rows: [], tableRows: [] });
+  if (machineFreshness !== undefined) {
+    assertFocusedMachineFreshness(machineFreshness);
+  }
+  if (support.facets !== undefined) {
+    requireRecord(support.facets, 'support facets');
+  }
+  throw new Error(boundaryFailureMessage('focused report support', issues));
+};
+
+export const parseFocusedReportSupport = (value: unknown): FocusedReportSupport => {
+  const decoded = decodeFocusedReportSupport(value);
+  if (Result.isFailure(decoded)) {
+    return refuseFocusedReportSupport(value, decoded.failure);
+  }
+  const support = value as Record<string, unknown>;
+  return {
+    ...support,
+    ...(support.datasets === undefined ? {} : { datasets: parseReportDatasets(support.datasets) }),
+    ...(support.facets === undefined
+      ? {}
+      : { facets: withoutRetiredCursorFacet(support.facets as Record<string, unknown>) }),
+  } as unknown as FocusedReportSupport;
+};
+
+const refuseFocusedReportQueryResult = (
   kind: FocusedReportQueryKind,
   value: unknown,
   request: FocusedBreakdownRequest | FocusedOverviewRequest | FocusedRevisionRequest,
-): FocusedReportQueryResult;
-export function parseFocusedReportQueryResult(
-  kind: FocusedReportQueryKind,
-  value: unknown,
-  request: FocusedBreakdownRequest | FocusedOverviewRequest | FocusedRevisionRequest,
-): FocusedReportQueryResult {
+  issues: readonly BoundaryIssue[],
+): never => {
   if (kind === 'overview') {
-    const parsed = parseFocusedOverviewRequest(request);
+    const parsed = request as FocusedOverviewRequest;
     const record = assertResultEnvelope(
       value,
       ['dateDomain', 'metadata', 'requestFingerprint', 'revision', 'summary', 'timeline', 'view'],
@@ -2935,10 +4161,10 @@ export function parseFocusedReportQueryResult(
     assertFocusedSummary(record.summary, 'overview summary');
     assertFocusedTimeline(record.timeline, parsed.timeline);
     assertOverviewView(record.view, parsed.includeAdvanced);
-    return record as unknown as FocusedOverviewResult;
+    throw new Error(boundaryFailureMessage('focused report result', issues));
   }
   if (kind === 'breakdown') {
-    const parsed = parseFocusedBreakdownRequest(request);
+    const parsed = request as FocusedBreakdownRequest;
     const record = assertResultEnvelope(
       value,
       ['context', 'groups', 'requestFingerprint', 'revision', ...(parsed.includeObservatory ? ['tokenFlow'] : [])],
@@ -2950,10 +4176,9 @@ export function parseFocusedReportQueryResult(
     }
     assertBreakdownGroups(record.groups);
     assertBreakdownContext(record.context);
-    const { cursorCommitAttribution: _retired, ...context } = requireRecord(record.context, 'breakdown context');
-    return { ...record, context } as unknown as FocusedBreakdownResult;
+    throw new Error(boundaryFailureMessage('focused report result', issues));
   }
-  const parsed = parseFocusedRevisionRequest(request);
+  const parsed = request as FocusedRevisionRequest;
   const record = assertResultEnvelope(
     value,
     [
@@ -2997,9 +4222,7 @@ export function parseFocusedReportQueryResult(
   if (!Array.isArray(record.providerRows) || record.providerRows.length > 100) {
     throw new Error('Support provider rows are invalid');
   }
-  const providerRows = record.providerRows.map((row, index) =>
-    parseSessionPresentationRow(row, `support providerRows[${index}]`),
-  );
+  record.providerRows.map((row, index) => parseSessionPresentationRow(row, `support providerRows[${index}]`));
   assertBootstrapSupport(record.support);
   const parsedMachineFreshness = requireRecord(record.machineFreshness, 'support machine freshness');
   const parsedBootstrapSupport = requireRecord(record.support, 'bootstrap support');
@@ -3007,5 +4230,100 @@ export function parseFocusedReportQueryResult(
     throw new Error('Support machine freshness must use the bootstrap generation timestamp');
   }
   assertSupportTruncation(record.truncation);
-  return { ...record, providerRows } as unknown as FocusedSupportResult;
+  throw new Error(boundaryFailureMessage('focused report result', issues));
+};
+
+/** The issue of an answer the schema accepts but that answers another request (never a message on its own). */
+const UNANSWERED_REQUEST: readonly BoundaryIssue[] = [{ message: 'does not answer its request', path: '' }];
+
+const answersRequest = (
+  result: { readonly requestFingerprint: string; readonly revision: string },
+  revision: string,
+  requestFingerprint: string,
+): boolean => result.revision === revision && result.requestFingerprint === requestFingerprint;
+
+const parseFocusedOverviewResult = (value: unknown, input: FocusedOverviewRequest): FocusedOverviewResult => {
+  const request = parseFocusedOverviewRequest(input);
+  const requestFingerprint = focusedOverviewFingerprint(request);
+  const decoded = decodeFocusedOverviewResult(value);
+  if (Result.isFailure(decoded)) {
+    return refuseFocusedReportQueryResult('overview', value, request, decoded.failure);
+  }
+  const { timeline, view } = decoded.success;
+  if (
+    !answersRequest(decoded.success, request.query.revision, requestFingerprint) ||
+    (timeline !== null &&
+      (timeline.dimension !== request.timeline.dimension || timeline.granularity !== request.timeline.granularity)) ||
+    (!request.includeAdvanced &&
+      (view.advancedSummary !== null || view.punchcard !== null || view.sessionShape !== null))
+  ) {
+    return refuseFocusedReportQueryResult('overview', value, request, UNANSWERED_REQUEST);
+  }
+  return value as FocusedOverviewResult;
+};
+
+const parseFocusedBreakdownResult = (value: unknown, input: FocusedBreakdownRequest): FocusedBreakdownResult => {
+  const request = parseFocusedBreakdownRequest(input);
+  const requestFingerprint = focusedBreakdownFingerprint(request);
+  const decoded = decodeFocusedBreakdownResult(value);
+  if (Result.isFailure(decoded)) {
+    return refuseFocusedReportQueryResult('breakdown', value, request, decoded.failure);
+  }
+  if (
+    !answersRequest(decoded.success, request.query.revision, requestFingerprint) ||
+    Object.hasOwn(decoded.success, 'tokenFlow') !== (request.includeObservatory === true)
+  ) {
+    return refuseFocusedReportQueryResult('breakdown', value, request, UNANSWERED_REQUEST);
+  }
+  const record = value as Record<string, unknown>;
+  const { cursorCommitAttribution: _retired, ...context } = record.context as Record<string, unknown>;
+  return { ...record, context } as unknown as FocusedBreakdownResult;
+};
+
+const parseFocusedSupportResult = (value: unknown, input: FocusedRevisionRequest): FocusedSupportResult => {
+  const request = parseFocusedRevisionRequest(input);
+  const requestFingerprint = focusedRevisionFingerprint('support', request);
+  const decoded = decodeFocusedSupportResult(value);
+  if (Result.isFailure(decoded)) {
+    return refuseFocusedReportQueryResult('support', value, request, decoded.failure);
+  }
+  if (!answersRequest(decoded.success, request.revision, requestFingerprint)) {
+    return refuseFocusedReportQueryResult('support', value, request, UNANSWERED_REQUEST);
+  }
+  const record = value as Record<string, unknown> & { providerRows: SessionPresentationRow[] };
+  return { ...record, providerRows: record.providerRows.map((row) => row) } as unknown as FocusedSupportResult;
+};
+
+export function parseFocusedReportQueryResult(
+  kind: 'overview',
+  value: unknown,
+  request: FocusedOverviewRequest,
+): FocusedOverviewResult;
+export function parseFocusedReportQueryResult(
+  kind: 'breakdown',
+  value: unknown,
+  request: FocusedBreakdownRequest,
+): FocusedBreakdownResult;
+export function parseFocusedReportQueryResult(
+  kind: 'support',
+  value: unknown,
+  request: FocusedRevisionRequest,
+): FocusedSupportResult;
+export function parseFocusedReportQueryResult(
+  kind: FocusedReportQueryKind,
+  value: unknown,
+  request: FocusedBreakdownRequest | FocusedOverviewRequest | FocusedRevisionRequest,
+): FocusedReportQueryResult;
+export function parseFocusedReportQueryResult(
+  kind: FocusedReportQueryKind,
+  value: unknown,
+  request: FocusedBreakdownRequest | FocusedOverviewRequest | FocusedRevisionRequest,
+): FocusedReportQueryResult {
+  if (kind === 'overview') {
+    return parseFocusedOverviewResult(value, request as FocusedOverviewRequest);
+  }
+  if (kind === 'breakdown') {
+    return parseFocusedBreakdownResult(value, request as FocusedBreakdownRequest);
+  }
+  return parseFocusedSupportResult(value, request as FocusedRevisionRequest);
 }

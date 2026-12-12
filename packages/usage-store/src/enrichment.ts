@@ -13,6 +13,7 @@ import {
   stripRtkSavings,
   upsertRtkContribution,
 } from './rtk-savings';
+import { inTransaction } from './sqlite-database';
 import { anyJsonValue, decodeStoredJson } from './stored-json';
 import type { StoredRowRecord, StoredSourceAuthority } from './stored-usage-row';
 
@@ -227,8 +228,7 @@ export const upsertRtkSavingsContributions = (
         const enrichmentStatements = prepareEnrichmentStatements(db);
         const activeStatement = db.query("SELECT row_key FROM usage_rows WHERE row_key = ? AND status = 'active'");
         let projectionChanged = false;
-        db.exec('BEGIN IMMEDIATE');
-        try {
+        inTransaction(db, () => {
           for (const [rowKey, contribution] of unique) {
             const active = activeStatement.get(rowKey) !== null;
             const classification = upsertRtkContribution(enrichmentStatements, rowKey, contribution, now);
@@ -238,11 +238,7 @@ export const upsertRtkSavingsContributions = (
           if (projectionChanged) {
             db.query("UPDATE usage_store_metadata SET value = value + 1 WHERE key = 'generation'").run();
           }
-          db.exec('COMMIT');
-        } catch (error) {
-          db.exec('ROLLBACK');
-          throw error;
-        }
+        });
         return result;
       },
       catch: (cause) => usageStoreError('upsertRtkSavingsContributions', input.dbPath, cause, 'storage-failure'),

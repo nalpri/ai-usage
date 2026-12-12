@@ -30,8 +30,21 @@ describe('model pricing', () => {
       expect(approxCost(pricing.rates, tokens)).toBe(14.6);
     }
     expect(priceAt('gpt-6-sol', at).rates.cr).toBe(0.2);
-    expect(priceAt('gpt-6.2-sol', at).known).toBe(false);
     expect(priceAt('claude-sonnet-5-6', at).known).toBe(false);
+  });
+
+  test('prices GPT-6.2 Sol and its harness aliases at its Standard short-context rates', () => {
+    const at = new Date('2026-12-07T00:00:00.000Z');
+    const tokens = { in: 1_000_000, out: 1_000_000, cr: 1_000_000, cw: 1_000_000 };
+    for (const model of ['gpt-6.2-sol', 'openai/gpt-6.2-sol', 'gpt-6.2-sol-high']) {
+      const pricing = priceAt(model, at);
+      expect(pricing).toEqual({ rates: { in: 2, out: 10, cr: 0.1, cw: 2.5 }, known: true });
+      expect(approxCost(pricing.rates, { ...tokens, out: 0, cr: 0, cw: 0 })).toBe(2);
+      expect(approxCost(pricing.rates, { ...tokens, in: 0, cr: 0, cw: 0 })).toBe(10);
+      expect(approxCost(pricing.rates, { ...tokens, in: 0, out: 0, cw: 0 })).toBe(0.1);
+      expect(approxCost(pricing.rates, { ...tokens, in: 0, out: 0, cr: 0 })).toBe(2.5);
+      expect(approxCost(pricing.rates, tokens)).toBe(14.6);
+    }
   });
 
   test('prices current OpenAI models at their exact first-party rates', () => {

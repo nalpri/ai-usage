@@ -9,6 +9,7 @@ import {
   REVIEW_ATTEMPT_BOUNDS,
   type ReviewAttempt,
   type ReviewAttemptTarget,
+  type UnreadableReviewAttempt,
 } from '@ai-usage/report-core/work-attempts';
 import { parseClaudeDesktopSessionObservation } from '@ai-usage/report-core/work-attention';
 import type { ExecutorDeclaration } from '@ai-usage/report-core/work-executors';
@@ -688,6 +689,48 @@ describe('review attempt store', () => {
     expect(attempt?.failureReason?.length).toBe(REVIEW_ATTEMPT_BOUNDS.maxFailureReason);
   });
 
+  test('refuses a target state the transition table does not reach from the row, leaving the row unchanged', async () => {
+    const dbPath = await createStore();
+    await run(requestReviewAttempt({ attempt: newAttempt({ attemptId: 'attempt-1' }), dbPath }));
+    await run(
+      transitionReviewAttempt({ at: LATER, attemptId: 'attempt-1', dbPath, patch: { pid: 77, state: 'running' } }),
+    );
+    const storedRow = () => {
+      const db = new Database(dbPath, { readonly: true });
+      try {
+        return db.query('SELECT * FROM review_attempts WHERE attempt_id = ?').get('attempt-1');
+      } finally {
+        db.close();
+      }
+    };
+    const before = storedRow();
+    // A running attempt never steps back to `starting` or `requested`, and only insertion writes `refused`.
+    for (const state of ['requested', 'starting', 'refused'] as const) {
+      expect(
+        await run(transitionReviewAttempt({ at: LATER, attemptId: 'attempt-1', dbPath, patch: { pid: 99, state } })),
+      ).toEqual({ applied: false });
+    }
+    expect(storedRow()).toEqual(before);
+    // The runtime's `running` write may land on a row already running, as before.
+    expect(
+      await run(transitionReviewAttempt({ at: LATER, attemptId: 'attempt-1', dbPath, patch: { state: 'running' } })),
+    ).toEqual({ applied: true });
+    // An explicit `fromStates` may only narrow the states the table lets reach the target.
+    const widened = await Effect.runPromise(
+      Effect.flip(
+        transitionReviewAttempt({
+          at: LATER,
+          attemptId: 'attempt-1',
+          dbPath,
+          fromStates: ['requested', 'running'],
+          patch: { state: 'starting' },
+        }),
+      ),
+    );
+    expect(widened).toMatchObject({ operation: 'transitionReviewAttempt', reason: 'invalid-input' });
+    expect((await run(queryReviewAttempts({ dbPath }))).attempts[0]).toMatchObject({ pid: 77, state: 'running' });
+  });
+
   test('marks every live attempt of the machine lost with a bounded reason and leaves the rest alone', async () => {
     const dbPath = await createStore();
     // Distinct identities on distinct revisions of the checkout: each row is live beside the others.
@@ -821,7 +864,12 @@ describe('review attempt store', () => {
           },
         }),
       ),
-    ).toEqual({ applied: true });
+    ).toEqual({
+      applied: true,
+      recorded: true,
+      releaseEvidence: 'outcome-recorded-late',
+      releasedAt: '2026-10-22T10:01:00.000Z',
+    });
     await run(
       releaseReviewAttemptReservation({
         at: '2026-10-22T10:02:00.000Z',
@@ -1176,5 +1224,772 @@ describe('a stored review attempt JSON column that no longer parses', () => {
     const failure = await Effect.runPromise(Effect.flip(queryReviewAttempts({ dbPath })));
     expect(failure).toMatchObject({ reason: 'corrupt' });
     expect(failure.message).toContain('review_attempts.declaration_json');
+  });
+});
+
+describe('a stored review attempt that decodes but fails its shape check', () => {
+  const SESSION = '3a7b1c2d-4e5f-4a6b-8c7d-9e0f1a2b3c4d';
+  const RELEASED = '2026-12-06T09:00:00.000Z';
+
+  /** A running attempt whose scope JSON is valid JSON of the wrong shape, then the planted plain columns. */
+  const plantUnreadableAttempt = async (assignments: readonly string[], values: readonly string[]): Promise<string> => {
+    const dbPath = await createStore();
+    await run(
+      requestReviewAttempt({ attempt: newAttempt({ attemptId: 'attempt-1', launchSessionId: SESSION }), dbPath }),
+    );
+    await run(transitionReviewAttempt({ at: LATER, attemptId: 'attempt-1', dbPath, patch: { state: 'running' } }));
+    const raw = new Database(dbPath);
+    try {
+      raw.exec('PRAGMA ignore_check_constraints = ON');
+      raw
+        .query(
+          `UPDATE review_attempts SET ${['scope_json = \'{"x":1}\'', ...assignments].join(', ')} WHERE attempt_id = ?`,
+        )
+        .run(...values, 'attempt-1');
+    } finally {
+      raw.close();
+    }
+    return dbPath;
+  };
+
+  test('is counted in skipped and listed with the plain columns its release needs', async () => {
+    const dbPath = await plantUnreadableAttempt([], []);
+    expect(await run(queryReviewAttempts({ dbPath, machineId: MACHINE }))).toEqual({
+      attempts: [],
+      skipped: 1,
+      truncated: false,
+      unreadable: [
+        {
+          attemptId: 'attempt-1',
+          endedAt: null,
+          executorHarness: 'claude-code',
+          launchSessionId: SESSION,
+          releasedAt: null,
+          state: 'running',
+        },
+      ],
+    });
+    // The reserving filter reaches it too: it still holds its target.
+    expect((await run(queryReviewAttempts({ dbPath, reserving: true }))).unreadable).toHaveLength(1);
+  });
+
+  const listed = (fields: Partial<UnreadableReviewAttempt>): UnreadableReviewAttempt => ({
+    attemptId: 'attempt-1',
+    endedAt: null,
+    executorHarness: 'claude-code',
+    launchSessionId: SESSION,
+    releasedAt: null,
+    state: 'running',
+    ...fields,
+  });
+  const cases: readonly {
+    readonly assignments: readonly string[];
+    readonly expected: UnreadableReviewAttempt | null;
+    readonly name: string;
+    readonly values: readonly string[];
+  }[] = [
+    {
+      assignments: ['ended_at = ?'],
+      expected: listed({ endedAt: null }),
+      name: 'U+0001 inside the end instant',
+      values: ['2026-12-06T09:\u000100:00.000Z'],
+    },
+    {
+      assignments: ['ended_at = ?'],
+      expected: listed({ endedAt: null }),
+      name: 'an end instant that is no instant',
+      values: ['yesterday'],
+    },
+    {
+      assignments: ['ended_at = ?'],
+      expected: listed({ endedAt: '2026-12-06T09:00:00.000Z' }),
+      name: 'a non-canonical end instant',
+      values: ['2026-12-06T10:00:00+01:00'],
+    },
+    { assignments: ['attempt_id = ?'], expected: null, name: 'U+0001 inside the id', values: ['attempt-\u00011'] },
+    {
+      assignments: ['attempt_id = ?'],
+      expected: null,
+      name: 'an id one character over its bound',
+      values: ['a'.repeat(REVIEW_ATTEMPT_BOUNDS.maxId + 1)],
+    },
+    {
+      assignments: ['launch_session_id = ?'],
+      expected: listed({ launchSessionId: null }),
+      name: 'U+0001 inside the launch session id',
+      values: [`${SESSION.slice(0, 35)}\u0001`],
+    },
+    {
+      assignments: ['launch_session_id = ?'],
+      expected: listed({ launchSessionId: null }),
+      name: 'a 37-character launch session id',
+      values: [`${SESSION}0`],
+    },
+    {
+      assignments: ['executor_harness = ?'],
+      expected: listed({ executorHarness: null, launchSessionId: null }),
+      name: 'a harness outside the list beside a valid launch session id',
+      values: ['unknown'],
+    },
+    { assignments: ['state = ?'], expected: null, name: 'a state outside the list', values: ['unknown'] },
+    {
+      assignments: ["state = 'lost'", 'released_at = ?'],
+      expected: null,
+      name: 'an invalid release instant on a lost row',
+      values: ['not a time'],
+    },
+    {
+      assignments: ['released_at = ?'],
+      expected: null,
+      name: 'a valid release instant on a running row',
+      values: [RELEASED],
+    },
+    {
+      assignments: ["state = 'lost'", 'released_at = ?'],
+      expected: listed({ releasedAt: RELEASED, state: 'lost' }),
+      name: 'a valid release instant on a lost row',
+      values: [RELEASED],
+    },
+  ];
+  for (const entry of cases) {
+    test(`with ${entry.name}: ${entry.expected === null ? 'left out' : 'listed'} and counted in skipped`, async () => {
+      const dbPath = await plantUnreadableAttempt(entry.assignments, entry.values);
+      expect(await run(queryReviewAttempts({ dbPath, machineId: MACHINE }))).toEqual({
+        attempts: [],
+        skipped: 1,
+        truncated: false,
+        unreadable: entry.expected === null ? [] : [entry.expected],
+      });
+    });
+  }
+
+  describe('a release leaves a complete release pair: a complete stored pair stands, an incomplete one is completed', () => {
+    const EARLIER = '2026-10-22T11:00:00.000Z';
+    interface StoredRelease {
+      readonly releasedAt: string | null;
+      readonly releaseEvidence: string | null;
+      readonly state: string;
+      readonly updatedAt: string;
+    }
+    const readStored = (dbPath: string): StoredRelease => {
+      const raw = new Database(dbPath, { readonly: true });
+      try {
+        return raw
+          .query(
+            `SELECT state, released_at AS releasedAt, release_evidence AS releaseEvidence, updated_at AS updatedAt
+               FROM review_attempts WHERE attempt_id = 'attempt-1'`,
+          )
+          .get() as StoredRelease;
+      } finally {
+        raw.close();
+      }
+    };
+    const DECLARED = 'operator-declared-ended';
+    const cells: readonly {
+      readonly after: Omit<StoredRelease, 'state'> & { readonly read: 'parsed' | 'unreadable' };
+      readonly applied: boolean;
+      readonly before: 'parsed' | 'unreadable';
+      readonly name: string;
+      readonly planted: { readonly releaseEvidence: string | null; readonly releasedAt: string | null };
+      readonly state: 'lost' | 'running';
+    }[] = [
+      {
+        after: { read: 'parsed', releaseEvidence: DECLARED, releasedAt: RELEASED, updatedAt: RELEASED },
+        applied: true,
+        before: 'parsed',
+        name: 'no instant and no evidence: both written',
+        planted: { releaseEvidence: null, releasedAt: null },
+        state: 'lost',
+      },
+      {
+        after: { read: 'parsed', releaseEvidence: DECLARED, releasedAt: RELEASED, updatedAt: RELEASED },
+        applied: true,
+        before: 'unreadable',
+        name: 'an evidence without instant: replaced by this release with its instant',
+        planted: { releaseEvidence: 'process-absent', releasedAt: null },
+        state: 'lost',
+      },
+      {
+        after: { read: 'parsed', releaseEvidence: DECLARED, releasedAt: EARLIER, updatedAt: RELEASED },
+        applied: true,
+        before: 'unreadable',
+        name: 'an instant without evidence: the instant stands and receives this evidence',
+        planted: { releaseEvidence: null, releasedAt: EARLIER },
+        state: 'lost',
+      },
+      {
+        after: { read: 'parsed', releaseEvidence: 'outcome-recorded-late', releasedAt: EARLIER, updatedAt: RELEASED },
+        applied: true,
+        before: 'parsed',
+        name: 'a complete pair: never rewritten',
+        planted: { releaseEvidence: 'outcome-recorded-late', releasedAt: EARLIER },
+        state: 'lost',
+      },
+      {
+        after: { read: 'parsed', releaseEvidence: null, releasedAt: null, updatedAt: LATER },
+        applied: false,
+        before: 'parsed',
+        name: 'a running row: not touched',
+        planted: { releaseEvidence: null, releasedAt: null },
+        state: 'running',
+      },
+    ];
+    for (const cell of cells) {
+      test(cell.name, async () => {
+        const dbPath = await createStore();
+        await run(
+          requestReviewAttempt({ attempt: newAttempt({ attemptId: 'attempt-1', launchSessionId: SESSION }), dbPath }),
+        );
+        await run(transitionReviewAttempt({ at: LATER, attemptId: 'attempt-1', dbPath, patch: { state: 'running' } }));
+        if (cell.state === 'lost') {
+          await run(
+            markReviewAttemptsLost({ at: LATER, dbPath, machineId: MACHINE, reason: () => 'engine restarted' }),
+          );
+          const raw = new Database(dbPath);
+          try {
+            raw
+              .query(
+                'UPDATE review_attempts SET released_at = ?, release_evidence = ?, updated_at = ? WHERE attempt_id = ?',
+              )
+              .run(cell.planted.releasedAt, cell.planted.releaseEvidence, LATER, 'attempt-1');
+          } finally {
+            raw.close();
+          }
+        }
+        // Parsed: the one row, with its own release fields. Unreadable: listed by its plain columns, not skipped by
+        // every list (the engine could not release a row in that state).
+        const expectRead = async (
+          expected: 'parsed' | 'unreadable',
+          pair: { readonly releaseEvidence: string | null; readonly releasedAt: string | null },
+        ) => {
+          const result = await run(queryReviewAttempts({ dbPath, machineId: MACHINE }));
+          if (expected === 'parsed') {
+            expect(result).toMatchObject({
+              attempts: [{ attemptId: 'attempt-1', ...pair, state: cell.state }],
+              skipped: 0,
+              unreadable: [],
+            });
+          } else {
+            expect(result).toEqual({
+              attempts: [],
+              skipped: 1,
+              truncated: false,
+              unreadable: [listed({ endedAt: LATER, releasedAt: pair.releasedAt, state: 'lost' })],
+            });
+          }
+        };
+        await expectRead(cell.before, cell.planted);
+
+        expect(
+          await run(
+            releaseReviewAttemptReservation({ at: RELEASED, attemptId: 'attempt-1', dbPath, evidence: DECLARED }),
+          ),
+        ).toEqual(
+          cell.applied
+            ? {
+                applied: true,
+                // Recorded unless a complete pair stood; the answer is the pair the row holds after the write.
+                recorded: cell.planted.releasedAt === null || cell.planted.releaseEvidence === null,
+                releaseEvidence: cell.after.releaseEvidence,
+                releasedAt: cell.after.releasedAt,
+              }
+            : { applied: false },
+        );
+        const { read, ...stored } = cell.after;
+        expect(readStored(dbPath)).toEqual({ ...stored, state: cell.state });
+        await expectRead(read, { releaseEvidence: stored.releaseEvidence, releasedAt: stored.releasedAt });
+      });
+    }
+  });
+});
+
+describe('a review store answer names what the store holds', () => {
+  const SESSION = '3a7b1c2d-4e5f-4a6b-8c7d-9e0f1a2b3c4d';
+  const UNREADABLE_SCOPE = 'scope_json = \'{"x":1}\'';
+
+  const rawWrite = (dbPath: string, sql: string, ...values: string[]): void => {
+    const raw = new Database(dbPath);
+    try {
+      raw.query(sql).run(...values);
+    } finally {
+      raw.close();
+    }
+  };
+  const storedIds = (dbPath: string): string[] => {
+    const raw = new Database(dbPath, { readonly: true });
+    try {
+      return (
+        raw.query('SELECT attempt_id FROM review_attempts ORDER BY attempt_id').all() as { attempt_id: string }[]
+      ).map((row) => row.attempt_id);
+    } finally {
+      raw.close();
+    }
+  };
+
+  describe('requestReviewAttempt', () => {
+    test('an insert whose row cannot be read back fails with the contract error as its cause and leaves no row', async () => {
+      const dbPath = await createStore();
+      // The row is spoiled inside the insert's own transaction, so the readback refuses it.
+      rawWrite(
+        dbPath,
+        `CREATE TRIGGER spoil_inserted_attempt AFTER INSERT ON review_attempts BEGIN
+           UPDATE review_attempts SET ${UNREADABLE_SCOPE} WHERE attempt_id = NEW.attempt_id;
+         END`,
+      );
+      const failure = await Effect.runPromise(
+        Effect.flip(requestReviewAttempt({ attempt: newAttempt({ attemptId: 'attempt-spoiled' }), dbPath })),
+      );
+      expect(failure.reason).toBe('storage-failure');
+      expect(failure.message).toContain(
+        'Review attempt attempt-spoiled does not satisfy its own contract after insert',
+      );
+      expect(failure.message).not.toContain('no transaction is active');
+      expect(storedIds(dbPath)).toEqual([]);
+    });
+
+    test('a store failure after which SQLite already rolled back fails with that failure as its cause', async () => {
+      // This pins the cause only. A launch writes a single statement in its transaction, so this seam cannot show an
+      // earlier write undone: the helper's own test in sqlite-database.test.ts does.
+      const dbPath = await createStore();
+      rawWrite(
+        dbPath,
+        `CREATE TRIGGER refuse_attempt BEFORE INSERT ON review_attempts BEGIN
+           SELECT RAISE(ROLLBACK, 'the store refused the attempt row');
+         END`,
+      );
+      const failure = await Effect.runPromise(
+        Effect.flip(requestReviewAttempt({ attempt: newAttempt({ attemptId: 'attempt-refused' }), dbPath })),
+      );
+      expect(failure.reason).toBe('storage-failure');
+      expect(failure.message).toContain('the store refused the attempt row');
+      expect(failure.message).not.toContain('no transaction is active');
+    });
+
+    test('a launch whose identity matches a reserving row the store cannot read is refused naming that row, and inserts nothing', async () => {
+      const dbPath = await createStore();
+      await run(
+        requestReviewAttempt({ attempt: newAttempt({ attemptId: 'attempt-held', launchSessionId: SESSION }), dbPath }),
+      );
+      rawWrite(dbPath, `UPDATE review_attempts SET ${UNREADABLE_SCOPE} WHERE attempt_id = 'attempt-held'`);
+
+      const answer = await run(requestReviewAttempt({ attempt: newAttempt({ attemptId: 'attempt-second' }), dbPath }));
+      expect(answer).toMatchObject({
+        holder: { family: 'review-attempt', id: 'attempt-held', state: 'requested' },
+        kind: 'target-reserved',
+        message: expect.stringContaining('review attempt attempt-held (requested) already reserves this review'),
+      });
+      expect(storedIds(dbPath)).toEqual(['attempt-held']);
+    });
+
+    test('a launch whose identity matches a reserving row whose JSON does not decode is refused naming that row', async () => {
+      const dbPath = await createStore();
+      await run(
+        requestReviewAttempt({ attempt: newAttempt({ attemptId: 'attempt-held', launchSessionId: SESSION }), dbPath }),
+      );
+      rawWrite(dbPath, "UPDATE review_attempts SET scope_json = 'not json' WHERE attempt_id = 'attempt-held'");
+
+      const answer = await run(requestReviewAttempt({ attempt: newAttempt({ attemptId: 'attempt-second' }), dbPath }));
+      expect(answer).toMatchObject({
+        holder: { family: 'review-attempt', id: 'attempt-held', state: 'requested' },
+        kind: 'target-reserved',
+        message: expect.stringContaining('review attempt attempt-held (requested)'),
+      });
+      expect(storedIds(dbPath)).toEqual(['attempt-held']);
+    });
+
+    test('the same identity at another revision is refused with the identity named, not the revision', async () => {
+      const dbPath = await createStore();
+      await run(requestReviewAttempt({ attempt: newAttempt({ attemptId: 'attempt-held' }), dbPath }));
+      rawWrite(dbPath, `UPDATE review_attempts SET ${UNREADABLE_SCOPE} WHERE attempt_id = 'attempt-held'`);
+
+      const answer = await run(
+        requestReviewAttempt({
+          attempt: newAttempt({ attemptId: 'attempt-second', reservation: reservationOf('c') }),
+          dbPath,
+        }),
+      );
+      expect(answer).toMatchObject({ holder: { id: 'attempt-held' }, kind: 'target-reserved' });
+      expect(answer.kind === 'target-reserved' ? answer.message : '').toContain(
+        'review attempt attempt-held (requested) already holds this review identity',
+      );
+      expect(answer.kind === 'target-reserved' ? answer.message : '').not.toContain('frozen revision)');
+      expect(storedIds(dbPath)).toEqual(['attempt-held']);
+    });
+
+    test('a same-identity row that is no holder of the machine fails as corrupt, naming the row', async () => {
+      const dbPath = await createStore();
+      await run(
+        requestReviewAttempt({
+          attempt: newAttempt({ attemptId: 'attempt-elsewhere', machineId: 'machine-other' }),
+          dbPath,
+        }),
+      );
+      rawWrite(dbPath, `UPDATE review_attempts SET ${UNREADABLE_SCOPE} WHERE attempt_id = 'attempt-elsewhere'`);
+
+      const failure = await Effect.runPromise(
+        Effect.flip(requestReviewAttempt({ attempt: newAttempt({ attemptId: 'attempt-second' }), dbPath })),
+      );
+      expect(failure.reason).toBe('corrupt');
+      expect(failure.message).toContain('attempt-elsewhere');
+      expect(failure.message).not.toContain('no transaction is active');
+      expect(storedIds(dbPath)).toEqual(['attempt-elsewhere']);
+    });
+  });
+
+  /** A lost, unreleased attempt at `NOW`: the row that holds the target's reservation. */
+  const plantHeldAttempt = async (dbPath: string, attemptId = 'attempt-held'): Promise<void> => {
+    await run(requestReviewAttempt({ attempt: newAttempt({ attemptId, launchSessionId: SESSION }), dbPath }));
+    await run(transitionReviewAttempt({ at: LATER, attemptId, dbPath, patch: { state: 'running' } }));
+    await run(markReviewAttemptsLost({ at: LATER, dbPath, machineId: MACHINE, reason: () => 'engine restarted' }));
+  };
+
+  describe('queryReviewAttempts', () => {
+    /** `count` refusals on the held row's target, each newer than the held row, newest last. */
+    const plantRefusals = async (dbPath: string, count: number): Promise<string[]> => {
+      const ids: string[] = [];
+      for (let index = 0; index < count; index++) {
+        const attemptId = `refused-${String(index).padStart(2, '0')}`;
+        await run(
+          requestReviewAttempt({
+            attempt: newRefusal({
+              attemptId,
+              failureReason: 'target-reserved: held',
+              requestedAt: `2026-10-22T10:01:${String(index).padStart(2, '0')}.000Z`,
+            }),
+            dbPath,
+          }),
+        );
+        ids.push(attemptId);
+      }
+      return ids;
+    };
+    const ofTarget = { harness: target.harness, sourceSessionId: target.sourceSessionId };
+
+    test('a held attempt stays listed however many newer refusals follow it, within the limit', async () => {
+      const dbPath = await createStore();
+      await plantHeldAttempt(dbPath);
+      const refusals = await plantRefusals(dbPath, 25);
+
+      const listed = await run(queryReviewAttempts({ dbPath, limit: 20, target: ofTarget }));
+      // The 19 newest refusals, newest first, then the held row in its place in the order.
+      expect(listed.attempts.map((attempt) => attempt.attemptId)).toEqual([
+        ...refusals.toReversed().slice(0, 19),
+        'attempt-held',
+      ]);
+      expect(listed).toMatchObject({ skipped: 0, truncated: true, unreadable: [] });
+    });
+
+    test('a held attempt the store cannot read stays listed among the unreadable rows, within the limit', async () => {
+      const dbPath = await createStore();
+      await plantHeldAttempt(dbPath);
+      rawWrite(dbPath, `UPDATE review_attempts SET ${UNREADABLE_SCOPE} WHERE attempt_id = 'attempt-held'`);
+      const refusals = await plantRefusals(dbPath, 25);
+
+      const listed = await run(queryReviewAttempts({ dbPath, limit: 20, target: ofTarget }));
+      expect(listed.attempts.map((attempt) => attempt.attemptId)).toEqual(refusals.toReversed().slice(0, 19));
+      expect(listed.unreadable.map((row) => row.attemptId)).toEqual(['attempt-held']);
+      expect(listed).toMatchObject({ skipped: 1, truncated: true });
+    });
+
+    test('without a reserving row the list is the newest page, as before', async () => {
+      const dbPath = await createStore();
+      const refusals = await plantRefusals(dbPath, 25);
+
+      const listed = await run(queryReviewAttempts({ dbPath, limit: 20, target: ofTarget }));
+      expect(listed.attempts.map((attempt) => attempt.attemptId)).toEqual(refusals.toReversed().slice(0, 20));
+      expect(listed).toMatchObject({ skipped: 0, truncated: true, unreadable: [] });
+    });
+  });
+
+  describe('releaseReviewAttemptReservation', () => {
+    const SETTLED_AT = '2026-10-22T10:01:00.000Z';
+    const DECLARED_AT = '2026-10-22T10:02:00.000Z';
+
+    test('the answer is the pair the row holds: an earlier complete pair stands and is answered as not recorded by this write', async () => {
+      const dbPath = await createStore();
+      await plantHeldAttempt(dbPath);
+
+      expect(
+        await run(
+          releaseReviewAttemptReservation({
+            at: SETTLED_AT,
+            attemptId: 'attempt-held',
+            dbPath,
+            evidence: 'process-absent',
+          }),
+        ),
+      ).toEqual({ applied: true, recorded: true, releaseEvidence: 'process-absent', releasedAt: SETTLED_AT });
+      expect(
+        await run(
+          releaseReviewAttemptReservation({
+            at: DECLARED_AT,
+            attemptId: 'attempt-held',
+            dbPath,
+            evidence: 'operator-declared-ended',
+          }),
+        ),
+      ).toEqual({ applied: true, recorded: false, releaseEvidence: 'process-absent', releasedAt: SETTLED_AT });
+    });
+
+    test('a stored instant without evidence is completed by this write and answered with the stored instant', async () => {
+      const dbPath = await createStore();
+      await plantHeldAttempt(dbPath);
+      rawWrite(
+        dbPath,
+        `UPDATE review_attempts SET released_at = ?, release_evidence = NULL WHERE attempt_id = 'attempt-held'`,
+        SETTLED_AT,
+      );
+
+      expect(
+        await run(
+          releaseReviewAttemptReservation({
+            at: DECLARED_AT,
+            attemptId: 'attempt-held',
+            dbPath,
+            evidence: 'operator-declared-ended',
+          }),
+        ),
+      ).toEqual({ applied: true, recorded: true, releaseEvidence: 'operator-declared-ended', releasedAt: SETTLED_AT });
+    });
+  });
+});
+
+describe('stored review attempt columns read through the converted guards (plan 148 packet E2)', () => {
+  const SESSION = '3a7b1c2d-4e5f-4a6b-8c7d-9e0f1a2b3c4d';
+  const scopeJson = {
+    base: 'range-base',
+    baseSha: 'b'.repeat(40),
+    fileCount: 2,
+    files: [
+      { additions: 2, coverage: 'partial', deletions: 1, path: 'src/a.ts', previousPath: null, status: 'modified' },
+      { additions: 0, coverage: 'binary', deletions: 0, path: 'b.bin', previousPath: 'a.bin', status: 'copied' },
+    ],
+    headSha: 'a'.repeat(40),
+    includedBytes: 40,
+    includedLines: 3,
+    kind: 'range',
+    parentCount: 1,
+    patchBytes: 90,
+    patchLines: 7,
+    patchSha256: 'e'.repeat(64),
+    repositoryPrefix: 'packages/a/',
+    subject: null,
+    truncated: true,
+    workingTreeDirty: true,
+  };
+  const codexGuaranteeJson = {
+    accountFingerprint: 'f'.repeat(16),
+    approvalPolicy: 'never',
+    cliVersion: '0.163.0',
+    effort: null,
+    externalTools: 'disabled',
+    kind: 'codex-app-server',
+    managedPolicy: 'inherited',
+    model: 'gpt-model',
+    networkAccess: false,
+    sandbox: 'read-only',
+  };
+
+  /** A running attempt, then the planted columns, written past the table's checks as a damaged row would be. */
+  const plant = async (assignments: Readonly<Record<string, unknown>>): Promise<string> => {
+    const dbPath = await createStore();
+    await run(
+      requestReviewAttempt({ attempt: newAttempt({ attemptId: 'attempt-1', launchSessionId: SESSION }), dbPath }),
+    );
+    await run(transitionReviewAttempt({ at: LATER, attemptId: 'attempt-1', dbPath, patch: { state: 'running' } }));
+    const names = Object.keys(assignments);
+    if (names.length > 0) {
+      const raw = new Database(dbPath);
+      try {
+        raw.exec('PRAGMA ignore_check_constraints = ON');
+        raw
+          .query(`UPDATE review_attempts SET ${names.map((name) => `${name} = ?`).join(', ')} WHERE attempt_id = ?`)
+          .run(...(Object.values(assignments) as never[]), 'attempt-1');
+      } finally {
+        raw.close();
+      }
+    }
+    return dbPath;
+  };
+
+  const tuple = (fields: Partial<UnreadableReviewAttempt> = {}): UnreadableReviewAttempt => ({
+    attemptId: 'attempt-1',
+    endedAt: null,
+    executorHarness: 'claude-code',
+    launchSessionId: SESSION,
+    releasedAt: null,
+    state: 'running',
+    ...fields,
+  });
+
+  test('a codex guarantee and a frozen range read back as stored', async () => {
+    const dbPath = await plant({
+      executor_harness: 'codex',
+      guarantee_json: JSON.stringify(codexGuaranteeJson),
+      scope_json: JSON.stringify(scopeJson),
+    });
+    const read = await run(queryReviewAttempts({ dbPath }));
+    expect(read).toMatchObject({ skipped: 0, truncated: false, unreadable: [] });
+    expect(read.attempts[0]?.guarantee).toStrictEqual<unknown>(codexGuaranteeJson);
+    expect(read.attempts[0]?.scope).toStrictEqual<unknown>(scopeJson);
+  });
+
+  const accepted: readonly {
+    readonly assignments: Readonly<Record<string, unknown>>;
+    readonly expected: Partial<ReviewAttempt>;
+    readonly name: string;
+  }[] = [
+    { assignments: { declaration_json: null }, expected: { declaration: null }, name: 'no stored declaration' },
+    {
+      assignments: { declaration_json: '{"harness":"cursor"}' },
+      expected: { declaration: null },
+      name: 'a stored declaration the executor parser refuses',
+    },
+    {
+      assignments: { requested_at: '2026-10-22T12:00:00+02:00' },
+      expected: { requestedAt: NOW },
+      name: 'a request instant with an offset',
+    },
+    {
+      assignments: { checkout_path: '/home/fixture//work/project/' },
+      expected: { target },
+      name: 'a checkout path with doubled and trailing slashes',
+    },
+    {
+      assignments: { exit_code: -1, validations_json: '["ran tests"]' },
+      expected: { exitCode: -1, validations: ['ran tests'] },
+      name: 'a negative exit code and one validation',
+    },
+  ];
+  for (const entry of accepted) {
+    test(`${entry.name}: read, normalized as before`, async () => {
+      const dbPath = await plant(entry.assignments);
+      const read = await run(queryReviewAttempts({ dbPath }));
+      expect(read).toMatchObject({ attempts: [entry.expected], skipped: 0, unreadable: [] });
+    });
+  }
+
+  const refused: readonly {
+    readonly assignments: Readonly<Record<string, unknown>>;
+    readonly expected: UnreadableReviewAttempt;
+    readonly name: string;
+  }[] = [
+    {
+      assignments: { guarantee_json: JSON.stringify({ ...codexGuaranteeJson, networkAccess: true }) },
+      expected: tuple(),
+      name: 'a codex guarantee with network access',
+    },
+    {
+      assignments: {
+        guarantee_json: JSON.stringify({
+          cliVersion: '2.1.306',
+          effort: null,
+          managedSettings: 'absent',
+          model: null,
+          safeMode: true,
+          settingSources: [],
+          tools: ['Read', 'Bash'],
+        }),
+      },
+      expected: tuple(),
+      name: 'a claude guarantee with a write tool',
+    },
+    {
+      assignments: {
+        scope_json: JSON.stringify({
+          ...scopeJson,
+          fileCount: REVIEW_ATTEMPT_BOUNDS.maxScopeFiles + 1,
+          files: Array.from({ length: REVIEW_ATTEMPT_BOUNDS.maxScopeFiles + 1 }, () => scopeJson.files[0]),
+        }),
+      },
+      expected: tuple(),
+      name: 'a scope listing one file over its bound',
+    },
+    {
+      assignments: { scope_json: JSON.stringify({ ...scopeJson, files: [{ ...scopeJson.files[0], extra: 1 }] }) },
+      expected: tuple(),
+      name: 'a scope file with an unknown key',
+    },
+    {
+      assignments: { scope_json: JSON.stringify({ ...scopeJson, truncated: false }) },
+      expected: tuple(),
+      name: 'a scope whose truncation does not match its counts',
+    },
+    {
+      assignments: { scope_json: JSON.stringify({ ...scopeJson, repositoryPrefix: 'packages/../' }) },
+      expected: tuple(),
+      name: 'a scope whose repository prefix climbs out',
+    },
+    {
+      assignments: {
+        validations_json: JSON.stringify(Array.from({ length: REVIEW_ATTEMPT_BOUNDS.maxValidations + 1 }, () => 'x')),
+      },
+      expected: tuple(),
+      name: 'validations over their bound',
+    },
+    { assignments: { validations_json: '{"0":"a"}' }, expected: tuple(), name: 'validations stored as an object' },
+    { assignments: { checkout_origin: null }, expected: tuple(), name: 'a checkout path without its origin' },
+    {
+      assignments: { project_label: 'x'.repeat(REVIEW_ATTEMPT_BOUNDS.maxText + 1) },
+      expected: tuple(),
+      name: 'a project label over its bound',
+    },
+    { assignments: { pid: -1 }, expected: tuple(), name: 'a negative pid' },
+    {
+      assignments: { ended_at: LATER, release_evidence: 'process-absent', state: 'lost' },
+      expected: tuple({ endedAt: LATER, state: 'lost' }),
+      name: 'a release evidence without its instant on a lost row',
+    },
+  ];
+  for (const entry of refused) {
+    test(`${entry.name}: counted in skipped and listed with the same tuple`, async () => {
+      const dbPath = await plant(entry.assignments);
+      expect(await run(queryReviewAttempts({ dbPath, machineId: MACHINE }))).toEqual({
+        attempts: [],
+        skipped: 1,
+        truncated: false,
+        unreadable: [entry.expected],
+      });
+    });
+  }
+});
+
+describe('marking review attempts lost after SQLite already rolled back', () => {
+  test('fails with that failure as its cause, and the attempt marked lost first keeps its state', async () => {
+    const dbPath = await createStore();
+    await run(requestReviewAttempt({ attempt: newAttempt({ attemptId: 'attempt-live' }), dbPath }));
+    await run(
+      requestReviewAttempt({
+        attempt: newAttempt({
+          attemptId: 'attempt-later',
+          idempotencyKey: 'b'.repeat(64),
+          requestedAt: LATER,
+          reservation: reservationOf('2'),
+        }),
+        dbPath,
+      }),
+    );
+    const raw = new Database(dbPath, { create: false, readwrite: true });
+    raw.exec(`CREATE TRIGGER refuse_lost BEFORE UPDATE ON review_attempts
+        WHEN NEW.state = 'lost' AND OLD.attempt_id = 'attempt-later' BEGIN
+        SELECT RAISE(ROLLBACK, 'the store refused to mark the attempt lost');
+      END`);
+    raw.close();
+
+    const failure = await Effect.runPromise(
+      Effect.flip(markReviewAttemptsLost({ at: LATER, dbPath, machineId: MACHINE, reason: () => 'engine restarted' })),
+    );
+    expect(failure.reason).toBe('storage-failure');
+    expect(failure.message).toContain('the store refused to mark the attempt lost');
+    expect(failure.message).not.toContain('no transaction is active');
+    const stored = await run(queryReviewAttempts({ dbPath }));
+    expect(
+      stored.attempts
+        .map(({ attemptId, state }) => ({ attemptId, state }))
+        .sort((a, b) => a.attemptId.localeCompare(b.attemptId)),
+    ).toEqual([
+      { attemptId: 'attempt-later', state: 'requested' },
+      { attemptId: 'attempt-live', state: 'requested' },
+    ]);
   });
 });

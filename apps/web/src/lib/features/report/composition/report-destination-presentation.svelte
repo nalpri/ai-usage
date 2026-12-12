@@ -2,14 +2,11 @@
   import { css } from '@ai-usage/design-system/css';
 
   const reportToolbar = css({ display: 'grid', gap: '10px' });
-  const unavailable = css({ alignItems: 'start', display: 'grid', gap: '12px', justifyItems: 'start' });
-  const retryButton = css({ minH: '44px' });
 </script>
 
 <script lang="ts">
-  import { cx } from '@ai-usage/design-system/css';
-  import { ghostButton } from '@ai-usage/design-system/report';
   import type { ComponentProps, Snippet } from 'svelte';
+  import UnavailableRegion from '../../shell/unavailable-region.svelte';
   import FilterBar from '../breakdown/filter-bar.svelte';
   import ReportRegion from '../core/report-region.svelte';
   import ReportWorkspace from '../core/report-workspace.svelte';
@@ -28,8 +25,9 @@
     breakdownReady,
     filters,
     hasOutput,
-    loadFailed,
+    moduleFailed,
     onRetry,
+    onRetryModule,
     overview = null,
     pending,
     fetching = pending,
@@ -46,8 +44,12 @@
     breakdownReady: boolean;
     filters: ComponentProps<typeof FilterBar>;
     hasOutput: boolean;
-    loadFailed: boolean;
+    /** The requested or the shown view's module failed to load: a failure of its own, beside any read failure. */
+    moduleFailed: boolean;
+    /** Asks the read again (the data Retry); never a module. */
     onRetry: () => Promise<void>;
+    /** Asks the failed module again; never a read. */
+    onRetryModule: () => Promise<void>;
     overview?: ComponentProps<typeof OverviewPage> | null;
     pending: boolean;
     fetching?: boolean;
@@ -66,9 +68,8 @@
     pending,
     refreshError,
   });
-  const retry = async (): Promise<void> => {
-    await onRetry();
-  };
+  // A recovered view takes the focus its Retry held, as a recovered report does.
+  const reportResults = (): HTMLElement | null => document.querySelector<HTMLElement>('[data-dashboard-panel]');
 </script>
 
 <div class={reportToolbar} data-report-toolbar>
@@ -80,6 +81,10 @@
   {/if}
 </div>
 {@render summary()}
+<!-- One region while the module failure lasts, whichever view the results show beside it. -->
+{#if moduleFailed}
+  <UnavailableRegion label="Report view" onRetry={onRetryModule} recoveredFocus={reportResults} />
+{/if}
 <ReportWorkspace {...workspaceProps}>
   {#if activeView === 'overview' && overview}
     <ReportRegion
@@ -98,12 +103,7 @@
     <ReportRegion kind="panel" onRetry={() => onRetryRegion('panel')} pending={fetching} stale={staleRegions.panel}>
       {@render sessions()}
     </ReportRegion>
-  {:else if loadFailed}
-    <div class={unavailable}>
-      <p role="status">Report view is temporarily unavailable.</p>
-      <button class={cx(ghostButton, retryButton)} onclick={retry} type="button">Retry</button>
-    </div>
-  {:else}
+  {:else if !moduleFailed}
     <p aria-live="polite" role="status">Loading report…</p>
   {/if}
 </ReportWorkspace>

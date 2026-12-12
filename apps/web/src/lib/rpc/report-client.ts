@@ -13,6 +13,7 @@ import {
   parseFocusedBreakdownServerResult,
   parseFocusedOverviewServerResult,
   parseFocusedSupportServerResult,
+  type ReportActivityRangeResult,
   type ReportContractClient,
   type ReportRevisionBootstrapResult,
   type ReportRevisionManifestResult,
@@ -44,6 +45,7 @@ export interface ReportClient {
     input: ProviderQuotaHistoryRequest,
     options?: ReportClientCallOptions,
   ) => Promise<ProviderQuotaHistoryResult>;
+  readonly getReportActivityRange: (options?: ReportClientCallOptions) => Promise<ReportActivityRangeResult>;
   readonly getReportPerfEnabled: (options?: ReportClientCallOptions) => Promise<boolean>;
   readonly getReportRevisionBootstrap: (options?: ReportClientCallOptions) => Promise<ReportRevisionBootstrapResult>;
   readonly getReportRevisionManifest: (options?: ReportClientCallOptions) => Promise<ReportRevisionManifestResult>;
@@ -66,6 +68,7 @@ export const createReportClient = (client: ReportContractClient): ReportClient =
   getFocusedReportSupport: async (input, options) =>
     parseFocusedSupportServerResult(await client.report.focusedSupport(input, signalOptions(options)), input),
   getProviderQuotaHistory: async (input, options) => await client.quota.history(input, signalOptions(options)),
+  getReportActivityRange: async (options) => await client.report.activityRange({}, signalOptions(options)),
   getReportPerfEnabled: async (options) => await client.runtime.reportPerfEnabled({}, signalOptions(options)),
   getReportRevisionBootstrap: async (options) => await client.report.revisionBootstrap({}, signalOptions(options)),
   getReportRevisionManifest: async (options) => await client.report.revisionManifest({}, signalOptions(options)),

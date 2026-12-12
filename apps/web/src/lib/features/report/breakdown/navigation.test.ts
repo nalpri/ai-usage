@@ -39,6 +39,7 @@ describe('P8 breakdown navigation', () => {
     const navigation = createBreakdownNavigation((update, nextOptions) => {
       current = update(current);
       options.push(nextOptions);
+      return true;
     });
 
     navigation.setQuery('a', false);
@@ -46,7 +47,12 @@ describe('P8 breakdown navigation', () => {
     navigation.setMachine(['raw-machine-id']);
     navigation.setFieldFilter('provider', 'openai');
 
-    expect(options.slice(0, 2)).toEqual([{ replace: false }, { replace: true }]);
+    // The query field keeps focus across its own writes: without it the first committed write
+    // moved focus to the page and the rest of the typing was lost.
+    expect(options.slice(0, 2)).toEqual([
+      { keepFocus: true, replace: false },
+      { keepFocus: true, replace: true },
+    ]);
     expect(current.machine).toEqual(['raw-machine-id']);
     expect(current.filters.provider).toBe('openai');
     navigation.setFieldFilter('provider', 'openai');
@@ -57,6 +63,7 @@ describe('P8 breakdown navigation', () => {
     let current: DashboardSearch = { ...dashboardSearchDefaultsFor('cost'), tab: 'projects' };
     const navigation = createBreakdownNavigation((update) => {
       current = update(current);
+      return true;
     });
     navigation.setPrimaryTab('breakdown');
     expect(current.tab).toBe('projects');
@@ -68,6 +75,7 @@ describe('P8 breakdown navigation', () => {
     const navigation = createBreakdownNavigation((update, nextOptions) => {
       current = update(current);
       options = nextOptions;
+      return true;
     });
 
     navigation.setBreakdownTab('projects');

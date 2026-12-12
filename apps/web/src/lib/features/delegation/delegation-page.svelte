@@ -1,6 +1,5 @@
 <script lang="ts">
-  import { css } from '@ai-usage/design-system/css';
-  import { page, shell } from '@ai-usage/design-system/svelte';
+  import { page, pageStack, panel, panelSub, shell } from '@ai-usage/design-system/svelte';
   import { useQueryClient } from '@tanstack/svelte-query';
   import { untrack } from 'svelte';
   import { browser } from '$app/env';
@@ -13,21 +12,40 @@
     createDelegationPageClientForBrowser,
     createHydratedDelegationSettingsQuery,
   } from './delegation-query.svelte';
+  import { createDelegationSettingsFailure } from './delegation-settings-failure.svelte';
   import DelegationWorkbench from './delegation-workbench.svelte';
+  import SettingsReadFailure from './settings-read-failure.svelte';
 
-  let { data }: { data: DelegationPageData } = $props();
+  let {
+    data,
+    linkTo,
+  }: {
+    data: DelegationPageData;
+    /** The address of a page of the app as a link on this page writes it (`destinationHref`). */
+    linkTo: (destination: string) => string;
+  } = $props();
   const queryClient = useQueryClient();
   const settingsQuery = createHydratedDelegationSettingsQuery(browser);
   const client = createDelegationPageClientForBrowser(browser);
-  const settings = $derived(settingsQuery.data?.ok ? settingsQuery.data.data : undefined);
-  // A defined failure (demo boundary, incompatible store) keeps its message; a transport failure
-  // carries no safe detail for the page.
-  const failure = $derived.by<string | null>(() => {
-    if (settingsQuery.data && !settingsQuery.data.ok) {
-      return settingsQuery.data.error.message;
-    }
-    return settingsQuery.error ? 'The request did not complete.' : null;
-  });
+  // A failed re-read keeps the settings on screen (Query keeps a query's data through a failed fetch),
+  // and with them every draft the workbench holds.
+  const settings = $derived(settingsQuery.data);
+  // One decision over the served failure and the browser read: the browser's failure, retained through a
+  // Retry, or the document load's failure while the browser has not read the settings yet. Only a document
+  // load carries one, and a document load mounts a new page.
+  const settingsFailure = createDelegationSettingsFailure(
+    untrack(() => data.settingsFailure),
+    () => settingsQuery,
+  );
+  const failure = $derived(settingsFailure.current);
+  const retrySettings = async (): Promise<void> => {
+    await settingsQuery.refetch({ throwOnError: true });
+  };
+  // A Retry that answers removes the failure block and its focused Retry; the focus goes to the section
+  // the reader is in, which the workbench shows once the settings are read.
+  let pageElement = $state<HTMLElement>();
+  const activeSection = (): HTMLElement | null =>
+    pageElement?.querySelector<HTMLElement>('[data-delegation-workbench] [role="tab"][aria-selected="true"]') ?? null;
 
   // The active section lives in the URL: the server reads it for the first render, and a tab change
   // replaces the address (no history entry, focus kept), so a reload or a shared link lands on it. Not a
@@ -42,20 +60,11 @@
       return;
     }
     section = next;
-    await goto(delegationSectionHref(next), { replace: true, reset: false });
+    await goto(linkTo(delegationSectionHref(next)), { replace: true, reset: false });
   };
   const reload = async (): Promise<void> => {
     await invalidateDelegationSettings(queryClient);
   };
-
-  const pageStack = css({ display: 'grid', gap: '16px', maxW: '1280px', minW: 0 });
-  const panel = css({
-    p: '18px',
-    border: '1px solid token(colors.line)',
-    borderRadius: 'md',
-    bg: 'surfaceMuted',
-    color: 'muted',
-  });
 </script>
 
 <div class={shell} data-query-state={data.queryState.dehydratedState.queries.length > 0 ? 'hydrated' : 'deferred'}>
@@ -64,17 +73,19 @@
     data-delegation-hydrated={browser ? 'true' : 'false'}
     data-delegation-revision={settings?.revision ?? ''}
     data-route-shell="delegation"
+    bind:this={pageElement}
   >
     <WorkspaceHeader description={DELEGATION_DESCRIPTION} eyebrow="Read-only reviews" heading="Delegation" />
     <div class={pageStack}>
+      <!-- One block for the failure, apart from the workbench: a failed re-read shows it above the settings
+           it keeps, and the region (with its focused Retry) stays mounted until a read answers. -->
+      {#if failure !== null}
+        <SettingsReadFailure message={failure} onRetry={retrySettings} recoveredFocus={activeSection} />
+      {/if}
       {#if settings}
         <DelegationWorkbench {client} onReload={reload} onSectionChange={changeSection} {section} {settings} />
-      {:else if failure !== null}
-        <section aria-live="polite" class={panel} role="alert">
-          Delegation settings could not be read: {failure}
-        </section>
-      {:else}
-        <section aria-live="polite" class={panel}>Loading delegation settings…</section>
+      {:else if failure === null}
+        <section aria-live="polite" class={panel}><p class={panelSub}>Loading delegation settings…</p></section>
       {/if}
     </div>
   </main>

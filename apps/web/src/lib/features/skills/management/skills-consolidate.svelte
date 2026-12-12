@@ -2,6 +2,7 @@
   import { css, cx } from '@ai-usage/design-system/css';
   import {
     ghostButton,
+    HarnessBadge,
     meta,
     muted,
     skillsDisclosurePanel,
@@ -11,8 +12,7 @@
     statusPillInfo,
     statusPillWarn,
     strongCell,
-  } from '@ai-usage/design-system/report';
-  import { HarnessBadge } from '@ai-usage/design-system/svelte';
+  } from '@ai-usage/design-system/svelte';
   import { count, type UnmanagedGroup } from '../../../foundation/skills-page-model';
 
   const body = css({ display: 'grid', gap: '12px', p: '0 16px 16px' });

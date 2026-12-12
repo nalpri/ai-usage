@@ -12,6 +12,13 @@ export const aiUsagePreset = definePreset({
     extend: {
       light: '[data-theme=light] &',
       dark: '[data-theme=dark] &',
+      // The dark scheme exactly as `dual()` tokens resolve it: the OS preference unless the page
+      // pins light, or an explicit dark pin. A bare `_dark` misses OS-dark users with no pin.
+      darkScheme: {
+        '@media (prefers-color-scheme: dark)': { ':root:not([data-theme=light]) &': '@slot' },
+        '[data-theme=dark] &': '@slot',
+      },
+      reducedTransparency: '@media (prefers-reduced-transparency: reduce)',
     },
   },
   globalCss: {
@@ -65,6 +72,16 @@ export const aiUsagePreset = definePreset({
           to: { opacity: '1', transform: 'translateY(0)' },
         },
       },
+      // Owned breakpoints (ADR 0115): these were Panda's defaults, inherited in
+      // silence. Declaring them here makes the scale a design-system choice;
+      // the screen scoping in screen-breakpoints.ts still applies.
+      breakpoints: {
+        sm: '640px',
+        md: '768px',
+        lg: '1024px',
+        xl: '1280px',
+        '2xl': '1536px',
+      },
       tokens: {
         fonts: {
           sans: {
@@ -75,17 +92,81 @@ export const aiUsagePreset = definePreset({
               'ui-monospace, "SF Mono", SFMono-Regular, "Cascadia Code", Menlo, Consolas, "Liberation Mono", monospace',
           },
         },
+        // Spacing redeclares Panda's numeric scale (0.25rem per step) so the
+        // rhythm is owned here rather than inherited (ADR 0115). Utilities take
+        // the step key (`p: '4'` = 1rem = 16px at the default root size); rem
+        // steps keep the rhythm scaling with the operator's default font size.
+        // Raw px strings are debt that tools/check-design-token-usage.ts counts.
+        spacing: {
+          '0': { value: '0px' },
+          px: { value: '1px' },
+          '0.5': { value: '0.125rem' },
+          '1': { value: '0.25rem' },
+          '1.5': { value: '0.375rem' },
+          '2': { value: '0.5rem' },
+          '2.5': { value: '0.625rem' },
+          '3': { value: '0.75rem' },
+          '3.5': { value: '0.875rem' },
+          '4': { value: '1rem' },
+          '5': { value: '1.25rem' },
+          '6': { value: '1.5rem' },
+          '7': { value: '1.75rem' },
+          '8': { value: '2rem' },
+          '9': { value: '2.25rem' },
+          '10': { value: '2.5rem' },
+          '11': { value: '2.75rem' },
+          '12': { value: '3rem' },
+          '14': { value: '3.5rem' },
+          '16': { value: '4rem' },
+          '20': { value: '5rem' },
+          '24': { value: '6rem' },
+        },
+        fontSizes: {
+          micro: { value: '10px' },
+          caption: { value: '11px' },
+          label: { value: '12px' },
+          bodySm: { value: '13px' },
+          body: { value: '14px' },
+          title: { value: '16px' },
+          section: { value: '20px' },
+          displaySm: { value: '24px' },
+          display: { value: '30px' },
+        },
+        // Closed weight set (ADR 0115): the fractional steps the UI actually
+        // uses on system fonts. Anything else is drift to migrate away.
+        fontWeights: {
+          regular: { value: '400' },
+          medium: { value: '500' },
+          strong: { value: '550' },
+          semibold: { value: '600' },
+          bold: { value: '700' },
+        },
+        // Closed radius scale (ADR 0115). xs/lg/xl previously came from Panda's
+        // defaults in silence; sm/md/full were already the house values.
         radii: {
-          sm: { value: '6px' },
-          md: { value: '10px' },
+          xs: { value: '4px' },
+          sm: { value: '8px' },
+          md: { value: '12px' },
+          lg: { value: '16px' },
+          xl: { value: '24px' },
           full: { value: '999px' },
+        },
+        zIndex: {
+          content: { value: '0' },
+          sticky: { value: '20' },
+          nav: { value: '40' },
+          menu: { value: '50' },
+          drawer: { value: '60' },
+          tooltip: { value: '70' },
+          modal: { value: '80' },
+          toast: { value: '90' },
         },
       },
       textStyles: {
         eyebrow: {
           value: {
             fontFamily: 'sans',
-            fontSize: '10px',
+            fontSize: '11px',
             fontWeight: 550,
             letterSpacing: '0.14em',
             textTransform: 'uppercase',
@@ -93,9 +174,9 @@ export const aiUsagePreset = definePreset({
         },
         label: {
           value: {
-            fontSize: '11px',
+            fontSize: '12px',
             fontWeight: 600,
-            letterSpacing: '0.07em',
+            letterSpacing: '0.06em',
             textTransform: 'uppercase',
           },
         },
@@ -106,16 +187,55 @@ export const aiUsagePreset = definePreset({
             letterSpacing: '-0.01em',
           },
         },
+        // Page display heading: the 42px/450 recipe every route already renders
+        // through the app-local workspace header (ADR 0115). Weight 450 is the
+        // one sanctioned fractional step outside the fontWeights scale.
+        display: {
+          value: {
+            fontFamily: 'sans',
+            fontSize: { base: '30px', md: '42px' },
+            fontWeight: 450,
+            letterSpacing: '-0.045em',
+            lineHeight: 1.15,
+          },
+        },
+        sectionTitle: {
+          value: {
+            fontFamily: 'sans',
+            fontSize: '15px',
+            fontWeight: 600,
+            letterSpacing: '-0.01em',
+          },
+        },
+        bodySm: {
+          value: {
+            fontFamily: 'sans',
+            fontSize: '13px',
+            lineHeight: 1.5,
+          },
+        },
+        caption: {
+          value: {
+            fontFamily: 'sans',
+            fontSize: '11px',
+            lineHeight: 1.45,
+          },
+        },
       },
       semanticTokens: {
         colors: {
-          // Atelier surfaces: soft mineral paper and cool graphite.
+          // Atelier surfaces: soft mineral paper by day, a violet night in the dark scheme.
           // The accent belongs to navigation and interaction, not status or chart identity.
-          canvas: dual('#F6F5F8', '#111116'),
-          surface: dual('#FFFFFF', '#17171E'),
-          surfaceMuted: dual('#EEECF2', '#23222D'),
-          controlDefault: dual('#EEECF2', '#23222D'),
-          track: dual('#E5E1ED', '#302E3C'),
+          canvas: dual('#F2F0F6', '#07061A'),
+          surface: dual('#FFFFFF', '#131129'),
+          // Frosted card-like panels (`glassPanelStyle`): translucent over the night canvas, the
+          // plain opaque surface by day. Floating layers keep the opaque `surface`.
+          surfaceGlass: dual('#FFFFFF', 'rgba(22, 20, 50, 0.72)'),
+          surfaceMuted: dual('#EEECF2', '#231F4A'),
+          controlDefault: dual('#EEECF2', '#231F4A'),
+          // Dark track and line: the opaque equivalents of rgba(150, 140, 255, 0.15) and
+          // rgba(178, 168, 255, 0.15) over the night canvas.
+          track: dual('#E5E1ED', '#1C1A3C'),
 
           // Ink.
           ink: dual('#27232F', '#EAE8F1'),
@@ -124,7 +244,7 @@ export const aiUsagePreset = definePreset({
           faint: dual('#6A6273', '#A19DAF'),
 
           // Hairlines and control borders.
-          line: dual('#DED9E5', '#302D3B'),
+          line: dual('#D5CFE0', '#211E3C'),
           lineStrong: dual('#8A8195', '#7E768C'),
 
           // Lavender is the Atelier interaction accent. Tinted surfaces stay quiet
@@ -194,10 +314,31 @@ export const aiUsagePreset = definePreset({
             danger: dual('#B3261E', '#E08A80'),
             dangerSoft: dual('#F6E1DD', '#3A1E1B'),
           },
+
+          // Decorative backdrop scene (ridgelines, crests, the activity range, the night glow).
+          // The scene renders in the dark scheme only today; the light values borrow the accent
+          // family so a light scene would start from the house palette. Never used for text.
+          scene: {
+            line: dual('#735095', '#8D7BFF'),
+            crest: dual('#EDE3F7', '#D4CBFF'),
+            range: dual('#2C7858', '#4DFFB0'),
+            glow: dual('#6A47C8', '#7662FA'),
+          },
         },
         shadows: {
-          card: dual('0 1px 2px rgba(39, 35, 47, 0.02)', '0 1px 2px rgba(0, 0, 0, 0.12)'),
+          card: dual(
+            '0 1px 2px rgba(39, 35, 47, 0.02)',
+            'inset 0 1px 0 rgba(255, 255, 255, 0.1), 0 1px 2px rgba(0, 0, 0, 0.5), 0 34px 60px -34px rgba(0, 0, 0, 0.95)',
+          ),
           overlay: dual('-12px 0 32px rgba(31, 29, 25, 0.14)', '-12px 0 32px rgba(0, 0, 0, 0.55)'),
+          popover: dual(
+            '0 4px 16px rgba(39, 35, 47, 0.10), 0 1px 3px rgba(39, 35, 47, 0.06)',
+            '0 4px 16px rgba(0, 0, 0, 0.45), 0 1px 3px rgba(0, 0, 0, 0.35)',
+          ),
+          modal: dual(
+            '0 16px 48px rgba(39, 35, 47, 0.18), 0 2px 8px rgba(39, 35, 47, 0.08)',
+            '0 16px 48px rgba(0, 0, 0, 0.6), 0 2px 8px rgba(0, 0, 0, 0.4)',
+          ),
         },
       },
     },

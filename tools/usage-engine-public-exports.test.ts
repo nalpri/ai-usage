@@ -16,6 +16,7 @@ import {
   resolveUsageRuntimePaths,
   usageEngineTargetIdFor,
 } from '@ai-usage/usage-engine-control/node';
+import { parseUsageEngineStartupDiagnostic } from '@ai-usage/usage-engine-control/startup-diagnostic';
 import { createInMemoryUsageEngineControlClient } from '@ai-usage/usage-engine-control/testing';
 import { defineUsageEngineRuntimeFactory } from '@ai-usage/usage-engine-runtime';
 import { queryReportRows } from '@ai-usage/usage-store/reader';
@@ -24,7 +25,7 @@ import { importLocalRows } from '@ai-usage/usage-store/testing';
 // The exact exports maps are enforced by tools/check-package-boundaries.ts (reviewedPackageExports).
 describe('usage engine public package exports', () => {
   test('resolves every declared TypeScript seam through its package specifier', () => {
-    expect(Number(USAGE_ENGINE_PROTOCOL_VERSION)).toBe(4);
+    expect(Number(USAGE_ENGINE_PROTOCOL_VERSION)).toBe(5);
     expect(parseUsageEngineCommand).toBeFunction();
     expect(parseUsageEngineCommandCancellationResult).toBeFunction();
     expect(parseUsageEngineCommandCompletion).toBeFunction();
@@ -37,6 +38,7 @@ describe('usage engine public package exports', () => {
     expect(assertUsageEngineRendezvousTarget).toBeFunction();
     expect(readOpenedFileBounded).toBeFunction();
     expect(resolveUsageRuntimePaths).toBeFunction();
+    expect(parseUsageEngineStartupDiagnostic).toBeFunction();
     expect(createInMemoryUsageEngineControlClient).toBeFunction();
     expect(defineUsageEngineRuntimeFactory).toBeFunction();
     expect(queryReportRows).toBeFunction();

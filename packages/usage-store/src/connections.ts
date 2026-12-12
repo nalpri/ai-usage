@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { Effect } from 'effect';
+import { Context, Effect, Exit } from 'effect';
 import { snapshotUsageStoreBeforeMigration, UsageStoreSnapshotError } from './backup';
 import {
   isBusyStoreCause,
@@ -25,23 +25,17 @@ import {
   revalidatePrivateStoreForConfirmation,
 } from './private-storage';
 import { assertServedReportSchema } from './served-revision';
-import { createTrackedSqliteDatabase, type RawSqliteDatabase, type SqliteDatabase } from './sqlite-database';
+import {
+  createTrackedSqliteDatabase,
+  type RawSqliteDatabase,
+  type SqliteDatabase,
+  tableExists,
+} from './sqlite-database';
 
 const USAGE_STORE_READER_BUSY_TIMEOUT_MS = 1000;
 
 export interface InitializeUsageStoreInput {
   readonly dbPath: string;
-}
-
-export interface CheckpointUsageStoreInput {
-  readonly dbPath: string;
-  readonly mode?: 'passive' | 'truncate';
-}
-
-export interface CheckpointUsageStoreResult {
-  readonly busy: number;
-  readonly checkpointedFrames: number;
-  readonly logFrames: number;
 }
 
 export interface QuiesceUsageStoreForShutdownInput {
@@ -92,10 +86,110 @@ export const migrateWriterDatabase = (db: SqliteDatabase, dbPath: string): boole
   }
 };
 
+// A store open validates (reader) or migrates (writer) once per schema state and process. A result is reused
+// only for the same canonical path, device, inode, `user_version` and `schema_version` (the cookie SQLite
+// moves on every schema change); anything else validates or migrates again. The writer key also carries the
+// migration's own data state, the metadata rows it seeds and the `migration.*` marker values its row steps
+// read, so a reset or missing marker is migrated again.
+const MAX_SCHEMA_STATE_MEMO_ENTRIES = 64;
+
+interface StoreFileIdentity {
+  readonly canonicalPath: string;
+  readonly device: number;
+  readonly inode: number;
+}
+
+class SchemaStateMemo {
+  readonly #keys = new Set<string>();
+
+  has(key: string): boolean {
+    return this.#keys.has(key);
+  }
+
+  record(key: string): void {
+    this.#keys.delete(key);
+    this.#keys.add(key);
+    if (this.#keys.size > MAX_SCHEMA_STATE_MEMO_ENTRIES) {
+      const oldest = this.#keys.values().next();
+      if (!oldest.done) {
+        this.#keys.delete(oldest.value);
+      }
+    }
+  }
+}
+
+const validatedReaderSchemaStates = new SchemaStateMemo();
+const migratedWriterSchemaStates = new SchemaStateMemo();
+
+// The parent is canonicalized and the leaf kept, as the read-only open does, so one store has one key.
+const canonicalStorePath = (dbPath: string): string =>
+  path.join(fs.realpathSync.native(path.dirname(dbPath)), path.basename(dbPath));
+
+const storeFileIdentity = (dbPath: string): StoreFileIdentity => {
+  const stat = fs.lstatSync(dbPath);
+  return { canonicalPath: canonicalStorePath(dbPath), device: stat.dev, inode: stat.ino };
+};
+
+const sameStoreFile = (left: StoreFileIdentity, right: StoreFileIdentity): boolean =>
+  left.canonicalPath === right.canonicalPath && left.device === right.device && left.inode === right.inode;
+
+const schemaStateKey = (db: SqliteDatabase, file: StoreFileIdentity): string => {
+  const { user_version: userVersion } = db.query('PRAGMA user_version').get() as { user_version: number };
+  const { schema_version: schemaVersion } = db.query('PRAGMA schema_version').get() as { schema_version: number };
+  return `${file.canonicalPath}\0${file.device}\0${file.inode}\0${userVersion}\0${schemaVersion}`;
+};
+
+// Which metadata rows exist, with the value of the `migration.*` markers only: the generation counters
+// move with every import and are not migration state.
+const migrationDataState = (db: SqliteDatabase): string => {
+  if (!tableExists(db, 'usage_store_metadata')) {
+    return 'no-metadata';
+  }
+  const rows = db
+    .query(
+      "SELECT key, CASE WHEN key LIKE 'migration.%' THEN value END AS marker FROM usage_store_metadata ORDER BY key",
+    )
+    .all() as Array<{ key: string; marker: unknown }>;
+  return JSON.stringify(rows.map(({ key, marker }) => [key, marker]));
+};
+
+// The writer opens by path, so the file is identified before the open (`before`) and again after the key
+// is read; a file swapped in between gets no key and is migrated. A store whose key cannot be read (a newer
+// or damaged metadata table) gets no key either: `migrate()` then runs and its typed failure is the one
+// reported (`schema-too-new`, `migration-failure`), not the key read's.
+const writerSchemaStateKey = (db: SqliteDatabase, dbPath: string, before: StoreFileIdentity): string | null => {
+  let key: string;
+  try {
+    key = `${schemaStateKey(db, before)}\0${migrationDataState(db)}`;
+  } catch {
+    return null;
+  }
+  return sameStoreFile(before, storeFileIdentity(dbPath)) ? key : null;
+};
+
+const migrateWriterDatabaseOncePerSchemaState = (
+  db: SqliteDatabase,
+  dbPath: string,
+  file: StoreFileIdentity,
+): boolean => {
+  const key = writerSchemaStateKey(db, dbPath, file);
+  if (key !== null && migratedWriterSchemaStates.has(key)) {
+    return false;
+  }
+  const schemaChanged = migrateWriterDatabase(db, dbPath);
+  // Read after the commit: a migration that changed the schema moved the cookie.
+  const migratedKey = writerSchemaStateKey(db, dbPath, file);
+  if (migratedKey !== null) {
+    migratedWriterSchemaStates.record(migratedKey);
+  }
+  return schemaChanged;
+};
+
 const openUsageStoreWriterDatabase = (dbPath: string): Effect.Effect<SqliteDatabase, UsageStoreError> =>
   Effect.tryPromise({
     try: async () => {
       preparePrivateStoreFile(dbPath);
+      const file = storeFileIdentity(dbPath);
       const { Database } = await import('bun:sqlite');
       const db = createTrackedSqliteDatabase(new Database(dbPath) as unknown as RawSqliteDatabase);
       try {
@@ -109,7 +203,7 @@ const openUsageStoreWriterDatabase = (dbPath: string): Effect.Effect<SqliteDatab
         db.exec('PRAGMA synchronous = NORMAL');
         applySortCapacityPragmas(db);
         db.exec('PRAGMA foreign_keys = ON');
-        const schemaChanged = migrateWriterDatabase(db, dbPath);
+        const schemaChanged = migrateWriterDatabaseOncePerSchemaState(db, dbPath, file);
         if (schemaChanged) {
           db.exec('PRAGMA wal_checkpoint(PASSIVE)');
         }
@@ -167,12 +261,17 @@ interface OpenReadOnlyUsageStoreFileOptions {
   readonly queryOnly: boolean;
 }
 
+interface ReadOnlyUsageStoreFile {
+  readonly db: SqliteDatabase;
+  readonly file: StoreFileIdentity;
+}
+
 // Opens the store file read-only, bound to the private file identity inspected before the open; no schema
 // validation.
 const openReadOnlyUsageStoreFile = async (
   dbPath: string,
   options: OpenReadOnlyUsageStoreFileOptions,
-): Promise<SqliteDatabase> => {
+): Promise<ReadOnlyUsageStoreFile> => {
   const identity = inspectPrivateStoreForConfirmation(dbPath);
   const { constants, Database } = await import('bun:sqlite');
   // Bun's options object does not expose SQLITE_OPEN_URI or NOFOLLOW, so pass the documented SQLite flags
@@ -185,8 +284,8 @@ const openReadOnlyUsageStoreFile = async (
   // file before opening it. Keeping the leaf name out of realpath means NOFOLLOW
   // still rejects a leaf swapped to a symlink. The identity revalidation below
   // binds the original path to the exact device/inode inspected above.
-  const canonicalParent = fs.realpathSync.native(path.dirname(dbPath));
-  const fileUrl = pathToFileURL(path.join(canonicalParent, path.basename(dbPath)));
+  const canonicalPath = canonicalStorePath(dbPath);
+  const fileUrl = pathToFileURL(canonicalPath);
   fileUrl.searchParams.set('mode', 'ro');
   if (options.immutable) {
     // With no committed WAL frames, immutable mode prevents a preview from creating WAL/SHM sidecars.
@@ -202,7 +301,7 @@ const openReadOnlyUsageStoreFile = async (
     }
     db.exec('PRAGMA foreign_keys = ON');
     revalidatePrivateStoreForConfirmation(dbPath, identity);
-    return db;
+    return { db, file: { canonicalPath, device: identity.database.device, inode: identity.database.inode } };
   } catch (cause) {
     try {
       db.close(true);
@@ -222,7 +321,10 @@ const openValidatedReadOnlyUsageStore = async (
   dbPath: string,
   options: OpenReadOnlyUsageStoreOptions,
 ): Promise<SqliteDatabase> => {
-  const db = await openReadOnlyUsageStoreFile(dbPath, { immutable: options.immutable, queryOnly: true });
+  const { db, file } = await openReadOnlyUsageStoreFile(dbPath, {
+    immutable: options.immutable,
+    queryOnly: true,
+  });
   try {
     const schemaVersion = db.query('PRAGMA user_version').get() as { user_version: number };
     if (schemaVersion.user_version < USAGE_STORE_SCHEMA_VERSION) {
@@ -241,8 +343,12 @@ const openValidatedReadOnlyUsageStore = async (
         'schema-too-new',
       );
     }
-    assertUsageLocalMachineSchema(db, dbPath, options.operation);
-    assertServedReportSchema(db);
+    const key = schemaStateKey(db, file);
+    if (!validatedReaderSchemaStates.has(key)) {
+      assertUsageLocalMachineSchema(db, dbPath, options.operation);
+      assertServedReportSchema(db);
+      validatedReaderSchemaStates.record(key);
+    }
     db.clearStatements();
     return db;
   } catch (cause) {
@@ -293,7 +399,7 @@ const openUsageStorePreviewDatabase = (dbPath: string): Effect.Effect<SqliteData
 
 const openUsageStoreBackupSourceDatabase = (dbPath: string): Effect.Effect<SqliteDatabase, UsageStoreError> =>
   Effect.tryPromise({
-    try: async () => await openReadOnlyUsageStoreFile(dbPath, { immutable: false, queryOnly: false }),
+    try: async () => (await openReadOnlyUsageStoreFile(dbPath, { immutable: false, queryOnly: false })).db,
     catch: (cause) => usageStoreReadError('backupUsageStore', dbPath, cause),
   });
 
@@ -393,18 +499,214 @@ export const withUsageStoreWriter = <A>(
   );
 };
 
+/** A write unit's connection while the unit is open; `null` once it closed. */
+interface HeldUsageStoreConnection {
+  connection: SqliteDatabase | null;
+}
+
+// Set by the class's static block: the only code outside the class that reads a target's held connection.
+let heldConnectionOf: (target: UsageStoreWriteTarget) => HeldUsageStoreConnection | undefined;
+
+/**
+ * Where a store write runs: on a connection of its own (`usageStoreAt`), or on the connection a write unit
+ * holds (`withUsageStoreUnit`). Opaque: the connection sits in a private field, so the database handle never
+ * leaves the package; `./writer` exports the type only, so only this module constructs one.
+ */
+export class UsageStoreWriteTarget {
+  readonly dbPath: string;
+  // `undefined`: one connection per write.
+  readonly #held: HeldUsageStoreConnection | undefined;
+
+  constructor(dbPath: string, held: HeldUsageStoreConnection | undefined) {
+    this.dbPath = dbPath;
+    this.#held = held;
+  }
+
+  static {
+    heldConnectionOf = (target) => target.#held;
+  }
+}
+
+/** A target whose every write opens, migrates if needed, and closes its own writer connection. */
+export const usageStoreAt = (dbPath: string): UsageStoreWriteTarget => new UsageStoreWriteTarget(dbPath, undefined);
+
+/**
+ * How a store write names its store: by path (one connection for this write) or by a target. The input
+ * types of the writes a write unit can run spread this union.
+ */
+export type UsageStoreWriteInput =
+  | { readonly dbPath: string; readonly store?: never }
+  | { readonly dbPath?: never; readonly store: UsageStoreWriteTarget };
+
+/** The one place `{ dbPath }` and `{ store }` are told apart, by key. */
+export const usageStoreWriteTargetOf = (input: UsageStoreWriteInput): UsageStoreWriteTarget =>
+  input.store === undefined ? usageStoreAt(input.dbPath) : input.store;
+
+/**
+ * Runs `use` on the target's connection: a path target through `withUsageStoreWriter`, a unit on its held
+ * connection without opening or closing anything. `use` keeps its own transaction either way. A closed unit
+ * fails `invalid-input`; a held connection still inside a transaction (a failed write whose `ROLLBACK` also
+ * failed) fails `storage-failure`, so no write joins a transaction it did not begin. Both failures carry
+ * the caller's `operation`.
+ */
+export const withUsageStoreWriteTarget = <A>(
+  target: UsageStoreWriteTarget,
+  operation: string,
+  use: (db: SqliteDatabase) => Effect.Effect<A, UsageStoreError>,
+): Effect.Effect<A, UsageStoreError> => {
+  const held = heldConnectionOf(target);
+  if (held === undefined) {
+    return withUsageStoreWriter(target.dbPath, use);
+  }
+  // Read when the write runs, not when it is built: the unit may have closed in between.
+  return Effect.suspend(() => {
+    const { connection } = held;
+    if (connection === null) {
+      return Effect.fail(
+        usageStoreError(operation, target.dbPath, 'The write unit is already closed', 'invalid-input'),
+      );
+    }
+    if (connection.inTransaction) {
+      return Effect.fail(
+        usageStoreError(
+          operation,
+          target.dbPath,
+          'The write unit connection is still inside a transaction an earlier write left open',
+          'storage-failure',
+        ),
+      );
+    }
+    return use(connection);
+  });
+};
+
+/**
+ * A write unit: one writer connection (opened through `withUsageStoreWriter`, so the test seam sees one
+ * open) for every store write `use` runs with `{ store: unit }`. Each write keeps its own immediate transaction,
+ * so a failure leaves the earlier writes committed, as separate connections would. The connection closes
+ * after `use` on success, failure and interruption, and the unit refuses writes from then on. Open a unit
+ * only after every network or process call that precedes the writes: it holds a connection while it runs.
+ */
+export const withUsageStoreUnit = <A, E>(
+  dbPath: string,
+  use: (unit: UsageStoreWriteTarget) => Effect.Effect<A, E>,
+): Effect.Effect<A, E | UsageStoreError> =>
+  Effect.flatten(
+    withUsageStoreWriter(dbPath, (db) => {
+      const held: HeldUsageStoreConnection = { connection: db };
+      const release = Effect.sync(() => {
+        held.connection = null;
+      });
+      // The caller's failure (or interruption) leaves the writer as an `Exit` and is re-raised after the close.
+      return Effect.exit(Effect.suspend(() => use(new UsageStoreWriteTarget(dbPath, held)))).pipe(
+        Effect.ensuring(release),
+      );
+    }),
+  );
+
+interface UsageStoreReadSnapshot {
+  readonly db: SqliteDatabase;
+  readonly dbPath: string;
+}
+
+/** Fiber-local reader held by `withUsageStoreReadSnapshot` while its effect runs; inherited by child fibers. */
+const currentUsageStoreReadSnapshot = Context.Reference<UsageStoreReadSnapshot | undefined>(
+  '@ai-usage/usage-store/CurrentUsageStoreReadSnapshot',
+  { defaultValue: () => undefined },
+);
+
+/**
+ * A reader of `dbPath`. Inside `withUsageStoreReadSnapshot` for the same path it runs `use` on the snapshot's
+ * connection, inside its read transaction, without opening or closing anything; otherwise it opens a validated
+ * `query_only` connection (or the path's test fixture) and closes it after `use`.
+ */
 export const withUsageStoreReader = <A>(
   dbPath: string,
   use: (db: SqliteDatabase) => Effect.Effect<A, UsageStoreError>,
-): Effect.Effect<A, UsageStoreError> => {
-  const fixture = connectionsForTesting.get(dbPath)?.connections.withUsageStoreReader;
-  if (fixture) {
-    return fixture(dbPath, use);
+): Effect.Effect<A, UsageStoreError> =>
+  Effect.flatMap(Effect.service(currentUsageStoreReadSnapshot), (held) => {
+    if (held?.dbPath === dbPath) {
+      return use(held.db);
+    }
+    const fixture = connectionsForTesting.get(dbPath)?.connections.withUsageStoreReader;
+    if (fixture) {
+      return fixture(dbPath, use);
+    }
+    return Effect.acquireUseRelease(openUsageStoreReaderDatabase(dbPath), use, (db) =>
+      closeUsageStoreDatabase(dbPath, db),
+    );
+  });
+
+const READ_SAVEPOINT = 'usage_store_read';
+
+/**
+ * Runs `use` in a read transaction on `db`, as a savepoint: standalone it begins and ends a deferred
+ * transaction like `BEGIN`/`COMMIT`; inside a read snapshot it nests instead of failing on `BEGIN`. A failure
+ * rolls back to the savepoint and releases it, so an outer snapshot stays usable, then propagates. `use` is
+ * synchronous on purpose: no other fiber can open or release a savepoint of the same connection between the
+ * two ends.
+ */
+export const withinReadTransaction = <Value>(db: SqliteDatabase, use: () => Value): Value => {
+  db.exec(`SAVEPOINT ${READ_SAVEPOINT}`);
+  let value: Value;
+  try {
+    value = use();
+  } catch (cause) {
+    try {
+      db.exec(`ROLLBACK TO ${READ_SAVEPOINT}`);
+      db.exec(`RELEASE ${READ_SAVEPOINT}`);
+    } catch {
+      // The read failure remains authoritative.
+    }
+    throw cause;
   }
-  return Effect.acquireUseRelease(openUsageStoreReaderDatabase(dbPath), use, (db) =>
-    closeUsageStoreDatabase(dbPath, db),
-  );
+  db.exec(`RELEASE ${READ_SAVEPOINT}`);
+  return value;
 };
+
+/**
+ * Runs `effect` on one read snapshot of `dbPath`: one reader connection and one deferred read transaction, so
+ * every `withUsageStoreReader` of the same path inside `effect` (on this fiber or its children) reads the same
+ * WAL snapshot, fixed by the first read, and repeats no open or schema validation. The transaction commits on
+ * success and rolls back on failure or interruption; the connection then closes. Inside a snapshot of the same
+ * path it only runs `effect`. A snapshot never writes, and holding it delays WAL checkpoints past it, so keep
+ * the effect a bounded read.
+ */
+export const withUsageStoreReadSnapshot = <A>(
+  dbPath: string,
+  effect: Effect.Effect<A, UsageStoreError>,
+): Effect.Effect<A, UsageStoreError> =>
+  Effect.flatMap(Effect.service(currentUsageStoreReadSnapshot), (held) =>
+    held?.dbPath === dbPath
+      ? effect
+      : withUsageStoreReader(dbPath, (db) =>
+          Effect.acquireUseRelease(
+            Effect.try({
+              try: () => db.exec('BEGIN'),
+              catch: (cause) => usageStoreReadError('withUsageStoreReadSnapshot', dbPath, cause),
+            }),
+            () =>
+              Effect.provideService(effect, currentUsageStoreReadSnapshot, { db, dbPath }).pipe(
+                Effect.tap(() =>
+                  Effect.try({
+                    try: () => db.exec('COMMIT'),
+                    catch: (cause) => usageStoreReadError('withUsageStoreReadSnapshot', dbPath, cause),
+                  }),
+                ),
+              ),
+            (_begun, exit) =>
+              Exit.isSuccess(exit)
+                ? Effect.void
+                : Effect.sync(() => {
+                    try {
+                      db.exec('ROLLBACK');
+                    } catch {
+                      // The read failure or interruption remains authoritative.
+                    }
+                  }),
+          ),
+        ),
+  );
 
 const withUsageStorePreviewReader = <A>(
   dbPath: string,
@@ -448,40 +750,23 @@ export const withConfirmationUsageStore = <A>(
 
 export const initializeUsageStore = (input: InitializeUsageStoreInput): Effect.Effect<number, UsageStoreError> =>
   withUsageStoreWriter(input.dbPath, (database) =>
-    Effect.sync(() => {
-      const record = database.query('PRAGMA user_version').get() as { user_version?: unknown } | null;
-      if (record?.user_version !== USAGE_STORE_SCHEMA_VERSION) {
-        throw new Error('Usage store migration did not install the expected schema version');
-      }
-      return USAGE_STORE_SCHEMA_VERSION;
-    }),
-  );
-
-export const checkpointUsageStore = (
-  input: CheckpointUsageStoreInput,
-): Effect.Effect<CheckpointUsageStoreResult, UsageStoreError> =>
-  withUsageStoreWriter(input.dbPath, (database) =>
     Effect.try({
       try: () => {
-        const checkpointMode = input.mode === 'truncate' ? 'TRUNCATE' : 'PASSIVE';
-        const record = database.query(`PRAGMA wal_checkpoint(${checkpointMode})`).get() as {
-          busy?: unknown;
-          checkpointed?: unknown;
-          log?: unknown;
-        } | null;
-        const busy = record?.busy;
-        const checkpointed = record?.checkpointed;
-        const log = record?.log;
-        if (!(Number.isSafeInteger(busy) && Number.isSafeInteger(checkpointed) && Number.isSafeInteger(log))) {
-          throw new Error('SQLite returned an invalid WAL checkpoint result');
+        const record = database.query('PRAGMA user_version').get() as { user_version?: unknown } | null;
+        if (record?.user_version !== USAGE_STORE_SCHEMA_VERSION) {
+          throw new Error('Usage store migration did not install the expected schema version');
         }
-        return {
-          busy: Number(busy),
-          checkpointedFrames: Number(checkpointed),
-          logFrames: Number(log),
-        };
+        return USAGE_STORE_SCHEMA_VERSION;
       },
-      catch: (cause) => usageStoreError('checkpointUsageStore', input.dbPath, cause, 'storage-failure'),
+      // A wrong version (or any other failure of the check) is a `migration-failure`; lock contention keeps
+      // `storage-failure`, as on every other writer open path.
+      catch: (cause) =>
+        usageStoreError(
+          'initializeUsageStore',
+          input.dbPath,
+          cause,
+          isBusyStoreCause(cause) ? 'storage-failure' : 'migration-failure',
+        ),
     }),
   );
 

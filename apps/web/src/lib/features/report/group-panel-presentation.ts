@@ -11,7 +11,8 @@ export interface BreakdownBarPresentation {
 
 interface BreakdownPriceInput {
   knownCost: number;
-  unpricedCount: number;
+  /** The group's price measurement is partial: some session has tokens on a model without a price. */
+  partiallyMeasured: boolean;
   usageUnavailable: boolean;
 }
 
@@ -19,7 +20,7 @@ interface BreakdownBarInput extends BreakdownPriceInput {
   maxKnownCost: number;
 }
 
-type BreakdownGroupLabel = (group: AnalyticsGroup) => string;
+type BreakdownGroupLabel<G extends AnalyticsGroup = AnalyticsGroup> = (group: G) => string;
 
 const defaultBreakdownGroupLabel: BreakdownGroupLabel = (group) => group.key;
 type BreakdownGroupComparator = (left: AnalyticsGroup, right: AnalyticsGroup) => number;
@@ -30,11 +31,11 @@ const breakdownSortComparators: Record<BreakdownSort, BreakdownGroupComparator> 
   value: (left, right) => right.costSum - left.costSum || right.fresh - left.fresh,
 };
 
-export const sortBreakdownGroups = (
-  groups: readonly AnalyticsGroup[],
+export const sortBreakdownGroups = <G extends AnalyticsGroup>(
+  groups: readonly G[],
   sort: BreakdownSort,
-  labelFor: BreakdownGroupLabel = defaultBreakdownGroupLabel,
-): AnalyticsGroup[] =>
+  labelFor: BreakdownGroupLabel<G> = defaultBreakdownGroupLabel,
+): G[] =>
   [...groups].sort(
     (left, right) => breakdownSortComparators[sort](left, right) || labelFor(left).localeCompare(labelFor(right)),
   );
@@ -47,12 +48,12 @@ export const breakdownLabelMatchesSearch = (label: string, query: string): boole
   return normalizedQuery.length === 0 || normalizeBreakdownSearchText(label).includes(normalizedQuery);
 };
 
-export const filterAndSortBreakdownGroups = (
-  groups: readonly AnalyticsGroup[],
+export const filterAndSortBreakdownGroups = <G extends AnalyticsGroup>(
+  groups: readonly G[],
   query: string,
   sort: BreakdownSort,
-  labelFor: BreakdownGroupLabel = defaultBreakdownGroupLabel,
-): AnalyticsGroup[] => {
+  labelFor: BreakdownGroupLabel<G> = defaultBreakdownGroupLabel,
+): G[] => {
   const normalizedQuery = normalizeBreakdownSearchText(query);
   const matchingGroups =
     normalizedQuery.length === 0
@@ -64,13 +65,13 @@ const MAX_PERCENT = 100;
 
 export const breakdownPriceState = ({
   knownCost,
-  unpricedCount,
+  partiallyMeasured,
   usageUnavailable,
 }: BreakdownPriceInput): BreakdownPriceState => {
   if (usageUnavailable) {
     return 'unavailable';
   }
-  if (unpricedCount > 0) {
+  if (partiallyMeasured) {
     return 'partially measured';
   }
   return knownCost === 0 ? 'zero' : 'measured';
@@ -79,10 +80,10 @@ export const breakdownPriceState = ({
 export const breakdownBarPresentation = ({
   knownCost,
   maxKnownCost,
-  unpricedCount,
+  partiallyMeasured,
   usageUnavailable,
 }: BreakdownBarInput): BreakdownBarPresentation => {
-  const state = breakdownPriceState({ knownCost, unpricedCount, usageUnavailable });
+  const state = breakdownPriceState({ knownCost, partiallyMeasured, usageUnavailable });
   if (state === 'unavailable') {
     return { state, widthPercent: null };
   }

@@ -5,6 +5,7 @@ import type {
   StoredCodexWorkObservation,
 } from '@ai-usage/report-core/codex-work-observation';
 import { type ClaudeDesktopTurnDeclaration, WORK_ATTENTION_BOUNDS } from '@ai-usage/report-core/work-attention';
+import { isWorkRequestDeclaration } from '@ai-usage/report-core/work-attention-interpretation';
 import { sessionLinkKey } from '@ai-usage/report-core/work-thread';
 import type { WorkThreadNativeRequest } from '@ai-usage/report-core/work-thread-view';
 import {
@@ -115,13 +116,8 @@ const claudeRequests = (
       desktop.format !== 'claude-desktop-session-v1' ||
       declarations.length === 0,
     requests: declarations
-      // Only an action the session asked for is a request. "Review ready" without one is a report
-      // ("CI running, auto-fix on"): it stays on its session and never ranks as the operator's move.
-      .filter(
-        (declaration) =>
-          (declaration.status === 'blocked' || declaration.status === 'review_ready') &&
-          Boolean(declaration.needsAction?.trim()),
-      )
+      // Only an action the session asked for is a request (ADR 0082): "review ready" without one is a report.
+      .filter((declaration) => isWorkRequestDeclaration(declaration.status, declaration.needsAction))
       .map((declaration) => ({
         key: JSON.stringify([sessionKey, desktop?.desktopSessionId, declaration.declarationKey]),
         sessionKey,

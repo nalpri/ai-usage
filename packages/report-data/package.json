@@ -8,6 +8,7 @@
     "./delegation-read": "./src/delegation-read.ts",
     "./portable-report": "./src/portable-report.ts",
     "./provider-quota-history": "./src/provider-quota-history.ts",
+    "./report-activity-range": "./src/report-activity-range.ts",
     "./served-revision-query": "./src/served-revision-query.ts",
     "./skill-observation-read": "./src/skill-observation-read.ts",
     "./work-attention-read": "./src/work-attention-read.ts",

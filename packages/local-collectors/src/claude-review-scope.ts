@@ -362,6 +362,9 @@ const runGit = async (
       if (error.kind === 'signalled') {
         throw new ReviewScopeError('git-failed', `git ${args[0]} ended without an exit code (killed by a signal)`);
       }
+      if (error.kind === 'stdio-held') {
+        throw new ReviewScopeError('git-failed', `git ${args[0]} exited but a child process kept its output open`);
+      }
       throw new ReviewScopeError('git-failed', `git ${args[0]} ${error.kind}`);
     }
     throw error;

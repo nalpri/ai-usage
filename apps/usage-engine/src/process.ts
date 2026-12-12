@@ -104,6 +104,18 @@ class ProcessTerminated extends Error {
   }
 }
 
+/**
+ * A `once` run that failed after `runtime.start()` resolved: while executing or awaiting its command,
+ * reading status, or releasing the runtime. Its cause is the original failure (an `AggregateError`
+ * when cleanup also failed); the message is fixed and carries no local detail.
+ */
+export class UsageEngineCommandError extends Error {
+  constructor(cause: unknown) {
+    super('The usage engine started but its foreground command did not complete cleanly.', { cause });
+    this.name = 'UsageEngineCommandError';
+  }
+}
+
 const waitUnlessTerminated = async <Value>(
   operation: Promise<Value>,
   termination: Promise<UsageEngineTerminationSignal>,
@@ -273,6 +285,23 @@ const disposeRuntimeForProcess = async (
   }
 };
 
+/** The exit code of a finished `once` run, or the failure it ends with (an interruption is an exit code). */
+const settleForegroundRun = (failure: unknown, cleanupFailure: unknown, exitCode: number): number => {
+  if (failure instanceof ProcessTerminated) {
+    if (cleanupFailure) {
+      throw cleanupFailure;
+    }
+    return interruptedExitCode(failure.signal);
+  }
+  if (failure) {
+    throwProcessFailure(failure, cleanupFailure === undefined ? undefined : cleanupError([cleanupFailure]));
+  }
+  if (cleanupFailure) {
+    throw cleanupFailure;
+  }
+  return exitCode;
+};
+
 export const createUsageEngineProcess = (dependencies: UsageEngineProcessDependencies): UsageEngineProcess => {
   const reportCleanupFailure = (resource: UsageEngineCleanupResource): void => {
     try {
@@ -407,8 +436,10 @@ export const createUsageEngineProcess = (dependencies: UsageEngineProcessDepende
     });
     let failure: unknown;
     let exitCode = 1;
+    let started = false;
     try {
       await waitUnlessTerminated(runtime.start(), options.termination);
+      started = true;
       const result = await runtime.executeCommand(options.mode.request.command, options.mode.request.commandId);
       if (result.ok) {
         const completion = await waitUnlessTerminated(
@@ -436,19 +467,12 @@ export const createUsageEngineProcess = (dependencies: UsageEngineProcessDepende
     } catch (error) {
       cleanupFailure = error;
     }
-    if (failure instanceof ProcessTerminated) {
-      if (cleanupFailure) {
-        throw cleanupFailure;
-      }
-      return interruptedExitCode(failure.signal);
+    try {
+      return settleForegroundRun(failure, cleanupFailure, exitCode);
+    } catch (error) {
+      // Once the runtime has started, nothing that fails is a startup failure.
+      throw started ? new UsageEngineCommandError(error) : error;
     }
-    if (failure) {
-      throwProcessFailure(failure, cleanupFailure === undefined ? undefined : cleanupError([cleanupFailure]));
-    }
-    if (cleanupFailure) {
-      throw cleanupFailure;
-    }
-    return exitCode;
   };
 
   return {

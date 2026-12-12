@@ -17,7 +17,9 @@ import {
   rtkSavingsFromRow,
 } from './rtk-savings';
 import { servedReportSchemaSql } from './served-revision';
-import type { SqliteDatabase } from './sqlite-database';
+import { SESSION_LAUNCH_EDGE_TABLES, sessionLaunchEdgeSchemaSql } from './session-launch-edge-schema';
+import { migrateSourceTurnRecords, SOURCE_TURN_TABLES } from './source-turn-schema';
+import { inTransaction, type SqliteDatabase, tableColumns, tableExists } from './sqlite-database';
 import type { StoredUsageRowStatus } from './stored-usage-row';
 import {
   migrateWorkFactSchema,
@@ -84,7 +86,7 @@ const readSchemaVersion = (db: SqliteDatabase): number => {
 };
 
 const familyTablesMissing = (db: SqliteDatabase, tables: readonly string[]): boolean =>
-  tables.some((table) => db.query("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?").get(table) === null);
+  tables.some((table) => !tableExists(db, table));
 
 // Every additive family is probed, in this order, each stopping at its first missing table; the result is
 // whether any family lacks a table.
@@ -97,38 +99,34 @@ const additiveFamiliesMissing = (db: SqliteDatabase): boolean =>
     // current user_version, so presence is the only signal.
     CLAUDE_DESKTOP_SESSION_TABLES,
     CODEX_WORK_TABLES,
+    // Session launch edges (ADR 0111) follow the same additive rule under user_version 5.
+    SESSION_LAUNCH_EDGE_TABLES,
     // Review attempts (ADR 0053) follow the same additive rule: presence of the table is the signal.
     REVIEW_ATTEMPT_TABLES,
     // Delegation jobs, evaluations and qualifications (design 2026-10-25) follow the same additive
     // rule under user_version 4: presence of the three tables is the signal.
     DELEGATION_TABLES,
     WORK_THREAD_TABLES,
+    // Source turn records (ADR 0100): additive under user_version 5, presence of the table is the signal.
+    SOURCE_TURN_TABLES,
   ]
     .map((tables) => familyTablesMissing(db, tables))
     .includes(true);
 
 const probeStore = (db: SqliteDatabase): MigrationProbe => {
   const userVersion = readSchemaVersion(db);
-  const versionOrMetadataChanged =
-    userVersion < USAGE_STORE_SCHEMA_VERSION ||
-    db.query("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'usage_store_metadata'").get() === null;
-  const quotaReadProjectionMissing =
-    db.query("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'provider_quota_streams'").get() === null ||
-    db.query("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'provider_quota_latest_heads'").get() ===
-      null;
+  const versionOrMetadataChanged = userVersion < USAGE_STORE_SCHEMA_VERSION || !tableExists(db, 'usage_store_metadata');
+  const quotaReadProjectionMissing = !(
+    tableExists(db, 'provider_quota_streams') && tableExists(db, 'provider_quota_latest_heads')
+  );
   // A store written before the skill-observation family existed carries the
   // current user_version, so absence of the table is the only signal that this
   // migration has work to do.
-  const skillObservationsMissing =
-    db.query("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'skill_observations'").get() === null;
-  const skillObservationCollectionStateMissing =
-    db
-      .query("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'skill_observation_collection_state'")
-      .get() === null;
+  const skillObservationsMissing = !tableExists(db, 'skill_observations');
+  const skillObservationCollectionStateMissing = !tableExists(db, 'skill_observation_collection_state');
   // Executor observations (review routing) are additive under the same user_version; presence is
   // again the only signal.
-  const executorObservationsMissing =
-    db.query("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'executor_observations'").get() === null;
+  const executorObservationsMissing = !tableExists(db, 'executor_observations');
   const additiveFamilyMissing = additiveFamiliesMissing(db);
   return {
     quotaReadProjectionMissing,
@@ -451,8 +449,8 @@ const createBaseSchema: MigrationStep = (db) => {
 };
 
 // The additive columns first, so a run state table without `outcome_code` has it before the rebuild that
-// gives the column its CHECK. The rebuild runs here only, inside the migration transaction; the importers'
-// own calls to `migrateWorkFactSchema` run after the writer open has migrated, so they never need it.
+// gives the column its CHECK. The rebuild runs here only, inside the migration transaction; the Work fact
+// importers open through the migrated writer and no longer re-run `migrateWorkFactSchema` themselves.
 const migrateWorkFactFamily: MigrationStep = (db) => {
   db.exec(workFactSchemaSql);
   const columnsAdded = migrateWorkFactSchema(db);
@@ -469,13 +467,13 @@ const migrateExecutorObservations: MigrationStep = (db) => {
   let changed = false;
   // Additive under the same user_version: a store that created executor_observations before the
   // sign-in method was recorded gains the nullable column; older rows read as "no method".
-  const executorColumns = db.query('PRAGMA table_info(executor_observations)').all() as Array<{ name?: unknown }>;
-  if (!executorColumns.some((column) => column.name === 'auth_method')) {
+  const executorColumns = new Set(tableColumns(db, 'executor_observations'));
+  if (!executorColumns.has('auth_method')) {
     changed = true;
     db.exec('ALTER TABLE executor_observations ADD COLUMN auth_method TEXT');
   }
   // Same rule for the account fingerprint (ADR 0057): older rows read as "no identity reported".
-  if (!executorColumns.some((column) => column.name === 'account_fingerprint')) {
+  if (!executorColumns.has('account_fingerprint')) {
     changed = true;
     db.exec('ALTER TABLE executor_observations ADD COLUMN account_fingerprint TEXT');
   }
@@ -539,11 +537,21 @@ const createCodexWorkTables: MigrationStep = (db) => {
   return false;
 };
 
+// Additive under user_version 5 (ADR 0111). Like the other table families, the probe reports their
+// absence (`additiveFamiliesMissing`), so the step itself reports no extra work.
+const createSessionLaunchEdgeTables: MigrationStep = (db) => {
+  db.exec(sessionLaunchEdgeSchemaSql);
+  return false;
+};
+
+// Source turn records (ADR 0100) are created when absent, under the same user_version (ADR 0075).
+const migrateSourceTurnRecordTable: MigrationStep = (db) => migrateSourceTurnRecords(db);
+
 // Additive under the same user_version (ADR 0056): a claude_desktop_sessions table created before
 // the harness's message time was recorded gains the nullable column; older rows read as "none".
 const addClaudeDesktopMessageTime: MigrationStep = (db) => {
-  const desktopColumns = db.query('PRAGMA table_info(claude_desktop_sessions)').all() as Array<{ name?: unknown }>;
-  if (!desktopColumns.some((column) => column.name === 'latest_user_frame_at')) {
+  const desktopColumns = new Set(tableColumns(db, 'claude_desktop_sessions'));
+  if (!desktopColumns.has('latest_user_frame_at')) {
     db.exec('ALTER TABLE claude_desktop_sessions ADD COLUMN latest_user_frame_at TEXT');
     return true;
   }
@@ -628,18 +636,18 @@ const backfillProviderQuotaReadProjections: MigrationStep = (db, probe) => {
 
 const addUsageRowColumns: MigrationStep = (db) => {
   let changed = false;
-  const columns = db.query('PRAGMA table_info(usage_rows)').all() as Array<{ name?: unknown }>;
-  if (!columns.some((column) => column.name === 'source_authority')) {
+  const columns = new Set(tableColumns(db, 'usage_rows'));
+  if (!columns.has('source_authority')) {
     changed = true;
     db.exec(
       "ALTER TABLE usage_rows ADD COLUMN source_authority TEXT NOT NULL DEFAULT 'portable-opaque' CHECK (source_authority IN ('local-observed', 'portable-opaque'))",
     );
   }
-  if (!columns.some((column) => column.name === 'machine_label')) {
+  if (!columns.has('machine_label')) {
     changed = true;
     db.exec("ALTER TABLE usage_rows ADD COLUMN machine_label TEXT NOT NULL DEFAULT ''");
   }
-  if (!columns.some((column) => column.name === 'fleet_metadata_valid')) {
+  if (!columns.has('fleet_metadata_valid')) {
     changed = true;
     db.exec(
       'ALTER TABLE usage_rows ADD COLUMN fleet_metadata_valid INTEGER NOT NULL DEFAULT 0 CHECK (fleet_metadata_valid IN (0, 1))',
@@ -830,6 +838,8 @@ const MIGRATION_STEPS = {
   migrateDelegation,
   createClaudeDesktopSessionTables,
   createCodexWorkTables,
+  createSessionLaunchEdgeTables,
+  migrateSourceTurnRecords: migrateSourceTurnRecordTable,
   addClaudeDesktopMessageTime,
   dropReplicationOutbox,
   createServedReportTables,
@@ -870,8 +880,7 @@ export const migrate = (db: SqliteDatabase, options: MigrateOptions = {}): boole
   const beforeChange = options.beforeChange !== undefined && storeHasTables(db) ? options.beforeChange : undefined;
   const probe = probeStore(db);
   const changedSteps: string[] = [];
-  db.exec('BEGIN IMMEDIATE');
-  try {
+  return inTransaction(db, () => {
     for (const [name, step] of Object.entries(MIGRATION_STEPS)) {
       if (step(db, probe)) {
         changedSteps.push(name);
@@ -882,10 +891,6 @@ export const migrate = (db: SqliteDatabase, options: MigrateOptions = {}): boole
       beforeChange?.({ steps: changedSteps });
     }
     db.exec(`PRAGMA user_version = ${USAGE_STORE_SCHEMA_VERSION}`);
-    db.exec('COMMIT');
     return schemaChanged;
-  } catch (error) {
-    db.exec('ROLLBACK');
-    throw error;
-  }
+  });
 };

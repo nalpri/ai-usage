@@ -1,7 +1,9 @@
 <script lang="ts">
   import { cx } from '@ai-usage/design-system/css';
-  import { banner, bannerError } from '@ai-usage/design-system/svelte';
+  import { banner, bannerError, SelectField, TextareaField, TextField } from '@ai-usage/design-system/svelte';
+  import { useQueryClient } from '@tanstack/svelte-query';
   import type { DelegationConfigIssue, DelegationPageClient, DelegationSimulateOutcome } from './delegation-contract';
+  import { createSimulationEpisode } from './delegation-draft.svelte';
   import {
     buildSimulateInput,
     issuesFor,
@@ -19,17 +21,14 @@
     workMuted,
     workStack,
   } from './delegation-styles';
-  import SelectField from './select-field.svelte';
   import SimulationResult from './simulation-result.svelte';
-  import TextField from './text-field.svelte';
-  import TextareaField from './textarea-field.svelte';
 
   let { client }: { client: DelegationPageClient | null } = $props();
 
   let draft = $state(newSimulatorDraft());
   let issues = $state<readonly DelegationConfigIssue[]>([]);
-  let pending = $state(false);
   let outcome = $state<DelegationSimulateOutcome | null>(null);
+  const simulation = createSimulationEpisode({ client: () => client, queryClient: useQueryClient() });
 
   const scopeOptions = [
     { label: 'one commit (against its first parent)', value: 'commit' },
@@ -45,17 +44,8 @@
       return;
     }
     issues = [];
-    if (client === null || pending) {
-      outcome = { kind: 'unavailable', message: 'The simulator is unavailable in this runtime.', tag: 'Unavailable' };
-      return;
-    }
-    pending = true;
     outcome = null;
-    try {
-      outcome = await client.simulate(built.value);
-    } finally {
-      pending = false;
-    }
+    outcome = await simulation.run(built.value);
   };
 </script>
 
@@ -100,8 +90,8 @@
     bind:value={draft.objective}
   />
   <div class={formActions}>
-    <button class={primaryButton} disabled={pending} type="submit">Simulate qualification</button>
-    {#if pending}
+    <button class={primaryButton} disabled={simulation.pending} type="submit">Simulate qualification</button>
+    {#if simulation.pending}
       <p aria-live="polite" class={workMuted} role="status">Qualifying…</p>
     {/if}
   </div>

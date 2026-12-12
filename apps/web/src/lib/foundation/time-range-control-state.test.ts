@@ -75,15 +75,115 @@ describe('time range control report selection', () => {
     expect(result.commands).toEqual([]);
   });
 
-  test('keyboard movement updates and commits the report range immediately', () => {
-    const result = transitionTimeRangeControl(
-      initialState(),
-      { axis: 'selection', handle: 'start', key: 'ArrowRight', shiftKey: false, type: 'keyboardMove' },
-      context(20),
-    );
+  const arrowRight = {
+    axis: 'selection',
+    handle: 'start',
+    key: 'ArrowRight',
+    shiftKey: false,
+    type: 'keyboardMove',
+  } as const;
 
-    expect(result.state.selectionIndexes).toEqual([6, 10]);
-    expect(result.commands).toEqual([{ indexes: [6, 10], type: 'setSelectionIndexes' }, { type: 'commitReportRange' }]);
+  test('a keyboard series moves the selection on every key and commits nothing until it settles', () => {
+    let state = initialState();
+    const commands: unknown[] = [];
+    for (let key = 0; key < 3; key += 1) {
+      const result = transitionTimeRangeControl(state, arrowRight, context(20));
+      expect(result.handled).toBe(true);
+      commands.push(...result.commands);
+      state = result.state;
+    }
+
+    expect(state.selectionIndexes).toEqual([8, 10]);
+    expect(state.interaction).toEqual({ handle: 'start', startIndexes: [5, 10], type: 'keyboard-run' });
+    expect(commands).toEqual([
+      { indexes: [6, 10], type: 'setSelectionIndexes' },
+      { indexes: [7, 10], type: 'setSelectionIndexes' },
+      { indexes: [8, 10], type: 'setSelectionIndexes' },
+    ]);
+  });
+
+  test('settling a keyboard series commits the report range once and returns to idle', () => {
+    const moved = transitionTimeRangeControl(initialState(), arrowRight, context(20));
+    const settled = transitionTimeRangeControl(moved.state, { type: 'keyboardSettle' }, context(20));
+
+    expect(settled.handled).toBe(true);
+    expect(settled.state.interaction.type).toBe('idle');
+    expect(settled.state.selectionIndexes).toEqual([6, 10]);
+    expect(settled.commands).toEqual([{ type: 'commitReportRange' }]);
+  });
+
+  test('cancelling a keyboard series restores its starting selection without a commit', () => {
+    let state = initialState();
+    for (let key = 0; key < 2; key += 1) {
+      state = transitionTimeRangeControl(state, arrowRight, context(20)).state;
+    }
+    const cancelled = transitionTimeRangeControl(state, { type: 'keyboardCancel' }, context(20));
+
+    expect(cancelled.handled).toBe(true);
+    expect(cancelled.state.interaction.type).toBe('idle');
+    expect(cancelled.state.selectionIndexes).toEqual([5, 10]);
+    // No command: the address the traversal restored is the source of truth, nothing is written.
+    expect(cancelled.commands).toEqual([]);
+    expect(transitionTimeRangeControl(initialState(), { type: 'keyboardCancel' }, context(20)).handled).toBe(false);
+  });
+
+  test('a settle outside a keyboard series changes nothing', () => {
+    const idle = initialState();
+    expect(transitionTimeRangeControl(idle, { type: 'keyboardSettle' }, context(20))).toEqual({
+      commands: [],
+      handled: false,
+      state: idle,
+    });
+    const dragging = transitionTimeRangeControl(
+      idle,
+      { button: 0, clientX: 20, interaction: 'selection-pan', pointerId: 7, trackWidth: 100, type: 'pointerStart' },
+      context(20),
+    ).state;
+    expect(transitionTimeRangeControl(dragging, { type: 'keyboardSettle' }, context(20)).handled).toBe(false);
+  });
+
+  test('pointers are refused during a keyboard series until it settles', () => {
+    const moved = transitionTimeRangeControl(initialState(), arrowRight, context(20)).state;
+
+    expect(
+      transitionTimeRangeControl(
+        moved,
+        { button: 0, clientX: 20, interaction: 'selection-pan', pointerId: 7, trackWidth: 100, type: 'pointerStart' },
+        context(20),
+      ).handled,
+    ).toBe(false);
+    for (const event of [
+      { clientX: 40, pointerId: 7, type: 'pointerMove' },
+      { pointerId: 7, type: 'pointerEnd' },
+    ] as const) {
+      expect(transitionTimeRangeControl(moved, event, context(20)).handled).toBe(false);
+    }
+  });
+
+  test('keys are refused while a pointer drags the selection', () => {
+    const dragging = transitionTimeRangeControl(
+      initialState(),
+      { button: 0, clientX: 20, interaction: 'selection-pan', pointerId: 7, trackWidth: 100, type: 'pointerStart' },
+      context(20),
+    ).state;
+
+    expect(transitionTimeRangeControl(dragging, arrowRight, context(20)).handled).toBe(false);
+  });
+
+  test('a key on the other handle continues the series on that handle', () => {
+    const moved = transitionTimeRangeControl(initialState(), arrowRight, context(20)).state;
+    const other = transitionTimeRangeControl(moved, { ...arrowRight, handle: 'end' }, context(20));
+
+    expect(other.state.selectionIndexes).toEqual([6, 11]);
+    expect(other.state.interaction).toEqual({ handle: 'end', startIndexes: [5, 10], type: 'keyboard-run' });
+    expect(other.commands).toEqual([{ indexes: [6, 11], type: 'setSelectionIndexes' }]);
+  });
+
+  test('an unowned key neither starts nor extends a series', () => {
+    const result = transitionTimeRangeControl(initialState(), { ...arrowRight, key: 'a' }, context(20));
+
+    expect(result.handled).toBe(false);
+    expect(result.state.interaction.type).toBe('idle');
   });
 
   test('pointer movement updates without committing until the pointer ends', () => {

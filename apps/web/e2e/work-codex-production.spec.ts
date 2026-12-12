@@ -29,8 +29,12 @@ test('fake Codex native process: choose model, review, retrieve context, interru
     .poll(
       async () => {
         const response = await post('work/attention', { limit: 100 });
+        // A failed read answers the procedure's declared error, not a dataset: not there yet.
+        if (!response.ok()) {
+          return false;
+        }
         const output = parseWorkAttentionOutput(decodeRpcResponseBody(await response.text()));
-        return output.ok && output.data.roots.some((root) => root.desktopSessionId === rootId && root.session !== null);
+        return output.roots.some((root) => root.desktopSessionId === rootId && root.session !== null);
       },
       { timeout: 60_000 },
     )
@@ -90,8 +94,8 @@ test('fake Codex native process: choose model, review, retrieve context, interru
   const listed = parseWorkAttemptsListOutput(
     decodeRpcResponseBody(await (await post('workAttempts/list', { target })).text()),
   );
-  expect(listed.ok && listed.data.attempts[0]?.stopRequestedAt).toBeTruthy();
-  expect(listed.ok && listed.data.attempts[0]?.stopConfirmedAt).toBeTruthy();
+  expect(listed.attempts[0]?.stopRequestedAt).toBeTruthy();
+  expect(listed.attempts[0]?.stopConfirmedAt).toBeTruthy();
 
   await page.setViewportSize({ width: 390, height: 844 });
   await page.reload();

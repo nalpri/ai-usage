@@ -1,12 +1,17 @@
 import { Database } from 'bun:sqlite';
 import { afterEach, describe, expect, test } from 'bun:test';
-import { cp, mkdir, mkdtemp, realpath, rm, stat, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { createHash, randomUUID } from 'node:crypto';
+import { cp, mkdir, mkdtemp, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { hostname, tmpdir } from 'node:os';
 import path from 'node:path';
 import { createCuratedPath, FIXTURE_GIT_ENVIRONMENT } from '@ai-usage/local-machine/testing/curated-path';
 import { seedHarnessHome } from '@ai-usage/local-machine/testing/harness-home';
 import { USAGE_ENGINE_PROTOCOL_VERSION } from '@ai-usage/usage-engine-control';
-import { queryCurrentServedReportRevision, queryReportRows } from '@ai-usage/usage-store/reader';
+import {
+  isUsageStoreErrorReason,
+  queryCurrentServedReportRevision,
+  queryReportRows,
+} from '@ai-usage/usage-store/reader';
 import { Effect } from 'effect';
 
 /**
@@ -203,6 +208,62 @@ const ulimitUnitBytes = async (engine: EngineHome): Promise<number> => {
   return written / 4;
 };
 
+const DIAGNOSTIC_LINE = /^usage-engine startupFailureKind=(\S+)(?: startupPhase=(\S+))?(?: startupReason=(\S+))?$/;
+
+/** The engine's one machine-readable failure line: its kind, and whether its reason (if any) is a closed store reason. */
+const commandFailureDiagnostic = (stderr: string) => {
+  const lines = stderr.split('\n').filter((line) => line.startsWith('usage-engine startupFailureKind='));
+  const match = DIAGNOSTIC_LINE.exec(lines[0] ?? '');
+  const reason = match?.[3];
+  return {
+    kind: match?.[2] === undefined ? match?.[1] : `${match[1]} startupPhase=${match[2]}`,
+    lines: lines.length,
+    reasonIsClosed: reason === undefined || isUsageStoreErrorReason(reason),
+  };
+};
+
+/** Beyond the PID range of every host: no process has it. */
+const KILLED_START_PID = 2_147_483_646;
+const WRITER_LOCK_FILE_PATTERN = /\.(engine\.lock|claim|intent|tmp)$/;
+
+/**
+ * Leaves, beside a store a run completed, what a start killed during writer-lock recovery leaves: a stale lock of a dead
+ * engine, plus the killed start's acquisition intent, or the stale lock moved into its recovery claim (killed after it
+ * removed the stale lock). The killed start's files carry a creation time ahead of the clock, so they read as young
+ * however slow the run. Returns the planted names.
+ */
+const plantKilledLockRecovery = async (
+  engine: EngineHome,
+  state: 'an acquisition intent beside a stale lock' | 'the stale lock moved into a recovery claim',
+): Promise<string[]> => {
+  const databasePath = await realpath(engine.databasePath);
+  const storeDirectory = path.dirname(databasePath);
+  const lockPath = `${databasePath}.engine.lock`;
+  const staleLock = {
+    createdAt: new Date().toISOString(),
+    databasePath,
+    hostname: hostname(),
+    instanceId: randomUUID(),
+    ownerId: randomUUID(),
+    pid: KILLED_START_PID,
+    processStartTimeTicks: null,
+    stateDirectory: await realpath(engine.env.AI_USAGE_ENGINE_STATE_DIR as string),
+    version: 1,
+  };
+  await writeFile(lockPath, `${JSON.stringify(staleLock)}\n`, { flag: 'wx', mode: 0o600 });
+  const scopeKey = createHash('sha256').update(lockPath, 'utf8').digest('hex').slice(0, 16);
+  const owner = `${KILLED_START_PID}-none-${Date.now() + 60_000}-${randomUUID()}`;
+  if (state === 'an acquisition intent beside a stale lock') {
+    await writeFile(path.join(storeDirectory, `.ai-usage-engine-acquire-${scopeKey}-${owner}.intent`), '', {
+      flag: 'wx',
+      mode: 0o600,
+    });
+  } else {
+    await rename(lockPath, path.join(storeDirectory, `.ai-usage-engine-recovery-${scopeKey}-${owner}.claim`));
+  }
+  return (await readdir(storeDirectory)).filter((entry) => WRITER_LOCK_FILE_PATTERN.test(entry)).sort();
+};
+
 describe('usage engine crash recovery', () => {
   test(
     'a run killed at seeded points leaves a store the next run completes, matching an uninterrupted run',
@@ -247,6 +308,47 @@ describe('usage engine crash recovery', () => {
   );
 
   test(
+    'a run right after a start was killed during writer-lock recovery completes, matching an uninterrupted run',
+    async () => {
+      const reference = await engineHome(await temporaryRoot('lock-reference'));
+      await seedHome(reference.home, CODEX_SESSIONS);
+      const interruptedStates = [
+        'an acquisition intent beside a stale lock',
+        'the stale lock moved into a recovery claim',
+      ] as const;
+      const engines = await Promise.all(
+        interruptedStates.map(async (state) => {
+          const engine = await engineHome(await temporaryRoot('lock-killed'));
+          await cp(reference.home, engine.home, { recursive: true });
+          return { engine, state };
+        }),
+      );
+      expect((await runAllEnabled(reference)).exitCode).toBe(0);
+      const expected = await storedRowKeys(reference.databasePath);
+
+      for (const { engine, state } of engines) {
+        expect({ first: (await runAllEnabled(engine)).exitCode, state }).toEqual({ first: 0, state });
+        const planted = await plantKilledLockRecovery(engine, state);
+        // No wait: the killed start's files are as young as they get when the next run starts.
+        const next = await runAllEnabled(engine);
+        expect({ exitCode: next.exitCode, planted, state, stderr: next.exitCode === 0 ? '' : next.stderr }).toEqual({
+          exitCode: 0,
+          planted,
+          state,
+          stderr: '',
+        });
+        expect({ ...(await storedRowKeys(engine.databasePath)), state }).toEqual({ ...expected, state });
+        expect({ integrity: integrityCheck(engine.databasePath), state }).toEqual({ integrity: 'ok', state });
+        const leftovers = (await readdir(path.dirname(engine.databasePath))).filter((entry) =>
+          WRITER_LOCK_FILE_PATTERN.test(entry),
+        );
+        expect({ leftovers, state }).toEqual({ leftovers: [], state });
+      }
+    },
+    { timeout: 120_000 },
+  );
+
+  test(
     'a run whose writes cross the file-size limit fails, and the store reopens intact and completes next',
     async () => {
       const engine = await engineHome(await temporaryRoot('crash-disk-full'));
@@ -269,6 +371,12 @@ describe('usage engine crash recovery', () => {
       }
       expect({ failedInTime: limited.durationMs < LIMITED_RUN_BOUND_MS, limitReport }).toEqual({
         failedInTime: true,
+        limitReport,
+      });
+      // The runtime started; the limit is crossed while the command runs or while it releases the store.
+      const diagnostic = commandFailureDiagnostic(limited.stderr);
+      expect({ diagnostic, limitReport }).toEqual({
+        diagnostic: { kind: 'command-failure', lines: 1, reasonIsClosed: true },
         limitReport,
       });
 

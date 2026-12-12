@@ -11,6 +11,9 @@ import {
   type ReviewAttemptTarget,
   type ReviewHarnessGuarantee,
   type ReviewReservationReleaseEvidence,
+  reviewAttemptStatesReaching,
+  type UnreadableReviewAttempt,
+  unreadableReviewAttemptFromColumns,
 } from '@ai-usage/report-core/work-attempts';
 import {
   type ExecutorDeclaration,
@@ -19,15 +22,18 @@ import {
 } from '@ai-usage/report-core/work-executors';
 import { Effect } from 'effect';
 import { withUsageStoreReader, withUsageStoreWriter } from './connections';
-import { type UsageStoreError, usageStoreError, usageStoreReadError } from './errors';
+import { UsageStoreError, usageStoreError, usageStoreReadError } from './errors';
 import { RESERVING_SQL } from './review-attempt-schema';
 import {
   checkReviewReservations,
+  describeReviewReservation,
   type ReviewReservationCheck,
   type ReviewReservationHolder,
   readReviewReservationHolders,
+  reviewTargetReservationHolder,
 } from './review-reservations';
-import { anyJsonValue, decodeNullableStoredJson, storedJsonOrFail } from './stored-json';
+import { inTransaction, tableColumns } from './sqlite-database';
+import { anyJsonValue, decodeNullableStoredJson, refusedWhenCorrupt, storedJsonOrFail } from './stored-json';
 
 /**
  * Durable storage for review attempts (ADR 0053, 0055): the executions the product launched
@@ -134,12 +140,30 @@ export interface ReleaseReviewAttemptReservationInput {
   readonly outcome?: Omit<ReviewAttemptPatch, 'guarantee' | 'scope' | 'startedAt' | 'state'>;
 }
 
+/**
+ * What a release left on the row. `applied: false` when no `lost` row was written. Otherwise the
+ * release pair the row holds after the write, read back from the write itself, and whether this
+ * write recorded or completed that pair (`false`: a complete pair an earlier release recorded stood).
+ */
+export type ReleaseReviewAttemptReservationResult =
+  | { readonly applied: false }
+  | {
+      readonly applied: true;
+      readonly recorded: boolean;
+      readonly releaseEvidence: string | null;
+      readonly releasedAt: string | null;
+    };
+
 export interface TransitionReviewAttemptInput {
   /** Becomes `updated_at`; a heartbeat is a transition with an empty patch. */
   readonly at: string;
   readonly attemptId: string;
   readonly dbPath: string;
-  /** The transition applies only when the row is in one of these states; defaults to the live states. */
+  /**
+   * With a target `patch.state`, the transition applies only from a state the transition table lets
+   * reach it, narrowed to these states when given (a state outside the table's is invalid input).
+   * Without one, it applies only from these states, by default the live states.
+   */
   readonly fromStates?: readonly ReviewAttemptState[];
   readonly patch: ReviewAttemptPatch;
 }
@@ -181,6 +205,12 @@ export interface QueryReviewAttemptsResult {
   /** Persisted rows that no longer pass validation. Never silently omitted. */
   readonly skipped: number;
   readonly truncated: boolean;
+  /**
+   * The skipped rows whose reservation can still be released, as their cleaned plain columns
+   * (`unreadableReviewAttemptFromColumns`); a skipped row whose id, state or release instant fails
+   * is counted in `skipped` only.
+   */
+  readonly unreadable: readonly UnreadableReviewAttempt[];
 }
 
 export interface QueryReviewReservationsInput {
@@ -287,9 +317,7 @@ const SELECTED_COLUMN_NAMES = SELECT_COLUMNS.split(',').map((name) => name.trim(
  * columns (ADR 0055) is reported as typed `schema-too-old`, never as a raw storage failure.
  */
 const missingReviewAttemptColumns = (db: { query: (sql: string) => { all: () => unknown[] } }): readonly string[] => {
-  const present = new Set(
-    (db.query('PRAGMA table_info(review_attempts)').all() as { name?: unknown }[]).map((column) => column.name),
-  );
+  const present = new Set(tableColumns(db, 'review_attempts'));
   return SELECTED_COLUMN_NAMES.filter((name) => !present.has(name));
 };
 
@@ -354,6 +382,17 @@ const attemptFromRecord = (record: ReviewAttemptRecord): ReviewAttempt | null =>
     validations: validations === undefined ? null : validations,
   });
 };
+
+/** A row `attemptFromRecord` refused, reduced to what its release needs, cleaned by the parser's own checks. */
+const unreadableAttemptFromRecord = (record: ReviewAttemptRecord): UnreadableReviewAttempt | null =>
+  unreadableReviewAttemptFromColumns({
+    attemptId: record.attempt_id,
+    endedAt: record.ended_at,
+    executorHarness: record.executor_harness,
+    launchSessionId: record.launch_session_id,
+    releasedAt: record.released_at,
+    state: record.state,
+  });
 
 const boundedOrNull = (value: string | null | undefined, maximum: number): string | null =>
   value === null || value === undefined ? null : value.slice(0, maximum);
@@ -430,6 +469,118 @@ const requestedRowRefusal = (attempt: Extract<NewReviewAttempt, { readonly state
   return null;
 };
 
+/** The reservation target a `requested` row checks, in the shared rule's terms. */
+const reservationTargetOf = (attempt: Extract<NewReviewAttempt, { readonly state: 'requested' }>) => ({
+  action: REVIEW_ATTEMPT_ACTION,
+  baseSha: attempt.reservation.baseSha,
+  checkoutPath: attempt.target.checkoutPath ?? '',
+  headSha: attempt.reservation.headSha,
+});
+
+/**
+ * The answer to a request whose identity a reserving row already holds. A row that parses is
+ * reused. A row that does not parse (a JSON column that does not decode, or a value of the wrong
+ * shape) is never reused and never turned into a storage failure: it still holds its reservation by
+ * the shared rule, so the request is refused naming it as the holder read from its plain columns
+ * (the Work view offers its release). A row that is no holder of the machine cannot be described as
+ * one and fails as `corrupt`, naming it.
+ */
+const answerForReservingIdentity = (
+  db: SqliteDatabase,
+  input: RequestReviewAttemptInput,
+  attempt: Extract<NewReviewAttempt, { readonly state: 'requested' }>,
+  live: ReviewAttemptRecord,
+): RequestReviewAttemptResult => {
+  const existing = refusedWhenCorrupt(() => attemptFromRecord(live));
+  if (existing !== null) {
+    return { attempt: existing, kind: 'reused', reused: true };
+  }
+  const holder = readReviewReservationHolders(db, attempt.machineId).find(
+    (candidate) => candidate.family === 'review-attempt' && candidate.id === live.attempt_id,
+  );
+  if (holder === undefined) {
+    throw usageStoreError(
+      'requestReviewAttempt',
+      input.dbPath,
+      `Review attempt ${live.attempt_id} holds this request's identity but does not satisfy its own contract and is no reservation holder of machine ${attempt.machineId}`,
+      'corrupt',
+    );
+  }
+  const message =
+    reviewTargetReservationHolder([holder], reservationTargetOf(attempt)) === null
+      ? `review attempt ${holder.id} (${holder.state}) already holds this review identity (same action, checkout and session); its stored row no longer satisfies its contract, so it is never reused, and it holds the identity until it is released with evidence`
+      : describeReviewReservation(holder);
+  return { holder, kind: 'target-reserved', message };
+};
+
+/** The shared rule's answer for a `requested` row; `null` when the row may be inserted. */
+const reservationRefusal = (
+  db: SqliteDatabase,
+  input: RequestReviewAttemptInput,
+  attempt: Extract<NewReviewAttempt, { readonly state: 'requested' }>,
+): RequestReviewAttemptResult | null => {
+  const live = db
+    .query(`SELECT ${SELECT_COLUMNS} FROM review_attempts WHERE idempotency_key = ? AND ${RESERVING_SQL} LIMIT 1`)
+    .get(attempt.idempotencyKey) as ReviewAttemptRecord | null;
+  if (live !== null) {
+    return answerForReservingIdentity(db, input, attempt, live);
+  }
+  // The shared rule, under this transaction: the frozen target must be free of both families and
+  // the pool must have a slot, legacy attempts and delegation jobs counted together. Every
+  // requested row takes it (validated before the writer opened).
+  const check: ReviewReservationCheck = checkReviewReservations({
+    holders: readReviewReservationHolders(db, attempt.machineId),
+    maxConcurrent: attempt.reservation.maxConcurrent,
+    pool: { harness: attempt.executorHarness, poolId: attempt.reservation.poolId },
+    target: reservationTargetOf(attempt),
+  });
+  return check.kind === 'free' ? null : check;
+};
+
+/** Inserts the row and reads it back through the shared parser, inside the caller's transaction. */
+const insertAttempt = (db: SqliteDatabase, attempt: NewReviewAttempt): RequestReviewAttemptResult => {
+  const attemptId = attempt.attemptId ?? randomUUID();
+  const declarationJson = attempt.declaration === null ? null : JSON.stringify(attempt.declaration);
+  if (declarationJson !== null && declarationJson.length > REVIEW_ATTEMPT_BOUNDS.maxDeclarationJson) {
+    throw new Error('Review attempt declaration snapshot exceeds its bound');
+  }
+  db.query(`
+              INSERT INTO review_attempts (
+                attempt_id, machine_id, idempotency_key, action, target_harness, source_session_id, desktop_session_id,
+                checkout_path, checkout_origin, project_label, session_title, candidate_id, executor_harness,
+                declaration_json, state, requested_at, updated_at, validations_json, acceptance, failure_reason,
+                launch_session_id, base_sha, head_sha
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', 'pending', ?, ?, ?, ?)
+            `).run(
+    attemptId,
+    attempt.machineId,
+    attempt.idempotencyKey,
+    REVIEW_ATTEMPT_ACTION,
+    attempt.target.harness,
+    attempt.target.sourceSessionId,
+    attempt.target.desktopSessionId,
+    attempt.target.checkoutPath,
+    attempt.target.checkoutOrigin,
+    boundedOrNull(attempt.target.projectLabel, REVIEW_ATTEMPT_BOUNDS.maxText),
+    boundedOrNull(attempt.target.sessionTitle, REVIEW_ATTEMPT_BOUNDS.maxText),
+    attempt.candidateId,
+    attempt.executorHarness,
+    declarationJson,
+    attempt.state,
+    attempt.requestedAt,
+    attempt.requestedAt,
+    boundedOrNull(attempt.failureReason, REVIEW_ATTEMPT_BOUNDS.maxFailureReason),
+    attempt.launchSessionId ?? null,
+    attempt.state === 'requested' ? attempt.reservation.baseSha : null,
+    attempt.state === 'requested' ? attempt.reservation.headSha : null,
+  );
+  const inserted = readAttempt(db, attemptId);
+  if (inserted === null) {
+    throw new Error(`Review attempt ${attemptId} does not satisfy its own contract after insert`);
+  }
+  return { attempt: inserted, kind: 'inserted', reused: false };
+};
+
 export const requestReviewAttempt = (
   input: RequestReviewAttemptInput,
 ): Effect.Effect<RequestReviewAttemptResult, UsageStoreError> => {
@@ -441,103 +592,57 @@ export const requestReviewAttempt = (
   }
   return withUsageStoreWriter(input.dbPath, (db) =>
     Effect.try({
-      // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
-      try: (): RequestReviewAttemptResult => {
-        const { attempt } = input;
-        db.exec('BEGIN IMMEDIATE');
-        try {
+      try: (): RequestReviewAttemptResult =>
+        inTransaction(db, (): RequestReviewAttemptResult => {
+          const { attempt } = input;
           if (attempt.state === 'requested') {
-            const live = db
-              .query(
-                `SELECT ${SELECT_COLUMNS} FROM review_attempts WHERE idempotency_key = ? AND ${RESERVING_SQL} LIMIT 1`,
-              )
-              .get(attempt.idempotencyKey) as ReviewAttemptRecord | null;
-            if (live !== null) {
-              const existing = attemptFromRecord(live);
-              db.exec('COMMIT');
-              if (existing === null) {
-                throw new Error(`Reserving review attempt ${live.attempt_id} does not satisfy its own contract`);
-              }
-              return { attempt: existing, kind: 'reused', reused: true };
-            }
-            // The shared rule, under this transaction: the frozen target must be free of both
-            // families and the pool must have a slot, legacy attempts and delegation jobs counted
-            // together. Every requested row takes it (validated above, before the writer opened).
-            const { reservation } = attempt;
-            const check: ReviewReservationCheck = checkReviewReservations({
-              holders: readReviewReservationHolders(db, attempt.machineId),
-              maxConcurrent: reservation.maxConcurrent,
-              pool: { harness: attempt.executorHarness, poolId: reservation.poolId },
-              target: {
-                action: REVIEW_ATTEMPT_ACTION,
-                baseSha: reservation.baseSha,
-                checkoutPath: attempt.target.checkoutPath ?? '',
-                headSha: reservation.headSha,
-              },
-            });
-            if (check.kind !== 'free') {
-              db.exec('COMMIT');
-              return check;
+            const refused = reservationRefusal(db, input, attempt);
+            if (refused !== null) {
+              return refused;
             }
           }
-          const attemptId = attempt.attemptId ?? randomUUID();
-          const declarationJson = attempt.declaration === null ? null : JSON.stringify(attempt.declaration);
-          if (declarationJson !== null && declarationJson.length > REVIEW_ATTEMPT_BOUNDS.maxDeclarationJson) {
-            throw new Error('Review attempt declaration snapshot exceeds its bound');
-          }
-          db.query(`
-              INSERT INTO review_attempts (
-                attempt_id, machine_id, idempotency_key, action, target_harness, source_session_id, desktop_session_id,
-                checkout_path, checkout_origin, project_label, session_title, candidate_id, executor_harness,
-                declaration_json, state, requested_at, updated_at, validations_json, acceptance, failure_reason,
-                launch_session_id, base_sha, head_sha
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', 'pending', ?, ?, ?, ?)
-            `).run(
-            attemptId,
-            attempt.machineId,
-            attempt.idempotencyKey,
-            REVIEW_ATTEMPT_ACTION,
-            attempt.target.harness,
-            attempt.target.sourceSessionId,
-            attempt.target.desktopSessionId,
-            attempt.target.checkoutPath,
-            attempt.target.checkoutOrigin,
-            boundedOrNull(attempt.target.projectLabel, REVIEW_ATTEMPT_BOUNDS.maxText),
-            boundedOrNull(attempt.target.sessionTitle, REVIEW_ATTEMPT_BOUNDS.maxText),
-            attempt.candidateId,
-            attempt.executorHarness,
-            declarationJson,
-            attempt.state,
-            attempt.requestedAt,
-            attempt.requestedAt,
-            boundedOrNull(attempt.failureReason, REVIEW_ATTEMPT_BOUNDS.maxFailureReason),
-            attempt.launchSessionId ?? null,
-            attempt.state === 'requested' ? attempt.reservation.baseSha : null,
-            attempt.state === 'requested' ? attempt.reservation.headSha : null,
-          );
-          const inserted = readAttempt(db, attemptId);
-          db.exec('COMMIT');
-          if (inserted === null) {
-            throw new Error(`Review attempt ${attemptId} does not satisfy its own contract after insert`);
-          }
-          return { attempt: inserted, kind: 'inserted', reused: false };
-        } catch (error) {
-          db.exec('ROLLBACK');
-          throw error;
-        }
-      },
-      catch: (cause) => usageStoreError('requestReviewAttempt', input.dbPath, cause, 'storage-failure'),
+          return insertAttempt(db, attempt);
+        }),
+      catch: (cause) =>
+        cause instanceof UsageStoreError
+          ? cause
+          : usageStoreError('requestReviewAttempt', input.dbPath, cause, 'storage-failure'),
     }),
   );
 };
 
+/** The states a transition may leave (`REVIEW_ATTEMPT_TRANSITIONS`); `undefined` when `fromStates` widens them. */
+const reviewAttemptTransitionSources = ({
+  fromStates,
+  patch,
+}: TransitionReviewAttemptInput): readonly ReviewAttemptState[] | undefined => {
+  if (patch.state === undefined) {
+    return fromStates ?? REVIEW_ATTEMPT_LIVE_STATES;
+  }
+  const reaching = reviewAttemptStatesReaching(patch.state);
+  if (fromStates === undefined) {
+    return reaching;
+  }
+  return fromStates.every((state) => reaching.includes(state)) ? fromStates : undefined;
+};
+
 export const transitionReviewAttempt = (
   input: TransitionReviewAttemptInput,
-): Effect.Effect<TransitionReviewAttemptResult, UsageStoreError> =>
-  withUsageStoreWriter(input.dbPath, (db) =>
+): Effect.Effect<TransitionReviewAttemptResult, UsageStoreError> => {
+  const fromStates = reviewAttemptTransitionSources(input);
+  if (fromStates === undefined) {
+    return Effect.fail(
+      usageStoreError(
+        'transitionReviewAttempt',
+        input.dbPath,
+        `The states ${input.fromStates?.join(', ')} include one the transition table does not let reach ${input.patch.state}.`,
+        'invalid-input',
+      ),
+    );
+  }
+  return withUsageStoreWriter(input.dbPath, (db) =>
     Effect.try({
       try: () => {
-        const fromStates = input.fromStates ?? REVIEW_ATTEMPT_LIVE_STATES;
         if (fromStates.length === 0) {
           return { applied: false };
         }
@@ -561,15 +666,15 @@ export const transitionReviewAttempt = (
       catch: (cause) => usageStoreError('transitionReviewAttempt', input.dbPath, cause, 'storage-failure'),
     }),
   );
+};
 
 export const markReviewAttemptsLost = (
   input: MarkReviewAttemptsLostInput,
 ): Effect.Effect<MarkReviewAttemptsLostResult, UsageStoreError> =>
   withUsageStoreWriter(input.dbPath, (db) =>
     Effect.try({
-      try: () => {
-        db.exec('BEGIN IMMEDIATE');
-        try {
+      try: () =>
+        inTransaction(db, () => {
           const live = db
             .query(
               `SELECT attempt_id, pid, state FROM review_attempts WHERE machine_id = ? AND state IN ('requested', 'starting', 'running') ORDER BY requested_at`,
@@ -588,51 +693,147 @@ export const markReviewAttemptsLost = (
             update.run(input.at, input.at, reason, row.attempt_id);
             lost.push(row.attempt_id);
           }
-          db.exec('COMMIT');
           return { lost };
-        } catch (error) {
-          db.exec('ROLLBACK');
-          throw error;
-        }
-      },
+        }),
       catch: (cause) => usageStoreError('markReviewAttemptsLost', input.dbPath, cause, 'storage-failure'),
     }),
   );
 
+const textOrNull = (value: unknown): string | null => (typeof value === 'string' ? value : null);
+
+/**
+ * The release write, inside the caller's transaction: the pair read before the write is the one the
+ * write saw, and the pair it returns is the one the row holds after it.
+ */
+const writeRelease = (
+  db: SqliteDatabase,
+  input: ReleaseReviewAttemptReservationInput,
+): ReleaseReviewAttemptReservationResult => {
+  const before = db
+    .query(`SELECT released_at, release_evidence FROM review_attempts WHERE attempt_id = ? AND state = 'lost'`)
+    .get(input.attemptId) as { release_evidence: unknown; released_at: unknown } | null;
+  const assignments = [
+    'updated_at = ?',
+    'released_at = COALESCE(released_at, ?)',
+    'release_evidence = CASE WHEN released_at IS NULL OR release_evidence IS NULL THEN ? ELSE release_evidence END',
+  ];
+  const values: unknown[] = [input.at, input.at, input.evidence];
+  const outcome: ReviewAttemptPatch = input.outcome ?? {};
+  for (const [key, column] of Object.entries(PATCH_COLUMNS) as [keyof ReviewAttemptPatch, string][]) {
+    if (!(key in outcome) || key === 'state' || key === 'scope' || key === 'guarantee' || key === 'startedAt') {
+      continue;
+    }
+    assignments.push(`${column} = ?`);
+    values.push(patchValue(key, outcome[key]));
+  }
+  const written = db
+    .query(`
+      UPDATE review_attempts SET ${assignments.join(', ')} WHERE attempt_id = ? AND state = 'lost'
+      RETURNING released_at, release_evidence
+    `)
+    .all(...values, input.attemptId) as { release_evidence: unknown; released_at: unknown }[];
+  const [after] = written;
+  if (after === undefined || before === null) {
+    return { applied: false };
+  }
+  // The same condition as the evidence's CASE: a complete stored pair stands, anything else is
+  // recorded or completed by this write.
+  const completeBefore = before.released_at !== null && before.release_evidence !== null;
+  return {
+    applied: true,
+    recorded: !completeBefore,
+    releaseEvidence: textOrNull(after.release_evidence),
+    releasedAt: textOrNull(after.released_at),
+  };
+};
+
 /**
  * Releases a lost attempt's reservation with the evidence that ended it, and records the outcome
  * the launching engine observed when one arrived late. Applies only to a `lost` row; the state
- * stays `lost` (contact was lost, that is history) and the first evidence recorded stands.
+ * stays `lost` (contact was lost, that is history) and the row is left with a complete release pair:
+ * a complete stored pair stands (the first release recorded), a stored instant without evidence keeps
+ * its instant and receives this evidence, and an evidence stored without its instant is replaced by
+ * this release's evidence and instant. The answer is the pair the row holds after the write.
  */
 export const releaseReviewAttemptReservation = (
   input: ReleaseReviewAttemptReservationInput,
-): Effect.Effect<TransitionReviewAttemptResult, UsageStoreError> =>
+): Effect.Effect<ReleaseReviewAttemptReservationResult, UsageStoreError> =>
   withUsageStoreWriter(input.dbPath, (db) =>
     Effect.try({
-      try: () => {
-        const assignments = [
-          'updated_at = ?',
-          'released_at = COALESCE(released_at, ?)',
-          'release_evidence = COALESCE(release_evidence, ?)',
-        ];
-        const values: unknown[] = [input.at, input.at, input.evidence];
-        const outcome: ReviewAttemptPatch = input.outcome ?? {};
-        for (const [key, column] of Object.entries(PATCH_COLUMNS) as [keyof ReviewAttemptPatch, string][]) {
-          if (!(key in outcome) || key === 'state' || key === 'scope' || key === 'guarantee' || key === 'startedAt') {
-            continue;
-          }
-          assignments.push(`${column} = ?`);
-          values.push(patchValue(key, outcome[key]));
-        }
-        db.query(`
-            UPDATE review_attempts SET ${assignments.join(', ')} WHERE attempt_id = ? AND state = 'lost'
-          `).run(...values, input.attemptId);
-        const changed = (db.query('SELECT changes() AS changed').get() as { changed: number }).changed;
-        return { applied: changed > 0 };
-      },
+      try: () => inTransaction(db, () => writeRelease(db, input)),
       catch: (cause) => usageStoreError('releaseReviewAttemptReservation', input.dbPath, cause, 'storage-failure'),
     }),
   );
+
+/** The `WHERE` clauses and their parameters for a list's filter. */
+const listFilter = (input: QueryReviewAttemptsInput): { readonly clauses: string[]; readonly params: unknown[] } => {
+  const clauses: string[] = [];
+  const params: unknown[] = [];
+  if (input.machineId !== undefined) {
+    clauses.push('machine_id = ?');
+    params.push(input.machineId);
+  }
+  if (input.target !== undefined) {
+    clauses.push('target_harness = ? AND source_session_id = ?');
+    params.push(input.target.harness, input.target.sourceSessionId);
+  }
+  if (input.reserving === true) {
+    clauses.push(RESERVING_SQL);
+  }
+  const states = input.states ?? [];
+  if (states.length > 0) {
+    clauses.push(`state IN (${states.map(() => '?').join(', ')})`);
+    params.push(...states);
+  }
+  return { clauses, params };
+};
+
+const LIST_ORDER = 'ORDER BY requested_at DESC, attempt_id DESC';
+
+/**
+ * The rows a list answers with, newest request first, at most `limit`: the newest page of the
+ * filter, with every reserving row of the filter kept in it (up to `limit` of them). A held row must
+ * stay visible to be released however many newer rows (refusals of the launches it blocks) follow
+ * it, so the page's oldest rows that hold nothing give their place to the reserving rows left out.
+ * `truncated` when any row of the filter is left out.
+ */
+const listedRows = (
+  db: SqliteDatabase,
+  input: QueryReviewAttemptsInput,
+  limit: number,
+): { readonly rows: readonly ReviewAttemptRecord[]; readonly truncated: boolean } => {
+  const { clauses, params } = listFilter(input);
+  const where = (all: readonly string[]) => (all.length > 0 ? `WHERE ${all.join(' AND ')}` : '');
+  const page = db
+    .query(`SELECT ${SELECT_COLUMNS} FROM review_attempts ${where(clauses)} ${LIST_ORDER} LIMIT ?`)
+    .all(...params, limit + 1) as ReviewAttemptRecord[];
+  if (page.length <= limit) {
+    return { rows: page, truncated: false };
+  }
+  const newest = page.slice(0, limit);
+  if (input.reserving === true) {
+    return { rows: newest, truncated: true };
+  }
+  // The newest reserving rows, in the same order. A reserving row of the newest page is among them
+  // (fewer than `limit` reserving rows precede it); one outside the page sorts after every page row,
+  // so appending the missing ones keeps the list's order.
+  const reserving = db
+    .query(`SELECT ${SELECT_COLUMNS} FROM review_attempts ${where([...clauses, RESERVING_SQL])} ${LIST_ORDER} LIMIT ?`)
+    .all(...params, limit) as ReviewAttemptRecord[];
+  const reservingIds = new Set(reserving.map((row) => row.attempt_id));
+  const pageIds = new Set(newest.map((row) => row.attempt_id));
+  const missing = reserving.filter((row) => !pageIds.has(row.attempt_id));
+  let surplus = newest.length + missing.length - limit;
+  const kept: ReviewAttemptRecord[] = [];
+  for (const row of newest.toReversed()) {
+    if (surplus > 0 && !reservingIds.has(row.attempt_id)) {
+      surplus--;
+      continue;
+    }
+    kept.push(row);
+  }
+  return { rows: [...kept.toReversed(), ...missing], truncated: true };
+};
 
 export const queryReviewAttempts = (
   input: QueryReviewAttemptsInput,
@@ -648,10 +849,8 @@ export const queryReviewAttempts = (
       ),
     );
   }
-  const states = input.states ?? [];
   return withUsageStoreReader(input.dbPath, (db) =>
     Effect.try({
-      // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
       try: () => {
         const missing = missingReviewAttemptColumns(db);
         if (missing.length > 0) {
@@ -662,42 +861,23 @@ export const queryReviewAttempts = (
             'schema-too-old',
           );
         }
-        const clauses: string[] = [];
-        const params: unknown[] = [];
-        if (input.machineId !== undefined) {
-          clauses.push('machine_id = ?');
-          params.push(input.machineId);
-        }
-        if (input.target !== undefined) {
-          clauses.push('target_harness = ? AND source_session_id = ?');
-          params.push(input.target.harness, input.target.sourceSessionId);
-        }
-        if (input.reserving === true) {
-          clauses.push(RESERVING_SQL);
-        }
-        if (states.length > 0) {
-          clauses.push(`state IN (${states.map(() => '?').join(', ')})`);
-          params.push(...states);
-        }
-        const rows = db
-          .query(`
-              SELECT ${SELECT_COLUMNS} FROM review_attempts
-              ${clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : ''}
-              ORDER BY requested_at DESC, attempt_id DESC
-              LIMIT ?
-            `)
-          .all(...params, limit + 1) as ReviewAttemptRecord[];
+        const { rows, truncated } = listedRows(db, input, limit);
         const attempts: ReviewAttempt[] = [];
+        const unreadable: UnreadableReviewAttempt[] = [];
         let skipped = 0;
-        for (const row of rows.slice(0, limit)) {
+        for (const row of rows) {
           const attempt = attemptFromRecord(row);
           if (attempt) {
             attempts.push(attempt);
-          } else {
-            skipped++;
+            continue;
+          }
+          skipped++;
+          const tuple = unreadableAttemptFromRecord(row);
+          if (tuple !== null) {
+            unreadable.push(tuple);
           }
         }
-        return { attempts, skipped, truncated: rows.length > limit };
+        return { attempts, skipped, truncated, unreadable };
       },
       catch: (cause) => usageStoreReadError('queryReviewAttempts', input.dbPath, cause),
     }),

@@ -97,28 +97,6 @@
     },
     "@ai-usage/usage-engine#dev": {
       "cache": false,
-      "inputs": [
-        "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/bun.lock",
-        "$TURBO_ROOT$/packages/effect-runtime/package.json",
-        "$TURBO_ROOT$/packages/effect-runtime/src/**",
-        "$TURBO_ROOT$/packages/local-collectors/package.json",
-        "$TURBO_ROOT$/packages/local-collectors/src/**",
-        "$TURBO_ROOT$/packages/report-core/package.json",
-        "$TURBO_ROOT$/packages/report-core/src/**",
-        "$TURBO_ROOT$/packages/report-data/package.json",
-        "$TURBO_ROOT$/packages/report-data/src/**",
-        "$TURBO_ROOT$/packages/skills/package.json",
-        "$TURBO_ROOT$/packages/skills/src/**",
-        "$TURBO_ROOT$/packages/usage-engine-control/package.json",
-        "$TURBO_ROOT$/packages/usage-engine-control/src/**",
-        "$TURBO_ROOT$/packages/usage-engine-runtime/package.json",
-        "$TURBO_ROOT$/packages/usage-engine-runtime/src/**",
-        "$TURBO_ROOT$/packages/usage-merge/package.json",
-        "$TURBO_ROOT$/packages/usage-merge/src/**",
-        "$TURBO_ROOT$/packages/usage-store/package.json",
-        "$TURBO_ROOT$/packages/usage-store/src/**"
-      ],
       "interruptible": false,
       "passThroughEnv": [
         "AI_USAGE_CODEX_FIXTURE_LOG",

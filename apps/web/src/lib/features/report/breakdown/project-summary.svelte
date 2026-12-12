@@ -1,9 +1,16 @@
 <script lang="ts">
   import { css, cx } from '@ai-usage/design-system/css';
+  import { ProvenanceMarker } from '@ai-usage/design-system/svelte';
+  import type { FocusedProjectGroup } from '@ai-usage/report-core/focused-report-query';
   import type { UsageReportProjectGroup } from '@ai-usage/report-core/report-data';
-  import type { ProjectGroup } from '../../../foundation/dashboard/dashboard-analytics';
   import { fmtCompact, fmtNum } from '../../../foundation/presentation/format';
-  import { apiValuePresentation } from '../../../foundation/presentation/report-value';
+  import {
+    type ApiValuePresentation,
+    apiValueMarkerFacts,
+    apiValuePresentation,
+    noMeasuredSession,
+    sessionsWithoutTokenCountersLabel,
+  } from '../../../foundation/presentation/report-value';
   import {
     projectDataQualityLabel,
     projectIdentityPresentation,
@@ -22,7 +29,7 @@
 
   const mobileSummarySurface = css({ display: { base: 'grid', md: 'none' } });
   const projectTable = css.raw({ minW: '840px' });
-  const statusPill = css({ px: '7px', py: '2px', borderRadius: 'full', fontSize: '10px' });
+  const statusPill = css({ px: '7px', py: '2px', borderRadius: 'full', fontSize: '12px' });
   const statusPillInfo = css({ bg: 'accentTint', color: 'accent' });
   const projectSummaryList = css({ display: 'grid', gap: 0, listStyle: 'none', p: 0, m: 0 });
   const projectSummaryCard = css({
@@ -35,21 +42,26 @@
   const projectSummaryHeader = css({ display: 'flex', justifyContent: 'space-between', gap: '10px' });
   const projectSummaryHeadline = css({ display: 'grid', justifyItems: 'end', gap: '2px' });
   const projectSummaryCost = css({ fontWeight: 550, textStyle: 'numeric' });
-  const projectSummarySessions = css({ color: 'muted', fontSize: '11px' });
+  const projectSummarySessions = css({ color: 'muted', fontSize: '12px' });
   const projectSummaryMetrics = css({
     display: 'grid',
     gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
     gap: '8px',
   });
-  const projectSummaryMetric = css({ display: 'flex', justifyContent: 'space-between', gap: '8px', fontSize: '11px' });
+  const projectSummaryMetric = css({ display: 'flex', justifyContent: 'space-between', gap: '8px', fontSize: '12px' });
   const identityRow = css({ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '6px', minW: 0 });
   const projectMachine = css({
     display: 'block',
     mt: '2px',
     color: 'muted',
-    fontSize: '11px',
+    fontSize: '12px',
     overflowWrap: 'anywhere',
   });
+  /**
+   * The sessions-without-token-counters sentence wraps inside a narrow box at the cell's end, so it never widens the
+   * Sessions column at the other columns' expense (ADR 0118).
+   */
+  const missingCountersNote = css({ maxW: '18ch', ml: 'auto' });
   const qualityAction = css({
     cursor: 'pointer',
     fontFamily: 'sans',
@@ -66,15 +78,36 @@
   }: {
     catalogue?: readonly UsageReportProjectGroup[];
     emptyMessage: string;
-    groups: readonly ProjectGroup[];
+    groups: readonly FocusedProjectGroup[];
     onManageProjectGroups: () => void;
     onProjectFilter: (value: string) => void;
     /** False when the whole store is known to hold one machine: the qualifier would repeat itself. */
     showMachines?: boolean;
   } = $props();
 
-  const valueFor = (project: ProjectGroup) =>
-    apiValuePresentation({ costApprox: project.cost, costKnown: project.priced === project.sessions });
+  // A project's value is a lower bound only when its price measurement is partial (ADR 0018).
+  const priceOf = (project: FocusedProjectGroup) => ({
+    costApprox: project.cost,
+    costKnown: project.priceMeasurement.state !== 'partially measured',
+  });
+  /** "N of M sessions without token counters" for a project (ADR 0118), or null when every session has them. */
+  const missingCountersFor = (project: FocusedProjectGroup) =>
+    sessionsWithoutTokenCountersLabel(project.unmeasuredSessions, project.sessions);
+  /** A project none of whose sessions has token counters reads "—", never a zero it does not know. */
+  const unmeasuredOnly = (project: FocusedProjectGroup) =>
+    noMeasuredSession(project.unmeasuredSessions, project.sessions);
+  const valueFor = (project: FocusedProjectGroup): ApiValuePresentation => {
+    const missingCounters = missingCountersFor(project);
+    if (unmeasuredOnly(project) && missingCounters !== null) {
+      return { label: '—', status: 'unknown', title: missingCounters };
+    }
+    return apiValuePresentation(priceOf(project));
+  };
+  const valueFactsFor = (project: FocusedProjectGroup) =>
+    unmeasuredOnly(project) ? [] : apiValueMarkerFacts(priceOf(project));
+  /** A non-exact value keeps its provenance marker on the same line. */
+  /** A value and its "≥" stay on one line. */
+  const valueWithMarker = css({ alignItems: 'center', display: 'inline-flex', gap: '4px', whiteSpace: 'nowrap' });
 </script>
 
 <div class={modelTableViewport}>
@@ -134,14 +167,23 @@
                 <span class={projectMachine} data-project-machine>{identity.machines.join(' · ')}</span>
               {/if}
             </th>
-            <td class={cx(modelTableCell, modelNumericCell)}>{fmtNum(project.sessions)}</td>
+            <td class={cx(modelTableCell, modelNumericCell)}>
+              {fmtNum(project.sessions)}
+              {#if missingCountersFor(project)}
+                <span class={cx(projectMachine, missingCountersNote)} data-missing-counters
+                  >{missingCountersFor(project)}</span
+                >
+              {/if}
+            </td>
             <td class={cx(modelTableCell, modelNumericCell)} title={fmtNum(project.fresh)}>
               {fmtCompact(project.fresh)}
             </td>
             <td class={cx(modelTableCell, modelNumericCell)} title={fmtNum(project.cache)}>
               {fmtCompact(project.cache)}
             </td>
-            <td class={cx(modelTableCell, modelNumericCell)}><span title={value.title}>{value.label}</span></td>
+            <td class={cx(modelTableCell, modelNumericCell)}>
+              <span class={valueWithMarker}>{value.label}<ProvenanceMarker facts={valueFactsFor(project)} /></span>
+            </td>
             <td class={cx(modelTableCell, modelNumericCell)} data-project-lines={lines.status}>
               <span title={lines.title}>{lines.label}</span>
               {#if lines.coverage}
@@ -196,8 +238,11 @@
             {/if}
           </div>
           <div class={projectSummaryHeadline}>
-            <span class={projectSummaryCost} title={value.title}>{value.label}</span
-            ><span class={projectSummarySessions}>{fmtNum(project.sessions)} sessions</span>
+            <span class={cx(projectSummaryCost, valueWithMarker)}
+              >{value.label}<ProvenanceMarker facts={valueFactsFor(project)} /></span
+            ><span class={projectSummarySessions}
+              >{[`${fmtNum(project.sessions)} sessions`, missingCountersFor(project)].filter(Boolean).join(' · ')}</span
+            >
           </div>
         </header>
         <dl class={projectSummaryMetrics}>

@@ -997,6 +997,159 @@ describe('engine delegation service (ADR 0077)', () => {
     expect(claude.launches).toHaveLength(1);
   });
 
+  describe('a stored job that no longer parses', () => {
+    const UNREADABLE_MARKER = '7c8d9e0f-1a2b-4c3d-8e4f-5a6b7c8d9e0f';
+
+    /**
+     * A live job on the fixture's target that no longer parses: a finished job lends its fields to a
+     * requested row whose request JSON is then valid JSON of the wrong shape. `assignments` plant raw
+     * plain columns after it.
+     */
+    const plantUnreadableLiveJob = async (
+      fixture: Fixture,
+      assignments: readonly string[] = [],
+      values: readonly string[] = [],
+    ): Promise<{ readonly jobId: string; readonly qualification: DelegationQualification }> => {
+      const claude = fakeAdapter('claude-code');
+      const engine = service(fixture, { adapters: [claude.adapter] });
+      const qualification = qualificationOf(
+        await engine.qualify(
+          { command: 'qualify-delegation', purpose: 'delegation', request: requestFor(fixture) },
+          RUN,
+        ),
+      );
+      const template = await engine.start(startCommand('caller:template', requestFor(fixture), choose(qualification)));
+      claude.launches[0]?.settle(finished(STRUCTURED_FINAL));
+      await engine.settle();
+      const source = await jobById(fixture.dbPath, template.job?.jobId ?? '');
+      const planted = await Effect.runPromise(
+        requestDelegationJob({
+          dbPath: fixture.dbPath,
+          job: {
+            accountScope: source.accountScope,
+            action: source.action,
+            checkoutPath: source.checkoutPath,
+            context: source.context,
+            effort: source.effort,
+            executorHarness: source.executorHarness,
+            idempotencyKey: 'fixture:unreadable',
+            launchMarker: UNREADABLE_MARKER,
+            machineId: source.machineId,
+            modelRequested: source.modelRequested,
+            poolId: source.poolId,
+            qualification: source.qualification,
+            qualificationId: source.qualificationId,
+            request: source.request,
+            requestDigest: source.requestDigest,
+            requestedAt: NOW,
+            retryOf: null,
+            routeId: source.routeId,
+            scope: source.scope,
+            selection: source.selection,
+            selectionDigest: null,
+            state: 'requested',
+            taskCategory: source.taskCategory,
+          },
+          limits: { maxAttempts: 5, maxConcurrent: 5 },
+        }),
+      );
+      if (planted.kind !== 'inserted') {
+        throw new Error(`the unreadable fixture row was not created: ${planted.kind}`);
+      }
+      const raw = new Database(fixture.dbPath);
+      try {
+        raw
+          .query(
+            `UPDATE delegation_jobs SET ${['request_json = \'{"x":1}\'', ...assignments].join(', ')} WHERE job_id = ?`,
+          )
+          .run(...values, planted.job.jobId);
+      } finally {
+        raw.close();
+      }
+      return { jobId: planted.job.jobId, qualification };
+    };
+
+    const storedRelease = (dbPath: string, jobId: string) => {
+      const raw = new Database(dbPath, { readonly: true });
+      try {
+        return raw
+          .query('SELECT state, released_at, release_evidence FROM delegation_jobs WHERE job_id = ?')
+          .get(jobId) as { release_evidence: string | null; released_at: string | null; state: string };
+      } finally {
+        raw.close();
+      }
+    };
+
+    /** A process scanner whose answer the test moves, recording every key it is asked about. */
+    const recordingScanner = (initial: Awaited<ReturnType<FindReviewProcesses>>) => {
+      const state = { answer: initial, keys: [] as string[] };
+      const findProcesses: FindReviewProcesses = (key) => {
+        state.keys.push(key);
+        return Promise.resolve(state.answer);
+      };
+      return { findProcesses, state };
+    };
+
+    test('a live job whose launch marker no process carries is released at startup, then the target admits a start', async () => {
+      const fixture = await createFixture();
+      const { jobId, qualification } = await plantUnreadableLiveJob(fixture);
+      const scanner = recordingScanner({ kind: 'absent' });
+      const claude = fakeAdapter('claude-code');
+      const restarted = service(fixture, { adapters: [claude.adapter], findProcesses: scanner.findProcesses });
+      expect(await restarted.recoverLost()).toEqual([jobId]);
+      expect(scanner.state.keys).toEqual([UNREADABLE_MARKER]);
+      expect(storedRelease(fixture.dbPath, jobId)).toEqual({
+        release_evidence: 'process-absent',
+        released_at: NOW,
+        state: 'lost',
+      });
+
+      const next = await restarted.start(startCommand('caller:next', requestFor(fixture), choose(qualification)));
+      expect(next).toMatchObject({ job: { state: 'starting' }, refusal: null });
+      claude.launches[0]?.settle(finished(STRUCTURED_FINAL));
+      await restarted.settle();
+    });
+
+    test('a live job whose process still runs stays held, and a later start settles it once the process is gone', async () => {
+      const fixture = await createFixture();
+      const { jobId, qualification } = await plantUnreadableLiveJob(fixture);
+      const scanner = recordingScanner({ kind: 'found', pids: [4242] });
+      const claude = fakeAdapter('claude-code');
+      const restarted = service(fixture, { adapters: [claude.adapter], findProcesses: scanner.findProcesses });
+      expect(await restarted.recoverLost()).toEqual([jobId]);
+      expect(storedRelease(fixture.dbPath, jobId)).toMatchObject({ released_at: null, state: 'lost' });
+
+      const held = await restarted.start(startCommand('caller:held', requestFor(fixture), choose(qualification)));
+      expect(['target-reserved', 'pool-busy']).toContain(held.refusal?.reason ?? 'admitted');
+      expect(scanner.state.keys).toEqual([UNREADABLE_MARKER, UNREADABLE_MARKER]);
+      expect(storedRelease(fixture.dbPath, jobId).released_at).toBeNull();
+
+      scanner.state.answer = { kind: 'absent' };
+      const next = await restarted.start(startCommand('caller:next', requestFor(fixture), choose(qualification)));
+      expect(next).toMatchObject({ job: { state: 'starting' }, refusal: null });
+      expect(storedRelease(fixture.dbPath, jobId)).toMatchObject({ release_evidence: 'process-absent', state: 'lost' });
+      expect(restarted.lines).toContain(`usage-engine delegation=released job=${jobId} evidence=process-absent`);
+      claude.launches[0]?.settle(finished(STRUCTURED_FINAL));
+      await restarted.settle();
+    });
+
+    test('a live job whose launch marker fails its check is never scanned and stays held', async () => {
+      const fixture = await createFixture();
+      const { jobId, qualification } = await plantUnreadableLiveJob(fixture, ['launch_marker = ?'], ['broken\nmarker']);
+      const scanner = recordingScanner({ kind: 'absent' });
+      const claude = fakeAdapter('claude-code');
+      const restarted = service(fixture, { adapters: [claude.adapter], findProcesses: scanner.findProcesses });
+      expect(await restarted.recoverLost()).toEqual([jobId]);
+      expect(storedRelease(fixture.dbPath, jobId)).toMatchObject({ released_at: null, state: 'lost' });
+
+      const next = await restarted.start(startCommand('caller:next', requestFor(fixture), choose(qualification)));
+      expect(next).toMatchObject({ job: { state: 'refused' }, refusal: { reason: 'target-reserved' } });
+      expect(scanner.state.keys).toEqual([]);
+      expect(storedRelease(fixture.dbPath, jobId).released_at).toBeNull();
+      expect(claude.launches).toHaveLength(0);
+    });
+  });
+
   test('structured output finishes as a review with an automated check; garbled output is unstructured, never a fake success', async () => {
     // Three jobs run in one pool at once, so the pool limit admits three.
     const fixture = await createFixture({ delegation: { defaults: { maxConcurrentPerPool: 3 } } });

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { parseReportDatasets, withoutRetiredCursorFacet } from '@ai-usage/report-core/datasets';
+import { canonicalJson } from '@ai-usage/report-core/delegation-request';
 import {
   type FocusedMachineFreshness,
   type FocusedReportSupport,
@@ -8,7 +9,6 @@ import {
 import { type HarnessKey, harnessKeys } from '@ai-usage/report-core/harness-metadata';
 import type { AiUsageConfig, ProjectAliasEntry } from '@ai-usage/report-core/project-alias';
 import type { ProjectGroupConfig } from '@ai-usage/report-core/project-group';
-import { projectLatestProviderQuotaObservation } from '@ai-usage/report-core/provider-quota';
 import { createProviderStatusDataset } from '@ai-usage/report-core/provider-status';
 import type {
   ReportOptions,
@@ -16,11 +16,11 @@ import type {
   UsageReportPayload,
   UsageReportWarning,
 } from '@ai-usage/report-core/report-data';
-import { createUsageSnapshot, type UsageMachine } from '@ai-usage/report-core/snapshot';
+import { createUsageSnapshot, type UsageMachine, type UsageSnapshotSource } from '@ai-usage/report-core/snapshot';
 import { systemReportTimeZone } from '@ai-usage/report-core/time-zone';
 import type { Row, SourcedRow } from '@ai-usage/report-core/types';
+import { withClaudeDesktopTitles } from '@ai-usage/report-core/usage-row';
 import {
-  queryLatestProviderQuotaObservations,
   queryReportRows,
   queryStoredReportCapture,
   queryUsageStoreGenerations,
@@ -29,6 +29,7 @@ import {
 import { Effect } from 'effect';
 import { withPerfSpan } from './perf';
 import { type AuthorizedSourceRow, buildProjectProjection, type SourceAuthority } from './project-projection';
+import { queryCurrentProviderQuotaHeads } from './provider-quota-history';
 import { assembleReport } from './report-assembly';
 import { mergeReportDatasets } from './report-datasets';
 
@@ -74,16 +75,17 @@ export interface StoredUsageSnapshotRequest {
   readonly includeCursor: boolean;
   readonly includeFacets?: boolean;
   readonly machine: UsageMachine;
+  /** Host facts read by the caller: report-core records them, it does not read them. */
+  readonly source: { readonly platform: UsageSnapshotSource['platform']; readonly hostname: string };
   readonly warnings?: UsageReportWarning[];
 }
 
-export interface StoredReportSourceFingerprint {
-  readonly configFingerprint: string;
-  readonly machineFleetGeneration: number;
-  readonly usageStoreGeneration: number;
-}
-
 export interface StoredReportCapture {
+  /**
+   * Claude Desktop rows the shared title read refused (they name no Session). Not served: the engine
+   * writes it on its publication event when it is above zero.
+   */
+  readonly claudeDesktopTitlesSkipped: number;
   readonly machineFreshness: FocusedMachineFreshness;
   readonly payload: UsageReportPayload;
   readonly projectAliases: readonly ProjectAliasEntry[];
@@ -160,27 +162,8 @@ export const toStoredReportPublicationCapture = (
   };
 };
 
-const canonicalJsonValue = (value: unknown): unknown => {
-  if (Array.isArray(value)) {
-    return value.map(canonicalJsonValue);
-  }
-  if (value === null || typeof value !== 'object') {
-    return value;
-  }
-  const sorted: Record<string, unknown> = {};
-  for (const key of Object.keys(value).sort()) {
-    const child = (value as Record<string, unknown>)[key];
-    if (child !== undefined) {
-      sorted[key] = canonicalJsonValue(child);
-    }
-  }
-  return sorted;
-};
-
 const fingerprintConfig = (config: AiUsageConfig): string =>
-  createHash('sha256')
-    .update(JSON.stringify(canonicalJsonValue(config)))
-    .digest('hex');
+  createHash('sha256').update(canonicalJson(config)).digest('hex');
 
 const authorizeStoredRows = (stored: {
   readonly rows: SourcedRow[];
@@ -229,17 +212,13 @@ const readStoredDatasets = (input: {
     const selection = datasetSelectionFor(input.request);
     const warnings: UsageReportWarning[] = [];
     const storedQuota = selection?.includeProviderStatus
-      ? yield* queryLatestProviderQuotaObservations({
+      ? yield* queryCurrentProviderQuotaHeads({
           dbPath: input.dbPath,
-          machineId: input.machine.id,
+          machine: { id: input.machine.id },
         })
       : undefined;
-    const storedQuotaDataset = storedQuota?.observations.length
-      ? {
-          providerStatus: createProviderStatusDataset(
-            storedQuota.observations.map(projectLatestProviderQuotaObservation),
-          ),
-        }
+    const storedQuotaDataset = storedQuota?.heads.length
+      ? { providerStatus: createProviderStatusDataset(storedQuota.heads) }
       : undefined;
     return {
       datasets: mergeReportDatasets(storedQuotaDataset),
@@ -271,9 +250,18 @@ export const createStoredReportCapture = (request: StoredReportPayloadRequest) =
           dbPath: request.dbPath,
           ...(selectedHarnesses === undefined ? {} : { harnessKeys: selectedHarnesses }),
         }),
-        (result) => ({ machines: result.machineFleet.machines.length, rows: result.reportRows.rows.length }),
+        (result) => ({
+          desktopTitlesSkipped: result.claudeDesktopTitlesSkipped,
+          machines: result.machineFleet.machines.length,
+          rows: result.reportRows.rows.length,
+        }),
       );
-      const stored = storedCapture.reportRows;
+      // Id-titled Claude Sessions take their Desktop title here, in the capture only: the stored rows
+      // and the merge bundles built from them keep the collector's name (ADR 0050, amended 2026-12-06).
+      const stored = {
+        ...storedCapture.reportRows,
+        rows: withClaudeDesktopTitles(storedCapture.reportRows.rows, storedCapture.claudeDesktopTitles),
+      };
       const projection = yield* withPerfSpan(
         'aiUsage.report.projectStoredGroups',
         Effect.sync(() =>
@@ -338,6 +326,7 @@ export const createStoredReportCapture = (request: StoredReportPayloadRequest) =
             skippedRows: storedCapture.machineFleet.skipped,
           };
           return {
+            claudeDesktopTitlesSkipped: storedCapture.claudeDesktopTitlesSkipped,
             machineFreshness,
             payload: assembly.payload,
             projectAliases: request.config.projectAliases ?? [],
@@ -356,9 +345,6 @@ export const createStoredReportCapture = (request: StoredReportPayloadRequest) =
       tableRows: capture.payload.tableRows.length,
     }),
   );
-
-export const createStoredReportPayload = (request: StoredReportPayloadRequest) =>
-  createStoredReportCapture(request).pipe(Effect.map((capture) => capture.payload));
 
 export const readStoredReportSourceFingerprint = (request: {
   readonly config: AiUsageConfig;
@@ -386,6 +372,7 @@ export const createStoredUsageSnapshot = (request: StoredUsageSnapshotRequest) =
     return createUsageSnapshot({
       machine: request.machine,
       rows: stored.rows,
+      source: request.source,
       ...(request.generatedAt === undefined ? {} : { generatedAt: request.generatedAt }),
       ...(request.appVersion === undefined ? {} : { appVersion: request.appVersion }),
       ...(warnings.length ? { warnings } : {}),

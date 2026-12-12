@@ -5,6 +5,7 @@ import { collectModuleClosureViolations } from './package-boundary-module-closur
 import {
   collectPackageExportsViolations,
   collectSourceFiles,
+  collectSqliteDriverViolations,
   collectWebContractClosureViolations,
   collectZstdDecoderViolations,
   type GuardedPackagePresence,
@@ -140,7 +141,10 @@ const usageStoreReader = `${usageStorePackage}/reader`;
 const usageStoreWriter = `${usageStorePackage}/writer`;
 const usageStoreTesting = `${usageStorePackage}/testing`;
 const mcpAdapterPackage = '@ai-usage/mcp-adapter';
-const mcpSdkPackage = '@modelcontextprotocol/sdk';
+/** The MCP SDK v2 packages; only the adapter imports them (ADR 0027, ADR 0107). */
+const mcpSdkPackages = ['@modelcontextprotocol/server', '@modelcontextprotocol/client', '@modelcontextprotocol/core'];
+/** SDK v1 stays installed as a peer of the Claude Agent SDK; no workspace source imports it. */
+const retiredMcpSdkPackage = '@modelcontextprotocol/sdk';
 const engineControlPackage = '@ai-usage/usage-engine-control';
 const engineControlTesting = `${engineControlPackage}/testing`;
 const engineRuntimePackage = '@ai-usage/usage-engine-runtime';
@@ -158,6 +162,7 @@ const localMachineTestingHarnessHome = `${localMachinePackage}/testing/harness-h
 const reportDataPackage = '@ai-usage/report-data';
 const reportDataPortableReport = `${reportDataPackage}/portable-report`;
 const reportDataWorkContextRead = `${reportDataPackage}/work-context-read`;
+const reportDataProviderQuotaHistory = `${reportDataPackage}/provider-quota-history`;
 
 const engineRuntimeAllowedWorkspaceDependencies = new Set([
   '@ai-usage/effect-runtime',
@@ -214,6 +219,18 @@ const targetDependencyReason = (
   }
 };
 
+const mcpSdkImportReason = (packageName: string, specifier: string): string | undefined => {
+  if (isPackageOrSubpath(specifier, retiredMcpSdkPackage)) {
+    return 'The MCP protocol SDK v1 is retired; mcp-adapter imports the SDK v2 packages.';
+  }
+  if (
+    mcpSdkPackages.some((sdkPackage) => isPackageOrSubpath(specifier, sdkPackage)) &&
+    packageName !== mcpAdapterPackage
+  ) {
+    return 'Only mcp-adapter may import the MCP protocol SDK directly.';
+  }
+};
+
 const targetImportReason = (
   packageName: string,
   relativeFile: string,
@@ -221,8 +238,9 @@ const targetImportReason = (
   applicationPackages: ReadonlySet<string>,
   // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
 ): string | undefined => {
-  if (isPackageOrSubpath(specifier, mcpSdkPackage) && packageName !== mcpAdapterPackage) {
-    return 'Only mcp-adapter may import the MCP protocol SDK directly.';
+  const mcpSdkReason = mcpSdkImportReason(packageName, specifier);
+  if (mcpSdkReason !== undefined) {
+    return mcpSdkReason;
   }
   if (
     (isPackageOrSubpath(specifier, usageStoreTesting) || isPackageOrSubpath(specifier, engineControlTesting)) &&
@@ -282,9 +300,10 @@ const targetImportReason = (
     packageName === '@ai-usage/cli' &&
     isPackageOrSubpath(specifier, reportDataPackage) &&
     specifier !== reportDataPortableReport &&
-    specifier !== reportDataWorkContextRead
+    specifier !== reportDataWorkContextRead &&
+    specifier !== reportDataProviderQuotaHistory
   ) {
-    return 'CLI may import only the collector-free report-data portable-report and work-context-read facades.';
+    return 'CLI may import only the collector-free report-data portable-report, work-context-read and provider-quota-history facades.';
   }
   if (isPackageOrSubpath(specifier, usageStoreTesting) || isPackageOrSubpath(specifier, engineControlTesting)) {
     return 'Testing adapters may be imported only by test or fixture source.';
@@ -633,6 +652,7 @@ export async function collectViolations(
   violations.push(...(await collectApplicationProductionClosureViolations(root, packages)));
   violations.push(...(await collectWebContractClosureViolations(root, packages, guardedPackages)));
   violations.push(...(await collectZstdDecoderViolations(root, packages, guardedPackages)));
+  violations.push(...(await collectSqliteDriverViolations(root, packages)));
   violations.push(...collectPackageExportsViolations(root, packages, guardedPackages));
 
   for (const policy of boundaryPolicies) {

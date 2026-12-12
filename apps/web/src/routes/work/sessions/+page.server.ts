@@ -3,7 +3,7 @@ import { createInProcessWebRpcClient } from '#lib/server/rpc/in-process-client.s
 import type { PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async ({ isDataRequest, locals, request, untrack, url }) => {
-  const mode = locals.runtimeMode ?? 'live';
+  const mode = locals.runtimeMode;
   return isDataRequest
     ? deferredWorkPageData(mode)
     : await loadWorkPageData(

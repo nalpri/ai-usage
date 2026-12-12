@@ -109,7 +109,8 @@ const sanitizeScalar = (
     return { truncated: false, value: isFiniteNumber(value) ? value : null };
   }
   if (typeof value === 'string') {
-    return truncateString(value, maxStringBytes);
+    // Scrubbed before truncation, so a credential cut at the byte limit cannot survive half-redacted.
+    return truncateString(scrubApprovedPublicString(value), maxStringBytes);
   }
   if (typeof value === 'bigint') {
     return truncateString(value.toString(), maxStringBytes);

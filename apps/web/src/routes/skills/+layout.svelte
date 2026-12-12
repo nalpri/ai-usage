@@ -2,6 +2,7 @@
   import { css } from '@ai-usage/design-system/css';
   import { meta } from '@ai-usage/design-system/svelte';
   import { untrack } from 'svelte';
+  import { destinationHref, shellLocationFor } from '#lib/features/shell/navigation.ts';
   import RouteFrame from '#lib/features/shell/route-frame.svelte';
   import SkillsEditorSlot from '#lib/features/skills/editor/skills-editor-slot.svelte';
   import SkillsHealthSlot from '#lib/features/skills/management/skills-health-slot.svelte';
@@ -29,7 +30,7 @@
     bg: 'surface',
     color: 'ink',
     fontSize: '12px',
-    fontWeight: 650,
+    fontWeight: 600,
     whiteSpace: 'nowrap',
     cursor: 'pointer',
     _hover: { borderColor: 'accent', color: 'accent' },
@@ -44,6 +45,8 @@
     _hover: { bg: 'inkHover', color: 'canvas' },
   });
 </script>
+
+<svelte:head><title>{shellLocationFor(page).documentTitle}</title></svelte:head>
 
 {#snippet editorSlot(
   _context: SkillsShellSlotContext,
@@ -92,6 +95,7 @@
     {editorSlot}
     {healthSlot}
     hydrationState={data.queryState}
+    linkTo={(destination) => destinationHref(page, destination)}
     navigationState={page.state}
     onSourceChange={(source) => (skillsSource = source)}
     pathname={page.url.pathname}

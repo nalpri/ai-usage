@@ -1,6 +1,6 @@
 # ADR 0015: The API value is a legibility proxy, not a money claim
 
-- **Status**: Accepted
+- **Status**: Accepted; extended by 0118
 - **Date**: 2026-08-25 (records a standing product decision applied since the
   2026-07 dashboard work)
 

@@ -14,6 +14,8 @@ interface ContinuitySession {
   readonly id: string;
   readonly parent?: string;
   readonly project: number;
+  /** The project directory; the Continuity projects by default. */
+  readonly projectPath?: string;
   readonly start: number;
   readonly title: string;
 }
@@ -34,7 +36,7 @@ const writeSession = async (directory: string, session: ContinuitySession): Prom
       type: 'session_meta',
       payload: {
         id: session.id,
-        cwd: `/work/continuity-project-${session.project}`,
+        cwd: session.projectPath ?? `/work/continuity-project-${session.project}`,
         ...(session.parent ? { source: { subagent: { thread_spawn: { parent_thread_id: session.parent } } } } : {}),
       },
     },
@@ -161,4 +163,18 @@ export const addCampaignContinuityRevision = async (fixtureHome: string, batch =
       title: `Continuity ${batch} campaign ${index}`,
     });
   }
+};
+
+/**
+ * Source input for an engine publication that leaves every Continuity journey unchanged: one session
+ * whose title and project name no Continuity scope. Never opens either SQLite store.
+ */
+export const addUnrelatedRevisionSession = async (fixtureHome: string, id: string): Promise<void> => {
+  await writeSession(join(fixtureHome, '.codex', 'sessions', '2026', '07'), {
+    id,
+    project: 0,
+    projectPath: '/work/recovery-publication',
+    start: Date.parse('2026-07-03T11:45:00.000Z'),
+    title: 'Recovery publication marker',
+  });
 };

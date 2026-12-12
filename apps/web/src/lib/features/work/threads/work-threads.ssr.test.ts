@@ -1,6 +1,14 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import { fileURLToPath } from 'node:url';
+import { provenanceMarkerClass } from '@ai-usage/design-system/svelte';
 import { parseCanonicalInstant } from '@ai-usage/report-core/canonical-instant';
+import { readWorkThread } from '@ai-usage/report-core/work-thread-situation';
+import type {
+  WorkThreadAssembledRow,
+  WorkThreadMark,
+  WorkThreadRow,
+  WorkThreadSourceStatus,
+} from '@ai-usage/report-core/work-thread-view';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { type Component, createRawSnippet } from 'svelte';
 import { createServer } from 'vite';
@@ -62,8 +70,10 @@ const [List, Detail, Episode, Markers, Sources, Cascade] = await Promise.all(
 if (!(List && Detail && Episode && Markers && Sources && Cascade)) {
   throw new Error('Incomplete components');
 }
+// The Work forms send commands as Query mutations: every view renders with a QueryClient in context.
+const WithQueryClient = await component('threads/work-query-client.fixture');
 const html = (view: Component, props: Record<string, unknown>) =>
-  render(view, { props })
+  render(WithQueryClient, { props: { props, view } })
     .body.replaceAll(/<!--[^>]*-->/g, '')
     .replaceAll(/\s+/g, ' ');
 const noop = (): void => undefined;
@@ -79,6 +89,15 @@ const detail = async (id: string) => {
   return data;
 };
 const payments = await detail(WORK_THREADS_FIXTURE_IDS.payments);
+/**
+ * A row as production serves it on a page with these sources and this time: a test that changes a
+ * row, or the sources of its page, reads it again.
+ */
+const served = (
+  row: WorkThreadAssembledRow,
+  sources: readonly WorkThreadSourceStatus[] = list.sources,
+  now: string = list.generatedAt,
+): WorkThreadRow => ({ ...row, reading: readWorkThread(row, sources, now) });
 const analysis = await detail(WORK_THREADS_FIXTURE_IDS.analysis);
 // The journal is the layout these tests were written for; the cascade has its own block below.
 const baseDetailProps = {
@@ -94,7 +113,7 @@ const baseDetailProps = {
 
 describe('work thread SSR presentation', () => {
   test('availability is collapsed below the filters and keeps diagnostics out of its summary', () => {
-    const sources = [
+    const sources: WorkThreadSourceStatus[] = [
       { source: 'github', state: 'failed', message: 'Private diagnostic detail', lastRunAt: list.generatedAt },
       {
         source: 'sessions',
@@ -105,7 +124,7 @@ describe('work thread SSR presentation', () => {
     ];
     const body = html(List, {
       dataset: { ...list, sources },
-      rows: list.rows,
+      rows: list.rows.map((row) => served(row, sources)),
       query,
       timeZone: 'UTC',
       href: () => '/work',
@@ -127,14 +146,18 @@ describe('work thread SSR presentation', () => {
     expect(partial.match(SUMMARY_CONTENT)?.[1]?.trim()).toBe('<span>Source details</span>');
   });
   test('the task source line keeps relevant unread evidence while the list retains global source failures', async () => {
-    const sources = [
+    const sources: readonly WorkThreadSourceStatus[] = [
       { source: 'github', state: 'unauthenticated', message: 'Relevant GitHub diagnostic', lastRunAt: null },
       { source: 'jira', state: 'disabled', message: 'Unrelated Jira diagnostic', lastRunAt: null },
       { source: 'checkouts', state: 'failed', message: 'Unrelated checkout diagnostic', lastRunAt: null },
       { source: 'sessions', state: 'truncated', message: 'Partial session diagnostic', lastRunAt: null },
     ];
     const prOnly = await detail(WORK_THREADS_FIXTURE_IDS.review);
-    const row = { ...prOnly.row, markers: { local: [], jiraIssues: [], pullRequests: [] } };
+    const row = served(
+      { ...prOnly.row, markers: { local: [], jiraIssues: [], pullRequests: [] } },
+      sources,
+      prOnly.generatedAt,
+    );
     const prBody = html(Detail, { ...baseDetailProps, data: { ...prOnly, row, sources } });
     expect(prBody.match(SUMMARY_CONTENT)?.[1]).toContain('GitHub sign-in required');
     expect(prBody).toContain('Relevant GitHub diagnostic');
@@ -142,7 +165,10 @@ describe('work thread SSR presentation', () => {
     expect(prBody).not.toContain('Unrelated Jira diagnostic');
     expect(prBody).not.toContain('Unrelated checkout diagnostic');
     expect(prBody).not.toContain('Partial session diagnostic');
-    const analysisBody = html(Detail, { ...baseDetailProps, data: { ...analysis, sources } });
+    const analysisBody = html(Detail, {
+      ...baseDetailProps,
+      data: { ...analysis, row: served(analysis.row, sources, analysis.generatedAt), sources },
+    });
     expect(analysisBody.match(SUMMARY_CONTENT)?.[1]).toContain('Source details');
     expect(analysisBody).toContain('Partial session diagnostic');
     expect(analysisBody).not.toContain('Relevant GitHub diagnostic');
@@ -150,7 +176,7 @@ describe('work thread SSR presentation', () => {
     expect(analysisBody).not.toContain('Unrelated checkout diagnostic');
     const listBody = html(List, {
       dataset: { ...list, sources },
-      rows: list.rows,
+      rows: list.rows.map((listed) => served(listed, sources)),
       query,
       timeZone: 'UTC',
       href: () => '/work',
@@ -174,7 +200,7 @@ describe('work thread SSR presentation', () => {
     const title =
       'Improve the synthetic report with a sufficiently long task title that needs to wrap while remaining completely accessible';
     const source = { key: 'github.com/acme/app#67', label: 'PR #67' };
-    const marks = [
+    const marks: WorkThreadMark[] = [
       {
         at: list.generatedAt,
         fact: null,
@@ -211,7 +237,7 @@ describe('work thread SSR presentation', () => {
     ];
     const body = html(List, {
       dataset: list,
-      rows: [{ ...payments.row, thread: { ...payments.row.thread, title }, marks }],
+      rows: [served({ ...payments.row, thread: { ...payments.row.thread, title }, marks })],
       query,
       timeZone: 'UTC',
       href: () => '/work',
@@ -233,14 +259,21 @@ describe('work thread SSR presentation', () => {
   });
   test('a row leads with its short project and reaches back past the week, without source captions', () => {
     const old = new Date(Date.parse(list.generatedAt) - 40 * 86_400_000).toISOString();
-    const row = {
+    const row = served({
       ...payments.row,
       thread: { ...payments.row.thread, projectLabel: 'acmecorp/Meridian' },
-      firstActivityAt: old,
+      firstActivityAt: parseCanonicalInstant(old),
       marks: [
-        { at: old, fact: null, harness: 'codex', kind: 'session' as const, label: 'Old exploration', source: null },
+        {
+          at: parseCanonicalInstant(old),
+          fact: null,
+          harness: 'codex',
+          kind: 'session' as const,
+          label: 'Old exploration',
+          source: null,
+        },
       ],
-    };
+    });
     const body = html(List, {
       dataset: list,
       rows: [row],
@@ -473,7 +506,11 @@ describe('work thread SSR presentation', () => {
     expect(body).not.toContain('Human review decision');
   });
   test('list and task footer keep delegated counts separate and omit a zero delegated count', () => {
-    const row = { ...payments.row, sessionCount: 1, delegatedSessionCount: 20 };
+    const row = served(
+      { ...payments.row, sessionCount: 1, delegatedSessionCount: 20 },
+      payments.sources,
+      payments.generatedAt,
+    );
     const listBody = html(List, {
       dataset: list,
       rows: [row],
@@ -486,31 +523,26 @@ describe('work thread SSR presentation', () => {
     });
     expect(listBody).toContain('1 linked session · 20 delegated');
     expect(listBody.split('data-work-thread=').length - 1).toBe(1);
+    // The task's volume follows the counts: it describes the five sessions the synthetic task served.
     expect(html(Detail, { ...baseDetailProps, data: { ...payments, row } })).toContain(
-      '1 linked session · 20 delegated · one task',
+      '1 linked session · 20 delegated · $1.68 API value · 1 of 5 sessions without token counters · one task',
     );
     expect(
-      html(Detail, { ...baseDetailProps, data: { ...payments, row: { ...row, delegatedSessionCount: 0 } } }),
-    ).toContain('1 linked session · one task');
+      html(Detail, {
+        ...baseDetailProps,
+        data: {
+          ...payments,
+          row: served({ ...row, delegatedSessionCount: 0 }, payments.sources, payments.generatedAt),
+        },
+      }),
+    ).toContain('1 linked session · $1.68 API value');
   });
   test('truncated sessions stay visible while failing PR checks remain the task and list headline', () => {
     const marker = payments.row.markers.pullRequests[0];
     if (!marker?.latest) {
       throw new Error('Expected a PR observation');
     }
-    const row = {
-      ...payments.row,
-      markers: {
-        ...payments.row.markers,
-        pullRequests: [
-          {
-            ...marker,
-            latest: { ...marker.latest, checksRollup: 'failure', reviewDecision: null, unresolvedReviewThreads: null },
-          },
-        ],
-      },
-    };
-    const sources = [
+    const sources: readonly WorkThreadSourceStatus[] = [
       {
         source: 'sessions',
         state: 'truncated',
@@ -518,6 +550,27 @@ describe('work thread SSR presentation', () => {
         message: 'Session read limit reached',
       },
     ];
+    const row = served(
+      {
+        ...payments.row,
+        markers: {
+          ...payments.row.markers,
+          pullRequests: [
+            {
+              ...marker,
+              latest: {
+                ...marker.latest,
+                checksRollup: 'failure',
+                reviewDecision: null,
+                unresolvedReviewThreads: null,
+              },
+            },
+          ],
+        },
+      },
+      sources,
+      payments.generatedAt,
+    );
     expect(html(Detail, { ...baseDetailProps, data: { ...payments, row, sources } })).toMatch(FAILING_CHECKS_HEADING);
     expect(
       html(List, {
@@ -690,6 +743,19 @@ describe('work thread SSR presentation', () => {
     expect(body).toContain('Resume following');
     expect(body).toContain('End follow-up');
   });
+  test('the confirmation notice is mounted before any action, with empty live containers and no controls', () => {
+    const body = html(Detail, { ...baseDetailProps, data: payments });
+    const start = body.indexOf('data-work-toast');
+    expect(start).toBeGreaterThan(-1);
+    const notice = body.slice(body.lastIndexOf('<div', start));
+    const liveContents = (role: 'alert' | 'status'): string[] =>
+      [...notice.matchAll(new RegExp(`<p [^>]*role="${role}"[^>]*>(.*?)</p>`, 'g'))].map(
+        ([, inner]) => inner?.trim() ?? '',
+      );
+    expect(liveContents('status')).toEqual(['']);
+    expect(liveContents('alert')).toEqual(['']);
+    expect(notice).not.toContain('<button');
+  });
   test('unreadable history entries are stated once in the page flow, above the history', () => {
     const one = html(Detail, { ...baseDetailProps, data: { ...payments, skippedEvents: 1 } });
     expect(one).toContain('<p>1 history entry could not be read and is not shown.</p>');
@@ -838,9 +904,12 @@ describe('session cascade SSR presentation', () => {
     expect(body).not.toContain('<h1');
     expect(body).toContain('<a class="wt-button" href="/work?task=full">Open full page</a>');
     expect(body).toContain('aria-label="Close task detail"');
-    expect(body).not.toContain('← My work');
+    expect(body).not.toContain('← Work');
     expect(body).not.toContain('One task at a time');
-    expect(html(Detail, { ...cascadeProps, data: payments })).toMatch(PAGE_HEADING_PATTERN);
+    const page = html(Detail, { ...cascadeProps, data: payments });
+    expect(page).toMatch(PAGE_HEADING_PATTERN);
+    // As a full page the task leads back to its destination by the rail's name.
+    expect(page).toContain('>← Work</a>');
   });
   test('the list marks the task shown beside it and no other', () => {
     const props = {
@@ -859,5 +928,161 @@ describe('session cascade SSR presentation', () => {
     expect(selected).toContain(
       `aria-current="true" class="wt-task-row" data-work-thread="${WORK_THREADS_FIXTURE_IDS.payments}"`,
     );
+  });
+});
+
+// A link that leaves the app keeps `↗` for sight and tells a screen reader it opens a new tab instead.
+const NEW_TAB_LINK_PATTERN = /<a [^>]*target="_blank"[^>]*>(.*?)<\/a>/g;
+// The space before the arrow separates the visible label from the announced suffix.
+const NEW_TAB_SUFFIX = ' <span aria-hidden="true">↗</span><span class="wt-sr">(opens in a new tab)</span>';
+const MARKUP_PATTERN = /<[^>]+>/g;
+
+describe('work thread link glyphs', () => {
+  test('every link that leaves the app hides its arrow and announces the new tab', async () => {
+    const listBody = html(List, {
+      dataset: list,
+      rows: list.rows,
+      query,
+      timeZone: 'UTC',
+      href: () => '/work',
+      onOpen: noop,
+      onFilter: noop,
+      onMore: noop,
+    });
+    const detailBodies = await Promise.all(
+      Object.values(WORK_THREADS_FIXTURE_IDS).map(async (id) =>
+        html(Detail, { ...baseDetailProps, data: await detail(id) }),
+      ),
+    );
+    const labels = new Set<string>();
+    for (const body of [listBody, ...detailBodies]) {
+      const links = [...body.matchAll(NEW_TAB_LINK_PATTERN)].map((match) => match[1]?.trim() ?? '');
+      for (const link of links) {
+        expect({ link, announced: link.endsWith(NEW_TAB_SUFFIX) }).toEqual({ link, announced: true });
+        labels.add(link.slice(0, -NEW_TAB_SUFFIX.length).replaceAll(MARKUP_PATTERN, '').trim());
+      }
+      // The arrow appears once per new-tab link and nowhere else.
+      expect(body.split('↗').length - 1).toBe(links.length);
+    }
+    // One link per site that leaves the app: combination preview, Jira intake, the row's PR and
+    // ticket artifacts, the GitHub marker and the task's primary action.
+    expect([...labels]).toEqual(
+      expect.arrayContaining([
+        'SHOP-3100',
+        'SHOP-3001',
+        'PR #1487',
+        'SHOP-2085',
+        'Open PR #1487 on GitHub',
+        'Open PR on GitHub',
+      ]),
+    );
+  });
+});
+
+// The task's volume sits on the list row's meta line and on the task's summary line, after its session counts.
+const META_LINE_PATTERN = /<p class="wt-meta">(.*?)<\/p>/;
+const SUMMARY_LINE_PATTERN = /<div class="wt-minor-ops"> ?<span>(.*?) · one task ?<\/span>/;
+const MARKUP = /<[^>]+>/g;
+const TAG_SPACE = / ?<[^>]+> ?/g;
+
+describe('work task volume SSR presentation', () => {
+  const rowWith = (patch: Partial<WorkThreadRow['volume']>, base: WorkThreadAssembledRow = payments.row) =>
+    served({ ...base, volume: { ...base.volume, ...patch } }, payments.sources, payments.generatedAt);
+  /** The list row's meta line and the task summary line, each as its markup. */
+  const lines = (row: WorkThreadRow, data = payments) => {
+    const listBody = html(List, {
+      dataset: list,
+      rows: [row],
+      query,
+      timeZone: 'UTC',
+      href: () => '/work',
+      onOpen: noop,
+      onFilter: noop,
+      onMore: noop,
+    });
+    const detailBody = html(Detail, { ...baseDetailProps, data: { ...data, row } });
+    const meta = listBody.match(META_LINE_PATTERN)?.[1];
+    const summary = detailBody.match(SUMMARY_LINE_PATTERN)?.[1];
+    if (meta === undefined || summary === undefined) {
+      throw new Error('Missing the meta or the summary line');
+    }
+    return [meta, summary];
+  };
+  /** The words of a line as a reader hears them, the marker's glyph left out. */
+  const words = (line: string): string =>
+    line
+      .replaceAll(/<span aria-hidden="true">[^<]*<\/span>/g, '')
+      .replaceAll(TAG_SPACE, ' ')
+      .replaceAll(MARKUP, '')
+      .replaceAll(/\s+/g, ' ')
+      .trim();
+  const marker = (name: string) => new RegExp(`<button[^>]*aria-label="${name}"`);
+
+  test('a task whose only gap is sessions without token counters shows its figure and names them, with no lower bound', () => {
+    // The synthetic payments task: four measured sessions and one without token counters (no readable volume).
+    expect(payments.row.volume).toMatchObject({ incomplete: false, partialSessions: 0, unmeasuredSessions: 1 });
+    for (const line of lines(served(payments.row, payments.sources, payments.generatedAt))) {
+      expect(words(line)).toContain('$1.68 API value · 1 of 5 sessions without token counters');
+      expect(line).not.toContain('≥');
+      expect(line).not.toContain(provenanceMarkerClass);
+    }
+  });
+
+  test('a bounded read is a lower bound beside the mention, with a marker that names the gap', () => {
+    for (const line of lines(rowWith({ coverage: 'partial', incomplete: true }))) {
+      expect(words(line)).toContain('≥ $1.68 API value · 1 of 5 sessions without token counters');
+      expect(line).toMatch(marker('Sessions not read'));
+    }
+  });
+
+  test('a session whose counters are partial is a lower bound with its marker', () => {
+    for (const line of lines(rowWith({ coverage: 'partial', partialSessions: 1, unmeasuredSessions: 0 }))) {
+      expect(words(line)).toContain('≥ $1.68 API value');
+      expect(words(line)).not.toContain('without token counters');
+      expect(line).toMatch(marker('Partial session counters'));
+    }
+  });
+
+  test('a complete task shows its figure alone, with no marker', async () => {
+    const complete = await detail(WORK_THREADS_FIXTURE_IDS.analysis);
+    expect(complete.row.volume.coverage).toBe('complete');
+    for (const line of lines(served(complete.row, complete.sources, complete.generatedAt), complete)) {
+      expect(words(line)).toBe('1 linked session · $0.42 API value');
+      expect(line).not.toContain(provenanceMarkerClass);
+    }
+  });
+
+  test('a task none of whose sessions has token counters reads "—" with the mention, never a zero', () => {
+    const none = rowWith({
+      apiValue: { knownCost: 0, state: 'zero', unpricedFreshTokens: 0 },
+      measuredSessions: 0,
+      unmeasuredSessions: 2,
+    });
+    for (const line of lines(none)) {
+      expect(words(line)).toContain('— API value · 2 of 2 sessions without token counters');
+      expect(line).not.toContain('$0.00');
+    }
+  });
+
+  test('a task none of whose sessions could be read says "Usage not measured", without "API value"', () => {
+    const unread = rowWith({
+      apiValue: { knownCost: 0, state: 'zero', unpricedFreshTokens: 0 },
+      coverage: 'partial',
+      incomplete: true,
+      measuredSessions: 0,
+      unmeasuredSessions: 0,
+    });
+    for (const line of lines(unread)) {
+      expect(words(line)).toContain('· Usage not measured');
+      expect(line).not.toContain('API value');
+      expect(line).toMatch(marker('Sessions not read'));
+    }
+  });
+
+  test('a task with no session states no value', async () => {
+    const review = await detail(WORK_THREADS_FIXTURE_IDS.review);
+    for (const line of lines(served(review.row, review.sources, review.generatedAt), review)) {
+      expect(words(line)).toBe('0 linked sessions');
+    }
   });
 });

@@ -1,12 +1,13 @@
 import { describe, expect, test } from 'bun:test';
+import { contractSchema } from '@ai-usage/report-core/schema-boundary';
 import { isContractProcedure, oc } from '@orpc/contract';
-import { string } from 'valibot';
 import { webContract } from './contract';
 import { publicErrorMap } from './errors';
 import { type RpcContractRouter, type RpcProcedureMeta, rpcProcedure } from './rpc-procedure';
 import { RpcProcedureDeclarationError, rpcGetPathsFor, rpcProcedureTable } from './rpc-procedure-table';
-import { emptyInputSchema } from './schema-conventions';
+import { EmptyInput, PublicMessage } from './schema-conventions';
 
+const publicMessageOutput = contractSchema(PublicMessage);
 const unavailable = { Unavailable: publicErrorMap.Unavailable } as const;
 const getQuery = {
   errors: unavailable,
@@ -27,8 +28,8 @@ const leafPaths = (node: unknown, path: readonly string[] = []): readonly string
 describe('rpcProcedure', () => {
   test('writes the method to the route, the transport and sizes to the metadata, and the families to the error map', () => {
     const procedure = rpcProcedure({ ...getQuery, demo: 'synthetic-only', path: '/example' })
-      .input(emptyInputSchema)
-      .output(string());
+      .input(EmptyInput)
+      .output(publicMessageOutput);
 
     expect(procedure['~orpc'].route).toEqual({ method: 'GET', path: '/example' });
     expect(procedure['~orpc'].meta).toEqual({
@@ -66,7 +67,7 @@ describe('rpcProcedure', () => {
     ];
     const bareRouter: RpcContractRouter = {
       // @ts-expect-error -- a bare oRPC procedure has no transport declaration, so the contract shape refuses it.
-      bare: oc.route({ method: 'GET' }).input(emptyInputSchema).output(string()),
+      bare: oc.route({ method: 'GET' }).input(EmptyInput).output(publicMessageOutput),
     };
 
     expect(refused).toHaveLength(10);
@@ -99,26 +100,30 @@ describe('rpcProcedureTable', () => {
 
   test('refuses declarations that bypass rpcProcedure, naming the procedure', () => {
     const withoutMethod: RpcContractRouter = {
-      read: oc.$meta<RpcProcedureMeta>(queryMeta).errors(unavailable).input(emptyInputSchema).output(string()),
+      read: oc.$meta<RpcProcedureMeta>(queryMeta).errors(unavailable).input(EmptyInput).output(publicMessageOutput),
     };
     const getMutation: RpcContractRouter = {
       write: oc
         .$meta<RpcProcedureMeta>({ ...queryMeta, transport: 'mutation' })
         .route({ method: 'GET' })
         .errors(unavailable)
-        .input(emptyInputSchema)
-        .output(string()),
+        .input(EmptyInput)
+        .output(publicMessageOutput),
     };
     const withoutErrors: RpcContractRouter = {
-      read: oc.$meta<RpcProcedureMeta>(queryMeta).route({ method: 'GET' }).input(emptyInputSchema).output(string()),
+      read: oc
+        .$meta<RpcProcedureMeta>(queryMeta)
+        .route({ method: 'GET' })
+        .input(EmptyInput)
+        .output(publicMessageOutput),
     };
     const privateFamily: RpcContractRouter = {
       read: oc
         .$meta<RpcProcedureMeta>(queryMeta)
         .route({ method: 'GET' })
         .errors({ NOT_FOUND: {} })
-        .input(emptyInputSchema)
-        .output(string()),
+        .input(EmptyInput)
+        .output(publicMessageOutput),
     };
 
     expect(() => rpcProcedureTable({ nested: withoutMethod })).toThrow(

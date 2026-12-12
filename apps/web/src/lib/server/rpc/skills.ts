@@ -14,7 +14,7 @@ import type {
   SkillToggleInput,
 } from '@ai-usage/web-contract/skills';
 import { skillsContract } from '@ai-usage/web-contract/skills';
-import { implement, ORPCError, ValidationError } from '@orpc/server';
+import { implement, ORPCError } from '@orpc/server';
 
 export interface SkillsCallOptions {
   signal?: AbortSignal;
@@ -109,13 +109,6 @@ const unwrap = <T>(result: SkillsCapabilityResult<T>): T => {
     return result.data;
   }
   throw publicError(result.error.tag);
-};
-
-export const skillsValidationErrorFor = (error: unknown): ORPCError<string, { reason: string }> | undefined => {
-  const isInputValidationError =
-    error instanceof ValidationError ||
-    (error instanceof ORPCError && error.code === 'BAD_REQUEST' && error.cause instanceof ValidationError);
-  return isInputValidationError ? publicError('InvalidInput') : undefined;
 };
 
 const callCapability = async <T>(
@@ -219,5 +212,3 @@ export const createSkillsRouter = (
     ),
   };
 };
-
-export type SkillsRouter = ReturnType<typeof createSkillsRouter>;

@@ -14,8 +14,14 @@ import {
   type WorkThreadWait,
 } from '@ai-usage/report-core/work-thread';
 import { Effect } from 'effect';
-import { withUsageStoreReader, withUsageStoreWriter } from './connections';
+import {
+  type UsageStoreWriteTarget,
+  usageStoreAt,
+  withUsageStoreReader,
+  withUsageStoreWriteTarget,
+} from './connections';
 import { UsageStoreError, usageStoreError, usageStoreReadError } from './errors';
+import { inTransaction, missingTables } from './sqlite-database';
 import { anyJsonValue, decodeNullableStoredJson, storedJsonOrFail } from './stored-json';
 import { WORK_THREAD_TABLES } from './work-thread-schema';
 
@@ -259,18 +265,6 @@ export const notCombinedMemberSql = (alias: string): string =>
   `NOT EXISTS (SELECT 1 FROM work_thread_combinations combination
     WHERE combination.member_thread_id = ${alias}.thread_id AND combination.separated_at IS NULL)`;
 
-const immediate = <Value>(db: SqliteDatabase, use: () => Value): Value => {
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    const result = use();
-    db.exec('COMMIT');
-    return result;
-  } catch (cause) {
-    db.exec('ROLLBACK');
-    throw cause;
-  }
-};
-
 export const hasKnownWorkThreadLink = (db: SqliteDatabase, kind: WorkThreadLinkKind, key: string): boolean =>
   db
     .query(`SELECT 1 FROM work_threads WHERE ${kind === 'pull-request' ? 'lower(origin_key)' : 'origin_key'} = ?`)
@@ -286,18 +280,21 @@ export const activeLinkCount = (db: SqliteDatabase, threadId: string): number =>
   return typeof count === 'number' ? count : Number.POSITIVE_INFINITY;
 };
 
+/** One immediate-transaction write, on its own connection (a path) or on a write unit's (a target). */
 export const write = <Value>(
-  dbPath: string,
+  store: string | UsageStoreWriteTarget,
   operation: string,
   use: (db: SqliteDatabase) => Value,
-): Effect.Effect<Value, UsageStoreError> =>
-  withUsageStoreWriter(dbPath, (db) =>
+): Effect.Effect<Value, UsageStoreError> => {
+  const target = typeof store === 'string' ? usageStoreAt(store) : store;
+  return withUsageStoreWriteTarget(target, operation, (db) =>
     Effect.try({
-      try: () => immediate(db, () => use(db)),
+      try: () => inTransaction(db, () => use(db)),
       catch: (cause) =>
-        cause instanceof UsageStoreError ? cause : usageStoreError(operation, dbPath, cause, 'storage-failure'),
+        cause instanceof UsageStoreError ? cause : usageStoreError(operation, target.dbPath, cause, 'storage-failure'),
     }),
   );
+};
 export const read = <Value>(
   dbPath: string,
   operation: string,
@@ -306,11 +303,7 @@ export const read = <Value>(
   withUsageStoreReader(dbPath, (db) =>
     Effect.try({
       try: () => {
-        if (
-          WORK_THREAD_TABLES.some(
-            (table) => db.query("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?").get(table) === null,
-          )
-        ) {
+        if (missingTables(db, WORK_THREAD_TABLES).length > 0) {
           throw usageStoreError(
             operation,
             dbPath,

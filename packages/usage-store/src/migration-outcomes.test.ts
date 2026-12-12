@@ -1,7 +1,7 @@
 import { Database } from 'bun:sqlite';
 import { afterAll, afterEach, beforeEach, describe, expect, setSystemTime, test } from 'bun:test';
 import { existsSync } from 'node:fs';
-import { copyFile, mkdtemp, rm } from 'node:fs/promises';
+import { copyFile, mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { toSerializedMergeRow, usageContentHash } from '@ai-usage/report-core/merge-bundle';
@@ -12,7 +12,7 @@ import { actualCost, normalizeUsageRow } from '@ai-usage/report-core/usage-row';
 import { Effect } from 'effect';
 import { initializeUsageStore, migrateWriterDatabase, quiesceUsageStoreForShutdown } from './connections';
 import type { UsageStoreError } from './errors';
-import { USAGE_STORE_SCHEMA_VERSION, UsageStoreSchemaTooNewError } from './migration';
+import { migrate, USAGE_STORE_SCHEMA_VERSION, UsageStoreSchemaTooNewError } from './migration';
 import { MAX_PROVIDER_QUOTA_STREAMS } from './provider-quota-store';
 import { queryReportRows } from './report-rows';
 import { enrichmentContentHash, RTK_SAVINGS_SCHEMA_VERSION, RTK_SAVINGS_SOURCE_ID } from './rtk-savings';
@@ -1074,11 +1074,14 @@ const FRESH_TABLES: readonly string[] = [
   'served_report_support',
   'served_session_model_filter_keys',
   'served_session_model_segments',
+  'session_launch_edge_sessions',
+  'session_launch_edges',
   'skill_observation_collection_state',
   'skill_observations',
   'usage_local_machine',
   'usage_machine_fleet_order',
   'usage_row_enrichments',
+  'usage_row_source_turns',
   'usage_rows',
   'usage_store_metadata',
   'work_branch_reconciliation',
@@ -1135,6 +1138,7 @@ const FRESH_INDEXES: readonly string[] = [
   'idx_served_report_rows_local_time_cell',
   'idx_served_report_rows_provider_scope',
   'idx_served_session_model_segments_model',
+  'idx_session_launch_edges_child',
   'idx_skill_observations_identity',
   'idx_skill_observations_machine',
   'idx_skill_observations_range',
@@ -1158,7 +1162,7 @@ const FRESH_INDEXES: readonly string[] = [
 // The SHA-256 of the fresh store's DDL: the `sqlite_schema` text of every table, index, trigger and view,
 // `--` comments removed and whitespace normalised, one `type name: sql` line each, ordered by name. See the
 // tripwire test for what a change means.
-const FRESH_SCHEMA_DIGEST = 'c07c4cf582ddf3cbd219c59c4e2733ca4b9b28386ef8b71fe5e93828c699f261';
+const FRESH_SCHEMA_DIGEST = '62e97bdee6c3153be9e6706483fffeaa90d243fcb2fa96314706ed21e28b53cc';
 
 const freshSchemaDigest = (dbPath: string): string => {
   const lines = (
@@ -1610,6 +1614,16 @@ describe('families added under the same version', () => {
       tables: ['codex_work_collection_coverage', 'codex_work_observations'],
     },
     {
+      name: 'session launch edge tables',
+      sql: 'DROP TABLE session_launch_edges; DROP TABLE session_launch_edge_sessions;',
+      tables: ['session_launch_edge_sessions', 'session_launch_edges'],
+    },
+    {
+      name: 'source turn records',
+      sql: 'DROP TABLE usage_row_source_turns;',
+      tables: ['usage_row_source_turns'],
+    },
+    {
       name: 'Work thread tables',
       sql: 'DROP TABLE work_thread_combinations; DROP TABLE work_jira_intake; DROP TABLE work_thread_commands; DROP TABLE work_thread_events; DROP TABLE work_thread_links; DROP TABLE work_threads',
       tables: [
@@ -1630,6 +1644,80 @@ describe('families added under the same version', () => {
       expect(after[table]).toEqual([]);
     }
     expect(withoutTables(after, tables)).toEqual(before);
+  });
+
+  test('a schema 5 store without source turn records gets the table and a pre-migration snapshot', async () => {
+    const dbPath = await temporaryPath();
+    await Effect.runPromise(initializeUsageStore({ dbPath }));
+    await Effect.runPromise(importLocalRows({ dbPath, machine: MACHINE, rows: [claudeRow()] }));
+    execOn('DROP TABLE usage_row_source_turns;')(dbPath);
+    const snapshotDirectory = path.join(path.dirname(dbPath), 'backups', 'pre-migration');
+    const manifests = async () =>
+      existsSync(snapshotDirectory)
+        ? (await readdir(snapshotDirectory)).filter((name) => name.endsWith('-pre-migration.json'))
+        : [];
+    expect(await manifests()).toEqual([]);
+
+    await Effect.runPromise(initializeUsageStore({ dbPath }));
+
+    expect(userVersionOf(dbPath)).toBe(USAGE_STORE_SCHEMA_VERSION);
+    expect(rowsOf(dbPath, "SELECT name FROM sqlite_schema WHERE name = 'usage_row_source_turns'")).toEqual([
+      { name: 'usage_row_source_turns' },
+    ]);
+    expect(await manifests()).toHaveLength(1);
+
+    await Effect.runPromise(initializeUsageStore({ dbPath }));
+    expect(await manifests()).toHaveLength(1);
+  });
+
+  // The store this lands on was already opened by the code before plan 158: every step of that code ran, so
+  // the only work left is plan 158's own step. The shape is the merged store minus what that step creates.
+  test('a store the previous code already migrated changes by the source turn step alone, once', async () => {
+    const cursorRow: UsageRowWithOptionalSource = {
+      ...normalizeUsageRow({
+        calls: 2,
+        cost: actualCost(0.02),
+        date: new Date('2026-10-21T08:00:00.000Z'),
+        endDate: new Date('2026-10-21T08:05:00.000Z'),
+        harness: 'Cursor',
+        model: 'gpt-5',
+        name: 'Composer',
+        provider: 'Cursor sub',
+        tokens: { cr: 0, cw: 0, in: 20, out: 10 },
+      }),
+      source: { artifactPath: '/fixture/a.csv', harnessKey: 'cursor', sourceSessionId: 'composer-1' },
+    };
+    const dbPath = await populatedShape(async (storePath) => {
+      await Effect.runPromise(
+        importLocalRows({ dbPath: storePath, machine: MACHINE, rows: [codexRow('codex-1'), cursorRow] }),
+      );
+      execOn('DROP TABLE usage_row_source_turns;')(storePath);
+    });
+    expect(rowsOf(dbPath, "SELECT harness_key FROM usage_rows WHERE status = 'active' ORDER BY harness_key")).toEqual([
+      { harness_key: 'claude' },
+      { harness_key: 'codex' },
+      { harness_key: 'cursor' },
+    ]);
+    const before = tableRowsOf(dbPath);
+    const migrateOnce = () => {
+      const changes: (readonly string[])[] = [];
+      const db = createTrackedSqliteDatabase(new Database(dbPath) as unknown as RawSqliteDatabase);
+      try {
+        const changed = migrate(db, { beforeChange: (change) => changes.push(change.steps) });
+        return { changed, changes };
+      } finally {
+        db.close(true);
+      }
+    };
+
+    expect(migrateOnce()).toEqual({ changed: true, changes: [['migrateSourceTurnRecords']] });
+    const after = tableRowsOf(dbPath);
+    expect(after.usage_row_source_turns).toEqual([]);
+    expect(withoutTables(after, ['usage_row_source_turns'])).toEqual(before);
+    expect(schemaDifferences(schemaOf(dbPath), await freshSchema())).toEqual([]);
+
+    expect(migrateOnce()).toEqual({ changed: false, changes: [] });
+    expect(tableRowsOf(dbPath)).toEqual(after);
   });
 
   test('a Claude Desktop family before the declaration history and the message time gains both; the session reads no message time', async () => {

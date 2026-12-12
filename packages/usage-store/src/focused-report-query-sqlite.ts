@@ -1,14 +1,11 @@
-import {
-  type AnalyticsGroup,
-  compareAnalyticsKeys,
-  processedTokensForAnalytics,
-} from '@ai-usage/report-core/analytics';
+import { compareAnalyticsKeys, processedTokensForAnalytics } from '@ai-usage/report-core/analytics';
 import {
   buildFocusedDateDomain,
   buildFocusedExecutiveGroups,
   buildFocusedHeatmapFromAggregates,
   buildFocusedRecordsFromAggregates,
   buildFocusedTimelineFromAggregates,
+  type FocusedBreakdownGroup,
   type FocusedBreakdownRequest,
   type FocusedBreakdownResult,
   type FocusedDateDomain,
@@ -22,6 +19,7 @@ import {
   type FocusedReportQueryScope,
   type FocusedReportSummary,
   type FocusedReportSupport,
+  FocusedReportSupportSchema,
   type FocusedRevisionRequest,
   type FocusedSupportResult,
   type FocusedTimelineAggregate,
@@ -37,6 +35,8 @@ import {
 import { buildTokenFlow, type TokenFlowContribution } from '@ai-usage/report-core/observatory';
 import { MAX_PORTABLE_USAGE_ROWS } from '@ai-usage/report-core/portable-usage';
 import { type ApiPriceMeasurement, apiPriceMeasurement } from '@ai-usage/report-core/provenance';
+import { localDayKeyForTime } from '@ai-usage/report-core/report-activity-range';
+import { decodeOwned } from '@ai-usage/report-core/schema-boundary';
 import type {
   SessionPresentationRow,
   SessionQueryRequest,
@@ -44,10 +44,14 @@ import type {
 } from '@ai-usage/report-core/session-query';
 import { isSessionOrigin, sessionOriginLabel } from '@ai-usage/report-core/session-query';
 import { isOriginProvenanceKind } from '@ai-usage/report-core/types';
+import { Result } from 'effect';
+import { partialPriceSql } from './price-measurement-sql';
 import type { SqliteQueryBinding } from './served-revision';
 import {
   buildSessionQuerySqlFilter,
   executeMaterializedSessionQuery,
+  parseServedOverviewPresentationRow,
+  parseServedPresentationRow,
   type SessionQuerySqliteDatabase,
   type SessionQuerySqliteTrace,
 } from './session-query-sqlite';
@@ -86,13 +90,19 @@ const sessionRequest = (
   sort,
 });
 
+const decodeSupport = decodeOwned(FocusedReportSupportSchema);
+
+/**
+ * The stored support context of the served revision, decoded at the read; the stored object itself is
+ * returned. A refused value keeps this reader's message; text that is not JSON fails as `JSON.parse` makes it.
+ */
 const readSupport = (database: SessionQuerySqliteDatabase, trace?: SessionQuerySqliteTrace): FocusedReportSupport => {
   const record = executeGet<{ support_json: string }>(database, 'SELECT support_json FROM metadata LIMIT 1', [], trace);
   if (!record) {
     throw new Error('Report revision session query database is missing support context');
   }
   const support: unknown = JSON.parse(record.support_json);
-  if (typeof support !== 'object' || support === null || Array.isArray(support) || Object.hasOwn(support, 'rows')) {
+  if (Result.isFailure(decodeSupport(support))) {
     throw new Error('Report revision session query database contains invalid support context');
   }
   return support as FocusedReportSupport;
@@ -118,6 +128,7 @@ interface SummaryRecord {
   total_cost: number | null;
   turns: number | null;
   unknown_actual: number | null;
+  unmeasured_sessions: number | null;
   unpriced_fresh_tokens: number | null;
 }
 
@@ -129,6 +140,7 @@ interface ExecutiveAggregateRecord {
   kind: 'harness' | 'model';
   partial_price_rows: number;
   sessions: number;
+  unmeasured_sessions: number;
   unpriced_fresh_tokens: number;
 }
 
@@ -179,6 +191,7 @@ interface OverviewSessionSelectionRecord {
   item_role: 'longest' | 'top-session';
   root_ordinal: number;
   session_count: number;
+  unmeasured_sessions: number;
 }
 
 interface TopSessionRootRecord {
@@ -188,8 +201,54 @@ interface TopSessionRootRecord {
 
 type SqlFilter = ReturnType<typeof buildSessionQuerySqlFilter>;
 
-const parsePresentationRow = (serialized: string): SessionPresentationRow =>
-  JSON.parse(serialized) as SessionPresentationRow;
+/**
+ * 1 when a served row is a Codex fork whose usage its root owns, else 0: report-core's
+ * `codexForkUsageOwnedByRoot` (plan 150's test) on served columns and the stored source row. The guard
+ * `campaign_root = 0 AND campaign_key IS NOT NULL` is not part of that test: it only skips rows that could never
+ * be covered (a row without a campaign has no root to cover it, and a root cannot cover itself), so the count is
+ * the same, and the source row's JSON is read only for real candidates. `qualifier` as in `partialPriceSql`.
+ */
+export const rootOwnedForkCandidateSql = (qualifier = ''): string =>
+  `(CASE WHEN ${qualifier}usage_unavailable = 1 AND ${qualifier}cost_known = 1 AND ${qualifier}campaign_root = 0 AND ${qualifier}campaign_key IS NOT NULL THEN (json_extract(${qualifier}source_row_json, '$.source.harnessKey') IS 'codex' AND json_type(${qualifier}source_row_json, '$.modelSegments') IS NULL AND json_extract(${qualifier}source_row_json, '$.source.parentSourceSessionId') IS NOT NULL) ELSE 0 END)`;
+
+/** The campaigns of `source` (rows carrying `campaign_root` and `usage_unavailable`) whose root is measured. */
+const measuredRootsSql = (source: string): string =>
+  `SELECT DISTINCT campaign_key FROM ${source} WHERE campaign_root = 1 AND usage_unavailable = 0 AND campaign_key IS NOT NULL`;
+
+/**
+ * The aggregate's sessions without token counters (report-core `unmeasuredSessionCount`, ADR 0118): its
+ * usage-unavailable rows minus the root-owned forks (`root_owned_fork`) whose campaign is in `measuredRoots`.
+ */
+const unmeasuredSessionsSql = (measuredRoots: string): string =>
+  `SUM(usage_unavailable) - SUM(CASE WHEN root_owned_fork = 1 AND campaign_key IN (SELECT campaign_key FROM ${measuredRoots}) THEN 1 ELSE 0 END)`;
+
+/**
+ * Three CTEs over `source` (rows carrying `keys`, `campaign_key`, `campaign_root`, `usage_unavailable` and
+ * `root_owned_fork`): `<source>_forks`, its root-owned fork candidates; `<source>_measured_roots`, each group's
+ * campaigns of those forks whose root is a measured row of that group; and `<source>_covered_forks`, each group's
+ * forks covered by one of them. A group's sessions without token counters are its usage-unavailable rows minus
+ * `covered_forks` (report-core `unmeasuredSessionCount` per group, ADR 0118): a fork is never covered by a root in
+ * another group of the same list. All three are MATERIALIZED and start from the (usually few) candidates, so each
+ * scans `source` once instead of once per row or group it is joined to.
+ */
+const coveredForkCtesSql = (source: string, keys: readonly string[]): string => {
+  const forkKeys = keys.map((column) => `fork.${column}`).join(', ');
+  const joined = [...keys, 'campaign_key'].map((column) => `measured.${column} = fork.${column}`).join(' AND ');
+  return `${source}_forks AS MATERIALIZED (
+      SELECT ${keys.join(', ')}, campaign_key FROM ${source} WHERE root_owned_fork = 1
+    ),
+    ${source}_measured_roots AS MATERIALIZED (
+      SELECT DISTINCT ${keys.join(', ')}, campaign_key FROM ${source}
+      WHERE EXISTS (SELECT 1 FROM ${source}_forks) AND campaign_root = 1 AND usage_unavailable = 0
+        AND campaign_key IN (SELECT campaign_key FROM ${source}_forks)
+    ),
+    ${source}_covered_forks AS MATERIALIZED (
+      SELECT ${forkKeys}, COUNT(*) AS covered_forks
+      FROM ${source}_forks AS fork
+      INNER JOIN ${source}_measured_roots AS measured ON ${joined}
+      GROUP BY ${forkKeys}
+    )`;
+};
 
 const priceMeasurementFromSql = (
   knownCost: number,
@@ -230,6 +289,7 @@ const summaryFromRecord = (record: SummaryRecord | null): FocusedReportSummary =
     totalCost,
     turns: record?.turns ?? 0,
     unknownActual: record?.unknown_actual ?? 0,
+    unmeasuredSessions: record?.unmeasured_sessions ?? 0,
   };
 };
 
@@ -257,10 +317,15 @@ const readSummary = (
           rtk_input_tokens,
           rtk_output_tokens,
           turns,
-          tools
+          tools,
+          usage_unavailable,
+          campaign_key,
+          campaign_root,
+          ${rootOwnedForkCandidateSql()} AS root_owned_fork
         FROM session_rows
         WHERE ${filter.where}
       ),
+      measured_roots AS (${measuredRootsSql('visible')}),
       price_coverage AS (
         SELECT
           COALESCE(SUM(segments.unpriced_fresh_tokens), 0) AS unpriced_fresh_tokens
@@ -271,7 +336,7 @@ const readSummary = (
         COUNT(*) AS session_count,
         SUM(cost_approx) AS total_cost,
         SUM(CASE WHEN cost_known = 1 THEN cost_approx ELSE 0 END) AS fully_priced_cost,
-        SUM(CASE WHEN cost_known = 0 THEN 1 ELSE 0 END) AS partial_price_rows,
+        SUM(${partialPriceSql()}) AS partial_price_rows,
         SUM(cost_known) AS priced_sessions,
         SUM(COALESCE(cost_actual, 0)) AS actual_cost,
         SUM(COALESCE(cost_quota, 0)) AS cost_quota,
@@ -287,6 +352,7 @@ const readSummary = (
         SUM(CASE WHEN rtk_saved_tokens <> 0 THEN 1 ELSE 0 END) AS rtk_sessions,
         SUM(turns) AS turns,
         SUM(tools) AS tools,
+        ${unmeasuredSessionsSql('measured_roots')} AS unmeasured_sessions,
         price_coverage.unpriced_fresh_tokens AS unpriced_fresh_tokens
       FROM visible
       CROSS JOIN price_coverage`,
@@ -308,6 +374,7 @@ const executiveGroupFromRecord = (record: ExecutiveAggregateRecord): FocusedExec
     processedTokens: processedTokensForAnalytics(record),
     sessions: record.sessions,
     total: priceMeasurement.knownCost,
+    unmeasuredSessions: record.unmeasured_sessions,
   };
 };
 
@@ -316,6 +383,8 @@ const readExecutiveOverview = (
   filter: SqlFilter,
   trace?: SessionQuerySqliteTrace,
 ): FocusedExecutiveOverview => {
+  // Harness groups measure session rows and model groups measure segments, both as
+  // `usageRowApiPriceMeasurement` does: partial only for tokens on a model without a price.
   const records = executeAll<ExecutiveAggregateRecord>(
     database,
     `WITH visible AS (
@@ -326,7 +395,14 @@ const readExecutiveOverview = (
         cost_known,
         fresh_tokens,
         unpriced_fresh_tokens,
-        tok_cr
+        tok_cr,
+        tok_cw,
+        tok_in,
+        tok_out,
+        usage_unavailable,
+        campaign_key,
+        campaign_root,
+        ${rootOwnedForkCandidateSql()} AS root_owned_fork
       FROM session_rows
       WHERE ${filter.where}
     ),
@@ -335,33 +411,44 @@ const readExecutiveOverview = (
         'harness' AS kind,
         harness AS key,
         cost_approx,
-        cost_known,
+        ${partialPriceSql()} AS partial_price,
         fresh_tokens AS fresh,
         unpriced_fresh_tokens,
-        tok_cr AS cache
+        tok_cr AS cache,
+        usage_unavailable,
+        campaign_key,
+        campaign_root,
+        root_owned_fork
       FROM visible
       UNION ALL
       SELECT
         'model' AS kind,
         segments.model_key AS key,
         segments.cost_approx,
-        segments.cost_known,
+        ${partialPriceSql('segments.')} AS partial_price,
         segments.tok_cw + segments.tok_in + segments.tok_out AS fresh,
         segments.unpriced_fresh_tokens,
-        segments.tok_cr AS cache
+        segments.tok_cr AS cache,
+        visible.usage_unavailable,
+        visible.campaign_key,
+        visible.campaign_root,
+        visible.root_owned_fork
       FROM visible
       INNER JOIN session_model_segments AS segments USING (ordinal)
-    )
+    ),
+    ${coveredForkCtesSql('executive_dimensions', ['kind', 'key'])}
     SELECT
       kind,
       key,
       COUNT(*) AS sessions,
       SUM(cost_approx) AS cost,
-      SUM(CASE WHEN cost_known = 0 THEN 1 ELSE 0 END) AS partial_price_rows,
+      SUM(partial_price) AS partial_price_rows,
       SUM(unpriced_fresh_tokens) AS unpriced_fresh_tokens,
       SUM(fresh) AS fresh,
-      SUM(cache) AS cache
+      SUM(cache) AS cache,
+      SUM(usage_unavailable) - COALESCE(MAX(covered.covered_forks), 0) AS unmeasured_sessions
     FROM executive_dimensions
+    LEFT JOIN executive_dimensions_covered_forks AS covered USING (kind, key)
     GROUP BY kind, key
     ORDER BY kind, cost DESC, key ASC`,
     filter.params,
@@ -435,7 +522,7 @@ const readModelTimeline = (
     `WITH segment_coverage AS (
       SELECT
         ordinal,
-        MAX(CASE WHEN cost_known = 0 THEN 1 ELSE 0 END) AS partial_price_rows,
+        MAX(${partialPriceSql()}) AS partial_price_rows,
         SUM(unpriced_fresh_tokens) AS unpriced_fresh_tokens
       FROM session_model_segments
       GROUP BY ordinal
@@ -459,7 +546,7 @@ const readModelTimeline = (
         segments.model_key AS key,
         segments.model_key AS label,
         SUM(segments.cost_approx) AS cost,
-        MAX(CASE WHEN segments.cost_known = 0 THEN 1 ELSE 0 END) AS partial_price_rows,
+        MAX(${partialPriceSql('segments.')}) AS partial_price_rows,
         SUM(segments.unpriced_fresh_tokens) AS unpriced_fresh_tokens,
         SUM(segments.tok_cr + segments.tok_cw + segments.tok_in + segments.tok_out) AS tokens,
         SUM(
@@ -562,7 +649,7 @@ const readTimeline = (
     `WITH segment_coverage AS (
       SELECT
         ordinal,
-        MAX(CASE WHEN cost_known = 0 THEN 1 ELSE 0 END) AS partial_price_rows,
+        MAX(${partialPriceSql()}) AS partial_price_rows,
         SUM(unpriced_fresh_tokens) AS unpriced_fresh_tokens
       FROM session_model_segments
       GROUP BY ordinal
@@ -681,7 +768,7 @@ const readDays = (
     `WITH segment_coverage AS (
       SELECT
         ordinal,
-        MAX(CASE WHEN cost_known = 0 THEN 1 ELSE 0 END) AS partial_price_rows,
+        MAX(${partialPriceSql()}) AS partial_price_rows,
         SUM(unpriced_fresh_tokens) AS unpriced_fresh_tokens
       FROM session_model_segments
       GROUP BY ordinal
@@ -716,6 +803,47 @@ const readDays = (
     time: timeForLocalDay(dayKey),
   }));
 
+/** The local day of an instant on the clock the day aggregate groups by (SQLite `localtime`). */
+export const readLocalDayKey = (database: SessionQuerySqliteDatabase, time: number): string => {
+  const record = executeGet<{ day_key: unknown }>(
+    database,
+    "SELECT strftime('%Y-%m-%d', ? / 1000, 'unixepoch', 'localtime') AS day_key",
+    [time],
+  );
+  if (typeof record?.day_key !== 'string') {
+    throw new Error('Report revision local day could not be resolved');
+  }
+  return record.day_key;
+};
+
+/**
+ * Two clocks can sit up to 26 hours apart (UTC-12 and UTC+14), and a local day lasts up to 25 hours, so
+ * three days on each side keep the instant range from ever cutting one of SQLite's local days short.
+ */
+const LOCAL_DAY_MARGIN_MS = 3 * 86_400_000;
+
+/**
+ * Unfiltered sessions per local day for the days `from`..`to`: the Overview's own day aggregate
+ * (ADR 0018), keyed back to the local day it grouped by. The instant range only narrows the scan; it
+ * is widened by a margin because the process clock behind the instants may differ from SQLite's, and
+ * the answer may therefore name a few days outside `from`..`to`.
+ */
+export const readSessionsByLocalDay = (
+  database: SessionQuerySqliteDatabase,
+  days: { readonly from: string; readonly to: string },
+  revision: string,
+  trace?: SessionQuerySqliteTrace,
+): Map<string, number> => {
+  const range = {
+    from: new Date(timeForLocalDay(days.from) - LOCAL_DAY_MARGIN_MS).toISOString(),
+    to: new Date(timeForLocalDay(days.to) + LOCAL_DAY_MARGIN_MS).toISOString(),
+  };
+  const filter = buildSessionQuerySqlFilter(
+    sessionRequest({ filters: { fields: {}, harness: [], machine: [], query: '' }, range, revision }),
+  );
+  return new Map(readDays(database, filter, trace).map(({ sessions, time }) => [localDayKeyForTime(time), sessions]));
+};
+
 const overviewSessionItemFromRecord = (
   record: OverviewSessionSelectionRecord,
   row: SessionPresentationRow,
@@ -728,6 +856,7 @@ const overviewSessionItemFromRecord = (
   label: row.sessionLabel,
   row,
   sessionCount: record.session_count,
+  unmeasuredSessions: record.unmeasured_sessions,
 });
 
 const readOverviewSessionSelections = (
@@ -739,20 +868,23 @@ const readOverviewSessionSelections = (
   const records = executeAll<OverviewSessionSelectionRecord>(
     database,
     `WITH visible AS (
-      SELECT ordinal, campaign_key, cost_known, cost_approx, duration_ms
+      SELECT
+        ordinal, campaign_key, cost_known, cost_approx, duration_ms, tok_cr, tok_cw, tok_in, tok_out,
+        usage_unavailable, campaign_root, ${rootOwnedForkCandidateSql()} AS root_owned_fork
       FROM session_rows
       WHERE ${filter.where}
     ),
+    measured_roots AS (${measuredRootsSql('visible')}),
     visible_campaign_counts AS (
-      SELECT campaign_key, COUNT(*) AS session_count
+      SELECT campaign_key, COUNT(*) AS session_count, ${unmeasuredSessionsSql('measured_roots')} AS unmeasured_sessions
       FROM visible
       WHERE campaign_key IS NOT NULL
       GROUP BY campaign_key
     ),
     campaign_rollup AS (
-      SELECT * FROM visible
+      SELECT ordinal, campaign_key, cost_known, cost_approx, duration_ms, tok_cr, tok_cw, tok_in, tok_out FROM visible
       UNION ALL
-      SELECT ordinal, campaign_key, cost_known, cost_approx, duration_ms
+      SELECT ordinal, campaign_key, cost_known, cost_approx, duration_ms, tok_cr, tok_cw, tok_in, tok_out
       FROM session_rows AS classifier
       WHERE classifier.origin = 'classifier'
         AND classifier.ordinal NOT IN (SELECT ordinal FROM visible)
@@ -768,9 +900,10 @@ const readOverviewSessionSelections = (
         rollup.campaign_key AS campaign_key,
         MIN(root.ordinal) AS root_ordinal,
         SUM(rollup.cost_approx) AS cost_approx,
-        MIN(rollup.cost_known) AS cost_known,
+        1 - MAX(${partialPriceSql('rollup.')}) AS cost_known,
         MAX(root.duration_ms) AS duration_ms,
         MAX(visible_count.session_count) AS session_count,
+        MAX(visible_count.unmeasured_sessions) AS unmeasured_sessions,
         0 AS kind_order,
         MIN(rollup.ordinal) AS item_ordinal
       FROM campaign_rollup AS rollup
@@ -789,6 +922,7 @@ const readOverviewSessionSelections = (
         cost_known,
         duration_ms,
         1 AS session_count,
+        usage_unavailable AS unmeasured_sessions,
         1 AS kind_order,
         ordinal AS item_ordinal
       FROM visible
@@ -817,6 +951,7 @@ const readOverviewSessionSelections = (
       cost_known,
       duration_ms,
       session_count,
+      unmeasured_sessions,
       kind_order,
       item_ordinal,
       0 AS role_order
@@ -831,6 +966,7 @@ const readOverviewSessionSelections = (
       cost_known,
       duration_ms,
       session_count,
+      unmeasured_sessions,
       kind_order,
       item_ordinal,
       1 AS role_order
@@ -889,7 +1025,7 @@ const readOverviewSessionSelections = (
     if (rootJson === undefined) {
       throw new Error('Focused report query database omitted an Overview session-selection root');
     }
-    return overviewSessionItemFromRecord(record, parsePresentationRow(rootJson));
+    return overviewSessionItemFromRecord(record, parseServedPresentationRow(rootJson));
   };
   const topSessions = records.filter((record) => record.item_role === 'top-session').map(itemFromRecord);
   const longestRecord = records.find((record) => record.item_role === 'longest');
@@ -934,8 +1070,12 @@ const runAdvancedOverview = (
   if (rowsWithSentinel.length > MAX_PORTABLE_USAGE_ROWS) {
     throw new Error(`Advanced Overview exceeds the ${MAX_PORTABLE_USAGE_ROWS}-row snapshot ceiling`);
   }
+  // A fast path before the full decode: this read takes every row of the revision on each Overview load. A row
+  // holding only keys the fast path knows, whose read keys pass their rules and whose derived totals agree, is taken
+  // as stored; any other row is decoded in full, so it fails as every other read fails. The keys the fast path
+  // leaves unchecked are not read here or fail visibly in the answer parser (`OVERVIEW_FAST_PATH_KEYS`).
   return projectFocusedOverviewFromPresentationRows(
-    rowsWithSentinel.map(({ row_json: rowJson }) => parsePresentationRow(rowJson)),
+    rowsWithSentinel.map(({ row_json: rowJson }) => parseServedOverviewPresentationRow(rowJson)),
     support,
     request,
   );
@@ -1002,6 +1142,7 @@ interface AnalyticsAggregateRecord {
   lines_a: number;
   lines_d: number;
   median_cost: number | null;
+  partial_price_rows: number;
   priced: number;
   priced_cost_sum: number;
   provider: string;
@@ -1009,6 +1150,7 @@ interface AnalyticsAggregateRecord {
   tools: number;
   total_cost: number;
   turns: number;
+  unmeasured_sessions: number;
   unpriced: number;
   unpriced_fresh_tokens: number;
   usage_unavailable: number;
@@ -1024,15 +1166,19 @@ interface ProjectAggregateRecord {
   lines_added: number;
   lines_deleted: number;
   measured_sessions: number;
+  partial_price_rows: number;
   priced: number;
   sessions: number;
   tools: number;
   turns: number;
+  unmeasured_sessions: number;
+  unpriced_fresh_tokens: number;
 }
 
-const analyticsGroupFromRecord = (record: AnalyticsAggregateRecord): AnalyticsGroup => {
+const analyticsGroupFromRecord = (record: AnalyticsAggregateRecord): FocusedBreakdownGroup => {
   const lineCount = record.lines_a + record.lines_d;
   return {
+    priceMeasurement: priceMeasurementFromSql(record.cost_sum, record.partial_price_rows, record.unpriced_fresh_tokens),
     ambiguous: record.ambiguous,
     cache: record.cache,
     cacheHitPct: record.inp + record.cache > 0 ? (record.cache / (record.inp + record.cache)) * 100 : 0,
@@ -1053,6 +1199,7 @@ const analyticsGroupFromRecord = (record: AnalyticsAggregateRecord): AnalyticsGr
     sessions: record.sessions,
     tools: record.tools,
     turns: record.turns,
+    unmeasuredSessions: record.unmeasured_sessions,
     unpriced: record.unpriced,
     unpricedFreshTokens: record.unpriced_fresh_tokens,
     usageUnavailable: record.usage_unavailable,
@@ -1064,10 +1211,10 @@ const readAnalyticsGroups = (
   filter: SqlFilter,
   trace?: SessionQuerySqliteTrace,
 ): {
-  harnesses: AnalyticsGroup[];
-  harnessProviders: AnalyticsGroup[];
-  models: AnalyticsGroup[];
-  providers: AnalyticsGroup[];
+  harnesses: FocusedBreakdownGroup[];
+  harnessProviders: FocusedBreakdownGroup[];
+  models: FocusedBreakdownGroup[];
+  providers: FocusedBreakdownGroup[];
 } => {
   const records = executeAll<AnalyticsAggregateRecord>(
     database,
@@ -1087,10 +1234,15 @@ const readAnalyticsGroups = (
         unpriced_fresh_tokens,
         tok_in,
         tok_cr,
+        tok_cw,
+        tok_out,
         lines_added,
         lines_deleted,
         turns,
-        tools
+        tools,
+        campaign_key,
+        campaign_root,
+        ${rootOwnedForkCandidateSql()} AS root_owned_fork
       FROM session_rows
       WHERE ${filter.where}
     ),
@@ -1103,6 +1255,7 @@ const readAnalyticsGroups = (
         provider,
         cost_known,
         cost_approx,
+        ${partialPriceSql()} AS partial_price,
         usage_unavailable,
         sort_ambiguous,
         fresh_tokens,
@@ -1112,7 +1265,10 @@ const readAnalyticsGroups = (
         lines_added,
         lines_deleted,
         turns,
-        tools
+        tools,
+        campaign_key,
+        campaign_root,
+        root_owned_fork
       FROM filtered
       UNION ALL
       SELECT
@@ -1123,6 +1279,7 @@ const readAnalyticsGroups = (
         provider,
         cost_known,
         cost_approx,
+        ${partialPriceSql()} AS partial_price,
         usage_unavailable,
         sort_ambiguous,
         fresh_tokens,
@@ -1132,7 +1289,10 @@ const readAnalyticsGroups = (
         lines_added,
         lines_deleted,
         turns,
-        tools
+        tools,
+        campaign_key,
+        campaign_root,
+        root_owned_fork
       FROM filtered
       UNION ALL
       SELECT
@@ -1143,6 +1303,7 @@ const readAnalyticsGroups = (
         provider_display AS provider,
         cost_known,
         cost_approx,
+        ${partialPriceSql()} AS partial_price,
         usage_unavailable,
         sort_ambiguous,
         fresh_tokens,
@@ -1152,7 +1313,10 @@ const readAnalyticsGroups = (
         lines_added,
         lines_deleted,
         turns,
-        tools
+        tools,
+        campaign_key,
+        campaign_root,
+        root_owned_fork
       FROM filtered
       UNION ALL
       SELECT
@@ -1163,6 +1327,7 @@ const readAnalyticsGroups = (
         filtered.provider,
         segments.cost_known,
         segments.cost_approx,
+        ${partialPriceSql('segments.')} AS partial_price,
         filtered.usage_unavailable,
         filtered.sort_ambiguous,
         segments.tok_in + segments.tok_out + segments.tok_cw AS fresh_tokens,
@@ -1172,10 +1337,14 @@ const readAnalyticsGroups = (
         0 AS lines_added,
         0 AS lines_deleted,
         0 AS turns,
-        0 AS tools
+        0 AS tools,
+        filtered.campaign_key,
+        filtered.campaign_root,
+        filtered.root_owned_fork
       FROM filtered
       INNER JOIN session_model_segments AS segments USING (ordinal)
     ),
+    ${coveredForkCtesSql('dimensions', ['kind', 'key'])},
     grouped AS (
       SELECT
         kind,
@@ -1184,6 +1353,7 @@ const readAnalyticsGroups = (
         COUNT(*) AS sessions,
         SUM(cost_known) AS priced,
         COUNT(*) - SUM(cost_known) AS unpriced,
+        SUM(partial_price) AS partial_price_rows,
         SUM(unpriced_fresh_tokens) AS unpriced_fresh_tokens,
         SUM(usage_unavailable) AS usage_unavailable,
         SUM(sort_ambiguous) AS ambiguous,
@@ -1228,16 +1398,18 @@ const readAnalyticsGroups = (
       first_rows.harness,
       first_rows.provider,
       medians.median_cost,
+      grouped.usage_unavailable - COALESCE(covered.covered_forks, 0) AS unmeasured_sessions,
       SUM(grouped.cost_sum) OVER (PARTITION BY grouped.kind) AS total_cost
     FROM grouped
     INNER JOIN first_rows USING (kind, key)
     LEFT JOIN medians USING (kind, key)
+    LEFT JOIN dimensions_covered_forks AS covered USING (kind, key)
     ORDER BY grouped.kind, grouped.cost_sum DESC, grouped.key ASC`,
     filter.params,
     trace,
   );
   const groups = records.map(analyticsGroupFromRecord);
-  const groupsForKind = (kind: AnalyticsAggregateRecord['kind']): AnalyticsGroup[] =>
+  const groupsForKind = (kind: AnalyticsAggregateRecord['kind']): FocusedBreakdownGroup[] =>
     groups
       .filter((_, index) => records[index]?.kind === kind)
       .sort((left, right) => right.costSum - left.costSum || compareAnalyticsKeys(left.key, right.key));
@@ -1256,8 +1428,34 @@ const readProjectGroups = (
 ): FocusedBreakdownResult['groups']['projects'] =>
   executeAll<ProjectAggregateRecord>(
     database,
-    `SELECT
-      project_key AS key,
+    `WITH projected AS MATERIALIZED (
+      SELECT
+        project_key AS key,
+        project_label,
+        ordinal,
+        fresh_tokens,
+        tok_cr,
+        tok_cw,
+        tok_in,
+        tok_out,
+        turns,
+        tools,
+        lines_measured,
+        lines_added,
+        lines_deleted,
+        cost_approx,
+        cost_known,
+        unpriced_fresh_tokens,
+        usage_unavailable,
+        campaign_key,
+        campaign_root,
+        ${rootOwnedForkCandidateSql()} AS root_owned_fork
+      FROM session_rows
+      WHERE ${filter.where}
+    ),
+    ${coveredForkCtesSql('projected', ['key'])}
+    SELECT
+      key,
       MIN(project_label) AS label,
       MIN(ordinal) AS first_ordinal,
       COUNT(*) AS sessions,
@@ -1269,10 +1467,13 @@ const readProjectGroups = (
       SUM(CASE WHEN lines_measured = 1 THEN lines_deleted ELSE 0 END) AS lines_deleted,
       SUM(lines_measured) AS measured_sessions,
       SUM(cost_approx) AS cost,
-      SUM(cost_known) AS priced
-    FROM session_rows
-    WHERE ${filter.where}
-    GROUP BY project_key
+      SUM(cost_known) AS priced,
+      SUM(${partialPriceSql()}) AS partial_price_rows,
+      SUM(unpriced_fresh_tokens) AS unpriced_fresh_tokens,
+      SUM(usage_unavailable) - COALESCE(MAX(covered.covered_forks), 0) AS unmeasured_sessions
+    FROM projected
+    LEFT JOIN projected_covered_forks AS covered USING (key)
+    GROUP BY key
     ORDER BY cost DESC, fresh DESC, first_ordinal`,
     filter.params,
     trace,
@@ -1289,9 +1490,11 @@ const readProjectGroups = (
     linesAdded: record.lines_added,
     linesDeleted: record.lines_deleted,
     priced: record.priced,
+    priceMeasurement: priceMeasurementFromSql(record.cost, record.partial_price_rows, record.unpriced_fresh_tokens),
     sessions: record.sessions,
     tools: record.tools,
     turns: record.turns,
+    unmeasuredSessions: record.unmeasured_sessions,
   }));
 
 const readTokenFlow = (database: SessionQuerySqliteDatabase, filter: SqlFilter, trace?: SessionQuerySqliteTrace) => {
@@ -1386,7 +1589,7 @@ const runSupport = (
      LIMIT 100`,
     [],
     trace,
-  ).map(({ row_json }) => JSON.parse(row_json) as SessionPresentationRow);
+  ).map(({ row_json }) => parseServedPresentationRow(row_json));
   return projectFocusedSupport(
     readSupport(database, trace),
     {

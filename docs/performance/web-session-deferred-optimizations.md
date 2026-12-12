@@ -55,18 +55,18 @@ bun --bun playwright test --list
 cd /tmp/plan072-control-build/apps/web
 bun run build
 AI_USAGE_PLAN072_CONTROL=1 \
-AI_USAGE_PLAN072_OUTPUT=/home/nathan/Projects/Github/ai-usage/docs/performance/artifacts/plan072-ark-control-7.json \
+AI_USAGE_PLAN072_OUTPUT=/home/you/src/ai-usage/docs/performance/artifacts/plan072-ark-control-7.json \
   bun --bun playwright test --config playwright.plan072.config.ts \
   e2e/plan072-destination-render.benchmark.ts
 
 # Candidate: same build and browser protocol
-cd /home/nathan/Projects/Github/ai-usage/apps/web
+cd /home/you/src/ai-usage/apps/web
 bun run build
 AI_USAGE_PLAN072_OUTPUT=../../docs/performance/artifacts/plan072-destination-render.json \
   bun --bun playwright test --config playwright.plan072.config.ts \
   e2e/plan072-destination-render.benchmark.ts
 
-cd /home/nathan/Projects/Github/ai-usage
+cd /home/you/src/ai-usage
 AI_USAGE_PLAN072_CONTROL_CLIENT_DIR=/tmp/plan072-control-build/apps/web/.output-build/sveltekit/client \
   bun tools/plan072-ark-split.ts
 ```

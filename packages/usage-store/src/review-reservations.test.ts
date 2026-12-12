@@ -9,8 +9,8 @@ import type { ExecutorDeclaration } from '@ai-usage/report-core/work-executors';
 import { Effect } from 'effect';
 import type { NewDelegationJob } from './delegation-store';
 import type { UsageStoreError } from './errors';
-import { queryReviewReservations } from './reader';
 import type { NewReviewAttempt } from './review-attempt-store';
+import { queryReviewReservations } from './review-attempt-store';
 import {
   checkReviewReservations,
   countReviewReservationsByPool,

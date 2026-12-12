@@ -37,12 +37,19 @@ export interface WebQueryPolicy {
   readonly staleTime: number;
 }
 
+/**
+ * Local-only: the server and engine are on loopback, so neither a read nor a write of the web client
+ * waits for the browser to report a network (`networkMode: 'always'` in both halves). No read is
+ * ever paused; no policy, options builder or mutation sets a network mode of its own.
+ */
 export const webQueryClientDefaultOptions = Object.freeze({
   mutations: Object.freeze({
+    networkMode: 'always',
     retry: false,
   }),
   queries: Object.freeze({
     gcTime: DEFAULT_BOUNDED_GC_TIME_MS,
+    networkMode: 'always',
     refetchOnReconnect: false,
     refetchOnWindowFocus: false,
     retry: false,
@@ -83,8 +90,8 @@ export const webQueryPolicies = {
   }),
   /**
    * For data the collection cycle writes that carries no producer proof with a lifetime, and that
-   * no publication invalidates (the Work attention dataset: declared outcomes, pull-request,
-   * checkout and Jira facts). The interval and focus keep an open tab on the collection cadence;
+   * no publication invalidates: the Work attention dataset (declared outcomes, pull-request,
+   * checkout and Jira facts) and the provider quota rail (the current quota heads). The interval and focus keep an open tab on the collection cadence;
    * a mount refetches only a stale answer, so the server-rendered answer is the page load's one
    * read instead of being read again at hydration. A reader returning after the stale time, or
    * after garbage collection, still gets a new answer.

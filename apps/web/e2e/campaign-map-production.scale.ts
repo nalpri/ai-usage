@@ -8,12 +8,14 @@ import { parseSessionQueryRequest, type SessionQueryRequest } from '@ai-usage/re
 import type { Locator, Page, Request } from '@playwright/test';
 import { expect, test, waitForHydratedNavigation } from './browser-test';
 import { decodeRpcResponseBody, encodeRpcResponseBody, rpcStringFieldValues } from './rpc-test-transport';
-import { createServerStateNetworkTrace } from './server-state-network';
+import { createServerStateNetworkTrace, type RpcOperation } from './server-state-network';
 import { freezeSessionScrollCollectionSources } from './session-scroll-source-control';
 
 const OPEN_SESSION_PATTERN = /^Open session/;
 const ROUNDS_TAB_PATTERN = /^Rounds/;
 const EXPAND_CAMPAIGN_PATTERN = /^Expand sessions for/;
+/** The `report.*` reads Campaigns may make: its revision bootstrap and the shell's activity range. */
+const CAMPAIGNS_REPORT_READS: ReadonlySet<RpcOperation> = new Set(['report.activityRange', 'report.revisionBootstrap']);
 
 const scrollThroughBoundary = async (page: Page, surface: Locator): Promise<void> => {
   const box = await surface.boundingBox();
@@ -73,8 +75,11 @@ test('serves and pages bounded campaigns from the production SQLite revision', a
   expect(await page.locator('[data-campaign-card]').count()).toBeLessThan(40);
   await expect(page.locator('[data-campaign-node]')).toHaveCount(1);
 
-  const reportCalls = trace.records().filter(({ operation }) => operation?.startsWith('report.'));
-  expect(reportCalls.every(({ operation }) => operation === 'report.revisionBootstrap')).toBe(true);
+  // Campaigns reads no report payload. Its two current-alias reads do reach the network here: this
+  // server's clock is pinned in the past, so the browser sees their server-rendered answers as stale
+  // and revalidates them.
+  const reportCalls = trace.records().flatMap(({ operation }) => (operation?.startsWith('report.') ? [operation] : []));
+  expect(reportCalls.filter((operation) => !CAMPAIGNS_REPORT_READS.has(operation))).toEqual([]);
   const observation = {
     acquiredCampaigns: 80,
     mountedCampaignCards: await page.locator('[data-campaign-card]').count(),

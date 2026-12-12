@@ -94,18 +94,18 @@ through TanStack Query as ADR 0076 already requires.
 
 | Packet | What | Effort | Runs after | Status |
 |---|---|---|---|---|
-| A | Focused report reads fail as errors, never as cached values | S | — | TODO |
-| B | The report bootstrap carries its reason, keeps the last good report, offers Retry | M | A | TODO |
-| C | "Up to date" needs evidence; the quota rail refreshes | S | — | TODO |
-| D | Source control: reopen the stream, say "Incompatible", reassert the checkbox | S | — | TODO |
-| E | Clear navigation failures; Retry on Skills, Sync, Delegation, campaign replay (E1–E3) | S | B | TODO |
-| E4 | Retry on the Work pages | S | 138 A–G, then plan 137 | TODO |
-| F | Empty states say why they are empty | S | — | TODO |
-| G | Leave the deprecated TanStack Query API | S | B | TODO |
-| H | Commands go through Query mutations | M | 138 A–G, then plan 137 | TODO |
-| I | One read of the current quota heads | M | operator decision 1 | TODO |
-| J | One report destination over two adapters | L | A, B, E, plan 134 packet C | TODO |
-| K | An open session detail follows its session into a newer revision | M | 138 A–G, then plan 137; plan 142 packet A; operator decision 2; before J | TODO |
+| A | Focused report reads fail as errors, never as cached values | S | — | MERGED to main as #142 (`7f0918ea`, 2026-12-07) |
+| B | The report bootstrap carries its reason, keeps the last good report, offers Retry | M | A | MERGED to main as #142 (`7f0918ea`, 2026-12-07) |
+| C | "Up to date" needs evidence; the quota rail refreshes | S | — | MERGED to main as #142 (`7f0918ea`, 2026-12-07) |
+| D | Source control: reopen the stream, say "Incompatible", reassert the checkbox | S | — | MERGED to main as #142 (`7f0918ea`, 2026-12-07) |
+| E | Clear navigation failures; Retry on Skills, Sync, Delegation, campaign replay (E1–E3) | S | B | MERGED to main (Retry on Skills, Sync and campaign replay) as #142 (`7f0918ea`, 2026-12-07), (step E5) as #155 (`d4f30d66`, 2026-12-07), (the Delegation Retry of step E2) as #173 (`d643297b`, 2026-12-07) and (the focus a Work read failure's Retry held) as #220 (`cac26919`, 2026-12-10); a follow-up of the retry reviews, the unavailable region that states only what it knows, as #188 (`5a1651ee`, 2026-12-07) |
+| E4 | Retry on the Work pages | S | 138 A–G, then plan 137 | MERGED to main (the Work part, with plan 137 D1) as #155 (`d4f30d66`, 2026-12-07) and (the Delegation jobs read) as #180 (`e9fb5db5`, 2026-12-07) |
+| F | Empty states say why they are empty | S | — | MERGED to main as #142 (`7f0918ea`, 2026-12-07) |
+| G | Leave the deprecated TanStack Query API | S | B | MERGED to main as #142 (`7f0918ea`, 2026-12-07) |
+| H | Commands go through Query mutations | M | 138 A–G, then plan 137 | MERGED to main (non-Work half) as #155 (`d4f30d66`, 2026-12-07) and (Work half) as #167 (`a4dc942d`, 2026-12-07) |
+| I | One read of the current quota heads | M | operator decision 1 | MERGED to main as #142 (`7f0918ea`, 2026-12-07) |
+| J | One report destination over two adapters | L | A, B, E, plan 134 packet C | NOT MERGED: stopped at step J0; it becomes a plan of its own, not yet written (recorded with #142 in `plans/README.md`) |
+| K | An open session detail follows its session into a newer revision | M | 138 A–G, then plan 137; plan 142 packet A; operator decision 2; before J | MERGED to main as #155 (`d4f30d66`, 2026-12-07) |
 
 Parallelism and shared files:
 
@@ -1433,3 +1433,363 @@ No test reads a source file and matches its text. No `.only` or `.skip`.
 - Reviewers of J should compare pending, stale and error behaviour in demo
   mode before and after with the default suite's region-recovery and
   dashboard specs.
+
+## Execution note — 2026-12-07, packet H (Work half)
+
+The four Work forms that still wrapped their oRPC commands in hand-rolled busy flags now send them
+as TanStack Query mutations. The non-Work half (Delegation forms, policy simulator, project group
+editor) landed earlier in #155 and is unchanged.
+
+- New module `apps/web/src/lib/features/work/work-command-episode.svelte.ts`,
+  `createWorkCommandEpisode({ mutationFn, name, queryClient })` → `{ pending, run }`. One
+  `MutationObserver` per mounted form, key `['web', 'mutation', <name>]`, `retry: false`. `run`
+  answers `{ kind: 'busy' }` without sending while the form's command is pending, otherwise
+  `{ kind: 'settled', result }`; a thrown answer rejects with the same error. The command object,
+  ID included, is the mutation's variables. The guard reads the observer's `getCurrentResult()`, and
+  the `pending` mirror is set right after `mutate`, so neither depends on how updates reach
+  listeners (query-core calls them synchronously; svelte-query's `useMutation` delivers them one
+  task late). No existing
+  module fits: `createSaveEpisode` returns Delegation outcomes, and `createProjectGroupSave` is keyed
+  client-wide for one list, which would block another task's pane for no reason.
+- `threads/work-thread-detail.svelte`: one episode for task commands
+  (`work-thread-task-command`) and one for the follow-state restore (`work-thread-follow-restore`).
+  `busy` is true while either is pending. Retry re-sends the same command object, and the follow
+  undo is unchanged.
+- `threads/work-combine-suggestions.svelte`: the combine commands of one click, and an Undo's
+  separate, are one mutation. Each answer still lands as it arrives.
+- `work-thread-intake.svelte`: the create command and the awaited `invalidateWorkThreadQueries`
+  are one mutation. `retryCommand` keeps its meaning.
+- `jira/work-jira-intake.svelte`: Follow, Attach, Dismiss and Undo go through one episode, and
+  failures stay keyed by their item. A dismissed ticket has no item line, so a refusal or a failure
+  of its Undo (the restore) is said in that ticket's "dismissed; it stays hidden" status line, the
+  way the combine form says it on its Undo line.
+- A submit refused while the form's command is pending says so in that form's existing failure
+  line:
+  - detail: "Another action on this task is still being recorded.";
+  - combine: "Combinations are still being recorded.";
+  - intake: "The task is still being created.";
+  - Jira: "A choice is still being recorded.".
+
+  The sentence clears when the pending command settles. Every other message is unchanged. In
+  the browser every control that sends a command is disabled while one is pending, so a reader
+  cannot reach this path by pointer or keyboard; two click events dispatched in one task, before
+  the page re-renders, do reach it.
+- Tests:
+  - `work-command-episode.test.ts` (5 cases). The busy and pending rows failed against a stub with
+    the old flag semantics.
+  - The Work SSR tests render through `threads/work-query-client.fixture.svelte`, which puts a
+    QueryClient in context.
+  - Four browser tests appended to `apps/web/e2e/work-threads.spec.ts` hold the command and check
+    that the controls stay disabled, that the detail stays busy until its task read lands, and
+    that exactly one command is sent.
+  - Review round 1 added seven browser tests to the same file. Three abort the first command at
+    the network and check that Retry re-sends the same command ID (task action, follow-up restore,
+    creation). Four dispatch two clicks in one task and check each form's busy sentence, on the
+    item acted on for the Jira intake and across both paths of the detail, one command sent, and
+    the sentence gone once the command has settled.
+  - The closing fix added two more. One holds a task command (Reopen) and refuses the follow-up
+    restore (Undo) in the same task, the reverse of the detail crossing above; it fails once the
+    `if (busy)` guard of `restoreFollowState` is deleted. The other dispatches two Undo clicks of a
+    dismissed Jira ticket in one task: the first sends the restore, the second is refused, and the
+    busy sentence shows in that ticket's status line. Before the closing fix that refusal was shown
+    nowhere.
+
+## Execution note (2026-12-07): Packet E, step E2, the Delegation part
+
+The 138 wave stopped this part on the packet's STOP (the settings failure was a value in `data`). This item
+converts the settings read only, the recipe plan 137 D1 applied to the Work reads.
+
+- Client (`apps/web/src/lib/rpc/delegation-client.ts`): `settings` answers the view and rejects every
+  failure with `DelegationSettingsReadError` (tag, message, and the defined error's `reason`); a defined
+  error keeps the server's message, anything else (an undefined error, a transport failure, an answer the
+  contract refuses) keeps the fixed text "Delegation settings are unavailable." under the tag
+  `Unavailable`; an abort is re-thrown as itself. The error is an `ORPCError`, so the shell's classifier
+  of expected read failures (`isExpectedPrefetchFailure`, unchanged) judges it by its oRPC code: a defined
+  error's code is its tag; a fallback's code is `Unavailable` only when the classifier expects its cause
+  (a transport failure), and `UNEXPECTED` otherwise, so a defect behind the fixed text is still reported.
+  The page shows the client's message as {message} below; "Delegation settings are unavailable." existed
+  before this change.
+- Query: `delegationSettingsQueryOptions` and `createHydratedDelegationSettingsQuery` take the view as data
+  and the failure as the query's error. The options set `retryOnMount: false`: a page that mounts after a
+  navigation prefetch failed shows that failure instead of saying it is loading and asking again; Retry, a
+  navigation, an invalidation and a save still ask again.
+- Load (`features/delegation/delegation-load.ts`): the document load carries a failed settings read as page
+  data (`settingsFailure`: tag and message) and dehydrates nothing for it, instead of throwing. The browser
+  navigation prefetch leaves the failure to Query, unchanged.
+- Decision (`features/delegation/delegation-settings-failure.svelte.ts`): what the page shows for a
+  settings failure is one decision over the served failure and the state of the browser read. The browser's
+  failure wins, kept through a pending Retry (`createRetainedQueryFailure`); the served failure is shown
+  only while the browser read is pending (`retainedServerFailureFor`) and is dropped for good once that read
+  answers or fails. A failure of a re-read goes once a later read answers, with or without a Retry. Why a
+  new module: `delegation-query.svelte.ts` only builds the settings query and the page client and knows
+  neither the page data nor the page's wording, and `retained-failure.svelte.ts` is shared by every
+  surface; holding this decision there would make the shared query layer import the Delegation client's
+  error class and the page's fallback text. Both helpers are reused unchanged instead.
+  `shownDelegationSettingsFailure` is exported for the table test, and the fixture
+  (`delegation-settings-failure.fixture.svelte.ts`, a test-only module) for the sequence test. Every
+  table row could be driven through the fixture instead, so `shownDelegationSettingsFailure` need not be
+  part of the module's public surface; it was left as it is.
+- Page (`features/delegation/delegation-page.svelte`, `settings-read-failure.svelte`): the failure block
+  says "Delegation settings could not be read: {message}" in the page's one alert, above
+  `UnavailableRegion label="Delegation settings"` with `announce={false}` (as a Work read failure does) and a
+  Retry that asks the settings read again. {message} is the server's message for a defined error, the
+  client's "Delegation settings are unavailable.", or "The request did not complete." for a browser error
+  that is not a `DelegationSettingsReadError`. The region says "Delegation settings is temporarily
+  unavailable." After a failed Retry the alert appends " Retry failed." (Work's sentence, announced) and the
+  region shows "Delegation settings is temporarily unavailable. Retry failed. Try again." (shown, not
+  announced, as the region has `announce={false}`). The alert's lead sentence, "Delegation settings are
+  unavailable." and "The request did not complete." existed on this page before; the region's two sentences
+  and " Retry failed." are new on it. Why a new component rather than `work-read-failure.svelte`: that one
+  is tied to Work's reads (its Retry runs `refetchAll` over the `ObservedRead`s it is given), requires a
+  `caveat`, and takes neither an `onRetry` nor a `recoveredFocus`; extending it would add a second Retry
+  path and optional props to a Work component. When a Retry that held the focus answers, the focus goes to
+  the workbench's selected section tab. A failed re-read keeps the settings and every draft on screen and
+  shows the failure above them. The loading branch stays for a read that has neither answered nor failed.
+- Tests: `rpc/delegation-client.test.ts` (settings read cases, a defect behind the fallback stays
+  observable), `query/options/delegation.test.ts` (a failing read is the query error; a page that mounts
+  after it failed does not ask again), a new `features/delegation/delegation-load.test.ts`, a new
+  `features/delegation/delegation-settings-failure.test.ts` (the decision as a table, and over the sequence
+  of browser read states through the page's own rune module), `features/delegation/delegation-render.test.ts`
+  (a served failure renders the message and a Retry, not the loading sentence, with one live region), and
+  three cases appended to `e2e/delegation.spec.ts` (first read fails then Retry; a failed re-read keeps the
+  workbench and the draft; a Retry that fails again keeps its region and focus and the alert says so).
+- Limit: the page's wiring of the decision (one call of `createDelegationSettingsFailure` over its settings
+  query) has no test of its own: the server render test and the browser cases reach it, and the hand-over
+  from a served failure to the hydrated browser read is covered by reading.
+- Left as a follow-up: the jobs reads (`jobs`, `job`, used by `features/work/delegations/**`) and the
+  mutations still answer `DelegationClientResult`; converting the jobs read is its own item.
+
+## Execution note (2026-12-07): Packet E, step E4, the Delegation jobs read
+
+The follow-up the E2 note names: the Delegations section of Session intake (`/work/sessions`) read the recent
+jobs as a value (`{ ok: false }`) that Query cached as a success, so a failure said "Delegations unavailable
+({tag}: {message})." with no Retry, and a failed poll replaced a list already on screen. The packet's STOP is
+lifted for this read, as it was for the settings.
+
+- Client (`apps/web/src/lib/rpc/delegation-client.ts`): `jobs` answers `DelegationJobsOutput` and rejects
+  every failure. The settings read's error class and failure builder are generalised rather than doubled:
+  `DelegationSettingsReadError` is renamed `DelegationReadError` (the settings files changed their imports
+  only), and one `read` helper serves both reads. A defined error keeps its tag, message and reason; anything
+  else keeps the jobs read's fixed text, "Delegation jobs are unavailable.", with the oRPC code the settings
+  fallback gets (`Unavailable` for an expected transport failure, `UNEXPECTED` otherwise); an abort, the
+  caller's or the transport's, is re-thrown as itself. The job detail and the commands keep
+  `DelegationClientResult`.
+- Query (`query/options/delegation.ts`): the jobs options take the output as data and the failure as the
+  query's error; `delegationJobsHaveLive` reads the output. A failed re-read keeps the list Query had, and the
+  poll goes on at the interval that kept list implies (5 s while a listed job is live, 30 s otherwise; 30 s
+  with no list). `retryOnMount` is false for a failure younger than the stale time (30 s) and true for an
+  older one: there is no prefetch of the jobs, but the query stays cached when the section is left, so a
+  section mounted again soon after its read failed shows that failure and its Retry instead of saying
+  "Reading delegations…" and asking again, while one mounted after an older failure asks again rather than
+  present it as current (the same age rule as a kept list). The poll, Retry and the invalidation after a
+  cancel or an acceptance always ask again.
+- Decision (`features/work/delegations/work-delegations-model.ts`, `workDelegationsShown`): over the failure
+  the section keeps (`createRetainedQueryFailure`, through a Retry and the poll's re-reads, until a read
+  answers) and the list Query holds. The failure is shown whether or not a list is kept, above it when there
+  is one; the section says "Reading delegations…" only with neither a list nor a failure, so never of a read
+  that has already failed. There is no served failure: the document load reads no jobs and the query is
+  disabled on the server, so the server HTML says "Reading delegations…" and the browser reads on hydration.
+  Adding a server read of the jobs would be a load and dehydration change, not made here.
+- Section (`features/work/delegations/work-delegations.svelte`): the failure is the query's only, shown
+  through `WorkReadFailure` (unchanged; its Retry is `refetchAll` over the section's jobs options) with the
+  label "Delegations". The alert says "Delegations could not be read: {message} This does not establish that
+  there are no delegations.", plus " Retry failed." after a failed Retry; {message} is the server's message,
+  "Delegation jobs are unavailable.", or "The request did not complete." for an error that is not a
+  `DelegationReadError`. The region says "Delegations is temporarily unavailable." (shown, not announced).
+  The "Delegations are unavailable." and "Delegations unavailable ({tag}: {message})." branches are gone. The
+  `jobs` prop (a test render seam) narrows to `DelegationJobsOutput`; failure renders go through a query
+  client the fixture is handed.
+- Tests: `rpc/delegation-client.test.ts` (jobs read: the output, defined errors, the fallback judged as the
+  settings fallback is for each cause, aborts); `query/options/delegation.test.ts` (a failing read is the
+  error with no data and polls at 30 s; a failed re-read keeps the list and polls at its interval; a section
+  that mounts after a fresh failure does not ask again, one that mounts after an older failure does); a new `features/work/delegations/work-delegations-failure.test.ts`
+  (the decision as a table, and over sequences of a real Query observer with `WorkReadFailure`'s Retry);
+  `work-delegations.ssr.test.ts` (reading on the server; a first failure, a kept list under a failed re-read,
+  fixed text, one live region, through a seeded query client); three cases appended to `e2e/work.spec.ts`
+  (first read fails then Retry; a Retry that fails again; a failed poll keeps the jobs with the failure above,
+  and the next answering poll removes it), axe clean on the failure states.
+- Limit: a Retry that answers removes the region, and focus falls to the page body as on the other Work
+  surfaces (`WorkReadFailure` takes no `recoveredFocus`; not changed here).
+- Left unread: one job's detail (client `job`, `delegationJobQueryOptions`, `delegationJobIsLive`) has no
+  reader in `apps/web/src` outside tests; it was not converted (a dead-code item, not this one).
+
+## Execution note — 2026-12-07, the unavailable region states only what it knows
+
+Note (a) of the retry reviews: the shared unavailable region said "<label> is temporarily unavailable."
+whatever the failure. It is given no failure kind and shows a server refusal, an unreadable or incompatible
+store, a failed chunk import and a render error alike; a render error repeats with the same data and an
+incompatible store does not pass on its own, so "temporarily" was a promise the region cannot keep.
+
+- Rule: the shared region says "<label> is unavailable." and, after a failed Retry, "<label> is unavailable.
+  Retry failed. Try again." (`shell/unavailable-region-retry.ts`, `unavailableRegionStatus`). The render
+  failure status of `shell/recoverable-region.svelte` and the compact Retry's tooltip of
+  `shell/unavailable-region.svelte` ("<label> is unavailable. Retry.") use the same base sentence. New copy,
+  offered for the operator's reading.
+- No caller passes or owns a failure kind (Skills, Machine fleet, Provider quota, Report view, Delegation
+  settings, the Work reads, the render boundary), so none relies on the word.
+- Left unchanged, same words but owned by a site that names its failure or by the server: the report request
+  refusal, `report/core/report-errors.ts` ("Report data is temporarily unavailable."),
+  `report/actions/quota-history-owner.svelte`, `sessions/detail/session-detail-chunk-retry.svelte`, and the
+  server messages of `lib/server/rpc/report.ts` and `lib/server/rpc/handler.server.ts`.
+- Tests: `shell/unavailable-region-retry.test.ts` (new: the sentence with and without a failed Retry),
+  `shell/unavailable-region.ssr.test.ts` (new: the rendered status and the compact tooltip); the expected
+  sentence updated in `destination-modules.surface.test.ts`, `work-delegations.ssr.test.ts`,
+  `e2e/region-recovery.spec.ts`, `e2e/report-module-retry.spec.ts`, `e2e/dashboard.spec.ts`,
+  `e2e/delegation.spec.ts` and `e2e/work.spec.ts`.
+
+## Execution note — 2026-12-07, stale dimming keeps text contrast (later packet)
+
+- Premise held at `b9546b58`: a stale report region (a filter or range request held, or failed
+  and not yet retried) was dimmed with `opacity: 0.5` on the whole region. No browser test scanned
+  the page in that state. New rows in `apps/web/e2e/dashboard.spec.ts` run axe on the stale overview
+  region (`color-contrast`) and on the whole page (axe's default rule set, which leaves out its
+  experimental rules), held and failed, in light and dark.
+  At the base they fail with `color-contrast` on 138 nodes in light mode and 94 in dark mode.
+- Treatment: the text keeps its colours, so its contrast is the current one. The region is marked by
+  a dashed `lineStrong` frame (an `::after` of the region, 2px). The overview's frame starts 12px
+  below the region's top (Panda spacing token `3`, an existing theme token), clear of the chip row's
+  controls that end where the region begins; it stays level with the region's bottom and 8px outside
+  its sides. The panels (Sessions table, Analysis panel) keep their frame level with their top: their
+  first controls (the toolbar, the tab list) start at that edge, so the frame's top runs along the top
+  of those controls with no gap to the chip row above. The 180 ms wait sits on the stale selector of
+  the region, and the `::after` that paints the frame takes it (`transition-delay: inherit`); the frame
+  fades by opacity, because forced colours repaint a transparent border. The tests pin the wait on the
+  `::after`: at onset (in the same task the region turns stale, the frame's opacity transition is still
+  inside its 180 ms delay and the `::after` computed `transition-delay` is `0.18s`) and at release (once
+  the request lands and the region is current, the `::after` computed `transition-delay` is `0s`, so the
+  frame leaves at once). At release the tests also pin the frame's 120 ms fade: the `::after` computed
+  `transition-duration` is `0.12s`. `lineStrong` against `canvas`: 3.42:1 light, 4.35:1 dark (WCAG
+  1.4.11 asks 3:1). The rows also check the frame (dashed, opaque, at least 3:1 against the page
+  canvas), that it is gone once the request lands, and that a current region shows no frame under
+  forced colours. The held overview row asserts the frame clears the chip row's lowest control by at
+  least 4px (with at least one control measured), sits above the region's first line of text, and
+  keeps `bottom: 0`, `left: -8px`, `right: -8px`. The same scans (region `color-contrast`, and the
+  whole page with axe's default rule set) and frame checks cover the Sessions table and the Analysis
+  panel while a filter request is held, in light and dark.
+- Rejected: a lighter dimming. The faintest text (`faint` on `surfaceMuted`) stays at 4.5:1 only
+  down to opacity 0.96 in light mode, too faint to see. Dimming only the charts would need its own
+  3:1 check for each series colour, and the stale figures are mostly text.
+- No design-system token added; no ADR (the frame is local to the report region).
+
+## Execution note (2026-12-07): project groups compare-and-swap in the engine
+
+The later packet recorded by the reviews of packet H ("project groups
+compare-and-swap in the engine") ran on branch
+`project-groups-replaced-only-from-current-groups` from `076ae0b7`, and closes
+the three packet H limits of the #155 squash message (the broad refusal with a
+detail open; the engine checks no revision; the event-lag window).
+
+- The engine accepts `replace-project-groups-by-reference` only when the
+  config's project groups equal those of the served revision the command
+  names, compared inside the locked config update; otherwise it refuses with
+  the new control error code `project-groups-stale` and writes nothing. An
+  unknown source reference gets the same code. The protocol version is
+  unchanged. ADR 0116 records the rule.
+- The web answers that code on `projectGroup.save` with the declared
+  `Conflict` and one sentence; a refused save keeps its draft and asks the
+  report again.
+- The browser probe of packet H (`ReportGroupsRead`,
+  `saveProjectGroupsAtRevision`, `reportDestinationReadSinceInvalidation`,
+  `readRevision`) is deleted; `createProjectGroupSave` stays.
+- The editor saves only from the groups of the revision it names. Its list
+  is read again whenever the revision on screen changes, even when the groups
+  array is the same one (`projectGroupEditorListAfterView`; the breakdown
+  passes the revision down to the editor). After its own accepted save, while
+  the view still shows the revision that save was built on, a later editor
+  save is refused on the client with the same sentence and not sent
+  (`createEditorProjectGroupPersist`). Sent at that revision, or sent from its
+  own write at a later revision whose groups equal the older ones, it would
+  be accepted and undo another writer's change.
+- Remaining limit: after one's own accepted save, a second save from the same
+  view is refused until the view shows the first save's publication (with a
+  detail open, until it closes). A view held on a superseded revision past its
+  five-minute served-revision TTL is refused the same way, with the same code,
+  until it reads again.
+
+## Execution note (2026-12-09): project groups compare-and-swap, closing fix
+
+After an accepted save, the editor keeps its own write only while its list is
+still the one the save was built from: read at the revision the save named,
+which the editor reads before it sends the save
+(`projectGroupEditorListAfterSave` takes that revision). A live save stays
+pending until the read it triggers has landed; when that read lands on another
+writer's later revision, the list has already been read again from the view
+and stays what the view gave, so the next save cannot undo that writer's
+change. Rows in `project-group-editor-list.test.ts`: the view moves to another
+writer's revision while the save is pending; another writer puts the older
+groups back while it is pending; the read-back lands on the save's own
+publication; a session detail holds the view (the editor's own write, refused
+for a later save as before). The browser row "an accepted project group save
+whose read-back lands on another writer revision lists that writer groups"
+holds the save's answer while a second tab changes the groups. ADR 0116
+decision 5 and its remaining limit now also say that, while a session detail
+holds the view, a retry after a refused save is refused until the detail
+closes, unless the config's groups return to the ones that view shows;
+decision 7 now says when the editor keeps its own write.
+
+## Execution note (2026-12-10): Packet E, the focus a Work read failure's Retry held
+
+The residual the E4 note names ("a Retry that answers removes the region, and focus falls to the page body as on
+the other Work surfaces"). On the Work pages a keyboard or screen-reader user who pressed Retry on a failed read
+lost focus to `<body>` when the read answered and the failure left: the next Tab started at the top of the
+document and nothing said where the reader was.
+
+- Rule: a Retry of a Work read failure that holds focus when its failure leaves the page, whether its own Retry or
+  another read made the read answer, hands focus to the named container of what came back, at the place of the
+  failure. Focus is never moved when the reader had put it anywhere but `<body>` or nothing, and never to an
+  element that is disconnected, hidden (`checkVisibility()`) or inside `[inert]`. Reason: the rule the report,
+  the Delegation settings and `RecoverableRegion` already apply, and ADR 0013's equivalence (a pointer user sees
+  what came back; the keyboard and screen-reader user is put on it). No status line is added: focus on a named
+  container is the one signal, and the failure's alert leaves with the failure.
+- Where it lives: once, in `shell/unavailable-region.svelte` (`recoveredFocus`). The existing path inside `retry`
+  is unchanged in its conditions (it held focus when the Retry started, the Retry did not fail, focus is on
+  nothing); the new background path runs from `onDestroy` when the Retry button held focus at removal, pressed or
+  not, then waits one `tick()` for what replaces the region. Both go through one `handOnFocus`, which focuses at
+  most once. Callers without `recoveredFocus` see no change.
+- Browser event order behind the background path (Chrome, observed with a browser probe on the Delegations
+  section, not assumed): when Svelte removes the focused Retry, the button receives `blur` then `focusout`
+  synchronously, with `relatedTarget` null, `isConnected` still true during dispatch and `document.activeElement`
+  already `<body>`; a microtask queued from those handlers sees the button disconnected; `onDestroy` runs after
+  the removal. So the region keeps whether its Retry holds focus from the button's own `focus`/`blur` events: a
+  `blur` with a `relatedTarget` releases it at once, a `blur` without one releases it only if the button is
+  still connected and no longer the active element a microtask later (the reader moved focus to nothing), never
+  on a removal and never on a window blur (the button stays the document's active element while the window is
+  unfocused, so a background recovery then still hands focus on).
+- `WorkReadFailure` (`work/work-read-failure.svelte`) takes one REQUIRED prop, `recoveredFocus: () => HTMLElement
+  | null`, passed straight to `UnavailableRegion`, as `SettingsReadFailure` does. The E2 note's objection
+  ("extending it would add a second Retry path and optional props to a Work component") is answered: the prop is
+  required, so the type check names any caller left out, and the Retry path is unchanged (still `refetchAll`).
+- Callers and targets:
+  - `/work/sessions`, declared outcomes, first read failed (no ranking yet) and refresh failed (ranking kept
+    below): the ranking root `[data-work-board]` (`attention/work-attention-board.svelte`), now a `section`
+    named "Declared outcomes ranking" with `tabindex="-1"`, exposed by the board as `rankingElement()`. Not
+    "Declared outcomes": while a refresh failure shows, its unavailable region is already a landmark of that name.
+  - Same, refresh failed with the root drawer open (narrow viewport): the drawer's dialog content, named
+    "Selected root", found from the drawer body with `closest('[data-scope="drawer"][data-part="content"]')`. It
+    is focusable as rendered (Zag gives it `tabindex="-1"`) and stays inside the focus trap; no markup change.
+  - `/work`, a task that failed (refresh with the task kept, or "Task unavailable"): `aside[data-work-pane]`
+    ("Task detail") beside the list, `main[data-work-threads]` on the full page. No markup change.
+  - `/work`, task list, Disk checkout list and Timeline: `main[data-work-threads]`. `WorkDiskView` and
+    `WorkTimelineView` own no container, so each takes a required `recoveredFocus` from the threads page. No
+    markup change.
+  - Session intake Delegations: `section[data-work-delegations]` (already labelled by its "Delegations" heading),
+    `tabindex="-1"`.
+  - Routing context: the "Review this work" section of `attention/work-attention-detail.svelte`, `tabindex="-1"`.
+    `WorkRouting` finds it with `closest()` from its own root rather than taking a prop: its only render site is
+    that section, and the detail component was in scope for its `tabindex` only.
+  - Review attempts: `section[data-work-attempts]` (labelled "Review attempts"), `tabindex="-1"`.
+  `tabindex="-1"` gives programmatic focus only, no new Tab stop.
+- Tests (browser seam, `toBeFocused`): `e2e/work-e2e-fixture.spec.ts` (first read and refresh answer on Retry,
+  the refresh answers on its own with Retry focused, the drawer case, focus moved elsewhere during a pending
+  Retry and during a background answer stays there, axe clean after recovery); `e2e/work-threads.spec.ts` (task
+  beside the list, full-page task refresh, task list, focus moved elsewhere stays, axe clean after recovery);
+  `e2e/work-lenses.spec.ts` (Disk, and a first Timeline failure case); `e2e/work.spec.ts` (Delegations: Retry,
+  poll answering with Retry focused, the two converse cases, axe clean); `e2e/work-attempt-production.spec.ts`
+  (routing context and review attempts, production config only, CI's `test:e2e-production`). Each positive case
+  fails on the base with focus on `<body>`.
+- Not covered: the report and Delegation settings callers gain the background path through the shared region but
+  have no browser case of their own for it; `report/core/report-status.svelte` keeps its own copy of the rule
+  (merging it into `UnavailableRegion` is a report refactor, left as a follow-up); focus and status after a review
+  attempt release are another control (159-H residual 5). Focus that the reader left on a control removed with
+  the failure itself (for example the "Close" link of "Task unavailable") also falls to nothing and is not handed
+  on: only the Retry's focus is.

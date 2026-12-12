@@ -1,7 +1,7 @@
 <!-- biome-ignore-all lint/a11y/useValidAriaValues: Svelte emits closed ARIA states verified by browser regressions. -->
 <script lang="ts">
   import { css, cx } from '@ai-usage/design-system/css';
-  import { ghostButton } from '@ai-usage/design-system/report';
+  import { ghostButton } from '@ai-usage/design-system/svelte';
   import { type CampaignMap, type CampaignMapNode, campaignMapTitle } from '@ai-usage/report-core/campaign-map';
   import type { SessionPresentationRow } from '@ai-usage/report-core/session-query';
   import { displayTitle } from '../../foundation/presentation/display-title';
@@ -171,7 +171,7 @@
     borderBottom: '1px solid token(colors.line)',
   });
   const heading = css({ fontSize: '18px', fontWeight: 550, m: 0, color: 'ink' });
-  const muted = css({ color: 'muted', fontSize: '11px', lineHeight: 1.6 });
+  const muted = css({ color: 'muted', fontSize: '12px', lineHeight: 1.6 });
   const grid = css({
     display: 'grid',
     gridTemplateColumns: {
@@ -188,7 +188,7 @@
     borderBottom: '1px solid token(colors.line)',
     bg: 'surfaceMuted',
   });
-  const axis = css({ position: 'relative', h: '24px', color: 'muted', fontFamily: 'mono', fontSize: '10px' });
+  const axis = css({ position: 'relative', h: '24px', color: 'muted', fontFamily: 'mono', fontSize: '12px' });
   const tick = css({
     position: 'absolute',
     top: 0,
@@ -218,7 +218,7 @@
     cursor: 'pointer',
     _focusVisible: { outline: '2px solid token(colors.accent)', outlineOffset: '2px' },
   });
-  const projectTitle = css({ display: 'block', fontSize: '13px', fontWeight: 650, overflowWrap: 'anywhere' });
+  const projectTitle = css({ display: 'block', fontSize: '13px', fontWeight: 600, overflowWrap: 'anywhere' });
   const campaignRow = css({
     px: { base: '10px', md: '20px' },
     py: '9px',
@@ -258,8 +258,8 @@
     _hover: { color: 'accent' },
     _focusVisible: { outline: '2px solid token(colors.accent)', outlineOffset: '2px' },
   });
-  const title = css({ fontSize: '12px', fontWeight: 550, lineHeight: 1.45, overflowWrap: 'anywhere' });
-  const meta = css({ display: 'block', color: 'muted', fontSize: '10px', lineHeight: 1.5, overflowWrap: 'anywhere' });
+  const title = css({ fontSize: '13px', fontWeight: 550, lineHeight: 1.45, overflowWrap: 'anywhere' });
+  const meta = css({ display: 'block', color: 'muted', fontSize: '12px', lineHeight: 1.5, overflowWrap: 'anywhere' });
   const lane = css({
     display: 'block',
     position: 'relative',
@@ -337,7 +337,7 @@
     py: '12px',
     px: { base: '14px', md: '44px' },
     color: 'muted',
-    fontSize: '11px',
+    fontSize: '12px',
     lineHeight: 1.6,
     borderTop: '1px solid token(colors.line)',
   });

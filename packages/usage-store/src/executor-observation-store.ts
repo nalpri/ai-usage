@@ -18,9 +18,8 @@ import {
   type ExecutorObservationRecord,
   executorKey,
   observationFromRecord,
-  tableMissing,
 } from './executor-observation-schema';
-import type { SqliteDatabase } from './sqlite-database';
+import { inTransaction, type SqliteDatabase, tableColumns, tableExists } from './sqlite-database';
 
 /**
  * Durable storage for executor observations (which harness CLIs a machine can run and whether
@@ -152,8 +151,7 @@ export const importExecutorObservations = (
         let inserted = 0;
         let rejected = 0;
         let pruned = 0;
-        db.exec('BEGIN IMMEDIATE');
-        try {
+        inTransaction(db, () => {
           const insert = db.query(`
               INSERT INTO executor_observations (
                 machine_id, harness, observed_at, binary_path, version, auth_state, auth_evidence, auth_method,
@@ -202,11 +200,7 @@ export const importExecutorObservations = (
             prune.run(machineId, harness, machineId, harness, EXECUTOR_BOUNDS.maxRetainedPerExecutor);
             pruned += (countChanges.get() as { changed: number }).changed;
           }
-          db.exec('COMMIT');
-        } catch (error) {
-          db.exec('ROLLBACK');
-          throw error;
-        }
+        });
         return { inserted, pruned, rejected };
       },
       catch: (cause) =>
@@ -222,8 +216,8 @@ export const importExecutorObservations = (
  * reopened since then has recorded no fingerprint, which reads as exactly that.
  */
 const fingerprintColumn = (db: SqliteDatabase): string => {
-  const columns = db.query('PRAGMA table_info(executor_observations)').all() as Array<{ name?: unknown }>;
-  return columns.some((column) => column.name === 'account_fingerprint')
+  // Kept non-throwing answer: an absent fingerprint column reads as NULL (no fingerprint recorded).
+  return tableColumns(db, 'executor_observations').includes('account_fingerprint')
     ? 'account_fingerprint'
     : 'NULL AS account_fingerprint';
 };
@@ -334,7 +328,8 @@ export const queryExecutorAccountChanges = (
   withUsageStoreReader(input.dbPath, (db) =>
     Effect.try({
       try: () => {
-        if (tableMissing(db, EXECUTOR_ACCOUNT_CHANGES_TABLE)) {
+        // Kept non-throwing answer: an absent account changes table reads as `persisted: false`.
+        if (!tableExists(db, EXECUTOR_ACCOUNT_CHANGES_TABLE)) {
           return { changes: [], persisted: false, skipped: 0, truncated: false };
         }
         const limit = EXECUTOR_BOUNDS.maxObservations;

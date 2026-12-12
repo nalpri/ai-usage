@@ -1,6 +1,7 @@
 import AxeBuilder from '@axe-core/playwright';
 import type { Locator, Page } from '@playwright/test';
 import { expect, test } from './browser-test';
+import { encodeRpcResponseBody } from './rpc-test-transport';
 import { settleAnimations } from './settle-animations';
 
 /**
@@ -71,7 +72,7 @@ test('desktop arrival is informative, searchable, keyboard-navigable and keeps t
   await page.goto('/work/sessions');
   await waitForHydratedWork(page);
   const main = page.getByRole('main');
-  await expect(main.getByRole('heading', { level: 1, name: 'Work', exact: true })).toBeVisible();
+  await expect(main.getByRole('heading', { level: 1, name: 'Session intake', exact: true })).toBeVisible();
   await expect(main.locator('[data-work-coverage]')).toContainText('39 of 41 files parsed');
   await expect(main.locator('[data-work-coverage] [data-work-harness-coverage="codex"]')).toHaveText(
     'Codex · sessions only, no declared waits: 1 of 1 Codex campaign shown, active in the last 30 days (served report)',
@@ -213,7 +214,7 @@ test('mobile keeps the list readable and opens the detail as a drawer without ho
   await page.goto('/work/sessions');
   await waitForHydratedWork(page);
   const main = page.getByRole('main');
-  await expect(main.getByRole('heading', { level: 1, name: 'Work', exact: true })).toBeVisible();
+  await expect(main.getByRole('heading', { level: 1, name: 'Session intake', exact: true })).toBeVisible();
   await expect(
     page.locator('[data-app-navigation="mobile"]').getByRole('link', { name: 'Work', exact: true }),
   ).toBeVisible();
@@ -305,4 +306,286 @@ test('Work preserves disclosures opened by keyboard before hydration', async ({ 
     releaseScripts.resolve();
     await page.unrouteAll({ behavior: 'wait' });
   }
+});
+
+test('history traversal before the deadline drops the Work query draft', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  // Paused page timers: the 150 ms query delay elapses only when the test advances the clock.
+  await page.clock.install();
+  await page.goto('/work/sessions');
+  await waitForHydratedWork(page);
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000);
+  const listUrl = page.url();
+  const main = page.getByRole('main');
+  const search = page.getByRole('searchbox');
+
+  // Opening a root pushes an entry; the query then replaces it in place.
+  await rowNamed(page, BLOCKED_TITLE).click();
+  await expect.poll(() => new URL(page.url()).searchParams.get('root')).toBe('desk-mobile-nav');
+  await search.click();
+  await search.pressSequentially('mobile');
+  await page.clock.runFor(150);
+  await expect.poll(() => new URL(page.url()).searchParams.get('q')).toBe('mobile');
+
+  // Back inside the delay restores the list address; the pending draft must not write over it.
+  await search.pressSequentially(' navigation');
+  await page.goBack();
+  await expect.poll(() => page.url()).toBe(listUrl);
+  await page.clock.runFor(400);
+  await page.waitForTimeout(300);
+  expect(page.url()).toBe(listUrl);
+  await expect(search).toHaveValue('');
+  await expect(main.getByRole('status').filter({ hasText: `${SYNTHETIC_ROOTS} roots shown` })).toBeVisible();
+});
+
+test.describe('a delegation jobs read that fails', () => {
+  // The fixture runtime, not the demo: Session intake reads the synthetic delegation jobs.
+  test.use({ extraHTTPHeaders: {} });
+
+  const JOBS_RPC_PATH = '/rpc/delegation/jobs';
+  const FINISHED_JOB = '11111111-1111-4111-8111-111111111111';
+  const JOBS_FAILURE_MESSAGE = 'Delegation jobs could not be read safely.';
+  const JOBS_FAILURE_ALERT = `Delegations could not be read: ${JOBS_FAILURE_MESSAGE} This does not establish that there are no delegations.`;
+  // Past the idle interval of the jobs poll (30 s), so the next re-read is due.
+  const PAST_THE_POLL = '00:31';
+
+  const failJobsReadsUntilReleased = async (page: Page) => {
+    let failing = true;
+    let failures = 0;
+    await page.route(
+      (url) => url.pathname === JOBS_RPC_PATH,
+      async (route) => {
+        if (!failing) {
+          await route.fallback();
+          return;
+        }
+        failures += 1;
+        await route.fulfill({
+          body: encodeRpcResponseBody({
+            code: 'Unavailable',
+            data: { reason: 'delegation-jobs-unavailable' },
+            defined: true,
+            message: JOBS_FAILURE_MESSAGE,
+            status: 503,
+          }),
+          contentType: 'application/json',
+          headers: { 'x-ai-usage-expected-error': 'shell-route' },
+          status: 503,
+        });
+      },
+    );
+    return {
+      failures: () => failures,
+      release: () => {
+        failing = false;
+      },
+    };
+  };
+  const delegationsOf = (page: Page): Locator => page.locator('[data-work-delegations]');
+
+  test('a first read that fails shows what failed and a Retry that shows the jobs', async ({ page }) => {
+    await page.setViewportSize({ width: 1600, height: 1000 });
+    const outage = await failJobsReadsUntilReleased(page);
+    await page.goto('/work/sessions');
+    await waitForHydratedWork(page);
+    const delegations = delegationsOf(page);
+    const failure = delegations.locator('[data-work-read-failure]');
+    await expect(failure.getByRole('alert')).toHaveText(JOBS_FAILURE_ALERT);
+    await expect(failure.getByRole('region', { name: 'Delegations' })).toContainText('Delegations is unavailable.');
+    // A read that failed is never said to be reading, and no list stands in for it.
+    await expect(delegations.getByText('Reading delegations…')).toHaveCount(0);
+    await expect(delegations.locator('[data-work-delegation]')).toHaveCount(0);
+    await expectAxeClean(page);
+
+    outage.release();
+    await failure.getByRole('button', { name: 'Retry', exact: true }).click();
+    await expect(delegations.locator(`[data-work-delegation="${FINISHED_JOB}"]`)).toBeVisible();
+    await expect(failure).toHaveCount(0);
+  });
+
+  test('a Retry that fails again keeps the failure, says the retry failed and keeps the focus on Retry', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1600, height: 1000 });
+    const outage = await failJobsReadsUntilReleased(page);
+    await page.goto('/work/sessions');
+    await waitForHydratedWork(page);
+    const failure = delegationsOf(page).locator('[data-work-read-failure]');
+    await expect(failure.getByRole('alert')).toHaveText(JOBS_FAILURE_ALERT);
+    const failedReads = outage.failures();
+
+    await failure.getByRole('button', { name: 'Retry', exact: true }).focus();
+    await page.keyboard.press('Enter');
+    await expect.poll(outage.failures).toBeGreaterThan(failedReads);
+    await expect(failure.getByRole('alert')).toHaveText(`${JOBS_FAILURE_ALERT} Retry failed.`);
+    await expect(failure.getByRole('button', { name: 'Retry', exact: true })).toBeFocused();
+    // The alert is the one live region of the failure block.
+    await expect(failure.locator('[role="alert"], [role="status"], [role="log"], [aria-live]')).toHaveCount(1);
+    await expect(delegationsOf(page).getByText('Reading delegations…')).toHaveCount(0);
+    await expectAxeClean(page);
+  });
+
+  test('a re-read that fails keeps the jobs with the failure above them, and a later read that answers removes it', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1600, height: 1000 });
+    await page.clock.install();
+    await page.goto('/work/sessions');
+    await waitForHydratedWork(page);
+    const delegations = delegationsOf(page);
+    const job = delegations.locator(`[data-work-delegation="${FINISHED_JOB}"]`);
+    await expect(job).toBeVisible();
+
+    const outage = await failJobsReadsUntilReleased(page);
+    await page.clock.fastForward(PAST_THE_POLL);
+    const failure = delegations.locator('[data-work-read-failure]');
+    await expect(failure.getByRole('alert')).toHaveText(JOBS_FAILURE_ALERT);
+    expect(outage.failures()).toBeGreaterThan(0);
+    // The jobs already on screen stay, below the failure.
+    await expect(job).toBeVisible();
+    const failureBox = await failure.boundingBox();
+    const jobBox = await job.boundingBox();
+    expect(failureBox && jobBox && failureBox.y + failureBox.height <= jobBox.y).toBe(true);
+    await expectAxeClean(page);
+
+    // The next poll answers: the failure goes without a Retry, and the jobs stay.
+    outage.release();
+    await page.clock.fastForward(PAST_THE_POLL);
+    await expect(failure).toHaveCount(0);
+    await expect(job).toBeVisible();
+  });
+});
+
+// A Retry that held focus hands it to the Delegations section when its failure leaves, whether the Retry or
+// the poll made the read answer; focus the reader moved elsewhere stays there.
+test.describe('focus after a delegation jobs failure leaves', () => {
+  // The fixture runtime, not the demo: Session intake reads the synthetic delegation jobs.
+  test.use({ extraHTTPHeaders: {} });
+
+  const JOBS_RPC_PATH = '/rpc/delegation/jobs';
+  const FINISHED_JOB = '11111111-1111-4111-8111-111111111111';
+  // Past the idle interval of the jobs poll (30 s), so the next re-read is due.
+  const PAST_THE_POLL = '00:31';
+
+  /** Fails the jobs reads until released; after `hold`, the next read waits for `answer`. */
+  const jobsOutage = async (page: Page) => {
+    let failing = true;
+    let holding = false;
+    let releaseHeld: (() => void) | undefined;
+    const held = new Promise<void>((resolve) => {
+      releaseHeld = resolve;
+    });
+    await page.route(
+      (url) => url.pathname === JOBS_RPC_PATH,
+      async (route) => {
+        if (!failing) {
+          if (holding) {
+            await held;
+          }
+          await route.fallback();
+          return;
+        }
+        await route.fulfill({
+          body: encodeRpcResponseBody({
+            code: 'Unavailable',
+            data: { reason: 'delegation-jobs-unavailable' },
+            defined: true,
+            message: 'Delegation jobs could not be read safely.',
+            status: 503,
+          }),
+          contentType: 'application/json',
+          headers: { 'x-ai-usage-expected-error': 'shell-route' },
+          status: 503,
+        });
+      },
+    );
+    return {
+      answer: () => releaseHeld?.(),
+      hold: () => {
+        failing = false;
+        holding = true;
+      },
+      release: () => {
+        failing = false;
+      },
+    };
+  };
+  const openFailed = async (page: Page) => {
+    await page.setViewportSize({ width: 1600, height: 1000 });
+    const outage = await jobsOutage(page);
+    await page.goto('/work/sessions');
+    await waitForHydratedWork(page);
+    const section = page
+      .getByRole('region', { name: 'Delegations', exact: true })
+      .and(page.locator('[data-work-delegations]'));
+    const failure = section.locator('[data-work-read-failure]');
+    await expect(failure.getByRole('alert')).toContainText('Delegation jobs could not be read safely.');
+    // Not exact: the same button reads "Retrying…" while the read is asked again.
+    return { failure, outage, retry: failure.getByRole('button', { name: 'Retry' }), section };
+  };
+  const projectContext = (page: Page): Locator => page.locator('[data-work-project-context] > summary');
+
+  test('a Retry that answers puts focus on the Delegations section', async ({ page }) => {
+    const { failure, outage, retry, section } = await openFailed(page);
+    outage.release();
+    await retry.focus();
+    await page.keyboard.press('Enter');
+    await expect(section.locator(`[data-work-delegation="${FINISHED_JOB}"]`)).toBeVisible();
+    await expect(failure).toHaveCount(0);
+    await expect(section).toBeFocused();
+    await expectAxeClean(page);
+  });
+
+  test('a Retry that answers leaves focus where the reader moved it meanwhile', async ({ page }) => {
+    const { failure, outage, retry, section } = await openFailed(page);
+    outage.hold();
+    await retry.focus();
+    await page.keyboard.press('Enter');
+    await expect(retry).toHaveAttribute('aria-disabled', 'true');
+    await projectContext(page).focus();
+    outage.answer();
+    await expect(section.locator(`[data-work-delegation="${FINISHED_JOB}"]`)).toBeVisible();
+    await expect(failure).toHaveCount(0);
+    await expect(projectContext(page)).toBeFocused();
+  });
+
+  test('a poll that answers while Retry has focus puts focus on the Delegations section', async ({ page }) => {
+    await page.clock.install();
+    const { failure, outage, retry, section } = await openFailed(page);
+    await retry.focus();
+    outage.release();
+    await page.clock.fastForward(PAST_THE_POLL);
+    await expect(failure).toHaveCount(0);
+    await expect(section.locator(`[data-work-delegation="${FINISHED_JOB}"]`)).toBeVisible();
+    await expect(section).toBeFocused();
+  });
+
+  test('a poll that answers after the window lost focus still puts focus on the Delegations section', async ({
+    page,
+  }) => {
+    await page.clock.install();
+    const { failure, outage, retry, section } = await openFailed(page);
+    await retry.focus();
+    // What a window blur delivers: a blur with no relatedTarget while the button stays the active element.
+    await retry.evaluate((button) => {
+      button.dispatchEvent(new FocusEvent('blur', { relatedTarget: null }));
+    });
+    await expect(retry).toBeFocused();
+    outage.release();
+    await page.clock.fastForward(PAST_THE_POLL);
+    await expect(failure).toHaveCount(0);
+    await expect(section.locator(`[data-work-delegation="${FINISHED_JOB}"]`)).toBeVisible();
+    await expect(section).toBeFocused();
+  });
+
+  test('a poll that answers leaves focus on the control the reader is on', async ({ page }) => {
+    await page.clock.install();
+    const { failure, outage, section } = await openFailed(page);
+    await projectContext(page).focus();
+    outage.release();
+    await page.clock.fastForward(PAST_THE_POLL);
+    await expect(failure).toHaveCount(0);
+    await expect(section.locator(`[data-work-delegation="${FINISHED_JOB}"]`)).toBeVisible();
+    await expect(projectContext(page)).toBeFocused();
+  });
 });

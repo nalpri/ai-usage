@@ -1,6 +1,11 @@
 import { describe, expect, test } from 'bun:test';
 import type { CampaignLabelOverride } from '@ai-usage/report-core/campaign-label';
-import { focusedRevisionFingerprint } from '@ai-usage/report-core/focused-report-query';
+import {
+  focusedBreakdownFingerprint,
+  focusedOverviewFingerprint,
+  focusedRevisionFingerprint,
+  projectFocusedSupport,
+} from '@ai-usage/report-core/focused-report-query';
 import type {
   FocusedBreakdownRequest,
   FocusedOverviewRequest,
@@ -10,14 +15,17 @@ import type {
   ReportRevisionBootstrapResult,
   ReportRevisionManifestResult,
 } from '@ai-usage/web-contract/report';
+import { ORPCError } from '@orpc/client';
 import { isCancelledError, MutationObserver, QueryObserver } from '@tanstack/svelte-query';
+import { ReportBootstrapUnavailableError, ReportReadUnavailableError } from '../../features/report/core/report-errors';
+import { demoReportPayload } from '../../foundation/report-data';
 import { createHydratedWebQueryClient, createWebQueryClient, dehydrateWebQueryClient } from '../client';
-import { controlPlaneKey, finiteSwrKey } from '../keys';
+import { finiteSwrKey } from '../keys';
 import { DEFAULT_BOUNDED_GC_TIME_MS, FINITE_SWR_STALE_TIME_MS } from '../policies';
+import { reportActivityRangeKey } from '../publication';
 import {
   campaignLabelOverridesKey,
   campaignLabelOverridesQueryOptions,
-  invalidateCurrentReportAliases,
   type ReportMutationClient,
   type ReportQueryClient,
   reportBootstrapKey,
@@ -35,18 +43,39 @@ import {
 } from './report';
 
 const revision = 'revision-1';
-const manifestUnavailable: ReportRevisionManifestResult = {
-  error: { message: 'No publication.', tag: 'RevisionUnavailable' },
+const storeBusy: ReportRevisionBootstrapResult = {
+  error: { message: 'Report data is unavailable.', reason: 'store-busy', tag: 'RevisionUnavailable' },
   ok: false,
   requestFingerprint: 'report-manifest:v1:{}',
 };
-const bootstrapUnavailable: ReportRevisionBootstrapResult = manifestUnavailable;
 const supportUnavailable: FocusedReportServerResult<FocusedSupportResult> = {
   error: { message: 'Expired.', revision, tag: 'RevisionExpired' },
   ok: false,
   requestFingerprint: 'focused-support-v1:fingerprint',
   revision,
 };
+const { rows: _rows, tableRows: _tableRows, ...demoSupport } = demoReportPayload;
+const supportData = projectFocusedSupport(demoSupport, { harness: [], machine: [], truncated: false }, { revision });
+const supportAvailable: FocusedReportServerResult<FocusedSupportResult> = {
+  data: supportData,
+  ok: true,
+  requestFingerprint: focusedRevisionFingerprint('support', { revision }),
+  revision,
+};
+const manifestAvailable: Extract<ReportRevisionManifestResult, { readonly ok: true }> = {
+  manifest: {
+    captureFingerprint: `${revision}-capture`,
+    expiresAt: 2,
+    generatedAt: demoSupport.generatedAt,
+    publishedAt: 1,
+    revision,
+    rowsBytes: 1,
+    supportBytes: 1,
+  },
+  ok: true,
+  requestFingerprint: 'report-manifest:v1:{}',
+};
+const bootstrapAvailable: ReportRevisionBootstrapResult = { ...manifestAvailable, bootstrap: supportData };
 const reportQuery: FocusedOverviewRequest['query'] = {
   filters: { fields: {}, harness: [], machine: [], origin: [], query: '' },
   range: { from: null, to: null },
@@ -186,7 +215,7 @@ describe('Report Query options', () => {
     mutableBreakdown.query.filters.query = 'mutated-filter';
 
     const queryClient = createWebQueryClient();
-    await Promise.all([
+    await Promise.allSettled([
       queryClient.fetchQuery(supportOptions),
       queryClient.fetchQuery(overviewOptions),
       queryClient.fetchQuery(breakdownOptions),
@@ -211,7 +240,7 @@ describe('Report Query options', () => {
       createReportClientStub({
         getReportRevisionBootstrap: (_options) => {
           serverCalls += 1;
-          return Promise.resolve(bootstrapUnavailable);
+          return Promise.resolve(bootstrapAvailable);
         },
       }),
       { browser: false },
@@ -220,7 +249,7 @@ describe('Report Query options', () => {
     expect(serverOptions.enabled).toBe(false);
     expect(serverOptions.staleTime).toBe(FINITE_SWR_STALE_TIME_MS);
     expect(serverOptions.gcTime).toBe(DEFAULT_BOUNDED_GC_TIME_MS);
-    expect(await serverClient.fetchQuery(serverOptions)).toEqual(bootstrapUnavailable);
+    expect(await serverClient.fetchQuery(serverOptions)).toEqual(bootstrapAvailable);
 
     const browserClient = createHydratedWebQueryClient(dehydrateWebQueryClient(serverClient));
     let browserCalls = 0;
@@ -230,7 +259,7 @@ describe('Report Query options', () => {
         createReportClientStub({
           getReportRevisionBootstrap: () => {
             browserCalls += 1;
-            return Promise.resolve(bootstrapUnavailable);
+            return Promise.resolve(bootstrapAvailable);
           },
         }),
         { browser: true },
@@ -241,7 +270,7 @@ describe('Report Query options', () => {
 
     expect(serverCalls).toBe(1);
     expect(browserCalls).toBe(0);
-    expect(observer.getCurrentResult().data).toEqual(bootstrapUnavailable);
+    expect(observer.getCurrentResult().data).toEqual(bootstrapAvailable);
 
     unsubscribe();
     serverClient.clear();
@@ -277,61 +306,6 @@ describe('Report Query options', () => {
     expect(isCancelledError(cancellation)).toBe(true);
     expect(client.isFetching()).toBe(0);
     client.clear();
-  });
-
-  test('QUERY-PUBLICATION-SCOPED-INVALIDATION: refetches only current aliases', async () => {
-    let manifestCalls = 0;
-    let bootstrapCalls = 0;
-    let exactCalls = 0;
-    const queryClient = createWebQueryClient();
-    const reportClient = createReportClientStub({
-      getFocusedReportSupport: () => {
-        exactCalls += 1;
-        return Promise.resolve(supportUnavailable);
-      },
-      getReportRevisionBootstrap: () => {
-        bootstrapCalls += 1;
-        return Promise.resolve(bootstrapUnavailable);
-      },
-      getReportRevisionManifest: () => {
-        manifestCalls += 1;
-        return Promise.resolve(manifestUnavailable);
-      },
-    });
-    const manifestOptions = reportManifestQueryOptions(reportClient, { browser: true });
-    const bootstrapOptions = reportBootstrapQueryOptions(reportClient, { browser: true });
-    const exactOptions = reportSupportQueryOptions(reportClient, { revision }, { browser: true });
-    await Promise.all([
-      queryClient.fetchQuery(manifestOptions),
-      queryClient.fetchQuery(bootstrapOptions),
-      queryClient.fetchQuery(exactOptions),
-    ]);
-    const skillsKey = finiteSwrKey('skills', 'snapshot');
-    const syncKey = controlPlaneKey('sync', 'fleet');
-    queryClient.setQueryData(skillsKey, { scope: 'skills' });
-    queryClient.setQueryData(syncKey, { scope: 'sync' });
-    const observers = [
-      new QueryObserver(queryClient, manifestOptions),
-      new QueryObserver(queryClient, bootstrapOptions),
-      new QueryObserver(queryClient, exactOptions),
-    ];
-    const unsubscribers = observers.map((observer) => observer.subscribe(() => undefined));
-
-    await invalidateCurrentReportAliases(queryClient);
-
-    expect({ bootstrapCalls, exactCalls, manifestCalls }).toEqual({
-      bootstrapCalls: 2,
-      exactCalls: 1,
-      manifestCalls: 2,
-    });
-    expect(queryClient.getQueryState(exactOptions.queryKey)?.isInvalidated).toBe(false);
-    expect(queryClient.getQueryState(skillsKey)?.isInvalidated).toBe(false);
-    expect(queryClient.getQueryState(syncKey)?.isInvalidated).toBe(false);
-
-    for (const unsubscribe of unsubscribers) {
-      unsubscribe();
-    }
-    queryClient.clear();
   });
 
   test('QUERY-REPORT-MUTATIONS: updates labels exactly and invalidates only current report aliases', async () => {
@@ -377,5 +351,294 @@ describe('Report Query options', () => {
     expect(queryClient.getQueryState(skillsKey)?.isInvalidated).toBe(false);
     expect(queryClient.getQueryState(exactKey)?.isInvalidated).toBe(false);
     queryClient.clear();
+  });
+
+  test('a project group save the engine refused as stale asks the current report again, not the activity range; another failure does not', async () => {
+    const destinationKey = ['web', 'current-alias', 'report-destination'] as const;
+    const exactKey = reportSupportKey({ revision });
+    const input = { command: 'replace-project-groups-by-reference', projectGroups: [], revision } as const;
+    const failedSave = async (failure: Error) => {
+      const queryClient = createWebQueryClient();
+      queryClient.setQueryData(destinationKey, { scope: 'destination' });
+      queryClient.setQueryData(exactKey, supportUnavailable);
+      queryClient.setQueryData(reportActivityRangeKey(), { seeded: true });
+      const client: Pick<ReportMutationClient, 'saveProjectGroups'> = {
+        saveProjectGroups: () => Promise.reject(failure),
+      };
+      const mutation = new MutationObserver(queryClient, saveProjectGroupsMutationOptions(client, queryClient));
+      await expect(mutation.mutate(input)).rejects.toBe(failure);
+      const states = {
+        activityRange: queryClient.getQueryState(reportActivityRangeKey())?.isInvalidated,
+        destination: queryClient.getQueryState(destinationKey)?.isInvalidated,
+        exact: queryClient.getQueryState(exactKey)?.isInvalidated,
+      };
+      queryClient.clear();
+      return states;
+    };
+
+    expect(
+      await failedSave(
+        new ORPCError('Conflict', {
+          data: { reason: 'project-groups-stale' },
+          defined: true,
+          message: 'Project groups changed since this report was read. Save again once it shows the new data.',
+        }),
+      ),
+    ).toEqual({ activityRange: false, destination: true, exact: false });
+    expect(
+      await failedSave(
+        new ORPCError('EngineUnavailable', {
+          data: {},
+          defined: true,
+          message: 'Project groups are temporarily unavailable.',
+        }),
+      ),
+    ).toEqual({ activityRange: false, destination: false, exact: false });
+    expect(await failedSave(new Error('network down'))).toEqual({
+      activityRange: false,
+      destination: false,
+      exact: false,
+    });
+  });
+
+  test('a project group save the engine refused as stale stays pending until the report read again has landed', async () => {
+    const queryClient = createWebQueryClient();
+    const destinationKey = ['web', 'current-alias', 'report-destination'] as const;
+    let destinationReads = 0;
+    let releaseRead: (value: { scope: string }) => void = () => undefined;
+    const destinationObserver = new QueryObserver(queryClient, {
+      queryFn: () => {
+        destinationReads += 1;
+        if (destinationReads === 1) {
+          return Promise.resolve({ scope: 'destination' });
+        }
+        return new Promise<{ scope: string }>((resolve) => {
+          releaseRead = resolve;
+        });
+      },
+      queryKey: destinationKey,
+    });
+    const unsubscribe = destinationObserver.subscribe(() => undefined);
+    await destinationObserver.refetch();
+    const stale = new ORPCError('Conflict', {
+      data: { reason: 'project-groups-stale' },
+      defined: true,
+      message: 'Project groups changed since this report was read. Save again once it shows the new data.',
+    });
+    const mutation = new MutationObserver(
+      queryClient,
+      saveProjectGroupsMutationOptions({ saveProjectGroups: () => Promise.reject(stale) }, queryClient),
+    );
+    let settled = false;
+    const saved = mutation.mutate({ command: 'replace-project-groups-by-reference', projectGroups: [], revision });
+    saved.then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      },
+    );
+
+    // A macrotask lets the refusal, its onError and the read it starts all run; the read is then held.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(destinationReads).toBe(2);
+    expect(settled).toBe(false);
+    expect(mutation.getCurrentResult().isPending).toBe(true);
+
+    releaseRead({ scope: 'destination-again' });
+    await expect(saved).rejects.toBe(stale);
+    expect(queryClient.getQueryData(destinationKey)).toEqual({ scope: 'destination-again' });
+    unsubscribe();
+    queryClient.clear();
+  });
+
+  test('a project-group save sweeps the report aliases but neither refetches nor awaits the activity range', async () => {
+    const queryClient = createWebQueryClient();
+    let manifestReads = 0;
+    let activityReads = 0;
+    let blockActivity = false;
+    const activityNeverAnswers = new Promise<never>(() => undefined);
+    const manifestObserver = new QueryObserver(queryClient, {
+      queryFn: () => {
+        manifestReads += 1;
+        return Promise.resolve(manifestAvailable);
+      },
+      queryKey: reportManifestKey(),
+    });
+    const activityObserver = new QueryObserver(queryClient, {
+      queryFn: () => {
+        activityReads += 1;
+        return blockActivity ? activityNeverAnswers : Promise.resolve({ seeded: true });
+      },
+      queryKey: reportActivityRangeKey(),
+    });
+    const unsubscribers = [manifestObserver.subscribe(() => undefined), activityObserver.subscribe(() => undefined)];
+    await manifestObserver.refetch();
+    await activityObserver.refetch();
+    blockActivity = true;
+    const manifestReadsBefore = manifestReads;
+    const activityReadsBefore = activityReads;
+
+    const projectMutation = new MutationObserver(
+      queryClient,
+      saveProjectGroupsMutationOptions({ saveProjectGroups: () => Promise.resolve({ accepted: true }) }, queryClient),
+    );
+    // Resolves even though a refetch of the range would never settle: the save does not await it.
+    await projectMutation.mutate({ command: 'replace-project-groups-by-reference', projectGroups: [], revision });
+
+    expect(queryClient.getQueryState(reportManifestKey())?.isInvalidated).toBe(false);
+    expect(manifestReads).toBe(manifestReadsBefore + 1);
+    expect(queryClient.getQueryState(reportActivityRangeKey())?.isInvalidated).toBe(false);
+    expect(activityReads).toBe(activityReadsBefore);
+    expect(queryClient.getQueryState(reportActivityRangeKey())?.fetchStatus).toBe('idle');
+    for (const unsubscribe of unsubscribers) {
+      unsubscribe();
+    }
+    queryClient.clear();
+  });
+
+  test('NUM-13: a failed exact read rejects with its typed error and is fetched again, never cached as data', async () => {
+    const queryFailed = (currentRevision: string, requestFingerprint: string) => ({
+      error: { message: 'Read unavailable.', revision: currentRevision, tag: 'QueryFailed' as const },
+      ok: false as const,
+      requestFingerprint,
+      revision: currentRevision,
+    });
+    const calls = { breakdown: 0, overview: 0, support: 0 };
+    const client = createReportClientStub({
+      getFocusedReportBreakdown: (request) => {
+        calls.breakdown += 1;
+        return Promise.resolve(queryFailed(request.query.revision, focusedBreakdownFingerprint(request)));
+      },
+      getFocusedReportOverview: (request) => {
+        calls.overview += 1;
+        return Promise.resolve(queryFailed(request.query.revision, focusedOverviewFingerprint(request)));
+      },
+      getFocusedReportSupport: (request) => {
+        calls.support += 1;
+        if (calls.support > 1) {
+          return Promise.resolve(supportAvailable);
+        }
+        return Promise.resolve(queryFailed(request.revision, focusedRevisionFingerprint('support', request)));
+      },
+    });
+    const queryClient = createWebQueryClient();
+    const supportOptions = reportSupportQueryOptions(client, { revision }, { browser: true });
+    const overviewOptions = reportOverviewQueryOptions(client, overviewRequest, { browser: true });
+    const breakdownOptions = reportBreakdownQueryOptions(client, breakdownRequest, { browser: true });
+    try {
+      await expect(queryClient.query(supportOptions)).rejects.toBeInstanceOf(ReportReadUnavailableError);
+      await expect(queryClient.query(overviewOptions)).rejects.toBeInstanceOf(ReportReadUnavailableError);
+      await expect(queryClient.query(breakdownOptions)).rejects.toBeInstanceOf(ReportReadUnavailableError);
+      expect(queryClient.getQueryData(supportOptions.queryKey)).toBeUndefined();
+      expect(queryClient.getQueryData(overviewOptions.queryKey)).toBeUndefined();
+      expect(queryClient.getQueryData(breakdownOptions.queryKey)).toBeUndefined();
+      expect(calls).toEqual({ breakdown: 1, overview: 1, support: 1 });
+      expect(await queryClient.query(supportOptions)).toEqual(supportData);
+      await expect(queryClient.query(overviewOptions)).rejects.toBeInstanceOf(ReportReadUnavailableError);
+      await expect(queryClient.query(breakdownOptions)).rejects.toBeInstanceOf(ReportReadUnavailableError);
+      expect(calls).toEqual({ breakdown: 2, overview: 2, support: 2 });
+    } finally {
+      queryClient.clear();
+    }
+  });
+
+  test('an exact read whose envelope names another revision is rejected, not cached', async () => {
+    const queryClient = createWebQueryClient();
+    const options = reportSupportQueryOptions(
+      createReportClientStub({
+        getFocusedReportSupport: () => Promise.resolve({ ...supportAvailable, revision: 'revision-other' }),
+      }),
+      { revision },
+      { browser: true },
+    );
+    try {
+      await expect(queryClient.query(options)).rejects.toThrow('does not match its exact request');
+      expect(queryClient.getQueryData(options.queryKey)).toBeUndefined();
+    } finally {
+      queryClient.clear();
+    }
+  });
+
+  test('K30: a failed bootstrap refresh keeps the last good report and exposes the closed reason as the error', async () => {
+    const answers: ReportRevisionBootstrapResult[] = [bootstrapAvailable, storeBusy];
+    let calls = 0;
+    const queryClient = createWebQueryClient();
+    const observer = new QueryObserver(
+      queryClient,
+      reportBootstrapQueryOptions(
+        createReportClientStub({
+          getReportRevisionBootstrap: () => {
+            const answer = answers[Math.min(calls, answers.length - 1)];
+            calls += 1;
+            return answer ? Promise.resolve(answer) : Promise.reject(new Error('No answer'));
+          },
+        }),
+        { browser: true },
+      ),
+    );
+    const unsubscribe = observer.subscribe(() => undefined);
+    try {
+      await observer.refetch();
+      expect(queryClient.getQueryData(reportBootstrapKey())).toEqual(bootstrapAvailable);
+      const refreshed = await observer.refetch();
+      expect(calls).toBe(2);
+      expect(queryClient.getQueryData(reportBootstrapKey())).toEqual(bootstrapAvailable);
+      expect(refreshed.data).toEqual(bootstrapAvailable);
+      expect(refreshed.error).toBeInstanceOf(ReportBootstrapUnavailableError);
+      expect((refreshed.error as ReportBootstrapUnavailableError).reason).toBe('store-busy');
+      expect(refreshed.error?.message).toBe('The usage store is busy. Retry in a moment.');
+    } finally {
+      unsubscribe();
+      queryClient.clear();
+    }
+  });
+
+  test('a navigation prefetch that found the report unavailable is shown by the destination observer, not requested again', async () => {
+    let calls = 0;
+    const client = createReportClientStub({
+      getReportRevisionBootstrap: () => {
+        calls += 1;
+        return Promise.resolve(storeBusy);
+      },
+    });
+    const queryClient = createWebQueryClient();
+    const failure = await queryClient
+      .query(reportBootstrapQueryOptions(client, { browser: false }))
+      .catch((cause: unknown) => cause);
+    expect(failure).toBeInstanceOf(ReportBootstrapUnavailableError);
+    const observer = new QueryObserver(queryClient, reportBootstrapQueryOptions(client, { browser: true }));
+    const unsubscribe = observer.subscribe(() => undefined);
+    try {
+      await Bun.sleep(0);
+      const mounted = observer.getCurrentResult();
+      expect(calls).toBe(1);
+      expect(mounted.isPending).toBe(false);
+      expect(mounted.error).toBeInstanceOf(ReportBootstrapUnavailableError);
+      expect((mounted.error as ReportBootstrapUnavailableError).reason).toBe('store-busy');
+
+      await observer.refetch();
+      expect(calls).toBe(2);
+    } finally {
+      unsubscribe();
+      queryClient.clear();
+    }
+  });
+
+  test('an unavailable manifest rejects with the same typed reason and is never cached as data', async () => {
+    const queryClient = createWebQueryClient();
+    const options = reportManifestQueryOptions(
+      createReportClientStub({ getReportRevisionManifest: () => Promise.resolve(storeBusy) }),
+      { browser: true },
+    );
+    try {
+      const failure = await queryClient.query(options).catch((cause: unknown) => cause);
+      expect(failure).toBeInstanceOf(ReportBootstrapUnavailableError);
+      expect(failure).toMatchObject({ reason: 'store-busy' });
+      expect(queryClient.getQueryData(reportManifestKey())).toBeUndefined();
+    } finally {
+      queryClient.clear();
+    }
   });
 });

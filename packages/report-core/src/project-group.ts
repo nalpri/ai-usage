@@ -1,3 +1,7 @@
+import * as Result from 'effect/Result';
+import * as Schema from 'effect/Schema';
+import { decodeOwned } from './schema-boundary';
+
 export interface ProjectSourceSelector {
   gitRemote?: string;
   machineId?: string;
@@ -148,11 +152,104 @@ const selectorValuesConflict = (key: ProjectSourceSelectorKey, left: string | un
 export const projectSourceSelectorsOverlap = (left: ProjectSourceSelector, right: ProjectSourceSelector) =>
   !SELECTOR_KEYS.some((key) => selectorValuesConflict(key, left[key], right[key]));
 
-export const parseProjectGroupConfigs = (value: unknown): ProjectGroupConfig[] => {
+// The project group configs schema (plan 148 packet E2): a yes/no decision that accepts exactly what the hand
+// parser accepted, pinned by `quota-executor-context-characterization.test.ts`. Groups and selectors keep any
+// other key, as they always did; a hole in a source list is skipped and kept; the parser returns its input.
+
+/** Unknown keys are kept: the hand guards read only the keys they knew, string or symbol. */
+const OPEN_KEYS = [Schema.Record(Schema.String, Schema.Unknown), Schema.Record(Schema.Symbol, Schema.Unknown)] as const;
+
+const SelectorText = Schema.String.check(Schema.isMinLength(1));
+
+const ProjectSourceSelectorSchema = Schema.StructWithRest(
+  Schema.Struct({
+    gitRemote: Schema.optional(SelectorText),
+    machineId: Schema.optional(SelectorText),
+    project: Schema.optional(SelectorText),
+    sourcePath: Schema.optional(SelectorText),
+  }),
+  OPEN_KEYS,
+).check(
+  Schema.makeFilter(
+    (selector) =>
+      selector.gitRemote !== undefined ||
+      selector.machineId !== undefined ||
+      selector.project !== undefined ||
+      selector.sourcePath !== undefined,
+    { expected: 'at least one source selector' },
+  ),
+);
+
+const decodeProjectSourceSelector = decodeOwned(ProjectSourceSelectorSchema);
+
+/** At least one source; a hole is skipped (it counts toward the length), as the hand guard's `every` did. */
+const ProjectSourceSelectorList = Schema.declare(
+  (value: unknown): value is readonly (ProjectSourceSelector | undefined)[] =>
+    Array.isArray(value) &&
+    value.length > 0 &&
+    value.every((selector) => Result.isSuccess(decodeProjectSourceSelector(selector))),
+  { expected: 'at least one source selector' },
+);
+
+const ProjectGroupConfigSchema = Schema.StructWithRest(
+  Schema.Struct({ id: SelectorText, name: SelectorText, sources: ProjectSourceSelectorList }),
+  OPEN_KEYS,
+);
+
+const decodeProjectGroupConfig = decodeOwned(ProjectGroupConfigSchema);
+
+/** Every present group well formed (a hole passes here and is refused by the identity rule). */
+const ProjectGroupConfigList = Schema.declare(
+  (value: unknown): value is readonly (ProjectGroupConfig | undefined)[] =>
+    Array.isArray(value) && value.every((group) => Result.isSuccess(decodeProjectGroupConfig(group))),
+  { expected: 'a list of project groups' },
+);
+
+/** No hole and distinct ids: the hand parser's identity loop threw on a hole and on a repeated id. */
+const hasDistinctGroupIds = (groups: readonly (ProjectGroupConfig | undefined)[]): boolean => {
+  const ids = new Set<string>();
+  for (let index = 0; index < groups.length; index += 1) {
+    const group = groups[index];
+    if (!Object.hasOwn(groups, index) || group === undefined || ids.has(group.id)) {
+      return false;
+    }
+    ids.add(group.id);
+  }
+  return true;
+};
+
+/** No two groups share a source: a selector of one overlaps none of another's (holes skipped). */
+const hasDisjointGroups = (groups: readonly (ProjectGroupConfig | undefined)[]): boolean =>
+  groups.every(
+    (left, leftIndex) =>
+      left === undefined ||
+      groups
+        .slice(leftIndex + 1)
+        .every(
+          (right) =>
+            right === undefined ||
+            !left.sources.some((leftSelector) =>
+              right.sources.some((rightSelector) => projectSourceSelectorsOverlap(leftSelector, rightSelector)),
+            ),
+        ),
+  );
+
+/** Project group configs as `parseProjectGroupConfigs` accepts them. */
+export const ProjectGroupConfigsSchema = ProjectGroupConfigList.check(
+  Schema.makeFilter(hasDistinctGroupIds, { expected: 'distinct project group ids' }),
+  Schema.makeFilter(hasDisjointGroups, { expected: 'project groups without a shared source' }),
+);
+
+const decodeProjectGroupConfigs = decodeOwned(ProjectGroupConfigsSchema);
+
+/**
+ * Throws the message of refused configs: the first fault in the order they have always been read (shape,
+ * then identity, then overlap). It only picks the message; the schema has already refused the value.
+ */
+const refuseProjectGroupConfigs = (value: unknown): never => {
   if (!(Array.isArray(value) && value.every(isProjectGroupConfig))) {
     throw new Error('Invalid project groups: every group must have an id, name, and at least one source selector');
   }
-
   const groups = value as ProjectGroupConfig[];
   const groupIds = new Set<string>();
   for (const group of groups) {
@@ -161,7 +258,6 @@ export const parseProjectGroupConfigs = (value: unknown): ProjectGroupConfig[] =
     }
     groupIds.add(group.id);
   }
-
   for (const [leftIndex, leftGroup] of groups.entries()) {
     for (const rightGroup of groups.slice(leftIndex + 1)) {
       const overlapping = leftGroup.sources.some((leftSelector) =>
@@ -174,18 +270,18 @@ export const parseProjectGroupConfigs = (value: unknown): ProjectGroupConfig[] =
       }
     }
   }
-
-  return groups;
+  throw new Error('Invalid project groups');
 };
 
-export const isProjectGroupConfigArray = (value: unknown): value is ProjectGroupConfig[] => {
-  try {
-    parseProjectGroupConfigs(value);
-    return true;
-  } catch {
-    return false;
+export const parseProjectGroupConfigs = (value: unknown): ProjectGroupConfig[] => {
+  if (Result.isFailure(decodeProjectGroupConfigs(value))) {
+    return refuseProjectGroupConfigs(value);
   }
+  return value as ProjectGroupConfig[];
 };
+
+export const isProjectGroupConfigArray = (value: unknown): value is ProjectGroupConfig[] =>
+  Result.isSuccess(decodeProjectGroupConfigs(value));
 
 const matchesOptional = (actual: string | null | undefined, expected: string | undefined) =>
   expected === undefined || actual === expected;

@@ -5,9 +5,29 @@ import { combineWideEventSinks, makeCaptureWideEventSink } from '../sink';
 import {
   makeConsoleWideEventSink,
   renderPrettyWideEvent,
+  selectConsoleLogFormat,
   selectConsoleLogLevel,
   stripWideEventAnsi,
 } from './console-sink';
+import { LogEnvironmentError } from './log-environment';
+import { DISTINCT_REFUSED_VALUES, differencesBetweenRefusals } from './log-refusal.test-helper';
+
+const SENTINEL = 'sentinel-7f3a';
+
+const refusal = (read: () => unknown): LogEnvironmentError => {
+  try {
+    read();
+  } catch (error) {
+    if (error instanceof LogEnvironmentError) {
+      return error;
+    }
+    throw error;
+  }
+  throw new Error('expected a LogEnvironmentError');
+};
+
+const refusalText = (error: LogEnvironmentError): string =>
+  JSON.stringify({ issues: error.issues, message: error.message, variable: error.variable });
 
 const sampleEvent = (id: string): WideEventSnapshot => ({
   schemaVersion: 2,
@@ -244,9 +264,53 @@ describe('console wide-event sink', () => {
     expect(text).toContain('annotations failureKind=query-failed');
   });
 
-  test('parses LOG_LEVEL defensively', () => {
-    expect(selectConsoleLogLevel({ LOG_LEVEL: 'debug' })).toBe('debug');
-    expect(selectConsoleLogLevel({ LOG_LEVEL: 'unexpected' })).toBe('info');
+  test('reads each LOG_LEVEL of its vocabulary, and info when unset', () => {
+    for (const level of ['debug', 'info', 'warn', 'error'] as const) {
+      expect(selectConsoleLogLevel({ LOG_LEVEL: level })).toBe(level);
+    }
+    expect(selectConsoleLogLevel({})).toBe('info');
+  });
+
+  test('refuses a LOG_LEVEL outside its vocabulary with a typed error naming the variable, never the value', () => {
+    const texts = ['verbose', 'INFO', ' debug', '', SENTINEL].map((value) => {
+      const error = refusal(() => selectConsoleLogLevel({ LOG_LEVEL: value }));
+      expect(error.variable).toBe('LOG_LEVEL');
+      expect(error.message).toBe('LOG_LEVEL must be unset or one of debug, info, warn, error.');
+      expect(error.issues.length).toBeGreaterThan(0);
+      return refusalText(error);
+    });
+    // The refusal is the same whatever the value, so it cannot carry it.
+    expect(new Set(texts).size).toBe(1);
+    expect(texts[0]).not.toContain('sentinel');
+    expect(texts[0]).not.toContain('verbose');
+    const [first, second] = DISTINCT_REFUSED_VALUES.map((value) =>
+      refusal(() => selectConsoleLogLevel({ LOG_LEVEL: value })),
+    );
+    expect(differencesBetweenRefusals(first, second)).toEqual([]);
+  });
+
+  test('reads LOG_FORMAT json and pretty as given, and the terminal default when unset', () => {
+    expect(selectConsoleLogFormat({ LOG_FORMAT: 'json' }, { isTTY: true })).toBe('json');
+    expect(selectConsoleLogFormat({ LOG_FORMAT: 'pretty' }, { isTTY: false })).toBe('pretty');
+    expect(selectConsoleLogFormat({}, { isTTY: true })).toBe('pretty');
+    expect(selectConsoleLogFormat({}, { isTTY: false })).toBe('json');
+  });
+
+  test('refuses a LOG_FORMAT outside its vocabulary with a typed error naming the variable, never the value', () => {
+    const texts = ['JSON', 'text', ' json', '', SENTINEL].map((value) => {
+      const error = refusal(() => selectConsoleLogFormat({ LOG_FORMAT: value }, { isTTY: true }));
+      expect(error.variable).toBe('LOG_FORMAT');
+      expect(error.message).toBe('LOG_FORMAT must be unset or one of json, pretty.');
+      expect(error.issues.length).toBeGreaterThan(0);
+      return refusalText(error);
+    });
+    expect(new Set(texts).size).toBe(1);
+    expect(texts[0]).not.toContain('sentinel');
+    expect(texts[0]).not.toContain('JSON');
+    const [first, second] = DISTINCT_REFUSED_VALUES.map((value) =>
+      refusal(() => selectConsoleLogFormat({ LOG_FORMAT: value }, { isTTY: true })),
+    );
+    expect(differencesBetweenRefusals(first, second)).toEqual([]);
   });
 
   test('reports logical submissions separately from transport delivery', () => {

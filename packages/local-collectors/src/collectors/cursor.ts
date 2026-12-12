@@ -12,11 +12,18 @@ import {
 import { firstExisting, resolvePathCandidates } from '@ai-usage/local-machine/platform-paths';
 import { base, isJsonObject, safeJSON, usablePrompt } from '@ai-usage/local-machine/text';
 import { toSerializedMergeRow } from '@ai-usage/report-core/merge-bundle';
-import type { TitleSource } from '@ai-usage/report-core/types';
+import type { HeldSourceTurns, TitleSource } from '@ai-usage/report-core/types';
 import { actualCost } from '@ai-usage/report-core/usage-row';
 import { Effect } from 'effect';
 import { type CollectedSession, sessionToUsageRow } from '../collected-session';
-import { cachedDbCollection, dbStat, readDbRowCache, storeDbRows, writeDbRowCache } from '../collector-cache';
+import {
+  type CollectedDatabaseReading,
+  type CollectionCachePersistence,
+  collectionCacheWarning,
+  databaseFingerprint,
+  openCollectionCache,
+  reviveCollectedDatabaseReading,
+} from '../collector-cache';
 import {
   addNonNegativeSafeIntegers,
   metricValidationWarning,
@@ -31,6 +38,7 @@ import {
   type CursorCsvTurn,
   collectCursorCsvTurnsResult,
   cursorCsvMissingInputWarning,
+  declareCursorSourceTurns,
   dedupeCursorCsvTurns,
 } from './cursor-csv';
 import { type CursorReconcileOptions, reconcileCursorSessions } from './cursor-reconcile';
@@ -63,7 +71,14 @@ const MAX_CURSOR_WORKSPACES = 512;
 // Rows include calculated costs; invalidate them when newly priced models land.
 // Bumped to 9: the shared cache entry now carries the (always empty for Cursor) retirement list
 // and an entry without it is rejected on read; the bump makes that one-time re-parse explicit.
-const CURSOR_DB_CACHE_VERSION = 9;
+// Bumped to 10: GPT-6.2 Sol now has a price, and an entry written by version 9 holds its rows unpriced.
+// Bumped to 11 for the one collection cache entry contract (plan 146 packet F): an entry is
+// `{ fingerprint, reading }` and the reading holds the read's warnings, so a hit reports what the read
+// reported (older entries hold none); the fingerprint is read through the history storage. This branch
+// first took 10 for that layout, and main took 10 for the GPT-6.2 Sol re-cost; 11 retires the version 10
+// entries this branch wrote, which hold the new layout with that model's rows unpriced (an entry main
+// wrote at 10 has the older layout and never revives as a hit).
+const CURSOR_DB_CACHE_VERSION = 11;
 const CURSOR_DB_CACHE_FILE = 'cursor-db-cache.json';
 
 export type CursorCsvIngestionOptions = Partial<CursorCsvOptions> & {
@@ -79,12 +94,16 @@ export interface CursorCollectionResult {
    */
   retiredSourceSessionIds: string[];
   rows: CollectorRow[];
+  /** Which emitted row holds each export turn read this pass (ADR 0100); absent when nothing was reconciled. */
+  sourceTurns?: HeldSourceTurns<CollectorRow>;
   /** Export rows an earlier pass may have stored, rebuilt from this pass's files (ADR 0098). */
   supersededSessionlessRows?: readonly { readonly row: CollectorRow; readonly supersededBy: CollectorRow }[];
   warnings: LocalHistoryWarning[];
 }
 
 interface CursorDbRowsResult {
+  /** What the pass's collection cache did: a pass-level fact, kept outside the cached reading. */
+  cachePersistence: CollectionCachePersistence;
   rejectedMetricRecords: number;
   rows: CollectorRow[];
   warnings: LocalHistoryWarning[];
@@ -552,9 +571,14 @@ const collectCursorSessionsFromDb = (
   });
 
 /**
- * Rows for the state database, through the per-db row cache. The cache is the only thing standing
+ * Rows for the state database, through the collection cache. The cache is the only thing standing
  * between a 200 MB `state.vscdb` and a full re-parse every cycle, so every caller goes through it;
  * export reconciliation is applied on top of the cached rows, never instead of them.
+ *
+ * The entry is keyed on the state database alone. Its workspace attribution and warnings come from
+ * the workspace databases, outside that key, and are replayed as they were read. A reading made while
+ * a workspace read failed is not stored: it would be served as complete until the state database
+ * changed, so the next pass reads the workspaces again and warns again if they still fail.
  */
 const collectCursorRowsFromDb = (
   storage: LocalHistoryStorageService,
@@ -564,33 +588,38 @@ const collectCursorRowsFromDb = (
   Effect.gen(function* () {
     const cache = yield* withPerfSpan(
       'aiUsage.collect.cursor.cache.read',
-      Effect.sync(() => readDbRowCache(storage, CURSOR_DB_CACHE_FILE, CURSOR_DB_CACHE_VERSION)),
-      (value) => ({ enabled: value !== null, entries: value ? Object.keys(value.entries).length : 0 }),
+      openCollectionCache(storage, {
+        fileName: CURSOR_DB_CACHE_FILE,
+        revive: reviveCollectedDatabaseReading,
+        version: CURSOR_DB_CACHE_VERSION,
+      }),
+      (value) => ({ enabled: value.loaded !== null, entries: value.loaded ?? 0 }),
     );
-    const stat = dbStat(dbPath);
-    const cached = cachedDbCollection(cache, dbPath, stat);
-    if (cached) {
-      return yield* withPerfSpan(
-        'aiUsage.collect.cursor.cache.hit',
-        Effect.succeed({ rejectedMetricRecords: cached.rejectedMetricRecords, rows: cached.rows, warnings: [] }),
-        (cachedResult) => ({ rows: cachedResult.rows.length }),
-      );
-    }
-    const result = yield* collectCursorSessionsFromDb(storage, dbPath, workspaceStorageDir);
-    const rows = cursorSessionsToRows(result.sessions);
-    const afterStat = dbStat(dbPath);
-    // The entry is keyed on the state database alone, and a hit carries no warnings. Rows attributed
-    // while a workspace read failed would be served as complete until that database changed, so they
-    // are not stored: the next pass reads the workspaces again and warns again if they still fail.
-    if (!result.workspaceReadFailed && JSON.stringify(stat) === JSON.stringify(afterStat)) {
-      storeDbRows(cache, dbPath, afterStat, rows, result.rejectedMetricRecords);
-    }
-    yield* withPerfSpan(
-      'aiUsage.collect.cursor.cache.write',
-      Effect.sync(() => writeDbRowCache(storage, CURSOR_DB_CACHE_FILE, CURSOR_DB_CACHE_VERSION, cache)),
-      (wrote) => ({ wrote }),
+    const read = Effect.map(
+      collectCursorSessionsFromDb(storage, dbPath, workspaceStorageDir),
+      (result): { cacheable: boolean; reading: CollectedDatabaseReading } => ({
+        cacheable: !result.workspaceReadFailed,
+        reading: {
+          observations: [],
+          rejected: 0,
+          rejectedMetricRecords: result.rejectedMetricRecords,
+          retiredSourceSessionIds: [],
+          rows: cursorSessionsToRows(result.sessions),
+          truncated: false,
+          warnings: result.warnings,
+        },
+      }),
     );
-    return { rejectedMetricRecords: result.rejectedMetricRecords, rows, warnings: result.warnings };
+    const reading = yield* cache.resolve(dbPath, databaseFingerprint(storage, dbPath), read);
+    const persisted = yield* withPerfSpan('aiUsage.collect.cursor.cache.write', cache.persist, (value) => ({
+      persisted: value,
+    }));
+    return {
+      cachePersistence: persisted,
+      rejectedMetricRecords: reading.rejectedMetricRecords,
+      rows: reading.rows,
+      warnings: reading.warnings,
+    };
   });
 
 const findCursorInputs = (storage: LocalHistoryStorageService) =>
@@ -634,32 +663,21 @@ const reconcileCursorRows = (
   rows: CollectorRow[],
   turns: CursorCsvTurn[],
   options: CursorReconcileOptions,
-): CollectorRow[] => {
+): { readonly heldTurns: readonly (readonly CursorCsvTurn[])[]; readonly rows: CollectorRow[] } => {
   if (!turns.length) {
-    return rows;
+    return { heldTurns: rows.map(() => []), rows };
   }
   const sessions = rows.map(cursorRowToSession);
   const reconciled = reconcileCursorSessions(sessions, turns, options);
   // A session the export did not touch comes back as the same object: its cached row stays as is.
-  return reconciled.map((session, index) => {
-    const row = rows[index];
-    return row && session === sessions[index] ? row : sessionToUsageRow(session);
-  });
+  return {
+    heldTurns: reconciled.heldTurns,
+    rows: reconciled.sessions.map((session, index) => {
+      const row = rows[index];
+      return row && session === sessions[index] ? row : sessionToUsageRow(session);
+    }),
+  };
 };
-
-export const collectCursor = withPerfSpan(
-  'aiUsage.collect.cursor.details',
-  Effect.gen(function* () {
-    const storage = yield* LocalHistoryStorage;
-    const { dbPath, workspaceStorageDir } = yield* findCursorInputs(storage);
-    if (!dbPath) {
-      return [];
-    }
-    const result = yield* collectCursorRowsFromDb(storage, dbPath, workspaceStorageDir);
-    return result.rows;
-  }),
-  (rows) => ({ rows: rows.length }),
-);
 
 type SupersededSessionlessRows = NonNullable<CursorCollectionResult['supersededSessionlessRows']>;
 
@@ -713,7 +731,7 @@ const rebuildSupersededSessionlessRows = (
       .slice(0, size)
       .sort((left, right) => left.readIndex - right.readIndex)
       .map(({ file }) => file);
-    for (const rebuilt of reconcileCursorRows(dbRows, dedupeCursorCsvTurns(prefix), options)) {
+    for (const rebuilt of reconcileCursorRows(dbRows, dedupeCursorCsvTurns(prefix), options).rows) {
       const identity = isSessionlessRow(rebuilt) ? rebuiltRowIdentity(rebuilt) : null;
       if (identity === null || emittedKeys.has(identity.key) || pairs.has(identity.content)) {
         continue;
@@ -779,6 +797,7 @@ const cursorExportSupersession = (
 interface CursorCsvCollection {
   readonly rejectedMetricRecords: number;
   readonly rows: CollectorRow[];
+  readonly sourceTurns?: HeldSourceTurns<CollectorRow>;
   readonly supersededSessionlessRows?: SupersededSessionlessRows;
   readonly warnings: LocalHistoryWarning[];
 }
@@ -819,13 +838,15 @@ const collectCursorCsv = (
       return { rejectedMetricRecords, rows: dbRows, warnings };
     }
     const options = cursorCsvReconcileOptions(cursorCsv);
-    const rows = reconcileCursorRows(dbRows, turns, options);
+    const { heldTurns, rows } = reconcileCursorRows(dbRows, turns, options);
     const supersession = yield* cursorExportSupersession(storage, dbRows, turnsByFile, rows, options);
+    const declaration = declareCursorSourceTurns(rows, heldTurns, options.reconcileWindowMs);
     return {
       rejectedMetricRecords,
       rows,
+      sourceTurns: declaration.sourceTurns,
       ...(supersession.pairs === undefined ? {} : { supersededSessionlessRows: supersession.pairs }),
-      warnings: [...warnings, ...supersession.warnings],
+      warnings: [...warnings, ...supersession.warnings, ...declaration.warnings],
     };
   });
 
@@ -841,6 +862,7 @@ export const collectCursorResult = (
       let dbRows: CollectorRow[] = [];
       let dbReadFailed = false;
       let rejectedMetricRecords = 0;
+      let cachePersistence: CollectionCachePersistence | null = null;
 
       if (dbPath) {
         const dbResult = yield* collectCursorRowsFromDb(storage, dbPath, workspaceStorageDir).pipe(matchFailure());
@@ -854,6 +876,7 @@ export const collectCursorResult = (
           );
         } else {
           dbRows = dbResult.value.rows;
+          cachePersistence = dbResult.value.cachePersistence;
           rejectedMetricRecords += dbResult.value.rejectedMetricRecords;
           warnings.push(...dbResult.value.warnings);
         }
@@ -872,9 +895,15 @@ export const collectCursorResult = (
       if (metricWarning) {
         warnings.push(metricWarning);
       }
+      // Last: a cache fault costs time, never usage, so the per-source cap drops it before any loss warning.
+      const cacheWarning = cachePersistence === null ? null : collectionCacheWarning('cursor', cachePersistence);
+      if (cacheWarning) {
+        warnings.push(cacheWarning);
+      }
       return {
         retiredSourceSessionIds: [],
         rows: csv?.rows ?? dbRows,
+        ...(csv?.sourceTurns === undefined ? {} : { sourceTurns: csv.sourceTurns }),
         ...(csv?.supersededSessionlessRows === undefined
           ? {}
           : { supersededSessionlessRows: csv.supersededSessionlessRows }),

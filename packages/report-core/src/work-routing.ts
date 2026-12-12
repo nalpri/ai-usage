@@ -11,6 +11,7 @@ import {
 import { isPrintableSkillObservationText } from './skill-observation';
 import {
   EXECUTOR_CAPABILITIES_CADENCE_MS,
+  EXECUTOR_HARNESS_PROFILES,
   type ExecutorDeclaration,
   type ExecutorDeclaredTarget,
   type ExecutorHarness,
@@ -18,11 +19,12 @@ import {
   executorAuthMethodIndicatesApiKey,
   executorDeclarationKey,
   executorHarnessFamily,
+  executorHarnessLabel,
+  isExecutorHarness,
 } from './work-executors';
 import {
   type CandidateIdentityState,
   isRoutingId,
-  type RecommendationKind,
   type ReviewRecommendation,
   ROUTING_QUALIFICATION_BOUNDS,
   type RoutingQualification,
@@ -245,8 +247,7 @@ const quotaIdentity = (quota: ProviderStatus): string => {
   return JSON.stringify([quota.machineId ?? null, family, account]);
 };
 
-const harnessCommand = (harness: ExecutorHarness): string => (harness === 'claude-code' ? 'claude' : 'codex');
-const harnessName = (harness: ExecutorHarness): string => (harness === 'claude-code' ? 'Claude Code' : 'Codex');
+const harnessCommand = (harness: ExecutorHarness): string => EXECUTOR_HARNESS_PROFILES[harness].command;
 
 /** Words that name a window's period or family, never a model; they must not match a declared model. */
 const WINDOW_GENERIC_WORDS: ReadonlySet<string> = new Set([
@@ -392,7 +393,9 @@ const assessAvailability = (
   }
   if (observation.binaryPath === null || observation.outcome === 'unavailable') {
     return {
-      actions: [`Install the ${harnessName(harness)} CLI (${harnessCommand(harness)}) on machine ${machineId}`],
+      actions: [
+        `Install the ${executorHarnessLabel(harness)} CLI (${harnessCommand(harness)}) on machine ${machineId}`,
+      ],
       availability: 'unavailable',
       provenance: 'observed-now',
     };
@@ -400,9 +403,7 @@ const assessAvailability = (
   if (observation.authState === 'logged-out') {
     return {
       actions: [
-        harness === 'claude-code'
-          ? 'Sign in the Claude Code CLI (claude auth login)'
-          : 'Sign in the Codex CLI (codex login)',
+        `Sign in the ${executorHarnessLabel(harness)} CLI (${harnessCommand(harness)} ${EXECUTOR_HARNESS_PROFILES[harness].loginCommand})`,
       ],
       availability: 'unavailable',
       provenance: 'observed-now',
@@ -413,7 +414,7 @@ const assessAvailability = (
   }
   return {
     actions: [
-      `Check \`${harnessCommand(harness)} ${harness === 'claude-code' ? 'auth status' : 'login status'}\` on machine ${machineId}: the collector could not read the sign-in state (${observation.authEvidence})`,
+      `Check \`${harnessCommand(harness)} ${EXECUTOR_HARNESS_PROFILES[harness].authStatusCommand}\` on machine ${machineId}: the collector could not read the sign-in state (${observation.authEvidence})`,
     ],
     availability: 'unknown',
     provenance: 'unknown',
@@ -590,7 +591,7 @@ const identityActions = (identity: CandidateIdentity, harness: ExecutorHarness, 
       ];
     case 'contradicted':
       return [
-        `${harnessName(harness)} is signed in to another account (fingerprint ${identity.observed} observed ${identity.observedAt}) than ${scope} pins (${identity.declared}): sign ${harnessCommand(harness)} back in to that account, or re-declare ${IDENTITY_DECLARE_FIELD} and declaredAt for the new one`,
+        `${executorHarnessLabel(harness)} is signed in to another account (fingerprint ${identity.observed} observed ${identity.observedAt}) than ${scope} pins (${identity.declared}): sign ${harnessCommand(harness)} back in to that account, or re-declare ${IDENTITY_DECLARE_FIELD} and declaredAt for the new one`,
       ];
     case 'unobserved':
       return [
@@ -869,13 +870,6 @@ export const qualifyReviewCandidates = (input: QualifyReviewCandidatesInput): Re
   return candidates.sort((left, right) => compareText(left.id, right.id));
 };
 
-/** Observations provide candidates to inspect, never permission or execution qualification. */
-export const observedReviewCandidates = (
-  providers: readonly ProviderStatus[],
-  now: string = new Date().toISOString(),
-): ReviewCandidate[] =>
-  qualifyReviewCandidates({ declarations: [], executorObservations: [], now, providers, target: null });
-
 // ---------------------------------------------------------------------------------------------
 // Simulation: constraints first, then preferences; nothing here grants permission or capacity
 // ---------------------------------------------------------------------------------------------
@@ -999,7 +993,9 @@ const checkQuota = (candidate: ReviewCandidate, referenceTime: string, result: E
     result.excluded.push('Quota observation is dated after the reference time.');
   }
   const scope = providerScope(quota);
-  if (scope.family !== (candidate.harness === 'claude-code' ? 'claude' : 'codex')) {
+  // An unsupported harness (excluded by evaluateCandidate) has no quota family, so no quota matches it.
+  const harnessFamily = isExecutorHarness(candidate.harness) ? executorHarnessFamily(candidate.harness) : null;
+  if (scope.family !== harnessFamily) {
     result.excluded.push('Quota provider does not match the candidate harness.');
   }
   if (!quota.machineId || quota.machineId !== candidate.machineId) {
@@ -1079,7 +1075,7 @@ const evaluateCandidate = (
   if (!validId(candidate.id) || duplicateIds.has(candidate.id)) {
     result.excluded.push('Candidate identity is invalid or duplicated.');
   }
-  if (candidate.harness !== 'claude-code' && candidate.harness !== 'codex') {
+  if (!isExecutorHarness(candidate.harness)) {
     result.excluded.push('Candidate harness is unsupported.');
   }
   requireEvidence(result, validId(candidate.machineId), 'Candidate machine');
@@ -1386,11 +1382,6 @@ export const assessReviewRecommendation = (
   }
   return { candidateId: null, kind: 'none', missing: null };
 };
-
-export const recommendationKind = (
-  result: ReviewRoutingResult,
-  candidates: readonly ReviewCandidate[],
-): RecommendationKind => assessReviewRecommendation(result, candidates).kind;
 
 // ---------------------------------------------------------------------------------------------
 // Engine qualification (ADR 0057): one bounded decision the engine computes on request from the

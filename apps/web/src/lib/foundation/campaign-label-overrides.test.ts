@@ -10,9 +10,8 @@ import {
   presentServedCampaignDisplayRow,
 } from './campaign-label-overrides';
 import { demoReportPayload } from './report-data';
-import { enrichReportRow } from './shared';
 
-const baseRow = enrichReportRow(demoReportPayload.rows[0]!);
+const baseRow = enrichSessionPresentationRow(demoReportPayload.rows[0]!);
 
 describe('campaign label presentation', () => {
   test('indexes exact opaque keys and falls back to the derived label', () => {
@@ -60,6 +59,7 @@ describe('campaign label presentation', () => {
         },
       }),
       sessionCount: 2,
+      unmeasuredSessions: 0,
     });
     const first = focusedItem('machine-a', 'codex');
     const second = focusedItem('machine-b', 'claude');
@@ -98,6 +98,7 @@ describe('campaign label presentation', () => {
         },
       }),
       sessionCount: 2,
+      unmeasuredSessions: 0,
     };
     const rawContext = focusedCampaignLabelContext(item);
     if (!rawContext) {

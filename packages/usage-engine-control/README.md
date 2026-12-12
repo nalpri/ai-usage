@@ -4,8 +4,9 @@
 
 The strict versioned operational protocol between local apps and the usage
 engine: command/status/event/error contracts, authenticated loopback client,
-completion tracking, opaque upload handoffs, rendezvous parsing, and in-memory
-test adapters.
+completion tracking, opaque upload handoffs, rendezvous parsing, in-memory test
+adapters, and the engine's closed startup-failure line (its format and its
+strict parse).
 
 ## Does not own
 

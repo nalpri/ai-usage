@@ -1,10 +1,10 @@
+import os from 'node:os';
 import { parseReportDatasets, withoutRetiredCursorFacet } from '@ai-usage/report-core/datasets';
 import type { FocusedReportSupport } from '@ai-usage/report-core/focused-report-query';
 import { type HarnessKey, isHarnessKey } from '@ai-usage/report-core/harness-metadata';
 import {
   downsampleProviderQuotaHistoryPoints,
   type ProviderQuotaHistoryPoint,
-  projectLatestProviderQuotaObservation,
 } from '@ai-usage/report-core/provider-quota';
 import {
   createUsageReportPayload,
@@ -16,7 +16,13 @@ import {
   type UsageReportProjectGroup,
   type UsageReportWarning,
 } from '@ai-usage/report-core/report-data';
-import { createUsageSnapshot, type UsageMachine, type UsageSnapshot } from '@ai-usage/report-core/snapshot';
+import {
+  createUsageSnapshot,
+  snapshotPlatform,
+  type UsageMachine,
+  type UsageSnapshot,
+  type UsageSnapshotSource,
+} from '@ai-usage/report-core/snapshot';
 import type { CollectionSourceId, SourceControlEntryView } from '@ai-usage/report-core/source-control';
 import type { Row } from '@ai-usage/report-core/types';
 import {
@@ -25,9 +31,12 @@ import {
   usageRowPricedCost,
   usageRowTokenTotal,
 } from '@ai-usage/report-core/usage-row';
+import {
+  flattenProviderQuotaHistoryPoints,
+  queryCurrentProviderQuotaHeads,
+} from '@ai-usage/report-data/provider-quota-history';
 import { usageEngineReportSourceIdsFor } from '@ai-usage/usage-engine-control';
 import {
-  queryLatestLocalProviderQuotaObservations,
   queryProviderQuotaObservations,
   queryServedReportRevisionLocalSnapshot,
   queryServedReportRevisionPortableConfig,
@@ -183,10 +192,17 @@ export const createServedUsageReport = (input: {
   };
 };
 
+/** The host facts a snapshot records, read here because report-core reads no host state. */
+export const hostSnapshotSource = (): Required<Pick<UsageSnapshotSource, 'hostname' | 'platform'>> => ({
+  hostname: os.hostname(),
+  platform: snapshotPlatform(process.platform),
+});
+
 export const createServedUsageSnapshot = (input: {
   readonly machine: UsageMachine;
   readonly rows: readonly SerializedRow[];
   readonly selection: UsageSelection;
+  readonly source: Required<Pick<UsageSnapshotSource, 'hostname' | 'platform'>>;
   readonly support: FocusedReportSupport;
   readonly warnings?: readonly UsageReportWarning[];
 }): UsageSnapshot => {
@@ -201,6 +217,7 @@ export const createServedUsageSnapshot = (input: {
     generatedAt: new Date(input.support.generatedAt),
     machine: input.machine,
     rows,
+    source: input.source,
     warnings,
     ...(datasets === undefined ? {} : { datasets }),
     ...(facets === undefined ? {} : { facets }),
@@ -250,6 +267,7 @@ export const readServedLocalUsageSnapshot = async (input: {
       machine: served.machine,
       rows: served.rows,
       selection: input.selection,
+      source: hostSnapshotSource(),
       support: served.support,
       ...(input.warnings === undefined ? {} : { warnings: input.warnings }),
     }),
@@ -288,11 +306,11 @@ export const readUsageMachine = async (dbPath: string): Promise<UsageMachine> =>
 export const readLatestProviderQuotas = async (dbPath: string) => {
   // Result-then-throw keeps the typed UsageStoreError explicit at the Promise boundary, so
   // `quota --stored` can tell a never-collected machine (store-missing) from a real read failure.
-  const result = await Effect.runPromise(Effect.result(queryLatestLocalProviderQuotaObservations({ dbPath })));
+  const result = await Effect.runPromise(Effect.result(queryCurrentProviderQuotaHeads({ dbPath, machine: 'local' })));
   if (result._tag === 'Failure') {
     throw result.failure;
   }
-  return result.success.observations.map(projectLatestProviderQuotaObservation);
+  return result.success.heads;
 };
 
 /** The web history read bounds itself by observation count rather than by point count; match it. */
@@ -341,25 +359,7 @@ export const readProviderQuotaHistory = async (input: {
     throw result.failure;
   }
   const stored = result.success;
-  const points = stored.observations.flatMap(({ firstObservedAt, lastObservedAt, observation }) =>
-    observation.windows.map((window) => ({
-      accountScope: observation.accountScope,
-      blocked: window.blocked,
-      firstObservedAt,
-      group: window.group,
-      lastObservedAt,
-      limitSeconds: window.limitSeconds,
-      machineId: observation.machineId,
-      machineLabel: observation.machineLabel,
-      providerKey: observation.providerKey,
-      providerLabel: observation.providerLabel,
-      resetAt: window.resetsAt,
-      source: observation.source,
-      usedPercent: window.usedPercent,
-      windowId: window.id,
-      windowLabel: window.label,
-    })),
-  );
+  const points = flattenProviderQuotaHistoryPoints(stored.observations);
   const reduced = downsampleProviderQuotaHistoryPoints(
     withoutPreRangePoints(points, input.from),
     QUOTA_HISTORY_MAXIMUM_POINTS,

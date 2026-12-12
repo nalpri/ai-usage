@@ -25,7 +25,14 @@
     workAttentionRequest,
     workAttentionRequestFromSearch,
   } from '../../query/options/work-attention';
+  import { createRetainedQueryFailure, retainedServerFailureFor } from '../../query/retained-failure.svelte';
   import { useOptionalWebQueryRpcContext } from '../../query/rpc-context.svelte';
+  import {
+    keptWorkSessionsServerFailure,
+    type WorkSessionsObservation,
+    workSessionsFailure,
+    workSessionsReadObservation,
+  } from '../../query/work-prefetch';
   import { createReportClient } from '../../rpc/report-client';
   import { createSessionClientAdapter } from '../../rpc/session-client';
   import { ssrUnavailableClient } from '../../rpc/ssr-placeholder';
@@ -44,7 +51,8 @@
     workRootId,
     writeWorkAttentionSearch,
   } from './work-attention-model';
-  import type { WorkPageData } from './work-load';
+  import { type WorkPageData, workAttentionRequestKey } from './work-load';
+  import WorkReadFailure from './work-read-failure.svelte';
   import WorkSources from './work-sources.svelte';
   import {
     workAside,
@@ -82,24 +90,51 @@
 
   // --- Declared outcomes (the resume surface) ---------------------------------------------------
   const contextRead = $derived(workAttentionRequestFromSearch(new URL(page.url.href).searchParams));
-  const attentionQuery = createQuery(() =>
+  const attentionOptions = $derived(
     workAttentionQueryOptions(clients.attention, contextRead.ok ? contextRead.input : workAttentionRequest(), {
       browser,
       enabled: contextRead.ok,
     }),
   );
+  const attentionQuery = createQuery(() => attentionOptions);
   const dataset = $derived(contextRead.ok ? (attentionQuery.data ?? null) : null);
+  // A Retry clears the error of a read without data while it asks again; the failure, its region and
+  // its focused Retry stay until the read answers.
+  // Keyed by request: the failure of one history window or project is never shown while another is read.
+  const attentionRequest = $derived(workAttentionRequestKey(contextRead));
+  const attentionFailure = createRetainedQueryFailure(
+    () => attentionQuery,
+    () => attentionRequest,
+  );
+  // The server's failure names its request too: shown only while that request is observed and the
+  // browser has not read it yet, then dropped for good. Only a document load carries one (a client
+  // navigation's data has none), and a document load mounts a new page, so the first one is the only one.
+  let serverAttentionFailure = $state.raw(untrack(() => data.attentionFailure));
+  $effect.pre(() => {
+    const kept = retainedServerFailureFor(
+      untrack(() => serverAttentionFailure),
+      attentionRequest,
+      attentionQuery.status,
+    );
+    if (kept === null) {
+      serverAttentionFailure = null;
+    }
+  });
+  const shownServerAttentionFailure = $derived(
+    retainedServerFailureFor(serverAttentionFailure, attentionRequest, attentionQuery.status),
+  );
   const attentionError = $derived.by(() => {
     if (!contextRead.ok) {
       return contextRead.error.message;
     }
-    if (attentionQuery.error instanceof WorkAttentionQueryError) {
-      return attentionQuery.error.message;
+    const failure = attentionFailure.current;
+    if (failure instanceof WorkAttentionQueryError) {
+      return failure.message;
     }
-    if (attentionQuery.error) {
+    if (failure) {
       return 'Declared outcomes could not be read.';
     }
-    return dataset ? null : (data.attentionFailure?.message ?? null);
+    return shownServerAttentionFailure?.message ?? null;
   });
 
   // --- URL state: filters, selection -------------------------------------------------------------
@@ -111,8 +146,14 @@
   let openedFromList = false;
   let lastFocusedId: string | null = null;
   let pendingFocusId = $state<string | null>(null);
-  let board = $state<{ focusRoot: (id: string) => Promise<boolean> }>();
+  let board = $state<{ rankingElement: () => HTMLElement | null; focusRoot: (id: string) => Promise<boolean> }>();
   let drawerCloseButton = $state<HTMLButtonElement>();
+  let drawerBody = $state<HTMLElement>();
+  // Where focus goes when a failure whose Retry held it leaves: the ranking on the page, the dialog
+  // itself inside the drawer (focusable as rendered, and the drawer traps focus).
+  const rankingFocus = (): HTMLElement | null => board?.rankingElement() ?? null;
+  const drawerFocus = (): HTMLElement | null =>
+    drawerBody?.closest<HTMLElement>('[data-scope="drawer"][data-part="content"]') ?? null;
   const navigate = (next: URL, replace: boolean): Promise<void> =>
     shellNavigation.goto(next, { replace, reset: false });
   const updateSearch = (patch: Partial<WorkAttentionSearch>): void => {
@@ -196,7 +237,9 @@
   const bootstrapQuery = createQuery(() =>
     reportBootstrapQueryOptions(clients.report, { browser: browser && data.mode === 'live' }),
   );
-  const bootstrap = $derived(bootstrapQuery.data?.ok ? bootstrapQuery.data : null);
+  const bootstrap = $derived(bootstrapQuery.data ?? null);
+  // A Retry clears the error of a refused bootstrap while it asks again; the latest refusal stays named.
+  const bootstrapFailure = createRetainedQueryFailure(() => bootstrapQuery);
   const revision = $derived(
     data.mode === 'live' ? (bootstrap?.manifest.revision ?? 'work-unavailable') : WORK_DEMO_REVISION,
   );
@@ -232,20 +275,42 @@
   const ordinary = $derived(items.filter((item) => item.row.origin !== 'classifier'));
   const reviews = $derived(items.filter((item) => item.row.origin === 'classifier'));
   let reviewsOpen = $state(false);
-  const sessionsUnavailable = $derived(
-    Boolean(
-      bootstrapQuery.error ||
-        (bootstrapQuery.data && !bootstrapQuery.data.ok) ||
-        sessions.error ||
-        (data.initialFailure && !sessions.data),
-    ),
+  // The server's failure names its request (the bootstrap read, or the sessions read of a revision) and is
+  // kept as the declared-outcomes one is: shown only while that request is observed and the browser has
+  // neither read nor failed it, then dropped for good.
+  // A Retry clears the error of a failed sessions read while it asks again; the failure, its region and its
+  // focused Retry stay until the read of that revision answers. The previous revision's list shown meanwhile
+  // as a placeholder is not that answer (`workSessionsReadObservation`).
+  const sessionsReadFailure = createRetainedQueryFailure(
+    () => workSessionsReadObservation(sessions),
+    () => revision,
   );
+  const sessionsObservation = $derived<WorkSessionsObservation>({
+    bootstrap: { failure: bootstrapFailure.current, status: bootstrapQuery.status },
+    revision: data.mode === 'live' ? (bootstrap?.manifest.revision ?? null) : WORK_DEMO_REVISION,
+    sessions: {
+      failure: sessionsReadFailure.current,
+      isPlaceholderData: sessions.isPlaceholderData,
+      status: sessions.status,
+    },
+  });
+  let serverSessionsFailure = $state.raw(untrack(() => data.sessionsFailure));
+  $effect.pre(() => {
+    serverSessionsFailure = keptWorkSessionsServerFailure(
+      untrack(() => serverSessionsFailure),
+      sessionsObservation,
+    );
+  });
+  const sessionsFailure = $derived(workSessionsFailure(serverSessionsFailure, sessionsObservation));
   const retryAll = (): void => {
     if (contextRead.ok) {
       attentionQuery.refetch();
     }
     bootstrapQuery.refetch();
-    sessions.refetch();
+    // Without a bootstrap there is no revision to read; its answer enables the sessions read.
+    if (data.mode !== 'live' || bootstrap !== null) {
+      sessions.refetch();
+    }
   };
   const focusDrawerClose = async (): Promise<void> => {
     await tick();
@@ -275,13 +340,31 @@
   {/if}
 {/snippet}
 
-<svelte:head><title>Work · ai-usage</title></svelte:head>
+<!-- Query keeps the last ranking next to a failed refresh: shown, and said to be the last one read. -->
+{#snippet refreshFailure(
+  message: string,
+  caveat: string,
+  recoveredFocus: () => HTMLElement | null,
+)}
+  <section class={workPanel}>
+    <p class={workHeading}>Declared outcomes could not be refreshed</p>
+    <WorkReadFailure
+      {caveat}
+      class={workMuted}
+      label="Declared outcomes"
+      {message}
+      reads={() => [attentionOptions]}
+      {recoveredFocus}
+    />
+  </section>
+{/snippet}
+
 <div class={shell}>
   <main class={pageClass} data-route-shell="work" data-work-hydrated={hydrated}>
     <WorkspaceHeader
       description="What the sessions declared, what was observed since, and where a decision is yours."
       eyebrow="Resume"
-      heading="Work"
+      heading="Session intake"
     >
       {#snippet meta()}
         {#if dataset}
@@ -345,6 +428,14 @@
       <!-- Delegations are checkout-scoped, not session-scoped: Work-wide state, beside the sources. -->
       <WorkDelegations mode={data.mode} />
       {#if dataset}
+        <!-- The modal drawer hides the page: while it is open, the one region is in it. -->
+        {#if attentionError && !drawerOpen}
+          {@render refreshFailure(
+            attentionError,
+            'The ranking below is the last answer read and may be out of date.',
+            rankingFocus,
+          )}
+        {/if}
         <div class={workLayout}>
           <WorkAttentionBoard
             {dataset}
@@ -386,7 +477,14 @@
             preventScroll
             trapFocus
           >
-            <div class={workDrawerBody}>
+            <div class={workDrawerBody} bind:this={drawerBody}>
+              {#if attentionError && drawerOpen}
+                {@render refreshFailure(
+                  attentionError,
+                  'The root below is the last answer read and may be out of date.',
+                  drawerFocus,
+                )}
+              {/if}
               {#if selectedRoot}
                 {@render detail()}
               {/if}
@@ -394,18 +492,21 @@
           </Drawer>
         {/if}
       {:else if attentionError}
-        <section class={workPanel} role="alert">
+        <section class={workPanel}>
           <p class={workHeading}>Declared outcomes are unavailable</p>
-          <p class={workMuted}>{attentionError}</p>
-          <p class={workMuted}>This does not establish that there is nothing to do.</p>
-          <button
-            class={workButton}
-            disabled={attentionQuery.isFetching}
-            onclick={() => attentionQuery.refetch()}
-            type="button"
-          >
-            Retry declared outcomes
-          </button>
+          {#if contextRead.ok}
+            <WorkReadFailure
+              caveat="This does not establish that there is nothing to do."
+              class={workMuted}
+              label="Declared outcomes"
+              message={attentionError}
+              reads={() => [attentionOptions]}
+              recoveredFocus={rankingFocus}
+            />
+          {:else}
+            <!-- No read was asked: nothing to retry until the context is corrected (announced above). -->
+            <p class={workMuted}>{attentionError} This does not establish that there is nothing to do.</p>
+          {/if}
         </section>
       {:else}
         <p class={workMuted} role="status">Reading declared outcomes…</p>
@@ -427,11 +528,11 @@
               {sessions.error ? 'unavailable' : 'loading'}. Related sessions use that same retained revision.
             </p>
           {/if}
-          {#if sessionsUnavailable}
+          {#if sessionsFailure}
             <section class={workPanel} role="alert">
               <p class={workHeading}>Session observations are unavailable</p>
-              {#if data.initialFailure && !sessions.data}
-                <p class={workMuted}>{data.initialFailure.message}</p>
+              {#if sessionsFailure.message}
+                <p class={workMuted}>{sessionsFailure.message}</p>
               {/if}
               <p class={workMuted}>
                 The stored revision could not be read. This does not establish that there is nothing to do.

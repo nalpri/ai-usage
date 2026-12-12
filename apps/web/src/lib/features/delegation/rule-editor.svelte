@@ -1,4 +1,13 @@
 <script lang="ts">
+  import {
+    fieldError,
+    fieldHint,
+    fieldsetFrame,
+    fieldsetLegend,
+    SelectField,
+    TextareaField,
+    TextField,
+  } from '@ai-usage/design-system/svelte';
   import CheckGroup from './check-group.svelte';
   import type { DelegationConfigIssue, DelegationSettingsView } from './delegation-contract';
   import {
@@ -9,20 +18,7 @@
     RULE_EFFECT_TEXT,
     type RuleDraft,
   } from './delegation-model';
-  import {
-    dangerButton,
-    entryCard,
-    entryHeader,
-    entryTitle,
-    fieldError,
-    fieldGrid,
-    fieldHint,
-    fieldsetFrame,
-    fieldsetLegend,
-  } from './delegation-styles';
-  import SelectField from './select-field.svelte';
-  import TextField from './text-field.svelte';
-  import TextareaField from './textarea-field.svelte';
+  import { dangerButton, entryCard, entryHeader, entryTitle, fieldGrid } from './delegation-styles';
 
   let {
     draft = $bindable(),

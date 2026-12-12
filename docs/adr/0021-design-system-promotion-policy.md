@@ -11,7 +11,9 @@
 > connected server's removal (it had no UI), and ADR 0074 makes the product
 > single-application. The package stays as the Panda build seam. Not
 > generalizing for a single consumer remains ordinary review practice and
-> needs no record of its own.
+> needs no record of its own. The `./report` entry named above was itself
+> retired into `./svelte` on 2026-12-08 (ADR 0115): one public Svelte surface
+> now carries both primitives and report slots.
 
 ## Context
 

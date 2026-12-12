@@ -4,7 +4,6 @@ import {
   type DelegationCancelOutput,
   type DelegationJobsInput,
   type DelegationJobsOutput,
-  type DelegationJobViewWire,
   type DelegationRecordAcceptanceInput,
   type DelegationRecordAcceptanceOutput,
   type DelegationSaveSettingsInput,
@@ -17,11 +16,10 @@ import type {
   DelegationClientResult,
 } from '../../rpc/delegation-client';
 import { type ControlPlaneQueryKey, controlPlaneKey, type FiniteSwrQueryKey, finiteSwrKey } from '../keys';
-import { webQueryPolicies } from '../policies';
+import { FINITE_SWR_STALE_TIME_MS, webQueryPolicies } from '../policies';
 
 export type DelegationSettingsQueryClient = Pick<DelegationClient, 'settings'>;
 export type DelegationJobsQueryClient = Pick<DelegationClient, 'jobs'>;
-export type DelegationJobQueryClient = Pick<DelegationClient, 'job'>;
 export type DelegationMutationClient = Pick<DelegationClient, 'cancel' | 'recordAcceptance' | 'saveSettings'>;
 
 export interface DelegationQueryContext {
@@ -55,16 +53,9 @@ export const delegationJobsKey = (input: DelegationJobsInput): FiniteSwrQueryKey
     input.liveOnly === true ? 'live' : 'all',
   );
 
-/** Prefix of every job detail identity, for invalidation; `job` is not a prefix of `jobs`. */
-export const delegationJobScopeKey = (): FiniteSwrQueryKey => finiteSwrKey('delegation', 'job');
-
-export const delegationJobKey = (jobId: string): FiniteSwrQueryKey => finiteSwrKey('delegation', 'job', jobId);
-
-export const delegationJobsHaveLive = (result: DelegationClientResult<DelegationJobsOutput> | undefined): boolean =>
-  result?.ok === true && result.data.jobs.some((job) => job.live);
-
-export const delegationJobIsLive = (result: DelegationClientResult<DelegationJobViewWire> | undefined): boolean =>
-  result?.ok === true && result.data.live;
+/** Whether a listed job is live, read from the list Query holds (kept through a failed re-read). */
+export const delegationJobsHaveLive = (output: DelegationJobsOutput | undefined): boolean =>
+  output?.jobs.some((job) => job.live) === true;
 
 export const delegationSettingsQueryOptions = (
   client: DelegationSettingsQueryClient,
@@ -75,13 +66,18 @@ export const delegationSettingsQueryOptions = (
     enabled: context.browser && context.enabled,
     queryFn: ({ signal }) => client.settings({ signal }),
     queryKey: delegationSettingsKey(),
+    // A failed read is an answer too: the page that mounts after a navigation prefetch failed shows that
+    // failure and its Retry instead of saying it is loading and asking again. Retry, a navigation, an
+    // invalidation and a save still ask again.
+    retryOnMount: false,
   });
 
 /**
  * One identity per (limit, liveOnly). Finite SWR, with one addition: the list polls every five
  * seconds while a live job (requested, starting, running) is listed, and every thirty seconds
  * otherwise, because a job is started by an MCP client or the CLI and would otherwise never appear
- * here until the operator acted.
+ * here until the operator acted. A failed read is the query error; a failed re-read keeps the list it
+ * had, and the poll goes on at the interval that kept list implies.
  */
 export const delegationJobsQueryOptions = (
   client: DelegationJobsQueryClient,
@@ -95,33 +91,20 @@ export const delegationJobsQueryOptions = (
     queryKey: delegationJobsKey(input),
     refetchInterval: (query) =>
       delegationJobsHaveLive(query.state.data) ? DELEGATION_JOBS_LIVE_REFETCH_MS : DELEGATION_JOBS_IDLE_REFETCH_MS,
-  });
-
-/** One job's detail polls every five seconds while that job is live and stops by itself once it ended. */
-
-export const delegationJobQueryOptions = (
-  client: DelegationJobQueryClient,
-  jobId: string,
-  context: DelegationQueryContext,
-) =>
-  queryOptions({
-    ...webQueryPolicies.finiteSwr,
-    enabled: context.browser && context.enabled,
-    queryFn: ({ signal }) => client.job({ jobId }, { signal }),
-    queryKey: delegationJobKey(jobId),
-    refetchInterval: (query) => (delegationJobIsLive(query.state.data) ? DELEGATION_JOBS_LIVE_REFETCH_MS : false),
+    // A fresh failure is an answer too: a section mounted again soon after its read failed (the query stays
+    // cached) shows that failure and its Retry instead of saying it is reading and asking again. A failure
+    // older than the stale time is not presented as current: the mount asks again, as it would for a list
+    // that old. Retry, the poll and an invalidation after a cancel or an acceptance always ask again.
+    retryOnMount: (query) => Date.now() - query.state.errorUpdatedAt > FINITE_SWR_STALE_TIME_MS,
   });
 
 export const invalidateDelegationSettings = async (queryClient: QueryClient): Promise<void> => {
   await queryClient.invalidateQueries({ exact: true, queryKey: delegationSettingsKey() });
 };
 
-/** Every jobs list and every job detail: a cancel or an acceptance changes a job and nothing else. */
+/** Every jobs list: a cancel or an acceptance changes a job and nothing else. */
 export const invalidateDelegationJobs = async (queryClient: QueryClient): Promise<void> => {
-  await Promise.all([
-    queryClient.invalidateQueries({ queryKey: delegationJobsScopeKey() }),
-    queryClient.invalidateQueries({ queryKey: delegationJobScopeKey() }),
-  ]);
+  await queryClient.invalidateQueries({ queryKey: delegationJobsScopeKey() });
 };
 
 export interface DelegationMutations {

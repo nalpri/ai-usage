@@ -2,7 +2,6 @@ import type { WebContractClient } from '@ai-usage/web-contract';
 import type { QueryClient } from '@tanstack/svelte-query';
 import { createWebRpcQueryUtils, type WebRpcQueryUtils } from '../rpc/client';
 import { createWebQueryClient, hydrateWebQueryClient, type WebQueryHydrationState } from './client';
-import { invalidateCurrentReportAliases } from './options/report';
 import type { WebQueryPolicyName } from './policies';
 
 export interface WebQueryRuntime {
@@ -34,7 +33,9 @@ export interface WebQueryOwnership {
   readonly family:
     | 'delegation-jobs'
     | 'delegation-settings'
-    | 'quota'
+    | 'quota-history'
+    | 'quota-rail'
+    | 'report-activity-range'
     | 'report-current'
     | 'report-exact'
     | 'session'
@@ -80,6 +81,15 @@ export const webQueryOwnership = [
     rendering: 'ssr-awaited',
   },
   {
+    // The shell's activity range is read from the current served revision, like the report aliases:
+    // it shares their policy and the publication sweep (a new revision moves its `generatedAt` anchor).
+    // Optional decoration, prefetched by the root layout and absent when the read fails.
+    family: 'report-activity-range',
+    policy: 'current-alias-swr',
+    publication: 'invalidate-current-alias',
+    rendering: 'ssr-awaited',
+  },
+  {
     family: 'report-exact',
     policy: 'immutable-revision',
     publication: 'none',
@@ -92,7 +102,15 @@ export const webQueryOwnership = [
     rendering: 'ssr-awaited',
   },
   {
-    family: 'quota',
+    // The rail is a current readout of the collection-written quota heads, polled on the collection
+    // cadence; the history drawer is opened on demand. One family each, so each declares its own policy.
+    family: 'quota-rail',
+    policy: 'collection-facts-swr',
+    publication: 'none',
+    rendering: 'ssr-awaited',
+  },
+  {
+    family: 'quota-history',
     policy: 'finite-swr',
     publication: 'none',
     rendering: 'ssr-awaited',
@@ -166,7 +184,7 @@ export const webQueryOwnership = [
   {
     // Delegation jobs are written by the engine when an MCP client or the CLI starts one, never by
     // this page: the list polls every five seconds while a job is live and every thirty seconds
-    // otherwise, so work started elsewhere appears; a detail polls while its job is live and stops.
+    // otherwise, so work started elsewhere appears.
     family: 'delegation-jobs',
     policy: 'finite-swr',
     publication: 'none',
@@ -193,16 +211,4 @@ export const createWebQueryRuntime = ({ hydrationState, rpc }: WebQueryRuntimeOp
     hydrateWebQueryClient(queryClient, hydrationState);
   }
   return { orpc: createWebRpcQueryUtils(rpc), queryClient, rpc };
-};
-
-export const createPublicationQueryInvalidator = (queryClient: QueryClient) => {
-  let observedRevision: string | undefined;
-  return async (revision: string): Promise<boolean> => {
-    if (revision === observedRevision) {
-      return false;
-    }
-    observedRevision = revision;
-    await invalidateCurrentReportAliases(queryClient);
-    return true;
-  };
 };

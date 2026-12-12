@@ -2,6 +2,7 @@ import type { UsageReportProjectGroup } from '@ai-usage/report-core/report-data'
 import type { ProjectGroup } from '../../foundation/dashboard/dashboard-analytics';
 import { fmtNum } from '../../foundation/presentation/format';
 import { breakdownLabelMatchesSearch } from './group-panel-presentation';
+import type { ReportEmptyState } from './report-empty-state';
 
 export type ProjectDataQualityLabel = 'Filename-like' | 'No detected project' | 'Worktree-like';
 
@@ -117,5 +118,10 @@ export const projectSearchRows = <T extends Pick<ProjectGroup, 'key' | 'label'>>
     return breakdownLabelMatchesSearch(`${identity.name} ${identity.machines.join(' ')} ${project.label}`, query);
   });
 
-export const projectsEmptyMessage = (query: string): string =>
-  query.trim() ? 'No breakdown rows match this search' : 'No projects';
+/** A search miss stays a search miss; an unsearched empty list says why the report has no rows. */
+export const projectsEmptyMessage = (query: string, emptyState: ReportEmptyState | null): string => {
+  if (query.trim()) {
+    return 'No breakdown rows match this search';
+  }
+  return emptyState?.title ?? 'No projects';
+};

@@ -19,7 +19,18 @@ test('compact workspace geometry', async ({ page }) => {
     await expect(header.locator('svg')).toHaveAttribute('viewBox', '0 -140 720 560');
     await expect(header.locator('svg')).toHaveAttribute('preserveAspectRatio', 'none');
     const height = await header.evaluate((el) => el.getBoundingClientRect().height);
-    const expected = path === '/skills' ? { min: 105, max: 109 } : { min: 129, max: 133 };
+    // Measured 2026-12-09 after the type-scale refresh: report heads and Sources about 133.6px,
+    // Skills 108.3px. The bounds stay tight so an unintended recipe change still fails.
+    const bounds: Record<string, { max: number; min: number }> = {
+      '/': { min: 132, max: 136 },
+      '/?tab=sessions': { min: 132, max: 136 },
+      '/skills': { min: 106, max: 110 },
+      '/sources': { min: 132, max: 136 },
+    };
+    const expected = bounds[path];
+    if (expected === undefined) {
+      throw new Error(`No measured header bounds for ${path}`);
+    }
     expect(height).toBeGreaterThanOrEqual(expected.min);
     expect(height).toBeLessThanOrEqual(expected.max);
   }
@@ -33,11 +44,21 @@ test('Work mobile utility links and filters stay usable', async ({ page }) => {
   for (const link of await page.locator('.wt-page-meta a').all()) {
     const box = await link.boundingBox();
     expect(box?.height).toBeGreaterThanOrEqual(44);
+    // One line of text. The hidden arrow is a box of its own, in a fallback font whose box sits a
+    // little higher, so count lines (a box less than half over the previous ones starts one), not boxes.
     expect(
       await link.evaluate((el) => {
         const range = document.createRange();
         range.selectNodeContents(el);
-        return range.getClientRects().length;
+        let lines = 0;
+        let bottom = Number.NEGATIVE_INFINITY;
+        for (const rect of [...range.getClientRects()].sort((a, b) => a.top - b.top)) {
+          if (rect.top > bottom - rect.height / 2) {
+            lines += 1;
+          }
+          bottom = Math.max(bottom, rect.bottom);
+        }
+        return lines;
       }),
     ).toBe(1);
   }

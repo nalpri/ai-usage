@@ -1,6 +1,15 @@
 <script lang="ts">
   import { css, cx } from '@ai-usage/design-system/css';
-  import { panelSub, panelTitle } from '@ai-usage/design-system/svelte';
+  import {
+    actionRow,
+    panelHeader,
+    panelSub,
+    panelTitle,
+    statusPill,
+    statusPillInfo,
+    statusPillOk,
+    statusPillWarn,
+  } from '@ai-usage/design-system/svelte';
   import MachineLabelEditor from './machine-label-editor.svelte';
   import {
     collectionGuidanceFor,
@@ -10,7 +19,6 @@
     type SyncFleetMachineView,
     syncMachineFreshnessLabel,
   } from './manual-transfer-model';
-  import { actionRow, panelHeader, statusPill, statusPillInfo, statusPillOk, statusPillWarn } from './styles';
 
   let {
     machines,
@@ -62,7 +70,7 @@
     minW: 0,
     '& > span:last-child': { textStyle: 'numeric', fontSize: '19px', letterSpacing: '-0.04em' },
   });
-  const machineFactLabel = css({ color: 'muted', fontSize: '10px', fontWeight: 700, textTransform: 'uppercase' });
+  const machineFactLabel = css({ color: 'muted', fontSize: '11px', fontWeight: 700, textTransform: 'uppercase' });
   const disclosure = css({
     color: 'muted',
     fontSize: '12px',

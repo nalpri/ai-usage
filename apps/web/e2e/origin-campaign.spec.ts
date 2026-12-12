@@ -15,6 +15,15 @@ test('makes the neutral origin default and keeps singleton campaigns unqualified
   }
   await page.keyboard.press('Escape');
 
+  // Only the session whose harness declared a non-interactive launch says so (ADR 0110).
+  await expect(page.locator('[data-session-row-id] [data-session-launch="exec"]')).toHaveCount(1);
+  await expect(
+    page.locator('[data-session-row-id]').filter({ hasText: 'Build report UI' }).locator('[data-session-launch]'),
+  ).toHaveText('· Non-interactive');
+  await expect(
+    page.locator('[data-session-row-id]').filter({ hasText: 'Recover Claude history' }).getByText('Non-interactive'),
+  ).toHaveCount(0);
+
   await expect(page.getByText('Campaign · 3 sessions', { exact: true })).toBeVisible();
   await expect(page.getByText('Campaign · 1 session', { exact: true })).toHaveCount(0);
 

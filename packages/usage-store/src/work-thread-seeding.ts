@@ -7,6 +7,7 @@ import {
   type WorkThreadLinkKind,
 } from '@ai-usage/report-core/work-thread';
 import type { Effect } from 'effect';
+import { type UsageStoreWriteInput, usageStoreWriteTargetOf } from './connections';
 import type { UsageStoreError } from './errors';
 import { effectiveThread, jiraKeyFollowers, memberThreadIdsOf } from './work-thread-combination';
 import {
@@ -41,8 +42,7 @@ export interface WorkThreadSeed {
   readonly title: string;
 }
 
-interface SeedWorkThreadsInput {
-  readonly dbPath: string;
+type SeedWorkThreadsInput = UsageStoreWriteInput & {
   readonly declarations?: readonly DeclaredWorkThreadSession[];
   /** Incomplete discovery cannot establish a unique candidate. */
   readonly declarationsTruncated?: boolean;
@@ -51,7 +51,7 @@ interface SeedWorkThreadsInput {
   /** Successfully observed links may enrich a candidate even without author/review discovery. */
   readonly observedPullRequestKeys?: readonly string[];
   readonly seeds: readonly WorkThreadSeed[];
-}
+};
 
 interface SeedWorkThreadsResult {
   readonly created: number;
@@ -65,12 +65,11 @@ export interface DeclaredWorkThreadSession {
   readonly sessionKey: string;
 }
 
-export interface AttachDeclaredWorkThreadSessionsInput {
-  readonly dbPath: string;
+export type AttachDeclaredWorkThreadSessionsInput = UsageStoreWriteInput & {
   readonly declarations: readonly DeclaredWorkThreadSession[];
   readonly machineId: string;
   readonly now: string;
-}
+};
 
 export interface AttachDeclaredWorkThreadSessionsResult {
   readonly detached: number;
@@ -223,7 +222,7 @@ const reconciliationCandidates = (db: SqliteDatabase, input: SeedWorkThreadsInpu
 
 export const seedWorkThreads = (input: SeedWorkThreadsInput): Effect.Effect<SeedWorkThreadsResult, UsageStoreError> =>
   // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
-  write(input.dbPath, 'seedWorkThreads', (db) => {
+  write(usageStoreWriteTargetOf(input), 'seedWorkThreads', (db) => {
     const now = instant(input.now);
     let created = 0;
     let existing = 0;
@@ -358,7 +357,7 @@ export const attachDeclaredWorkThreadSessions = (
   input: AttachDeclaredWorkThreadSessionsInput,
 ): Effect.Effect<AttachDeclaredWorkThreadSessionsResult, UsageStoreError> =>
   // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
-  write(input.dbPath, 'attachDeclaredWorkThreadSessions', (db) => {
+  write(usageStoreWriteTargetOf(input), 'attachDeclaredWorkThreadSessions', (db) => {
     const now = instant(input.now);
     const declarations = new Map<string, DeclaredWorkThreadSession>();
     for (const declaration of input.declarations.slice(0, MAX_DECLARED_SESSION_LINKS)) {

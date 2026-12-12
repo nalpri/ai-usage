@@ -40,12 +40,13 @@ test('real installed Codex metadata refuses credit-enabled generation from Work'
           data: encodeRpcResponseBody({ limit: 100 }),
           headers: { 'content-type': 'application/json', 'sec-fetch-site': 'same-origin' },
         });
+        // A failed read answers the procedure's declared error, not a dataset: not there yet.
+        if (!response.ok()) {
+          return false;
+        }
         const output = parseWorkAttentionOutput(decodeRpcResponseBody(await response.text()));
-        return (
-          output.ok &&
-          output.data.roots.some(
-            (root) => root.desktopSessionId === 'local_fixture-blocked-root' && root.session !== null,
-          )
+        return output.roots.some(
+          (root) => root.desktopSessionId === 'local_fixture-blocked-root' && root.session !== null,
         );
       },
       { timeout: 60_000 },

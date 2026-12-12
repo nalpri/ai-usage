@@ -12,6 +12,15 @@ import { Effect } from 'effect';
 
 const FULL_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
+type JiraSyncState = Parameters<typeof recordJiraSyncState>[0]['state'];
+
+/** The one writer of the Jira sync state: the plan a pass persists first, then the backlog it leaves. */
+const writeJiraSyncState = (input: {
+  readonly dbPath: string;
+  readonly machineId: string;
+  readonly state: JiraSyncState;
+}) => recordJiraSyncState({ dbPath: input.dbPath, machineId: input.machineId, state: input.state });
+
 /** A successful search and its pending details are committed together before reading details.
  * A restart can repeat work, but cannot skip a change whose details were not stored.
  * `warnings` name what this pass could not do; `notices` name what it did instead of the usual pass
@@ -138,6 +147,22 @@ export const prepareJiraSync = (input: {
       };
     }
     // Persist before a detail read: even a killed run resumes this exact backlog.
-    yield* recordJiraSyncState({ ...input, state });
+    yield* writeJiraSyncState({ dbPath: input.dbPath, machineId: input.machineId, state });
     return { state, keys: state.pendingKeys.slice(0, JIRA_ISSUE_DEFAULTS.maxKeys), notices, warnings };
+  });
+
+/**
+ * After a pass's detail reads: the state `prepareJiraSync` planned, with the keys the pass leaves
+ * pending, so the next pass resumes from what this one did not complete.
+ */
+export const settleJiraSync = (input: {
+  readonly dbPath: string;
+  readonly machineId: string;
+  readonly pendingKeys: readonly string[];
+  readonly state: JiraSyncState;
+}) =>
+  writeJiraSyncState({
+    dbPath: input.dbPath,
+    machineId: input.machineId,
+    state: { ...input.state, pendingKeys: input.pendingKeys },
   });

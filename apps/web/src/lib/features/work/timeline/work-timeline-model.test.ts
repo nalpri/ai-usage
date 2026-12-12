@@ -2,8 +2,10 @@ import { describe, expect, test } from 'bun:test';
 import { parseCanonicalInstant } from '@ai-usage/report-core/canonical-instant';
 import type { PullRequestObservation } from '@ai-usage/report-core/work-attention';
 import { pullRequestLinkKey, type WorkThread } from '@ai-usage/report-core/work-thread';
+import { readWorkThread } from '@ai-usage/report-core/work-thread-situation';
 import {
   WORK_THREAD_VIEW_BOUNDS,
+  type WorkThreadAssembledRow,
   type WorkThreadEpisode,
   type WorkThreadFactEventKind,
   type WorkThreadMark,
@@ -125,39 +127,45 @@ interface TaskInput {
   readonly running?: number;
   readonly thread?: Partial<WorkThread>;
 }
-/** A task with no link and no session source to qualify, so its hint follows only what the test sets. */
-const task = (id: number, input: TaskInput): WorkThreadRow => ({
-  ...baseRow,
-  afterDone: null,
-  combinedThreads: [],
-  delegatedSessionCount: 0,
-  firstActivityAt: at(input.first ?? input.last),
-  lastActivityAt: at(input.last),
-  links: [],
-  markers: { jiraIssues: [], local: [], pullRequests: input.pullRequests ?? [] },
-  marks: input.marks ?? [],
-  nativeRequestCoverage: 'complete',
-  nativeRequests: [],
-  runningSessions: input.running ?? 0,
-  sessionCount: 0,
-  thread: {
-    ...baseRow.thread,
-    followState: 'following',
-    intent: 'change',
-    projectLabel: input.project === undefined ? 'acme/shop' : input.project,
-    threadId: `14000000-0000-4000-8000-${String(id).padStart(12, '0')}`,
-    title: `Task ${id}`,
-    waitingFor: null,
-    waitingOn: null,
-    ...input.thread,
-  },
+/** A row as production serves it, read with the given sources (none unless the test says) and `NOW`. */
+const served = (row: WorkThreadAssembledRow, sources: readonly WorkThreadSourceStatus[] = []): WorkThreadRow => ({
+  ...row,
+  reading: readWorkThread(row, sources, NOW),
 });
+/** A task with no link and no session source to qualify, so its hint follows only what the test sets. */
+const task = (id: number, input: TaskInput): WorkThreadRow =>
+  served({
+    ...baseRow,
+    afterDone: null,
+    combinedThreads: [],
+    delegatedSessionCount: 0,
+    firstActivityAt: at(input.first ?? input.last),
+    lastActivityAt: at(input.last),
+    links: [],
+    markers: { jiraIssues: [], local: [], pullRequests: input.pullRequests ?? [] },
+    marks: input.marks ?? [],
+    nativeRequestCoverage: 'complete',
+    nativeRequests: [],
+    runningSessions: input.running ?? 0,
+    sessionCount: 0,
+    thread: {
+      ...baseRow.thread,
+      followState: 'following',
+      intent: 'change',
+      projectLabel: input.project === undefined ? 'acme/shop' : input.project,
+      threadId: `14000000-0000-4000-8000-${String(id).padStart(12, '0')}`,
+      title: `Task ${id}`,
+      waitingFor: null,
+      waitingOn: null,
+      ...input.thread,
+    },
+  });
 const idOf = (row: WorkThreadRow): string => row.thread.threadId;
 
 const sixWeeks = timelineDomain(NOW, 'UTC', []);
 const sixWeekScale = timelineScale(sixWeeks, NOW, 'UTC');
 const lanesOf = (rows: readonly WorkThreadRow[], grouping: 'project' | 'attention' = 'project', scale = sixWeekScale) =>
-  timelineLanes({ grouping, now: NOW, rows, scale, sourcesOf: () => [] });
+  timelineLanes({ grouping, now: NOW, rows, scale });
 const onlyTrack = (row: WorkThreadRow, scale = sixWeekScale) => {
   const track = lanesOf([row], 'project', scale)[0]?.tasks[0]?.track;
   if (!track) {
@@ -685,14 +693,14 @@ describe('timeline lanes', () => {
   test('a task hint is the one the task list derives', () => {
     for (const lane of lanesOf(rows)) {
       for (const item of lane.tasks) {
-        const copy = threadSituationCopy(item.row, NOW, [], 'UTC');
+        const copy = threadSituationCopy(item.row, 'UTC');
         expect([item.hint, item.hintLabel]).toEqual([copy.hint, copy.label]);
       }
     }
-    // The sources given to the lanes qualify the hint: a failed sessions read leaves a linked session undecided.
+    // The sources the row was read with qualify the hint: a failed sessions read leaves a linked session undecided.
     const linked = { ...task(5, { last: '2026-11-10T09:00', thread: { intent: 'analysis' } }), sessionCount: 1 };
     const hintWith = (sources: readonly WorkThreadSourceStatus[]) =>
-      timelineLanes({ grouping: 'project', now: NOW, rows: [linked], scale: sixWeekScale, sourcesOf: () => sources })[0]
+      timelineLanes({ grouping: 'project', now: NOW, rows: [served(linked, sources)], scale: sixWeekScale })[0]
         ?.tasks[0]?.hint;
     expect(hintWith([{ source: 'sessions', state: 'ok', lastRunAt: NOW, message: null }])).toBe('ready-to-close');
     expect(hintWith([{ source: 'sessions', state: 'failed', lastRunAt: NOW, message: 'Collection failed' }])).toBe(
@@ -704,24 +712,14 @@ describe('timeline lanes', () => {
       ...task(id, { last, thread: { intent: 'analysis' } }),
       sessionCount: 1,
     });
-    const fresh = linked(5, '2026-11-10T09:00');
-    const unread = linked(6, '2026-11-09T09:00');
-    const asked: string[] = [];
-    const lanes = timelineLanes({
-      grouping: 'attention',
-      now: NOW,
-      rows: [fresh, unread],
-      scale: sixWeekScale,
-      sourcesOf: (threadId) => {
-        asked.push(threadId);
-        return [
-          threadId === idOf(unread)
-            ? { source: 'sessions', state: 'failed', lastRunAt: NOW, message: 'Collection failed' }
-            : { source: 'sessions', state: 'ok', lastRunAt: NOW, message: null },
-        ];
-      },
-    });
-    expect(asked).toEqual([idOf(fresh), idOf(unread)]);
+    // Each row arrives with the reading of the page it was read in.
+    const fresh = served(linked(5, '2026-11-10T09:00'), [
+      { source: 'sessions', state: 'ok', lastRunAt: NOW, message: null },
+    ]);
+    const unread = served(linked(6, '2026-11-09T09:00'), [
+      { source: 'sessions', state: 'failed', lastRunAt: NOW, message: 'Collection failed' },
+    ]);
+    const lanes = timelineLanes({ grouping: 'attention', now: NOW, rows: [fresh, unread], scale: sixWeekScale });
     expect(lanes.map((lane) => [lane.key, lane.tasks.map((item) => idOf(item.row))])).toEqual([
       ['undecided', [idOf(unread)]],
       ['ready-to-close', [idOf(fresh)]],
@@ -760,9 +758,7 @@ describe('timeline lanes', () => {
       ['done', 'Done', '1 project', 1],
     ]);
     expect(lanes.map((lane) => lane.label)).toEqual(
-      groupThreadRowsBySituation(every, (row) => threadSituationCopy(row, NOW, [], 'UTC').hint).map(
-        (group) => group.label,
-      ),
+      groupThreadRowsBySituation(every, (row) => threadSituationCopy(row, 'UTC').hint).map((group) => group.label),
     );
     expect(lanes[2]?.tasks.map((item) => idOf(item.row))).toEqual([idOf(undecided), idOf(every[6] ?? undecided)]);
     expect(lanes[2]?.lastActivityAt).toBe(at('2026-11-11T09:00'));

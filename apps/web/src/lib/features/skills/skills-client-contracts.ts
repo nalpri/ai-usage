@@ -23,14 +23,9 @@ import type {
   UnmanagedEntry,
 } from '@ai-usage/skills';
 import { parseSkillConfigInput } from '@ai-usage/skills/config';
-import type { KnownSkillProjectPath } from '../../../server/skills-contracts';
 
 export type SkillSnapshotResult =
   | { ok: true; data: SkillManagementSnapshot }
-  | { ok: false; error: { message: string; tag: string } };
-
-export type KnownProjectPathsResult =
-  | { ok: true; data: readonly KnownSkillProjectPath[] }
   | { ok: false; error: { message: string; tag: string } };
 
 export interface SkillReconcileResult {
@@ -394,21 +389,6 @@ const parseInventory = (value: unknown): ProjectSkillInventory => {
   };
 };
 
-const parseKnownProject = (value: unknown): KnownSkillProjectPath => {
-  const project = recordValue(value, 'known project path');
-  return {
-    label: stringValue(project.label, 'known project path'),
-    path: stringValue(project.path, 'known project path'),
-    project: stringValue(project.project, 'known project path'),
-    sessions: nonNegativeInteger(project.sessions, 'known project path'),
-    ...(project.groupId === undefined ? {} : { groupId: stringValue(project.groupId, 'known project path') }),
-    ...(project.groupLabel === undefined ? {} : { groupLabel: stringValue(project.groupLabel, 'known project path') }),
-    ...(project.machineLabel === undefined
-      ? {}
-      : { machineLabel: stringValue(project.machineLabel, 'known project path') }),
-  };
-};
-
 const parseResultEnvelope = <T>(
   value: unknown,
   label: string,
@@ -443,11 +423,6 @@ export const parseSkillReconcileResult = (value: unknown): SkillReconcileServerR
       snapshot: parseSnapshot(result.snapshot),
     };
   });
-
-export const parseKnownProjectPathsResult = (value: unknown): KnownProjectPathsResult =>
-  parseResultEnvelope(value, 'known project paths', (data) =>
-    arrayValue(data, 'known project paths', parseKnownProject),
-  );
 
 export const parseProjectInventoriesResult = (value: unknown): ProjectInventoriesResult =>
   parseResultEnvelope(value, 'skill inventories', (data) => arrayValue(data, 'skill inventories', parseInventory));

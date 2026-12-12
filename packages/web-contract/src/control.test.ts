@@ -1,12 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { safeParse } from 'valibot';
-import {
-  controlContract,
-  sourceControlCommandResponseSchema,
-  sourceControlCommandSchema,
-  sourceControlCommandTransport,
-  sourceControlSseTransport,
-} from './control';
+import { controlContract, sourceControlCommandTransport, sourceControlSseTransport } from './control';
 
 const FORBIDDEN_RPC_VALUE_PATTERN = /event|stream|bytes|file/i;
 
@@ -35,28 +28,6 @@ describe('control transport contract', () => {
       trustedLocal: 'required',
     });
     expect(controlContract).toEqual({});
-  });
-
-  test('uses the authoritative closed command and response parsers', () => {
-    expect(safeParse(sourceControlCommandSchema, { command: 'run-all' }).success).toBe(true);
-    expect(safeParse(sourceControlCommandSchema, { command: 'run-all', token: 'private' }).success).toBe(false);
-    expect(
-      safeParse(sourceControlCommandResponseSchema, {
-        error: { message: 'Unavailable.', reason: 'engine-unavailable', tag: 'SourceControlCommandError' },
-        ok: false,
-      }).success,
-    ).toBe(true);
-    expect(
-      safeParse(sourceControlCommandResponseSchema, {
-        error: {
-          message: 'Unavailable.',
-          privatePath: '/private/rendezvous',
-          reason: 'engine-unavailable',
-          tag: 'SourceControlCommandError',
-        },
-        ok: false,
-      }).success,
-    ).toBe(false);
   });
 
   test('does not model streams or command bytes as RPC values', () => {

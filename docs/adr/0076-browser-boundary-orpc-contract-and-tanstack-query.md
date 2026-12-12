@@ -1,7 +1,8 @@
 # ADR 0076: Browser boundary: oRPC contract + TanStack Query, derived once
 
 - **Status**: Accepted; "Derive once" implemented 2026-10-27 (plan 120 phase B,
-  amendment below)
+  amendment below); the provider quota rail joined `collection-facts-swr`
+  2026-12-06 (plan 138 packet C)
 - **Date**: 2026-10-24
 - **Supersedes**: [ADR 0010](0010-sveltekit-contract-first-browser-boundary.md) and
   [ADR 0012](0012-tanstack-query-browser-server-state-ownership.md), consolidated
@@ -12,6 +13,8 @@
   [ADR 0007](0007-server-render-report-bootstrap.md),
   [ADR 0009](0009-sole-writer-usage-engine-and-direct-sqlite-readers.md),
   [ADR 0020](0020-bundle-ceiling-and-drift-guard.md)
+- **Amended by**: [ADR 0106](0106-effect-schema-one-validation-library.md)
+  (runtime schemas, 2026-12-06); network mode, 2026-12-07 (amendment below)
 
 ## Context
 
@@ -92,9 +95,11 @@ still gates `await` in components behind `compilerOptions.experimental.async`.
   focus and mount revalidation, a server-provided proof deadline as a
   data-aware stale time, provisional qualification of stale or in-flight
   data), `collection-facts-swr` (Work attention facts outside the served
-  revision, ADR 0050: one-minute stale time and polling, focus and mount
-  revalidation), `bounded-control-plane` (5 s), and `immutable-revision`
-  (fresh indefinitely, bounded garbage collection).
+  revision, ADR 0050, and the provider quota rail, whose heads collection
+  writes outside the served revision, amended 2026-12-06 by plan 138: one-minute
+  stale time and polling, focus and mount revalidation), `bounded-control-plane`
+  (5 s), and `immutable-revision` (fresh indefinitely, bounded garbage
+  collection).
 - The report destination is one composite Query result that becomes visible
   only when every required exact leg validates at one revision, with one typed
   expiry retry and the last complete value retained on a failed refresh.
@@ -203,3 +208,18 @@ procedure, and it would keep the multi-place registration problem.
 - `node_modules/@sveltejs/kit/types/index.d.ts` (`experimental.remoteFunctions`,
   `RemoteQuery`) and `node_modules/@orpc/contract/dist/index.d.mts`
   (`inferRPCMethodFromContractRouter`, `minifyContractRouter`)
+
+## Amendment 2026-12-07: no web read or write waits for a network
+
+The server and engine are on loopback, so no read and no write of the web
+client waits for the browser to report a network. The shared defaults of the
+web query client (`webQueryClientDefaultOptions`) set `networkMode: 'always'`
+for queries and mutations alike, no named policy or options builder sets its
+own, and no read is ever paused. ADR 0012 carries the same dated note.
+
+## Amendment 2026-12-06: runtime schemas through Effect Schema (ADR 0106)
+
+Runtime schemas are Effect Schema values exposed through
+`Schema.toStandardSchemaV1` with strict parse options (ADR 0106); browser code
+may import the validation subpaths of `effect` through the contract and
+report-core.

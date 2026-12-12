@@ -1,11 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import {
-  projectWorkEvidence,
-  type WorkEvidence,
-  type WorkIdentity,
-  workIdentityKey,
-  workParentCoverage,
-} from './work-evidence';
+import { projectWorkEvidence, type WorkEvidence, type WorkIdentity, workIdentityKey } from './work-evidence';
 
 const session: WorkIdentity = { machineId: 'synthetic-machine', harness: 'claude', sessionId: 'requester' };
 const base = { session, source: 'synthetic native observation', coverage: 'partial' as const };
@@ -83,12 +77,5 @@ describe('Work evidence projection boundary (synthetic observations, not collect
     expect(workIdentityKey(session)).not.toBe(workIdentityKey(other));
     expect(projectWorkEvidence(other, [request, opened])).toEqual([]);
     expect(workIdentityKey({ ...session, machineId: 'another-machine' })).not.toBe(workIdentityKey(session));
-  });
-  test('child lineage distinguishes a declared parent outside the bounded observation from no parent evidence', () => {
-    const child = { session: { ...session, sessionId: 'child' }, parentSessionId: session.sessionId };
-    expect(workParentCoverage(child, [session])).toBe('Explicit parent observed');
-    expect(workParentCoverage(child, [])).toContain('absence is not established');
-    expect(workParentCoverage(child, [{ ...session, harness: 'codex' }])).toContain('outside this bounded observation');
-    expect(workParentCoverage({ ...child, parentSessionId: null }, [])).toBe('Parent not declared');
   });
 });

@@ -1,9 +1,8 @@
 <script lang="ts">
   import { css } from '@ai-usage/design-system/css';
   import { Tabs } from '@ai-usage/design-system/svelte';
-  import type { AnalyticsGroup } from '@ai-usage/report-core/analytics';
+  import type { FocusedBreakdownGroup, FocusedProjectGroup } from '@ai-usage/report-core/focused-report-query';
   import type { ProjectGroupConfig } from '@ai-usage/report-core/project-group';
-  import type { ProjectGroup } from '../../../foundation/dashboard/dashboard-analytics';
   import {
     type BreakdownSort,
     type BreakdownTab,
@@ -11,6 +10,7 @@
     type DashboardTab,
     type FieldFilterKey,
   } from '../../../foundation/dashboard/dashboard-search';
+  import type { ReportEmptyState } from '../report-empty-state';
   import type { WebReportPayloadWithoutRows } from '../web-report-payload';
   import HarnessProviderPanel from './harness-provider-panel.svelte';
   import ModelAnalysisTable from './model-analysis-table.svelte';
@@ -21,6 +21,7 @@
 
   let {
     data,
+    emptyState = null,
     navigation,
     onFieldFilter,
     onHarnessFilter,
@@ -28,13 +29,15 @@
   }: {
     data: {
       generatedAt: string;
-      harnesses: readonly AnalyticsGroup[];
-      harnessProviders: readonly AnalyticsGroup[];
+      harnesses: readonly FocusedBreakdownGroup[];
+      harnessProviders: readonly FocusedBreakdownGroup[];
       /** Exact store-wide machine count, or null when the option list is truncated. */
       machineCount?: number | null;
-      models: readonly AnalyticsGroup[];
-      projects: readonly ProjectGroup[];
+      models: readonly FocusedBreakdownGroup[];
+      projects: readonly FocusedProjectGroup[];
     };
+    /** Why the report has no session, shared with Overview and Sessions; null when it has some. */
+    emptyState?: ReportEmptyState | null;
     navigation: {
       onSortChange: (sort: BreakdownSort) => void;
       onTabChange: (tab: BreakdownTab) => void;
@@ -47,6 +50,8 @@
       disabled: boolean;
       onSave: (projectGroups: readonly ProjectGroupConfig[]) => Promise<void>;
       payload: Pick<WebReportPayloadWithoutRows, 'projectGroupConfigs' | 'projectGroups'>;
+      /** The revision `payload`'s project groups were read at: the one the editor's next save names. */
+      revision: string;
     };
   } = $props();
 
@@ -61,6 +66,7 @@
 {#snippet modelsPanel()}
   <section class={section}>
     <ModelAnalysisTable
+      {emptyState}
       generatedAt={data.generatedAt}
       groups={data.models}
       onModelFilter={(value) => onFieldFilter('model', value)}
@@ -88,12 +94,14 @@
   <section class={section}>
     <ProjectsPanel
       disabled={projectEditor.disabled}
+      {emptyState}
       generatedAt={data.generatedAt}
       groups={data.projects}
       machineCount={data.machineCount ?? null}
       onProjectFilter={(value) => onFieldFilter('project', value)}
       onSave={projectEditor.onSave}
       payload={projectEditor.payload}
+      revision={projectEditor.revision}
     />
   </section>
 {/snippet}

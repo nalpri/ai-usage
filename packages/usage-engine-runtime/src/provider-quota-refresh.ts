@@ -299,6 +299,11 @@ const runRefresh = <PersistenceError, SourceError>(
           items: batchItems(batch),
           importedAt: input.now,
         });
+        if (batch.unlistedFiles !== undefined && batch.unlistedFiles > 0) {
+          warnings.push(
+            `${providerLabel} backfill read only the most recently changed history files; ${batch.unlistedFiles} older file(s) it would have read were past the file budget.`,
+          );
+        }
         return batch.hasMore ? ('advanced' as const) : ('complete' as const);
       }).pipe(
         Effect.catch(() => {

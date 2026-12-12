@@ -1,12 +1,14 @@
 import { ORPCError, onError } from '@orpc/server';
 import { BodyLimitPlugin, RPCHandler } from '@orpc/server/fetch';
-import { observeRpcProcedure } from './procedure-observation.server';
+import { observeRpcProcedure, observeUnexpectedServerError } from './procedure-observation.server';
 import { type EnforcedRpcRequest, enforceRpcRequestPolicy } from './request-policy-handler';
 import type { WebRpcRouterDependencies } from './router';
 import { createWebRpcRouter } from './router';
 
 const MAX_RPC_BODY_BYTES = 12 * 1024 * 1024;
 const MAX_RPC_RESPONSE_BYTES = 12 * 1024 * 1024;
+// The SvelteKit route this handler serves, the pattern a failure before any procedure is recorded under.
+const RPC_ROUTE_ID = '/rpc/[...rest]';
 
 type RpcPolicyEnforcer = (request: Request) => Promise<EnforcedRpcRequest | Response>;
 type WebRpcDependenciesFactory = (request: Request) => Promise<WebRpcRouterDependencies>;
@@ -72,6 +74,7 @@ export const createWebRpcHttpHandler =
     } catch (error) {
       request.signal.throwIfAborted();
       console.error('RPC request failed before it could answer', error);
+      await observeUnexpectedServerError({ error, event: { request, route: { id: RPC_ROUTE_ID } }, kind: 'unknown' });
       return failureResponse(500, 'Unavailable', 'The RPC operation is temporarily unavailable.');
     }
   };

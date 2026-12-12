@@ -10,6 +10,10 @@
     contentClass?: string;
     onExitComplete?: (() => void) | undefined;
     onOpenChange?: (open: boolean) => void;
+    /** Runs on a click of the trigger, alongside its own handling, for a trigger inside an activatable container. */
+    onTriggerClick?: (event: MouseEvent) => void;
+    /** Runs on a key pressed on the trigger, for a trigger inside an activatable container. */
+    onTriggerKeydown?: (event: KeyboardEvent) => void;
     open?: boolean | undefined;
     positioning?: PopoverRootProps['positioning'];
     trigger: Snippet;
@@ -25,6 +29,8 @@
     contentClass,
     onExitComplete,
     onOpenChange,
+    onTriggerClick,
+    onTriggerKeydown,
     open,
     positioning = { gutter: 4 },
     trigger,
@@ -44,6 +50,8 @@
     aria-label={triggerAriaLabel}
     class={triggerClass}
     disabled={triggerDisabled}
+    onclick={onTriggerClick}
+    onkeydown={onTriggerKeydown}
     title={triggerTitle}
     type="button"
   >

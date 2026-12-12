@@ -1,35 +1,22 @@
-import { parseSessionDetailRequest, parseSessionDetailResponse } from '@ai-usage/report-core/session-detail';
+import { contractSchema } from '@ai-usage/report-core/schema-boundary';
+import { SessionDetailResponseSchema } from '@ai-usage/report-core/session-detail';
+import { SessionDetailRequestSchema } from '@ai-usage/report-core/session-detail-request';
 import {
-  parseSessionCampaignChildrenRequest,
-  parseSessionLookupRequest,
-  parseSessionNeighborRequest,
-  parseSessionQueryRequest,
+  SessionCampaignChildrenRequestSchema,
   type SessionCampaignChildrenResult,
+  SessionLookupRequestSchema,
   type SessionLookupResult,
+  SessionNeighborRequestSchema,
   type SessionNeighborResult,
   type SessionPageResult,
+  SessionQueryRequestSchema,
 } from '@ai-usage/report-core/session-query';
-import { parseSessionVcsResolveRequest, parseSessionVcsResolveResponse } from '@ai-usage/report-core/session-vcs';
+import { SessionVcsResolveRequestSchema, SessionVcsResolveResponseSchema } from '@ai-usage/report-core/session-vcs';
 import type { ContractRouterClient } from '@orpc/contract';
-import { custom, literal, minLength, picklist, pipe, strictObject, string, transform, union } from 'valibot';
+import * as Schema from 'effect/Schema';
 import { publicErrorMap } from './errors';
 import { rpcProcedure } from './rpc-procedure';
-import { isJsonWireValue } from './schema-conventions';
-
-const parses = <Output>(parser: (input: unknown) => Output, input: unknown): boolean => {
-  try {
-    parser(input);
-    return true;
-  } catch {
-    return false;
-  }
-};
-
-const parserSchema = <Output>(parser: (input: unknown) => Output, message: string) =>
-  pipe(
-    custom<unknown>((input) => parses(parser, input), message),
-    transform((input) => parser(input)),
-  );
+import { isJsonWireValue, jsonWire } from './schema-conventions';
 
 const exactSessionErrors = {
   ForbiddenDemo: publicErrorMap.ForbiddenDemo,
@@ -45,75 +32,52 @@ const localSessionErrors = {
   Unavailable: publicErrorMap.Unavailable,
 } as const;
 
-export const sessionQueryRequestSchema = parserSchema(
-  parseSessionQueryRequest,
-  'Expected an exact bounded Session page request.',
-);
-export const sessionCampaignChildrenRequestSchema = parserSchema(
-  parseSessionCampaignChildrenRequest,
-  'Expected an exact bounded Session campaign-children request.',
-);
-export const sessionNeighborRequestSchema = parserSchema(
-  parseSessionNeighborRequest,
-  'Expected an exact bounded Session neighbor request.',
-);
-export const sessionLookupRequestSchema = parserSchema(
-  parseSessionLookupRequest,
-  'Expected an exact bounded Session lookup request.',
-);
-export const sessionDetailRequestSchema = parserSchema(
-  parseSessionDetailRequest,
-  'Expected an exact bounded Session detail request.',
-);
-export const sessionVcsResolveRequestSchema = parserSchema(
-  parseSessionVcsResolveRequest,
-  'Expected an exact bounded Session VCS request.',
-);
+// The report-core schemas decide these inputs and return what their parsers return. Each is exposed through a
+// copy (`annotate({})`): contractSchema writes onto its argument, and the report-core constants stay untouched
+// for every other importer.
+export const sessionQueryRequestSchema = contractSchema(SessionQueryRequestSchema.annotate({}));
+export const sessionCampaignChildrenRequestSchema = contractSchema(SessionCampaignChildrenRequestSchema.annotate({}));
+export const sessionNeighborRequestSchema = contractSchema(SessionNeighborRequestSchema.annotate({}));
+export const sessionLookupRequestSchema = contractSchema(SessionLookupRequestSchema.annotate({}));
+export const sessionDetailRequestSchema = contractSchema(SessionDetailRequestSchema.annotate({}));
+export const sessionVcsResolveRequestSchema = contractSchema(SessionVcsResolveRequestSchema.annotate({}));
 
 const sessionQueryDataSchema = <Output>() =>
-  custom<Output>(
-    isJsonWireValue,
-    'Expected finite JSON Session query data without files, streams, dates, class instances, or accessors.',
-  );
+  Schema.declare((input: unknown): input is Output => isJsonWireValue(input), {
+    message: 'Expected finite JSON Session query data without files, streams, dates, class instances, or accessors.',
+  });
 
+// Envelope-only on purpose: the browser parses the data structure (plan 148 packet D1 changes this).
 const sessionQueryOutputSchema = <Output>() =>
-  pipe(
-    custom<unknown>(
-      isJsonWireValue,
-      'Expected a finite JSON Session query envelope without files, streams, dates, class instances, or accessors.',
-    ),
-    union([
-      strictObject({
-        data: sessionQueryDataSchema<Output>(),
-        ok: literal(true),
-        requestFingerprint: string(),
-        revision: string(),
-      }),
-      strictObject({
-        error: strictObject({
-          message: pipe(string(), minLength(1, 'Session query errors must not be empty.')),
-          revision: string(),
-          tag: picklist(['QueryFailed', 'RevisionExpired']),
+  contractSchema(
+    jsonWire(
+      Schema.Union([
+        Schema.Struct({
+          data: sessionQueryDataSchema<Output>(),
+          ok: Schema.Literal(true),
+          requestFingerprint: Schema.String,
+          revision: Schema.String,
         }),
-        ok: literal(false),
-        requestFingerprint: string(),
-        revision: string(),
-      }),
-    ]),
+        Schema.Struct({
+          error: Schema.Struct({
+            message: Schema.String.check(Schema.isMinLength(1, { message: 'Session query errors must not be empty.' })),
+            revision: Schema.String,
+            tag: Schema.Literals(['QueryFailed', 'RevisionExpired']),
+          }),
+          ok: Schema.Literal(false),
+          requestFingerprint: Schema.String,
+          revision: Schema.String,
+        }),
+      ]),
+    ),
   );
 
 export const sessionPageOutputSchema = sessionQueryOutputSchema<SessionPageResult>();
 export const sessionCampaignChildrenOutputSchema = sessionQueryOutputSchema<SessionCampaignChildrenResult>();
 export const sessionNeighborOutputSchema = sessionQueryOutputSchema<SessionNeighborResult>();
 export const sessionLookupOutputSchema = sessionQueryOutputSchema<SessionLookupResult>();
-export const sessionDetailResponseSchema = parserSchema(
-  parseSessionDetailResponse,
-  'Expected an exact bounded Session detail response.',
-);
-export const sessionVcsResolveResponseSchema = parserSchema(
-  parseSessionVcsResolveResponse,
-  'Expected an exact bounded Session VCS response.',
-);
+export const sessionDetailResponseSchema = contractSchema(SessionDetailResponseSchema.annotate({}));
+export const sessionVcsResolveResponseSchema = contractSchema(SessionVcsResolveResponseSchema.annotate({}));
 
 export const sessionContract = {
   campaignChildren: rpcProcedure({

@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import AxeBuilder from '@axe-core/playwright';
 import type { Page } from '@playwright/test';
 import {
   FOCUSED_REPORT_E2E_CONTROL_KEY,
@@ -146,7 +147,15 @@ test('locks definitive output while a focused filter response is pending', async
       await page.locator('[data-workspace-topbar]').evaluate((element) => element.getBoundingClientRect().height),
     ).toBe(topbarHeight);
     await expect(changedRegion).toHaveCSS('transition-delay', '0.18s');
+    // The section animates nothing itself: the frame its ::after paints is what waits.
+    expect(await changedRegion.evaluate((element) => getComputedStyle(element, '::after').transitionDelay)).toBe(
+      '0.18s',
+    );
+    // The bar waits the same 180 ms as the stale frame before it shows, and keeps the wait under
+    // reduced motion: a delay is not motion.
+    await expect(page.locator('[data-report-progress]')).toHaveCSS('animation-delay', '0.18s');
     await page.emulateMedia({ reducedMotion: 'reduce' });
+    await expect(page.locator('[data-report-progress]')).toHaveCSS('animation-delay', '0.18s');
     expect(
       await page
         .locator('[data-report-progress]')
@@ -246,10 +255,10 @@ test('retries a failed lazy Analysis module without reloading the page', async (
   );
 
   await reportViewsFor(page).getByRole('link', { exact: true, name: 'Analysis' }).click();
-  await expect(page.getByText('Report view is temporarily unavailable.', { exact: true })).toBeVisible();
+  await expect(page.getByText('Report view is unavailable.', { exact: true })).toBeVisible();
   await page.getByRole('button', { exact: true, name: 'Retry' }).click();
   await expect(page.getByRole('tabpanel', { name: 'Models' })).toBeVisible();
-  await expect(page.getByText('Report view is temporarily unavailable.', { exact: true })).toHaveCount(0);
+  await expect(page.getByText('Report view is unavailable.', { exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { exact: true, name: 'Retry' })).toHaveCount(0);
   await expect(page).toHaveURL(MODELS_TAB_URL_PATTERN);
   expect(await page.evaluate(() => Reflect.get(globalThis, '__aiUsageLazyRetryDocument'))).toBe('retained');
@@ -405,9 +414,9 @@ test('copies the exact breakdown URL and exports only visible sorted model rows'
   const csv = await readFile(downloadPath, 'utf8');
   expect(csv).toBe(
     [
-      'label,sessions,fresh_tokens,cache_read_tokens,cache_hit_percent,api_value_known,api_value_display,api_value_measurement,fully_priced_sessions,total_sessions,unpriced_fresh_tokens,turns,tools',
-      'gpt-5.3-codex,1,73500,130000,67.70833333333334,3.2,$3.20,complete,1,1,0,0,0',
-      'qwen3-coder,1,48800,72000,63.716814159292035,0.84,$0.84,complete,1,1,0,0,0',
+      'label,sessions,fresh_tokens,cache_read_tokens,cache_hit_percent,api_value_known,api_value_display,api_value_measurement,fully_priced_sessions,total_sessions,unpriced_fresh_tokens,turns,tools,sessions_without_token_counters',
+      'gpt-5.3-codex,1,73500,130000,67.70833333333334,3.2,$3.20,complete,1,1,0,0,0,0',
+      'qwen3-coder,1,48800,72000,63.716814159292035,0.84,$0.84,complete,1,1,0,0,0,0',
       '',
     ].join('\r\n'),
   );
@@ -790,13 +799,56 @@ test('updates the date range and opens a session drawer', async ({ page }) => {
   await expect(page.getByRole('dialog')).toHaveCount(0);
 });
 
+test('selecting a session title does not open the detail', async ({ page }) => {
+  await openHydratedReport(page, '/?tab=sessions');
+  // `evaluateAll` does not wait: the table must be rendered before its headers are read.
+  await expect(page.locator('tbody tr').first()).toBeVisible();
+  const sessionColumn = await page
+    .locator('thead th')
+    .evaluateAll((headers) => headers.findIndex((header) => header.textContent?.trim().startsWith('Session')));
+  expect(sessionColumn).toBeGreaterThanOrEqual(0);
+  const titleCell = page.locator('tbody tr').first().locator('td').nth(sessionColumn);
+  await expect(titleCell).toBeVisible();
+  // The box of the title's first text run, so the drag starts and ends on text.
+  const textBox = await titleCell.evaluate((cell) => {
+    const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT, {
+      acceptNode: (node) =>
+        (node.textContent ?? '').trim().length > 3 ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP,
+    });
+    const text = walker.nextNode();
+    if (!text) {
+      return null;
+    }
+    const range = document.createRange();
+    range.selectNodeContents(text);
+    const { bottom, left, right, top } = range.getClientRects()[0] ?? range.getBoundingClientRect();
+    return { bottom, left, right, top };
+  });
+  if (!textBox) {
+    throw new Error('The first session row must render a title');
+  }
+  const y = (textBox.top + textBox.bottom) / 2;
+  await page.mouse.move(textBox.left + 1, y);
+  await page.mouse.down();
+  await page.mouse.move(textBox.right - 1, y, { steps: 6 });
+  await page.mouse.up();
+
+  expect((await page.evaluate(() => window.getSelection()?.toString() ?? '')).trim()).not.toBe('');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page).toHaveURL(LIST_URL_PATTERN);
+
+  // A plain click, which collapses the selection first, still opens the detail.
+  await titleCell.click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+});
+
 test('opens a session from Overview without leaving the current analysis', async ({ page }) => {
   await openHydratedReport(page);
 
   const sessionTrigger = overviewTopSessionTrigger(page);
   await expect(sessionTrigger).toHaveAccessibleName(OPEN_BUILD_REPORT_UI_ACCESSIBLE_NAME_PATTERN);
   await expect(page.getByRole('button', { name: OPEN_BUILD_REPORT_UI_PATTERN })).toHaveCount(1);
-  await expect(sessionTrigger.locator('span[aria-hidden="true"]', { hasText: '↗' })).toHaveCount(1);
+  await expect(sessionTrigger.locator('span[aria-hidden="true"]', { hasText: '→' })).toHaveCount(1);
   await sessionTrigger.click();
 
   await expect(page.getByRole('dialog')).toBeVisible();
@@ -809,6 +861,56 @@ test('opens a session from Overview without leaving the current analysis', async
     'aria-current',
     'page',
   );
+});
+
+test('a session row pressed before the typed filter landed keeps the filter', async ({ page }) => {
+  await openHydratedReport(page);
+  const search = page.getByRole('textbox', {
+    name: 'Filter sessions by title, project, model, provider, or harness',
+  });
+  const sessionTrigger = page.getByRole('button', { name: OPEN_BUILD_REPORT_UI_PATTERN });
+  await expect(sessionTrigger).toHaveCount(1);
+  // One task: the typed query is committed by the box's blur, and the row opens its detail before
+  // that query can land.
+  await search.evaluate(
+    (input: HTMLInputElement, trigger) => {
+      input.focus();
+      input.value = 'Build';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.blur();
+      (trigger as HTMLElement).click();
+    },
+    await sessionTrigger.elementHandle(),
+  );
+  await expect(page.getByRole('dialog', { name: 'Session details' })).toBeVisible();
+  await expect.poll(() => new URL(page.url()).pathname).not.toBe('/');
+  expect(new URL(page.url()).searchParams.get('q')).toBe('Build');
+  await expect(search).toHaveValue('Build');
+});
+
+test('a Report views link clicked before the typed filter landed keeps the filter', async ({ page }) => {
+  await openHydratedReport(page);
+  const search = page.getByRole('textbox', {
+    name: 'Filter sessions by title, project, model, provider, or harness',
+  });
+  const sessionsLink = reportViewsFor(page).getByRole('link', { exact: true, name: 'Sessions' });
+  await expect(sessionsLink).toBeVisible();
+  // The typed query is committed by the box's blur; the link is clicked once the page has rendered
+  // again (one microtask), long before that query can land.
+  await search.evaluate(
+    async (input: HTMLInputElement, link) => {
+      input.focus();
+      input.value = 'Build';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.blur();
+      await Promise.resolve();
+      (link as HTMLElement).click();
+    },
+    await sessionsLink.elementHandle(),
+  );
+  await expect.poll(() => new URL(page.url()).searchParams.get('tab')).toBe('sessions');
+  expect(new URL(page.url()).searchParams.get('q')).toBe('Build');
+  await expect(search).toHaveValue('Build');
 });
 
 test('navigates and closes the selected session with drawer keyboard commands', async ({ page }) => {
@@ -1037,6 +1139,47 @@ test('offers keyboard-safe charts and mobile summaries at a narrow viewport', as
   await expect(page.getByRole('table')).toHaveCount(0);
 });
 
+test('keeps every mobile session card inside its reserved height at 320px', async ({ page }) => {
+  await page.setViewportSize({ height: 800, width: 320 });
+  await openHydratedReport(page);
+  await reportViewsFor(page).getByRole('link', { exact: true, name: 'Sessions' }).click();
+  await expect(page.getByRole('list', { name: 'Session summaries' })).toBeVisible();
+  const cards = page.locator('article[data-session-card-height]');
+  await expect(cards.first()).toBeVisible();
+  const violations = await cards.evaluateAll((articles) =>
+    articles.flatMap((article) => {
+      const reserved = Number(article.getAttribute('data-session-card-height'));
+      const card = article.getBoundingClientRect();
+      const open = article.querySelector(':scope > button')?.getBoundingClientRect();
+      const footer = article.querySelector(':scope > footer')?.getBoundingClientRect();
+      const filterTops = [...article.querySelectorAll(':scope > footer button')].map((filter) =>
+        Math.round(filter.getBoundingClientRect().top),
+      );
+      const problems: string[] = [];
+      if (Math.round(card.height) !== reserved) {
+        problems.push(`height ${card.height} != ${reserved}`);
+      }
+      if (open === undefined || footer === undefined) {
+        problems.push('missing open button or footer');
+      } else {
+        if (open.bottom > footer.top + 0.5) {
+          problems.push('footer overlaps the open button');
+        }
+        if (footer.bottom > card.bottom + 0.5) {
+          problems.push('footer overflows the card');
+        }
+      }
+      if (new Set(filterTops).size > 1) {
+        problems.push('filters wrap to a second row');
+      }
+      return problems.length === 0
+        ? []
+        : [`${article.closest('[data-index]')?.getAttribute('data-index')}: ${problems.join('; ')}`];
+    }),
+  );
+  expect(violations).toEqual([]);
+});
+
 test('keeps compact heatmap geometry at narrow and desktop viewports', async ({ page }) => {
   await page.setViewportSize({ height: 800, width: 361 });
   await openHydratedReport(page);
@@ -1155,12 +1298,13 @@ test('keeps sync limited to explicit file transfers', async ({ page }) => {
             deleted: 0,
             fleetChanged: true,
             inserted: 1,
+            reactivated: 2,
             superseded: 0,
             unchanged: 0,
-            updated: 0,
+            updated: 2,
             warnings: 3,
           },
-          rows: 1,
+          rows: 3,
           warningCount: 3,
           warningItems: ['A row was skipped.', 'A second row was skipped.'],
         },
@@ -1189,6 +1333,7 @@ test('keeps sync limited to explicit file transfers', async ({ page }) => {
   await expect(page.getByRole('list', { name: 'Machine contribution summaries' })).toHaveCount(0);
   const syncSections = page.locator('main[data-route-shell="sync"] > div > section');
   await expect(syncSections).toHaveCount(2);
+  // The shared pageStack rhythm spaces the two Sync sections by one 16px step.
   await expect
     .poll(async () =>
       syncSections.evaluateAll((sections) => {
@@ -1197,7 +1342,7 @@ test('keeps sync limited to explicit file transfers', async ({ page }) => {
         return fleetBox && transferBox ? Math.round(transferBox.top - fleetBox.bottom) : null;
       }),
     )
-    .toBe(36);
+    .toBe(16);
   await page.setViewportSize({ height: 844, width: 361 });
   await expect(page.getByRole('list', { name: 'Machine contribution summaries' })).toHaveCount(0);
   const fileInput = page.locator('input[type="file"][accept=".json,application/json"]');
@@ -1235,6 +1380,25 @@ test('keeps sync limited to explicit file transfers', async ({ page }) => {
 
   await expect(page.getByText('Review merge import')).toBeVisible();
   await expect(page.getByText('From Peer MacBook · generated Jul 30, 2026, 12:00')).toBeVisible();
+  // Rows the merge brings back to active are named inside the preview, before Confirm, and the
+  // sentence wraps at this narrow width instead of widening the panel past the viewport. The panel
+  // sits in a grid track that grows with its content, so its own scroll width cannot show overflow:
+  // the page's scroll width and the panel's right edge can.
+  const previewPanel = page.locator('[data-merge-import-preview]');
+  await expect(
+    previewPanel.getByText(
+      '2 of the updated rows were retired or superseded here and become active again. If this bundle is older than one you already merged, cancel.',
+      { exact: true },
+    ),
+  ).toBeVisible();
+  const previewGeometry = await previewPanel.evaluate((panel) => ({
+    pageClientWidth: document.documentElement.clientWidth,
+    pageScrollWidth: document.documentElement.scrollWidth,
+    panelRight: panel.getBoundingClientRect().right,
+    viewportWidth: window.innerWidth,
+  }));
+  expect(previewGeometry.pageScrollWidth).toBeLessThanOrEqual(previewGeometry.pageClientWidth);
+  expect(previewGeometry.panelRight).toBeLessThanOrEqual(previewGeometry.viewportWidth);
   const warningSummary = page.locator('summary', { hasText: '3 warnings' });
   await expect(warningSummary).toBeVisible();
   await expect(page.getByText('A row was skipped.', { exact: true })).toBeHidden();
@@ -1266,6 +1430,7 @@ test('drops an armed merge preview after a sibling mutation invalidates its proo
         deleted: 0,
         fleetChanged: true,
         inserted: 1,
+        reactivated: 0,
         superseded: 0,
         unchanged: 0,
         updated: 0,
@@ -1335,3 +1500,332 @@ test('drops an armed merge preview after a sibling mutation invalidates its proo
     page.getByText('Import staged as cursor-import.csv. Collection picks it up automatically.'),
   ).toBeVisible();
 });
+
+/**
+ * Keyboard equivalence (ADR 0013): no rename step drops focus to the page body, and a completed
+ * rename is announced, since the title it replaces is not where the focus lands.
+ */
+test('keeps focus on the machine rename controls and announces the new label', async ({ page }) => {
+  let failNextRename = false;
+  await page.route('**/rpc/sync/setMachineLabel', async (route) => {
+    if (failNextRename) {
+      failNextRename = false;
+      await route.fulfill({
+        body: encodeRpcResponseBody({
+          code: 'Unavailable',
+          data: {},
+          defined: true,
+          message: 'Renaming is unavailable.',
+          status: 500,
+        }),
+        contentType: 'application/json',
+        headers: { 'x-ai-usage-expected-error': 'shell-route' },
+        status: 500,
+      });
+      return;
+    }
+    await route.fulfill({
+      body: encodeRpcResponseBody({ machine: { id: 'e2e-current-machine', label: 'Renamed Machine' } }),
+      contentType: 'application/json',
+      status: 200,
+    });
+  });
+
+  await page.goto('/sync');
+  const rename = page.getByRole('button', { name: 'Rename' });
+  const editor = page.locator('[data-machine-label-editor="editing"]');
+  const field = page.getByRole('textbox', { name: 'Machine label' });
+  const save = editor.getByRole('button', { exact: true, name: 'Save' });
+  const announcement = page
+    .getByRole('article')
+    .filter({ hasText: 'Current machine' })
+    .locator('[data-machine-label-announcement]');
+  await expect(rename).toBeVisible();
+  await expect(announcement).toBeEmpty();
+
+  await rename.click();
+  await expect(field).toBeFocused();
+  await editor.getByRole('button', { name: 'Cancel' }).click();
+  await expect(rename).toBeFocused();
+
+  await rename.click();
+  await field.fill('Unreachable Machine');
+  failNextRename = true;
+  await save.click();
+  await expect(editor.getByText('The machine could not be renamed.')).toBeVisible();
+  await expect(field).toBeFocused();
+  await expect(announcement).toBeEmpty();
+
+  await field.fill('Renamed Machine');
+  await save.click();
+  await expect(rename).toBeFocused();
+  await expect(announcement).toHaveText('Machine renamed to Renamed Machine.');
+});
+
+const OVERVIEW_REGION = '[data-report-region="overview"]';
+const PANEL_REGION = '[data-report-region="panel"]';
+
+/**
+ * The region's frame (its ::after border) as painted: its style, its alpha (0 when no frame shows) and
+ * its contrast against the page canvas. Chrome reports a transitioned colour in oklab or oklch, so a
+ * 1×1 canvas paints it to sRGB.
+ */
+const regionFrame = (
+  page: Page,
+  regionSelector = OVERVIEW_REGION,
+): Promise<{ alpha: number; contrast: number; style: string }> =>
+  page.locator(regionSelector).evaluate((element) => {
+    const context = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+    if (!context) {
+      throw new Error('A 2D canvas is unavailable');
+    }
+    const painted = (color: string): number[] => {
+      context.clearRect(0, 0, 1, 1);
+      context.fillStyle = color;
+      context.fillRect(0, 0, 1, 1);
+      return [...context.getImageData(0, 0, 1, 1).data];
+    };
+    const luminance = (rgba: number[]): number => {
+      const [red = 0, green = 0, blue = 0] = rgba.slice(0, 3).map((value) => {
+        const normalized = value / 255;
+        return normalized <= 0.040_45 ? normalized / 12.92 : ((normalized + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+    };
+    const frameStyle = getComputedStyle(element, '::after');
+    const frame = painted(frameStyle.borderTopColor);
+    const canvas = luminance(painted(getComputedStyle(document.body).backgroundColor));
+    const frameLuminance = luminance(frame);
+    return {
+      alpha: ((frame[3] ?? 0) / 255) * Number(frameStyle.opacity),
+      contrast: (Math.max(frameLuminance, canvas) + 0.05) / (Math.min(frameLuminance, canvas) + 0.05),
+      style: frameStyle.borderTopStyle,
+    };
+  });
+
+/**
+ * Watches the region turn stale and reads its frame (the ::after that paints the cue) in that same
+ * task, before the browser renders a frame: the frame's own opacity transition must still be waiting
+ * out its delay, so a fast filter change never flashes the frame. Returns a reader for the record.
+ */
+const watchFrameOnset = async (
+  page: Page,
+  regionSelector = OVERVIEW_REGION,
+): Promise<() => Promise<{ delays: number[]; opacity: string; waiting: boolean[] } | null>> => {
+  const recordKey = `__frameOnset:${regionSelector}`;
+  await page.locator(regionSelector).evaluate((element, key) => {
+    const observer = new MutationObserver(() => {
+      if (!element.hasAttribute('data-report-stale')) {
+        return;
+      }
+      observer.disconnect();
+      // getAnimations() flushes the stale style, so the frame's transition is already listed.
+      const frameTransitions = element
+        .getAnimations({ subtree: true })
+        .flatMap(({ effect }) =>
+          effect instanceof KeyframeEffect && effect.target === element && effect.pseudoElement === '::after'
+            ? [effect]
+            : [],
+        );
+      Reflect.set(globalThis, key, {
+        delays: frameTransitions.map((effect) => Number(effect.getTiming().delay)),
+        opacity: getComputedStyle(element, '::after').opacity,
+        // A transition still in its delay has not reached its start: its local time is before the delay.
+        waiting: frameTransitions.map(
+          (effect) => Number(effect.getComputedTiming().localTime ?? 0) < Number(effect.getTiming().delay),
+        ),
+      });
+    });
+    observer.observe(element, { attributeFilter: ['data-report-stale'], attributes: true });
+  }, recordKey);
+  return () => page.evaluate((key) => Reflect.get(globalThis, key) ?? null, recordKey);
+};
+
+const expectFrameWaitedAtOnset = async (
+  readOnset: Awaited<ReturnType<typeof watchFrameOnset>>,
+  page: Page,
+  regionSelector = OVERVIEW_REGION,
+): Promise<void> => {
+  expect(await readOnset()).toEqual({ delays: [180], opacity: '0', waiting: [true] });
+  expect(
+    await page.locator(regionSelector).evaluate((element) => getComputedStyle(element, '::after').transitionDelay),
+  ).toBe('0.18s');
+};
+
+/**
+ * Once the request lands and the region is current again, the frame leaves at once: the 180 ms wait
+ * belongs to the stale state only, so fresh figures are never framed as stale.
+ */
+const expectFrameLeavesAtOnce = async (page: Page, regionSelector = OVERVIEW_REGION): Promise<void> => {
+  const region = page.locator(regionSelector);
+  await expect(region).not.toHaveAttribute('data-report-stale');
+  // A fade-out transition takes its delay from the current (after-change) style, so this computed
+  // value is the fade-out's delay; it is a style state, not a timing sample, so it cannot race.
+  expect(await region.evaluate((element) => getComputedStyle(element, '::after').transitionDelay)).toBe('0s');
+  // With the duration pinned no timing function can keep the frame longer, so the curve is not pinned.
+  expect(await region.evaluate((element) => getComputedStyle(element, '::after').transitionDuration)).toBe('0.12s');
+};
+
+/**
+ * Where the overview's frame sits, in CSS pixels: its clearance below the chip row's lowest control
+ * (the controls end where the region begins), its clearance above the region's first line of text,
+ * its offsets from the region's bottom and sides, and how many chip-row controls were measured.
+ */
+const overviewFrameGeometry = (
+  page: Page,
+): Promise<{
+  aboveFirstLine: number;
+  belowControls: number;
+  bottom: number;
+  controls: number;
+  left: number;
+  right: number;
+}> =>
+  page.locator(OVERVIEW_REGION).evaluate((element) => {
+    const region = element.getBoundingClientRect();
+    const frame = getComputedStyle(element, '::after');
+    const frameTop = region.top + Number.parseFloat(frame.top);
+    const controls = [...document.querySelectorAll('[data-active-filters] button')];
+    const controlsBottom = Math.max(...controls.map((control) => control.getBoundingClientRect().bottom));
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    let firstLine = Number.POSITIVE_INFINITY;
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const parent = node.parentElement;
+      if (!(node.textContent?.trim() && parent) || getComputedStyle(parent).position === 'absolute') {
+        continue;
+      }
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      const box = range.getBoundingClientRect();
+      if (box.height > 0) {
+        firstLine = Math.min(firstLine, box.top);
+      }
+    }
+    return {
+      aboveFirstLine: firstLine - (frameTop + Number.parseFloat(frame.borderTopWidth)),
+      belowControls: frameTop - controlsBottom,
+      bottom: Number.parseFloat(frame.bottom),
+      controls: controls.length,
+      left: Number.parseFloat(frame.left),
+      right: Number.parseFloat(frame.right),
+    };
+  });
+
+/**
+ * A stale region keeps the figures the person goes on reading while a request is held or after it
+ * failed, so its text keeps the contrast it has when current, and a dashed frame that stands out
+ * from the canvas (WCAG 1.4.11, 3:1) marks it instead. Waits for the delayed transition to settle,
+ * then scans the region for contrast and the whole page for every rule.
+ */
+const expectStaleRegionReadable = async (page: Page, regionSelector = OVERVIEW_REGION): Promise<void> => {
+  const region = page.locator(regionSelector);
+  await expect(region).toHaveAttribute('data-report-stale', 'true');
+  await region.evaluate(async (element) => {
+    // getAnimations() flushes pending style first, so the delayed transition is already listed.
+    await Promise.all(element.getAnimations({ subtree: true }).map((animation) => animation.finished));
+    await document.fonts.ready;
+  });
+  const violationsOf = (results: Awaited<ReturnType<AxeBuilder['analyze']>>) =>
+    results.violations.map((violation) => ({
+      id: violation.id,
+      nodes: violation.nodes.length,
+      targets: violation.nodes.slice(0, 3).flatMap((node) => node.target),
+    }));
+  const regionScan = await new AxeBuilder({ page }).include(regionSelector).withRules(['color-contrast']).analyze();
+  expect(violationsOf(regionScan)).toEqual([]);
+  expect(violationsOf(await new AxeBuilder({ page }).analyze())).toEqual([]);
+  const frame = await regionFrame(page, regionSelector);
+  expect(frame.style).toBe('dashed');
+  expect(frame.alpha).toBe(1);
+  expect(frame.contrast).toBeGreaterThanOrEqual(3);
+};
+
+for (const colorScheme of ['light', 'dark'] as const) {
+  test(`a held filter request keeps the stale overview's text contrast in ${colorScheme} mode`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme });
+    await page.addInitScript((key) => Reflect.set(globalThis, key, true), FOCUSED_REPORT_E2E_ENABLED_KEY);
+    await openHydratedReport(page);
+    await expect(page.getByText('5 / 6 sessions', { exact: true })).toBeVisible();
+    const region = page.locator(OVERVIEW_REGION);
+    expect((await regionFrame(page)).alpha).toBe(0);
+    // Forced colours repaint authored colours, so a current region must hide its frame by other means.
+    await page.emulateMedia({ colorScheme, forcedColors: 'active' });
+    expect((await regionFrame(page)).alpha).toBe(0);
+    await page.emulateMedia({ colorScheme, forcedColors: 'none' });
+    const readOnset = await watchFrameOnset(page);
+    await controlFocusedResponse(page, 'arm');
+    try {
+      await page
+        .getByRole('textbox', { name: 'Filter sessions by title, project, model, provider, or harness' })
+        .fill('held-filter');
+      await controlFocusedResponse(page, 'waitUntilBlocked');
+      await expect(region).toHaveAttribute('aria-busy', 'true');
+      await expectFrameWaitedAtOnset(readOnset, page);
+      await expectStaleRegionReadable(page);
+      // The frame clears the chip row above and the first line below without moving either.
+      const geometry = await overviewFrameGeometry(page);
+      // The chip row shows "Query: … ×" and "Clear all"; with no control the clearance would be infinite.
+      expect(geometry.controls).toBeGreaterThan(0);
+      expect(geometry.belowControls).toBeGreaterThanOrEqual(4);
+      expect(geometry.aboveFirstLine).toBeGreaterThan(0);
+      expect({ bottom: geometry.bottom, left: geometry.left, right: geometry.right }).toEqual({
+        bottom: 0,
+        left: -8,
+        right: -8,
+      });
+    } finally {
+      await controlFocusedResponse(page, 'release');
+    }
+    await expectFrameLeavesAtOnce(page);
+    await expect.poll(async () => (await regionFrame(page)).alpha).toBe(0);
+  });
+
+  test(`a failed filter request keeps the stale overview's text contrast in ${colorScheme} mode`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme });
+    await page.addInitScript((key) => Reflect.set(globalThis, key, true), FOCUSED_REPORT_E2E_ENABLED_KEY);
+    await openHydratedReport(page);
+    await page.evaluate((key) => Reflect.set(globalThis, key, true), FOCUSED_REPORT_E2E_FAILURE_KEY);
+    const readOnset = await watchFrameOnset(page);
+    await page
+      .getByRole('textbox', { name: 'Filter sessions by title, project, model, provider, or harness' })
+      .fill('failure-filter');
+    await expect(page.locator('[data-report-refresh-error]')).toContainText(
+      'The report request is temporarily unavailable.',
+    );
+    await expect(page.locator(OVERVIEW_REGION)).toHaveAttribute('aria-busy', 'false');
+    await expectFrameWaitedAtOnset(readOnset, page);
+    await expectStaleRegionReadable(page);
+  });
+
+  // The Sessions table and the Analysis panel share one panel region and the same stale treatment.
+  for (const { destination, url } of [
+    { destination: 'Sessions table', url: '/?tab=sessions' },
+    { destination: 'Analysis panel', url: '/?tab=models' },
+  ] as const) {
+    test(`a held filter request keeps the stale ${destination}'s text contrast in ${colorScheme} mode`, async ({
+      page,
+    }) => {
+      await page.emulateMedia({ colorScheme });
+      await page.addInitScript((key) => Reflect.set(globalThis, key, true), FOCUSED_REPORT_E2E_ENABLED_KEY);
+      await openHydratedReport(page, url);
+      const region = page.locator(PANEL_REGION);
+      await expect(region).toBeVisible();
+      expect((await regionFrame(page, PANEL_REGION)).alpha).toBe(0);
+      const readOnset = await watchFrameOnset(page, PANEL_REGION);
+      await controlFocusedResponse(page, 'arm');
+      try {
+        await page
+          .getByRole('textbox', { name: 'Filter sessions by title, project, model, provider, or harness' })
+          .fill('held-filter');
+        await controlFocusedResponse(page, 'waitUntilBlocked');
+        await expect(region).toHaveAttribute('aria-busy', 'true');
+        await expectFrameWaitedAtOnset(readOnset, page, PANEL_REGION);
+        await expectStaleRegionReadable(page, PANEL_REGION);
+      } finally {
+        await controlFocusedResponse(page, 'release');
+      }
+      await expectFrameLeavesAtOnce(page, PANEL_REGION);
+      await expect.poll(async () => (await regionFrame(page, PANEL_REGION)).alpha).toBe(0);
+    });
+  }
+}

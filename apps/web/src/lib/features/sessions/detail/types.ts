@@ -48,16 +48,3 @@ export interface SessionDetailController {
   readonly subscribe: (listener: (snapshot: SessionDetailControllerSnapshot) => void) => () => void;
   readonly toggleAnalysis: () => Promise<void>;
 }
-
-export const emptySessionDetailSnapshot = (): SessionDetailControllerSnapshot => ({
-  analysisError: null,
-  analysisLoading: false,
-  analysisOpen: false,
-  analysisResponse: null,
-  navigation: undefined,
-  revision: null,
-  row: null,
-  target: null,
-  vcsResolution: null,
-  vcsResolving: false,
-});

@@ -201,9 +201,6 @@ export const withSkillSourceStateLock = async <Result>(
   });
 };
 
-export const writeSkillSourceState = async (sourceRepoPath: string, stateValue: SkillSourceState): Promise<void> =>
-  withSkillSourceStateLock(sourceRepoPath, (filePath) => writeSkillSourceStateUnlocked(filePath, stateValue));
-
 export const setSkillEnabled = async (
   sourceRepoPath: string,
   skillName: string,

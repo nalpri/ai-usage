@@ -6,10 +6,11 @@ import { parseCanonicalInstant } from '@ai-usage/report-core/canonical-instant';
 import { claudeDesktopFixtureRegistry } from '@ai-usage/report-core/test-fixtures/claude-desktop-sessions';
 import type { ClaudeDesktopSessionObservation } from '@ai-usage/report-core/work-attention';
 import { parseClaudeDesktopSessionFile } from '@ai-usage/report-core/work-attention-native';
+import type { WorkContextDataset, WorkContextThread } from '@ai-usage/report-data/work-context-read';
 import { importClaudeDesktopSessions, initializeUsageStore } from '@ai-usage/usage-store/testing';
 import { Effect } from 'effect';
 import { withCliSandbox } from './test-support/run-cli';
-import { WORK_CONTEXT_RETRIEVED_DATA_NOTICE, workContextCheckoutLine } from './work-context';
+import { renderWorkContext, WORK_CONTEXT_RETRIEVED_DATA_NOTICE, workContextCheckoutLine } from './work-context';
 
 const MACHINE = 'machine-cli-work-context';
 const TEST_TIMEOUT_MS = 30_000;
@@ -74,7 +75,7 @@ test(
         readonly scope: unknown;
         readonly waiting: readonly { readonly attention: string; readonly root: { readonly title: string } }[];
       };
-      expect(context.schemaVersion).toBe(1);
+      expect(context.schemaVersion).toBe(2);
       expect(context.scope).toEqual({ checkoutPath: repository, kind: 'checkout', match: 'same-or-inside' });
       expect(context.waiting.map(({ attention, root: { title } }) => [title, attention])).toEqual([
         ['Fixture: investigate checkout 3', 'human-request'],
@@ -87,7 +88,10 @@ test(
       expect(text.stdout).toContain('Work context · project fixture');
       expect(text.stdout).toContain('Waiting (1)');
       expect(text.stdout).toContain('Confirm whether the fixture should keep checkout 3 or delete it.');
-      expect(text.stdout).toContain('Only Claude Desktop sessions are represented.');
+      expect(text.stdout).toContain('Waits and sessions represent only Claude Desktop sessions.');
+      expect(text.stdout).toContain(
+        'Work threads (candidates by branch evidence) (0)\n  not resolved for a project label',
+      );
       expect(text.stdout).toContain(
         '· Codex 0 in scope (native structured requests; general status unknown; 0 of 0 recent campaigns read).',
       );
@@ -101,11 +105,29 @@ test(
         'outside',
         '--since-days',
         '180',
+        '--branch',
+        'feat/a',
+        '--branch',
+        'feat/b',
         '--json',
       ]);
       expect(explicit.exitCode).toBe(0);
       expect(JSON.parse(explicit.stdout)).toMatchObject({
-        scope: { kind: 'checkouts', checkoutPaths: [repository, path.join(root, 'outside')], match: 'same-or-inside' },
+        scope: {
+          branches: ['feat/a', 'feat/b'],
+          checkoutPaths: [repository, path.join(root, 'outside')],
+          kind: 'checkouts',
+          match: 'same-or-inside',
+        },
+        threads: {
+          applicability: 'checkout-scope',
+          index: { builtAt: null, state: 'not-built' },
+          items: [],
+          resolutions: [
+            { outcome: 'no-candidate', reason: 'local-machine-unknown', scopeIndex: 0, branchSupplied: true },
+            { outcome: 'no-candidate', reason: 'local-machine-unknown', scopeIndex: 1, branchSupplied: true },
+          ],
+        },
         coverage: { scopeAppliedBeforeBounds: true, attention: { window: { sinceDays: 180 } } },
         sessions: [
           { root: { title: 'Fixture: investigate checkout 3' } },
@@ -141,6 +163,29 @@ test(
       expect(invalid.stderr).toBe(
         'Error: The Work context scope is invalid: projectLabel is a directory name; pass a checkout path to scope by path.\n',
       );
+    });
+  },
+  TEST_TIMEOUT_MS,
+);
+
+test(
+  'work context prints the scope-too-large refusal unchanged, naming no path',
+  async () => {
+    await withCliSandbox(async ({ environment, root, runCli }) => {
+      const dbPath = environment.AI_USAGE_DATABASE_PATH ?? '';
+      await seedStore(dbPath, path.join(root, 'work', 'fixture'));
+      // A quote encodes as two JSON bytes: ten such paths at the path bound cannot fit the answer.
+      const checkouts = Array.from({ length: 10 }, (_value, index) => [
+        '--checkout',
+        `/fixture/${String(index)}${'"'.repeat(4096 - 12)}`,
+      ]).flat();
+      const result = await runCli(['work', 'context', ...checkouts, '--json']);
+      expect(result).toMatchObject({
+        exitCode: 1,
+        stderr:
+          'Error: The Work context scope is too large to answer within its output bound; pass fewer or shorter checkout paths, or no branches.\n',
+        stdout: '',
+      });
     });
   },
   TEST_TIMEOUT_MS,
@@ -235,3 +280,108 @@ test('a checkout without a git status says why in plain words: gone since the se
   );
   expect(unread('timeout')).toBe(`  - /fixture/worktree (no branch) not read (git timed out) (observed ${observedAt})`);
 });
+
+test(
+  'work context lists candidate tasks per checkout: one, several or none with its reason, never a choice',
+  async () => {
+    await withCliSandbox(async ({ environment, root, runCli }) => {
+      const dbPath = environment.AI_USAGE_DATABASE_PATH ?? '';
+      const repository = path.join(root, 'work', 'fixture');
+      await seedStore(dbPath, repository);
+      const json = await runCli(['work', 'context', '--checkout', repository, '--json']);
+      expect(json.exitCode).toBe(0);
+      const base = JSON.parse(json.stdout) as WorkContextDataset;
+      expect(renderWorkContext(base, false)).toContain(
+        `Work threads (candidates by branch evidence) (0)
+  the engine has not built its branch index yet
+  checkout ${repository}: none (local-machine-unknown), branch not observed`,
+      );
+
+      const observedAt = parseCanonicalInstant('2026-11-20T10:00:00.000Z');
+      const thread = (threadId: string, title: string, objective: string | null): WorkContextThread => ({
+        doneAt: null,
+        evidence: [],
+        evidenceOmitted: 0,
+        followState: 'following',
+        intent: 'change',
+        links: [{ key: `branch:git.fixture.test/owner/repo@${title}`, kind: 'branch', provenance: 'origin' }],
+        linksOmitted: 0,
+        note: null,
+        objective,
+        projectLabel: 'repo',
+        threadId,
+        title,
+        updatedAt: observedAt,
+        waitingFor: null,
+        waitingOn: null,
+      });
+      const ids = ['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002'];
+      const withThreads = (
+        items: readonly WorkContextThread[],
+        resolution: WorkContextDataset['threads']['resolutions'][number],
+      ): WorkContextDataset => ({
+        ...base,
+        threads: {
+          applicability: 'checkout-scope',
+          index: { builtAt: observedAt, state: 'built' },
+          items,
+          resolutions: [resolution],
+        },
+      });
+      const one = renderWorkContext(
+        withThreads([thread(ids[0] ?? '', 'feat/parser', 'Finish the parser')], {
+          checkoutBranch: { branch: 'feat/parser', observedAt, outcome: 'observed' },
+          narrowedByCheckoutBranch: true,
+          omitted: 0,
+          outcome: 'one-candidate',
+          reason: null,
+          scopeIndex: 0,
+          branchSupplied: false,
+          threadIds: [ids[0] ?? ''],
+        }),
+        false,
+      );
+      expect(one).toContain(
+        `Work threads (candidates by branch evidence) (1)
+  checkout ${repository}: one candidate, on feat/parser observed ${observedAt}
+  - feat/parser [following] Finish the parser
+    links: branch:git.fixture.test/owner/repo@feat/parser`,
+      );
+      const several = renderWorkContext(
+        withThreads([thread(ids[0] ?? '', 'feat/a', null), thread(ids[1] ?? '', 'feat/b', null)], {
+          checkoutBranch: null,
+          narrowedByCheckoutBranch: false,
+          omitted: 1,
+          outcome: 'several-candidates',
+          reason: null,
+          scopeIndex: 0,
+          branchSupplied: false,
+          threadIds: ids,
+        }),
+        false,
+      );
+      expect(several).toContain(`checkout ${repository}: 3 candidates, branch not observed`);
+      expect(several).toContain('  - feat/a [following] no objective');
+      expect(several).toContain('  - feat/b [following] no objective');
+      const none = renderWorkContext(
+        {
+          ...withThreads([], {
+            branchSupplied: true,
+            checkoutBranch: { branch: 'feat/c', observedAt, outcome: 'observed' },
+            narrowedByCheckoutBranch: true,
+            omitted: 0,
+            outcome: 'no-candidate',
+            reason: 'supplied-branch-not-recorded',
+            scopeIndex: 0,
+            threadIds: [],
+          }),
+          // The supplied branch is carried once, in the applied scope.
+          scope: { branch: 'feat/d', checkoutPath: repository, kind: 'checkout', match: 'same-or-inside' },
+        },
+        false,
+      );
+      expect(none).toContain(`checkout ${repository}: none (supplied-branch-not-recorded), on feat/d (supplied)`);
+    });
+  },
+  TEST_TIMEOUT_MS,
+);

@@ -108,10 +108,42 @@
             "noRestrictedImports": {
               "level": "error",
               "options": {
+                "paths": {
+                  "effect": "Import Effect only through its validation modules (effect/Schema, SchemaIssue, SchemaAST, SchemaGetter, SchemaTransformation, Exit, Result; ADR 0106).",
+                  "effect/Effect": "Import Effect only through its validation modules (effect/Schema, SchemaIssue, SchemaAST, SchemaGetter, SchemaTransformation, Exit, Result; ADR 0106).",
+                  "effect/Layer": "Import Effect only through its validation modules (effect/Schema, SchemaIssue, SchemaAST, SchemaGetter, SchemaTransformation, Exit, Result; ADR 0106).",
+                  "effect/Context": "Import Effect only through its validation modules (effect/Schema, SchemaIssue, SchemaAST, SchemaGetter, SchemaTransformation, Exit, Result; ADR 0106).",
+                  "effect/ManagedRuntime": "Import Effect only through its validation modules (effect/Schema, SchemaIssue, SchemaAST, SchemaGetter, SchemaTransformation, Exit, Result; ADR 0106).",
+                  "node:os": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "os": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "node:fs": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "node:fs/promises": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "fs": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "fs/promises": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "node:child_process": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "child_process": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "node:process": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "process": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "bun": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in."
+                },
                 "patterns": [
+                  {
+                    "group": ["bun:*", "bun:*/**", "!bun:test"],
+                    "message": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in."
+                  },
+                  {
+                    "group": [
+                      "node:*",
+                      "node:*/**",
+                      "!node:crypto",
+                      "!node:path"
+                    ],
+                    "message": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in."
+                  },
                   {
                     "group": [
                       "@ai-usage/*",
+                      "@ai-usage/*/**",
                       "../packages/**",
                       "../../packages/**",
                       "../../../packages/**",
@@ -125,7 +157,48 @@
                   }
                 ]
               }
+            },
+            "noRestrictedGlobals": {
+              "level": "error",
+              "options": {
+                "deniedGlobals": {
+                  "Bun": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "process": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "global": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "globalThis": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "module": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "require": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "exports": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "window": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "self": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "document": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "navigator": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "location": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "localStorage": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "sessionStorage": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "indexedDB": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "caches": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "history": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "origin": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "top": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "parent": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "opener": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "frames": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "fetch": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "XMLHttpRequest": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "WebSocket": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "EventSource": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "Worker": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "SharedWorker": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "BroadcastChannel": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "importScripts": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "Function": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in."
+                }
+              }
             }
+          },
+          "performance": {
+            "noNamespaceImport": "off"
           }
         }
       }
@@ -138,6 +211,13 @@
             "noRestrictedImports": {
               "level": "error",
               "options": {
+                "paths": {
+                  "effect": "Import Effect only through its validation modules (effect/Schema, SchemaIssue, SchemaAST, SchemaGetter, SchemaTransformation, Exit, Result; ADR 0106).",
+                  "effect/Effect": "Import Effect only through its validation modules (effect/Schema, SchemaIssue, SchemaAST, SchemaGetter, SchemaTransformation, Exit, Result; ADR 0106).",
+                  "effect/Layer": "Import Effect only through its validation modules (effect/Schema, SchemaIssue, SchemaAST, SchemaGetter, SchemaTransformation, Exit, Result; ADR 0106).",
+                  "effect/Context": "Import Effect only through its validation modules (effect/Schema, SchemaIssue, SchemaAST, SchemaGetter, SchemaTransformation, Exit, Result; ADR 0106).",
+                  "effect/ManagedRuntime": "Import Effect only through its validation modules (effect/Schema, SchemaIssue, SchemaAST, SchemaGetter, SchemaTransformation, Exit, Result; ADR 0106)."
+                },
                 "patterns": [
                   {
                     "group": [
@@ -156,6 +236,121 @@
                 ]
               }
             }
+          },
+          "performance": {
+            "noNamespaceImport": "off"
+          }
+        }
+      }
+    },
+    {
+      "includes": [
+        "packages/usage-engine-control/src/**/*.ts",
+        "packages/web-contract/src/**/*.ts"
+      ],
+      "linter": {
+        "rules": {
+          "performance": {
+            "noNamespaceImport": "off"
+          },
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "paths": {
+                  "effect": "Import Effect only through its validation modules (effect/Schema, SchemaIssue, SchemaAST, SchemaGetter, SchemaTransformation, Exit, Result; ADR 0106).",
+                  "effect/Effect": "Import Effect only through its validation modules (effect/Schema, SchemaIssue, SchemaAST, SchemaGetter, SchemaTransformation, Exit, Result; ADR 0106).",
+                  "effect/Layer": "Import Effect only through its validation modules (effect/Schema, SchemaIssue, SchemaAST, SchemaGetter, SchemaTransformation, Exit, Result; ADR 0106).",
+                  "effect/Context": "Import Effect only through its validation modules (effect/Schema, SchemaIssue, SchemaAST, SchemaGetter, SchemaTransformation, Exit, Result; ADR 0106).",
+                  "effect/ManagedRuntime": "Import Effect only through its validation modules (effect/Schema, SchemaIssue, SchemaAST, SchemaGetter, SchemaTransformation, Exit, Result; ADR 0106)."
+                },
+                "patterns": [
+                  {
+                    "group": [
+                      "../packages/**",
+                      "../../packages/**",
+                      "../../../packages/**",
+                      "../apps/**",
+                      "../../apps/**",
+                      "../../../apps/**",
+                      "@ai-usage/*/src",
+                      "@ai-usage/*/src/**"
+                    ],
+                    "message": "Use workspace package imports and public package exports instead of relative workspace paths or private src paths."
+                  },
+                  {
+                    "group": [
+                      "@ai-usage/design-system/tokens",
+                      "**/styled-system/tokens",
+                      "**/styled-system/tokens/**"
+                    ],
+                    "message": "Read theme tokens through extracted styles, never through the generated token() helper: Panda prunes the variables no extracted style reaches."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["packages/mcp-adapter/src/**/*.ts"],
+      "linter": {
+        "rules": {
+          "performance": {
+            "noNamespaceImport": "off"
+          },
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "paths": {
+                  "effect": "Import Effect only through its subpath modules (effect/Schema, JsonSchema, StandardSchema, and effect/Effect for decoding defaults; ADR 0106, ADR 0107).",
+                  "effect/Layer": "Import Effect only through its subpath modules (effect/Schema, JsonSchema, StandardSchema, and effect/Effect for decoding defaults; ADR 0106, ADR 0107).",
+                  "effect/Context": "Import Effect only through its subpath modules (effect/Schema, JsonSchema, StandardSchema, and effect/Effect for decoding defaults; ADR 0106, ADR 0107).",
+                  "effect/ManagedRuntime": "Import Effect only through its subpath modules (effect/Schema, JsonSchema, StandardSchema, and effect/Effect for decoding defaults; ADR 0106, ADR 0107)."
+                },
+                "patterns": [
+                  {
+                    "group": [
+                      "../packages/**",
+                      "../../packages/**",
+                      "../../../packages/**",
+                      "../apps/**",
+                      "../../apps/**",
+                      "../../../apps/**",
+                      "@ai-usage/*/src",
+                      "@ai-usage/*/src/**"
+                    ],
+                    "message": "Use workspace package imports and public package exports instead of relative workspace paths or private src paths."
+                  },
+                  {
+                    "group": [
+                      "@ai-usage/design-system/tokens",
+                      "**/styled-system/tokens",
+                      "**/styled-system/tokens/**"
+                    ],
+                    "message": "Read theme tokens through extracted styles, never through the generated token() helper: Panda prunes the variables no extracted style reaches."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": [
+        "packages/local-collectors/src/github-pull-request-discovery.ts",
+        "packages/local-collectors/src/github-pull-requests.ts",
+        "packages/local-collectors/src/jira-issue-discovery.ts",
+        "packages/local-collectors/src/jira-issues.ts",
+        "apps/web/src/server/session-vcs.server.ts"
+      ],
+      "linter": {
+        "rules": {
+          "performance": {
+            "noNamespaceImport": "off"
           }
         }
       }

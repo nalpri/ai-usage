@@ -79,7 +79,7 @@ export const drawerPosition = css({
   display: { base: 'none', md: 'block' },
   textStyle: 'numeric',
   color: 'faint',
-  fontSize: '11px',
+  fontSize: '12px',
   mr: '4px',
   flex: '0 1 auto',
   minW: 0,
@@ -92,7 +92,7 @@ export const drawerLegend = css({
   gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
   gap: '4px 12px',
   color: 'muted',
-  fontSize: '11px',
+  fontSize: '12px',
 });
 
 export const drawerLegendItem = css({ display: 'flex', alignItems: 'center', gap: '6px', minW: 0 });

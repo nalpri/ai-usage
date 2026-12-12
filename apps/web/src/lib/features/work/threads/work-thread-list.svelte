@@ -1,5 +1,6 @@
 <!-- biome-ignore-all lint/a11y/useValidAriaValues: Svelte emits closed true/false ARIA states; SSR and browser regressions assert their values. -->
 <script lang="ts">
+  import { ProvenanceMarker } from '@ai-usage/design-system/svelte';
   import type {
     WorkIntakeCommandResult,
     WorkThreadCommand,
@@ -20,18 +21,17 @@
     groupThreadRowsBySituation,
     harnessName,
     projectShortLabel,
-    threadBand,
     threadDayMarks,
     threadPullRequestTracks,
     threadSituationCopy,
     threadTime,
     threadTimeline,
-    threadWaitSince,
   } from '../work-thread-model';
   import WorkThreadSources from '../work-thread-sources.svelte';
   import WorkCombineSuggestions from './work-combine-suggestions.svelte';
   import WorkHarnessGlyph from './work-harness-glyph.svelte';
   import WorkThreadArtifacts from './work-thread-artifacts.svelte';
+  import { workThreadVolumePresentation } from './work-thread-volume';
 
   const LEGEND_MILESTONES = [
     ['pull-request-opened', 'PR opened'],
@@ -136,16 +136,9 @@
     }
   };
   let groupByProject = $state(false);
-  const situations = $derived(
-    new Map(
-      rows.map((row) => [
-        row.thread.threadId,
-        threadSituationCopy(row, dataset.generatedAt, dataset.sources, timeZone),
-      ]),
-    ),
-  );
-  const situationOf = (row: WorkThreadRow) =>
-    situations.get(row.thread.threadId) ?? threadSituationCopy(row, dataset.generatedAt, dataset.sources, timeZone);
+  // Each row is served with its reading, read with its own page's time and sources; the list words it.
+  const situations = $derived(new Map(rows.map((row) => [row.thread.threadId, threadSituationCopy(row, timeZone)])));
+  const situationOf = (row: WorkThreadRow) => situations.get(row.thread.threadId) ?? threadSituationCopy(row, timeZone);
   const groups = $derived.by(
     (): readonly { project: string; label: string; note?: string; tasks: readonly WorkThreadRow[] }[] => {
       if (groupByProject) {
@@ -154,8 +147,8 @@
       if (grouping === 'band') {
         return groupThreadRowsByBand(
           rows,
-          (row) => threadBand(row, situationOf(row), dataset.generatedAt),
-          (row) => threadWaitSince(row, situationOf(row)).at,
+          (row) => row.reading.band,
+          (row) => row.reading.waitSince.at,
         );
       }
       return groupThreadRowsBySituation(rows, (row) => situationOf(row).hint);
@@ -315,6 +308,7 @@
           {@const stale = situation.remainders.some((remainder) => remainder.kind === 'source-stale')}
           {@const buckets = bucketThreadMarks(row.marks, timeZone)}
           {@const lane = threadPullRequestTracks(row.marks, timeZone)}
+          {@const volume = workThreadVolumePresentation(row.volume)}
           <article
             aria-current={selectedId === row.thread.threadId ? 'true' : undefined}
             class="wt-task-row"
@@ -343,7 +337,14 @@
                 linked
                 {row.sessionCount === 1 ? 'session' : 'sessions'}{row.delegatedSessionCount > 0
                   ? ` · ${row.delegatedSessionCount} delegated`
-                  : ''}{row.combinedThreads.length > 0
+                  : ''}
+                {#if volume !== null}
+                  {` · ${volume.text}`}{volume.mention === null ? '' : ` · ${volume.mention}`}
+                  {#if volume.facts.length > 0}
+                    {' '}<ProvenanceMarker facts={volume.facts} />
+                  {/if}
+                {/if}
+                {row.combinedThreads.length > 0
                   ? ` · combines ${row.combinedThreads.length + 1} tasks`
                   : ''}{lane.hidden > 0
                   ? ` · ${lane.hidden} more ${lane.hidden === 1 ? 'PR' : 'PRs'} in day details`

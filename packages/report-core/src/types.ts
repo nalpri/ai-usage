@@ -7,7 +7,7 @@ export interface Rates {
   out: number;
 }
 
-export type TitleSource = 'ai' | 'first-prompt' | 'agent-role' | 'id';
+export type TitleSource = 'ai' | 'first-prompt' | 'agent-role' | 'id' | 'desktop';
 
 export const originProvenanceKinds = ['origin-unsupported', 'origin-absent', 'origin-degraded'] as const;
 export type OriginProvenanceKind = (typeof originProvenanceKinds)[number];
@@ -26,8 +26,9 @@ export interface UsageRowSource {
   delegatedSessions?: readonly { harness: 'codex'; sourceSessionId: string }[];
   harnessKey: string;
   /**
-   * How the harness says the session was started: `exec` for a non-interactive run (`codex exec`),
-   * `interactive` for a terminal or editor session. Absent when the harness did not say.
+   * How the harness says the session was started: `exec` for a non-interactive run (`codex exec`,
+   * `claude -p`), `interactive` for a terminal, editor or desktop session. Absent when the harness did
+   * not say, or said something that cannot be mapped without guessing (ADR 0110).
    */
   launchMode?: 'exec' | 'interactive';
   machineId?: string;
@@ -96,6 +97,30 @@ export type Row = UsageRow;
 export type UsageRowWithOptionalSource = UsageRow & {
   source?: UsageRowSource;
 };
+
+/** One native usage record a usage row aggregates, such as one line of a Cursor usage-events export (ADR 0100). */
+export interface SourceTurn {
+  readonly atMs: number;
+  readonly costActual: number;
+  readonly costQuota: number;
+  /** 32 lowercase hex characters: the first 128 bits of the SHA-256 of the harness's native turn key. */
+  readonly key: string;
+  readonly model: string;
+  readonly tokCr: number;
+  readonly tokCw: number;
+  readonly tokIn: number;
+  readonly tokOut: number;
+}
+
+/** Every source turn one pass read, grouped by the emitted row that holds it (ADR 0100). */
+export interface HeldSourceTurns<HolderRow> {
+  /** Each turn read this pass appears in exactly one holder; a holder holds at least one turn. */
+  readonly holders: readonly { readonly row: HolderRow; readonly turns: readonly SourceTurn[] }[];
+  /** Version of the native turn key; a record of another version is treated as absent. */
+  readonly keyVersion: number;
+  /** How far before a session row's `date` its turns may lie (Cursor: the reconcile window). */
+  readonly sessionLeadMs: number;
+}
 
 export type CollectedUsageRow = UsageRow & {
   source: UsageRowSource;

@@ -8,9 +8,9 @@
  */
 export const rpcGetPaths: readonly string[] = [
   'campaign/labelOverrides',
-  'delegation/job',
   'delegation/jobs',
   'delegation/settings',
+  'report/activityRange',
   'report/revisionBootstrap',
   'report/revisionManifest',
   'runtime/reportPerfEnabled',

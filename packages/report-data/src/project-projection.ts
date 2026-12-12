@@ -76,9 +76,6 @@ type CanonicalProjectSourceResolver = (
   authority: SourceAuthority,
 ) => CanonicalProjectSource;
 
-export const authorizeRows = (rows: readonly SourcedRow[], authority: SourceAuthority): AuthorizedSourceRow[] =>
-  rows.map((row) => ({ authority, row }));
-
 const projectFromRow = (row: SourcedRow): string =>
   (row as SourcedRow & { readonly rawProject?: string }).rawProject ||
   row.project ||

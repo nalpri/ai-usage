@@ -1,18 +1,18 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { link, lstat, rename, unlink } from 'node:fs/promises';
 import path from 'node:path';
-import { maxSkillMarkdownBytes, type SkillMarkdownDocument, type SkillMarkdownWriteInput } from './contracts';
+import { maxSkillMarkdownBytes, type SkillMarkdownDocument } from './contracts';
 import { isMissingPathError, isRecord } from './diagnostics';
 import {
   atomicWriteFile,
   existingRegularFileMode,
   readBoundedRegularFile,
   sameFileIdentity,
+  syncDirectory,
   withSerializedFileMutation,
   writeExclusiveFile,
 } from './filesystem';
 import { parseSkillName } from './shared';
-import { assertRecord, parseRequiredNonEmptyString, parseString } from './validation';
 import { isPathWithin, resolveCanonicalPath } from './verified-path';
 
 const sha256 = (buffer: Buffer | string): string => createHash('sha256').update(buffer).digest('hex');
@@ -75,23 +75,6 @@ export const readSkillMarkdown = async (input: {
 
 const sha256Pattern = /^[a-f0-9]{64}$/;
 
-export const parseSkillMarkdownWriteInput = (input: unknown): SkillMarkdownWriteInput => {
-  const record = assertRecord(input, 'skill markdown write input');
-  const content = parseString(record.content, 'content');
-  if (Buffer.byteLength(content, 'utf8') > maxSkillMarkdownBytes) {
-    throw new Error('content must be at most 262144 bytes');
-  }
-  const baseSha256 = parseRequiredNonEmptyString(record.baseSha256, 'baseSha256');
-  if (!sha256Pattern.test(baseSha256)) {
-    throw new Error('baseSha256 must be a 64-character lowercase hex string');
-  }
-  return {
-    baseSha256,
-    content,
-    skillName: parseSkillName(record.skillName),
-  };
-};
-
 const linkClaimedMarkdownNoClobber = async (claimedPath: string, markdownPath: string): Promise<boolean> => {
   try {
     await link(claimedPath, markdownPath);
@@ -106,8 +89,20 @@ const linkClaimedMarkdownNoClobber = async (claimedPath: string, markdownPath: s
 
 type SkillMarkdownWriteResult = { ok: true } | { ok: false; reason: 'conflict' | 'not-found' | 'too-large' };
 
+export interface SkillMarkdownPublishPort {
+  readonly link: (existingPath: string, newPath: string) => Promise<void>;
+  readonly syncDirectory: (directory: string) => Promise<void>;
+}
+
+const nodeSkillMarkdownPublishPort: SkillMarkdownPublishPort = {
+  link,
+  syncDirectory: (directory) => syncDirectory(directory),
+};
+
 export interface SkillMarkdownWriteHooks {
   afterClaim?: (paths: SkillMarkdownRecoveryPaths) => Promise<void>;
+  /** The publishing link and the directory sync after it; the real calls when absent. */
+  publish?: SkillMarkdownPublishPort;
 }
 
 interface SkillMarkdownWriteJournal {
@@ -292,8 +287,17 @@ const journalReadIsUnchanged = async (
   );
 };
 
+/**
+ * Recovery syncs the SKILL.md directory through `sync` before it clears a publication or a restore: the name
+ * SKILL.md stands under is durable before the journal, the temporary file or the claim that could recover it goes.
+ */
+type SkillMarkdownRecovery = (
+  paths: SkillMarkdownRecoveryPaths,
+  sync?: (directory: string) => Promise<void>,
+) => Promise<'blocked' | 'ready'>;
+
 // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
-export const recoverSkillMarkdownWrite = async (paths: SkillMarkdownRecoveryPaths): Promise<'blocked' | 'ready'> => {
+export const recoverSkillMarkdownWrite: SkillMarkdownRecovery = async (paths, sync = syncDirectory) => {
   const journalRead = await readSkillMarkdownWriteJournal(paths.journalPath);
   if (journalRead.kind === 'invalid') {
     return 'blocked';
@@ -315,6 +319,8 @@ export const recoverSkillMarkdownWrite = async (paths: SkillMarkdownRecoveryPath
     if (!sameFileIdentity(currentMarkdownStat, markdownRead.identity)) {
       return 'blocked';
     }
+    // An earlier restore may have stopped before its sync; the claim is the last copy that could recover SKILL.md.
+    await sync(path.dirname(paths.markdownPath));
     return (await removeArtifactWithIdentity(paths.claimPath, claimRead.identity)) ? 'ready' : 'blocked';
   }
   const { journal } = journalRead;
@@ -362,8 +368,12 @@ export const recoverSkillMarkdownWrite = async (paths: SkillMarkdownRecoveryPath
     ) {
       return 'blocked';
     }
-    const restored = await linkClaimedMarkdownNoClobber(paths.claimPath, paths.markdownPath);
-    if (!(restored && (await cleanupValidatedSkillMarkdownJournal(paths, journal, cleanupExpected)))) {
+    if (!(await linkClaimedMarkdownNoClobber(paths.claimPath, paths.markdownPath))) {
+      return 'blocked';
+    }
+    // A failing sync rejects and leaves the journal, the temporary file and the claim for the next attempt.
+    await sync(path.dirname(paths.markdownPath));
+    if (!(await cleanupValidatedSkillMarkdownJournal(paths, journal, cleanupExpected))) {
       return 'blocked';
     }
     return (await removeArtifactWithIdentity(paths.claimPath, claimValidation.identity)) ? 'ready' : 'blocked';
@@ -386,11 +396,16 @@ export const recoverSkillMarkdownWrite = async (paths: SkillMarkdownRecoveryPath
     return 'blocked';
   }
   if (isRollback) {
+    // The restoring link may not be durable yet: an earlier restore can have failed at its sync.
+    await sync(path.dirname(paths.markdownPath));
     if (!(await cleanupValidatedSkillMarkdownJournal(paths, journal, cleanupExpected))) {
       return 'blocked';
     }
     return (await removeArtifactWithIdentity(paths.claimPath, claimValidation.identity)) ? 'ready' : 'blocked';
   }
+  // The publishing write may have failed at its directory sync: sync the published name before the evidence goes.
+  // A failing sync rejects and leaves the recovery artifacts in place for the next attempt.
+  await sync(path.dirname(paths.markdownPath));
   if (!(await removeArtifactWithIdentity(paths.claimPath, claimValidation.identity))) {
     return 'blocked';
   }
@@ -416,6 +431,7 @@ const restoreClaimAndCleanupJournal = async (
   paths: SkillMarkdownRecoveryPaths,
   journal: SkillMarkdownWriteJournal,
   reason: 'conflict' | 'not-found' | 'too-large',
+  sync: (directory: string) => Promise<void>,
 ): Promise<SkillMarkdownWriteResult> => {
   const journalRead = await readSkillMarkdownWriteJournal(paths.journalPath);
   const tempValidation = await validateRecoveryArtifact(
@@ -438,20 +454,38 @@ const restoreClaimAndCleanupJournal = async (
   ) {
     return { ok: false, reason: 'conflict' };
   }
-  const restored = await linkClaimedMarkdownNoClobber(paths.claimPath, paths.markdownPath);
+  if (!(await linkClaimedMarkdownNoClobber(paths.claimPath, paths.markdownPath))) {
+    return { ok: false, reason: 'conflict' };
+  }
+  // The restored name is durable before the journal, the temporary file and the claim go. A failing sync rejects
+  // with all three in place; the next recovery finds the rollback, syncs again and only then cleans up.
+  await sync(path.dirname(paths.markdownPath));
   if (
     !(
-      restored &&
       (await cleanupValidatedSkillMarkdownJournal(paths, journal, {
         journalIdentity: journalRead.identity,
         tempValidation,
-      })) &&
-      (await removeArtifactWithIdentity(paths.claimPath, claimValidation.identity))
+      })) && (await removeArtifactWithIdentity(paths.claimPath, claimValidation.identity))
     )
   ) {
     return { ok: false, reason: 'conflict' };
   }
   return { ok: false, reason };
+};
+
+/** Restores the claim after a failed change step, then rethrows that failure; a failed restore is reported beside it. */
+const restoreClaimAndRethrow = async (
+  paths: SkillMarkdownRecoveryPaths,
+  journal: SkillMarkdownWriteJournal,
+  sync: (directory: string) => Promise<void>,
+  failure: unknown,
+): Promise<never> => {
+  try {
+    await restoreClaimAndCleanupJournal(paths, journal, 'conflict', sync);
+  } catch (restoreFailure) {
+    throw new AggregateError([failure, restoreFailure], 'skill markdown change failed and its restore did not finish');
+  }
+  throw failure;
 };
 
 export const writeSkillMarkdownWithHooks = async (
@@ -475,9 +509,10 @@ export const writeSkillMarkdownWithHooks = async (
     return { ok: false, reason: 'not-found' };
   }
   const recoveryPaths = recoveryPathsForMarkdown(location.markdownPath);
+  const publish = hooks.publish ?? nodeSkillMarkdownPublishPort;
   // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
   return await withSerializedFileMutation(location.markdownPath, async () => {
-    if ((await recoverSkillMarkdownWrite(recoveryPaths)) === 'blocked') {
+    if ((await recoverSkillMarkdownWrite(recoveryPaths, publish.syncDirectory)) === 'blocked') {
       return { ok: false, reason: 'conflict' };
     }
     const currentRead = await readBoundedRegularFile(location.markdownPath, maxSkillMarkdownBytes);
@@ -510,32 +545,34 @@ export const writeSkillMarkdownWithHooks = async (
     await writeSkillMarkdownJournal(recoveryPaths.journalPath, journal);
     const claimedRead = await readBoundedRegularFile(recoveryPaths.claimPath, maxSkillMarkdownBytes);
     if (claimedRead.kind === 'too-large') {
-      return await restoreClaimAndCleanupJournal(recoveryPaths, journal, 'too-large');
+      return await restoreClaimAndCleanupJournal(recoveryPaths, journal, 'too-large', publish.syncDirectory);
     }
     if (claimedRead.kind !== 'ok') {
-      return await restoreClaimAndCleanupJournal(recoveryPaths, journal, 'not-found');
+      return await restoreClaimAndCleanupJournal(recoveryPaths, journal, 'not-found', publish.syncDirectory);
     }
     if (sha256(claimedRead.buffer) !== input.baseSha256) {
-      return await restoreClaimAndCleanupJournal(recoveryPaths, journal, 'conflict');
+      return await restoreClaimAndCleanupJournal(recoveryPaths, journal, 'conflict', publish.syncDirectory);
     }
     const temporaryPath = path.join(path.dirname(location.markdownPath), journal.tempName);
     try {
       const mode = await existingRegularFileMode(recoveryPaths.claimPath, 0o600);
       await writeExclusiveFile(temporaryPath, input.content, mode);
     } catch (error) {
-      await restoreClaimAndCleanupJournal(recoveryPaths, journal, 'conflict');
-      throw error;
+      return await restoreClaimAndRethrow(recoveryPaths, journal, publish.syncDirectory, error);
     }
     try {
-      await link(temporaryPath, location.markdownPath);
+      await publish.link(temporaryPath, location.markdownPath);
     } catch (error) {
       if (isRecord(error) && error.code === 'EEXIST') {
         await cleanupValidatedSkillMarkdownJournal(recoveryPaths, journal);
         return { ok: false, reason: 'conflict' };
       }
-      await restoreClaimAndCleanupJournal(recoveryPaths, journal, 'conflict');
-      throw error;
+      return await restoreClaimAndRethrow(recoveryPaths, journal, publish.syncDirectory, error);
     }
+    // The new name is durable only once its directory is synced. A failing sync rejects with the journal still
+    // `claimed`; the next read, write or scan finds the publication complete, syncs the directory again and only
+    // then finishes its cleanup.
+    await publish.syncDirectory(path.dirname(location.markdownPath));
     journal = { ...journal, phase: 'published' };
     await writeSkillMarkdownJournal(recoveryPaths.journalPath, journal);
     const publishedJournalRead = await readSkillMarkdownWriteJournal(recoveryPaths.journalPath);

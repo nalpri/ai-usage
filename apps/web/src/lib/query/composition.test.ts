@@ -4,12 +4,13 @@ import { createORPCSvelteQueryUtils } from '@orpc/svelte-query';
 import { QueryObserver } from '@tanstack/svelte-query';
 import { createWebRpcClient } from '../rpc/client';
 import { createWebQueryClient, dehydrateWebQueryClient } from './client';
-import { createPublicationQueryInvalidator, createWebQueryRuntime, webQueryOwnership } from './composition';
+import { createWebQueryRuntime, webQueryOwnership } from './composition';
 import { skillObservationsKey } from './identities/skills';
-import { controlPlaneKey, currentAliasKey, finiteSwrKey, immutableRevisionKey } from './keys';
-import { reportBootstrapKey, reportManifestKey } from './options/report';
+import { currentAliasKey, finiteSwrKey } from './keys';
+import { quotaHistoryQueryOptions, quotaRailQueryOptions } from './options/quota';
+import { reportBootstrapKey } from './options/report';
 import { queryPolicy } from './policies';
-import { currentReportAliasKeys, publicationInvalidatedKeys } from './publication';
+import { currentReportAliasKeys, publicationInvalidatedKeys, reportActivityRangeKey } from './publication';
 
 const invalidRpcResponse = (): Response => Response.json({ invalid: true });
 const BULK_GC_TIME_MS = 20;
@@ -94,82 +95,17 @@ describe('Web Query composition', () => {
     runtime.queryClient.clear();
   });
 
-  test('QUERY-CONVERGENCE-PUBLICATION: refetches two current aliases once and nothing else', async () => {
-    const queryClient = createWebQueryClient();
-    const calls = {
-      bootstrap: 0,
-      exact: 0,
-      manifest: 0,
-    };
-    const bootstrapOptions = {
-      ...queryPolicy('current-alias-swr'),
-      queryFn: () => {
-        calls.bootstrap += 1;
-        return 'bootstrap';
-      },
-      queryKey: reportBootstrapKey(),
-    };
-    const manifestOptions = {
-      ...queryPolicy('current-alias-swr'),
-      queryFn: () => {
-        calls.manifest += 1;
-        return 'manifest';
-      },
-      queryKey: reportManifestKey(),
-    };
-    const exactOptions = {
-      ...queryPolicy('immutable-revision'),
-      queryFn: () => {
-        calls.exact += 1;
-        return 'exact';
-      },
-      queryKey: immutableRevisionKey('report', 'revision-1', 'fingerprint-1', 'overview'),
-    };
-    await Promise.all([
-      queryClient.fetchQuery(bootstrapOptions),
-      queryClient.fetchQuery(manifestOptions),
-      queryClient.fetchQuery(exactOptions),
-    ]);
-    const unrelatedKeys = [
-      finiteSwrKey('quota', '24h'),
-      finiteSwrKey('skills', 'snapshot'),
-      controlPlaneKey('sync', 'fleet', 'generation-1'),
-      controlPlaneKey('sources', 'snapshot'),
-    ] as const;
-    for (const key of unrelatedKeys) {
-      queryClient.setQueryData(key, 'unrelated');
-    }
-    const observers = [
-      new QueryObserver(queryClient, bootstrapOptions),
-      new QueryObserver(queryClient, manifestOptions),
-      new QueryObserver(queryClient, exactOptions),
-    ];
-    const unsubscribers = observers.map((observer) => observer.subscribe(() => undefined));
-    const invalidatePublication = createPublicationQueryInvalidator(queryClient);
-
-    expect(await invalidatePublication('revision-2')).toBe(true);
-    expect(await invalidatePublication('revision-2')).toBe(false);
-
-    expect(calls).toEqual({ bootstrap: 2, exact: 1, manifest: 2 });
-    expect(queryClient.getQueryState(exactOptions.queryKey)?.isInvalidated).toBe(false);
-    for (const key of unrelatedKeys) {
-      expect(queryClient.getQueryState(key)?.isInvalidated).toBe(false);
-    }
-    for (const unsubscribe of unsubscribers) {
-      unsubscribe();
-    }
-    queryClient.clear();
-  });
-
   test('QUERY-CONVERGENCE-OWNERSHIP: assigns every family a named finite-GC policy', async () => {
     expect(webQueryOwnership.map(({ family }) => family)).toEqual([
       'session-analysis',
       'session-analysis-evidence',
       'session-analysis-status',
       'report-current',
+      'report-activity-range',
       'report-exact',
       'session',
-      'quota',
+      'quota-rail',
+      'quota-history',
       'skills',
       'skill-observations',
       'work-attention',
@@ -181,12 +117,18 @@ describe('Web Query composition', () => {
       'sync',
       'sources',
     ]);
-    // Exactly two families react to a completed publication cycle, and they react differently. The
-    // report aliases are swept because the cycle republished or renewed the revision they name;
-    // skill observations are swept because that same cycle wrote them and nothing else can.
+    // Three families react to a completed publication cycle, in two different ways. The report
+    // aliases and the activity range read from them are swept because the cycle republished or renewed
+    // the revision they name; skill observations because that same cycle wrote them and nothing else can.
     expect(webQueryOwnership.filter(({ publication }) => publication !== 'none')).toEqual([
       {
         family: 'report-current',
+        policy: 'current-alias-swr',
+        publication: 'invalidate-current-alias',
+        rendering: 'ssr-awaited',
+      },
+      {
+        family: 'report-activity-range',
         policy: 'current-alias-swr',
         publication: 'invalidate-current-alias',
         rendering: 'ssr-awaited',
@@ -200,7 +142,11 @@ describe('Web Query composition', () => {
     ]);
     // The declared behaviour is the behaviour: what a cycle actually invalidates is what this
     // metadata says it does, so the two cannot drift apart unnoticed.
-    expect(publicationInvalidatedKeys()).toEqual([...currentReportAliasKeys(), skillObservationsKey()]);
+    expect(publicationInvalidatedKeys()).toEqual([
+      ...currentReportAliasKeys(),
+      reportActivityRangeKey(),
+      skillObservationsKey(),
+    ]);
     for (const { policy } of webQueryOwnership) {
       expect(Number.isFinite(queryPolicy(policy).gcTime)).toBe(true);
     }
@@ -217,6 +163,44 @@ describe('Web Query composition', () => {
     expect(queryClient.getQueryCache().getAll()).toHaveLength(1000);
     await Bun.sleep(BULK_GC_SETTLE_MS);
     expect(queryClient.getQueryCache().getAll()).toEqual([]);
+  });
+
+  test('QUERY-CONVERGENCE-OWNERSHIP: declares the policy each quota read actually runs', () => {
+    const declaredPolicy = (family: string) => {
+      const row = webQueryOwnership.find((entry) => entry.family === family);
+      if (row === undefined) {
+        throw new Error(`No ownership row for ${family}.`);
+      }
+      return queryPolicy(row.policy);
+    };
+    const quotaClient = { getProviderQuotaHistory: () => Promise.reject(new Error('Not called.')) };
+    const execution = { browser: false, enabled: false };
+    const runtimeFields = ({
+      refetchInterval,
+      refetchOnMount,
+      refetchOnWindowFocus,
+      staleTime,
+    }: {
+      readonly refetchInterval?: unknown;
+      readonly refetchOnMount?: unknown;
+      readonly refetchOnWindowFocus?: unknown;
+      readonly staleTime?: unknown;
+    }) => ({
+      refetchInterval,
+      refetchOnMount,
+      refetchOnWindowFocus,
+      staleTime,
+    });
+    const rail = quotaRailQueryOptions(quotaClient, execution);
+    const history = quotaHistoryQueryOptions(
+      quotaClient,
+      { from: '2026-08-01T00:00:00.000Z', maximumPoints: 2, to: '2026-08-07T00:00:00.000Z' },
+      { range: '7d' },
+      execution,
+    );
+
+    expect(runtimeFields(declaredPolicy('quota-rail'))).toEqual(runtimeFields(rail));
+    expect(runtimeFields(declaredPolicy('quota-history'))).toEqual(runtimeFields(history));
   });
 
   test('QUERY-ORPC-IDENTITY: derives stable keys, deduplicates calls, and forwards cancellation', async () => {

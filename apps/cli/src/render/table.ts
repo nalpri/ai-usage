@@ -2,8 +2,8 @@ import { sourceLabel } from '@ai-usage/report-core/snapshot';
 import type { Row } from '@ai-usage/report-core/types';
 import {
   usageRowActiveDate,
+  usageRowApiPriceMeasurement,
   usageRowLineDelta,
-  usageRowPricedCost,
   usageRowSessionLabel,
 } from '@ai-usage/report-core/usage-row';
 import { clr, costStyle, harnessColor, id, provColor } from './colors';
@@ -17,12 +17,19 @@ interface Col {
   w: number;
 }
 
+/**
+ * One session's API value in the analytics notation (`analytics.ts`): exact, a known subtotal
+ * marked `≥` when one of its models has no price, `?` when nothing of it is priced.
+ */
 const fmtCost = (r: Row) => {
   if (r.usageUnavailable) {
     return 'n/a';
   }
-  const cost = usageRowPricedCost(r);
-  return cost == null ? '?' : `$${cost.toFixed(2)}`;
+  const measurement = usageRowApiPriceMeasurement(r);
+  if (measurement.state !== 'partially measured') {
+    return `$${measurement.knownCost.toFixed(2)}`;
+  }
+  return measurement.knownCost > 0 ? `≥ $${measurement.knownCost.toFixed(2)}` : '?';
 };
 
 const fmtTokens = (r: Row, value: number) => (r.usageUnavailable ? 'n/a' : fmtNum(value));
@@ -43,7 +50,11 @@ const fmtRtkSaved = (r: Row) => {
   return `${pct.toFixed(pct >= 10 ? 0 : 1)}%`;
 };
 
+/** Narrowest `$API` column; it grows to the widest cell so no dollar figure loses a digit. */
+const MIN_COST_WIDTH = 10;
+
 export const renderTable = (rows: Row[], wide = false) => {
+  const costWidth = rows.reduce((width, r) => Math.max(width, fmtCost(r).length), MIN_COST_WIDTH);
   const cols: Col[] = [
     {
       h: 'Date',
@@ -93,7 +104,7 @@ export const renderTable = (rows: Row[], wide = false) => {
           },
         ]
       : []),
-    { h: '$API', f: fmtCost, w: 8, r: true, c: (r) => costStyle(r) },
+    { h: '$API', f: fmtCost, w: costWidth, r: true, c: (r) => costStyle(r) },
     { h: 'RTK', f: fmtRtkSaved, w: 8, r: true, c: () => clr.green },
     ...(wide
       ? ([

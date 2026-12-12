@@ -1,6 +1,10 @@
 import { describe, expect, test } from 'bun:test';
+import type { SerializedRow } from '@ai-usage/report-core/report-data';
 import {
+  enrichSessionPresentationRow,
+  parseSessionLookupRequest,
   parseSessionQueryRequest,
+  projectSessionLookup,
   type SessionLookupRequest,
   type SessionLookupResult,
   type SessionPageResult,
@@ -12,15 +16,13 @@ import {
 } from '@ai-usage/report-core/session-query';
 import { isCancelledError, QueryObserver } from '@tanstack/svelte-query';
 import { sessionDetailFixtureResponse } from '../../features/sessions/detail/session-detail.fixtures';
-import type { SessionClientAdapter } from '../../rpc/session-client';
+import { syntheticSessionRow } from '../../features/sessions/table/session-table.fixtures';
+import { createSessionClientAdapter, type SessionClientAdapter } from '../../rpc/session-client';
 import { createWebQueryClient } from '../client';
-import { DEFAULT_BOUNDED_GC_TIME_MS } from '../policies';
 import {
   optionalSessionDetailQueryOptions,
   optionalSessionLookupQueryOptions,
   optionalSessionPageQueryOptions,
-  sessionCampaignChildrenKey,
-  sessionCampaignChildrenQueryOptions,
   sessionDetailKey,
   sessionDetailQueryOptions,
   sessionLookupKey,
@@ -82,6 +84,103 @@ const createSessionClientStub = (overrides: Partial<SessionClientAdapter> = {}):
 });
 
 describe('Session Query options', () => {
+  test('resolves a lookup that a newer revision answers by the source identity of the session', async () => {
+    const queryClient = createWebQueryClient();
+    // The session the detail opened at an older revision, and the same session retitled by a newer one.
+    const opened = syntheticSessionRow(0);
+    const retitled: SerializedRow = { ...opened, name: 'Renamed session', sessionLabel: 'Renamed session' };
+    const request = {
+      revision: 'revision-b',
+      rowId: opened.rowId,
+      source: { harness: opened.harness, machineId: 'synthetic-machine', sourceSessionId: 'synthetic-0' },
+    };
+    const calls: unknown[] = [];
+    // The browser adapter validates the transport's answer exactly as it does in production.
+    const client = createSessionClientAdapter({
+      campaignChildren: unusedRpc,
+      detail: unusedRpc,
+      lookup: (input) => {
+        calls.push(input);
+        const data = projectSessionLookup([retitled], parseSessionLookupRequest(input));
+        return Promise.resolve({
+          data,
+          ok: true as const,
+          requestFingerprint: data.requestFingerprint,
+          revision: data.revision,
+        });
+      },
+      neighbors: unusedRpc,
+      page: unusedRpc,
+      vcs: unusedRpc,
+    });
+    try {
+      const answer = await queryClient.fetchQuery(sessionLookupQueryOptions(client, request, { browser: true }));
+      expect(calls).toEqual([request]);
+      expect(answer.ok && answer.data.found).toBe(true);
+      expect(answer.ok ? answer.data.row?.rowId : undefined).toBe(enrichSessionPresentationRow(retitled).rowId);
+      expect(sessionLookupKey(request)).not.toEqual(
+        sessionLookupKey({ revision: request.revision, rowId: request.rowId }),
+      );
+    } finally {
+      queryClient.clear();
+    }
+  });
+
+  test('never serves a lookup with a source from the cache of a row id that spells the same identity', async () => {
+    const opened = syntheticSessionRow(0);
+    const retitled: SerializedRow = { ...opened, name: 'Renamed session', sessionLabel: 'Renamed session' };
+    const source = { harness: opened.harness, machineId: 'synthetic-machine', sourceSessionId: 'synthetic-0' };
+    const withSource = { revision: 'revision-b', rowId: opened.rowId, source };
+    // A row id that is itself the text a lookup with a source used to hash.
+    const crafted = {
+      revision: 'revision-b',
+      rowId: JSON.stringify([opened.rowId, source.machineId, source.harness, source.sourceSessionId]),
+    };
+    expect(sessionLookupFingerprint(withSource)).not.toBe(sessionLookupFingerprint(crafted));
+    expect(sessionLookupKey(withSource)).not.toEqual(sessionLookupKey(crafted));
+    const answerWith = (queryClient: ReturnType<typeof createWebQueryClient>, calls: unknown[]) => {
+      const client = createSessionClientAdapter({
+        campaignChildren: unusedRpc,
+        detail: unusedRpc,
+        lookup: (input) => {
+          calls.push(input);
+          const data = projectSessionLookup([retitled], parseSessionLookupRequest(input));
+          return Promise.resolve({
+            data,
+            ok: true as const,
+            requestFingerprint: data.requestFingerprint,
+            revision: data.revision,
+          });
+        },
+        neighbors: unusedRpc,
+        page: unusedRpc,
+        vcs: unusedRpc,
+      });
+      return async (request: SessionLookupRequest) =>
+        await queryClient.fetchQuery(sessionLookupQueryOptions(client, request, { browser: true }));
+    };
+    for (const order of [
+      [crafted, withSource],
+      [withSource, crafted],
+    ] as const) {
+      const queryClient = createWebQueryClient();
+      const calls: unknown[] = [];
+      const lookup = answerWith(queryClient, calls);
+      try {
+        const answers = new Map<SessionLookupRequest, boolean>();
+        for (const request of order) {
+          const answer = await lookup(request);
+          answers.set(request, answer.ok && answer.data.found);
+        }
+        expect(calls).toEqual([...order]);
+        expect(answers.get(withSource)).toBe(true);
+        expect(answers.get(crafted)).toBe(false);
+      } finally {
+        queryClient.clear();
+      }
+    }
+  });
+
   test('retains lookup data at its original revision only while the same session is requested', () => {
     const queryClient = createWebQueryClient();
     const client = createSessionClientStub({ lookup: () => new Promise(() => undefined) });
@@ -232,22 +331,11 @@ describe('Session Query options', () => {
     expect(sessionPageKey({ ...query, cursor: 'cursor-1' })).not.toEqual(
       sessionPageKey({ ...query, cursor: 'cursor-2' }),
     );
-    expect(sessionCampaignChildrenKey(campaignRequest)).not.toEqual(sessionNeighborsKey(neighborRequest));
-    expect(sessionCampaignChildrenKey({ ...campaignRequest, campaignKey: 'campaign-2' })).not.toEqual(
-      sessionCampaignChildrenKey(campaignRequest),
-    );
     const campaignCursorOne = { ...campaignRequest, query: { ...query, cursor: 'cursor-1' } };
     const campaignCursorTwo = { ...campaignRequest, query: { ...query, cursor: 'cursor-2' } };
     expect(sessionCampaignChildrenFingerprint(campaignCursorOne)).toBe(
       sessionCampaignChildrenFingerprint(campaignCursorTwo),
     );
-    expect(sessionCampaignChildrenKey(campaignCursorOne)).not.toEqual(sessionCampaignChildrenKey(campaignCursorTwo));
-    expect(
-      sessionCampaignChildrenKey({
-        ...campaignRequest,
-        query: { ...query, filters: { ...query.filters, query: 'changed' } },
-      }),
-    ).not.toEqual(sessionCampaignChildrenKey(campaignRequest));
     expect(sessionNeighborsKey({ ...neighborRequest, rowId: 'row-2' })).not.toEqual(
       sessionNeighborsKey(neighborRequest),
     );
@@ -263,17 +351,6 @@ describe('Session Query options', () => {
     expect(sessionDetailKey({ ...rowRequest, revision: 'revision-2' })).not.toEqual(sessionDetailKey(rowRequest));
     expect(sessionVcsKey({ ...rowRequest, rowId: 'row-2' })).not.toEqual(sessionVcsKey(rowRequest));
     expect(sessionVcsKey({ ...rowRequest, revision: 'revision-2' })).not.toEqual(sessionVcsKey(rowRequest));
-
-    const options = sessionCampaignChildrenQueryOptions(createSessionClientStub(), campaignRequest, {
-      browser: false,
-    });
-    expect(options).toMatchObject({
-      enabled: false,
-      gcTime: DEFAULT_BOUNDED_GC_TIME_MS,
-      refetchOnMount: false,
-      retry: false,
-      staleTime: Number.POSITIVE_INFINITY,
-    });
   });
 
   test('awaits critical SSR options and forwards the exact cancellation signal', async () => {

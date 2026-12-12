@@ -130,6 +130,7 @@ export const DELEGATION_HARNESS_CONTROLS: Readonly<Record<DelegationExecutorHarn
       'managed policy settings cannot be excluded',
       'turn cap not qualifiable from --help',
       'the harness writes its own session log',
+      'reads are not confined to the checkout',
     ],
   },
   codex: {
@@ -141,12 +142,14 @@ export const DELEGATION_HARNESS_CONTROLS: Readonly<Record<DelegationExecutorHarn
       'web search disabled',
       'hooks and multi-agent disabled',
       'refuses a checkout carrying .codex/config.toml',
+      'project instruction files (AGENTS.md) not loaded',
     ],
     limits: [
       '-c overrides are not validated by the CLI',
       'no turn cap (the deadline bounds the run)',
       'account identity not observable',
       'the harness writes its own session log',
+      'reads are not confined to the checkout',
     ],
   },
 };

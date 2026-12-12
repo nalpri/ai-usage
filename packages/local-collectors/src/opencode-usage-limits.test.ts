@@ -7,6 +7,9 @@ import {
 import { Cause, Effect, Exit } from 'effect';
 import { createOpenCodeUsageLimitsBatchSource, OpenCodeQuotaCollectionError } from './opencode-usage-limits';
 
+/** The engine-owned directory the helper runs from; never created, since the runner is injected. */
+const WORKING_DIRECTORY = '/state/quota-helpers';
+
 const REQUEST = {
   machineId: 'machine-1',
   machineLabel: 'Desktop',
@@ -31,6 +34,7 @@ const liveData = () => ({
 
 const runnerReturning = (result: Partial<BoundedProcessResult>, calls: BoundedProcessOptions[] = []) =>
   createOpenCodeUsageLimitsBatchSource({
+    workingDirectory: WORKING_DIRECTORY,
     run: (options) => {
       calls.push(options);
       return Effect.succeed({ durationMs: 1, exitCode: 0, stdout: '', ...result });
@@ -62,7 +66,7 @@ describe('OpenCode usage-limits source', () => {
     const [call] = calls;
     expect(call?.command).toBe('opencode');
     expect(call?.args).toEqual(['api', '--standalone', 'experimental.usage.limits']);
-    expect(call?.cwd).not.toBe(process.cwd());
+    expect(call?.cwd).toBe(WORKING_DIRECTORY);
     // Only switches are named; no credential or provider variable is handed to the child.
     expect(Object.keys(call?.env ?? {}).sort()).toEqual([
       'NO_COLOR',
@@ -185,6 +189,7 @@ describe('OpenCode usage-limits source', () => {
   test('reads a CLI older than the route as unsupported, from its one classified stderr fact', async () => {
     const calls: BoundedProcessOptions[] = [];
     const source = createOpenCodeUsageLimitsBatchSource({
+      workingDirectory: WORKING_DIRECTORY,
       run: (options) => {
         calls.push(options);
         return Effect.succeed({
@@ -211,6 +216,7 @@ describe('OpenCode usage-limits source', () => {
   test('maps the bounded runner failures', async () => {
     const failing = (kind: BoundedProcessError['kind']) =>
       createOpenCodeUsageLimitsBatchSource({
+        workingDirectory: WORKING_DIRECTORY,
         run: () => Effect.fail(new BoundedProcessError({ kind, message: kind })),
       });
     expect((await failureOf(failing('unavailable'))).reason).toBe('unsupported');
@@ -226,6 +232,7 @@ describe('OpenCode usage-limits source', () => {
 
   test('refuses a relative executable path', async () => {
     const source = createOpenCodeUsageLimitsBatchSource({
+      workingDirectory: WORKING_DIRECTORY,
       command: 'bin/opencode',
       run: () => Effect.die(new Error('must not spawn')),
     });

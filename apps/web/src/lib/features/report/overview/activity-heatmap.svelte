@@ -19,7 +19,7 @@
     panelHeader,
     panelSub,
     panelTitle,
-  } from '@ai-usage/design-system/report';
+  } from '@ai-usage/design-system/svelte';
 
   const emptyPanel = css({ color: 'muted', fontSize: '12px' });
   const heatStrength = ['28%', '52%', '76%', '100%'] as const;

@@ -5,7 +5,11 @@ import * as reportCaptureFingerprint from '@ai-usage/report-core/report-capture-
 import { reportCaptureFingerprintForPayload } from '@ai-usage/report-core/report-capture-fingerprint';
 import type { SerializedRow } from '@ai-usage/report-core/report-data';
 import type { SessionDetailSourceAuthority } from '@ai-usage/report-core/session-detail';
-import { serializedRowsByteLength, servedReportCaptureFingerprints } from './served-report-store';
+import {
+  parseServedReportLocalContext,
+  serializedRowsByteLength,
+  servedReportCaptureFingerprints,
+} from './served-report-store';
 
 interface FingerprintCase {
   readonly localContext: object;
@@ -317,5 +321,33 @@ describe('serialized rows byte length', () => {
     ];
 
     expect(serializedRowsByteLength(rows)).toBe(Buffer.byteLength(JSON.stringify(rows)));
+  });
+});
+
+describe('served report local context', () => {
+  const context = () => ({
+    machine: { id: 'machine-a', label: 'Machine A' },
+    projectAliases: [{ match: ['alpha', 'alpha-*'], name: 'Alpha' }],
+    projectGroupConfigs: [{ id: 'group-a', name: 'Group A', sources: [{ machineId: 'machine-a', project: 'alpha' }] }],
+  });
+
+  test('builds its own alias pattern lists, as the hand parser did', () => {
+    const input = context();
+    const parsed = parseServedReportLocalContext(input);
+    expect(parsed).toEqual(input);
+    expect(parsed.projectAliases[0]?.match).not.toBe(input.projectAliases[0]?.match);
+    expect(parsed.machine).not.toBe(input.machine);
+  });
+
+  test('reads its objects by their string keys: a symbol key refuses none of them, as it never did', () => {
+    const marker = Symbol('extra');
+    const plain = parseServedReportLocalContext(context());
+    const atRoot = { ...context(), [marker]: 1 };
+    expect(parseServedReportLocalContext(atRoot)).toEqual(plain);
+    const input = context();
+    const inMachine = { ...input, machine: { ...input.machine, [marker]: 1 } };
+    expect(parseServedReportLocalContext(inMachine).machine.id).toBe('machine-a');
+    const inAlias = { ...input, projectAliases: [{ ...input.projectAliases[0], [marker]: 1 }] };
+    expect(parseServedReportLocalContext(inAlias).projectAliases).toEqual(plain.projectAliases);
   });
 });

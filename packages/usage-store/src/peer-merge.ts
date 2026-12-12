@@ -7,21 +7,20 @@ import {
 import { type MergeConfirmationToken, parseMergeConfirmationToken } from '@ai-usage/report-core/merge-proof';
 import { IMPORT_EXISTING_ROW_LOOKUP_BATCH_SIZE } from '@ai-usage/report-core/report-budgets';
 import { Effect } from 'effect';
-import { withConfirmationUsageStore, withUsageStorePreview } from './connections';
+import { withConfirmationUsageStore, withUsageStorePreview, withUsageStoreWriter } from './connections';
 import { previewStaleError, UsageStoreError, usageStoreError, usageStorePreviewStateError } from './errors';
 import {
   chunkRows,
   classifyMergeRows,
-  type ImportResult,
-  importMergeRows,
+  type MergeImportResult,
   type PreparedMergeRow,
   prepareMergeRow,
-  summarizeClassifications,
+  summarizeMergeClassifications,
   writeClassifiedMergeRows,
 } from './local-rows';
 import type { UsageStoreGenerationRecord } from './migration';
 import { revalidatePrivateStoreForConfirmation } from './private-storage';
-import type { SqliteDatabase } from './sqlite-database';
+import { inTransaction, type SqliteDatabase } from './sqlite-database';
 
 export interface ImportPeerMergeBundleInput {
   bundle: UsageMergeBundle;
@@ -32,7 +31,7 @@ export interface ImportPeerMergeBundleInput {
 
 export interface PreviewPeerMergeBundleInput extends ImportPeerMergeBundleInput {}
 
-export interface PreviewPeerMergeBundleResult extends ImportResult {
+export interface PreviewPeerMergeBundleResult extends MergeImportResult {
   confirmationToken: MergeConfirmationToken;
 }
 
@@ -40,20 +39,43 @@ export interface ConfirmPeerMergeBundleInput extends ImportPeerMergeBundleInput 
   confirmationToken: string;
 }
 
-const canonicalJson = (value: unknown): string => {
+/**
+ * Canonical JSON for the bundle digest, the store fingerprint and the merge confirmation token: keys in
+ * `localeCompare` order at every depth. Unlike report-core's `canonicalReportJson` and `canonicalJson`,
+ * it keeps `undefined` members on purpose (an object member reads `undefined`, an array slot is left
+ * empty): peers on other versions compare these digests, so its text must not change.
+ * `peer-merge.test.ts` freezes it.
+ */
+export const canonicalBundleJson = (value: unknown): string => {
   if (Array.isArray(value)) {
-    return `[${value.map((item) => canonicalJson(item)).join(',')}]`;
+    return `[${value.map((item) => canonicalBundleJson(item)).join(',')}]`;
   }
   if (typeof value === 'object' && value !== null) {
     const entries = Object.entries(value).sort(([left], [right]) => left.localeCompare(right));
-    return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${canonicalJson(item)}`).join(',')}}`;
+    return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${canonicalBundleJson(item)}`).join(',')}}`;
   }
   return JSON.stringify(value);
 };
 
+/** Classifies and writes a peer's rows inside a transaction its caller opened; returns the merge's counts. */
+const writePeerRowsInTransaction = (
+  db: SqliteDatabase,
+  preparedRows: PreparedMergeRow[],
+  now: string,
+): MergeImportResult => {
+  const classifiedRows = classifyMergeRows(
+    db,
+    preparedRows.map(({ row }) => row),
+    'portable-opaque',
+    now,
+  );
+  writeClassifiedMergeRows(db, preparedRows, classifiedRows, now, 'portable-opaque');
+  return summarizeMergeClassifications(classifiedRows);
+};
+
 export const importPeerMergeBundle = (
   input: ImportPeerMergeBundleInput,
-): Effect.Effect<ImportResult, UsageStoreError> => {
+): Effect.Effect<MergeImportResult, UsageStoreError> => {
   let bundle: UsageMergeBundle;
   try {
     bundle = parseUsageMergeBundleValue(input.bundle);
@@ -76,7 +98,16 @@ export const importPeerMergeBundle = (
       }),
     );
   }
-  return importMergeRows(input.dbPath, bundle.rows, input.importedAt, 'portable-opaque');
+  return withUsageStoreWriter(input.dbPath, (db) =>
+    Effect.try({
+      try: () => {
+        const now = (input.importedAt ?? new Date()).toISOString();
+        const preparedRows = bundle.rows.map(prepareMergeRow);
+        return inTransaction(db, () => writePeerRowsInTransaction(db, preparedRows, now));
+      },
+      catch: (cause) => usageStoreError('importMergeRows', input.dbPath, cause, 'storage-failure'),
+    }),
+  );
 };
 
 type PeerConfirmationOperation = 'confirmPeerMergeBundle' | 'previewPeerMergeBundle';
@@ -115,7 +146,7 @@ const canonicalBundleDigest = (bundle: UsageMergeBundle, preparedRows: PreparedM
     contribution === undefined ? row : { ...row, ...contribution },
   );
   return createHash('sha256')
-    .update(canonicalJson({ ...bundle, rows }))
+    .update(canonicalBundleJson({ ...bundle, rows }))
     .digest('hex');
 };
 
@@ -152,7 +183,7 @@ const storeStateFingerprint = (db: SqliteDatabase, rows: SerializedMergeRow[]): 
       enrichments.push(enrichment);
     }
   }
-  return createHash('sha256').update(canonicalJson({ enrichments, metadata, schema, storedRows })).digest('hex');
+  return createHash('sha256').update(canonicalBundleJson({ enrichments, metadata, schema, storedRows })).digest('hex');
 };
 
 const readUsageStoreGeneration = (db: SqliteDatabase): number => {
@@ -171,7 +202,7 @@ const confirmationTokenFor = (
   storeFingerprint: string,
 ): MergeConfirmationToken => {
   const digest = createHash('sha256')
-    .update(canonicalJson({ bundleDigest, generation, storeFingerprint }))
+    .update(canonicalBundleJson({ bundleDigest, generation, storeFingerprint }))
     .digest('hex');
   return parseMergeConfirmationToken(`v1.${digest}`);
 };
@@ -221,7 +252,7 @@ const readStorePreview = (
   db.exec('BEGIN');
   try {
     const generation = readUsageStoreGeneration(db);
-    const result = summarizeClassifications(classifyMergeRows(db, rows, 'portable-opaque', observedAt));
+    const result = summarizeMergeClassifications(classifyMergeRows(db, rows, 'portable-opaque', observedAt));
     const storeFingerprint = storeStateFingerprint(db, rows);
     const confirmationToken = confirmationTokenFor(bundleDigest, generation, storeFingerprint);
     db.exec('ROLLBACK');
@@ -252,7 +283,7 @@ export const previewPeerMergeBundle = (
 
 export const confirmPeerMergeBundle = (
   input: ConfirmPeerMergeBundleInput,
-): Effect.Effect<ImportResult, UsageStoreError> => {
+): Effect.Effect<MergeImportResult, UsageStoreError> => {
   let expectedConfirmationToken: MergeConfirmationToken;
   try {
     expectedConfirmationToken = parseMergeConfirmationToken(input.confirmationToken);
@@ -287,8 +318,7 @@ export const confirmPeerMergeBundle = (
                 throw previewStaleError();
               }
               const now = (input.importedAt ?? new Date()).toISOString();
-              const classifiedRows = classifyMergeRows(db, rows, 'portable-opaque', now);
-              const result = writeClassifiedMergeRows(db, preparedRows, classifiedRows, now, 'portable-opaque');
+              const result = writePeerRowsInTransaction(db, preparedRows, now);
               db.exec('COMMIT');
               return result;
             } catch (error) {

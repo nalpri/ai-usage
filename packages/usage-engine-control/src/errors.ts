@@ -18,6 +18,7 @@ export const stableUsageEngineErrorMessages: Readonly<Record<UsageEngineErrorCod
   'merge-self-merge': 'The merge file belongs to this machine.',
   'merge-store-failed': 'The usage store could not apply the merge file.',
   'preview-stale': 'The merge file changed after it was previewed.',
+  'project-groups-stale': 'The project groups changed after they were read.',
   'protocol-mismatch': 'Usage engine protocol version mismatch.',
   'request-too-large': 'Usage engine request exceeds its byte limit.',
   'response-too-large': 'Usage engine response exceeds its byte limit.',

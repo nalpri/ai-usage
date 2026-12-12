@@ -22,10 +22,13 @@ import {
   observationRecency,
   observationSignalLabel,
   resolvedPathsNote,
-  skillObservationRow,
+  type SkillObservationsView,
   tallySummary,
   verdictText,
 } from './model';
+
+const skillObservationRow = (observationsView: SkillObservationsView, skillName: string) =>
+  observationsView.rows.find((row) => row.skillName === skillName);
 
 const DIGIT_PATTERN = /\d/u;
 
@@ -264,6 +267,22 @@ describe('skill observations view', () => {
     expect(observationEvidenceRank({ tallies: [] })).toBe(0);
     const inferredOnly = skillObservationRow(built, 'imagegen');
     expect(inferredOnly === undefined ? -1 : observationEvidenceRank(inferredOnly)).toBe(0);
+  });
+
+  test('counts only declared or inferred rows as invocation evidence', () => {
+    expect(view().invocationEvidenceRowCount).toBe(
+      syntheticObservations.skills.filter((skill) => observationEvidenceRank(skill) > 0).length,
+    );
+    expect(view().invocationEvidenceRowCount).toBeGreaterThan(0);
+
+    const exposureOnly = view({
+      ...syntheticObservations,
+      skills: syntheticObservations.skills.map((skill) => ({
+        ...skill,
+        tallies: skill.tallies.filter((tally) => tally.tier === 'exposed'),
+      })),
+    });
+    expect(exposureOnly.invocationEvidenceRowCount).toBe(0);
   });
 
   test('orders equal-evidence rows by most recent observation', () => {

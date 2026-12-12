@@ -15,6 +15,7 @@ const GLOSSARY_PATTERN = /<ul aria-label="[^"]*" class="[^"]*" data-provider-sta
 const GLOSSARY_ITEM_PATTERN = /<li>([\s\S]*?)<\/li>/g;
 const DETAIL_CARD_PATTERN = /<li class="/g;
 const SEPARATOR_SPACING_PATTERN = /\S·|·\S/;
+const PROGRESS_PATTERN = /<progress\b[^>]*>/g;
 
 interface SvelteServerModule {
   render: (component: Component, options?: { props?: Record<string, unknown> }) => { body: string };
@@ -296,6 +297,48 @@ describe('rendered provider status panel', () => {
     expect(details.match(DETAIL_CARD_PATTERN)).toHaveLength(2);
     expect(details.split('No usage limit was read for this provider.')).toHaveLength(2);
     expect(details).toContain('Provider details (2 providers)');
+  });
+
+  test('fills the bar of a remaining-only window with the consumed share its label states', () => {
+    const remainingOnly: ProviderLimitWindow = {
+      ...quotaWindow('5h', '5h', 0),
+      remainingPercent: 40,
+      usedPercent: null,
+    };
+    const html = renderPanel([
+      providerView({
+        key: 'codex',
+        label: 'Codex',
+        state: 'ok',
+        windowGroups: [{ key: '5h', label: '5h', windows: [remainingOnly] }],
+      }),
+    ]);
+    const bars = [...html.matchAll(PROGRESS_PATTERN)].map(([element]) => element);
+
+    expect(html).toContain('<strong>60%</strong>');
+    expect(bars).toHaveLength(1);
+    expect(bars[0]).toContain('value="60"');
+  });
+
+  test('keeps the bar indeterminate when the window carries neither figure', () => {
+    const unmeasured: ProviderLimitWindow = {
+      ...quotaWindow('5h', '5h', 0),
+      remainingPercent: null,
+      usedPercent: null,
+    };
+    const html = renderPanel([
+      providerView({
+        key: 'codex',
+        label: 'Codex',
+        state: 'ok',
+        windowGroups: [{ key: '5h', label: '5h', windows: [unmeasured] }],
+      }),
+    ]);
+    const bars = [...html.matchAll(PROGRESS_PATTERN)].map(([element]) => element);
+
+    expect(html).toContain('<strong>Unknown usage</strong>');
+    expect(bars).toHaveLength(1);
+    expect(bars[0]).not.toContain('value=');
   });
 
   test('omits the disclosure entirely when no provider carries a detail', () => {

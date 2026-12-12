@@ -100,8 +100,10 @@ sessions; executor capabilities; checkout status; pull requests; and Jira
 issues. Each source has separate policy, detection, lifecycle, outcome, and
 cadence state on `/sources`. Sparse policy overrides live only in
 `~/.config/ai-usage/config.json`; repository config cannot enable background
-work. Disabling a source, missing input, empty output, or failure never deletes
-what was collected before.
+work. The CLI reads the repository config (`ai-usage.config.ts`) from the AI
+Usage installation, or from `AI_USAGE_ROOT_DIR` when set, never from the
+directory it is started in. Disabling a source, missing input, empty output, or
+failure never deletes what was collected before.
 
 If RTK (a token-killer CLI proxy) has a local history database at
 `~/Library/Application Support/rtk/history.db`, sessions are enriched with the

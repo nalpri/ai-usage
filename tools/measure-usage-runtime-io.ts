@@ -46,9 +46,9 @@ import {
   parseProcessIo,
 } from './measure-process-tree-io';
 
-// Rendered into every page's head by `apps/web/src/routes/+layout.svelte`; the visible heading
-// text it replaced ('Usage report') left the shell with the 2026-09 interface refresh.
-export const APPLICATION_SHELL_MARKER = '<title>ai-usage report</title>';
+// Rendered on every route by the application shell (`apps/web/src/lib/features/shell/app-shell.svelte`)
+// whatever the route's document title, which now names each destination.
+export const APPLICATION_SHELL_MARKER = 'data-app-shell-content';
 const BLOCK_DEVICE_SECTOR_BYTES = 512;
 const BUILD_DEADLINE_MS = 180_000;
 const CHILD_STOP_DEADLINE_MS = 3000;

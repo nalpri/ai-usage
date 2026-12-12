@@ -180,4 +180,57 @@ describe('collection source pill status', () => {
     const snapshot = snapshotOf([healthy], 1);
     expect(summarizeSourceControlStatus(stateOf(snapshot, 'disconnected')).phase).toBe('unavailable');
   });
+
+  test('K30: does not claim "Up to date" without an enabled source', () => {
+    const disabled = { ...healthy, policy: 'disabled' as const };
+    for (const sources of [[], [disabled]]) {
+      const status = summarizeSourceControlStatus(stateOf(snapshotOf(sources)));
+      expect(status.phase).toBe('inactive');
+      expect(status.label).toBe('No active source');
+      expect(status.tone).toBe('warning');
+    }
+  });
+
+  test('K30: reads as inactive when no enabled session source detected input', () => {
+    const notDetected = { ...healthy, availability: 'not-detected' as const, lastOutcome: 'not-run' as const };
+    const unsupported = { ...secondWarned, availability: 'unsupported' as const, lastOutcome: 'not-run' as const };
+    expect(summarizeSourceControlStatus(stateOf(snapshotOf([notDetected, unsupported]))).phase).toBe('inactive');
+  });
+
+  test('K30: a provider-usage source alone is no evidence for the session report', () => {
+    const provider = collectionSourceDefinitions.find((candidate) => candidate.group === 'provider-usage');
+    if (provider === undefined) {
+      throw new Error('The catalogue must expose a provider-usage source.');
+    }
+    const status = summarizeSourceControlStatus(
+      stateOf(snapshotOf([sourceEntry({ id: provider.id, label: provider.label })])),
+    );
+    expect(status.phase).toBe('inactive');
+  });
+
+  test('K30: waits while a detected session source has not collected successfully', () => {
+    const pending = { ...healthy, lastOutcome: 'not-run' as const };
+    const status = summarizeSourceControlStatus(stateOf(snapshotOf([pending])));
+    expect(status.phase).toBe('waiting');
+    expect(status.label).toBe('Not collected yet');
+    expect(status.tone).toBe('info');
+  });
+
+  test('K30: stays current after an engine restart that has not republished yet', () => {
+    const snapshot = snapshotOf([healthy]);
+    const restarted = { ...snapshot, publication: { ...snapshot.publication, lastOutcome: 'not-run' as const } };
+    const status = summarizeSourceControlStatus(stateOf(restarted));
+    expect(status.phase).toBe('current');
+    expect(status.label).toBe('Up to date');
+  });
+
+  test('K30: a warned collection is still evidence of freshness', () => {
+    const history = sourceEntry({
+      id: definition.id,
+      label: definition.label,
+      lastOutcome: 'warning',
+      warnings: [{ code: 'historicalMetricValidation', message: 'Historical metrics are uncertain.' }],
+    });
+    expect(summarizeSourceControlStatus(stateOf(snapshotOf([history]))).phase).toBe('current');
+  });
 });

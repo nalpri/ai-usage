@@ -38,7 +38,7 @@
       {#if url}
         <a class="wt-link" href={url} rel="noopener noreferrer" target="_blank"
           >PR #{fact?.number ?? (parsed?.kind === 'pull-request' ? parsed.number : '?')}
-          ↗</a
+          <span aria-hidden="true">↗</span><span class="wt-sr">(opens in a new tab)</span></a
         >
       {:else}
         <span>PR</span>
@@ -60,7 +60,9 @@
     {@const parsed = parseWorkThreadLinkKey('jira-issue', marker.key)}
     <div class="wt-artifact" title={freshness(marker.latest?.observedAt, marker.latest?.outcome)}>
       {#if url}
-        <a class="wt-link" href={url} rel="noopener noreferrer" target="_blank">{fact?.key} ↗</a>
+        <a class="wt-link" href={url} rel="noopener noreferrer" target="_blank"
+          >{fact?.key} <span aria-hidden="true">↗</span><span class="wt-sr">(opens in a new tab)</span></a
+        >
       {:else}
         <span>{fact?.key ?? (parsed?.kind === 'jira-issue' ? parsed.key : 'Jira')}</span>
       {/if}

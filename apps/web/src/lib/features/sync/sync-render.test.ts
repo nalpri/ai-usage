@@ -6,7 +6,7 @@ import type { Component } from 'svelte';
 import { createServer } from 'vite';
 import { createWebRpcClient } from '../../rpc/client';
 import { MANUAL_TRANSFER_EXPORT_ACTION } from './manual-transfer-contract';
-import { loadSyncPageData } from './sync-load';
+import { deferredSyncPageData, loadSyncPageData } from './sync-load';
 
 interface SvelteServerModule {
   render: (component: Component, options?: { props?: Record<string, unknown> }) => { body: string };
@@ -41,6 +41,10 @@ const buttonWithTextPattern = (label: string): RegExp =>
     `<button\\b(?:[^>"]|"[^"]*")*>(?:\\s|<!--[^>]*-->)*${label.replace(REGEXP_SPECIAL_CHARACTERS, '\\$&')}(?:\\s|<!--[^>]*-->)*</button>`,
     'u',
   );
+const SYNC_ENGINE_NOTICE_PATTERN =
+  /<div[^>]*data-sync-engine-notice[^>]*>\s*<div[^>]*>\s*<p aria-live="polite"[^>]*role="status"[^>]*><\/p>\s*<p[^>]*role="alert"[^>]*><\/p>/u;
+const MANUAL_TRANSFER_NOTICE_PATTERN =
+  /Export usage as a file or import a file from another machine\.<\/div>\s*<\/div>\s*<div[^>]*data-notice="inline"[^>]*>\s*<div[^>]*>\s*<p aria-live="polite"[^>]*role="status"[^>]*><\/p>\s*<p[^>]*role="alert"[^>]*><\/p>/u;
 
 const fleet: SyncFleet = {
   currentMachine: { id: 'machine-a', label: 'Laptop' },
@@ -84,26 +88,31 @@ const transferProgress = componentFrom(progressModule, 'Manual transfer progress
 const machineLabelEditor = componentFrom(labelEditorModule, 'Machine label editor');
 const { render } = rendererFrom(serverModule);
 
+const loadFleetPageData = (onFleetRead: () => void = () => undefined) =>
+  loadSyncPageData(
+    {
+      rpc: createWebRpcClient({
+        fetch: () => Promise.reject(new Error('Injected Sync fixture owns this acquisition.')),
+        url: 'http://sync.invalid/rpc',
+      }),
+    },
+    {
+      createClient: () => ({
+        fleet: () => {
+          onFleetRead();
+          return Promise.resolve(fleet);
+        },
+      }),
+      now: () => Date.parse('2026-08-03T09:00:00.000Z'),
+    },
+  );
+
 describe('Sync rendered SSR parity', () => {
   it('renders meaningful SyncRoot fleet HTML from the awaited dehydrated query without a second acquisition', async () => {
     let fleetCalls = 0;
-    const data = await loadSyncPageData(
-      {
-        rpc: createWebRpcClient({
-          fetch: () => Promise.reject(new Error('Injected Sync fixture owns this acquisition.')),
-          url: 'http://sync.invalid/rpc',
-        }),
-      },
-      {
-        createClient: () => ({
-          fleet: () => {
-            fleetCalls += 1;
-            return Promise.resolve(fleet);
-          },
-        }),
-        now: () => Date.parse('2026-08-03T09:00:00.000Z'),
-      },
-    );
+    const data = await loadFleetPageData(() => {
+      fleetCalls += 1;
+    });
 
     const { body } = render(syncRoot, { props: { data } });
     expect(fleetCalls).toBe(1);
@@ -184,6 +193,21 @@ describe('Sync rendered SSR parity', () => {
     expect(body).toMatch(buttonWithTextPattern(MANUAL_TRANSFER_EXPORT_ACTION));
   });
 
+  it('keeps the engine-availability notice mounted, empty, while the fleet is not loaded', () => {
+    // A live region inserted together with its text is announced unreliably, so the notice's live
+    // containers must already be on the page before the fleet arrives and the message can show.
+    const { body } = render(syncRoot, { props: { data: deferredSyncPageData(() => 0) } });
+    expect(body).not.toContain('Laptop');
+    expect(body).toMatch(SYNC_ENGINE_NOTICE_PATTERN);
+  });
+
+  it('keeps the manual-transfer notice mounted, empty, before any export or import reports', async () => {
+    // Same rule for the transfer result: its live containers sit under the panel header before
+    // an export, a preview or an import writes into them.
+    const { body } = render(syncRoot, { props: { data: await loadFleetPageData() } });
+    expect(body).toMatch(MANUAL_TRANSFER_NOTICE_PATTERN);
+  });
+
   it('renders accessible byte progress and processing elapsed time', () => {
     const uploading = render(transferProgress, {
       props: {
@@ -239,6 +263,24 @@ describe('Sync rendered SSR parity', () => {
     expect(importingCursor).not.toContain('Checking the file against your usage…');
     expect(importingCursor).toContain('Copying into local Cursor exports…');
     expect(importingCursor).toContain('Collection reads it afterwards.');
+  });
+
+  it('prints upload sizes in the app notation, a whole size without a trailing .0', () => {
+    const uploading = render(transferProgress, {
+      props: {
+        now: 12_000,
+        operation: 'preview',
+        progress: {
+          fileName: 'peer.json',
+          fileSize: 2 * 1024 ** 2,
+          loaded: 1536,
+          phase: 'uploading',
+          total: 2 * 1024 ** 2,
+        },
+      },
+    }).body;
+    expect(uploading).toContain('peer.json · 2 MB');
+    expect(uploading).toContain('Uploading 1.5 KB / 2 MB');
   });
 
   it('offers the rename affordance only for the machine the engine command can label', () => {

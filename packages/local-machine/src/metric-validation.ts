@@ -34,9 +34,6 @@ export const addNonNegativeFiniteNumbers = (left: number, right: number): Metric
   return Number.isFinite(value) ? { ok: true, value } : invalidMetric;
 };
 
-export const parseNonEmptyString = (value: unknown): MetricValidation<string> =>
-  typeof value === 'string' && value.trim().length > 0 ? { ok: true, value } : invalidMetric;
-
 export const parseFiniteTimestamp = (value: unknown): MetricValidation<Date> => {
   if (!(typeof value === 'string' || typeof value === 'number' || value instanceof Date)) {
     return invalidMetric;

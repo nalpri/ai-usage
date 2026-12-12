@@ -27,6 +27,7 @@ try {
     resultPath,
     `${JSON.stringify({
       message: error instanceof Error ? error.message : 'Unknown lock acquisition failure.',
+      name: error instanceof Error ? error.name : 'unknown',
       pid: process.pid,
       state: 'rejected',
     })}\n`,

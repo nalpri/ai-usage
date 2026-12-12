@@ -1,9 +1,27 @@
+import type { ReportUnavailableReason } from '@ai-usage/web-contract/report';
+
+const reportUnavailableSentences: Readonly<Record<ReportUnavailableReason, string>> = {
+  'no-publication': 'The usage engine has not published a report yet. It appears after the first collection finishes.',
+  'no-store': 'No usage store exists yet. The report appears after the usage engine has collected once.',
+  'read-failed': 'Report data is temporarily unavailable.',
+  'store-busy': 'The usage store is busy. Retry in a moment.',
+  'store-corrupt': 'The usage store could not be read safely.',
+  'store-newer': 'The usage store was written by a newer version of ai-usage. Update this checkout, then restart.',
+  'store-older':
+    'The usage store needs an upgrade. Back up the store first (there is no downgrade path), then restart the usage engine; see docs/local-store-upgrade.md.',
+};
+
+/** The one sentence shown for each closed reason a report cannot be served. */
+export const reportUnavailableCopy = (reason: ReportUnavailableReason): string => reportUnavailableSentences[reason];
+
 export class ReportBootstrapUnavailableError extends Error {
   readonly status = 503;
+  readonly reason: ReportUnavailableReason;
 
-  constructor() {
-    super('Report data is temporarily unavailable.');
+  constructor(reason: ReportUnavailableReason) {
+    super(reportUnavailableCopy(reason));
     this.name = 'ReportBootstrapUnavailableError';
+    this.reason = reason;
   }
 }
 

@@ -4,11 +4,11 @@
   const wrap = css({ position: 'relative', h: '260px', minW: 0, overflow: 'hidden' });
   const svg = css({ w: '100%', h: '100%' });
   const gridline = css({ stroke: 'line', strokeWidth: 1 });
-  const axis = css({ fill: 'muted', fontSize: '9px' });
+  const axis = css({ fill: 'muted', fontSize: '12px' });
   const point = css({ opacity: 0.78, stroke: 'surface', strokeWidth: 1 });
   const neutralPoint = css({ fill: 'muted' });
-  const summary = css({ color: 'muted', fontSize: '11px' });
-  const distribution = css({ borderTop: '1px solid token(colors.line)', pt: '8px', fontSize: '11px' });
+  const summary = css({ color: 'muted', fontSize: '12px' });
+  const distribution = css({ borderTop: '1px solid token(colors.line)', pt: '8px', fontSize: '12px' });
   const distributionList = css({ display: 'grid', gap: '7px', mt: '8px' });
   const distributionRow = css({ display: 'grid', gap: '2px' });
   const distributionMeta = css({ color: 'muted' });

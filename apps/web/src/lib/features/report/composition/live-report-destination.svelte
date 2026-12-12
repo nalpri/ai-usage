@@ -18,7 +18,7 @@
 </script>
 
 <script lang="ts">
-  import { ghostButton } from '@ai-usage/design-system/report';
+  import { ghostButton } from '@ai-usage/design-system/svelte';
   import type {
     FocusedDateDomain,
     FocusedOverviewSessionItem,
@@ -26,15 +26,10 @@
   } from '@ai-usage/report-core/focused-report-query';
   import type { ProjectGroupConfig } from '@ai-usage/report-core/project-group';
   import type { UsageReportWarning } from '@ai-usage/report-core/report-data';
-  import {
-    type LocalTimeCell,
-    parseSessionQueryRequest,
-    type SessionPresentationRow,
-    type SessionQueryRequest,
-  } from '@ai-usage/report-core/session-query';
+  import type { LocalTimeCell, SessionPresentationRow } from '@ai-usage/report-core/session-query';
   import type { ReportRevisionBootstrapResult } from '@ai-usage/web-contract/report';
   import { createMutation, createQuery, type QueryClient } from '@tanstack/svelte-query';
-  import { onMount, untrack } from 'svelte';
+  import { onDestroy, onMount, untrack } from 'svelte';
   import {
     campaignDisplayLabelFor,
     campaignLabelFor,
@@ -66,8 +61,11 @@
     saveProjectGroupsMutationOptions,
     setCampaignLabelOverrideMutationOptions,
   } from '../../../query/options/report';
-  import { refreshReportDestination, reportDestinationQueryOptions } from '../../../query/options/report-destination';
-  import { optionalSessionLookupQueryOptions, optionalSessionPageQueryOptions } from '../../../query/options/session';
+  import {
+    isReportBootstrapReadFailure,
+    refreshReportDestination,
+    reportDestinationQueryOptions,
+  } from '../../../query/options/report-destination';
   import {
     increaseSessionWindowDepth,
     initialSessionWindowIntent,
@@ -77,9 +75,10 @@
     sessionWindowView,
   } from '../../../query/options/session-window';
   import { resetReportRegionQueries } from '../../../query/report-region-recovery';
+  import { reportSurfaceRead, type SurfaceRead } from '../../../query/retained-failure.svelte';
   import type { ReportClient } from '../../../rpc/report-client';
   import type { SessionClientAdapter } from '../../../rpc/session-client';
-  import { resolveDetailSelection, routeForSelection } from '../../sessions/detail/detail-selection';
+  import { missingDetailRouteMessage, routeForSelection } from '../../sessions/detail/detail-selection';
   import SessionDetailQuerySlot from '../../sessions/detail/session-detail-query-slot.svelte';
   import type { SessionRoute } from '../../sessions/detail/session-route';
   import type { SessionSelectionInput } from '../../sessions/detail/types';
@@ -88,11 +87,9 @@
   import { campaignRenameMutation, campaignResetMutation } from '../actions/campaign';
   import CampaignLabelEditor from '../actions/campaign-label-editor.svelte';
   import type { CampaignLabelEditorState } from '../actions/campaign-label-editor-state';
-  import {
-    type CampaignSessionControlsBinding,
-    campaignSessionSelectionQuery,
-  } from '../actions/campaign-session-controls-binding';
-  import { projectGroupsAfterWarningCleanup, saveProjectGroupsAtRevision } from '../actions/project';
+  import type { CampaignSessionControlsBinding } from '../actions/campaign-session-controls-binding';
+  import { createEditorProjectGroupPersist, projectGroupsAfterWarningCleanup } from '../actions/project';
+  import { createProjectWarningCleanup } from '../actions/project-group-save';
   import QuotaHistoryOwner from '../actions/quota-history-owner.svelte';
   import { reportMutationsEnabled } from '../actions/report-mutation-availability';
   import ActiveFilters from '../breakdown/active-filters.svelte';
@@ -104,20 +101,26 @@
   import { buildProjectGroupReferenceCommand } from '../project-group-control';
   import { buildProviderStatusViews, providerHistoryAvailable } from '../provider-status-model';
   import type { TimelineGranularityPreference } from '../range/report-range-model';
+  import { reportEmptyStateFor } from '../report-empty-state';
   import type { WebReportPayloadWithoutRows } from '../web-report-payload';
   import { activeTimelineSeriesKeys } from './active-timeline-series';
+  import { createDestinationModules, destinationReadRetry } from './destination-modules.svelte';
   import { importReportLazyModule } from './lazy-module-e2e-fixture';
-  import { createLazyModuleLoader } from './lazy-module-loader';
   import {
     destinationFingerprint,
     type FocusedReportDestination,
     INITIAL_REPORT_TIMELINE,
     initialFocusedReportDescriptor,
-    requireFocusedBreakdown,
   } from './report-destination';
   import ReportDestinationPresentation from './report-destination-presentation.svelte';
+  import { createReportDetailLookup } from './report-detail-lookup.svelte';
   import { reportRegionStaleness, reportVisibleRequestPending } from './report-region-staleness';
-  import { initialReportTimelineFor, queryForDescriptor, reportDestinationForSearch } from './report-search';
+  import {
+    initialReportTimelineFor,
+    periodSearchedSummary,
+    queryForDescriptor,
+    reportDestinationForSearch,
+  } from './report-search';
   import {
     reportPreservesSessionRevision,
     reportSessionIntentFor,
@@ -125,16 +128,15 @@
     reportTimelineForSearch,
   } from './report-tab-target';
 
-  type DashboardBreakdownModule = typeof import('../breakdown/dashboard-breakdown.svelte');
-  type SessionsDestinationModule = typeof import('./sessions-destination.svelte');
-
   let {
+    bootstrapFailure = null,
     bootstrapResult,
     detailRoute,
     modelsHref,
     navigate,
     onDetailRouteChange,
     onOpenRowChange = () => undefined,
+    onRefreshRead = () => undefined,
     queryClient,
     reportClient,
     runtimeMode,
@@ -143,6 +145,8 @@
     omittedSupportItemCount,
     warnings,
   }: {
+    /** The bootstrap failure the owner shows with its Retry; `null` once the bootstrap answers. */
+    bootstrapFailure?: Error | null;
     bootstrapResult: Extract<ReportRevisionBootstrapResult, { readonly ok: true }>;
     modelsHref: string;
     navigate: SearchNavigationIntent<DashboardSearch>;
@@ -156,6 +160,8 @@
     detailRoute: SessionRoute | null;
     onDetailRouteChange: (route: SessionRoute | null, closingRowId: string | null) => void;
     onOpenRowChange?: (rowId: string | null) => void;
+    /** Hands the owner this destination's refresh read once, whose failure it shows in its one region. */
+    onRefreshRead?: (read: SurfaceRead | null) => void;
   } = $props();
 
   const sessionWindowAnchorOwner = useSessionWindowAnchorOwner();
@@ -181,32 +187,23 @@
   let sessionDrawerClosing = false;
   let quotaHistoryOpen = $state(false);
   let servedSessionCount = $state<number>();
-  let cleaningProjectWarningGroupId = $state<string>();
-  let projectWarningCleanupError = $state<string>();
   let campaignSessionControls = $state<CampaignSessionControlsBinding | null>(null);
-  let dashboardBreakdownModule = $state<DashboardBreakdownModule>();
-  let dashboardBreakdownLoadFailed = $state(false);
-  let sessionsDestinationModule = $state<SessionsDestinationModule>();
-  let sessionsDestinationLoadFailed = $state(false);
-  const dashboardBreakdownLoader = createLazyModuleLoader({
-    importModule: () =>
+  // A view module that failed to load is shown with its own Retry; the data Retry only asks the read.
+  const modules = createDestinationModules({
+    breakdown: () =>
       importReportLazyModule({
         enabled: runtimeMode === 'e2e',
         importModule: () => import('../breakdown/dashboard-breakdown.svelte'),
         target: 'breakdown',
       }),
-    onFailureChange: (failed) => (dashboardBreakdownLoadFailed = failed),
-    onLoaded: (module) => (dashboardBreakdownModule = module),
-  });
-  const sessionsDestinationLoader = createLazyModuleLoader({
-    importModule: () =>
+    requested: () => primary,
+    sessions: () =>
       importReportLazyModule({
         enabled: runtimeMode === 'e2e',
         importModule: () => import('./sessions-destination.svelte'),
         target: 'sessions',
       }),
-    onFailureChange: (failed) => (sessionsDestinationLoadFailed = failed),
-    onLoaded: (module) => (sessionsDestinationModule = module),
+    shown: () => visiblePrimary,
   });
   const sourceControl = useSourceControl();
   const defaultSessionWindowIntent = initialSessionWindowIntent();
@@ -275,6 +272,23 @@
     ),
   );
   const commit = $derived(destinationQuery.data);
+  // The owner shows the refresh failure in its one region; a failed bootstrap read is its own failure.
+  // Handed over once: the owner and this destination mount and leave together.
+  const handRefreshRead = untrack(() => onRefreshRead);
+  handRefreshRead(
+    reportSurfaceRead({
+      ownedByOwner: isReportBootstrapReadFailure,
+      ownerFailure: () => bootstrapFailure,
+      query: () => destinationQuery,
+      retry: () => retryReportDestination(),
+    }),
+  );
+  // A Retry still pending when this destination leaves stops asking (`askUntilReadEnds`).
+  let mounted = true;
+  onDestroy(() => {
+    mounted = false;
+    handRefreshRead(null);
+  });
   const sessionWindow = $derived(
     commit?.sessions === undefined ? undefined : sessionWindowView(commit.sessions, activeSessionWindowIntent, false),
   );
@@ -289,83 +303,16 @@
     ...detailRows,
     ...(commit?.overview.view.topSessions.map((item) => item.row) ?? []),
   ]);
-  // Acquired rows answer the route first. Only unresolved identities need a bounded exact lookup.
-  const acquiredDetailSelection = $derived(
-    resolveDetailSelection({
-      campaignLookup: undefined,
-      contextRows: acquiredDetailRows,
-      lookupRow: undefined,
-      revision: servedRevision,
-      route: detailRoute,
-      window: sessionWindow,
-    }),
-  );
-  const lookupRoute = $derived(
-    detailRoute?.kind === 'session' && acquiredDetailSelection.kind === 'loading' ? detailRoute : null,
-  );
-  const lookupQuery = createQuery(() =>
-    optionalSessionLookupQueryOptions(
-      sessionClient,
-      lookupRoute && servedRevision !== undefined ? { revision: servedRevision, rowId: lookupRoute.rowId } : undefined,
-      { browser: typeof globalThis.location !== 'undefined' },
-    ),
-  );
-  // A campaign route resolves from the served revision even when the Overview
-  // is the background: the lookup uses the destination's session scope, not a
-  // mounted Sessions window.
-  const campaignLookupBase = $derived.by((): SessionQueryRequest | undefined => {
-    if (sessionWindow) {
-      return sessionWindow.query;
-    }
-    return servedRevision === undefined
-      ? undefined
-      : parseSessionQueryRequest({ ...destination.sessions, cursor: null, revision: servedRevision });
+  const detailLookup = createReportDetailLookup({
+    acquiredRows: () => acquiredDetailRows,
+    replaceRoute: (route) => onDetailRouteChange(route, null),
+    route: () => detailRoute,
+    servedRevision: () => servedRevision,
+    sessionClient: () => sessionClient,
+    sessionScope: () => destination.sessions,
+    sessionWindow: () => sessionWindow,
   });
-  const campaignLookupRoute = $derived(
-    detailRoute?.kind === 'campaign' && acquiredDetailSelection.kind === 'loading' ? detailRoute : null,
-  );
-  const campaignLookupQuery = createQuery(() =>
-    optionalSessionPageQueryOptions(
-      sessionClient,
-      campaignLookupRoute && campaignLookupBase
-        ? { ...campaignSessionSelectionQuery(campaignLookupBase, campaignLookupRoute.campaignKey), pageSize: 1 }
-        : undefined,
-      { browser: typeof globalThis.location !== 'undefined' },
-    ),
-  );
-  const detailSelectionState = $derived(
-    resolveDetailSelection({
-      campaignLookup: campaignLookupQuery.data?.ok ? (campaignLookupQuery.data.data.items[0] ?? null) : undefined,
-      ...(campaignLookupQuery.data?.ok ? { campaignLookupRevision: campaignLookupQuery.data.revision } : {}),
-      contextRows: acquiredDetailRows,
-      lookupRow: lookupQuery.data?.ok ? lookupQuery.data.data.row : undefined,
-      ...(lookupQuery.data?.ok ? { lookupRevision: lookupQuery.data.revision } : {}),
-      revision: servedRevision,
-      route: detailRoute,
-      window: sessionWindow,
-    }),
-  );
-  // A lookup that failed or reported an expired revision must not read as loading forever.
-  const detailLookupFailed = $derived(
-    detailSelectionState.kind === 'loading' &&
-      (detailSelectionState.lookup === 'session'
-        ? lookupQuery.isError || lookupQuery.data?.ok === false
-        : campaignLookupQuery.isError || campaignLookupQuery.data?.ok === false),
-  );
-  const detailLookupResult = $derived.by(() => {
-    if (detailSelectionState.kind !== 'loading') {
-      return;
-    }
-    return detailSelectionState.lookup === 'campaign' ? campaignLookupQuery.data : lookupQuery.data;
-  });
-  const detailLookupExpired = $derived(
-    detailLookupResult?.ok === false && detailLookupResult.error.tag === 'RevisionExpired',
-  );
-  const retryDetailLookup = async (): Promise<void> => {
-    await (detailSelectionState.kind === 'loading' && detailSelectionState.lookup === 'campaign'
-      ? campaignLookupQuery.refetch()
-      : lookupQuery.refetch());
-  };
+  const detailSelectionState = $derived(detailLookup.state);
   const selection = $derived(detailSelectionState.kind === 'open' ? detailSelectionState.selection : null);
   const selectedRowId = $derived(selection?.row.rowId ?? null);
   $effect(() => {
@@ -509,27 +456,10 @@
     }
     await retryReportDestination(true);
   };
-  $effect(() => {
-    if (primary === 'breakdown' && !dashboardBreakdownModule) {
-      dashboardBreakdownLoader.start();
-    } else if (primary === 'sessions' && !sessionsDestinationModule) {
-      sessionsDestinationLoader.start();
-    }
-  });
-  const retryReportDestination = async (throwOnError = false): Promise<void> => {
-    if (primary === 'breakdown' && dashboardBreakdownLoadFailed) {
-      await dashboardBreakdownLoader.retry();
-      return;
-    }
-    if (primary === 'sessions' && sessionsDestinationLoadFailed) {
-      await sessionsDestinationLoader.retry();
-      return;
-    }
-    await destinationQuery.refetch({ throwOnError });
-  };
-  const activeDestinationLoadFailed = $derived(
-    (visiblePrimary === 'breakdown' && dashboardBreakdownLoadFailed) ||
-      (visiblePrimary === 'sessions' && sessionsDestinationLoadFailed),
+  // A Retry is busy until this settles, so it settles once the read it asked has ended.
+  const retryReportDestination = destinationReadRetry(
+    () => destinationQuery,
+    () => mounted,
   );
   const bootstrap = $derived(commit?.descriptor.bootstrap ?? initialDescriptor.bootstrap);
   const machineSnapshot = $derived(machineFreshnessSnapshotFromFocused(bootstrap.machineFreshness));
@@ -554,6 +484,17 @@
     ),
   );
   const totalSessions = $derived(bootstrap.support.analytics.sessionCount);
+  const reportEmptyState = $derived(
+    commit
+      ? reportEmptyStateFor({
+          matchingSessionCount: commit.overview.summary.sessionCount,
+          // The period this result read, so a filtered-zero view says which one it searched, even while
+          // a newer search for another period is loading or has failed.
+          periodSummary: periodSearchedSummary(commit.destination.query.range, commit.overview.metadata.generatedAt),
+          totalSessionCount: totalSessions,
+        })
+      : null,
+  );
   const visibleSessions = $derived(
     visiblePrimary === 'sessions'
       ? (servedSessionCount ?? totalSessions)
@@ -657,10 +598,12 @@
     detailContext = { revision, rows: [row] };
     changeSelection({ revision, row, target: sessionAnalysisTargetForSession(row) });
   };
-  const selectDay = (date: string): void =>
+  const selectDay = (date: string): void => {
     navigate((current) => ({ ...current, range: { from: date, mode: 'custom', to: date }, tab: 'sessions' }));
-  const selectTimeCell = (cell: LocalTimeCell): void =>
+  };
+  const selectTimeCell = (cell: LocalTimeCell): void => {
     navigate((current) => ({ ...current, timeCell: serializeDashboardTimeCell(cell) }));
+  };
   const updateOverviewOptions = (options: {
     dimension: TimelineDimension;
     granularity: TimelineGranularityPreference;
@@ -671,23 +614,17 @@
     timelineValue = options.value;
   };
   const currentRevision = (): string => commit?.descriptor.revision ?? initialDescriptor.revision;
-  const persistProjectGroups = async (
-    groups: readonly ProjectGroupConfig[],
-    revision = currentRevision(),
-  ): Promise<void> => {
+  // `revision` is the revision the groups the save starts from were read at: the engine replaces the
+  // groups only while they still equal that revision's, and refuses otherwise (ADR 0116).
+  const persistProjectGroups = async (groups: readonly ProjectGroupConfig[], revision: string): Promise<void> => {
     if (!mutationsEnabled) {
       throw new Error('Project groups can only be saved while source control is live.');
     }
-    await saveProjectGroupsAtRevision(
-      groups,
-      revision,
-      () => currentRevision(),
-      async (next, current) => {
-        const command = await buildProjectGroupReferenceCommand(next, current);
-        await projectGroupsMutation.mutateAsync(command);
-      },
-    );
+    await projectGroupsMutation.mutateAsync(await buildProjectGroupReferenceCommand(groups, revision));
   };
+  // The editor's save refuses, without sending it, a save from the groups its own accepted save wrote while
+  // the view still shows the revision that save was built on (ADR 0116).
+  const persistEditorProjectGroups = createEditorProjectGroupPersist(persistProjectGroups);
   const loadProjectGroupConfigs = async (): Promise<{
     readonly groups: readonly ProjectGroupConfig[];
     readonly revision: string;
@@ -702,29 +639,24 @@
     };
     const result = await fetchReportBreakdown(queryClient, reportClient, request);
     return {
-      groups: requireFocusedBreakdown(result, request).context.projectGroupConfigs ?? [],
+      groups: result.context.projectGroupConfigs ?? [],
       revision,
     };
   };
-  const cleanupProjectWarning = (warning: UsageReportWarning, refresh: () => Promise<void>): void => {
-    const groupId = warning.groupId;
-    if (!groupId || cleaningProjectWarningGroupId !== undefined) {
-      return;
-    }
-    cleaningProjectWarningGroupId = groupId;
-    projectWarningCleanupError = undefined;
-    const run = async (): Promise<void> => {
+  // The cleanup is a project group save like the editor's: it goes through the same one-at-a-time guard,
+  // so neither can replace the groups while the other is unanswered or its read again has not landed.
+  const projectWarningCleanup = createProjectWarningCleanup({
+    onSave: async (warning) => {
       const loaded = await loadProjectGroupConfigs();
+      // The save's success reads this destination again, as for the editor's save.
       await persistProjectGroups(projectGroupsAfterWarningCleanup(loaded.groups, warning), loaded.revision);
-      await refresh();
-    };
-    run()
-      .catch((error: unknown) => {
-        projectWarningCleanupError = error instanceof Error ? error.message : 'Failed to clean up the project group.';
-      })
-      .finally(() => {
-        cleaningProjectWarningGroupId = undefined;
-      });
+    },
+    // The provider's client, stable for the destination's life, as `destinationDependencies` reads it.
+    queryClient: untrack(() => queryClient),
+  });
+  const cleanupProjectWarning = (warning: UsageReportWarning): void => {
+    // Its refusal or failure lands in `projectWarningCleanup.error`, which the status below announces.
+    projectWarningCleanup.cleanup(warning);
   };
 </script>
 
@@ -752,24 +684,24 @@
   cleanupDisabled={!mutationsEnabled}
   {omittedSupportItemCount}
   {presentMachineLabel}
-  {...cleaningProjectWarningGroupId === undefined ? {} : { cleaningProjectWarningGroupId }}
-  onCleanupProjectWarning={(warning) =>
-    cleanupProjectWarning(warning, async () => {
-      await destinationQuery.refetch();
-    })}
+  {...projectWarningCleanup.cleaningGroupId === undefined
+    ? {}
+    : { cleaningProjectWarningGroupId: projectWarningCleanup.cleaningGroupId }}
+  onCleanupProjectWarning={cleanupProjectWarning}
   {warnings}
 />
-{#if projectWarningCleanupError}
-  <p aria-live="polite" role="status">{projectWarningCleanupError}</p>
+{#if projectWarningCleanup.error}
+  <p aria-live="polite" role="status">{projectWarningCleanup.error}</p>
 {/if}
 {#snippet summary()}
   {@render activeFilterSummary(regionStaleness.overview)}
 {/snippet}
 {#snippet sessions()}
-  {#if sessionsDestinationModule}
-    {@const SessionsDestination = sessionsDestinationModule.default}
+  {#if modules.sessions}
+    {@const SessionsDestination = modules.sessions.default}
     <SessionsDestination
       destinationScope={commit?.destination.kind === 'sessions' ? commit.destination.sessions : destination.sessions}
+      emptyState={reportEmptyState}
       initialSessionWindowAnchor={sessionWindowAnchorOwner.available()}
       {navigate}
       onCampaignControlsChange={(binding) => (campaignSessionControls = binding)}
@@ -794,8 +726,9 @@
   {/if}
 {/snippet}
 {#snippet breakdownDestination()}
-  {#if commit?.breakdown && dashboardBreakdownModule}
-    {@const DashboardBreakdown = dashboardBreakdownModule.default}
+  {#if commit?.breakdown && modules.breakdown}
+    {@const DashboardBreakdown = modules.breakdown.default}
+    {@const breakdownRevision = commit.breakdown.revision}
     <DashboardBreakdown
       data={{
         generatedAt: bootstrap.support.generatedAt,
@@ -805,6 +738,7 @@
         models: commit.breakdown.groups.models,
         projects: commit.breakdown.groups.projects,
       }}
+      emptyState={reportEmptyState}
       navigation={{
         onSortChange: navigation.setBreakdownSort,
         onTabChange: navigation.setBreakdownTab,
@@ -818,11 +752,17 @@
         )}
       projectEditor={{
         disabled: !mutationsEnabled,
+        // The save's success, and the engine's stale refusal, invalidate the current report aliases,
+        // which reads this destination again; an explicit refetch here would read it twice, and wait for
+        // a network while offline. The editor's groups are the breakdown's, so the save names the
+        // revision they were read at.
         onSave: async (groups) => {
-          await persistProjectGroups(groups);
-          await destinationQuery.refetch();
+          await persistEditorProjectGroups(groups, breakdownRevision);
         },
         payload: projectPayload,
+        // The editor reads its list again whenever this revision changes, even when the groups array
+        // is the same one (ADR 0116): its next save names this revision.
+        revision: breakdownRevision,
       }}
     />
   {/if}
@@ -838,7 +778,7 @@
 <ReportDestinationPresentation
   activeView={visiblePrimary}
   breakdown={breakdownDestination}
-  breakdownReady={commit?.breakdown !== undefined && dashboardBreakdownModule !== undefined}
+  breakdownReady={commit?.breakdown !== undefined && modules.breakdown !== undefined}
   fetching={destinationQuery.isFetching}
   filters={{
     freshnessStatus: machineFreshnessStatusLabel(machineSnapshot),
@@ -852,8 +792,9 @@
     search,
   }}
   hasOutput={visiblePrimary === 'sessions' || commit !== undefined}
-  loadFailed={activeDestinationLoadFailed}
+  moduleFailed={modules.failure !== null}
   onRetry={retryReportDestination}
+  onRetryModule={modules.retry}
   onRetryRegion={retryReportRegion}
   overview={visiblePrimary === 'overview' && commit?.destination.kind === 'overview'
     ? {
@@ -917,28 +858,25 @@
         },
       }
     : null}
-  refreshError={destinationQuery.error?.message ?? null}
   {sessions}
-  sessionsReady={sessionsDestinationModule !== undefined}
+  sessionsReady={modules.sessions !== undefined}
   staleRegions={regionStaleness}
   {summary}
 />
 {#if detailSelectionState.kind === 'missing'}
   <p class={detailRouteStatus} data-session-route-status="missing" role="status">
-    {detailSelectionState.route.kind === 'campaign'
-      ? 'This campaign is not part of the current report revision.'
-      : 'This session is not part of the current report revision.'}
+    {missingDetailRouteMessage(detailSelectionState.route, detailLookup.identityKnown)}
     <button class={ghostButton} onclick={() => changeSelection(null)} type="button">Close</button>
   </p>
-{:else if detailSelectionState.kind === 'loading' && detailLookupExpired}
+{:else if detailSelectionState.kind === 'loading' && detailLookup.expired}
   <p class={detailRouteStatus} data-session-route-status="expired" role="status">
     This report revision has expired. Close this detail and refresh the report to read the current revision.
     <button class={ghostButton} onclick={() => changeSelection(null)} type="button">Close</button>
   </p>
-{:else if detailSelectionState.kind === 'loading' && detailLookupFailed}
+{:else if detailSelectionState.kind === 'loading' && detailLookup.failed}
   <p class={detailRouteStatus} data-session-route-status="failed" role="status">
     The selected row could not be looked up in the current report revision.
-    <button class={ghostButton} onclick={() => retryDetailLookup()} type="button">Retry</button>
+    <button class={ghostButton} onclick={() => detailLookup.retry()} type="button">Retry</button>
     <button class={ghostButton} onclick={() => changeSelection(null)} type="button">Close</button>
   </p>
 {:else if detailSelectionState.kind === 'loading'}

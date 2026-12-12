@@ -4,11 +4,10 @@ import {
   HARNESS_FIXTURE_PRIVATE_PROMPT_SENTINEL,
   HARNESS_FIXTURE_PROVIDER_STDERR_SENTINEL,
 } from '@ai-usage/local-machine/testing/harness-home';
-import { collectionSourceDefinitions } from '@ai-usage/report-core';
 import { isRecord } from '@ai-usage/report-core/datasets';
 import { parseSessionQueryRequest, sessionQueryFingerprint } from '@ai-usage/report-core/session-query';
-import { parseSourceControlCommandResponse } from '@ai-usage/report-core/source-control';
-import type { Page, Request } from '@playwright/test';
+import { collectionSourceDefinitions } from '@ai-usage/report-core/source-control';
+import type { Locator, Page, Request } from '@playwright/test';
 import { expect, reportViewsFor, test, waitForFocusedReportSettled } from './browser-test';
 import { capturePlan073Smoke } from './plan073-smoke';
 import {
@@ -19,7 +18,7 @@ import {
   rpcStringFieldValues,
 } from './rpc-test-transport';
 import { createServerStateNetworkTrace } from './server-state-network';
-import { freezeSessionScrollCollectionSources } from './session-scroll-source-control';
+import { freezeSessionScrollCollectionSources, restoreCollectionSourceDefaults } from './session-scroll-source-control';
 
 const NON_EMPTY_ATTRIBUTE_PATTERN = /.+/;
 const SERIALIZED_GENERATED_AT_PATTERN = /generatedAt:"([^"]+)"/;
@@ -33,7 +32,19 @@ const PROJECT_COLUMN_PATTERN = /Project/;
 const MATCHING_SESSIONS_PATTERN = /matching sessions$/;
 const ROUNDS_TAB_PATTERN = /^Rounds · \d+$/;
 const SOURCES_URL_PATTERN = /\/sources$/;
+const SESSION_DETAIL_URL_PATTERN = /\/(sessions|campaigns)\//u;
 const SESSION_PAGE_PATH = '/rpc/session/page';
+/**
+ * The seeded Claude transcript (`claude-fixture-025`) is id-titled; the default production profile's
+ * Claude Desktop registry names it through its blocked root
+ * (`packages/report-core/src/claude-desktop-sessions.test-fixture.ts`, which exports no title constant),
+ * so the served revision shows that title with its own provenance note (plan 155, decision D1 (b)).
+ */
+const CLAUDE_DESKTOP_TITLE = 'Fixture: investigate checkout 3';
+// The marker is named by its fact labels; the descriptions are in the explanation it opens.
+const CLAUDE_DESKTOP_TITLE_PROVENANCE_PATTERN = /^Claude Desktop title(?:, |$)/;
+/** The production fixture lists 205 root Session rows over two pages, so the last rendered index is 204. */
+const LAST_LOADED_SESSION_ROW_INDEX = 204;
 const EXPECTED_ENABLED_SOURCE_COUNT = collectionSourceDefinitions.filter(
   (definition) => definition.defaultEnabled,
 ).length;
@@ -439,42 +450,7 @@ test('upgrades a live all-time Day cache exactly once after the date domain reso
     trace.dispose();
     await page.close();
     // Other production tests exercise the fixture's normal enabled collection sources.
-    const restoreSource = async ({ defaultEnabled, id }: (typeof collectionSourceDefinitions)[number]) => {
-      const response = await request.post('/api/source-control/command', {
-        data: { command: 'set-enabled', enabled: defaultEnabled, sourceId: id },
-        headers: { origin: baseURL! },
-      });
-      const restored = parseSourceControlCommandResponse(await response.json());
-      if (!(response.ok() && restored.ok)) {
-        throw new Error('Could not restore the synthetic collection source');
-      }
-      return restored.snapshot;
-    };
-    for (const definition of collectionSourceDefinitions) {
-      await restoreSource(definition);
-    }
-    await expect
-      .poll(
-        async () => {
-          const snapshot = await restoreSource(collectionSourceDefinitions[0]!);
-          const { publication } = snapshot;
-          return {
-            policiesRestored: collectionSourceDefinitions.every(
-              ({ defaultEnabled, id }) =>
-                snapshot.sources.find((source) => source.id === id)?.policy ===
-                (defaultEnabled ? 'enabled' : 'disabled'),
-            ),
-            publicationSettled:
-              !(publication.dirty || publication.pendingDemand || publication.queued || publication.running) &&
-              publication.publishedGeneration >= publication.dirtyGeneration &&
-              publication.acknowledgedRequestGeneration >= publication.requestedGeneration,
-            queueDepth: snapshot.queueDepth,
-            runningCount: snapshot.runningCount,
-          };
-        },
-        { message: 'Restored fixture sources and their publication must settle before the next test', timeout: 60_000 },
-      )
-      .toEqual({ policiesRestored: true, publicationSettled: true, queueDepth: 0, runningCount: 0 });
+    await restoreCollectionSourceDefaults(request, baseURL!);
   }
 });
 
@@ -673,7 +649,8 @@ test('records one exact expiry and one failed background refresh while retaining
   let interceptedCount = 0;
   await page.route('**/rpc/report/focusedOverview', async (route) => {
     interceptedCount += 1;
-    if (interceptedCount > 2) {
+    // Two expired answers (the read and its one retry at a fresh descriptor), then one failed refresh.
+    if (interceptedCount > 3) {
       await route.continue();
       return;
     }
@@ -702,7 +679,9 @@ test('records one exact expiry and one failed background refresh while retaining
   await expect(completeOutput).toBeVisible();
   await expect(workspace).toHaveAttribute('data-plan-069-workspace', 'last-good');
   const expiryCounts = trace.counts('expiry');
-  expect(expiryCounts.operations).toEqual({ 'report.focusedOverview': 1, 'report.revisionBootstrap': 1 });
+  // A failed exact read is never cached, so the one retry at a fresh descriptor asks for the Overview
+  // again even when the bootstrap names the same revision (plan 138, packet A).
+  expect(expiryCounts.operations).toEqual({ 'report.focusedOverview': 2, 'report.revisionBootstrap': 1 });
   writeCharacterization('exact-revision-expiry', expiryCounts);
 
   interceptedOutcome = 'QueryFailed';
@@ -1009,21 +988,72 @@ test('opens Claude chronology and recorded source control from the production re
   await expect
     .poll(
       async () =>
-        await sessionViewport.evaluate((element) => {
+        await sessionViewport.evaluate((element, title) => {
           element.scrollTop = element.scrollHeight;
 
-          const claudeRow = Array.from(element.querySelectorAll('tr[data-index]')).find((row) =>
-            row.textContent?.includes('claude claude-f'),
-          );
-          if (!(claudeRow instanceof HTMLElement)) {
-            return false;
-          }
-
-          claudeRow.click();
-          return true;
-        }),
+          return Array.from(element.querySelectorAll('tr[data-index]')).some((row) => row.textContent?.includes(title));
+        }, CLAUDE_DESKTOP_TITLE),
     )
     .toBe(true);
+
+  // The table is virtualized, so one rendered window proves nothing about the rest of the list. "207 / 207
+  // sessions" is a server total, not a loaded-row count: wait until the last page is rendered (index 204, as
+  // the paging test does), then walk the whole viewport and collect the row identity of each titled row.
+  await expect
+    .poll(
+      async () =>
+        await sessionViewport.evaluate((element) => {
+          element.scrollTop = element.scrollHeight;
+          const indices = Array.from(element.querySelectorAll<HTMLElement>('tr[data-index]')).map((row) =>
+            Number(row.dataset.index),
+          );
+          return Math.max(...indices, -1);
+        }),
+    )
+    .toBe(LAST_LOADED_SESSION_ROW_INDEX);
+  await expect(page.getByRole('button', { name: 'Load more sessions' })).toHaveCount(0);
+  const { titledRowIds, visitedIndexCount } = await sessionViewport.evaluate(async (element, title) => {
+    const nextFrame = () =>
+      new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    const rowIds = new Set<string>();
+    const visitedIndices = new Set<string>();
+    const collect = () => {
+      for (const row of element.querySelectorAll<HTMLElement>('tr[data-session-row-id][data-index]')) {
+        visitedIndices.add(row.dataset.index ?? '');
+        if (row.textContent?.includes(title)) {
+          rowIds.add(row.dataset.sessionRowId ?? '');
+        }
+      }
+    };
+    element.scrollTop = 0;
+    await nextFrame();
+    collect();
+    while (element.scrollTop + element.clientHeight < element.scrollHeight - 1) {
+      const previousScrollTop = element.scrollTop;
+      element.scrollTop = previousScrollTop + element.clientHeight * 0.75;
+      await nextFrame();
+      collect();
+      if (element.scrollTop <= previousScrollTop) {
+        throw new Error('The Sessions viewport stopped scrolling before its end.');
+      }
+    }
+    return { titledRowIds: [...rowIds], visitedIndexCount: visitedIndices.size };
+  }, CLAUDE_DESKTOP_TITLE);
+  // Every listed row, 0 through the last index, passed through the rendered window during the walk.
+  expect(visitedIndexCount).toBe(LAST_LOADED_SESSION_ROW_INDEX + 1);
+  expect(titledRowIds).toHaveLength(1);
+
+  const claudeRow = sessionViewport.locator(`tr[data-session-row-id="${titledRowIds[0]}"]`);
+  await claudeRow.scrollIntoViewIfNeeded();
+  await expect(claudeRow).toHaveCount(1);
+  await expect(claudeRow).toContainText(CLAUDE_DESKTOP_TITLE);
+  await expect(claudeRow.getByRole('button', { name: CLAUDE_DESKTOP_TITLE_PROVENANCE_PATTERN })).toBeVisible();
+  await claudeRow.evaluate((row) => {
+    if (!(row instanceof HTMLElement)) {
+      throw new Error('The Claude Session row is not an HTML element.');
+    }
+    row.click();
+  });
 
   const claudeDrawer = page.getByRole('dialog', { name: 'Session details' });
   await claudeDrawer.getByRole('tab', { name: 'Summary' }).click();
@@ -1134,4 +1164,243 @@ test('automatically pages mobile Sessions and keeps modal analysis usable', asyn
   await page.keyboard.press('Escape');
   await expect(drawer).toBeHidden();
   await expect(rootTrigger).toBeFocused();
+});
+
+test('a project group save from groups an earlier save replaced is refused while a session detail keeps them, and kept once it closes', async ({
+  page,
+}) => {
+  // Every press is from the keyboard: at this width the session drawer covers the editor's summary
+  // for a pointer. The detail opens from its row; the Projects tab is then loaded by its address.
+  await page.goto('/?tab=sessions');
+  await waitForFocusedReportSettled(page);
+  const firstRow = page.locator('tr[data-session-row-id]').first();
+  await firstRow.focus();
+  await expect(firstRow).toBeFocused();
+  await page.keyboard.press('Enter');
+  await page.waitForURL(SESSION_DETAIL_URL_PATTERN);
+  const detailPath = new URL(page.url()).pathname;
+  await page.goto(`${detailPath}?tab=projects`);
+  await waitForFocusedReportSettled(page);
+  const editor = page.locator('[data-project-group-editor]');
+  const status = editor.locator('[aria-live]');
+  if (!(await editor.isVisible())) {
+    await page.getByText('Manage project groups', { exact: true }).focus();
+    await page.keyboard.press('Enter');
+  }
+  await expect(editor).toBeVisible();
+
+  // Save A is accepted; the engine publishes past the revision the open detail keeps.
+  await editor.getByRole('checkbox').first().focus();
+  await page.keyboard.press('Space');
+  await editor.getByLabel('Project group name').fill('Refusal group');
+  await editor.getByRole('button', { name: 'Group selected' }).focus();
+  await page.keyboard.press('Enter');
+  await expect(status).toHaveText('Saved Refusal group');
+  await expect(page.locator('[data-session-revision-update]')).toContainText('Close the session detail');
+
+  // Save B from the groups save A wrote, which the revision the open detail keeps does not hold: the
+  // editor cannot name the revision its groups were read at, so it refuses the save without sending it
+  // (ADR 0116), the draft kept.
+  let sentSaves = 0;
+  page.on('request', (request) => {
+    if (new URL(request.url()).pathname === '/rpc/projectGroup/save') {
+      sentSaves += 1;
+    }
+  });
+  const rename = editor.getByLabel('Name for Refusal group');
+  const card = editor.locator('article').filter({ has: page.getByLabel('Name for Refusal group') });
+  await rename.fill('Renamed refusal group');
+  const renameButton = card.getByRole('button', { name: 'Rename' });
+  await renameButton.focus();
+  await page.keyboard.press('Enter');
+  await expect(status).toHaveText(
+    'Project groups changed since this report was read. Save again once it shows the new data.',
+  );
+  await expect(rename).toHaveValue('Renamed refusal group');
+  expect(sentSaves).toBe(0);
+
+  // The detail closes: the report reads the new data, and the same rename is sent and kept.
+  await page.keyboard.press('Escape');
+  await expect.poll(() => new URL(page.url()).pathname).not.toBe(detailPath);
+  await expect(page.locator('[data-session-revision-update]')).toHaveCount(0);
+  await expect(rename).toHaveValue('Renamed refusal group');
+  await renameButton.focus();
+  await page.keyboard.press('Enter');
+  await expect(status).toHaveText('Renamed Refusal group');
+  expect(sentSaves).toBe(1);
+  await page.reload();
+  await waitForFocusedReportSettled(page);
+  if (!(await editor.isVisible())) {
+    await page.getByText('Manage project groups', { exact: true }).focus();
+    await page.keyboard.press('Enter');
+  }
+  const persisted = editor.getByLabel('Name for Renamed refusal group');
+  await expect(persisted).toHaveValue('Renamed refusal group');
+
+  // Leave the fixture's project groups as they were for the tests that read them.
+  await editor
+    .locator('article')
+    .filter({ has: page.getByLabel('Name for Renamed refusal group') })
+    .getByRole('button', { name: 'Delete' })
+    .focus();
+  await page.keyboard.press('Enter');
+  await expect(status).toHaveText('Deleted Renamed refusal group');
+});
+
+/** Opens the project group editor of the page's Projects tab, from the keyboard when it is folded. */
+const openProjectGroupEditor = async (page: Page): Promise<Locator> => {
+  const editor = page.locator('[data-project-group-editor]');
+  if (!(await editor.isVisible())) {
+    await page.getByText('Manage project groups', { exact: true }).focus();
+    await page.keyboard.press('Enter');
+  }
+  await expect(editor).toBeVisible();
+  return editor;
+};
+
+/** Presses `name` in the editor card of the group whose name field is labelled `Name for <group>`. */
+const pressGroupButton = async (page: Page, editor: Locator, group: string, name: string): Promise<void> => {
+  await editor
+    .locator('article')
+    .filter({ has: page.getByLabel(`Name for ${group}`) })
+    .getByRole('button', { name })
+    .focus();
+  await page.keyboard.press('Enter');
+};
+
+test('after its own save, the project group editor lists the groups of the revision it moves to, even when they equal the older ones', async ({
+  page,
+}) => {
+  // A base group, saved with no detail open: the view reads the revision that holds it.
+  await page.goto('/?tab=projects');
+  await waitForFocusedReportSettled(page);
+  let editor = await openProjectGroupEditor(page);
+  let status = editor.locator('[aria-live]');
+  await editor.getByRole('checkbox').first().focus();
+  await page.keyboard.press('Space');
+  await editor.getByLabel('Project group name').fill('Base group');
+  await editor.getByRole('button', { name: 'Group selected' }).focus();
+  await page.keyboard.press('Enter');
+  await expect(status).toHaveText('Saved Base group');
+
+  // A session detail keeps the revision on screen. Every press is from the keyboard: at this width the
+  // drawer covers the editor's summary for a pointer.
+  await page.goto('/?tab=sessions');
+  await waitForFocusedReportSettled(page);
+  const firstRow = page.locator('tr[data-session-row-id]').first();
+  await firstRow.focus();
+  await page.keyboard.press('Enter');
+  await page.waitForURL(SESSION_DETAIL_URL_PATTERN);
+  const detailPath = new URL(page.url()).pathname;
+  await page.goto(`${detailPath}?tab=projects`);
+  await waitForFocusedReportSettled(page);
+  editor = await openProjectGroupEditor(page);
+  status = editor.locator('[aria-live]');
+  await expect(editor.getByLabel('Name for Base group')).toBeVisible();
+
+  // The editor's own save is accepted; the open detail keeps the older revision, the list shows both.
+  await editor.getByRole('checkbox').last().focus();
+  await page.keyboard.press('Space');
+  await editor.getByLabel('Project group name').fill('Removed group');
+  await editor.getByRole('button', { name: 'Group selected' }).focus();
+  await page.keyboard.press('Enter');
+  await expect(status).toHaveText('Saved Removed group');
+  await expect(editor.getByLabel('Name for Removed group')).toBeVisible();
+
+  // Another tab removes that group: the groups are back to the base group alone, deep-equal to the
+  // revision the detail keeps.
+  const other = await page.context().newPage();
+  await other.goto('/?tab=projects');
+  await waitForFocusedReportSettled(other);
+  const otherEditor = await openProjectGroupEditor(other);
+  await pressGroupButton(other, otherEditor, 'Removed group', 'Delete');
+  await expect(otherEditor.locator('[aria-live]')).toHaveText('Deleted Removed group');
+  await other.close();
+
+  // The detail closes: the view moves to the revision the other tab published, and the editor's list is
+  // read again from it, though its groups equal the ones the view showed before.
+  await page.keyboard.press('Escape');
+  await expect.poll(() => new URL(page.url()).pathname).not.toBe(detailPath);
+  await expect(page.locator('[data-session-revision-update]')).toHaveCount(0);
+  await expect(editor.getByLabel('Name for Base group')).toBeVisible();
+  await expect(editor.getByLabel('Name for Removed group')).toHaveCount(0);
+
+  // The next save is built from those groups: it does not bring the removed group back.
+  await editor.getByLabel('Name for Base group').fill('Renamed base group');
+  await pressGroupButton(page, editor, 'Base group', 'Rename');
+  await expect(status).toHaveText('Renamed Base group');
+  await page.reload();
+  await waitForFocusedReportSettled(page);
+  editor = await openProjectGroupEditor(page);
+  await expect(editor.getByLabel('Name for Renamed base group')).toBeVisible();
+  await expect(editor.getByLabel('Name for Removed group')).toHaveCount(0);
+
+  // Leave the fixture's project groups as they were for the tests that read them.
+  await pressGroupButton(page, editor, 'Renamed base group', 'Delete');
+  await expect(editor.locator('[aria-live]')).toHaveText('Deleted Renamed base group');
+});
+
+test('an accepted project group save whose read-back lands on another writer revision lists that writer groups', async ({
+  page,
+}) => {
+  // A base group, saved with no detail open.
+  await page.goto('/?tab=projects');
+  await waitForFocusedReportSettled(page);
+  const editor = await openProjectGroupEditor(page);
+  const status = editor.locator('[aria-live]');
+  await editor.getByRole('checkbox').first().focus();
+  await page.keyboard.press('Space');
+  await editor.getByLabel('Project group name').fill('Base group');
+  await editor.getByRole('button', { name: 'Group selected' }).focus();
+  await page.keyboard.press('Enter');
+  await expect(status).toHaveText('Saved Base group');
+
+  // The next save reaches the engine, which accepts it; its answer is held back from this tab, so the read
+  // it triggers has not landed yet.
+  const accepted = Promise.withResolvers<void>();
+  const released = Promise.withResolvers<void>();
+  await page.route('**/rpc/projectGroup/save', async (route) => {
+    const response = await route.fetch();
+    accepted.resolve();
+    await released.promise;
+    await route.fulfill({ response });
+  });
+  await editor.getByRole('checkbox').last().focus();
+  await page.keyboard.press('Space');
+  await editor.getByLabel('Project group name').fill('Added group');
+  await editor.getByRole('button', { name: 'Group selected' }).focus();
+  await page.keyboard.press('Enter');
+  await accepted.promise;
+
+  // Meanwhile another tab, once it shows that write, deletes the base group.
+  const other = await page.context().newPage();
+  await other.goto('/?tab=projects');
+  await waitForFocusedReportSettled(other);
+  const otherEditor = await openProjectGroupEditor(other);
+  await expect(otherEditor.getByLabel('Name for Added group')).toBeVisible();
+  await pressGroupButton(other, otherEditor, 'Base group', 'Delete');
+  await expect(otherEditor.locator('[aria-live]')).toHaveText('Deleted Base group');
+  await other.close();
+
+  // This tab's save resolves once its read-back has landed on the other tab's revision: the editor lists
+  // that revision's groups, not the groups its own save wrote (ADR 0116).
+  released.resolve();
+  await expect(status).toHaveText('Saved Added group');
+  await page.unroute('**/rpc/projectGroup/save');
+  await expect(editor.getByLabel('Name for Added group')).toBeVisible();
+  await expect(editor.getByLabel('Name for Base group')).toHaveCount(0);
+
+  // The next save is built from those groups: it does not bring the deleted base group back.
+  await editor.getByLabel('Name for Added group').fill('Renamed added group');
+  await pressGroupButton(page, editor, 'Added group', 'Rename');
+  await expect(status).toHaveText('Renamed Added group');
+  await page.reload();
+  await waitForFocusedReportSettled(page);
+  const reloaded = await openProjectGroupEditor(page);
+  await expect(reloaded.getByLabel('Name for Renamed added group')).toBeVisible();
+  await expect(reloaded.getByLabel('Name for Base group')).toHaveCount(0);
+
+  // Leave the fixture's project groups as they were for the tests that read them.
+  await pressGroupButton(page, reloaded, 'Renamed added group', 'Delete');
+  await expect(reloaded.locator('[aria-live]')).toHaveText('Deleted Renamed added group');
 });

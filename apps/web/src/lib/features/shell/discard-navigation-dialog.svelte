@@ -22,7 +22,7 @@
   const backdrop = css({
     position: 'fixed',
     inset: 0,
-    zIndex: 80,
+    zIndex: 'modal',
     display: 'grid',
     placeItems: 'center',
     p: '20px',
@@ -36,7 +36,7 @@
     border: '1px solid token(colors.lineStrong)',
     borderRadius: 'md',
     bg: 'surface',
-    boxShadow: '0 20px 54px rgba(0, 0, 0, 0.3)',
+    boxShadow: 'modal',
   });
   const actions = css({ display: 'flex', justifyContent: 'flex-end', gap: '8px' });
   const button = css({

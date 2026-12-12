@@ -1,5 +1,9 @@
+import * as Schema from 'effect/Schema';
 import { isRecord } from './datasets';
+import type { DelegationProvider } from './delegation-vocabulary';
+import { HARNESS_METADATA } from './harness-metadata';
 import { normalizeIsoTimestamp } from './provider-status';
+import { storedGuard } from './schema-boundary';
 import { isPrintableSkillObservationText } from './skill-observation';
 import { ACCOUNT_FINGERPRINT_LENGTH, isExecutorAccountFingerprint } from './work-routing-vocabulary';
 
@@ -97,26 +101,6 @@ export interface ExecutorDeclaration {
   readonly targets: readonly ExecutorDeclaredTarget[];
 }
 
-/** The documented shape of one `routing.executors[]` entry as the operator writes it. */
-export interface ExecutorDeclarationInput {
-  /** The fingerprint the Work view shows for the signed-in CLI; pins the route to that account. */
-  readonly accountFingerprint?: string | undefined;
-  readonly accountScope: string;
-  /** Requires `model`: further models of the same account, in preference order. */
-  readonly alternateModels?: readonly string[] | undefined;
-  readonly authorization: ExecutorAuthorization;
-  readonly capabilities: readonly ExecutorCapability[];
-  readonly declaredAt: string;
-  readonly effort?: string | null;
-  readonly harness: ExecutorHarness;
-  /** Defaults to this machine (`~/.config/ai-usage/machine.json`). */
-  readonly machineId?: string;
-  readonly model?: string | null;
-  readonly quality: ExecutorQuality;
-  readonly subscription: ExecutorSubscription;
-  readonly targets: readonly ExecutorDeclaredTarget[];
-}
-
 /**
  * The `routing` section of the home config. Entries are `unknown` on purpose: one invalid entry is
  * reported by `parseExecutorDeclarations` and must not make the whole configuration unreadable.
@@ -182,19 +166,6 @@ const DECLARATION_KEYS: ReadonlySet<string> = new Set([
   'subscription',
   'targets',
 ]);
-const OBSERVATION_KEYS: ReadonlySet<string> = new Set([
-  'accountFingerprint',
-  'authEvidence',
-  'authMethod',
-  'authState',
-  'binaryPath',
-  'harness',
-  'machineId',
-  'observedAt',
-  'outcome',
-  'version',
-]);
-
 const isOneOf = <const Values extends readonly string[]>(values: Values, value: unknown): value is Values[number] =>
   typeof value === 'string' && (values as readonly string[]).includes(value);
 
@@ -213,16 +184,48 @@ const hasOnlyKeys = (record: Record<string, unknown>, keys: ReadonlySet<string>)
 
 export const isExecutorHarness = (value: unknown): value is ExecutorHarness => isOneOf(EXECUTOR_HARNESSES, value);
 
+/**
+ * What an executor harness is called, which CLI runs it, which provider and quota family it bills
+ * against and how its sign-in is checked. A call site reads this table and never chooses between
+ * the harnesses itself: a binary choice silently gives the second answer to a third harness, while
+ * a harness missing here is a compile error.
+ */
+export interface ExecutorHarnessProfile {
+  /** The CLI subcommand that reports the sign-in state without prompting. */
+  readonly authStatusCommand: string;
+  /** The CLI binary that runs the harness. */
+  readonly command: string;
+  /** The provider family: the first segment of its quota key and the harness key its sessions are collected under. */
+  readonly family: 'claude' | 'codex';
+  /** The CLI subcommand a person runs to sign the harness in. */
+  readonly loginCommand: string;
+  readonly provider: DelegationProvider;
+}
+
+export const EXECUTOR_HARNESS_PROFILES: Readonly<Record<ExecutorHarness, ExecutorHarnessProfile>> = {
+  'claude-code': {
+    authStatusCommand: 'auth status',
+    command: 'claude',
+    family: 'claude',
+    loginCommand: 'auth login',
+    provider: 'anthropic',
+  },
+  codex: {
+    authStatusCommand: 'login status',
+    command: 'codex',
+    family: 'codex',
+    loginCommand: 'login',
+    provider: 'openai',
+  },
+};
+
+/** The name a person reads for an executor harness, from the one harness label table. */
+export const executorHarnessLabel = (harness: ExecutorHarness): string =>
+  HARNESS_METADATA[EXECUTOR_HARNESS_PROFILES[harness].family].label;
+
 /** The provider family a harness bills against; the first segment of its quota key. */
 export const executorHarnessFamily = (harness: ExecutorHarness): 'claude' | 'codex' =>
-  harness === 'claude-code' ? 'claude' : 'codex';
-
-export const executorHarnessForFamily = (family: string): ExecutorHarness | null => {
-  if (family === 'claude') {
-    return 'claude-code';
-  }
-  return family === 'codex' ? 'codex' : null;
-};
+  EXECUTOR_HARNESS_PROFILES[harness].family;
 
 export const executorDeclarationKey = (
   declaration: Pick<ExecutorDeclaration, 'accountScope' | 'harness' | 'machineId'>,
@@ -535,30 +538,56 @@ export const executorAuthMethodIndicatesApiKey = (authMethod: string | null): bo
   return API_KEY_AUTH_METHODS.has(method) || method.includes('api');
 };
 
+// The stored-fact schema of an executor observation (plan 148 packet E2, decision 6): a yes/no guard
+// (`storedGuard`: unknown keys refused) that accepts exactly what the hand guard it replaced accepted, pinned by
+// `quota-executor-context-characterization.test.ts`; the parser then builds its result from the original values,
+// with the instant normalization it always applied. The guard read its object with `Object.keys`, so a symbol
+// key is let through by a symbol rest record.
+
+const ExecutorText = (maximum: number) =>
+  Schema.String.check(
+    Schema.makeFilter((value: string) => isBoundedText(value, maximum), {
+      expected: `a non-blank printable string of at most ${maximum} characters`,
+    }),
+  );
+
+const ExecutorObservationSchema = Schema.StructWithRest(
+  Schema.Struct({
+    // Rows and collectors from before ADR 0057 carry no fingerprint; absent and null both mean none.
+    accountFingerprint: Schema.optional(
+      Schema.NullOr(
+        Schema.String.check(Schema.makeFilter(isExecutorAccountFingerprint, { expected: 'an account fingerprint' })),
+      ),
+    ),
+    authEvidence: ExecutorText(EXECUTOR_BOUNDS.maxText),
+    // Rows and collectors from before the field carry no `authMethod`; absent reads as null.
+    authMethod: Schema.optional(Schema.NullOr(ExecutorText(EXECUTOR_BOUNDS.maxAuthMethod))),
+    authState: Schema.Literals(EXECUTOR_AUTH_STATES),
+    binaryPath: Schema.NullOr(ExecutorText(EXECUTOR_BOUNDS.maxPath)),
+    harness: Schema.Literals(EXECUTOR_HARNESSES),
+    machineId: ExecutorText(EXECUTOR_BOUNDS.maxScope),
+    observedAt: Schema.String.check(
+      Schema.makeFilter((value: string) => normalizeIsoTimestamp(value) !== null, { expected: 'a readable instant' }),
+    ),
+    outcome: Schema.Literals(EXECUTOR_OBSERVATION_OUTCOMES),
+    version: Schema.NullOr(ExecutorText(EXECUTOR_BOUNDS.maxText)),
+  }),
+  [Schema.Record(Schema.Symbol, Schema.Unknown)],
+);
+
+const isStoredExecutorObservation = storedGuard(ExecutorObservationSchema);
+
 /** Strict re-validation of one stored or collected executor observation. */
 export const parseExecutorObservation = (value: unknown): ExecutorObservation | null => {
-  if (!isRecord(value) || hasOnlyKeys(value, OBSERVATION_KEYS).length > 0) {
+  if (!isStoredExecutorObservation(value)) {
     return null;
   }
   const observedAt = normalizeIsoTimestamp(value.observedAt);
-  // Rows and collectors from before the field carry no `authMethod`; absent reads as null.
-  const authMethod = value.authMethod === undefined ? null : value.authMethod;
-  // Rows and collectors from before ADR 0057 carry no fingerprint; absent and null both mean none.
-  const accountFingerprint = value.accountFingerprint ?? null;
-  if (
-    !(isExecutorHarness(value.harness) && isBoundedText(value.machineId, EXECUTOR_BOUNDS.maxScope)) ||
-    typeof value.observedAt !== 'string' ||
-    observedAt === null ||
-    !isOneOf(EXECUTOR_AUTH_STATES, value.authState) ||
-    !isOneOf(EXECUTOR_OBSERVATION_OUTCOMES, value.outcome) ||
-    !isBoundedText(value.authEvidence, EXECUTOR_BOUNDS.maxText) ||
-    !(authMethod === null || isBoundedText(authMethod, EXECUTOR_BOUNDS.maxAuthMethod)) ||
-    !(accountFingerprint === null || isExecutorAccountFingerprint(accountFingerprint)) ||
-    !(value.binaryPath === null || isBoundedText(value.binaryPath, EXECUTOR_BOUNDS.maxPath)) ||
-    !(value.version === null || isBoundedText(value.version, EXECUTOR_BOUNDS.maxText))
-  ) {
-    return null;
+  if (observedAt === null) {
+    throw new TypeError('An executor observation instant the schema accepted does not read');
   }
+  const authMethod = value.authMethod ?? null;
+  const accountFingerprint = value.accountFingerprint ?? null;
   return {
     ...(accountFingerprint === null ? {} : { accountFingerprint }),
     authEvidence: value.authEvidence,

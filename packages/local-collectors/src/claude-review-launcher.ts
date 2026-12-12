@@ -20,7 +20,8 @@ import { spawnBoundedJsonlProcess, spawnFailureDetail } from './review-worker-pr
  * - the CLI is qualified first (`--version`, and `--help` must name every control below);
  * - the scope is one commit, prepared with git on this side and carried in the prompt as a
  *   bounded patch (`claude-review-scope.ts`); the agent never needs a shell to see the change;
- * - `claude -p <prompt> --output-format stream-json --verbose --session-id <id>
+ * - the prompt on stdin (never in argv, so the process table shows no reviewed text) and
+ *   `claude -p --output-format stream-json --verbose --session-id <id>
  *   --setting-sources "" --safe-mode --tools Read Grep Glob --strict-mcp-config
  *   --permission-mode plan`, with every writing, network, delegating (Agent, Task), planning
  *   (TodoWrite) and skill tool also disallowed, a turn cap, and the declared model and effort when
@@ -135,13 +136,14 @@ export interface ClaudeReviewLaunch {
   readonly terminate: () => void;
 }
 
-/** The exact argument vector, exported so tests and the ADR can state it. */
+/**
+ * The exact argument vector, exported so tests and the ADR can state it. It carries no reviewed
+ * text: the prompt is written to the child's stdin, so the process table never shows the patch.
+ */
 export const claudeReviewArguments = (
   spec: Pick<ClaudeReviewLaunchSpec, 'effort' | 'launchSessionId' | 'maxTurns' | 'model'>,
-  prompt: string,
 ): string[] => [
   '-p',
-  prompt,
   '--output-format',
   'stream-json',
   '--verbose',
@@ -234,7 +236,7 @@ export const launchClaudeReview = async (
     tools: [...CLAUDE_REVIEW_ALLOWED_TOOLS],
   };
   const prompt = buildReviewPrompt({ patch: prepared.patch, scope: prepared.scope, sessionTitle: spec.sessionTitle });
-  const args = claudeReviewArguments(spec, prompt);
+  const args = claudeReviewArguments(spec);
   const timeoutMs = spec.timeoutMs ?? REVIEW_ATTEMPT_RUN_LIMITS.timeoutMs;
   const heartbeatMs = spec.heartbeatMs ?? REVIEW_ATTEMPT_RUN_LIMITS.heartbeatMs;
   const maxOutputBytes = spec.maxOutputBytes ?? REVIEW_ATTEMPT_RUN_LIMITS.maxOutputBytes;
@@ -278,7 +280,8 @@ export const launchClaudeReview = async (
         executable,
         heartbeatMs,
         maxOutputBytes,
-        stdin: null,
+        // The prompt travels on stdin, then stdin closes; argv shows no reviewed text.
+        stdin: prompt,
         timeoutMs,
       },
       { onHeartbeat: events.onHeartbeat, onLine: consumeLine },

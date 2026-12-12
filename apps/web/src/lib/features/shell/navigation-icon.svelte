@@ -22,6 +22,11 @@
     <rect height="5" rx="1" width="7" x="14" y="3"></rect>
     <rect height="9" rx="1" width="7" x="14" y="12"></rect>
     <rect height="5" rx="1" width="7" x="3" y="16"></rect>
+  {:else if name === 'observatory'}
+    <!-- A telescope on its tripod: looking across the whole history, not the dashboard tiles. -->
+    <path d="M3 13.5 15.5 7l2 4L5 17.5z"></path>
+    <path d="m17 6.2 2.6-1.4 2 4L19 10.2"></path>
+    <path d="M11 14.4 8 21M11 14.4l3 6.6"></path>
   {:else if name === 'work'}
     <rect height="14" rx="2" width="18" x="3" y="7"></rect>
     <path d="M8 7V4h8v3M3 12h18M10 12v3h4v-3"></path>

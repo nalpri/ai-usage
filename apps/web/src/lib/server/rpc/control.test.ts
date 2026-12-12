@@ -1,5 +1,15 @@
 import { describe, expect, test } from 'bun:test';
-import { controlRpcRouter, createControlExplicitHttpAdapters } from './control';
+import {
+  type ControlExplicitHttpDependencies,
+  createSourceControlCommandAdapter,
+  createSourceControlSseAdapter,
+} from './control';
+
+/** The two adapters the source-control routes build, over the given transports. */
+const createControlExplicitHttpAdapters = (dependencies: ControlExplicitHttpDependencies) => ({
+  sourceControlCommand: createSourceControlCommandAdapter(dependencies.handleCommand),
+  sourceControlSse: createSourceControlSseAdapter(dependencies.handleEvents),
+});
 
 const request = (path: string, method: 'GET' | 'POST', signal?: AbortSignal): Request =>
   new Request(`http://localhost${path}`, {
@@ -29,7 +39,6 @@ describe('control explicit HTTP adapters', () => {
     expect(received).toEqual([events, command]);
     expect(eventResponse.headers.get('content-type')).toBe('text/event-stream');
     expect(commandResponse.status).toBe(200);
-    expect(controlRpcRouter).toEqual({});
   });
 
   test('rejects wrong methods before deep transport acquisition', async () => {

@@ -16,8 +16,8 @@ expose HTTP, or render output.
 ## Public interface
 
 Use the declared focused subpaths in `package.json`. There is no broad root
-facade. `./internal/codex-history` is shared only by the exact Codex reader and
-the collector-side cache adapter; application code must not import it.
+facade. The Codex parser module `src/internal/codex-history.ts` has no subpath:
+the collector and the quota backfill reach it through `./codex-session-reading`.
 
 `./skills-config` is deliberately field-scoped: reading exposes only the
 `skills` field and updating it preserves every unrelated config field.

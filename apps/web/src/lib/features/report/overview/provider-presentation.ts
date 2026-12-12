@@ -14,14 +14,6 @@ export const providerPercentLabel = (window: WindowPercents): string => {
   return usedPercent === null ? 'Unknown usage' : fmtPct(usedPercent);
 };
 
-export const providerRemainingLabel = (window: WindowPercents): string => {
-  const remainingPercent = limitWindowRemainingPercent(window);
-  return remainingPercent === null ? 'Remaining unknown' : `${fmtPct(remainingPercent)} remaining`;
-};
-
-export const providerResetLabel = (window: Pick<ProviderLimitWindow, 'resetsAt'>): string =>
-  window.resetsAt ? `Resets ${fmtDate(window.resetsAt)}` : 'Reset time unknown';
-
 export const providerWindowAriaLabel = (
   providerLabel: string,
   window: Pick<ProviderLimitWindow, 'label' | 'remainingPercent' | 'resetsAt' | 'usedPercent'>,

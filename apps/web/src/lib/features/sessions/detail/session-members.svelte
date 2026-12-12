@@ -2,7 +2,7 @@
   import { css } from '@ai-usage/design-system/css';
 
   const shell = css({ color: 'muted', fontSize: '12px', minW: 0 });
-  const title = css({ fontSize: '15px', fontWeight: 650, lineHeight: '1.35' });
+  const title = css({ fontSize: '15px', fontWeight: 600, lineHeight: '1.35' });
   const note = css({ mt: '6px', mb: 0, overflowWrap: 'anywhere' });
   const list = css({ mt: '16px', '& [data-campaign-scroll]': { maxH: 'var(--session-members-height, 420px)' } });
   const button = css({

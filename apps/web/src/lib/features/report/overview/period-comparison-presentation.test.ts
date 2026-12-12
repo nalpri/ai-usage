@@ -3,6 +3,7 @@ import type { MetricPeriodComparison, PeriodWindow } from '../../../foundation/d
 import { fmtCompact, fmtDateOnly, fmtMoney } from '../../../foundation/presentation/format';
 import {
   explanationWithCaveat,
+  type PeriodComparisonCounters,
   type PeriodComparisonMetricCopy,
   presentPeriodComparison,
 } from './period-comparison-presentation';
@@ -181,5 +182,79 @@ describe('period comparison presentation', () => {
     expect(historyOf(['Codex', 'Claude', 'Cursor'])).toBe(
       `Recorded history of Codex, Claude, and Cursor starts ${fmtDateOnly(first)}.`,
     );
+  });
+});
+
+describe('sessions without token counters in the API-value comparison (ADR 0118)', () => {
+  const counters = (overrides: Partial<PeriodComparisonCounters> = {}): PeriodComparisonCounters => ({
+    currentNoMeasuredSession: false,
+    previousNoMeasuredSession: false,
+    previousNote: '1 of 9 sessions without token counters',
+    ...overrides,
+  });
+  const note = ' · 1 of 9 sessions without token counters';
+
+  test('appends the previous period’s mention to its line in every branch that prints it', () => {
+    expect(presentPeriodComparison(change(), apiValue, counters())).toMatchObject({
+      explanation: [`${previousPeriod} · $100.00 API-equivalent value${note}`],
+      figure: '+50%',
+    });
+    expect(
+      presentPeriodComparison(
+        {
+          current: { complete: false, value: 120 },
+          kind: 'partial-measurement',
+          previous: { complete: true, value: 80 },
+          window,
+        },
+        apiValue,
+        counters(),
+      ),
+    ).toMatchObject({
+      explanation: [`${previousPeriod} · $80.00 API-equivalent value${note}`],
+      statement: 'No percentage: the API-equivalent value is only partly priced.',
+    });
+    expect(
+      presentPeriodComparison(
+        { kind: 'zero-baseline', window },
+        apiValue,
+        counters({ previousNoMeasuredSession: true, previousNote: '9 of 9 sessions without token counters' }),
+      ),
+    ).toMatchObject({
+      explanation: [`${previousPeriod} · — API-equivalent value · 9 of 9 sessions without token counters`],
+      statement: 'No percentage: the previous period has no API-equivalent value.',
+    });
+  });
+
+  test('adds nothing without unmeasured sessions, and nothing to a comparison that passes no counters', () => {
+    expect(presentPeriodComparison(change(), apiValue, counters({ previousNote: null }))).toEqual(
+      presentPeriodComparison(change(), apiValue),
+    );
+    expect(
+      presentPeriodComparison({ kind: 'zero-baseline', window }, apiValue, counters({ previousNote: null })),
+    ).toEqual(presentPeriodComparison({ kind: 'zero-baseline', window }, apiValue));
+    expect(presentPeriodComparison(change(), processedTokens).explanation).toEqual([
+      `${previousPeriod} · 100 processed tokens`,
+    ]);
+  });
+
+  test('gives no percentage when no session of the selected period has token counters', () => {
+    expect(
+      presentPeriodComparison(
+        change({ current: 0, percent: -100 }),
+        apiValue,
+        counters({ currentNoMeasuredSession: true }),
+      ),
+    ).toMatchObject({
+      caveat: null,
+      explanation: [`${previousPeriod} · $100.00 API-equivalent value${note}`],
+      figure: null,
+      relation: null,
+      statement: 'No percentage: no session in this period has token counters.',
+    });
+    // Without a previous period, the established sentence still says why there is no comparison.
+    expect(
+      presentPeriodComparison({ kind: 'full-range' }, apiValue, counters({ currentNoMeasuredSession: true })).statement,
+    ).toBe('No previous period exists before the full recorded range.');
   });
 });

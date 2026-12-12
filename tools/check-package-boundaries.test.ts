@@ -646,7 +646,7 @@ describe('package boundary guard', () => {
     ]);
   });
 
-  test('allows CLI only the collector-free report-data portable and Work context facades', async () => {
+  test('allows CLI only the collector-free report-data portable, Work context and quota history facades', async () => {
     const root = await createFixture();
     await writePackage(
       root,
@@ -658,6 +658,7 @@ describe('package boundary guard', () => {
         `import '${reportDataPackage}/served-revision-query';`,
         `import '${reportDataPortableReport}';`,
         `import '${reportDataPackage}/work-context-read';`,
+        `import '${reportDataPackage}/provider-quota-history';`,
       ].join('\n'),
     );
 
@@ -874,6 +875,60 @@ describe('package boundary guard', () => {
       ]),
     );
     expect(violations).not.toContainEqual(expect.objectContaining({ specifier: '@ai-usage/skills' }));
+  });
+
+  test('lets only the MCP adapter import the MCP SDK v2 packages', async () => {
+    const root = await createFixture();
+    await writePackage(
+      root,
+      'packages',
+      'mcp-adapter',
+      { name: '@ai-usage/mcp-adapter' },
+      "import '@modelcontextprotocol/server';\nimport '@modelcontextprotocol/server/stdio';\nimport '@modelcontextprotocol/client';\n",
+    );
+    await writePackage(
+      root,
+      'packages',
+      'report-data',
+      { name: '@ai-usage/report-data' },
+      "import '@modelcontextprotocol/server';\nimport '@modelcontextprotocol/core';\n",
+    );
+
+    const violations = await collectFixtureViolations(root);
+    expect(violations).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          file: 'packages/report-data/src/index.ts',
+          packageName: '@ai-usage/report-data',
+          specifier: '@modelcontextprotocol/server',
+        }),
+        expect.objectContaining({
+          file: 'packages/report-data/src/index.ts',
+          packageName: '@ai-usage/report-data',
+          specifier: '@modelcontextprotocol/core',
+        }),
+      ]),
+    );
+    expect(violations).not.toContainEqual(expect.objectContaining({ packageName: '@ai-usage/mcp-adapter' }));
+  });
+
+  test('refuses the MCP SDK v1 everywhere, the MCP adapter included', async () => {
+    const root = await createFixture();
+    await writePackage(
+      root,
+      'packages',
+      'mcp-adapter',
+      { name: '@ai-usage/mcp-adapter' },
+      "import '@modelcontextprotocol/sdk/server/mcp.js';\n",
+    );
+
+    expect(await collectFixtureViolations(root)).toContainEqual(
+      expect.objectContaining({
+        file: 'packages/mcp-adapter/src/index.ts',
+        packageName: '@ai-usage/mcp-adapter',
+        specifier: '@modelcontextprotocol/sdk/server/mcp.js',
+      }),
+    );
   });
 
   test('keeps Web foundation production modules from importing features', async () => {
@@ -1253,11 +1308,39 @@ describe('web contract production closure', () => {
     await writeSource(
       root,
       'packages/web-contract/src/value.ts',
-      "import { oc } from '@orpc/contract';\nimport * as v from 'valibot';\nimport type { Row } from '@ai-usage/report-core/rows';\nexport const value = oc.input(v.string());\n",
+      "import { oc } from '@orpc/contract';\nimport * as Schema from 'effect/Schema';\nimport type { Row } from '@ai-usage/report-core/rows';\nexport const value = oc.input(Schema.String);\n",
     );
     await writeSource(root, 'packages/web-contract/src/value.test.ts', "import 'bun:test';\nimport 'node:fs';\n");
 
     expect(await collectFixtureViolations(root)).toEqual([]);
+  });
+
+  test('rejects the former validation library and any other unreviewed external package', async () => {
+    const root = await createFixture();
+    // Built from parts so the removed library's name appears nowhere in the workspace sources.
+    const formerValidationLibrary = ['vali', 'bot'].join('');
+    const refusedSpecifiers = [formerValidationLibrary, `${formerValidationLibrary}/schemas`, 'zod'];
+    await writePackage(
+      root,
+      'packages',
+      'web-contract',
+      webContractPackage,
+      refusedSpecifiers.map((specifier) => `import '${specifier}';\n`).join(''),
+    );
+
+    const violations = (await collectFixtureViolations(root))
+      .map(({ file, message, specifier }) => ({ file, message, specifier }))
+      .toSorted((left, right) => left.specifier.localeCompare(right.specifier));
+
+    expect(violations).toEqual(
+      refusedSpecifiers.map((specifier) => ({
+        file: 'packages/web-contract/src/index.ts',
+        message: expect.stringContaining(
+          'may import only report-core, @orpc/contract, the Effect Schema validation modules and the reviewed Skills contract entrypoints.',
+        ),
+        specifier,
+      })),
+    );
   });
 
   test('follows production imports into fixture and .mts modules and rejects test-source imports', async () => {
@@ -1316,6 +1399,31 @@ describe('web contract production closure', () => {
         'packages/web-contract/src/index.ts @ai-usage/skills',
         `packages/web-contract/src/index.ts ${unreviewedSkillsSpecifier}`,
       ].toSorted(),
+    );
+  });
+
+  test('permits the Effect validation modules and rejects the barrel and runtime modules', async () => {
+    const root = await createFixture();
+    const validationModules = [
+      'effect/Exit',
+      'effect/Result',
+      'effect/Schema',
+      'effect/SchemaAST',
+      'effect/SchemaGetter',
+      'effect/SchemaIssue',
+      'effect/SchemaTransformation',
+    ];
+    const runtimeModules = ['effect', 'effect/Effect', 'effect/Layer', 'effect/Context', 'effect/ManagedRuntime'];
+    await writePackage(
+      root,
+      'packages',
+      'web-contract',
+      webContractPackage,
+      [...validationModules, ...runtimeModules].map((specifier) => `import '${specifier}';\n`).join(''),
+    );
+
+    expect(await violationLocations(root)).toEqual(
+      runtimeModules.map((specifier) => `packages/web-contract/src/index.ts ${specifier}`).toSorted(),
     );
   });
 });
@@ -1416,6 +1524,65 @@ describe('zstd decoder ownership', () => {
   });
 });
 
+describe('SQLite driver ownership', () => {
+  const sqliteImport = "import { Database } from 'bun:sqlite';\n";
+  // Fixture packages may trip other reviewed rules (a guarded package without its seams); only this rule is asserted.
+  const sqliteViolations = async (root: string) =>
+    (await collectFixtureViolations(root))
+      .filter(({ specifier }) => specifier === 'bun:sqlite')
+      .map(({ file, line, packageName }) => ({ file, line, packageName }));
+
+  test('rejects a bun:sqlite import in a package other than the three storage packages', async () => {
+    const root = await createFixture();
+    await writePackage(root, 'packages', 'report-data', { name: `${workspacePackageScope}report-data` });
+    await writeSource(root, 'packages/report-data/src/x.ts', sqliteImport);
+
+    expect(await sqliteViolations(root)).toEqual([
+      { file: 'packages/report-data/src/x.ts', line: 1, packageName: `${workspacePackageScope}report-data` },
+    ]);
+  });
+
+  test('rejects a bun:sqlite import in an .mts or .cts module', async () => {
+    const root = await createFixture();
+    await writePackage(root, 'packages', 'report-data', { name: `${workspacePackageScope}report-data` });
+    await writeSource(root, 'packages/report-data/src/open.mts', sqliteImport);
+    await writeSource(root, 'packages/report-data/src/open-legacy.cts', "const sqlite = require('bun:sqlite');\n");
+
+    expect(await sqliteViolations(root)).toEqual([
+      { file: 'packages/report-data/src/open-legacy.cts', line: 1, packageName: `${workspacePackageScope}report-data` },
+      { file: 'packages/report-data/src/open.mts', line: 1, packageName: `${workspacePackageScope}report-data` },
+    ]);
+  });
+
+  test('rejects a bun:sqlite literal a computed import could load', async () => {
+    const root = await createFixture();
+    await writePackage(root, 'apps', 'web', { name: `${workspacePackageScope}web` });
+    await writeSource(
+      root,
+      'apps/web/src/lib/server/x.ts',
+      "const name = 'bun:sqlite';\nexport const load = () => import(name);\n",
+    );
+
+    expect(await sqliteViolations(root)).toEqual([
+      { file: 'apps/web/src/lib/server/x.ts', line: 1, packageName: `${workspacePackageScope}web` },
+    ]);
+  });
+
+  test('leaves test-only sources and the three storage packages alone', async () => {
+    const root = await createFixture();
+    await writePackage(root, 'packages', 'report-data', { name: `${workspacePackageScope}report-data` });
+    await writeSource(root, 'packages/report-data/src/x.test.ts', sqliteImport);
+    await writePackage(root, 'apps', 'web', { name: `${workspacePackageScope}web` });
+    await writeSource(root, 'apps/web/e2e/fixture.ts', sqliteImport);
+    for (const directory of ['usage-store', 'local-machine', 'local-collectors']) {
+      await writePackage(root, 'packages', directory, { name: `${workspacePackageScope}${directory}` }, sqliteImport);
+      await writeSource(root, `packages/${directory}/src/x.ts`, sqliteImport);
+    }
+
+    expect(await sqliteViolations(root)).toEqual([]);
+  });
+});
+
 describe('engine package public exports', () => {
   const controlPackage = `${workspacePackageScope}usage-engine-control`;
   const controlExports = {
@@ -1425,6 +1592,7 @@ describe('engine package public exports', () => {
     './delegation-operations': './src/delegation-operations.ts',
     './handoff': './src/handoff.ts',
     './node': './src/rendezvous.ts',
+    './startup-diagnostic': './src/startup-diagnostic.ts',
     './testing': './src/testing.ts',
   };
 

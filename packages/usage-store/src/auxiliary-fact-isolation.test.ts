@@ -24,10 +24,10 @@ import {
   queryLatestPullRequestObservations,
   queryLocalMergeBundle,
   queryReviewAttempts,
-  queryUsageStoreGeneration,
   queryWorkFactRunStates,
   readDelegationQualification,
 } from './reader';
+import { queryUsageStoreGeneration } from './report-rows';
 import type { NewReviewAttempt } from './review-attempt-store';
 import {
   exportLocalMergeBundle,

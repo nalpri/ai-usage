@@ -45,7 +45,8 @@ describe('Svelte overlay components during SSR', () => {
   });
 
   test('Popover renders only its named button trigger until it opens', () => {
-    const [trigger, ...others] = elementsWithScope('popover');
+    // The provenance marker below is the fixture's second popover trigger.
+    const [trigger, ...others] = elementsWithScope('popover').filter((element) => !element.includes('Partial data'));
 
     expect(others).toEqual([]);
     expect(trigger).toContain('data-part="trigger"');
@@ -57,14 +58,17 @@ describe('Svelte overlay components during SSR', () => {
   });
 
   test('Tooltip spreads its trigger props on the caller-owned element and renders no content until shown', () => {
-    expect(elementsWithScope('tooltip')).toHaveLength(2);
+    expect(elementsWithScope('tooltip')).toHaveLength(1);
     expect(html).toMatch(TOOLTIP_TARGET_PATTERN);
     expect(html).not.toContain('Tooltip fixture content');
     expect(html).not.toContain('data-part="content"');
   });
 
-  test('a provenance cell names its fact on the marker trigger', () => {
+  test('a provenance cell names its fact on a popover trigger and leaves the description to its content', () => {
     expect(html).toContain('<span>42 minutes</span>');
-    expect(html).toContain('aria-label="Partial data: The provider omitted part of this interval."');
+    const marker = elementsWithScope('popover').find((element) => element.includes('aria-label="Partial data"'));
+    expect(marker).toContain('data-part="trigger"');
+    expect(marker).toContain('aria-haspopup="dialog"');
+    expect(html).not.toContain('The provider omitted part of this interval.');
   });
 });

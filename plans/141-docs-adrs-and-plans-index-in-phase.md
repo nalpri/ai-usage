@@ -97,9 +97,9 @@ source, test or configuration file, including `biome.json`; the
 
 | Packet | What | Files | Status |
 | --- | --- | --- | --- |
-| A | Correct the plans index | `plans/README.md` | TODO |
-| B | Amend ADRs 0006, 0063, 0073; fix the ADR index note (the 0076 link was fixed by #115) | `docs/adr/README.md`, `docs/adr/0006-…`, `0063-…`, `0073-…` | TODO |
-| C | Correct four docs (the README snapshot count was fixed by #114) | `docs/architecture.md`, `docs/future-work.md`, `docs/public-package-interfaces.md`, `AGENTS.md` | TODO |
+| A | Correct the plans index | `plans/README.md` | MERGED to main as #118 (`cd3e6c45`, 2026-12-05) |
+| B | Amend ADRs 0006, 0063, 0073; fix the ADR index note (the 0076 link was fixed by #115) | `docs/adr/README.md`, `docs/adr/0006-…`, `0063-…`, `0073-…` | MERGED to main as #118 (`cd3e6c45`, 2026-12-05) |
+| C | Correct four docs (the README snapshot count was fixed by #114) | `docs/architecture.md`, `docs/future-work.md`, `docs/public-package-interfaces.md`, `AGENTS.md` | MERGED to main as #118 (`cd3e6c45`, 2026-12-05) |
 
 The packets share no file and may run in parallel or in any order. One
 executor can do all three in one branch with one commit per packet.

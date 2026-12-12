@@ -392,6 +392,15 @@ describe('usage engine control server', () => {
     );
     expect(mismatch.status).toBe(426);
 
+    // Every build before protocol 5 sends 4: its merge preview result lacks `reactivated`.
+    const previousProtocol = await handler.handle(
+      new Request('http://127.0.0.1:41052/v1/status', {
+        headers: headers({ 'x-ai-usage-protocol-version': '4' }),
+      }),
+      '127.0.0.1',
+    );
+    expect(previousProtocol.status).toBe(426);
+
     const foreignPeer = await handler.handle(
       new Request('http://127.0.0.1:41052/v1/status', { headers: headers() }),
       '192.0.2.10',

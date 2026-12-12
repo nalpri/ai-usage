@@ -7,11 +7,19 @@ import {
 import { ORPCError } from '@orpc/client';
 import { call } from '@orpc/server';
 import {
-  createManualMergeExplicitHandlers,
+  createManualMergeDownloadHandler,
+  createManualMergeUploadHandler,
   createSyncRpcRouter,
+  type ManualMergeExplicitDependencies,
   type ManualMergeExportCandidate,
   type SyncRpcDependencies,
 } from './sync';
+
+/** The download and upload handlers the manual-merge endpoints build, over the given dependencies. */
+const createManualMergeExplicitHandlers = (dependencies: ManualMergeExplicitDependencies) => ({
+  download: createManualMergeDownloadHandler(dependencies),
+  upload: createManualMergeUploadHandler(dependencies.handleUpload),
+});
 
 const syncRouter = (dependencies: Partial<SyncRpcDependencies>) =>
   createSyncRpcRouter({

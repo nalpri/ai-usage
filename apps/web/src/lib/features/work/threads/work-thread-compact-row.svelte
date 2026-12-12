@@ -9,7 +9,6 @@
     threadRecentActivity,
     threadRowMeta,
     type threadSituationCopy,
-    threadWaitSince,
     threadWaitSinceLabel,
   } from '../work-thread-model';
   import WorkThreadRail from './work-thread-rail.svelte';
@@ -42,7 +41,7 @@
     selected?: boolean;
   } = $props();
 
-  const since = $derived(threadWaitSince(row, situation));
+  const since = $derived(row.reading.waitSince);
   const sinceLabel = $derived(threadWaitSinceLabel(since.basis));
   const activity = $derived(threadRecentActivity(row.marks, now, timeZone));
   const bars = $derived.by(() => {

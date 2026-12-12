@@ -1,5 +1,5 @@
 import { isRecord } from '@ai-usage/report-core/datasets';
-import { type ApiPriceMeasurement, combineApiPriceMeasurements } from '@ai-usage/report-core/provenance';
+import type { ApiPriceMeasurement } from '@ai-usage/report-core/provenance';
 import {
   parseSessionDetailRequest,
   type SessionDetailAnchorResult,
@@ -10,7 +10,6 @@ import {
 } from '@ai-usage/report-core/session-detail';
 import type {
   CampaignChronology,
-  CampaignChronologyAccumulator,
   SessionCampaignChildrenRequest,
   SessionCampaignChildrenResult,
   SessionNeighborRequest,
@@ -23,22 +22,27 @@ import type {
   SessionSortField,
 } from '@ai-usage/report-core/session-query';
 import {
-  createCampaignChronologyAccumulator,
+  isOverviewPresentationRow,
   parseSessionCampaignChildrenRequest,
   parseSessionLookupRequest,
   parseSessionNeighborRequest,
+  parseSessionPresentationRow,
   parseSessionQueryRequest,
   type SessionLookupRequest,
   type SessionLookupResult,
+  SessionQueryValidationError,
   sessionCampaignChildrenFingerprint,
   sessionCampaignCostFields,
   sessionLookupFingerprint,
   sessionNeighborFingerprint,
   sessionQueryFingerprint,
+  sessionQueryNextCursor,
+  sessionQueryPageOffset,
 } from '@ai-usage/report-core/session-query';
 import { parseSessionVcsContext, type SessionVcsContext } from '@ai-usage/report-core/session-vcs';
-import { usageRowApiPriceMeasurement } from '@ai-usage/report-core/usage-row';
+import { partialPriceSql } from './price-measurement-sql';
 import { SERVED_REPORT_PROJECTION_SCHEMA_VERSION, type SqliteQueryBinding } from './served-revision';
+import { hydrateCampaignSummaries } from './session-campaign-summaries-sqlite';
 import { createSessionQueryExactRevisionCache } from './session-query-exact-revision-cache';
 import { measureSessionQueryPerfPhase, recordSessionQueryPerfCounter } from './session-query-perf';
 
@@ -61,13 +65,7 @@ export interface SessionQuerySqliteDatabase {
 
 export type SessionQuerySqliteTrace = (query: { params: readonly SqliteQueryBinding[]; sql: string }) => void;
 
-const CURSOR_PATTERN = /^sq1\.([0-9a-f]{16})\.([0-9a-z]+)$/;
 const CAMPAIGN_EXACT_COST_SORT_FIELDS = new Set<SessionSortField>(['actual', 'cost', 'quota']);
-const EMPTY_API_PRICE_MEASUREMENT = {
-  knownCost: 0,
-  state: 'zero',
-  unpricedFreshTokens: 0,
-} as const satisfies ApiPriceMeasurement;
 const withoutSource = (row: Record<string, unknown>): Record<string, unknown> => {
   const { source: _source, ...projectionRow } = row;
   return projectionRow;
@@ -105,7 +103,7 @@ interface CountRecord {
   session_count: number;
 }
 
-interface ItemRecord {
+export interface ItemRecord {
   actual_unknown_count?: number;
   ambiguous: number | null;
   calls: number | null;
@@ -158,30 +156,6 @@ interface SessionDetailAnchorRecord {
   source_row_json: string;
 }
 
-interface CampaignCostRecord {
-  campaign_key: string;
-  contributes_to_totals: number | null;
-  cost_actual: number | null;
-  cost_approx: number;
-  cost_known: number;
-  cost_quota: number | null;
-  row_json: string;
-}
-
-interface CampaignSummaryTotals {
-  actual: number | null;
-  actualUnknownCount: number;
-  priceMeasurement: ApiPriceMeasurement;
-  quota: number | null;
-  quotaDeclared: boolean;
-  quotaUnknownCount: number;
-  timing: CampaignChronologyAccumulator;
-}
-
-/** `sumNullable` of the pure engine, one member at a time: unknown until a member has a value. */
-const addNullableMember = (total: number | null, value: number | null): number | null =>
-  value === null ? total : (total ?? 0) + value;
-
 interface CampaignRootRecord {
   ordinal: number;
   row_json: string;
@@ -205,46 +179,6 @@ const executeGet = <RecordType>(
 ): RecordType | null => {
   trace?.({ params, sql });
   return (database.query(sql).get(...params) as RecordType | null) ?? null;
-};
-
-const fnv1a64 = (value: string): string => {
-  let hash = 0xcbf29ce484222325n;
-  for (const character of value) {
-    // FNV-1a is deliberately defined in terms of an XOR step.
-    // biome-ignore lint/suspicious/noBitwiseOperators: The bitwise operation is intrinsic to this hash.
-    hash ^= BigInt(character.codePointAt(0) ?? 0);
-    hash = BigInt.asUintN(64, hash * 0x100000001b3n);
-  }
-  return hash.toString(16).padStart(16, '0');
-};
-
-const cursorScopeHash = (revision: string, requestFingerprint: string): string =>
-  fnv1a64(`${revision}\n${requestFingerprint}`);
-
-const createPageCursor = (revision: string, requestFingerprint: string, offset: number): string =>
-  `sq1.${cursorScopeHash(revision, requestFingerprint)}.${offset.toString(36)}`;
-
-const offsetFromCursor = (cursor: string | null, revision: string, requestFingerprint: string): number => {
-  if (cursor === null) {
-    return 0;
-  }
-  const match = CURSOR_PATTERN.exec(cursor);
-  if (!match || match[1] !== cursorScopeHash(revision, requestFingerprint)) {
-    throw new Error('Session query cursor does not match the requested revision and query');
-  }
-  const offset = Number.parseInt(match[2] ?? '', 36);
-  if (!Number.isSafeInteger(offset) || offset < 0) {
-    throw new Error('Session query cursor contains an invalid offset');
-  }
-  return offset;
-};
-
-export const assertSessionQueryCursorScope = (
-  cursor: string | null,
-  revision: string,
-  requestFingerprint: string,
-): void => {
-  offsetFromCursor(cursor, revision, requestFingerprint);
 };
 
 export const buildSessionQuerySqlFilter = (request: SessionQueryRequest, alias = 'session_rows') => {
@@ -402,6 +336,9 @@ campaign_latest_rows AS (
   WHERE latest_position = 1
 )`;
 
+// The cost sort reads a campaign's price measurement, as the pure engine's campaign totals do: `price_complete` is 0
+// only when a member has tokens on a model without a price (`partialPriceSql`). The displayed `cost_known` is
+// `campaign_items`' own column.
 const campaignExactCostCtes = `campaign_cost_rows AS (
   SELECT
     campaign_key,
@@ -412,7 +349,7 @@ const campaignExactCostCtes = `campaign_cost_rows AS (
     COUNT(*) OVER (PARTITION BY campaign_key) AS cost_count,
     cost_actual,
     cost_approx,
-    cost_known,
+    1 - ${partialPriceSql()} AS price_complete,
     cost_quota
   FROM campaign_rollup
   WHERE campaign_key IS NOT NULL
@@ -424,7 +361,7 @@ campaign_cost_totals(
   cost_actual,
   cost_actual_present,
   cost_approx,
-  cost_known,
+  price_complete,
   cost_quota,
   cost_quota_present
 ) AS (
@@ -435,7 +372,7 @@ campaign_cost_totals(
     COALESCE(cost_actual, 0),
     CASE WHEN cost_actual IS NULL THEN 0 ELSE 1 END,
     cost_approx,
-    cost_known,
+    price_complete,
     COALESCE(cost_quota, 0),
     CASE WHEN cost_quota IS NULL THEN 0 ELSE 1 END
   FROM campaign_cost_rows
@@ -448,7 +385,7 @@ campaign_cost_totals(
     total.cost_actual + COALESCE(next.cost_actual, 0),
     CASE WHEN total.cost_actual_present = 1 OR next.cost_actual IS NOT NULL THEN 1 ELSE 0 END,
     total.cost_approx + next.cost_approx,
-    CASE WHEN total.cost_known = 1 AND next.cost_known = 1 THEN 1 ELSE 0 END,
+    CASE WHEN total.price_complete = 1 AND next.price_complete = 1 THEN 1 ELSE 0 END,
     total.cost_quota + COALESCE(next.cost_quota, 0),
     CASE WHEN total.cost_quota_present = 1 OR next.cost_quota IS NOT NULL THEN 1 ELSE 0 END
   FROM campaign_cost_totals AS total
@@ -460,7 +397,7 @@ campaign_cost_summary AS (
     campaign_key,
     CASE WHEN cost_actual_present = 1 THEN cost_actual ELSE NULL END AS cost_actual,
     cost_approx,
-    cost_known,
+    price_complete,
     CASE WHEN cost_quota_present = 1 THEN cost_quota ELSE NULL END AS cost_quota
   FROM campaign_cost_totals
   WHERE cost_position = cost_count
@@ -503,7 +440,7 @@ const campaignItemCte = (useExactCostSort: boolean): string => `campaign_items A
       ELSE SUM(visible.rtk_saved_tokens) * 100.0 / SUM(visible.rtk_input_tokens) END AS sort_rtk_saved,
     ${
       useExactCostSort
-        ? 'CASE WHEN MAX(exact_cost.cost_known) = 1 OR MAX(exact_cost.cost_approx) > 0 THEN MAX(exact_cost.cost_approx) ELSE -1e999 END'
+        ? 'CASE WHEN MAX(exact_cost.price_complete) = 1 OR MAX(exact_cost.cost_approx) > 0 THEN MAX(exact_cost.cost_approx) ELSE -1e999 END'
         : 'CASE WHEN MIN(visible.cost_known) = 1 OR SUM(visible.cost_approx) > 0 THEN SUM(visible.cost_approx) ELSE -1e999 END'
     } AS sort_cost,
     COALESCE(${useExactCostSort ? 'MAX(exact_cost.cost_actual)' : 'SUM(visible.cost_actual)'}, -1e999) AS sort_actual,
@@ -557,14 +494,44 @@ const campaignItemCte = (useExactCostSort: boolean): string => `campaign_items A
   GROUP BY visible.campaign_key
 )`;
 
-const parsePresentationRow = (serialized: string): SessionPresentationRow =>
-  JSON.parse(serialized) as SessionPresentationRow;
+/**
+ * One stored presentation row (`row_json`) of the served revision, decoded at the read with
+ * `SessionPresentationRowSchema`. A row the schema refuses fails the whole read (a page or total silently
+ * missing a row would misreport usage) with this reader's plain `Error`, whose message carries the row
+ * parser's reason (which check or field, never the value); the next publication rewrites the revision.
+ */
+const decodeServedPresentationRow = (row: unknown): SessionPresentationRow => {
+  try {
+    return parseSessionPresentationRow(row, 'row_json');
+  } catch (error) {
+    if (!(error instanceof SessionQueryValidationError)) {
+      throw error;
+    }
+    throw new Error(`Report revision contains an invalid session presentation row: ${error.message}`, {
+      cause: error,
+    });
+  }
+};
+
+/** A stored `row_json` text, decoded in full. Text that is not JSON fails as `JSON.parse` always made it fail. */
+export const parseServedPresentationRow = (serialized: string): SessionPresentationRow =>
+  decodeServedPresentationRow(JSON.parse(serialized));
+
+/**
+ * One stored presentation row read by the advanced Overview, through the fast path `isOverviewPresentationRow`: a
+ * row it accepts is taken as stored. A row it refuses is decoded in full as `parseServedPresentationRow` decodes it,
+ * so a refusal costs one full decode and the read fails with that reader's `Error` and reason.
+ */
+export const parseServedOverviewPresentationRow = (serialized: string): SessionPresentationRow => {
+  const row: unknown = JSON.parse(serialized);
+  return isOverviewPresentationRow(row) ? (row as SessionPresentationRow) : decodeServedPresentationRow(row);
+};
 
 const campaignDisplayRow = (record: ItemRecord): SessionPresentationRow => {
   if (record.row_json === undefined) {
     throw new Error('Session query database omitted a paged campaign root');
   }
-  const root = parsePresentationRow(record.row_json);
+  const root = parseServedPresentationRow(record.row_json);
   const rootWithoutModelAttribution = { ...root };
   Reflect.deleteProperty(rootWithoutModelAttribution, 'modelSegments');
   Reflect.deleteProperty(rootWithoutModelAttribution, 'costQuota');
@@ -665,70 +632,6 @@ const hydrateCampaignRoots = (
       throw new Error('Session query database omitted a paged campaign root');
     }
     record.row_json = rowJson;
-  }
-};
-
-const hydrateCampaignSummaries = (
-  database: SessionQuerySqliteDatabase,
-  records: ItemRecord[],
-  filter: { params: SqliteQueryBinding[]; where: string },
-  trace?: SessionQuerySqliteTrace,
-): void => {
-  const campaignRecords = records.filter(
-    (record): record is ItemRecord & { campaign_key: string } => record.campaign_key !== null,
-  );
-  const campaignKeys = [...new Set(campaignRecords.map((record) => record.campaign_key))];
-  if (campaignKeys.length === 0) {
-    return;
-  }
-  const sql = `SELECT campaign_key, cost_actual, cost_approx, cost_known, cost_quota, row_json,
-      ((${filter.where}) OR origin = 'classifier') AS contributes_to_totals
-    FROM session_rows
-    WHERE campaign_key IN (${campaignKeys.map(() => '?').join(', ')})
-    ORDER BY campaign_key, campaign_root DESC, ordinal`;
-  const params = [...filter.params, ...campaignKeys];
-  trace?.({ params, sql });
-  const totals = new Map<string, CampaignSummaryTotals>();
-  for (const value of database.query(sql).iterate(...params)) {
-    const row = value as CampaignCostRecord;
-    const total: CampaignSummaryTotals = totals.get(row.campaign_key) ?? {
-      actual: null,
-      actualUnknownCount: 0,
-      priceMeasurement: EMPTY_API_PRICE_MEASUREMENT,
-      quota: null,
-      quotaDeclared: false,
-      quotaUnknownCount: 0,
-      timing: createCampaignChronologyAccumulator(),
-    };
-    const member = parsePresentationRow(row.row_json);
-    total.timing.add(member);
-    if (row.contributes_to_totals === 1) {
-      total.actual = addNullableMember(total.actual, row.cost_actual);
-      total.actualUnknownCount += row.cost_actual === null ? 1 : 0;
-      total.priceMeasurement = combineApiPriceMeasurements([
-        total.priceMeasurement,
-        usageRowApiPriceMeasurement(member),
-      ]);
-      total.quota = addNullableMember(total.quota, row.cost_quota);
-      total.quotaDeclared ||= Object.hasOwn(member, 'costQuota');
-      total.quotaUnknownCount += row.cost_quota === null ? 1 : 0;
-    }
-    totals.set(row.campaign_key, total);
-  }
-  for (const record of campaignRecords) {
-    const total = totals.get(record.campaign_key);
-    if (!total) {
-      throw new Error('Session query database omitted a paged campaign aggregate');
-    }
-    record.cost_actual = total.actual;
-    record.cost_approx = total.priceMeasurement.knownCost;
-    record.cost_known = total.priceMeasurement.state === 'partially measured' ? 0 : 1;
-    record.cost_quota = total.quota;
-    record.actual_unknown_count = total.actualUnknownCount;
-    record.quota_declared = total.quotaDeclared;
-    record.quota_unknown_count = total.quotaUnknownCount;
-    record.price_measurement = total.priceMeasurement;
-    record.chronology = total.timing.finish();
   }
 };
 
@@ -852,7 +755,7 @@ const runSessionPage = (
 ): SessionPageResult => {
   const request = parseSessionQueryRequest(input);
   const requestFingerprint = sessionQueryFingerprint(request);
-  const offset = offsetFromCursor(request.cursor, request.revision, requestFingerprint);
+  const offset = sessionQueryPageOffset(request, requestFingerprint);
   const filter = buildSessionQuerySqlFilter(request);
   const identity = sessionQueryPageIdentity(database, request.revision, requestFingerprint, trace);
   const counts = resolveSessionQueryTotals(database, request, identity, filter, trace);
@@ -882,7 +785,7 @@ const runSessionPage = (
   return {
     itemCount: counts.itemCount,
     items,
-    nextCursor: hasMore ? createPageCursor(request.revision, requestFingerprint, offset + request.pageSize) : null,
+    nextCursor: hasMore ? sessionQueryNextCursor(request, requestFingerprint, offset + request.pageSize) : null,
     requestFingerprint,
     revision: request.revision,
     sessionCount: counts.sessionCount,
@@ -896,7 +799,7 @@ const runCampaignChildren = (
 ): SessionCampaignChildrenResult => {
   const request = parseSessionCampaignChildrenRequest(input);
   const requestFingerprint = sessionCampaignChildrenFingerprint(request);
-  const offset = offsetFromCursor(request.query.cursor, request.query.revision, requestFingerprint);
+  const offset = sessionQueryPageOffset(request.query, requestFingerprint);
   const filter = buildSessionQuerySqlFilter(request.query);
   const matchedWhere = `(${filter.where}) AND session_rows.campaign_key = ? AND session_rows.campaign_root = 0`;
   const rollupWhere = `session_rows.campaign_key = ? AND session_rows.campaign_root = 0
@@ -926,13 +829,13 @@ const runCampaignChildren = (
   return {
     campaignKey: request.campaignKey,
     itemCount: count.item_count,
-    items: rows.slice(0, request.query.pageSize).map(({ row_json }) => parsePresentationRow(row_json)),
+    items: rows.slice(0, request.query.pageSize).map(({ row_json }) => parseServedPresentationRow(row_json)),
     nextCursor: hasMore
-      ? createPageCursor(request.query.revision, requestFingerprint, offset + request.query.pageSize)
+      ? sessionQueryNextCursor(request.query, requestFingerprint, offset + request.query.pageSize)
       : null,
     requestFingerprint,
     revision: request.query.revision,
-    root: rootRecord ? parsePresentationRow(rootRecord.row_json) : null,
+    root: rootRecord ? parseServedPresentationRow(rootRecord.row_json) : null,
     sessionCount: count.session_count,
   };
 };
@@ -976,8 +879,8 @@ const runNeighbors = (
   );
   return {
     found: neighbor !== null,
-    next: neighbor?.next_json ? parsePresentationRow(neighbor.next_json) : null,
-    previous: neighbor?.previous_json ? parsePresentationRow(neighbor.previous_json) : null,
+    next: neighbor?.next_json ? parseServedPresentationRow(neighbor.next_json) : null,
+    previous: neighbor?.previous_json ? parseServedPresentationRow(neighbor.previous_json) : null,
     requestFingerprint,
     revision: request.query.revision,
   };
@@ -1136,6 +1039,34 @@ interface LookupRecord {
 }
 
 /**
+ * The one plain session row of the requested source session, when the row identity matched nothing.
+ * The facets index narrows to the revision, harness and machine before `row_json` is read; zero or
+ * several rows answer nothing (never a guess), as `projectSessionLookup` does.
+ */
+const lookupBySourceSession = (
+  database: SessionQuerySqliteDatabase,
+  request: SessionLookupRequest,
+  trace?: SessionQuerySqliteTrace,
+): LookupRecord | undefined => {
+  if (request.source === undefined) {
+    return;
+  }
+  const records = executeAll<LookupRecord>(
+    database,
+    `SELECT row_json
+    FROM session_rows
+    WHERE harness = ?
+      AND machine_id = ?
+      AND json_extract(row_json, '$.source.sourceSessionId') = ?
+      AND COALESCE(json_extract(row_json, '$.campaignTotalCount'), 1) <= 1
+    LIMIT 2`,
+    [request.source.harness, request.source.machineId, request.source.sourceSessionId],
+    trace,
+  );
+  return records.length === 1 ? records[0] : undefined;
+};
+
+/**
  * One row by its stable identity. A deep link names a row the current window
  * may not have loaded; the served projection already stores the presentation
  * row, so this is a single indexed read, never a re-aggregation.
@@ -1159,8 +1090,8 @@ const runSessionLookup = (
   if (records.length > 1) {
     throw new Error('Report revision session row identity is not unique');
   }
-  const record = records[0];
-  const row = record ? parsePresentationRow(record.row_json) : null;
+  const record = records[0] ?? lookupBySourceSession(database, request, trace);
+  const row = record ? parseServedPresentationRow(record.row_json) : null;
   return {
     found: row !== null,
     requestFingerprint: sessionLookupFingerprint(request),

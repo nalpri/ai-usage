@@ -45,6 +45,7 @@ const previewCompletion = (): UsageEngineCommandCompletion =>
         deleted: 0,
         fleetChanged: false,
         inserted: 0,
+        reactivated: 0,
         superseded: 0,
         unchanged: 0,
         updated: 0,
@@ -389,6 +390,7 @@ describe('manual merge upload boundary', () => {
         generatedAt: new Date('2026-07-30T12:00:00.000Z'),
         machine: { id: 'machine-b', label: 'Peer MacBook' },
         rows: [],
+        source: { hostname: 'machine-b', platform: 'macos' },
       }),
     );
     const stagedBytes: Uint8Array[] = [];

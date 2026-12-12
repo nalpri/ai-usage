@@ -5,7 +5,7 @@ import { type BrowserFixtureServer, startBrowserFixtureServer } from '../browser
 
 const fixtureHtml = `<!doctype html>
 <html lang="en">
-  <head><meta charset="utf-8"><link rel="icon" href="data:," /><title>D1 controls fixture</title></head>
+  <head><meta charset="utf-8"><link rel="icon" href="data:," /><link rel="stylesheet" href="/packages/design-system/styled-system/styles.css"><title>D1 controls fixture</title></head>
   <body>
     <main id="app"></main>
     <script type="module" src="/d1-controls-entry.ts"></script>
@@ -172,6 +172,80 @@ try {
   const metricFixture = page.getByTestId('metric-fixture');
   assertEqual(await metricFixture.getByText('Down 2%').count(), 1, 'metric comparison is rendered');
   await assertAttribute(metricFixture.locator('span'), 'aria-hidden', 'true', 'metric arrow is hidden from AT');
+
+  const autoHide = page.getByTestId('notice-auto-hide');
+  const passiveStatus = autoHide.getByRole('status');
+  const reportPassive = autoHide.getByRole('button', { name: 'Report synthetic refresh' });
+  const PASSIVE_MESSAGE = 'Synthetic refresh finished.';
+  for (const round of ['first', 'second']) {
+    await reportPassive.click();
+    assertEqual(await passiveStatus.textContent(), PASSIVE_MESSAGE, `${round} report shows the passive notice`);
+    assertEqual(await passiveStatus.isVisible(), true, `${round} passive notice is visible`);
+    assertEqual(
+      await passiveStatus.evaluate((element) => getComputedStyle(element).pointerEvents),
+      'none',
+      `${round} floating notice without an action lets pointers through`,
+    );
+    await passiveStatus.filter({ hasText: PASSIVE_MESSAGE }).waitFor({ state: 'detached', timeout: 2000 });
+    assertEqual(await passiveStatus.textContent(), '', `${round} passive notice hid by itself`);
+    assertEqual(await passiveStatus.count(), 1, `${round} hidden notice keeps its live container mounted`);
+  }
+
+  const emptyFloating = page.getByTestId('notice-floating-empty');
+  for (const role of ['status', 'alert'] as const) {
+    const box = await emptyFloating.getByRole(role).evaluate((element) => {
+      const styles = getComputedStyle(element);
+      const bounds = element.getBoundingClientRect();
+      return {
+        area: bounds.width * bounds.height,
+        border: styles.borderTopWidth,
+        padding: styles.paddingTop,
+        shadow: styles.boxShadow,
+      };
+    });
+    assertEqual(
+      JSON.stringify(box),
+      JSON.stringify({ area: 0, border: '0px', padding: '0px', shadow: 'none' }),
+      `empty floating ${role} container draws no box`,
+    );
+  }
+
+  const controlled = page.getByTestId('notice-controls');
+  const undo = controlled.getByRole('button', { name: 'Undo synthetic change' });
+  const dismiss = controlled.getByRole('button', { name: 'Dismiss notification' });
+  for (const [label, button] of [
+    ['action', undo],
+    ['dismiss', dismiss],
+  ] as const) {
+    const bounds = await button.boundingBox();
+    assertEqual(
+      bounds !== null && bounds.width >= 24 && bounds.height >= 24,
+      true,
+      `${label} button measures at least 24 x 24 px (got ${JSON.stringify(bounds)})`,
+    );
+  }
+  await undo.click();
+  await dismiss.click();
+  await assertAttribute(controlled, 'data-actions', '1', 'notice action runs once');
+  await assertAttribute(controlled, 'data-dismissals', '1', 'notice dismiss runs once');
+  // Page time from here on is the test's: both notices report again on it, so any clock either keeps
+  // runs on it. A minute later the auto-hiding notice is gone and the one with an action is still shown.
+  await page.clock.install();
+  await controlled.getByRole('button', { name: 'Report synthetic change again' }).click();
+  await reportPassive.click();
+  assertEqual(await passiveStatus.textContent(), PASSIVE_MESSAGE, 'auto-hiding notice is shown on the paused clock');
+  assertEqual(
+    await controlled.getByRole('status').textContent(),
+    'Synthetic change made.',
+    'the notice with an action is shown again on the paused clock',
+  );
+  await page.clock.runFor(60_000);
+  await passiveStatus.filter({ hasText: PASSIVE_MESSAGE }).waitFor({ state: 'detached', timeout: 2000 });
+  assertEqual(
+    await controlled.getByRole('status').textContent(),
+    'Synthetic change made.',
+    'a notice with an action does not hide by itself once the clock passed the auto-hide delay',
+  );
   assertEqual(browserErrors.length, 0, 'browser console, page, and request errors after interactions');
 } catch (error) {
   proofError = error;
@@ -202,5 +276,5 @@ if (proofError !== undefined || cleanupErrors.length > 0) {
 }
 
 console.log(
-  'D1 browser fixture passed: click/keyboard ordering, propagation, controlled state, semantics, and cleanup.',
+  'D1 browser fixture passed: click/keyboard ordering, propagation, controlled state, semantics, notices, and cleanup.',
 );

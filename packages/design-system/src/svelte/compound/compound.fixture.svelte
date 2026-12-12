@@ -1,4 +1,5 @@
 <script lang="ts">
+  import PageHeader from './page-header.svelte';
   import SegmentedControl from './segmented-control.svelte';
   import Tabs from './tabs.svelte';
 
@@ -19,6 +20,10 @@
 {/snippet}
 
 <section aria-label="Compound controls fixture">
+  <div data-testid="page-header-fixture">
+    <PageHeader description="Fixture description" eyebrow="Fixture eyebrow" heading="Fixture heading" />
+  </div>
+
   <div data-testid="segmented-control-fixture" data-value={selectedRange}>
     <SegmentedControl
       ariaLabel="Fixture range"

@@ -2,9 +2,10 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { collectSelectedHarnessResults } from '@ai-usage/local-collectors/collectors';
+import { HARNESS_ADAPTERS } from '@ai-usage/local-collectors/collectors';
 import { createLocalHistoryStorage, LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
 import { FIXTURE_SKILL_NAMES, seedHarnessHome } from '@ai-usage/local-machine/testing/harness-home';
+import type { HarnessKey } from '@ai-usage/report-core/harness-metadata';
 import { querySkillObservationDataset } from '@ai-usage/report-data/skill-observation-read';
 import { importSkillObservations } from '@ai-usage/usage-store/writer';
 import { Effect } from 'effect';
@@ -33,6 +34,14 @@ const temporaryDirectory = async (prefix: string): Promise<string> => {
   return directory;
 };
 
+/** Each harness's own collection pass over the home, tagged with its key, in the order given. */
+const collectEveryHarness = (home: string, harnesses: readonly HarnessKey[]) =>
+  Effect.runPromise(
+    Effect.forEach(harnesses, (harness) =>
+      HARNESS_ADAPTERS[harness].collectResult.pipe(Effect.map((result) => ({ ...result, harness }))),
+    ).pipe(Effect.provideService(LocalHistoryStorage, createLocalHistoryStorage(home))),
+  );
+
 const READ_BOUNDS = {
   maximumBytes: 2 * 1024 * 1024,
   maximumObservations: 20_000,
@@ -46,13 +55,9 @@ describe('skill observation chain', () => {
     const dbPath = join(storeRoot, 'usage.sqlite');
     await seedHarnessHome(home, { harnesses: ['claude', 'codex', 'cursor', 'opencode'], skillSignals: true });
 
-    const collected = await Effect.runPromise(
-      collectSelectedHarnessResults({ harness: null, includeCursor: true }).pipe(
-        Effect.provideService(LocalHistoryStorage, createLocalHistoryStorage(home)),
-      ),
-    );
-    for (const harness of collected.harnesses) {
-      if (harness.observationCompleteness === null) {
+    const collected = await collectEveryHarness(home, ['claude', 'codex', 'opencode', 'cursor']);
+    for (const harness of collected) {
+      if (harness.observationCompleteness === undefined) {
         continue;
       }
       await Effect.runPromise(
@@ -63,7 +68,7 @@ describe('skill observation chain', () => {
           },
           dbPath,
           machineId: 'machine-chain',
-          observations: harness.observations,
+          observations: harness.observations ?? [],
         }),
       );
     }
@@ -113,11 +118,7 @@ describe('skill observation chain', () => {
     const dbPath = join(storeRoot, 'usage.sqlite');
     await seedHarnessHome(home, { harnesses: ['claude', 'codex', 'opencode'], skillSignals: true });
 
-    const collected = await Effect.runPromise(
-      collectSelectedHarnessResults({ harness: null, includeCursor: false }).pipe(
-        Effect.provideService(LocalHistoryStorage, createLocalHistoryStorage(home)),
-      ),
-    );
+    const collected = await collectEveryHarness(home, ['claude', 'codex', 'opencode']);
     // Every real invocation the collectors found, plus a catalogue flood that is strictly more
     // recent — the shape of an actual store, where Codex writes one exposure row per catalogue entry
     // per session and outnumbers invocations by roughly 66:1.
@@ -133,8 +134,8 @@ describe('skill observation chain', () => {
       success: null,
       tier: 'exposed' as const,
     }));
-    for (const harness of collected.harnesses) {
-      if (harness.observationCompleteness === null) {
+    for (const harness of collected) {
+      if (harness.observationCompleteness === undefined) {
         continue;
       }
       await Effect.runPromise(
@@ -145,7 +146,8 @@ describe('skill observation chain', () => {
           },
           dbPath,
           machineId: 'machine-chain',
-          observations: harness.harness === 'codex' ? [...harness.observations, ...flood] : harness.observations,
+          observations:
+            harness.harness === 'codex' ? [...(harness.observations ?? []), ...flood] : (harness.observations ?? []),
         }),
       );
     }

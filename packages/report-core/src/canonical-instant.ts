@@ -22,10 +22,3 @@ export const parseCanonicalInstant = (value: unknown, label = 'timestamp'): Cano
 export const canonicalInstantFromDate = (value: Date): CanonicalInstant => parseCanonicalInstant(value.toISOString());
 
 export const canonicalInstantEpochMs = (value: CanonicalInstant): number => Date.parse(value);
-
-export const compareCanonicalInstants = (left: CanonicalInstant, right: CanonicalInstant): number => {
-  if (left === right) {
-    return 0;
-  }
-  return left < right ? -1 : 1;
-};

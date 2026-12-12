@@ -10,6 +10,7 @@
     "./delegation-operations": "./src/delegation-operations.ts",
     "./handoff": "./src/handoff.ts",
     "./node": "./src/rendezvous.ts",
+    "./startup-diagnostic": "./src/startup-diagnostic.ts",
     "./testing": "./src/testing.ts"
   },
   "scripts": {
@@ -19,6 +20,7 @@
     "test": "bun test"
   },
   "dependencies": {
-    "@ai-usage/report-core": "workspace:*"
+    "@ai-usage/report-core": "workspace:*",
+    "effect": "^4.0.5"
   }
 }

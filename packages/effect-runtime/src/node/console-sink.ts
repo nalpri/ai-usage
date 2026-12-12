@@ -1,4 +1,4 @@
-import { Effect, Ref } from 'effect';
+import { Effect, Ref, Schema } from 'effect';
 import {
   type BoundaryOutcome,
   type LogValue,
@@ -9,6 +9,7 @@ import {
 } from '../model';
 import { sanitizeWideEventSnapshot, serializeWideEventSnapshot } from '../sanitize';
 import { makeEmptyWideEventSinkDiagnostics, type WideEventSinkShape } from '../sink';
+import { logEnvironmentReader } from './log-environment';
 
 export type ConsoleLogFormat = 'json' | 'pretty';
 export type ConsoleLogLevel = 'debug' | 'error' | 'info' | 'warn';
@@ -209,20 +210,27 @@ export const renderPrettyWideEvent = (
   return [header, ...services, ...details].join('\n');
 };
 
+const readLogFormat = logEnvironmentReader(
+  'LOG_FORMAT',
+  Schema.Literals(['json', 'pretty']) satisfies Schema.Codec<ConsoleLogFormat>,
+  'one of json, pretty',
+);
+
+const readLogLevel = logEnvironmentReader(
+  'LOG_LEVEL',
+  Schema.Literals(['debug', 'info', 'warn', 'error']) satisfies Schema.Codec<ConsoleLogLevel>,
+  'one of debug, info, warn, error',
+);
+
+/** `LOG_FORMAT` as given; unset, `pretty` on a terminal and `json` elsewhere. Throws `LogEnvironmentError`. */
 export const selectConsoleLogFormat = (
   env: NodeJS.ProcessEnv = process.env,
   stderr: { isTTY?: boolean } = process.stderr,
-): ConsoleLogFormat => {
-  if (env.LOG_FORMAT === 'json') {
-    return 'json';
-  }
-  return stderr.isTTY ? 'pretty' : 'json';
-};
+): ConsoleLogFormat => readLogFormat(env) ?? (stderr.isTTY ? 'pretty' : 'json');
 
-export const selectConsoleLogLevel = (env: NodeJS.ProcessEnv = process.env): ConsoleLogLevel => {
-  const value = env.LOG_LEVEL;
-  return value === 'debug' || value === 'warn' || value === 'error' ? value : 'info';
-};
+/** `LOG_LEVEL` as given; unset, `info`. Throws `LogEnvironmentError`. */
+export const selectConsoleLogLevel = (env: NodeJS.ProcessEnv = process.env): ConsoleLogLevel =>
+  readLogLevel(env) ?? 'info';
 
 const shouldWrite = (severity: ConsoleSeverity, level: ConsoleLogLevel): boolean => {
   if (level === 'debug' || level === 'info') {

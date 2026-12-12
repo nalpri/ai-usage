@@ -1,5 +1,6 @@
 import { parseReportDatasets, type ReportDatasets, withoutRetiredCursorFacet } from '@ai-usage/report-core/datasets';
 import type { ProjectGroupConfig } from '@ai-usage/report-core/project-group';
+import { canonicalReportJson } from '@ai-usage/report-core/report-capture-fingerprint';
 import {
   createUsageReportPayload,
   type PreparedUsageReport,
@@ -34,28 +35,13 @@ export type ReportCaptureResult<ReportRow extends Row = Row> =
   | { captureFingerprint: string; result: ReportAssemblyResult<ReportRow>; status: 'changed' }
   | { captureFingerprint: string; status: 'unchanged' };
 
-const canonicalJson = (value: unknown): unknown => {
-  if (Array.isArray(value)) {
-    return value.map(canonicalJson);
-  }
-  if (value === null || typeof value !== 'object') {
-    return value;
-  }
-  return Object.fromEntries(
-    Object.entries(value as Record<string, unknown>)
-      .filter(([, child]) => child !== undefined)
-      .sort(([left], [right]) => left.localeCompare(right))
-      .map(([key, child]) => [key, canonicalJson(child)]),
-  );
-};
-
 /** Fingerprints exactly the client-visible semantic payload, excluding observation time and duplicate table rows. */
 export const reportCaptureFingerprint = (payload: UsageReportPayload): string => {
   const { datasets, facets, generatedAt: _generatedAt, tableRows: _tableRows, ...visiblePayload } = payload;
   return createHash('sha256')
     .update(
       JSON.stringify(
-        canonicalJson({
+        canonicalReportJson({
           ...visiblePayload,
           ...(datasets === undefined ? {} : { datasets: parseReportDatasets(datasets) }),
           ...((withoutRetiredCursorFacet(facets) ?? undefined) === undefined
@@ -73,7 +59,7 @@ export const reportAssemblyInputFingerprint = <ReportRow extends Row>(
 ): string => {
   const { generatedAt: _generatedAt, ...semanticInput } = input;
   return createHash('sha256')
-    .update(JSON.stringify(canonicalJson(semanticInput)))
+    .update(JSON.stringify(canonicalReportJson(semanticInput)))
     .digest('hex');
 };
 

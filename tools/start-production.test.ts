@@ -456,6 +456,7 @@ describe('production environment', () => {
     const environment = createProductionEnvironment(rootDirectory, {
       AI_USAGE_HOME: homeDirectory,
       ...hostileAdapterNames,
+      AI_USAGE_SVELTEKIT_PRIVATE_E2E_OVERRIDES: '1',
       PATH: '/fixture/bin',
       TMPDIR: '/var/tmp/ai-usage-fixture',
     });
@@ -465,6 +466,7 @@ describe('production environment', () => {
       AI_USAGE_ENGINE_STATE_DIR: path.join(homeDirectory, '.config/ai-usage/engine'),
       AI_USAGE_HOME: homeDirectory,
       AI_USAGE_ROOT_DIR: rootDirectory,
+      AI_USAGE_SVELTEKIT_PRIVATE_E2E_OVERRIDES: '0',
       HOME: homeDirectory,
       NODE_ENV: 'production',
       PATH: '/fixture/bin',
@@ -496,6 +498,18 @@ describe('production environment', () => {
         HOME: os.homedir(),
       }),
     ).toThrow('absolute');
+  });
+
+  test('passes AI_USAGE_LOG_DIR through unchanged, so the engine and web readers give the one refusal', () => {
+    // The supervisor does not judge the log directory: a relative value reaches the engine, which
+    // refuses to start with `startupReason=log-dir-invalid`, as it does outside `bun run start`.
+    for (const value of ['/var/log/ai-usage-fixture', 'relative-logs']) {
+      const environment = createProductionEnvironment('/srv/ai-usage', {
+        AI_USAGE_LOG_DIR: value,
+        HOME: os.homedir(),
+      });
+      expect(environment.AI_USAGE_LOG_DIR).toBe(value);
+    }
   });
 });
 
@@ -601,11 +615,9 @@ describe('root development composition', () => {
         expect(passThroughEnvironment.has(environmentKey)).toBe(true);
       }
     }
-    const engineInputs = new Set(turboConfig.tasks?.['@ai-usage/usage-engine#dev']?.inputs ?? []);
-    expect(engineInputs.has('$TURBO_ROOT$/packages/usage-engine-runtime/src/**')).toBe(true);
-    expect(engineInputs.has('$TURBO_ROOT$/packages/usage-store/src/**')).toBe(true);
-    expect(engineInputs.has('$TURBO_ROOT$/packages/design-system/src/**')).toBe(false);
-    expect(engineInputs.has('$TURBO_ROOT$/apps/web/**')).toBe(false);
+    // The engine's own supervisor owns its watch list (apps/usage-engine/src/dev.ts): a persistent task
+    // that is not interruptible is never restarted by `turbo watch`, so inputs here would be a dead copy.
+    expect(turboConfig.tasks?.['@ai-usage/usage-engine#dev']?.inputs).toBeUndefined();
     expect(turboConfig.tasks?.['@ai-usage/usage-engine#dev']?.interruptible).toBe(false);
   });
 });

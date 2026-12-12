@@ -1,6 +1,10 @@
 import { describe, expect, test } from 'bun:test';
 import { canonicalInstantFromDate } from '@ai-usage/report-core/canonical-instant';
-import type { WorkRoot } from '@ai-usage/report-core/work-attention';
+import {
+  WORK_SETTLING_INTERPRETATION_KINDS,
+  type WorkInterpretationKind,
+  type WorkRoot,
+} from '@ai-usage/report-core/work-attention';
 import { syntheticWorkAttentionDataset } from './attention/work-attention-synthetic';
 import { nativeQuestionRoot } from './attention/work-native.fixture';
 import {
@@ -16,10 +20,13 @@ import {
   sortWorkRoots,
   toggleListValue,
   WORK_ATTENTION_SECTIONS,
+  WORK_STANDING_LABELS,
+  type WorkRootStanding,
   workCheckoutUnreadSummary,
   workCodexCoverage,
   workFactSummary,
   workFilterOptions,
+  workRootDeclaredRequest,
   workRootDormantNote,
   workRootFactChips,
   workRootId,
@@ -295,6 +302,23 @@ describe('Work attention URL state', () => {
     expect(hasWorkAttentionFilters(search)).toBe(true);
     expect(hasWorkAttentionFilters({ ...EMPTY_WORK_ATTENTION_SEARCH, root: 'x' })).toBe(false);
   });
+  test('the selection carried under harness and machine is not the page filter and stays in the address', () => {
+    const carried = new URL(
+      'http://work.invalid/work/sessions?range=7d&harness=%5B%22Codex%22%5D&machine=%5B%22work-laptop%22%5D',
+    );
+    expect(parseWorkAttentionSearch(carried.searchParams)).toEqual(EMPTY_WORK_ATTENTION_SEARCH);
+    expect(hasWorkAttentionFilters(parseWorkAttentionSearch(carried.searchParams))).toBe(false);
+
+    const own = { ...EMPTY_WORK_ATTENTION_SEARCH, harness: ['claude', 'codex'], machine: ['m1'] };
+    const filtered = writeWorkAttentionSearch(carried, own);
+    expect(filtered.searchParams.getAll('harness')).toEqual(['["Codex"]', 'claude,codex']);
+    expect(filtered.searchParams.getAll('machine')).toEqual(['["work-laptop"]', 'm1']);
+    expect(filtered.searchParams.get('range')).toBe('7d');
+    expect(parseWorkAttentionSearch(filtered.searchParams)).toEqual(own);
+
+    const cleared = writeWorkAttentionSearch(filtered, EMPTY_WORK_ATTENTION_SEARCH);
+    expect([...cleared.searchParams].sort()).toEqual([...carried.searchParams].sort());
+  });
   test('a root address is the desktop session id, or the full session key for other harnesses', () => {
     expect(workRootId(rootNamed('Recover Claude history'))).toBe('desk-claude-history-fallback');
     expect(workRootId(rootNamed('Build report UI'))).toBe(
@@ -507,6 +531,187 @@ describe('Work attention standing, last decision and next action (ADR 0056)', ()
     expect(workRootStanding(rootNamed('Toolbar refresh'))).toBe('reconsider');
     expect(workRootStanding(rootNamed('Release checklist'))).toBe('reconsider');
     expect(workRootStanding(rootNamed('Viz lineage exploration'))).toBe('none');
+  });
+
+  test('reads each settling kind to the same standing and last decision, in the one list order', () => {
+    const resting = rootNamed('Viz lineage exploration');
+    const settled = (kinds: readonly WorkInterpretationKind[]): WorkRoot => ({
+      ...resting,
+      interpretations: kinds.map((kind) => ({ evidence: [], kind, text: kind, uncertainty: '' })),
+    });
+    // Only the current request's own settling kinds close its standing; an earlier declaration's do not.
+    const expected: Record<
+      (typeof WORK_SETTLING_INTERPRETATION_KINDS)[number],
+      readonly [WorkRootStanding, WorkInterpretationKind | null]
+    > = {
+      'earlier-request-answered': ['none', 'earlier-request-answered'],
+      'earlier-request-superseded': ['none', null],
+      'request-answered': ['answered', 'request-answered'],
+      'request-archived': ['archived', 'request-archived'],
+      'request-handled-elsewhere': ['handled', 'request-handled-elsewhere'],
+    };
+    for (const kind of WORK_SETTLING_INTERPRETATION_KINDS) {
+      const root = settled([kind]);
+      const [standing, decision] = expected[kind];
+      expect(workRootStanding(root)).toBe(standing);
+      expect(workRootLastDecision(root)?.kind ?? null).toBe(decision);
+    }
+    // All five, listed backwards: the standing follows the interpretations' own order, the last
+    // decision the list's order.
+    const all = settled([...WORK_SETTLING_INTERPRETATION_KINDS].reverse());
+    expect(workRootStanding(all)).toBe('archived');
+    expect(workRootLastDecision(all)?.kind).toBe('request-answered');
+    const earlierOnly = settled(['earlier-request-superseded', 'earlier-request-answered']);
+    expect(workRootLastDecision(earlierOnly)?.kind).toBe('earlier-request-answered');
+  });
+
+  const at = canonicalInstantFromDate(new Date(WORK_DEMO_TIME));
+  const reading = (kind: WorkInterpretationKind) => ({ evidence: [], kind, text: kind, uncertainty: '' });
+  const rootWith = (
+    declared: WorkRoot['declared'],
+    attention: WorkRoot['attention'],
+    kinds: readonly WorkInterpretationKind[],
+    overrides: Partial<WorkRoot> = {},
+  ): WorkRoot => ({
+    ...rootNamed('Viz lineage exploration'),
+    attention,
+    declared,
+    interpretations: kinds.map(reading),
+    reconsidered: false,
+    ...overrides,
+  });
+  const declaration = (
+    status: 'blocked' | 'completed' | 'review_ready',
+    needsAction: string | null,
+  ): WorkRoot['declared'] => ({ at, detail: 'Declared detail.', needsAction, status });
+  const answer = 'Answer in Claude Desktop.';
+  const review = 'Review the change, then tell the session in Claude Desktop.';
+  const jira = 'Read the new Jira reply, then resume the session.';
+
+  test('the request line and the next action follow the reading of the declaration, never its raw status (ADR 0082)', () => {
+    // [case, root as the read assembles it, request line, next action]
+    const table: readonly (readonly [string, WorkRoot, string | null, string | null])[] = [
+      [
+        'blocked with an action',
+        rootWith(declaration('blocked', 'Pick a layout?'), 'human-request', ['request-open']),
+        'Pick a layout?',
+        answer,
+      ],
+      [
+        'review_ready with an action',
+        rootWith(declaration('review_ready', 'Review the migration.'), 'human-request', ['review-ready']),
+        'Review the migration.',
+        review,
+      ],
+      [
+        'review_ready without an action, nothing else',
+        rootWith(declaration('review_ready', null), 'none', []),
+        null,
+        null,
+      ],
+      [
+        'review_ready without an action, kept by a Jira reply',
+        rootWith(declaration('review_ready', null), 'human-request', ['jira-reply-arrived']),
+        null,
+        jira,
+      ],
+      [
+        'blocked with an action, also kept by a Jira reply',
+        rootWith(declaration('blocked', 'Pick a layout?'), 'human-request', ['request-open', 'jira-reply-arrived']),
+        'Pick a layout?',
+        answer,
+      ],
+      ['completed', rootWith(declaration('completed', 'Merge it.'), 'none', []), null, null],
+      ['no declaration', rootWith(null, 'none', []), null, null],
+    ];
+    expect(table.map(([name, root]) => [name, workRootDeclaredRequest(root), workRootNextAction(root)])).toEqual(
+      table.map(([name, , request, next]) => [name, request, next]),
+    );
+  });
+
+  test('the standing names the session request alone; a Jira reply that keeps a root names its own next action', () => {
+    const blocked = declaration('blocked', 'Pick a layout?');
+    const reply = 'jira-reply-arrived';
+    const otherHarness = { ...rootNamed('Viz lineage exploration').key, harness: 'gemini' };
+    // [case, root as the read assembles it, standing, next action]
+    const table: readonly (readonly [string, WorkRoot, WorkRootStanding, string | null])[] = [
+      ['request open', rootWith(blocked, 'human-request', ['request-open']), 'current', answer],
+      ['request open + Jira reply', rootWith(blocked, 'human-request', ['request-open', reply]), 'current', answer],
+      [
+        'review request open + Jira reply',
+        rootWith(declaration('review_ready', 'Review the migration.'), 'human-request', ['review-ready', reply]),
+        'current',
+        review,
+      ],
+      [
+        'older request to reconsider + Jira reply',
+        rootWith(blocked, 'human-request', ['request-open', reply], { reconsidered: true }),
+        'reconsider',
+        'Check what followed; answer or archive the session in Claude Desktop to settle it.',
+      ],
+      ['no declaration, Jira reply', rootWith(null, 'human-request', [reply]), 'none', jira],
+      [
+        'review_ready without an action, Jira reply',
+        rootWith(declaration('review_ready', null), 'human-request', [reply]),
+        'none',
+        jira,
+      ],
+      ['archived + Jira reply', rootWith(blocked, 'human-request', ['request-archived', reply]), 'archived', jira],
+      ['answered + Jira reply', rootWith(blocked, 'human-request', ['request-answered', reply]), 'answered', jira],
+      [
+        'handled + Jira reply',
+        rootWith(blocked, 'human-request', ['request-handled-elsewhere', reply]),
+        'handled',
+        jira,
+      ],
+      // The served list may be cut before the Jira statement: attention alone carries the reply.
+      [
+        'archived + Jira reply cut from the list',
+        rootWith(blocked, 'human-request', ['request-archived']),
+        'archived',
+        jira,
+      ],
+      ['archived, no Jira reply', rootWith(blocked, 'none', ['request-archived']), 'archived', null],
+      [
+        'answered, no Jira reply',
+        rootWith(blocked, 'none', ['request-answered']),
+        'answered',
+        'Nothing asked of you since your message.',
+      ],
+      [
+        'handled, no Jira reply',
+        rootWith(blocked, 'none', ['request-handled-elsewhere']),
+        'handled',
+        'Nothing asked of you; the linked session’s outcome is in the detail.',
+      ],
+      [
+        'Codex native question',
+        nativeQuestionRoot(),
+        'current',
+        'Open the question in Codex and answer there; this view only observes its evidence.',
+      ],
+      [
+        'harness that declares no turn status, kept by a Jira reply',
+        rootWith(null, 'human-request', [reply], { key: otherHarness }),
+        'not-declared',
+        jira,
+      ],
+      [
+        'harness that declares no turn status, no Jira reply',
+        rootWith(null, 'not-observable', [], { key: otherHarness }),
+        'not-declared',
+        'Check the session in Gemini; this view cannot tell whether it waits on you.',
+      ],
+    ];
+    expect(
+      table.map(([name, root]) => [
+        name,
+        workRootStanding(root),
+        WORK_STANDING_LABELS[workRootStanding(root)],
+        workRootNextAction(root),
+      ]),
+    ).toEqual(table.map(([name, , standing, next]) => [name, standing, WORK_STANDING_LABELS[standing], next]));
+    expect(WORK_STANDING_LABELS.none).toBe('Nothing asked');
   });
 
   test('an earlier question replaced by a later declaration stays dated without an inferred answer, dated by its own fact', () => {

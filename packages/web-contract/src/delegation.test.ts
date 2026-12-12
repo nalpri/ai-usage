@@ -3,7 +3,6 @@ import type { DelegationEvaluation, DelegationJob } from '@ai-usage/report-core/
 import { DELEGATION_JOB_BOUNDS, projectDelegationJobView } from '@ai-usage/report-core/delegation-job';
 import { DELEGATION_RESULT_BOUNDS } from '@ai-usage/report-core/delegation-result';
 import { DELEGATION_BOUNDS, DELEGATION_ROUTE_BLOCKERS } from '@ai-usage/report-core/delegation-vocabulary';
-import { parse, safeParse } from 'valibot';
 import {
   DELEGATION_WEB_BOUNDS,
   type DelegationJobViewWire,
@@ -11,7 +10,6 @@ import {
   type DelegationSettingsView,
   delegationCancelInputSchema,
   delegationContract,
-  delegationJobInputSchema,
   delegationJobsInputSchema,
   delegationJobViewSchema,
   delegationRecordAcceptanceInputSchema,
@@ -19,12 +17,18 @@ import {
   delegationSimulateInputSchema,
   parseDelegationCancelOutput,
   parseDelegationJobsOutput,
-  parseDelegationJobView,
   parseDelegationQualificationWire,
   parseDelegationRecordAcceptanceOutput,
   parseDelegationSaveSettingsOutput,
   parseDelegationSettingsView,
 } from './delegation';
+import { ownedParser } from './schema-conventions';
+import { standardValidate } from './test-fixtures/standard-schema';
+
+// The job view has no parser of its own on the wire; the jobs list parses each view with this schema.
+const parseDelegationJobView = ownedParser(delegationJobViewSchema, 'Delegation job view');
+
+const JOB_VIEW_ROW_ID_REFUSAL = /^Delegation job view: nativeSessionRowId /;
 
 const JOB_ID = '0f2c2b0e-6b1a-4c3e-9f1d-2a7b8c9d0e1f';
 const QUALIFICATION_ID = '7d3a9b2c-1e4f-4a5b-8c6d-9e0f1a2b3c4d';
@@ -130,6 +134,7 @@ const settingsFixture: DelegationSettingsView = {
       modelResolved: 'claude-opus-4-1-20260901',
     },
   ],
+  omittedObservedModels: 0,
   reviewTargets: { issues: [], targets: [{ checkoutPath: '/home/operator/src', label: 'src' }] },
   revision: 'fedcba9876543210',
   routes: [
@@ -224,6 +229,8 @@ const jobFixture: DelegationJobViewWire = {
   jobId: JOB_ID,
   live: false,
   machineId: 'machine-a',
+  nativeSessionId: 'native-session-1',
+  nativeSessionRowId: 'session:machine-a/claude/native-session-1',
   notes: ['A finished execution is not a verification.', 'A verification is not an acceptance.'],
   qualification: {
     admissibleRoutes: 1,
@@ -637,6 +644,7 @@ const maximalJob = (char = FILL): DelegationJob => {
     machineId: text(DELEGATION_JOB_BOUNDS.maxTextCharacters),
     modelRequested: text(DELEGATION_JOB_BOUNDS.maxTextCharacters),
     modelResolved: text(DELEGATION_JOB_BOUNDS.maxTextCharacters),
+    nativeSessionId: text(DELEGATION_JOB_BOUNDS.maxIdCharacters),
     poolId: text(DELEGATION_JOB_BOUNDS.maxIdCharacters),
     qualification: {
       ...storedJob.qualification,
@@ -692,12 +700,18 @@ const maximalJob = (char = FILL): DelegationJob => {
   };
 };
 
-const projected = (job: DelegationJob, evaluations: readonly DelegationEvaluation[] = []) => {
-  const view = projectDelegationJobView(job, evaluations, { now: LATER });
-  const parsed = safeParse(delegationJobViewSchema, view);
+/** The web edge's enrichment: the projection reserves the bytes of the row id it appends afterwards. */
+const projected = (
+  job: DelegationJob,
+  evaluations: readonly DelegationEvaluation[] = [],
+  nativeSessionRowId: string | null = null,
+) => {
+  const reservedBytes = bytesOf({ nativeSessionRowId }) - bytesOf({}) + 1;
+  const view = { ...projectDelegationJobView(job, evaluations, { now: LATER, reservedBytes }), nativeSessionRowId };
+  const parsed = standardValidate(delegationJobViewSchema, view);
   return {
     bytes: bytesOf(view),
-    issues: parsed.success ? [] : parsed.issues.map((issue) => issue.message),
+    issues: parsed.ok ? [] : [...parsed.paths],
     view,
   };
 };
@@ -827,6 +841,18 @@ describe('job views projected by report-core through the web schema', () => {
     });
     expect(list.jobs).toHaveLength(DELEGATION_WEB_BOUNDS.maxListLimit);
   });
+
+  test("the maximal record with the longest served row id appended is accepted, the worker's session id kept", () => {
+    const heavy = maximalJob();
+    const rowId = fill(DELEGATION_JOB_BOUNDS.maxIdCharacters, 'r');
+    const result = projected(heavy, crowd(), rowId);
+    expect(acceptance(result)).toEqual(ACCEPTED);
+    expect(result.view.nativeSessionRowId).toBe(rowId);
+    expect(result.view.nativeSessionId).toBe(heavy.nativeSessionId);
+    expect(() => parseDelegationJobView({ ...result.view, nativeSessionRowId: `${rowId}r` })).toThrow(
+      JOB_VIEW_ROW_ID_REFUSAL,
+    );
+  });
 });
 
 describe('delegation web contract', () => {
@@ -935,114 +961,136 @@ describe('delegation web contract', () => {
     ).toThrow();
   });
 
+  test('the settings view states how many observed model groups it leaves out, as a required count', () => {
+    expect(parseDelegationSettingsView({ ...settingsFixture, omittedObservedModels: 15 }).omittedObservedModels).toBe(
+      15,
+    );
+    const { omittedObservedModels: _omitted, ...withoutCount } = settingsFixture;
+    expect(() => parseDelegationSettingsView(withoutCount)).toThrow();
+    expect(() => parseDelegationSettingsView({ ...settingsFixture, omittedObservedModels: -1 })).toThrow();
+    expect(() => parseDelegationSettingsView({ ...settingsFixture, omittedObservedModels: 1.5 })).toThrow();
+    expect(() => parseDelegationSettingsView({ ...settingsFixture, omittedObservedModels: '3' })).toThrow();
+  });
+
   test('bounds every input and keeps revisions, scopes and verdicts within the vocabulary', () => {
-    expect(safeParse(delegationJobsInputSchema, {}).success).toBe(true);
+    expect(standardValidate(delegationJobsInputSchema, {}).ok).toBe(true);
     expect(
-      safeParse(delegationJobsInputSchema, { limit: DELEGATION_WEB_BOUNDS.maxListLimit, liveOnly: true }).success,
+      standardValidate(delegationJobsInputSchema, { limit: DELEGATION_WEB_BOUNDS.maxListLimit, liveOnly: true }).ok,
     ).toBe(true);
-    expect(safeParse(delegationJobsInputSchema, { limit: DELEGATION_WEB_BOUNDS.maxListLimit + 1 }).success).toBe(false);
-    expect(safeParse(delegationJobsInputSchema, { limit: 0 }).success).toBe(false);
-    expect(safeParse(delegationJobInputSchema, { jobId: JOB_ID }).success).toBe(true);
-    expect(safeParse(delegationJobInputSchema, { jobId: 'not-a-uuid' }).success).toBe(false);
-    expect(safeParse(delegationCancelInputSchema, { jobId: JOB_ID, force: true }).success).toBe(false);
-    expect(safeParse(delegationRecordAcceptanceInputSchema, { jobId: JOB_ID, verdict: 'accepted' }).success).toBe(true);
+    expect(standardValidate(delegationJobsInputSchema, { limit: DELEGATION_WEB_BOUNDS.maxListLimit + 1 }).ok).toBe(
+      false,
+    );
+    expect(standardValidate(delegationJobsInputSchema, { limit: 0 }).ok).toBe(false);
+    expect(standardValidate(delegationCancelInputSchema, { jobId: JOB_ID, force: true }).ok).toBe(false);
+    expect(standardValidate(delegationRecordAcceptanceInputSchema, { jobId: JOB_ID, verdict: 'accepted' }).ok).toBe(
+      true,
+    );
     expect(
-      safeParse(delegationRecordAcceptanceInputSchema, { jobId: JOB_ID, note: 'Looks right.', verdict: 'taken-over' })
-        .success,
+      standardValidate(delegationRecordAcceptanceInputSchema, {
+        jobId: JOB_ID,
+        note: 'Looks right.',
+        verdict: 'taken-over',
+      }).ok,
     ).toBe(true);
     // The author is this edge's; a payload may not claim one.
     expect(
-      safeParse(delegationRecordAcceptanceInputSchema, { author: 'operator', jobId: JOB_ID, verdict: 'accepted' })
-        .success,
+      standardValidate(delegationRecordAcceptanceInputSchema, {
+        author: 'operator',
+        jobId: JOB_ID,
+        verdict: 'accepted',
+      }).ok,
     ).toBe(false);
-    expect(safeParse(delegationRecordAcceptanceInputSchema, { jobId: JOB_ID, verdict: 'confirmed' }).success).toBe(
+    expect(standardValidate(delegationRecordAcceptanceInputSchema, { jobId: JOB_ID, verdict: 'confirmed' }).ok).toBe(
       false,
     );
     expect(
-      safeParse(delegationRecordAcceptanceInputSchema, {
+      standardValidate(delegationRecordAcceptanceInputSchema, {
         jobId: JOB_ID,
         note: 'x'.repeat(DELEGATION_BOUNDS.maxEvaluationNoteCharacters + 1),
         verdict: 'rejected',
-      }).success,
+      }).ok,
     ).toBe(false);
     expect(
-      safeParse(delegationSimulateInputSchema, {
+      standardValidate(delegationSimulateInputSchema, {
         checkoutPath: '/home/operator/src/ai-usage',
         scope: { commit: 'HEAD~1', kind: 'commit' },
         taskCategory: 'security',
-      }).success,
+      }).ok,
     ).toBe(true);
     expect(
-      safeParse(delegationSimulateInputSchema, {
+      standardValidate(delegationSimulateInputSchema, {
         checkoutPath: '/home/operator/src/ai-usage',
         objective: 'Check the migration.',
         scope: { base: 'main', head: 'feature/x', kind: 'range' },
         taskCategory: 'design',
-      }).success,
+      }).ok,
     ).toBe(true);
     expect(
-      safeParse(delegationSimulateInputSchema, {
+      standardValidate(delegationSimulateInputSchema, {
         checkoutPath: 'relative/path',
         scope: { commit: 'HEAD', kind: 'commit' },
         taskCategory: 'security',
-      }).success,
+      }).ok,
     ).toBe(false);
     expect(
-      safeParse(delegationSimulateInputSchema, {
+      standardValidate(delegationSimulateInputSchema, {
         checkoutPath: '/home/operator/src/ai-usage',
         scope: { commit: '--output=/tmp/x', kind: 'commit' },
         taskCategory: 'security',
-      }).success,
+      }).ok,
     ).toBe(false);
     expect(
-      safeParse(delegationSimulateInputSchema, {
+      standardValidate(delegationSimulateInputSchema, {
         checkoutPath: '/home/operator/src/ai-usage',
         scope: { kind: 'working-tree' },
         taskCategory: 'security',
-      }).success,
+      }).ok,
     ).toBe(false);
   });
 
   test('saveSettings carries raw bounded sections and requires at least one', () => {
     expect(
-      safeParse(delegationSaveSettingsInputSchema, {
+      standardValidate(delegationSaveSettingsInputSchema, {
         delegation: { defaults: { reservePercent: 30 }, rules: [] },
         expectedRevision: 'fedcba9876543210',
-      }).success,
+      }).ok,
     ).toBe(true);
     expect(
-      safeParse(delegationSaveSettingsInputSchema, {
+      standardValidate(delegationSaveSettingsInputSchema, {
         executors: [{ accountScope: 'personal', harness: 'claude-code' }],
         expectedRevision: 'fedcba9876543210',
         reviewTargets: [{ checkoutPath: '/home/operator/src' }],
-      }).success,
+      }).ok,
     ).toBe(true);
-    expect(safeParse(delegationSaveSettingsInputSchema, { expectedRevision: 'fedcba9876543210' }).success).toBe(false);
+    expect(standardValidate(delegationSaveSettingsInputSchema, { expectedRevision: 'fedcba9876543210' }).ok).toBe(
+      false,
+    );
     expect(
-      safeParse(delegationSaveSettingsInputSchema, { expectedRevision: 'fedcba9876543210', github: { accounts: [] } })
-        .success,
+      standardValidate(delegationSaveSettingsInputSchema, {
+        expectedRevision: 'fedcba9876543210',
+        github: { accounts: [] },
+      }).ok,
     ).toBe(false);
     expect(
-      safeParse(delegationSaveSettingsInputSchema, {
+      standardValidate(delegationSaveSettingsInputSchema, {
         delegation: { note: 'x'.repeat(DELEGATION_WEB_BOUNDS.maxSaveInputBytes) },
         expectedRevision: 'fedcba9876543210',
-      }).success,
+      }).ok,
     ).toBe(false);
     expect(
-      safeParse(delegationSaveSettingsInputSchema, {
+      standardValidate(delegationSaveSettingsInputSchema, {
         delegation: { when: new Date() },
         expectedRevision: 'fedcba9876543210',
-      }).success,
+      }).ok,
     ).toBe(false);
   });
 
-  test('declares seven procedures with GET reads and POST writes', () => {
+  test('declares six procedures with GET reads and POST writes', () => {
     const routes = Object.fromEntries(
       Object.entries(delegationContract).map(([name, procedure]) => [name, procedure['~orpc'].route]),
     );
     expect(routes).toEqual({
       cancel: { method: 'POST', path: '/delegation/cancel' },
-      job: { method: 'GET', path: '/delegation/job' },
       jobs: { method: 'GET', path: '/delegation/jobs' },
       recordAcceptance: { method: 'POST', path: '/delegation/acceptance' },
       saveSettings: { method: 'POST', path: '/delegation/settings' },
@@ -1064,12 +1112,14 @@ describe('delegation web contract', () => {
     ]);
     // The conflict data names the current revision; an invalid write its issues.
     const conflictData = delegationContract.saveSettings['~orpc'].errorMap?.Conflict?.data;
-    expect(conflictData && parse(conflictData, { revision: 'fedcba9876543210' })).toEqual({
-      revision: 'fedcba9876543210',
+    expect(conflictData && standardValidate(conflictData, { revision: 'fedcba9876543210' })).toEqual({
+      ok: true,
+      value: { revision: 'fedcba9876543210' },
     });
     const invalidData = delegationContract.saveSettings['~orpc'].errorMap?.InvalidInput?.data;
     expect(
-      invalidData && parse(invalidData, { issues: [{ path: 'delegation.rules[0].id', reason: 'must be a slug' }] }),
-    ).toEqual({ issues: [{ path: 'delegation.rules[0].id', reason: 'must be a slug' }] });
+      invalidData &&
+        standardValidate(invalidData, { issues: [{ path: 'delegation.rules[0].id', reason: 'must be a slug' }] }),
+    ).toEqual({ ok: true, value: { issues: [{ path: 'delegation.rules[0].id', reason: 'must be a slug' }] } });
   });
 });

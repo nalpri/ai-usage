@@ -1,5 +1,12 @@
 <script generics="Option extends string" lang="ts">
-  import { checkItem, checkRow, fieldError, fieldHint, fieldsetFrame, fieldsetLegend } from './delegation-styles';
+  import {
+    checkItem,
+    checkRow,
+    fieldError,
+    fieldHint,
+    fieldsetFrame,
+    fieldsetLegend,
+  } from '@ai-usage/design-system/svelte';
 
   let {
     hint = null,

@@ -4,21 +4,7 @@ export const stack = css({ display: 'grid', gap: '12px' });
 export const compactStack = css({ display: 'grid', gap: '7px' });
 export const heading = css({ fontSize: '14px', fontWeight: 600, letterSpacing: '-0.02em' });
 export const muted = css({ color: 'muted', fontSize: '12px' });
-export const pathText = css({ fontFamily: 'mono', fontSize: '11px', color: 'muted', overflowWrap: 'anywhere' });
-export const pill = css.raw({
-  display: 'inline-flex',
-  alignItems: 'center',
-  w: 'fit-content',
-  px: '7px',
-  py: '2px',
-  borderRadius: 'full',
-  bg: 'surfaceMuted',
-  color: 'muted',
-  fontSize: '10px',
-  fontWeight: 700,
-  textTransform: 'uppercase',
-});
-export const infoPill = css.raw({ bg: 'accentTint', color: 'accent' });
+export const pathText = css({ fontFamily: 'mono', fontSize: '12px', color: 'muted', overflowWrap: 'anywhere' });
 export const buttonStyle = css.raw({
   appearance: 'none',
   border: '1px solid token(colors.lineStrong)',
@@ -40,16 +26,8 @@ export const primaryButton = css.raw({
   color: 'accent',
   borderColor: 'line',
   justifySelf: 'start',
-  fontWeight: 650,
+  fontWeight: 600,
   _hover: { bg: 'accentSoft', borderColor: 'accent' },
-});
-export const diagnosticRow = css({
-  display: 'grid',
-  gap: '4px',
-  minW: 0,
-  p: '8px 0',
-  border: 0,
-  borderTop: '1px solid token(colors.line)',
 });
 export const switchButton = css({
   appearance: 'none',
@@ -91,7 +69,7 @@ export const switchButton = css({
       justifyContent: 'center',
       color: 'accent',
       fontSize: '13px',
-      fontWeight: 800,
+      fontWeight: 700,
       lineHeight: 1,
     },
     _after: {
@@ -100,21 +78,3 @@ export const switchButton = css({
   },
   _disabled: { opacity: 0.5, cursor: 'not-allowed' },
 });
-export const notice = css({
-  p: '12px 14px',
-  borderRadius: 'sm',
-  bg: 'accentTint',
-  fontSize: '12px',
-  borderLeft: '2px solid token(colors.accent)',
-});
-export const errorNotice = css({ color: 'status.danger' });
-export const operationNotice = css({
-  position: 'fixed',
-  zIndex: 50,
-  bottom: { base: '80px', lg: '16px' },
-  right: { base: '12px', sm: '16px' },
-  w: { base: 'calc(100vw - 24px)', sm: 'auto' },
-  maxW: '420px',
-  boxShadow: 'overlay',
-});
-export const passiveOperationNotice = css({ pointerEvents: 'none' });

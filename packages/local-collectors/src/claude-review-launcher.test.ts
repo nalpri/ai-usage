@@ -116,6 +116,21 @@ const fakeClaude = async (
 const emit = (...lines: string[]): string =>
   lines.map((line) => `process.stdout.write(${JSON.stringify(`${line}\n`)});`).join('\n');
 
+// The ceiling of a wait on the launcher, well under the test limit: a regression fails the assertion
+// that names the step that did not happen instead of hanging the test to its limit. A correct run
+// reaches the step as soon as the fake harness prints and never waits for the ceiling.
+const arrives = async (event: Promise<void>): Promise<boolean> => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const ceiling = new Promise<false>((resolve) => {
+    timer = setTimeout(() => resolve(false), 3000);
+  });
+  try {
+    return await Promise.race([event.then(() => true as const), ceiling]);
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
 const spec = (checkout: string, overrides: Record<string, unknown> = {}) => ({
   checkoutPath: checkout,
   effort: null,
@@ -138,13 +153,14 @@ describe('claude review launcher', () => {
   });
 
   test('states the exact read-only argument vector, settings and hooks excluded', () => {
-    const args = claudeReviewArguments(
-      { effort: 'high', launchSessionId: LAUNCH_SESSION_ID, maxTurns: 6, model: 'opus' },
-      'PROMPT',
-    );
+    const args = claudeReviewArguments({
+      effort: 'high',
+      launchSessionId: LAUNCH_SESSION_ID,
+      maxTurns: 6,
+      model: 'opus',
+    });
     expect(args).toEqual([
       '-p',
-      'PROMPT',
       '--output-format',
       'stream-json',
       '--verbose',
@@ -183,7 +199,7 @@ describe('claude review launcher', () => {
       '--effort',
       'high',
     ]);
-    const plain = claudeReviewArguments({ effort: null, launchSessionId: LAUNCH_SESSION_ID, model: null }, 'P');
+    const plain = claudeReviewArguments({ effort: null, launchSessionId: LAUNCH_SESSION_ID, model: null });
     expect(plain).toEqual(
       expect.not.arrayContaining(['--model', '--effort', '--dangerously-skip-permissions', '--mcp-config', '--bare']),
     );
@@ -200,6 +216,9 @@ describe('claude review launcher', () => {
         'if (process.env.LEAKED_SECRET !== undefined) { process.exit(9); }',
         'if (!process.cwd().endsWith("/checkout")) { process.exit(8); }',
         'if (!(args.includes("--permission-mode") && args[args.indexOf("--permission-mode") + 1] === "plan")) { process.exit(7); }',
+        // The prompt reaches the harness on stdin, never in argv.
+        'const stdin = await Bun.stdin.text();',
+        'if (!(stdin.includes(" one\\n+two\\n>>>end of patch") && stdin.includes("Target session: Fixture title"))) { process.exit(10); }',
         emit(INIT_LINE),
         'await new Promise((resolve) => setTimeout(resolve, 80));',
         emit(
@@ -227,8 +246,10 @@ describe('claude review launcher', () => {
       },
     );
     expect(launch.pid).toBeGreaterThan(0);
-    expect(launch.args[1]).toBe(launch.prompt);
-    expect(launch.args.slice(5, 7)).toEqual(['--session-id', LAUNCH_SESSION_ID]);
+    expect(launch.args[0]).toBe('-p');
+    // No reviewed text sits in the process table: neither the patch nor the session title.
+    expect(launch.args.filter((arg) => arg.includes('Fixture title') || arg.includes('+two'))).toEqual([]);
+    expect(launch.args.slice(4, 6)).toEqual(['--session-id', LAUNCH_SESSION_ID]);
     expect(launch.prompt).toContain('Target session: Fixture title');
     expect(launch.scope).toMatchObject({ base: 'first-parent', kind: 'commit', subject: 'second: add a line' });
     expect(launch.scope.headSha).toMatch(SHA);
@@ -319,10 +340,18 @@ describe('claude review launcher', () => {
 
   test('terminates on request, keeps what the harness said, and bounds the excerpt', async () => {
     const sleeper = await fakeClaude(`${emit(INIT_LINE)}\nsetTimeout(() => process.exit(0), 60_000);`);
-    const launch = await launchClaudeReview(spec(sleeper.checkout), {}, { executable: sleeper.executable });
-    await new Promise((resolve) => setTimeout(resolve, 150));
+    const { promise: initSeen, resolve: seeInit } = Promise.withResolvers<void>();
+    const launch = await launchClaudeReview(
+      spec(sleeper.checkout),
+      { onInit: () => seeInit() },
+      { executable: sleeper.executable },
+    );
+    const initArrived = await arrives(initSeen);
+    // Stop the harness before asserting, so a failing run leaves no process behind.
     launch.terminate();
-    expect(await launch.outcome).toMatchObject({
+    const terminated = await launch.outcome;
+    expect(initArrived, 'the launcher reported the harness init line').toBe(true);
+    expect(terminated).toMatchObject({
       failureReason: 'terminated by the engine',
       kind: 'failed',
       nativeSessionId: 'native-fixture-1',

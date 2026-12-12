@@ -1,16 +1,19 @@
 import {
+  CampaignLabelOverrideMutationSchema,
+  CampaignLabelOverridesSchema,
   type CampaignLabelOverride as CoreCampaignLabelOverride,
-  parseCampaignLabelOverrideMutation,
-  parseCampaignLabelOverrides,
 } from '@ai-usage/report-core/campaign-label';
-import { parseCanonicalInstant } from '@ai-usage/report-core/canonical-instant';
+import { isCanonicalInstant } from '@ai-usage/report-core/canonical-instant';
 import { isRecord } from '@ai-usage/report-core/datasets';
 import {
   type FocusedBreakdownRequest,
+  FocusedBreakdownRequestSchema,
   type FocusedBreakdownResult,
   type FocusedOverviewRequest,
+  FocusedOverviewRequestSchema,
   type FocusedOverviewResult,
   type FocusedRevisionRequest,
+  FocusedRevisionRequestSchema,
   type FocusedSupportResult,
   focusedBreakdownFingerprint,
   focusedOverviewFingerprint,
@@ -23,21 +26,33 @@ import {
 import {
   type ProviderQuotaHistoryRequest as CoreProviderQuotaHistoryRequest,
   type ProviderQuotaHistoryResult as CoreProviderQuotaHistoryResult,
-  parseProviderQuotaHistoryRequest,
-  parseProviderQuotaHistoryResult,
+  ProviderQuotaHistoryRequestSchema,
+  ProviderQuotaHistoryResultSchema,
 } from '@ai-usage/report-core/provider-quota';
+import { parseReportActivityRange, type ReportActivityRange } from '@ai-usage/report-core/report-activity-range';
 import {
   MAX_BREAKDOWN_REFRESH_BYTES,
   MAX_OVERVIEW_REFRESH_BYTES,
   MAX_SERVED_BOOTSTRAP_BYTES,
 } from '@ai-usage/report-core/report-budgets';
-import { parseServedRevision } from '@ai-usage/report-core/served-revision';
+import { contractSchema } from '@ai-usage/report-core/schema-boundary';
+import { isServedRevision, parseServedRevision } from '@ai-usage/report-core/served-revision';
 import type { SessionQueryServerResult } from '@ai-usage/report-core/session-query';
 import type { ContractRouterClient } from '@orpc/contract';
-import { boolean, literal, pipe, rawTransform, strictObject, unknown as unknownSchema } from 'valibot';
+import * as Exit from 'effect/Exit';
+import * as Result from 'effect/Result';
+import * as Schema from 'effect/Schema';
+import * as SchemaIssue from 'effect/SchemaIssue';
 import { publicErrorMap } from './errors';
 import { rpcProcedure } from './rpc-procedure';
-import { emptyInputSchema, isJsonWireValue } from './schema-conventions';
+import {
+  boundedText,
+  EmptyInput,
+  isJsonWireValue,
+  jsonWire,
+  jsonWithinBytes,
+  NonNegativeSafeInteger,
+} from './schema-conventions';
 
 const PROJECT_SOURCE_REFERENCE_PATTERN = /^project-source:[a-f0-9]{64}$/u;
 const REPORT_MANIFEST_FINGERPRINT = 'report-manifest:v1:{}';
@@ -54,36 +69,34 @@ const assertExactKeys = (record: Record<string, unknown>, keys: readonly string[
   }
 };
 
-const assertAllowedKeys = (
-  record: Record<string, unknown>,
-  required: readonly string[],
-  optional: readonly string[],
-  label: string,
-): void => {
-  const allowed = new Set([...required, ...optional]);
-  if (required.some((key) => !Object.hasOwn(record, key)) || Object.keys(record).some((key) => !allowed.has(key))) {
-    throw new Error(`Invalid ${label}.`);
-  }
-};
-
 const assertBoundedJson = (value: unknown, maximumBytes: number, label: string): void => {
   if (!isJsonWireValue(value) || textEncoder.encode(JSON.stringify(value)).byteLength > maximumBytes) {
     throw new Error(`Invalid ${label}.`);
   }
 };
 
-const parsedSchema = <Output>(label: string, parser: (value: unknown) => Output) =>
-  pipe(
-    unknownSchema(),
-    rawTransform<unknown, Output>(({ dataset, addIssue, NEVER }) => {
-      try {
-        return parser(dataset.value);
-      } catch {
-        addIssue({ message: `Invalid ${label}.` });
-        return NEVER;
-      }
-    }),
-  );
+/**
+ * `schema`, refusing with one issue at the root that reads `Invalid <label>.` whichever of its checks
+ * fails. These procedures have always answered a refusal that way (plan 148 decision 9): a caller, and the
+ * `InvalidInput` answer of a refused request, see the same refusal as before the hand parsers went.
+ * `Public` is the procedure's published type, which the schema's own type must fit.
+ */
+const refusedAsOneIssue = <Public>(
+  schema: Schema.Top & Schema.ConstraintDecoder<unknown> & { readonly Type: Public },
+  label: string,
+) => {
+  const decode = Schema.decodeUnknownResult(schema);
+  const message = `Invalid ${label}.`;
+  return Schema.declareConstructor<Public, Public>()([], () => (input, _self, options) => {
+    const decoded = decode(input, options);
+    return Result.isSuccess(decoded)
+      ? Exit.succeed(decoded.success)
+      : Exit.fail(new SchemaIssue.InvalidValue({ message }));
+  });
+};
+
+/** A served revision: `parseServedRevision`'s rule, as a string check. */
+const servedRevisionSchema = Schema.String.check(Schema.makeFilter((value: string) => isServedRevision(value)));
 
 const parseNonEmptyText = (value: unknown, label: string, maximum = MAX_PROJECT_GROUP_TEXT_CHARACTERS): string => {
   if (typeof value !== 'string' || value.length === 0 || value.length > maximum) {
@@ -97,13 +110,6 @@ const parseNonEmptyProtocolMessage = (value: unknown): string => {
     throw new Error('Invalid focused report error message.');
   }
   return value;
-};
-
-const parseNonNegativeSafeInteger = (value: unknown, label: string): number => {
-  if (!(Number.isSafeInteger(value) && Number(value) >= 0)) {
-    throw new Error(`Invalid ${label}.`);
-  }
-  return Number(value);
 };
 
 const parseReportRevision = (value: unknown): string => {
@@ -125,10 +131,32 @@ export interface ReportRevisionManifest {
   readonly supportBytes: number;
 }
 
+/**
+ * Why no report can be served, as a closed vocabulary. The browser chooses its sentence from this
+ * token alone: the error message never carries store or engine detail (paths stay on the server).
+ */
+export const reportUnavailableReasons = [
+  'no-store',
+  'no-publication',
+  'store-newer',
+  'store-older',
+  'store-corrupt',
+  'store-busy',
+  'read-failed',
+] as const;
+
+export type ReportUnavailableReason = (typeof reportUnavailableReasons)[number];
+
+export interface RevisionUnavailableError {
+  readonly message: string;
+  readonly reason: ReportUnavailableReason;
+  readonly tag: 'RevisionUnavailable';
+}
+
 export type ReportRevisionManifestResult =
   | { readonly manifest: ReportRevisionManifest; readonly ok: true; readonly requestFingerprint: string }
   | {
-      readonly error: { readonly message: string; readonly tag: 'RevisionUnavailable' };
+      readonly error: RevisionUnavailableError;
       readonly ok: false;
       readonly requestFingerprint: string;
     };
@@ -142,89 +170,105 @@ export type ReportRevisionBootstrapResult =
     }
   | Extract<ReportRevisionManifestResult, { readonly ok: false }>;
 
-const parseManifest = (value: unknown): ReportRevisionManifest => {
-  if (!isRecord(value)) {
-    throw new Error('Invalid report manifest.');
-  }
-  assertAllowedKeys(
-    value,
-    ['captureFingerprint', 'expiresAt', 'generatedAt', 'publishedAt', 'revision', 'rowsBytes', 'supportBytes'],
-    ['sessionQueryBytes'],
-    'report manifest',
+const reportManifestSchema = Schema.Struct({
+  captureFingerprint: boundedText(1, 512),
+  expiresAt: NonNegativeSafeInteger,
+  generatedAt: Schema.String.check(Schema.makeFilter((value: string) => isCanonicalInstant(value))),
+  publishedAt: NonNegativeSafeInteger,
+  revision: servedRevisionSchema,
+  rowsBytes: NonNegativeSafeInteger,
+  sessionQueryBytes: Schema.optionalKey(NonNegativeSafeInteger),
+  supportBytes: NonNegativeSafeInteger,
+});
+
+const revisionUnavailableSchema = Schema.Struct({
+  message: boundedText(1, MAX_PUBLIC_ERROR_MESSAGE_CHARACTERS),
+  reason: Schema.Literals(reportUnavailableReasons),
+  tag: Schema.Literal('RevisionUnavailable'),
+});
+
+const manifestFingerprintSchema = Schema.Literal(REPORT_MANIFEST_FINGERPRINT);
+
+/** A current-alias answer: its JSON value within the served bootstrap budget, then `Invalid <label>.` for any refusal. */
+const currentReadOutputSchema = <Public>(
+  schema: Schema.Top & Schema.ConstraintDecoder<unknown> & { readonly Type: Public },
+  label: string,
+) =>
+  contractSchema(
+    refusedAsOneIssue<Public>(
+      jsonWire(schema).check(jsonWithinBytes(MAX_SERVED_BOOTSTRAP_BYTES, `Invalid ${label}.`)),
+      label,
+    ),
   );
-  const captureFingerprint = parseNonEmptyText(value.captureFingerprint, 'capture fingerprint', 512);
-  const generatedAt = parseCanonicalInstant(value.generatedAt, 'generated timestamp');
-  return {
-    captureFingerprint,
-    expiresAt: parseNonNegativeSafeInteger(value.expiresAt, 'manifest expiry'),
-    generatedAt,
-    publishedAt: parseNonNegativeSafeInteger(value.publishedAt, 'manifest publication'),
-    revision: parseReportRevision(value.revision),
-    rowsBytes: parseNonNegativeSafeInteger(value.rowsBytes, 'manifest rows bytes'),
-    ...(value.sessionQueryBytes === undefined
-      ? {}
-      : { sessionQueryBytes: parseNonNegativeSafeInteger(value.sessionQueryBytes, 'manifest Session bytes') }),
-    supportBytes: parseNonNegativeSafeInteger(value.supportBytes, 'manifest support bytes'),
-  };
+
+const reportManifestOutputSchema = currentReadOutputSchema<ReportRevisionManifestResult>(
+  Schema.Union([
+    Schema.Struct({
+      manifest: reportManifestSchema,
+      ok: Schema.Literal(true),
+      requestFingerprint: manifestFingerprintSchema,
+    }),
+    Schema.Struct({
+      error: revisionUnavailableSchema,
+      ok: Schema.Literal(false),
+      requestFingerprint: manifestFingerprintSchema,
+    }),
+  ]),
+  'report manifest result',
+);
+
+/**
+ * The shell's activity range, or why the current revision cannot answer it. Like the manifest it is a
+ * current-alias read: an unavailable report is an answer with its closed reason, not a thrown error.
+ */
+export type ReportActivityRangeResult =
+  | { readonly ok: true; readonly range: ReportActivityRange }
+  | { readonly error: RevisionUnavailableError; readonly ok: false };
+
+/** Report-core's activity range rule (a dense window ending on a local day of its generated time), embedded as the check. */
+const reportActivityRangeSchema = Schema.declare((value: unknown): value is ReportActivityRange => {
+  try {
+    parseReportActivityRange(value);
+    return true;
+  } catch {
+    return false;
+  }
+});
+
+const reportActivityRangeOutputSchema = currentReadOutputSchema<ReportActivityRangeResult>(
+  Schema.Union([
+    Schema.Struct({ ok: Schema.Literal(true), range: reportActivityRangeSchema }),
+    Schema.Struct({ error: revisionUnavailableSchema, ok: Schema.Literal(false) }),
+  ]),
+  'report activity range result',
+);
+
+/** Report-core's support answer for the manifest's revision, embedded as the check (the served revision family). */
+const answersSupportOf = (bootstrap: unknown, revision: string): boolean => {
+  try {
+    parseFocusedReportQueryResult('support', bootstrap, { revision });
+    return true;
+  } catch {
+    return false;
+  }
 };
 
-const parseRevisionUnavailable = (
-  value: unknown,
-): { readonly message: string; readonly tag: 'RevisionUnavailable' } => {
-  if (!isRecord(value)) {
-    throw new Error('Invalid revision unavailable error.');
-  }
-  assertExactKeys(value, ['message', 'tag'], 'revision unavailable error');
-  if (value.tag !== 'RevisionUnavailable') {
-    throw new Error('Invalid revision unavailable tag.');
-  }
-  return {
-    message: parseNonEmptyText(value.message, 'revision unavailable message', MAX_PUBLIC_ERROR_MESSAGE_CHARACTERS),
-    tag: value.tag,
-  };
-};
-
-const parseReportRevisionManifestResult = (value: unknown): ReportRevisionManifestResult => {
-  assertBoundedJson(value, MAX_SERVED_BOOTSTRAP_BYTES, 'report manifest result');
-  if (!isRecord(value) || value.requestFingerprint !== REPORT_MANIFEST_FINGERPRINT) {
-    throw new Error('Invalid report manifest result.');
-  }
-  if (value.ok === true) {
-    assertExactKeys(value, ['manifest', 'ok', 'requestFingerprint'], 'report manifest result');
-    return { manifest: parseManifest(value.manifest), ok: true, requestFingerprint: REPORT_MANIFEST_FINGERPRINT };
-  }
-  if (value.ok !== false) {
-    throw new Error('Invalid report manifest result status.');
-  }
-  assertExactKeys(value, ['error', 'ok', 'requestFingerprint'], 'report manifest result');
-  return { error: parseRevisionUnavailable(value.error), ok: false, requestFingerprint: REPORT_MANIFEST_FINGERPRINT };
-};
-
-const parseReportRevisionBootstrapResult = (value: unknown): ReportRevisionBootstrapResult => {
-  assertBoundedJson(value, MAX_SERVED_BOOTSTRAP_BYTES, 'report bootstrap result');
-  if (!(isRecord(value) && value.requestFingerprint === REPORT_MANIFEST_FINGERPRINT)) {
-    throw new Error('Invalid report bootstrap result.');
-  }
-  if (value.ok !== true) {
-    if (value.ok !== false) {
-      throw new Error('Invalid report bootstrap result status.');
-    }
-    assertExactKeys(value, ['error', 'ok', 'requestFingerprint'], 'report bootstrap result');
-    return {
-      error: parseRevisionUnavailable(value.error),
-      ok: false,
-      requestFingerprint: REPORT_MANIFEST_FINGERPRINT,
-    };
-  }
-  assertExactKeys(value, ['bootstrap', 'manifest', 'ok', 'requestFingerprint'], 'report bootstrap result');
-  const manifest = parseManifest(value.manifest);
-  return {
-    bootstrap: parseFocusedReportQueryResult('support', value.bootstrap, { revision: manifest.revision }),
-    manifest,
-    ok: true,
-    requestFingerprint: REPORT_MANIFEST_FINGERPRINT,
-  };
-};
+const reportBootstrapOutputSchema = currentReadOutputSchema<ReportRevisionBootstrapResult>(
+  Schema.Union([
+    Schema.Struct({
+      bootstrap: Schema.declare((value: unknown): value is FocusedSupportResult => isRecord(value)),
+      manifest: reportManifestSchema,
+      ok: Schema.Literal(true),
+      requestFingerprint: manifestFingerprintSchema,
+    }).check(Schema.makeFilter((answer) => answersSupportOf(answer.bootstrap, answer.manifest.revision))),
+    Schema.Struct({
+      error: revisionUnavailableSchema,
+      ok: Schema.Literal(false),
+      requestFingerprint: manifestFingerprintSchema,
+    }),
+  ]),
+  'report bootstrap result',
+);
 
 export type FocusedReportServerResult<Result> = SessionQueryServerResult<Result>;
 
@@ -325,20 +369,56 @@ export const parseFocusedBreakdownServerResult = (
   );
 };
 
-const focusedRevisionRequestSchema = parsedSchema('focused revision request', parseFocusedRevisionRequest);
-const focusedOverviewRequestSchema = parsedSchema('focused overview request', parseFocusedOverviewRequest);
-const focusedBreakdownRequestSchema = parsedSchema('focused breakdown request', parseFocusedBreakdownRequest);
-const focusedSupportOutputSchema = parsedSchema<FocusedReportServerResult<FocusedSupportResult>>(
+// The report-core schemas decide these inputs and return what their parsers return, through copies
+// (`annotate({})`) because contractSchema writes onto its argument.
+const focusedRevisionRequestSchema = contractSchema(FocusedRevisionRequestSchema.annotate({}));
+const focusedOverviewRequestSchema = contractSchema(FocusedOverviewRequestSchema.annotate({}));
+const focusedBreakdownRequestSchema = contractSchema(FocusedBreakdownRequestSchema.annotate({}));
+/**
+ * The envelope of a focused answer, as the server returns it: the data stays the record it is (the
+ * browser's `parseFocused*ServerResult` checks it against the request), a failure names the revision of
+ * the envelope, and the whole answer fits `maximumBytes` once serialized.
+ */
+const focusedOutputSchema = <Result>(label: string, maximumBytes: number) => {
+  const requestFingerprint = boundedText(1, 512);
+  return contractSchema(
+    refusedAsOneIssue<FocusedReportServerResult<Result>>(
+      jsonWire(
+        Schema.Union([
+          Schema.Struct({
+            data: Schema.declare((value: unknown): value is Result => isRecord(value)),
+            ok: Schema.Literal(true),
+            requestFingerprint,
+            revision: servedRevisionSchema,
+          }),
+          Schema.Struct({
+            error: Schema.Struct({
+              message: Schema.String.check(Schema.isMinLength(1)),
+              revision: Schema.String,
+              tag: Schema.Literals(['QueryFailed', 'RevisionExpired']),
+            }),
+            ok: Schema.Literal(false),
+            requestFingerprint,
+            revision: servedRevisionSchema,
+          }).check(Schema.makeFilter((failure) => failure.error.revision === failure.revision)),
+        ]),
+      ).check(jsonWithinBytes(maximumBytes, `Invalid ${label}.`)),
+      label,
+    ),
+  );
+};
+
+const focusedSupportOutputSchema = focusedOutputSchema<FocusedSupportResult>(
   'focused support result',
-  (value) => parseFocusedEnvelopeShape(value, MAX_SERVED_BOOTSTRAP_BYTES),
+  MAX_SERVED_BOOTSTRAP_BYTES,
 );
-const focusedOverviewOutputSchema = parsedSchema<FocusedReportServerResult<FocusedOverviewResult>>(
+const focusedOverviewOutputSchema = focusedOutputSchema<FocusedOverviewResult>(
   'focused overview result',
-  (value) => parseFocusedEnvelopeShape(value, MAX_OVERVIEW_REFRESH_BYTES),
+  MAX_OVERVIEW_REFRESH_BYTES,
 );
-const focusedBreakdownOutputSchema = parsedSchema<FocusedReportServerResult<FocusedBreakdownResult>>(
+const focusedBreakdownOutputSchema = focusedOutputSchema<FocusedBreakdownResult>(
   'focused breakdown result',
-  (value) => parseFocusedEnvelopeShape(value, MAX_BREAKDOWN_REFRESH_BYTES),
+  MAX_BREAKDOWN_REFRESH_BYTES,
 );
 export interface ProjectGroupReference {
   readonly id: string;
@@ -352,72 +432,68 @@ export interface SaveProjectGroupsInput {
   readonly revision: string;
 }
 
-const parseSaveProjectGroupsInput = (value: unknown): SaveProjectGroupsInput => {
-  assertBoundedJson(value, MAX_PROJECT_GROUP_COMMAND_BYTES, 'project group command');
-  if (!isRecord(value)) {
-    throw new Error('Invalid project group command.');
-  }
-  assertExactKeys(value, ['command', 'projectGroups', 'revision'], 'project group command');
-  if (
-    value.command !== 'replace-project-groups-by-reference' ||
-    !Array.isArray(value.projectGroups) ||
-    value.projectGroups.length > MAX_PROJECT_GROUPS
-  ) {
-    throw new Error('Invalid project group command.');
-  }
-  const groupIds = new Set<string>();
-  const projectGroups = value.projectGroups.map((entry): ProjectGroupReference => {
-    if (!isRecord(entry)) {
-      throw new Error('Invalid project group reference.');
-    }
-    assertExactKeys(entry, ['id', 'name', 'sources'], 'project group reference');
-    const id = parseNonEmptyText(entry.id, 'project group ID');
-    if (groupIds.has(id) || !Array.isArray(entry.sources) || entry.sources.length === 0) {
-      throw new Error('Invalid project group reference.');
-    }
-    groupIds.add(id);
-    const sources = entry.sources.map((source) => {
-      if (typeof source !== 'string' || !PROJECT_SOURCE_REFERENCE_PATTERN.test(source)) {
-        throw new Error('Invalid project source reference.');
-      }
-      return source;
-    });
-    if (new Set(sources).size !== sources.length) {
-      throw new Error('Duplicate project source reference.');
-    }
-    return { id, name: parseNonEmptyText(entry.name, 'project group name'), sources };
-  });
-  return { command: value.command, projectGroups, revision: parseReportRevision(value.revision) };
-};
-
-const campaignMutationSchema = parsedSchema('campaign label mutation', parseCampaignLabelOverrideMutation);
+// Copies of the report-core schemas: `contractSchema` writes its Standard Schema interface onto its argument.
+const campaignMutationSchema = contractSchema(CampaignLabelOverrideMutationSchema.annotate({}));
 export interface CampaignLabelOverridesResult {
   readonly campaignLabelOverrides: CoreCampaignLabelOverride[];
 }
 
-const campaignOverridesResultSchema = parsedSchema<CampaignLabelOverridesResult>(
-  'campaign label overrides result',
-  (value) => {
-    assertBoundedJson(value, MAX_SERVED_BOOTSTRAP_BYTES, 'campaign label overrides result');
-    if (!isRecord(value)) {
-      throw new Error('Invalid campaign label overrides result.');
-    }
-    assertExactKeys(value, ['campaignLabelOverrides'], 'campaign label overrides result');
-    return { campaignLabelOverrides: parseCampaignLabelOverrides(value.campaignLabelOverrides) };
-  },
+const campaignOverridesResultSchema = contractSchema(
+  jsonWire(Schema.Struct({ campaignLabelOverrides: CampaignLabelOverridesSchema })).check(
+    jsonWithinBytes(MAX_SERVED_BOOTSTRAP_BYTES, 'Invalid campaign label overrides result.'),
+  ),
 );
-const saveProjectGroupsInputSchema = parsedSchema('project group command', parseSaveProjectGroupsInput);
-const acceptedOutputSchema = strictObject({ accepted: literal(true) });
-const providerQuotaRequestSchema = parsedSchema<CoreProviderQuotaHistoryRequest>(
-  'provider quota history request',
-  parseProviderQuotaHistoryRequest,
+const projectGroupTextSchema = boundedText(1, MAX_PROJECT_GROUP_TEXT_CHARACTERS);
+const hasNoRepeat = <Item>(items: readonly Item[]): boolean => new Set(items).size === items.length;
+/**
+ * Replaces every project group by its opaque source references, never by a path: unique group ids, and
+ * unique sources within a group. The whole command is bounded once serialized.
+ */
+const saveProjectGroupsInputSchema = contractSchema(
+  refusedAsOneIssue<SaveProjectGroupsInput>(
+    jsonWire(
+      Schema.Struct({
+        command: Schema.Literal('replace-project-groups-by-reference'),
+        projectGroups: Schema.Array(
+          Schema.Struct({
+            id: projectGroupTextSchema,
+            name: projectGroupTextSchema,
+            sources: Schema.Array(Schema.String.check(Schema.isPattern(PROJECT_SOURCE_REFERENCE_PATTERN))).check(
+              Schema.isMinLength(1),
+              Schema.makeFilter(hasNoRepeat),
+            ),
+          }),
+        ).check(
+          Schema.isMaxLength(MAX_PROJECT_GROUPS),
+          Schema.makeFilter((groups) => hasNoRepeat(groups.map((group) => group.id))),
+        ),
+        revision: servedRevisionSchema,
+      }),
+    ).check(jsonWithinBytes(MAX_PROJECT_GROUP_COMMAND_BYTES, 'Invalid project group command.')),
+    'project group command',
+  ),
 );
-const providerQuotaResultSchema = parsedSchema<CoreProviderQuotaHistoryResult>(
-  'provider quota history result',
-  (value) => {
-    assertBoundedJson(value, MAX_OVERVIEW_REFRESH_BYTES, 'provider quota history result');
-    return parseProviderQuotaHistoryResult(value);
-  },
+const acceptedOutputSchema = contractSchema(Schema.Struct({ accepted: Schema.Literal(true) }));
+// A copy of `Schema.Boolean`: `contractSchema` writes onto its argument, never onto the shared primitive.
+const reportPerfEnabledOutputSchema = contractSchema(Schema.Boolean.annotate({}));
+const providerQuotaRequestSchema = contractSchema(
+  refusedAsOneIssue<CoreProviderQuotaHistoryRequest>(
+    ProviderQuotaHistoryRequestSchema,
+    'provider quota history request',
+  ),
+);
+// The byte bound runs on the wire value before the decode, as the hand parser bridge measured it first: an
+// oversized result is refused without being decoded. One serialization, no second parse.
+const providerQuotaResultSchema = contractSchema(
+  refusedAsOneIssue<CoreProviderQuotaHistoryResult>(
+    Schema.declare(
+      (input: unknown): input is (typeof ProviderQuotaHistoryResultSchema)['Encoded'] => isJsonWireValue(input),
+      { message: 'Invalid provider quota history result.' },
+    )
+      .check(jsonWithinBytes(MAX_OVERVIEW_REFRESH_BYTES, 'Invalid provider quota history result.'))
+      .pipe(Schema.decodeTo(ProviderQuotaHistoryResultSchema)),
+    'provider quota history result',
+  ),
 );
 
 const reportReadErrors = {
@@ -455,7 +531,7 @@ export const reportContract = {
       responseSize: 'bounded-json',
       transport: 'query',
     })
-      .input(emptyInputSchema)
+      .input(EmptyInput)
       .output(campaignOverridesResultSchema),
     setLabelOverride: rpcProcedure({
       errors: {
@@ -505,6 +581,9 @@ export const reportContract = {
       .output(providerQuotaResultSchema),
   },
   report: {
+    activityRange: rpcProcedure({ ...currentReportRead, errors: reportReadErrors })
+      .input(EmptyInput)
+      .output(reportActivityRangeOutputSchema),
     focusedBreakdown: rpcProcedure({ ...exactReportQuery, errors: exactReportErrors })
       .input(focusedBreakdownRequestSchema)
       .output(focusedBreakdownOutputSchema),
@@ -515,11 +594,11 @@ export const reportContract = {
       .input(focusedRevisionRequestSchema)
       .output(focusedSupportOutputSchema),
     revisionBootstrap: rpcProcedure({ ...currentReportRead, errors: reportReadErrors })
-      .input(emptyInputSchema)
-      .output(parsedSchema('report bootstrap result', parseReportRevisionBootstrapResult)),
+      .input(EmptyInput)
+      .output(reportBootstrapOutputSchema),
     revisionManifest: rpcProcedure({ ...currentReportRead, errors: reportReadErrors })
-      .input(emptyInputSchema)
-      .output(parsedSchema('report manifest result', parseReportRevisionManifestResult)),
+      .input(EmptyInput)
+      .output(reportManifestOutputSchema),
   },
   runtime: {
     reportPerfEnabled: rpcProcedure({
@@ -529,8 +608,8 @@ export const reportContract = {
       responseSize: 'bounded-json',
       transport: 'query',
     })
-      .input(emptyInputSchema)
-      .output(boolean()),
+      .input(EmptyInput)
+      .output(reportPerfEnabledOutputSchema),
   },
 } as const;
 
@@ -545,3 +624,4 @@ export type {
   FocusedSupportResult,
 } from '@ai-usage/report-core/focused-report-query';
 export type { ProviderQuotaHistoryRequest, ProviderQuotaHistoryResult } from '@ai-usage/report-core/provider-quota';
+export type { ReportActivityDay, ReportActivityRange } from '@ai-usage/report-core/report-activity-range';

@@ -2,7 +2,14 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import { lstat, open, realpath } from 'node:fs/promises';
 import path from 'node:path';
-import { isRecord } from '@ai-usage/report-core/datasets';
+import {
+  type BoundaryIssue,
+  boundaryFailureMessage,
+  decodeForeign,
+  decodeOwned,
+} from '@ai-usage/report-core/schema-boundary';
+import * as Result from 'effect/Result';
+import * as Schema from 'effect/Schema';
 import {
   parseUsageEngineInstanceId,
   parseUsageEngineProtocolVersion,
@@ -55,23 +62,30 @@ export class UsageEngineRendezvousError extends Error {
   override readonly name = 'UsageEngineRendezvousError';
   readonly reason: UsageEngineRendezvousErrorReason;
 
-  constructor(reason: UsageEngineRendezvousErrorReason, message: string, options?: ErrorOptions) {
+  /** Decoding issues (paths and messages, never values) when the failure comes from a schema. */
+  readonly issues: readonly BoundaryIssue[];
+
+  constructor(
+    reason: UsageEngineRendezvousErrorReason,
+    message: string,
+    options?: ErrorOptions,
+    issues: readonly BoundaryIssue[] = [],
+  ) {
     super(message, options);
     this.reason = reason;
+    this.issues = issues;
   }
 }
 
-const hasExactKeys = (record: Record<string, unknown>, expected: readonly string[]): boolean => {
-  const actual = Object.keys(record).sort();
-  const sortedExpected = [...expected].sort();
-  return actual.length === sortedExpected.length && actual.every((key, index) => key === sortedExpected[index]);
-};
+const TargetId = Schema.String.check(Schema.isPattern(targetIdPattern));
+const decodeTargetId = decodeOwned(TargetId);
 
 export const parseUsageEngineTargetId = (value: unknown): UsageEngineTargetId => {
-  if (!(typeof value === 'string' && targetIdPattern.test(value))) {
-    throw new Error('Usage engine rendezvous target identity is invalid.');
+  const decoded = decodeTargetId(value);
+  if (Result.isFailure(decoded)) {
+    throw new Error(boundaryFailureMessage('Usage engine rendezvous target identity is invalid', decoded.failure));
   }
-  return value as UsageEngineTargetId;
+  return decoded.success as UsageEngineTargetId;
 };
 
 export const usageEngineTargetIdFor = ({ configCwd, databasePath }: UsageEngineTarget): UsageEngineTargetId => {
@@ -93,32 +107,56 @@ export const assertUsageEngineRendezvousTarget = (
   }
 };
 
-/** Every rendezvous check except the meaning of the version, which each reader decides for itself. */
-const parseRendezvousDocument = <ProtocolVersion extends number>(
-  value: unknown,
-  parseProtocolVersion: (protocolVersion: unknown) => ProtocolVersion,
-) => {
-  if (!(isRecord(value) && hasExactKeys(value, ['instanceId', 'port', 'protocolVersion', 'targetId', 'token']))) {
-    throw new Error('Usage engine rendezvous contains unknown or missing fields.');
-  }
-  if (
-    !(typeof value.port === 'number' && Number.isSafeInteger(value.port) && value.port >= 1 && value.port <= 65_535)
-  ) {
-    throw new Error('Usage engine rendezvous port is invalid.');
-  }
-  const protocolVersion = parseProtocolVersion(value.protocolVersion);
-  return Object.freeze({
-    instanceId: parseUsageEngineInstanceId(value.instanceId),
-    port: value.port,
+const Port = Schema.Number.check(Schema.isInt(), Schema.isBetween({ maximum: 65_535, minimum: 1 }));
+
+/**
+ * The rendezvous fields; the version's meaning is each reader's. The instance id and the token keep
+ * their own parsers (the contract's instance id, the redacting token constructor).
+ */
+const rendezvousDocument = <Version extends Schema.Top>(protocolVersion: Version) =>
+  Schema.Struct({
+    instanceId: Schema.Unknown,
+    port: Port,
     protocolVersion,
-    targetId: parseUsageEngineTargetId(value.targetId),
-    token: createUsageEngineBearerToken(value.token),
+    targetId: TargetId,
+    token: Schema.Unknown,
+  });
+
+/** The live reader checks the version apart, first; the stale-owner reader accepts any positive version. */
+const decodeCurrentDocument = decodeOwned(rendezvousDocument(Schema.Unknown));
+const decodeStaleDocument = decodeOwned(
+  rendezvousDocument(Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1))),
+);
+/** Reads only the version, tolerantly, so a mismatch is named before any structural failure. */
+const decodeVersionField = decodeForeign(Schema.Struct({ protocolVersion: Schema.Unknown }));
+
+/** Every rendezvous check except the meaning of the version, which each reader decides for itself. */
+const parseRendezvousDocument = (
+  value: unknown,
+  decodeDocument: typeof decodeCurrentDocument | typeof decodeStaleDocument,
+) => {
+  const decoded = decodeDocument(value);
+  if (Result.isFailure(decoded)) {
+    throw new Error(boundaryFailureMessage('Usage engine rendezvous is invalid', decoded.failure));
+  }
+  const document = decoded.success;
+  return Object.freeze({
+    instanceId: parseUsageEngineInstanceId(document.instanceId),
+    port: document.port,
+    protocolVersion: document.protocolVersion,
+    targetId: document.targetId as UsageEngineTargetId,
+    token: createUsageEngineBearerToken(document.token),
   });
 };
 
-const parseCurrentRendezvousProtocolVersion = (value: unknown): UsageEngineProtocolVersion => {
+/** A present, unequal version is a protocol mismatch whatever else the document carries (ADR 0106). */
+const assertCurrentRendezvousProtocolVersion = (value: unknown): void => {
+  const version = decodeVersionField(value);
+  if (Result.isFailure(version)) {
+    return;
+  }
   try {
-    return parseUsageEngineProtocolVersion(value);
+    parseUsageEngineProtocolVersion(version.success.protocolVersion);
   } catch (error) {
     throw new UsageEngineRendezvousError('protocol-mismatch', 'Usage engine protocol version mismatch.', {
       cause: error,
@@ -126,27 +164,32 @@ const parseCurrentRendezvousProtocolVersion = (value: unknown): UsageEngineProto
   }
 };
 
-const parseAnyRendezvousProtocolVersion = (value: unknown): number => {
-  if (!(typeof value === 'number' && Number.isSafeInteger(value) && value >= 1)) {
-    throw new Error('Usage engine rendezvous protocol version is invalid.');
-  }
-  return value;
+export const parseUsageEngineRendezvous = (value: unknown): UsageEngineRendezvous => {
+  assertCurrentRendezvousProtocolVersion(value);
+  const document = parseRendezvousDocument(value, decodeCurrentDocument);
+  return Object.freeze({
+    ...document,
+    protocolVersion: parseUsageEngineProtocolVersion(document.protocolVersion),
+  });
 };
 
-export const parseUsageEngineRendezvous = (value: unknown): UsageEngineRendezvous =>
-  parseRendezvousDocument(value, parseCurrentRendezvousProtocolVersion);
+const LoopbackOrigin = Schema.String.check(
+  Schema.makeFilter((origin: string) => {
+    const portText = loopbackOriginPattern.exec(origin)?.[1];
+    const port = portText === undefined ? Number.NaN : Number(portText);
+    return Number.isSafeInteger(port) && port >= 1 && port <= 65_535 && String(port) === portText;
+  }),
+);
+const decodeLoopbackOrigin = decodeOwned(LoopbackOrigin);
 
 export const parseUsageEngineLoopbackOrigin = (value: unknown): UsageEngineLoopbackOrigin => {
-  if (typeof value !== 'string') {
-    throw new Error('Usage engine origin must be canonical numeric loopback HTTP.');
+  const decoded = decodeLoopbackOrigin(value);
+  if (Result.isFailure(decoded)) {
+    throw new Error(
+      boundaryFailureMessage('Usage engine origin must be canonical numeric loopback HTTP', decoded.failure),
+    );
   }
-  const match = loopbackOriginPattern.exec(value);
-  const portText = match?.[1];
-  const port = portText === undefined ? Number.NaN : Number(portText);
-  if (!(Number.isSafeInteger(port) && port >= 1 && port <= 65_535 && String(port) === portText)) {
-    throw new Error('Usage engine origin must be canonical numeric loopback HTTP.');
-  }
-  return value as UsageEngineLoopbackOrigin;
+  return decoded.success as UsageEngineLoopbackOrigin;
 };
 
 export const usageEngineLoopbackOrigin = (rendezvous: UsageEngineRendezvous): UsageEngineLoopbackOrigin =>
@@ -261,7 +304,7 @@ export const loadUsageEngineRendezvous = async (filePath: string): Promise<Usage
  * can never be used to connect. Live clients use `loadUsageEngineRendezvous`.
  */
 export const loadStaleUsageEngineRendezvousOwner = async (filePath: string): Promise<UsageEngineInstanceId> =>
-  parseRendezvousDocument(await readRendezvousDocument(filePath), parseAnyRendezvousProtocolVersion).instanceId;
+  parseRendezvousDocument(await readRendezvousDocument(filePath), decodeStaleDocument).instanceId;
 
 export {
   errorHasCode,

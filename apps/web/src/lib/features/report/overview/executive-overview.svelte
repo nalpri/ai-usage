@@ -41,8 +41,10 @@
     py: { base: '4px', md: '6px' },
   });
   const groupName = css({ alignItems: 'center', display: 'flex', gap: '8px', minW: 0, overflowWrap: 'anywhere' });
-  const groupShare = css({ color: 'muted', fontSize: '11px', textAlign: 'right', whiteSpace: 'nowrap' });
-  const groupValue = css({ fontSize: '12px', fontWeight: 650, textAlign: 'right', whiteSpace: 'nowrap' });
+  /** A harness name with its sessions-without-counters line under it. */
+  const groupNameStack = css({ display: 'grid', gap: '2px', minW: 0 });
+  const groupShare = css({ color: 'muted', fontSize: '12px', textAlign: 'right', whiteSpace: 'nowrap' });
+  const groupValue = css({ fontSize: '12px', fontWeight: 600, textAlign: 'right', whiteSpace: 'nowrap' });
   const metric = css({
     alignContent: 'start',
     display: 'grid',
@@ -98,11 +100,13 @@
     gap: '8px 16px',
     justifyContent: 'space-between',
   });
-  const modelsTitle = css({ fontSize: '14px', fontWeight: 650, m: 0 });
+  const modelsTitle = css({ fontSize: '14px', fontWeight: 600, m: 0 });
   const action = css({ minH: '44px', textDecoration: 'none' });
   const emptyState = css({ alignContent: 'center', display: 'grid', justifyItems: 'start', minH: '180px' });
-  const emptyTitle = css({ fontSize: '20px', fontWeight: 650, m: 0 });
+  const emptyTitle = css({ fontSize: '20px', fontWeight: 600, m: 0 });
   const srOnly = css({ srOnly: true });
+  /** A non-exact API value keeps its provenance marker on the same line. */
+  const valueWithMarker = css({ alignItems: 'center', display: 'inline-flex', gap: '6px' });
 </script>
 
 <script lang="ts">
@@ -112,12 +116,16 @@
     executiveCaption,
     executiveEssentialLabel,
     ghostButton,
+    HarnessBadge,
     numericDisplay,
+    Popover,
+    ProvenanceMarker,
+    provenanceMarkerClass,
     sectionDivider,
-  } from '@ai-usage/design-system/report';
-  import { HarnessBadge, Popover, provenanceMarkerClass } from '@ai-usage/design-system/svelte';
+  } from '@ai-usage/design-system/svelte';
   import type { ComponentProps } from 'svelte';
   import { fmtMoney } from '../../../foundation/presentation/format';
+  import { aggregateApiValueMarkerFacts } from '../../../foundation/presentation/report-value';
   import ActivityExplorer from '../range/activity-explorer.svelte';
   import type { ExecutiveOverviewModel } from './executive-overview-model';
   import { explanationWithCaveat } from './period-comparison-presentation';
@@ -149,11 +157,6 @@
   });
   const previewAttributes = $derived(draggedWindowPreview === null ? {} : ({ 'aria-busy': 'true' } as const));
   const primaryComparison = $derived(model.primary.comparison);
-  const primaryQualification = $derived.by((): string => {
-    const periodSentence = `This estimate covers work ${model.primary.periodScope}.`;
-    const provenance = model.primary.provenance?.description;
-    return provenance ? `${provenance} ${periodSentence}` : `Standard API-price estimate. ${periodSentence}`;
-  });
   const openModels = (event: MouseEvent): void => {
     if (event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
       return;
@@ -208,10 +211,14 @@
       <section aria-label="Estimated API-equivalent value" class={answer} data-executive-kpi>
         <div class={answerHeading} {...previewAttributes}>
           <span class={executiveEssentialLabel}>Estimated API-equivalent value</span>
-          <strong class={numericDisplay} title={model.primary.value.title} style:--hero-chars={displayedValue.length}
-            >{displayedValue}</strong
-          >
-          <p class={qualification}>{primaryQualification}</p>
+          <span class={valueWithMarker}>
+            <strong class={numericDisplay} style:--hero-chars={displayedValue.length}>{displayedValue}</strong>
+            <ProvenanceMarker facts={model.primary.provenance === null ? [] : [model.primary.provenance]} />
+          </span>
+          <p class={qualification}>{model.primary.qualification}</p>
+          {#if model.primary.missingCounters}
+            <p class={qualification}>{model.primary.missingCounters}</p>
+          {/if}
           <p
             class={cx(primaryComparison.figure ? comparison : qualification, balancedLines)}
             data-period-comparison={primaryComparison.outcome.kind}
@@ -271,9 +278,18 @@
         <ul class={groupList}>
           {#each model.harnesses as harness (harness.group.key)}
             <li class={groupRow}>
-              <span class={groupName}><HarnessBadge name={harness.group.label} /></span>
+              <span class={groupNameStack}>
+                <span class={groupName}><HarnessBadge name={harness.group.label} /></span>
+                {#if harness.missingCounters}
+                  <span class={executiveCaption} data-missing-counters>{harness.missingCounters}</span>
+                {/if}
+              </span>
               <span class={groupShare}>{harness.shareLabel}</span>
-              <strong class={groupValue} title={harness.value.title}>{harness.value.label}</strong>
+              <strong class={cx(groupValue, valueWithMarker)}
+                >{harness.value.label}<ProvenanceMarker
+                  facts={aggregateApiValueMarkerFacts(harness.group.priceMeasurement)}
+                /></strong
+              >
             </li>
           {/each}
         </ul>
@@ -291,7 +307,11 @@
             <li class={groupRow}>
               <span class={groupName}>{modelGroup.group.label}</span>
               <span class={groupShare}>{modelGroup.processedTokensLabel} tokens</span>
-              <strong class={groupValue} title={modelGroup.value.title}>{modelGroup.value.label}</strong>
+              <strong class={cx(groupValue, valueWithMarker)}
+                >{modelGroup.value.label}<ProvenanceMarker
+                  facts={aggregateApiValueMarkerFacts(modelGroup.group.priceMeasurement)}
+                /></strong
+              >
             </li>
           {/each}
         </ul>

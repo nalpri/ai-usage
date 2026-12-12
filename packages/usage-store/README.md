@@ -38,7 +38,11 @@ logical store state. A first preview may initialize an empty current-schema
 private store; preview of an existing store may migrate, but preview never
 imports rows or advances semantic generation. Confirmation is atomic and
 returns `preview-stale` when its bound state changed. Semantic generation
-advances only when the active composed report projection changes.
+advances only when the active composed report projection changes. The engine
+takes each Collection source run's `changed` and `servedProjectionChanged`
+from the advance of `generation` and `machine_fleet_generation` around the
+run, so a family whose store never advances them never wakes a Source
+publication.
 
 ## Backup and recovery
 

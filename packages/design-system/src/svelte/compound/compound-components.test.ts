@@ -54,6 +54,7 @@ const fixtureHtml = renderFixture(Reflect.get(fixtureModule, 'default') as Compo
   /<!--[^>]*-->/g,
   '',
 );
+const H1_TEXT_PATTERN = /<h1[^>]*>([^<]*)<\/h1>/;
 const attributeOf = (element: string, name: string): string | undefined =>
   element.match(new RegExp(`${name}="([^"]*)"`))?.[1];
 const elementsWithPart = (scope: string, part: string): string[] =>
@@ -191,6 +192,15 @@ describe('Svelte compound controls', () => {
     const items = elementsWithPart('toggle-group', 'item');
     expect(items.map((item) => attributeOf(item, 'aria-checked'))).toEqual(['false', 'true', 'false']);
     expect(items.map((item) => attributeOf(item, 'data-default'))).toEqual(['false', 'true', 'false']);
+  });
+
+  test('PageHeader renders eyebrow, heading and description in reading order', () => {
+    const heading = fixtureHtml.match(H1_TEXT_PATTERN)?.[1];
+    expect(heading).toBe('Fixture heading');
+    expect(fixtureHtml).toContain('Fixture eyebrow');
+    expect(fixtureHtml).toContain('Fixture description');
+    expect(fixtureHtml.indexOf('Fixture eyebrow')).toBeLessThan(fixtureHtml.indexOf('Fixture heading'));
+    expect(fixtureHtml.indexOf('Fixture heading')).toBeLessThan(fixtureHtml.indexOf('Fixture description'));
   });
 
   test('Tabs remains controlled, disabled-aware, lazy, and unmounted outside the active panel', () => {

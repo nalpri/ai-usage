@@ -21,8 +21,10 @@
     skillsProjectInventoriesQueryOptions,
     skillsSnapshotQueryOptions,
   } from '../../../query/options/skills';
+  import { createRetainedQueryFailure } from '../../../query/retained-failure.svelte';
   import { useWebQueryRpcContext } from '../../../query/rpc-context.svelte';
   import { createSkillsClient } from '../../../rpc/skills-client';
+  import UnavailableRegion from '../../shell/unavailable-region.svelte';
   import { createSkillsManagementOperationEpisode } from '../management/operation-episode.svelte';
   import { createSkillsPresentationProjection } from '../presentation';
   import { createSkillsShellViewModel, normalizeSkillsQuerySnapshot } from './model';
@@ -36,6 +38,7 @@
     editorSlot,
     healthSlot,
     hydrationState,
+    linkTo,
     navigationState,
     onSourceChange,
     pathname,
@@ -44,6 +47,8 @@
     editorSlot?: Snippet<[SkillsShellSlotContext]>;
     healthSlot?: Snippet<[SkillsShellSlotContext]>;
     hydrationState: WebQueryHydrationState;
+    /** The address of a page of the app as a link on this page writes it (`destinationHref`). */
+    linkTo: (destination: string) => string;
     navigationState: App.PageState;
     onSourceChange?: (source: string) => void;
     pathname: string;
@@ -253,9 +258,26 @@
   ]);
   const queryContractReady = $derived(queryContractFlags.every(Boolean));
   const hydrated = $derived(hydrationApplied && queryContractReady);
-  const loading = $derived(snapshotQuery.isPending || knownPathsQuery.isPending);
-  const messageFromError = (error: unknown): string | undefined => (error instanceof Error ? error.message : undefined);
-  const errorMessage = $derived(messageFromError(snapshotQuery.error) ?? messageFromError(knownPathsQuery.error));
+  // A retry of a failed read keeps the unavailable region, its focused Retry and its failure message
+  // mounted until it is answered, instead of falling back to loading.
+  const snapshotFailure = createRetainedQueryFailure(() => snapshotQuery);
+  const knownPathsFailure = createRetainedQueryFailure(() => knownPathsQuery);
+  const loading = $derived(
+    (snapshotQuery.isPending && snapshotFailure.current === null) ||
+      (knownPathsQuery.isPending && knownPathsFailure.current === null),
+  );
+  // Retry asks the server again for each read the view still lacks, the project inventories of a
+  // configured source included; a second failure stays visible. It tests `data`, which `view` already
+  // reads: a TanStack result property first read here, such as `error`, could still hold a stale value.
+  const retryFailedSkillReads = async (): Promise<void> => {
+    await Promise.all([
+      snapshotQuery.data === undefined ? snapshotQuery.refetch({ throwOnError: true }) : undefined,
+      knownPathsQuery.data === undefined ? knownPathsQuery.refetch({ throwOnError: true }) : undefined,
+      acceptedSnapshot?.configured === true && inventoriesQuery.data === undefined
+        ? inventoriesQuery.refetch({ throwOnError: true })
+        : undefined,
+    ]);
+  };
   const statusPanel = css({
     display: 'grid',
     minH: '260px',
@@ -311,6 +333,7 @@
     {...editorSlot === undefined ? {} : { editorSlot }}
     {...healthSlot === undefined ? {} : { healthSlot }}
     {hydrated}
+    {linkTo}
     {management}
     {presentation}
     {selectedDocument}
@@ -322,10 +345,5 @@
 {:else if loading}
   <div aria-busy="true" class={statusPanel}>Loading skills…</div>
 {:else}
-  <section aria-live="polite" class={statusPanel}>
-    <div>
-      <h2>Skills unavailable</h2>
-      <p>{errorMessage ?? 'Skill data could not be loaded.'}</p>
-    </div>
-  </section>
+  <UnavailableRegion label="Skills" onRetry={retryFailedSkillReads} />
 {/if}

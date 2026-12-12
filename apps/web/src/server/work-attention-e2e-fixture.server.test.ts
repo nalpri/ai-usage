@@ -31,13 +31,7 @@ const { ids } = claudeDesktopFixtureRegistry({
   variant: 'representative',
 });
 
-const readFixture = async () => {
-  const result = await readE2EWorkAttention({ machineId: WORK_ATTENTION_E2E_MACHINE_ID });
-  if (!result.ok) {
-    throw new Error(result.error.message);
-  }
-  return result;
-};
+const readFixture = async () => ({ data: await readE2EWorkAttention({ machineId: WORK_ATTENTION_E2E_MACHINE_ID }) });
 
 const kindsOf = (root: WorkRoot | undefined): string[] | undefined => root?.interpretations.map(({ kind }) => kind);
 
@@ -45,7 +39,7 @@ describe('work attention e2e fixture', () => {
   test('confronts the representative registry with synthetic external facts', async () => {
     const result = await readFixture();
     // The fixture must cross the wire contract exactly as a live dataset would.
-    expect(parseWorkAttentionOutput(result)).toEqual(JSON.parse(JSON.stringify(result)));
+    expect(parseWorkAttentionOutput(result.data)).toEqual(JSON.parse(JSON.stringify(result.data)));
     const byId = new Map(result.data.roots.map((root) => [root.desktopSessionId, root]));
 
     // An open pull request awaiting review, observed two hours ago: an external wait.
@@ -126,11 +120,13 @@ describe('work attention e2e fixture', () => {
     const jiraFactsOf = (root: WorkRoot | undefined) =>
       (root?.facts ?? []).flatMap((fact) => (fact.kind === 'jira-issue' ? [fact] : []));
 
-    // A reply six hours ago on the ticket the review-ready root wrote in a branch; the family
-    // was last active eleven hours ago: a request for the operator, without claiming it is unread.
+    // The review-ready root declares no action, so its declaration is a report, not a request
+    // (plan 137 decision 1 (a), ADR 0082). It is still a request for the operator only because a
+    // reply arrived six hours ago on the ticket it wrote in a branch, after the family was last
+    // active eleven hours ago; the view does not claim the reply is unread.
     const reviewReady = byId.get(ids.reviewReadyRoot);
     expect(reviewReady?.attention).toBe('human-request');
-    expect(kindsOf(reviewReady)).toEqual(['review-ready', 'jira-reply-arrived']);
+    expect(kindsOf(reviewReady)).toEqual(['jira-reply-arrived']);
     expect(jiraFactsOf(reviewReady)).toMatchObject([
       {
         key: WORK_ATTENTION_E2E_JIRA_REPLY_KEY,
@@ -139,10 +135,10 @@ describe('work attention e2e fixture', () => {
         outcome: 'observed',
       },
     ]);
-    expect(reviewReady?.interpretations[1]?.text).toBe(
+    expect(reviewReady?.interpretations[0]?.text).toBe(
       `1 comment arrived on ${WORK_ATTENTION_E2E_JIRA_REPLY_KEY} after this session family's last activity (${hoursBefore(11)}); no resumption observed.`,
     );
-    expect(reviewReady?.interpretations[1]?.uncertainty).toContain(
+    expect(reviewReady?.interpretations[0]?.uncertainty).toContain(
       'You may have read them in Jira; this view cannot tell.',
     );
 
@@ -291,6 +287,6 @@ describe('work attention e2e fixture against what Claude Desktop recorded after 
     expect(byId.get(ids.continuedRoot)?.reconsidered).toBe(true);
     expect(kindsOf(byId.get(ids.continuedRoot))).toEqual(['request-open', 'request-continued-elsewhere']);
     // The new interpretation kinds cross the wire contract.
-    expect(parseWorkAttentionOutput(result)).toEqual(JSON.parse(JSON.stringify(result)));
+    expect(parseWorkAttentionOutput(result.data)).toEqual(JSON.parse(JSON.stringify(result.data)));
   });
 });

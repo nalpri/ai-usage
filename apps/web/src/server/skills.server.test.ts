@@ -8,17 +8,24 @@ import {
   createSkillsServerDependencies,
   knownSkillProjectPathsFromReportPayload,
   localProjectRootExists,
-  projectSkillMarkdownInputFrom,
   projectSkillScanPathsFrom,
-  readProjectSkillMarkdownForServer,
-  skillConfigInputFrom,
+  type SkillsServerAdapterDependencies,
   skillManagementSnapshotForClient,
-  skillMarkdownWriteInputFrom,
-  skillNameInputFrom,
-  skillTargetDirectoryInputFrom,
-  skillToggleInputFrom,
 } from './skills.server';
 import { readE2ESkillManagementSnapshot } from './skills-e2e-fixture.server';
+
+/** The production adapter over the project's directory, with the given config and no known project source. */
+const readProjectMarkdownWithConfig = (
+  input: Parameters<ReturnType<typeof createSkillsServerAdapter>['readProjectMarkdown']>[0],
+  readConfig: SkillsServerAdapterDependencies['readConfig'],
+) => {
+  const projectParent = path.dirname(path.resolve(input.projectPath));
+  return createSkillsServerAdapter({
+    ...createSkillsServerDependencies({ configCwd: projectParent, homePath: projectParent }),
+    readConfig,
+    readKnownProjectSources: async () => ({ projectGroups: [], sources: [] }),
+  }).readProjectMarkdown(input);
+};
 
 test('client skill snapshots omit markdown bodies without mutating the domain snapshot', () => {
   const result = readE2ESkillManagementSnapshot();
@@ -456,55 +463,6 @@ description: Helps with adapter tests
 });
 
 describe('skills server input validation', () => {
-  test('accepts valid skill config inputs', () => {
-    expect(skillConfigInputFrom({ sourceRepoPath: '/repo/source' })).toEqual({ sourceRepoPath: '/repo/source' });
-  });
-
-  test('rejects invalid skill names, target ids, and boolean toggles', () => {
-    expect(() => skillNameInputFrom({ skillName: 'Example Skill' })).toThrow('skill name');
-    expect(() => skillNameInputFrom({ skillName: '1-example-skill' })).toThrow('skill name');
-    expect(() => skillTargetDirectoryInputFrom({ targetId: 'codex/skills' })).toThrow('target id');
-    expect(() => skillToggleInputFrom({ skillName: 'example-skill', enabled: 'false' })).toThrow('enabled');
-  });
-
-  test('rejects invalid config paths before workflow calls', () => {
-    expect(() => skillConfigInputFrom({ sourceRepoPath: '' })).toThrow('sourceRepoPath');
-  });
-
-  test('rejects invalid skill markdown writes before workflow calls', () => {
-    expect(() =>
-      skillMarkdownWriteInputFrom({
-        baseSha256: 'not-a-sha',
-        content: '# Edit\n',
-        skillName: 'example-skill',
-      }),
-    ).toThrow('baseSha256');
-    expect(() =>
-      skillMarkdownWriteInputFrom({
-        baseSha256: '0'.repeat(64),
-        content: '# Edit\n',
-        skillName: 'Example Skill',
-      }),
-    ).toThrow('skill name');
-  });
-
-  test('rejects invalid project skill markdown reads before workflow calls', () => {
-    expect(() =>
-      projectSkillMarkdownInputFrom({
-        projectPath: '/project',
-        runtimeDirId: 'claude-project',
-        skillName: '../example-skill',
-      }),
-    ).toThrow('skill name');
-    expect(() =>
-      projectSkillMarkdownInputFrom({
-        projectPath: '/project',
-        runtimeDirId: 'unknown-runtime',
-        skillName: 'example-skill',
-      }),
-    ).toThrow('runtimeDirId');
-  });
-
   test('extracts known project paths from report project sources', () => {
     expect(
       knownSkillProjectPathsFromReportPayload(
@@ -520,7 +478,7 @@ describe('skills server input validation', () => {
                   machineLabel: 'Workstation',
                   project: 'ai-usage',
                   sessions: 3,
-                  sourcePath: '/home/nathan/Projects/Github/ai-usage',
+                  sourcePath: '/home/you/Projects/Github/ai-usage',
                 },
               ],
             },
@@ -538,7 +496,7 @@ describe('skills server input validation', () => {
         groupLabel: 'ai-usage',
         label: 'ai-usage',
         machineLabel: 'Workstation',
-        path: '/home/nathan/Projects/Github/ai-usage',
+        path: '/home/you/Projects/Github/ai-usage',
         project: 'ai-usage',
         sessions: 3,
       },
@@ -562,7 +520,7 @@ describe('skills server input validation', () => {
                 machineLabel: 'Workstation',
                 project: 'secret',
                 sessions: 1,
-                sourcePath: '/home/nathan/Projects/Github/secret',
+                sourcePath: '/home/you/Projects/Github/secret',
               },
             ],
           },
@@ -586,7 +544,7 @@ describe('skills server input validation', () => {
               machineLabel: 'Workstation',
               project: 'workstation-tools',
               sessions: 1,
-              sourcePath: '/home/nathan/Projects/Github/workstation-tools',
+              sourcePath: '/home/you/Projects/Github/workstation-tools',
             },
           ],
         },
@@ -607,7 +565,7 @@ describe('skills server input validation', () => {
             machineLabel: 'Workstation',
             project: 'ai-usage',
             sessions: 3,
-            sourcePath: '/home/nathan/Projects/Github/ai-usage',
+            sourcePath: '/home/you/Projects/Github/ai-usage',
           },
           {
             label: 'ai-usage',
@@ -615,7 +573,7 @@ describe('skills server input validation', () => {
             machineLabel: 'Workstation',
             project: 'ai-usage',
             sessions: 1,
-            sourcePath: '/home/nathan/Projects/Github/ai-usage/.claude/worktrees/exec-099a',
+            sourcePath: '/home/you/Projects/Github/ai-usage/.claude/worktrees/exec-099a',
           },
           {
             label: 'ai-usage',
@@ -623,7 +581,7 @@ describe('skills server input validation', () => {
             machineLabel: 'Workstation',
             project: 'ai-usage',
             sessions: 1,
-            sourcePath: '/home/nathan/Projects/Github/ai-usage/.claude/worktrees/exec-099b',
+            sourcePath: '/home/you/Projects/Github/ai-usage/.claude/worktrees/exec-099b',
           },
         ],
       },
@@ -631,7 +589,7 @@ describe('skills server input validation', () => {
     );
 
     // The checkouts are working copies of the same repo, not projects of their own.
-    expect(result.map((entry) => entry.path)).toEqual(['/home/nathan/Projects/Github/ai-usage']);
+    expect(result.map((entry) => entry.path)).toEqual(['/home/you/Projects/Github/ai-usage']);
   });
 
   test('keeps project group identity on known skill project paths', () => {
@@ -700,7 +658,7 @@ describe('skills server input validation', () => {
               source: {
                 machineId: 'local-machine',
                 machineLabel: 'Workstation',
-                sourcePath: '/home/nathan/Projects/Github/ai-usage',
+                sourcePath: '/home/you/Projects/Github/ai-usage',
               },
             },
             {
@@ -708,7 +666,7 @@ describe('skills server input validation', () => {
               source: {
                 machineId: 'local-machine',
                 machineLabel: 'Workstation',
-                sourcePath: '/home/nathan/Projects/Github/ai-usage',
+                sourcePath: '/home/you/Projects/Github/ai-usage',
               },
             },
           ],
@@ -718,7 +676,7 @@ describe('skills server input validation', () => {
           localMachineId: 'local-machine',
         },
       ),
-    ).toMatchObject([{ path: '/home/nathan/Projects/Github/ai-usage', sessions: 2 }]);
+    ).toMatchObject([{ path: '/home/you/Projects/Github/ai-usage', sessions: 2 }]);
   });
 
   test('filters known project paths to local existing directories', () => {
@@ -785,7 +743,7 @@ describe('skills server input validation', () => {
                   machineId: 'local-machine',
                   project: 'home',
                   sessions: 1,
-                  sourcePath: '/home/nathan',
+                  sourcePath: '/home/you',
                 },
               ],
             },
@@ -794,7 +752,7 @@ describe('skills server input validation', () => {
         },
         {
           directoryExists: () => true,
-          homePath: '/home/nathan',
+          homePath: '/home/you',
           isProjectRoot: () => true,
           localMachineId: 'local-machine',
         },
@@ -816,7 +774,7 @@ describe('skills server input validation', () => {
                   machineId: 'local-machine',
                   project: 'Projects',
                   sessions: 1,
-                  sourcePath: '/home/nathan/Projects',
+                  sourcePath: '/home/you/Projects',
                 },
               ],
             },
@@ -846,13 +804,13 @@ describe('skills server input validation', () => {
                   machineId: 'local-machine',
                   project: 'misty-cabin',
                   sessions: 2,
-                  sourcePath: '/home/nathan/.local/share/opencode/worktree/abc123/misty-cabin',
+                  sourcePath: '/home/you/.local/share/opencode/worktree/abc123/misty-cabin',
                 },
                 {
                   machineId: 'local-machine',
                   project: 'real-app',
                   sessions: 1,
-                  sourcePath: '/home/nathan/Projects/real-app',
+                  sourcePath: '/home/you/Projects/real-app',
                 },
               ],
             },
@@ -861,13 +819,13 @@ describe('skills server input validation', () => {
         },
         {
           directoryExists: () => true,
-          excludedPathPrefixes: ['/home/nathan/.local/share', '/home/nathan/.cache'],
-          homePath: '/home/nathan',
+          excludedPathPrefixes: ['/home/you/.local/share', '/home/you/.cache'],
+          homePath: '/home/you',
           isProjectRoot: () => true,
           localMachineId: 'local-machine',
         },
       ).map((entry) => entry.path),
-    ).toEqual(['/home/nathan/Projects/real-app']);
+    ).toEqual(['/home/you/Projects/real-app']);
   });
 
   test('keeps local project roots with .git files or runtime skill directories', async () => {
@@ -914,16 +872,13 @@ describe('skills server input validation', () => {
       const projectPath = path.join(root, 'project');
       await writeProjectSkill(path.join(projectPath, '.claude', 'skills', 'example-skill'), 'example-skill');
 
-      const result = await readProjectSkillMarkdownForServer(
+      const result = await readProjectMarkdownWithConfig(
         {
           projectPath,
           runtimeDirId: 'claude-project',
           skillName: 'example-skill',
         },
-        {
-          loadConfig: async () => ({ skills: { projectPaths: [projectPath] } }) as never,
-          readKnownProjectPaths: async () => ({ ok: true, data: [] }),
-        },
+        async () => ({ skills: { projectPaths: [projectPath] } }) as never,
       );
 
       expect(result).toMatchObject({
@@ -951,16 +906,13 @@ describe('skills server input validation', () => {
       await mkdir(projectSkillsPath, { recursive: true });
       await symlink(sourceSkillPath, path.join(projectSkillsPath, 'example-skill'), 'dir');
 
-      const result = await readProjectSkillMarkdownForServer(
+      const result = await readProjectMarkdownWithConfig(
         {
           projectPath,
           runtimeDirId: 'claude-project',
           skillName: 'example-skill',
         },
-        {
-          loadConfig: async () => ({ skills: { projectPaths: [projectPath], sourceRepoPath } }) as never,
-          readKnownProjectPaths: async () => ({ ok: true, data: [] }),
-        },
+        async () => ({ skills: { projectPaths: [projectPath], sourceRepoPath } }) as never,
       );
 
       expect(result).toMatchObject({
@@ -983,16 +935,13 @@ describe('skills server input validation', () => {
       const foreignPath = path.join(root, 'foreign');
       await writeProjectSkill(path.join(foreignPath, '.claude', 'skills', 'example-skill'), 'example-skill');
 
-      const result = await readProjectSkillMarkdownForServer(
+      const result = await readProjectMarkdownWithConfig(
         {
           projectPath: foreignPath,
           runtimeDirId: 'claude-project',
           skillName: 'example-skill',
         },
-        {
-          loadConfig: async () => ({ skills: { projectPaths: [projectPath] } }) as never,
-          readKnownProjectPaths: async () => ({ ok: true, data: [] }),
-        },
+        async () => ({ skills: { projectPaths: [projectPath] } }) as never,
       );
 
       expect(result).toMatchObject({ ok: false, error: { message: 'project path is not allowed' } });
@@ -1011,16 +960,13 @@ describe('skills server input validation', () => {
       await mkdir(projectSkillsPath, { recursive: true });
       await symlink(foreignSkillPath, path.join(projectSkillsPath, 'example-skill'), 'dir');
 
-      const result = await readProjectSkillMarkdownForServer(
+      const result = await readProjectMarkdownWithConfig(
         {
           projectPath,
           runtimeDirId: 'claude-project',
           skillName: 'example-skill',
         },
-        {
-          loadConfig: async () => ({ skills: { projectPaths: [projectPath] } }) as never,
-          readKnownProjectPaths: async () => ({ ok: true, data: [] }),
-        },
+        async () => ({ skills: { projectPaths: [projectPath] } }) as never,
       );
 
       expect(result).toMatchObject({
@@ -1042,16 +988,13 @@ describe('skills server input validation', () => {
       await mkdir(ownedSkillPath, { recursive: true });
       await symlink(path.join(foreignSkillPath, 'SKILL.md'), path.join(ownedSkillPath, 'SKILL.md'), 'file');
 
-      const result = await readProjectSkillMarkdownForServer(
+      const result = await readProjectMarkdownWithConfig(
         {
           projectPath,
           runtimeDirId: 'claude-project',
           skillName: 'example-skill',
         },
-        {
-          loadConfig: async () => ({ skills: { projectPaths: [projectPath] } }) as never,
-          readKnownProjectPaths: async () => ({ ok: true, data: [] }),
-        },
+        async () => ({ skills: { projectPaths: [projectPath] } }) as never,
       );
 
       expect(result).toMatchObject({ ok: false });

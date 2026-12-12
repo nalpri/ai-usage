@@ -1,6 +1,9 @@
 import type { CanonicalInstant } from './canonical-instant';
+import { type ApiPriceMeasurement, combineApiPriceMeasurements } from './provenance';
 import type { CheckoutStatusObservation, JiraIssueObservation, PullRequestObservation } from './work-attention';
 import type { WorkThread, WorkThreadEvent, WorkThreadLink } from './work-thread';
+// Type-only: the reading is interpreted in the situation module, which reads the assembled row from here.
+import type { WorkThreadReading } from './work-thread-situation';
 
 /**
  * The read model of the Work view (plan 123): what the reader assembles for one Work thread from
@@ -138,7 +141,90 @@ export interface WorkThreadNativeRequest {
   readonly text: string;
 }
 
-export interface WorkThreadRow {
+/** One session's usage as its served row carries it; the evidence holds `null` when the row has none to read. */
+export interface WorkThreadSessionVolume {
+  /** The row's canonical API-value measurement (ADR 0018), as `usageRowApiPriceMeasurement` gives it. */
+  readonly apiValue: ApiPriceMeasurement;
+  /** The harness recorded the session's counters only in part. */
+  readonly partial: boolean;
+  /**
+   * The row has the shape of a Codex fork whose usage its root owns, as `codexForkUsageOwnedByRoot`
+   * (`usage-row.ts`) tells it. Only a candidate: the assembly confirms it against a measured campaign root
+   * in the same task.
+   */
+  readonly rootOwnedCandidate: boolean;
+  /** The harness recorded no usage counters for the session: its zeros are not a measured zero. */
+  readonly usageUnavailable: boolean;
+}
+
+/** The usage of the sessions a task counts, as one canonical API value with its coverage. */
+export interface WorkThreadVolume {
+  /** Canonical API-value aggregate of the measured sessions (ADR 0018). */
+  readonly apiValue: ApiPriceMeasurement;
+  /**
+   * `partial` when any session of the task is unmeasured, unread, bounded out or partial. Separate from
+   * `apiValue.state`, which says that some measured tokens have no published price.
+   */
+  readonly coverage: 'complete' | 'partial';
+  /**
+   * The read did not reach every session of the task: its evidence was bounded, a linked session could not be
+   * read, or a campaign has members the read did not reach. One of the causes of `coverage: 'partial'`.
+   */
+  readonly incomplete: boolean;
+  /** Sessions whose served row carried usage counters. */
+  readonly measuredSessions: number;
+  /** Measured sessions whose harness recorded the counters only in part: counted, and a lower bound. */
+  readonly partialSessions: number;
+  /** Codex forks whose usage is already counted in their measured root in this task. */
+  readonly rootOwnedSessions: number;
+  /** Counted sessions with no usage: no served row, usage unavailable, unreadable values. */
+  readonly unmeasuredSessions: number;
+}
+
+/**
+ * Sums the sessions a task counts. A session without a readable volume, or whose usage is unavailable,
+ * is unmeasured and adds nothing; a root-owned Codex fork adds nothing and lowers nothing when its root
+ * is measured in the same task, since its usage is in the root's. Unknown is never summed as zero.
+ */
+export const workThreadVolumeOf = (input: {
+  /** The evidence was bounded, a session could not be read, or a campaign has members the read did not reach. */
+  readonly incomplete: boolean;
+  readonly sessions: readonly {
+    /** Set by the assembly: the candidate's campaign root is a measured session of this task. */
+    readonly rootMeasuredInTask: boolean;
+    readonly volume: WorkThreadSessionVolume | null;
+  }[];
+}): WorkThreadVolume => {
+  const measured: ApiPriceMeasurement[] = [];
+  let partialSessions = 0;
+  let rootOwnedSessions = 0;
+  let unmeasuredSessions = 0;
+  for (const { volume, rootMeasuredInTask } of input.sessions) {
+    if (volume?.rootOwnedCandidate && rootMeasuredInTask) {
+      rootOwnedSessions++;
+    } else if (volume === null || volume.usageUnavailable) {
+      unmeasuredSessions++;
+    } else {
+      measured.push(volume.apiValue);
+      partialSessions += volume.partial ? 1 : 0;
+    }
+  }
+  return {
+    apiValue: combineApiPriceMeasurements(measured),
+    coverage: input.incomplete || unmeasuredSessions > 0 || partialSessions > 0 ? 'partial' : 'complete',
+    incomplete: input.incomplete,
+    measuredSessions: measured.length,
+    partialSessions,
+    rootOwnedSessions,
+    unmeasuredSessions,
+  };
+};
+
+/**
+ * A row as the reader assembles it from records, before its reading: what `readWorkThread`
+ * interprets, and what the page's source statuses are computed from.
+ */
+export interface WorkThreadAssembledRow {
   /** Facts newer than `doneAt` on a Done thread: shown, never reopening it silently (plan 123 decision 3). */
   readonly afterDone: { readonly count: number; readonly latestAt: CanonicalInstant } | null;
   /** Tasks combined into this one (ADR 0080); their links and history read as this task's. */
@@ -164,6 +250,16 @@ export interface WorkThreadRow {
   /** Linked sessions themselves (the episodes of the thread), without their delegated children. */
   readonly sessionCount: number;
   readonly thread: WorkThread;
+  /**
+   * Usage of the sessions counted in `sessionCount` and `delegatedSessionCount`; not additive across
+   * tasks, since a session may be linked to several.
+   */
+  readonly volume: WorkThreadVolume;
+}
+
+/** A served row: the assembled row with its reading, computed per read in the page it was read in, never stored. */
+export interface WorkThreadRow extends WorkThreadAssembledRow {
+  readonly reading: WorkThreadReading;
 }
 
 export interface WorkThreadReference {

@@ -1,5 +1,4 @@
 import type { WorkAttentionInput } from '@ai-usage/web-contract/work';
-import type { WorkAttentionClientResult, WorkAttentionErrorTag } from '../../rpc/work-attention-client';
 import { type CollectionSwrQueryKey, collectionSwrKey } from '../keys';
 
 export interface WorkAttentionIdentity {
@@ -8,23 +7,6 @@ export interface WorkAttentionIdentity {
   readonly scope?: WorkAttentionInput['scope'];
   readonly sinceDays?: number;
 }
-
-export class WorkAttentionQueryError extends Error {
-  readonly tag: WorkAttentionErrorTag;
-
-  constructor(error: { readonly message: string; readonly tag: WorkAttentionErrorTag }) {
-    super(error.message);
-    this.name = 'WorkAttentionQueryError';
-    this.tag = error.tag;
-  }
-}
-
-export const unwrapWorkAttentionResult = (result: WorkAttentionClientResult) => {
-  if (!result.ok) {
-    throw new WorkAttentionQueryError(result.error);
-  }
-  return result.data;
-};
 
 /**
  * The Work attention dataset is produced by the engine's collection cycle (desktop metadata,

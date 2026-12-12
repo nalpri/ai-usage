@@ -1,10 +1,10 @@
+import { boundaryFailureMessage, decodeOwned } from '@ai-usage/report-core/schema-boundary';
 import {
   DELEGATION_JOB_NOT_FOUND_REASON,
   type DelegationCancelInput,
   type DelegationConflictData,
   type DelegationInvalidInputData,
   type DelegationIssueWire,
-  type DelegationJobInput,
   type DelegationJobsInput,
   type DelegationRecordAcceptanceInput,
   type DelegationSaveSettingsInput,
@@ -12,14 +12,15 @@ import {
   delegationCancelOutputSchema,
   delegationContract,
   delegationJobsOutputSchema,
-  delegationJobViewSchema,
   delegationQualificationSchema,
   delegationRecordAcceptanceOutputSchema,
   delegationSaveSettingsOutputSchema,
   delegationSettingsViewSchema,
 } from '@ai-usage/web-contract/delegation';
 import { implement } from '@orpc/server';
-import { type BaseIssue, type BaseSchema, type InferOutput, parse } from 'valibot';
+import { isSuccess } from 'effect/Result';
+import type { ConstraintDecoder } from 'effect/Schema';
+import { isRequestAbort } from './request-abort';
 
 /**
  * What the server side of one delegation procedure can answer: the data, or a typed failure the
@@ -50,7 +51,6 @@ export interface DelegationRpcDependencies {
     input: DelegationCancelInput,
     signal: AbortSignal | undefined,
   ) => Promise<DelegationOutcome<unknown>>;
-  readonly readJob: (input: DelegationJobInput, signal: AbortSignal | undefined) => Promise<DelegationOutcome<unknown>>;
   readonly readJobs: (
     input: DelegationJobsInput,
     signal: AbortSignal | undefined,
@@ -70,7 +70,11 @@ export interface DelegationRpcDependencies {
   ) => Promise<DelegationOutcome<unknown>>;
 }
 
-type ErrorConstructor<Data> = (options: { readonly data: Data; readonly message: string }) => Error;
+type ErrorConstructor<Data> = (options: {
+  readonly cause?: unknown;
+  readonly data: Data;
+  readonly message: string;
+}) => Error;
 interface ReasonData {
   readonly reason?: string;
 }
@@ -84,9 +88,6 @@ interface DelegationErrorConstructors {
   readonly InvalidInput?: ErrorConstructor<DelegationInvalidInputData>;
   readonly Unavailable: ErrorConstructor<ReasonData>;
 }
-
-const isAbortError = (error: unknown, signal: AbortSignal | undefined): boolean =>
-  signal?.aborted === true || (error instanceof DOMException && error.name === 'AbortError');
 
 /**
  * The error of one failure on one procedure. oRPC's `errors` proxy constructs any code, so the
@@ -148,32 +149,40 @@ interface DelegationProcedure {
 const definedCodes = (procedure: DelegationProcedure): ReadonlySet<string> =>
   new Set(Object.keys(procedure['~orpc'].errorMap ?? {}));
 
-const relay = async <Schema extends BaseSchema<unknown, unknown, BaseIssue<unknown>>>(
+const relay = async <Schema extends ConstraintDecoder<unknown>>(
   errors: DelegationErrorConstructors,
   defined: ReadonlySet<string>,
   signal: AbortSignal | undefined,
   read: () => Promise<DelegationOutcome<unknown>>,
   schema: Schema,
   unavailable: UnavailableText,
-): Promise<InferOutput<Schema>> => {
+): Promise<Schema['Type']> => {
   let outcome: DelegationOutcome<unknown>;
   try {
     outcome = await read();
   } catch (error) {
     signal?.throwIfAborted();
-    if (isAbortError(error, signal)) {
+    if (isRequestAbort(error, signal)) {
       throw error;
     }
-    throw errors.Unavailable({ data: { reason: unavailable.reason }, message: unavailable.message });
+    throw errors.Unavailable({ cause: error, data: { reason: unavailable.reason }, message: unavailable.message });
   }
   if (outcome.kind !== 'ok') {
     throw delegationFailureError(errors, defined, outcome);
   }
+  let cause: unknown;
   try {
-    return parse(schema, outcome.data);
-  } catch {
-    throw errors.Unavailable({ data: { reason: unavailable.reason }, message: unavailable.message });
+    const decoded = decodeOwned(schema)(outcome.data);
+    if (isSuccess(decoded)) {
+      return decoded.success;
+    }
+    cause = new Error(boundaryFailureMessage('Delegation answer', decoded.failure));
+  } catch (error) {
+    // A decoder that throws (a throwing getter, a cyclic value) is refused like an issue: Unavailable.
+    cause = error;
   }
+  // The issue or the throw travels as the server-only cause the wide event projects.
+  throw errors.Unavailable({ cause, data: { reason: unavailable.reason }, message: unavailable.message });
 };
 
 const SETTINGS_UNAVAILABLE: UnavailableText = {
@@ -192,10 +201,6 @@ const JOBS_UNAVAILABLE: UnavailableText = {
   message: 'Delegation jobs could not be read safely.',
   reason: 'delegation-jobs-unavailable',
 };
-const JOB_UNAVAILABLE: UnavailableText = {
-  message: 'The delegation job could not be read safely.',
-  reason: 'delegation-job-unavailable',
-};
 const CANCEL_UNAVAILABLE: UnavailableText = {
   message: 'The cancellation could not be recorded.',
   reason: 'delegation-cancel-unavailable',
@@ -209,7 +214,6 @@ export const createDelegationRpcRouter = (dependencies: DelegationRpcDependencie
   const delegation = implement(delegationContract);
   const codes = {
     cancel: definedCodes(delegationContract.cancel),
-    job: definedCodes(delegationContract.job),
     jobs: definedCodes(delegationContract.jobs),
     recordAcceptance: definedCodes(delegationContract.recordAcceptance),
     saveSettings: definedCodes(delegationContract.saveSettings),
@@ -257,16 +261,6 @@ export const createDelegationRpcRouter = (dependencies: DelegationRpcDependencie
         JOBS_UNAVAILABLE,
       ),
     ),
-    job: delegation.job.handler(({ errors, input, signal }) =>
-      relay(
-        errors,
-        codes.job,
-        signal,
-        () => dependencies.readJob(input, signal),
-        delegationJobViewSchema,
-        JOB_UNAVAILABLE,
-      ),
-    ),
     cancel: delegation.cancel.handler(({ errors, input, signal }) =>
       relay(
         errors,
@@ -289,5 +283,3 @@ export const createDelegationRpcRouter = (dependencies: DelegationRpcDependencie
     ),
   };
 };
-
-export type DelegationRpcRouter = ReturnType<typeof createDelegationRpcRouter>;

@@ -29,6 +29,7 @@
   import { tick } from 'svelte';
   import WorkThreadSources from '../work-thread-sources.svelte';
   import WorkTimelineBrush from './work-timeline-brush.svelte';
+  import type { TimelineDetailProgress } from './work-timeline-load';
   import {
     activeTimelineZoom,
     TIMELINE_CAPPED_COPY,
@@ -51,12 +52,7 @@
 
   interface Props {
     /** Hour resolution: how many of the tasks that may have sessions that day had their spans read. */
-    detail: {
-      readonly failed: number;
-      readonly read: number;
-      readonly skipped: number;
-      readonly targets: number;
-    } | null;
+    detail: TimelineDetailProgress | null;
     /** Every day the window can reach, oldest first. */
     domain: readonly string[];
     href: (id: string) => string;
@@ -153,6 +149,11 @@
       );
       if (detail.skipped > 0) {
         parts.push(`${detail.skipped} not read (limit ${TIMELINE_DETAIL_MAX})`);
+      }
+      if (detail.kept > 0) {
+        parts.push(
+          `${detail.kept} ${detail.kept === 1 ? 'shows' : 'show'} the last spans read, ${detail.kept === 1 ? 'its' : 'their'} refresh failed`,
+        );
       }
       if (detail.failed > 0) {
         parts.push(`${detail.failed} could not be read`);

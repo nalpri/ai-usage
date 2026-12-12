@@ -67,15 +67,15 @@ until declared, and the export checker fails in both directions.
 
 | Packet | What | Chain | Status |
 |---|---|---|---|
-| A | Delete exports and modules production never reaches | 1 | TODO |
-| B | Prune package entry points; export checker in both directions; delete `auth.ts` | 1 (after A) | TODO |
-| D | `report-core` reads no host state; Biome enforces it | 1 (after A) | TODO |
-| C | One copy of fnv1a64, the session cursor codec, canonical JSON, `isAbortError`, boolean columns | 2 | TODO |
-| E | One table/column probe in usage-store; every missing table has a stated answer | 2 (after C) | TODO |
-| G | One executor harness table; harness lists type-forced | 3 | TODO |
-| F1 | Delegation and sync upload choose demo/e2e/live once | 3 (after G) | TODO |
-| F2 | Work attempts, routing qualification and Work attention choose once | after plan 137 D | TODO |
-| H | `Locals.runtimeMode` required, no fallback | 4 | TODO |
+| A | Delete exports and modules production never reaches | 1 | MERGED to main, with step 3b (the `delegation.job` route), as #236 (`4e739ecb`, 2026-12-11); left: candidates in files other plans own and two Skills names for a later sweep (execution note of 2026-12-11) |
+| B | Prune package entry points; export checker in both directions; delete `auth.ts` | 1 (after A) | MERGED to main, without step B3, as #184 (`48d0e5e8`, 2026-12-07); step B3 as #236 (`4e739ecb`, 2026-12-11) |
+| D | `report-core` reads no host state; Biome enforces it | 1 (after A) | MERGED to main as #148 (`aae2afbb`, 2026-12-07) |
+| C | One copy of fnv1a64, the session cursor codec, canonical JSON, `isAbortError`, boolean columns | 2 | MERGED to main as #148 (`aae2afbb`, 2026-12-07), without its `isAbortError` step; that step (one `isRequestAbort` in `request-abort.ts`) as #238 (execution note of 2026-12-11) |
+| E | One table/column probe in usage-store; every missing table has a stated answer | 2 (after C) | MERGED to main as #170 (`b9546b58`, 2026-12-07) |
+| G | One executor harness table; harness lists type-forced | 3 | MERGED to main as #209 (`5e357629`, 2026-12-09) |
+| F1 | Delegation and sync upload choose demo/e2e/live once | 3 (after G) | MERGED to main as #195 (`22b06c0d`, 2026-12-09) |
+| F2 | Work attempts, routing qualification and Work attention choose once | after plan 137 D | MERGED to main as #206 (`bd5a251e`, 2026-12-09) |
+| H | `Locals.runtimeMode` required, no fallback | 4 | MERGED to main as #164 (`d1008b3f`, 2026-12-07) |
 
 Chains 1–4 may run in parallel in separate worktrees. Shared files across
 chains, so the second branch to merge rebases:
@@ -1252,3 +1252,723 @@ the load function's return value).
 - Reviewers should check A's keep list for seams deleted by mistake and B's
   `reviewedPackageExports` change, which is the one deliberate public-surface
   decision of this plan.
+
+## Execution note — packet C (2026-12-07)
+
+Scope ran without the `isAbortError` step, which waits for plan 148 B4 and
+plan 137 D (they rewrite the five `apps/web/src/lib/server/rpc/*` files).
+Corrections against the tree at `7f0918ea`:
+
+- `packages/report-core/src/fnv1a64.ts` already existed (plan 143 E, with
+  its vectors), so C did not create it. `focused-report-query.ts` and
+  `session-detail-request.ts` now import it; `fnv1a64.ts` has no imports, so
+  the light module stays light.
+- usage-store's `fnv1a64`, `CURSOR_PATTERN`, `cursorScopeHash`,
+  `createPageCursor`, `offsetFromCursor` and `assertSessionQueryCursorScope`
+  are deleted. The store issues cursors with `sessionQueryNextCursor`, and the
+  store, `served-query-catalog.ts` and report-data `served-revision-query.ts`
+  check them with `sessionQueryPageOffset` directly (no wrapper kept). A
+  refused cursor now throws `SessionQueryCursorError` with the same message;
+  no caller branches on the class.
+- Proof that nothing moved: plan 142's literals (`report-fingerprints.test.ts`,
+  the `sq1.83cc64a7ad3e96cc.2` cursor in `session-query-sqlite.test.ts`) plus
+  new literals recorded before the move: the campaign-children cursor, the
+  report-data capture and assembly-input fingerprints, the config fingerprint,
+  the provider-quota fingerprint input and the peer-merge canonical text and
+  digest.
+- `report-assembly.ts` uses `canonicalReportJson`; `report-data/src/index.ts`
+  uses `canonicalJson` from `delegation-request`. `peer-merge.ts` keeps its
+  function as `canonicalBundleJson`, exported for its golden test only.
+- A sixth canonical JSON helper, `canonicalize` in
+  `report-core/src/provider-quota.ts`, feeds the stored sha256 dedup key of
+  quota observations, and the browser imports that module: it stays, with a
+  comment and a golden vector. A seventh, `stableJson` in
+  `apps/web/src/lib/features/delegation/delegation-rebase.ts`, is in memory
+  only and stays as it is.
+- `booleanColumn`/`booleanFromColumn` live in `sqlite-database.ts`, imported
+  by the three stores.
+
+## Execution notes
+
+### Packet D (2026-12-07)
+
+- `createUsageSnapshot` requires `source: { platform, hostname }`;
+  `snapshotPlatform(nodePlatform)` is a pure mapping. The CLI reads the host in
+  `hostSnapshotSource()` (`apps/cli/src/usage-read-model.ts`), passed by
+  `readServedLocalUsageSnapshot`; `createServedUsageSnapshot` takes `source`.
+- `createStoredUsageSnapshot` survived (packet A has not run), so
+  `StoredUsageSnapshotRequest` gained a required `source`; its integration test
+  passes a fixed one.
+- Deleted `localRowsToSnapshot` (snapshot.ts): no caller anywhere, already on
+  A's never-referenced list, and it would otherwise have needed a host-facts
+  parameter nobody passes. Packet A skips it.
+- Biome: the report-core override now restricts `node:os`, `os`, `node:fs`,
+  `node:fs/promises`, `fs`, `fs/promises`, `node:child_process`,
+  `child_process`, `node:process`, `process` (as `paths`, next to plan 148
+  phase A's Effect paths) and denies the `process` global. It also adds
+  `@ai-usage/*/**` to the workspace group: `@ai-usage/*` did not match a
+  subpath such as `@ai-usage/usage-store/reader`, which only
+  `noUndeclaredDependencies` and the package-boundary checker caught.
+- Both proofs re-run on one probe file: `node:os`, `node:fs`, a workspace
+  subpath, the `process` global and a bare `effect` import each fail with their
+  rule; `effect/Schema`, `node:crypto`, `node:path` and `Date.now()` pass.
+- Docs: phase A's Effect clause kept in `docs/public-package-interfaces.md`.
+- Review round 1: the override also denies the `Bun` global. Two gaps stay
+  open and are written in the docs: lint does not catch `globalThis.process`
+  (no GritQL plugin exists in the repository), and `systemReportTimeZone`
+  (`packages/report-core/src/time-zone.ts`) still reads the host zone through
+  `Intl`, falling back to `UTC` without saying so. A follow-up can make its
+  callers (CLI `report.ts`, report-data) pass the zone in.
+- Integration (2026-12-07): one probe per form established the gaps. The
+  override now also rejects `bun` and every `bun:` module except `bun:test`.
+  Lint still cannot catch a read through `globalThis` (`globalThis.process`,
+  `globalThis.Bun`), `import.meta.env`, or an `import()` whose specifier is
+  not a string literal; `docs/public-package-interfaces.md` and
+  `docs/architecture.md` list exactly these.
+- Integration review round 1 (2026-12-07): more probes showed that `global`,
+  `module.require`, a `require` of a `bun:` module or with a variable
+  specifier, `createRequire` from `node:module`, other `node:` modules
+  (`node:worker_threads`, `node:tty`, `node:v8`, `node:dns`, `node:inspector`,
+  `node:net`) and browser globals also passed, and that Biome can reject
+  `globalThis`. The override now rejects every `node:` module except
+  `node:crypto` and `node:path`, and denies `globalThis`, `global`, `module`,
+  `require`, `exports` and the browser globals `window`, `self`, `document`,
+  `navigator`, `location`, `localStorage`, `sessionStorage` and `indexedDB`;
+  the two `globalThis.crypto` reads became `crypto`. Lint still does not catch
+  `import.meta`, an `import()` whose specifier is not a string literal, or a
+  global the override does not name; both documents list exactly these.
+- Integration review round 2 (2026-12-07): probes showed that more globals
+  that reach the host still passed, `fetch` among them (under Bun it reads the
+  filesystem through `file:` URLs). The override now also denies `Function`,
+  `fetch`, `XMLHttpRequest`, `WebSocket`, `EventSource`, `Worker`,
+  `SharedWorker`, `BroadcastChannel`, `importScripts` and the browser globals
+  `top`, `parent`, `opener`, `frames`, `origin`, `history` and `caches`.
+  `performance` stays allowed as a clock. Both documents name `Intl` and
+  `performance` as examples of globals the override leaves out.
+- Integration review round 3 (2026-12-07): browser globals such as `screen`
+  and `matchMedia` still passed. The documents now describe the override as a
+  deny list whose list is `biome.json`, name unlisted globals only as examples,
+  and leave what it does not name to review; the remainders the bullets above
+  give as exact were not complete.
+- Integration review round 3, second part (2026-12-07): the `node:*` and
+  `bun:*` patterns did not cover subpaths, because a Biome glob `*` does not
+  match across `/`; `node:fs/promises` was rejected only because it was listed
+  by name, and `node:dns/promises`, `node:stream/web`, `node:util/types` or
+  `node:path/posix` passed. Until this commit the claim above that every
+  `node:` module except `node:crypto` and `node:path` is rejected was false
+  for subpaths. The override now adds `node:*/**` and `bun:*/**`, so every
+  `node:` and `bun:` specifier at any depth is rejected except exactly
+  `node:crypto`, `node:path` and `bun:test`.
+
+### Packet H (2026-12-07)
+
+- `App.Locals.runtimeMode` is required (`apps/web/src/app.d.ts`). The hook
+  (`handleApplicationRequest` in `apps/web/src/hooks.server.ts`) sets it before
+  any `resolve`, and the earlier handles of the `sequence` reach a route only
+  through it, so the ten route fallbacks (`?? 'live'`) were deleted: the report
+  layout compares `locals.runtimeMode !== 'live'`, the other nine read
+  `locals.runtimeMode` directly.
+- `route-load-dependencies.test.ts`: the probe's `locals` is typed as
+  `App.Locals`, the five server probes pass `runtimeMode: 'live'` (no
+  expectation changed), a `@ts-expect-error` on an `App.Locals` without a mode
+  fails the type check while the field is optional, and the root layout
+  document load is asserted per mode (demo: demo mode, empty quota state, no
+  in-process client; live: one quota read).
+- Behaviour is unchanged: the per-mode cases pass with the fallbacks too,
+  because `?? 'live'` kept a given mode; only the type check tells the two
+  trees apart.
+
+### Packet E (2026-12-07)
+
+- Helpers in `packages/usage-store/src/sqlite-database.ts`: `tableExists(db,
+  table)` (`sqlite_schema`, `type = 'table'`, bound name), `missingTables(db,
+  tables)` (absent names in the order given) and `tableColumns(db, table)`
+  (`SELECT name FROM pragma_table_info(?) ORDER BY cid`, bound name, empty
+  list for an absent table). Their parameter is the narrowest shape a caller
+  satisfies: a `query` whose statement offers `get` (existence) or `all`
+  (columns), so the migration-local database interfaces of
+  `delegation-schema.ts`, `review-attempt-schema.ts` and
+  `source-turn-schema.ts` fit unchanged. `sqlite-database.test.ts` covers a
+  table, an absent name, a view of the same name, the order of
+  `missingTables`, declaration order after an `ALTER TABLE ADD COLUMN`, an
+  absent table, and a table name that needs quoting.
+- Switched, table existence: both `tableMissing` exports
+  (`delegation-schema.ts`, `executor-observation-schema.ts`) and
+  `review-reservations.ts` `hasTable` are deleted; their callers
+  (`migrateDelegationSchema`, `assertDelegationTables`,
+  `migrateExecutorAccountChangeSchema`, `queryExecutorAccountChanges`,
+  `readReviewReservationHolders`) use the helpers. Also
+  `codex-work-store.ts` (observations and coverage tables),
+  `claude-desktop-session-store.ts` (turn declarations),
+  `work-thread-rows.ts` `read`, `work-thread-session-evidence.ts`
+  `branchSessionLinks`, `source-turn-schema.ts`,
+  `session-launch-edge-store.ts`, `connections.ts` `migrationDataState`, and
+  in `migration.ts` `familyTablesMissing` and the six probes of `probeStore`.
+- Switched, column names: `review-reservations.ts` `columnsOf` is deleted
+  (its interpolated table name is gone with it); `review-attempt-store.ts`
+  `missingReviewAttemptColumns`, `review-attempt-schema.ts` (the rebuild and
+  the added-column check), `work-fact-schema.ts` (the loop over tables and
+  the rebuild), `executor-observation-store.ts` `fingerprintColumn`, and in
+  `migration.ts` `migrateExecutorObservations`, `addClaudeDesktopMessageTime`
+  and `addUsageRowColumns`. Callers that ask for several names build a `Set`;
+  `fingerprintColumn` asks for one and uses `includes`. The two rebuilds join
+  the names in declaration order, as before.
+- Kept as they are, because they read more than existence or names:
+  `migration.ts` `storeHasTables` (whether any table exists at all, `LIMIT
+  1`), the stored-DDL reads (`migration.ts` `usage_local_machine`,
+  `review-attempt-schema.ts` `rebuildForReleaseEvidence`, `work-fact-schema.ts`
+  `rebuildWorkFactRunStateForOutcomeCode`), the index probe
+  `review-attempt-schema.ts` `hasIndex`, the whole-schema reads of
+  `peer-merge.ts` and `backup.ts`, the typed column comparison
+  `connections.ts` `assertUsageLocalMachineSchema`, and `served-revision.ts`
+  (plan 143, K15).
+- Kept non-throwing answers, each with a comment at the call:
+  `codex-work-store.ts` (coverage table absent: every session reads
+  incomplete), `executor-observation-store.ts` `fingerprintColumn` (column
+  absent: `NULL`) and `queryExecutorAccountChanges` (table absent:
+  `persisted: false`). `review-reservations.ts` keeps its documented
+  widen-only reads (columns absent read as `NULL`, an absent
+  `delegation_jobs` holds no job). Every typed `schema-too-old` site keeps
+  its message.
+- The one changed answer: `branchSessionLinks` on a store without
+  `work_session_branches` now throws `schema-too-old` with the Work thread
+  rows' message ("The engine must migrate the work thread tables before they
+  can be read"), after the early return for a scope without branch links. It
+  needs the store path, so `withBranchSessions` and its two call sites pass
+  `input.dbPath`. Test: `work-thread-store.test.ts`, "a store without the
+  session branch table reads branch-linked evidence as schema-too-old"; on
+  the tree before the change its first assertion failed (`Success` instead of
+  `Failure`). A thread without branch links on the same store still reads.
+- One test hooked the old probe text: the barrier of `index.test.ts`
+  "serializes concurrent legacy fleet metadata upgrades before inspecting
+  columns" matched `PRAGMA table_info(usage_rows)`; it now matches
+  `pragma_table_info(?)` with the bound name `usage_rows`. Its assertions are
+  unchanged.
+- No SQL `migration.ts` executes changed:
+  `git diff 7df7484b -- packages/usage-store/src/migration.ts | rg
+  "^[+-].*(CREATE|ALTER|DROP|INSERT|UPDATE)"` finds nothing.
+
+### Packet B without B3 (2026-12-07)
+
+- Scope: steps B0, B1, B2 and B4. Step B3 (trimming `usage-store`
+  `writer.ts` and `reader.ts`) moved to a later item that runs after the rest
+  of this plan.
+- B0: plan 135's trust model is option 1 (ADR 0102, "the web listener trusts
+  every local process"), and `safeTokenEqual` had no importer, so
+  `packages/report-core/src/auth.ts` is deleted with its `./auth` key (it had
+  no test).
+- B1, on `b9546b58`: the loop printed five specifiers, not seven. Removed
+  keys: `@ai-usage/local-collectors/datasets`, `@ai-usage/report-core/auth`,
+  `@ai-usage/report-core/quota-window-duration`,
+  `@ai-usage/web-contract/rpc-procedure`, each from its `package.json` and
+  from `docs/public-package-interfaces.md` where it was listed. The modules
+  behind them stay where siblings import them relatively (`datasets.ts` is
+  reached only by its own test now; packet A deletes it).
+  `@ai-usage/local-collectors/codex-history` stays: the fixture strings of
+  `tools/check-package-boundaries.test.ts` import it. Design decision 5 had
+  nothing to do: `@ai-usage/usage-engine-runtime/recovery` and
+  `/source-control` gained importers since the plan was written
+  (`apps/usage-engine/src/main.ts`, `process.ts`, `process-backup.ts`), so
+  they stay and `tools/package-boundary-reviewed-rules.ts` is unchanged.
+- The report-core facade (`src/index.ts`, its `.` key and the "stable
+  pure-domain facade" line of the doc) is deleted (decision 4). Its one
+  importer, `apps/web/e2e/production-report.spec.ts`, imports
+  `collectionSourceDefinitions` from `@ai-usage/report-core/source-control`.
+- B2: `packages/local-collectors/src/index.ts` re-exports by name exactly
+  what other packages import from `@ai-usage/local-collectors`, all in
+  `packages/usage-engine-runtime/src/`: `createClaudeAgentSdkBatchSource`,
+  `ClaudeQuotaCollectionError`, type `ClaudeAgentSdkSourceOptions`,
+  `createCodexAppServerBatchSource`, `collectCodexRolloutQuotaBatch`,
+  `createOpenCodeUsageLimitsBatchSource`, `OpenCodeQuotaCollectionError`,
+  types `ProviderQuotaBatch` and `ProviderQuotaBatchSource`.
+- B4: `tools/check-public-package-exports.ts` stays a script (run by
+  `bun run lint`) and now also fails on an export key whose target is a file
+  under `./src/` and that no file other than its target imports (tests
+  count): `Export <key> of <package> is imported by no file; remove it or
+  import it.` Targets outside `./src/` and wildcard keys are not checked. The
+  importer scan reads the same files with the same exclusions as the import
+  scan (Stryker sandboxes and worktrees under `.claude` included). One
+  addition the plan did not foresee: a `Bun.resolveSync('@ai-usage/…')`
+  counts as an importer, because `tools/check-theme-token-references.ts`
+  locates `@ai-usage/design-system/preset` that way and nothing imports that
+  key; it is not held to the declared-key rule, because
+  `packages/design-system/src/design-entrypoints.test.ts` resolves an
+  undeclared key on purpose to assert that it fails. No exception list.
+  `tools/check-public-package-exports.test.ts` (fixture workspaces, run as a
+  script) gained eight cases: an unimported source key, a key imported only
+  by a test, a key imported only by its own target, a key outside `./src/`,
+  importers in a sandbox or nested worktree not counting, a `Bun.resolveSync`
+  importer, a `Bun.resolveSync` of an undeclared key, and the real
+  repository. On the base tree with the new rule, the real repository failed
+  on the four removed keys (plus `./preset` before the resolution form was
+  counted).
+
+### Packet F1 (2026-12-07)
+
+- `apps/web/src/server/delegation.server.ts` has one module-private
+  `DelegationServerPorts` (`settings`, `jobs`, `job`, `save`, `simulate`,
+  `cancel`, `record`), typed through two aliases (`ReadPort`, `CommandPort`),
+  and one `delegationPortsFor(options)` that resolves the mode, calls
+  `options.signal?.throwIfAborted()`, then returns `demoPorts` (each method
+  answers `demoFailure()`), `e2ePorts(fixture)` or `livePorts`. Each exported
+  `…ForServer` keeps its signature and default `execute` and only delegates.
+  `modeGate` is gone; the order "mode resolved, abort checked, demo refused"
+  holds for all seven operations.
+- All three bundles live in `delegation.server.ts`. The e2e bundle is built
+  from the module loaded by `await import('./delegation-e2e-fixture.server')`
+  inside `delegationPortsFor` (the static import is `import type` only), so a
+  live path still never loads fixture code. It answers what each branch
+  answered: `delegationOk` around the fixture reads and the simulation,
+  `jobNotFound()` for a missing job, the fixture's own outcome for save,
+  `runtimeFailure()` for cancel and record. The live bodies are unchanged.
+- `mode === 'e2e'` and `mode === 'demo'` each appear once in the module, in
+  `delegationPortsFor`. Line count 961 before, 995 after (cap 1,000, no
+  suppression).
+- Tests: no assertion changed. One test added, because no test covered the
+  abort check that sits between the mode and the demo refusal: an aborted
+  request in demo mode is thrown as an `AbortError` by all seven operations
+  (13 tests before, 14 after).
+- F1.2: `sync-upload.server.ts` is left as it is. It already chooses once, in
+  `loadSyncUploadHandler`, for a single port (`stageHandoff`); a ports bundle
+  for one function would add a type without removing a branch.
+- F2 still waits for plan 137 packet D2.
+
+### Packet F2 (2026-12-09)
+
+- `apps/web/src/server/work-attempts.server.ts` has one module-private
+  `WorkAttemptsServerPorts` (`list`, `start`, `release`, `stop`), typed
+  through two aliases (`ReadPort<I, T>`, `CommandPort<I, E, T>`, where `E`
+  is the operation's own injected `execute` type), and one
+  `workAttemptsPortsFor(options)` that resolves the mode, calls
+  `options.signal?.throwIfAborted()`, then returns `demoPorts` (the list
+  rejects with `WorkAttemptsReadError('ForbiddenDemo')`, each command with
+  `WorkEngineCommandError('ForbiddenDemo')`), `e2ePorts` (the list answers
+  empty with `generatedAt` from the injected clock, each command rejects with
+  `EngineUnavailable` "Execution is not available in this runtime.") or
+  `livePorts`. Each exported `…ForServer` keeps its signature and default
+  `execute` and only delegates; the `…FromRequestForServer` wrappers are
+  unchanged. The order "mode resolved, abort checked, demo refused" holds for
+  all four operations.
+- Same shape as F1, with one difference: the e2e answers were inline values,
+  not a fixture module, so `workAttemptsPortsFor` is synchronous and loads
+  nothing (no dynamic import added).
+- The live command bodies are unchanged. The live list is split into named
+  steps (`readLiveWorkAttempts`, `resolveListTarget`, `classifyListFailure`),
+  which removed its `legacy, plan 127` complexity suppression; none added.
+- `mode === 'e2e'` and `mode === 'demo'` each appear once in the module, in
+  `workAttemptsPortsFor`.
+- `work-routing-context.server.ts` and `work-attention.server.ts` are left as
+  they are: each already reads the mode in one place for its one moded
+  operation (`qualifyWorkRoutingForServer`, `readWorkAttentionForServer`). A
+  ports bundle for one operation would add a type without removing a branch,
+  the reasoning F1 applied to `sync-upload.server.ts`. "One moded operation"
+  means "in this module": each of the two checks the mode once in its module;
+  for routing, the e2e choice of the other operation
+  (`getWorkRoutingContextForServer`) is made in
+  `apps/web/src/lib/server/rpc/context.server.ts`, not in the module.
+- Tests: no existing assertion changed. Added, for kept behaviours no test
+  covered: an aborted request is thrown as an `AbortError` by all four
+  operations in demo, e2e and live, before any port runs and with no engine
+  command; the e2e list answers the full empty value dated by the injected
+  clock; a live list whose signal is aborted while a reader is pending
+  rejects with an `AbortError`, not a `WorkAttemptsReadError`; a live list
+  aborted while any of its four readers is pending rejects with an
+  `AbortError` even when that reader then resolves, and no store read starts
+  after the abort; a live start, release or stop aborted while its engine
+  command runs rejects with an `AbortError`, not a `WorkEngineCommandError`.
+  Twelve tests added in all (7 before the packet, 19 after), none changed.
+- The browser suites ran on the refactor commit `25c6740f` only (521 passed,
+  1 failed: the known local-Chrome `flow-end` assertion), not after the two
+  test-only commits.
+- Packet C's leftover (`isRequestAbort`) is not taken here: plan 148 B4b-B5
+  was not on the base.
+- Follow-up recorded (gaps that exist on main too, found by the closing
+  confirm review): no test checks that live start and release forward the
+  signal to `execute` (stop has one); the rethrow branch for an `execute`
+  that rejects with an `AbortError` while the request's own signal is not
+  aborted is untested (whether a timeout abort should count as
+  engine-unavailable is a product question, `usage-engine-command.server.ts`
+  has a `timeoutMs` option); the three `...FromRequestForServer` wrappers
+  passing `request.signal` are untested.
+
+### Packet G (2026-12-07)
+
+- The table: `EXECUTOR_HARNESS_PROFILES` in
+  `packages/report-core/src/work-executors.ts`, typed
+  `Readonly<Record<ExecutorHarness, ExecutorHarnessProfile>>`, holds `family`,
+  `provider` (type-only import of `DelegationProvider`), `command` and
+  `authStatusCommand` per executor harness: `claude-code` → `claude`,
+  `anthropic`, `claude`, `auth status`; `codex` → `codex`, `openai`, `codex`,
+  `login status`. `executorHarnessLabel` reads `HARNESS_METADATA[family].label`
+  (`harness-metadata.ts` imports nothing: no cycle). `executorHarnessFamily`
+  reads the table; `executorHarnessForFamily` searches it.
+- The sixteen sites of the plan, numbered 1 to 6 and 8 to 17 (the plan has no
+  7; positions at `dbdcb0d5`), plus one mapping found by the review (below),
+  seventeen conversions in all: 1 `executorHarnessFamily` and
+  `executorHarnessForFamily` → table; 2 `work-routing.ts` `harnessCommand` →
+  `EXECUTOR_HARNESS_PROFILES[h].command`; 3 `harnessName` → deleted, its two
+  calls read `executorHarnessLabel`; 4 the sign-in hint →
+  `EXECUTOR_HARNESS_PROFILES[h].authStatusCommand`; 5 the quota family check
+  in `checkQuota` → `executorHarnessFamily`, guarded by `isExecutorHarness`
+  (an unsupported harness, which `evaluateCandidate` already excludes, has no
+  family and matches no quota; before, it was compared with `codex`, and the
+  bare table read would have thrown: new test in `work-routing.test.ts`,
+  "unsupported candidate harness", failed with a `TypeError` before the
+  guard); 6 `delegation-qualification.ts` `providerOf` → `.provider` (its
+  candidates are filtered by `isDelegationHarness` first); 8
+  `delegation.server.ts` route provider (`routeStatusOf`, the web server's
+  delegation settings read) → `.provider`; 9 and 10
+  `work-routing-model.ts` → `harnessLabel` deleted (no caller outside the
+  file), calls read `executorHarnessLabel`, `harnessCommand` reads `.command`;
+  11 the local `harnessLabel` of `work-routing.svelte` deleted, five calls read
+  `executorHarnessLabel`; 12 `work-routing.svelte` engine candidate heading →
+  `executorHarnessLabel`; 13 `startReviewLabel` → `executorHarnessLabel`; 14
+  `work-attempts.svelte` attempt line → `executorHarnessLabel`; 15 and 16
+  `work-demo.ts` quota key → `.family`, quota label →
+  `` `${executorHarnessLabel(harness)} demo` ``; 17 `delegationHarnessLabel`
+  → `null` → `'unknown harness'`, otherwise `executorHarnessLabel`.
+- Lists typed: `sessionDetailHarnessKeys` `as const satisfies readonly
+  HarnessKey[]` (plus its type-only import); `harnessHasMark`'s list hoisted to
+  `HARNESSES_WITH_MARK: readonly string[] = [...] satisfies readonly
+  (HarnessKey | ExecutorHarness)[]` (an inline `satisfies` would narrow the
+  array and refuse `includes(string)`); `source-adapters.ts` `harnessAdapter`
+  reads `SESSION_SOURCE_HARNESS`, a `const` record `satisfies
+  Partial<Record<CollectionSourceId, HarnessKey>>`, instead of the cast
+  (plan 145 packet B merged as #174, so the function sits at the top of the slimmed
+  file). The usage engine runtime's session sources are not one of the
+  sixteen sites and do not read the table: `source-adapters.ts` uses its own
+  typed record of `HarnessKey` (a type constraint this packet added).
+- Left as capability checks (decision 12): `usage-engine-runtime`
+  `delegation.ts` output schema (`:913`) and pinned Claude re-probe
+  (`:1114`), `review-attempts.ts:187` and `:569`, the demo numbers in
+  `work-demo.ts:51-53`, `local-collectors` `executor-observations.ts:333`
+  (per-harness probe), and `nativeHarnessKey` (plan 152). Also left as they
+  are: `delegation.ts:1129` and `review-attempts.ts:404` (Codex sign-in and
+  pinned-account checks before a launch) and `work-attempts-model.ts:285`
+  (`canRequestStop`: only Codex supports a stop request). No harness check
+  about forking exists. (Line numbers at the squash commit on main.)
+- Seen and left, outside the write scope of G: `work-routing.ts` `:759` and
+  `:866` map a quota family back to a harness with
+  `stream.family === 'claude' ? 'claude-code' : 'codex'` (the family is
+  already narrowed to `claude | codex` at `:327`); the done-criterion `rg`
+  does not see the reversed form. `executorHarnessForFamily` fits them in a
+  later change.
+- Scratch check: `EXECUTOR_HARNESSES = ['claude-code', 'codex',
+  'scratch-harness']` made `tsc --noEmit -p packages/report-core` fail with
+  TS2741 at `EXECUTOR_HARNESS_PROFILES` (`work-executors.ts:236`) and TS2322
+  in `work-routing.ts`; reverted, `git diff` empty.
+
+### Packet G, review fixes (2026-12-09)
+
+- One mapping found by the review, beyond the sixteen sites of the plan
+  (the seventeenth conversion), missed above because its `?` sits on the next line:
+  the logged-out sign-in hint in `work-routing.ts` `assessAvailability`. The
+  table gains `loginCommand` (`auth login`, `login`) and the hint reads
+  `` `Sign in the ${executorHarnessLabel(h)} CLI (${command} ${loginCommand})` ``;
+  both hints stay byte-identical (`work-routing.test.ts`, "a signed-out or
+  absent CLI").
+- `evaluateCandidate` decided "supported" with a hand-written
+  `'claude-code'`/`'codex'` pair; it now reads `isExecutorHarness`, like the
+  quota guard beside it.
+- A multi-line search, `rg -nU "=== 'claude-code'\s*\?|=== 'codex'\s*\?"
+  packages apps -g '!*.test.ts' -g '!**/e2e/**'`, now finds only capability
+  checks and non-executor code: the decision-12 sites above, plus two
+  per-harness execution descriptions left as capability text
+  (`work-routing-model.ts` `execution`: the Codex credit-policy recheck;
+  `work-routing.svelte` launch note: Codex app-server sandbox versus Claude
+  Code plan mode), the e2e fixture, `report-data` session-family code and
+  `local-machine` model fallbacks.
+- Still left outside the write scope of G: `ReviewCandidate.harness` in
+  `work-routing.ts` (`:118`) is typed with the literal pair
+  `'claude-code' | 'codex'`: it repeats the table's keys instead of using
+  `ExecutorHarness`; it is not wider than the table. It sits next to the
+  `:759` and `:866` family-to-harness ternaries named above.
+- Public names added: `@ai-usage/report-core/work-executors` gains three public
+  names, `ExecutorHarnessProfile`, `EXECUTOR_HARNESS_PROFILES` and
+  `executorHarnessLabel`, under the existing export path (no new
+  `package.json` key). The table extends the module that already owned
+  `executorHarnessFamily` and `executorHarnessForFamily`; no existing export
+  held the provider, the commands or the label per executor harness. The
+  web-internal `harnessLabel` of `work-routing-model.ts` was removed (not a
+  package export).
+- A harness outside the type: before, an out-of-type harness value fell back to
+  "Claude Code" or "Codex" at some sites; now a table read would throw. Every
+  input path checked decides the value with a contract or stored-row schema
+  first: the work-attempts, delegation and work-routing contracts
+  (`web-contract/src/work-attempts.ts`, `delegation.ts`, `work-routing.ts`) and
+  the stored attempt rows (the stored-row parser of
+  `report-core/src/work-attempts.ts`), so no such value reaches the table.
+- Closing step (tests only, `d9285ac9`): two tests pin the unreadable sign-in
+  hint for both harnesses and the Codex route's `openai` provider. Two mutants
+  are equivalent today because family and command are the same strings
+  (`harnessCommand` reading `.family`; the demo quota key reading `.command`).
+
+### Execution note: Work attempt request cancellation pinned (follow-up of packet F2), 2026-12-09
+
+Rule: a Work attempt command whose HTTP request is cancelled forwards that cancellation to the
+engine command it is waiting on, through every layer the web server owns (request-bound entry
+point, live port, engine command helper). Reason: it is the only thing that keeps an abandoned,
+still-queued Start from launching a CLI on the operator's account later; the shared completion
+helper already implements the engine side for every command, and the web layers must not cut it.
+
+Tests (`apps/web/src/server/work-attempts.server.test.ts`, one `test.each`, "cancels the engine
+$operation command it was waiting on when the request is cancelled"): Start, Release and Stop each
+run through their `...FromRequestForServer` entry point in live mode with a trusted loopback
+`Request` carrying an `AbortController` signal. The injected executor calls the real
+`executeUsageEngineCommandToCompletion` on an in-memory engine client (ready status at the web's
+store schema version) with the options the port gave it, unchanged. The fake engine records the
+command id, accepts the command and never completes it. After admission the test aborts the
+request and asserts, within two seconds: the call rejects with an `AbortError` that is not a
+`WorkEngineCommandError`; the engine received exactly the one expected command; and the engine
+received exactly one cancellation, for the admitted command id.
+
+Mutants (applied by hand, never committed), each failing on `expect(outcome.kind).toBe('rejected')`
+with `Received: "pending"` at the two-second bound, the other cases passing:
+`liveStart` passing `{}` to its executor (Start fails); `liveRelease` passing `{}` (Release
+fails); each entry point dropping `signal: request.signal` (its own case fails); and, beyond the
+assignment, the web engine command helper dropping the signal (all three fail).
+
+Engine behaviour relied on: the completion helper links the caller's signal to its command and,
+on an abort after admission and before a terminal event, sends `cancelCommand` for the command id
+(`packages/usage-engine-control/src/completion.ts`); the engine removes a queued command and
+completes it as aborted, so it never runs, remembers a not-yet-admitted id as pre-cancelled, and
+answers an active one `finishing` because the three review commands are not interruptible
+(`packages/usage-engine-runtime/src/runtime-command-coordinator.ts`, `runtime-command-policy.ts`).
+
+Not covered: the rethrow of a bare `AbortError` from the executor while the request is not
+cancelled (the real executor never produces one); the entry points' own trusted-request check
+(every `/rpc` request passes the request policy first); whether an abandoned Start should be
+dropped at all (today's design of the shared helper, an open operator question; these tests pin
+what happens today); `workAttempts.list` (already pinned by packet F2).
+
+### Packet A, step 3b and step B3 (2026-12-11)
+
+| | Commit |
+|---|---|
+| Base | `044680389d5e3dac9015bc76af2fd24a5fdee123` |
+| Merged main | `045d0c65` (the #235 squash; its tree equals the base, so the merge changes no file) |
+| Head | `dd78e340` |
+
+This branch covers packet A (steps A1 to A5), step 3b (the `delegation.job` chain) and step B3. Steps B0, B1, B2 and
+B4 landed earlier ("Packet B without B3", 2026-12-07); this branch completes B3.
+
+#### Counts (final head against main `045d0c65`)
+
+| Measure | Base | Head |
+|---|---|---|
+| A1 candidates, NONE | 81 | 13 |
+| A1 candidates, TESTONLY | 235 | 145 |
+| B3 loop, `writer.ts` / `reader.ts` unused names | 132 / 107 (after the packet A deletions: 132 / 108) | 0 / 0 |
+| `writer.ts` + `reader.ts` lines | 293 + 258 = 551 | 127 + 117 = 244 |
+| `apps/web/src/lib/foundation/overview-model.ts` lines | 934 | 56 |
+| `apps/web/src/lib/foundation/dashboard/dashboard-model.ts` lines | 743 | 508 |
+| Diff | | 188 files, +303 / −7,027 |
+
+The plan text says the B3 loop printed 127 for the writer at `bd020477`.
+
+Per package (`git diff --numstat` against main):
+
+| Path | Files | + | − |
+|---|---|---|---|
+| apps/web | 114 | 176 | 5,516 |
+| packages/report-core | 28 | 34 | 385 |
+| packages/usage-store | 14 | 47 | 392 |
+| packages/skills | 10 | 20 | 257 |
+| packages/web-contract | 8 | 8 | 160 |
+| packages/usage-engine-runtime | 2 | 3 | 155 |
+| packages/local-collectors | 2 | 0 | 110 |
+| packages/design-system | 2 | 0 | 24 |
+| packages/report-data | 4 | 13 | 17 |
+| packages/local-machine | 3 | 1 | 9 |
+| docs/public-package-interfaces.md | 1 | 1 | 2 |
+
+#### Deleted modules
+
+- `apps/web/src/server/provider-quota-rail.server.ts`
+- `apps/web/src/lib/features/report/overview/source-freshness.svelte`
+- `apps/web/src/lib/features/skills/management/skill-diagnostics.svelte`
+- `apps/web/src/lib/features/sessions/detail/highlighted-text.svelte`
+- `apps/web/src/server/skill-input-validation.ts` (+ its test)
+- `apps/web/src/lib/features/sessions/session-neighbor-request-controller.ts` (+ its test)
+- `apps/web/src/lib/features/skills/skill-markdown-editor-model.ts` (+ its test)
+- `apps/web/src/lib/features/skills/skills-query-operations.ts` (+ its test)
+- `packages/local-collectors/src/datasets.ts` (+ its test)
+
+`packages/report-core/src/project-alias.test.ts` was also deleted. It tested a function that was deleted; it is not a
+module.
+
+Other names the deletions left unused and that were then removed:
+
+- **The `./model-identity` export key.** The first verify run failed in lint on it, the only failure that log shows.
+  The module stays; report-core uses it internally.
+- **The design-system `microTag` and `microTagAccent` recipes.** The second lint run found them; the skill
+  diagnostics panel was their only consumer.
+- **`parseDelegationJobView` and the delegation job detail scope** (see 3b).
+- **`checkpointUsageStore`**, with its input and result types. Nothing in the repository called it at the base or at
+  head. The writer entry re-exported it, and the A1 scan could not see it because its name also appears in an error
+  label of the same file. Plans 127 and 145 cite it as an example; plans are history and were not changed.
+- **Four skills parsers whose only production callers were the web wrappers deleted here:** `parseSkillToggleInput`,
+  `parseSkillTargetDirectoryInput`, `parseSkillMarkdownWriteInput` and `parseTargetId`. Their schemas, the
+  `index.ts` re-exports, their tests and their characterization rows went with them; so did the three assertions
+  `71afd4c8` had added for them. The live markdown write still validates its input itself (`writeSkillMarkdown`).
+
+#### A blind spot in the A1 scan
+
+The scan counts an entry's re-export as a use. A name whose only production "use" is a re-export from `index.ts` (or
+from another re-export entry) therefore never shows as a candidate; that is how the four skills parsers hid.
+
+Every re-export entry was checked for this. A script listed each re-exported name whose only non-test mention outside
+its defining file is the re-export itself. It covered every file under `apps` and `packages` with an
+`export { … } from` statement, including every `packages/*/src/index.ts`.
+
+It flagged six names, and all six are false positives: the entry file uses the name itself.
+
+- `registerDelegationTools`, `DelegationMcpToolName` (mcp-adapter `index.ts`)
+- `listCodexSessionFiles` (local-machine `codex-session-reading.ts`, local-collectors `codex-history.ts`)
+- `unwrapSkillsQueryResult` (web `query/options/skills.ts`)
+- `CAMPAIGN_PAGE_SIZE` (web `campaigns-query.ts`)
+
+The same files mention each name at the base, so none of them was orphaned by this branch.
+
+Package export keys are covered by the lint check, which fails on a key no file imports; it passes at head.
+
+#### Step 3b: the `delegation.job` chain
+
+`GET /delegation/job` had no caller. The browser client's `job` method and query options had no caller outside tests.
+The CLI and the MCP server read one job from the store directly.
+
+The branch removes:
+- the contract procedure, `delegationJobInputSchema` and `DelegationJobInput`;
+- the RPC handler and its `readJob` dependency;
+- the server port, `getDelegationJobForServer` and the e2e fixture reader;
+- the browser client method, `delegationJobQueryOptions` and `delegationJobIsLive`;
+- then `parseDelegationJobView`;
+- then `delegationJobScopeKey` and its invalidation.
+
+A cancel or an acceptance now invalidates only the jobs lists, and the mutation test still pins that, with four keys.
+
+`rpc-get-paths.generated.ts` was regenerated. The frozen request policy loses the path from its GET list and from its
+behaviour table; no numeric count is pinned.
+
+These stay:
+- the CLI `readDelegationJob`, the usage-store job reader and the MCP job read (`readDelegationJobView`,
+  `apps/mcp/src/main.ts`);
+- `delegationJobViewSchema` (the jobs list);
+- `DELEGATION_JOB_NOT_FOUND_REASON` (the cancel path).
+
+The near-limit byte-bound check now runs through the jobs list.
+
+#### Deviations from the plan, with reasons
+
+- **(a) Assertions changed in kept tests.**
+  - Skills: the schema rejection test now pins the router's real `BAD_REQUEST`. The `InvalidInput` mapping
+    (`skillsValidationErrorFor`) was never wired into the router (since #27). This is a pre-existing gap, not fixed
+    here: schema-invalid Skills requests reach the browser as `BAD_REQUEST`.
+  - Delegation client: the untyped-failure case now goes through `cancel` and expects "The cancellation could not be
+    recorded."
+  - `rpc/control.test.ts`: `expect(controlRpcRouter).toEqual({})` was removed because `controlRpcRouter`, an empty
+    object nothing composed, was deleted. The invariant it stated ("source control never becomes RPC") stays pinned by
+    `packages/web-contract/src/control.test.ts`, which asserts `controlContract` is `{}`.
+- **(b) Export key removed outside the write scope.** The `./model-identity` key was removed from
+  `packages/report-core/package.json`, although export maps were outside the write scope: lint fails on an export key
+  no file imports. `docs/public-package-interfaces.md` is updated.
+- **(c) Excluded file edited, then restored.** `16a5c3c9` edited a file excluded as one of the plan 146 collection
+  files (merged as #222): `skill-observation-extractors.test.ts`, along with `decodeCodexCommand`. `93c4baea` restores
+  both byte for byte, and the decoder is left to that owner.
+- **(d) Test-local copies of the compositions of nine deleted wrappers, copied in eleven places.** Decision 2 does not name this third way. Each copy composes the same live parts, so the expected values are unchanged:
+  - `breakdownRows` (`report/breakdown/model.test.ts`)
+  - `storedReportPayload` (report-data `reporting.test.ts`)
+  - `authorizeRows` (report-data `project-projection.test.ts`)
+  - `observedCandidates` (report-core `work-routing.test.ts`; inline in web `work-demo.test.ts`)
+  - `skillObservationRow` (`skills/observations/model.test.ts`)
+  - `createControlExplicitHttpAdapters` (`rpc/control.test.ts`)
+  - `createManualMergeExplicitHandlers` (`rpc/sync.test.ts`)
+  - `readProjectMarkdownWithConfig` (`server/skills.server.test.ts`)
+  - `parseDelegationJobView` (web `delegation.server.test.ts`, web-contract `delegation.test.ts`)
+- **(e) Test-only store reads.** `queryUsageStoreGeneration` and `queryServedReportRevisionRows` lose their entry but
+  stay exported from their own modules. `queryUsageStoreGeneration` is used by 8 usage-store test files;
+  `queryServedReportRevisionRows` by 1 (the served-revision isolation test).
+
+#### Done criteria
+
+**Packet A:**
+
+| Criterion | Result |
+|---|---|
+| `rg` for the overview, skill-management and quota-builder names | no match |
+| `ls` of the four named files | "No such file" each |
+| `wc -l overview-model.ts` under 500 | 56 |
+| A5: the `build*` set deleted | yes; `dashboard-model.ts` 743 → 508 |
+| A5: `readLatestProviderQuota` and `MAXIMUM_RAIL_QUOTA_OBSERVATIONS` gone | yes |
+| A1 re-run lists only keep-list or excluded names | yes (13 / 145) |
+| A4 "all exit 0" | not met: `test:e2e` 595 passed, 1 failed (`dashboard-presentation.spec.ts:433`, local Chrome returns `flow-end` for `flex-end`; failed again on its one re-run); Work pagination 3 passed; demo 9 passed; production every group passed |
+| `bun run verify` | exit 0 at `dd78e340` |
+| `test:web-bundle`, `test:web-client-manifest` | exit 0 (inside verify) |
+
+**3b:** `rg "delegationJobQueryOptions|delegationJobIsLive|getDelegationJobForServer|delegation/job['\"]"` finds
+nothing; `delegationJobScopeKey` is gone.
+
+**B3:** the loop prints `0` twice at head. `cd packages/usage-store && bun test` passes: 1,268 pass inside verify. The
+typecheck is clean (exit 0 inside verify).
+
+#### Keep list (one-word reason)
+
+| Name(s) | Reason |
+|---|---|
+| `buildSkillsMatrixView` | composition |
+| `reportManifestQueryOptions`, `reportSupportQueryOptions` | coverage (the report query tests; follow-up with the support/manifest RPC) |
+| `webQueryOwnership` | registry |
+| `countDehydratedSessionPagePayloads`, session-window stats functions | probe |
+| `createMemoryNavigationPort` | seam |
+| `createE2ESkillsCapability` | fixture |
+| `buildVisibleSummary` | coverage (period-comparison tests build summaries with it) |
+| `requestPolicyMatrix`, `frozenRequestPolicyBehaviour`, `createQueryTestHarness`, `conflictingAtoms` | seam |
+| `*.fixture*`, `*characterization.test-fixture*`, `SYNTHETIC_DELEGATION_*`, `e2eUnmanagedObservedSkillNames`, `campaignMapFixtureRootKey`, local-machine `test-fixtures/` and `testing/`, usage-engine-control fixtures and `testing`, `source-test-fixtures`, `REPORT_AUDIT_FIXTURE_SEED`, `createStoredUsageSnapshot` | fixture |
+| `withCliSandbox`, `defineUsageEngineComposition`, `defineUsageEngineRuntimeFactory` | seam |
+| `parseSerializedMergeRow`, `parseReviewHarnessGuarantee`, usage-engine-control parse seams, `usageEngineMaxReviewMessageBytes` | seam |
+| `workMcpToolNames`, `connectInMemoryMcpClient` | seam |
+| `set…ForTesting` seams (usage-store, local-machine) | seam |
+| `controlContract`, `skillsProcedureIntents`, `standardOutcome` | contract |
+| `queryUsageStoreGeneration`, `queryServedReportRevisionRows` | test-only store reads (8 and 1 test files) |
+| `apps/web/bundle/*` | tooling |
+
+#### Candidates left to their owners
+
+These are candidates in files that other plans own (design decision 3), and in the plan 146 collection files (merged
+as #222), which this packet excluded as written.
+
+- **Plan 146 collection files:**
+  - local-collectors `codex-history.ts`: `createMemoryCodexSessionCacheStore`, `findLatestCodexQuotaSnapshot`, `readCodexUsageSessions`
+  - local-collectors `collector-cache.ts`: `createMemoryCollectionCacheStore`, `reviveCollectorRows`
+  - `collectors/claude.ts`: `ClaudeCollectionResult`
+  - `collectors/cursor-csv.ts`: `clusterTurns`, `collectCursorCsvTurns`
+  - `collectors/opencode.ts`: `setOpenCodeSkillPartLimitForTesting`
+  - local-machine `claude-session-facts.ts`: `parseClaudeSessionFacts`, `setClaudeSkillObservationCeilingForTesting`
+  - local-machine `local-history.ts`: `LocalHistoryStorageLive`
+  - local-machine `codex-skill-observation.ts`: `decodeCodexCommand`
+- **Plans 132/145:** usage-engine-runtime `noSourceProgress`, `sourceControlLayer`.
+- **Plan 137:**
+  - report-core `Remainder`
+  - web-contract `WorkContractClient`, `WorkAttentionDatasetWire`, `WorkFactWire`, `WorkRootWire` and the `work-threads-values` fixture
+  - web `WorkRpcRouter`, `WorkAttemptsRpcRouter`, `WorkRoutingRpcRouter`
+  - `syntheticWorkThreadSeed`
+
+Left for a later sweep (found in review): `parseSkillMutationInput` (`packages/skills/src/config.ts`) and the type
+`SkillTokenDiagnosticCode` (`packages/skills/src/shared.ts`), reached only through the `index.ts` re-export and tests,
+already so before this change.
+
+### Packet C, the `isAbortError` step (2026-12-11)
+
+Cut from main at `e2257b72`. Plan 148 B4 and plan 137 D had merged, so the step ran on the files as they are.
+
+- The five copies were still the same expression, at `sync.ts:59`, `work-attempts.ts:62`, `work.ts:30`,
+  `work-routing.ts:18` and `delegation.ts:91` under `apps/web/src/lib/server/rpc/`.
+- Step C3 names the place: `apps/web/src/lib/server/rpc/request-abort.ts` exports `isRequestAbort` with that
+  expression, and the five modules import it. The copies in `apps/web/src/lib/rpc/delegation-client.ts`,
+  `apps/web/src/lib/features/delegation/delegation-load.ts` and `packages/usage-engine-control/src/client.ts` have
+  another signature and stay.
+- `request-abort.test.ts` pins the four cases: an aborted signal is an abort whatever the error; a `DOMException`
+  named `AbortError` is one without a signal; another error under a signal that is not aborted is not; a plain `Error`
+  named `AbortError` is not. The suites of the five modules pass unchanged (`bun test src/lib/server/rpc/` in
+  `apps/web`: 161 pass, 0 fail).
+- Done criterion: `rg -n "const isAbortError" apps/web/src/lib/server/rpc` finds no match.

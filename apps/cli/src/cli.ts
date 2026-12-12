@@ -51,8 +51,8 @@ export interface WorkContextArgs {
   json: boolean;
   /** As given: a relative checkout path is resolved against the operator's working directory. */
   scope:
-    | { checkoutPath: string; kind: 'checkout' }
-    | { checkoutPaths: readonly string[]; kind: 'checkouts' }
+    | { branch?: string; checkoutPath: string; kind: 'checkout' }
+    | { branches?: readonly string[]; checkoutPaths: readonly string[]; kind: 'checkouts' }
     | { kind: 'project-label'; projectLabel: string };
   sinceDays?: number;
 }
@@ -221,9 +221,11 @@ export const helpText =
   '  machine                show this machine id and label\n' +
   '  machine set-label <x>  update this machine label\n' +
   '\nWork:\n' +
-  '  work context (--checkout <path>... | --project-label <name>) [--since-days <1-3650>] [--json]\n' +
+  '  work context (--checkout <path> [--branch <name>]... | --project-label <name>) [--since-days <1-3650>] [--json]\n' +
   '                         waits, settled decisions, linked facts and coverage from\n' +
-  '                         Claude Desktop sessions; reads the store only, starts no engine\n' +
+  '                         Claude Desktop sessions, and candidate tasks holding a branch the\n' +
+  "                         checkout's sessions recorded (--branch: your current branch, one per\n" +
+  '                         --checkout); reads the store only, starts no engine\n' +
   '\nDelegation (qualify, start and cancel need a running engine and never start one):\n' +
   '  delegation qualify --request <file|-> [--simulation] [--json]\n' +
   '                         admissible routes for a request (JSON file or stdin, at most 64 KiB)\n' +
@@ -487,6 +489,31 @@ const parseCursorCommand = (argv: string[]): Effect.Effect<CliCommand, CliArgume
   });
 
 const WORK_CONTEXT_SCOPE_MESSAGE = 'work context expects exactly one of --checkout or --project-label';
+const WORK_CONTEXT_BRANCH_MESSAGE = 'work context expects one --branch per --checkout, in the same order, or none';
+
+/** The one scope the flags name, with the branches given one per checkout, or the problem to report. */
+const workContextScopeOf = (
+  scopes: readonly WorkContextArgs['scope'][],
+  branches: readonly string[],
+): WorkContextArgs['scope'] | string => {
+  const checkoutPaths = scopes.flatMap((value) => (value.kind === 'checkout' ? [value.checkoutPath] : []));
+  let scope: WorkContextArgs['scope'] | undefined;
+  if (checkoutPaths.length > 1 && checkoutPaths.length === scopes.length) {
+    scope = { kind: 'checkouts', checkoutPaths };
+  } else if (scopes.length === 1) {
+    scope = scopes[0];
+  }
+  if (scope === undefined || checkoutPaths.length > 10) {
+    return WORK_CONTEXT_SCOPE_MESSAGE;
+  }
+  if (branches.length === 0) {
+    return scope;
+  }
+  if (scope.kind === 'project-label' || branches.length !== checkoutPaths.length) {
+    return WORK_CONTEXT_BRANCH_MESSAGE;
+  }
+  return scope.kind === 'checkout' ? { ...scope, branch: branches[0] ?? '' } : { ...scope, branches };
+};
 
 const parseWorkCommand = (argv: string[]): Effect.Effect<CliCommand, CliArgumentError> =>
   // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
@@ -499,12 +526,15 @@ const parseWorkCommand = (argv: string[]): Effect.Effect<CliCommand, CliArgument
     let json = false;
     let sinceDays: number | undefined;
     const scopes: WorkContextArgs['scope'][] = [];
+    const branches: string[] = [];
     while (rest.length) {
       const arg = rest.shift()!;
       if (arg === '--json') {
         json = true;
       } else if (arg === '--checkout') {
         scopes.push({ checkoutPath: yield* parseRequiredValue(rest, '--checkout'), kind: 'checkout' });
+      } else if (arg === '--branch') {
+        branches.push(yield* parseRequiredValue(rest, '--branch'));
       } else if (arg === '--since-days') {
         sinceDays = Number(yield* parseRequiredValue(rest, '--since-days'));
         if (!Number.isSafeInteger(sinceDays) || sinceDays < 1 || sinceDays > 3650) {
@@ -516,15 +546,9 @@ const parseWorkCommand = (argv: string[]): Effect.Effect<CliCommand, CliArgument
         return yield* Effect.fail(cliArgumentError(`Unknown option for work context: ${arg}`));
       }
     }
-    const checkoutPaths = scopes.flatMap((value) => (value.kind === 'checkout' ? [value.checkoutPath] : []));
-    let scope: WorkContextArgs['scope'] | undefined;
-    if (checkoutPaths.length > 1 && checkoutPaths.length === scopes.length) {
-      scope = { kind: 'checkouts', checkoutPaths };
-    } else if (scopes.length === 1) {
-      scope = scopes[0];
-    }
-    if (scope === undefined || checkoutPaths.length > 10) {
-      return yield* Effect.fail(cliArgumentError(WORK_CONTEXT_SCOPE_MESSAGE));
+    const scope = workContextScopeOf(scopes, branches);
+    if (typeof scope === 'string') {
+      return yield* Effect.fail(cliArgumentError(scope));
     }
     return { _tag: 'WorkContext', args: { json, scope, ...(sinceDays === undefined ? {} : { sinceDays }) } };
   });

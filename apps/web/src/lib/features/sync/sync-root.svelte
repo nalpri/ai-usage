@@ -1,15 +1,15 @@
 <script lang="ts">
-  import { css } from '@ai-usage/design-system/css';
-  import { page, shell } from '@ai-usage/design-system/svelte';
+  import { Notice, page, pageStack, shell, unavailablePanel, unavailableText } from '@ai-usage/design-system/svelte';
   import { useQueryClient } from '@tanstack/svelte-query';
   import { browser } from '$app/env';
   import type { SourceControlConnectionState } from '../../foundation/source-control-client';
   import { invalidateSyncFleet } from '../../query/options/sync';
+  import { createRetainedQueryFailure } from '../../query/retained-failure.svelte';
+  import UnavailableRegion from '../shell/unavailable-region.svelte';
   import WorkspaceHeader from '../shell/workspace-header.svelte';
   import MachineFleet from './machine-fleet.svelte';
   import ManualTransfer from './manual-transfer.svelte';
   import { buildSyncFleetMachineViews, manualTransferMutationAvailability } from './manual-transfer-model';
-  import { pageStack, unavailablePanel, unavailableText } from './styles';
   import type { SyncPageData } from './sync-load';
   import { buildSyncFleetComparisonRows } from './sync-machine-comparison-model';
   import { createHydratedSyncFleetQuery, createSyncMachineRenamer } from './sync-query.svelte';
@@ -19,6 +19,8 @@
   const fleetQuery = createHydratedSyncFleetQuery(browser, () => data.compatibleGeneration);
   const renameMachine = createSyncMachineRenamer(browser);
   const fleet = $derived(fleetQuery.data);
+  // A retry of a failed read keeps the unavailable region and its focused Retry until it is answered.
+  const fleetFailure = createRetainedQueryFailure(() => fleetQuery);
   const machines = $derived(
     fleet ? buildSyncFleetMachineViews(fleet.currentMachine, fleet.machines, data.renderedAt) : [],
   );
@@ -53,15 +55,6 @@
       return null;
     }
   };
-  const operationPanel = css({
-    bg: 'surfaceMuted',
-    border: '1px solid token(colors.line)',
-    borderRadius: 'sm',
-    display: 'grid',
-    fontSize: '13px',
-    gap: '4px',
-    p: '10px 12px',
-  });
 </script>
 
 <div class={shell}>
@@ -72,10 +65,9 @@
       heading="Sync"
     />
     <div class={pageStack}>
+      <!-- Mounted before the fleet arrives, so its live containers are on the page when the message shows. -->
+      <Notice data-sync-engine-notice message={fleet ? mutation.message : null} tone="info" />
       {#if fleet}
-        {#if mutation.message}
-          <div class={operationPanel} role="status">{mutation.message}</div>
-        {/if}
         <MachineFleet
           {machines}
           now={data.renderedAt}
@@ -85,14 +77,17 @@
           shares={fleetShares}
           skipped={fleet.skipped}
         />
-      {:else if fleetQuery.isPending}
+      {:else if fleetQuery.isPending && fleetFailure.current === null}
         <section aria-live="polite" class={unavailablePanel}>
           <div class={unavailableText}>Loading machine fleet…</div>
         </section>
       {:else}
-        <section aria-live="polite" class={unavailablePanel}>
-          <div class={unavailableText}>Sync fleet data could not be read safely.</div>
-        </section>
+        <UnavailableRegion
+          label="Machine fleet"
+          onRetry={async () => {
+            await fleetQuery.refetch({ throwOnError: true });
+          }}
+        />
       {/if}
       {#key manualTransferEpoch}
         <ManualTransfer

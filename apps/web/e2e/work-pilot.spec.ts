@@ -1,5 +1,5 @@
 import AxeBuilder from '@axe-core/playwright';
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import { expect, test } from './browser-test';
 
 // Stable seeds of the process fixture; journeys in other specs add their own tasks beside them.
@@ -30,9 +30,17 @@ const TO_TIDY_BAND = /^To tidy\b/;
 const openPilot = async (page: Page): Promise<void> => {
   await page.goto('/work?view=pilot');
   await expect(page.locator('[data-work-threads][data-work-hydrated="true"]')).toBeVisible({ timeout: 15_000 });
-  await expect(page.getByRole('heading', { level: 1, name: 'My work', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1, name: 'Work', exact: true })).toBeVisible();
 };
 const row = (page: Page, threadId: string) => page.locator(`li[data-work-thread="${threadId}"]`);
+// The two head links stay in the app: their visible text ends in → and a screen reader hears only the label.
+const expectInAppHeadLinks = async (head: Locator): Promise<void> => {
+  for (const name of ['Session intake', 'Delegation results']) {
+    const link = head.getByRole('link', { name, exact: true });
+    await expect(link).toHaveText(`${name} →`);
+    await expect(link.locator('span[aria-hidden="true"]')).toHaveText('→');
+  }
+};
 const documentOverflow = (): number => document.documentElement.scrollWidth - document.documentElement.clientWidth;
 
 for (const { label, media } of MEDIA) {
@@ -51,8 +59,12 @@ test('the Pilot view files tasks in bands and says each lifecycle in words', asy
   const inFlight = page.getByRole('region', { name: IN_FLIGHT_BAND });
   const toTidy = page.getByRole('region', { name: TO_TIDY_BAND });
   await expect(yours.locator(row(page, ids.payments))).toHaveCount(1);
-  await expect(inFlight.locator(row(page, ids.running))).toHaveCount(1);
-  await expect(toTidy.locator(row(page, ids.analysis))).toHaveCount(1);
+  // No session reads as running in production: this task's three local changes make it the operator's move.
+  await expect(yours.locator(row(page, ids.running))).toHaveCount(1);
+  await expect(inFlight.locator(row(page, ids.running))).toHaveCount(0);
+  // A Claude session without a Desktop record is read partially, so the analysis waits for a choice in flight.
+  await expect(inFlight.locator(row(page, ids.analysis))).toHaveCount(1);
+  await expect(row(page, ids.analysis).locator('.wt-row-next')).toHaveText('Next: Choose the next step');
   await expect(toTidy.locator(row(page, ids.uploads))).toHaveCount(1);
 
   const payments = row(page, ids.payments);
@@ -165,7 +177,25 @@ test('the lanes view stays the default and links to the Pilot view', async ({ pa
   await expect(page.getByRole('heading', { level: 1, name: 'One thread per task.' })).toBeVisible();
   const views = page.getByRole('navigation', { name: 'Work views' });
   await expect(views.getByRole('link', { name: 'Lanes', exact: true })).toHaveAttribute('aria-current', 'page');
+  const lanesHead = page.locator('[data-workspace-header]');
+  await expect(lanesHead.getByText('Work', { exact: true })).toBeVisible();
+  await expectInAppHeadLinks(lanesHead);
   await views.getByRole('link', { name: 'Pilot', exact: true }).click();
   await expect(page).toHaveURL(PILOT_VIEW_URL);
-  await expect(page.getByRole('heading', { level: 1, name: 'My work', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1, name: 'Work', exact: true })).toBeVisible();
+  await expectInAppHeadLinks(page.locator('header.wt-pilot-head'));
+});
+
+test('the tab names the open task and goes back to Work when ← Work leaves it', async ({ page }) => {
+  await openPilot(page);
+  await expect(page).toHaveTitle('Work · ai-usage');
+  await row(page, ids.payments).getByRole('link').click();
+  const pane = page.getByRole('complementary', { name: 'Task detail', exact: true });
+  await pane.getByRole('link', { name: 'Open full page', exact: true }).click();
+  await expect(page.getByRole('heading', { level: 1, name: 'Prevent duplicate payments' })).toBeVisible();
+  await expect(page).toHaveTitle('Prevent duplicate payments · ai-usage');
+  await page.getByRole('link', { name: '← Work', exact: true }).click();
+  await expect(page).not.toHaveURL(TASK_URL);
+  await expect(page.getByRole('heading', { level: 1, name: 'Work', exact: true })).toBeVisible();
+  await expect(page).toHaveTitle('Work · ai-usage');
 });

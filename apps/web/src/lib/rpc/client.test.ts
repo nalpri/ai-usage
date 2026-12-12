@@ -19,7 +19,6 @@ describe('Web RPC client composition', () => {
     expect(rpcMethodForPath(['workRouting', 'context'])).toBe('GET');
     expect(rpcMethodForPath(['delegation', 'settings'])).toBe('GET');
     expect(rpcMethodForPath(['delegation', 'jobs'])).toBe('GET');
-    expect(rpcMethodForPath(['delegation', 'job'])).toBe('GET');
     expect(rpcMethodForPath(['delegation', 'saveSettings'])).toBe('POST');
     expect(rpcMethodForPath(['delegation', 'simulate'])).toBe('POST');
     expect(rpcMethodForPath(['delegation', 'cancel'])).toBe('POST');

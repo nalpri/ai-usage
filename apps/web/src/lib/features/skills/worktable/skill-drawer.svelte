@@ -2,6 +2,7 @@
 <script lang="ts">
   import { css, cx } from '@ai-usage/design-system/css';
   import {
+    Drawer,
     meta,
     muted,
     panelSub,
@@ -12,8 +13,7 @@
     statusPillOk,
     statusPillWarn,
     strongCell,
-  } from '@ai-usage/design-system/report';
-  import { Drawer } from '@ai-usage/design-system/svelte';
+  } from '@ai-usage/design-system/svelte';
   import type { ProjectSkillMarkdownDocument, SkillMarkdownDocument } from '@ai-usage/web-contract/skills';
   import { type Snippet, tick } from 'svelte';
   import { fmtNum } from '../../../foundation/presentation/format';
@@ -256,7 +256,7 @@
   const pathLine = css({
     color: 'muted',
     fontFamily: 'mono',
-    fontSize: '11px',
+    fontSize: '12px',
     overflowWrap: 'anywhere',
   });
   const section = css({ display: 'grid', gap: '10px', minW: 0 });
@@ -297,7 +297,7 @@
     h: '18px',
     borderRadius: 'xs',
     fontFamily: 'mono',
-    fontSize: '11px',
+    fontSize: '12px',
     fontWeight: 700,
     '&[data-tone="linked"]': { bg: 'status.okSoft', color: 'status.ok' },
     '&[data-tone="missing"]': { bg: 'surfaceMuted', color: 'ink' },
@@ -316,7 +316,7 @@
     bg: 'surface',
     color: 'ink',
     fontSize: '12px',
-    fontWeight: 650,
+    fontWeight: 600,
     minH: { base: '44px', md: '32px' },
     cursor: 'pointer',
     _hover: { borderColor: 'accent' },
@@ -353,7 +353,7 @@
   const pathText = css({
     color: 'muted',
     fontFamily: 'mono',
-    fontSize: '11px',
+    fontSize: '12px',
     overflowWrap: 'anywhere',
   });
 </script>
@@ -416,7 +416,7 @@
       <p
         class={css({
           color: 'accent',
-          fontSize: '10px',
+          fontSize: '11px',
           letterSpacing: '0.14em',
           textTransform: 'uppercase',
         })}

@@ -428,6 +428,31 @@ describe('session detail contract', () => {
     });
   });
 
+  test('accepts the last-read date only on a not-found answer, as a canonical instant', () => {
+    const notFound = {
+      message: 'The local Claude history for this session is no longer available.',
+      reason: 'not-found',
+      status: 'unavailable',
+    } as const;
+    expect(parseSessionDetailResponse(notFound)).toEqual(notFound);
+    expect(parseSessionDetailResponse({ ...notFound, lastReadFromLocalHistoryAt: '2026-07-29T11:00:00.000Z' })).toEqual(
+      { ...notFound, lastReadFromLocalHistoryAt: '2026-07-29T11:00:00.000Z' },
+    );
+    expect(() =>
+      parseSessionDetailResponse({
+        lastReadFromLocalHistoryAt: '2026-07-29T11:00:00.000Z',
+        message: 'Detailed history is only available on the source machine.',
+        reason: 'not-local',
+        status: 'unavailable',
+      }),
+    ).toThrow(SessionDetailValidationError);
+    for (const invalid of ['2026-07-29', 'yesterday', '', 1_785_000_000_000, null]) {
+      expect(() => parseSessionDetailResponse({ ...notFound, lastReadFromLocalHistoryAt: invalid })).toThrow(
+        SessionDetailValidationError,
+      );
+    }
+  });
+
   test('rejects inconsistent tokens, invalid durations, and unknown response keys', () => {
     expect(() =>
       parseSessionDetailResponse({
@@ -609,6 +634,29 @@ describe('session detail contract', () => {
       ...value,
       coverage: { ...value.coverage, grouping: { omittedCount: null, reasons: [], status: 'partial' } },
     }));
+  });
+
+  test('accepts lost transcript lines named by cause, apart or together, and refuses an unknown reason', () => {
+    const withGrouping = (grouping: unknown): unknown => ({
+      consistency: fullConsistency,
+      detail: { ...detail, coverage: { ...detail.coverage, grouping } },
+      revision: 'revision-1',
+      status: 'available',
+    });
+    const groupingOf = (grouping: SessionDetailCoverageFact): SessionDetailCoverageFact | null => {
+      const parsed = parseSessionDetailResponse(withGrouping(grouping));
+      return parsed.status === 'available' ? parsed.detail.coverage.grouping : null;
+    };
+    for (const grouping of [
+      { omittedCount: 1, reasons: ['record-malformed'], status: 'partial' },
+      { omittedCount: 1, reasons: ['record-oversized'], status: 'partial' },
+      { omittedCount: 2, reasons: ['record-malformed', 'record-oversized'], status: 'partial' },
+    ] satisfies SessionDetailCoverageFact[]) {
+      expect(groupingOf(grouping)).toEqual(grouping);
+    }
+    expect(() =>
+      parseSessionDetailResponse(withGrouping({ omittedCount: 1, reasons: ['record-unreadable'], status: 'partial' })),
+    ).toThrow(SessionDetailValidationError);
   });
 
   test('derives one round per turn and keeps unattributed activity and interactions attached', () => {

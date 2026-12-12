@@ -4,15 +4,16 @@ import {
   type FocusedOverviewRequest,
   type FocusedOverviewResult,
   type FocusedReportQueryScope,
+  type FocusedRevisionRequest,
+  type FocusedSupportResult,
   focusedBreakdownFingerprint,
   focusedOverviewFingerprint,
   focusedRevisionFingerprint,
 } from '@ai-usage/report-core/focused-report-query';
 import { type SessionQueryProtocolErrorTag, sessionQueryFingerprint } from '@ai-usage/report-core/session-query';
-import type { ReportRevisionBootstrapResult } from '@ai-usage/web-contract/report';
-import type { ReportQueryClient } from '../../../query/options/report';
+import type { AvailableReportBootstrap, ReportQueryClient } from '../../../query/options/report';
 import type { SessionQueryScope } from '../../../query/options/session-window';
-import { ReportBootstrapUnavailableError, ReportReadUnavailableError } from '../core/report-errors';
+import { ReportReadUnavailableError } from '../core/report-errors';
 
 export type FocusedQuerySnapshot = Omit<FocusedReportQueryScope, 'revision'>;
 
@@ -36,7 +37,7 @@ export type FocusedReportDestination =
     };
 
 export interface FocusedReportDescriptor {
-  readonly bootstrap: Extract<ReportRevisionBootstrapResult, { readonly ok: true }>['bootstrap'];
+  readonly bootstrap: AvailableReportBootstrap['bootstrap'];
   readonly captureFingerprint: string;
   readonly revision: string;
 }
@@ -55,10 +56,7 @@ export class FocusedReportRevisionExpiredError extends Error {
   }
 }
 
-const descriptorFromBootstrap = (result: ReportRevisionBootstrapResult): FocusedReportDescriptor => {
-  if (!result.ok) {
-    throw new ReportBootstrapUnavailableError();
-  }
+const descriptorFromBootstrap = (result: AvailableReportBootstrap): FocusedReportDescriptor => {
   const { bootstrap, manifest } = result;
   const expectedSupportFingerprint = focusedRevisionFingerprint('support', { revision: manifest.revision });
   if (
@@ -75,7 +73,7 @@ const descriptorFromBootstrap = (result: ReportRevisionBootstrapResult): Focused
   };
 };
 
-export const initialFocusedReportDescriptor = (result: ReportRevisionBootstrapResult): FocusedReportDescriptor =>
+export const initialFocusedReportDescriptor = (result: AvailableReportBootstrap): FocusedReportDescriptor =>
   descriptorFromBootstrap(result);
 
 const queryForRevision = (query: FocusedQuerySnapshot, revision: string): FocusedReportQueryScope => ({
@@ -121,6 +119,44 @@ const resultError = (result: {
   result.error.tag === 'RevisionExpired'
     ? new FocusedReportRevisionExpiredError()
     : new ReportReadUnavailableError(result.error.message);
+
+export const requireFocusedSupport = (
+  result: Awaited<ReturnType<ReportQueryClient['getFocusedReportSupport']>>,
+  request: FocusedRevisionRequest,
+): FocusedSupportResult => {
+  if (!result.ok) {
+    throw resultError(result);
+  }
+  const fingerprint = focusedRevisionFingerprint('support', request);
+  if (
+    result.revision !== request.revision ||
+    result.requestFingerprint !== fingerprint ||
+    result.data.revision !== request.revision ||
+    result.data.requestFingerprint !== fingerprint
+  ) {
+    throw new Error('The focused support result does not match its exact request');
+  }
+  return result.data;
+};
+
+export const requireFocusedOverview = (
+  result: Awaited<ReturnType<ReportQueryClient['getFocusedReportOverview']>>,
+  request: FocusedOverviewRequest,
+): FocusedOverviewResult => {
+  if (!result.ok) {
+    throw resultError(result);
+  }
+  const fingerprint = focusedOverviewFingerprint(request);
+  if (
+    result.revision !== request.query.revision ||
+    result.requestFingerprint !== fingerprint ||
+    result.data.revision !== request.query.revision ||
+    result.data.requestFingerprint !== fingerprint
+  ) {
+    throw new Error('The focused Overview result does not match its exact request');
+  }
+  return result.data;
+};
 
 export const requireFocusedBreakdown = (
   result: Awaited<ReturnType<ReportQueryClient['getFocusedReportBreakdown']>>,

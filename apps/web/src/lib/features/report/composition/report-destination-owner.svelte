@@ -1,5 +1,4 @@
 <script lang="ts">
-  import type { ReportRevisionBootstrapResult } from '@ai-usage/web-contract/report';
   import { useQueryClient } from '@tanstack/svelte-query';
   import { onDestroy, onMount, tick, untrack } from 'svelte';
   import { dev } from '$app/env';
@@ -14,6 +13,8 @@
   } from '../../../foundation/navigation/svelte/dashboard-url';
   import { createSvelteNavigationPort } from '../../../foundation/navigation/svelte/navigation';
   import type { RuntimeMode } from '../../../foundation/runtime-mode';
+  import type { AvailableReportBootstrap } from '../../../query/options/report';
+  import { createSurfaceRefusal, type SurfaceRead } from '../../../query/retained-failure.svelte';
   import { useOptionalWebQueryRpcContext } from '../../../query/rpc-context.svelte';
   import { createReportClient } from '../../../rpc/report-client';
   import { createSessionClientAdapter } from '../../../rpc/session-client';
@@ -21,15 +22,14 @@
   import {
     panelOpenedFromReport,
     type SessionRoute,
-    sameSessionRoute,
     sessionListUrl,
     sessionPanelHistoryState,
-    sessionRouteFor,
     sessionRouteUrl,
   } from '../../sessions/detail/session-route';
-  import { dashboardSearchCodec } from '../../shell/navigation';
+  import { dashboardSearchCodec, routedPageUrl, routedReportDetail, shellPageFor } from '../../shell/navigation';
   import { useShellNavigationOwner } from '../../shell/navigation-owner-context';
   import ReportBootstrapOverview from '../core/report-bootstrap-overview.svelte';
+  import ReportStatus, { provideSurfaceRefusal } from '../core/report-status.svelte';
   import type { ReportShellModel } from '../core/report-view-model';
   import ReportWarnings from '../core/report-warnings.svelte';
   import ReportWorkspace from '../core/report-workspace.svelte';
@@ -38,33 +38,59 @@
   import SyntheticReportDestination from './synthetic-report-destination.svelte';
 
   let {
+    liveError = null,
     liveResult,
     mode,
     model,
+    onRetryBootstrap = () => Promise.resolve(),
   }: {
-    liveResult: ReportRevisionBootstrapResult | undefined;
+    /** The last bootstrap refresh failure. A report already shown stays mounted beside it. */
+    liveError?: Error | null;
+    liveResult: AvailableReportBootstrap | undefined;
     mode: RuntimeMode;
     model: ReportShellModel;
+    onRetryBootstrap?: () => Promise<void>;
   } = $props();
+
+  // A kept report has one refusal region. It names the failure of the first failing read, the bootstrap
+  // and then the destination's own, and its Retry asks that read again. It stays the same element while
+  // the failure it names changes, so focus, the busy Retry and what is announced follow it. Both reads are
+  // read while the region renders: the destination hands over its read once, when it is created, and
+  // that object reads its query on every render.
+  let destinationRead = $state.raw<SurfaceRead | null>(null);
+  const refusal = createSurfaceRefusal(() => [
+    ['bootstrap', { failure: liveError, retry: onRetryBootstrap }],
+    ['destination', destinationRead],
+  ]);
+  // The pending text of the destination's workspace would contradict the failure this region names.
+  provideSurfaceRefusal(() => refusal.shown !== null);
+  // A recovered report takes back the focus its Retry held, as a recovered region does.
+  const reportResults = (): HTMLElement | null => document.querySelector<HTMLElement>('[data-dashboard-panel]');
 
   const queryClient = useQueryClient();
   const shellNavigation = useShellNavigationOwner();
-  // SvelteKit 3 types `page.url` as read-only; the shared URL helpers take a URL.
-  const pageUrl = $derived(new URL(page.url.href));
+  // The page on screen, with the canonical path of the panel the router opened, so the history rule
+  // and the addresses built on it name the panel the way the app's own links do.
+  const pageUrl = $derived(routedPageUrl(page));
+  // Every request the report sends, and every address it renders, is built on where the page is
+  // heading (the shell owns that one heading, its side navigation follows it too): a request made
+  // while another is on its way keeps that one's change. The current address while the page leaves.
+  const baseUrl = $derived(shellNavigation.headingUrl() ?? pageUrl);
   const gotoReport = createReportNavigation({
     currentState: () => page.state,
     currentUrl: () => pageUrl,
     goto: shellNavigation.goto,
   });
   let navigationFailure = $state<string | null>(null);
-  let browserNavigate: SearchNavigationIntent<DashboardSearch> = () => undefined;
+  let browserNavigate: SearchNavigationIntent<DashboardSearch> = () => false;
   const navigate: SearchNavigationIntent<DashboardSearch> = (update, options) => browserNavigate(update, options);
   const search = $derived(parseDashboardSearchUrl(pageUrl, dashboardSearchCodec));
-  // The detail panel's identity is the pathname: `/sessions/<rowId>` or `/campaigns/<key>` over the
-  // same mounted report. Opening pushes one entry marked as opened from the report; browsing with
-  // j/k replaces it; closing travels back to the list entry when it exists, or navigates to the list
-  // URL after a direct load. History carries identity only, never row data.
-  const detailRoute = $derived(sessionRouteFor(page.url.pathname));
+  // The detail panel's identity is the route the router matched: `/sessions/<rowId>` or
+  // `/campaigns/<key>` over the same mounted report, with the key SvelteKit decoded. Opening pushes
+  // one entry marked as opened from the report; browsing with j/k replaces it; closing travels back
+  // to the list entry when it exists, or navigates to the list URL after a direct load. History
+  // carries identity only, never row data.
+  const detailRoute = $derived(routedReportDetail(page));
   // Closing is a navigation, and SvelteKit resets focus after one. The reader
   // must land back where they opened the panel: the control that had focus
   // when it opened, or the row the panel was showing.
@@ -97,13 +123,16 @@
     return null;
   };
   afterNavigate(() => {
+    // A completed navigation ends the failure it may have followed.
+    navigationFailure = null;
     const generation = ++focusRestoreGeneration;
-    const currentRoute = sessionRouteFor(page.url.pathname);
+    const currentPage = shellPageFor(page);
+    const currentRoute = currentPage.kind === 'report' ? currentPage.detail : null;
     const closed = previousRoute !== null && currentRoute === null;
     previousRoute = currentRoute;
     const restore = pendingFocusRestore;
     pendingFocusRestore = null;
-    if (currentRoute !== null || page.url.pathname !== '/' || !(restore || closed)) {
+    if (currentRoute !== null || currentPage.kind !== 'report' || !(restore || closed)) {
       return;
     }
     const openingTrigger = panelTrigger;
@@ -111,7 +140,7 @@
     panelTrigger = null;
     tick()
       .then(() => {
-        if (generation !== focusRestoreGeneration || sessionRouteFor(page.url.pathname) !== null) {
+        if (generation !== focusRestoreGeneration || routedReportDetail(page) !== null) {
           return;
         }
         // The virtual window may have replaced its rows while the detail was
@@ -147,26 +176,32 @@
         window.history.back();
         return;
       }
-      gotoReport(sessionListUrl(pageUrl), { reset: false }).catch(reportNavigationFailure);
+      const heading = shellNavigation.headingUrl();
+      const listUrl = heading === null ? null : sessionListUrl(heading);
+      if (heading !== null && listUrl !== null && listUrl.href !== heading.href) {
+        gotoReport(listUrl, { reset: false }).catch(reportNavigationFailure);
+      }
       return;
     }
     if (detailRoute === null) {
       const active = document.activeElement;
       panelTrigger = active === document.body ? null : active;
     }
-    if (sameSessionRoute(route, detailRoute)) {
+    const heading = shellNavigation.headingUrl();
+    const routeUrl = heading === null ? null : sessionRouteUrl(heading, route);
+    if (routeUrl === null || routeUrl.href === heading?.href) {
       return;
     }
     const replacing = detailRoute !== null;
-    gotoReport(sessionRouteUrl(pageUrl, route), {
+    gotoReport(routeUrl, {
       replace: replacing,
       reset: false,
       state: replacing && !panelOpenedFromReport(page.state) ? page.state : sessionPanelHistoryState(page.state),
     }).catch(reportNavigationFailure);
   };
   const modelsHref = $derived.by((): string => {
-    const modelsSearch: DashboardSearch = { ...search, tab: 'models' };
-    const url = dashboardUrlFor(pageUrl, modelsSearch, dashboardSearchCodec);
+    const modelsSearch: DashboardSearch = { ...parseDashboardSearchUrl(baseUrl, dashboardSearchCodec), tab: 'models' };
+    const url = dashboardUrlFor(baseUrl, modelsSearch, dashboardSearchCodec);
     return `${url.pathname}${url.search}${url.hash}`;
   });
   const browserRpc = useOptionalWebQueryRpcContext()?.rpc;
@@ -196,6 +231,7 @@
     const port = createSvelteNavigationPort({
       getCurrentUrl: () => pageUrl,
       goto: gotoReport,
+      headingUrl: shellNavigation.headingUrl,
       history: window.history,
       onFailure: ({ cause }) => {
         navigationFailure = cause instanceof Error ? cause.message : 'Report navigation failed.';
@@ -211,8 +247,15 @@
   <p aria-live="polite" role="status">{navigationFailure}</p>
 {/if}
 
-{#if mode === 'live' && liveResult?.ok && runtime}
+{#if mode === 'live' && liveResult && runtime}
+  <ReportStatus
+    onRetry={refusal.retry}
+    pending={false}
+    recoveredFocus={reportResults}
+    refreshError={refusal.shown?.failure.message ?? null}
+  />
   <LiveReportDestination
+    bootstrapFailure={liveError}
     bootstrapResult={liveResult}
     {detailRoute}
     {modelsHref}
@@ -220,6 +263,7 @@
     omittedSupportItemCount={model.omittedSupportItemCount}
     onDetailRouteChange={changeDetailRoute}
     onOpenRowChange={(rowId) => (openRowId = rowId)}
+    onRefreshRead={(read) => (destinationRead = read)}
     {queryClient}
     reportClient={runtime.reportClient}
     runtimeMode={mode}
@@ -246,7 +290,12 @@
   />
 {:else}
   <ReportWarnings omittedSupportItemCount={model.omittedSupportItemCount} warnings={model.warnings} />
-  <ReportWorkspace hasOutput={model.hasReportData} pending={mode === 'live' && liveResult === undefined}>
+  <ReportWorkspace
+    hasOutput={model.hasReportData}
+    onRetry={onRetryBootstrap}
+    pending={mode === 'live' && liveResult === undefined && liveError === null}
+    refreshError={liveError?.message ?? null}
+  >
     {#snippet children()}
       <ReportBootstrapOverview
         items={model.overviewItems}

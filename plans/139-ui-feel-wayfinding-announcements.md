@@ -76,12 +76,12 @@ they make the app say the same thing everywhere.
 
 | Packet | What | Status |
 |---|---|---|
-| A | Pressed state in the button recipes; entry delay on the progress bar | TODO |
-| B | Interaction timing: selection guard, debounced report filter, one commit per brush keyboard series | TODO |
-| C | One destination table for tab title and breadcrumb; Work naming; Observatory icon; one meaning per arrow glyph | TODO |
-| D | API-value provenance through the existing marker; fold the Work coverage line | TODO |
-| E | One notice primitive; focus after rename; announce in-place report updates | TODO (after plans 137 and 138) |
-| F | ADR recording the Work stylesheet exception | TODO |
+| A | Pressed state in the button recipes; entry delay on the progress bar | MERGED to main as #163 (`7aafe056`, 2026-12-07) |
+| B | Interaction timing: selection guard, debounced report filter, one commit per brush keyboard series | MERGED to main as #163 (`7aafe056`, 2026-12-07), with a follow-up as #178 (`190282c6`, 2026-12-07) |
+| C | One destination table for tab title and breadcrumb; Work naming; Observatory icon; one meaning per arrow glyph | MERGED to main (shell part) as #163 (`7aafe056`, 2026-12-07), (Work part) as #189 (`ac54b215`, 2026-12-07) and (later part) as #217 (`9443de49`, 2026-12-10) |
+| D | API-value provenance through the existing marker; fold the Work coverage line | MERGED to main as #163 (`7aafe056`, 2026-12-07) |
+| E | One notice primitive; focus after rename; announce in-place report updates | MERGED to main (part a) as #207 (`6fd9d934`, 2026-12-10) and (part b) as #226 (`710efe47`, 2026-12-10) |
+| F | ADR recording the Work stylesheet exception | MERGED to main as #163 (`7aafe056`, 2026-12-07) |
 
 Parallelism and shared files:
 
@@ -1087,3 +1087,239 @@ design-system browser fixture is its accepted exception.
   conditional `role="status"` paragraph.
 - Reviewers of B should check that no brush can leave a pending settle after
   unmount (cancel on destroy) and that blur flushes.
+
+## Execution notes
+
+- 2026-12-07, packet B follow-up (after pull request #163): the navigation
+  heading and the two range brushes now order navigations by when they started,
+  never by comparing addresses, which removes the two known limits #163
+  declared. The heading recognises the router navigation that was on its way
+  when it sent its own target by that navigation's target object (SvelteKit
+  makes one per navigation it starts: link, `goto`, history traversal), so a
+  Back to an entry whose address equals that older navigation is the heading
+  (`navigation.test.ts`, `navigation-owner-context.test.ts`). A brush that drops
+  its pending ranges during a gesture now holds the range that landed, so a
+  range sent at the release is waited for alone and the address range is not
+  drawn in between (`time-range.spec.ts`, the traversal rows "… sends the range
+  it ends on", period and Activity; the link variant never had the redraw). The
+  Back sequence stays at the model seam: holding a traversal on its way in the
+  browser needs control over when the report's prefetch resolves.
+
+## Execution note — packet C, Work part (2026-12-07)
+
+Done on top of `7aafe056` (the shell part of packet C, merged by #163), with
+Operator decision 1 = A.
+
+- Titles (decision 2): `/work/sessions` takes its tab title from
+  `shellLocationFor` in `routes/work/sessions/+page.svelte` ("Session intake ·
+  ai-usage"); `work-page.svelte` no longer writes one. `/work` keeps the only
+  feature-owned title in `work-threads-page.svelte`: the selected task's title,
+  or "Work · ai-usage".
+- Names (C3): the Pilot `h1` and the lanes eyebrow read "Work", the task's
+  page crumb and the leave-task link read "← Work", the Disk eyebrow reads
+  "Work · Disk", the `/work/sessions` heading reads "Session intake" (eyebrow
+  "Resume" kept), and `docs/delegation.md` says "Work → Delegation results".
+- Glyphs (C5, decision 4): the two in-app link pairs on the Work heads end in
+  `&nbsp;<span aria-hidden="true">→</span>`; the six links that open GitHub
+  or Jira in a new tab (Jira intake, combination preview, PR and ticket
+  artifacts, GitHub marker, the task's "Open PR on GitHub") end in
+  ` <span aria-hidden="true">↗</span><span class="wt-sr">(opens in a new tab)</span>`.
+  The space before the arrow separates the label from the announced suffix
+  (Svelte trims a leading space inside the `.wt-sr` span).
+- Tests: `work-threads.ssr.test.ts` checks every new-tab link of the list and
+  of each fixture task for the hidden arrow and the announced suffix, one
+  arrow per such link and none elsewhere, and the "← Work" page crumb;
+  `work-disk.ssr.test.ts` renders the Disk view head. The e2e assertions that
+  encoded the old copy changed only their names: "← My work" → "← Work", the
+  Pilot heading "My work" → "Work", the `/work/sessions` heading "Work" →
+  "Session intake", "Delegation results ↗" → "Delegation results" (the arrow
+  is hidden), external link names "X ↗" → "X (opens in a new tab)", and
+  `svelte-shell.spec.ts` now expects the exact titles "Work · ai-usage" and
+  "Session intake · ai-usage" instead of any "· ai-usage" title.
+- `compact-review.spec.ts` ("Work mobile utility links and filters stay
+  usable") counted the client boxes of each head link to prove it sits on one
+  line; the hidden arrow is a box of its own (in a fallback font a little
+  higher), so it now counts lines: a box less than half over the previous ones
+  starts a new line. Checked separately: one line gives 1, a wrapped link gives
+  more, also with `line-height: 1`.
+- Not covered by a unit render: the Pilot `h1`, the lanes eyebrow and the
+  in-app `→` links live in `work-threads-page.svelte`, which needs the routed
+  page state to render. `work-pilot.spec.ts` holds them in the browser: the
+  lanes eyebrow "Work", both head link pairs (exact names "Session intake" and
+  "Delegation results", visible text ending in a hidden `→`) in the lanes and
+  Pilot views, and the tab title ("Work · ai-usage", the open task's title on
+  its full page, "Work · ai-usage" again after "← Work").
+- Left for the items that own those lines: two in-app links still show a
+  visible `→` that a screen reader reads as part of the name, "Open “…” →" on a
+  task combined into another (`threads/work-thread-detail.svelte`, combined
+  banner) and "Open task for this day →" (`threads/work-thread-list.svelte`).
+  Neither line was in this item's scope.
+
+## Execution note — packet C, later part (2026-12-09)
+
+The later packet recorded when the plan 139 wave was reviewed, and the known
+limit #163 declared ("an address whose path is written with percent-encoded
+letters that the router still matches gets the product-only name"), are done.
+The limit is gone.
+
+- Rule: the identity of the page on screen (the destination that owns it, and
+  the session or campaign panel it opens) is read once, from SvelteKit's match
+  (`route.id` and `params`), by `shellPageFor` in
+  `features/shell/navigation.ts`. The tab title (`shellLocationFor(page)` in
+  every route title call), the breadcrumb (`app-shell.svelte`), the desktop
+  rail and the mobile navigation (`isActiveShellDestination`,
+  `isActiveReportTab`, `mobileNavigationFor(page, …)`), the detail panel and
+  its focus restore (`report-destination-owner.svelte`, `routedReportDetail`)
+  and the report layout loads (`(report)/+layout.server.ts`, `+layout.ts`) take
+  it from there. The regex copy of the Skills routes and
+  `isActiveManagementDestination` are deleted; an exhaustive table over
+  SvelteKit's generated `RouteId` names each route's owner, so a new route
+  fails the type check until it is given one.
+- Decision 2 holds unchanged (one name per page); this packet makes every
+  reader take it from one place. The reverted fix `1d4ca360` decoded the
+  pathname in the title only; this one re-implements no decoding.
+- Behaviour that changes, only on unusual addresses: `/skills/%67lobal…`,
+  `/%73essions/<id>`, `/w%6Frk/sessions` and `/%6Fbservatory` are named,
+  marked and opened as the page the router renders; a not-found address below a
+  destination (`/skills/a/b/c/d`, `/skills/global%2Fx`, `/sync/x`) no longer
+  marks that destination in the rail. Canonical addresses are unchanged.
+- Loads: the report layouts read `route.id` and the panel's param inside
+  `untrack`, so neither a filter change nor opening a detail re-runs them; the
+  server prefetches the detail the router matched (`ReportRoutePage` in
+  `report-bootstrap.ts`). `route-load-dependencies.test.ts` now records
+  `route.id` and `params.<key>` reads as tracked or untracked.
+- The report builds on the canonical address of the panel the router opened
+  (`routedPageUrl` in `navigation.ts`, used by the shell heading and the
+  report destination owner), so closing a direct detail typed with an encoded
+  letter replaces its history entry as on the canonical address, and a filter
+  change keeps the heading.
+- Both ends of a navigation are read from SvelteKit's match of that end
+  (`navigation.from` and `navigation.to` carry `route.id` and `params`):
+  report scroll keeping (`shouldPreserveReportScroll`) and the view
+  transition decision and direction (`view-transitions.ts`). The first report
+  move on a direct detail typed with an encoded letter (closing the panel,
+  j/k, a filter change) keeps the report scroll and plays no
+  cross-destination transition, as on the canonical address; going back to
+  such an address from inside the report does the same; from another
+  destination it plays the same transition as its canonical form. An end with no match (a not-found address)
+  keeps its address reading as a non-report page, and leaving the app is
+  unchanged. `to` is read through its match too: SvelteKit hands it over,
+  and a Back can return to an address typed with encoded letters.
+- Target readers keep their URL readings: `report-intent.ts`,
+  `report-navigation.ts` (its current address reaches it canonical through
+  `routedPageUrl`), `report-tab-target.ts` and the rail's link-click prefetch
+  read addresses the app builds canonically (`sessionRoutePathname`).
+  `staysOnPage` also sees a Back target, which on an entry typed with encoded
+  letters reads as leaving the report until the traversal lands (transient,
+  and already so before this change).
+- Tests: `navigation.test.ts` reads the route id and params of every address
+  of the table from SvelteKit's own matcher (the client route table
+  `svelte-kit sync` generates, with Kit's `decode_pathname` and `find_route`),
+  and checks that the panel opened from the matched params equals
+  `sessionRouteFor` for the canonical addresses, `%2F` and `%25` included.
+  `svelte-shell.spec.ts` gains five rows (Skills address with an encoded
+  letter, session address with an encoded letter, closing that session's
+  panel replaces its entry, closing it starts no view transition, not-found
+  address below Skills); the not-found row reads the server-rendered
+  document, because the browser failure gate refuses an unannounced document
+  404. The SvelteKit matcher the tests use is one fixture
+  (`shell/kit-router.fixture.ts`), shared by the navigation, view transition
+  and motion tests.
+- Left out: the Skills page body still selects its drawer from the raw
+  pathname, so `/skills/%67lobal/alpha-skill` shows the Skills worktable
+  without the drawer (unchanged); the demo route policy in
+  `hooks.server.ts` also reads the raw pathname; the Campaigns page's focus
+  restoration after a panel closes compares the typed path with
+  `/campaigns` (unchanged since before this packet). All three are outside
+  this packet.
+
+## Execution note — packet E, part a (2026-12-07)
+
+Done on `plan-139-e-a-notices-rename-focus-freshness`, base `c6e3590b`:
+
+- **E1 (Skills, Delegation, Sync)**: `Notice` in
+  `packages/design-system/src/svelte/passive/notice.svelte` (props typed in
+  `notice.ts`, exported as `Notice` from `svelte.ts`). Both live containers are
+  always mounted and only the text goes inside them; action, dismiss
+  ("Dismiss notification") and an optional `details` snippet sit outside them.
+  `details` was added to decision 1 because Delegation's conflict notice has two
+  buttons and its invalid and re-apply notices carry a list. The box is drawn
+  on the live container that holds the text when the notice has no controls
+  (so `skills.spec.ts` "refreshes the skills snapshot…" passes unchanged) and on
+  the notice element when it has some; an empty notice takes no space. Consumers:
+  `skills-health-slot.svelte` (floating; the timer and
+  `SUCCESS_MESSAGE_DURATION_MS` became `autoHideMs={5000}` on the passive
+  refresh confirmation only), `skills-configuration.svelte`,
+  `delegation/save-notice.svelte` (every branch),
+  `sync/sync-root.svelte` (the engine-availability panel) and
+  `sync/manual-transfer.svelte` (the operation notice; the merge preview panel
+  is not an operation notice and keeps its own `role="status"`). The Skills
+  `notice`/`errorNotice`/`operationNotice`/`passiveOperationNotice` styles and
+  the Sync `operationPanel`/`errorPanel` styles lost their consumers and are
+  deleted.
+- **E2**: Rename focuses the label field; Save success and Cancel return focus
+  to Rename; a failed save keeps it in the field; "Machine renamed to <label>."
+  goes into a visually hidden polite region outside the view/edit branches.
+- **E3**: `report-freshness.svelte` keeps a visually hidden `aria-live="polite"`
+  region (no `role="status"`), `data-report-update-announcement`, filled with
+  "Report updated · data as of <time>." when the displayed revision changes
+  after the first render.
+- Tests: design-system `passive/notice.test.ts` (SSR) and new rows in
+  `controls/controls.browser.ts`; `e2e/dashboard.spec.ts` rename focus test;
+  `report-components.test.ts` and `e2e/session-detail-integration.scale.ts`
+  announcement assertions; one `e2e/skills.spec.ts` row (two refreshes each
+  confirm). Existing assertions changed only to locate the same role inside a
+  marked notice (`delegation.spec.ts`) or inside the drawer (`skills.spec.ts`).
+
+Left for part b: the Work toast in `work-thread-detail.svelte` (`.wt-toast` in
+`work-threads.css`) moves to `Notice` (`placement: 'floating'`, `action`,
+`onDismiss`), with the Undo size assertion in `work-threads.spec.ts`. Until
+then the done-criterion `rg -n "wt-toast" apps/web/src` still matches.
+
+## Execution note — packet E, part b (2026-12-10)
+
+Done on `plan-139-e-b-work-toast-notice`, base main `6fd9d934`, main `4a0c6060` merged before the final gates:
+
+- **E1 (Work toast)**: the Work task detail's confirmation ("Follow-up ended", "Session detached · history
+  stays", "Resume note saved", …) is one `Notice` (`placement="floating"`, `tone="info"`, marker
+  `data-work-toast`) mounted unconditionally in `threads/work-thread-detail.svelte`; Undo is its `action`
+  (disabled while the pane is busy), "Dismiss notification" its `onDismiss`, and it has no `autoHideMs`, so
+  every confirmation stays until dismissed or replaced, as before. Words unchanged. `.wt-toast` and
+  `.wt-toast button` are deleted from `threads/work-threads.css`; no `--wt-*` alias lost its readers.
+- **Notice, amended for a notice with both controls**: the toast was the first `Notice` with an action
+  and a dismiss. The `banner` grid has two columns, so the dismiss wrapped, stretched, onto a second row.
+  The action and the dismiss now sit in one flex control group, the box's second column; the `banner`
+  recipe is unchanged. A notice with neither control keeps its markup; a notice with only an action or
+  only a dismiss now has its button inside the group (no page mounts that shape except the Work
+  confirmation after Undo, which has only a dismiss).
+- **Floating placement**: below `sm` the box is placed with 12 px insets instead of
+  `w: calc(100vw - 24px)`. `100vw` counts a classic scrollbar: where one takes width (the root keeps a
+  stable gutter, 15 px in headless Chrome) the box started 3 px left of the screen; a phone with overlay
+  scrollbars was not affected. An automatic left margin keeps the box 12 px from the right once it
+  reaches its 420 px cap (445–639 px), where the two insets cannot both hold: without it the box fell to
+  the bottom left in that band. Positions from 640 px are unchanged. The box overlaps neither the mobile
+  bar (320, 375 px) nor the dock (768, 1024, 1440 px), on main or after, so its bottom offset is unchanged.
+- Tests: `work-threads.ssr.test.ts` (the notice is mounted before any action, empty, without controls);
+  design-system `passive/notice.test.ts` (action and dismiss in one group); `e2e/work-threads.spec.ts`
+  (the status container exists empty before the action; Undo and dismiss at least 24 × 24 px; axe with the
+  notice shown; at 375 px Undo and dismiss share a row, the dismiss is no wider than on a dismiss-only
+  notice, and the box spans the area a fixed element can use, 12 px from each side; at 600 px the box
+  keeps 12 px from the right at its 420 px cap). Existing browser locators changed only to find the Undo
+  inside the marked notice, or to count every alert except the notice's own empty region.
+- The done criterion `rg -n "wt-toast|SUCCESS_MESSAGE_DURATION_MS" apps/web/src` → no match now holds.
+
+Left open (limits, none changed by a test of this item unless said):
+- At 320 px the notice covers the "Reopen" button of the "What's left" card; at 375 px it can touch it
+  (its position depends on the title's length). After Undo at 375 px it covers the thread toolbar.
+- In the side view at 1600 px it covers the "Resume note, if needed" summary at rest: the box moved from
+  bottom centre to bottom right.
+- A confirmation shown while a drawer is open sits under it (notice z-index 50, drawer backdrop 59,
+  drawer 60; the old pill was 60).
+- Focus falls to the page body after Undo and after Dismiss, on main and here alike.
+- Whether Undo is disabled while the pane is busy is pinned by no test, on main and here alike.
+- The design-system overlay browser fixture fails on main and here at the same assertion ("mobile Drawer
+  spans the viewport"), so the overlay checks after it ran on neither.
+- No Sync spec ran (the Atelier management spec opens `/sync`); the rest of the production browser suite
+  and the full browser suite were not run locally.
+
+2026-12-11, on main at `045d0c65`, packet E's three done criteria, run as written: `rg -n "wt-toast|SUCCESS_MESSAGE_DURATION_MS" apps/web/src` gives no match (exit 1); the `role="status"|role="alert"` search gives one match, `apps/web/src/lib/features/sync/manual-transfer.svelte:334`, the merge preview panel, which the packet E part a note (2026-12-07) names as not an operation notice; `bun run lint` exits 0, and `bun run test:web-bundle` passes (38 tests) after `bun run build`.

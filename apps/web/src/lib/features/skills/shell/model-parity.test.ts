@@ -1,5 +1,4 @@
 import { describe, expect, test } from 'bun:test';
-import { skillHref } from '../../../foundation/navigation/svelte/skills-url';
 import { createSkillsShellViewModel, knownProjectScopesFromPaths, normalizeSkillsQuerySnapshot } from './model';
 import { syntheticInventories, syntheticKnownPaths, syntheticSnapshot } from './synthetic-fixture.test-helper';
 
@@ -27,7 +26,7 @@ describe('Svelte Skills shell model', () => {
     expect('path' in (normalized.diagnostics[0] ?? {})).toBe(false);
   });
 
-  test('preserves grouped project identity and encoded nested selection links', () => {
+  test('preserves grouped project identity', () => {
     const projects = knownProjectScopesFromPaths(syntheticKnownPaths);
     expect(projects).toEqual([
       {
@@ -37,9 +36,6 @@ describe('Svelte Skills shell model', () => {
         sourcePaths: ['/synthetic/project'],
       },
     ]);
-    expect(
-      skillHref({ projectPath: 'synthetic-group', skillName: 'skill / name', type: 'project-skill' }, projects),
-    ).toBe('/skills/projects/synthetic-group/skill%20%2F%20name');
   });
 
   test('derives the nested selection from the URL without a second state owner', () => {

@@ -55,37 +55,48 @@ const aborted = (error: unknown, signal: AbortSignal | undefined) => {
     throw error;
   }
 };
-type WorkThreadsReadFailure = Extract<WorkThreadsListOutput | WorkThreadsDetailOutput, { readonly ok: false }>;
-const unavailable = (message: string): WorkThreadsReadFailure => ({
-  ok: false,
-  error: { tag: 'Unavailable', message },
-});
+/**
+ * A task read that failed before the server could answer with one of its declared errors. Its message
+ * says what broke, so the page can name it: the server is gone, it failed, it refused the request, or
+ * it sent an answer this page cannot decode. The original error stays its cause.
+ */
+export class WorkThreadsReadError extends Error {
+  override readonly name = 'WorkThreadsReadError';
+  readonly tag = 'Unavailable';
+}
 
-// Each failure says what broke: the server is gone, it failed, it refused the request, or it sent
-// an answer this page cannot decode. A 5xx on these reads keeps its cause out of the body, and the web
-// server logs that cause (server/rpc/handler.server.ts and server/rpc/work-threads.ts).
-const transportFailure = (error: unknown): WorkThreadsReadFailure => {
+// A defined error is the server's own answer and keeps its message. A 5xx on these reads keeps its
+// cause out of the body, and the web server logs that cause (server/rpc/handler.server.ts and
+// server/rpc/work-threads.ts).
+const transportFailure = (error: unknown): Error => {
   if (error instanceof ORPCError) {
     if (error.defined) {
-      return unavailable(error.message);
+      return error;
     }
-    return unavailable(
+    return new WorkThreadsReadError(
       error.status >= 500
         ? `The web server failed while answering (HTTP ${error.status}). Its output names the cause.`
         : `The web server refused this request (HTTP ${error.status}); reload the page, or open Work again from the navigation if this persists.`,
+      { cause: error },
     );
   }
   if (error instanceof TypeError && NETWORK_FAILURE_PATTERN.test(error.message)) {
-    return unavailable('The web server could not be reached; it may have stopped. Restart it, then retry.');
+    return new WorkThreadsReadError(
+      'The web server could not be reached; it may have stopped. Restart it, then retry.',
+      { cause: error },
+    );
   }
-  return unavailable('The web server sent an answer this page cannot read; reload the page.');
+  return new WorkThreadsReadError('The web server sent an answer this page cannot read; reload the page.', {
+    cause: error,
+  });
 };
 
+/** Answers the read's data; every failure rejects, so Query owns it (ADR 0076). Aborts still propagate. */
 const read = async <Output>(
   request: () => Promise<unknown>,
   parse: (value: unknown) => Output,
   signal: AbortSignal | undefined,
-): Promise<Output | WorkThreadsReadFailure> => {
+): Promise<Output> => {
   let result: unknown;
   try {
     signal?.throwIfAborted();
@@ -93,12 +104,14 @@ const read = async <Output>(
     signal?.throwIfAborted();
   } catch (error) {
     aborted(error, signal);
-    return transportFailure(error);
+    throw transportFailure(error);
   }
   try {
     return parse(result);
-  } catch {
-    return unavailable('The web server answered in a shape this page does not read; reload the page.');
+  } catch (error) {
+    throw new WorkThreadsReadError('The web server answered in a shape this page does not read; reload the page.', {
+      cause: error,
+    });
   }
 };
 

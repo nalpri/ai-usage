@@ -389,6 +389,10 @@ describe('runDelegationCliCommand', () => {
     await Effect.runPromise(
       requestDelegationJob({ dbPath: deps.dbPath, job: storedJob, limits: { maxAttempts: 2, maxConcurrent: 1 } }),
     );
+    // Before the worker reported its own session, no session line is printed.
+    expect(
+      await runDelegationCliCommand({ _tag: 'DelegationStatus', args: { jobId: JOB_ID, json: false } }, deps),
+    ).not.toContain('Worker session');
     await Effect.runPromise(
       transitionDelegationJob({
         at: END,
@@ -397,6 +401,7 @@ describe('runDelegationCliCommand', () => {
         patch: {
           endedAt: END,
           exitCode: 0,
+          nativeSessionId: 'worker-session-1',
           result: {
             excerpt: null,
             kind: 'review',
@@ -420,6 +425,7 @@ describe('runDelegationCliCommand', () => {
     expect(status).toContain(`Job ${JOB_ID} · finished`);
     expect(status).toContain('Route: route-a (claude-code claude-opus-4-1 → unknown, personal)');
     expect(status).toContain('Executed: succeeded\nVerified: not-verified\nAccepted: pending');
+    expect(status).toContain('Worker session: worker-session-1');
     expect(status).toContain('Result: review — One major finding. (1 finding)');
     expect(status).toContain('A finished execution is not a verification');
     // The requested revision stays as given; the scope frozen when the job was admitted is shown whole.
@@ -443,6 +449,7 @@ describe('runDelegationCliCommand', () => {
     expect(JSON.parse(json)).toMatchObject({
       frozenScope: scope,
       jobId: JOB_ID,
+      nativeSessionId: 'worker-session-1',
       request: { scope: { commit: 'HEAD', kind: 'commit' } },
       status: { accepted: 'pending', executed: 'succeeded' },
     });

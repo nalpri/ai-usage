@@ -26,12 +26,13 @@ export const workAttemptsKey = (target: WorkAttemptsTarget): FiniteSwrQueryKey =
   finiteSwrKey('work-attempts', 'list', target.harness, target.sourceSessionId);
 
 export const workAttemptsHaveLive = (output: WorkAttemptsListOutput | undefined): boolean =>
-  output?.ok === true && output.data.attempts.some((attempt) => isLiveReviewAttemptState(attempt.state));
+  output?.attempts.some((attempt) => isLiveReviewAttemptState(attempt.state)) ?? false;
 
 /**
  * Its own identity per target session. Finite SWR, with one addition: a live attempt (requested,
  * starting, running) is the only state that changes without the operator acting, so the list polls
- * every five seconds exactly while one exists and stops by itself when it ends.
+ * every five seconds exactly while one exists and stops by itself when it ends. A failed read rejects
+ * (the procedure's declared error), so the query holds it as its error; the last answer stays its data.
  */
 export const workAttemptsQueryOptions = (
   client: WorkAttemptsQueryClient,

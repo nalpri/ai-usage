@@ -7,6 +7,8 @@ import {
   mergeUsageSnapshots,
   parseUsageSnapshot,
   serializeUsageSnapshot,
+  snapshotPlatform,
+  type UsageSnapshotSource,
 } from './snapshot';
 import type { SourcedRow } from './types';
 
@@ -36,9 +38,14 @@ const row = (name: string, sourceSessionId: string, overrides: Partial<SourcedRo
 });
 
 const machine = { id: 'machine-1', label: 'Machine 1' };
+const snapshotSource: Required<Pick<UsageSnapshotSource, 'hostname' | 'platform'>> = {
+  hostname: 'host-test',
+  platform: 'linux',
+};
 
 const currentSnapshot = () =>
   createUsageSnapshot({
+    source: snapshotSource,
     appVersion: null,
     generatedAt: new Date('2026-01-01T00:00:00.000Z'),
     machine,
@@ -48,8 +55,31 @@ const currentSnapshot = () =>
 const parseSnapshot = (snapshot: unknown) => () => parseUsageSnapshot(JSON.stringify(snapshot));
 
 describe('usage snapshots', () => {
+  test('records the host facts its caller passes, never its own', () => {
+    const snapshot = createUsageSnapshot({
+      appVersion: '1.2.3',
+      machine,
+      rows: [row('a', 'session-1')],
+      source: { hostname: 'host-a', platform: 'macos' },
+    });
+
+    expect(snapshot.source).toEqual({ appVersion: '1.2.3', hostname: 'host-a', platform: 'macos' });
+    expect(parseUsageSnapshot(serializeUsageSnapshot(snapshot)).source).toEqual(snapshot.source);
+  });
+
+  test('maps a Node platform name to a snapshot platform', () => {
+    expect(snapshotPlatform('darwin')).toBe('macos');
+    expect(snapshotPlatform('win32')).toBe('windows');
+    expect(snapshotPlatform('linux')).toBe('linux');
+    expect(snapshotPlatform('freebsd')).toBe('linux');
+  });
+
   test('serializes rows with machine provenance', () => {
-    const snapshot = createUsageSnapshot({ machine, rows: [row('a', 'session-1')] });
+    const snapshot = createUsageSnapshot({
+      source: snapshotSource,
+      machine,
+      rows: [row('a', 'session-1')],
+    });
 
     expect(snapshot.schemaVersion).toBe(3);
     expect(snapshot.rows[0]?.origin).toBeUndefined();
@@ -85,6 +115,7 @@ describe('usage snapshots', () => {
   test('preserves declared origin and preserves legacy absence', () => {
     const classifierParentId = '11111111-2222-4333-8444-555555555555';
     const snapshot = createUsageSnapshot({
+      source: snapshotSource,
       machine,
       rows: [
         row('classifier', 'classifier-1', {
@@ -112,6 +143,7 @@ describe('usage snapshots', () => {
   test('carries attested delegated sessions through a snapshot', () => {
     const delegatedSessions = [{ harness: 'codex' as const, sourceSessionId: '01a00000-0000-7000-8000-000000000001' }];
     const snapshot = createUsageSnapshot({
+      source: snapshotSource,
       machine,
       rows: [
         row('parent', 'parent-1', { source: { delegatedSessions, harnessKey: 'claude', sourceSessionId: 'parent-1' } }),
@@ -128,6 +160,7 @@ describe('usage snapshots', () => {
 
   test('preserves absent-origin provenance through a serialized snapshot merge', () => {
     const snapshot = createUsageSnapshot({
+      source: snapshotSource,
       machine,
       rows: [
         row('unsupported', 'unsupported-1', {
@@ -183,6 +216,7 @@ describe('usage snapshots', () => {
       },
     };
     const snapshot = createUsageSnapshot({
+      source: snapshotSource,
       machine,
       rows: [{ ...row('vcs', 'vcs'), source: { harnessKey: 'codex', sourceSessionId: 'vcs', vcs } }],
     });
@@ -197,6 +231,7 @@ describe('usage snapshots', () => {
     expect(parseUsageSnapshot(JSON.stringify({ ...snapshot, schemaVersion: 2 })).schemaVersion).toBe(3);
 
     const segmented = createUsageSnapshot({
+      source: snapshotSource,
       machine,
       rows: [
         row('segmented', 'segmented', {
@@ -217,6 +252,7 @@ describe('usage snapshots', () => {
     expect(() => parseUsageSnapshot(JSON.stringify({ ...segmented, schemaVersion: 1 }))).toThrow('legacy v1');
 
     const withVcs = createUsageSnapshot({
+      source: snapshotSource,
       machine,
       rows: [
         {
@@ -380,6 +416,7 @@ describe('usage snapshots', () => {
   test('preserves import artifact provenance separately from project paths', () => {
     const artifactPath = '/imports/cursor-usage.csv';
     const snapshot = createUsageSnapshot({
+      source: snapshotSource,
       machine,
       rows: [
         {
@@ -421,6 +458,7 @@ describe('usage snapshots', () => {
       },
     ];
     const snapshot = createUsageSnapshot({
+      source: snapshotSource,
       machine,
       rows: [
         row('mixed-model', 'session-mixed', {
@@ -441,11 +479,13 @@ describe('usage snapshots', () => {
 
   test('parses and dedupes repeated snapshots by source session', () => {
     const older = createUsageSnapshot({
+      source: snapshotSource,
       machine,
       generatedAt: new Date('2026-01-01T00:00:00.000Z'),
       rows: [row('older', 'session-1', { tokIn: 1 })],
     });
     const newer = createUsageSnapshot({
+      source: snapshotSource,
       machine,
       generatedAt: new Date('2026-01-01T00:05:00.000Z'),
       rows: [row('newer', 'session-1', { tokIn: 2 })],
@@ -462,6 +502,7 @@ describe('usage snapshots', () => {
 
   test('serializes and merges report warnings', () => {
     const snapshot = createUsageSnapshot({
+      source: snapshotSource,
       machine,
       rows: [row('a', 'session-1')],
       warnings: [{ harness: 'opencode', operation: 'sqlite.all', message: 'Failed to read OpenCode history' }],
@@ -495,6 +536,7 @@ describe('usage snapshots', () => {
       new Date('2026-01-01T00:00:00.000Z'),
     );
     const snapshot = createUsageSnapshot({
+      source: snapshotSource,
       machine,
       rows: [row('a', 'session-1')],
       datasets: { providerStatus, futureSkills: { preserved: true } },

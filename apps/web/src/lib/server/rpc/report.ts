@@ -1,3 +1,4 @@
+import { decodeOwned } from '@ai-usage/report-core/schema-boundary';
 import type { PublicErrorFamily } from '@ai-usage/web-contract/errors';
 import {
   type CampaignLabelOverrideMutation,
@@ -14,14 +15,15 @@ import {
   parseFocusedBreakdownServerResult,
   parseFocusedOverviewServerResult,
   parseFocusedSupportServerResult,
+  type ReportActivityRangeResult,
   type ReportRevisionBootstrapResult,
   type ReportRevisionManifestResult,
   reportContract,
   type SaveProjectGroupsInput,
 } from '@ai-usage/web-contract/report';
-import { publicReasonSchema } from '@ai-usage/web-contract/schema-conventions';
+import { PublicReason } from '@ai-usage/web-contract/schema-conventions';
 import { implement } from '@orpc/server';
-import { safeParse } from 'valibot';
+import { isSuccess } from 'effect/Result';
 
 interface ServiceCallOptions {
   readonly signal: AbortSignal | undefined;
@@ -33,6 +35,7 @@ export interface ReportRpcServices {
     input: ProviderQuotaHistoryRequest,
     options: ServiceCallOptions,
   ) => Promise<ProviderQuotaHistoryResult>;
+  readonly getReportActivityRange: (options: ServiceCallOptions) => Promise<ReportActivityRangeResult>;
   readonly getReportPerfEnabled: (options: ServiceCallOptions) => Promise<boolean>;
   readonly getReportRevisionBootstrap: (options: ServiceCallOptions) => Promise<ReportRevisionBootstrapResult>;
   readonly getReportRevisionManifest: (options: ServiceCallOptions) => Promise<ReportRevisionManifestResult>;
@@ -82,10 +85,12 @@ type PublicErrorFactories = Readonly<Record<string, PublicErrorFactory>>;
 
 const MAX_PUBLIC_MESSAGE_CHARACTERS = 512;
 
+const decodePublicReason = decodeOwned(PublicReason);
+
 const safeServiceOptions = (error: ReportRpcServiceError): PublicErrorOptions => {
-  const parsedReason = safeParse(publicReasonSchema, error.reason);
+  const parsedReason = decodePublicReason(error.reason);
   return {
-    data: parsedReason.success ? { reason: parsedReason.output } : {},
+    data: isSuccess(parsedReason) ? { reason: parsedReason.success } : {},
     message:
       error.message.length > 0 &&
       error.message.length <= MAX_PUBLIC_MESSAGE_CHARACTERS &&
@@ -184,6 +189,13 @@ export const createReportRpcRouter = (services: ReportRpcServices) => ({
     }),
   },
   report: {
+    activityRange: reportImplementation.report.activityRange.handler(async ({ errors, signal }) => {
+      try {
+        return await callWithCancellation(signal, () => services.getReportActivityRange({ signal }));
+      } catch (error) {
+        return throwMappedError(error, 'Unavailable', 'The activity range is temporarily unavailable.', errors, signal);
+      }
+    }),
     focusedBreakdown: reportImplementation.report.focusedBreakdown.handler(async ({ errors, input, signal }) => {
       try {
         const result = await callWithCancellation(signal, () => services.runFocusedBreakdown(input, { signal }));

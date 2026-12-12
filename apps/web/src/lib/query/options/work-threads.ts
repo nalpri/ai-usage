@@ -69,11 +69,21 @@ export const invalidateWorkThreadQueries = async (
 };
 
 /**
+ * A failed SSR read is left to the page: only answered queries are dehydrated, so the browser asks
+ * again and Query shows that read's failure and its Retry. An abort still ends the load.
+ */
+const leaveFailureToPage = (cause: unknown): void => {
+  if (cause instanceof Error && cause.name === 'AbortError') {
+    throw cause;
+  }
+};
+
+/**
  * The task route's SSR read: every list page the URL's cursors name (so a returning operator sees
  * the same window) and the open task's detail, awaited before the page renders.
  */
 export const prefetchWorkThreadRoute = async (
-  queryClient: Pick<QueryClient, 'fetchQuery'>,
+  queryClient: Pick<QueryClient, 'query'>,
   client: Pick<WorkThreadsClient, 'detail' | 'list'>,
   input: {
     readonly cursors: readonly (string | null)[];
@@ -84,11 +94,17 @@ export const prefetchWorkThreadRoute = async (
   const context = { browser: true, enabled: true };
   await Promise.all([
     ...input.cursors.map((cursor) =>
-      queryClient.fetchQuery(workThreadListQueryOptions(client, { ...input.query, cursor }, context)),
+      queryClient
+        .query(workThreadListQueryOptions(client, { ...input.query, cursor }, context))
+        .then(() => undefined, leaveFailureToPage),
     ),
     ...(input.threadId === null
       ? []
-      : [queryClient.fetchQuery(workThreadDetailQueryOptions(client, input.threadId, context))]),
+      : [
+          queryClient
+            .query(workThreadDetailQueryOptions(client, input.threadId, context))
+            .then(() => undefined, leaveFailureToPage),
+        ]),
   ]);
 };
 

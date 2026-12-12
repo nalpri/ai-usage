@@ -70,6 +70,17 @@ export const SIMULATOR_TEXT =
   'The simulator runs the same qualification as a start, for the checkout and scope you enter; it starts nothing.';
 export const ORDER_HINT_TEXT = 'deterministic tie-break, not a judgment';
 export const OBSERVED_MODELS_TEXT = 'Observed in runs, not a ranking.';
+/**
+ * The observed model groups the table leaves out, stated; `null` when it lists them all. "more" only when some
+ * groups are listed, so an empty table never reads as complete.
+ */
+export const observedModelsOmittedText = (omitted: number, listed: number): string | null => {
+  if (omitted === 0) {
+    return null;
+  }
+  const more = listed > 0 ? ' more' : '';
+  return omitted === 1 ? `1${more} model group is not shown.` : `${omitted}${more} model groups are not shown.`;
+};
 export const MODEL_DECLARATION_TEXT = 'Operator declaration; never a measured performance.';
 export const RULE_EFFECT_TEXT: Readonly<Record<DelegationRuleEffect, string>> = {
   forbid: 'Excludes the routes it selects wherever it applies.',

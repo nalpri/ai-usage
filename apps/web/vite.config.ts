@@ -36,6 +36,22 @@ export default defineConfig(({ command }) => ({
     sveltekit({
       adapter: loopbackBunAdapter({ out: adapterDirectory, precompress: true }),
       outDir: intermediateDirectory,
+      // ADR 0101: scripts carry a per-response nonce; inline style attributes cannot, so styles stay open.
+      csp: {
+        mode: 'nonce',
+        directives: {
+          'default-src': ['self'],
+          'script-src': ['self'],
+          'style-src': ['self', 'unsafe-inline'],
+          'img-src': ['self'],
+          'font-src': ['self'],
+          'connect-src': ['self'],
+          'object-src': ['none'],
+          'base-uri': ['none'],
+          'form-action': ['self'],
+          'frame-ancestors': ['none'],
+        },
+      },
       // SvelteKit 3 polls `version.json` hourly by default; this app has never polled.
       version: { name: resolveSvelteKitVersionName(), pollInterval: 0 },
     }),

@@ -9,6 +9,7 @@ import {
   parseUsageEngineCommandCancellationResult,
   parseUsageEngineCommandCompletion,
   parseUsageEngineCommandId,
+  parseUsageEngineCommandRequest,
   parseUsageEngineCommandResult,
   parseUsageEngineDelegationConfigOutput,
   parseUsageEngineDelegationStartOutput,
@@ -29,7 +30,21 @@ import {
   usageEngineControlBounds,
   usageEngineMaxReviewMessageBytes,
 } from './contracts';
+import { stabilizeUsageEngineCommandResult, stabilizeUsageEngineEvent } from './errors';
 import { fixtureGeneratedAt, fixtureInstanceId, fixtureStatus } from './test-fixtures';
+
+/** What a contract failure exposes besides its message: its reason and the first issue path. */
+const contractFailure = (parse: () => unknown): { readonly path: string | null; readonly reason: string } => {
+  try {
+    parse();
+  } catch (error) {
+    if (error instanceof UsageEngineContractError) {
+      return { path: error.issues[0]?.path ?? null, reason: error.reason };
+    }
+    throw error;
+  }
+  throw new Error('Expected a contract failure.');
+};
 
 const WORK_THREAD_ID = '11111111-1111-4111-8111-111111111111';
 const WORK_THREAD_COMMAND_ID = '22222222-2222-4222-8222-222222222222';
@@ -55,6 +70,7 @@ describe('narrow project group reference command parser', () => {
     { ...command, extra: true },
     { command: command.command, projectGroups: command.projectGroups },
     { ...command, projectGroups: null },
+    { ...command, projectGroups: null, 'projectGroups.0': 1 },
     { ...command, projectGroups: Array.from({ length: usageEngineControlBounds.maxProjectGroups + 1 }, () => group) },
     { ...command, projectGroups: [group, group] },
     { ...command, projectGroups: [{ ...group, extra: true }] },
@@ -101,6 +117,112 @@ describe('narrow project group reference command parser', () => {
       expect(() => parseUsageEngineProjectGroupReferenceCommand(unrelated)).toThrow('command kind is invalid');
     },
   );
+
+  test.each([
+    [{ ...command, extra: true }, 'Usage engine replace-project-groups-by-reference command contains unknown fields.'],
+    [
+      { command: command.command, projectGroups: [] },
+      'Usage engine replace-project-groups-by-reference command contains unknown fields.',
+    ],
+    [{ ...command, projectGroups: null }, 'Usage engine project group references are invalid or exceed their limit.'],
+    [
+      { ...command, projectGroups: Array.from({ length: usageEngineControlBounds.maxProjectGroups + 1 }, () => group) },
+      'Usage engine project group references are invalid or exceed their limit.',
+    ],
+    [{ ...command, projectGroups: [group, group] }, 'Usage engine project group reference IDs must be unique.'],
+    [
+      { ...command, projectGroups: [{ ...group, extra: true }] },
+      'Usage engine project group reference contains unknown or missing fields.',
+    ],
+    [
+      { ...command, projectGroups: [{ id: group.id, name: group.name }] },
+      'Usage engine project group reference contains unknown or missing fields.',
+    ],
+    [
+      { ...command, projectGroups: ['group'] },
+      'Usage engine project group reference contains unknown or missing fields.',
+    ],
+    [{ ...command, projectGroups: [{ ...group, id: '' }] }, 'Project group ID is invalid or exceeds its byte limit.'],
+    [
+      { ...command, projectGroups: [{ ...group, name: '' }] },
+      'Project group name is invalid or exceeds its byte limit.',
+    ],
+    [
+      { ...command, projectGroups: [{ ...group, sources: [] }] },
+      'Usage engine project group source references are invalid.',
+    ],
+    [
+      { ...command, projectGroups: [{ ...group, sources: [reference, reference] }] },
+      'Usage engine project group source references must be unique.',
+    ],
+    [
+      { ...command, projectGroups: [{ ...group, sources: ['/private/worktree'] }] },
+      'Usage engine project source reference is invalid.',
+    ],
+    [{ ...command, revision: '' }, 'Usage engine publication revision is invalid.'],
+    [null, 'Usage engine command must be an object.'],
+    [{ command: 7 }, 'Usage engine command must be an object.'],
+    // Several faults at once: the editor shows the first one in the order the hand parser checked
+    // (command keys, then each group in turn: its keys, sources, ID, ID uniqueness, each source,
+    // source uniqueness, name; then the revision).
+    [
+      { ...command, projectGroups: null, 'projectGroups.0': 1 },
+      'Usage engine replace-project-groups-by-reference command contains unknown fields.',
+    ],
+    [
+      { ...command, extra: true, projectGroups: [{ ...group, id: '' }] },
+      'Usage engine replace-project-groups-by-reference command contains unknown fields.',
+    ],
+    [
+      { ...command, projectGroups: null, revision: '' },
+      'Usage engine project group references are invalid or exceed their limit.',
+    ],
+    [
+      { ...command, projectGroups: [{ ...group, id: '' }], revision: '' },
+      'Project group ID is invalid or exceeds its byte limit.',
+    ],
+    [
+      { ...command, projectGroups: [{ id: 'g', name: '', sources: [] }] },
+      'Usage engine project group source references are invalid.',
+    ],
+    [
+      { ...command, projectGroups: [{ id: '', name: 'n', sources: [] }] },
+      'Usage engine project group source references are invalid.',
+    ],
+    [
+      { ...command, projectGroups: [{ id: 'g', name: '', sources: ['bad'] }] },
+      'Usage engine project source reference is invalid.',
+    ],
+    [
+      { ...command, projectGroups: [{ ...group, id: 7, sources: [reference, reference] }] },
+      'Project group ID is invalid or exceeds its byte limit.',
+    ],
+    [
+      { ...command, projectGroups: [{ ...group, name: '', sources: [reference, reference] }] },
+      'Usage engine project group source references must be unique.',
+    ],
+    [
+      { ...command, projectGroups: [group, group, { ...group, id: 'group-b', name: '' }] },
+      'Usage engine project group reference IDs must be unique.',
+    ],
+    [
+      { ...command, projectGroups: [group, { ...group, extra: true }, group] },
+      'Usage engine project group reference contains unknown or missing fields.',
+    ],
+    [
+      { ...command, projectGroups: [{ ...group, name: '' }, { id: 'group-b' }] },
+      'Project group name is invalid or exceeds its byte limit.',
+    ],
+  ])('keeps the text the project group editor shows for %j', (input, message) => {
+    let thrown: unknown;
+    try {
+      parseUsageEngineProjectGroupReferenceCommand(input);
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(UsageEngineContractError);
+    expect(thrown instanceof Error ? thrown.message : null).toBe(message);
+  });
 
   test('rejects cyclic and oversized envelopes before reading their fields', () => {
     const cyclic: Record<string, unknown> = { ...command };
@@ -228,6 +350,37 @@ describe('work-thread control contracts', () => {
   });
 });
 
+describe('version before structure (ADR 0106)', () => {
+  const next = USAGE_ENGINE_PROTOCOL_VERSION + 1;
+  const request = { command: { command: 'publish' }, commandId: 'command-1', protocolVersion: next, zzExtra: 1 };
+  const result = { commandId: 'command-1', instanceId: fixtureInstanceId, ok: 'yes', protocolVersion: next };
+  const cancellation = { commandId: 'command-1', disposition: 'deleted', protocolVersion: next };
+
+  test.each([
+    ['command request', () => parseUsageEngineCommandRequest(request)],
+    ['command result', () => parseUsageEngineCommandResult(result)],
+    ['cancellation result', () => parseUsageEngineCommandCancellationResult(cancellation)],
+    ['status', () => parseUsageEngineStatus({ ...fixtureStatus(), protocolVersion: next, zzExtra: 1 })],
+    ['foreground outcome', () => parseUsageEngineForegroundOutcome({ outcome: 'lost', protocolVersion: next })],
+    ['error response', () => parseUsageEngineErrorResponse({ error: null, ok: true, protocolVersion: next })],
+  ])('a %s with another version and an invalid structure is a protocol mismatch', (_name, parse) => {
+    expect(contractFailure(parse)).toEqual({ path: null, reason: 'protocol-mismatch' });
+  });
+
+  test('the same status with the current version fails on its structure', () => {
+    expect(contractFailure(() => parseUsageEngineStatus({ ...fixtureStatus(), zzExtra: 1 }))).toEqual({
+      path: 'zzExtra',
+      reason: 'invalid-contract',
+    });
+  });
+
+  test('a missing version or a non-object keeps its structural failure', () => {
+    const { protocolVersion: _version, ...withoutVersion } = request;
+    expect(contractFailure(() => parseUsageEngineCommandRequest(withoutVersion)).reason).toBe('invalid-contract');
+    expect(contractFailure(() => parseUsageEngineCommandRequest([])).reason).toBe('invalid-contract');
+  });
+});
+
 describe('usage engine control contracts', () => {
   test('parses replay identity and sequence as one cursor', () => {
     expect(parseUsageEngineReplayCursor('engine:42')).toMatchObject({
@@ -324,43 +477,59 @@ describe('usage engine control contracts', () => {
 
   test('rejects the removed replication-status command and its completion', () => {
     expect(() => parseUsageEngineCommand({ command: 'replication-status' })).toThrow('command kind is unknown');
-    expect(() =>
-      parseUsageEngineCommandCompletion({
-        command: 'replication-status',
-        commandId: 'command-1',
-        completedAt: fixtureGeneratedAt,
-        output: {
-          kind: 'replication-status',
-          lastDiagnostic: null,
-          memory: null,
-          mode: 'local-only',
-          runtimeState: 'disabled',
-          usage: null,
-        },
-        state: 'succeeded',
-      }),
-    ).toThrow('completion command kind is unknown');
+    expect(
+      contractFailure(() =>
+        parseUsageEngineCommandCompletion({
+          command: 'replication-status',
+          commandId: 'command-1',
+          completedAt: fixtureGeneratedAt,
+          output: {
+            kind: 'replication-status',
+            lastDiagnostic: null,
+            memory: null,
+            mode: 'local-only',
+            runtimeState: 'disabled',
+            usage: null,
+          },
+          state: 'succeeded',
+        }),
+      ),
+    ).toEqual({ path: 'command', reason: 'invalid-contract' });
   });
 
   test('rejects unknown fields, source IDs, data payloads, and over-budget UTF-8', () => {
-    expect(() => parseUsageEngineCommand({ command: 'publish', unexpected: true })).toThrow('unknown');
-    expect(() => parseUsageEngineCommand({ command: 'run-source', sourceId: 'other.sessions' })).toThrow('source');
-    expect(() =>
-      parseUsageEngineCommand({ command: 'collect-fresh-report', harness: 'other', includeCursor: true }),
-    ).toThrow('harness');
-    expect(() => parseUsageEngineCommand({ command: 'publish', rows: [] })).toThrow('unknown');
-    expect(() =>
-      parseUsageEngineCommand({
-        command: 'set-machine-label',
-        label: 'é'.repeat(usageEngineControlBounds.maxMessageBytes),
-      }),
-    ).toThrow('label');
-    expect(() =>
-      parseUsageEngineCommand({
-        command: 'import-cursor',
-        input: { handoffId: 'handoff', kind: 'inbox-handoff', path: '/private' },
-      }),
-    ).toThrow('unknown');
+    const invalid = (path: string) => ({ path, reason: 'invalid-contract' });
+    expect(contractFailure(() => parseUsageEngineCommand({ command: 'publish', unexpected: true }))).toEqual(
+      invalid('unexpected'),
+    );
+    expect(
+      contractFailure(() => parseUsageEngineCommand({ command: 'run-source', sourceId: 'other.sessions' })),
+    ).toEqual(invalid('sourceId'));
+    expect(
+      contractFailure(() =>
+        parseUsageEngineCommand({ command: 'collect-fresh-report', harness: 'other', includeCursor: true }),
+      ),
+    ).toEqual(invalid('harness'));
+    expect(contractFailure(() => parseUsageEngineCommand({ command: 'publish', rows: [] }))).toEqual(invalid('rows'));
+    expect(
+      contractFailure(() =>
+        parseUsageEngineCommand({
+          command: 'set-machine-label',
+          label: 'é'.repeat(usageEngineControlBounds.maxMessageBytes),
+        }),
+      ),
+    ).toEqual(invalid('label'));
+    expect(
+      contractFailure(() =>
+        parseUsageEngineCommand({
+          command: 'import-cursor',
+          input: { handoffId: 'handoff', kind: 'inbox-handoff', path: '/private' },
+        }),
+      ),
+    ).toEqual(invalid('input.path'));
+    expect(() => parseUsageEngineCommand({ command: 'publish', unexpected: true })).toThrow(
+      'Usage engine publish command is invalid: unexpected',
+    );
   });
 
   test('gives web commands a path-free parser', () => {
@@ -451,18 +620,23 @@ describe('usage engine control contracts', () => {
   });
 
   test('rejects protocol mismatches and inconsistent status identities', () => {
-    expect(Number(parseUsageEngineProtocolVersion(USAGE_ENGINE_PROTOCOL_VERSION))).toBe(4);
+    expect(Number(parseUsageEngineProtocolVersion(USAGE_ENGINE_PROTOCOL_VERSION))).toBe(5);
     expect(() => parseUsageEngineProtocolVersion(1)).toThrow('protocol');
     // Protocol 3 still offered `replication-status`; a protocol-3 peer fails closed.
     expect(() => parseUsageEngineProtocolVersion(3)).toThrow('protocol');
+    // Protocol 4's merge preview result lacks `reactivated`; a protocol-4 peer fails closed.
+    expect(() => parseUsageEngineProtocolVersion(4)).toThrow('protocol');
     expect(parseUsageEngineStatus(fixtureStatus()) as unknown).toEqual(fixtureStatus());
     expect(() =>
       parseUsageEngineStatus({
         ...fixtureStatus(),
         sourceControl: { ...fixtureStatus().sourceControl, instanceId: 'other-instance' },
       }),
-    ).toThrow('instance');
-    expect(() => parseUsageEngineStatus({ ...fixtureStatus(), sessions: [] })).toThrow('unknown');
+    ).toThrow('Usage engine status is inconsistent: sourceControl.instanceId');
+    expect(contractFailure(() => parseUsageEngineStatus({ ...fixtureStatus(), sessions: [] }))).toEqual({
+      path: 'sessions',
+      reason: 'invalid-contract',
+    });
   });
 
   test('parses admission results, bounded completion events, and error responses', () => {
@@ -474,7 +648,10 @@ describe('usage engine control contracts', () => {
       protocolVersion: USAGE_ENGINE_PROTOCOL_VERSION,
     };
     expect(parseUsageEngineCommandResult(accepted) as unknown).toEqual(accepted);
-    expect(() => parseUsageEngineCommandResult({ ...accepted, payload: { rows: [] } })).toThrow('unknown');
+    expect(contractFailure(() => parseUsageEngineCommandResult({ ...accepted, payload: { rows: [] } }))).toEqual({
+      path: 'payload',
+      reason: 'invalid-contract',
+    });
     const cancellation = {
       commandId: 'command-1',
       disposition: 'cancelled',
@@ -482,10 +659,13 @@ describe('usage engine control contracts', () => {
       protocolVersion: USAGE_ENGINE_PROTOCOL_VERSION,
     };
     expect(parseUsageEngineCommandCancellationResult(cancellation) as unknown).toEqual(cancellation);
-    expect(() => parseUsageEngineCommandCancellationResult({ ...cancellation, disposition: 'deleted' })).toThrow(
-      'disposition',
-    );
-    expect(() => parseUsageEngineCommandCancellationResult({ ...cancellation, rows: [] })).toThrow('unknown');
+    expect(
+      contractFailure(() => parseUsageEngineCommandCancellationResult({ ...cancellation, disposition: 'deleted' })),
+    ).toEqual({ path: 'disposition', reason: 'invalid-contract' });
+    expect(contractFailure(() => parseUsageEngineCommandCancellationResult({ ...cancellation, rows: [] }))).toEqual({
+      path: 'rows',
+      reason: 'invalid-contract',
+    });
 
     const event = {
       event: 'report-published',
@@ -500,7 +680,10 @@ describe('usage engine control contracts', () => {
       sequence: 1,
     };
     expect(parseUsageEngineEvent(event) as unknown).toEqual(event);
-    expect(() => parseUsageEngineEvent({ ...event, quotaHistory: [] })).toThrow('unknown');
+    expect(contractFailure(() => parseUsageEngineEvent({ ...event, quotaHistory: [] }))).toEqual({
+      path: 'quotaHistory',
+      reason: 'invalid-contract',
+    });
 
     const completionEvent = {
       completion: {
@@ -521,6 +704,7 @@ describe('usage engine control contracts', () => {
             deleted: 0,
             fleetChanged: false,
             inserted: 2,
+            reactivated: 0,
             superseded: 0,
             unchanged: 1,
             updated: 0,
@@ -543,7 +727,7 @@ describe('usage engine control contracts', () => {
         ...completionEvent,
         completion: { ...completionEvent.completion, output: { kind: 'none' } },
       }),
-    ).toThrow('preview');
+    ).toThrow('Usage engine merge preview output is invalid');
     expect(() =>
       parseUsageEngineEvent({
         ...completionEvent,
@@ -555,7 +739,7 @@ describe('usage engine control contracts', () => {
           },
         },
       }),
-    ).toThrow('row count');
+    ).toThrow('Usage engine merge preview output is invalid: rows');
     expect(
       parseUsageEngineEvent({
         ...completionEvent,
@@ -588,7 +772,7 @@ describe('usage engine control contracts', () => {
         ...confirmedEvent,
         completion: { ...confirmedEvent.completion, output: { kind: 'merge-confirmed' } },
       }),
-    ).toThrow('preview');
+    ).toThrow('Only a preview command may carry merge preview output: kind');
 
     const cursorImportEvent = {
       ...completionEvent,
@@ -611,7 +795,7 @@ describe('usage engine control contracts', () => {
           output: { ...cursorImportEvent.completion.output, artifactName: '../private.csv' },
         },
       }),
-    ).toThrow('artifact');
+    ).toThrow('Usage engine Cursor import output is invalid: artifactName');
 
     const error = {
       error: { code: 'engine-unavailable', message: 'The engine is not running.' },
@@ -625,7 +809,16 @@ describe('usage engine control contracts', () => {
       protocolVersion: USAGE_ENGINE_PROTOCOL_VERSION,
     };
     expect(parseUsageEngineErrorResponse(stalePreview) as unknown).toEqual(stalePreview);
-    expect(() => parseUsageEngineErrorResponse({ ...error, detail: '/private/token' })).toThrow('unknown');
+    const staleProjectGroups = {
+      error: { code: 'project-groups-stale', message: 'Group "Alpha" changed in /private/config.json.' },
+      ok: false,
+      protocolVersion: USAGE_ENGINE_PROTOCOL_VERSION,
+    };
+    expect(parseUsageEngineErrorResponse(staleProjectGroups) as unknown).toEqual(staleProjectGroups);
+    expect(contractFailure(() => parseUsageEngineErrorResponse({ ...error, detail: '/private/token' }))).toEqual({
+      path: 'detail',
+      reason: 'invalid-contract',
+    });
   });
 
   test('carries bounded merge bundle identity and warning items into the preview output', () => {
@@ -635,7 +828,16 @@ describe('usage engine control contracts', () => {
       confirmationToken: `v1.${'b'.repeat(64)}`,
       documentDigest: 'a'.repeat(64),
       kind: 'merge-preview',
-      result: { deleted: 0, fleetChanged: false, inserted: 2, superseded: 0, unchanged: 1, updated: 0, warnings: 2 },
+      result: {
+        deleted: 0,
+        fleetChanged: false,
+        inserted: 2,
+        reactivated: 0,
+        superseded: 0,
+        unchanged: 1,
+        updated: 0,
+        warnings: 2,
+      },
       rows: 3,
       warningCount: 2,
       warningItems: ['A row was skipped.', 'x'.repeat(512)],
@@ -643,50 +845,91 @@ describe('usage engine control contracts', () => {
     expect(parseUsageEngineMergePreviewOutput(preview) as unknown).toEqual(preview);
 
     const { bundle: _bundle, ...withoutBundle } = preview;
-    expect(() => parseUsageEngineMergePreviewOutput(withoutBundle)).toThrow('missing fields');
-    expect(() =>
-      parseUsageEngineMergePreviewOutput({ ...preview, bundle: { ...preview.bundle, machineLabel: '' } }),
-    ).toThrow('machine label');
+    const previewFailure = (input: unknown) => contractFailure(() => parseUsageEngineMergePreviewOutput(input));
+    expect(previewFailure(withoutBundle)).toEqual({ path: 'bundle', reason: 'invalid-contract' });
+    expect(previewFailure({ ...preview, bundle: { ...preview.bundle, machineLabel: '' } })).toEqual({
+      path: 'bundle.machineLabel',
+      reason: 'invalid-contract',
+    });
     expect(
       parseUsageEngineMergePreviewOutput({
         ...preview,
         bundle: { ...preview.bundle, machineLabel: 'L'.repeat(121) },
       }) as unknown,
     ).toEqual({ ...preview, bundle: { ...preview.bundle, machineLabel: 'L'.repeat(121) } });
-    expect(() =>
-      parseUsageEngineMergePreviewOutput({
-        ...preview,
-        bundle: { ...preview.bundle, machineLabel: 'é'.repeat(121) },
-      }),
-    ).toThrow('machine label');
-    expect(() =>
-      parseUsageEngineMergePreviewOutput({ ...preview, bundle: { ...preview.bundle, generatedAt: 'yesterday' } }),
-    ).toThrow('timestamp');
-    expect(() =>
-      parseUsageEngineMergePreviewOutput({
-        ...preview,
-        bundle: { ...preview.bundle, hostname: 'peer.local' },
-      }),
-    ).toThrow('missing fields');
-    expect(() =>
-      parseUsageEngineMergePreviewOutput({
-        ...preview,
-        warningItems: Array.from({ length: 21 }, () => 'A row was skipped.'),
-      }),
-    ).toThrow('warning items');
-    expect(() => parseUsageEngineMergePreviewOutput({ ...preview, warningItems: ['x'.repeat(513)] })).toThrow(
-      'warning item',
-    );
-    expect(() => parseUsageEngineMergePreviewOutput({ ...preview, warningItems: [{ message: 'skipped' }] })).toThrow(
-      'warning item',
-    );
-    expect(() =>
-      parseUsageEngineMergePreviewOutput({
-        ...preview,
-        result: { ...preview.result, warnings: 0 },
-        warningCount: 0,
-      }),
-    ).toThrow('exceed its warning count');
+    expect(previewFailure({ ...preview, bundle: { ...preview.bundle, machineLabel: 'é'.repeat(121) } })).toEqual({
+      path: 'bundle.machineLabel',
+      reason: 'invalid-contract',
+    });
+    expect(previewFailure({ ...preview, bundle: { ...preview.bundle, generatedAt: 'yesterday' } })).toEqual({
+      path: 'bundle.generatedAt',
+      reason: 'invalid-contract',
+    });
+    expect(previewFailure({ ...preview, bundle: { ...preview.bundle, hostname: 'peer.local' } })).toEqual({
+      path: 'bundle.hostname',
+      reason: 'invalid-contract',
+    });
+    expect(
+      previewFailure({ ...preview, warningItems: Array.from({ length: 21 }, () => 'A row was skipped.') }),
+    ).toEqual({ path: 'warningItems', reason: 'invalid-contract' });
+    expect(previewFailure({ ...preview, warningItems: ['x'.repeat(513)] })).toEqual({
+      path: 'warningItems.0',
+      reason: 'invalid-contract',
+    });
+    expect(previewFailure({ ...preview, warningItems: [{ message: 'skipped' }] })).toEqual({
+      path: 'warningItems.0',
+      reason: 'invalid-contract',
+    });
+    expect(previewFailure({ ...preview, result: { ...preview.result, warnings: 0 }, warningCount: 0 })).toEqual({
+      path: 'warningItems',
+      reason: 'invalid-contract',
+    });
+    // The warning items stay frozen, as the hand parser returned them.
+    expect(Object.isFrozen(parseUsageEngineMergePreviewOutput(preview).warningItems)).toBe(true);
+  });
+
+  test('requires a reactivated count that is a part of the updated rows', () => {
+    const preview = {
+      bundle: { generatedAt: fixtureGeneratedAt, machineId: 'machine-b', machineLabel: 'Peer MacBook' },
+      bytes: 1024,
+      confirmationToken: `v1.${'b'.repeat(64)}`,
+      documentDigest: 'a'.repeat(64),
+      kind: 'merge-preview',
+      result: {
+        deleted: 0,
+        fleetChanged: true,
+        inserted: 0,
+        reactivated: 1,
+        superseded: 0,
+        unchanged: 1,
+        updated: 2,
+        warnings: 0,
+      },
+      rows: 3,
+      warningCount: 0,
+      warningItems: [],
+    };
+    expect(parseUsageEngineMergePreviewOutput(preview).result.reactivated).toBe(1);
+    expect(
+      parseUsageEngineMergePreviewOutput({ ...preview, result: { ...preview.result, reactivated: 2 } }).result
+        .reactivated,
+    ).toBe(2);
+
+    const previewFailure = (input: unknown) => contractFailure(() => parseUsageEngineMergePreviewOutput(input));
+    const { reactivated: _reactivated, ...withoutReactivated } = preview.result;
+    expect(previewFailure({ ...preview, result: withoutReactivated })).toEqual({
+      path: 'result.reactivated',
+      reason: 'invalid-contract',
+    });
+    expect(previewFailure({ ...preview, result: { ...preview.result, reactivated: -1 } })).toEqual({
+      path: 'result.reactivated',
+      reason: 'invalid-contract',
+    });
+    // `reactivated` is a part of `updated`, never a sixth classification: it is not in the row sum.
+    expect(previewFailure({ ...preview, result: { ...preview.result, reactivated: 3 } })).toEqual({
+      path: 'result.reactivated',
+      reason: 'invalid-contract',
+    });
   });
 
   test('parses bounded foreground completion and rejection outcomes without report data', () => {
@@ -719,7 +962,9 @@ describe('usage engine control contracts', () => {
       },
     };
     expect(parseUsageEngineForegroundOutcome(rejected) as unknown).toEqual(rejected);
-    expect(() => parseUsageEngineForegroundOutcome({ ...completed, rows: [{ private: true }] })).toThrow('unknown');
+    expect(
+      contractFailure(() => parseUsageEngineForegroundOutcome({ ...completed, rows: [{ private: true }] })),
+    ).toEqual({ path: 'rows', reason: 'invalid-contract' });
   });
 
   test('enforces serialized limits before parsing result, status, event, and error payloads', () => {
@@ -897,22 +1142,25 @@ describe('usage engine control contracts', () => {
     expect(() => parseWebUsageEngineCommand(start)).toThrow('start a delegation');
 
     // The nested payloads are objects the engine parses; the control plane refuses only non-objects.
-    expect(() => parseUsageEngineCommand({ ...qualify, request: 'review HEAD' })).toThrow('object');
-    expect(() => parseUsageEngineCommand({ ...qualify, purpose: 'dry-run' })).toThrow('purpose');
-    expect(() => parseUsageEngineCommand({ ...qualify, extra: true })).toThrow('unknown');
-    expect(() => parseUsageEngineCommand({ ...start, idempotencyKey: 'short' })).toThrow('idempotency');
-    expect(() => parseUsageEngineCommand({ ...start, idempotencyKey: 'has space in it' })).toThrow('idempotency');
-    expect(() => parseUsageEngineCommand({ ...start, selection: [] })).toThrow('object');
-    expect(() => parseUsageEngineCommand({ command: 'cancel-delegation' })).toThrow('unknown or missing');
+    const firstPath = (input: unknown) => contractFailure(() => parseUsageEngineCommand(input));
+    const invalid = (path: string | null) => ({ path, reason: 'invalid-contract' });
+    expect(firstPath({ ...qualify, request: 'review HEAD' })).toEqual(invalid('request'));
+    expect(firstPath({ ...qualify, purpose: 'dry-run' })).toEqual(invalid('purpose'));
+    expect(firstPath({ ...qualify, extra: true })).toEqual(invalid('extra'));
+    expect(firstPath({ ...start, idempotencyKey: 'short' })).toEqual(invalid('idempotencyKey'));
+    expect(firstPath({ ...start, idempotencyKey: 'has space in it' })).toEqual(invalid('idempotencyKey'));
+    expect(firstPath({ ...start, selection: [] })).toEqual(invalid('selection'));
+    expect(firstPath({ command: 'cancel-delegation' })).toEqual(invalid('jobId'));
     // The engine's own author is never accepted from a caller.
-    expect(() => parseUsageEngineCommand({ ...evaluate, author: 'automated-check' })).toThrow('author');
-    expect(() => parseUsageEngineCommand({ ...evaluate, evaluation: null })).toThrow('object');
+    expect(firstPath({ ...evaluate, author: 'automated-check' })).toEqual(invalid('author'));
+    expect(firstPath({ ...evaluate, evaluation: null })).toEqual(invalid('evaluation'));
+    expect(firstPath({ command: 'update-delegation-config', expectedRevision: 'abc' })).toEqual(invalid(null));
     expect(() => parseUsageEngineCommand({ command: 'update-delegation-config', expectedRevision: 'abc' })).toThrow(
       'no section',
     );
-    expect(() => parseUsageEngineCommand({ ...configure, executors: 'all' })).toThrow('array');
-    expect(() => parseUsageEngineCommand({ ...configure, delegation: [] })).toThrow('object');
-    expect(() => parseUsageEngineCommand({ ...configure, expectedRevision: 'x'.repeat(65) })).toThrow('revision');
+    expect(firstPath({ ...configure, executors: 'all' })).toEqual(invalid('executors'));
+    expect(firstPath({ ...configure, delegation: [] })).toEqual(invalid('delegation'));
+    expect(firstPath({ ...configure, expectedRevision: 'x'.repeat(65) })).toEqual(invalid('expectedRevision'));
   });
 
   test('carries the delegation answers and refuses outputs that do not conform (ADR 0077)', () => {
@@ -1029,6 +1277,39 @@ describe('usage engine control contracts', () => {
     }
   });
 
+  test('replaces the engine sentence of a stale project group replacement with its stable message', () => {
+    const failed = {
+      commandId: 'command-1',
+      error: { code: 'project-groups-stale', message: 'Group "Alpha" changed in /private/config.json.' },
+      instanceId: fixtureInstanceId,
+      ok: false,
+      protocolVersion: USAGE_ENGINE_PROTOCOL_VERSION,
+    } as const;
+    const stable = {
+      code: 'project-groups-stale',
+      message: 'The project groups changed after they were read.',
+    } as const;
+    const result = parseUsageEngineCommandResult(failed);
+    if (result.ok) {
+      throw new Error('Expected a failed command result.');
+    }
+    expect(stabilizeUsageEngineCommandResult(result)).toEqual({ ...result, error: stable });
+    const completed = parseUsageEngineEvent({
+      completion: {
+        command: 'replace-project-groups-by-reference',
+        commandId: 'command-1',
+        completedAt: fixtureGeneratedAt,
+        error: failed.error,
+        state: 'failed',
+      },
+      event: 'command-completed',
+      eventId: 'event-1',
+      instanceId: fixtureInstanceId,
+      sequence: 1,
+    });
+    expect(stabilizeUsageEngineEvent(completed)).toMatchObject({ completion: { error: stable, state: 'failed' } });
+  });
+
   test('classifies retries by operation without trusting server input', () => {
     expect(classifyUsageEngineRetry('transport-failed', 'command')).toBe('same-command-id');
     expect(classifyUsageEngineRetry('transport-failed', 'status')).toBe('safe-request');
@@ -1036,6 +1317,7 @@ describe('usage engine control contracts', () => {
     expect(classifyUsageEngineRetry('authentication-failed', 'events')).toBe('never');
     expect(classifyUsageEngineRetry('protocol-mismatch', 'status')).toBe('never');
     expect(classifyUsageEngineRetry('preview-stale', 'command')).toBe('never');
+    expect(classifyUsageEngineRetry('project-groups-stale', 'command')).toBe('never');
     expect(classifyUsageEngineRetry('merge-invalid-json', 'command')).toBe('never');
     expect(classifyUsageEngineRetry('merge-invalid-input', 'command')).toBe('never');
     expect(classifyUsageEngineRetry('merge-self-merge', 'command')).toBe('never');
@@ -1090,13 +1372,15 @@ describe('usage engine control contracts', () => {
         }).refusal?.message,
       ).toBe(message);
     }
-    expect(() =>
-      parseUsageEngineDelegationStartOutput({
-        job: null,
-        kind: 'delegation-start',
-        refusal: { message: `${cjk}本`, reason: 'pool-busy' },
-      }),
-    ).toThrow('byte limit');
+    expect(
+      contractFailure(() =>
+        parseUsageEngineDelegationStartOutput({
+          job: null,
+          kind: 'delegation-start',
+          refusal: { message: `${cjk}本`, reason: 'pool-busy' },
+        }),
+      ),
+    ).toEqual({ path: 'refusal.message', reason: 'invalid-contract' });
   });
 });
 

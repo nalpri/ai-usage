@@ -1,10 +1,16 @@
 import { describe, expect, test } from 'bun:test';
-import type { WorkThreadRow, WorkThreadSourceStatus } from '@ai-usage/report-core/work-thread-view';
+import { readWorkThread } from '@ai-usage/report-core/work-thread-situation';
+import type {
+  WorkThreadAssembledRow,
+  WorkThreadRow,
+  WorkThreadSourceStatus,
+} from '@ai-usage/report-core/work-thread-view';
 import {
   parseWorkThreadsListOutput,
   type WorkThreadsListInput,
   type WorkThreadsListOutput,
 } from '@ai-usage/web-contract/work-threads';
+import { ORPCError } from '@orpc/client';
 import { QueryClient } from '@tanstack/svelte-query';
 import { createSyntheticWorkThreadStore } from '../../../../server/work-threads-e2e-fixture.server';
 import { collectionSwrKey } from '../../../query/keys';
@@ -15,7 +21,7 @@ import {
 } from '../../../query/options/work-threads';
 import { webQueryPolicies } from '../../../query/policies';
 import type { WorkThreadsClient } from '../../../rpc/work-threads-client';
-import { readWorkTimeline, TIMELINE_MAX_PAGES } from './work-timeline-load';
+import { readWorkTimeline, TIMELINE_MAX_PAGES, timelineDetailProgress } from './work-timeline-load';
 import { timelineDomain, timelineLanes, timelineScale } from './work-timeline-model';
 
 const seed = await createSyntheticWorkThreadStore().readList({
@@ -64,39 +70,50 @@ interface PageInput {
   readonly generatedAt?: string;
   readonly nextCursor?: string | null;
   readonly projects?: readonly string[];
-  readonly rows?: readonly WorkThreadRow[];
+  readonly rows?: readonly WorkThreadAssembledRow[];
+  readonly skippedEvents?: number;
   readonly sources?: readonly WorkThreadSourceStatus[];
 }
-/** Parsed like a real answer, so a page the contract would refuse cannot pass for one here. */
-const page = (input: PageInput = {}): WorkThreadsListOutput =>
-  parseWorkThreadsListOutput({
-    ok: true,
-    data: {
-      ...seed,
-      counts: input.counts ?? { done: 0, open: 0 },
-      generatedAt: input.generatedAt ?? seed.generatedAt,
-      nextCursor: input.nextCursor ?? null,
-      projects: input.projects ?? [],
-      rows: input.rows ?? [],
-      sources: input.sources ?? [],
-    },
+/**
+ * Parsed like a real answer, so a page the contract would refuse cannot pass for one here. Its rows
+ * carry the reading the server computes for them, from this page's sources and time.
+ */
+const page = (input: PageInput = {}): WorkThreadsListOutput => {
+  const generatedAt = input.generatedAt ?? seed.generatedAt;
+  const sources = input.sources ?? [];
+  return parseWorkThreadsListOutput({
+    ...seed,
+    counts: input.counts ?? { done: 0, open: 0 },
+    generatedAt,
+    nextCursor: input.nextCursor ?? null,
+    projects: input.projects ?? [],
+    rows: (input.rows ?? []).map((item) => ({ ...item, reading: readWorkThread(item, sources, generatedAt) })),
+    skippedEvents: input.skippedEvents ?? 0,
+    sources,
   });
-const unavailable: WorkThreadsListOutput = {
-  ok: false,
-  error: { tag: 'Unavailable', message: 'Tasks are unavailable.' },
 };
+/** A page the server could not read: the client rejects with the procedure's defined error. */
+const unavailable = new ORPCError('Unavailable', {
+  data: {},
+  defined: true,
+  message: 'Tasks could not be read from the usage store.',
+  status: 503,
+});
 
 interface Call {
   readonly input: WorkThreadsListInput;
   readonly signal: AbortSignal | undefined;
 }
 /** Answers by `tab` and cursor; a page the test did not script is a test error, not an empty page. */
-const scripted = (pages: Readonly<Record<string, WorkThreadsListOutput>>) => {
+const scripted = (pages: Readonly<Record<string, WorkThreadsListOutput | Error>>) => {
   const calls: Call[] = [];
   const client: Pick<WorkThreadsClient, 'list'> = {
     list: (input, options) => {
       calls.push({ input, signal: options?.signal });
       const answer = pages[`${input.tab}:${input.cursor ?? ''}`];
+      if (answer instanceof Error) {
+        return Promise.reject(answer);
+      }
       return answer
         ? Promise.resolve(answer)
         : Promise.reject(new Error(`Unscripted page ${input.tab}:${input.cursor}`));
@@ -132,16 +149,13 @@ describe('reading the whole task timeline', () => {
       { cursor: null, limit: 100, project: 'acme/shop', search: 'retry', tab: 'done' },
       { cursor: 'done-2', limit: 100, project: 'acme/shop', search: 'retry', tab: 'done' },
     ]);
-    if (!result.ok) {
-      throw new Error(result.error.message);
-    }
-    expect(ids(result.data.rows)).toEqual(ids([1, 2, 3, 4, 5, 6, 7].map(row)));
-    expect(result.data.loaded).toEqual({ done: 3, open: 4 });
-    expect(result.data.complete).toBe(true);
+    expect(ids(result.rows)).toEqual(ids([1, 2, 3, 4, 5, 6, 7].map(row)));
+    expect(result.loaded).toEqual({ done: 3, open: 4 });
+    expect(result.complete).toBe(true);
     // The first page dates and counts the read; later pages only add rows.
-    expect(result.data.counts).toEqual({ done: 3, open: 4 });
-    expect<string>(result.data.generatedAt).toBe('2026-11-11T10:00:00.000Z');
-    expect(result.data.projects).toEqual(['acme/shop', 'other/tools']);
+    expect(result.counts).toEqual({ done: 3, open: 4 });
+    expect<string>(result.generatedAt).toBe('2026-11-11T10:00:00.000Z');
+    expect(result.projects).toEqual(['acme/shop', 'other/tools']);
   });
   test('a task returned twice is kept once, where it first appeared, and counted once', async () => {
     const { client } = scripted({
@@ -151,19 +165,42 @@ describe('reading the whole task timeline', () => {
       'done:': page({ rows: [row(3), row(4), row(4)] }),
     });
     const result = await readWorkTimeline(client, unfiltered);
-    if (!result.ok) {
-      throw new Error(result.error.message);
-    }
-    expect(ids(result.data.rows)).toEqual(ids([1, 2, 3, 4].map(row)));
-    expect(result.data.loaded).toEqual({ done: 1, open: 3 });
+    expect(ids(result.rows)).toEqual(ids([1, 2, 3, 4].map(row)));
+    expect(result.loaded).toEqual({ done: 1, open: 3 });
+  });
+  test('the history entries the pages could not read are added up over the pages of both tabs', async () => {
+    // A page counts the entries of its own rows, and of their combined members, that no longer decode.
+    const { client } = scripted({
+      'open:': page({ nextCursor: 'open-2', rows: [row(1)], skippedEvents: 2 }),
+      'open:open-2': page({ rows: [row(2)] }),
+      'done:': page({ rows: [row(3)], skippedEvents: 3 }),
+    });
+    expect((await readWorkTimeline(client, unfiltered)).skippedEvents).toBe(5);
+    const clean = scripted({ 'open:': page({ rows: [row(1)] }), 'done:': page() });
+    expect((await readWorkTimeline(clean.client, unfiltered)).skippedEvents).toBe(0);
+  });
+  test('a task repeated across pages is kept once, but each page that carries it counts its unread entries again', async () => {
+    // A page states one total for its rows, not one per row, so the read cannot take a repeated task's share out.
+    const { client } = scripted({
+      'open:': page({ nextCursor: 'open-2', rows: [row(1)], skippedEvents: 4 }),
+      'open:open-2': page({ rows: [row(1)], skippedEvents: 4 }),
+      'done:': page({ rows: [row(1)], skippedEvents: 4 }),
+    });
+    const result = await readWorkTimeline(client, unfiltered);
+    expect(ids(result.rows)).toEqual(ids([row(1)]));
+    expect(result.skippedEvents).toBe(12);
   });
   test('both tabs can be empty: that is a complete read of nothing', async () => {
     const { calls, client } = scripted({ 'open:': page(), 'done:': page() });
     const result = await readWorkTimeline(client, unfiltered);
     expect(calls).toHaveLength(2);
     expect(result).toMatchObject({
-      ok: true,
-      data: { complete: true, counts: { done: 0, open: 0 }, loaded: { done: 0, open: 0 }, rows: [], sources: [] },
+      complete: true,
+      counts: { done: 0, open: 0 },
+      loaded: { done: 0, open: 0 },
+      rows: [],
+      skippedEvents: 0,
+      sources: [],
     });
   });
   test('stops at the page cap of a tab and says the read is not complete', async () => {
@@ -185,12 +222,9 @@ describe('reading the whole task timeline', () => {
       ...Array.from({ length: TIMELINE_MAX_PAGES }, () => 'done'),
     ]);
     expect(calls.at(-1)?.input.cursor).toBe(`done-${TIMELINE_MAX_PAGES}`);
-    if (!result.ok) {
-      throw new Error(result.error.message);
-    }
-    expect(result.data.complete).toBe(false);
-    expect(result.data.loaded).toEqual({ done: TIMELINE_MAX_PAGES, open: 1 });
-    expect(result.data.rows).toHaveLength(TIMELINE_MAX_PAGES + 1);
+    expect(result.complete).toBe(false);
+    expect(result.loaded).toEqual({ done: TIMELINE_MAX_PAGES, open: 1 });
+    expect(result.rows).toHaveLength(TIMELINE_MAX_PAGES + 1);
   });
   test('a capped first tab still reads the second, and exactly the cap is complete', async () => {
     const calls: Call[] = [];
@@ -206,8 +240,8 @@ describe('reading the whole task timeline', () => {
     expect(calls.filter((call) => call.input.tab === 'open')).toHaveLength(TIMELINE_MAX_PAGES);
     expect(calls.filter((call) => call.input.tab === 'done')).toHaveLength(TIMELINE_MAX_PAGES);
     expect(result).toMatchObject({
-      ok: true,
-      data: { complete: false, loaded: { done: TIMELINE_MAX_PAGES, open: TIMELINE_MAX_PAGES } },
+      complete: false,
+      loaded: { done: TIMELINE_MAX_PAGES, open: TIMELINE_MAX_PAGES },
     });
     // Ten full pages whose last one has no cursor are everything there was.
     const exact: Call[] = [];
@@ -224,27 +258,24 @@ describe('reading the whole task timeline', () => {
       unfiltered,
     );
     expect(exact).toHaveLength(2 * TIMELINE_MAX_PAGES);
-    expect(whole).toMatchObject({ ok: true, data: { complete: true } });
+    expect(whole).toMatchObject({ complete: true });
   });
-  test('one failed page fails the whole read instead of returning the pages before it', async () => {
+  test('one failed page rejects the whole read with its error instead of returning the pages before it', async () => {
     const later = scripted({
       'open:': page({ nextCursor: 'open-2', rows: [row(1)] }),
       'open:open-2': unavailable,
       'done:': page({ rows: [row(2)] }),
     });
-    expect(await readWorkTimeline(later.client, unfiltered)).toEqual({
-      ok: false,
-      error: { message: 'Tasks are unavailable.' },
-    });
+    await expect(readWorkTimeline(later.client, unfiltered)).rejects.toBe(unavailable);
     // Nothing is read after the failure.
     expect(later.calls.map((call) => `${call.input.tab}:${call.input.cursor}`)).toEqual(['open:null', 'open:open-2']);
     const ended = scripted({ 'open:': page({ rows: [row(1)] }), 'done:': unavailable });
-    expect(await readWorkTimeline(ended.client, unfiltered)).toEqual({
-      ok: false,
-      error: { message: 'Tasks are unavailable.' },
+    await expect(readWorkTimeline(ended.client, unfiltered)).rejects.toMatchObject({
+      code: 'Unavailable',
+      message: 'Tasks could not be read from the usage store.',
     });
     const first = scripted({ 'open:': unavailable });
-    expect(await readWorkTimeline(first.client, unfiltered)).toMatchObject({ ok: false });
+    await expect(readWorkTimeline(first.client, unfiltered)).rejects.toBe(unavailable);
     expect(first.calls).toHaveLength(1);
   });
   test('a page read that throws rejects the read', async () => {
@@ -311,10 +342,7 @@ describe('reading the whole task timeline', () => {
       }),
     });
     const result = await readWorkTimeline(client, unfiltered);
-    if (!result.ok) {
-      throw new Error(result.error.message);
-    }
-    expect(result.data.sources).toEqual([
+    expect(result.sources).toEqual([
       // Replaced: a later page could not read GitHub, so no task of this read is known up to date.
       failed,
       // Kept: the first unavailable status stands, neither a later 'ok' nor another failure replaces it.
@@ -325,7 +353,7 @@ describe('reading the whole task timeline', () => {
       truncated,
     ]);
   });
-  test('each task keeps the source statuses of the page it was read from, so its hint is the list one', async () => {
+  test('each task keeps the reading of the page it was read from, so its hint is the list one', async () => {
     const unread: WorkThreadSourceStatus = { ...ok('sessions'), message: 'Collection failed.', state: 'failed' };
     const { client } = scripted({
       'open:': page({ nextCursor: 'open-2', rows: [linked(1)], sources: [ok('sessions'), ok('github')] }),
@@ -333,32 +361,24 @@ describe('reading the whole task timeline', () => {
       'open:open-2': page({ rows: [linked(2), linked(1)], sources: [unread] }),
       'done:': page({ rows: [linked(3)], sources: [ok('sessions')] }),
     });
-    const result = await readWorkTimeline(client, unfiltered);
-    if (!result.ok) {
-      throw new Error(result.error.message);
-    }
-    const { data } = result;
-    expect([...data.rowSources]).toEqual([
-      [linked(1).thread.threadId, [ok('sessions'), ok('github')]],
-      [linked(2).thread.threadId, [unread]],
-      [linked(3).thread.threadId, [ok('sessions')]],
-    ]);
-    // What is displayed stays the worst of all pages.
+    const data = await readWorkTimeline(client, unfiltered);
+    // What is displayed stays the worst of all pages; a task's reading stays the one of its own page.
     expect(data.sources).toEqual([unread, ok('github')]);
-    const hints = (sourcesOf: (threadId: string) => readonly WorkThreadSourceStatus[]) =>
-      timelineLanes({
-        grouping: 'attention',
-        now: data.generatedAt,
-        rows: data.rows,
-        scale: timelineScale(timelineDomain(data.generatedAt, 'UTC', []), data.generatedAt, 'UTC'),
-        sourcesOf,
-      }).map((lane) => [lane.key, ids(lane.tasks.map((task) => task.row))]);
-    expect(hints((threadId) => data.rowSources.get(threadId) ?? data.sources)).toEqual([
+    expect(data.rows.map((item) => item.reading.situation.hint)).toEqual([
+      'ready-to-close',
+      'undecided',
+      'ready-to-close',
+    ]);
+    const hints = timelineLanes({
+      grouping: 'attention',
+      now: data.generatedAt,
+      rows: data.rows,
+      scale: timelineScale(timelineDomain(data.generatedAt, 'UTC', []), data.generatedAt, 'UTC'),
+    }).map((lane) => [lane.key, ids(lane.tasks.map((task) => task.row))]);
+    expect(hints).toEqual([
       ['undecided', ids([linked(2)])],
       ['ready-to-close', ids([linked(1), linked(3)])],
     ]);
-    // Qualified by the worst of all pages, the two tasks whose sessions were read would be left to decide.
-    expect(hints(() => data.sources)).toEqual([['undecided', ids([linked(1), linked(2), linked(3)])]]);
   });
 });
 
@@ -390,10 +410,31 @@ describe('the task timeline query', () => {
     const queryClient = new QueryClient();
     const options = workThreadTimelineQueryOptions(client, unfiltered, context);
     const result = await queryClient.fetchQuery(options);
-    expect(result).toMatchObject({ ok: true, data: { complete: true, loaded: { done: 0, open: 1 } } });
+    expect(result).toMatchObject({ complete: true, loaded: { done: 0, open: 1 } });
     expect(queryClient.getQueryState(options.queryKey)?.isInvalidated).toBe(false);
     await invalidateWorkThreadListQueries(queryClient);
     expect(queryClient.getQueryState(options.queryKey)?.isInvalidated).toBe(true);
     queryClient.clear();
+  });
+});
+
+describe('the session spans of the tasks drawn by the hour', () => {
+  const answer = { episodes: [] };
+  test('counts each task in one bucket, whatever its detail read holds', () => {
+    expect(
+      timelineDetailProgress(
+        [
+          { data: answer, error: null },
+          // A refresh that failed after an answer: the spans drawn are the last ones read.
+          { data: answer, error: new Error('refresh refused') },
+          { data: undefined, error: new Error('refused') },
+          // The task is gone since the list was read: it has no spans to draw.
+          { data: null, error: null },
+          // Still being read.
+          { data: undefined, error: null },
+        ],
+        3,
+      ),
+    ).toEqual({ failed: 2, kept: 1, read: 1, skipped: 3, targets: 8 });
   });
 });

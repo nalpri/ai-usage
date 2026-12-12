@@ -329,6 +329,48 @@ describe('review scope: one commit, resolved first, compared with its first pare
     expect((killed as Error).message).not.toContain('UTF-8');
   });
 
+  test('a git that exits while a child it started keeps its output open is a git failure that says so', async () => {
+    const { git, root } = await repository();
+    await writeFile(path.join(root, 'a.txt'), 'a\n');
+    await git('add', 'a.txt');
+    await git('commit', '-q', '-m', 'first');
+    const bin = await mkdtemp(path.join(tmpdir(), 'claude-review-scope-bin-'));
+    roots.push(bin);
+    const pidFile = path.join(bin, 'holder.pid');
+    const realGit = Bun.which('git');
+    const sleep = Bun.which('sleep');
+    await writeFile(
+      path.join(bin, 'git'),
+      [
+        '#!/bin/sh',
+        'for arg in "$@"; do',
+        `  if [ "$arg" = diff-tree ]; then ${JSON.stringify(sleep)} 30 & echo $! > ${JSON.stringify(pidFile)}; exit 0; fi`,
+        'done',
+        `exec ${JSON.stringify(realGit)} "$@"`,
+        '',
+      ].join('\n'),
+    );
+    await chmod(path.join(bin, 'git'), 0o700);
+    try {
+      const held = await prepareReviewScope(root, { env: { HOME: process.env.HOME, PATH: bin } }).catch(
+        (caught: unknown) => caught,
+      );
+      expect(held).toMatchObject({ kind: 'git-failed' });
+      expect((held as Error).message).toBe('git diff-tree exited but a child process kept its output open');
+    } finally {
+      const holder = await Bun.file(pidFile)
+        .text()
+        .catch(() => '');
+      if (holder !== '') {
+        try {
+          process.kill(Number(holder), 'SIGKILL');
+        } catch {
+          // Already gone.
+        }
+      }
+    }
+  });
+
   test('refuses a patch carrying a NUL byte before anything is spawned with it', async () => {
     const { git, root } = await repository();
     await writeFile(path.join(root, 'late-nul.txt'), 'start\n');

@@ -66,6 +66,21 @@ export const storedJsonOrFail = <T>(decoded: StoredJson<T>, operation: string): 
   });
 };
 
+/**
+ * Policy refuse-the-record, around a record decoder that fail-reads its columns: a column that throws the typed
+ * `corrupt` reads as the refused record (`null`), as a value of the wrong shape does. Every other failure propagates.
+ */
+export const refusedWhenCorrupt = <T>(decode: () => T | null): T | null => {
+  try {
+    return decode();
+  } catch (cause) {
+    if (cause instanceof UsageStoreError && cause.reason === 'corrupt') {
+      return null;
+    }
+    throw cause;
+  }
+};
+
 /** Policy nullable: SQL NULL reads as null; corrupt text is a failed decode, never null. */
 export const decodeNullableStoredJson = <T>(
   column: string,

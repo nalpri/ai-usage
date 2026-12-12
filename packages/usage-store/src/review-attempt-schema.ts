@@ -1,6 +1,7 @@
 // Review attempt table and its migration. Imports no store module, so `migration.ts` can import it.
 
 import { REVIEW_RESERVATION_RELEASE_EVIDENCE } from '@ai-usage/report-core/work-attempts';
+import { tableColumns } from './sqlite-database';
 
 export const REVIEW_ATTEMPT_TABLES = ['review_attempts'] as const;
 
@@ -103,10 +104,7 @@ const rebuildForReleaseEvidence = (db: MigrationDatabase): boolean => {
   }
   db.exec('DROP TABLE IF EXISTS review_attempts_rebuilt');
   db.exec(`CREATE TABLE review_attempts_rebuilt (${reviewAttemptColumnsSql})`);
-  const names = (db.query('PRAGMA table_info(review_attempts_rebuilt)').all() as { name?: unknown }[])
-    .map((column) => column.name)
-    .filter((name): name is string => typeof name === 'string')
-    .join(', ');
+  const names = tableColumns(db, 'review_attempts_rebuilt').join(', ');
   db.exec(`INSERT INTO review_attempts_rebuilt (${names}) SELECT ${names} FROM review_attempts`);
   db.exec('DROP TABLE review_attempts');
   db.exec('ALTER TABLE review_attempts_rebuilt RENAME TO review_attempts');
@@ -127,9 +125,7 @@ const rebuildForReleaseEvidence = (db: MigrationDatabase): boolean => {
 export const migrateReviewAttemptSchema = (db: MigrationDatabase): boolean => {
   let changed = false;
   db.exec(reviewAttemptTableSql);
-  const columns = new Set(
-    (db.query('PRAGMA table_info(review_attempts)').all() as { name?: unknown }[]).map((column) => column.name),
-  );
+  const columns = new Set(tableColumns(db, 'review_attempts'));
   for (const [name, definition] of ADDED_COLUMNS) {
     if (!columns.has(name)) {
       db.exec(`ALTER TABLE review_attempts ADD COLUMN ${definition}`);

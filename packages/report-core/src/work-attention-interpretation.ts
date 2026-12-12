@@ -169,9 +169,17 @@ const isQuestion = (status: ClaudeDesktopTurnStatus, needsAction: string | null)
 const requestedAction = (declaration: WorkRootDeclaration | null): string | null =>
   declaration !== null && isQuestion(declaration.status, declaration.needsAction) ? declaration.needsAction : null;
 
-/** Whether a declaration asks something of the person: a question, or a review request. */
-const isRequest = (status: ClaudeDesktopTurnStatus, needsAction: string | null): boolean =>
-  isQuestion(status, needsAction) || status === 'review_ready';
+/**
+ * Whether a Claude Desktop declaration asks something of the person (ADR 0082, which amends ADR
+ * 0056): only when it names an action, whether its status is `blocked` (a question) or
+ * `review_ready` (a review request). "Review ready" without an action is a report ("CI running,
+ * auto-fix on"): it stays on its session and never ranks as the person's move. The one rule of the
+ * Session intake board, `work.context` and Work threads.
+ */
+export const isWorkRequestDeclaration = (
+  status: ClaudeDesktopTurnStatus,
+  needsAction: string | null | undefined,
+): boolean => (status === 'blocked' || status === 'review_ready') && (needsAction?.trim().length ?? 0) > 0;
 
 const sameQuestion = (left: string | null, right: string | null): boolean =>
   left !== null &&
@@ -358,7 +366,7 @@ const earlierRequestInterpretations = (
   currentEvidence: readonly string[],
 ): WorkInterpretation[] =>
   earlier
-    .filter((declaration) => isRequest(declaration.status, declaration.needsAction))
+    .filter((declaration) => isWorkRequestDeclaration(declaration.status, declaration.needsAction))
     .filter(
       (declaration) =>
         // A question asked again after the reply is the current one: it is restated there, not here.
@@ -546,7 +554,7 @@ export const interpretWorkRoot = (input: InterpretWorkRootInput): WorkRootInterp
     .filter((fact) => fact.kind === 'declared-turn' && fact.declaredAt === declaration?.at)
     .map((fact) => fact.id);
 
-  if (declaration !== null && isRequest(declaration.status, declaration.needsAction)) {
+  if (declaration !== null && isWorkRequestDeclaration(declaration.status, declaration.needsAction)) {
     const request = interpretCurrentRequest(declaration, input.facts, harness, declaredTurnEvidence, now);
     attention = request.attention;
     reconsidered = request.reconsidered;

@@ -14,6 +14,7 @@ import {
 import type { SessionQueryServerResult } from '@ai-usage/report-core/session-query';
 import { authorizeLocalSessionAnchor } from './local-session-authority.server';
 import { runRevisionQueryForServer } from './revision-query-runner.server';
+import type { UsageLocalRowIdentity } from './usage-read-model.server';
 import { resolveUsageReadModelForServer } from './usage-read-model-resolver.server';
 
 export interface SessionDetailServerDependencies {
@@ -22,6 +23,8 @@ export interface SessionDetailServerDependencies {
     sourceSessionId: string,
     signal?: AbortSignal,
   ) => Promise<LocalSessionAnalysis | null>;
+  /** When local history last confirmed this machine's stored row of the session (`last_seen_at`); `null` without one. */
+  readLastSeen: (identity: UsageLocalRowIdentity, signal?: AbortSignal) => Promise<string | null>;
   readMachine: () => Promise<{ id: string }>;
   resolveAnchor: (request: SessionDetailRequest) => Promise<SessionQueryServerResult<SessionDetailAnchorResult>>;
 }
@@ -36,6 +39,11 @@ const defaultDependencies = (signal?: AbortSignal): SessionDetailServerDependenc
     signal?.throwIfAborted();
     return analysis;
   },
+  readLastSeen: async (identity, requestSignal) =>
+    await (await resolveUsageReadModelForServer()).readLocalRowLastSeen(
+      identity,
+      requestSignal === undefined ? {} : { signal: requestSignal },
+    ),
   readMachine: async () =>
     await (await resolveUsageReadModelForServer()).readLocalMachine(signal === undefined ? {} : { signal }),
   resolveAnchor: (request) =>
@@ -46,6 +54,33 @@ const unavailable = (
   reason: Extract<SessionDetailResponse, { status: 'unavailable' }>['reason'],
   message: string,
 ): SessionDetailResponse => ({ message, reason, status: 'unavailable' });
+
+/**
+ * The `not-found` answer, dated with the stored row's last confirmation by local history when the store has
+ * one. The date is supplementary to a fact already stated, so a store read failure is the one tolerated
+ * omission: the answer keeps today's message without it (plan 155, design decision 3). An abort still wins.
+ */
+const notFound = async (
+  identity: UsageLocalRowIdentity & { readonly harnessKey: SessionDetailHarnessKey },
+  readLastSeen: SessionDetailServerDependencies['readLastSeen'],
+  signal: AbortSignal | undefined,
+): Promise<SessionDetailResponse> => {
+  const response = unavailable(
+    'not-found',
+    `The local ${harnessDisplayLabel(identity.harnessKey)} history for this session is no longer available.`,
+  );
+  let dated: SessionDetailResponse = response;
+  try {
+    const lastReadFromLocalHistoryAt = await readLastSeen(identity, signal);
+    if (lastReadFromLocalHistoryAt !== null) {
+      dated = parseSessionDetailResponse({ ...response, lastReadFromLocalHistoryAt });
+    }
+  } catch {
+    // Tolerated omission, see above.
+  }
+  signal?.throwIfAborted();
+  return dated;
+};
 
 export const getLocalSessionDetailForServer = async (
   input: SessionDetailRequest,
@@ -96,10 +131,12 @@ export const getLocalSessionDetailForServer = async (
     const analysis = await activeDependencies.readAnalysis(anchor.harnessKey, anchor.sourceSessionId, options.signal);
     options.signal?.throwIfAborted();
     if (!analysis) {
-      return unavailable(
-        'not-found',
-        `The local ${harnessDisplayLabel(anchor.harnessKey)} history for this session is no longer available.`,
-      );
+      const identity = {
+        harnessKey: anchor.harnessKey,
+        machineId: anchor.machineId,
+        sourceSessionId: anchor.sourceSessionId,
+      };
+      return await notFound(identity, activeDependencies.readLastSeen, options.signal);
     }
     return parseSessionDetailResponse({
       consistency: compareSessionProjectionFacts(anchor.projection, analysis.projection),

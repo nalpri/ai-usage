@@ -11,8 +11,14 @@ import {
 import { type UsageEngineControlClient, UsageEngineControlError } from '@ai-usage/usage-engine-control/client';
 import { usageEngineCommandCompletionCeilingMs } from '@ai-usage/usage-engine-control/completion';
 import { usageEngineTargetIdFor } from '@ai-usage/usage-engine-control/node';
+import { USAGE_ENGINE_STARTUP_DIAGNOSTIC_MAX_LENGTH } from '@ai-usage/usage-engine-control/startup-diagnostic';
 import { USAGE_STORE_SCHEMA_VERSION } from '@ai-usage/usage-store/reader';
-import { type CliUsageEngineExecution, createCliUsageEngine, createLiveCliUsageEngine } from './usage-engine';
+import {
+  type CliUsageEngineExecution,
+  createCliUsageEngine,
+  createLiveCliUsageEngine,
+  createStartupDiagnosticWatcher,
+} from './usage-engine';
 import type { CliUsagePaths } from './usage-paths';
 
 const status = {
@@ -305,47 +311,70 @@ test('times out and reaps a foreground command that never completes', async () =
   const fixture = await createForegroundFixture();
   const entrypoint = path.join(fixture.root, 'stalled-engine.ts');
   const pidPath = path.join(fixture.root, 'stalled.pid');
+  const signalsPath = path.join(fixture.root, 'stalled.signals');
+  // The pid file is written only after both handlers are installed, so a deadline ended after it
+  // exists always meets a child that ignores SIGTERM and has to be escalated to SIGKILL. Each handler
+  // records its signal first, so the test sees that the graceful signal came before the kill.
   await writeFile(
     entrypoint,
     `
-process.on('SIGINT', () => undefined);
-process.on('SIGTERM', () => undefined);
+import { appendFileSync } from 'node:fs';
+process.on('SIGINT', () => appendFileSync(${JSON.stringify(signalsPath)}, 'SIGINT\\n'));
+process.on('SIGTERM', () => appendFileSync(${JSON.stringify(signalsPath)}, 'SIGTERM\\n'));
 await Bun.write(${JSON.stringify(pidPath)}, String(process.pid));
 setInterval(() => undefined, 1000);
 `,
   );
+  let endDeadline: () => void = () => undefined;
+  const deadlinePassed = new Promise<void>((resolve) => {
+    endDeadline = resolve;
+  });
   const engine = createLiveCliUsageEngine({
     engineEntrypoint: entrypoint,
-    foregroundDeadlineMs: 20,
-    foregroundTerminationGraceMs: 10,
+    foregroundDeadlineWait: () => deadlinePassed,
+    // Long enough for the idle child to run its SIGTERM handler before the escalation; only a
+    // regression that skips the graceful signal can leave the record empty.
+    foregroundTerminationGraceMs: 500,
     paths: fixture.paths,
     writeDiagnostics: () => Promise.resolve(),
   });
   let childPid: number | undefined;
   try {
-    const outcome = engine.execute({ command: 'publish' });
-    for (let attempt = 0; attempt < 200; attempt++) {
-      if (await Bun.file(pidPath).exists()) {
-        childPid = Number(await Bun.file(pidPath).text());
-        break;
+    // Observed from the start, so an early settlement is an assertion failure, not an unhandled rejection.
+    let outcomeSettled = false;
+    const outcome = engine.execute({ command: 'publish' }).then(
+      () => {
+        outcomeSettled = true;
+        return { kind: 'resolved' as const };
+      },
+      (error: unknown) => {
+        outcomeSettled = true;
+        return { error, kind: 'rejected' as const };
+      },
+    );
+    for (let attempt = 0; attempt < 400 && !outcomeSettled && childPid === undefined; attempt++) {
+      const written = (await Bun.file(pidPath).exists()) ? Number(await Bun.file(pidPath).text()) : Number.NaN;
+      if (Number.isSafeInteger(written) && written > 0) {
+        childPid = written;
+      } else {
+        await Bun.sleep(5);
       }
-      await Bun.sleep(5);
     }
+    expect(outcomeSettled).toBe(false);
     expect(childPid).toBeInteger();
-    await expect(outcome).rejects.toMatchObject({ code: 'timeout' });
+    const pid = childPid as number;
 
-    let childAlive = true;
-    for (let attempt = 0; attempt < 100; attempt++) {
-      try {
-        process.kill(childPid!, 0);
-      } catch {
-        childAlive = false;
-        break;
-      }
-      await Bun.sleep(5);
-    }
-    expect(childAlive).toBe(false);
+    endDeadline();
+    const settled = await Promise.race([outcome, Bun.sleep(2500).then(() => ({ kind: 'unsettled' as const }))]);
+    expect(settled).toMatchObject({ error: { code: 'timeout' }, kind: 'rejected' });
+    // The engine reports the timeout only after it has reaped the child: no polling here.
+    expect(() => process.kill(pid, 0)).toThrow();
+    // The deadline sent the graceful SIGTERM first; the child ignored it and was escalated to SIGKILL.
+    expect(await Bun.file(signalsPath).exists()).toBe(true);
+    expect(await Bun.file(signalsPath).text()).toBe('SIGTERM\n');
   } finally {
+    // Ends the deadline on every exit path, so the engine reaps a child whose pid was never read.
+    endDeadline();
     if (childPid !== undefined) {
       try {
         process.kill(childPid, 'SIGKILL');
@@ -353,6 +382,25 @@ setInterval(() => undefined, 1000);
         // The deadline path already reaped the isolated fixture process.
       }
     }
+    await rm(fixture.root, { force: true, recursive: true });
+  }
+});
+
+test('times out a foreground command on the default deadline timer', async () => {
+  const fixture = await createForegroundFixture();
+  const entrypoint = path.join(fixture.root, 'idle-engine.ts');
+  // No signal handler: whenever the deadline lands, the default SIGTERM action ends this child.
+  await writeFile(entrypoint, 'setInterval(() => undefined, 1000);\n');
+  try {
+    const engine = createLiveCliUsageEngine({
+      engineEntrypoint: entrypoint,
+      foregroundDeadlineMs: 20,
+      paths: fixture.paths,
+      writeDiagnostics: () => Promise.resolve(),
+    });
+
+    await expect(engine.execute({ command: 'publish' })).rejects.toMatchObject({ code: 'timeout' });
+  } finally {
     await rm(fixture.root, { force: true, recursive: true });
   }
 });
@@ -452,6 +500,181 @@ test('maps a foreground process crash without a control outcome to engine unavai
 
     await expect(engine.execute({ command: 'publish' })).rejects.toMatchObject({ code: 'engine-unavailable' });
     expect(diagnostics).toBe('synthetic engine failure\n');
+  } finally {
+    await rm(fixture.root, { force: true, recursive: true });
+  }
+});
+
+const UNCHANGED_FOREGROUND_FAILURE = 'Usage engine foreground process failed.';
+
+/**
+ * Runs a fake engine whose body writes `stderrWrites` (each awaited, so each is its own chunk), then
+ * prints `stdout` and exits with `exitCode`; returns the foreground error and the diagnostics drained.
+ */
+const foregroundFailureOf = async (input: {
+  readonly exitCode: number;
+  readonly stderrWrites: readonly string[];
+  readonly stdout?: 'completed';
+}): Promise<{ readonly diagnostics: string; readonly error: unknown }> => {
+  const fixture = await createForegroundFixture();
+  const entrypoint = path.join(fixture.root, 'diagnostic-engine.ts');
+  const completed = `
+const request = JSON.parse(Bun.argv.at(-1) ?? '{}');
+process.stdout.write(JSON.stringify({
+  completion: {
+    command: request.command.command,
+    commandId: request.commandId,
+    completedAt: '2026-07-30T10:00:02.000Z',
+    output: { kind: 'publication', publication: { publishedAt: '2026-07-30T10:00:00.000Z', revision: 'revision-a' } },
+    state: 'succeeded',
+  },
+  instanceId: ${JSON.stringify(foregroundStatus.instanceId)},
+  kind: 'command-completed',
+  protocolVersion: ${USAGE_ENGINE_PROTOCOL_VERSION},
+  status: ${JSON.stringify(foregroundStatus)},
+}));
+`;
+  const script = `
+for (const text of ${JSON.stringify(input.stderrWrites)}) {
+  await new Promise((resolve, reject) => process.stderr.write(text, (error) => error ? reject(error) : resolve()));
+  await Bun.sleep(5);
+}
+${input.stdout === 'completed' ? completed : ''}
+process.exitCode = ${input.exitCode};
+`;
+  await writeFile(entrypoint, script);
+  let diagnostics = '';
+  try {
+    const engine = createLiveCliUsageEngine({
+      engineEntrypoint: entrypoint,
+      paths: fixture.paths,
+      writeDiagnostics: (bytes) => {
+        diagnostics += new TextDecoder().decode(bytes);
+        return Promise.resolve();
+      },
+    });
+    const error = await engine.execute({ command: 'publish' }).then(
+      () => undefined,
+      (failure: unknown) => failure,
+    );
+    return { diagnostics, error };
+  } finally {
+    await rm(fixture.root, { force: true, recursive: true });
+  }
+};
+
+const NOISE = 'wide-event noise /private/path/sentinel-noise\n';
+
+test('a foreground engine that fails with its closed startup line names that line, and nothing else of its stderr', async () => {
+  const stderrWrites = [
+    NOISE,
+    'Usage engine failed to start or complete its command.\n',
+    'usage-engine startupFailureKind=startup-failure startupReason=log-level-invalid\n',
+  ];
+  const { diagnostics, error } = await foregroundFailureOf({ exitCode: 1, stderrWrites });
+
+  expect(error).toMatchObject({
+    code: 'engine-unavailable',
+    message:
+      'Usage engine foreground process failed (startupFailureKind=startup-failure startupReason=log-level-invalid).',
+  });
+  // Every byte still reaches the diagnostics writer unchanged.
+  expect(diagnostics).toBe(stderrWrites.join(''));
+  expect(Bun.inspect(error)).not.toContain('sentinel-noise');
+  expect(JSON.stringify(error)).not.toContain('sentinel-noise');
+});
+
+test('a closed startup line split across two writes, with a phase and no final newline, still parses', async () => {
+  const { error } = await foregroundFailureOf({
+    exitCode: 1,
+    stderrWrites: [NOISE, 'usage-engine startupFailureKind=startup-fai', 'lure startupPhase=writer-lease'],
+  });
+
+  expect(error).toMatchObject({
+    code: 'engine-unavailable',
+    message: 'Usage engine foreground process failed (startupFailureKind=startup-failure startupPhase=writer-lease).',
+  });
+});
+
+test('a closed startup line after a stderr line longer than one MiB still parses', async () => {
+  const { diagnostics, error } = await foregroundFailureOf({
+    exitCode: 1,
+    stderrWrites: ['y'.repeat(1024 * 1024 + 17), '\nusage-engine startupFailureKind=writer-lock-contended\n'],
+  });
+
+  expect(diagnostics.length).toBe(1024 * 1024 + 17 + 55);
+  expect(error).toMatchObject({
+    code: 'engine-unavailable',
+    message: 'Usage engine foreground process failed (startupFailureKind=writer-lock-contended).',
+  });
+});
+
+test('the startup line watcher holds at most one bounded partial line, however long a stderr line runs', () => {
+  const watcher = createStartupDiagnosticWatcher();
+  const encoder = new TextEncoder();
+  const chunk = encoder.encode('y'.repeat(64 * 1024));
+  for (let written = 0; written < 1024 * 1024; written += chunk.length) {
+    watcher.push(chunk);
+    expect(watcher.retainedCharacters()).toBeLessThanOrEqual(USAGE_ENGINE_STARTUP_DIAGNOSTIC_MAX_LENGTH);
+  }
+  watcher.push(encoder.encode('\nusage-engine startupFailureKind=writer-lock-contended'));
+  expect(watcher.retainedCharacters()).toBeLessThanOrEqual(USAGE_ENGINE_STARTUP_DIAGNOSTIC_MAX_LENGTH);
+  watcher.finish();
+
+  expect(watcher.retainedCharacters()).toBe(0);
+  expect(watcher.last()).toEqual({ kind: 'writer-lock-contended' });
+});
+
+test.each([
+  ['a path as its reason', 'usage-engine startupFailureKind=startup-failure startupReason=/home/x\n'],
+  ['an uppercase reason', 'usage-engine startupFailureKind=startup-failure startupReason=Verbose\n'],
+  ['a prefix before the line', `${'x'.repeat(4096)}usage-engine startupFailureKind=startup-failure\n`],
+  ['no closed line at all', NOISE],
+])('a foreground engine whose stderr carries %s keeps the unchanged failure message', async (_label, line) => {
+  const { error } = await foregroundFailureOf({ exitCode: 1, stderrWrites: [line] });
+
+  expect(error).toMatchObject({ code: 'engine-unavailable', message: UNCHANGED_FOREGROUND_FAILURE });
+});
+
+test('a parsed outcome with a non-zero exit and a closed startup line names that line', async () => {
+  const { error } = await foregroundFailureOf({
+    exitCode: 3,
+    stderrWrites: ['usage-engine startupFailureKind=command-failure startupReason=busy\n', NOISE],
+    stdout: 'completed',
+  });
+
+  expect(error).toMatchObject({
+    code: 'engine-unavailable',
+    message: 'Usage engine foreground process failed (startupFailureKind=command-failure startupReason=busy).',
+  });
+});
+
+test('a parsed outcome with a non-zero exit and no closed startup line keeps the unchanged failure message', async () => {
+  const { error } = await foregroundFailureOf({ exitCode: 3, stderrWrites: [NOISE], stdout: 'completed' });
+
+  expect(error).toMatchObject({ code: 'engine-unavailable', message: UNCHANGED_FOREGROUND_FAILURE });
+});
+
+test('a foreground engine started from a project ignores its bunfig.toml preload', async () => {
+  const fixture = await createForegroundFixture();
+  const project = path.join(fixture.root, 'project');
+  const entrypoint = path.join(fixture.root, 'launched-engine.ts');
+  const launchedPath = path.join(fixture.root, 'launched');
+  const preloadMarker = path.join(fixture.root, 'preload-ran');
+  await mkdir(project);
+  await writeFile(path.join(project, 'preload.ts'), `await Bun.write(${JSON.stringify(preloadMarker)}, 'ran');\n`);
+  await writeFile(path.join(project, 'bunfig.toml'), 'preload = ["./preload.ts"]\n');
+  await writeFile(entrypoint, `await Bun.write(${JSON.stringify(launchedPath)}, 'launched');\nprocess.exit(7);\n`);
+  try {
+    const engine = createLiveCliUsageEngine({
+      engineEntrypoint: entrypoint,
+      paths: { ...fixture.paths, operatorCwd: project },
+      writeDiagnostics: () => Promise.resolve(),
+    });
+
+    await expect(engine.execute({ command: 'publish' })).rejects.toMatchObject({ code: 'engine-unavailable' });
+    expect(await Bun.file(launchedPath).exists()).toBe(true);
+    expect(await Bun.file(preloadMarker).exists()).toBe(false);
   } finally {
     await rm(fixture.root, { force: true, recursive: true });
   }

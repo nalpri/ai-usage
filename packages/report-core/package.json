@@ -4,9 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts",
     "./analytics": "./src/analytics.ts",
-    "./auth": "./src/auth.ts",
     "./canonical-instant": "./src/canonical-instant.ts",
     "./codex-work-observation": "./src/codex-work-observation.ts",
     "./campaign-label": "./src/campaign-label.ts",
@@ -27,14 +25,14 @@
     "./provider-status": "./src/provider-status.ts",
     "./provider-quota": "./src/provider-quota.ts",
     "./observatory": "./src/observatory.ts",
-    "./model-identity": "./src/model-identity.ts",
     "./provenance": "./src/provenance.ts",
     "./project-alias": "./src/project-alias.ts",
     "./project-group": "./src/project-group.ts",
-    "./quota-window-duration": "./src/quota-window-duration.ts",
     "./merge-bundle": "./src/merge-bundle.ts",
     "./merge-proof": "./src/merge-proof.ts",
+    "./perf-flag": "./src/perf-flag.ts",
     "./report-data": "./src/report-data.ts",
+    "./report-activity-range": "./src/report-activity-range.ts",
     "./report-budgets": "./src/report-budgets.ts",
     "./report-capture-fingerprint": "./src/report-capture-fingerprint.ts",
     "./session-query": "./src/session-query.ts",
@@ -45,6 +43,7 @@
     "./session-detail": "./src/session-detail.ts",
     "./session-detail-request": "./src/session-detail-request.ts",
     "./session-lineage": "./src/session-lineage.ts",
+    "./schema-boundary": "./src/schema-boundary.ts",
     "./served-revision": "./src/served-revision.ts",
     "./snapshot": "./src/snapshot.ts",
     "./source-control": "./src/source-control.ts",
@@ -72,5 +71,8 @@
     "format": "biome format --write .",
     "lint": "biome check .",
     "test": "bun test"
+  },
+  "dependencies": {
+    "effect": "^4.0.5"
   }
 }

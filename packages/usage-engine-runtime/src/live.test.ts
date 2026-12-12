@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
@@ -12,8 +12,14 @@ import {
   WideEventResourceService,
   WideEventSink,
 } from '@ai-usage/effect-runtime';
+import { formatLocalHistoryError, LocalHistoryError } from '@ai-usage/local-machine/errors';
 import { createLocalHistoryStorage, LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
-import { ensureMachineConfig, readAiUsageConfig, writeMachineConfig } from '@ai-usage/local-machine/machine-config';
+import {
+  aiUsageConfigPath,
+  ensureMachineConfig,
+  readAiUsageConfig,
+  writeMachineConfig,
+} from '@ai-usage/local-machine/machine-config';
 import { createUsageMergeBundle, serializeUsageMergeBundle } from '@ai-usage/report-core/merge-bundle';
 import { parseMergePreviewProof } from '@ai-usage/report-core/merge-proof';
 import { projectSourceSelectorKey } from '@ai-usage/report-core/project-group';
@@ -24,14 +30,20 @@ import {
   parseSourceControlSnapshot,
   type SourceControlView,
 } from '@ai-usage/report-core/source-control';
+import { claudeDesktopFixtureRegistry } from '@ai-usage/report-core/test-fixtures/claude-desktop-sessions';
 import { actualCost, normalizeUsageRow } from '@ai-usage/report-core/usage-row';
+import type { ClaudeDesktopSessionObservation } from '@ai-usage/report-core/work-attention';
+import { parseClaudeDesktopSessionFile } from '@ai-usage/report-core/work-attention-native';
 import {
   parseUsageEngineHandoffId,
+  parseUsageEngineMergePreviewOutput,
   parseUsageEngineProjectSourceReference,
   parseUsageEnginePublicationRevision,
+  type UsageEngineCommand,
 } from '@ai-usage/usage-engine-control';
 import type { UsageFileMergeService } from '@ai-usage/usage-merge';
 import {
+  importClaudeDesktopSessions,
   importLocalRows,
   importSkillObservations,
   initializeUsageStore,
@@ -149,8 +161,71 @@ describe('live usage engine publication', () => {
       rowsBytes: first.rowsBytes,
     });
     expect(first).not.toHaveProperty('previousRowCount');
+    expect(first).not.toHaveProperty('claudeDesktopTitlesSkipped');
     expect(current.revision).toBe(first.revision);
     expect(current.rowCount).toBe(0);
+  });
+
+  test('returns the Desktop rows the publication capture refused, so the publication event carries them', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'plan155-engine-desktop-refused-'));
+    roots.push(root);
+    const dbPath = path.join(root, 'state', 'usage.sqlite');
+    await Effect.runPromise(initializeUsageStore({ dbPath }));
+    await Effect.runPromise(importLocalRows({ dbPath, machine, rows: [] }));
+    await Effect.runPromise(updateUsageMachineLabel({ dbPath, machine, updatedAt: now }));
+    const registry = claudeDesktopFixtureRegistry({
+      cliSessionIdWithTranscript: 'cli-fixture-transcript',
+      epoch: now,
+      repository: '/fixture/repository',
+      variant: 'minimal',
+    });
+    const observations: ClaudeDesktopSessionObservation[] = [];
+    for (const entry of registry.documents) {
+      const parsed = parseClaudeDesktopSessionFile(entry.document, {
+        accountDirectory: entry.account,
+        fileModifiedAt: entry.modifiedAt.toISOString(),
+        machineId: machine.id,
+        observedAt: entry.modifiedAt.toISOString(),
+        organizationDirectory: entry.organization,
+        relativeFilePath: `.config/Claude/claude-code-sessions/${entry.account}/${entry.organization}/${entry.fileName}`,
+      });
+      if (parsed.kind === 'observation') {
+        observations.push(parsed.observation);
+      }
+    }
+    await Effect.runPromise(
+      importClaudeDesktopSessions({
+        collectedAt: now,
+        completeness: {
+          filesParsed: observations.length,
+          filesSeen: registry.documents.length,
+          rejected: 0,
+          truncated: false,
+          unsupported: registry.documents.length - observations.length,
+        },
+        dbPath,
+        machineId: machine.id,
+        observations,
+      }),
+    );
+    const { Database } = await import('bun:sqlite');
+    const writable = new Database(dbPath);
+    try {
+      writable
+        .query('UPDATE claude_desktop_sessions SET prior_cli_session_ids_json = ? WHERE desktop_session_id = ?')
+        .run('not json', observations[0]?.desktopSessionId ?? '');
+    } finally {
+      writable.close(true);
+    }
+    const publisher = createDurableReportPublisher({
+      configCwd: root,
+      dbPath,
+      machine,
+      now: () => now,
+      storage: createLocalHistoryStorage(path.join(root, 'home')),
+    });
+
+    expect(await publisher.publish()).toMatchObject({ changed: true, claudeDesktopTitlesSkipped: 1 });
   });
 
   test('reports the publication phases with memory figures when AI_USAGE_PERF is enabled, and nothing otherwise', async () => {
@@ -1113,6 +1188,7 @@ describe('live usage engine publication', () => {
         mergeDeleted: 0,
         mergeFleetChanged: true,
         mergeInserted: 2,
+        mergeReactivated: 0,
         mergeRows: 2,
         mergeSuperseded: 0,
         mergeUnchanged: 0,
@@ -1162,6 +1238,7 @@ describe('live usage engine publication', () => {
             inserted: 0,
             machine: { id: 'preview-peer', label: 'Preview Peer' },
             omittedWarningCount: 0,
+            reactivated: 0,
             rows: 0,
             superseded: 0,
             unchanged: 0,
@@ -1193,6 +1270,56 @@ describe('live usage engine publication', () => {
 
     await expect(preview).rejects.toThrow('aborted');
     await expect(Bun.file(handoffPath).exists()).resolves.toBe(false);
+  });
+
+  test('carries the reactivated count of a merge preview to the control contract', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'plan159-engine-preview-reactivated-'));
+    roots.push(root);
+    const inboxDirectory = path.join(root, 'state', 'inbox');
+    await mkdir(inboxDirectory, { mode: 0o700, recursive: true });
+    const handoffId = parseUsageEngineHandoffId('reactivated-preview');
+    await writeFile(path.join(inboxDirectory, `${handoffId}.upload`), '{}', { mode: 0o600 });
+    const mergeService: UsageFileMergeService = {
+      confirmManualMergeBundle: () => Effect.die(new Error('Confirmation is not used by this fixture.')),
+      previewManualMergeBundle: () =>
+        Effect.succeed({
+          ...parseMergePreviewProof({
+            confirmationToken: `v1.${'b'.repeat(64)}`,
+            documentDigest: 'a'.repeat(64),
+          }),
+          bytes: 2,
+          deleted: 0,
+          fleetChanged: true,
+          generatedAt: now.toISOString(),
+          inserted: 0,
+          machine: { id: 'preview-peer', label: 'Preview Peer' },
+          omittedWarningCount: 0,
+          reactivated: 1,
+          rows: 1,
+          superseded: 0,
+          unchanged: 0,
+          updated: 1,
+          warningCount: 0,
+          warningItems: [],
+          warnings: 0,
+        }),
+    };
+    const port = createLiveUsageEngineMutationPort({
+      configCwd: root,
+      dbPath: path.join(root, 'state', 'usage.sqlite'),
+      inboxDirectory,
+      machine,
+      mergeService,
+      operatorCwd: root,
+      storage: createLocalHistoryStorage(path.join(root, 'home')),
+    });
+
+    const output = await port.previewMerge(
+      { command: 'preview-merge', input: { handoffId, kind: 'inbox-handoff' } },
+      new AbortController().signal,
+    );
+
+    expect(parseUsageEngineMergePreviewOutput(output).result).toMatchObject({ reactivated: 1, updated: 1 });
   });
 
   test('surfaces both machine config and database compensation failures', async () => {
@@ -1355,6 +1482,42 @@ describe('live usage engine publication', () => {
     await expect(Bun.file(handoffPath).exists()).resolves.toBe(false);
     releaseHolder();
     await holder;
+  });
+
+  test('creates the quota helpers working directory owner-only in the engine state directory at start', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'plan136-engine-quota-helpers-'));
+    roots.push(root);
+    const dbPath = path.join(root, 'state', 'usage.sqlite');
+    const inboxDirectory = path.join(root, 'state', 'inbox');
+    const temporaryRoot = path.join(root, 'temporary');
+    await Promise.all([
+      mkdir(inboxDirectory, { mode: 0o700, recursive: true }),
+      mkdir(temporaryRoot, { mode: 0o700, recursive: true }),
+    ]);
+    const storage = createLocalHistoryStorage(path.join(root, 'home'));
+    await Effect.runPromise(initializeUsageStore({ dbPath }));
+    await Effect.runPromise(writeMachineConfig(machine).pipe(Effect.provideService(LocalHistoryStorage, storage)));
+    const runtime = createLiveUsageEngineRuntime({
+      sourceOptions: isolatedSourceOptions,
+      acquireWriterLease: async () => ({ release: async () => undefined }),
+      codexLiveAvailable: () => false,
+      configCwd: root,
+      dbPath,
+      inboxDirectory,
+      instanceId: '13613613-6136-4136-8136-136136136136',
+      now: () => now,
+      operatorCwd: root,
+      storage,
+      temporaryRoot,
+      wideEventSinkLayer: makeTestWideEventSinkLayer(noopWideEventSink),
+    });
+
+    await runtime.start();
+    const quotaHelpers = await lstat(path.join(root, 'state', 'quota-helpers'));
+    await runtime.dispose();
+
+    expect(quotaHelpers.isDirectory()).toBe(true);
+    expect(quotaHelpers.mode % 0o1000).toBe(0o700);
   });
 
   test('reconciles stored local rows to authoritative machine config before initial publication', async () => {
@@ -1555,6 +1718,260 @@ describe('live usage engine publication', () => {
     ]);
     expect(afterCampaignLabel.revision).toBe(afterGroups.revision);
     expect(resetCampaignConfig.campaignLabelOverrides).toBeUndefined();
+  });
+
+  // A replacement by reference names the served revision its groups were read at. The engine accepts it
+  // only while the config's project groups still equal that revision's, compared inside the locked
+  // config update; otherwise it refuses with `project-groups-stale` and writes nothing (ADR 0116).
+  describe('project group replacement by reference against the current groups', () => {
+    const projectMachine = { id: 'project-groups-machine', label: 'Project Groups Machine' };
+    const selectorFor = (sourcePath: string) => ({ machineId: projectMachine.id, sourcePath });
+    const referenceFor = (sourcePath: string) =>
+      parseUsageEngineProjectSourceReference(
+        `project-source:${createHash('sha256')
+          .update(projectSourceSelectorKey(selectorFor(sourcePath)))
+          .digest('hex')}`,
+      );
+    const rowFor = (project: string) => ({
+      ...normalizeUsageRow({
+        calls: 1,
+        cost: actualCost(null),
+        date: now,
+        endDate: now,
+        harness: 'Codex',
+        model: 'gpt-5',
+        name: `${project} session`,
+        project,
+        provider: 'OpenAI',
+        tokens: { cr: 0, cw: 0, in: 10, out: 5 },
+      }),
+      source: { harnessKey: 'codex', sourcePath: `/work/${project}`, sourceSessionId: `${project}-session` },
+    });
+
+    const startProjectGroupEngine = async () => {
+      const root = await mkdtemp(path.join(tmpdir(), 'project-groups-cas-'));
+      roots.push(root);
+      const dbPath = path.join(root, 'state', 'usage.sqlite');
+      const inboxDirectory = path.join(root, 'state', 'inbox');
+      const temporaryRoot = path.join(root, 'temporary');
+      await Promise.all([
+        mkdir(inboxDirectory, { mode: 0o700, recursive: true }),
+        mkdir(temporaryRoot, { mode: 0o700, recursive: true }),
+      ]);
+      const storage = createLocalHistoryStorage(path.join(root, 'home'));
+      let clock = now;
+      await Effect.runPromise(initializeUsageStore({ dbPath }));
+      await Effect.runPromise(
+        importLocalRows({ dbPath, machine: projectMachine, rows: [rowFor('project-a'), rowFor('project-b')] }),
+      );
+      await Effect.runPromise(
+        writeMachineConfig(projectMachine).pipe(Effect.provideService(LocalHistoryStorage, storage)),
+      );
+      const runtime = createLiveUsageEngineRuntime({
+        sourceOptions: isolatedSourceOptions,
+        acquireWriterLease: async () => ({ release: async () => undefined }),
+        codexLiveAvailable: () => false,
+        configCwd: root,
+        dbPath,
+        inboxDirectory,
+        initialSourceDetection: 'deferred',
+        instanceId: 'efefefef-efef-4fef-8fef-efefefefefef',
+        now: () => clock,
+        operatorCwd: root,
+        storage,
+        temporaryRoot,
+        wideEventSinkLayer: makeTestWideEventSinkLayer(noopWideEventSink),
+      });
+      await runtime.start();
+      let commands = 0;
+      const configPath = aiUsageConfigPath(storage);
+      return {
+        advanceClock: (milliseconds: number): void => {
+          clock = new Date(clock.getTime() + milliseconds);
+        },
+        configBytes: async (): Promise<string | null> =>
+          (await Bun.file(configPath).exists()) ? await Bun.file(configPath).text() : null,
+        configPath,
+        configuredGroups: async () =>
+          (await Effect.runPromise(readAiUsageConfig.pipe(Effect.provideService(LocalHistoryStorage, storage))))
+            .projectGroups,
+        currentRevision: async () =>
+          (await Effect.runPromise(queryCurrentServedReportRevision({ dbPath, now: clock.getTime() }))).revision,
+        dispose: async () => await runtime.dispose(),
+        run: async (command: UsageEngineCommand) => {
+          commands += 1;
+          const commandId = `project-groups-${commands}`;
+          await runtime.executeCommand(command, commandId);
+          return await runtime.waitForCommand(commandId);
+        },
+      };
+    };
+    type ProjectGroupEngine = Awaited<ReturnType<typeof startProjectGroupEngine>>;
+
+    const byReference = (
+      revision: string,
+      groups: readonly { readonly id: string; readonly name: string; readonly sources: readonly string[] }[],
+    ): UsageEngineCommand => ({
+      command: 'replace-project-groups-by-reference',
+      projectGroups: groups.map((group) => ({
+        id: group.id,
+        name: group.name,
+        sources: group.sources.map(referenceFor),
+      })),
+      revision: parseUsageEnginePublicationRevision(revision),
+    });
+    const byValue = (
+      groups: readonly { readonly id: string; readonly name: string; readonly sources: readonly string[] }[],
+    ): UsageEngineCommand => ({
+      command: 'replace-project-groups',
+      projectGroups: groups.map((group) => ({
+        id: group.id,
+        name: group.name,
+        sources: group.sources.map(selectorFor),
+      })),
+    });
+    const groupA = { id: 'group-a', name: 'Group A', sources: ['/work/project-a'] };
+    const groupB = { id: 'group-b', name: 'Group B', sources: ['/work/project-b'] };
+    const stale = { error: { code: 'project-groups-stale' }, state: 'failed' } as const;
+    const succeeded = { state: 'succeeded' } as const;
+
+    const withEngine = async (scenario: (engine: ProjectGroupEngine) => Promise<void>): Promise<void> => {
+      const engine = await startProjectGroupEngine();
+      try {
+        await scenario(engine);
+      } finally {
+        await engine.dispose();
+      }
+    };
+
+    test('accepts a replacement read from the groups the config still holds', async () => {
+      await withEngine(async (engine) => {
+        const read = await engine.currentRevision();
+        expect(await engine.run(byReference(read, [groupA]))).toMatchObject(succeeded);
+        expect(await engine.configuredGroups()).toEqual([
+          { id: 'group-a', name: 'Group A', sources: [selectorFor('/work/project-a')] },
+        ]);
+      });
+    });
+
+    test('accepts a replacement read at an older revision when later publications left the groups unchanged', async () => {
+      await withEngine(async (engine) => {
+        const read = await engine.currentRevision();
+        // A publication with no project group write: what a collection cycle does while a detail is open.
+        expect(
+          await engine.run({
+            command: 'replace-project-aliases',
+            projectAliases: [{ match: ['/work/project-b'], name: 'Aliased B' }],
+          }),
+        ).toMatchObject(succeeded);
+        expect(await engine.currentRevision()).not.toBe(read);
+        expect(await engine.run(byReference(read, [groupA]))).toMatchObject(succeeded);
+        expect((await engine.configuredGroups())?.map((group) => group.id)).toEqual(['group-a']);
+      });
+    });
+
+    test('refuses a replacement read at a superseded revision that has since expired, and writes nothing', async () => {
+      await withEngine(async (engine) => {
+        expect(await engine.run(byValue([groupA]))).toMatchObject(succeeded);
+        const read = await engine.currentRevision();
+        // A publication with no project group write supersedes the revision the view keeps.
+        expect(
+          await engine.run({
+            command: 'replace-project-aliases',
+            projectAliases: [{ match: ['/work/project-b'], name: 'Aliased B' }],
+          }),
+        ).toMatchObject(succeeded);
+        expect(await engine.currentRevision()).not.toBe(read);
+        // Past the served-revision TTL (five minutes): the groups that were read can no longer be checked.
+        engine.advanceClock(6 * 60 * 1000);
+        const before = await engine.configBytes();
+        expect(await engine.run(byReference(read, [groupA, groupB]))).toMatchObject(stale);
+        expect(await engine.configBytes()).toBe(before);
+      });
+    });
+
+    test('refuses a replacement read at a revision the store does not hold, and writes nothing', async () => {
+      await withEngine(async (engine) => {
+        expect(await engine.run(byValue([groupA]))).toMatchObject(succeeded);
+        const before = await engine.configBytes();
+        expect(await engine.run(byReference('unknown-revision', [groupA, groupB]))).toMatchObject(stale);
+        expect(await engine.configBytes()).toBe(before);
+      });
+    });
+
+    test('refuses a second replacement read before an earlier one was accepted, and writes nothing', async () => {
+      await withEngine(async (engine) => {
+        const read = await engine.currentRevision();
+        expect(await engine.run(byReference(read, [groupA]))).toMatchObject(succeeded);
+        const before = await engine.configBytes();
+        expect(await engine.run(byReference(read, [groupB]))).toMatchObject(stale);
+        expect(await engine.configBytes()).toBe(before);
+      });
+    });
+
+    test('refuses a replacement read before a replacement by value, and writes nothing', async () => {
+      await withEngine(async (engine) => {
+        const read = await engine.currentRevision();
+        expect(await engine.run(byValue([groupB]))).toMatchObject(succeeded);
+        const before = await engine.configBytes();
+        expect(await engine.run(byReference(read, [groupA]))).toMatchObject(stale);
+        expect(await engine.configBytes()).toBe(before);
+      });
+    });
+
+    test('refuses a replacement read before the config was edited by hand, and writes nothing', async () => {
+      await withEngine(async (engine) => {
+        const read = await engine.currentRevision();
+        await mkdir(path.dirname(engine.configPath), { mode: 0o700, recursive: true });
+        await writeFile(
+          engine.configPath,
+          `${JSON.stringify({ projectGroups: [{ ...groupB, sources: groupB.sources.map(selectorFor) }] }, null, 2)}\n`,
+          { mode: 0o600 },
+        );
+        const before = await engine.configBytes();
+        // Nothing published the edit: the revision the editor read is still the current one.
+        expect(await engine.currentRevision()).toBe(read);
+        expect(await engine.run(byReference(read, [groupA]))).toMatchObject(stale);
+        expect(await engine.configBytes()).toBe(before);
+      });
+    });
+
+    test('refuses a replacement read before the same groups were written in another order', async () => {
+      await withEngine(async (engine) => {
+        expect(await engine.run(byValue([groupA, groupB]))).toMatchObject(succeeded);
+        const read = await engine.currentRevision();
+        expect(await engine.run(byValue([groupB, groupA]))).toMatchObject(succeeded);
+        const before = await engine.configBytes();
+        expect(await engine.run(byReference(read, [groupA]))).toMatchObject(stale);
+        expect(await engine.configBytes()).toBe(before);
+      });
+    });
+
+    test('refuses a source reference neither the current nor the read groups know with the same code', async () => {
+      await withEngine(async (engine) => {
+        const initial = await engine.currentRevision();
+        expect(await engine.run(byValue([groupA]))).toMatchObject(succeeded);
+        // Read at the revision that published group A, so the groups compared are equal: only the
+        // reference is unknown.
+        const read = await engine.currentRevision();
+        expect(read).not.toBe(initial);
+        const before = await engine.configBytes();
+        expect(
+          await engine.run({
+            command: 'replace-project-groups-by-reference',
+            projectGroups: [
+              {
+                id: 'unknown-group',
+                name: 'Unknown Group',
+                sources: [parseUsageEngineProjectSourceReference(`project-source:${'0'.repeat(64)}`)],
+              },
+            ],
+            revision: parseUsageEnginePublicationRevision(read),
+          }),
+        ).toMatchObject(stale);
+        expect(await engine.configBytes()).toBe(before);
+      });
+    });
   });
 
   test('cleans rejected handoffs and preserves stale typing when its cleanup also fails', async () => {
@@ -1874,16 +2291,72 @@ describe('live usage engine publication', () => {
     const failure = await runtime.start().catch((error: unknown) => error);
     await runtime.dispose().catch(() => undefined);
 
-    // Startup cleanup can fail too (shutdown reads the machine that config validation never set);
-    // the lifecycle then rejects with an AggregateError whose first error is the startup failure.
-    const startupFailure = failure instanceof AggregateError ? failure.errors[0] : failure;
-    expect(startupFailure).toBeInstanceOf(UsageEngineStartupError);
-    expect(startupFailure).toMatchObject({ phase: 'config-validation' });
-    expect((startupFailure as UsageEngineStartupError).cause).toBeInstanceOf(SyntaxError);
-    expect((startupFailure as Error).message).not.toContain(root);
+    // The machine was never set, so cleanup has no worker to stop: the start rejects with the startup
+    // failure itself, whose cause is the typed config read failure.
+    expect(failure).toBeInstanceOf(UsageEngineStartupError);
+    expect(failure).toMatchObject({ phase: 'config-validation' });
+    const cause = (failure as UsageEngineStartupError).cause;
+    expect(cause).toBeInstanceOf(LocalHistoryError);
+    expect(cause).toMatchObject({ operation: 'readAiUsageConfig' });
+    expect((failure as Error).message).not.toContain(root);
+    expect(formatLocalHistoryError(cause as LocalHistoryError)).not.toContain('sourcePolicies');
     const events = capture.events();
     expect(events.find((event) => event.boundary === 'migration')).toMatchObject({ outcome: 'success' });
     expect(JSON.stringify(events)).not.toContain(root);
+  });
+
+  test('does not reopen or migrate the store during cleanup after store initialization failed', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'plan159-engine-failed-store-initialization-'));
+    roots.push(root);
+    const home = path.join(root, 'home');
+    const dbPath = path.join(root, 'state', 'usage.sqlite');
+    const inboxDirectory = path.join(root, 'state', 'inbox');
+    const temporaryRoot = path.join(root, 'legacy-temp');
+    await Promise.all([
+      mkdir(inboxDirectory, { mode: 0o700, recursive: true }),
+      mkdir(temporaryRoot, { mode: 0o700, recursive: true }),
+      mkdir(home, { mode: 0o700, recursive: true }),
+    ]);
+    // A store from a newer engine: every writer open refuses it, so a second open in cleanup would fail again.
+    const { Database } = await import('bun:sqlite');
+    const newerStore = new Database(dbPath, { create: true, readwrite: true });
+    newerStore.exec('PRAGMA user_version = 999');
+    newerStore.close();
+    await chmod(dbPath, 0o600);
+    const instanceId = '77777777-7777-4777-8777-777777777777';
+    const runtime = createLiveUsageEngineRuntime({
+      sourceOptions: isolatedSourceOptions,
+      acquireWriterLease: async () => ({ release: async () => undefined }),
+      codexLiveAvailable: () => false,
+      configCwd: root,
+      dbPath,
+      inboxDirectory,
+      instanceId,
+      now: () => now,
+      operatorCwd: root,
+      storage: createLocalHistoryStorage(home),
+      temporaryRoot,
+      wideEventSinkLayer: Layer.merge(
+        Layer.succeed(WideEventSink, makeCaptureWideEventSink()),
+        Layer.succeed(
+          WideEventResourceService,
+          makeAiUsageWideEventResource({ instanceId, nodeEnvironment: 'test', surface: 'engine' }),
+        ),
+      ),
+    });
+
+    const failure = await runtime.start().catch((error: unknown) => error);
+    await runtime.dispose().catch(() => undefined);
+
+    // Cleanup skips the store quiesce, which would reopen the writer and run the migrations a second time.
+    expect(failure).toBeInstanceOf(UsageEngineStartupError);
+    expect(failure).toMatchObject({ phase: 'store-initialization' });
+    const inspection = new Database(dbPath, { create: false, readonly: true });
+    try {
+      expect(inspection.query('PRAGMA user_version').get()).toEqual({ user_version: 999 });
+    } finally {
+      inspection.close();
+    }
   });
 
   test('starts lock-first against isolated paths and reports the initial durable revision ready', async () => {
@@ -2202,6 +2675,7 @@ describe('live mutation command outcomes through the writer gate', () => {
               tokens: { cr: 0, cw: 0, in: 10, out: 5 },
             }),
           ],
+          source: { hostname: 'snapshot-peer', platform: 'linux' },
         }),
       ),
       { mode: 0o600 },
@@ -2244,7 +2718,7 @@ describe('live mutation command outcomes through the writer gate', () => {
 
     expect(snapshotCompletion).toMatchObject({ error: { code: 'merge-invalid-input' }, state: 'failed' });
     expect(invalidJsonCompletion).toMatchObject({ error: { code: 'merge-invalid-json' }, state: 'failed' });
-    expect(staleSelectionCompletion).toMatchObject({ error: { code: 'command-rejected' }, state: 'failed' });
+    expect(staleSelectionCompletion).toMatchObject({ error: { code: 'project-groups-stale' }, state: 'failed' });
     expect(status).toMatchObject({ degradedReason: null, readiness: 'ready' });
     await expect(Bun.file(snapshotHandoffPath).exists()).resolves.toBe(false);
     await expect(Bun.file(handoffPath).exists()).resolves.toBe(false);

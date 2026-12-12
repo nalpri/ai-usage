@@ -32,6 +32,8 @@ const demoRows: SerializedRow[] = [
     lineDelta: 980,
     source: {
       harnessKey: 'codex',
+      // A `codex exec` run: the Sessions table marks it "Non-interactive" (ADR 0110).
+      launchMode: 'exec',
       machineId: 'fixture-machine',
       machineLabel: 'Fixture Machine',
       rootSourceSessionId: 'campaign-root',
@@ -192,6 +194,8 @@ demoRows.push(
     }),
     source: {
       harnessKey: 'claude',
+      // An interactive launch is the common case and shows no label.
+      launchMode: 'interactive',
       machineId: 'fixture-machine',
       machineLabel: 'Fixture Machine',
       rootSourceSessionId: 'claude-history-fallback',

@@ -19,29 +19,64 @@ const checkedExtensions = new Set(['.cjs', '.js', '.jsx', '.mjs', '.svelte', '.t
 const workspacePackageParents = ['apps', 'packages'];
 const workspaceImportPattern =
   /\b(?:import|export)\s+(?:type\s+)?(?:[^'";]+?\s+from\s*)?['"](@ai-usage\/[^'"]+)['"]|\bimport\(\s*['"](@ai-usage\/[^'"]+)['"]\s*\)|\bimport\.meta\.resolve\(\s*['"](@ai-usage\/[^'"]+)['"]\s*\)/g;
+// `Bun.resolveSync` names an export by specifier without importing it (a tool locating a package's sources). It counts
+// as an importer of that export, but is not held to the declared-key rule: a test may resolve an undeclared key on
+// purpose to assert that it fails.
+const workspaceResolutionPattern = /\bBun\.resolveSync\(\s*['"](@ai-usage\/[^'"]+)['"]/g;
 
 interface PackageInterface {
-  exports: Set<string>;
+  /** Each declared export key and the file it names, relative to the package directory (`null` when it names none). */
+  exports: Map<string, string | null>;
+  packageDirectory: string;
   packageName: string;
 }
 
-interface Violation {
+interface WorkspaceImport {
+  exportKey: string;
   file: string;
+  /** `import` for an import or export statement, a dynamic import or `import.meta.resolve`; `resolution` for `Bun.resolveSync`. */
+  kind: 'import' | 'resolution';
   line: number;
-  message: string;
+  packageName: string;
   specifier: string;
+}
+
+interface Violation {
+  location: string;
+  message: string;
 }
 
 const root = process.cwd();
 
-const packageExportKeys = (exportsValue: unknown) => {
+/** The file an export target names: a string, or the `import`, `default` or `types` condition of an object. */
+const exportTargetFile = (target: unknown): string | null => {
+  if (typeof target === 'string') {
+    return target;
+  }
+  if (!isRecord(target)) {
+    return null;
+  }
+  for (const condition of ['import', 'default', 'types']) {
+    const value = target[condition];
+    if (typeof value === 'string') {
+      return value;
+    }
+  }
+  return null;
+};
+
+const packageExports = (exportsValue: unknown): Map<string, string | null> => {
   if (typeof exportsValue === 'string') {
-    return new Set(['.']);
+    return new Map([['.', exportsValue]]);
   }
   if (!isRecord(exportsValue)) {
-    return new Set<string>();
+    return new Map();
   }
-  return new Set(Object.keys(exportsValue).filter((key) => key === '.' || key.startsWith('./')));
+  return new Map(
+    Object.entries(exportsValue)
+      .filter(([key]) => key === '.' || key.startsWith('./'))
+      .map(([key, target]) => [key, exportTargetFile(target)]),
+  );
 };
 
 async function readPackageInterface(packageJsonPath: string): Promise<PackageInterface | null> {
@@ -59,7 +94,8 @@ async function readPackageInterface(packageJsonPath: string): Promise<PackageInt
     return null;
   }
   return {
-    exports: packageExportKeys(json.exports),
+    exports: packageExports(json.exports),
+    packageDirectory: path.dirname(packageJsonPath),
     packageName: json.name,
   };
 }
@@ -115,54 +151,95 @@ const parseWorkspaceSpecifier = (specifier: string) => {
   };
 };
 
-async function collectViolations(workspacePackages: Map<string, PackageInterface>) {
-  const files = await collectSourceFiles(root);
-  const violations: Violation[] = [];
+const specifierMatches = (file: string, text: string, pattern: RegExp, kind: WorkspaceImport['kind']) =>
+  [...text.matchAll(pattern)].flatMap((match): WorkspaceImport[] => {
+    const specifier = match[1] ?? match[2] ?? match[3];
+    const parsed = specifier ? parseWorkspaceSpecifier(specifier) : null;
+    return specifier && parsed ? [{ ...parsed, file, kind, line: lineNumberFor(text, match.index), specifier }] : [];
+  });
 
-  for (const file of files) {
+/** Every `@ai-usage/*` specifier a source file of the workspace imports or resolves, with where it does. */
+async function collectWorkspaceImports(): Promise<WorkspaceImport[]> {
+  const imports: WorkspaceImport[] = [];
+  for (const file of await collectSourceFiles(root)) {
     const text = await readFile(file, 'utf8');
-    for (const match of text.matchAll(workspaceImportPattern)) {
-      const specifier = match[1] ?? match[2] ?? match[3];
-      if (!specifier) {
-        continue;
-      }
-      const parsed = parseWorkspaceSpecifier(specifier);
-      if (!parsed) {
-        continue;
-      }
+    imports.push(
+      ...specifierMatches(file, text, workspaceImportPattern, 'import'),
+      ...specifierMatches(file, text, workspaceResolutionPattern, 'resolution'),
+    );
+  }
+  return imports;
+}
 
-      const packageInterface = workspacePackages.get(parsed.packageName);
-      if (!packageInterface) {
-        violations.push({
-          file: path.relative(root, file),
-          line: lineNumberFor(text, match.index),
-          message: 'Unknown @ai-usage workspace package import.',
-          specifier,
-        });
+/** An import must name a declared export key of a workspace package. */
+const undeclaredImportViolations = (
+  workspacePackages: Map<string, PackageInterface>,
+  imports: readonly WorkspaceImport[],
+): Violation[] =>
+  imports.flatMap((workspaceImport): Violation[] => {
+    if (workspaceImport.kind !== 'import') {
+      return [];
+    }
+    const location = `${path.relative(root, workspaceImport.file)}:${workspaceImport.line} ${workspaceImport.specifier}`;
+    const packageInterface = workspacePackages.get(workspaceImport.packageName);
+    if (!packageInterface) {
+      return [{ location, message: 'Unknown @ai-usage workspace package import.' }];
+    }
+    if (!packageInterface.exports.has(workspaceImport.exportKey)) {
+      return [{ location, message: `Import is not declared in ${workspaceImport.packageName} package exports.` }];
+    }
+    return [];
+  });
+
+const importKey = (packageName: string, exportKey: string) => `${packageName}\u0000${exportKey}`;
+
+/**
+ * An export key whose target is a single file under `./src/` must be imported by at least one file other than that
+ * target (tests count, and so does a `Bun.resolveSync` of its specifier). Targets outside `./src/` (generated
+ * trees) and wildcard keys are not checked.
+ */
+const unimportedExportViolations = (
+  workspacePackages: Map<string, PackageInterface>,
+  imports: readonly WorkspaceImport[],
+): Violation[] => {
+  const importers = new Map<string, Set<string>>();
+  for (const workspaceImport of imports) {
+    const key = importKey(workspaceImport.packageName, workspaceImport.exportKey);
+    importers.set(key, (importers.get(key) ?? new Set()).add(workspaceImport.file));
+  }
+
+  const violations: Violation[] = [];
+  for (const packageInterface of workspacePackages.values()) {
+    for (const [exportKey, target] of packageInterface.exports) {
+      if (!target?.startsWith('./src/') || exportKey.includes('*')) {
         continue;
       }
-
-      if (!packageInterface.exports.has(parsed.exportKey)) {
+      const targetFile = path.join(packageInterface.packageDirectory, target);
+      const keyImporters = importers.get(importKey(packageInterface.packageName, exportKey)) ?? new Set<string>();
+      if (![...keyImporters].some((file) => file !== targetFile)) {
         violations.push({
-          file: path.relative(root, file),
-          line: lineNumberFor(text, match.index),
-          message: `Import is not declared in ${parsed.packageName} package exports.`,
-          specifier,
+          location: path.relative(root, path.join(packageInterface.packageDirectory, 'package.json')),
+          message: `Export ${exportKey} of ${packageInterface.packageName} is imported by no file; remove it or import it.`,
         });
       }
     }
   }
-
   return violations;
-}
+};
 
-const packages = await discoverWorkspacePackages();
-const violations = await collectViolations(packages);
+const declaredPackages = await discoverWorkspacePackages();
+const workspaceImports = await collectWorkspaceImports();
+const violations = [
+  ...undeclaredImportViolations(declaredPackages, workspaceImports),
+  ...unimportedExportViolations(declaredPackages, workspaceImports),
+];
 
 if (violations.length > 0) {
-  console.error('Workspace package imports must go through declared public package exports.');
+  console.error(
+    'Workspace package imports must go through declared public package exports, and every declared source export needs an importer.',
+  );
   for (const violation of violations) {
-    console.error(`${violation.file}:${violation.line} ${violation.specifier} - ${violation.message}`);
+    console.error(`${violation.location} - ${violation.message}`);
   }
   process.exitCode = 1;
 }

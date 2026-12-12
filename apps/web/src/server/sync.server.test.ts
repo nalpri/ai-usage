@@ -33,13 +33,14 @@ const bundle: UsageMergeBundle = createUsageMergeBundle({
 
 const readModel = (overrides: Partial<UsageReadModel>): UsageReadModel => ({
   queryRevision: () => Promise.reject(new Error('Unexpected revision query')),
+  readCurrentActivityRange: () => Promise.reject(new Error('Unexpected activity range query')),
   readCurrentBootstrap: () => Promise.reject(new Error('Unexpected bootstrap query')),
   readCurrentLocalProjectSources: () => Promise.reject(new Error('Unexpected source query')),
   readCurrentManifest: () => Promise.reject(new Error('Unexpected manifest query')),
-  readLatestProviderQuota: () => Promise.reject(new Error('Unexpected provider quota query')),
   readSkillObservations: () => Promise.reject(new Error('Unexpected skill observation query')),
   readLocalMergeBundle: () => Promise.resolve(bundle),
   readLocalMachine: () => Promise.resolve(bundle.machine),
+  readLocalRowLastSeen: () => Promise.reject(new Error('Unexpected last-seen read')),
   readSyncFleet: () =>
     Promise.resolve({
       currentMachine: bundle.machine,

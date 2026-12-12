@@ -1,28 +1,3 @@
-import { parseSourceControlCommand, parseSourceControlCommandResponse } from '@ai-usage/report-core/source-control';
-import { custom, pipe, transform } from 'valibot';
-
-const parserSchema = <Output>(parser: (input: unknown) => Output, message: string) =>
-  pipe(
-    custom<unknown>((input) => {
-      try {
-        parser(input);
-        return true;
-      } catch {
-        return false;
-      }
-    }, message),
-    transform((input) => parser(input)),
-  );
-
-export const sourceControlCommandSchema = parserSchema(
-  parseSourceControlCommand,
-  'Expected an exact bounded source-control command.',
-);
-export const sourceControlCommandResponseSchema = parserSchema(
-  parseSourceControlCommandResponse,
-  'Expected an exact bounded source-control command response.',
-);
-
 export interface ExplicitControlTransportDescriptor {
   readonly abort: 'request-signal';
   readonly body: 'json-4kib' | 'none';

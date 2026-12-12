@@ -1,4 +1,9 @@
-import { EXECUTOR_HARNESSES, type ExecutorHarness } from '@ai-usage/report-core/work-executors';
+import {
+  EXECUTOR_HARNESS_PROFILES,
+  EXECUTOR_HARNESSES,
+  type ExecutorHarness,
+  executorHarnessLabel,
+} from '@ai-usage/report-core/work-executors';
 import {
   type CandidateIdentity,
   DEFAULT_QUALIFICATION_FRESHNESS,
@@ -29,8 +34,7 @@ export interface RoutingSummaryRow {
   readonly target: string;
 }
 
-export const harnessLabel = (harness: ExecutorHarness): string => (harness === 'claude-code' ? 'Claude Code' : 'Codex');
-const harnessCommand = (harness: ExecutorHarness): string => (harness === 'claude-code' ? 'claude' : 'codex');
+const harnessCommand = (harness: ExecutorHarness): string => EXECUTOR_HARNESS_PROFILES[harness].command;
 
 const authLabel = (observation: ExecutorObservationWire): string => {
   if (observation.binaryPath === null || observation.outcome === 'unavailable') {
@@ -132,7 +136,7 @@ export const routingSummary = (input: RoutingSummaryInput): RoutingSummaryRow[] 
           : 'Execution: a real recommendation can launch a read-only review.',
       harness,
       identity: identities,
-      label: harnessLabel(harness),
+      label: executorHarnessLabel(harness),
       missing: [...new Set(candidates.flatMap((candidate) => candidate.qualificationActions))],
       target,
     };
@@ -162,7 +166,7 @@ export const qualificationHeadline = (qualification: WorkRoutingQualification): 
   const recommendation = qualification.recommendation;
   const candidate = qualification.candidates.find((entry) => entry.candidateId === recommendation.candidateId);
   const who = candidate
-    ? `${harnessLabel(candidate.harness)} · ${candidate.accountScope ?? 'account unknown'} · ${candidate.model ?? 'model not declared'}`
+    ? `${executorHarnessLabel(candidate.harness)} · ${candidate.accountScope ?? 'account unknown'} · ${candidate.model ?? 'model not declared'}`
     : null;
   if (recommendation.kind === 'real') {
     return `Real recommendation: ${who ?? 'unknown candidate'}.`;

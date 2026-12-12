@@ -28,6 +28,12 @@ import {
   UsageEngineRendezvousError,
   usageEngineTargetIdFor,
 } from '@ai-usage/usage-engine-control/node';
+import {
+  parseUsageEngineStartupDiagnostic,
+  USAGE_ENGINE_STARTUP_DIAGNOSTIC_MAX_LENGTH,
+  type UsageEngineStartupDiagnosticFields,
+  usageEngineStartupDiagnosticFieldsText,
+} from '@ai-usage/usage-engine-control/startup-diagnostic';
 import { USAGE_STORE_SCHEMA_VERSION } from '@ai-usage/usage-store/reader';
 import type { CliUsagePaths } from './usage-paths';
 
@@ -213,6 +219,72 @@ const drainDiagnostics = async (
   }
 };
 
+/**
+ * Watches a foreground engine's stderr for its closed startup line and keeps the last one that
+ * parses. Bounded: it holds at most one partial line of `USAGE_ENGINE_STARTUP_DIAGNOSTIC_MAX_LENGTH`
+ * characters, and skips a longer line up to its newline. Only parsed fields leave it, never raw text.
+ */
+export const createStartupDiagnosticWatcher = () => {
+  const decoder = new TextDecoder();
+  let partial = '';
+  let skippingLine = false;
+  let last: UsageEngineStartupDiagnosticFields | undefined;
+  const append = (text: string, start: number, end: number): void => {
+    if (skippingLine) {
+      return;
+    }
+    if (partial.length + end - start > USAGE_ENGINE_STARTUP_DIAGNOSTIC_MAX_LENGTH) {
+      partial = '';
+      skippingLine = true;
+      return;
+    }
+    partial += text.slice(start, end);
+  };
+  const endLine = (): void => {
+    const parsed = skippingLine ? undefined : parseUsageEngineStartupDiagnostic(partial);
+    if (parsed !== undefined) {
+      last = parsed;
+    }
+    partial = '';
+    skippingLine = false;
+  };
+  const consume = (text: string): void => {
+    let start = 0;
+    let newline = text.indexOf('\n', start);
+    while (newline !== -1) {
+      append(text, start, newline);
+      endLine();
+      start = newline + 1;
+      newline = text.indexOf('\n', start);
+    }
+    append(text, start, text.length);
+  };
+  return {
+    /** The stream ended: a last line without a newline counts as complete. */
+    finish: (): void => {
+      consume(decoder.decode());
+      endLine();
+    },
+    last: (): UsageEngineStartupDiagnosticFields | undefined => last,
+    push: (bytes: Uint8Array): void => consume(decoder.decode(bytes, { stream: true })),
+    /** The length of the partial line it holds: never above `USAGE_ENGINE_STARTUP_DIAGNOSTIC_MAX_LENGTH`. */
+    retainedCharacters: (): number => partial.length,
+  };
+};
+
+/** The foreground failure, naming the engine's closed startup fields when it wrote them. */
+const foregroundProcessFailed = (
+  diagnostic: UsageEngineStartupDiagnosticFields | undefined,
+  options?: ErrorOptions,
+): CliUsageEngineError =>
+  new CliUsageEngineError(
+    'engine-unavailable',
+    diagnostic === undefined
+      ? 'Usage engine foreground process failed.'
+      : `Usage engine foreground process failed (${usageEngineStartupDiagnosticFieldsText(diagnostic)}).`,
+    options,
+  );
+
 const waitForForegroundExit = async (child: ForegroundChild, graceMs: number): Promise<boolean> => {
   let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -255,6 +327,12 @@ export interface CreateLiveCliUsageEngineOptions {
    * (`usageEngineCommandCompletionCeilingMs`); an injected deadline may not exceed it.
    */
   readonly foregroundDeadlineMs?: number;
+  /**
+   * Tests only. Given a foreground command's deadline in milliseconds, returns
+   * the promise whose resolution means the deadline has passed. By default a
+   * timer on that deadline.
+   */
+  readonly foregroundDeadlineWait?: (deadlineMs: number) => Promise<void>;
   readonly foregroundTerminationGraceMs?: number;
   readonly paths: CliUsagePaths;
   readonly writeDiagnostics?: (bytes: Uint8Array) => Promise<void>;
@@ -302,7 +380,18 @@ export const createLiveCliUsageEngine = (options: CreateLiveCliUsageEngineOption
     });
     // `--no-orphans`: a CLI killed without cancelling (SIGKILL) takes the
     // foreground engine, and the writer lock it holds, down with it.
-    const argv = [process.execPath, '--no-orphans', '--no-env-file', engineEntrypoint, 'once', JSON.stringify(request)];
+    // `--no-env-file` and `--config=/dev/null`: the engine starts in the
+    // caller's directory, so neither its `.env` nor a `bunfig.toml` preload
+    // there may reach the store's writer process (ADR 0103).
+    const argv = [
+      process.execPath,
+      '--no-orphans',
+      '--no-env-file',
+      '--config=/dev/null',
+      engineEntrypoint,
+      'once',
+      JSON.stringify(request),
+    ];
     const child = Bun.spawn(argv, {
       cwd: options.paths.operatorCwd,
       // Its own process group: a terminal Ctrl-C reaches the whole foreground
@@ -329,13 +418,19 @@ export const createLiveCliUsageEngine = (options: CreateLiveCliUsageEngineOption
     const markAborted = (): void => resolveAbort?.();
     signal?.addEventListener('abort', markAborted, { once: true });
     let deadline: ReturnType<typeof setTimeout> | undefined;
-    const timedOut = new Promise<void>((resolve) => {
-      deadline = setTimeout(resolve, foregroundDeadlineMs);
-    });
+    const timedOut =
+      options.foregroundDeadlineWait?.(foregroundDeadlineMs) ??
+      new Promise<void>((resolve) => {
+        deadline = setTimeout(resolve, foregroundDeadlineMs);
+      });
+    const startupDiagnostic = createStartupDiagnosticWatcher();
     const processSettlement = Promise.all([
       readBoundedStream(child.stdout, usageEngineControlBounds.maxForegroundOutcomeBytes),
       child.exited,
-      drainDiagnostics(child.stderr, writeDiagnostics),
+      drainDiagnostics(child.stderr, async (bytes) => {
+        startupDiagnostic.push(bytes);
+        await writeDiagnostics(bytes);
+      }).then(startupDiagnostic.finish),
     ]);
     processSettlement.catch(() => undefined);
     try {
@@ -360,9 +455,7 @@ export const createLiveCliUsageEngine = (options: CreateLiveCliUsageEngineOption
         value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(stdout)) as unknown;
       } catch (error) {
         if (exitCode !== 0) {
-          throw new CliUsageEngineError('engine-unavailable', 'Usage engine foreground process failed.', {
-            cause: error,
-          });
+          throw foregroundProcessFailed(startupDiagnostic.last(), { cause: error });
         }
         throw new CliUsageEngineError('invalid-response', 'Usage engine foreground response is invalid.', {
           cause: error,
@@ -380,7 +473,7 @@ export const createLiveCliUsageEngine = (options: CreateLiveCliUsageEngineOption
         throw new CliUsageEngineError(outcome.completion.error.code, outcome.completion.error.message);
       }
       if (exitCode !== 0) {
-        throw new CliUsageEngineError('engine-unavailable', 'Usage engine foreground process failed.');
+        throw foregroundProcessFailed(startupDiagnostic.last());
       }
       return { completion: outcome.completion, mode: 'foreground' };
     } catch (error) {

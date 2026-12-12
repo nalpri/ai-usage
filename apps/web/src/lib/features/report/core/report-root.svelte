@@ -1,8 +1,9 @@
 <script lang="ts">
   import { page, shell } from '@ai-usage/design-system/svelte';
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import { browser } from '$app/env';
   import { page as pageState } from '$app/state';
+  import { askUntilReadEnds, createRetainedQueryFailure } from '../../../query/retained-failure.svelte';
   import { activeReportTab, reportDestinationHeading } from '../../shell/navigation';
   import ReportDestinationOwner from '../composition/report-destination-owner.svelte';
   import type { ReportPageData } from './report-bootstrap';
@@ -29,8 +30,16 @@
   onMount(() => {
     hydrated = true;
   });
+  // A bootstrap Retry still pending when this report leaves stops asking (`askUntilReadEnds`).
+  let mounted = true;
+  onDestroy(() => {
+    mounted = false;
+  });
   const liveQuery = createHydratedReportBootstrapQuery(() => browser && data.mode === 'live');
   const liveResult = $derived(liveQuery.data);
+  // Query clears the failure of a bootstrap without data while it asks again; the refusal and its Retry
+  // stay shown until an answer settles, so Retry never trades them for "Updating report…".
+  const liveFailure = createRetainedQueryFailure(() => liveQuery);
   // SvelteKit 3 types `page.url` as read-only; the shared URL helpers take a URL.
   const pageUrl = $derived(new URL(pageState.url.href));
   const model = $derived(
@@ -45,8 +54,21 @@
       hasReportData={model.hasReportData}
       heading={reportDestinationHeading(activeReportTab(pageUrl))}
       isDemo={model.isDemo}
-      showFreshness={data.mode !== 'live' || !liveResult?.ok}
+      showFreshness={data.mode !== 'live' || liveResult === undefined}
     />
-    <ReportDestinationOwner {liveResult} mode={data.mode} {model} />
+    <ReportDestinationOwner
+      liveError={liveFailure.current}
+      {liveResult}
+      mode={data.mode}
+      {model}
+      onRetryBootstrap={async () => {
+        // Retry only asks the server again: the retained failure stays visible, and ReportStatus keeps
+        // its Retry busy until this settles. A bootstrap request already in flight (a tab's hover
+        // prefetch asks the same bootstrap) is joined, not cancelled and sent again; if a publication
+        // then cancels it and asks again, the new request is joined too, until the bootstrap read ends.
+        const join = () => liveQuery.refetch({ cancelRefetch: false });
+        await askUntilReadEnds(join, join, () => mounted);
+      }}
+    />
   </div>
 </main>

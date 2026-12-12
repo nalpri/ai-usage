@@ -1,30 +1,44 @@
 import type { RuntimeMode } from '../../foundation/runtime-mode';
 import type { WebQueryHydrationState } from '../../query/client';
 import type { WebQueryRuntime } from '../../query/composition';
-import { workAttentionRequestFromSearch } from '../../query/options/work-attention';
+import { type WorkContextSearchRead, workAttentionRequestFromSearch } from '../../query/options/work-attention';
 import {
   LIVE_WORK_SOURCES,
   prefetchWorkQueries,
   type WorkLoadFailure,
   type WorkPrefetchFailures,
   type WorkPrefetchSources,
+  type WorkSessionsLoadFailure,
 } from '../../query/work-prefetch';
 import { createAwaitedRouteQueryState, type RouteQueryLoadOptions } from '../shell/query-load';
 import { createSyntheticWorkAttentionClient } from './attention/work-attention-synthetic';
 import { createSyntheticWorkClient, WORK_DEMO_REVISION } from './work-synthetic';
 
+/**
+ * The request a declared-outcomes read is for, as the page and the server compare it: a browser failure
+ * and a server failure are both shown only while the request they name is the one observed.
+ */
+export const workAttentionRequestKey = (read: WorkContextSearchRead): string | null =>
+  read.ok ? JSON.stringify(read.input) : null;
+
 export interface WorkPageData {
-  /** The declared-outcome dataset could not be prefetched; the page renders the typed reason and a retry. */
-  readonly attentionFailure: WorkLoadFailure | null;
-  /** The served session roots could not be prefetched; the bottom list renders the typed reason and a retry. */
-  readonly initialFailure: WorkLoadFailure | null;
+  /**
+   * The declared-outcome dataset could not be prefetched for `request` (`workAttentionRequestKey`); the
+   * page renders the typed reason and a retry while that request is observed and the browser has not read it.
+   */
+  readonly attentionFailure: (WorkLoadFailure & { readonly request: string | null }) | null;
   readonly mode: RuntimeMode;
   readonly queryState: WebQueryHydrationState;
+  /**
+   * The served session roots could not be prefetched for `request` (`workSessionsRequestKey`); the bottom
+   * list renders the typed reason and a retry while that request is observed and the browser has not read it.
+   */
+  readonly sessionsFailure: WorkSessionsLoadFailure | null;
 }
 
 export const deferredWorkPageData = (mode: RuntimeMode): WorkPageData => ({
   attentionFailure: null,
-  initialFailure: null,
+  sessionsFailure: null,
   mode,
   queryState: { dehydratedState: { mutations: [], queries: [] } },
 });
@@ -46,7 +60,13 @@ export const loadWorkPageData = async (options: RouteQueryLoadOptions, mode: Run
   const queryState = await createAwaitedRouteQueryState(options, async (runtime) => {
     failures = await prefetchWorkRoute(runtime, options.url, mode);
   });
-  return { attentionFailure: failures.attention, initialFailure: failures.sessions, mode, queryState };
+  const request = workAttentionRequestKey(workAttentionRequestFromSearch(options.url.searchParams));
+  return {
+    attentionFailure: failures.attention && { ...failures.attention, request },
+    sessionsFailure: failures.sessions,
+    mode,
+    queryState,
+  };
 };
 
 export const prefetchWorkRoute = (

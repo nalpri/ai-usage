@@ -74,11 +74,11 @@ written decision, and the environment switches are documented.
 
 | Packet | What | Status |
 |---|---|---|
-| E | Bump `@sveltejs/kit` to the latest 3.1.x patch | TODO |
-| A | Nonce CSP for pages, baseline headers on every response that passes through `handle`, ADR | TODO |
-| B | Table tests for the CSRF function and the trust check (tests only) | TODO |
-| C | Production cannot honour test overrides; perf route guarded; environment table | TODO |
-| D | Record the trust-model decision (operator decision first) | TODO, blocked on the operator |
+| E | Bump `@sveltejs/kit` to the latest 3.1.x patch | MERGED to main as #142 (`7f0918ea`, 2026-12-07) |
+| A | Nonce CSP for pages, baseline headers on every response that passes through `handle`, ADR | MERGED to main as #142 (`7f0918ea`, 2026-12-07) |
+| B | Table tests for the CSRF function and the trust check (tests only) | MERGED to main as #142 (`7f0918ea`, 2026-12-07) |
+| C | Production cannot honour test overrides; perf route guarded; environment table | MERGED to main as #142 (`7f0918ea`, 2026-12-07) |
+| D | Record the trust-model decision (operator decision first) | MERGED to main as #142 (`7f0918ea`, 2026-12-07): OD-1 option 1 (ADR 0102) |
 
 Order and parallelism:
 

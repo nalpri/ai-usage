@@ -1,3 +1,4 @@
+import { perfEnabled } from '@ai-usage/report-core/perf-flag';
 import type { DehydratedState } from '@tanstack/svelte-query';
 import type { WebQueryHydrationState } from '../../query/client';
 
@@ -36,8 +37,7 @@ let latestHydrationBytes: ReportHydrationByteSnapshot = {
   totalBytes: 0,
 };
 
-export const reportHydrationPerfEnabled = (): boolean =>
-  typeof process !== 'undefined' && (process.env.AI_USAGE_PERF === '1' || process.env.AI_USAGE_PERF === 'true');
+export const reportHydrationPerfEnabled = (): boolean => typeof process !== 'undefined' && perfEnabled(process.env);
 
 const classifyQueryFamily = (queryKey: readonly unknown[]): ReportHydrationQueryFamily => {
   const family = typeof queryKey[2] === 'string' ? queryKey[2] : '';

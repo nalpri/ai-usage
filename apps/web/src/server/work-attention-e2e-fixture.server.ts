@@ -26,7 +26,6 @@ import {
 } from '@ai-usage/report-data/work-attention-read';
 import type { ServedHarnessSessionMember } from '@ai-usage/usage-store/reader';
 import type { WorkAttentionInput } from '@ai-usage/web-contract/work';
-import type { WorkAttentionServerResult } from './work-attention.server';
 
 /**
  * The e2e composition of `work.attention`: the representative seeded registry, normalized by the
@@ -466,7 +465,7 @@ const getSource = (): E2EWorkAttentionSource => {
   return source;
 };
 
-export const readE2EWorkAttention = (request: WorkAttentionInput): Promise<WorkAttentionServerResult> => {
+export const readE2EWorkAttention = (request: WorkAttentionInput): Promise<WorkAttentionDataset> => {
   const { codexSessions, completeness, declarations, externalFacts, observations } = getSource();
   const data: WorkAttentionDataset = assembleWorkAttention({
     collectionStates: [
@@ -481,5 +480,5 @@ export const readE2EWorkAttention = (request: WorkAttentionInput): Promise<WorkA
     observations,
     sessions: NO_SERVED_REVISION,
   });
-  return Promise.resolve({ data, ok: true });
+  return Promise.resolve(data);
 };

@@ -1,4 +1,5 @@
 import { css } from '@ai-usage/design-system/css';
+import { glassPanelStyle } from './panel';
 
 export const overviewGrid = css({
   display: 'grid',
@@ -21,7 +22,7 @@ export const advancedAnalysisHeader = css({
   gap: '4px 12px',
   alignItems: 'center',
   color: 'ink',
-  fontWeight: 650,
+  fontWeight: 600,
   '& h3': {
     fontSize: 'inherit',
     fontWeight: 'inherit',
@@ -59,7 +60,7 @@ export const twoColumns = css({
 export const anatomyLegend = css({
   display: 'grid',
   color: 'muted',
-  fontSize: '11px',
+  fontSize: '12px',
   m: 0,
 });
 
@@ -113,7 +114,7 @@ export const anatomyHeadline = css({
   '& strong': {
     textStyle: 'numeric',
     color: 'ink',
-    fontWeight: 650,
+    fontWeight: 600,
   },
 });
 
@@ -129,7 +130,7 @@ export const rtkNote = css({
   '& strong': {
     textStyle: 'numeric',
     color: 'ink',
-    fontWeight: 650,
+    fontWeight: 600,
   },
 });
 
@@ -258,7 +259,7 @@ export const heatDayDetail = css({
   minW: 0,
   pb: '8px',
   color: 'muted',
-  fontSize: '11px',
+  fontSize: '12px',
   overflowWrap: 'anywhere',
 });
 
@@ -358,29 +359,32 @@ export const recordsGridTriple = css({
   gap: '10px',
 });
 
-export const recordCard = css({
-  appearance: 'none',
-  textAlign: 'left',
-  minH: '92px',
-  p: '14px 16px',
-  border: '1px solid token(colors.line)',
-  borderRadius: 'md',
-  bg: 'surface',
-  boxShadow: 'card',
-  display: 'grid',
-  alignContent: 'space-between',
-  gap: '8px',
-  minW: 0,
-  cursor: 'pointer',
-  transition: 'border-color 0.15s',
-  _hover: {
-    borderColor: 'accent',
+export const recordCard = css(
+  {
+    appearance: 'none',
+    textAlign: 'left',
+    minH: '92px',
+    p: '14px 16px',
+    border: '1px solid token(colors.line)',
+    borderRadius: 'md',
+    bg: 'surface',
+    boxShadow: 'card',
+    display: 'grid',
+    alignContent: 'space-between',
+    gap: '8px',
+    minW: 0,
+    cursor: 'pointer',
+    transition: 'border-color 0.15s',
+    _hover: {
+      borderColor: 'accent',
+    },
+    _focusVisible: {
+      outline: '2px solid token(colors.accent)',
+      outlineOffset: '2px',
+    },
   },
-  _focusVisible: {
-    outline: '2px solid token(colors.accent)',
-    outlineOffset: '2px',
-  },
-});
+  glassPanelStyle,
+);
 
 export const recordLabel = css({
   textStyle: 'label',
@@ -395,7 +399,7 @@ export const recordValue = css({
 
 export const recordSub = css({
   color: 'muted',
-  fontSize: '11px',
+  fontSize: '12px',
   // A second line: one line cut the streak caption mid-date, dropping the only part of it a reader
   // cannot infer from the label. These captions fit on one line on wide viewports anyway.
   lineClamp: 2,

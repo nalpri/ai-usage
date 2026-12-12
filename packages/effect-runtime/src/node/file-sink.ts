@@ -17,6 +17,7 @@ import {
   ensureOwnedLogDirectory,
   withCooperativeLock,
 } from './lock';
+import { LogEnvironmentError } from './log-environment';
 import { resolveWideEventLogDirectory } from './resolve-log-dir';
 
 const FILE_PREFIX = 'wide-events-';
@@ -583,18 +584,21 @@ export const createFileWideEventSink = (
   };
 };
 
+// A refused `AI_USAGE_LOG_DIR` is a typed failure of the layer; anything else stays a defect.
+const resolveLogDirectory = (): Effect.Effect<string | null, LogEnvironmentError> =>
+  Effect.tryPromise({ try: () => resolveWideEventLogDirectory(), catch: (error) => error }).pipe(
+    Effect.catch((error) => (error instanceof LogEnvironmentError ? Effect.fail(error) : Effect.die(error))),
+  );
+
 export const makeFileWideEventSinkLayer = (
   options: Omit<FileWideEventSinkOptions, 'directory'> & {
     readonly directory?: string | null;
   } = {},
-): Layer.Layer<WideEventSink> =>
+): Layer.Layer<WideEventSink, LogEnvironmentError> =>
   Layer.effect(
     WideEventSink,
     Effect.gen(function* () {
-      const directory =
-        options.directory === undefined
-          ? yield* Effect.promise(() => resolveWideEventLogDirectory())
-          : options.directory;
+      const directory = options.directory === undefined ? yield* resolveLogDirectory() : options.directory;
       if (directory === null) {
         return noopWideEventSink;
       }

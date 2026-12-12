@@ -33,6 +33,7 @@ import {
   resolveReviewCheckoutPath,
   reviewAttemptIdempotencyKey,
   SUPPORTED_REVIEW_EXECUTOR,
+  type UnreadableReviewAttempt,
   type UnresolvedReviewReservation,
 } from '@ai-usage/report-core/work-attempts';
 import type { ReviewTarget } from '@ai-usage/report-core/work-routing';
@@ -58,6 +59,7 @@ import { Effect } from 'effect';
 import type { ReviewAdmission, ReviewAdmissionPort } from './delegation';
 import { createProcessTableScanner, type FindReviewProcesses } from './review-attempts-process';
 import type { UsageEngineReviewAttemptPort } from './runtime';
+import { createTrackedWorkerRuns } from './tracked-worker-runs';
 
 /**
  * The engine side of a review attempt (ADR 0053, 0055). One command, `start-review-attempt`, does
@@ -134,11 +136,6 @@ export interface ReviewAttemptService extends UsageEngineReviewAttemptPort {
   readonly shutdown: () => Promise<void>;
 }
 
-interface TrackedRun {
-  readonly launch: ClaudeReviewLaunch | CodexReviewLaunch;
-  readonly settled: Promise<void>;
-}
-
 const SHUTDOWN_LOST_REASON =
   'engine stopped before this attempt had a tracked process; verify in the harness (the target stays reserved)';
 const SHUTDOWN_STOP_REASON = 'stopped at engine shutdown: the engine terminated its process and saw it exit';
@@ -177,6 +174,18 @@ const outcomeFields = (
   validations: [],
 });
 
+/** What settling a reservation reads of an attempt, parsed or unreadable (its plain columns, already cleaned). */
+type ReservationAttempt = Pick<ReviewAttempt, 'attemptId' | 'endedAt' | 'launchSessionId'> &
+  Pick<UnreadableReviewAttempt, 'executorHarness'>;
+
+/**
+ * The key a process scan looks for, or `null` when the attempt can never be looked for: a Codex
+ * attempt carries no independently verifiable process marker, and a row without a valid launch
+ * session id has none. One rule for parsed and unreadable rows alike.
+ */
+const reviewScanKey = (attempt: Pick<ReservationAttempt, 'executorHarness' | 'launchSessionId'>): string | null =>
+  attempt.executorHarness === 'codex' ? null : attempt.launchSessionId;
+
 const launchFailureReason = (error: unknown): string => {
   if (error instanceof CodexReviewLaunchError) {
     return `${error.kind}: ${error.message}`;
@@ -203,14 +212,19 @@ export const createReviewAttemptService = (options: ReviewAttemptServiceOptions)
       }));
   const runWithWriter = options.runWithWriter ?? (async <Value>(operation: () => Promise<Value>) => await operation());
   const report = options.report ?? (() => undefined);
-  const runs = new Map<string, TrackedRun>();
-  const starts = new Set<Promise<unknown>>();
-  let stopping = false;
+  const runs = createTrackedWorkerRuns<
+    ClaudeReviewOutcome | CodexReviewOutcome,
+    ClaudeReviewLaunch | CodexReviewLaunch
+  >({ terminate: (launch) => launch.terminate() });
 
   const gated = <Value>(operation: () => Promise<Value>, signal?: AbortSignal): Promise<Value> =>
     runWithWriter(operation, signal);
 
-  /** Applies a patch from the live states, or from `fromStates` only when given; `false` when the row was elsewhere. */
+  /**
+   * Applies a patch: with a target state, from the states the transition table lets reach it
+   * (narrowed to `fromStates` when given); without one, from the live states. `false` when the row
+   * was elsewhere.
+   */
   const transition = async (
     attemptId: string,
     patch: ReviewAttemptPatch,
@@ -262,27 +276,29 @@ export const createReviewAttemptService = (options: ReviewAttemptServiceOptions)
    * process carries the launch session id); otherwise what keeps it held, for the refusal.
    */
   const settleLostReservation = async (
-    attempt: ReviewAttempt,
+    attempt: ReservationAttempt,
     write: <Value>(operation: () => Promise<Value>) => Promise<Value>,
   ): Promise<UnresolvedReviewReservation | null> => {
+    const scanKey = reviewScanKey(attempt);
     const unresolved = (
       evidence: UnresolvedReviewReservation['evidence'],
       pids: readonly number[] = [],
     ): UnresolvedReviewReservation => ({
       attemptId: attempt.attemptId,
       evidence,
-      launchSessionId: attempt.executorHarness === 'codex' ? null : attempt.launchSessionId,
+      launchSessionId: scanKey,
       lostAt: attempt.endedAt,
       pids,
     });
-    if (runs.has(attempt.attemptId)) {
+    const tracked = runs.get(attempt.attemptId);
+    if (tracked !== undefined) {
       // This engine still holds the pipe; the process is its own and alive.
-      return unresolved('process-running', [runs.get(attempt.attemptId)?.launch.pid ?? 0]);
+      return unresolved('process-running', [tracked.pid]);
     }
-    if (attempt.executorHarness === 'codex' || attempt.launchSessionId === null) {
+    if (scanKey === null) {
       return unresolved('process-evidence-unavailable');
     }
-    const scan = await findProcesses(attempt.launchSessionId);
+    const scan = await findProcesses(scanKey);
     if (scan.kind === 'found') {
       return unresolved('process-running', scan.pids);
     }
@@ -304,10 +320,8 @@ export const createReviewAttemptService = (options: ReviewAttemptServiceOptions)
   };
 
   const track = (attempt: ReviewAttempt, launch: ClaudeReviewLaunch | CodexReviewLaunch): void => {
-    // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
-    const settled = (async () => {
-      try {
-        const outcome = await launch.outcome;
+    runs.track(attempt.attemptId, launch, {
+      onEnd: async (outcome, { stopping }) => {
         const endedAt = now().toISOString();
         const fields = outcomeFields(outcome, endedAt);
         // A process that finished before the stop took effect keeps its result; one the stop ended
@@ -346,15 +360,13 @@ export const createReviewAttemptService = (options: ReviewAttemptServiceOptions)
         report(
           `usage-engine review-attempt=${stoppedAtShutdown ? 'stopped' : outcome.kind} attempt=${attempt.attemptId} exit=${outcome.exitCode ?? 'null'} turns=${outcome.numTurns ?? 'null'} applied=${applied} late=${late}`,
         );
-      } catch (error) {
+      },
+      onError: (error) => {
         report(
           `usage-engine review-attempt=write-failed attempt=${attempt.attemptId} reason=${error instanceof Error ? error.message : String(error)}`,
         );
-      } finally {
-        runs.delete(attempt.attemptId);
-      }
-    })();
-    runs.set(attempt.attemptId, { launch, settled });
+      },
+    });
   };
 
   const launchFor = async (
@@ -379,12 +391,12 @@ export const createReviewAttemptService = (options: ReviewAttemptServiceOptions)
     };
     const events: ClaudeReviewLaunchEvents = {
       onHeartbeat: async () => {
-        if (!stopping) {
+        if (!runs.isStopping()) {
           await transition(attempt.attemptId, {});
         }
       },
       onInit: async (nativeSessionId) => {
-        if (!stopping) {
+        if (!runs.isStopping()) {
           await transition(attempt.attemptId, { nativeSessionId, state: 'running' });
         }
       },
@@ -466,9 +478,13 @@ export const createReviewAttemptService = (options: ReviewAttemptServiceOptions)
       };
     }
     // A lost attempt on this target keeps its reservation until the process it started is shown
-    // gone; the first one still held is the refusal's subject.
+    // gone; the first one still held is the refusal's subject. A row that no longer parses is
+    // settled from its cleaned plain columns by the same rule.
     let unresolvedAttempt: UnresolvedReviewReservation | null = null;
-    for (const lost of reservingForTarget.attempts.filter((entry) => entry.state === 'lost')) {
+    const lostForTarget = [...reservingForTarget.attempts, ...reservingForTarget.unreadable].filter(
+      (entry) => entry.state === 'lost',
+    );
+    for (const lost of lostForTarget) {
       const held = await settleLostReservation(lost, (operation) => gated(operation, signal));
       unresolvedAttempt ??= held;
     }
@@ -618,7 +634,7 @@ export const createReviewAttemptService = (options: ReviewAttemptServiceOptions)
     const attempt = requested.attempt;
     let launch: ClaudeReviewLaunch | CodexReviewLaunch;
     try {
-      if (stopping) {
+      if (runs.isStopping()) {
         throw new Error('the engine is stopping; the review was not launched');
       }
       launch = await launchFor(attempt, decision, admission);
@@ -663,16 +679,10 @@ export const createReviewAttemptService = (options: ReviewAttemptServiceOptions)
   };
 
   const start: ReviewAttemptService['start'] = async (command, signal) => {
-    if (stopping) {
+    if (runs.isStopping()) {
       throw new Error('The engine is stopping; no review attempt can start.');
     }
-    const pending = startAttempt(command, signal);
-    starts.add(pending);
-    try {
-      return await pending;
-    } finally {
-      starts.delete(pending);
-    }
+    return await runs.holdStart(startAttempt(command, signal));
   };
 
   /** The state the store holds for an attempt this command inserted; read when a write did not apply. */
@@ -697,11 +707,13 @@ export const createReviewAttemptService = (options: ReviewAttemptServiceOptions)
     const live = await Effect.runPromise(
       queryReviewAttempts({ dbPath: options.dbPath, machineId, states: REVIEW_ATTEMPT_LIVE_STATES }),
     );
-    // Look for each process before recording the loss, so the reason says what was found.
+    // Look for each process before recording the loss, so the reason says what was found. A live
+    // row that no longer parses is looked for from its cleaned plain columns by the same rule.
     const scans = new Map<string, Awaited<ReturnType<FindReviewProcesses>>>();
-    for (const attempt of live.attempts) {
-      if (attempt.executorHarness !== 'codex' && attempt.launchSessionId !== null) {
-        scans.set(attempt.attemptId, await findProcesses(attempt.launchSessionId));
+    for (const attempt of [...live.attempts, ...live.unreadable]) {
+      const scanKey = reviewScanKey(attempt);
+      if (scanKey !== null) {
+        scans.set(attempt.attemptId, await findProcesses(scanKey));
       }
     }
     const describe = (attemptId: string): string => {
@@ -740,18 +752,11 @@ export const createReviewAttemptService = (options: ReviewAttemptServiceOptions)
   };
 
   const settle: ReviewAttemptService['settle'] = async () => {
-    await Promise.all([...runs.values()].map((run) => run.settled));
+    await runs.settle();
   };
 
   const shutdown: ReviewAttemptService['shutdown'] = async () => {
-    stopping = true;
-    // A start in flight either launched (and is tracked once it returns) or recorded its failure.
-    await Promise.allSettled([...starts]);
-    const tracked = [...runs.values()];
-    for (const run of tracked) {
-      run.launch.terminate();
-    }
-    await Promise.all(tracked.map((run) => run.settled));
+    const stopped = await runs.stopAll();
     const remaining = await Effect.runPromise(
       queryReviewAttempts({
         dbPath: options.dbPath,
@@ -760,8 +765,8 @@ export const createReviewAttemptService = (options: ReviewAttemptServiceOptions)
       }),
     );
     if (remaining.attempts.length === 0) {
-      if (tracked.length > 0) {
-        report(`usage-engine review-attempt=stopped count=${tracked.length} phase=shutdown`);
+      if (stopped > 0) {
+        report(`usage-engine review-attempt=stopped count=${stopped} phase=shutdown`);
       }
       return;
     }
@@ -776,9 +781,7 @@ export const createReviewAttemptService = (options: ReviewAttemptServiceOptions)
         }),
       ),
     );
-    report(
-      `usage-engine review-attempt=lost count=${remaining.attempts.length} stopped=${tracked.length} phase=shutdown`,
-    );
+    report(`usage-engine review-attempt=lost count=${remaining.attempts.length} stopped=${stopped} phase=shutdown`);
   };
 
   /**
@@ -804,17 +807,21 @@ export const createReviewAttemptService = (options: ReviewAttemptServiceOptions)
       queryReviewAttempts({ dbPath: options.dbPath, machineId: options.machine().id, reserving: true }),
     );
     signal?.throwIfAborted();
-    const attempt = held.attempts.find((row) => row.attemptId === command.attemptId && row.state === 'lost');
+    // A held row that no longer parses is found among its cleaned plain columns.
+    const attempt = [...held.attempts, ...held.unreadable].find(
+      (row) => row.attemptId === command.attemptId && row.state === 'lost',
+    );
     if (attempt === undefined) {
       return answer('not-held');
     }
     const tracked = runs.get(attempt.attemptId);
     if (tracked !== undefined) {
-      return answer('process-found', { pids: [tracked.launch.pid] });
+      return answer('process-found', { pids: [tracked.pid] });
     }
     let evidence: 'operator-declared-ended' | 'process-absent' = 'operator-declared-ended';
-    if (attempt.executorHarness !== 'codex' && attempt.launchSessionId !== null) {
-      const scan = await findProcesses(attempt.launchSessionId);
+    const scanKey = reviewScanKey(attempt);
+    if (scanKey !== null) {
+      const scan = await findProcesses(scanKey);
       if (scan.kind === 'found') {
         return answer('process-found', { pids: scan.pids.slice(0, 16) });
       }
@@ -823,15 +830,25 @@ export const createReviewAttemptService = (options: ReviewAttemptServiceOptions)
       }
     }
     const at = now().toISOString();
-    await gated(
+    const written = await gated(
       () =>
         Effect.runPromise(
           releaseReviewAttemptReservation({ at, attemptId: attempt.attemptId, dbPath: options.dbPath, evidence }),
         ),
       signal,
     );
+    // The answer is the pair the store holds after the write. Another release (a settlement, a late
+    // worker) that recorded a complete pair while the engine looked already released the attempt.
+    if (!(written.applied && written.recorded)) {
+      return answer('not-held');
+    }
+    if (written.releaseEvidence !== evidence) {
+      throw new Error(
+        `Review attempt ${attempt.attemptId} was released with ${evidence} but the store holds ${written.releaseEvidence ?? 'no evidence'}`,
+      );
+    }
     report(`usage-engine review-attempt=released attempt=${attempt.attemptId} evidence=${evidence}`);
-    return answer('released', { evidence, releasedAt: at });
+    return answer('released', { evidence, releasedAt: written.releasedAt });
   };
 
   const stop: ReviewAttemptService['stop'] = async (command, signal) => {
@@ -856,9 +873,9 @@ export const createReviewAttemptService = (options: ReviewAttemptServiceOptions)
     if (!applied) {
       return { kind: 'review-attempt-stop', attemptId: command.attemptId, result: 'already-ended' };
     }
-    run.launch.terminate();
+    run.terminate();
     return { kind: 'review-attempt-stop', attemptId: command.attemptId, result: 'requested' };
   };
 
-  return { live: () => [...runs.keys()], recoverLost, releaseReservation, settle, shutdown, start, stop };
+  return { live: runs.live, recoverLost, releaseReservation, settle, shutdown, start, stop };
 };

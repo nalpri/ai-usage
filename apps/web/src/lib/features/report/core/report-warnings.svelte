@@ -38,7 +38,7 @@
     alignItems: 'center',
     minH: '44px',
     color: 'status.warn',
-    fontSize: '11px',
+    fontSize: '12px',
     fontWeight: 550,
     m: 0,
   });
@@ -68,7 +68,7 @@
     maxW: '900px',
     pl: '18px',
   });
-  const warningHarness = css({ color: 'ink', fontWeight: 650 });
+  const warningHarness = css({ color: 'ink', fontWeight: 600 });
   const headline = css({ color: 'ink' });
   const cleanupButton = css({
     bg: 'transparent',
@@ -76,7 +76,7 @@
     borderRadius: 'md',
     color: 'ink',
     cursor: 'pointer',
-    fontSize: '11px',
+    fontSize: '12px',
     ml: '8px',
     px: '8px',
     py: '3px',
@@ -84,12 +84,12 @@
   });
   const selectorDetails = css({
     mt: '4px',
-    '& > summary': { cursor: 'pointer', fontSize: '11px', color: 'muted' },
+    '& > summary': { cursor: 'pointer', fontSize: '12px', color: 'muted' },
   });
   const selectorGroup = css({ display: 'grid', gap: '2px', mt: '6px' });
-  const selectorMachine = css({ color: 'ink', fontWeight: 650 });
+  const selectorMachine = css({ color: 'ink', fontWeight: 600 });
   const selectorPaths = css({ m: 0, pl: '16px', display: 'grid', gap: '1px' });
-  const mono = css({ fontFamily: 'mono', fontSize: '11px', overflowWrap: 'anywhere' });
+  const mono = css({ fontFamily: 'mono', fontSize: '12px', overflowWrap: 'anywhere' });
 
   const canCleanup = (warning: UsageReportWarning): boolean =>
     warning.groupId !== undefined && warning.selectors !== undefined && warning.selectors.length > 0;

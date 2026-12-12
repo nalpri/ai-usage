@@ -37,7 +37,7 @@ const ignoredDirectories = new Set([
   'node_modules',
   'styled-system',
 ]);
-const checkedExtensions = new Set(['.cjs', '.js', '.jsx', '.mjs', '.svelte', '.ts', '.tsx']);
+const checkedExtensions = new Set(['.cjs', '.cts', '.js', '.jsx', '.mjs', '.mts', '.svelte', '.ts', '.tsx']);
 const testOnlySourcePattern =
   /(?:^|\/)(?:__tests__|e2e|fixture|fixtures|test|tests)(?:\/|$)|(?:^|[.-])(?:e2e|spec|test)\.[^/]+$/u;
 const testSourcePattern = /\.test\.[^/]+$/u;
@@ -178,8 +178,19 @@ const guardedSources = async (
 // The closure starts at every production source and follows each resolved relative import, whatever its name or
 // extension, so a fixture or `.mts` module reached from production is checked too; a test source may not be reached.
 const webContractPackage = '@ai-usage/web-contract';
-const webContractAllowedExternalPackages = ['@ai-usage/report-core', '@orpc/contract', 'valibot'] as const;
-const webContractAllowedExactSpecifiers = new Set(['@ai-usage/skills/config', '@ai-usage/skills/shared']);
+const webContractAllowedExternalPackages = ['@ai-usage/report-core', '@orpc/contract'] as const;
+// The validation modules of Effect (ADR 0106): never the `effect` barrel or a runtime module.
+const webContractAllowedExactSpecifiers = new Set([
+  '@ai-usage/skills/config',
+  '@ai-usage/skills/shared',
+  'effect/Exit',
+  'effect/Result',
+  'effect/Schema',
+  'effect/SchemaAST',
+  'effect/SchemaGetter',
+  'effect/SchemaIssue',
+  'effect/SchemaTransformation',
+]);
 const webContractModulePattern =
   /\b(?:import|export)\s+(?:type\s+)?(?:[^'";]+?\s+from\s*)?['"]([^'"]+)['"]|\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)|\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)/gu;
 
@@ -199,7 +210,7 @@ const webContractTarget = async (
       ? { status: 'ok' }
       : {
           reason:
-            'web-contract production code may import only report-core, @orpc/contract, valibot and the reviewed Skills contract entrypoints.',
+            'web-contract production code may import only report-core, @orpc/contract, the Effect Schema validation modules and the reviewed Skills contract entrypoints.',
           status: 'reject',
         };
   }
@@ -327,6 +338,47 @@ export const collectZstdDecoderViolations = async (
   return violations;
 };
 
+// Only the storage packages open SQLite (ADR 0009): every other package reads through their interfaces. The
+// rule matches the driver's name as a string literal in any quote, which covers every static import, re-export,
+// `import()`, `require()` and `import.meta.require()` specifier, and a computed `import(name)` built from the
+// literal. Test-only sources (`isTestOnlySource`) are exempt: tests may open a fixture store directly.
+export const sqliteDriverPackages = [
+  '@ai-usage/usage-store',
+  '@ai-usage/local-machine',
+  '@ai-usage/local-collectors',
+] as const;
+const sqliteDriverLiteralPattern = /(['"`])bun:sqlite\1/gu;
+
+export const collectSqliteDriverViolations = async (
+  root: string,
+  packages: ReadonlyMap<string, GuardedPackage>,
+): Promise<PackageBoundaryViolation[]> => {
+  const violations: PackageBoundaryViolation[] = [];
+  for (const [packageName, packageInfo] of packages) {
+    if ((sqliteDriverPackages as readonly string[]).includes(packageName)) {
+      continue;
+    }
+    for (const file of await collectSourceFiles(packageInfo.directory)) {
+      const relativeFile = toRepositoryPath(root, file);
+      if (isTestOnlySource(relativeFile)) {
+        continue;
+      }
+      const text = await readFile(file, 'utf8');
+      for (const match of text.matchAll(sqliteDriverLiteralPattern)) {
+        violations.push({
+          file: relativeFile,
+          line: lineNumberFor(text, match.index),
+          message:
+            'Only usage-store, local-machine and local-collectors open SQLite; other packages read through their interfaces.',
+          packageName,
+          specifier: 'bun:sqlite',
+        });
+      }
+    }
+  }
+  return violations;
+};
+
 // The engine seams are reviewed public surfaces: a new, removed or retargeted subpath is a decision, not a drift.
 const reviewedPackageExports = new Map<string, Readonly<Record<string, string>>>([
   [
@@ -338,6 +390,7 @@ const reviewedPackageExports = new Map<string, Readonly<Record<string, string>>>
       './delegation-operations': './src/delegation-operations.ts',
       './handoff': './src/handoff.ts',
       './node': './src/rendezvous.ts',
+      './startup-diagnostic': './src/startup-diagnostic.ts',
       './testing': './src/testing.ts',
     },
   ],

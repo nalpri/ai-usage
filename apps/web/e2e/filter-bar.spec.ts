@@ -159,3 +159,107 @@ test('keeps global collection status in the header at the 768px breakpoint', asy
   await expect(details.getByRole('button', { name: 'Collect now' })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
+
+const reportQueryField = (page: Page): Locator =>
+  page.getByRole('textbox', { name: 'Filter sessions by title, project, model, provider, or harness' });
+
+/**
+ * Every address change of the main frame from now on, in order: one navigation emits several
+ * events for one address, so only a change from the last seen address counts.
+ */
+const trackAddressChanges = (page: Page): string[] => {
+  const addresses: string[] = [];
+  let last = page.url();
+  page.on('framenavigated', (frame) => {
+    if (frame === page.mainFrame() && frame.url() !== last) {
+      last = frame.url();
+      addresses.push(last);
+    }
+  });
+  return addresses;
+};
+
+/**
+ * Opens the report with page timers paused, so the 150 ms query delay elapses only when a test
+ * advances the clock: "nothing committed yet" and "committed once" do not race the machine's load.
+ */
+const openReportWithPausedTimers = async (page: Page): Promise<void> => {
+  await page.clock.install();
+  await openHydratedReport(page);
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000);
+};
+
+test('typing a query commits once', async ({ page }) => {
+  await openReportWithPausedTimers(page);
+  const startUrl = page.url();
+  const addresses = trackAddressChanges(page);
+  const historyLength = await page.evaluate(() => history.length);
+  const search = reportQueryField(page);
+
+  await search.click();
+  await search.pressSequentially('abcd', { delay: 30 });
+  await expect(search).toHaveValue('abcd');
+  // A negative check needs real time for a wrong navigation to land; the page clock stays paused.
+  await page.waitForTimeout(300);
+  expect(page.url()).toBe(startUrl);
+
+  await page.clock.runFor(150);
+  await expect.poll(() => new URL(page.url()).searchParams.get('q')).toBe('abcd');
+  expect(addresses).toHaveLength(1);
+  expect(await page.evaluate(() => history.length)).toBe(historyLength + 1);
+  // The field keeps focus across its own write, so typing continues in the same edit.
+  await expect(search).toBeFocused();
+
+  // Enter commits a pending draft without waiting for the delay, replacing the edit's entry.
+  await search.pressSequentially('e');
+  await search.press('Enter');
+  await expect.poll(() => new URL(page.url()).searchParams.get('q')).toBe('abcde');
+  expect(addresses).toHaveLength(2);
+  expect(await page.evaluate(() => history.length)).toBe(historyLength + 1);
+});
+
+test('history traversal before the deadline drops the draft', async ({ page }) => {
+  await openReportWithPausedTimers(page);
+  const startUrl = page.url();
+  const search = reportQueryField(page);
+
+  await search.click();
+  await search.pressSequentially('a');
+  await search.press('Enter');
+  await expect.poll(() => new URL(page.url()).searchParams.get('q')).toBe('a');
+
+  await search.pressSequentially('b');
+  await page.goBack();
+  await expect.poll(() => page.url()).toBe(startUrl);
+  const addresses = trackAddressChanges(page);
+  // Well past the deadline: the cancelled draft must not write over the restored address.
+  await page.clock.runFor(400);
+  await page.waitForTimeout(300);
+  await expect(search).toHaveValue('');
+  expect(page.url()).toBe(startUrl);
+  expect(addresses).toEqual([]);
+});
+
+test('a burst that leaves the query unchanged keeps Back on the unfiltered report', async ({ page }) => {
+  await openReportWithPausedTimers(page);
+  const startUrl = page.url();
+  const historyLength = await page.evaluate(() => history.length);
+  const search = reportQueryField(page);
+
+  await search.click();
+  await search.pressSequentially('a');
+  await search.press('Backspace');
+  await page.clock.runFor(150);
+  // A negative check needs real time for a wrong navigation to land; the page clock stays paused.
+  await page.waitForTimeout(300);
+  expect(page.url()).toBe(startUrl);
+
+  // The next real edit opens its own entry: it must not replace the unfiltered one.
+  await search.pressSequentially('b');
+  await page.clock.runFor(150);
+  await expect.poll(() => new URL(page.url()).searchParams.get('q')).toBe('b');
+  expect(await page.evaluate(() => history.length)).toBe(historyLength + 1);
+
+  await page.goBack();
+  await expect.poll(() => page.url()).toBe(startUrl);
+});

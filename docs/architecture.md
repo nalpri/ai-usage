@@ -155,7 +155,18 @@ The writer lock is keyed to the canonical durable database path, not the state
 directory. Two engines targeting one database therefore contend even if their
 rendezvous directories differ. Lock and rendezvous recovery validate identity,
 ownership, file type, link count, PID liveness, and process start time and fail
-closed when evidence is suspicious.
+closed when evidence is suspicious. Because liveness is read from the process id
+and start time, one store is written from one host and one PID namespace; a
+start in another PID namespace sharing the store directory is not supported
+(ADR 0009, amended 2026-12-07). A writer start that creates store
+directories (a directory is the start's only when its own `mkdir` created it)
+resolves only once it synced the parent of every directory it created, or could
+not open that parent, as on Windows; a start refused before its store directory
+is validated and synced removes what it created, and says so in the refusal when
+it could not. This holds for crashes, refused
+starts and two honest starts at once, not for a process of the same user that
+replaces path components during the start (the full rule is the doc comment of
+`apps/usage-engine/src/created-store-directories.ts`).
 
 The engine owns all usage-domain mutations, including source policies, machine
 identity/label, project groups, Cursor imports, merge preview/confirmation,
@@ -164,9 +175,30 @@ work on the operator's behalf: session review attempts (ADR 0053) and
 delegation jobs (ADR 0077), whose workers it spawns, tracks, cancels and marks
 lost after a restart, which pass one admission policy and share one target
 and pool reservation rule, and whose routing and delegation configuration it writes
-section by section on an expected revision. The unrelated Skills control plane
+section by section on an expected revision. It replaces the project groups by
+reference only while the config still holds the groups of the served revision
+the save read, and refuses otherwise (ADR 0116). The unrelated Skills control plane
 remains web-owned and may update only the `skills` field through a field-scoped
 config store that preserves unrelated configuration.
+
+A failed Source publication keeps its demand and is retried after 1 s,
+doubling to at most 60 s, for at most six automatic retries in a row; after
+that only new demand (a source wake or an explicit request) starts an attempt.
+An explicit request is admitted during the backoff (ADR 0097). While RTK
+savings are enabled, detected and behind the session data and an RTK run is
+queued or running, every publication attempt waits, an explicit one included.
+When an attempt is still owed and no publication is queued or running, the
+step that ends that wait asks for a publication wake: an RTK run that finishes
+having caught up with every change that needs it, whatever its outcome; RTK
+disabled or reported no longer detected; its queued run dropped, or a rerun it
+needs refused. A wake starts an attempt only while one is owed when it is
+admitted, so a wake that arrives after another attempt served its demand starts
+none unless other demand became owed in the meantime (ADR 0097).
+
+A review or delegation worker the engine stops (a cancel, a shutdown, a
+timeout or its deadline) receives SIGTERM, then SIGKILL after 5 s. Once it has
+exited, its stdout is read for at most 10 s more, so a descendant that holds
+the pipe cannot keep it open (`local-collectors/src/review-worker-process.ts`).
 
 The engine holds one writer lease, on the usage store, and serves one listener,
 the control plane below (ADR 0084).
@@ -191,6 +223,30 @@ It never returns report rows, focused results, Session pages, quota history,
 SQLite bytes, or arbitrary files. Bounded web uploads use an owner-only,
 no-follow inbox file plus an opaque server-generated handoff ID; the engine
 revalidates identity, containment, ownership, and size before consuming it.
+
+Source control resolves each command with the terminal outcome of what it
+admitted or joined, never by inferring it from status snapshots: a source run
+resolves after the run and, when it changed served inputs, the publication
+covering them; a publication request resolves when an attempt that captured it
+succeeds and fails with `SourcePublicationError` when one fails (plan 132
+packet F, `usage-engine-runtime/src/source-control-requests.ts`). A client
+waits for a command's completion at most its ceiling: the source run timeout
+plus two minutes for a collection command, five minutes for any other
+(`usageEngineCommandCompletionCeilingMs` in
+`usage-engine-control/src/completion.ts`); the CLI uses the same ceiling as
+the deadline of a foreground `once`.
+
+### Web listener
+
+The web listener authenticates no local caller
+([ADR 0102](adr/0102-web-listener-trusts-every-local-process.md)). It binds
+`127.0.0.1` only and checks a loopback `Host`, Fetch Metadata and `Origin`
+when present, and the CSRF rule on mutations: these stop browsers on other
+sites, not local processes. Every process on this machine that can reach the
+port, including other OS users and sandboxed agents allowed loopback TCP, can
+read every report and perform every UI mutation, worker launches included.
+The engine token protects the control plane only from processes that cannot
+reach the web listener.
 
 ### Read path
 
@@ -399,8 +455,17 @@ execution even when bounded workers are long-lived.
 Owns pure domain data and deterministic calculations: usage rows, provenance,
 pricing, analytics, project grouping, report/query contracts, provider status
 and quota contracts, session detail/VCS contracts, portable snapshots, merge
-bundles, and serialization. It reads no filesystem, SQLite database, browser
-global, or app runtime state.
+bundles, and serialization. It reads no filesystem, SQLite database, host
+identity, process environment, browser global, or app runtime state: callers
+pass host facts in, such as the platform and host name a snapshot records. It
+may hash, manipulate paths as strings, generate identifiers, default a clock
+that callers can pass, and default the report time zone to the host's
+(`systemReportTimeZone`). A Biome override in `biome.json` guards these
+properties against an accidental host read: it rejects host modules and denies
+host, network, worker and browser globals. It is a deny list, not a proof: what
+it does not name passes lint and is kept out by review
+([public package interfaces](public-package-interfaces.md#ai-usagereport-core)
+says which command reports what).
 
 ### `@ai-usage/mcp-adapter`
 
@@ -445,6 +510,21 @@ Usage-bearing runtime values are finite and non-negative before aggregation.
 ai-usage-owned private state is owner-only; harness-owned files are never
 chmodded or otherwise normalized by a reader.
 
+Machine and config writes take an exclusive `<file>.lock` beside the file and
+wait at most 15 s for it. A lock is stale when its owner process on this host
+has exited or when it is at least a minute old. A writer removes a stale lock
+only after re-checking that it is still the lock it judged stale, which
+narrows, but does not close, the race between two writers reclaiming the same
+lock. Right before its atomic write, a writer checks by owner id that it still
+holds the lock; otherwise the write fails (`ConfigLockLostError`)
+(`machine-config.ts`, `withConfigFileLock`).
+
+Local executables run for reads (`git`, `gh`) go through `bounded-process.ts`:
+a deadline and an output ceiling enforced with SIGKILL and, once the process
+has exited, at most 1 s without output and 5 s in all for its pipes to close;
+past that the call fails as `stdio-held`, unless it had already been aborted,
+timed out or passed its output ceiling, which is reported instead.
+
 ### `@ai-usage/local-collectors`
 
 Owns collection-only adapters for Claude, Codex, OpenCode, Cursor, Cursor CSV,
@@ -455,10 +535,19 @@ assembly, usage-store access, scheduling, commands, or output rendering.
 Production apps never import it; only `usage-engine-runtime` composes it.
 
 Claude, Codex, and OpenCode collection plus exact detail share one semantic
-facts/parser owner per harness rather than competing interpretations. Claude's
+facts/parser owner per harness rather than competing interpretations, and for
+Claude and Codex one reading module in `local-machine` also owns file
+selection (which copy of a session counts), per-file budgets and side inputs
+(Claude sidecars, the Codex state database), and for Codex also usage
+ownership, so the detail compares with the collected row instead of a second
+reader. Claude's
 recorded turn activity remains distinct from the full Session span, and effort
 remains unavailable. OpenCode report/detail attribution, parent kinds, turns,
 tools, costs, and intervals come from the same facts implementation.
+
+A Claude transcript or Codex rollout that cannot be read costs itself, not the
+source: the pass reports it in one counted warning, withholds the Sessions
+that file may hold, and reads it again on the next pass (ADR 0095, ADR 0047).
 
 ### `@ai-usage/report-data`
 
@@ -478,7 +567,10 @@ source adapter, artifact runner, or filesystem lease.
 
 Owns the durable SQLite schema and explicitly separate exports:
 
-- `./reader`: existing-store compatibility and bounded query-only reads;
+- `./reader`: existing-store compatibility and bounded query-only reads, plus
+  the parent-directory sync the engine lock runs on the store directory it
+  creates (`syncParentsOfCreatedDirectories`, an fsync of existing directories,
+  no store write);
 - `./performance-testing`: benchmark-only, server-only Session query
   instrumentation. It is inert unless `AI_USAGE_PERF=1`, may be imported only
   by the Web server hook (plus repository benchmark tooling), and is never a
@@ -524,7 +616,7 @@ Owns strict protocol contracts, client, completion tracking, private rendezvous
 parsing, and in-memory test adapters. Its Node handoff seam stages bounded
 bytes, fsyncs owner-only/no-follow inbox files, returns opaque IDs, and cleans
 them; the engine independently revalidates/consumes the file and owns document
-semantics. The control protocol is version 4; ADR 0084 removed the
+semantics. The control protocol is version 5; ADR 0084 removed the
 `replication-status` command. The package imports no
 runtime, data, collector, store, or app package. Its contracts are operational
 only and enforce fixed byte/count/time/path budgets.
@@ -711,7 +803,11 @@ cause), and `operation` names the step. A class without a row is recorded as
 carry `commandId`, publication events carry row and byte counts with their
 deltas, and Web adds one `web.rpc` event per procedure call (`caller` is
 `http` or `in-process`) and `web.unexpected-error` for server errors
-SvelteKit reports as unknown.
+SvelteKit reports as unknown and for an `/rpc` request that fails before any
+procedure runs (route `/rpc/[...rest]`, for example its router dependencies
+could not be created). The report, session, sync and delegation procedures
+attach the failure they caught as the declared error's server-only `cause`,
+which the `web.rpc` event projects; the answer never carries it.
 
 Scheduler investigations group `source.run` by bounded source ID/trigger and
 compare queue delay with boundary/source execution duration. The 2026-07-22
@@ -808,6 +904,11 @@ jq -c 'select(.boundary == "publication") | {emittedAt, revision: .annotations.r
 - Production listeners bind only to numeric loopback. Multi-machine
   transfer remains explicit files copied out of band; there is no peer discovery
   or LAN transport.
+- Web pages carry a nonce Content-Security-Policy (scripts need the nonce,
+  nothing loads from another origin), and every response that passes through
+  `handle` carries `nosniff` and `referrer-policy: same-origin`; static assets
+  and SvelteKit's form-CSRF refusal are served before `handle`
+  ([ADR 0101](adr/0101-web-responses-nonce-csp-and-baseline-headers.md)).
 
 ## Guardrails
 

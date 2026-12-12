@@ -120,9 +120,9 @@ without an export turn.
 
 | Packet | What | Branch | Status |
 |---|---|---|---|
-| A | Store: source turn records and held-turn supersession; ADR 0098 limited to unrecorded rows | `fix/source-turn-records-store` | TODO |
-| B | Cursor collector declares which emitted row holds each export turn | `fix/cursor-declares-held-turns` | TODO |
-| C | Engine wiring, end-to-end regressions, ADR 0100 accepted, upgrade note | `fix/cursor-held-turn-supersession` | TODO |
+| A | Store: source turn records and held-turn supersession; ADR 0098 limited to unrecorded rows | `fix/source-turn-records-store` | MERGED to main as #135 (`9929579e`, 2026-12-06) |
+| B | Cursor collector declares which emitted row holds each export turn | `fix/cursor-declares-held-turns` | MERGED to main as #135 (`9929579e`, 2026-12-06) |
+| C | Engine wiring, end-to-end regressions, ADR 0100 accepted, upgrade note | `fix/cursor-held-turn-supersession` | MERGED to main as #135 (`9929579e`, 2026-12-06) |
 | D | Operator-run: counts and upgrade on the other machine, then the bundle on this machine | none (no code) | TODO |
 
 Order: A, then B (it imports the type A adds), then C (it needs both). Cut each
@@ -1289,3 +1289,19 @@ execution note.
   rebases onto the other. Plan 156 and plan 143 name "usage schema 6". This
   plan does not use it, and its additive table is independent of their
   version.
+
+## Execution notes (2026-12-06, second integration pass)
+
+- Packet C's engine step calls `supersedeHeldSourceTurnRows` after the
+  import, as a second store transaction. That step changed: a declared pass
+  is one store call. `supersedeHeldSourceTurnRows` takes the rows to import
+  (`rows`) and imports them and decides their source turns in one IMMEDIATE
+  transaction (ADR 0100, decision 3). The engine calls it from
+  `importDeclaredSessionRows`, before `retireDeclaredSessions` (only the
+  Cursor collector declares source turns, and it declares no retirement),
+  even when it leaves every row in the store. A pass without a declaration
+  still calls `importLocalRows`.
+- D2 is unaffected: the span `aiUsage.engine.cursor.sessions.supersedeHeldSourceTurnRows`
+  keeps its name and every attribute D2 reads. It also carries the import's
+  counts (`inserted`, `updated`, `unchanged`, `rows`, `leftInStore`,
+  `fleetChanged`); a declared pass emits no separate `importLocalRows` span.

@@ -22,10 +22,12 @@ import {
   updateAiUsageConfig,
   writeMachineConfig,
 } from '@ai-usage/local-machine/machine-config';
+import { ensurePrivateDirectory } from '@ai-usage/local-machine/private-storage';
 import { applyCampaignLabelOverrideMutation } from '@ai-usage/report-core/campaign-label';
 import { MAX_PORTABLE_USAGE_BYTES } from '@ai-usage/report-core/portable-usage';
 import type { AiUsageConfig } from '@ai-usage/report-core/project-alias';
 import {
+  type ProjectGroupConfig,
   type ProjectSourceSelector,
   parseProjectGroupConfigs,
   projectSourceSelectorFor,
@@ -424,6 +426,7 @@ const mergeConfirmTrace = (
   mergeDeleted: confirmed.result.deleted,
   mergeFleetChanged: confirmed.result.fleetChanged,
   mergeInserted: confirmed.result.inserted,
+  mergeReactivated: confirmed.result.reactivated,
   mergeRows: confirmed.rows,
   mergeSuperseded: confirmed.result.superseded,
   mergeUnchanged: confirmed.result.unchanged,
@@ -435,6 +438,8 @@ const mergeConfirmTrace = (
 export interface DurableReportPublisher {
   readonly publish: () => Promise<{
     readonly changed: boolean;
+    /** Claude Desktop rows this publication's capture refused; present only above zero. */
+    readonly claudeDesktopTitlesSkipped?: number;
     /** The previous complete revision's counts, when there was one. */
     readonly previousRowCount?: number;
     readonly previousRowsBytes?: number;
@@ -531,6 +536,33 @@ const throwIfAborted = (signal?: AbortSignal): void => {
     throw abortedOperation();
   }
 };
+
+const projectGroupsStale = (): UsageEngineCommandError =>
+  new UsageEngineCommandError('project-groups-stale', 'The project groups changed after they were read.');
+
+const sameProjectSourceSelector = (left: ProjectSourceSelector, right: ProjectSourceSelector | undefined): boolean =>
+  right !== undefined &&
+  left.gitRemote === right.gitRemote &&
+  left.machineId === right.machineId &&
+  left.project === right.project &&
+  left.sourcePath === right.sourcePath;
+
+/**
+ * Whether two parsed project group lists are the same list: in order, field by field (id, name, each
+ * source selector). A reorder only comes from a write, so it counts as a change (ADR 0116).
+ */
+const sameProjectGroups = (left: readonly ProjectGroupConfig[], right: readonly ProjectGroupConfig[]): boolean =>
+  left.length === right.length &&
+  left.every((group, index) => {
+    const other = right[index];
+    return (
+      other !== undefined &&
+      group.id === other.id &&
+      group.name === other.name &&
+      group.sources.length === other.sources.length &&
+      group.sources.every((source, sourceIndex) => sameProjectSourceSelector(source, other.sources[sourceIndex]))
+    );
+  });
 
 export const createLiveUsageEngineMutationPort = (options: LiveUsageEngineMutationOptions): UsageEngineMutationPort => {
   const runWithStorage = <Value, Error>(effect: Effect.Effect<Value, Error, LocalHistoryStorage>) =>
@@ -656,24 +688,36 @@ export const createLiveUsageEngineMutationPort = (options: LiveUsageEngineMutati
   };
   const projectSourceReferenceFor = (selector: ProjectSourceSelector): UsageEngineProjectSourceReference =>
     `project-source:${createHash('sha256').update(projectSourceSelectorKey(selector)).digest('hex')}` as UsageEngineProjectSourceReference;
+  /**
+   * Resolves the command's source references against the served revision it names: the selectors of
+   * the groups that revision was published with, and the sources of its report projects. Returns those
+   * groups too, which the replacement compares with the config's (ADR 0116). They are the support's
+   * `projectGroupConfigs`, the list the editor shows, captured from the same config as the served
+   * local context's. A reference that revision does not know is the same stale read, refused with the
+   * same code.
+   */
   const resolveReferencedProjectGroups = async (
     command: Parameters<UsageEngineMutationPort['replaceProjectGroupsByReference']>[0],
-  ) => {
-    const [config, served] = await Promise.all([
-      runWithStorage(readAiUsageConfig),
-      Effect.runPromise(
-        queryServedReportRevisionSupport({
-          dbPath: options.dbPath,
-          ...(options.now === undefined ? {} : { now: options.now().getTime() }),
-          revision: command.revision,
-        }),
+  ): Promise<{ readonly projectGroups: ProjectGroupConfig[]; readonly readGroups: readonly ProjectGroupConfig[] }> => {
+    const served = await Effect.runPromise(
+      queryServedReportRevisionSupport({
+        dbPath: options.dbPath,
+        ...(options.now === undefined ? {} : { now: options.now().getTime() }),
+        revision: command.revision,
+      }).pipe(
+        // A revision past its TTL, or one the store no longer holds, leaves the groups that were read
+        // uncheckable: the same stale read, which the view leaves by reading again (ADR 0116).
+        Effect.mapError((error) =>
+          error.reason === 'revision-expired' || error.reason === 'revision-unavailable' ? projectGroupsStale() : error,
+        ),
       ),
-    ]);
+    );
+    const readGroups = parseProjectGroupConfigs(served.support.projectGroupConfigs ?? []);
     const selectorsByReference = new Map<UsageEngineProjectSourceReference, ProjectSourceSelector>();
     const remember = (selector: ProjectSourceSelector): void => {
       selectorsByReference.set(projectSourceReferenceFor(selector), { ...selector });
     };
-    for (const group of config.projectGroups ?? []) {
+    for (const group of readGroups) {
       for (const selector of group.sources) {
         remember(selector);
       }
@@ -683,22 +727,20 @@ export const createLiveUsageEngineMutationPort = (options: LiveUsageEngineMutati
         remember(projectSourceSelectorFor(source));
       }
     }
-    return parseProjectGroupConfigs(
+    const projectGroups = parseProjectGroupConfigs(
       command.projectGroups.map((group) => ({
         id: group.id,
         name: group.name,
         sources: group.sources.map((reference) => {
           const selector = selectorsByReference.get(reference);
           if (!selector) {
-            throw new UsageEngineCommandError(
-              'command-rejected',
-              'The project source selection is stale; reload the report before saving.',
-            );
+            throw projectGroupsStale();
           }
           return { ...selector };
         }),
       })),
     );
+    return { projectGroups, readGroups };
   };
 
   return {
@@ -776,6 +818,7 @@ export const createLiveUsageEngineMutationPort = (options: LiveUsageEngineMutati
                 deleted: preview.deleted,
                 fleetChanged: preview.fleetChanged,
                 inserted: preview.inserted,
+                reactivated: preview.reactivated,
                 superseded: preview.superseded,
                 unchanged: preview.unchanged,
                 updated: preview.updated,
@@ -808,9 +851,27 @@ export const createLiveUsageEngineMutationPort = (options: LiveUsageEngineMutati
     replaceProjectGroupsByReference: async (command, signal) =>
       await runWithWriter(async () => {
         throwIfAborted(signal);
-        const projectGroups = await resolveReferencedProjectGroups(command);
+        const { projectGroups, readGroups } = await resolveReferencedProjectGroups(command);
         throwIfAborted(signal);
-        await runWithStorage(updateAiUsageConfig((config) => ({ ...config, projectGroups })));
+        // The comparison runs inside the locked config update, against the config the write replaces;
+        // its refusal is carried out of the update through this holder (the delegation config model).
+        const refused: { error: UsageEngineCommandError | null } = { error: null };
+        try {
+          await runWithStorage(
+            updateAiUsageConfig((config) => {
+              if (!sameProjectGroups(parseProjectGroupConfigs(config.projectGroups ?? []), readGroups)) {
+                refused.error = projectGroupsStale();
+                throw refused.error;
+              }
+              return { ...config, projectGroups };
+            }),
+          );
+        } catch (error) {
+          if (refused.error !== null) {
+            throw refused.error;
+          }
+          throw error;
+        }
       }, signal),
     setCampaignLabelOverride: async (command, signal) =>
       await runWithWriter(async () => {
@@ -871,6 +932,7 @@ export const createLiveUsageEngineRuntime = (options: LiveUsageEngineRuntimeOpti
   const pendingDiagnostics = new Set<Promise<void>>();
   let sharedWideEventLayerPromise: Promise<Layer.Layer<WideEventResourceService | WideEventSink>> | undefined;
   let machine: UsageMachine | undefined;
+  let storeInitialized = false;
   let publisher: DurableReportPublisher | undefined;
   let sourceControl: UsageEngineSourceControlPort | undefined;
   let mutation: UsageEngineMutationPort | undefined;
@@ -953,6 +1015,9 @@ export const createLiveUsageEngineRuntime = (options: LiveUsageEngineRuntimeOpti
               }),
             ),
           { phase: 'publication' },
+          // The index rebuild reads the Desktop titles again; a row it refuses is written here too.
+          ({ desktopTitlesSkipped }) =>
+            desktopTitlesSkipped > 0 ? { claudeDesktopTitlesSkipped: desktopTitlesSkipped } : {},
         );
       },
       retainRevisions: async (input) =>
@@ -994,6 +1059,10 @@ export const createLiveUsageEngineRuntime = (options: LiveUsageEngineRuntimeOpti
     if (sourceControl) {
       return sourceControl;
     }
+    // The quota helpers (Claude Agent SDK, OpenCode) run from an empty owner-only directory the engine
+    // owns, beside the inbox in the engine state directory; a failure to create it fails the start.
+    const quotaHelperDirectory = join(dirname(options.inboxDirectory), 'quota-helpers');
+    ensurePrivateDirectory(quotaHelperDirectory);
     const sources = await runWithStorage(
       createScheduledSourceRegistry({
         ...options.sourceOptions,
@@ -1002,6 +1071,7 @@ export const createLiveUsageEngineRuntime = (options: LiveUsageEngineRuntimeOpti
         dbPath: options.dbPath,
         machine: requireMachine(),
         now,
+        quotaHelperDirectory,
       }),
     );
     const policyStore: SourcePolicyStore = {
@@ -1111,14 +1181,15 @@ export const createLiveUsageEngineRuntime = (options: LiveUsageEngineRuntimeOpti
     acquireWriterLease: options.acquireWriterLease,
     initialSourceControl: createInitialUsageEngineSourceControlView(options.instanceId, now()),
     initializeStore: async () =>
-      await writerGate.run(
-        async () =>
-          await observe(
-            'migration',
-            async () => await Effect.runPromise(initializeUsageStore({ dbPath: options.dbPath })),
-            { phase: 'startup' },
-          ),
-      ),
+      await writerGate.run(async () => {
+        const initialized = await observe(
+          'migration',
+          async () => await Effect.runPromise(initializeUsageStore({ dbPath: options.dbPath })),
+          { phase: 'startup' },
+        );
+        storeInitialized = true;
+        return initialized;
+      }),
     instanceId: options.instanceId,
     mutation: mutationPort,
     now,
@@ -1151,12 +1222,19 @@ export const createLiveUsageEngineRuntime = (options: LiveUsageEngineRuntimeOpti
     quiesceStore: async () => {
       try {
         // Running reviews and delegation workers are terminated and recorded before the store is
-        // quiesced, so no background write can reopen the writer afterwards.
-        await reviewAttempts.shutdown();
-        await delegation.shutdown();
-        await writerGate.run(async () => {
-          await Effect.runPromise(quiesceUsageStoreForShutdown({ dbPath: options.dbPath }));
-        });
+        // quiesced, so no background write can reopen the writer afterwards. Workers start only once
+        // config validation set the machine, so a start that failed before has none to stop.
+        if (machine) {
+          await reviewAttempts.shutdown();
+          await delegation.shutdown();
+        }
+        // Quiescing opens the writer, which migrates: a start whose store initialization failed leaves
+        // the store as it found it.
+        if (storeInitialized) {
+          await writerGate.run(async () => {
+            await Effect.runPromise(quiesceUsageStoreForShutdown({ dbPath: options.dbPath }));
+          });
+        }
       } finally {
         await Promise.all([...pendingDiagnostics]);
         await eventRuntime.dispose();
@@ -1257,6 +1335,8 @@ export const createDurableReportPublisher = (options: DurableReportPublisherOpti
     const publishFingerprint = await Effect.runPromise(
       readStoredReportSourceFingerprint({ config: publishConfig, dbPath: options.dbPath }),
     );
+    // Set only when this publication assembled a capture; a renewal reads no Desktop row.
+    let claudeDesktopTitlesSkipped = 0;
     const assemble = async ({ generations }: { readonly generations: UsageStoreGenerations }) => {
       const beforeConfig = await runWithStorage(readMergedAiUsageConfigFrom(options.configCwd));
       const before = await Effect.runPromise(
@@ -1290,6 +1370,7 @@ export const createDurableReportPublisher = (options: DurableReportPublisherOpti
       if (!(sameGenerations(after, generations) && before.configFingerprint === after.configFingerprint)) {
         throw new Error('Stored report sources changed during publication assembly.');
       }
+      claudeDesktopTitlesSkipped = capture.claudeDesktopTitlesSkipped;
       return toStoredReportPublicationCapture(capture, after.configFingerprint);
     };
     // The revision span contains the assemble span; their difference is the store-side work
@@ -1338,6 +1419,7 @@ export const createDurableReportPublisher = (options: DurableReportPublisherOpti
     }
     return {
       changed: result.changed,
+      ...(claudeDesktopTitlesSkipped > 0 ? { claudeDesktopTitlesSkipped } : {}),
       ...(result.previous === null
         ? {}
         : { previousRowCount: result.previous.rowCount, previousRowsBytes: result.previous.rowsBytes }),

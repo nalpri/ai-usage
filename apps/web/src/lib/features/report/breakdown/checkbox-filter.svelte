@@ -98,7 +98,7 @@
     borderRadius: 'xs',
     color: 'canvas',
     display: 'inline-flex',
-    fontSize: '10px',
+    fontSize: '12px',
     h: '14px',
     justifyContent: 'center',
     w: '14px',

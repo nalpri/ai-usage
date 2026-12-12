@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fieldError, SelectField, TextareaField, TextField } from '@ai-usage/design-system/svelte';
   import CheckGroup from './check-group.svelte';
   import type { DelegationCatalogModel, DelegationConfigIssue } from './delegation-contract';
   import {
@@ -14,14 +15,10 @@
     entryCard,
     entryHeader,
     entryTitle,
-    fieldError,
     fieldGrid,
     fixedText,
     monoText,
   } from './delegation-styles';
-  import SelectField from './select-field.svelte';
-  import TextField from './text-field.svelte';
-  import TextareaField from './textarea-field.svelte';
 
   let {
     draft = $bindable(),

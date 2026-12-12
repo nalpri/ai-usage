@@ -1,3 +1,4 @@
+import { type ApiPriceMeasurement, combineApiPriceMeasurements } from './provenance';
 import type { Row } from './types';
 import {
   usageRowApiPriceMeasurement,
@@ -315,6 +316,28 @@ export const groupModelAnalytics = <T extends ModelAnalyticsSourceRow>(rows: rea
     }),
     ({ key }) => key,
     totalCost,
+  );
+};
+
+/**
+ * The API-price measurement of each group of session rows, keyed as `keyFn` keys them: the rows' own measurements
+ * (`usageRowApiPriceMeasurement`) combined. A group is partially measured only when one of its rows has tokens on a
+ * model without a price (ADR 0018); a row without tokens never makes it partial, whatever its own price flag. The
+ * priced and unpriced session counts of `groupAnalytics` keep counting each row by that flag.
+ */
+export const groupApiPriceMeasurements = <T extends Parameters<typeof usageRowApiPriceMeasurement>[0]>(
+  rows: readonly T[],
+  keyFn: (row: T) => string,
+): ReadonlyMap<string, ApiPriceMeasurement> => {
+  const measurementsByKey = new Map<string, ApiPriceMeasurement[]>();
+  for (const row of rows) {
+    const key = keyFn(row);
+    const measurements = measurementsByKey.get(key) ?? [];
+    measurements.push(usageRowApiPriceMeasurement(row));
+    measurementsByKey.set(key, measurements);
+  }
+  return new Map(
+    [...measurementsByKey].map(([key, measurements]) => [key, combineApiPriceMeasurements(measurements)] as const),
   );
 };
 

@@ -1,6 +1,6 @@
 # ADR 0016: Collect everything, present partial data faithfully
 
-- **Status**: Accepted
+- **Status**: Accepted; extended by 0118
 - **Date**: 2026-08-25 (records the standing rules locked by plans 053, 059,
   and 064)
 

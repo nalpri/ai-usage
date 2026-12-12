@@ -82,6 +82,6 @@ describe('Synthetic Work attention dataset', () => {
   });
   test('the synthetic client answers without any transport', async () => {
     const result = await createSyntheticWorkAttentionClient().attention({ limit: 10 });
-    expect(result.ok).toBe(true);
+    expect(result.roots.length).toBeGreaterThan(0);
   });
 });

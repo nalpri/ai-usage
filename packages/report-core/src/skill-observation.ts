@@ -1,6 +1,7 @@
-import { isRecord } from './datasets';
+import * as Schema from 'effect/Schema';
 import { normalizeIsoTimestamp } from './provider-status';
-import { isSkillObservationTier, type SkillObservationTier } from './skill-observation-evidence';
+import { storedGuard } from './schema-boundary';
+import { SKILL_OBSERVATION_TIERS, type SkillObservationTier } from './skill-observation-evidence';
 
 export {
   isSkillObservationTier,
@@ -151,41 +152,44 @@ export const isPrintableSkillObservationText = (value: string): boolean => {
   return true;
 };
 
-const boundedNonEmpty = (value: unknown, maximumLength: number): string | null => {
-  if (typeof value !== 'string') {
-    return null;
-  }
+// The stored-fact schema of a skill observation (plan 148 packet E2, decision 6): a yes/no guard (`storedGuard`:
+// unknown keys refused) that accepts exactly what the hand guard it replaced accepted, pinned by
+// `collection-facts-characterization.test.ts`. The bounds apply to the trimmed text, and a nullable field may be
+// absent or `undefined` (the store passes column values as they come). The parser then builds its result from
+// the original values: texts trimmed, the instant normalized, an absent nullable field read as `null`.
+
+const hasBoundedNonEmptyText = (value: string, maximumLength: number): boolean => {
   const trimmed = value.trim();
-  return trimmed.length > 0 && trimmed.length <= maximumLength ? trimmed : null;
+  return trimmed.length > 0 && trimmed.length <= maximumLength;
 };
+const boundedText = (maximumLength: number) =>
+  Schema.String.check(
+    Schema.makeFilter((value: string) => hasBoundedNonEmptyText(value, maximumLength), {
+      expected: `a non-blank string of at most ${maximumLength} characters once trimmed`,
+    }),
+  );
+const nullableText = (maximumLength: number) => Schema.optional(Schema.NullOr(boundedText(maximumLength)));
+const NullableBoolean = Schema.optional(Schema.NullOr(Schema.Boolean));
 
-const boundedNullable = (value: unknown, maximumLength: number): { ok: boolean; value: string | null } => {
-  if (value === null || value === undefined) {
-    return { ok: true, value: null };
-  }
-  const bounded = boundedNonEmpty(value, maximumLength);
-  return bounded === null ? { ok: false, value: null } : { ok: true, value: bounded };
-};
+const SkillObservationSchema = Schema.Struct({
+  argsPresent: NullableBoolean,
+  harnessKey: boundedText(MAX_SKILL_OBSERVATION_NAME_LENGTH),
+  observationKey: boundedText(MAX_SKILL_OBSERVATION_PATH_LENGTH),
+  observedAt: Schema.String.check(
+    Schema.makeFilter((value: string) => normalizeIsoTimestamp(value) !== null, { expected: 'a readable instant' }),
+  ),
+  projectPath: nullableText(MAX_SKILL_OBSERVATION_PATH_LENGTH),
+  resolvedPath: nullableText(MAX_SKILL_OBSERVATION_PATH_LENGTH),
+  sessionId: boundedText(MAX_SKILL_OBSERVATION_NAME_LENGTH),
+  skillName: boundedText(MAX_SKILL_OBSERVATION_NAME_LENGTH),
+  success: NullableBoolean,
+  tier: Schema.Literals(SKILL_OBSERVATION_TIERS),
+});
 
-const nullableBoolean = (value: unknown): { ok: boolean; value: boolean | null } => {
-  if (value === null || value === undefined) {
-    return { ok: true, value: null };
-  }
-  return typeof value === 'boolean' ? { ok: true, value } : { ok: false, value: null };
-};
+const isStoredSkillObservation = storedGuard(SkillObservationSchema);
 
-const OBSERVATION_KEYS: ReadonlySet<string> = new Set([
-  'argsPresent',
-  'harnessKey',
-  'observationKey',
-  'observedAt',
-  'projectPath',
-  'resolvedPath',
-  'sessionId',
-  'skillName',
-  'success',
-  'tier',
-]);
+const trimmedOrNull = (value: string | null | undefined): string | null =>
+  value === null || value === undefined ? null : value.trim();
 
 /**
  * Strictly structural validation with an open vocabulary for names and paths.
@@ -193,44 +197,23 @@ const OBSERVATION_KEYS: ReadonlySet<string> = new Set([
  * repairs, and it never silently drops a field.
  */
 export const parseSkillObservation = (value: unknown): SkillObservation | null => {
-  if (!(isRecord(value) && Object.keys(value).every((key) => OBSERVATION_KEYS.has(key)))) {
+  if (!isStoredSkillObservation(value)) {
     return null;
   }
-  const harnessKey = boundedNonEmpty(value.harnessKey, MAX_SKILL_OBSERVATION_NAME_LENGTH);
-  const observationKey = boundedNonEmpty(value.observationKey, MAX_SKILL_OBSERVATION_PATH_LENGTH);
-  const sessionId = boundedNonEmpty(value.sessionId, MAX_SKILL_OBSERVATION_NAME_LENGTH);
-  const skillName = boundedNonEmpty(value.skillName, MAX_SKILL_OBSERVATION_NAME_LENGTH);
-  const observedAt = typeof value.observedAt === 'string' ? normalizeIsoTimestamp(value.observedAt) : null;
-  const projectPath = boundedNullable(value.projectPath, MAX_SKILL_OBSERVATION_PATH_LENGTH);
-  const resolvedPath = boundedNullable(value.resolvedPath, MAX_SKILL_OBSERVATION_PATH_LENGTH);
-  const success = nullableBoolean(value.success);
-  const argsPresent = nullableBoolean(value.argsPresent);
-  if (
-    !(
-      harnessKey &&
-      observationKey &&
-      sessionId &&
-      skillName &&
-      observedAt &&
-      isSkillObservationTier(value.tier) &&
-      projectPath.ok &&
-      resolvedPath.ok &&
-      success.ok &&
-      argsPresent.ok
-    )
-  ) {
-    return null;
+  const observedAt = normalizeIsoTimestamp(value.observedAt);
+  if (observedAt === null) {
+    throw new TypeError('A skill observation instant the schema accepted does not read');
   }
   return {
-    argsPresent: argsPresent.value,
-    harnessKey,
-    observationKey,
+    argsPresent: value.argsPresent ?? null,
+    harnessKey: value.harnessKey.trim(),
+    observationKey: value.observationKey.trim(),
     observedAt,
-    projectPath: projectPath.value,
-    resolvedPath: resolvedPath.value,
-    sessionId,
-    skillName,
-    success: success.value,
+    projectPath: trimmedOrNull(value.projectPath),
+    resolvedPath: trimmedOrNull(value.resolvedPath),
+    sessionId: value.sessionId.trim(),
+    skillName: value.skillName.trim(),
+    success: value.success ?? null,
     tier: value.tier,
   };
 };

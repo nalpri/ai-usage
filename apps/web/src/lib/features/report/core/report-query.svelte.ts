@@ -1,6 +1,9 @@
-import type { ReportRevisionBootstrapResult } from '@ai-usage/web-contract/report';
 import { type CreateQueryResult, createQuery } from '@tanstack/svelte-query';
-import { type ReportQueryClient, reportBootstrapQueryOptions } from '../../../query/options/report';
+import {
+  type AvailableReportBootstrap,
+  type ReportQueryClient,
+  reportBootstrapQueryOptions,
+} from '../../../query/options/report';
 import { useWebQueryRpcContext } from '../../../query/rpc-context.svelte';
 import { createReportClient } from '../../../rpc/report-client';
 
@@ -32,7 +35,7 @@ const createLazyBrowserClient = (rpc: ReturnType<typeof useWebQueryRpcContext>['
 /** Uses the exact current-alias options hydrated by loadReportPageData. */
 export const createHydratedReportBootstrapQuery = (
   enabled: () => boolean,
-): CreateQueryResult<ReportRevisionBootstrapResult, Error> => {
+): CreateQueryResult<AvailableReportBootstrap, Error> => {
   const client =
     typeof globalThis.location === 'undefined'
       ? createServerPlaceholderClient()

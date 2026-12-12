@@ -273,5 +273,3 @@ export const createSkillObservationDataset = (
       .sort((left, right) => left.skillName.localeCompare(right.skillName)),
   };
 };
-
-export const EMPTY_SKILL_OBSERVATION_DATASET: SkillObservationDataset = createSkillObservationDataset([]);

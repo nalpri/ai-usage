@@ -12,5 +12,5 @@ export const GET: RequestHandler = async ({ locals, request }) =>
     },
     pathname: '/api/source-control',
     request,
-    runtimeMode: locals.runtimeMode ?? 'live',
+    runtimeMode: locals.runtimeMode,
   });

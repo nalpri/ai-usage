@@ -6,12 +6,12 @@ Everything stays on your machine: there is no account, no server to deploy and n
 
 ## Supported session sources
 
-| Harness | Local history |
-| --- | --- |
-| Claude Code | `~/.claude/projects/**/*.jsonl` (+ `~/.claude.json`) |
-| Codex | `~/.codex/sessions/**/*.jsonl` |
-| OpenCode | `~/.local/share/opencode/opencode.db` |
-| Cursor | `~/Library/Application Support/Cursor/User/globalStorage/state.vscdb` |
+| Harness | macOS | Linux |
+| --- | --- | --- |
+| Claude Code | `~/.claude/projects/**/*.jsonl` (+ `~/.claude/history.jsonl`, `~/.claude.json`) | same |
+| Codex | `~/.codex/sessions/**/*.jsonl` and `~/.codex/archived_sessions/`, plain or compressed (`.jsonl.zst`) | same |
+| OpenCode | `~/Library/Application Support/opencode/opencode.db` | `~/.local/share/opencode/opencode.db` |
+| Cursor | `~/Library/Application Support/Cursor/User/globalStorage/state.vscdb` | `~/.config/Cursor/User/globalStorage/state.vscdb` |
 
 Cursor data is partial because some usage counters are stored server-side; those rows are flagged in the report. A tool you do not use is simply skipped.
 
@@ -61,7 +61,12 @@ bun run cli -- --since 30d --harness codex
 | `bun run cli -- quota` | Remaining subscription quota per provider |
 | `bun run build` then `bun run start` | Production build, then engine + dashboard without the dev tooling |
 | `bun run mcp` | Local MCP server that lets a coding agent read its Work context |
-| `bun run verify` | Everything a pull request must pass: checks, lint, typecheck, tests, build |
+| `bun --no-env-file apps/usage-engine/src/main.ts backup --to <directory>` | Checked copy of the usage database and its manifest; works while the engine runs |
+| `bun run verify` | Local gate: check, lint, typecheck (with Effect diagnostics), tests, build, client manifest, client bundle. The production, dev/build isolation and browser checks run in CI only |
+
+## Updating
+
+The database is the only copy of sessions your tools have since deleted, and an update can migrate it with no way back. Take a backup with the command above before you pull a new version, with the old version still checked out. [Local store upgrade](docs/local-store-upgrade.md#backup) gives the full procedure.
 
 ## What is in the dashboard
 
@@ -84,7 +89,7 @@ Using ai-usage:
 
 Working on ai-usage:
 
-- [Development](docs/development.md): run modes, checks, and the test suites.
+- [Development](docs/development.md): run modes, environment variables, checks, and the test suites.
 - [Architecture](docs/architecture.md): how the engine, the database, the web app and the CLI fit together.
 - [Documentation map](docs/README.md): everything else, including the decision records and the project vocabulary in [CONTEXT.md](CONTEXT.md).
 

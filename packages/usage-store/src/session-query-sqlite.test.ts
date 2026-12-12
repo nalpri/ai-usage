@@ -17,6 +17,7 @@ import {
   projectSessionNeighbors,
   projectSessionPage,
   type SessionPresentationRow,
+  SessionQueryCursorError,
   type SessionQueryRequest,
   sessionCampaignIdentityForRow,
   sessionRowIdentity,
@@ -26,6 +27,7 @@ import {
 import { localTimeRowFields } from '@ai-usage/report-core/test-fixtures/local-time-row';
 import { Effect } from 'effect';
 import { queryServedRevisionData } from './reader';
+import { parseServedRevisionQuery } from './served-query-catalog';
 import { createServedRevisionQueryDatabase, type SqliteQueryBinding } from './served-revision';
 import {
   assertSessionQueryDatabase,
@@ -219,6 +221,89 @@ const openRowsDatabase = async (
 
 const openFixtureDatabase = async (): Promise<{ database: TestQueryDatabase; dbPath: string }> =>
   openRowsDatabase(rows);
+
+const fixtureRow = (sourceSessionId: string): SerializedRow => {
+  const target = rows.find((candidate) => candidate.source?.sourceSessionId === sourceSessionId);
+  if (!target) {
+    throw new Error(`Missing fixture row ${sourceSessionId}`);
+  }
+  return target;
+};
+
+/**
+ * Puts `rowJson` in the one stored presentation row (`row_json`) of `sourceSessionId` in a published fixture
+ * revision, and returns the text it replaced, so that the caller can put it back.
+ */
+const replaceRowJson = (dbPath: string, sourceSessionId: string, rowJson: string): string => {
+  const writerDatabase = new Database(dbPath);
+  try {
+    const rowId = sessionRowIdentity(fixtureRow(sourceSessionId));
+    const stored = writerDatabase
+      .query<{ row_json: string }, [string, string]>(
+        'SELECT row_json FROM served_report_rows WHERE revision = ? AND row_id = ?',
+      )
+      .get('revision-a', rowId);
+    const changed = writerDatabase
+      .query('UPDATE served_report_rows SET row_json = ? WHERE revision = ? AND row_id = ?')
+      .run(rowJson, 'revision-a', rowId);
+    if (!stored || changed.changes !== 1) {
+      throw new Error('Expected exactly one stored presentation row to replace');
+    }
+    return stored.row_json;
+  } finally {
+    writerDatabase.close();
+  }
+};
+
+// The reader's fixed prefix, then the row parser's refusal reason: which check or field, never the value.
+const invalidPresentationRow = (reason: string): string =>
+  `Report revision contains an invalid session presentation row: ${reason}`;
+
+const rowWithoutModelLabel = (sourceSessionId: string): Record<string, unknown> => {
+  const { modelLabel: _modelLabel, ...rest } = enrichSessionPresentationRow(fixtureRow(sourceSessionId));
+  return rest;
+};
+
+const malformedRowJsonCases: readonly { kind: string; message: string | null; rowJson: string }[] = [
+  {
+    kind: 'an object of the wrong shape',
+    message: invalidPresentationRow('row_json contains an invalid serialized usage row'),
+    rowJson: '{"unexpected":true}',
+  },
+  { kind: 'an array', message: invalidPresentationRow('row_json must be an object'), rowJson: '[]' },
+  {
+    kind: 'a row with a wrongly typed total',
+    message: invalidPresentationRow('row_json contains an invalid serialized usage row'),
+    rowJson: JSON.stringify({ ...enrichSessionPresentationRow(fixtureRow('standalone-a')), tokenTotal: 'many' }),
+  },
+  {
+    kind: 'a row missing a presentation field',
+    message: invalidPresentationRow('row_json.modelLabel must be a string'),
+    rowJson: JSON.stringify(rowWithoutModelLabel('standalone-a')),
+  },
+  // Text that is not JSON already failed every read, with SQLite's "malformed JSON" where a JSON function
+  // reads the row first or the runtime's JSON syntax error otherwise; that failure is kept as it is.
+  { kind: 'text that is not JSON', message: null, rowJson: '{invalid' },
+];
+
+/**
+ * What a read threw: `<class name>: <message>` when the message is pinned (a decoded refusal is the
+ * reader's plain `Error`), `an Error` when only the failure is pinned.
+ */
+const readFailure = (read: () => unknown, pinnedMessage: string | null): string => {
+  try {
+    read();
+  } catch (error) {
+    if (!(error instanceof Error)) {
+      return 'not an Error';
+    }
+    return pinnedMessage === null ? 'an Error' : `${error.constructor.name}: ${error.message}`;
+  }
+  return 'no failure';
+};
+
+const expectedFailure = (pinnedMessage: string | null): string =>
+  pinnedMessage === null ? 'an Error' : `Error: ${pinnedMessage}`;
 
 describe('durable session query SQLite projections', () => {
   test('hydrates full chronology in the existing batch while preserving filtered costs and classifier rollups', async () => {
@@ -466,6 +551,82 @@ describe('durable session query SQLite projections', () => {
     }
   });
 
+  test.each(malformedRowJsonCases)(
+    'fails every session-query presentation row read on $kind in a stored row',
+    async (malformed) => {
+      const { campaignKey } = sessionCampaignIdentityForRow(enrichSessionPresentationRow(fixtureRow('campaign-root')));
+      const pageRequest = queryRequest({ pageSize: 200 });
+      const childrenRequest = { campaignKey, query: pageRequest };
+      const neighborRequest = { query: pageRequest, rowId: sessionRowIdentity(fixtureRow('campaign-root')) };
+      const neighbor = projectSessionNeighbors(rows, neighborRequest);
+      // Both sides are read: a refused `previous` must not be the only path that fails the neighbors read.
+      const previousTarget = neighbor.previous?.source?.sourceSessionId;
+      const nextTarget = neighbor.next?.source?.sourceSessionId;
+      if (typeof previousTarget !== 'string' || typeof nextTarget !== 'string') {
+        throw new Error('Expected a previous and a next neighbor of the fixture row');
+      }
+      const reads: { read: (database: TestQueryDatabase) => unknown; target: string }[] = [
+        {
+          read: (database) => executeMaterializedSessionQuery(database, 'sessions', pageRequest),
+          target: 'standalone-a',
+        },
+        {
+          read: (database) => executeMaterializedSessionQuery(database, 'campaign-children', childrenRequest),
+          target: 'campaign-child-a',
+        },
+        {
+          read: (database) => executeMaterializedSessionQuery(database, 'campaign-children', childrenRequest),
+          target: 'campaign-root',
+        },
+        {
+          read: (database) => executeMaterializedSessionQuery(database, 'neighbors', neighborRequest),
+          target: previousTarget,
+        },
+        {
+          read: (database) => executeMaterializedSessionQuery(database, 'neighbors', neighborRequest),
+          target: nextTarget,
+        },
+        {
+          read: (database) =>
+            executeMaterializedSessionQuery(database, 'session-lookup', {
+              revision: 'revision-a',
+              rowId: sessionRowIdentity(fixtureRow('standalone-b')),
+            }),
+          target: 'standalone-b',
+        },
+      ];
+      // One published revision for the case: each read corrupts its target row and puts it back, and the sound read
+      // before each corruption shows the previous one was put back.
+      const published = await openFixtureDatabase();
+      published.database.close();
+      for (const { read, target } of reads) {
+        const sound = openServedDatabase(published.dbPath, 'revision-a');
+        try {
+          expect(() => read(sound)).not.toThrow();
+        } finally {
+          sound.close();
+          resetSessionQueryTotalsCacheForTests();
+        }
+        const original = replaceRowJson(published.dbPath, target, malformed.rowJson);
+        const database = openServedDatabase(published.dbPath, 'revision-a');
+        try {
+          expect(readFailure(() => read(database), malformed.message)).toBe(expectedFailure(malformed.message));
+        } finally {
+          database.close();
+          resetSessionQueryTotalsCacheForTests();
+          replaceRowJson(published.dbPath, target, original);
+        }
+      }
+      const restored = openServedDatabase(published.dbPath, 'revision-a');
+      try {
+        expect(() => reads.map(({ read }) => read(restored))).not.toThrow();
+      } finally {
+        restored.close();
+        resetSessionQueryTotalsCacheForTests();
+      }
+    },
+  );
+
   test('projects every derived sort field with pure projection parity', async () => {
     const { database: initialDatabase, dbPath } = await openFixtureDatabase();
     initialDatabase.close();
@@ -656,6 +817,45 @@ describe('durable session query SQLite projections', () => {
     }
   });
 
+  test('sorts a campaign of sessions without tokens on unpriced models at its zero value, as the pure engine does', async () => {
+    // No tokens on a model without a price: the campaign's price is measured at $0.00 (ADR 0018), so the cost
+    // sort places it at zero, between a priced campaign and one whose tokens have no price.
+    const withoutTokens = (member: SerializedRow): SerializedRow => ({
+      ...member,
+      costApprox: 0,
+      costKnown: false,
+      freshTokens: 0,
+      tokCr: 0,
+      tokCw: 0,
+      tokenTotal: 0,
+      tokIn: 0,
+      tokOut: 0,
+    });
+    const fixtureRows = [
+      campaignCostRow('priced-root', 0.5, { root: 'priced-root' }),
+      withoutTokens(campaignCostRow('zero-token-root', 0, { root: 'zero-token-root' }, false)),
+      withoutTokens(
+        campaignCostRow('zero-token-child', 0, { parent: 'zero-token-root', root: 'zero-token-root' }, false),
+      ),
+      campaignCostRow('unpriced-root', 0, { root: 'unpriced-root' }, false),
+    ];
+    const { dbPath } = await openRowsDatabase(fixtureRows);
+    for (const desc of [false, true]) {
+      const request = queryRequest({ pageSize: 200, sort: [{ desc, id: 'cost' }] });
+      const database = openServedDatabase(dbPath, request.revision);
+      try {
+        const page = executeMaterializedSessionQuery(database, 'sessions', request);
+        expect(page).toEqual(projectSessionPage(fixtureRows, request));
+        const ascending = ['unpriced-root', 'zero-token-root', 'priced-root'];
+        expect(page.items.map(({ row: itemRow }) => itemRow.sessionLabel)).toEqual(
+          desc ? ascending.toReversed() : ascending,
+        );
+      } finally {
+        database.close();
+      }
+    }
+  });
+
   test('keeps unknown campaign actual and subscription value unknown, and mixed ones as lower bounds', async () => {
     const memberRow = (
       sourceSessionId: string,
@@ -798,6 +998,48 @@ describe('durable session query SQLite projections', () => {
     }
   });
 
+  // Recorded from the implementation before plan 144 packet C, when usage-store still carried its own
+  // copy of the cursor codec; the store now issues and checks cursors with report-core's codec.
+  test('follows its literal cursors and refuses a cursor issued for another revision or query', async () => {
+    const { database } = await openFixtureDatabase();
+    const expectRefused = (run: () => unknown): void => {
+      expect(run).toThrow(SessionQueryCursorError);
+      expect(run).toThrow('Session query cursor does not match the requested revision and query');
+    };
+    try {
+      const request = queryRequest();
+      const cursor = 'sq1.83cc64a7ad3e96cc.2';
+      const second = executeMaterializedSessionQuery(database, 'sessions', { ...request, cursor });
+      expect(second).toEqual(projectSessionPage(rows, { ...request, cursor }));
+      expect(second.items.length).toBeGreaterThan(0);
+
+      const otherRevision = { ...request, cursor, revision: 'revision-b' };
+      expectRefused(() => executeMaterializedSessionQuery(database, 'sessions', otherRevision));
+      expectRefused(() => parseServedRevisionQuery('sessions', otherRevision));
+      const otherSort = { ...request, cursor, sort: [{ desc: false, id: 'total' as const }] };
+      expectRefused(() => executeMaterializedSessionQuery(database, 'sessions', otherSort));
+
+      const campaignKey = 'machine-a:codex:campaign-root';
+      const childQuery = queryRequest({ pageSize: 1, sort: [{ desc: false, id: 'session' }] });
+      const members = executeMaterializedSessionQuery(database, 'campaign-children', {
+        campaignKey,
+        query: childQuery,
+      });
+      expect(members.nextCursor).toBe('sq1.84192fb673e4050f.1');
+      expect(projectSessionCampaignChildren(rows, { campaignKey, query: childQuery }).nextCursor).toBe(
+        'sq1.84192fb673e4050f.1',
+      );
+      const otherChildren = {
+        campaignKey: 'machine-a:codex:other-campaign',
+        query: { ...childQuery, cursor: members.nextCursor },
+      };
+      expectRefused(() => executeMaterializedSessionQuery(database, 'campaign-children', otherChildren));
+      expectRefused(() => parseServedRevisionQuery('campaign-children', otherChildren));
+    } finally {
+      database.close();
+    }
+  });
+
   test('finds neighbors through the full filtered and sorted SQL sequence', async () => {
     const { database } = await openFixtureDatabase();
     const request = queryRequest({ pageSize: 1 });
@@ -852,6 +1094,112 @@ describe('durable session query SQLite projections', () => {
       expect(
         executeMaterializedSessionQuery(database, 'session-lookup', { ...lookupRequest, rowId: 'absent' }),
       ).toEqual(projectSessionLookup(rows, { ...lookupRequest, rowId: 'absent' }));
+    } finally {
+      database.close();
+    }
+  });
+
+  test('falls back to the source identity of a session exactly as the pure projection does', async () => {
+    // A newer revision retitled `standalone-b` (its row identity moved) and holds `unknown-cost` twice.
+    const retitled = {
+      ...row('standalone-b', 40),
+      name: 'standalone-b, renamed',
+      sessionLabel: 'standalone-b, renamed',
+    };
+    // A stored source session id that ends with a space (a child of a campaign whose root key is
+    // trimmed: the overview records require a trimmed campaign key), renamed by the newer revision too.
+    const spacedCampaign = { parent: 'campaign-root', root: 'campaign-root' };
+    const spacedRetitled = {
+      ...row('spaced-session ', 3, spacedCampaign),
+      name: 'spaced, renamed',
+      sessionLabel: 'spaced, renamed',
+    };
+    const fixtureRows = [
+      ...rows.filter((candidate) => candidate.source?.sourceSessionId !== 'standalone-b'),
+      retitled,
+      { ...row('unknown-cost', 15), model: 'gpt-5.5' },
+      spacedRetitled,
+    ];
+    const { database } = await openRowsDatabase(fixtureRows);
+    const source = (sourceSessionId: string) => ({ harness: 'Codex', machineId: 'machine-a', sourceSessionId });
+    const staleRowId = sessionRowIdentity(row('standalone-b', 40));
+    const cases = {
+      'a row identity answers first': {
+        revision: 'revision-a',
+        rowId: sessionRowIdentity(rows[0]!),
+        source: source('standalone-b'),
+      },
+      'a moved row identity answers by its source session': {
+        revision: 'revision-a',
+        rowId: staleRowId,
+        source: source('standalone-b'),
+      },
+      'two rows of one source session answer missing': {
+        revision: 'revision-a',
+        rowId: staleRowId,
+        source: source('unknown-cost'),
+      },
+      'a campaign root answers as its own session, never as the campaign': {
+        revision: 'revision-a',
+        rowId: staleRowId,
+        source: source('campaign-root'),
+      },
+      'another harness answers missing': {
+        revision: 'revision-a',
+        rowId: staleRowId,
+        source: { ...source('standalone-b'), harness: 'Claude Code' },
+      },
+      'a source session id is asked byte for byte, its trailing space included': {
+        revision: 'revision-a',
+        rowId: sessionRowIdentity(row('spaced-session ', 3, spacedCampaign)),
+        source: source('spaced-session '),
+      },
+      'the trimmed source session id names no session': {
+        revision: 'revision-a',
+        rowId: sessionRowIdentity(row('spaced-session ', 3, spacedCampaign)),
+        source: source('spaced-session'),
+      },
+    };
+    const traces: { params: readonly SqliteQueryBinding[]; sql: string }[] = [];
+    try {
+      const answers = Object.fromEntries(
+        Object.entries(cases).map(([name, request]) => {
+          const actual = executeMaterializedSessionQuery(database, 'session-lookup', request, (query) =>
+            traces.push(query),
+          );
+          expect(actual).toEqual(projectSessionLookup(fixtureRows, request));
+          return [name, actual];
+        }),
+      );
+      expect(answers['a row identity answers first']).toMatchObject({ found: true });
+      expect(answers['a moved row identity answers by its source session']).toMatchObject({ found: true });
+      expect(
+        'row' in answers['a moved row identity answers by its source session']! &&
+          answers['a moved row identity answers by its source session'].row?.rowId,
+      ).toBe(sessionRowIdentity(retitled));
+      expect(answers['two rows of one source session answer missing']).toMatchObject({ found: false, row: null });
+      const root = answers['a campaign root answers as its own session, never as the campaign'];
+      expect(root).toMatchObject({ found: true, row: { rowId: sessionRowIdentity(rows[1]!) } });
+      expect(root && 'row' in root ? root.row?.campaignTotalCount : 'no row').toBeUndefined();
+      expect(answers['another harness answers missing']).toMatchObject({ found: false, row: null });
+      expect(answers['a source session id is asked byte for byte, its trailing space included']).toMatchObject({
+        found: true,
+        row: { rowId: sessionRowIdentity(spacedRetitled) },
+      });
+      expect(answers['the trimmed source session id names no session']).toMatchObject({ found: false, row: null });
+
+      // The fallback reads only the rows of that revision, machine and harness through an index.
+      const fallbackTrace = traces.find((trace) => trace.sql.includes('machine_id'));
+      if (!fallbackTrace) {
+        throw new Error('Expected the fallback SQL trace');
+      }
+      const details = database
+        .query(`EXPLAIN QUERY PLAN ${fallbackTrace.sql}`)
+        .all(...fallbackTrace.params)
+        .map((step) => (step as { detail: string }).detail);
+      expect(details.some((detail) => detail.includes('SEARCH served_report_rows USING INDEX'))).toBe(true);
+      expect(details.some((detail) => detail.includes('harness=? AND machine_id=?'))).toBe(true);
+      expect(details.some((detail) => detail.includes('SCAN served_report_rows'))).toBe(false);
     } finally {
       database.close();
     }
@@ -1327,5 +1675,160 @@ describe('durable session query SQLite projections', () => {
     expect(result.nextCursor).not.toBeNull();
     expect(result.sessionCount).toBe(rows.length);
     expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThan(2 * 1024 * 1024);
+  });
+});
+
+// Campaign totals and chronology are read from served columns and two extracted JSON fields per member
+// instead of each member's whole presentation row; the pure projection stays the oracle.
+describe('campaign summaries without member presentation rows', () => {
+  const campaign = (root: string, index: number) => (index === 0 ? { root } : { parent: root, root });
+
+  const unpricedMember = (member: SerializedRow): SerializedRow => ({ ...member, costApprox: 0, costKnown: false });
+
+  const tokenFreeUnpricedMember = (member: SerializedRow): SerializedRow => ({
+    ...member,
+    costApprox: 0,
+    costKnown: false,
+    freshTokens: 0,
+    tokCr: 0,
+    tokCw: 0,
+    tokenTotal: 0,
+    tokIn: 0,
+    tokOut: 0,
+  });
+
+  // Two segments; the second carries tokens but no price, so the member is partially measured.
+  const segmentedMember = (member: SerializedRow): SerializedRow => ({
+    ...member,
+    costApprox: 0.25,
+    costKnown: false,
+    model: 'gpt-5.4',
+    modelSegments: [
+      { costApprox: 0.25, costKnown: true, model: 'gpt-5.4', tokCr: 1, tokCw: 1, tokIn: 1, tokOut: 1 },
+      {
+        costApprox: 0,
+        costKnown: false,
+        model: 'unpriced-model',
+        tokCr: member.tokCr - 1,
+        tokCw: member.tokCw - 1,
+        tokIn: member.tokIn - 1,
+        tokOut: member.tokOut - 1,
+      },
+    ],
+  });
+
+  const withoutQuota = (member: SerializedRow): SerializedRow => {
+    const copy = { ...member };
+    Reflect.deleteProperty(copy, 'costQuota');
+    return copy;
+  };
+
+  test('a 200-member campaign keeps filtered price coverage, quota declaration and full chronology', async () => {
+    const members = Array.from({ length: 200 }, (_, index): SerializedRow => {
+      const base = row(`wide-${String(index).padStart(3, '0')}`, (index % 17) + 2, campaign('wide-000', index));
+      const harnessed = { ...base, harness: index % 3 === 0 ? 'Claude Code' : 'Codex' };
+      const variants = [
+        (member: SerializedRow) => member,
+        unpricedMember,
+        segmentedMember,
+        withoutQuota,
+        (member: SerializedRow) => ({ ...member, costActual: null, costQuota: null }),
+        (member: SerializedRow): SerializedRow => ({ ...member, origin: 'classifier' }),
+      ];
+      return (variants[index % variants.length] ?? ((member: SerializedRow) => member))(harnessed);
+    });
+    const fixtureRows = [...members, row('standalone-wide', 3)];
+    const { database } = await openRowsDatabase(fixtureRows);
+    try {
+      for (const harness of [[], ['Codex'], ['Claude Code']]) {
+        const request = queryRequest({
+          filters: { fields: {}, harness, machine: [], origin: [], query: '' },
+          pageSize: 50,
+          sort: [{ desc: true, id: 'cost' }],
+        });
+        const actual = executeMaterializedSessionQuery(database, 'sessions', request);
+        expect(actual).toEqual(projectSessionPage(fixtureRows, request));
+        const campaignItem = actual.items.find((item) => 'chronology' in item);
+        expect(campaignItem && 'chronology' in campaignItem ? campaignItem.chronology.sessionCount : null).toBe(200);
+      }
+    } finally {
+      database.close();
+    }
+  });
+
+  test('a member with zero tokens counts as priced whatever its raw flag', async () => {
+    const fixtureRows = [
+      row('zero-root', 4, { root: 'zero-root' }),
+      // No segments, no tokens, raw costKnown false.
+      tokenFreeUnpricedMember(row('zero-flat', 4, { parent: 'zero-root', root: 'zero-root' })),
+      // A segment with no tokens and a false raw flag beside a priced one.
+      {
+        ...row('zero-segment', 4, { parent: 'zero-root', root: 'zero-root' }),
+        costApprox: 0.4,
+        costKnown: true,
+        model: 'gpt-5.4',
+        modelSegments: [
+          { costApprox: 0.4, costKnown: true, model: 'gpt-5.4', tokCr: 4, tokCw: 4, tokIn: 4, tokOut: 4 },
+          { costApprox: 0, costKnown: false, model: 'idle-model', tokCr: 0, tokCw: 0, tokIn: 0, tokOut: 0 },
+        ],
+      },
+    ];
+    const { database } = await openRowsDatabase(fixtureRows);
+    try {
+      const request = queryRequest({ pageSize: 10 });
+      const actual = executeMaterializedSessionQuery(database, 'sessions', request);
+      expect(actual).toEqual(projectSessionPage(fixtureRows, request));
+      const campaignItem = actual.items.find((item) => 'chronology' in item);
+      expect(campaignItem?.row.priceMeasurement?.state).toBe('measured');
+    } finally {
+      database.close();
+    }
+  });
+
+  test('filtered member costs add left to right in ordinal order', async () => {
+    const fixtureRows = [
+      campaignCostRow('order-root', 0.1, { root: 'order-root' }),
+      campaignCostRow('order-child-a', 0.2, { parent: 'order-root', root: 'order-root' }),
+      campaignCostRow('order-child-b', 0.3, { parent: 'order-root', root: 'order-root' }),
+      { ...campaignCostRow('order-other', 5, { parent: 'order-root', root: 'order-root' }), harness: 'Claude Code' },
+    ];
+    const { database } = await openRowsDatabase(fixtureRows);
+    try {
+      const request = queryRequest({
+        filters: { fields: {}, harness: ['Codex'], machine: [], origin: [], query: '' },
+        pageSize: 10,
+      });
+      const actual = executeMaterializedSessionQuery(database, 'sessions', request);
+      const expected = projectSessionPage(fixtureRows, request);
+      expect(actual).toEqual(expected);
+      expect(actual.items[0]?.row.costApprox).toBe(expected.items[0]?.row.costApprox as number);
+      expect(actual.items[0]?.row.costApprox).toBe(0.1 + 0.2 + 0.3);
+    } finally {
+      database.close();
+    }
+  });
+
+  test('members with missing, end-only or reversed timestamps keep the pure chronology', async () => {
+    const timed = (id: string, date: string | null, endDate: string | null, index: number): SerializedRow => ({
+      ...row(id, 3, campaign('loose-root', index)),
+      activeDate: endDate ?? date,
+      date,
+      endDate,
+    });
+    const fixtureRows = [
+      timed('loose-root', '2026-07-01T10:00:00.000Z', '2026-07-01T10:05:00.000Z', 0),
+      timed('loose-missing', null, null, 1),
+      timed('loose-end-only', null, '2026-07-01T09:00:00.000Z', 2),
+      timed('loose-reversed', '2026-07-01T12:00:00.000Z', '2026-07-01T11:00:00.000Z', 3),
+    ];
+    const { database } = await openRowsDatabase(fixtureRows);
+    try {
+      const request = queryRequest({ pageSize: 10 });
+      expect(executeMaterializedSessionQuery(database, 'sessions', request)).toEqual(
+        projectSessionPage(fixtureRows, request),
+      );
+    } finally {
+      database.close();
+    }
   });
 });

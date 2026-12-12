@@ -7,7 +7,7 @@ export const load: PageServerLoad = async ({ locals, request, url }) => {
   try {
     return await loadObservatoryPage(
       { rpc: await createInProcessWebRpcClient(request), url: new URL(url.href) },
-      locals.runtimeMode ?? 'live',
+      locals.runtimeMode,
     );
   } catch (cause) {
     if (cause instanceof ReportBootstrapUnavailableError) {

@@ -3,6 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { panel } from './components/panel';
 import { drawerClass } from './svelte/overlays/styles';
 
 const packageDirectory = path.resolve(fileURLToPath(new URL('.', import.meta.url)), '..');
@@ -57,6 +58,10 @@ test('a Panda consumer gets the design-system theme and styles from the panda li
     expect(css).toContain('@keyframes drawerIn');
     const emitted = classNamesIn(css);
     expect(drawerClass.split(' ').filter((className) => !emitted.has(className))).toEqual([]);
+    expect(panel.split(' ').filter((className) => !emitted.has(className))).toEqual([]);
+    // The glass reaches OS-dark pages that pin no theme, not only an explicit dark pin.
+    expect(css).toContain(':root:not([data-theme=light]) .darkScheme\\:bg-c_surfaceGlass');
+    expect(css).toContain('[data-theme=dark] .darkScheme\\:bg-c_surfaceGlass');
   } finally {
     await rm(consumerDirectory, { force: true, recursive: true });
   }
