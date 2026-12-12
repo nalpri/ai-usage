@@ -302,6 +302,23 @@ describe('Work attention URL state', () => {
     expect(hasWorkAttentionFilters(search)).toBe(true);
     expect(hasWorkAttentionFilters({ ...EMPTY_WORK_ATTENTION_SEARCH, root: 'x' })).toBe(false);
   });
+  test('the selection carried under harness and machine is not the page filter and stays in the address', () => {
+    const carried = new URL(
+      'http://work.invalid/work/sessions?range=7d&harness=%5B%22Codex%22%5D&machine=%5B%22work-laptop%22%5D',
+    );
+    expect(parseWorkAttentionSearch(carried.searchParams)).toEqual(EMPTY_WORK_ATTENTION_SEARCH);
+    expect(hasWorkAttentionFilters(parseWorkAttentionSearch(carried.searchParams))).toBe(false);
+
+    const own = { ...EMPTY_WORK_ATTENTION_SEARCH, harness: ['claude', 'codex'], machine: ['m1'] };
+    const filtered = writeWorkAttentionSearch(carried, own);
+    expect(filtered.searchParams.getAll('harness')).toEqual(['["Codex"]', 'claude,codex']);
+    expect(filtered.searchParams.getAll('machine')).toEqual(['["work-laptop"]', 'm1']);
+    expect(filtered.searchParams.get('range')).toBe('7d');
+    expect(parseWorkAttentionSearch(filtered.searchParams)).toEqual(own);
+
+    const cleared = writeWorkAttentionSearch(filtered, EMPTY_WORK_ATTENTION_SEARCH);
+    expect([...cleared.searchParams].sort()).toEqual([...carried.searchParams].sort());
+  });
   test('a root address is the desktop session id, or the full session key for other harnesses', () => {
     expect(workRootId(rootNamed('Recover Claude history'))).toBe('desk-claude-history-fallback');
     expect(workRootId(rootNamed('Build report UI'))).toBe(

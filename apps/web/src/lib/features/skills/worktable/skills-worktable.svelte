@@ -25,11 +25,14 @@
   } from './model';
 
   let {
+    linkTo,
     management,
     model,
     presentation,
     selectedName,
   }: {
+    /** The address of a page of the app as a link on this page writes it (`destinationHref`). */
+    linkTo: (destination: string) => string;
     management: SkillsManagementOperationEpisodePort;
     model: SkillsWorktableModel;
     presentation: SkillsPresentationProjection;
@@ -408,7 +411,7 @@
   <th scope="row">
     <span class={cx(nameCell, _row.enabled ? undefined : dimmed)}>
       {#if _row.href}
-        <a class={nameLink} data-ai-usage-preserve-scroll href={_row.href}>{_row.name}</a>
+        <a class={nameLink} data-ai-usage-preserve-scroll href={linkTo(_row.href)}>{_row.name}</a>
       {:else}
         <span class={nameText}>{_row.name}</span>
       {/if}

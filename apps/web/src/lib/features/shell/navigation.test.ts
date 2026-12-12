@@ -9,6 +9,7 @@ import {
 import { routedPage } from './kit-router.fixture';
 import {
   activeReportTab,
+  destinationHref,
   ensureHistoryEntryKey,
   errorDocumentTitle,
   isActiveReportTab,
@@ -20,6 +21,7 @@ import {
   reportDestinationUrl,
   reportExtraDestinations,
   reportTabs,
+  reportTabUrl,
   routedPageUrl,
   routedReportDetail,
   shellLocationFor,
@@ -84,13 +86,14 @@ describe('Svelte application shell navigation', () => {
     expect(mobileFor('/delegation', 'demo').manageActive).toBe(false);
   });
 
-  test('preserves report filters and identifies the active direct or overflow destination', () => {
+  test('carries the selection to the report views and identifies the active direct or overflow destination', () => {
     const url = new URL('http://localhost/campaigns?tab=projects&range=all&foreign=kept');
     const navigation = mobileFor(url.href, 'live');
     expect(navigation.primary.some(({ active }) => active)).toBe(false);
     expect(navigation.manageActive).toBe(true);
+    // Campaigns is another page than the report: its `tab` and foreign keys stay behind.
     expect(navigation.primary.find(({ label }) => label === 'Analysis')?.href).toBe(
-      reportDestinationUrl(url, 'breakdown').href,
+      'http://localhost/?tab=models&range=all',
     );
     expect(mobileFor('/sources', 'live').manageActive).toBe(true);
     expect(mobileFor('/skills/projects/key', 'live').manageActive).toBe(true);
@@ -117,8 +120,17 @@ describe('Svelte application shell navigation', () => {
       '2026-01-20..2026-05-18',
     ]);
     expect(views.find(({ active }) => active)?.label).toBe('Sessions');
-    // Pages that are not report views keep the current address: the page is leaving.
-    expect(navigation.overflow.every(({ href }) => !href.includes('q=report'))).toBe(true);
+    // Every other link follows the same address: Campaigns and Observatory read the report filters,
+    // the remaining pages take the selection alone.
+    expect(navigation.overflow.map(({ href }) => href)).toEqual([
+      '/campaigns?range=2026-01-20..2026-05-18&q=report',
+      '/observatory?range=2026-01-20..2026-05-18&q=report',
+      '/skills?range=2026-01-20..2026-05-18',
+      '/sync?range=2026-01-20..2026-05-18',
+      '/sources?range=2026-01-20..2026-05-18',
+      '/delegation?range=2026-01-20..2026-05-18',
+    ]);
+    expect(navigation.primary[0]?.href).toBe('/work?range=2026-01-20..2026-05-18');
   });
 
   test('reuses the frozen dashboard codec and preserves unrelated URL state', () => {
@@ -191,6 +203,105 @@ describe('Svelte application shell navigation', () => {
       expect(preservesScroll(canonicalDetail, '/sessions/%E0%A4%A')).toBe(false);
       expect(preservesScroll('/skills/a/b/c/d', '/')).toBe(false);
       expect(preservesScroll('/%6Fbservatory', '/')).toBe(false);
+    });
+  });
+});
+
+describe('links carry the selection across views', () => {
+  const selection = 'range=7d&harness=%5B%22Codex%22%5D&origin=%5B%22human%22%5D&machine=%5B%22m1%22%5D';
+  const everyDestination = [workDestination, ...reportExtraDestinations, ...shellManagementDestinations].map(
+    ({ href }) => href,
+  );
+  const reportTabHref = (address: string, tab: Parameters<typeof reportTabUrl>[2]): string => {
+    const url = reportTabUrl(routedPage(address), new URL(address, 'http://localhost'), tab);
+    return `${url.pathname}${url.search}${url.hash}`;
+  };
+
+  test('every destination gets the selection of the report, and none of its presentation', () => {
+    const report = routedPage(
+      `/?tab=sessions&${selection}&sort=%7B%22id%22%3A%22cost%22%2C%22desc%22%3Atrue%7D&cols=%5B%22model%22%5D&foreign=1#anchor`,
+    );
+    expect(everyDestination.map((href) => destinationHref(report, href))).toEqual(
+      everyDestination.map((href) => `${href}?${selection}`),
+    );
+  });
+
+  test('the report filters reach Campaigns and Observatory, and no other page', () => {
+    const report = routedPage(`/?${selection}&q=report&filters=%7B%22model%22%3A%22gpt%22%7D&timeCell=MON-09`);
+    const filters = `${selection}&q=report&filters=%7B%22model%22%3A%22gpt%22%7D&timeCell=MON-09`;
+    expect(destinationHref(report, '/campaigns')).toBe(`/campaigns?${filters}`);
+    expect(destinationHref(report, '/observatory')).toBe(`/observatory?${filters}`);
+    expect(destinationHref(routedPage(`/observatory?${filters}&campaignView=timeline`), '/campaigns')).toBe(
+      `/campaigns?${filters}`,
+    );
+    expect(reportTabHref(`/campaigns?${filters}&campaignView=timeline&selectedSession=s1`, 'sessions')).toBe(
+      `/?tab=sessions&${filters}`,
+    );
+    expect(destinationHref(report, '/work')).toBe(`/work?${selection}`);
+  });
+
+  test('a view with no use for the selection hands it on, without its own keys', () => {
+    const work = `/work?view=pilot&q=payments&tab=done&task=t1&from=2026-01-01&to=2026-01-31&${selection}`;
+    expect(destinationHref(routedPage(work), '/skills')).toBe(`/skills?${selection}`);
+    // Work's `q` is not the report's search: it stops at Work.
+    expect(destinationHref(routedPage(work), '/campaigns')).toBe(`/campaigns?${selection}`);
+    expect(reportTabHref(work, 'overview')).toBe(`/?${selection}`);
+    expect(reportTabHref(work, 'sessions')).toBe(`/?tab=sessions&${selection}`);
+    expect(reportTabHref(work, 'breakdown')).toBe(`/?tab=models&${selection}`);
+    expect(destinationHref(routedPage(`/delegation?section=rules&${selection}`), '/sync')).toBe(`/sync?${selection}`);
+    expect(destinationHref(routedPage(`/skills/global/alpha?${selection}`), '/skills')).toBe(`/skills?${selection}`);
+  });
+
+  test('a selection set on Overview survives Overview, Work, Skills and back', () => {
+    const overview = `/?${selection}`;
+    const work = destinationHref(routedPage(overview), workDestination.href);
+    const skills = destinationHref(routedPage(work), '/skills');
+    const skill = destinationHref(routedPage(skills), '/skills/global/alpha');
+    const delegation = destinationHref(routedPage(skill), '/delegation?section=rules');
+    expect([work, skills, skill, delegation]).toEqual([
+      `/work?${selection}`,
+      `/skills?${selection}`,
+      `/skills/global/alpha?${selection}`,
+      `/delegation?section=rules&${selection}`,
+    ]);
+    expect(reportTabHref(delegation, 'overview')).toBe(overview);
+  });
+
+  test('a destination keeps its own query and fragment', () => {
+    const work = routedPage(`/work?view=pilot&${selection}`);
+    expect(destinationHref(work, '/work/sessions#work-delegations-heading')).toBe(
+      `/work/sessions?${selection}#work-delegations-heading`,
+    );
+    expect(destinationHref(work, '/delegation?section=models')).toBe(`/delegation?section=models&${selection}`);
+  });
+
+  test('writes the selection canonically: a default leaves no parameter, a legacy form is rewritten', () => {
+    expect(everyDestination.map((href) => destinationHref(routedPage('/?range=30d&harness=all'), href))).toEqual(
+      everyDestination,
+    );
+    expect(destinationHref(routedPage('/?harness=Codex&range=2026-01-20..'), '/work')).toBe(
+      '/work?range=2026-01-20..&harness=%5B%22Codex%22%5D',
+    );
+  });
+
+  test('reads the selection on the address the page is heading to when one is given', () => {
+    const report = routedPage('/?range=7d');
+    expect(destinationHref(report, '/work', new URL('http://localhost/?range=90d'))).toBe('/work?range=90d');
+  });
+
+  describe('on the session intake, whose own filter uses the names harness and machine', () => {
+    test('the carried selection passes through and the page filter never leaves', () => {
+      const intake = routedPage(
+        '/work/sessions?range=7d&harness=%5B%22Codex%22%5D&harness=claude,codex&machine=m1&attention=human-request&root=r1',
+      );
+      expect(destinationHref(intake, '/skills')).toBe('/skills?range=7d&harness=%5B%22Codex%22%5D');
+      expect(reportTabHref('/work/sessions?harness=claude&machine=m1', 'overview')).toBe('/');
+      // The router decides which page this is, not the spelling of its path.
+      expect(destinationHref(routedPage('/work/%73essions?harness=claude'), '/work')).toBe('/work');
+    });
+
+    test('a link into the intake carries the selection in the form the page skips', () => {
+      expect(destinationHref(routedPage(`/work?${selection}`), '/work/sessions')).toBe(`/work/sessions?${selection}`);
     });
   });
 });
