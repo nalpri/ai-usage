@@ -34,49 +34,6 @@ export const shell = css({
   py: { base: '24px', md: '32px' },
 });
 
-export const header = css({
-  display: 'grid',
-  gap: '20px',
-  pb: { base: '20px', md: '28px' },
-});
-
-export const headerActions = css({
-  display: 'flex',
-  flexWrap: 'wrap',
-  alignItems: 'center',
-  justifyContent: 'flex-end',
-  gap: '8px',
-  flexShrink: 1,
-  maxW: '100%',
-  _print: { display: 'none' },
-});
-
-export const eyebrow = css({
-  textStyle: 'eyebrow',
-  color: 'accent',
-});
-
-export const demoBadge = css({
-  textStyle: 'label',
-  display: 'inline-flex',
-  alignItems: 'center',
-  h: '20px',
-  px: '8px',
-  borderRadius: 'full',
-  bg: 'accentSoft',
-  color: 'accent',
-});
-
-// Deprecated (ADR 0115): page headings use the PageHeader component, whose
-// `display` text style carries the rendered 30/42px recipe. Kept exported
-// until the barrel cleanup removes it with its last consumer.
-export const title = css({
-  fontSize: { base: '28px', md: '36px' },
-  lineHeight: { base: '34px', md: '40px' },
-  fontWeight: 550,
-  letterSpacing: '-0.045em',
-});
-
 export const metaStyle = css.raw({
   color: 'muted',
   fontSize: '13px',
@@ -108,20 +65,6 @@ export const summaryPill = css({
   fontWeight: 600,
 });
 
-export const toolbar = css({
-  position: { base: 'static', md: 'sticky' },
-  top: '0',
-  zIndex: 20,
-  display: 'flex',
-  flexWrap: 'wrap',
-  gap: '10px',
-  alignItems: 'center',
-  py: '12px',
-  bg: 'canvas',
-  borderBottom: '1px solid token(colors.line)',
-  _print: { display: 'none' },
-});
-
 export const activeFilters = css({
   display: 'flex',
   flexWrap: 'wrap',
@@ -132,22 +75,4 @@ export const activeFilters = css({
 export const section = css({
   display: 'grid',
   gap: '14px',
-});
-
-export const detailItem = css({
-  display: 'grid',
-  gap: '5px',
-  minW: 0,
-});
-
-export const detailLabel = css({
-  textStyle: 'label',
-  color: 'muted',
-});
-
-export const detailValue = css({
-  textStyle: 'numeric',
-  fontSize: '13px',
-  fontWeight: 500,
-  overflowWrap: 'anywhere',
 });

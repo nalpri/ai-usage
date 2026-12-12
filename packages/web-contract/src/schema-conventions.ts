@@ -27,7 +27,15 @@ const isPlainRecord = (value: object): value is Record<string, unknown> => {
   return prototype === null || prototype === Object.prototype;
 };
 
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
+// Missing, hidden and accessor properties all produce undefined, which is invalid JSON.
+const enumerableDataValue = (owner: object, key: string | number): unknown => {
+  const descriptor = Object.getOwnPropertyDescriptor(owner, key);
+  if (descriptor?.enumerable && Object.hasOwn(descriptor, 'value')) {
+    return descriptor.value;
+  }
+  return undefined;
+};
+
 const isJsonWireValueInternal = (value: unknown, ancestors: Set<object>): value is JsonWireValue => {
   if (value === null || typeof value === 'boolean' || typeof value === 'string') {
     return true;
@@ -45,16 +53,13 @@ const isJsonWireValueInternal = (value: unknown, ancestors: Set<object>): value 
   ancestors.add(value);
   try {
     if (Array.isArray(value)) {
-      const keys = Reflect.ownKeys(value);
-      if (keys.some((key) => typeof key !== 'string') || keys.length !== value.length + 1) {
+      // An array owns exactly its indices and length. Never call a method on untrusted input.
+      const length = value.length;
+      if (Reflect.ownKeys(value).length !== length + 1) {
         return false;
       }
-      for (const index of value.keys()) {
-        const descriptor = Object.getOwnPropertyDescriptor(value, index);
-        if (!(descriptor?.enumerable && 'value' in descriptor)) {
-          return false;
-        }
-        if (!isJsonWireValueInternal(descriptor.value, ancestors)) {
+      for (let index = 0; index < length; index += 1) {
+        if (!isJsonWireValueInternal(enumerableDataValue(value, index), ancestors)) {
           return false;
         }
       }
@@ -65,14 +70,7 @@ const isJsonWireValueInternal = (value: unknown, ancestors: Set<object>): value 
     }
 
     for (const key of Reflect.ownKeys(value)) {
-      if (typeof key !== 'string') {
-        return false;
-      }
-      const descriptor = Object.getOwnPropertyDescriptor(value, key);
-      if (!(descriptor?.enumerable && 'value' in descriptor)) {
-        return false;
-      }
-      if (!isJsonWireValueInternal(descriptor.value, ancestors)) {
+      if (typeof key !== 'string' || !isJsonWireValueInternal(enumerableDataValue(value, key), ancestors)) {
         return false;
       }
     }

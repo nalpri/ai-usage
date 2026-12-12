@@ -1,6 +1,6 @@
 # ADR 0084: Retire accepted Memory, Checkout resolution and replication; the engine opens one store
 
-- **Status**: Accepted
+- **Status**: Consolidated under [ADR 0074](README.md#product-and-storage) (2026-12-12)
 - **Date**: 2026-10-27
 - **Executes**: phase B of [ADR 0074](0074-local-only-single-operator-product.md)
 - **Retires**: [ADR 0024](0024-separate-usage-memory-and-shared-data-authorities.md),

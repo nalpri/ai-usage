@@ -1,6 +1,6 @@
 # ADR 0059: Work shows sessions of a harness that declares no wait, with their attention not observable
 
-- **Status**: Accepted
+- **Status**: Consolidated under [ADR 0050](README.md#work-and-execution) (2026-12-12)
 - **Date**: 2026-10-22
 - **Extends**: 0016, 0050, 0056
 - **Amended by**: [0061](0061-local-codex-request-observations.md), which adds local native request evidence without inventing a turn status.

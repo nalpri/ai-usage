@@ -1,6 +1,6 @@
 # ADR 0006: Use one browser regression stack
 
-- **Status**: Accepted
+- **Status**: Guidance in [development](../development.md#implementation-choices) (2026-12-12)
 - **Date**: 2026-07-22
 
 ## Context

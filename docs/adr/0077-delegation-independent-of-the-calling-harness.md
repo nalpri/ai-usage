@@ -229,9 +229,12 @@ field both sides changed keeps the latest value and is listed.
 
 ## Limits
 
-- Codex exposes no account identity outside its credential file: a Codex route
-  is bound by its declaration only, and a policy requiring an observed identity
-  blocks it. Account changes are detected for Claude Code only.
+- Updated 2026-12-12 to reflect the two [launch paths](../delegation.md#7-limits).
+  Observe the Codex account through the bounded app-server handshake without
+  reading credentials. Refuse a route when required evidence is unavailable.
+  A pinned delegation rechecks that profile before running `codex exec`.
+  A Work review rechecks its pinned account and included capacity before
+  starting the app-server turn.
 - Quota is not force-refreshed at qualification; a stale reading excludes the
   route with the action to refresh it.
 - Available resets to consume, announced resets and promotions are not

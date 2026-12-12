@@ -11,14 +11,9 @@ import type { HeldSourceTurns, SourceTurn, UsageModelSegment } from '@ai-usage/r
 import type { TokenCounts } from '@ai-usage/report-core/usage-row';
 import { Effect } from 'effect';
 import { CURSOR_CSV_MAX_BYTES } from '../history-budgets';
-import {
-  addNonNegativeSafeIntegers,
-  metricValidationWarning,
-  parseNonNegativeFiniteNumber,
-} from '../metric-validation';
+import { addNonNegativeSafeIntegers, parseNonNegativeFiniteNumber } from '../metric-validation';
 
 export interface CursorCsvOptions {
-  clusterGapMs: number;
   usageExportDir?: string;
   usageExportPaths?: string[];
   user?: string;
@@ -60,7 +55,6 @@ export interface CursorCsvTurnsResult {
    * earlier pass that read only some of these files would have reconciled (ADR 0098).
    */
   turnsByFile: CursorCsvFileTurns[];
-  warnings: LocalHistoryWarning[];
 }
 
 export interface CursorCsvFileTurns {
@@ -364,9 +358,6 @@ export const groupCursorCsvTurns = (turns: readonly CursorCsvTurn[], clusterGapM
   return groups;
 };
 
-export const clusterTurns = (turns: CursorCsvTurn[], clusterGapMs: number): CursorCsvCluster[] =>
-  groupCursorCsvTurns(turns, clusterGapMs).map(clusterFromTurns);
-
 /**
  * Version of the source turn key below (ADR 0100). Changing `cursorCsvTurnKey` changes every key, so it
  * must raise this version: a record of another version is treated as absent, never matched.
@@ -455,17 +446,10 @@ export const collectCursorCsvTurnsResult = (
       }).pipe(Effect.mapError((error) => csvError('parseCursorCsv', filePath, error)));
       turnsByFile.push({ filePath, turns: fileTurns });
     }
-    const warning = metricValidationWarning('cursor', rejectedMetricRecords);
     return {
       missingInputs,
       rejectedMetricRecords,
       turns: dedupeCursorCsvTurns(turnsByFile),
       turnsByFile,
-      warnings: [...missingInputs.map(cursorCsvMissingInputWarning), ...(warning ? [warning] : [])],
     };
   });
-
-export const collectCursorCsvTurns = (
-  options: CursorCsvOptions,
-): Effect.Effect<CursorCsvTurn[], LocalHistoryError, LocalHistoryStorageService> =>
-  collectCursorCsvTurnsResult(options).pipe(Effect.map((result) => result.turns));

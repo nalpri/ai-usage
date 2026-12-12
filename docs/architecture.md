@@ -31,6 +31,24 @@ measurements remain the evidence recorded by their dated snapshots. Moving the
 local usage store across code versions follows
 [`local-store-upgrade.md`](local-store-upgrade.md).
 
+## Feature boundaries
+
+The report can stand on its own. Keep the following capabilities separate so
+a failure or a new requirement in one has a bounded effect on the others.
+
+- [Work](work.md#background-collection) answers what needs attention. It
+  trades background reads for fresh information at first open. Its facts
+  update independently of a report revision.
+- [Delegation](delegation.md) acts on an explicit review request. Capability
+  probes help choose a route. They do not authorize a launch. Work and MCP
+  share admission and reservations while keeping their launcher guarantees.
+- [Skills](skills-management.md) manages files on this machine. A usage
+  signal can help evaluate a Skill. File changes require a separate action.
+- The [layout](../apps/web/src/routes/+layout.server.ts) currently awaits
+  quota and activity data concurrently on a non-demo document request.
+  Each can fail independently. Keep the dashboard usable without decoration
+  and measure first render before adding more work to this request.
+
 ## Data flow
 
 1. `@ai-usage/local-collectors` reads supported harness inputs through the
@@ -55,6 +73,10 @@ local usage store across code versions follows
    control client. CLI uses a compatible running daemon when present, otherwise
    launches one bounded `once` engine process and waits for its committed
    result. There is no legacy one-shot writer fallback.
+
+For unchanged usage rows, the [collector import](../packages/usage-engine-runtime/src/session-sources.ts)
+uses hourly freshness buckets to avoid writing the same evidence every
+collection cycle. A material change still goes through immediately.
 
 Codex quota history belongs to `codex.usage-limits`. App-server collection and
 rollout backfill emit provider-neutral observations that the engine imports

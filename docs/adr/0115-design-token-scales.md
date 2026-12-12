@@ -1,6 +1,6 @@
 # ADR 0115: The preset owns closed design-token scales
 
-- **Status**: Accepted
+- **Status**: Guidance in [development](../development.md#implementation-choices) (2026-12-12)
 - **Date**: 2026-12-08
 
 ## Context

@@ -1,6 +1,6 @@
 # ADR 0103: The CLI's config root is the installation, never the caller's working directory
 
-- **Status**: Accepted
+- **Status**: Consolidated under [ADR 0102](README.md#product-and-storage) (2026-12-12)
 - **Date**: 2026-12-06
 - **Extends**: [0009](0009-sole-writer-usage-engine-and-direct-sqlite-readers.md) (the engine target identity), [0077](0077-delegation-independent-of-the-calling-harness.md) (the MCP server's config root)
 - **Plan**: [136](../../plans/136-worker-launch-and-local-file-hardening.md), packet E

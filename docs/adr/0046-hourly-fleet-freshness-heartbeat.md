@@ -1,6 +1,6 @@
 # ADR 0046: Row freshness heartbeats are recorded at hour granularity
 
-- **Status**: Accepted
+- **Status**: Guidance in [architecture](../architecture.md#data-flow) (2026-12-12)
 - **Date**: 2026-10-17
 - **Extends**: 0009
 

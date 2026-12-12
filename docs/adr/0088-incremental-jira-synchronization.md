@@ -1,6 +1,6 @@
 # ADR 0088: Incremental Jira synchronization with durable pending reads
 
-- **Status**: Accepted
+- **Status**: Consolidated under [ADR 0050](README.md#work-and-execution) (2026-12-12)
 - **Date**: 2026-10-28
 - **Amends**: 0054 (cadence and issue selection), 0079 (intake discovery remains independent)
 - **Extends**: 0009, 0075

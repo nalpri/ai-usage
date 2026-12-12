@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { createProviderStatusDataset } from '@ai-usage/report-core/provider-status';
 import type { UsageReportPayload } from '@ai-usage/report-core/report-data';
-import type { DashboardRow } from '../../foundation/shared';
+import type { DashboardRow } from '../../foundation/presentation/report-value';
 import { buildProviderStatusViews, providerHistoryAvailable } from './provider-status-model';
 
 const FIXTURE_NOW = '2026-01-01T00:00:00.000Z';

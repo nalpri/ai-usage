@@ -1,6 +1,6 @@
 # ADR 0093: Type-check non-Svelte projects with native TypeScript 7, once per package
 
-- **Status**: Accepted
+- **Status**: Guidance in [development](../development.md#implementation-choices) (2026-12-12)
 - **Date**: 2026-11-21
 
 ## Context

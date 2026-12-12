@@ -1,6 +1,6 @@
 # ADR 0004: Page data and window continuous session scrolling
 
-- **Status**: Accepted
+- **Status**: Consolidated under [ADR 0041](README.md#browser-and-software-boundaries) (2026-12-12)
 - **Date**: 2026-07-22
 - **Amended by**: [ADR 0039](0039-continuous-campaign-exploration.md)
   (continuous campaign exploration), itself amended by

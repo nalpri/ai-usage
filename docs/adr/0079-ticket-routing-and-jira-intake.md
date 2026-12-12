@@ -1,6 +1,6 @@
 # ADR 0079: One delivery task per ticket, and a Jira intake instead of automatic tasks
 
-- **Status**: Accepted
+- **Status**: Consolidated under [ADR 0063](README.md#work-and-execution) (2026-12-12)
 - **Date**: 2026-10-26
 - **Amends**: 0063, 0078
 - **Amended by**: [0080](0080-combined-work-threads.md) (existing duplicates are combined), [0081](0081-work-branch-evidence.md) (branch equality routes first)

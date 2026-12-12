@@ -80,12 +80,21 @@ describe('contract schema conventions', () => {
         return 'private';
       },
     });
+    // Replacing an array slot with an accessor preserves the key count.
+    const sparse = Object.defineProperty(new Array(1), 'keys', {
+      enumerable: true,
+      get: () => {
+        reads += 1;
+        return () => [];
+      },
+    });
     const symbolKeyed = { [Symbol('secret')]: 'private' };
 
     expect(accepts(JsonWireValue, accessor)).toBe(false);
     expect(accepts(JsonWireValue, arrayAccessor)).toBe(false);
     expect(accepts(JsonWireValue, symbolKeyed)).toBe(false);
     expect(isJsonWireValue(arrayAccessor)).toBe(false);
+    expect(isJsonWireValue(sparse)).toBe(false);
     expect(reads).toBe(0);
   });
 

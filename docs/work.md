@@ -2,9 +2,11 @@
 
 The Work view shows what is waiting on you across your sessions, pull requests
 and tickets, and can launch a read-only review of a session in a local harness.
-Everything on this page is optional and declared by you in the home config,
-`~/.config/ai-usage/config.json`; repository config cannot declare any of it.
-The usage report itself needs none of this.
+The usage report works without Work. Some sources run by default. The home
+configuration lives at `~/.config/ai-usage/config.json`. Only the operator can
+configure provider access and review routes.
+
+- [Background collection](#background-collection)
 
 - [Declare which local harness may run a read-only review](#declare-which-local-harness-may-run-a-read-only-review)
 - [Declare which checkouts a launched review may run in](#declare-which-checkouts-a-launched-review-may-run-in)
@@ -12,6 +14,31 @@ The usage report itself needs none of this.
 - [Join sessions to tasks through their branch](#join-sessions-to-tasks-through-their-branch)
 - [Give a harness session the Work context of its checkout](#give-a-harness-session-the-work-context-of-its-checkout)
 - [Delegate a read-only review from any MCP client](#delegate-a-read-only-review-from-any-mcp-client)
+
+## Background collection
+
+The engine can read these sources even while Work is closed. In **Sources**,
+clear **Enabled** for a source to stop its scheduled collection. Allow an
+in-flight read to finish. Disabling reads trades freshness for fewer background
+processes. The [source catalogue](../packages/report-core/src/source-control.ts)
+sets the default intervals. Local policy and available tools determine what runs.
+
+| Source | Default interval | Why it runs |
+| --- | --- | --- |
+| Claude Desktop sessions | 1 minute | Read local session outcomes, proposals and declared pull requests. |
+| Executor capabilities | 15 minutes | Check installed tools and route eligibility without starting a review. |
+| Checkout status | 5 minutes | Detect local changes and unpushed work. |
+| GitHub pull requests | 10 minutes | Read linked pull requests and discover your pull requests and requests for your review or your team’s review, via `gh`. |
+| Jira issues | 2 minutes | Find assigned issues and refresh linked tickets via `acli`. Pending batches may continue between polls. |
+
+To disable GitHub and Jira discovery before the first run, set
+`github.enabled` and `jira.enabled` to `false` in the home configuration.
+Both sources can discover work without an existing task link.
+
+The timeline uses GitHub's dates for approvals, change requests, transitions
+between draft and ready, reopening, closing and merging. A merge gets one
+mark. A bounded history can omit older events. An unavailable history leaves
+a gap in the evidence.
 
 ## Declare which local harness may run a read-only review
 
@@ -98,8 +125,8 @@ action uses the declared checkout authorization
   statement, not a current observation.
 
 An invalid entry is reported on the Work view with its config path and reason
-and does not hide the other entries. Declarations are read, never written, by
-the app.
+and does not hide the other entries. The [Delegation settings](delegation.md) write the home
+configuration only when you explicitly save a change.
 
 ## Declare which checkouts a launched review may run in
 
@@ -147,8 +174,7 @@ settings, activate resets or silently choose another model or account.
 ## Show Jira replies on linked tickets
 
 Optional. When the Atlassian CLI (`acli`) is installed and signed in, the engine
-reads, every two minutes
-([ADR 0088](adr/0088-incremental-jira-synchronization.md)), the Jira tickets
+[refreshes](#background-collection) the Jira tickets
 your Claude Desktop sessions linked **explicitly**: a key written as a whole
 segment of a branch name (`feat/XYZ-2090/slug`, `fix/XYZ-2091/nav`, `XYZ-2092`)
 in the session's written branches, its own branch, or the branch of a pull
@@ -165,17 +191,16 @@ intake: you follow, attach or dismiss each one, and an assigned issue never
 becomes a task on its own
 ([ADR 0079](adr/0079-ticket-routing-and-jira-intake.md)).
 
-Only the read-only `acli jira workitem search` and `acli jira workitem view`
-commands are ever run; nothing is written to Jira. The engine never reads or
-stores a Jira token: `acli`'s own sign-in answers, and a signed-out CLI is
-reported as `unauthenticated` with the last successful read kept beside it.
+The engine uses `acli jira workitem search` and `acli jira workitem view`.
+It can also read `acli jira auth status` to build ticket links. These commands
+are read-only. The CLI owns authentication. A signed-out CLI is reported as
+`unauthenticated` alongside the last successful read.
 
 ```json
 {
   "jira": {
     "enabled": true,
-    "handedOffStatuses": ["To Review (IT)"],
-    "site": "example.atlassian.net"
+    "handedOffStatuses": ["To Review (IT)"]
   }
 }
 ```

@@ -4,10 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 const checker = path.join(import.meta.dir, 'check-public-package-exports.ts');
-const repositoryRoot = path.resolve(import.meta.dir, '..');
 const fixtures: string[] = [];
-// Assembled at runtime: written out in an import statement, a fixture specifier would be scanned by the checker
-// on this test file itself when it runs over the repository.
 const librarySpecifier = (subpath?: string): string =>
   ['@ai-usage', 'library', ...(subpath ? [subpath] : [])].join('/');
 const undeclaredSubpath = librarySpecifier('internal');
@@ -151,6 +148,92 @@ test('ignores importers in a Stryker sandbox or a nested worktree when counting 
   expect(result.stderr).toContain(unimportedMessage('./hidden'));
 });
 
-test('the repository imports only declared exports and imports every declared source export', () => {
-  expect(runChecker(repositoryRoot)).toEqual({ exitCode: 0, stderr: '' });
+test('fixture strings, comments and markup do not import or resolve packages', async () => {
+  const root = await createFixture({ './unused': './src/unused.ts' });
+  await writeSource(
+    root,
+    'tools/fixtures.test.ts',
+    `
+    const source = "import { x } from '@ai-usage/library/unused';";
+    const resolution = "Bun.resolveSync('@ai-usage/library/unused', import.meta.dir)";
+    // import('@ai-usage/library/internal')
+    /* export * from '@ai-usage/library/unused'; */
+  `,
+  );
+  await writeSource(
+    root,
+    'apps/web/src/Page.svelte',
+    `
+    <!-- <script>import '@ai-usage/library/unused';</script> -->
+    <p>import '@ai-usage/library/internal';</p>
+  `,
+  );
+
+  const result = runChecker(root);
+  expect(result.exitCode).toBe(1);
+  expect(result.stderr).toContain(unimportedMessage('./unused'));
+  expect(result.stderr).not.toContain(undeclaredSubpath);
+});
+
+test('counts module and instance scripts, type references, re-exports, dynamic imports and import.meta.resolve', async () => {
+  const root = await createFixture({
+    './module': './src/module.ts',
+    './view': './src/view.ts',
+    './reexport': './src/reexport.ts',
+    './dynamic': './src/dynamic.ts',
+    './resolved': './src/resolved.ts',
+    './types': './src/types.ts',
+  });
+  await writeSource(
+    root,
+    'apps/web/src/Page.svelte',
+    `
+    <script module lang="ts">import type { Data } from '@ai-usage/library/module';</script>
+    <script lang="ts">import '@ai-usage/library/view';</script>
+  `,
+  );
+  await writeSource(
+    root,
+    'tools/main.ts',
+    `
+    export { x } from '@ai-usage/library/reexport';
+    type Data = import('@ai-usage/library/types').Data;
+    const lazy = () => import('@ai-usage/library/dynamic');
+    const located = import.meta.resolve('@ai-usage/library/resolved');
+  `,
+  );
+
+  expect(runChecker(root)).toEqual({ exitCode: 0, stderr: '' });
+});
+
+test('reports the original line of an undeclared import in a Svelte script', async () => {
+  const root = await createFixture();
+  await writeSource(
+    root,
+    'apps/web/src/Page.svelte',
+    `
+    <script lang="ts">
+      import '@ai-usage/library/internal';
+    </script>
+  `,
+  );
+  expect(runChecker(root).stderr).toContain('apps/web/src/Page.svelte:3 @ai-usage/library/internal');
+});
+
+test('checks dynamic imports and resolutions in Svelte markup at their source lines', async () => {
+  const root = await createFixture({ './lazy': './src/lazy.ts' });
+  await writeSource(
+    root,
+    'apps/web/src/View.svelte',
+    `<script lang="ts">let count = 1;</script>
+<!-- import('${undeclaredSubpath}') -->
+<button onclick={() => import('${undeclaredSubpath}')}>Load {count}</button>
+{#if count}{import.meta.resolve('${librarySpecifier('lazy')}')}{/if}
+`,
+  );
+  const result = runChecker(root);
+  expect(result.exitCode).toBe(1);
+  expect(result.stderr).toContain(`View.svelte:3 ${undeclaredSubpath}`);
+  expect(result.stderr).not.toContain('View.svelte:2');
+  expect(result.stderr).not.toContain(unimportedMessage('./lazy'));
 });

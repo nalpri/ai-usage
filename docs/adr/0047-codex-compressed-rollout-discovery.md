@@ -1,6 +1,6 @@
 # ADR 0047: Discover Codex rollouts in their compressed and archived forms
 
-- **Status**: Accepted
+- **Status**: Consolidated under [ADR 0095](README.md#collection-and-reporting) (2026-12-12)
 - **Date**: 2026-10-17
 - **Extends**: 0009, 0016
 

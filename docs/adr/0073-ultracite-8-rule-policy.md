@@ -1,6 +1,6 @@
 # ADR 0073: Ultracite 8 rule policy
 
-- **Status**: Accepted
+- **Status**: Guidance in [development](../development.md#implementation-choices) (2026-12-12)
 - **Date**: 2026-10-22; amended 2026-10-24 (platform-only text removed,
   [ADR 0074](0074-local-only-single-operator-product.md)) and 2026-10-24
   (nursery rules turned on)

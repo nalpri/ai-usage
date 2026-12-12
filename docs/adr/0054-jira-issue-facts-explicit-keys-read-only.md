@@ -1,6 +1,6 @@
 # ADR 0054: Jira issue facts: explicit keys only, read through the operator's CLI session, never written
 
-- **Status**: Accepted
+- **Status**: Consolidated under [ADR 0050](README.md#work-and-execution) (2026-12-12)
 - **Date**: 2026-10-22
 - **Extends**: 0009, 0050, 0051
 - **Amended by**: [0088](0088-incremental-jira-synchronization.md) (incremental selection, two-minute cadence, bounded concurrency and durable catch-up)

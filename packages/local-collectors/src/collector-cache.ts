@@ -10,7 +10,7 @@ import { isRecord } from '@ai-usage/report-core/datasets';
 import { isSessionVcsContext } from '@ai-usage/report-core/session-vcs';
 import { parseSkillObservation, type SkillObservation } from '@ai-usage/report-core/skill-observation';
 import { isOriginProvenanceKind, isSessionOrigin } from '@ai-usage/report-core/types';
-import { MAX_USAGE_MODEL_SEGMENTS } from '@ai-usage/report-core/usage-row';
+import { hasCoherentModelIdentity, MAX_USAGE_MODEL_SEGMENTS } from '@ai-usage/report-core/usage-row';
 import { Context, Effect } from 'effect';
 import { COLLECTOR_CACHE_MAX_BYTES } from './history-budgets';
 import {
@@ -123,51 +123,6 @@ const hasValidModelSegmentTotals = (value: Record<string, unknown>): boolean => 
   );
 };
 
-const parseUniqueModelList = (value: unknown): string[] | null => {
-  if (!(Array.isArray(value) && value.length > 0)) {
-    return null;
-  }
-  const models: string[] = [];
-  const seen = new Set<string>();
-  for (const candidate of value) {
-    if (typeof candidate !== 'string' || candidate.length === 0 || seen.has(candidate)) {
-      return null;
-    }
-    seen.add(candidate);
-    models.push(candidate);
-  }
-  return models;
-};
-
-const hasCoherentModelIdentity = (value: Record<string, unknown>): boolean => {
-  const model = value.model;
-  if (!(typeof model === 'string' && model.length > 0)) {
-    return false;
-  }
-  const models = value.models === undefined ? undefined : parseUniqueModelList(value.models);
-  if (models === null || (models !== undefined && !models.includes(model))) {
-    return false;
-  }
-  if (value.modelSegments === undefined) {
-    return true;
-  }
-  if (!Array.isArray(value.modelSegments)) {
-    return false;
-  }
-  const segmentModels = value.modelSegments.flatMap((segment) =>
-    isRecord(segment) && typeof segment.model === 'string' ? [segment.model] : [],
-  );
-  const uniqueSegmentModels = parseUniqueModelList(segmentModels);
-  if (uniqueSegmentModels === null || !uniqueSegmentModels.includes(model)) {
-    return false;
-  }
-  return (
-    models === undefined ||
-    (models.length === uniqueSegmentModels.length &&
-      models.every((candidate, index) => candidate === uniqueSegmentModels[index]))
-  );
-};
-
 const isCollectorRowSource = (value: unknown): boolean =>
   value === undefined ||
   (isRecord(value) &&
@@ -277,8 +232,6 @@ export const reviveCollectorRowsResult = (
     valid: true,
   };
 };
-
-export const reviveCollectorRows = (value: unknown): CollectorRow[] => reviveCollectorRowsResult(value).rows;
 
 /**
  * Skill observations ride in the same cache entry as the rows they were parsed

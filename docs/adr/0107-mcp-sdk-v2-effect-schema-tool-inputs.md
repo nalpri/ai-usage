@@ -1,6 +1,6 @@
 # ADR 0107: The local MCP server runs on MCP SDK v2 with Effect Schema tool inputs
 
-- **Status**: Accepted
+- **Status**: Consolidated under [ADR 0106](README.md#browser-and-software-boundaries) (2026-12-12)
 - **Date**: 2026-12-07
 - **Extends**: [ADR 0027](0027-mcp-is-an-edge-adapter.md) (the adapter owns the protocol schemas)
 - **Closes**: the MCP exception of [ADR 0106](0106-effect-schema-one-validation-library.md)

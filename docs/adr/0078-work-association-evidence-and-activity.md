@@ -1,6 +1,6 @@
 # ADR 0078: Work association evidence and source activity
 
-- **Status**: Accepted
+- **Status**: Consolidated under [ADR 0063](README.md#work-and-execution) (2026-12-12)
 - **Date**: 2026-10-26
 - **Amends**: 0063
 - **Amended by**: [0079](0079-ticket-routing-and-jira-intake.md) (an authored PR's branch key may route it to its ticket's task), [0081](0081-work-branch-evidence.md) (recorded branches), [0082](0082-work-priorities-reports-team-reviews-handed-off-tickets.md) (reports are not requests)

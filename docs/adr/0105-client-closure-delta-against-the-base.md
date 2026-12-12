@@ -1,6 +1,6 @@
 # ADR 0105: Report the client first load against the base, trip only on a jump
 
-- **Status**: Accepted
+- **Status**: Guidance in [development](../development.md#implementation-choices) (2026-12-12)
 - **Date**: 2026-12-06
 - **Supersedes**: these clauses of
   [ADR 0020](0020-bundle-ceiling-and-drift-guard.md), and no others:

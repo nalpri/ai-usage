@@ -26,8 +26,8 @@ disagree with living reference, the living reference wins.
 - [`local-store-upgrade.md`](local-store-upgrade.md) — operator procedure for
   moving the local usage store across code versions (backup, update, verify,
   recover) and its limits.
-- [`adr/`](adr/README.md) — the architecture decision index. Start here for
-  "why is it like this".
+- [`adr/`](adr/README.md) — current decisions by topic and a collapsible
+  history of the original records.
 - [`../CONTEXT.md`](../CONTEXT.md) — the ubiquitous language of the domain.
 - [`public-package-interfaces.md`](public-package-interfaces.md) — current
   import seams.

@@ -1,6 +1,6 @@
 # ADR 0007: Server-render the report bootstrap and initial destination
 
-- **Status**: Accepted
+- **Status**: Consolidated under [ADR 0076](README.md#browser-and-software-boundaries) (2026-12-12)
 - **Date**: 2026-07-22; amended 2026-08-08 (initial-destination embedding) and
   2026-10-24 (current rationale and SSR acquisition)
 - **Amended by**: [ADR 0009](0009-sole-writer-usage-engine-and-direct-sqlite-readers.md)

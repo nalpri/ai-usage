@@ -1,6 +1,6 @@
 # ADR 0080: Combine the tasks of one ticket through a reversible membership
 
-- **Status**: Accepted
+- **Status**: Consolidated under [ADR 0063](README.md#work-and-execution) (2026-12-12)
 - **Date**: 2026-10-26
 - **Amends**: 0063, 0079
 

@@ -7,7 +7,7 @@ no remote service and no provider credentials. The engine owns one SQLite
 store of record, the usage store (collectors also keep disposable caches beside
 it, such as `codex-session-cache.sqlite`, which are not part of it); the
 connected platform, replication and accepted Memory were removed (plan 120,
-ADR 0084).
+ADR 0074).
 
 ## Read the references relevant to the change
 
@@ -17,7 +17,9 @@ project documentation for a small edit or repeat context already available.
 - Domain terms and product behavior: use `CONTEXT.md`; its vocabulary and
   "Avoid" lists remain binding.
 - Data flow, package boundaries, or process ownership: use
-  `docs/architecture.md` and relevant accepted decisions in `docs/adr/README.md`.
+  `docs/architecture.md` and the relevant current entries in `docs/adr/README.md`.
+  Consult linked records for rationale. Historical implementation choices
+  can change within those constraints.
 - Opening real local stores from another code version, schema changes, or store
   upgrades: read `docs/local-store-upgrade.md` before touching those stores.
   Backup and compatibility requirements still apply; there is no downgrade path.
@@ -87,7 +89,7 @@ style. What Biome cannot check, and reviews here care about:
 - Accessibility is a hard gate: axe runs in e2e, keyboard/AT equivalence is an
   accepted decision (ADR 0013).
 - Tests accompany behavior changes; browser regressions belong in the single
-  Playwright stack (ADR 0006). No `.only`/`.skip` committed. Assert behaviour
+  Playwright stack (`docs/development.md`). No `.only`/`.skip` committed. Assert behaviour
   through a model, store, HTTP or browser seam, never by reading a source file
   and matching its text.
 - Biome caps cognitive complexity at 20 and non-test files at 1,000 lines.
@@ -107,5 +109,6 @@ style. What Biome cannot check, and reviews here care about:
   (`docs/generated-tooling-ownership.md`).
 - `plans/` is append-only history; update a plan's status row in
   `plans/README.md` when executing one.
-- New durable decisions get an ADR (`docs/adr/README.md` describes the
-  format); working notes go to `.agent-memory/` (gitignored), not `docs/`.
+- Amend the current decision when the trade-off changes. Reserve a new ADR
+  for a lasting choice across boundaries with a plausible alternative and
+  a reason the code cannot convey. Keep working notes in `.agent-memory/`.

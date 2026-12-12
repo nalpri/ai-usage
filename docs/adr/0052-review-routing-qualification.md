@@ -1,6 +1,6 @@
 # ADR 0052: Review routing qualification: declared executors, observed availability, observed quota
 
-- **Status**: Accepted
+- **Status**: Consolidated under [ADR 0077](README.md#work-and-execution) (2026-12-12)
 - **Date**: 2026-10-21
 - **Extends**: 0009, 0016, 0017, 0045
 

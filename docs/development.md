@@ -107,6 +107,31 @@ Set by tooling; do not set by hand:
 | `AI_USAGE_PRODUCTION_SMOKE`, `AI_USAGE_CODEX_FIXTURE_LOG` | The production smoke and the runtime I/O measurement |
 | `AI_USAGE_PRODUCTION_E2E_*`, `AI_USAGE_*_E2E`, `AI_USAGE_*_RECORD`, `AI_USAGE_NATIVE_CODEX_*`, `AI_USAGE_CODEX_NATIVE_REFUSAL`, `AI_USAGE_PLAN073_SMOKE_DIR`, `AI_USAGE_WORK_CAPTURES_DIR`, `AI_USAGE_SESSION_BENCHMARK_OUTPUT` | The browser suites and their fixtures (`apps/web/playwright.*.config.ts`, `apps/web/e2e/`) |
 
+## Implementation choices
+
+Use the current source and its tests for implementation details. The linked
+records explain the trade-offs that led to the defaults.
+
+- The root [manifest](../package.json) pins Bun. Keep the SvelteKit development
+  and production outputs isolated. Vite owns the adapter configuration. See
+  [0070](adr/0070-bun-1-4-runtime.md) and [0072](adr/0072-sveltekit-3-official-bun-adapter.md).
+- Use typed Effect failures and per-execution observability. The Effect upgrade
+  is complete. Follow the diagnostic and compiler split below and keep lint
+  exceptions local, justified and removable. The [Biome config](../biome.json)
+  owns the limits. See [0071](adr/0071-effect-4.md), [0073](adr/0073-ultracite-8-rule-policy.md) and [0093](adr/0093-typescript-7-native-type-check.md).
+- Use the existing Playwright and axe suite for browser behavior. The specs
+  own the screenshot inventory. See [0006](adr/0006-one-browser-regression-stack.md).
+- Measure the initial client closure against the actual base to expose cost
+  without continually resetting a fixed ceiling. Use the [CI workflow](../.github/workflows/pr-checks.yml)
+  for comparison policy and exceptions. See [0105](adr/0105-client-closure-delta-against-the-base.md).
+- Prefer Panda recipes and preset scales. Scope existing Work CSS to its route
+  and use the theme aliases. Extract a shared style when it helps the feature.
+  File counts and exact dimensions can change. Check token references and
+  affected views when changing the styles. See [0114](adr/0114-work-route-stylesheets.md) and [0115](adr/0115-design-token-scales.md).
+- Keep navigation usable without the decorative scene, respect motion preferences
+  and preserve contrast when the scene or its optional data is unavailable.
+  Geometry and palette belong with the rendering code. See [0119](adr/0119-floating-dock-and-ridgeline-scene.md).
+
 ## Checks
 
 `bun run verify` is the broad local gate: check, lint, typecheck (with Effect

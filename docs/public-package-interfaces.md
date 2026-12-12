@@ -77,7 +77,8 @@ This package imports no other `@ai-usage/*` package.
 - `./source-control`: canonical source identifiers, policies, status, command,
   and event contracts.
 - `./types`: usage-row and provenance types.
-- `./usage-row`: usage-row derivations.
+- `./usage-row`: usage-row derivations and shared model identity checks for
+  stored rows and collector caches.
 
 `report-core` is pure: no filesystem, SQLite, host identity, process
 environment, Effect runtime, browser, or app state; it may use the validation
@@ -134,14 +135,11 @@ not name, such as `Intl`, which `systemReportTimeZone` reads on purpose,
 - `./platform-paths`: supported local input locations.
 - `./private-storage`: owner-only/no-follow file primitives.
 - `./session-detail`: harness-dispatched exact local analysis.
-- `./session-label`: safe session labels.
 - `./skills-config`: field-scoped Skills config store; reads/writes only the
   `skills` field while preserving unrelated config.
 - `./source-policy-config`: read-only current-machine source-policy overrides
   for server-side composition.
 - `./text`: bounded text helpers.
-- `./test-fixtures/skill-observation-transcripts`: deterministic synthetic
-  Claude, Codex, and OpenCode observation transcripts for cross-package tests.
 - `./testing/codex-review-app-server`: executable fake Codex protocol for isolated
   collector and browser tests; resolve its path without importing it into a production runtime.
 - `./testing/harness-home`: deterministic synthetic harness homes and mutation
@@ -160,7 +158,6 @@ restricted exactly to `@ai-usage/local-machine/campaign-label-config`,
 - `.`: the provider quota batch sources the engine runs (Claude Agent SDK,
   Codex app server and rollouts, OpenCode usage limits), their collection
   errors and batch types; exactly the names other packages import.
-- `./codex-history`: collector-side Codex rollout/cache writer and conversion.
 - `./codex-app-server-client`: bounded native stdio transport and account identity
   qualification shared by quota observation and owned Codex review.
 - `./codex-review-launcher`: one fixed-patch review with explicit account, capacity,
@@ -352,7 +349,6 @@ router branch (ADR 0084). Browser imports remain contract-first.
 - `.`: framework-neutral Panda preset entry.
 - `./svelte`: tested Svelte components and helpers.
 - `./preset`: Panda preset.
-- `./report`: report-specific styles/primitives.
 - `./css`: generated Panda CSS runtime.
 - `./styles.css`: generated stylesheet.
 - `./panda/*`: the `panda lib` design-system manifest (`lib.json`, its preset,

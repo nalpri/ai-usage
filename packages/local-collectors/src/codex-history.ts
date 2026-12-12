@@ -2,7 +2,6 @@
 import path from 'node:path';
 import {
   CODEX_DETAIL_MAX_PHASES,
-  type CodexRecordedRateLimits,
   type CodexRolloutFileList,
   type CodexRolloutReading,
   type CodexSession,
@@ -12,11 +11,9 @@ import {
   type CodexThreadMetadataRead,
   codexArchivedSessionsDir,
   codexModelSegments,
-  codexRolloutListFailure,
   codexRolloutListIncomplete,
   codexRolloutSessionIdCandidates,
   decideCodexUsageOwnership,
-  decodeCodexRateLimitLine,
   isCodexExternalImport,
   listCodexRolloutFilesWith,
   codexSessionsDir as localCodexSessionsDir,
@@ -24,10 +21,9 @@ import {
   mergeCodexThreadMetadata,
   pickCodexReadingsById,
   readCodexRollout,
-  readCodexRolloutWithFallback,
   readCodexThreadMetadata as readCodexStateThreadMetadata,
 } from '@ai-usage/local-machine/codex-session-reading';
-import { isMissingHistoryFileError, type LocalHistoryError } from '@ai-usage/local-machine/errors';
+import type { LocalHistoryError } from '@ai-usage/local-machine/errors';
 import {
   LocalHistoryStorage,
   type LocalHistoryStorage as LocalHistoryStorageService,
@@ -35,7 +31,6 @@ import {
 import { base } from '@ai-usage/local-machine/text';
 import { type CodexWorkObservation, parseCodexWorkObservation } from '@ai-usage/report-core/codex-work-observation';
 import { isRecord } from '@ai-usage/report-core/datasets';
-import { normalizeCodexRateLimitStatus, type ProviderStatus } from '@ai-usage/report-core/provider-status';
 import { parseSessionVcsContext, type SessionVcsContext } from '@ai-usage/report-core/session-vcs';
 import {
   completeSkillObservationCollection,
@@ -59,12 +54,6 @@ import { parseNonNegativeSafeInteger } from './metric-validation';
 import { withPerfSpan } from './perf';
 import { preparePrivateSqliteFile } from './private-storage';
 
-export {
-  codexSessionsDir,
-  hasCodexHistory,
-  listCodexSessionFiles,
-} from '@ai-usage/local-machine/codex-session-reading';
-
 /** A file budget per rollout directory other than the default; only tests pass one. */
 interface CodexListBudgets {
   readonly maxFiles?: number;
@@ -79,34 +68,6 @@ const listCodexSessionFilesForCollection = (budgets: CodexListBudgets = {}) =>
 
 const isCodexSubagentKind = (value: unknown): value is CodexSubagentKind =>
   value === 'guardian' || value === 'review' || value === 'thread-spawn';
-
-export type CodexCollectedSession = CollectedSession;
-
-export interface CodexQuotaWindow {
-  resetsAt: Date | null;
-  usedPercent: number;
-  windowMinutes: number;
-}
-
-export interface CodexQuotaSnapshot {
-  credits: number | null;
-  planType: string;
-  primary: CodexQuotaWindow | null;
-  secondary: CodexQuotaWindow | null;
-  ts: Date;
-}
-
-export interface CodexProviderStatusOptions {
-  accountId?: string | null;
-  machineId?: string;
-  machineLabel?: string;
-  recentFileLimit?: number;
-}
-
-interface CodexStatusReading {
-  status: ProviderStatus;
-  ts: Date;
-}
 
 interface CodexSessionReadResult {
   /** Why `archived_sessions` was not listed this pass, when its walk failed. */
@@ -1355,7 +1316,7 @@ export interface CodexUsageSessionsResult {
    * store marks their rows deleted and a later native re-emission revives them.
    */
   retiredSourceSessionIds: string[];
-  sessions: CodexCollectedSession[];
+  sessions: CollectedSession[];
   /**
    * Why the thread-metadata database could not be read although it exists (still being written
    * after the retries, or a query that failed). The sessions carry what their rollouts record
@@ -1447,7 +1408,7 @@ const codexChildrenByParent = (
 const codexCollectedSessionSource = (
   session: CodexSession,
   classifierRootSourceSessionId: string | null,
-): CodexCollectedSession['source'] => ({
+): CollectedSession['source'] => ({
   harnessKey: 'codex',
   sourceSessionId: session.id,
   ...(session.parent === null ? {} : { parentSourceSessionId: session.parent }),
@@ -1464,7 +1425,7 @@ const codexCollectedSession = (
   byId: Map<string, CodexSession>,
   children: Map<string, CodexSession[]>,
   usageOwnedByRoot: boolean,
-): CodexCollectedSession => {
+): CollectedSession => {
   const kids = (session.id && children.get(session.id)) || [];
   const tokens = {
     in: session.tin,
@@ -1590,7 +1551,7 @@ export const readCodexUsageSessionsResultWith = (
       const isUnreadableSession = (sessionId: string): boolean => listIncomplete || unreadableSessionIds.has(sessionId);
       const withholding = createCodexSessionWithholding(unreadableSessionIds, codexSessionIdCandidatesOf(omittedStems));
 
-      const usageSessions: CodexCollectedSession[] = [];
+      const usageSessions: CollectedSession[] = [];
       let ownershipDeferredSessions = 0;
       for (const reading of readings) {
         const { session } = reading;
@@ -1670,114 +1631,3 @@ export const readCodexUsageSessionsIncrementally = (
   incremental: CodexIncrementalRead,
 ): Effect.Effect<CodexUsageSessionsResult, LocalHistoryError, LocalHistoryStorageService> =>
   readCodexUsageSessionsResultWith(incremental);
-
-export const readCodexUsageSessions: Effect.Effect<
-  CodexCollectedSession[],
-  LocalHistoryError,
-  LocalHistoryStorageService
-> = readCodexUsageSessionsResult.pipe(Effect.map((result) => result.sessions));
-
-/**
- * The status of the latest line, in the newest rollout, that gives one. A line the normalizer leaves out
- * (as the backfill does) is passed over for the line before it, never read as "no status".
- */
-const findLatestCodexStatusReading = (
-  recentFileLimit: number,
-  toStatus: (record: CodexRecordedRateLimits) => ProviderStatus | null,
-): Effect.Effect<CodexStatusReading | null, LocalHistoryError, LocalHistoryStorageService> =>
-  Effect.gen(function* () {
-    const storage = yield* LocalHistoryStorage;
-    let latest: CodexStatusReading | null = null;
-    const list = yield* listCodexSessionFilesForCollection();
-    const listFailure = codexRolloutListFailure(list);
-    const skippedFailures: LocalHistoryError[] = listFailure ? [listFailure] : [];
-
-    for (const filePath of [...list.files].sort().slice(-recentFileLimit).reverse()) {
-      let candidate: CodexStatusReading | null = null;
-      const read = yield* Effect.result(
-        readCodexRolloutWithFallback(storage, filePath, (candidatePath) => {
-          candidate = null;
-          return storage.readLines(candidatePath, (line) => {
-            const record = decodeCodexRateLimitLine(line);
-            if (record && (!candidate || record.observedAt > candidate.ts)) {
-              const status = toStatus(record);
-              if (status) {
-                candidate = { status, ts: record.observedAt };
-              }
-            }
-          });
-        }),
-      );
-      if (Result.isFailure(read)) {
-        // An archive that does not decompress, or a rollout gone in every
-        // form, is skipped for the next (older) one; the sessions collector
-        // reports the same file. Any other failure is the reader's to report.
-        if (!(read.failure.operation === 'readLines.decompress' || isMissingHistoryFileError(read.failure))) {
-          return yield* Effect.fail(read.failure);
-        }
-        skippedFailures.push(read.failure);
-        continue;
-      }
-      if (candidate) {
-        latest = candidate;
-        break;
-      }
-    }
-
-    // No reading found is only "no quota" when nothing was skipped; otherwise
-    // the reading may sit in what could not be read.
-    const [firstSkipped] = skippedFailures;
-    if (!latest && firstSkipped) {
-      return yield* Effect.fail(firstSkipped);
-    }
-    return latest;
-  });
-
-export const findLatestCodexQuotaSnapshot = (
-  recentFileLimit = 40,
-): Effect.Effect<CodexQuotaSnapshot | null, LocalHistoryError, LocalHistoryStorageService> =>
-  Effect.gen(function* () {
-    const status = yield* findLatestCodexProviderStatus({ recentFileLimit });
-    if (!status) {
-      return null;
-    }
-    const primary = status.windows.find((window) => window.id === 'primary') ?? null;
-    const secondary = status.windows.find((window) => window.id === 'secondary') ?? null;
-    return {
-      ts: new Date(status.generatedAt),
-      planType: status.plan ?? 'unknown',
-      primary: providerWindowToQuotaWindow(primary),
-      secondary: providerWindowToQuotaWindow(secondary),
-      credits: status.resetCreditsAvailable ?? null,
-    };
-  });
-
-const providerWindowToQuotaWindow = (window: ProviderStatus['windows'][number] | null): CodexQuotaWindow | null => {
-  if (!window) {
-    return null;
-  }
-  return {
-    windowMinutes: window.limitSeconds === null ? 0 : window.limitSeconds / 60,
-    usedPercent: window.usedPercent ?? 0,
-    resetsAt: window.resetsAt ? new Date(window.resetsAt) : null,
-  };
-};
-
-export const findLatestCodexProviderStatus = (
-  options: CodexProviderStatusOptions = {},
-): Effect.Effect<ProviderStatus | null, LocalHistoryError, LocalHistoryStorageService> =>
-  Effect.gen(function* () {
-    const latest = yield* findLatestCodexStatusReading(options.recentFileLimit ?? 40, (record) =>
-      normalizeCodexRateLimitStatus({
-        rateLimits: record.rateLimits,
-        // The ISO string, as the backfill passes it: a `Date` is read back through `String()`, which drops
-        // the milliseconds and reads a year 0000 to 0099 as 19xx or 20xx.
-        generatedAt: record.observedAt.toISOString(),
-        source: 'local-history',
-        ...(options.accountId === undefined ? {} : { accountId: options.accountId }),
-        ...(options.machineId === undefined ? {} : { machineId: options.machineId }),
-        ...(options.machineLabel === undefined ? {} : { machineLabel: options.machineLabel }),
-      }),
-    );
-    return latest?.status ?? null;
-  });

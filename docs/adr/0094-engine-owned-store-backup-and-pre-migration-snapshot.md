@@ -1,6 +1,6 @@
 # ADR 0094: Engine-owned store backup and pre-migration snapshot
 
-- **Status**: Accepted
+- **Status**: Consolidated under [ADR 0075](README.md#product-and-storage) (2026-12-12)
 - **Date**: 2026-12-05
 - **Amends**: [ADR 0009](0009-sole-writer-usage-engine-and-direct-sqlite-readers.md)
   (its backup sentence: a clean engine stop is no longer the only supported

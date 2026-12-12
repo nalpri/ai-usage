@@ -9,36 +9,12 @@ import type {
   SkillValidationStatus,
   SourceSkill,
 } from '@ai-usage/skills';
-import { skillTokenDiagnosticCodes } from '@ai-usage/skills/shared';
 
 export const skillDiagnosticLabel = (code: string): string =>
   code === 'SkillMarkdownTokenWarning' ? 'Skill document token warning' : code;
 
-export type SkillInvocation = 'auto' | 'manual';
+type SkillInvocation = 'auto' | 'manual';
 export type MatrixCellState = ProjectionState | 'not-applicable';
-
-export interface SkillMatrixCell {
-  label: string;
-  state: MatrixCellState;
-  targetId: string;
-}
-
-export interface SkillMatrixRow {
-  cells: readonly SkillMatrixCell[];
-  description: string;
-  enabled: boolean;
-  invocation: SkillInvocation;
-  name: string;
-  origin: string | null;
-  tokenFlag: boolean;
-  tokenTotal: number | null;
-  validationStatus: SkillValidationStatus;
-}
-
-export interface SkillMatrix {
-  rows: readonly SkillMatrixRow[];
-  targets: readonly SkillTarget[];
-}
 
 export type SkillSelection =
   | { type: 'global-scope' }
@@ -123,6 +99,7 @@ export interface GlobalSkillExposure {
   label: string;
   state: MatrixCellState;
   targetId: string;
+  targetLabel: string;
 }
 
 export interface SkillHealthSummary {
@@ -153,15 +130,6 @@ export interface UnmanagedGroup {
   total: number;
 }
 
-export type SkillCellStateFilter = 'blocked' | 'broken' | 'disabled' | 'linked' | 'not-linked';
-
-export interface SkillRowFilter {
-  cellState?: SkillCellStateFilter;
-  invocation?: SkillInvocation;
-  origin?: string;
-  query?: string;
-}
-
 const repairStates = new Set<ProjectionState>(['broken-link', 'wrong-target', 'missing-target']);
 const blockedStates = new Set<ProjectionState>([
   'unmanaged-copy',
@@ -170,7 +138,6 @@ const blockedStates = new Set<ProjectionState>([
   'duplicate-same-content',
 ]);
 const reconciliableStates = new Set<ProjectionState>(['missing', 'broken-link', 'wrong-target']);
-const tokenDiagnosticCodes = new Set(['SkillFileTooLarge', 'SkillFileLimitExceeded', ...skillTokenDiagnosticCodes]);
 const projectAttentionPlacements = new Set<ProjectSkillObservation['placement']>(['external-symlink']);
 
 interface AttentionCounts {
@@ -214,13 +181,6 @@ export const skillInvocation = (skill: SourceSkill): SkillInvocation =>
     ? 'manual'
     : 'auto';
 
-const rowSort = (left: SourceSkill, right: SourceSkill) => {
-  if (left.enabled !== right.enabled) {
-    return left.enabled ? -1 : 1;
-  }
-  return left.name.localeCompare(right.name);
-};
-
 const projectionFor = (
   projections: readonly Projection[],
   skillName: string,
@@ -237,7 +197,7 @@ const attentionSummary = (counts: readonly [number, string, string?][]): string 
 export const canReconcileProjectionState = (state: MatrixCellState): boolean =>
   state !== 'not-applicable' && reconciliableStates.has(state);
 
-export const globalSkillAttention = (snapshot: SkillManagementSnapshot, skill: SourceSkill): AttentionCounts => {
+const globalSkillAttention = (snapshot: SkillManagementSnapshot, skill: SourceSkill): AttentionCounts => {
   const invalidCount = skill.validationStatus === 'invalid' ? 1 : 0;
   let repairCount = 0;
   let blockedCount = 0;
@@ -302,36 +262,6 @@ const strongestValidationStatus = (
 
 const lastPathSegment = (value: string): string => value.split('/').filter(Boolean).at(-1) ?? value;
 
-export const buildSkillMatrix = (snapshot: SkillManagementSnapshot): SkillMatrix => {
-  const targets = snapshot.targets.filter((target) => target.enabled);
-  const rows = snapshot.skills.toSorted(rowSort).map((skill) => ({
-    cells: targets.map((target) => {
-      if (!skill.enabled) {
-        return {
-          label: 'Disabled',
-          state: 'not-applicable',
-          targetId: target.id,
-        } satisfies SkillMatrixCell;
-      }
-      const projection = projectionFor(snapshot.projections, skill.name, target.id);
-      return {
-        label: projection ? projectionStateLabel(projection.state) : 'Not linked',
-        state: projection?.state ?? 'missing',
-        targetId: target.id,
-      } satisfies SkillMatrixCell;
-    }),
-    description: skill.description,
-    enabled: skill.enabled,
-    invocation: skillInvocation(skill),
-    name: skill.name,
-    origin: snapshot.sourceState.skillOriginByName?.[skill.name] ?? null,
-    tokenFlag: skill.diagnostics.some((diagnostic) => tokenDiagnosticCodes.has(diagnostic.code)),
-    tokenTotal: skill.tokenCount?.total ?? null,
-    validationStatus: skill.validationStatus,
-  }));
-  return { rows, targets };
-};
-
 export const buildGlobalSkillExposure = (
   snapshot: SkillManagementSnapshot,
   skillName: string,
@@ -347,6 +277,7 @@ export const buildGlobalSkillExposure = (
         label: projection ? projectionStateLabel(projection.state) : 'Not linked',
         state,
         targetId: target.id,
+        targetLabel: target.label,
         ...(projection?.actualPath === undefined ? {} : { actualPath: projection.actualPath }),
       };
     });
@@ -701,44 +632,6 @@ export const groupUnmanagedEntries = (snapshot: SkillManagementSnapshot): readon
     });
   }
   return [...groups.values()].sort((left, right) => left.targetLabel.localeCompare(right.targetLabel));
-};
-
-const rowMatchesCellState = (row: SkillMatrixRow, filter: SkillCellStateFilter) => {
-  if (filter === 'disabled') {
-    return !row.enabled;
-  }
-  if (filter === 'linked') {
-    return row.cells.some((cell) => cell.state === 'linked');
-  }
-  if (filter === 'not-linked') {
-    return row.cells.some((cell) => cell.state === 'missing');
-  }
-  if (filter === 'broken') {
-    return row.cells.some((cell) => cell.state !== 'not-applicable' && repairStates.has(cell.state));
-  }
-  return row.cells.some((cell) => cell.state !== 'not-applicable' && blockedStates.has(cell.state));
-};
-
-export const filterMatrixRows = (
-  rows: readonly SkillMatrixRow[],
-  filter: SkillRowFilter,
-): readonly SkillMatrixRow[] => {
-  const query = filter.query?.trim().toLowerCase();
-  return rows.filter((row) => {
-    if (filter.invocation !== undefined && row.invocation !== filter.invocation) {
-      return false;
-    }
-    if (filter.origin !== undefined && row.origin !== filter.origin) {
-      return false;
-    }
-    if (filter.cellState !== undefined && !rowMatchesCellState(row, filter.cellState)) {
-      return false;
-    }
-    if (!query) {
-      return true;
-    }
-    return row.name.toLowerCase().includes(query) || row.description.toLowerCase().includes(query);
-  });
 };
 
 export const canReconcileAll = (snapshot: SkillManagementSnapshot): boolean => {

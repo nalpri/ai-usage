@@ -15,6 +15,7 @@ import {
   setCodexSkillObservationCeilingForTesting,
 } from '@ai-usage/local-machine/codex-skill-observation';
 import { decodeOpenCodeSkillPart } from '@ai-usage/local-machine/opencode-session-facts';
+import { createCodexSessionParser } from './internal/codex-history';
 import {
   CLAUDE_FIXTURE_ARGUMENT_TEXT,
   CLAUDE_FIXTURE_SESSION,
@@ -35,8 +36,7 @@ import {
   openCodeUnresolvedSkillPart,
   SKILL_FIXTURE_HOME,
   SKILL_FIXTURE_PROJECT,
-} from '@ai-usage/local-machine/test-fixtures/skill-observation-transcripts';
-import { createCodexSessionParser } from './internal/codex-history';
+} from './test-fixtures/skill-observation-transcripts';
 
 const FIXTURE_HOME_PREFIX = /^\/home\/alex\//;
 

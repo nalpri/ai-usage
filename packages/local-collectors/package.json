@@ -10,7 +10,6 @@
     "./claude-review-launcher": "./src/claude-review-launcher.ts",
     "./claude-review-scope": "./src/claude-review-scope.ts",
     "./claude-review-worker": "./src/claude-review-worker.ts",
-    "./codex-history": "./src/codex-history.ts",
     "./codex-review-worker": "./src/codex-review-worker.ts",
     "./delegation-checkout": "./src/delegation-checkout.ts",
     "./github-pull-request-discovery": "./src/github-pull-request-discovery.ts",

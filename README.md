@@ -44,6 +44,11 @@ bun run dev
 
 This starts two local processes: a background engine that reads your tools' history into a local SQLite database, and the web dashboard (the address is printed in the terminal, <http://127.0.0.1:5173> by default). The first collection can take a moment; the dashboard fills in when it finishes.
 
+The engine can also check local checkouts, executor capabilities, GitHub and Jira
+while Work is closed. The GitHub and Jira sources use your signed-in tools and
+can discover work before you link a task. See [background collection](docs/work.md#background-collection)
+for the controls in Sources and how to disable these reads before starting.
+
 Prefer the terminal? This prints a per-session table and a summary, without the dashboard:
 
 ```sh
@@ -72,7 +77,7 @@ The database is the only copy of sessions your tools have since deleted, and an 
 
 - **Overview, Sessions, Analysis**: usage over time, every session with its tokens and cost, and breakdowns by model, tool and project.
 - **Campaigns**: sessions that belong together (an agent and the sub-agents it started) on one timeline.
-- **Work**: what is waiting on you across sessions, pull requests and tickets. Optional, and needs some setup.
+- **Work**: what is waiting on you across sessions, pull requests and tickets. Background collection is enabled by default. Reviews require setup.
 - **Skills, Sync, Sources, Delegation**: manage local agent skills, move usage between machines by file, see what is collected and when, and let one agent hand a read-only review to another.
 
 Cost is an estimate at standard API prices, computed from the token counts in your history. It is not what a subscription actually charged you.

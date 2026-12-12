@@ -1,9 +1,6 @@
 # ADR 0049: Retire Session distillation while preserving Memory and stored evidence
 
-- **Status**: Accepted; amended 2026-10-27 by
-  [ADR 0084](0084-retire-memory-checkout-resolution-and-replication.md): the Memory it preserved is removed,
-  the residual deletion lot is deleted with it, and the stored rows stay in the
-  unopened `memory.sqlite` file
+- **Status**: Retired. Historical data remains protected under [0075](0075-local-store-schema-evolution.md) (2026-12-12)
 - **Date**: 2026-10-21
 - **Supersedes in part**: ADR 0042 and ADR 0043, as specified below
 - **Preserves**: ADR 0009, ADR 0010, ADR 0012, ADR 0038 and ADR 0044

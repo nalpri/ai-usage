@@ -1,6 +1,6 @@
 # ADR 0108: Harness sessions see candidate Work threads through branch evidence
 
-- **Status**: Accepted
+- **Status**: Consolidated under [ADR 0058](README.md#work-and-execution) (2026-12-12)
 - **Date**: 2026-12-06
 - **Extends**: [ADR 0058](0058-harness-sessions-read-work-context-through-one-bounded-projection.md)
   (one bounded Work context projection), [ADR 0063](0063-durable-work-threads-and-personal-follow-up.md)

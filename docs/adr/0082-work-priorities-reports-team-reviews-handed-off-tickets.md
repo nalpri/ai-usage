@@ -1,6 +1,6 @@
 # ADR 0082: Reports, team reviews and handed-off tickets do not rank as the operator's move
 
-- **Status**: Accepted
+- **Status**: Consolidated under [ADR 0092](README.md#work-and-execution) (2026-12-12)
 - **Date**: 2026-10-27
 - **Amends**: 0063, 0078; 0056 by the dated note of 2026-12-07 (plan 137)
 

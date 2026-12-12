@@ -1,6 +1,6 @@
 # ADR 0061: Keep native Codex request observations local and attributable
 
-- **Status:** Accepted
+- **Status**: Consolidated under [ADR 0050](README.md#work-and-execution) (2026-12-12)
 - **Date:** 2026-10-22
 - **Amends:** [0059](0059-work-roots-for-harnesses-that-declare-no-wait.md)
 - **Extends:** [0050](0050-work-attention-facts-outside-the-served-revision.md), [0060](0060-attribute-work-responses-to-their-requests.md)

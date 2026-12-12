@@ -12,11 +12,9 @@ import type {
 import {
   buildGlobalSkillExposure,
   buildSkillHealthSummary,
-  buildSkillMatrix,
   buildSkillTree,
   canReconcileAll,
   describeReconcileActions,
-  filterMatrixRows,
   findProjectSkillRow,
   groupUnmanagedEntries,
   projectionStateLabel,
@@ -143,52 +141,6 @@ describe('skills page model', () => {
         }),
       ),
     ).toBe('manual');
-  });
-
-  test('builds a matrix with active targets and disabled skills last', () => {
-    const snapshot = makeSnapshot({
-      projections: [projection('alpha-skill', 'codex', 'linked'), projection('disabled-skill', 'codex', 'linked')],
-      skills: [
-        skill('disabled-skill', { enabled: false }),
-        skill('alpha-skill', {
-          diagnostics: [{ code: 'SkillFileTooLarge', message: 'large', severity: 'warning', skillName: 'alpha-skill' }],
-          tokenCount: { approximate: true, references: 4, skillMd: 5, total: 9 },
-        }),
-      ],
-      sourceState: { version: 1, skillEnabledByName: {}, skillOriginByName: { 'alpha-skill': 'github' } },
-      targets: [target('codex', 'Codex'), target('cursor', 'Cursor', false)],
-    });
-
-    const matrix = buildSkillMatrix(snapshot);
-
-    expect(matrix.targets.map((entry) => entry.id)).toEqual(['codex']);
-    expect(matrix.rows.map((row) => row.name)).toEqual(['alpha-skill', 'disabled-skill']);
-    expect(matrix.rows[0]).toMatchObject({ origin: 'github', tokenFlag: true, tokenTotal: 9 });
-    expect(matrix.rows[1]?.cells[0]).toEqual({ label: 'Disabled', state: 'not-applicable', targetId: 'codex' });
-  });
-
-  test('flags every configured token-threshold diagnostic in the matrix', () => {
-    const tokenDiagnosticCodes = [
-      'SkillMarkdownTokenWarning',
-      'SkillMarkdownTokenHigh',
-      'SkillReferenceTokenWarning',
-      'SkillReferenceTokenHigh',
-      'SkillTotalTokenWarning',
-      'SkillTotalTokenHigh',
-    ];
-
-    for (const code of tokenDiagnosticCodes) {
-      const matrix = buildSkillMatrix(
-        makeSnapshot({
-          skills: [
-            skill('token-heavy', {
-              diagnostics: [{ code, message: code, severity: 'warning', skillName: 'token-heavy' }],
-            }),
-          ],
-        }),
-      );
-      expect(matrix.rows[0]?.tokenFlag).toBe(true);
-    }
   });
 
   test('builds a scope tree with alphabetized skills and honest attention counters', () => {
@@ -391,7 +343,7 @@ describe('skills page model', () => {
     const snapshot = makeSnapshot({
       projections: [projection('alpha-skill', 'codex', 'linked')],
       skills: [skill('alpha-skill')],
-      targets: [target('codex', 'Codex'), target('opencode', 'OpenCode')],
+      targets: [target('codex', 'Codex'), target('opencode', 'OpenCode'), target('cursor', 'Cursor', false)],
     });
 
     expect(buildGlobalSkillExposure(snapshot, 'alpha-skill')).toEqual([
@@ -401,6 +353,7 @@ describe('skills page model', () => {
         label: 'Linked',
         state: 'linked',
         targetId: 'codex',
+        targetLabel: 'Codex',
       },
       {
         canReconcile: true,
@@ -408,6 +361,7 @@ describe('skills page model', () => {
         label: 'Not linked',
         state: 'missing',
         targetId: 'opencode',
+        targetLabel: 'OpenCode',
       },
     ]);
   });
@@ -501,39 +455,6 @@ describe('skills page model', () => {
         total: 3,
       },
     ]);
-  });
-
-  test('filters rows by invocation and description query', () => {
-    const rows = buildSkillMatrix(
-      makeSnapshot({
-        projections: [
-          projection('alpha-skill', 'codex', 'linked'),
-          projection('beta-skill', 'codex', 'unmanaged-copy'),
-          projection('missing-skill', 'codex', 'missing'),
-        ],
-        skills: [
-          skill('alpha-skill', { description: 'Reviews pull requests' }),
-          skill('beta-skill', {
-            description: 'Manual release helper',
-            manifest: {
-              description: 'Manual release helper',
-              fields: [{ key: 'disable-model-invocation', kind: 'known-extension', value: true }],
-              markdown: '# Beta\n',
-              name: 'beta-skill',
-            },
-          }),
-          skill('missing-skill'),
-        ],
-        targets: [target('codex', 'Codex')],
-      }),
-    ).rows;
-
-    expect(filterMatrixRows(rows, { invocation: 'manual' }).map((row) => row.name)).toEqual(['beta-skill']);
-    expect(filterMatrixRows(rows, { origin: 'github' }).map((row) => row.name)).toEqual([]);
-    expect(filterMatrixRows(rows, { query: 'pull' }).map((row) => row.name)).toEqual(['alpha-skill']);
-    expect(filterMatrixRows(rows, { cellState: 'blocked' }).map((row) => row.name)).toEqual(['beta-skill']);
-    expect(filterMatrixRows(rows, { cellState: 'linked' }).map((row) => row.name)).toEqual(['alpha-skill']);
-    expect(filterMatrixRows(rows, { cellState: 'not-linked' }).map((row) => row.name)).toEqual(['missing-skill']);
   });
 
   test('allows reconcile all with unmanaged entries present when a safe action exists', () => {

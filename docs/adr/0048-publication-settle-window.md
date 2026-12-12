@@ -1,6 +1,6 @@
 # ADR 0048: Source-woken publications settle behind the collection burst
 
-- **Status**: Accepted
+- **Status**: Consolidated under [ADR 0097](README.md#collection-and-reporting) (2026-12-12)
 - **Date**: 2026-10-20
 - **Extends**: 0009
 

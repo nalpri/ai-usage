@@ -1,6 +1,6 @@
 # ADR 0117: A Work task's volume is read, not stored
 
-- **Status**: Accepted
+- **Status**: Consolidated under [ADR 0018](README.md#collection-and-reporting) (2026-12-12)
 - **Date**: 2026-12-11
 - **Extends**: 0015 (the API value is a legibility proxy), 0016 (collect everything, present faithfully), 0018 (one canonical number per concept)
 - **Amends**: 0063 (durable Work threads: a task now shows the volume of its sessions)

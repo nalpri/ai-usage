@@ -1,9 +1,6 @@
 # ADR 0008: Wide-event presentation, provenance, and delivery diagnostics
 
-- **Status**: Accepted; consolidated 2026-10-24 into the current statement of
-  [ADR 0014](0014-effect-runtime-package-for-wide-events.md), which restates
-  every decision below. This record keeps the schema-v2 context and the
-  reasons.
+- **Status**: Consolidated under [ADR 0014](README.md#browser-and-software-boundaries) (2026-12-12)
 - **Date**: 2026-07-22
 - **Supersedes**: selected clauses of
   [ADR 0014](0014-effect-runtime-package-for-wide-events.md) (formerly

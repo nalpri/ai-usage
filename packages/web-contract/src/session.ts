@@ -16,7 +16,7 @@ import type { ContractRouterClient } from '@orpc/contract';
 import * as Schema from 'effect/Schema';
 import { publicErrorMap } from './errors';
 import { rpcProcedure } from './rpc-procedure';
-import { isJsonWireValue, jsonWire } from './schema-conventions';
+import { jsonWire } from './schema-conventions';
 
 const exactSessionErrors = {
   ForbiddenDemo: publicErrorMap.ForbiddenDemo,
@@ -42,18 +42,17 @@ export const sessionLookupRequestSchema = contractSchema(SessionLookupRequestSch
 export const sessionDetailRequestSchema = contractSchema(SessionDetailRequestSchema.annotate({}));
 export const sessionVcsResolveRequestSchema = contractSchema(SessionVcsResolveRequestSchema.annotate({}));
 
-const sessionQueryDataSchema = <Output>() =>
-  Schema.declare((input: unknown): input is Output => isJsonWireValue(input), {
-    message: 'Expected finite JSON Session query data without files, streams, dates, class instances, or accessors.',
-  });
-
 // Envelope-only on purpose: the browser parses the data structure (plan 148 packet D1 changes this).
 const sessionQueryOutputSchema = <Output>() =>
   contractSchema(
     jsonWire(
       Schema.Union([
         Schema.Struct({
-          data: sessionQueryDataSchema<Output>(),
+          // jsonWire has already checked every descendant. Require the field without walking it again.
+          data: Schema.declare((input: unknown): input is Output => input !== undefined, {
+            message:
+              'Expected finite JSON Session query data without files, streams, dates, class instances, or accessors.',
+          }),
           ok: Schema.Literal(true),
           requestFingerprint: Schema.String,
           revision: Schema.String,

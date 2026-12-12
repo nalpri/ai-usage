@@ -598,14 +598,14 @@ export const skillTargetInputSchema = contractSchema(jsonWire(Schema.Struct({ ta
 
 export const knownSkillProjectPathsSchema = contractSchema(
   // Mutable: the Skills capability types name these lists `T[]`.
-  jsonWire(Schema.mutable(Schema.Array(knownSkillProjectPathSchema))).check(
+  jsonWire(Schema.mutable(Schema.Array(knownSkillProjectPathShapeSchema))).check(
     Schema.isMaxLength(MAX_COLLECTION_ITEMS),
     jsonWithinBytes(MAX_COLLECTION_BYTES, 'Known Skills project paths exceed their byte budget.'),
   ),
 );
 
 export const projectSkillInventoriesSchema = contractSchema(
-  jsonWire(Schema.mutable(Schema.Array(projectSkillInventorySchema))).check(
+  jsonWire(Schema.mutable(Schema.Array(projectSkillInventoryShapeSchema))).check(
     Schema.isMaxLength(MAX_COLLECTION_ITEMS),
     jsonWithinBytes(MAX_COLLECTION_BYTES, 'Project Skills inventories exceed their byte budget.'),
   ),

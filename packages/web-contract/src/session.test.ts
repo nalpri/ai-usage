@@ -1,10 +1,13 @@
 import { describe, expect, test } from 'bun:test';
 import {
+  sessionCampaignChildrenOutputSchema,
   sessionCampaignChildrenRequestSchema,
   sessionContract,
   sessionDetailRequestSchema,
   sessionDetailResponseSchema,
+  sessionLookupOutputSchema,
   sessionLookupRequestSchema,
+  sessionNeighborOutputSchema,
   sessionNeighborRequestSchema,
   sessionPageOutputSchema,
   sessionQueryRequestSchema,
@@ -244,6 +247,42 @@ describe('Session contract', () => {
         status: 'available',
       }).ok,
     ).toBe(false);
+  });
+
+  test('preflights the full JSON envelope once before reading any session data', () => {
+    const envelope = { ok: true, requestFingerprint: 'fingerprint', revision: 'revision-1' };
+    for (const schema of [
+      sessionCampaignChildrenOutputSchema,
+      sessionLookupOutputSchema,
+      sessionNeighborOutputSchema,
+      sessionPageOutputSchema,
+    ]) {
+      let visits = 0;
+      const leaf = new Proxy(
+        {},
+        {
+          getPrototypeOf(target) {
+            visits += 1;
+            return Reflect.getPrototypeOf(target);
+          },
+        },
+      );
+      const output = { ...envelope, data: { items: [leaf] } };
+      expect(standardValidate<unknown>(schema, output).ok).toBe(true);
+      expect(visits).toBe(1);
+
+      const cycle: unknown[] = [];
+      cycle.push(cycle);
+      const accessor = Object.defineProperty({}, 'secret', {
+        enumerable: true,
+        get: () => {
+          throw new Error('A nested accessor must never run');
+        },
+      });
+      for (const data of [accessor, cycle, { items: [Number.NaN] }]) {
+        expect(standardValidate<unknown>(schema, { ...envelope, data })).toEqual({ ok: false, paths: [''] });
+      }
+    }
   });
 
   test('rejects non-JSON accessors before an output can cross the contract boundary', () => {
