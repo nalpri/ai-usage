@@ -35,6 +35,9 @@ ADRs 0116 and 0118 belong to concurrent branches (project groups; sessions
 without token counters) and 0117 is left to them. The floating dock and
 ridgeline scene therefore take 0119. Plan 150's Work task volume took 0117.
 
+ADR 0120 belongs to the concurrent branch that makes every link carry the
+app-wide selection. The scene drawn from that selection therefore takes 0121.
+
 On 2026-10-24 the set was reviewed critically for plan 120. A record is
 **Superseded** when a newer ADR replaces it, **Retired** when its rule no
 longer earns a place and nothing replaces it (the file's header says why), and
@@ -152,7 +155,8 @@ was deleted.
 | [0116](0116-project-groups-replaced-only-from-current-groups.md) | Project groups are replaced by reference only while the config still holds the groups of the revision the save read; otherwise `project-groups-stale`, the browser's probe is deleted | 2026-12-07 | Accepted; extends 0009, 0076 |
 | [0117](0117-work-thread-volume-is-read-not-stored.md) | A Work task's volume is the API value of the sessions it counts, read on request from the served revision and never stored or summed across tasks; sessions without token counters are named in words (0118), and "≥" marks a missing price, bounded or unread evidence, or partial counters | 2026-12-11 | Accepted; extends 0015, 0016, 0018; amends 0063 |
 | [0118](0118-sessions-without-token-counters-are-named-beside-the-total.md) | A total that includes unmeasured sessions names them beside it ("N of M sessions without token counters"); "≥" on a report total's API value means only tokens without a price | 2026-12-07 | Accepted; extends 0015, 0016, 0018 |
-| [0119](0119-floating-dock-and-ridgeline-scene.md) | The desktop navigation is one floating icon dock from `md`; the dark scheme takes a night palette with glass panels over an opaque `surface`, and a static ridgeline scene replaces the contour atmosphere there; the scene's green range is thirty days of sessions from the `report.activityRange` read | 2026-12-10 | Accepted |
+| [0119](0119-floating-dock-and-ridgeline-scene.md) | The desktop navigation is one floating icon dock from `md`; the dark scheme takes a night palette with glass panels over an opaque `surface`, and a static ridgeline scene replaces the contour atmosphere there; the scene's green range is thirty days of sessions from the `report.activityRange` read | 2026-12-10 | Accepted, amended by 0121 (the scene is no longer static; its relief follows the selection) |
+| [0121](0121-the-ridgeline-scene-follows-the-selection.md) | The ridgeline scene is the activity by day and hour of the app-wide selection, read by `report.activityRange` for that selection, drawn by one WebGL2 renderer without a library and blended when the selection changes; without WebGL2 the relief is absent, on a software rasteriser it paints on change only, and the Canvas 2D painter is deleted | 2026-12-12 | Accepted; amends 0119 |
 
 ADRs 0015–0021 were recorded on 2026-08-25 by extracting standing decisions
 from executed plans (048/049, 053, 064, 088, 089), merged PRs (#41), and the

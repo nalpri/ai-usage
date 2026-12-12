@@ -214,7 +214,7 @@ export const frozenRequestPolicyBehaviour = {
       csrf: 'not-required',
       demo: 'forbidden',
       method: 'GET',
-      requestSize: 'none',
+      requestSize: 'bounded-url',
       responseSize: 'bounded-json',
       transport: 'query',
       trustedLocal: 'required',

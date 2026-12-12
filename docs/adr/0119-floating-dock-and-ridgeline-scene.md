@@ -1,6 +1,6 @@
 # ADR 0119: The shell navigates through a floating dock and, in the dark scheme, sits on a ridgeline scene
 
-- **Status**: Accepted
+- **Status**: Accepted, amended by 0121 (section 3's "It is static" clause, section 4 and the motion half of "Open")
 - **Date**: 2026-12-10
 
 ## Context

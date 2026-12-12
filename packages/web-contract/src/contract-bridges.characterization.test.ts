@@ -516,15 +516,22 @@ describe('report activity range result', () => {
     JSON.stringify(
       buildReportActivityRange({
         generatedAt: '2026-08-01T10:00:00.000Z',
+        hours: [
+          { day: '2026-07-03', hour: 9, latest: Date.parse('2026-07-03T09:10:00.000Z'), sessions: 1 },
+          { day: '2026-07-31', hour: 22, latest: Date.parse('2026-07-31T22:40:00.000Z'), sessions: 4 },
+        ],
+        period: { from: '2026-07-02', to: null, today: '2026-08-01' },
         revision: REVISION,
-        sessionsByDay: new Map([
-          ['2026-07-03', 1],
-          ['2026-07-31', 4],
-        ]),
-        to: '2026-08-01',
       }),
     ),
-  ) as { days: { date: string; sessions: number }[]; from: string; generatedAt: string; revision: string; to: string };
+  ) as {
+    cells: [number, number, number][];
+    from: string;
+    generatedAt: string;
+    latest: { day: number; hour: number; minutesAgo: number };
+    revision: string;
+    to: string;
+  };
   const available = (rangeValue: unknown) => ({ ok: true, range: rangeValue });
   const unavailable = (error: unknown) => ({ error, ok: false });
   const refused = (name: string, value: unknown): Case => ({
@@ -532,30 +539,26 @@ describe('report activity range result', () => {
     name,
     value,
   });
-  const withDay = (index: number, day: unknown) => ({
+  const withCell = (index: number, cell: unknown) => ({
     ...range,
-    days: range.days.map((entry, position) => (position === index ? day : entry)),
+    cells: range.cells.map((entry, position) => (position === index ? cell : entry)),
   });
 
   runCases(schema, [
-    accepted('a dense range', available(range)),
+    accepted('a sparse range', available(range)),
+    accepted('a range without sessions', available({ ...range, cells: [], latest: null })),
     accepted(
-      'a range whose last day is the day after its generated time',
-      available({
-        ...range,
-        generatedAt: '2026-07-31T23:00:00.000Z',
-      }),
+      'a range whose window ends after its generated time',
+      available({ ...range, generatedAt: '2026-07-20T23:00:00.000Z' }),
     ),
-    accepted(
-      'a range with large counts',
-      available(withDay(0, { date: range.from, sessions: Number.MAX_SAFE_INTEGER })),
-    ),
+    accepted('a range of one day', available({ ...range, cells: [[0, 9, 1]], latest: null, to: range.from })),
+    accepted('a range with large counts', available(withCell(0, [1, 9, Number.MAX_SAFE_INTEGER]))),
     ...reportUnavailableReasons.map((reason) =>
       accepted(`unavailable: ${reason}`, unavailable(unavailableError(reason))),
     ),
     refused('null', null),
     refused('a list', []),
-    refused('a non-finite number', available(withDay(0, { date: range.from, sessions: Number.POSITIVE_INFINITY }))),
+    refused('a non-finite number', available(withCell(0, [1, 9, Number.POSITIVE_INFINITY]))),
     refused('an accessor', available(accessorRecord('from', range.from))),
     refused('no status', { range }),
     refused('a status that is not a boolean', { ok: 'maybe', range }),
@@ -569,25 +572,40 @@ describe('report activity range result', () => {
     refused('a range with an extra key', available({ ...range, extra: true })),
     refused(
       'a range without its revision',
-      available({ days: range.days, from: range.from, generatedAt: range.generatedAt, to: range.to }),
+      available({
+        cells: range.cells,
+        from: range.from,
+        generatedAt: range.generatedAt,
+        latest: range.latest,
+        to: range.to,
+      }),
     ),
-    refused('a range one day short', available({ ...range, days: range.days.slice(1) })),
+    refused('a range without its latest session', available({ ...range, latest: undefined })),
+    refused('a window that ends before it starts', available({ ...range, cells: [], latest: null, to: '2026-07-01' })),
     refused(
-      'a range one day long',
-      available({ ...range, days: [...range.days, { date: '2026-08-02', sessions: 0 }] }),
+      'a window longer than the bound',
+      available({ ...range, cells: [], from: '2021-07-28', latest: null, to: '2026-08-01' }),
     ),
-    refused('a range whose days are out of order', available(withDay(1, range.days[2]))),
-    refused('a day with an extra key', available(withDay(0, { date: range.from, extra: true, sessions: 0 }))),
-    refused('a day that is null', available(withDay(0, null))),
-    refused('a negative count', available(withDay(0, { date: range.from, sessions: -1 }))),
-    refused('a fractional count', available(withDay(0, { date: range.from, sessions: 0.5 }))),
-    refused('a count past the safe integers', available(withDay(0, { date: range.from, sessions: 2 ** 53 }))),
-    refused('a window that does not end on its last day', available({ ...range, to: '2026-08-02' })),
+    refused('a cell after the window', available(withCell(1, [31, 0, 4]))),
+    refused('a cell whose hour is not an hour of the day', available(withCell(1, [29, 24, 4]))),
+    refused('cells out of order', available({ ...range, cells: [range.cells[1], range.cells[0]] })),
+    refused('an hour answered twice', available({ ...range, cells: [range.cells[0], range.cells[0]] })),
+    refused('a cell with a fourth value', available(withCell(0, [1, 9, 1, 1]))),
+    refused('a cell that is a record', available(withCell(0, { day: 1, hour: 9, sessions: 1 }))),
+    refused('a cell that is null', available(withCell(0, null))),
+    refused('a zero count', available(withCell(0, [1, 9, 0]))),
+    refused('a negative count', available(withCell(0, [1, 9, -1]))),
+    refused('a fractional count', available(withCell(0, [1, 9, 0.5]))),
+    refused('a count past the safe integers', available(withCell(0, [1, 9, 2 ** 53]))),
+    refused('more cells than the window has hours', available({ ...range, cells: range.cells, to: range.from })),
+    refused('a latest session outside the window', available({ ...range, latest: { ...range.latest, day: 31 } })),
+    refused('a latest session with an extra key', available({ ...range, latest: { ...range.latest, extra: 1 } })),
+    refused(
+      'a latest session with a negative age',
+      available({ ...range, latest: { ...range.latest, minutesAgo: -1 } }),
+    ),
     refused('a first day that is not a date', available({ ...range, from: 'yesterday' })),
-    refused(
-      'a last day two days after the generated time',
-      available({ ...range, generatedAt: '2026-07-30T10:00:00.000Z' }),
-    ),
+    refused('a last day that is not a calendar day', available({ ...range, to: '2026-02-30' })),
     refused('a generated time that is not canonical', available({ ...range, generatedAt: '2026-08-01T10:00:00Z' })),
     refused('a revision that is not a served revision', available({ ...range, revision: '../private' })),
     refused('an unavailable answer with an extra key', { ...unavailable(unavailableError('no-store')), extra: true }),
@@ -603,6 +621,50 @@ describe('report activity range result', () => {
       unavailable({ ...unavailableError('no-store'), message: 'm'.repeat(513) }),
     ),
   ]);
+});
+
+describe('report activity range selection', () => {
+  const schema = reportContract.report.activityRange['~orpc'].inputSchema as StandardSchemaLike;
+  const selection = { harness: [], machine: [], origin: [], range: '30d' };
+  const refused = (name: string, value: unknown): Case => ({
+    expected: { ok: false },
+    name,
+    value,
+  });
+  const outcome = (value: unknown) => {
+    const result = standardOutcome(schema, value) as { ok: boolean; value?: unknown };
+    return result.ok ? result : { ok: false };
+  };
+
+  for (const { expected, name, value } of [
+    accepted('the default selection', selection),
+    ...['today', '7d', '90d', 'all', 'custom', '2026-07-01..2026-07-15', '2026-07-01..', '..2026-07-15', '..'].map(
+      (range) => accepted(`the period ${range}`, { ...selection, range }),
+    ),
+    accepted('every filter', {
+      harness: ['Claude Code', 'Codex'],
+      machine: ['machine-a'],
+      origin: ['classifier', 'human', 'subagent'],
+      range: '7d',
+    }),
+    refused('no selection', {}),
+    refused('null', null),
+    refused('a selection without its period', { harness: [], machine: [], origin: [] }),
+    refused('a selection without a filter', { harness: [], machine: [], range: '30d' }),
+    refused('an extra key', { ...selection, days: 90 }),
+    refused('an unknown period', { ...selection, range: '14d' }),
+    refused('a period that is a number', { ...selection, range: 30 }),
+    refused('a day that is not a calendar day', { ...selection, range: '2026-02-30..' }),
+    refused('an instant instead of a day', { ...selection, range: '2026-07-01T00:00:00.000Z..' }),
+    refused('an unknown origin', { ...selection, origin: ['robot'] }),
+    refused('more origins than exist', { ...selection, origin: ['human', 'human', 'human', 'human'] }),
+    refused('a harness that is not text', { ...selection, harness: [1] }),
+    refused('a filter that is not a list', { ...selection, machine: 'machine-a' }),
+  ] satisfies Case[]) {
+    test(name, () => {
+      expect<unknown>(outcome(value)).toStrictEqual(expected);
+    });
+  }
 });
 
 describe('Skills config', () => {

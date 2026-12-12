@@ -4,7 +4,11 @@ import {
   focusedRevisionFingerprint,
   projectFocusedSupport,
 } from '@ai-usage/report-core/focused-report-query';
-import { buildReportActivityRange } from '@ai-usage/report-core/report-activity-range';
+import {
+  buildReportActivityRange,
+  defaultReportActivitySelection,
+  type ReportActivitySelection,
+} from '@ai-usage/report-core/report-activity-range';
 import {
   parseUsageEngineCommandCompletion,
   parseUsageEngineCommandResult,
@@ -186,25 +190,27 @@ test.each([
   },
 );
 
-test('answers the activity range from its own read, never through the bootstrap', async () => {
+test('answers the activity range of the selection from its own read, never through the bootstrap', async () => {
   const range = buildReportActivityRange({
     generatedAt: demoReportPayload.generatedAt,
+    hours: [{ day: '2026-06-11', hour: 10, latest: Date.parse(demoReportPayload.generatedAt) - 60_000, sessions: 2 }],
+    period: { from: '2026-06-05', to: '2026-06-11', today: '2026-06-11' },
     revision,
-    sessionsByDay: new Map([['2026-06-11', 2]]),
-    to: '2026-06-11',
   });
-  let reads = 0;
+  const week: ReportActivitySelection = { ...defaultReportActivitySelection, harness: ['Codex'], range: '7d' };
+  const asked: ReportActivitySelection[] = [];
   const result = await getReportActivityRangeForServer(
+    week,
     readModelWith({
-      readCurrentActivityRange: () => {
-        reads += 1;
+      readCurrentActivityRange: (selection) => {
+        asked.push(selection);
         return Promise.resolve(range);
       },
       readCurrentBootstrap: () => Promise.reject(new Error('The bootstrap must not be read.')),
     }),
   );
 
-  expect(reads).toBe(1);
+  expect(asked).toEqual([week]);
   expect(result).toEqual({ ok: true, range });
 });
 
@@ -223,6 +229,7 @@ test.each([
       reason: storeReason,
     });
     const result = await getReportActivityRangeForServer(
+      defaultReportActivitySelection,
       readModelWith({ readCurrentActivityRange: () => Promise.reject(cause) }),
     );
 
@@ -237,6 +244,7 @@ test.each([
 test('propagates a cancelled activity range read instead of answering unavailable', async () => {
   const controller = new AbortController();
   const result = getReportActivityRangeForServer(
+    defaultReportActivitySelection,
     readModelWith({
       readCurrentActivityRange: () => {
         controller.abort();

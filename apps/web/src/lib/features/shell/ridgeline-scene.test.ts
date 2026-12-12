@@ -1,32 +1,36 @@
 import { describe, expect, test } from 'bun:test';
+import { FLAT_RELIEF, RELIEF_COLUMNS, RELIEF_ROWS, type SceneRelief } from './ridgeline-relief';
 import {
-  activityShares,
-  CAMERA,
   clearingBoxes,
+  clearingCore,
   colourAlpha,
   FALLBACK_GROUND,
-  FAR_DEPTH,
   freeGap,
+  glintRow,
   grainTile,
   headGeometry,
-  MAX_RANGE_WIDTH,
+  MAX_RELIEF_WIDTH,
   MIN_FREE_GAP,
-  NEAR_DEPTH,
   parseSceneColour,
-  project,
-  ROW_COUNT,
+  projectReliefPoint,
+  type ReliefSampler,
+  type RowLight,
   rangeBand,
-  rangeSpan,
-  rise,
+  reliefSampler,
+  reliefSpan,
+  rolled,
+  rowLight,
+  SCENE_ROWS,
   SCENE_TAIL,
   type SceneLayoutInput,
   type ScenePalette,
+  type SceneRow,
   sceneIsDisplayed,
   scenePaintKey,
+  sceneProjection,
   sceneStage,
   sceneTextIsBare,
-  sceneView,
-  terrain,
+  traceRow,
 } from './ridgeline-scene';
 
 const palette: ScenePalette = {
@@ -36,127 +40,356 @@ const palette: ScenePalette = {
   line: [141, 123, 255],
   range: [77, 255, 176],
 };
-const days = (counts: readonly number[]) =>
-  counts.map((sessions, index) => ({ date: `2026-11-${index + 1}`, sessions }));
-const thirty = days(Array.from({ length: 30 }, (_, index) => (index * 7) % 11));
 const layout = (overrides: Partial<SceneLayoutInput> = {}): SceneLayoutInput => ({
   clearings: [{ height: 40, left: 40, top: 60, width: 300 }],
   head: { gap: { left: 600, right: 1200 }, ground: 190, tall: 96 },
   palette,
   ratio: 1,
-  shares: activityShares(thirty),
   width: 1440,
   ...overrides,
 });
-
-describe('projection', () => {
-  const view = sceneView(190, 96);
-  test('the horizon sits high in the head band and the range crosses it half-way down', () => {
-    expect(view.eye).toBeGreaterThanOrEqual(62);
-    expect(view.eye).toBeLessThan(190);
-    expect(view.eye + view.foot).toBeLessThan(190);
-    expect(view.depth).toBeGreaterThan(0);
-    expect(view.crest).toBeGreaterThan(0);
-  });
-  test('farther points converge on the horizon, from below and towards the vanishing point', () => {
-    let previous = project(view, 700, 300, 0, NEAR_DEPTH);
-    for (let z = NEAR_DEPTH + 50; z <= FAR_DEPTH; z += 50) {
-      const next = project(view, 700, 300, 0, z);
-      expect(next.y).toBeLessThan(previous.y);
-      expect(next.y).toBeGreaterThan(view.eye);
-      expect(Math.abs(next.x - 700)).toBeLessThan(Math.abs(previous.x - 700));
-      previous = next;
-    }
-  });
-  test('screen position grows with world position across and falls with height', () => {
-    const left = project(view, 700, -100, 0, 400);
-    const right = project(view, 700, 100, 0, 400);
-    expect(right.x).toBeGreaterThan(left.x);
-    expect(project(view, 700, 0, 20, 400).y).toBeLessThan(project(view, 700, 0, 0, 400).y);
-  });
+const CELLS = RELIEF_ROWS * RELIEF_COLUMNS;
+const level = (height: number, wall: number): Pick<SceneRelief, 'heights' | 'wall'> => ({
+  heights: new Float32Array(CELLS).fill(height),
+  wall: new Float32Array(CELLS).fill(wall),
 });
+const holding =
+  (height: number, wall: number): ReliefSampler =>
+  () => ({ height, wall });
+const flat = holding(0, 0);
+/** A wall as activity builds it: piled up from the front row to the back. */
+const piled =
+  (height: number): ReliefSampler =>
+  (_u, v) => ({ height, wall: v });
+const stage = sceneStage(layout());
+const projection = sceneProjection(stage);
+const gapless = sceneStage(layout({ head: { gap: null, ground: 190, tall: 96 } }));
+const gaplessProjection = sceneProjection(gapless);
+/** The row whose depth in the relief is nearest to `v`. */
+const rowNear = (v: number): SceneRow => {
+  const inside = projection.rows.filter((row) => row.position >= 0 && row.position <= 1);
+  return inside.reduce((best, row) => (Math.abs(row.position - v) < Math.abs(best.position - v) ? row : best));
+};
 
-describe('terrain', () => {
-  test('rows run far to near, every point finite and within the swell of its row', () => {
-    const flat = sceneStage(layout({ shares: [] }));
-    const { rows, view, xs } = terrain(flat);
-    expect(rows).toHaveLength(ROW_COUNT);
-    expect(rows[0]?.depth).toBeCloseTo(FAR_DEPTH);
-    expect(rows.at(-1)?.depth).toBeCloseTo(NEAR_DEPTH);
+describe('rows', () => {
+  test('run far to near, each nearer and lower on the wall than the one before', () => {
+    const { rows } = projection;
+    expect(rows).toHaveLength(SCENE_ROWS);
+    expect(rows.map((row) => row.index)).toEqual(rows.map((_, index) => index));
     for (let index = 1; index < rows.length; index += 1) {
-      expect(rows[index]?.depth ?? 0).toBeLessThan(rows[index - 1]?.depth ?? 0);
-      expect(rows[index]?.close ?? 0).toBeGreaterThan(rows[index - 1]?.close ?? 0);
+      const row = rows[index];
+      const before = rows[index - 1];
+      if (!(row && before)) {
+        throw new Error('Expected a row');
+      }
+      expect(row.depth).toBeLessThan(before.depth);
+      expect(row.position).toBeLessThan(before.position);
+      expect(row.close).toBeGreaterThanOrEqual(before.close);
+      expect(row.z).toBeLessThanOrEqual(before.z);
+      expect(row.ramp).toBeLessThanOrEqual(before.ramp);
+      expect(row.lineWidth).toBeGreaterThanOrEqual(before.lineWidth);
     }
-    expect(xs[0]).toBeLessThan(0);
-    expect(xs.at(-1)).toBeGreaterThanOrEqual(flat.width);
+  });
+
+  test('cover the wall from in front of its foot to past its summit', () => {
+    const { rows } = projection;
+    expect(rows[0]?.position).toBeGreaterThan(1);
+    expect(rows.at(-1)?.position).toBeLessThan(0);
+    expect(rows.filter((row) => row.position >= 0 && row.position <= 1).length).toBeGreaterThan(40);
     for (const row of rows) {
-      expect(row.ys).toHaveLength(xs.length);
-      // Swell (18) plus grain (1.6): the most the ground moves without a range.
-      const bound = 19.7 * row.scale;
-      for (const y of row.ys) {
-        expect(Number.isFinite(y)).toBe(true);
-        expect(Math.abs(y - (view.eye + CAMERA * row.scale))).toBeLessThanOrEqual(bound);
-      }
-      expect(row.strength).toBe(0);
+      expect(row.v).toBeGreaterThanOrEqual(0);
+      expect(row.v).toBeLessThanOrEqual(1);
+      // Only the rows in front of the wall's foot fall onto the apron.
+      expect(row.apron > 0).toBe(row.position < 0);
+      expect(row.halfWidth).toBeGreaterThan(0);
     }
   });
+
+  test('only the rows of the relief can raise a ridge, nearer rows higher ones', () => {
+    const inside = projection.rows.filter((row) => row.position >= 0 && row.position <= 1);
+    for (const row of inside) {
+      expect(row.reach).toBeCloseTo(row.ridge, 6);
+    }
+    for (let index = 1; index < inside.length; index += 1) {
+      expect(inside[index]?.ridge ?? 0).toBeGreaterThan(inside[index - 1]?.ridge ?? 0);
+    }
+    expect(inside.at(-1)?.ridge).toBeLessThanOrEqual(58);
+    for (const row of projection.rows.filter((candidate) => candidate.position < -0.1 || candidate.position > 1.08)) {
+      expect(row.reach).toBe(0);
+    }
+  });
+
+  test('a row past the summit carries no light', () => {
+    for (const row of projection.rows) {
+      expect(row.fog === 0).toBe(row.position > 1.002);
+      expect(row.fog).toBeLessThanOrEqual(1);
+    }
+  });
+
+  test('without room for a relief no wall stands and no row can raise a ridge', () => {
+    expect(projection.camera.wall).toBe(1);
+    expect(gaplessProjection.camera.wall).toBe(0);
+    expect(gaplessProjection.rows.every((row) => row.reach === 0)).toBe(true);
+  });
+
   test('is deterministic', () => {
-    expect(terrain(sceneStage(layout()))).toEqual(terrain(sceneStage(layout())));
-  });
-  test('the activity lifts the rows near its depth inside its span only', () => {
-    const stage = sceneStage(layout());
-    const { rows, xs, halo } = terrain(stage);
-    expect(halo).not.toBeNull();
-    const strongest = Math.max(...rows.map((row) => row.strength));
-    expect(strongest).toBeGreaterThan(0.5);
-    expect(strongest).toBeLessThanOrEqual(1);
-    const span = stage.span;
-    if (!span) {
-      throw new Error('Expected a range');
-    }
-    // Same span and vanishing point, no activity: only the range's own lift differs.
-    const flat = terrain({ ...stage, shares: [] });
-    const { view } = terrain(stage);
-    for (const [rowIndex, row] of rows.entries()) {
-      // The span is set at the range's depth; each row sees it through its own perspective.
-      const widen = view.depth / row.depth;
-      const left = stage.vpx + (span.left - stage.vpx) * widen;
-      const right = stage.vpx + (span.right - stage.vpx) * widen;
-      for (const [index, x] of xs.entries()) {
-        if (x < left || x > right) {
-          expect(row.ys[index]).toBeCloseTo(flat.rows[rowIndex]?.ys[index] ?? 0, 6);
-        }
-      }
-    }
+    expect(sceneProjection(sceneStage(layout()))).toEqual(projection);
   });
 });
 
-describe('activity', () => {
-  test('shares are relative to the busiest day', () => {
-    expect(activityShares(days([0, 5, 10]))).toEqual([0, 0.5, 1]);
+describe('the wall as the eye sees it', () => {
+  const { camera } = projection;
+  // The ground swell moves a row by under 6 world units (18 × 0.3), a few pixels at any distance.
+  const SWELL = 9;
+  // Flat ground rises towards the horizon: its farthest row is this far above the foot line at most.
+  const GROUND_RISE = 30;
+
+  test('the foot of the wall sits just under the ground line of the head', () => {
+    expect(camera.footY).toBe(stage.ground + 6);
+    const foot = traceRow(stage, camera, rowNear(0), flat, stage.vpx, 0);
+    expect(Math.abs(foot.y - camera.footY)).toBeLessThan(SWELL);
+    expect(foot.lift).toBe(0);
   });
-  test('absent, empty, single, all-zero or negative activity raises nothing', () => {
-    expect(activityShares(undefined)).toEqual([]);
-    expect(activityShares([])).toEqual([]);
-    expect(activityShares(days([4]))).toEqual([]);
-    expect(activityShares(days([0, 0, 0]))).toEqual([]);
-    expect(activityShares(days([-3, 0]))).toEqual([]);
+
+  test('the summit of the tallest wall sits 53 px under the top of the scene', () => {
+    const summit = traceRow(stage, camera, rowNear(1), holding(0, 1), stage.vpx, 0);
+    expect(Math.abs(summit.y - 53)).toBeLessThan(SWELL);
   });
-  test('rise: zero is flat, the busiest day is the crest, square-root shaped, eased ends', () => {
-    const flat = Array.from({ length: 30 }, () => 0);
-    for (const along of [0, 0.2, 0.5, 0.9, 1]) {
-      expect(rise(flat, along)).toBe(0);
+
+  test('a row stands higher where activity has piled up', () => {
+    const row = rowNear(0.6);
+    const low = traceRow(stage, camera, row, holding(0, 0.1), stage.vpx, 0);
+    const high = traceRow(stage, camera, row, holding(0, 0.9), stage.vpx, 0);
+    expect(high.y).toBeLessThan(low.y - 20);
+  });
+
+  test('the rows climb the wall: a farther row is higher on screen', () => {
+    const ys = [0.1, 0.3, 0.5, 0.7, 0.9].map((v) => traceRow(stage, camera, rowNear(v), piled(0), stage.vpx, 0).y);
+    for (let index = 1; index < ys.length; index += 1) {
+      expect(ys[index] ?? 0).toBeLessThan(ys[index - 1] ?? 0);
     }
-    const full = Array.from({ length: 30 }, () => 1);
-    expect(rise(full, 0.5)).toBe(1);
-    const quarter = Array.from({ length: 30 }, () => 0.25);
-    expect(rise(quarter, 0.5)).toBeCloseTo(0.5);
-    expect(rise(full, 0)).toBe(0);
-    expect(rise(full, 1)).toBe(0);
-    expect(rise(full, 0.02)).toBeCloseTo(0.28);
-    expect(rise(full, 0.98)).toBeCloseTo(0.28);
-    expect(rise(full, 0.02)).toBeLessThan(rise(full, 0.05));
-    expect(rise([1], 0.5)).toBe(0);
+    // From near the foot to near the summit: half the head band and more.
+    expect((ys[0] ?? 0) - (ys.at(-1) ?? 0)).toBeGreaterThan(70);
+  });
+
+  test('a ridge rises off the wall by its height, inside the relief only', () => {
+    const row = rowNear(0.3);
+    const left = stage.vpx - row.halfWidth;
+    const right = stage.vpx + row.halfWidth;
+    const full = holding(1, 0.5);
+    const middle = traceRow(stage, camera, row, full, stage.vpx, 0);
+    const half = traceRow(stage, camera, row, holding(0.5, 0.5), stage.vpx, 0);
+    const off = traceRow(stage, camera, row, holding(0, 0.5), stage.vpx, 0);
+    expect(middle.lift).toBeCloseTo(row.reach, 6);
+    expect(half.lift).toBeCloseTo(row.reach / 2, 6);
+    expect(off.lift).toBe(0);
+    expect(middle.y).toBeCloseTo(off.y - row.reach, 6);
+    for (const x of [left - 1, left - 80, right + 1, right + 80]) {
+      expect(traceRow(stage, camera, row, full, x, 0).lift).toBe(0);
+    }
+    // The ridges ease to nothing at both edges of the relief.
+    const edge = traceRow(stage, camera, row, full, left + row.halfWidth * 0.02, 0);
+    expect(edge.lift).toBeGreaterThan(0);
+    expect(edge.lift).toBeLessThan(row.reach * 0.2);
+  });
+
+  test('the wall eases to the ground at both shoulders of the relief', () => {
+    const row = rowNear(0.6);
+    const tall = holding(0, 1);
+    const centre = traceRow(stage, camera, row, tall, stage.vpx, 0).y;
+    const shoulder = traceRow(stage, camera, row, tall, stage.vpx - row.halfWidth * 1.3, 0).y;
+    const ground = traceRow(stage, camera, row, tall, stage.vpx - row.halfWidth * 1.6, 0).y;
+    expect(centre).toBeLessThan(shoulder - 20);
+    expect(shoulder).toBeLessThan(ground);
+    expect(Math.abs(ground - traceRow(stage, camera, row, flat, stage.vpx - row.halfWidth * 1.6, 0).y)).toBeLessThan(
+      1e-6,
+    );
+  });
+
+  test('a wall that has not risen yet leaves the ground bare', () => {
+    const row = rowNear(0.6);
+    const lying = { ...camera, wall: 0 };
+    const half = { ...camera, wall: 0.5 };
+    const ground = traceRow(stage, lying, row, holding(0, 1), stage.vpx, 0).y;
+    const rising = traceRow(stage, half, row, holding(0, 1), stage.vpx, 0).y;
+    const standing = traceRow(stage, camera, row, holding(0, 1), stage.vpx, 0).y;
+    expect(ground).toBeLessThanOrEqual(camera.footY + SWELL);
+    expect(ground).toBeGreaterThan(camera.footY - GROUND_RISE);
+    expect(rising).toBeLessThan(ground);
+    expect(standing).toBeLessThan(rising);
+  });
+
+  test('every point of the bare ground is finite, between the far ground and the apron of its row', () => {
+    for (const row of gaplessProjection.rows) {
+      for (let x = -150; x <= gapless.width + 150; x += 90) {
+        const point = traceRow(gapless, gaplessProjection.camera, row, flat, x, 0);
+        expect(Number.isFinite(point.y)).toBe(true);
+        expect(point.lift).toBe(0);
+        expect(point.y).toBeLessThan(gaplessProjection.camera.footY + row.apron * 110 + SWELL);
+        expect(point.y).toBeGreaterThan(gaplessProjection.camera.footY + row.apron * 110 - GROUND_RISE);
+      }
+    }
+  });
+
+  test('the breath moves the ground, never the relief itself', () => {
+    const row = rowNear(0.3);
+    const still = traceRow(stage, camera, row, holding(1, 0.5), stage.vpx + 37, 0);
+    const later = traceRow(stage, camera, row, holding(1, 0.5), stage.vpx + 37, 4);
+    expect(later.y).not.toBe(still.y);
+    expect(Math.abs(later.y - still.y)).toBeLessThan(SWELL);
+    expect(later.lift).toBe(still.lift);
+  });
+
+  test('the view is rolled around the foot of the wall at the vanishing point', () => {
+    const pivot = { x: stage.vpx, y: camera.footY };
+    expect(rolled(stage, camera, pivot)).toEqual(pivot);
+    const right = rolled(stage, camera, { x: stage.vpx + 400, y: camera.footY });
+    const left = rolled(stage, camera, { x: stage.vpx - 400, y: camera.footY });
+    expect(right.y).toBeLessThan(camera.footY);
+    expect(left.y).toBeGreaterThan(camera.footY);
+    expect(Math.hypot(right.x - pivot.x, right.y - pivot.y)).toBeCloseTo(400, 6);
+    expect(camera.footY - right.y).toBeCloseTo(400 * Math.sin((0.5 * Math.PI) / 180), 6);
+  });
+});
+
+describe('moving between two reliefs', () => {
+  test('a sampler holds the first relief at 0, the second at 1, each row at its own share between', () => {
+    const from = level(0.2, 0.1);
+    const to = level(0.8, 0.9);
+    expect(reliefSampler(from, to, () => 0)(0.5, 0.5)).toEqual({
+      height: expect.closeTo(0.2, 6),
+      wall: expect.closeTo(0.1, 6),
+    });
+    expect(reliefSampler(from, to, () => 1)(0.5, 0.5)).toEqual({
+      height: expect.closeTo(0.8, 6),
+      wall: expect.closeTo(0.9, 6),
+    });
+    const byDepth = reliefSampler(from, to, (v) => 1 - v);
+    expect(byDepth(0.5, 0.25).height).toBeCloseTo(0.2 + 0.6 * 0.75, 6);
+    expect(byDepth(0.5, 1).wall).toBeCloseTo(0.1, 6);
+  });
+});
+
+describe('light', () => {
+  test('flat ground lights no crest', () => {
+    const light = rowLight(stage, projection, rowNear(0.3), flat, 0);
+    expect(light.peak).toBe(0);
+    expect(light.summit).toBe(0);
+    expect(light.weight).toBeGreaterThan(0);
+    expect(light.lowest).toBeGreaterThanOrEqual(light.highest);
+  });
+
+  test('the summits rule: no crest under 30 % of a full ridge, a full one above 85 %', () => {
+    const row = rowNear(0.3);
+    const summitFor = (height: number): number => rowLight(stage, projection, row, holding(height, 0.5), 0).summit;
+    expect(summitFor(0.3)).toBe(0);
+    expect(summitFor(0.2)).toBe(0);
+    expect(summitFor(0.575)).toBeCloseTo(0.5, 6);
+    expect(summitFor(0.85)).toBe(1);
+    expect(summitFor(1)).toBe(1);
+  });
+
+  test('finds the tallest ridge of a row and where its summit is', () => {
+    const row = rowNear(0.3);
+    const heights = new Float32Array(CELLS);
+    const column = 90;
+    for (let rowIndex = 0; rowIndex < RELIEF_ROWS; rowIndex += 1) {
+      heights[rowIndex * RELIEF_COLUMNS + column] = 1;
+    }
+    const spike = { heights, wall: new Float32Array(CELLS).fill(0.5) };
+    const sample = reliefSampler(spike, spike, () => 1);
+    const light = rowLight(stage, projection, row, sample, 0);
+    const u = column / (RELIEF_COLUMNS - 1);
+    const expected = traceRow(
+      stage,
+      projection.camera,
+      row,
+      sample,
+      stage.vpx - row.halfWidth + u * 2 * row.halfWidth,
+      0,
+    );
+    expect(light.peak).toBeGreaterThan(row.reach * 0.9);
+    expect(light.peakY).toBeLessThan(expected.y + 2);
+    expect(light.highest).toBeLessThanOrEqual(light.peakY);
+    expect(light.summit).toBe(1);
+  });
+
+  test('a row with a tall ridge has a heavier line, a near row a heavier one than a far row', () => {
+    const near = rowNear(0.1);
+    const far = rowNear(0.9);
+    expect(rowLight(stage, projection, near, holding(1, 0.5), 0).weight).toBeGreaterThan(
+      rowLight(stage, projection, near, flat, 0).weight,
+    );
+    expect(rowLight(stage, projection, near, flat, 0).weight).toBeGreaterThan(
+      rowLight(stage, projection, far, flat, 0).weight,
+    );
+  });
+
+  const lightAt = (seenAt: number, weight: number): RowLight => ({
+    highest: seenAt,
+    lowest: seenAt,
+    peak: 0,
+    peakY: seenAt,
+    seenAt,
+    summit: 0,
+    weight,
+  });
+
+  test('a light runs along a row the eye can see', () => {
+    const camera = { footY: 196 };
+    const lights = [lightAt(100, 0.3), lightAt(2, 0.6), lightAt(140, 0.05), lightAt(400, 0.6), lightAt(160, 0.5)];
+    const seen = new Set<number>();
+    for (let step = 0; step <= 100; step += 1) {
+      const chosen = glintRow(lights, camera, step / 100);
+      if (!chosen) {
+        throw new Error('Expected a row');
+      }
+      seen.add(chosen.row);
+    }
+    // Above the frame, too faint, or under the dissolving ground: never chosen.
+    expect([...seen].sort()).toEqual([0, 4]);
+    expect(glintRow(lights, camera, 0)).toEqual({ row: 0, weight: expect.closeTo(0.48, 6) });
+    expect(glintRow(lights, camera, 1)).toEqual({ row: 4, weight: expect.closeTo(0.8, 6) });
+  });
+
+  test('a heavier line is chosen more often', () => {
+    const lights = [lightAt(100, 0.2), lightAt(120, 0.6)];
+    const share = 0.32 ** 2 / (0.32 ** 2 + 0.96 ** 2);
+    expect(glintRow(lights, { footY: 196 }, share - 0.01)?.row).toBe(0);
+    expect(glintRow(lights, { footY: 196 }, share + 0.01)?.row).toBe(1);
+  });
+
+  test('no visible row, no light', () => {
+    expect(glintRow([], { footY: 196 }, 0.5)).toBeNull();
+    expect(glintRow([lightAt(100, 0.01)], { footY: 196 }, 0.5)).toBeNull();
+  });
+});
+
+describe('a point of the relief on screen', () => {
+  const sample = piled(0.6);
+
+  test('sits on the ridge of its row, across the relief by its place in the period', () => {
+    const row = rowNear(0.5);
+    const middle = projectReliefPoint(stage, projection, sample, { u: 0.5, v: row.position }, 0);
+    const latest = projectReliefPoint(stage, projection, sample, { u: 1, v: row.position }, 0);
+    const oldest = projectReliefPoint(stage, projection, sample, { u: 0, v: row.position }, 0);
+    if (!(middle && latest && oldest)) {
+      throw new Error('Expected a point');
+    }
+    const ridge = rolled(stage, projection.camera, traceRow(stage, projection.camera, row, sample, stage.vpx, 0));
+    expect(middle).toEqual(ridge);
+    expect(latest.x - middle.x).toBeCloseTo(row.halfWidth * Math.cos(projection.camera.roll), 0);
+    expect(middle.x - oldest.x).toBeCloseTo(row.halfWidth * Math.cos(projection.camera.roll), 0);
+  });
+
+  test('a later hour of the working day sits lower: nearer the eye', () => {
+    const morning = projectReliefPoint(stage, projection, sample, { u: 0.5, v: 0.9 }, 0);
+    const evening = projectReliefPoint(stage, projection, sample, { u: 0.5, v: 0.2 }, 0);
+    expect(morning?.y ?? 0).toBeLessThan((evening?.y ?? 0) - 20);
+  });
+
+  test('has no place without a wall', () => {
+    expect(projectReliefPoint(gapless, gaplessProjection, sample, { u: 0.5, v: 0.5 }, 0)).toBeNull();
   });
 });
 
@@ -194,27 +427,26 @@ describe('placement', () => {
     ];
     expect(freeGap({ band, boxes: outside, head })).toEqual(freeGap({ band, boxes: [], head }));
   });
-  test('the range is centred in its gap and capped in width', () => {
-    expect(rangeSpan({ left: 600, right: 1000 })).toEqual({ left: 600, right: 1000, vpx: 800 });
-    const wide = rangeSpan({ left: 100, right: 2100 });
-    expect(wide.right - wide.left).toBe(MAX_RANGE_WIDTH);
+  test('the relief is centred in its gap and capped in width', () => {
+    expect(reliefSpan({ left: 600, right: 1000 })).toEqual({ left: 600, right: 1000, vpx: 800 });
+    const wide = reliefSpan({ left: 100, right: 2100 });
+    expect(wide.right - wide.left).toBe(MAX_RELIEF_WIDTH);
     expect(wide.vpx).toBe(1100);
     expect(wide.left).toBeGreaterThanOrEqual(100);
     expect(wide.right).toBeLessThanOrEqual(2100);
   });
-  test('the stage drops the range without a gap or without activity', () => {
-    expect(sceneStage(layout()).span).not.toBeNull();
-    expect(sceneStage(layout({ shares: [] })).span).toBeNull();
+  test('the stage gives the relief no place without a gap', () => {
+    expect(sceneStage(layout()).span).toEqual({ left: 600, right: 1200 });
+    expect(sceneStage(layout()).vpx).toBe(900);
     const noGap = sceneStage(layout({ head: { gap: null, ground: 190, tall: 96 } }));
     expect(noGap.span).toBeNull();
-    expect(noGap.shares).toEqual([]);
     expect(noGap.vpx).toBe(Math.round(1440 * 0.56));
   });
   test('without a head the fallback band holds', () => {
-    const stage = sceneStage(layout({ head: null }));
-    expect(stage.ground).toBe(FALLBACK_GROUND);
-    expect(stage.height).toBe(FALLBACK_GROUND + SCENE_TAIL);
-    expect(stage.span).toBeNull();
+    const headless = sceneStage(layout({ head: null }));
+    expect(headless.ground).toBe(FALLBACK_GROUND);
+    expect(headless.height).toBe(FALLBACK_GROUND + SCENE_TAIL);
+    expect(headless.span).toBeNull();
   });
   test('head geometry stands on the last hugging row, its band bounded', () => {
     expect(headGeometry({ following: 220, foot: 200, top: 100 })).toEqual({ ground: 210, tall: 74 });
@@ -227,38 +459,25 @@ describe('placement', () => {
 });
 
 describe('range band', () => {
-  test('covers everything the range draws, from its crest to the ground', () => {
+  test('covers the head down to its ground and up to the glow over the summit of the wall', () => {
+    expect(rangeBand(190, 96)).toEqual({ bottom: 190, top: 41 });
+    expect(rangeBand(220, 128)).toEqual({ bottom: 220, top: 41 });
+    // A head taller than the wall's summit is covered whole.
+    expect(rangeBand(150, 128)).toEqual({ bottom: 150, top: 22 });
     for (const [ground, tall] of [
       [190, 96],
       [220, 128],
       [150, 64],
     ] as const) {
-      const band = rangeBand(ground, tall);
-      expect(band.bottom).toBe(ground);
-      expect(band.top).toBeLessThanOrEqual(ground - tall);
-      const stage = sceneStage(
-        layout({
-          head: { gap: { left: 600, right: 1200 }, ground, tall },
-          shares: Array.from({ length: 30 }, () => 1),
-        }),
-      );
-      const span = stage.span;
-      if (!span) {
-        throw new Error('Expected a range');
+      const measured = sceneStage(layout({ head: { gap: { left: 600, right: 1200 }, ground, tall } }));
+      const view = sceneProjection(measured);
+      const back = view.rows.find((row) => row.position <= 1);
+      if (!back) {
+        throw new Error('Expected a row at the summit');
       }
-      const land = terrain(stage);
-      const flat = terrain({ ...stage, shares: [] });
-      let crest = Number.POSITIVE_INFINITY;
-      for (const [rowIndex, row] of land.rows.entries()) {
-        for (const [index, y] of row.ys.entries()) {
-          // Only where the activity actually lifts the row.
-          if (y < (flat.rows[rowIndex]?.ys[index] ?? y) - 0.5) {
-            crest = Math.min(crest, y);
-          }
-        }
-      }
-      expect(crest).toBeLessThan(ground - tall);
-      expect(crest).toBeGreaterThanOrEqual(band.top);
+      const summit = traceRow(measured, view.camera, back, holding(0, 1), measured.vpx, 0);
+      expect(rangeBand(ground, tall).top).toBeLessThanOrEqual(summit.y);
+      expect(rangeBand(ground, tall).top).toBeLessThanOrEqual(ground - tall);
     }
   });
   test('a title above the old head band now keeps the range out', () => {
@@ -296,6 +515,13 @@ describe('clearings', () => {
         300,
       ),
     ).toEqual([{ height: 32, left: 88, top: 44, width: 104 }]);
+  });
+  test('the core of a clearing is the text box itself, two pixels wider on every side', () => {
+    const [clearing] = clearingBoxes([{ height: 20, left: 100, top: 50, width: 80 }], 300);
+    if (!clearing) {
+      throw new Error('Expected one clearing');
+    }
+    expect(clearingCore(clearing)).toEqual({ height: 24, left: 98, top: 48, width: 84 });
   });
 });
 
@@ -391,8 +617,6 @@ describe('paint key', () => {
       { head: { gap: { left: 610, right: 1200 }, ground: 190, tall: 96 } },
       { head: { gap: null, ground: 190, tall: 96 } },
       { head: null },
-      { shares: [] },
-      { shares: activityShares(days([1, 2, 3])) },
       { clearings: [] },
       { clearings: [{ height: 40, left: 41, top: 60, width: 300 }] },
       { palette: { ...palette, range: [77, 255, 177] } },
@@ -401,11 +625,12 @@ describe('paint key', () => {
     for (const key of keys) {
       expect(key).not.toBe(base);
     }
-    // Dropping the activity and losing the gap paint the same scene, so they share a key.
-    expect(new Set(keys).size).toBe(keys.length - 1);
-    expect(scenePaintKey(sceneStage(layout({ shares: [] })))).toBe(
-      scenePaintKey(sceneStage(layout({ head: { gap: null, ground: 190, tall: 96 } }))),
-    );
+    expect(new Set(keys).size).toBe(keys.length);
+  });
+  test('names the layout only: the relief on it has its own key', () => {
+    expect(base).toBe(scenePaintKey({ ...sceneStage(layout()) }));
+    expect(base.startsWith('1440x340@1-g190t96-r600-1200-')).toBe(true);
+    expect(FLAT_RELIEF.key).toBe('none');
   });
   test('does not change with an input the paint rounds away', () => {
     expect(scenePaintKey(sceneStage(layout({ width: 1440.2 })))).toBe(base);
