@@ -139,7 +139,8 @@ export interface ClaudeFileResult {
 // holds that model's rows unpriced and would serve them so until something forces a re-parse: the
 // transcript's size or mtime, its session's sidecar fingerprint, its resolved origin repository or its
 // project root changing, or another pricing provider (the scope every entry shares).
-const CLAUDE_CACHE_VERSION = 29;
+// Reprice cached rows for the December 13 catalog update.
+const CLAUDE_CACHE_VERSION = 30;
 const MAX_DECLARED_CLAUDE_CHILDREN = 512;
 const UNRECOGNIZED_TYPE_NAME = /^[a-zA-Z0-9._-]{1,64}$/;
 const SIDECAR_FINGERPRINT = /^(?:[0-9a-f]{64})?$/;

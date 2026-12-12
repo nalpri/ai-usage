@@ -164,7 +164,8 @@ export interface OpenCodeCollectionResult {
 // a hit). The same raise carries the reading's
 // `unrecognizedRecords` and `unrecognizedTypes` (plan 159 packet D): no released code
 // wrote a version 20 file without them.
-const OPENCODE_DB_CACHE_VERSION = 20;
+// Reprice cached rows for the December 13 catalog update.
+const OPENCODE_DB_CACHE_VERSION = 21;
 const OPENCODE_DB_CACHE_FILE = 'opencode-db-cache.json';
 // Observations are tens to hundreds; the bound guards a corrupt database, not
 // ordinary volume.

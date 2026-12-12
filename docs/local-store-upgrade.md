@@ -780,6 +780,25 @@ The engine control protocol moves from 4 to 5 for that new count, so a Web or
 CLI process from an earlier revision fails closed against the new engine and
 the whole supervised stack restarts together.
 
+## Pricing refresh (2026-12-13)
+
+The catalog adds [GPT-6.3 Astra and GPT-6.1 Terra](https://developers.openai.com/api/docs/pricing),
+[GPT-6.2 Astra](https://developers.openai.com/api/docs/models/gpt-6.2-astra),
+[Claude Fable and Mythos 5.2](https://platform.claude.com/docs/en/about-claude/pricing),
+[GLM-5.4](https://docs.z.ai/guides/overview/pricing),
+[Kimi K3.1 Pro and Highspeed](https://platform.kimi.ai/),
+[MiniMax M4 and M3.1 Flash](https://platform.minimax.io/docs/pricing/overview) and
+[Gemini 4 Carbon, Neon and Hydrogen](https://ai.google.dev/gemini-api/docs/pricing).
+From December 1, 2026, Gemini 2.5 Pro follows the Gemini 3.8 Flash rates
+and Carbon shares Argon's price change. All four Gemini 4 models
+use the [new cache write rate](https://ai.google.dev/gemini-api/docs/changelog)
+from January 12, 2027, using UTC day boundaries.
+
+The first collection with this version rebuilds the Claude (30), OpenCode
+(21) and Cursor (12) caches because they store priced rows. Allow time for
+a cold pass. Codex recalculates costs from cached token counts. Previously
+unpriced sessions can gain an estimated API cost without a schema migration.
+
 ## Backup
 
 1. Back up before updating the checkout, with the revision that last wrote the

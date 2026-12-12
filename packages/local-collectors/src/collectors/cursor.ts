@@ -78,7 +78,8 @@ const MAX_CURSOR_WORKSPACES = 512;
 // first took 10 for that layout, and main took 10 for the GPT-6.2 Sol re-cost; 11 retires the version 10
 // entries this branch wrote, which hold the new layout with that model's rows unpriced (an entry main
 // wrote at 10 has the older layout and never revives as a hit).
-const CURSOR_DB_CACHE_VERSION = 11;
+// Reprice cached rows for the December 13 catalog update.
+const CURSOR_DB_CACHE_VERSION = 12;
 const CURSOR_DB_CACHE_FILE = 'cursor-db-cache.json';
 
 export type CursorCsvIngestionOptions = Partial<CursorCsvOptions> & {

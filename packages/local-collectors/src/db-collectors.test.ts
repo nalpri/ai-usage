@@ -2240,8 +2240,8 @@ describe('one collection cache entry contract: a warm pass returns what the cold
   });
 
   test.each([
-    { collect: collectOpenCodeResult, fileName: 'opencode-db-cache.json', input: OPENCODE_DB, version: 20 },
-    { collect: collectCursorResult(), fileName: 'cursor-db-cache.json', input: CURSOR_DB, version: 11 },
+    { collect: collectOpenCodeResult, fileName: 'opencode-db-cache.json', input: OPENCODE_DB, version: 21 },
+    { collect: collectCursorResult(), fileName: 'cursor-db-cache.json', input: CURSOR_DB, version: 12 },
   ])(
     'ignores a $fileName written at the version before $version and replaces it',
     async ({ collect, fileName, input, version }) => {
@@ -2663,7 +2663,7 @@ describe('an OpenCode database that is not there', () => {
 });
 
 describe('a newly priced model reaches the rows a database cache already holds', () => {
-  const PRICED_MODEL = 'gpt-6.2-sol';
+  const PRICED_MODEL = 'gpt-6.3-astra';
   const homes: string[] = [];
   afterEach(() => {
     for (const home of homes.splice(0)) {
@@ -2682,7 +2682,7 @@ describe('a newly priced model reaches the rows a database cache already holds',
   /**
    * Rewrites the cache the collector just wrote as a version one behind it would hold it, whatever the
    * current version is: under the written version minus one, with the model's rows and segments unpriced,
-   * as an entry written before GPT-6.2 Sol had a price holds them. A pass that served this entry would keep
+   * as an entry written before GPT-6.3 Astra had a price holds them. A pass that served this entry would keep
    * the model unpriced until the database changes. Returns the number of rows it unpriced. The entry keeps
    * the current layout (`{ fingerprint, reading }`, plan 146 packet F), so only its version stands between
    * the pass and the unpriced rows.
@@ -2712,7 +2712,7 @@ describe('a newly priced model reaches the rows a database cache already holds',
     return unpriced;
   };
 
-  test('re-costs an OpenCode session cached before GPT-6.2 Sol had a price', async () => {
+  test('re-costs an OpenCode session cached before GPT-6.3 Astra had a price', async () => {
     const home = mkdtempSync(path.join(tmpdir(), 'ai-usage-opencode-priced-'));
     homes.push(home);
     const fixture = await seedHarnessHome(home, { harnesses: ['opencode'] });
@@ -2756,18 +2756,18 @@ describe('a newly priced model reaches the rows a database cache already holds',
       database.close();
     }
     await runAtHome(home, collectOpenCodeResult);
-    // An OpenCode cache entry one version behind, holding the row priced before GPT-6.2 Sol had a rate.
+    // An OpenCode cache entry one version behind, holding the row priced before GPT-6.3 Astra had a rate.
     expect(rewriteAsUnpricedEntryOf(path.join(home, '.config', 'ai-usage', 'opencode-db-cache.json'))).toBe(1);
 
     const warm = await runAtHome(home, collectOpenCodeResult);
 
-    // 1000 input x $2 + 200 cache reads x $0.10 + 40 cache writes x $2.50 + 100 output x $10, per million.
+    // 1000 input x $8 + 200 cache reads x $0.40 + 40 cache writes x $10 + 100 output x $40, per million.
     expect(warm.rows.find((row) => row.source?.sourceSessionId === 'opencode-priced-session')).toMatchObject({
-      costApprox: 0.003_12,
+      costApprox: 0.012_48,
       costKnown: true,
       modelSegments: [
         {
-          costApprox: 0.003_12,
+          costApprox: 0.012_48,
           costKnown: true,
           model: `openai/${PRICED_MODEL}`,
           tokCr: 200,
@@ -2779,7 +2779,7 @@ describe('a newly priced model reaches the rows a database cache already holds',
     });
   });
 
-  test('re-costs a Cursor composer cached before GPT-6.2 Sol had a price', async () => {
+  test('re-costs a Cursor composer cached before GPT-6.3 Astra had a price', async () => {
     const home = mkdtempSync(path.join(tmpdir(), 'ai-usage-cursor-priced-'));
     homes.push(home);
     const fixture = await seedHarnessHome(home, { harnesses: ['cursor'] });
@@ -2796,15 +2796,15 @@ describe('a newly priced model reaches the rows a database cache already holds',
       database.close();
     }
     await runAtHome(home, collectCursorResult());
-    // A Cursor cache entry one version behind, holding the row priced before GPT-6.2 Sol had a rate.
+    // A Cursor cache entry one version behind, holding the row priced before GPT-6.3 Astra had a rate.
     expect(rewriteAsUnpricedEntryOf(path.join(home, '.config', 'ai-usage', 'cursor-db-cache.json'))).toBe(1);
 
     const warm = await runAtHome(home, collectCursorResult());
 
-    // 25 input x $2 + 5 cache reads x $0.10 + 7 output x $10, per million tokens.
+    // 25 input x $8 + 5 cache reads x $0.40 + 7 output x $40, per million tokens.
     expect(warm.rows).toHaveLength(1);
     expect(warm.rows[0]).toMatchObject({
-      costApprox: 0.000_120_5,
+      costApprox: 0.000_482,
       costKnown: true,
       model: PRICED_MODEL,
       tokCr: 5,
