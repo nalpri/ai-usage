@@ -29,7 +29,11 @@ import {
   ProviderQuotaHistoryRequestSchema,
   ProviderQuotaHistoryResultSchema,
 } from '@ai-usage/report-core/provider-quota';
-import { parseReportActivityRange, type ReportActivityRange } from '@ai-usage/report-core/report-activity-range';
+import {
+  parseReportActivityRange,
+  type ReportActivityRange,
+  ReportActivitySelectionSchema,
+} from '@ai-usage/report-core/report-activity-range';
 import {
   MAX_BREAKDOWN_REFRESH_BYTES,
   MAX_OVERVIEW_REFRESH_BYTES,
@@ -225,7 +229,10 @@ export type ReportActivityRangeResult =
   | { readonly ok: true; readonly range: ReportActivityRange }
   | { readonly error: RevisionUnavailableError; readonly ok: false };
 
-/** Report-core's activity range rule (a dense window ending on a local day of its generated time), embedded as the check. */
+/** The app-wide selection the activity range answers, as report-core decides it. */
+const reportActivitySelectionSchema = contractSchema(ReportActivitySelectionSchema.annotate({}));
+
+/** Report-core's activity range rule (sparse hourly cells inside a bounded window of local days), embedded as the check. */
 const reportActivityRangeSchema = Schema.declare((value: unknown): value is ReportActivityRange => {
   try {
     parseReportActivityRange(value);
@@ -581,8 +588,9 @@ export const reportContract = {
       .output(providerQuotaResultSchema),
   },
   report: {
-    activityRange: rpcProcedure({ ...currentReportRead, errors: reportReadErrors })
-      .input(EmptyInput)
+    // A current-alias read like the manifest, but one answer per selection: the selection rides the URL.
+    activityRange: rpcProcedure({ ...currentReportRead, errors: reportReadErrors, requestSize: 'bounded-url' })
+      .input(reportActivitySelectionSchema)
       .output(reportActivityRangeOutputSchema),
     focusedBreakdown: rpcProcedure({ ...exactReportQuery, errors: exactReportErrors })
       .input(focusedBreakdownRequestSchema)
@@ -624,4 +632,8 @@ export type {
   FocusedSupportResult,
 } from '@ai-usage/report-core/focused-report-query';
 export type { ProviderQuotaHistoryRequest, ProviderQuotaHistoryResult } from '@ai-usage/report-core/provider-quota';
-export type { ReportActivityDay, ReportActivityRange } from '@ai-usage/report-core/report-activity-range';
+export type {
+  ReportActivityCell,
+  ReportActivityRange,
+  ReportActivitySelection,
+} from '@ai-usage/report-core/report-activity-range';

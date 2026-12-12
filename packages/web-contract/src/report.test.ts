@@ -255,17 +255,23 @@ describe('report contract', () => {
     expect(standardValidate(bootstrapOutput, { ...unavailable('read-failed'), error: withoutReason }).ok).toBe(false);
   });
 
-  test('keeps the activity range input empty and its output a dense range or a closed unavailable answer', () => {
+  test('keeps the activity range input one selection and its output a sparse range or a closed unavailable answer', () => {
     const procedure = reportContract.report.activityRange['~orpc'];
+    const selection = { harness: [], machine: [], origin: [], range: '30d' };
     expect(procedure.route.method).toBe('GET');
-    expect(standardValidate(procedure.inputSchema!, {}).ok).toBe(true);
-    expect(standardValidate(procedure.inputSchema!, { days: 90 }).ok).toBe(false);
+    expect(standardValidate(procedure.inputSchema!, selection).ok).toBe(true);
+    expect(
+      standardValidate(procedure.inputSchema!, { ...selection, harness: ['Codex'], range: '..2026-07-31' }).ok,
+    ).toBe(true);
+    expect(standardValidate(procedure.inputSchema!, {}).ok).toBe(false);
+    expect(standardValidate(procedure.inputSchema!, { ...selection, days: 90 }).ok).toBe(false);
+    expect(standardValidate(procedure.inputSchema!, { ...selection, range: '14d' }).ok).toBe(false);
 
     const range = buildReportActivityRange({
       generatedAt: '2026-08-01T10:00:00.000Z',
+      hours: [{ day: '2026-07-31', hour: 21, latest: Date.parse('2026-07-31T21:30:00.000Z'), sessions: 4 }],
+      period: { from: '2026-07-02', to: null, today: '2026-08-01' },
       revision: 'revision-a',
-      sessionsByDay: new Map([['2026-07-31', 4]]),
-      to: '2026-08-01',
     });
     const available = { ok: true, range: JSON.parse(JSON.stringify(range)) as unknown };
     expect<unknown>(standardValidate(procedure.outputSchema!, available)).toEqual({
@@ -280,8 +286,8 @@ describe('report contract', () => {
 
     const refused = [
       { ...available, extra: true },
-      { ok: true, range: { ...range, days: range.days.slice(1) } },
-      { ok: true, range: { ...range, days: [{ date: range.from, sessions: -1 }, ...range.days.slice(1)] } },
+      { ok: true, range: { ...range, cells: [[31, 0, 1]] } },
+      { ok: true, range: { ...range, cells: [[29, 21, -1]] } },
       { ok: true, range: { ...range, revision: '../private' } },
       { ok: true },
       { ...unavailable, error: { ...unavailable.error, reason: 'store-missing' } },

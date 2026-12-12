@@ -625,8 +625,13 @@ test('records filter range sort and history request counts without route data', 
   await expect(workspace).toHaveAttribute('data-plan-069-workspace', 'history');
   const counts = trace.counts('filter-range-sort-history');
   // Filter, sort, and range have distinct semantic query identities. History reuses those
-  // completed entries without adding route data or another Sessions request.
-  expect(counts.operations).toEqual({ 'report.focusedOverview': 2, 'session.page': 3 });
+  // completed entries without adding route data or another Sessions request. The new period is a new
+  // selection, so the shell's scene asks for its activity range once.
+  expect(counts.operations).toEqual({
+    'report.activityRange': 1,
+    'report.focusedOverview': 2,
+    'session.page': 3,
+  });
   expect(counts.routeData).toBe(0);
   writeCharacterization('filter-range-sort-back-forward', {
     counts,
@@ -680,8 +685,13 @@ test('records one exact expiry and one failed background refresh while retaining
   await expect(workspace).toHaveAttribute('data-plan-069-workspace', 'last-good');
   const expiryCounts = trace.counts('expiry');
   // A failed exact read is never cached, so the one retry at a fresh descriptor asks for the Overview
-  // again even when the bootstrap names the same revision (plan 138, packet A).
-  expect(expiryCounts.operations).toEqual({ 'report.focusedOverview': 2, 'report.revisionBootstrap': 1 });
+  // again even when the bootstrap names the same revision (plan 138, packet A). The new period is a
+  // new selection for the shell's scene: one activity range read.
+  expect(expiryCounts.operations).toEqual({
+    'report.activityRange': 1,
+    'report.focusedOverview': 2,
+    'report.revisionBootstrap': 1,
+  });
   writeCharacterization('exact-revision-expiry', expiryCounts);
 
   interceptedOutcome = 'QueryFailed';

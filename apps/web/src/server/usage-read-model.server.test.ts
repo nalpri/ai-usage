@@ -4,6 +4,11 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { FIXTURE_SKILL_NAMES, FIXTURE_SKILL_ROOT } from '@ai-usage/local-machine/testing/harness-home';
 import type { FocusedReportSupport } from '@ai-usage/report-core/focused-report-query';
+import {
+  defaultReportActivitySelection,
+  parseReportActivityRange,
+  reportActivityDayCount,
+} from '@ai-usage/report-core/report-activity-range';
 import type { SerializedRow } from '@ai-usage/report-core/report-data';
 import { completeSkillObservationCollection, type SkillObservation } from '@ai-usage/report-core/skill-observation';
 import { SKILL_OBSERVATION_OBSERVABLE_HARNESS_KEYS } from '@ai-usage/report-core/skill-observation-evidence';
@@ -437,20 +442,27 @@ describe('SQLite usage read model', () => {
     const readModel = createSqliteUsageReadModel({ dbPath });
 
     await expect(readModel.readCurrentBootstrap()).rejects.toMatchObject({ reason: 'store-missing' });
-    await expect(readModel.readCurrentActivityRange()).rejects.toMatchObject({ reason: 'store-missing' });
+    await expect(readModel.readCurrentActivityRange(defaultReportActivitySelection)).rejects.toMatchObject({
+      reason: 'store-missing',
+    });
     await expect(Bun.file(dbPath).exists()).resolves.toBe(false);
   });
 
-  test('reads the current revision activity range as thirty dense days without an engine', async () => {
+  test('reads the current revision activity range of a selection without an engine', async () => {
     const dbPath = await fixture();
     const readModel = createSqliteUsageReadModel({ dbPath, now: () => 3000 });
 
-    const range = await readModel.readCurrentActivityRange();
+    const month = await readModel.readCurrentActivityRange(defaultReportActivitySelection);
+    const today = await readModel.readCurrentActivityRange({ ...defaultReportActivitySelection, range: 'today' });
 
-    expect(range.revision).toBe('revision-b');
-    expect(range.days).toHaveLength(30);
-    expect(range.days.at(-1)?.date).toBe(range.to);
-    expect(range.days[0]?.date).toBe(range.from);
+    expect(month.revision).toBe('revision-b');
+    expect(reportActivityDayCount(month)).toBe(31);
+    expect(parseReportActivityRange(JSON.parse(JSON.stringify(month)))).toEqual(month);
+    expect(reportActivityDayCount(today)).toBe(1);
+    expect(today.to).toBe(month.to);
+    await expect(
+      readModel.readCurrentActivityRange({ ...defaultReportActivitySelection, range: '14d' }),
+    ).rejects.toMatchObject({ reason: 'invalid-input' });
   });
 
   test('rejects an aborted read before opening the local store', async () => {

@@ -1,6 +1,6 @@
 import type { FocusedSupportResult } from '@ai-usage/report-core/focused-report-query';
 import type { UsageMergeBundle } from '@ai-usage/report-core/merge-bundle';
-import type { ReportActivityRange } from '@ai-usage/report-core/report-activity-range';
+import type { ReportActivityRange, ReportActivitySelection } from '@ai-usage/report-core/report-activity-range';
 import type { SkillObservationDataset } from '@ai-usage/report-core/skill-observation-summary';
 import { queryCurrentReportActivityRange } from '@ai-usage/report-data/report-activity-range';
 import {
@@ -68,7 +68,10 @@ export interface UsageReadModel {
    * The shell's activity range of the current revision. It bypasses the bootstrap: every route draws
    * it, and the support blob would make each of them pay for 30 numbers.
    */
-  readonly readCurrentActivityRange: (options?: UsageReadModelCallOptions) => Promise<ReportActivityRange>;
+  readonly readCurrentActivityRange: (
+    selection: ReportActivitySelection,
+    options?: UsageReadModelCallOptions,
+  ) => Promise<ReportActivityRange>;
   readonly readCurrentBootstrap: (options?: UsageReadModelCallOptions) => Promise<UsageReadModelBootstrap>;
   readonly readCurrentLocalProjectSources: (
     options?: UsageReadModelCallOptions,
@@ -161,11 +164,12 @@ export const createSqliteUsageReadModel = (options: SqliteUsageReadModelOptions)
       }),
       callOptions,
     ),
-  readCurrentActivityRange: (callOptions) =>
+  readCurrentActivityRange: (selection, callOptions) =>
     runReadEffect(
       queryCurrentReportActivityRange({
         dbPath: options.dbPath,
         ...optionalNow(options.now),
+        selection,
       }),
       callOptions,
     ),

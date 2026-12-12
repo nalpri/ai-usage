@@ -14,8 +14,10 @@ import {
 } from '@ai-usage/report-core/project-group';
 import {
   buildReportActivityRange,
+  parseReportActivitySelection,
   type ReportActivityRange,
-  reportActivityWindow,
+  type ReportActivitySelection,
+  reportActivityPeriodDays,
 } from '@ai-usage/report-core/report-activity-range';
 import {
   MAX_REPORT_RUNNER_ARTIFACT_BYTES,
@@ -34,7 +36,7 @@ import { parseWorkThreadLinkKey, pullRequestLinkKey, sessionLinkKey } from '@ai-
 import { Effect, Schema } from 'effect';
 import { withUsageStoreReader, withUsageStoreWriter } from './connections';
 import { UsageStoreError, usageStoreError, usageStoreServedReadError } from './errors';
-import { readLocalDayKey, readSessionsByLocalDay } from './focused-report-query-sqlite';
+import { readLocalDayKey, readSessionsByLocalHour } from './focused-report-query-sqlite';
 import { readUsageLocalMachineWithDatabase } from './machine-fleet';
 import { readUsageStoreGenerations, type UsageStoreGenerations } from './report-rows';
 import {
@@ -911,22 +913,32 @@ export const queryCurrentServedReportRevisionBootstrap = (
   }));
 
 /**
- * Sessions per local day of the current revision over the activity window ending on the local day
- * of its `generatedAt` (not the wall clock), dense: one entry per day, zero days included.
+ * Sessions per local day and hour of the current revision for one selection. The period is resolved
+ * against the revision's `generatedAt` (not the wall clock) on SQLite's local clock, the one that
+ * groups the counts, so the window and its cells cannot disagree.
  */
 export const queryCurrentServedReportActivityRange = (
-  input: Omit<QueryServedReportRevisionInput, 'revision'>,
+  input: Omit<QueryServedReportRevisionInput, 'revision'> & { readonly selection: ReportActivitySelection },
 ): Effect.Effect<ReportActivityRange, UsageStoreError> =>
-  readServedReportRevision(input, ({ database, manifest, revision, storeDatabase }) => {
-    // A scalar clock read, no table: it runs on the snapshot connection, outside the logical catalog.
-    const window = reportActivityWindow(readLocalDayKey(storeDatabase, Date.parse(manifest.generatedAt)));
-    return buildReportActivityRange({
-      generatedAt: manifest.generatedAt,
-      revision,
-      sessionsByDay: readSessionsByLocalDay(database, window, revision),
-      to: window.to,
-    });
-  });
+  Effect.try({
+    try: () => parseReportActivitySelection(input.selection),
+    catch: (cause) => usageStoreError('queryCurrentServedReportActivityRange', input.dbPath, cause, 'invalid-input'),
+  }).pipe(
+    Effect.flatMap((selection) =>
+      readServedReportRevision(input, ({ database, manifest, revision, storeDatabase }) => {
+        // Scalar clock reads, no table: they run on the snapshot connection, outside the logical catalog.
+        const period = reportActivityPeriodDays(selection.range, Date.parse(manifest.generatedAt), (time) =>
+          readLocalDayKey(storeDatabase, time),
+        );
+        return buildReportActivityRange({
+          generatedAt: manifest.generatedAt,
+          hours: readSessionsByLocalHour(database, selection, period, revision),
+          period,
+          revision,
+        });
+      }),
+    ),
+  );
 
 export const queryCurrentServedLocalProjectSources = (
   input: Omit<QueryServedReportRevisionInput, 'revision'>,

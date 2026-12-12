@@ -1,7 +1,12 @@
 export type QueryFamily = string;
 export type QueryIdentityPart = boolean | number | string;
 
-export type CurrentAliasQueryKey = readonly ['web', 'current-alias', QueryFamily];
+export type CurrentAliasQueryKey = readonly [
+  'web',
+  'current-alias',
+  QueryFamily,
+  ...identity: readonly QueryIdentityPart[],
+];
 export type ImmutableRevisionQueryKey = readonly [
   'web',
   'immutable-revision',
@@ -36,7 +41,10 @@ export type WebQueryKey =
   | FiniteSwrQueryKey
   | ImmutableRevisionQueryKey;
 
-export const currentAliasKey = (family: QueryFamily): CurrentAliasQueryKey => ['web', 'current-alias', family];
+export const currentAliasKey = (
+  family: QueryFamily,
+  ...identity: readonly QueryIdentityPart[]
+): CurrentAliasQueryKey => ['web', 'current-alias', family, ...identity];
 
 export const immutableRevisionKey = (
   family: QueryFamily,

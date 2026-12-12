@@ -12,6 +12,7 @@
     sourceControlStateQueryOptions,
     updateSourceControlState,
   } from '../../query/options/source-control';
+  import { publicationKeyCoversFamily } from '../../query/publication';
   import { provideSourceControl } from './context.svelte';
   import { createSourceControlService } from './service';
 
@@ -30,7 +31,7 @@
   const service = createSourceControlService({
     client,
     invalidatePublishedQuery: (queryKey) => {
-      queryClient.invalidateQueries({ exact: true, queryKey }).catch(() => undefined);
+      queryClient.invalidateQueries({ exact: !publicationKeyCoversFamily(queryKey), queryKey }).catch(() => undefined);
     },
   });
   const stateQuery = createQuery(() => sourceControlStateQueryOptions(service.getState()));

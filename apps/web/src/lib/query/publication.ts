@@ -10,8 +10,15 @@ export const currentReportAliasKeys = (): readonly [CurrentAliasQueryKey, Curren
   currentAliasKey(reportBootstrapFamily),
 ];
 
-/** The shell's activity range: a current-alias read of the served revision, so a publication moves it too. */
+/**
+ * The shell's activity range family: current-alias reads of the served revision, one per selection
+ * (`reportActivityRangeSelectionKey`), so a publication moves them all.
+ */
 export const reportActivityRangeKey = (): CurrentAliasQueryKey => currentAliasKey(reportActivityRangeFamily);
+
+/** The activity range of one selection, named by the selection's identity. */
+export const reportActivityRangeSelectionKey = (selectionIdentity: string): CurrentAliasQueryKey =>
+  currentAliasKey(reportActivityRangeFamily, selectionIdentity);
 
 export type PublicationInvalidatedQueryKey = CollectionSwrQueryKey | CurrentAliasQueryKey;
 
@@ -27,10 +34,17 @@ export type PublicationInvalidatedQueryKey = CollectionSwrQueryKey | CurrentAlia
  * also revalidates the time-bounded completeness proof on an interval and on focus. The report
  * aliases move too: a renewal rewrites the served revision's `publishedAt` and `expiresAt`, which
  * the manifest carries. The shell's activity range is read from the current revision, so a new one
- * (and its `generatedAt`, which anchors the window) is announced the same way.
+ * (and its `generatedAt`, which anchors every selection's window) is announced the same way.
  */
 export const publicationInvalidatedKeys = (): readonly PublicationInvalidatedQueryKey[] => [
   ...currentReportAliasKeys(),
   reportActivityRangeKey(),
   skillObservationsKey(),
 ];
+
+/**
+ * Whether a published key names every query of its family rather than one query: the activity range
+ * holds one query per selection under its family key, every other published key is one query.
+ */
+export const publicationKeyCoversFamily = (queryKey: PublicationInvalidatedQueryKey): boolean =>
+  queryKey[2] === reportActivityRangeFamily;

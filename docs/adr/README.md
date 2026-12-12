@@ -121,3 +121,4 @@ Gaps reflect parallel work and reservations.
 - [0118 · Sessions without token counters beside the total](0118-sessions-without-token-counters-are-named-beside-the-total.md)
 - [0119 · Floating dock and ridgeline scene](0119-floating-dock-and-ridgeline-scene.md)
 - [0120 · One selection, carried by every link](0120-one-selection-carried-by-every-link.md)
+- [0121 · WebGL2 ridgeline for the current selection](0121-the-ridgeline-scene-follows-the-selection.md)

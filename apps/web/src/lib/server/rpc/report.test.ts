@@ -57,11 +57,12 @@ const activityRange = {
   ok: true,
   range: buildReportActivityRange({
     generatedAt: '2026-08-01T10:00:00.000Z',
+    hours: [{ day: '2026-08-01', hour: 9, latest: Date.parse('2026-08-01T09:40:00.000Z'), sessions: 3 }],
+    period: { from: '2026-07-02', to: null, today: '2026-08-01' },
     revision,
-    sessionsByDay: new Map([['2026-08-01', 3]]),
-    to: '2026-08-01',
   }),
 } as const;
+const activitySelection = { harness: ['Codex'], machine: [], origin: [], range: '7d' };
 
 const quotaResult = {
   coverage: [],
@@ -91,7 +92,7 @@ const createServices = (
     seen.push({ operation: 'quota.history', signal });
     return Promise.resolve(quotaResult);
   },
-  getReportActivityRange: ({ signal }) => {
+  getReportActivityRange: (_selection, { signal }) => {
     seen.push({ operation: 'report.activityRange', signal });
     return Promise.resolve(activityRange);
   },
@@ -169,7 +170,7 @@ describe('report RPC handler', () => {
       { signal },
     );
     await call(router.quota.history, quotaInput, { signal });
-    await call(router.report.activityRange, {}, { signal });
+    await call(router.report.activityRange, activitySelection, { signal });
     await call(router.report.focusedBreakdown, breakdownInput, { signal });
     await call(router.report.focusedOverview, overviewInput, { signal });
     await call(router.report.focusedSupport, { revision }, { signal });
@@ -380,8 +381,27 @@ describe('report RPC handler', () => {
       getReportActivityRange: () => Promise.resolve(unavailable),
     });
 
-    expect(await call(available.report.activityRange, {})).toEqual(activityRange);
-    expect(await call(missing.report.activityRange, {})).toEqual(unavailable);
+    expect(await call(available.report.activityRange, activitySelection)).toEqual(activityRange);
+    expect(await call(missing.report.activityRange, activitySelection)).toEqual(unavailable);
+  });
+
+  test('hands the validated selection to the activity range service and refuses any other input', async () => {
+    const asked: unknown[] = [];
+    const router = createReportRpcRouter({
+      ...createServices(),
+      getReportActivityRange: (selection) => {
+        asked.push(selection);
+        return Promise.resolve(activityRange);
+      },
+    });
+
+    await call(router.report.activityRange, activitySelection);
+    expect(asked).toEqual([activitySelection]);
+
+    for (const refused of [{}, { ...activitySelection, range: '14d' }, { ...activitySelection, origin: ['robot'] }]) {
+      expect(await caught(call(router.report.activityRange, refused as never))).toMatchObject({ code: 'BAD_REQUEST' });
+    }
+    expect(asked).toHaveLength(1);
   });
 
   test('maps activity range failures to typed public errors without leaking their detail', async () => {
@@ -391,7 +411,7 @@ describe('report RPC handler', () => {
         throw new ReportRpcServiceError('IncompatibleStore', 'The store is newer than this version.', 'schema-too-new');
       },
     });
-    expect(await caught(call(typed.report.activityRange, {}))).toMatchObject({
+    expect(await caught(call(typed.report.activityRange, activitySelection))).toMatchObject({
       code: 'IncompatibleStore',
       data: { reason: 'schema-too-new' },
     });
@@ -400,7 +420,7 @@ describe('report RPC handler', () => {
       ...createServices(),
       getReportActivityRange: () => Promise.reject(new Error('read failed at /private/usage.sqlite')),
     });
-    const error = await caught(call(raw.report.activityRange, {}));
+    const error = await caught(call(raw.report.activityRange, activitySelection));
     expect(error).toMatchObject({
       code: 'Unavailable',
       data: {},
@@ -411,9 +431,9 @@ describe('report RPC handler', () => {
     const malformed = createReportRpcRouter({
       ...createServices(),
       getReportActivityRange: () =>
-        Promise.resolve({ ok: true, range: { ...activityRange.range, days: activityRange.range.days.slice(1) } }),
+        Promise.resolve({ ok: true, range: { ...activityRange.range, cells: [[31, 0, 1]] } }),
     });
-    expect(await caught(call(malformed.report.activityRange, {}))).toMatchObject({
+    expect(await caught(call(malformed.report.activityRange, activitySelection))).toMatchObject({
       message: 'Output validation failed',
     });
   });
