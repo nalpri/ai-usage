@@ -481,6 +481,20 @@ const saveProjectGroupsInputSchema = contractSchema(
   ),
 );
 const acceptedOutputSchema = contractSchema(Schema.Struct({ accepted: Schema.Literal(true) }));
+const resetTimelineSchema = Schema.Struct({
+  checkedAt: Schema.String,
+  events: Schema.Array(
+    Schema.Struct({
+      announcedAt: Schema.String,
+      id: boundedText(1, 100),
+      kind: Schema.Literals(['automatic', 'banked']),
+      url: Schema.NullOr(boundedText(1, 256)),
+    }),
+  ).check(Schema.isMaxLength(256)),
+  stale: Schema.Boolean,
+});
+export type ResetTimeline = typeof resetTimelineSchema.Type;
+
 // A copy of `Schema.Boolean`: `contractSchema` writes onto its argument, never onto the shared primitive.
 const reportPerfEnabledOutputSchema = contractSchema(Schema.Boolean.annotate({}));
 const providerQuotaRequestSchema = contractSchema(
@@ -573,6 +587,12 @@ export const reportContract = {
       .output(acceptedOutputSchema),
   },
   quota: {
+    announcements: rpcProcedure({
+      ...currentReportRead,
+      errors: { ForbiddenDemo: publicErrorMap.ForbiddenDemo, Unavailable: publicErrorMap.Unavailable },
+    })
+      .input(EmptyInput)
+      .output(contractSchema(resetTimelineSchema)),
     history: rpcProcedure({
       errors: {
         ForbiddenDemo: publicErrorMap.ForbiddenDemo,

@@ -19,6 +19,7 @@ import {
   type ReportActivitySelection,
   type ReportRevisionBootstrapResult,
   type ReportRevisionManifestResult,
+  type ResetTimeline,
   reportContract,
   type SaveProjectGroupsInput,
 } from '@ai-usage/web-contract/report';
@@ -43,6 +44,7 @@ export interface ReportRpcServices {
   readonly getReportPerfEnabled: (options: ServiceCallOptions) => Promise<boolean>;
   readonly getReportRevisionBootstrap: (options: ServiceCallOptions) => Promise<ReportRevisionBootstrapResult>;
   readonly getReportRevisionManifest: (options: ServiceCallOptions) => Promise<ReportRevisionManifestResult>;
+  readonly getResetTimeline: (options: ServiceCallOptions) => Promise<ResetTimeline>;
   readonly runFocusedBreakdown: (
     input: FocusedBreakdownRequest,
     options: ServiceCallOptions,
@@ -178,6 +180,13 @@ export const createReportRpcRouter = (services: ReportRpcServices) => ({
     }),
   },
   quota: {
+    announcements: reportImplementation.quota.announcements.handler(async ({ errors, signal }) => {
+      try {
+        return await callWithCancellation(signal, () => services.getResetTimeline({ signal }));
+      } catch (error) {
+        return throwMappedError(error, 'Unavailable', 'Public reset announcements are unavailable.', errors, signal);
+      }
+    }),
     history: reportImplementation.quota.history.handler(async ({ errors, input, signal }) => {
       try {
         return await callWithCancellation(signal, () => services.getProviderQuotaHistory(input, { signal }));
