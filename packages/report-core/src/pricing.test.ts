@@ -33,6 +33,33 @@ describe('model pricing', () => {
     expect(priceAt('claude-sonnet-5-6', at).known).toBe(false);
   });
 
+  test('prices December additions at standard rates including cache reads and writes', () => {
+    const at = new Date('2026-12-13T00:00:00Z');
+    const cases: [string, Rates][] = [
+      ['gpt-6.3-astra', { in: 8, out: 40, cr: 0.4, cw: 10 }],
+      ['openai/gpt-6.3-astra-xhigh', { in: 8, out: 40, cr: 0.4, cw: 10 }],
+      ['gpt-6.2-astra', { in: 8, out: 40, cr: 0.4, cw: 10 }],
+      ['gpt-6.1-terra', { in: 1, out: 5, cr: 0.05, cw: 1.25 }],
+      ['claude-fable-5-2', { in: 8, out: 40, cr: 0.2, cw: 10 }],
+      ['anthropic/claude-mythos-5.2', { in: 8, out: 40, cr: 0.2, cw: 10 }],
+      ['glm-5.4', { in: 1.4, out: 4.4, cr: 0.26, cw: 0 }],
+      ['gemini-4-carbon', { in: 4, out: 20, cr: 0.2, cw: 4 }],
+      ['gemini-4-neon', { in: 3, out: 15, cr: 0.15, cw: 3 }],
+      ['gemini-4-hydrogen', { in: 1.5, out: 7.5, cr: 0.075, cw: 1.5 }],
+    ];
+    for (const [model, rates] of cases) {
+      expect(priceAt(model, at)).toEqual({ known: true, rates });
+    }
+  });
+
+  test('applies Gemini 4 cache write pricing from January 12 only', () => {
+    for (const model of ['gemini-4-argon', 'gemini-4-carbon', 'gemini-4-neon', 'gemini-4-hydrogen']) {
+      const before = priceAt(model, new Date('2027-01-11T23:59:59Z')).rates;
+      expect(before.cw).toBe(before.in);
+      expect(priceAt(model, new Date('2027-01-12T00:00:00Z')).rates).toEqual({ ...before, cw: 1.25 * before.in });
+    }
+  });
+
   test('prices GPT-6.2 Sol and its harness aliases at its Standard short-context rates', () => {
     const at = new Date('2026-12-07T00:00:00.000Z');
     const tokens = { in: 1_000_000, out: 1_000_000, cr: 1_000_000, cw: 1_000_000 };
@@ -199,6 +226,7 @@ describe('model pricing', () => {
   test('prices supported paid-tier Gemini text models', () => {
     const cases: [model: string, rates: Rates][] = [
       ['gemini-3.8-flash', { in: 0.75, out: 3.75, cr: 0.075, cw: 0.75 }],
+      ['gemini-4-carbon', { in: 2, out: 10, cr: 0.1, cw: 2 }],
       ['gemini-4-argon', { in: 2, out: 10, cr: 0.1, cw: 2 }],
       ['gemini-3.7-flash', { in: 0.75, out: 3.75, cr: 0.075, cw: 0.75 }],
       ['gemini-3.6-flash', { in: 0.75, out: 3.75, cr: 0.075, cw: 0.75 }],
@@ -217,6 +245,18 @@ describe('model pricing', () => {
 
     for (const [model, rates] of cases) {
       expect(priceAt(model)).toEqual({ rates, known: true });
+    }
+  });
+
+  test('prices Gemini 2.5 Pro as 3.8 Flash only after the December reroute', () => {
+    expect(priceAt('gemini-2.5-pro', new Date('2026-11-30T23:59:59Z')).rates).toEqual({
+      in: 1.25,
+      out: 10,
+      cr: 0.125,
+      cw: 1.25,
+    });
+    for (const at of [new Date('2026-12-01T00:00:00Z'), new Date('2027-01-01T00:00:00Z')]) {
+      expect(priceAt('gemini-2.5-pro', at)).toEqual(priceAt('gemini-3.8-flash', at));
     }
   });
 
@@ -291,6 +331,8 @@ describe('model pricing', () => {
 
   test('prices current Kimi, Moonshot, and MiniMax models', () => {
     const cases: [model: string, rates: Rates][] = [
+      ['kimi-k3.1-pro', { in: 2, out: 10, cr: 0.2, cw: 2 }],
+      ['kimi-k3.1-pro-highspeed', { in: 4, out: 20, cr: 0.2, cw: 4 }],
       ['kimi-k3', { in: 3, out: 15, cr: 0.3, cw: 3 }],
       ['kimi-k2.7-code', { in: 0.95, out: 4, cr: 0.19, cw: 0.95 }],
       ['kimi-k2.7-code-highspeed', { in: 1.9, out: 8, cr: 0.38, cw: 1.9 }],
@@ -299,6 +341,8 @@ describe('model pricing', () => {
       ['moonshot-v1-8k', { in: 0.2, out: 2, cr: 0, cw: 0.2 }],
       ['moonshot-v1-32k', { in: 1, out: 3, cr: 0, cw: 1 }],
       ['moonshot-v1-128k', { in: 2, out: 5, cr: 0, cw: 2 }],
+      ['minimax-m4', { in: 0.8, out: 3.1, cr: 0.05, cw: 0.8 }],
+      ['minimax-m3.1-flash', { in: 0.15, out: 0.6, cr: 0.015, cw: 0.15 }],
       ['minimax-m3', { in: 0.3, out: 1.2, cr: 0.06, cw: 0.3 }],
       ['minimax-m2.7', { in: 0.3, out: 1.2, cr: 0.06, cw: 0.375 }],
       ['minimax-m2.7-highspeed', { in: 0.6, out: 2.4, cr: 0.06, cw: 0.375 }],

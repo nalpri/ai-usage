@@ -28,8 +28,11 @@ const PRICING: Readonly<Record<string, Rates>> = {
   // is not represented. Rates checked 2026-10-15.
   // `codex-auto-review` is deliberately absent: it is an internal Codex routing
   // alias with no published API rate, so its cost stays unknown.
-  // GPT-6.2 Sol: Standard short-context rates checked 2026-12-07 at
+  // Standard short-context rates checked 2026-12-13 at
   // https://developers.openai.com/api/docs/pricing (`cw` is the 30-minute write).
+  'gpt-6.3-astra': { in: 8, out: 40, cr: 0.4, cw: 10 },
+  'gpt-6.2-astra': { in: 8, out: 40, cr: 0.4, cw: 10 },
+  'gpt-6.1-terra': { in: 1, out: 5, cr: 0.05, cw: 1.25 },
   'gpt-6.2-sol': { in: 2, out: 10, cr: 0.1, cw: 2.5 },
   // GPT-6.1 Sol: Standard short-context rates checked 2026-10-06 at
   // https://developers.openai.com/api/docs/pricing (cache reads are 0.05x input).
@@ -64,10 +67,12 @@ const PRICING: Readonly<Record<string, Rates>> = {
   'gpt-4o-mini': { in: 0.15, out: 0.6, cr: 0.075, cw: 0.15 },
   'gpt-4o': { in: 2.5, out: 10, cr: 1.25, cw: 2.5 },
 
-  // Anthropic. Cache reads are 0.1x base input, except on Fable 5.1 and
-  // Mythos 5.1 (0.025x) and Opus 5.5 and Sonnet 5.5 (0.05x). `cw` is the
+  // Anthropic. Cache reads are 0.1x base input, except on Fable and
+  // Mythos 5.1 and 5.2 (0.025x) and Opus 5.5 and Sonnet 5.5 (0.05x). `cw` is the
   // 5-minute write price; the 1-hour write price (2x input) and fast mode are
   // not represented.
+  'claude-fable-5-2': { in: 8, out: 40, cr: 0.2, cw: 10 },
+  'claude-mythos-5-2': { in: 8, out: 40, cr: 0.2, cw: 10 },
   'claude-fable-5-1': { in: 10, out: 50, cr: 0.25, cw: 12.5 },
   'claude-mythos-5-1': { in: 10, out: 50, cr: 0.25, cw: 12.5 },
   'claude-fable-5': { in: 10, out: 50, cr: 1, cw: 12.5 },
@@ -96,6 +101,7 @@ const PRICING: Readonly<Record<string, Rates>> = {
   // Z.AI / GLM text
   'glm-5.3-flashx': { in: 0.37, out: 1.25, cr: 0.075, cw: 0 },
   'glm-5.3-flash': { in: 0.15, out: 0.5, cr: 0.03, cw: 0 },
+  'glm-5.4': { in: 1.4, out: 4.4, cr: 0.26, cw: 0 },
   'glm-5.3': { in: 1.4, out: 4.4, cr: 0.26, cw: 0 },
   'glm-5.2': { in: 1.4, out: 4.4, cr: 0.26, cw: 0 },
   'glm-5.1': { in: 1.4, out: 4.4, cr: 0.26, cw: 0 },
@@ -128,7 +134,6 @@ const PRICING: Readonly<Record<string, Rates>> = {
   'gemini-3.1-pro': { in: 2, out: 12, cr: 0.2, cw: 2 },
   'gemini-3-flash-preview': { in: 0.5, out: 3, cr: 0.05, cw: 0.5 },
   'gemini-3-pro': { in: 2, out: 12, cr: 0.2, cw: 2 },
-  'gemini-2.5-pro': { in: 1.25, out: 10, cr: 0.125, cw: 1.25 },
   'gemini-2.5-flash': { in: 0.3, out: 2.5, cr: 0.03, cw: 0.3 },
   'gemini-2.5-flash-lite': { in: 0.1, out: 0.4, cr: 0.01, cw: 0.1 },
 
@@ -148,7 +153,9 @@ const PRICING: Readonly<Record<string, Rates>> = {
   'composer-2.5-fast': { in: 3, out: 15, cr: 0.5, cw: 3 },
   'composer-2.5': { in: 0.5, out: 2.5, cr: 0.2, cw: 0.5 },
 
-  // Moonshot AI / Kimi. K3 publishes a distinct 5-minute cache-write price.
+  // Moonshot AI / Kimi. The K3 family publishes a distinct 5-minute cache-write price.
+  'kimi-k3.1-pro': { in: 2, out: 10, cr: 0.2, cw: 2 },
+  'kimi-k3.1-pro-highspeed': { in: 4, out: 20, cr: 0.2, cw: 4 },
   'kimi-k3': { in: 3, out: 15, cr: 0.3, cw: 3 },
   'kimi-k2.7-code-highspeed': { in: 1.9, out: 8, cr: 0.38, cw: 1.9 },
   'kimi-k2.7-code': { in: 0.95, out: 4, cr: 0.19, cw: 0.95 },
@@ -159,14 +166,17 @@ const PRICING: Readonly<Record<string, Rates>> = {
   'moonshot-v1-128k': { in: 2, out: 5, cr: 0, cw: 2 },
 
   // Alibaba Qwen (Model Studio international). List prices; limited-time
-  // discounts are not represented. Cache rates follow the explicit-cache rule
-  // (hit 0.1x input, creation 1.25x), which is also what OpenCode Go bills.
+  // discounts are not represented. Qwen 3.8 cache rates are estimates using the general
+  // explicit-cache ratios (0.1x read, 1.25x write). Alibaba lists exceptions
+  // for these models without publishing all regional rates.
   'qwen3.8-max': { in: 2, out: 6, cr: 0.2, cw: 2.5 },
   'qwen3.8-flash': { in: 0.15, out: 0.47, cr: 0.015, cw: 0.1875 },
   'qwen3.7-max': { in: 2.5, out: 7.5, cr: 0.25, cw: 3.125 },
   'qwen3.7-plus': { in: 0.4, out: 1.6, cr: 0.04, cw: 0.5 },
 
   // MiniMax
+  'minimax-m4': { in: 0.8, out: 3.1, cr: 0.05, cw: 0.8 },
+  'minimax-m3.1-flash': { in: 0.15, out: 0.6, cr: 0.015, cw: 0.15 },
   'minimax-m3': { in: 0.3, out: 1.2, cr: 0.06, cw: 0.3 },
   'minimax-m2.7-highspeed': { in: 0.6, out: 2.4, cr: 0.06, cw: 0.375 },
   'minimax-m2.7': { in: 0.3, out: 1.2, cr: 0.06, cw: 0.375 },
@@ -202,15 +212,26 @@ const GEMINI_FLASH_LAUNCH_SCHEDULE: readonly PricePeriod[] = [
   { from: '2027-01-01T00:00:00.000Z', rates: { in: 1.5, out: 7.5, cr: 0.15, cw: 1.5 } },
 ];
 
+// https://ai.google.dev/gemini-api/docs/changelog (December 1 and 11, 2026).
+// Cache writes cost 1.25x input from January 12 on all Gemini 4 models.
+const gemini4Schedule = (rates: Rates, from: string | null = null): readonly PricePeriod[] => [
+  { from, rates },
+  { from: '2027-01-12T00:00:00.000Z', rates: { ...rates, cw: rates.in * 1.25 } },
+];
+
+const GEMINI_ARGON_CARBON_SCHEDULE: readonly PricePeriod[] = [
+  { from: null, rates: { in: 2, out: 10, cr: 0.1, cw: 2 } },
+  ...gemini4Schedule({ in: 4, out: 20, cr: 0.2, cw: 4 }, '2026-12-01T00:00:00.000Z'),
+];
+
 // Models whose published price changes on a dated boundary. Periods are ordered
 // oldest first; a session is priced with the last period in effect at its time,
 // so historical rows keep the rate they were actually billed at.
 const PRICE_SCHEDULES: Readonly<Record<string, readonly PricePeriod[]>> = {
-  // Launch price published through 2026-11-30, standard rate from 2026-12-01.
-  'gemini-4-argon': [
-    { from: null, rates: { in: 2, out: 10, cr: 0.1, cw: 2 } },
-    { from: '2026-12-01T00:00:00.000Z', rates: { in: 4, out: 20, cr: 0.2, cw: 4 } },
-  ],
+  'gemini-4-argon': GEMINI_ARGON_CARBON_SCHEDULE,
+  'gemini-4-carbon': GEMINI_ARGON_CARBON_SCHEDULE,
+  'gemini-4-neon': gemini4Schedule({ in: 3, out: 15, cr: 0.15, cw: 3 }),
+  'gemini-4-hydrogen': gemini4Schedule({ in: 1.5, out: 7.5, cr: 0.075, cw: 1.5 }),
   // Cut on 2026-08-21, promised held at least through 2026-11-21.
   'gpt-5.6-sol': [
     { from: null, rates: { in: 5, out: 30, cr: 0.5, cw: 6.25 } },
@@ -243,6 +264,11 @@ const PRICE_SCHEDULES: Readonly<Record<string, readonly PricePeriod[]>> = {
     },
   ],
   // Launch price published through 2026-12-31, standard rate from 2027-01-01.
+  // Google routes 2.5 Pro to 3.8 Flash at the target's rates from December 1.
+  'gemini-2.5-pro': [
+    { from: null, rates: { in: 1.25, out: 10, cr: 0.125, cw: 1.25 } },
+    ...GEMINI_FLASH_LAUNCH_SCHEDULE.map((period) => ({ ...period, from: period.from ?? '2026-12-01T00:00:00.000Z' })),
+  ],
   'gemini-3.8-flash': GEMINI_FLASH_LAUNCH_SCHEDULE,
   'gemini-3.7-flash': GEMINI_FLASH_LAUNCH_SCHEDULE,
   'gemini-3.6-flash': GEMINI_FLASH_LAUNCH_SCHEDULE,
@@ -276,6 +302,8 @@ const ALIASES: Readonly<Record<string, string>> = {
   'claude-haiku-4.5': 'claude-haiku-4-5',
   'claude-3.5-haiku': 'claude-haiku-3-5',
   'claude-haiku-3.5': 'claude-haiku-3-5',
+  'claude-fable-5.2': 'claude-fable-5-2',
+  'claude-mythos-5.2': 'claude-mythos-5-2',
   'claude-fable-5.1': 'claude-fable-5-1',
   'claude-mythos-5.1': 'claude-mythos-5-1',
   'grok-4.20-0309-reasoning': 'grok-4.20',
