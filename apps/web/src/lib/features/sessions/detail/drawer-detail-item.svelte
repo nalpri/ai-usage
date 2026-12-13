@@ -33,7 +33,6 @@
   });
   const detailItem = css({
     display: 'grid',
-    alignContent: 'start',
     gap: '8px',
     minW: 0,
     py: '10px',

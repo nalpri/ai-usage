@@ -7,7 +7,8 @@
   const readingDrawer = css({ w: { base: 'full', md: 'min(960px, max(480px, calc(100vw - 360px)))' } });
   const sessionIdentity = css({ display: 'grid', gap: '6px', minW: 0 });
   const sessionProject = css({ color: 'accent', fontSize: '12px', letterSpacing: '0.02em', overflowWrap: 'anywhere' });
-  // Four tiles when the panel is wide, two when it is not: labels never wrap.
+  // The extra missing-counter line must not push the other values down.
+  const qualifiedStats = css({ alignItems: 'start' });
   const statStrip = css({
     display: 'grid',
     gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
@@ -594,7 +595,7 @@
             {@render campaignLabelSlot()}
           {/if}
         </div>
-        <div class={statStrip} data-session-drawer-stats>
+        <div class={cx(statStrip, apiValue.mention !== null && qualifiedStats)} data-session-drawer-stats>
           <DrawerDetailItem
             {...detailHintControl}
             hint={apiValue.title}
