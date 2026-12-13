@@ -772,8 +772,7 @@ const CODEX_KNOWN_RECORD_TYPES: readonly string[] = [
   'response_item',
   'event_msg',
   'turn_context',
-  // Not read: it repeats per response the usage `token_count` gives, except the compaction response's, which no
-  // `token_count` reports (the record whose `response_id` a later `compacted` names): that usage is not collected.
+  // Ordinary responses repeat token_count. Only a matching compacted record identifies a separate call.
   'token_usage_record',
   // Not read: agent-to-agent message metadata, without model usage or cost.
   'inter_agent_communication_metadata',
@@ -781,7 +780,6 @@ const CODEX_KNOWN_RECORD_TYPES: readonly string[] = [
   'world_state',
   // Consulted by this parser.
   'session_meta',
-  // The replacement history of a context compaction; its usage is not in it.
   'compacted',
 ];
 
@@ -873,6 +871,18 @@ interface CodexTokenSnapshot {
   input: number;
   output: number;
   total: number;
+}
+
+/** Only confirmed compactions need replay protection. Bound both their count and retained identifiers. */
+const MAX_COMPACTION_RESPONSES = 4096;
+const MAX_RESPONSE_ID_LENGTH = 512;
+// A single usage record contains identifiers and three counter groups. Never pin a full history line.
+const MAX_PENDING_RESPONSE_LENGTH = 16 * 1024;
+const OVERSIZED_RESPONSE = Symbol('oversized Codex usage record');
+
+interface CodexTokenContext {
+  readonly effort: string | null;
+  readonly model: string;
 }
 
 export type CodexUsageOwnership = 'root' | 'session' | 'unknown';
@@ -1043,8 +1053,11 @@ export const createCodexSessionParser = (captureDetail = false, evidenceOnly = f
     turnId: string;
     buckets: { model: string; effort: string | null; tokens: SessionDetailTokenCounts }[];
   } | null = null;
-  let legacyMaxTokens: CodexTokenSnapshot | null = null;
+  let legacyMaxTokens: { at: Date; snapshot: CodexTokenSnapshot } | null = null;
   let previousTokens: CodexTokenSnapshot | null = null;
+  let compactionPhase: CodexSessionPhase | null = null;
+  let pendingResponseLine: string | typeof OVERSIZED_RESPONSE | null = null;
+  const compactionResponses = new Set<string>();
   let promptBytes = 0;
   let promptIdentitiesOmitted = 0;
   let promptBodiesOmitted = 0;
@@ -1078,9 +1091,10 @@ export const createCodexSessionParser = (captureDetail = false, evidenceOnly = f
     }
   };
 
-  const ensurePhase = (at: Date, start?: Date): ParsingCodexSessionPhase | null => {
+  const ensurePhase = (at: Date, start?: Date, context?: CodexTokenContext): ParsingCodexSessionPhase | null => {
+    const { model, effort } = context ?? { model: currentModel, effort: currentEffort };
     const last = session.phases.at(-1);
-    if (last?.model === currentModel && last.effort === currentEffort) {
+    if (last?.model === model && last.effort === effort) {
       if (at > last.end) {
         last.end = at;
       }
@@ -1092,17 +1106,19 @@ export const createCodexSessionParser = (captureDetail = false, evidenceOnly = f
     if (last && at > last.end) {
       last.end = at;
     }
-    const phaseStart = start ?? latestOpenTask()?.start ?? at;
+    // Returning from a distinct compaction model is a transition within the original task.
+    const phaseStart = start ?? (last === compactionPhase ? last.end : latestOpenTask()?.start) ?? at;
     const phase = {
-      effort: currentEffort,
+      effort,
       end: at < phaseStart ? phaseStart : at,
-      model: currentModel,
+      model,
       start: phaseStart,
       tcr: 0,
       tin: 0,
       tout: 0,
     };
     session.phases.push(phase);
+    compactionPhase = context ? phase : null;
     return phase;
   };
 
@@ -1206,35 +1222,145 @@ export const createCodexSessionParser = (captureDetail = false, evidenceOnly = f
     }
   };
 
+  const addSessionTokens = (delta: SessionDetailTokenCounts, at: Date): boolean => {
+    if (delta.input < 0 || delta.cacheRead < 0 || delta.output < 0 || delta.total < 0) {
+      rejectMetric(at);
+      return false;
+    }
+    if (delta.total !== delta.input + delta.cacheRead + delta.output) {
+      rejectMetric(at);
+      return false;
+    }
+    // Every task and phase is a subset of the session. Reject the whole delta before mutating any of them.
+    if (!Number.isSafeInteger(session.tin + session.tcr + session.tout + delta.total)) {
+      rejectMetric(at);
+      session.reportPartial = true;
+      return false;
+    }
+    session.tin += delta.input;
+    session.tcr += delta.cacheRead;
+    session.tout += delta.output;
+    return true;
+  };
+
   const recordTokenDelta = (
     delta: SessionDetailTokenCounts,
     at: Date,
     task: MutableCodexTask | null,
     phaseStart?: Date,
-  ): void => {
-    if (delta.input < 0 || delta.cacheRead < 0 || delta.output < 0 || delta.total < 0) {
-      rejectMetric(at);
-      return;
+    context?: CodexTokenContext,
+  ): boolean => {
+    if (!addSessionTokens(delta, at)) {
+      return false;
     }
-    if (delta.total !== delta.input + delta.cacheRead + delta.output) {
-      rejectMetric(at);
-      return;
-    }
-    session.tin += delta.input;
-    session.tcr += delta.cacheRead;
-    session.tout += delta.output;
-    const phase = ensurePhase(at, phaseStart);
+    const phase = ensurePhase(at, phaseStart, context);
     if (phase) {
       phase.tin += delta.input;
       phase.tcr += delta.cacheRead;
       phase.tout += delta.output;
     }
-    if (!task) {
+    if (task) {
+      addDetailTokens(task.tokens, delta);
+      const bucket = task.modelTokens.getOrInsertComputed(context?.model ?? currentModel, () => emptyDetailTokens());
+      addDetailTokens(bucket, delta);
+    }
+    return true;
+  };
+
+  // Read only the per-response counters. Cache writes have no representation in Codex session totals.
+  const compactionCounters = (value: unknown): CodexTokenSnapshot | null => {
+    if (!isRecord(value) || (value.cache_write_input_tokens !== undefined && value.cache_write_input_tokens !== 0)) {
+      return null;
+    }
+    const usage = tokenSnapshotFrom(value);
+    if (!usage || usage.total !== usage.input + usage.output) {
+      return null;
+    }
+    return usage;
+  };
+
+  // The optional copy on the marker must agree with the standalone response.
+  const compactionUsage = (response: Record<string, unknown>, latest: unknown): CodexTokenSnapshot | null => {
+    const usage = compactionCounters(response.usage);
+    if (!usage || latest == null) {
+      return usage;
+    }
+    if (
+      !isRecord(latest) ||
+      latest.response_id !== response.response_id ||
+      latest.thread_id !== response.thread_id ||
+      latest.turn_id !== response.turn_id ||
+      (latest.model != null && response.model != null && latest.model !== response.model)
+    ) {
+      return null;
+    }
+    const copy = compactionCounters(latest.usage);
+    if (
+      !copy ||
+      copy.input !== usage.input ||
+      copy.cacheRead !== usage.cacheRead ||
+      copy.output !== usage.output ||
+      copy.total !== usage.total
+    ) {
+      return null;
+    }
+    return usage;
+  };
+
+  const recordCompaction = (payload: Record<string, unknown>, at: Date): void => {
+    const line = pendingResponseLine;
+    pendingResponseLine = null;
+    const responseId = payload.compaction_response_id;
+    if (line === null || typeof responseId !== 'string' || !responseId || compactionResponses.has(responseId)) {
       return;
     }
-    addDetailTokens(task.tokens, delta);
-    const bucket = task.modelTokens.getOrInsertComputed(currentModel, () => emptyDetailTokens());
-    addDetailTokens(bucket, delta);
+    if (line === OVERSIZED_RESPONSE) {
+      rejectMetric(at);
+      session.reportPartial = true;
+      return;
+    }
+    skippedLines--;
+    parsedLines++;
+    const record = safeJSON(line);
+    const timestamp = recordedTimestamp(record?.timestamp);
+    if (!(timestamp && record?.type === 'token_usage_record' && isRecord(record.payload))) {
+      session.malformedLines++;
+      return;
+    }
+    // A subagent's session_id can point at its root. The thread and its native task own the response.
+    const response = record.payload;
+    if (
+      !session.id ||
+      response.thread_id !== session.id ||
+      response.response_id !== responseId ||
+      typeof response.turn_id !== 'string'
+    ) {
+      return;
+    }
+    const task = openTasks.get(response.turn_id);
+    if (!task?.hasContext || task.replayed || timestamp < task.start || timestamp > at) {
+      return;
+    }
+    const usage = compactionUsage(response, payload.latest_token_usage_record);
+    if (
+      !usage ||
+      responseId.length > MAX_RESPONSE_ID_LENGTH ||
+      responseId.trim() !== responseId ||
+      compactionResponses.size >= MAX_COMPACTION_RESPONSES
+    ) {
+      rejectMetric(timestamp);
+      session.reportPartial = true;
+      return;
+    }
+    compactionResponses.add(responseId);
+    const model = nonEmpty(response.model) ?? task.model;
+    const delta = detailDelta(usage, { cacheRead: 0, input: 0, output: 0, total: 0 });
+    // Compaction never advances the token_count baseline or the copy-selection counter.
+    if (recordTokenDelta(delta, timestamp, task, timestamp, { effort: task.effort, model })) {
+      session.hasTokenUsage = true;
+      observeTask(task, timestamp);
+      addModel(model);
+    }
   };
 
   // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
@@ -1373,8 +1499,8 @@ export const createCodexSessionParser = (captureDetail = false, evidenceOnly = f
     }
     session.hasTokenUsage = true;
     session.maxTotal = Math.max(session.maxTotal, snapshot.total);
-    if (!legacyMaxTokens || snapshot.total > legacyMaxTokens.total) {
-      legacyMaxTokens = snapshot;
+    if (!legacyMaxTokens || snapshot.total > legacyMaxTokens.snapshot.total) {
+      legacyMaxTokens = { at, snapshot };
     }
     if (childRollout) {
       recordChildTokens(snapshot, lastUsage, at);
@@ -1773,8 +1899,16 @@ export const createCodexSessionParser = (captureDetail = false, evidenceOnly = f
       typeof event.timestamp === 'string' || typeof event.timestamp === 'number' ? event.timestamp : Number.NaN;
     const date = new Date(timestamp);
     if (!Number.isFinite(date.getTime())) {
+      pendingResponseLine = null;
       recordUndatedEvent(event, payload, prefix, skillCatalogueLine);
       return;
+    }
+    if (event.type === 'compacted') {
+      recordCompaction(payload, date);
+      return;
+    }
+    if (payload.type === 'token_count' || event.type === 'turn_context' || payload.type === 'task_started') {
+      pendingResponseLine = null;
     }
     visitDatedEvent(event, payload, date, prefix, skillCatalogueLine);
   };
@@ -1819,12 +1953,31 @@ export const createCodexSessionParser = (captureDetail = false, evidenceOnly = f
     }
   };
 
+  // A normal response is followed by token_count and needs no second JSON decode. Keep just one
+  // candidate until a matching compacted marker, another response or a change of task/context.
+  const deferResponse = (prefix: string, line: string): boolean => {
+    if (
+      !prefix.includes('"token_usage_record"') ||
+      (CODEX_RECORD_PREFIX.exec(prefix)?.[1] ?? safeJSON(line)?.type) !== 'token_usage_record'
+    ) {
+      return false;
+    }
+    if (!evidenceOnly) {
+      pendingResponseLine = line.length <= MAX_PENDING_RESPONSE_LENGTH ? line : OVERSIZED_RESPONSE;
+    }
+    return true;
+  };
+
   const visit = (line: string): void => {
     if (!line) {
       return;
     }
     lines++;
     const prefix = codexLinePrefix(line);
+    if (deferResponse(prefix, line)) {
+      skippedLines++;
+      return;
+    }
     const skillCatalogueLine = isCodexSkillCatalogueLine(prefix, line);
     // A line the cheap prefix gate rejects is dropped without paying for a JSON
     // parse: on a full history sweep that parse is the dominant cost, and a
@@ -1835,6 +1988,7 @@ export const createCodexSessionParser = (captureDetail = false, evidenceOnly = f
     if (
       !(
         shouldParseCodexPrefix(prefix) ||
+        (pendingResponseLine !== null && prefix.includes('"compacted"')) ||
         isCodexToolCallPrefix(prefix) ||
         skillCatalogueLine ||
         workObserver.acceptsOutput(prefix)
@@ -1844,9 +1998,19 @@ export const createCodexSessionParser = (captureDetail = false, evidenceOnly = f
       noteDroppedLine(prefix);
       return;
     }
+    // A replacement history can itself contain the words that admit a user message or a tool call.
+    if (
+      pendingResponseLine === null &&
+      prefix.includes('"compacted"') &&
+      CODEX_RECORD_PREFIX.exec(prefix)?.[1] === 'compacted'
+    ) {
+      skippedLines++;
+      return;
+    }
     parsedLines++;
     const event = safeJSON(line);
     if (!event) {
+      pendingResponseLine = null;
       recordUnparseableLine(prefix, skillCatalogueLine);
       return;
     }
@@ -1981,9 +2145,11 @@ export const createCodexSessionParser = (captureDetail = false, evidenceOnly = f
       session.reportPartial = true;
     }
     if (!(childRollout || hasContextualTokenSnapshot) && legacyMaxTokens) {
-      session.tin = legacyMaxTokens.input - legacyMaxTokens.cacheRead;
-      session.tcr = legacyMaxTokens.cacheRead;
-      session.tout = legacyMaxTokens.output;
+      // An independently attributed compaction can already have contributed to this session.
+      addSessionTokens(
+        detailDelta(legacyMaxTokens.snapshot, { cacheRead: 0, input: 0, output: 0, total: 0 }),
+        legacyMaxTokens.at,
+      );
     }
     if (session.models.length === 0) {
       addModel(currentModel);

@@ -1,3 +1,4 @@
+import { Database } from 'bun:sqlite';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -13,9 +14,14 @@ import {
   partitionOpenCodeUsageFacts,
 } from '@ai-usage/local-machine/opencode-session-facts';
 import { seedHarnessHome } from '@ai-usage/local-machine/testing/harness-home';
-import { seedOpenCodeV2Scenario } from '@ai-usage/local-machine/testing/opencode-v2-database';
+import {
+  createOpenCodeV2Database,
+  insertV2Message,
+  insertV2Session,
+  seedOpenCodeV2Scenario,
+} from '@ai-usage/local-machine/testing/opencode-v2-database';
 import { serializeUsageRow } from '@ai-usage/report-core/report-data';
-import { sessionProjectionFactsForSerializedRow } from '@ai-usage/report-core/session-detail';
+import { parseSessionDetail, sessionProjectionFactsForSerializedRow } from '@ai-usage/report-core/session-detail';
 import { Effect } from 'effect';
 import { collectOpenCodeResult } from './collectors/opencode';
 
@@ -264,6 +270,129 @@ describe('OpenCode session facts', () => {
       tools: 1,
       turns: 2,
     });
+  });
+
+  test('counts v2 compaction calls once in both projections without inventing prompts or tools', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'opencode-compaction-'));
+    temporaryHomes.push(home);
+    const { databasePath, ids, times } = await seedOpenCodeV2Scenario(home);
+    const database = new Database(databasePath);
+    const compact = (id: string, seq: number, data: object) => {
+      const at = times.sharedStartMs + seq * 1000;
+      insertV2Message(
+        database,
+        {
+          data: JSON.stringify({ status: 'completed', summary: 'summary', time: { created: at }, ...data }),
+          id,
+          seq,
+          sessionId: ids.shared,
+          type: 'compaction',
+        },
+        at,
+      );
+    };
+    try {
+      // The legacy assistant already owns this id, including the original completion time.
+      database.exec("UPDATE session_message SET type = 'compaction' WHERE id = 'shared-migrated'");
+      compact('summary', 17, {
+        content: [{ id: 'not-a-tool', name: 'skill', type: 'tool' }],
+        cost: 0.25,
+        model: { id: 'gpt-5', providerID: 'openai', variant: 'low' },
+        tokens: { cache: { read: 30, write: 5 }, input: 11, output: 3, reasoning: 2 },
+      });
+      compact('foreign', 18, {
+        cost: 1,
+        model: { id: 'opus', providerID: 'claude-agent' },
+        tokens: { input: 29, output: 1 },
+      });
+      compact('marker', 19, { recent: 'previous' });
+      compact('no-tokens', 20, { tokens: null });
+      compact('invalid-counter', 21, { tokens: { output: -1 } });
+    } finally {
+      database.close();
+    }
+    const storage = createLocalHistoryStorage(home);
+    const run = <A, E>(effect: Effect.Effect<A, E, LocalHistoryStorage>): Promise<A> =>
+      Effect.runPromise(effect.pipe(Effect.provideService(LocalHistoryStorage, storage)));
+    const collection = await run(collectOpenCodeResult);
+    const row = collection.rows.find((candidate) => candidate.source?.sourceSessionId === ids.shared);
+    // The scenario already contains one malformed assistant.
+    expect(collection.warnings).toMatchObject([{ operation: 'metricValidation', rejectedRecords: 2 }]);
+    const analysis = await run(readOpenCodeSessionAnalysis(ids.shared));
+    if (!(row && analysis)) {
+      throw new Error('Expected matching report and detail for the migrated session');
+    }
+    const { projectPath: _projectPath, source: _source, ...rowWithoutSource } = row;
+    expect(sessionProjectionFactsForSerializedRow(serializeUsageRow(rowWithoutSource))).toEqual(analysis.projection);
+    expect(analysis.projection).toMatchObject({
+      calls: 3,
+      durationMs: 10_000,
+      partial: true,
+      tokens: { cacheRead: 30, cacheWrite: 5, input: 161, output: 20, total: 216 },
+      tools: 3,
+      turns: 2,
+    });
+    expect(row.models).toEqual(['openai/gpt-5.3-codex', 'openai/gpt-5']);
+    expect(collection.observations.filter((item) => item.sessionId === ids.shared)).toEqual([]);
+    expect(parseSessionDetail(analysis.detail)).toEqual(analysis.detail);
+    // The transcript keeps the foreign call, but excludes both tokenless markers.
+    expect(analysis.detail.endedAt).toBe(new Date(times.sharedStartMs + 18_000).toISOString());
+    expect(analysis.detail.turns).toHaveLength(2);
+    expect(analysis.detail.turns[1]).toMatchObject({
+      calls: 3,
+      cost: 1.25,
+      promptIds: ['shared-legacy-user-part'],
+      tokens: { total: 136 },
+      tools: 1,
+    });
+    expect(analysis.detail.phases.at(-2)).toMatchObject({
+      cost: 0.25,
+      effort: 'low',
+      model: 'openai/gpt-5',
+      tokens: { total: 51 },
+    });
+  });
+
+  test('invalid compaction objects do not consume the message budget and explicit zero counts as a call', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'opencode-zero-'));
+    temporaryHomes.push(home);
+    const database = await createOpenCodeV2Database(home, { legacy: false });
+    const sessionId = 'session';
+    const at = Date.parse('2026-11-01T09:00:00Z');
+    try {
+      insertV2Session(database, { directory: '/work/fixture', id: sessionId, title: null }, at);
+      // Enough malformed objects to exhaust a detail read if the filter ran after LIMIT.
+      database
+        .prepare(`
+        WITH RECURSIVE rows(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM rows WHERE n < 2048)
+        INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data)
+        SELECT 'empty-' || n, ?, 'compaction', n, ?, ?, '{"tokens":{}}' FROM rows
+      `)
+        .run(sessionId, at, at);
+      insertV2Message(
+        database,
+        {
+          data: JSON.stringify({ model: { id: 'gpt-5', providerID: 'openai' }, tokens: { cache: { read: 0 } } }),
+          id: 'zero',
+          seq: 2049,
+          sessionId,
+          type: 'compaction',
+        },
+        at + 1000,
+      );
+    } finally {
+      database.close();
+    }
+    const storage = createLocalHistoryStorage(home);
+    const run = <A, E>(effect: Effect.Effect<A, E, LocalHistoryStorage>): Promise<A> =>
+      Effect.runPromise(effect.pipe(Effect.provideService(LocalHistoryStorage, storage)));
+    const analysis = await run(readOpenCodeSessionAnalysis(sessionId));
+    expect(analysis?.projection).toMatchObject({ calls: 1, tokens: { total: 0 }, turns: 0 });
+    const collection = await run(collectOpenCodeResult);
+    expect(collection.rows).toMatchObject([
+      { calls: 1, model: 'openai/gpt-5', tokCr: 0, tokCw: 0, tokIn: 0, tokOut: 0, turns: 0 },
+    ]);
+    expect(collection.warnings).toMatchObject([{ operation: 'metricValidation', rejectedRecords: 2048 }]);
   });
 
   test('partitions facts between OpenCode and the harness that executed the model call', () => {

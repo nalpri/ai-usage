@@ -12,6 +12,7 @@ import {
   OPENCODE_SCHEMA_SQL,
   OPENCODE_SKILL_PART_PREDICATE,
   OPENCODE_TOOL_PART_PREDICATE,
+  OPENCODE_V2_COMPACTION_METRICS,
   OPENCODE_V2_SKILL_CONTENT_PREDICATE,
   OPENCODE_V2_TOOL_CONTENT_PREDICATE,
   type OpenCodeSchemaKind,
@@ -164,8 +165,9 @@ export interface OpenCodeCollectionResult {
 // a hit). The same raise carries the reading's
 // `unrecognizedRecords` and `unrecognizedTypes` (plan 159 packet D): no released code
 // wrote a version 20 file without them.
-// Reprice cached rows for the December 13 catalog update.
-const OPENCODE_DB_CACHE_VERSION = 21;
+// Version 21 repriced cached rows for the December 13 catalog update.
+// Version 22 includes summarisation calls recorded on v2 compaction messages.
+const OPENCODE_DB_CACHE_VERSION = 22;
 const OPENCODE_DB_CACHE_FILE = 'opencode-db-cache.json';
 // Observations are tens to hundreds; the bound guards a corrupt database, not
 // ordinary volume.
@@ -222,12 +224,21 @@ export const openCodeV2SkillPartSql = (limit: number) =>
 // Synthetic and system inputs have their own `type`, so every `user` row is a
 // direct prompt; the legacy schema needs the part predicate for the same cut.
 export const OPENCODE_V2_TURN_SQL = "SELECT session_id, id AS message_id FROM session_message WHERE type = 'user'";
-export const OPENCODE_V2_MESSAGE_SQL = `SELECT id, session_id, 'assistant' AS role, ${OPENCODE_MESSAGE_METRIC_COLUMNS} FROM session_message WHERE type = 'assistant' AND json_valid(data) ORDER BY session_id, time_created, id`;
-// The row is declared an assistant message by its type column, so an unreadable
-// payload is a lost metric record; the metric read above filters it out. Counted
-// per session: a session with a lost record is never retired on what is left.
-export const OPENCODE_V2_MALFORMED_ASSISTANT_SQL =
-  "SELECT session_id, count(*) n FROM session_message WHERE type = 'assistant' AND NOT json_valid(data) GROUP BY session_id";
+export const OPENCODE_V2_MESSAGE_SQL = `
+SELECT id, session_id, 'assistant' AS role, ${OPENCODE_MESSAGE_METRIC_COLUMNS}
+FROM session_message
+WHERE type IN ('assistant', 'compaction') AND json_valid(data)
+  AND (type != 'compaction' OR (${OPENCODE_V2_COMPACTION_METRICS}))
+ORDER BY session_id, time_created, id`;
+// An unreadable payload can hide usage. Only absent or null compaction counters denote
+// a marker. Count losses per session so they cannot cause a retirement.
+export const OPENCODE_V2_MALFORMED_MESSAGE_SQL = `
+SELECT session_id, count(*) n FROM session_message
+WHERE type IN ('assistant', 'compaction') AND CASE
+  WHEN NOT json_valid(data) THEN 1
+  WHEN type = 'compaction' THEN json_type(data, '$.tokens') != 'null' AND NOT (${OPENCODE_V2_COMPACTION_METRICS})
+  ELSE 0 END
+GROUP BY session_id`;
 
 /** Every legacy `message` role this collector knows: both are read (usage, turns). */
 const OPENCODE_KNOWN_LEGACY_ROLES: ReadonlySet<string> = new Set(['assistant', 'user']);
@@ -236,6 +247,7 @@ const OPENCODE_KNOWN_LEGACY_ROLES: ReadonlySet<string> = new Set(['assistant', '
 const OPENCODE_KNOWN_V2_TYPES: ReadonlySet<string> = new Set([
   // Read: usage and turns.
   'assistant',
+  'compaction',
   'user',
   // Not read, and without tokens or cost.
   'idle',
@@ -243,8 +255,6 @@ const OPENCODE_KNOWN_V2_TYPES: ReadonlySet<string> = new Set([
   'system',
   'model-switched',
   'agent-switched',
-  // Not read: a row with a `tokens` object is a summarisation call whose usage is not collected.
-  'compaction',
 ]);
 
 const sqlStringList = (values: ReadonlySet<string>): string => [...values].map((value) => `'${value}'`).join(', ');
@@ -270,7 +280,7 @@ interface OpenCodeTableSet {
 
 const OPENCODE_V2_TABLES: OpenCodeTableSet = {
   kind: 'v2',
-  malformedMessageSql: OPENCODE_V2_MALFORMED_ASSISTANT_SQL,
+  malformedMessageSql: OPENCODE_V2_MALFORMED_MESSAGE_SQL,
   messageSql: OPENCODE_V2_MESSAGE_SQL,
   sessionSql: OPENCODE_V2_SESSION_SQL,
   skillPartSql: openCodeV2SkillPartSql,

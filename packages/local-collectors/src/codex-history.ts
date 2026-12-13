@@ -13,7 +13,6 @@ import {
   codexModelSegments,
   codexRolloutListIncomplete,
   codexRolloutSessionIdCandidates,
-  decideCodexUsageOwnership,
   isCodexExternalImport,
   listCodexRolloutFilesWith,
   codexSessionsDir as localCodexSessionsDir,
@@ -22,6 +21,7 @@ import {
   pickCodexReadingsById,
   readCodexRollout,
   readCodexThreadMetadata as readCodexStateThreadMetadata,
+  resolveCodexUsage,
 } from '@ai-usage/local-machine/codex-session-reading';
 import type { LocalHistoryError } from '@ai-usage/local-machine/errors';
 import {
@@ -209,7 +209,8 @@ interface SqliteDatabase {
 // timestamp), which a version 29 entry cannot report and which blocks retirement.
 // 31: sessions carry `unrecognizedRecords` and `unrecognizedTypes` (dropped lines the
 // reader cannot place, plan 159 packet D), which a version 30 entry cannot report.
-const CODEX_SESSION_CACHE_VERSION = 31;
+// 32: confirmed context-compaction responses now contribute to the task, phases and session totals.
+const CODEX_SESSION_CACHE_VERSION = 32;
 
 // The runtime's op-count yielding cannot split one long synchronous
 // decompress-and-parse, and a cold pass over thousands of rollouts chains many
@@ -1563,12 +1564,12 @@ export const readCodexUsageSessionsResultWith = (
         if (withholding.holds(session)) {
           continue;
         }
-        const ownership = decideCodexUsageOwnership(session, byId, isUnreadableSession);
-        if (ownership === 'deferred') {
+        const resolved = resolveCodexUsage(session, byId, isUnreadableSession);
+        if (resolved.ownership === 'deferred') {
           ownershipDeferredSessions++;
           continue;
         }
-        usageSessions.push(codexCollectedSession(session, byId, children, ownership === 'root'));
+        usageSessions.push(codexCollectedSession(resolved.session, byId, children, resolved.ownership === 'root'));
       }
 
       const observations = distinctCodexSkillObservations(sessions);

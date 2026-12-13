@@ -42,7 +42,7 @@ import {
   OPENCODE_LEGACY_TOOL_COUNT_SQL,
   OPENCODE_LEGACY_TURN_SQL,
   OPENCODE_LEGACY_UNRECOGNIZED_ROLE_SQL,
-  OPENCODE_V2_MALFORMED_ASSISTANT_SQL,
+  OPENCODE_V2_MALFORMED_MESSAGE_SQL,
   OPENCODE_V2_MESSAGE_SQL,
   OPENCODE_V2_SESSION_SQL,
   OPENCODE_V2_TOOL_COUNT_SQL,
@@ -112,10 +112,10 @@ interface OpenCodeMessageFixture {
 }
 interface OpenCodeTableFixture {
   /**
-   * Per-session counts of message rows whose payload is not valid JSON: `type = 'assistant'`
-   * rows in `session_message`, any row in the legacy `message` table (its role is in the payload).
+   * Per-session counts of malformed message payloads. The legacy role is inside the payload,
+   * so invalid JSON in that table counts for every role.
    */
-  malformedAssistantRows?: Array<{ n: number; session_id: string }>;
+  malformedMessageRows?: Array<{ n: number; session_id: string }>;
   messages: OpenCodeMessageFixture[];
   sessions: OpenCodeSessionFixture[];
   skillParts?: Array<{ data: string; id?: string; message_id: string; session_id: string; time_created?: number }>;
@@ -139,7 +139,7 @@ const writeOpenCodeLegacyTables = (storage: TestMemoryStorage, dbPath: string, f
   storage.writeDatabaseRows(dbPath, OPENCODE_LEGACY_TOOL_COUNT_SQL, fixture.tools ?? []);
   storage.writeDatabaseRows(dbPath, OPENCODE_LEGACY_TURN_SQL, fixture.turns ?? []);
   storage.writeDatabaseRows(dbPath, OPENCODE_LEGACY_MESSAGE_SQL, fixture.messages);
-  storage.writeDatabaseRows(dbPath, OPENCODE_LEGACY_MALFORMED_MESSAGE_SQL, fixture.malformedAssistantRows ?? []);
+  storage.writeDatabaseRows(dbPath, OPENCODE_LEGACY_MALFORMED_MESSAGE_SQL, fixture.malformedMessageRows ?? []);
   storage.writeDatabaseRows(dbPath, OPENCODE_LEGACY_UNRECOGNIZED_ROLE_SQL, fixture.unrecognizedTypes ?? []);
   storage.writeDatabaseRows(dbPath, openCodeLegacySkillPartSql(MAX_OPENCODE_SKILL_PARTS), fixture.skillParts ?? []);
 };
@@ -149,7 +149,7 @@ const writeOpenCodeV2Tables = (storage: TestMemoryStorage, dbPath: string, fixtu
   storage.writeDatabaseRows(dbPath, OPENCODE_V2_TOOL_COUNT_SQL, fixture.tools ?? []);
   storage.writeDatabaseRows(dbPath, OPENCODE_V2_TURN_SQL, fixture.turns ?? []);
   storage.writeDatabaseRows(dbPath, OPENCODE_V2_MESSAGE_SQL, fixture.messages);
-  storage.writeDatabaseRows(dbPath, OPENCODE_V2_MALFORMED_ASSISTANT_SQL, fixture.malformedAssistantRows ?? []);
+  storage.writeDatabaseRows(dbPath, OPENCODE_V2_MALFORMED_MESSAGE_SQL, fixture.malformedMessageRows ?? []);
   storage.writeDatabaseRows(dbPath, OPENCODE_V2_UNRECOGNIZED_TYPE_SQL, fixture.unrecognizedTypes ?? []);
   storage.writeDatabaseRows(dbPath, openCodeV2SkillPartSql(MAX_OPENCODE_SKILL_PARTS), fixture.skillParts ?? []);
 };
@@ -1110,7 +1110,7 @@ describe('DB-backed Harness collectors', () => {
         { id: 'claude-only', title: 'Claude only', directory: '/work', summary_additions: 0, summary_deletions: 0 },
       ],
       // The row the metric read excludes by `json_valid(data)` is counted per session.
-      malformedAssistantRows: [{ n: 1, session_id: 'damaged' }],
+      malformedMessageRows: [{ n: 1, session_id: 'damaged' }],
       messages: [
         assistantRow('damaged-claude', 'damaged', claudeAgentTurn),
         assistantRow('claude-only-1', 'claude-only', claudeAgentTurn),
@@ -1144,7 +1144,7 @@ describe('DB-backed Harness collectors', () => {
       // The legacy `message` row carries its role inside `data`, so a row the
       // metric read excludes by `json_valid(data)` may have been the native
       // assistant usage. It is counted per session, like the session_v2 one.
-      malformedAssistantRows: [{ n: 1, session_id: 'damaged' }],
+      malformedMessageRows: [{ n: 1, session_id: 'damaged' }],
       messages: [
         assistantRow('damaged-claude', 'damaged', claudeAgentTurn),
         assistantRow('claude-only-1', 'claude-only', claudeAgentTurn),
@@ -2240,7 +2240,7 @@ describe('one collection cache entry contract: a warm pass returns what the cold
   });
 
   test.each([
-    { collect: collectOpenCodeResult, fileName: 'opencode-db-cache.json', input: OPENCODE_DB, version: 21 },
+    { collect: collectOpenCodeResult, fileName: 'opencode-db-cache.json', input: OPENCODE_DB, version: 22 },
     { collect: collectCursorResult(), fileName: 'cursor-db-cache.json', input: CURSOR_DB, version: 12 },
   ])(
     'ignores a $fileName written at the version before $version and replaces it',

@@ -148,6 +148,14 @@ Codex session analysis reads the matching rollout JSONL under
   anchored by the child rollout's own context;
 - prompt events are deduplicated and bounded before being returned.
 
+For context compaction, Codex can log a separate summarization response.
+The reader keeps the latest `token_usage_record` until a `compacted` event
+confirms the same response ID. A regular `token_count` clears the candidate.
+Only the response's own `usage` belongs to the matching local thread and
+active turn. The reader counts a confirmed ID once, in its model phase,
+without moving the cumulative baseline. An unpaired response or a marker
+without matching evidence adds nothing. Replayed parent turns stay excluded.
+
 Forked rollouts can stamp copied `task_started` events at replay time while
 preserving their original, second-resolution `started_at`. A lag over two
 seconds is considered replay only when that original start also predates the
@@ -211,11 +219,19 @@ The analysis uses a read-only transaction and derives:
 - session span and outside-assistant time from the session event span;
 - ordered phases from the provider/model pair and recorded variant on assistant
   messages;
-- token and reported-cost totals from assistant message records;
+- token and reported-cost totals from assistant messages and v2 compaction
+  calls with token counters;
 - report token buckets and API-value estimates segmented by provider/model at
   each assistant message timestamp;
 - tools and user prompt text from message parts;
 - lineage from the native session parent ID.
+
+In v2, a `compaction` message with a `tokens` object records a separate
+summarization call. Tokenless markers add nothing. These calls use the same
+message identity and provider rules as assistant messages, including the
+exclusion of usage owned by Claude Agent SDK. They can contribute to the
+preceding prompt's turn without adding a user prompt or tool invocation.
+Missing completion times leave duration coverage partial.
 
 Reasoning-token counters are usage metrics, not an effort level. When an
 assistant message has no `variant`, the analysis displays effort as unavailable

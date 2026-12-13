@@ -5,12 +5,12 @@ import {
   type CodexRolloutReading,
   type CodexStateDatabase,
   codexChildLinksUnreadable,
-  decideCodexUsageOwnership,
   mergeCodexThreadMetadata,
   pickCodexReading,
   readCodexChildLinks,
   readCodexRollout,
   readCodexThreadMetadataForId,
+  resolveCodexUsage,
   withCodexStateDatabase,
 } from './codex-session-reading';
 import type { LocalHistoryError } from './errors';
@@ -227,13 +227,13 @@ export const readCodexSessionAnalysis = (
         const session = mergeCodexThreadMetadata(target.session, yield* metadata.thread(sourceSessionId));
         const { sessionsById, unreadableIds } = yield* readCodexDetailAncestors(session, filesBySessionId, metadata);
         // An ancestor absent from a partial listing may be an unlisted rollout.
-        const decision = decideCodexUsageOwnership(
+        const resolved = resolveCodexUsage(
           session,
           sessionsById,
           (sessionId) => listFailure !== null || unreadableIds.has(sessionId),
         );
-        const ownership: CodexUsageOwnership = decision === 'deferred' ? 'unknown' : decision;
-        return analysis(session, ownership, yield* metadata.childLinks(sourceSessionId));
+        const ownership: CodexUsageOwnership = resolved.ownership === 'deferred' ? 'unknown' : resolved.ownership;
+        return analysis(resolved.session, ownership, yield* metadata.childLinks(sourceSessionId));
       }),
     );
   });

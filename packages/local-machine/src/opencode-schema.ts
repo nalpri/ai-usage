@@ -29,6 +29,30 @@ export const OPENCODE_V2_TOOL_CONTENT_PREDICATE = `${OPENCODE_V2_ASSISTANT_CONTE
 /** The v2 counterpart of `OPENCODE_SKILL_PART_PREDICATE`: a tool item names its tool in `name`. */
 export const OPENCODE_V2_SKILL_CONTENT_PREDICATE = `${OPENCODE_V2_TOOL_CONTENT_PREDICATE} AND json_extract(c.value, '$.name') = 'skill'`;
 
+const compactionCounters = [
+  'tokens.input',
+  'tokens.output',
+  'tokens.reasoning',
+  'tokens.cache.read',
+  'tokens.cache.write',
+];
+
+/**
+ * A v2 compaction with token counters is a separate model call. Tokenless migration markers
+ * have no usage of their own. Filter them out before applying the detail message budget.
+ * Check JSON types before json_extract turns a boolean into a number or a malformed cache
+ * into absent counters. Both readers check json_valid(data) first.
+ */
+export const OPENCODE_V2_COMPACTION_METRICS = [
+  "json_type(data, '$.tokens') = 'object'",
+  "coalesce(json_type(data, '$.tokens.cache'), 'null') IN ('object', 'null')",
+  // Require a measured counter even when cost is present. An explicit zero qualifies.
+  `coalesce(${compactionCounters.map((field) => `json_extract(data, '$.${field}')`).join(', ')}) IS NOT NULL`,
+  ...[...compactionCounters, 'cost'].map(
+    (field) => `coalesce(json_type(data, '$.${field}'), 'null') IN ('integer', 'real', 'null')`,
+  ),
+].join(' AND ');
+
 /**
  * OpenCode has stored sessions in two schemas. The legacy one keeps sessions in
  * `session`, messages in `message` and their parts in `part`. The current one
@@ -112,7 +136,7 @@ export const openCodeSchemaError = (dbPath: string, tables: ReadonlySet<string>)
   });
 
 /**
- * The usage metrics of one assistant message, projected out of its JSON payload
+ * The usage metrics of one model call, projected out of its JSON payload
  * in SQL so a read never loads the message body, tool state or reasoning. Both
  * schemas are covered: the legacy payload carries `providerID`/`modelID`/`variant`
  * at the top level, the current one nests them under `model`. The row's

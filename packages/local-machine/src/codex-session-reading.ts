@@ -232,6 +232,41 @@ export const decideCodexUsageOwnership = (
 };
 
 /**
+ * Only the legacy cumulative fallback adds usage outside phases. A parent learned from the state
+ * database can own that snapshot while the child owns a separate compaction. Decide coverage after
+ * reading the ancestors, on each pass, without changing the cached session or its copy-selection counter.
+ */
+export const resolveCodexUsage = (
+  session: CodexSession,
+  byId: ReadonlyMap<string, CodexSession>,
+  isUnreadable: (sessionId: string) => boolean,
+): { ownership: 'deferred' | 'root' | 'session'; session: CodexSession } => {
+  if (!(session.parent && session.observedPriorTokenUsage)) {
+    return { ownership: 'session', session };
+  }
+  const local = session.phases.reduce(
+    (sum, phase) => ({ tin: sum.tin + phase.tin, tcr: sum.tcr + phase.tcr, tout: sum.tout + phase.tout }),
+    { tin: 0, tcr: 0, tout: 0 },
+  );
+  const localTotal = local.tin + local.tcr + local.tout;
+  if (localTotal > 0 && localTotal < session.tin + session.tcr + session.tout) {
+    const snapshot = {
+      ...session,
+      phases: [],
+      tin: session.tin - local.tin,
+      tcr: session.tcr - local.tcr,
+      tout: session.tout - local.tout,
+    };
+    const ownership = decideCodexUsageOwnership(snapshot, byId, isUnreadable);
+    if (ownership === 'root') {
+      return { ownership: 'session', session: { ...session, ...local } };
+    }
+    return { ownership, session };
+  }
+  return { ownership: decideCodexUsageOwnership(session, byId, isUnreadable), session };
+};
+
+/**
  * `session` with what the state database knows about its thread and the rollout does not say: the
  * parent, dates, working directory, a model where the rollout only says `codex`, the origin, nickname
  * and first prompt. Returns a new session and never writes `session` (its phases included), so a

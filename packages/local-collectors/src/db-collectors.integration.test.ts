@@ -160,7 +160,7 @@ describe('real SQLite harness collectors', () => {
     const row = result.rows.find((candidate) => candidate.source?.sourceSessionId === scenario.ids.v2Content);
 
     // The malformed assistant row is the only rejected record; non-object
-    // content items, idle, synthetic and compaction rows are not metrics.
+    // content items, idle, synthetic and tokenless compaction rows are not metrics.
     expect(result.warnings.map((warning) => warning.operation)).toEqual(['metricValidation']);
     expect(result.warnings[0]?.rejectedRecords).toBe(1);
     expect(row?.name).toBe('Real session_v2 fixture');
@@ -328,7 +328,7 @@ describe('real SQLite harness collectors', () => {
             v2AssistantData({ id: 'gpt-6.1-sol', providerID: 'openai' }, tokens, { created: startMs + seq * 1000 }, []);
           message('v2-user', 1, 'user', JSON.stringify({ text: 'Start', time: { created: startMs + 1000 } }));
           message('v2-assistant', 2, 'assistant', usage({ input: 30, output: 6 }, 2));
-          // Known types this collector does not read: never counted, whatever they carry.
+          // A compaction can be a call in its own right. Neither type is format drift.
           message('v2-compaction', 3, 'compaction', usage({ input: 9, output: 3 }, 3));
           message('v2-idle', 4, 'idle', JSON.stringify({ time: { created: startMs + 4000 } }));
           if (unknown) {
@@ -364,6 +364,14 @@ describe('real SQLite harness collectors', () => {
         const warm = await runAtHome(driftHome, collectOpenCodeResult);
 
         expect(plain.rows.length).toBe(Number(schemas.legacy) + Number(schemas.v2));
+        if (schemas.v2) {
+          expect(plain.rows.find((row) => row.source?.sourceSessionId === 'v2-session')).toMatchObject({
+            calls: 2,
+            tokIn: 39,
+            tokOut: 9,
+            turns: 1,
+          });
+        }
         expect(plain.warnings).toEqual([]);
         expect(cold.rows).toEqual(plain.rows);
         expect(cold.retiredSourceSessionIds).toEqual(plain.retiredSourceSessionIds);
@@ -380,6 +388,41 @@ describe('real SQLite harness collectors', () => {
         expect(warm).toEqual(cold);
       },
     );
+
+    test('reports broken compaction metrics before drift and never retires a damaged session', async () => {
+      const home = await makeHome();
+      await seedDatabase(home, { legacy: false, v2: true }, true);
+      const database = new Database(join(home, OPENCODE_DATABASE_RELATIVE_PATH));
+      try {
+        const sessionId = 'damaged';
+        insertV2Session(database, { directory: '/work/fixture', id: sessionId, title: null }, startMs);
+        const compact = (id: string, seq: number, data: string) =>
+          insertV2Message(database, { data, id, seq, sessionId, type: 'compaction' }, startMs + seq * 1000);
+        compact(
+          'foreign',
+          1,
+          JSON.stringify({ model: { id: 'opus', providerID: 'claude-agent' }, tokens: { input: 4 } }),
+        );
+        compact('malformed', 2, '{invalid');
+        compact('invalid', 3, JSON.stringify({ tokens: { input: -1 } }));
+        compact('wrong-shape', 4, JSON.stringify({ tokens: 'invalid' }));
+        compact('marker', 5, JSON.stringify({ recent: 'previous' }));
+        compact('boolean', 6, JSON.stringify({ tokens: { input: true } }));
+        compact('bad-cache', 7, JSON.stringify({ tokens: { cache: [42] } }));
+        compact('empty', 8, JSON.stringify({ cost: 0, tokens: {} }));
+        compact('null-input', 9, JSON.stringify({ tokens: { input: null } }));
+        compact('unknown', 10, JSON.stringify({ tokens: { future_metric: 123 } }));
+      } finally {
+        database.close();
+      }
+      const result = await runAtHome(home, collectOpenCodeResult);
+      expect(result.rows.map((row) => row.source?.sourceSessionId)).toEqual(['v2-session']);
+      expect(result.retiredSourceSessionIds).toEqual([]);
+      expect(result.warnings).toMatchObject([
+        { operation: 'metricValidation', rejectedRecords: 8 },
+        driftWarning(1, 'future-kind'),
+      ]);
+    });
 
     test('names an unknown record after every other warning of the pass', async () => {
       const home = await makeHome();
