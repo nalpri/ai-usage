@@ -1,4 +1,12 @@
 /* Disk lens of the Work view. Colours come from the `--wt-*` tokens the Work surface sets. */
+.wd-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 20px;
+}
 .wd-sr-only {
   position: absolute;
   width: 1px;
@@ -96,6 +104,8 @@
   border-radius: 6px;
 }
 .wd-scroll {
+  /* Keep the table's absolutely positioned screen reader labels inside the scrolling region. */
+  position: relative;
   max-width: 100%;
   margin-top: 8px;
   overflow-x: auto;

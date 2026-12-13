@@ -1,4 +1,5 @@
 import { tick } from 'svelte';
+import type { NavigationEnd } from '../shell/navigation';
 
 /** A campaign virtual list that can bring a row into view and focus it. */
 export interface CampaignFocusTarget {
@@ -7,13 +8,13 @@ export interface CampaignFocusTarget {
 
 /** The two ends of a navigation, as `beforeNavigate` reports them. */
 export interface CampaignNavigationEnds {
-  readonly from?: { readonly url: URL } | null;
-  readonly to?: { readonly url: URL } | null;
+  readonly from?: Pick<NavigationEnd, 'route' | 'url'> | null;
+  readonly to?: Pick<NavigationEnd, 'route' | 'url'> | null;
 }
 
 export interface CampaignFocusRestorationOptions {
   readonly campaignView: () => 'list' | 'timeline';
-  readonly pathname: () => string;
+  readonly routeId: () => NavigationEnd['route']['id'];
   readonly searchExpanded: () => boolean;
   readonly selectedSessionId: () => string;
 }
@@ -50,9 +51,7 @@ export const createCampaignFocusRestoration = (options: CampaignFocusRestoration
 
   /** A restoration that started at `generation` no longer applies once a session is open or the page left. */
   const superseded = (generation: number): boolean =>
-    generation !== focusRestoreGeneration ||
-    Boolean(options.selectedSessionId()) ||
-    options.pathname() !== '/campaigns';
+    generation !== focusRestoreGeneration || Boolean(options.selectedSessionId()) || options.routeId() !== '/campaigns';
 
   const restoreFocus = async (): Promise<void> => {
     if (!pendingFocus) {
@@ -90,10 +89,13 @@ export const createCampaignFocusRestoration = (options: CampaignFocusRestoration
     /** The `beforeNavigate` handler: closing a session panel on the page marks its row for focus. */
     beforeNavigate: (navigation: CampaignNavigationEnds): void => {
       focusRestoreGeneration += 1;
-      const from = navigation.from?.url;
-      const to = navigation.to?.url;
-      if (from?.pathname === '/campaigns' && to?.pathname === '/campaigns' && !to.searchParams.has('selectedSession')) {
-        pendingFocus = detailOpenerId || from.searchParams.get('selectedSession') || '';
+      const { from, to } = navigation;
+      if (
+        from?.route.id === '/campaigns' &&
+        to?.route.id === '/campaigns' &&
+        !to.url.searchParams.has('selectedSession')
+      ) {
+        pendingFocus = detailOpenerId || from.url.searchParams.get('selectedSession') || '';
       }
     },
     /** The `onDestroy` handler: a restoration still waiting for the DOM no longer applies. */

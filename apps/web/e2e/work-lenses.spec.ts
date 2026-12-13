@@ -271,6 +271,28 @@ test("one search's failed timeline is not shown while another search is read", a
   await expect(failure).toHaveCount(0);
 });
 
+test('Disk keeps the views beside the heading on desktop and scrolls only the table on mobile', async ({ page }) => {
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await openWork(page, '?view=disk');
+  await expectLens(page, LENSES[3]);
+  await page.evaluate(() => document.fonts.ready);
+  const heading = page.getByRole('heading', { level: 1, name: LENSES[3].heading });
+  const [title, views] = await Promise.all([heading.boundingBox(), switcher(page).boundingBox()]);
+  if (!(title && views)) {
+    throw new Error('The Disk heading and view switcher must be visible');
+  }
+  expect(views.x).toBeGreaterThan(title.x + title.width);
+  expect(views.y).toBeLessThan(title.y + title.height);
+  expect(views.y + views.height).toBeGreaterThan(title.y);
+
+  await page.setViewportSize({ height: 844, width: 390 });
+  await expect(lensLink(page, 'Disk')).toBeInViewport();
+  const checkouts = page.getByRole('region', { name: 'In use checkouts', exact: true });
+  await expect(checkouts).toBeVisible();
+  expect(await checkouts.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
 test('the Disk lens lists each checkout once, in a table read by row and column', async ({ page }) => {
   await openWork(page, '?view=disk');
   await expect(page.getByRole('heading', { level: 1, name: 'Checkouts on this machine', exact: true })).toBeVisible();

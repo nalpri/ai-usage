@@ -109,7 +109,7 @@
   let previousKey = $state<QueryKey>();
   const focusRestoration = createCampaignFocusRestoration({
     campaignView: () => campaignView,
-    pathname: () => page.url.pathname,
+    routeId: () => page.route.id,
     searchExpanded: () => explorationState.searchExpanded,
     selectedSessionId: () => selectedSessionId,
   });

@@ -10,7 +10,11 @@ compileCampaignRuneModulesForClient();
 
 const { createCampaignFocusRestoration } = await import('./campaigns-focus-restoration.svelte');
 
-const campaigns = (query = ''): { url: URL } => ({ url: new URL(`http://127.0.0.1/campaigns${query}`) });
+const campaigns = (query = '', pathname = '/campaigns') => ({
+  route: { id: '/campaigns' as const },
+  url: new URL(`http://127.0.0.1${pathname}${query}`),
+});
+const elsewhere = { route: { id: null }, url: new URL('http://127.0.0.1/sessions') };
 const closing = (from: string): CampaignNavigationEnds => ({
   from: campaigns(from),
   to: campaigns('?selectedCampaign=c'),
@@ -35,14 +39,14 @@ const setup = (
 ) => {
   const environment = {
     campaignView: 'list' as 'list' | 'timeline',
-    pathname: '/campaigns',
+    routeId: '/campaigns' as const,
     searchExpanded: true,
     selectedSessionId: '',
     ...overrides,
   };
   const focus = createCampaignFocusRestoration({
     campaignView: () => environment.campaignView,
-    pathname: () => environment.pathname,
+    routeId: () => environment.routeId,
     searchExpanded: () => environment.searchExpanded,
     selectedSessionId: () => environment.selectedSessionId,
   });
@@ -81,9 +85,21 @@ describe('campaign focus restoration', () => {
   test('opening a session or leaving the page marks nothing', () => {
     const { focus } = setup();
     focus.beforeNavigate({ from: campaigns('?selectedSession=a'), to: campaigns('?selectedSession=b') });
-    focus.beforeNavigate({ from: campaigns('?selectedSession=a'), to: { url: new URL('http://127.0.0.1/sessions') } });
+    focus.beforeNavigate({ from: campaigns('?selectedSession=a'), to: elsewhere });
     focus.beforeNavigate({ from: null, to: campaigns() });
     expect(focus.pendingFocus).toBe('');
+  });
+
+  test('closing on an encoded Campaigns path restores the session on the matched route', async () => {
+    const { focus } = setup();
+    const search = target(true);
+    focus.searchVirtualList = search.list;
+    focus.beforeNavigate({
+      from: campaigns('?selectedSession=row-1', '/%63ampaigns'),
+      to: campaigns('', '/%63ampaigns'),
+    });
+    await focus.restoreFocus();
+    expect(search.keys).toEqual(['row-1']);
   });
 
   test('focuses the pending row in the expanded search list once and forgets the opener', async () => {
@@ -109,7 +125,7 @@ describe('campaign focus restoration', () => {
       focus.detailOpenerId = 'row-1';
       const restoring = focus.restoreFocus();
       if (interrupt === 'navigate') {
-        focus.beforeNavigate({ from: campaigns(), to: { url: new URL('http://127.0.0.1/sessions') } });
+        focus.beforeNavigate({ from: campaigns(), to: elsewhere });
       } else {
         focus.destroy();
       }
@@ -120,7 +136,7 @@ describe('campaign focus restoration', () => {
   });
 
   test('an open session or another page cancels the restoration', async () => {
-    for (const overrides of [{ selectedSessionId: 'row-2' }, { pathname: '/sessions' }]) {
+    for (const overrides of [{ selectedSessionId: 'row-2' }, { routeId: null }]) {
       const { focus } = setup(overrides);
       const search = target(true);
       focus.searchVirtualList = search.list;
