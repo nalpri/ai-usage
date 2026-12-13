@@ -782,6 +782,64 @@ describe('sessions without token counters beside the Overview totals (ADR 0118)'
     return body.slice(start, body.indexOf('</section>', start));
   };
 
+  test('distinguishes an unmeasured day and hour from a measured free session on the same surfaces', () => {
+    const { rows, tableRows: _tableRows, ...support } = demoReportPayload;
+    const first = rows[0]!;
+    const renderAmount = (usageUnavailable: boolean) => {
+      const result = projectFocusedOverview(
+        [
+          {
+            ...first,
+            costApprox: 0,
+            costActual: null,
+            costKnown: !usageUnavailable,
+            freshTokens: 0,
+            tokIn: 0,
+            tokOut: 0,
+            tokCr: 0,
+            tokCw: 0,
+            tokenTotal: 0,
+            usageUnavailable,
+          },
+        ],
+        support,
+        {
+          includeAdvanced: true,
+          includeCounterCoverage: true,
+          query: {
+            filters: { fields: {}, harness: [], machine: [], origin: [], query: '' },
+            range: { from: null, to: null },
+            revision: 'missing-counters',
+          },
+          timeline: { dimension: 'harness', granularity: 'day' },
+        },
+      );
+      const body = render(fixture, { props: { result } }).body;
+      return {
+        busiest: textOf(
+          body.slice(body.indexOf('Busiest day'), body.indexOf('</button>', body.indexOf('Busiest day'))),
+        ),
+        coverage: textOf(
+          body.slice(body.indexOf('Pricing coverage'), body.indexOf('</dl>', body.indexOf('Pricing coverage'))),
+        ),
+        heatmap: body.split('data-heatmap-day=')[1]?.split('</button>')[0],
+        punchcard: textOf(body.split('aria-label="Punchcard"')[1]?.split('</table>')[0] ?? ''),
+      };
+    };
+    const missing = renderAmount(true);
+    for (const surface of Object.values(missing)) {
+      expect(surface).toContain('1 of 1 sessions without token counters');
+      expect(surface).toContain('—');
+      expect(surface).not.toContain('$0.00');
+    }
+    const free = renderAmount(false);
+    for (const surface of [free.busiest, free.heatmap, free.punchcard]) {
+      expect(surface).toContain('$0.00');
+      expect(surface).not.toContain(MENTION);
+    }
+    expect(free.coverage).toContain('1 / 1');
+  });
+
   test('names them in the headline section, and nowhere without them', () => {
     const result = focusedOverview();
     const counted = { ...result, summary: { ...result.summary, unmeasuredSessions: 2 } };

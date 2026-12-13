@@ -241,10 +241,7 @@ test('anchors the virtual Session viewport inside the screen on desktop and mobi
     expect(rowHeight).toBeLessThanOrEqual(viewportCase.maximumRowHeight);
 
     if (viewportCase.mode === 'desktop') {
-      // This browser harness renders SessionTable directly. Keep that absence
-      // explicit, then install a clearly named synthetic export anchor in the
-      // production sibling position so the probe exercises external chrome.
-      await expect(page.locator('[data-sessions-export]')).toHaveCount(0);
+      // Probe the actual export toolbar and table stack used by production.
       await expect(page.locator('[data-session-table-owner]')).toHaveCount(1);
       const gaps = await page.locator('[data-session-table-owner]').evaluate((owner) => {
         const output = owner.closest('[data-report-complete-output]');
@@ -253,29 +250,11 @@ test('anchors the virtual Session viewport inside the screen on desktop and mobi
         }
         return { original: getComputedStyle(output).rowGap, wrapped: getComputedStyle(owner.parentElement).rowGap };
       });
-      expect(gaps.wrapped).toBe(gaps.original);
-      expect(gaps.wrapped).toBe('14px');
-      await page.evaluate(() => {
-        const fixtureOwner = document.querySelector('[data-session-table-owner]');
-        if (!fixtureOwner?.parentElement) {
-          throw new Error('Synthetic Sessions table owner is unavailable');
-        }
-        const rowGap = Number.parseFloat(getComputedStyle(fixtureOwner.parentElement).rowGap);
-        if (!Number.isFinite(rowGap)) {
-          throw new Error('Synthetic Sessions table owner has no measurable row gap');
-        }
-        const exportAnchor = document.createElement('div');
-        exportAnchor.dataset.sessionGeometryExportFixture = 'true';
-        exportAnchor.dataset.sessionsExport = '';
-        // The production export sibling exists before the surface is measured.
-        // Cancel the grid gap introduced only by installing this test anchor.
-        exportAnchor.style.marginBlockEnd = `${-rowGap}px`;
-        fixtureOwner.parentElement.insertBefore(exportAnchor, fixtureOwner);
-      });
-      const exportFixture = page.locator('[data-session-geometry-export-fixture][data-sessions-export]');
-      await expect(exportFixture).toHaveCount(1);
+      expect(gaps).toEqual({ original: '14px', wrapped: '10px' });
+      const exportToolbar = page.locator('[data-sessions-export]');
+      await expect(exportToolbar).toHaveCount(1);
       expect(
-        await exportFixture.evaluate(
+        await exportToolbar.evaluate(
           (element) =>
             element.parentElement === document.querySelector('[data-session-table-owner]')?.parentElement &&
             element.nextElementSibling?.matches('[data-session-table-owner]'),
@@ -289,13 +268,13 @@ test('anchors the virtual Session viewport inside the screen on desktop and mobi
       );
       const initialSurfaceHeight = await surface.evaluate((element) => element.clientHeight);
       await page.evaluate(() => {
-        const exportAnchor = document.querySelector('[data-session-geometry-export-fixture][data-sessions-export]');
+        const exportAnchor = document.querySelector('[data-sessions-export]');
         if (!exportAnchor?.parentElement) {
-          throw new Error('Synthetic Sessions export anchor is unavailable');
+          throw new Error('Sessions export toolbar is unavailable');
         }
         const rowGap = Number.parseFloat(getComputedStyle(exportAnchor.parentElement).rowGap);
         if (!Number.isFinite(rowGap)) {
-          throw new Error('Synthetic Sessions export anchor has no measurable row gap');
+          throw new Error('Sessions export toolbar has no measurable row gap');
         }
         const probe = document.createElement('div');
         probe.dataset.sessionGeometryProbe = 'true';
@@ -312,8 +291,8 @@ test('anchors the virtual Session viewport inside the screen on desktop and mobi
       expect(
         await geometryProbe.evaluate(
           (element) =>
-            element.parentElement === document.querySelector('[data-session-geometry-export-fixture]')?.parentElement &&
-            element.nextElementSibling?.matches('[data-session-geometry-export-fixture][data-sessions-export]'),
+            element.parentElement === document.querySelector('[data-sessions-export]')?.parentElement &&
+            element.nextElementSibling?.matches('[data-sessions-export]'),
         ),
       ).toBe(true);
       await expect
@@ -332,8 +311,7 @@ test('anchors the virtual Session viewport inside the screen on desktop and mobi
       await expect
         .poll(async () => await surface.evaluate((element) => element.clientHeight))
         .toBe(initialSurfaceHeight);
-      await exportFixture.evaluate((element) => element.remove());
-      await expect(page.locator('[data-sessions-export]')).toHaveCount(0);
+      await expect(exportToolbar).toBeVisible();
     }
 
     await page.setViewportSize({
@@ -562,7 +540,9 @@ test('keeps the mobile Session drawer modal, trapped, safe, and restorable', asy
   expect(initialNavigationLabel).not.toBeNull();
   await expect(drawer.getByRole('button', { name: 'Next session (j)' })).toBeEnabled();
   await page.keyboard.press('j');
-  await expect(drawer.getByText('Recover Claude history', { exact: true }).first()).toBeVisible();
+  // Sessions traverses individual matches, including children of a collapsed campaign.
+  await expect(drawer.getByText('Review analytics model', { exact: true }).first()).toBeVisible();
+  await expect(drawer.getByRole('button', { name: 'Previous session (k)' })).toBeEnabled();
   await page.keyboard.press('k');
   await expect(drawer.getByText('Build report UI', { exact: true }).first()).toBeVisible();
   await expect(drawerNavigation).toHaveAttribute('aria-label', initialNavigationLabel ?? '');
@@ -608,6 +588,33 @@ test('keeps the mobile Session drawer modal, trapped, safe, and restorable', asy
   await expect(sessionTrigger).toBeFocused();
   await expect.poll(async () => await selectionCloseCount(page)).toBe(1);
   expect(lifecycleWarnings()).toEqual([]);
+});
+
+test('returns from a collapsed child after opening a campaign URL directly', async ({ page }) => {
+  await openHydratedReport(page, '/?tab=sessions');
+  await openBuildReportRootSession(page, 'desktop');
+  const drawer = page.getByRole('dialog', { name: 'Session details' });
+  await expect(drawer).toBeVisible();
+  const campaignUrl = page.url();
+  expect(new URL(campaignUrl).pathname.startsWith('/campaigns/')).toBe(true);
+
+  // Give the direct address a non-report predecessor. Closing must replace the entry.
+  await page.goto('/sources');
+  const previousUrl = page.url();
+  await openHydratedReport(page, campaignUrl);
+  await expect(drawer.getByRole('button', { name: 'Next session (j)' })).toBeEnabled();
+  await drawer.focus();
+  await page.keyboard.press('j');
+  await expect(drawer.getByText('Review analytics model', { exact: true }).first()).toBeVisible();
+  await expect(drawer.getByRole('button', { name: 'Previous session (k)' })).toBeEnabled();
+  await page.keyboard.press('k');
+  await expect(page).toHaveURL(campaignUrl);
+  await expect(drawer.getByText('Build report UI', { exact: true }).first()).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(drawer).toBeHidden();
+  await expect.poll(() => new URL(page.url()).pathname).toBe('/');
+  await page.goBack();
+  await expect(page).toHaveURL(previousUrl);
 });
 
 test('keeps the desktop Session drawer nonmodal and outside-focus friendly', async ({ page }, testInfo) => {

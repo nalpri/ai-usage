@@ -1,26 +1,13 @@
 import { calculateAnalytics } from '@ai-usage/report-core/analytics';
+import type { FocusedReportSupport } from '@ai-usage/report-core/focused-report-query';
+import { enrichSessionPresentationRow } from '@ai-usage/report-core/session-query';
+import type { WebContractClient } from '@ai-usage/web-contract';
 import { ORPCError } from '@orpc/client';
-export const FOCUSED_REPORT_E2E_FAILURE_KEY = '__aiUsageE2EFocusedReportFailure';
-
-import {
-  type FocusedBreakdownRequest,
-  type FocusedBreakdownResult,
-  type FocusedOverviewRequest,
-  type FocusedOverviewResult,
-  type FocusedReportSupport,
-  type FocusedSupportResult,
-  projectFocusedBreakdown,
-  projectFocusedOverview,
-  projectFocusedSupport,
-} from '@ai-usage/report-core/focused-report-query';
-import type { SessionQueryServerResult } from '@ai-usage/report-core/session-query';
 import { demoReportPayload } from '../../../foundation/report-data';
-import {
-  parseReportRevision,
-  reportManifestRequestFingerprint,
-  type WebReportRevisionBootstrapResult,
-  type WebReportRevisionManifestResult,
-} from '../web-report-payload';
+import type { SyntheticReportRuntime } from '../core/report-clients';
+import { createInMemoryReportRpc, type InMemoryReportRpcOptions } from './in-memory-report-rpc';
+
+export const FOCUSED_REPORT_E2E_FAILURE_KEY = '__aiUsageE2EFocusedReportFailure';
 
 export const FOCUSED_REPORT_E2E_CONTROL_KEY = '__aiUsageE2EFocusedReportControl';
 export const FOCUSED_REPORT_E2E_ENABLED_KEY = '__aiUsageE2EFocusedReportEnabled';
@@ -50,33 +37,13 @@ export const FOCUSED_REPORT_E2E_SESSION_SHAPE_KEY = '__aiUsageE2ESessionShape';
  */
 export const FOCUSED_REPORT_E2E_MISSING_TOKEN_COUNTERS_KEY = '__aiUsageE2EMissingTokenCounters';
 
-interface FocusedReportSource {
-  readonly getBootstrap: (options?: { readonly signal?: AbortSignal }) => Promise<WebReportRevisionBootstrapResult>;
-  readonly getBreakdown: (
-    request: FocusedBreakdownRequest,
-    options?: { readonly signal?: AbortSignal },
-  ) => Promise<SessionQueryServerResult<FocusedBreakdownResult>>;
-  readonly getOverview: (
-    request: FocusedOverviewRequest,
-    options?: { readonly signal?: AbortSignal },
-  ) => Promise<SessionQueryServerResult<FocusedOverviewResult>>;
-}
-
-const FIXTURE_CAPTURE_FINGERPRINT = 'e'.repeat(64);
-/** The one revision every e2e report fixture names. */
+/** Revision of the isolated shell activity fixture. */
 export const FOCUSED_REPORT_E2E_REVISION = 'focused-e2e-revision';
 
 interface FocusedResponseGate {
   arm: () => void;
   release: () => void;
   waitUntilBlocked: () => Promise<void>;
-}
-
-export interface FocusedReportE2EFixture {
-  bootstrap: FocusedSupportResult;
-  overviewRows: typeof demoReportPayload.rows;
-  source: FocusedReportSource;
-  waitForResponse: () => Promise<void>;
 }
 
 interface ResolvablePromise {
@@ -98,24 +65,23 @@ const createResolvablePromise = (): ResolvablePromise => {
   return { promise, resolve: resolvePromise };
 };
 
-const reportSupport = (noLocalData: boolean): FocusedReportSupport => {
-  const { rows: _rows, tableRows: _tableRows, ...support } = demoReportPayload;
-  return noLocalData
-    ? {
-        ...support,
-        analytics: calculateAnalytics([], Date.parse(demoReportPayload.generatedAt)),
-      }
-    : support;
+const reportSupport = (rows: typeof demoReportPayload.rows): FocusedReportSupport => {
+  const { rows: initial, tableRows: _tableRows, ...support } = demoReportPayload;
+  if (rows === initial) {
+    return support;
+  }
+  return {
+    ...support,
+    analytics: calculateAnalytics(
+      rows.map((row) => ({
+        ...row,
+        date: row.date ? new Date(row.date) : null,
+        endDate: row.endDate ? new Date(row.endDate) : null,
+      })),
+      Date.parse(support.generatedAt),
+    ),
+  };
 };
-
-const success = <Result extends { requestFingerprint: string; revision: string }>(
-  data: Result,
-): SessionQueryServerResult<Result> => ({
-  data,
-  ok: true,
-  requestFingerprint: data.requestFingerprint,
-  revision: data.revision,
-});
 
 const createResponseGate = (): { control: FocusedResponseGate; waitForResponse: () => Promise<void> } => {
   let pending: PendingResponseGate | undefined;
@@ -391,64 +357,85 @@ const focusedOverviewRows = (): typeof demoReportPayload.rows => {
   });
 };
 
-export const createFocusedReportE2EFixture = (): FocusedReportE2EFixture | undefined => {
-  if (Reflect.get(globalThis, FOCUSED_REPORT_E2E_ENABLED_KEY) !== true) {
-    return;
-  }
-
+const installResponseGate = () => {
   const gate = createResponseGate();
   Reflect.set(globalThis, FOCUSED_REPORT_E2E_CONTROL_KEY, gate.control);
-  const noLocalData = Reflect.get(globalThis, FOCUSED_REPORT_E2E_NO_LOCAL_DATA_KEY) === true;
-  const support = reportSupport(noLocalData);
-  const overviewRows = noLocalData ? [] : focusedOverviewRows();
-  const bootstrap = projectFocusedSupport(
-    support,
-    {
-      harness: noLocalData ? [] : ['codex'],
-      machine: noLocalData ? [] : [{ label: 'Fixture Machine', value: 'fixture-machine' }],
-      truncated: false,
-    },
-    { revision: FOCUSED_REPORT_E2E_REVISION },
-  );
-  const manifest: WebReportRevisionManifestResult = {
-    manifest: {
-      captureFingerprint: FIXTURE_CAPTURE_FINGERPRINT,
-      expiresAt: Date.parse('2030-01-01T00:00:00.000Z'),
-      generatedAt: demoReportPayload.generatedAt,
-      publishedAt: Date.parse(demoReportPayload.generatedAt),
-      revision: parseReportRevision(FOCUSED_REPORT_E2E_REVISION),
-      rowsBytes: 1,
-      supportBytes: 1,
-    },
-    ok: true,
-    requestFingerprint: reportManifestRequestFingerprint,
-  };
-
-  return {
-    bootstrap,
-    overviewRows,
-    source: {
-      getBreakdown: async (request) => {
-        const data = projectFocusedBreakdown(overviewRows, support, request);
-        await gate.waitForResponse();
-        return success(data);
-      },
-      getBootstrap: async () => {
-        await gate.waitForResponse();
-        return { ...manifest, bootstrap };
-      },
-      getOverview: async (request) => {
-        const data = projectFocusedOverview(overviewRows, support, request);
-        await gate.waitForResponse();
-        return success(data);
-      },
-    },
-    waitForResponse: async () => {
-      await gate.waitForResponse();
-      if (Reflect.get(globalThis, FOCUSED_REPORT_E2E_FAILURE_KEY) === true) {
-        Reflect.deleteProperty(globalThis, FOCUSED_REPORT_E2E_FAILURE_KEY);
-        throw new ORPCError('Unavailable', { message: 'The report request is temporarily unavailable.' });
-      }
-    },
+  return async (): Promise<void> => {
+    await gate.waitForResponse();
+    if (Reflect.get(globalThis, FOCUSED_REPORT_E2E_FAILURE_KEY) === true) {
+      Reflect.deleteProperty(globalThis, FOCUSED_REPORT_E2E_FAILURE_KEY);
+      throw new ORPCError('Unavailable', { message: 'The report request is temporarily unavailable.' });
+    }
   };
 };
+
+export const syntheticReportRpcOptions = (
+  mode: 'demo' | 'e2e',
+  publicationRevision: () => string | undefined,
+): InMemoryReportRpcOptions => {
+  const hooked = mode === 'e2e' && Reflect.get(globalThis, FOCUSED_REPORT_E2E_ENABLED_KEY) === true;
+  const empty = hooked && Reflect.get(globalThis, FOCUSED_REPORT_E2E_NO_LOCAL_DATA_KEY) === true;
+  let rows = demoReportPayload.rows;
+  if (empty) {
+    rows = [];
+  } else if (hooked) {
+    rows = focusedOverviewRows();
+  }
+  const support = reportSupport(rows);
+  const providerRows = rows.map(enrichSessionPresentationRow);
+  const machines = new Map<string, string>();
+  for (const { source } of providerRows) {
+    if (source?.machineId) {
+      machines.set(source.machineId, source.machineLabel ?? source.machineId);
+    }
+  }
+  const machine = Array.from(machines, ([value, label]) => ({ value, label }));
+  const harness = [...new Set(providerRows.map((row) => row.harness))].sort();
+  const options = { filterOptions: { harness, machine, truncated: false }, rows, support, providerRows };
+  if (mode === 'demo') {
+    return { ...options, revision: () => 'synthetic-demo' };
+  }
+  const revision = () => publicationRevision() ?? 'synthetic-e2e';
+  if (hooked) {
+    // Hooked scenarios exercise the absence of an observation. The default fixture
+    // instead carries a dated observation so machine filters can present its age.
+    return { ...options, revision, beforeAnswer: installResponseGate() };
+  }
+  return {
+    ...options,
+    machineFreshness: {
+      kind: 'available',
+      machines: [{ id: 'fixture-machine', label: 'Fixture Machine', lastSeenAt: '2026-05-11T12:00:00.000Z' }],
+      observedAt: support.generatedAt,
+      omittedMachines: 0,
+      skippedRows: 0,
+    },
+    revision,
+  };
+};
+
+// The shell's browser RPC and Query cache survive route changes together. Reuse the
+// in-memory transport for the same lifetime so cached revisions and labels stay readable.
+const transports = new WeakMap<WebContractClient, { mode: 'demo' | 'e2e'; client: WebContractClient }>();
+
+// The server renders from hydration only. Install browser hooks when a client is actually requested.
+export const createSyntheticReportRuntime: SyntheticReportRuntime = (mode, publicationRevision, rpc) => ({
+  presentation:
+    mode === 'demo'
+      ? { isDemo: true, freshnessStatus: 'Synthetic data', providerStatus: false, quotaHistory: 'hidden' }
+      : { isDemo: false, freshnessStatus: null, providerStatus: true, quotaHistory: 'offered' },
+  client: () => {
+    const cached = rpc && transports.get(rpc);
+    if (cached?.mode === mode) {
+      return cached.client;
+    }
+    const client = createInMemoryReportRpc({
+      ...syntheticReportRpcOptions(mode, publicationRevision),
+      ...(mode === 'e2e' && rpc ? { quotaHistory: rpc.quota.history } : {}),
+    });
+    if (rpc) {
+      transports.set(rpc, { mode, client });
+    }
+    return client;
+  },
+});

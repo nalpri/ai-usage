@@ -1,6 +1,5 @@
 import { parseSessionQueryRequest } from '@ai-usage/report-core/session-query';
 import { parseDashboardSearchUrl } from '../../../foundation/navigation/svelte/dashboard-url';
-import { demoReportPayload } from '../../../foundation/report-data';
 import type { RuntimeMode } from '../../../foundation/runtime-mode';
 import type { WebQueryHydrationState } from '../../../query/client';
 import type { WebQueryRuntime, WebQueryRuntimeOptions } from '../../../query/composition';
@@ -20,7 +19,6 @@ import { dashboardSearchCodec } from '../../shell/navigation';
 import { reportUnexpectedPrefetchFailure } from '../../shell/prefetch-errors';
 import { createAwaitedRouteQueryState } from '../../shell/query-load';
 import { campaignSessionSelectionQuery } from '../actions/campaign-session-controls-binding';
-import { toWebReportPayload, type WebReportPayload } from '../web-report-payload';
 import { ReportBootstrapUnavailableError, SyntheticReportUnavailableError } from './report-errors';
 
 export { ReportBootstrapUnavailableError, SyntheticReportUnavailableError } from './report-errors';
@@ -34,7 +32,6 @@ export interface LiveReportPageData {
 
 export interface SyntheticReportPageData {
   readonly mode: 'demo' | 'e2e';
-  readonly payload: WebReportPayload;
   readonly queryState: WebQueryHydrationState;
 }
 
@@ -43,8 +40,6 @@ export type ReportPageData = LiveReportPageData | SyntheticReportPageData;
 export const deferredLiveReportQueryState = (): WebQueryHydrationState => ({
   dehydratedState: { mutations: [], queries: [] },
 });
-
-const syntheticPayload = toWebReportPayload(demoReportPayload);
 
 /**
  * The report page a request renders: its address, read for the dashboard search, and the session or
@@ -95,7 +90,7 @@ export const prefetchReportRoute = async (
  * `load` already acquired; synthetic modes keep their payload client-owned so demo and e2e runs are
  * served from the bundle rather than inlined into every document, and acquire nothing. Synthetic
  * modes exist on the development server only: `developmentServer` is SvelteKit's compile-time `dev`,
- * and a production build refuses them rather than render a destination it compiled out.
+ * and a production build refuses them rather than load an adapter it compiled out.
  */
 export const reportPageDataFor = (
   mode: RuntimeMode,
@@ -106,7 +101,7 @@ export const reportPageDataFor = (
     if (!developmentServer) {
       throw new SyntheticReportUnavailableError(mode);
     }
-    return { mode, payload: syntheticPayload, queryState: deferredLiveReportQueryState() };
+    return { mode, queryState: deferredLiveReportQueryState() };
   }
   if (serverQueryState === undefined) {
     throw new ReportBootstrapUnavailableError('read-failed');
@@ -159,7 +154,12 @@ const prefetchInitialDestination = async (
       lookupRow: undefined,
       revision: commit.descriptor.revision,
       route,
-      window: commit.sessions ? sessionWindowView(commit.sessions, initialSessionWindowIntent(), false) : undefined,
+      window: commit.sessions
+        ? {
+            ...sessionWindowView(commit.sessions, initialSessionWindowIntent(), false),
+            timeZone: commit.descriptor.bootstrap.support.timeZone,
+          }
+        : undefined,
     });
     if (selection.kind !== 'loading') {
       return;

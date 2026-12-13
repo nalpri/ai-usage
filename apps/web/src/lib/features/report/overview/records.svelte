@@ -19,13 +19,14 @@
     topTitle,
   } from '@ai-usage/design-system/svelte';
   import type { FocusedOverviewRecords, FocusedOverviewSessionItem } from '@ai-usage/report-core/focused-report-query';
-  import { fmtCount, fmtDateOnly, fmtDuration, fmtMoney, fmtNum } from '../../../foundation/presentation/format';
+  import { fmtCount, fmtDateOnly, fmtDuration, fmtNum } from '../../../foundation/presentation/format';
   import {
     apiValueMarkerFacts,
     apiValuePresentation,
     sessionsWithoutTokenCountersLabel,
   } from '../../../foundation/presentation/report-value';
   import { sessionDurationSemantics } from '../../../foundation/session/session-analysis-model';
+  import { activityValue } from './view-model';
 
   const recordActionLabel = css({
     display: 'flex',
@@ -168,16 +169,20 @@
       </button>
     {/if}
     {#if presentedRecords.busiest !== null}
+      {@const busiest = activityValue(presentedRecords.busiest)}
       <button class={recordCard} onclick={() => onSelectDay(presentedRecords.busiest!.date)} type="button">
         <span class={srOnly}>Open activity for {fmtDateOnly(presentedRecords.busiest.date)}. </span>
         <span class={cx(recordLabel, recordActionLabel)}
           >Busiest day <span aria-hidden="true" class={disclosureIcon}>→</span></span
         >
-        <span class={recordValue}>{fmtMoney(presentedRecords.busiest.cost)}</span>
+        <span class={recordValue}>{busiest.label}</span>
         <span class={recordSub}
           >{fmtDateOnly(presentedRecords.busiest.date)}
           · {fmtCount(presentedRecords.busiest.sessions, 'session')}</span
         >
+        {#if busiest.mention}
+          <span class={recordMention} data-record-mention>{busiest.mention}</span>
+        {/if}
       </button>
     {/if}
     {#if presentedRecords.streak > 0 && presentedRecords.streakEnd !== null}

@@ -45,6 +45,32 @@ test('the shared scene follows the demo period without fetching local activity',
   expect(requests).toEqual([]);
 });
 
+test('returns from Campaigns to a different report view without losing the synthetic revision', async ({ page }) => {
+  const requests: string[] = [];
+  page.on('request', (request) => {
+    const path = new URL(request.url()).pathname;
+    if (path.startsWith('/rpc/') || path.startsWith('/api/')) {
+      requests.push(path);
+    }
+  });
+  await page.goto('/');
+  await waitForHydratedReport(page);
+  await expect(page.getByText('5 / 6 sessions', { exact: true })).toBeVisible();
+  await page.getByRole('link', { name: 'Campaigns', exact: true }).click();
+  await expect(page.getByRole('heading', { level: 1, name: 'Campaigns', exact: true })).toBeVisible();
+  await reportViewsFor(page).getByRole('link', { name: 'Sessions', exact: true }).click();
+  await expect(page.locator('[data-session-row-id]').first()).toBeVisible();
+  const search = page.getByRole('combobox', { name: 'Filter sessions by title, project, model, provider, or harness' });
+  await search.fill('claude');
+  await expect(page.getByRole('option', { name: 'Model claude-sonnet' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.locator('[data-session-row-id]').filter({ hasText: 'Build report UI' }).first().click();
+  const drawer = page.getByRole('dialog', { name: 'Session details' });
+  await expect(drawer).toBeVisible();
+  await expect(drawer.getByText('Synthetic session.', { exact: true })).toBeVisible();
+  expect(requests).toEqual([]);
+});
+
 test('mobile demo opens Campaigns through Manage without exposing business destinations or making business requests', async ({
   page,
 }) => {

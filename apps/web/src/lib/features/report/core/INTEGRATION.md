@@ -3,8 +3,8 @@
 The canonical report route uses `+page.server.ts` for bounded document SSR and
 `+page.ts` only to adopt parent/runtime data. A live document request awaits the
 current bootstrap and the exact requested destination, then dehydrates their
-canonical Query keys. Demo and E2E select bundled data before any live client is
-constructed. Typed bootstrap unavailability maps to the bounded route error.
+canonical Query keys. Demo and E2E render that same destination using an in-memory
+oRPC client over bundled data. They acquire nothing on the server. Typed bootstrap unavailability maps to the bounded route error.
 
 On a SvelteKit data request, `+page.server.ts` returns an empty hydration delta.
 It does not prefetch Report RPC data. The long-lived Query client in

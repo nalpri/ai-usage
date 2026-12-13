@@ -104,7 +104,7 @@ through TanStack Query as ADR 0076 already requires.
 | G | Leave the deprecated TanStack Query API | S | B | MERGED to main as #142 (`7f0918ea`, 2026-12-07) |
 | H | Commands go through Query mutations | M | 138 A–G, then plan 137 | MERGED to main (non-Work half) as #155 (`d4f30d66`, 2026-12-07) and (Work half) as #167 (`a4dc942d`, 2026-12-07) |
 | I | One read of the current quota heads | M | operator decision 1 | MERGED to main as #142 (`7f0918ea`, 2026-12-07) |
-| J | One report destination over two adapters | L | A, B, E, plan 134 packet C | NOT MERGED: stopped at step J0; it becomes a plan of its own, not yet written (recorded with #142 in `plans/README.md`) |
+| J | One report destination over two adapters | L | A, B, E, plan 134 packet C | Delivered by [plan 160](160-one-report-destination-over-two-adapters.md) after the J0 inventory (2026-12-13) |
 | K | An open session detail follows its session into a newer revision | M | 138 A–G, then plan 137; plan 142 packet A; operator decision 2; before J | MERGED to main as #155 (`d4f30d66`, 2026-12-07) |
 
 Parallelism and shared files:

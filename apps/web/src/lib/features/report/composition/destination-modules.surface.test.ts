@@ -52,7 +52,7 @@ plugin({
   },
 });
 
-const { mountDestinationSurface, mountSyntheticDestinationRead } = (await import(
+const { mountDestinationSurface } = (await import(
   `${NAMESPACE}:${FIXTURE}`
 )) as typeof import('./destination-modules.fixture.svelte');
 
@@ -195,83 +195,6 @@ describe('a report destination switching views while a module fails', () => {
   }
 });
 
-// The synthetic destination's refusal region over its response fixture: one mounted element while a
-// failure exists, through a held Retry and a Retry that fails again.
-describe('the synthetic destination read refused, then retried', () => {
-  const refused = 'The report request is temporarily unavailable.';
-  const refusedAgain = `${refused} Retry failed. Try again.`;
-
-  test('a held Retry that fails again keeps the refusal at every render and says the Retry failed', async () => {
-    const read = await mountSyntheticDestinationRead({ answers: ['refuse'] });
-    try {
-      expect(read.shown).toEqual({ failure: refused, module: null, pending: false });
-      read.hold();
-      const request = await read.press();
-      // While the Retry is held: the same refusal, busy from its own request.
-      expect(read.shown).toEqual({ failure: refused, module: null, pending: true });
-      await read.release();
-      await request.settled;
-      expect(read.renders.every((render) => render.failure !== null)).toBe(true);
-      expect(read.shown).toEqual({ failure: refusedAgain, module: null, pending: false });
-      expect(read.asked).toBe(2);
-      expect(read.rendered).toBe(0);
-      // The refusal is an expected failure: the report path receives it and keeps it off the error log.
-      expect(read.reported).toHaveLength(2);
-    } finally {
-      read.dispose();
-    }
-  });
-
-  test('two Retries in a row that fail again each change the announced refusal', async () => {
-    const read = await mountSyntheticDestinationRead({ answers: ['refuse', 'refuse'] });
-    try {
-      await (await read.press()).settled;
-      expect(read.shown).toEqual({ failure: refusedAgain, module: null, pending: false });
-      read.hold();
-      const request = await read.press();
-      // The second Retry drops only its predecessor's "Retry failed": the region stays, its text changes.
-      expect(read.shown).toEqual({ failure: refused, module: null, pending: true });
-      await read.release();
-      await request.settled;
-      expect(read.shown).toEqual({ failure: refusedAgain, module: null, pending: false });
-      expect(read.renders.every((render) => render.failure !== null)).toBe(true);
-      expect(read.asked).toBe(3);
-    } finally {
-      read.dispose();
-    }
-  });
-
-  test('a Retry that answers clears the refusal only when the read answers', async () => {
-    const read = await mountSyntheticDestinationRead({ answers: ['answer'] });
-    try {
-      read.hold();
-      const request = await read.press();
-      expect(read.shown).toEqual({ failure: refused, module: null, pending: true });
-      await read.release();
-      await request.settled;
-      expect(read.shown).toEqual({ failure: null, module: null, pending: false });
-      expect(read.rendered).toBe(1);
-      expect(read.renders.filter((render) => render.failure === null).length).toBeGreaterThan(0);
-    } finally {
-      read.dispose();
-    }
-  });
-
-  test('a Retry with no refusal asks nothing', async () => {
-    const read = await mountSyntheticDestinationRead({ answers: ['answer'] });
-    try {
-      await (await read.press()).settled;
-      await read.press();
-      expect(read.asked).toBe(2);
-      expect(read.shown).toEqual({ failure: null, module: null, pending: false });
-    } finally {
-      read.dispose();
-    }
-  });
-});
-
-// A module Retry that leaves the module failed is a failed Retry for the region, in both destinations; the
-// chunk failure is an expected, named failure, never reported as a defect.
 describe('a module Retry that fails again', () => {
   const unexpected = (): { readonly calls: () => number; readonly restore: () => void } => {
     const consoleError = spyOn(console, 'error').mockImplementation(() => undefined);
@@ -298,29 +221,6 @@ describe('a module Retry that fails again', () => {
         expect(surface.announced).toBe(MODULE_RETRY_FAILED);
         expect(surface.renders.every((render) => render.module === 'breakdown')).toBe(true);
         expect(surface.shown).toEqual({ module: 'breakdown', refusal: destination });
-        expect(report.calls()).toBe(0);
-      } finally {
-        surface.dispose();
-        report.restore();
-      }
-    });
-
-    test(`synthetic destination, read ${destination ? 'failed' : 'ok'}: the region says the Retry failed`, async () => {
-      const report = unexpected();
-      const surface = await mountSyntheticDestinationRead({
-        answers: destination ? [] : ['answer'],
-        module: 'keeps failing',
-      });
-      try {
-        if (!destination) {
-          await (await surface.press()).settled;
-        }
-        const refusal = destination ? 'The report request is temporarily unavailable.' : null;
-        expect(surface.shown).toEqual({ failure: refusal, module: 'breakdown', pending: false });
-        expect(await surface.pressModule()).toBe(MODULE_RETRY_FAILED);
-        expect(surface.renders.every((render) => render.module === 'breakdown' && render.failure === refusal)).toBe(
-          true,
-        );
         expect(report.calls()).toBe(0);
       } finally {
         surface.dispose();

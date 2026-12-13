@@ -30,10 +30,8 @@
   import { toDateInputValue } from '../../../foundation/date-range';
   import { nextHeatmapFocusIndex } from '../../../foundation/overview-model';
   import { fmtDateOnly, fmtNum } from '../../../foundation/presentation/format';
-  import {
-    aggregateApiPriceProvenance,
-    aggregateApiValuePresentation,
-  } from '../../../foundation/presentation/report-value';
+  import { aggregateApiPriceProvenance } from '../../../foundation/presentation/report-value';
+  import { activityValue } from './view-model';
 
   let {
     heatmap,
@@ -64,10 +62,10 @@
   });
 
   const describeHeatDay = (item: FocusedHeatDay): string => {
-    const value = aggregateApiValuePresentation(item.priceMeasurement).label;
+    const { label, mention } = activityValue(item);
     const provenance = aggregateApiPriceProvenance(item.priceMeasurement);
     const sessions = `${fmtNum(item.sessions)} ${item.sessions === 1 ? 'session' : 'sessions'}`;
-    return `${fmtDateOnly(item.date)} — ${sessions} · ${value}${provenance ? ` · ${provenance.label}` : ''}`;
+    return `${fmtDateOnly(item.date)} — ${sessions} · ${label}${mention ? ` · ${mention}` : ''}${provenance ? ` · ${provenance.label}` : ''}`;
   };
   const describeHeatDayWithProvenance = (item: FocusedHeatDay): string => {
     const description = describeHeatDay(item);

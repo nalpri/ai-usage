@@ -3,7 +3,7 @@ import { expect, openHydratedReport, reportViewsFor, test } from './browser-test
 
 const DRAW_CLASS = /draw/;
 const SORT_URL = /sort=cost/;
-const SESSION_URL = /\/sessions\//;
+const CAMPAIGN_URL = /\/campaigns\/fixture-machine%3Aclaude%3Aclaude-history-fallback/;
 
 test('Skills intentionally omits the report description line instead of padding an empty row', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -147,7 +147,7 @@ test('session panels preserve the table scroll and drawer focus without starting
   const scrollTop = await surface.evaluate((element) => element.scrollTop);
   expect(scrollTop).toBeGreaterThan(0);
   await row.press('Enter');
-  await expect(page).toHaveURL(SESSION_URL);
+  await expect(page).toHaveURL(CAMPAIGN_URL);
   const close = page.getByRole('button', { name: 'Close session details' });
   // Desktop details are non-modal: opening keeps keyboard focus on the originating row.
   await expect(row).toBeFocused();

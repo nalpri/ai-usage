@@ -7,6 +7,7 @@ import {
   captureBoundedStream,
   createWebBuildIsolationEnvironment,
   formatIsolationFailure,
+  isIsolationReportResponse,
   measureOperationDuration,
   snapshotDirectoryIdentities,
 } from './check-web-dev-build-isolation';
@@ -30,6 +31,16 @@ const withStack = <Failure extends Error>(failure: Failure, stack: string): Fail
 };
 
 describe('web dev/build isolation helpers', () => {
+  test('accepts only a successful server-rendered report waiting for its browser fixture', () => {
+    const report = '<main data-route-shell="report"><section data-report-pending></section></main>';
+    expect(isIsolationReportResponse(200, report)).toBe(true);
+    expect(isIsolationReportResponse(503, report)).toBe(false);
+    expect(isIsolationReportResponse(200, '<main data-route-shell="report"></main>')).toBe(false);
+    expect(isIsolationReportResponse(200, '<section data-report-pending></section>')).toBe(false);
+    expect(isIsolationReportResponse(200, report.replace('pending', 'unavailable'))).toBe(false);
+    expect(isIsolationReportResponse(200, report.replace('pending', 'overview'))).toBe(false);
+  });
+
   test('measures only the awaited readiness operation and returns its value', async () => {
     const clockSamples = [120, 475];
     let operationCalls = 0;

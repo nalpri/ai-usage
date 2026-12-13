@@ -46,6 +46,13 @@ import type {
 import { fieldValues, isSessionOrigin, sessionOriginLabel } from '@ai-usage/report-core/session-query';
 import { isOriginProvenanceKind } from '@ai-usage/report-core/types';
 import { Result } from 'effect';
+import {
+  coveredForkCtesSql,
+  dayCounterCoverageSql,
+  measuredRootsSql,
+  rootOwnedForkCandidateSql,
+  unmeasuredSessionsSql,
+} from './counter-coverage-sql';
 import { partialPriceSql } from './price-measurement-sql';
 import { readSelectionGroups, timelineDimensionProjections } from './selection-groups';
 import type { SqliteQueryBinding } from './served-revision';
@@ -117,6 +124,7 @@ interface SummaryRecord {
   cost_quota: number | null;
   fresh: number | null;
   fully_priced_cost: number | null;
+  measured_unpriced_sessions: number | null;
   partial_price_rows: number | null;
   priced_sessions: number | null;
   rtk_input: number | null;
@@ -203,55 +211,6 @@ interface TopSessionRootRecord {
 
 type SqlFilter = ReturnType<typeof buildSessionQuerySqlFilter>;
 
-/**
- * 1 when a served row is a Codex fork whose usage its root owns, else 0: report-core's
- * `codexForkUsageOwnedByRoot` (plan 150's test) on served columns and the stored source row. The guard
- * `campaign_root = 0 AND campaign_key IS NOT NULL` is not part of that test: it only skips rows that could never
- * be covered (a row without a campaign has no root to cover it, and a root cannot cover itself), so the count is
- * the same, and the source row's JSON is read only for real candidates. `qualifier` as in `partialPriceSql`.
- */
-export const rootOwnedForkCandidateSql = (qualifier = ''): string =>
-  `(CASE WHEN ${qualifier}usage_unavailable = 1 AND ${qualifier}cost_known = 1 AND ${qualifier}campaign_root = 0 AND ${qualifier}campaign_key IS NOT NULL THEN (json_extract(${qualifier}source_row_json, '$.source.harnessKey') IS 'codex' AND json_type(${qualifier}source_row_json, '$.modelSegments') IS NULL AND json_extract(${qualifier}source_row_json, '$.source.parentSourceSessionId') IS NOT NULL) ELSE 0 END)`;
-
-/** The campaigns of `source` (rows carrying `campaign_root` and `usage_unavailable`) whose root is measured. */
-const measuredRootsSql = (source: string): string =>
-  `SELECT DISTINCT campaign_key FROM ${source} WHERE campaign_root = 1 AND usage_unavailable = 0 AND campaign_key IS NOT NULL`;
-
-/**
- * The aggregate's sessions without token counters (report-core `unmeasuredSessionCount`, ADR 0118): its
- * usage-unavailable rows minus the root-owned forks (`root_owned_fork`) whose campaign is in `measuredRoots`.
- */
-const unmeasuredSessionsSql = (measuredRoots: string): string =>
-  `SUM(usage_unavailable) - SUM(CASE WHEN root_owned_fork = 1 AND campaign_key IN (SELECT campaign_key FROM ${measuredRoots}) THEN 1 ELSE 0 END)`;
-
-/**
- * Three CTEs over `source` (rows carrying `keys`, `campaign_key`, `campaign_root`, `usage_unavailable` and
- * `root_owned_fork`): `<source>_forks`, its root-owned fork candidates; `<source>_measured_roots`, each group's
- * campaigns of those forks whose root is a measured row of that group; and `<source>_covered_forks`, each group's
- * forks covered by one of them. A group's sessions without token counters are its usage-unavailable rows minus
- * `covered_forks` (report-core `unmeasuredSessionCount` per group, ADR 0118): a fork is never covered by a root in
- * another group of the same list. All three are MATERIALIZED and start from the (usually few) candidates, so each
- * scans `source` once instead of once per row or group it is joined to.
- */
-const coveredForkCtesSql = (source: string, keys: readonly string[]): string => {
-  const forkKeys = keys.map((column) => `fork.${column}`).join(', ');
-  const joined = [...keys, 'campaign_key'].map((column) => `measured.${column} = fork.${column}`).join(' AND ');
-  return `${source}_forks AS MATERIALIZED (
-      SELECT ${keys.join(', ')}, campaign_key FROM ${source} WHERE root_owned_fork = 1
-    ),
-    ${source}_measured_roots AS MATERIALIZED (
-      SELECT DISTINCT ${keys.join(', ')}, campaign_key FROM ${source}
-      WHERE EXISTS (SELECT 1 FROM ${source}_forks) AND campaign_root = 1 AND usage_unavailable = 0
-        AND campaign_key IN (SELECT campaign_key FROM ${source}_forks)
-    ),
-    ${source}_covered_forks AS MATERIALIZED (
-      SELECT ${forkKeys}, COUNT(*) AS covered_forks
-      FROM ${source}_forks AS fork
-      INNER JOIN ${source}_measured_roots AS measured ON ${joined}
-      GROUP BY ${forkKeys}
-    )`;
-};
-
 const priceMeasurementFromSql = (
   knownCost: number,
   partialPriceRows: number,
@@ -264,8 +223,11 @@ const priceMeasurementFromSql = (
   });
 
 // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
-const summaryFromRecord = (record: SummaryRecord | null): FocusedReportSummary => {
+const summaryFromRecord = (record: SummaryRecord | null, includeCounterCoverage: boolean): FocusedReportSummary => {
   const pricedSessions = record?.priced_sessions ?? 0;
+  const sessionCount = record?.session_count ?? 0;
+  const unmeasuredSessions = record?.unmeasured_sessions ?? 0;
+  const pricedMeasuredSessions = sessionCount - unmeasuredSessions - (record?.measured_unpriced_sessions ?? 0);
   const totalCost = record?.total_cost ?? 0;
   return {
     actualCost: record?.actual_cost ?? 0,
@@ -279,19 +241,20 @@ const summaryFromRecord = (record: SummaryRecord | null): FocusedReportSummary =
       record?.partial_price_rows ?? 0,
       record?.unpriced_fresh_tokens ?? 0,
     ),
+    ...(includeCounterCoverage ? { pricedMeasuredSessions } : {}),
     pricedSessions,
     rtkInput: record?.rtk_input ?? 0,
     rtkOutput: record?.rtk_output ?? 0,
     rtkSaved: record?.rtk_saved ?? 0,
     rtkSessions: record?.rtk_sessions ?? 0,
-    sessionCount: record?.session_count ?? 0,
+    sessionCount,
     tokIn: record?.tok_in ?? 0,
     tokOut: record?.tok_out ?? 0,
     tools: record?.tools ?? 0,
     totalCost,
     turns: record?.turns ?? 0,
     unknownActual: record?.unknown_actual ?? 0,
-    unmeasuredSessions: record?.unmeasured_sessions ?? 0,
+    unmeasuredSessions,
   };
 };
 
@@ -299,6 +262,7 @@ const readSummary = (
   database: SessionQuerySqliteDatabase,
   filter: SqlFilter,
   trace?: SessionQuerySqliteTrace,
+  includeCounterCoverage = false,
 ): FocusedReportSummary =>
   summaryFromRecord(
     executeGet<SummaryRecord>(
@@ -340,6 +304,7 @@ const readSummary = (
         SUM(CASE WHEN cost_known = 1 THEN cost_approx ELSE 0 END) AS fully_priced_cost,
         SUM(${partialPriceSql()}) AS partial_price_rows,
         SUM(cost_known) AS priced_sessions,
+        SUM(CASE WHEN usage_unavailable = 0 THEN ${partialPriceSql()} ELSE 0 END) AS measured_unpriced_sessions,
         SUM(COALESCE(cost_actual, 0)) AS actual_cost,
         SUM(COALESCE(cost_quota, 0)) AS cost_quota,
         SUM(CASE WHEN cost_actual IS NULL THEN 1 ELSE 0 END) AS unknown_actual,
@@ -361,6 +326,7 @@ const readSummary = (
       filter.params,
       trace,
     ),
+    includeCounterCoverage,
   );
 
 const executiveGroupFromRecord = (record: ExecutiveAggregateRecord): FocusedExecutiveGroup => {
@@ -732,6 +698,28 @@ const readTimeline = (
   };
 };
 
+// The calendar and Busiest day use different ranges. Count over each day's rows independently
+// so a measured root on a different day cannot cover a fork in this bucket (ADR 0118).
+const countDayCoverage = (
+  database: SessionQuerySqliteDatabase,
+  filter: SqlFilter,
+  days: readonly FocusedDayAggregate[],
+  trace?: SessionQuerySqliteTrace,
+): void => {
+  const counts = executeAll<{ day_key: string; unmeasured_sessions: number }>(
+    database,
+    dayCounterCoverageSql(filter.where),
+    filter.params,
+    trace,
+  );
+  const byDay = new Map(
+    counts.map(({ day_key, unmeasured_sessions }) => [timeForLocalDay(day_key), unmeasured_sessions]),
+  );
+  for (const day of days) {
+    day.unmeasuredSessions = byDay.get(day.time) ?? 0;
+  }
+};
+
 const readDays = (
   database: SessionQuerySqliteDatabase,
   filter: SqlFilter,
@@ -1084,9 +1072,13 @@ const runOverview = (
   const timelineFilter = buildSessionQuerySqlFilter(
     sessionRequest({ ...request.query, range: { from: null, to: null } }),
   );
-  const summary = readSummary(database, visibleFilter, trace);
+  const summary = readSummary(database, visibleFilter, trace, request.includeCounterCoverage);
   const timelineAggregates = readTimeline(database, timelineFilter, request.timeline.dimension, trace);
   const visibleDays = readDays(database, visibleFilter, trace);
+  if (request.includeCounterCoverage) {
+    countDayCoverage(database, timelineFilter, timelineAggregates.days, trace);
+    countDayCoverage(database, visibleFilter, visibleDays, trace);
+  }
   const sessionSelections = readOverviewSessionSelections(database, request.query, visibleFilter, trace);
   return {
     dateDomain: timelineAggregates.dateDomain,

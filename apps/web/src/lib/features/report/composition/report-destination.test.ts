@@ -165,6 +165,8 @@ describe('report destination Query', () => {
       const commit = await dependencies.queryClient.query(
         reportDestinationQueryOptions(dependencies, destination, { browser: true }),
       );
+      expect(commit.overview.summary.pricedMeasuredSessions).toBeDefined();
+      expect(commit.overview.view.records?.busiest?.unmeasuredSessions).toBe(0);
       const other = ['web', 'immutable-revision', 'report', 'unrelated-revision', 'unrelated-fingerprint', 'overview'];
       dependencies.queryClient.setQueryData(other, 'retained');
       const key = reportOverviewKey(overviewRequestFor(destination, commit.descriptor.revision));

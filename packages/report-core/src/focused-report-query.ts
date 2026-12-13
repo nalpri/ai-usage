@@ -130,6 +130,8 @@ export interface FocusedDateDomain {
 
 export interface FocusedOverviewRequest {
   includeAdvanced: boolean;
+  /** Ask for the per-bucket counts. Earlier clients validate the exact keys of each bucket. */
+  includeCounterCoverage?: true;
   query: FocusedReportQueryScope;
   timeline: { dimension: FocusedTimelineDimension; granularity: FocusedTimelineGranularity };
 }
@@ -156,6 +158,8 @@ export interface FocusedReportSummary {
   costQuota: number;
   fresh: number;
   meanCost: number;
+  /** Sessions with counters and no unpriced tokens. The mean still uses pricedSessions. */
+  pricedMeasuredSessions?: number;
   pricedSessions: number;
   priceMeasurement: ApiPriceMeasurement;
   rtkInput: number;
@@ -300,6 +304,7 @@ export interface FocusedHeatDay {
   level: number;
   priceMeasurement: ApiPriceMeasurement;
   sessions: number;
+  unmeasuredSessions?: number;
 }
 
 export interface FocusedCalendarHeatmap {
@@ -314,6 +319,7 @@ export interface FocusedDayAggregate {
   priceMeasurement: ApiPriceMeasurement;
   sessions: number;
   time: number;
+  unmeasuredSessions?: number;
 }
 
 /** A storage-side subtotal for one local weekday/hour cell. */
@@ -358,7 +364,7 @@ export interface FocusedSessionShape {
 }
 
 export interface FocusedOverviewRecords {
-  busiest: { cost: number; date: string; sessions: number } | null;
+  busiest: { cost: number; date: string; sessions: number; unmeasuredSessions?: number } | null;
   longest: FocusedOverviewSessionItem | null;
   streak: number;
   streakEnd: string | null;
@@ -382,7 +388,7 @@ export interface FocusedExecutiveOverview {
 }
 
 export interface FocusedPunchcard {
-  cells: { cost: number; sessions: number }[][];
+  cells: { cost: number; sessions: number; unmeasuredSessions?: number }[][];
   maxSessions: number;
 }
 
@@ -606,6 +612,7 @@ export const parseFocusedReportQueryScope = (value: unknown): FocusedReportQuery
 /** An overview request, its scope normalized as the parser normalizes it. Exported for the web contract. */
 export const FocusedOverviewRequestSchema = Schema.Struct({
   includeAdvanced: Schema.Boolean,
+  includeCounterCoverage: Schema.optionalKey(Schema.Literal(true)),
   query: FocusedReportQueryScopeSchema,
   timeline: Schema.Struct({
     dimension: Schema.Literals(focusedTimelineDimensions),
@@ -617,7 +624,7 @@ const decodeFocusedOverviewRequest = decodeOwned(FocusedOverviewRequestSchema);
 
 const refuseFocusedOverviewRequest = (value: unknown, issues: readonly BoundaryIssue[]): never => {
   const record = requireRecord(value, 'overview request');
-  assertExactKeys(record, ['includeAdvanced', 'query', 'timeline'], 'overview request');
+  assertAllowedKeys(record, ['includeAdvanced', 'query', 'timeline'], ['includeCounterCoverage'], 'overview request');
   if (typeof record.includeAdvanced !== 'boolean') {
     throw new Error('overview request includeAdvanced must be a boolean');
   }
@@ -643,6 +650,7 @@ export const parseFocusedOverviewRequest = (value: unknown): FocusedOverviewRequ
   const request = value as Omit<FocusedOverviewRequest, 'query'> & { readonly query: FocusedReportQueryScopeInput };
   return {
     includeAdvanced: request.includeAdvanced,
+    ...(request.includeCounterCoverage ? { includeCounterCoverage: true } : {}),
     query: buildFocusedReportQueryScope(request.query),
     timeline: { dimension: request.timeline.dimension, granularity: request.timeline.granularity },
   };
@@ -742,6 +750,7 @@ export const focusedOverviewFingerprint = (input: FocusedOverviewRequest): strin
   const request = parseFocusedOverviewRequest(input);
   return fingerprint('overview', {
     includeAdvanced: request.includeAdvanced,
+    ...(request.includeCounterCoverage ? { includeCounterCoverage: true } : {}),
     query: canonicalFocusedScope(request.query),
     timeline: { dimension: request.timeline.dimension, granularity: request.timeline.granularity },
   });
@@ -863,14 +872,20 @@ const unmeasuredSessionsIn = (rows: readonly SessionPresentationRow[], membershi
 export const buildFocusedReportSummary = (
   rows: readonly SessionPresentationRow[],
   membership: CampaignMembership,
+  includeCounterCoverage = false,
 ): FocusedReportSummary => {
   const summary = emptySummary();
   summary.unmeasuredSessions = unmeasuredSessionsIn(rows, membership);
   const priceMeasurements: ApiPriceMeasurement[] = [];
   let fullyPricedCost = 0;
+  let unpriced = 0;
   for (const row of rows) {
     summary.sessionCount++;
-    priceMeasurements.push(usageRowApiPriceMeasurement(row));
+    const measurement = usageRowApiPriceMeasurement(row);
+    priceMeasurements.push(measurement);
+    if (!row.usageUnavailable && measurement.state === 'partially measured') {
+      unpriced++;
+    }
     if (row.costKnown) {
       fullyPricedCost += row.costApprox;
       summary.pricedSessions++;
@@ -891,6 +906,9 @@ export const buildFocusedReportSummary = (
     summary.tools += row.tools;
   }
   summary.priceMeasurement = combineApiPriceMeasurements(priceMeasurements);
+  if (includeCounterCoverage) {
+    summary.pricedMeasuredSessions = summary.sessionCount - summary.unmeasuredSessions - unpriced;
+  }
   summary.totalCost = summary.priceMeasurement.knownCost;
   summary.meanCost = fullyPricedCost / (summary.pricedSessions || 1);
   return summary;
@@ -1630,6 +1648,9 @@ export const buildFocusedHeatmapFromAggregates = (
     entry.cost += aggregate.cost;
     entry.priceMeasurement = combineApiPriceMeasurements([entry.priceMeasurement, aggregate.priceMeasurement]);
     entry.sessions += aggregate.sessions;
+    if (aggregate.unmeasuredSessions !== undefined) {
+      entry.unmeasuredSessions = (entry.unmeasuredSessions ?? 0) + aggregate.unmeasuredSessions;
+    }
     byDay.set(key, entry);
   }
   if (byDay.size === 0) {
@@ -1661,6 +1682,7 @@ export const buildFocusedHeatmapFromAggregates = (
       const sessions = entry?.sessions ?? 0;
       days.push({
         cost: entry?.cost ?? 0,
+        ...(entry?.unmeasuredSessions === undefined ? {} : { unmeasuredSessions: entry.unmeasuredSessions }),
         date: date.toISOString(),
         level: sessions <= 0 ? 0 : 1 + thresholds.filter((threshold) => sessions > threshold).length,
         priceMeasurement:
@@ -1683,26 +1705,6 @@ export const buildFocusedHeatmapFromAggregates = (
   }
   return { monthLabels, todayKey: dateKey(startOfDay(now)), weeks };
 };
-
-const buildHeatmap = (rows: readonly SessionPresentationRow[], now = new Date()): FocusedCalendarHeatmap | null =>
-  buildFocusedHeatmapFromAggregates(
-    rows.flatMap((row) =>
-      row.activeTime === null
-        ? []
-        : (() => {
-            const priceMeasurement = usageRowApiPriceMeasurement(row);
-            return [
-              {
-                cost: priceMeasurement.knownCost,
-                priceMeasurement,
-                sessions: 1,
-                time: row.activeTime,
-              },
-            ];
-          })(),
-    ),
-    now,
-  );
 
 // Overview campaign items carry the same aggregate row the Sessions page
 // serves, so a row can never disagree with the drawer it opens.
@@ -1863,23 +1865,35 @@ export const buildFocusedPunchcardFromAggregates = (
   return maxSessions > 0 ? { cells, maxSessions } : null;
 };
 
-const buildPunchcard = (rows: readonly SessionPresentationRow[], timeZone: string): FocusedPunchcard | null =>
-  buildFocusedPunchcardFromAggregates(
-    rows.flatMap((row) => {
-      if (row.activeTime === null) {
-        return [];
-      }
-      const localTimeCell = localTimeCellForTimestamp(row.activeTime, timeZone);
-      return [
-        {
-          cost: row.costKnown ? row.costApprox : 0,
-          day: localTimeCell.weekday,
-          hour: localTimeCell.hour,
-          sessions: 1,
-        },
-      ];
-    }),
-  );
+const buildPunchcard = (
+  rows: readonly SessionPresentationRow[],
+  timeZone: string,
+  membership?: CampaignMembership,
+): FocusedPunchcard | null => {
+  const byHour = new Map<number, SessionPresentationRow[]>();
+  const aggregates: FocusedPunchcardAggregate[] = [];
+  for (const row of rows) {
+    if (row.activeTime === null) {
+      continue;
+    }
+    const { weekday: day, hour } = localTimeCellForTimestamp(row.activeTime, timeZone);
+    aggregates.push({ cost: row.costKnown ? row.costApprox : 0, day, hour, sessions: 1 });
+    if (membership) {
+      const key = day * 24 + hour;
+      const group = byHour.get(key) ?? [];
+      group.push(row);
+      byHour.set(key, group);
+    }
+  }
+  const result = buildFocusedPunchcardFromAggregates(aggregates);
+  if (membership && result) {
+    for (const [index, group] of byHour) {
+      const cell = result.cells[Math.floor(index / 24)]![index % 24]!;
+      cell.unmeasuredSessions = unmeasuredSessionsIn(group, membership);
+    }
+  }
+  return result;
+};
 
 type FocusedRecordCandidate = FocusedOverviewSessionItem | SessionPresentationRow;
 
@@ -1911,8 +1925,9 @@ export const buildFocusedRecordsFromAggregates = (
 ): FocusedOverviewRecords | null => {
   const topCost = focusedOverviewRecordItem(topCostCandidate);
   const longest = focusedOverviewRecordItem(longestCandidate);
-  const days = visibleDays.map(({ cost, sessions, time }) => ({
+  const days = visibleDays.map(({ cost, sessions, time, unmeasuredSessions }) => ({
     cost,
+    ...(unmeasuredSessions === undefined ? {} : { unmeasuredSessions }),
     date: startOfDay(new Date(time)).toISOString(),
     sessions,
   }));
@@ -1943,7 +1958,11 @@ export const buildFocusedRecordsFromAggregates = (
     : null;
 };
 
-const dayAggregatesForRows = (rows: readonly SessionPresentationRow[]): FocusedDayAggregate[] => {
+const dayAggregatesForRows = (
+  rows: readonly SessionPresentationRow[],
+  membership?: CampaignMembership,
+): FocusedDayAggregate[] => {
+  const dailyRows = new Map<string, SessionPresentationRow[]>();
   const byDay = new Map<string, FocusedDayAggregate>();
   for (const row of rows) {
     if (row.activeTime === null) {
@@ -1962,13 +1981,23 @@ const dayAggregatesForRows = (rows: readonly SessionPresentationRow[]): FocusedD
     aggregate.priceMeasurement = combineApiPriceMeasurements([aggregate.priceMeasurement, priceMeasurement]);
     aggregate.sessions += 1;
     byDay.set(key, aggregate);
+    if (membership) {
+      const group = dailyRows.get(key) ?? [];
+      group.push(row);
+      dailyRows.set(key, group);
+    }
+  }
+  if (membership) {
+    for (const [key, group] of dailyRows) {
+      byDay.get(key)!.unmeasuredSessions = unmeasuredSessionsIn(group, membership);
+    }
   }
   return [...byDay.values()];
 };
 
 const buildRecords = (
-  rows: readonly SessionPresentationRow[],
-  timelineRows: readonly SessionPresentationRow[],
+  visibleDays: readonly FocusedDayAggregate[],
+  timelineDays: readonly FocusedDayAggregate[],
   sessionItems: readonly FocusedOverviewSessionItem[],
 ): FocusedOverviewRecords | null => {
   const topCost = sessionItems.reduce<FocusedOverviewSessionItem | null>(
@@ -1980,12 +2009,7 @@ const buildRecords = (
       (item.durationMs ?? 0) > 0 && (best === null || (item.durationMs ?? 0) > (best.durationMs ?? 0)) ? item : best,
     null,
   );
-  return buildFocusedRecordsFromAggregates(
-    topCost,
-    longest,
-    dayAggregatesForRows(rows),
-    dayAggregatesForRows(timelineRows),
-  );
+  return buildFocusedRecordsFromAggregates(topCost, longest, visibleDays, timelineDays);
 };
 
 const previousPeriodSummary = (
@@ -2021,7 +2045,15 @@ export const projectFocusedOverviewFromPresentationRows = (
   const membership = campaignMembership(campaigns);
   const sessionItems = overviewSessionItems(visible, campaigns, membership);
   const sessionShape = request.includeAdvanced ? buildSessionShape(sessionItems) : null;
-  const punchcard = request.includeAdvanced ? buildPunchcard(visible, support.timeZone) : null;
+  const counted = request.includeCounterCoverage ? membership : undefined;
+  // The calendar spans filtered history. A measured root outside the selected range may still cover a fork there.
+  const historyMembership =
+    counted && timelineRows.some((row) => row.usageUnavailable && !membership.has(row.rowId))
+      ? campaignMembership(buildSessionCampaignViews(allRows, timelineRows))
+      : counted;
+  const timelineDays = dayAggregatesForRows(timelineRows, historyMembership);
+  const visibleDays = timelineRows.length === visible.length ? timelineDays : dayAggregatesForRows(visible, counted);
+  const punchcard = request.includeAdvanced ? buildPunchcard(visible, support.timeZone, counted) : null;
   const availableAnalyses = [
     ...(sessionShape ? ['Duration/value patterns'] : []),
     ...(punchcard ? ['weekly/hourly activity'] : []),
@@ -2039,7 +2071,7 @@ export const projectFocusedOverviewFromPresentationRows = (
     },
     requestFingerprint: focusedOverviewFingerprint(request),
     revision: request.query.revision,
-    summary: buildFocusedReportSummary(visible, membership),
+    summary: buildFocusedReportSummary(visible, membership, request.includeCounterCoverage),
     timeline: buildFocusedTimeline(timelineRows, request.timeline, allRows, request.query.range),
     view: {
       advancedSummary:
@@ -2051,10 +2083,10 @@ export const projectFocusedOverviewFromPresentationRows = (
               summary: `${analysisSummary.charAt(0).toUpperCase()}${analysisSummary.slice(1)} · ${visible.length} ${visible.length === 1 ? 'session' : 'sessions'}`,
             },
       executive: buildFocusedExecutiveOverview(visible, membership),
-      heatmap: buildHeatmap(timelineRows),
+      heatmap: buildFocusedHeatmapFromAggregates(timelineDays),
       previousSummary: previousPeriodSummary(allRows, timelineRows, request.query, support.generatedAt),
       punchcard,
-      records: buildRecords(visible, timelineRows, sessionItems),
+      records: buildRecords(visibleDays, timelineDays, sessionItems),
       sessionShape,
       topSessions: sessionItems
         .filter((item) => item.costApprox > 0)
@@ -2475,7 +2507,13 @@ const requireAtMostSessionCount = (value: Record<string, unknown>, label: string
 
 const assertFocusedSummary = (value: unknown, label: string): void => {
   const summary = requireRecord(value, label);
-  assertExactKeys(summary, FOCUSED_REPORT_SUMMARY_KEYS, label);
+  assertAllowedKeys(summary, FOCUSED_REPORT_SUMMARY_KEYS, ['pricedMeasuredSessions'], label);
+  if (Object.hasOwn(summary, 'pricedMeasuredSessions')) {
+    const covered = requireNonNegativeSafeInteger(summary.pricedMeasuredSessions, `${label}.pricedMeasuredSessions`);
+    if (covered > Number(summary.sessionCount) - Number(summary.unmeasuredSessions)) {
+      throw new Error(`${label}.pricedMeasuredSessions exceeds its measured sessions`);
+    }
+  }
   for (const key of FOCUSED_REPORT_SUMMARY_KEYS) {
     if (key !== 'priceMeasurement') {
       requireFiniteNumber(summary[key], `${label}.${key}`);
@@ -2740,7 +2778,12 @@ const assertHeatmap = (value: unknown): void => {
         continue;
       }
       const day = requireRecord(valueDay, `overview heatmap.weeks[${weekIndex}].days[${dayIndex}]`);
-      assertExactKeys(day, ['cost', 'date', 'level', 'priceMeasurement', 'sessions'], 'overview heatmap day');
+      assertAllowedKeys(
+        day,
+        ['cost', 'date', 'level', 'priceMeasurement', 'sessions'],
+        ['unmeasuredSessions'],
+        'overview heatmap day',
+      );
       const dayCost = requireFiniteNumber(day.cost, 'overview heatmap day.cost');
       assertApiPriceMeasurement(day.priceMeasurement, 'overview heatmap day.priceMeasurement', dayCost);
       requireIsoTimestamp(day.date, 'overview heatmap day.date');
@@ -2767,7 +2810,7 @@ const assertPunchcard = (value: unknown): void => {
     }
     for (const valueCell of day) {
       const cell = requireRecord(valueCell, 'overview punchcard cell');
-      assertExactKeys(cell, ['cost', 'sessions'], 'overview punchcard cell');
+      assertAllowedKeys(cell, ['cost', 'sessions'], ['unmeasuredSessions'], 'overview punchcard cell');
       requireFiniteNumber(cell.cost, 'overview punchcard cell.cost');
       requireNonNegativeSafeInteger(cell.sessions, 'overview punchcard cell.sessions');
     }
@@ -2782,7 +2825,7 @@ const assertOverviewRecords = (value: unknown): void => {
   assertExactKeys(records, ['busiest', 'longest', 'streak', 'streakEnd', 'topCost'], 'overview records');
   if (records.busiest !== null) {
     const busiest = requireRecord(records.busiest, 'overview records.busiest');
-    assertExactKeys(busiest, ['cost', 'date', 'sessions'], 'overview records.busiest');
+    assertAllowedKeys(busiest, ['cost', 'date', 'sessions'], ['unmeasuredSessions'], 'overview records.busiest');
     requireFiniteNumber(busiest.cost, 'overview records.busiest.cost');
     requireIsoTimestamp(busiest.date, 'overview records.busiest.date');
     requirePositiveSafeInteger(busiest.sessions, 'overview records.busiest.sessions');
@@ -3503,6 +3546,7 @@ const FocusedReportSummarySchema = Schema.Struct({
   fresh: FiniteNonNegativeSchema,
   meanCost: FiniteNonNegativeSchema,
   priceMeasurement: PriceMeasurementSchema,
+  pricedMeasuredSessions: Schema.optionalKey(NonNegativeSafeIntegerSchema),
   pricedSessions: NonNegativeSafeIntegerSchema,
   rtkInput: FiniteNonNegativeSchema,
   rtkOutput: FiniteNonNegativeSchema,
@@ -3522,6 +3566,11 @@ const FocusedReportSummarySchema = Schema.Struct({
     (summary) => summary.priceMeasurement,
   ),
   unmeasuredWithinSessionCount,
+  Schema.makeFilter(
+    ({ pricedMeasuredSessions, sessionCount, unmeasuredSessions }) =>
+      pricedMeasuredSessions === undefined || pricedMeasuredSessions <= sessionCount - unmeasuredSessions,
+    { expected: 'priced sessions within measured sessions' },
+  ),
 );
 
 const TimelineMemberSummarySchema = Schema.Struct({
@@ -3685,6 +3734,12 @@ const OverviewSessionPointSchema = Schema.Struct({
   aggregateCount: PositiveSafeIntegerSchema,
 }).check(unmeasuredWithinSessionCount);
 
+const counterCoverageWithinBucket = Schema.makeFilter(
+  ({ sessions, unmeasuredSessions }: { readonly sessions: number; readonly unmeasuredSessions?: number }) =>
+    unmeasuredSessions === undefined || unmeasuredSessions <= sessions,
+  { expected: 'unmeasured sessions within the bucket session count' },
+);
+
 const HeatmapSchema = Schema.NullOr(
   Schema.Struct({
     monthLabels: presentStringList(106),
@@ -3699,7 +3754,9 @@ const HeatmapSchema = Schema.NullOr(
               level: NonNegativeSafeIntegerSchema.check(Schema.makeFilter((level: number) => level <= 4)),
               priceMeasurement: PriceMeasurementSchema,
               sessions: NonNegativeSafeIntegerSchema,
+              unmeasuredSessions: Schema.optionalKey(NonNegativeSafeIntegerSchema),
             }).check(
+              counterCoverageWithinBucket,
               pricedAt(
                 (day) => day.cost,
                 (day) => day.priceMeasurement,
@@ -3719,9 +3776,13 @@ const HeatmapSchema = Schema.NullOr(
 const PunchcardSchema = Schema.NullOr(
   Schema.Struct({
     cells: Schema.Array(
-      Schema.Array(Schema.Struct({ cost: FiniteNonNegativeSchema, sessions: NonNegativeSafeIntegerSchema })).check(
-        exactLength(24),
-      ),
+      Schema.Array(
+        Schema.Struct({
+          cost: FiniteNonNegativeSchema,
+          sessions: NonNegativeSafeIntegerSchema,
+          unmeasuredSessions: Schema.optionalKey(NonNegativeSafeIntegerSchema),
+        }).check(counterCoverageWithinBucket),
+      ).check(exactLength(24)),
     ).check(exactLength(7)),
     maxSessions: NonNegativeSafeIntegerSchema,
   }),
@@ -3730,7 +3791,12 @@ const PunchcardSchema = Schema.NullOr(
 const OverviewRecordsSchema = Schema.NullOr(
   Schema.Struct({
     busiest: Schema.NullOr(
-      Schema.Struct({ cost: FiniteNonNegativeSchema, date: IsoTimestampSchema, sessions: PositiveSafeIntegerSchema }),
+      Schema.Struct({
+        cost: FiniteNonNegativeSchema,
+        date: IsoTimestampSchema,
+        sessions: PositiveSafeIntegerSchema,
+        unmeasuredSessions: Schema.optionalKey(NonNegativeSafeIntegerSchema),
+      }).check(counterCoverageWithinBucket),
     ),
     longest: Schema.NullOr(OverviewSessionItemSchema),
     streak: NonNegativeSafeIntegerSchema,
@@ -4292,6 +4358,20 @@ const answersRequest = (
   requestFingerprint: string,
 ): boolean => result.revision === revision && result.requestFingerprint === requestFingerprint;
 
+// Only nonempty buckets carry a count. An absent count never means zero for a client that requested coverage.
+const answersCounterCoverage = (result: typeof FocusedOverviewResultSchema.Type, requested: boolean): boolean => {
+  const { summary, view } = result;
+  const matches = (bucket: { readonly sessions: number; readonly unmeasuredSessions?: number } | null) =>
+    bucket === null || Object.hasOwn(bucket, 'unmeasuredSessions') === (requested && bucket.sessions > 0);
+  return (
+    Object.hasOwn(summary, 'pricedMeasuredSessions') === requested &&
+    !Object.hasOwn(view.previousSummary ?? {}, 'pricedMeasuredSessions') &&
+    matches(view.records?.busiest ?? null) &&
+    (view.heatmap?.weeks.every(({ days }) => days.every(matches)) ?? true) &&
+    (view.punchcard?.cells.every((day) => day.every(matches)) ?? true)
+  );
+};
+
 const parseFocusedOverviewResult = (value: unknown, input: FocusedOverviewRequest): FocusedOverviewResult => {
   const request = parseFocusedOverviewRequest(input);
   const requestFingerprint = focusedOverviewFingerprint(request);
@@ -4301,7 +4381,10 @@ const parseFocusedOverviewResult = (value: unknown, input: FocusedOverviewReques
   }
   const { timeline, view } = decoded.success;
   if (
-    !answersRequest(decoded.success, request.query.revision, requestFingerprint) ||
+    !(
+      answersRequest(decoded.success, request.query.revision, requestFingerprint) &&
+      answersCounterCoverage(decoded.success, request.includeCounterCoverage === true)
+    ) ||
     (timeline !== null &&
       (timeline.dimension !== request.timeline.dimension || timeline.granularity !== request.timeline.granularity)) ||
     (!request.includeAdvanced &&

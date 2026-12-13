@@ -1,9 +1,11 @@
 import { describe, expect, test } from 'bun:test';
 import type { SessionPageItem, SessionPresentationRow, SessionQueryRequest } from '@ai-usage/report-core/session-query';
-import { buildCampaignChronology } from '@ai-usage/report-core/session-query';
+import { buildCampaignChronology, sessionCampaignIdentityForRow } from '@ai-usage/report-core/session-query';
+import { syntheticSessionRow } from '../table/session-table.fixtures';
 import {
   type DetailSelectionWindow,
   missingDetailRouteMessage,
+  neighborStepKey,
   rememberOpenedSession,
   resolveDetailSelection,
   routeForRow,
@@ -38,6 +40,7 @@ const window = (overrides: Partial<DetailSelectionWindow> = {}): DetailSelection
   items: [campaignItem('campaign-a', 'root-a')],
   query,
   sessionCount: 42,
+  timeZone: 'UTC',
   ...overrides,
 });
 
@@ -235,6 +238,44 @@ describe('detail selection from the route', () => {
       window: window(),
     });
     expect(found).toMatchObject({ kind: 'open', selection: { revision: 'revision-a', row: { rowId: 'elsewhere' } } });
+  });
+
+  test('a matching session outside the loaded page keeps its query for the next keyboard step', () => {
+    const session = syntheticSessionRow(0);
+    const campaign = sessionCampaignIdentityForRow(session).campaignKey;
+    const scopedQuery: SessionQueryRequest = {
+      ...query,
+      // The fixture is active on Saturday at 12:30 UTC, 14:30 in Paris.
+      filters: { ...query.filters, fields: { campaign }, localTimeCell: { hour: 14, weekday: 5 } },
+    };
+    const selected = (
+      scope: SessionQueryRequest,
+      timeZone = 'Europe/Paris',
+      requestedNeighbor: string | null = neighborStepKey(scope, session.rowId),
+    ) => {
+      const state = resolveDetailSelection({
+        campaignLookup: undefined,
+        contextRows: [],
+        lookupRow: session,
+        revision: query.revision,
+        route: { kind: 'session', rowId: session.rowId },
+        window: window({ query: scope, requestedNeighbor, timeZone }),
+      });
+      if (state.kind !== 'open') {
+        throw new Error('A direct link should still open the session outside the current filters.');
+      }
+      return state.selection;
+    };
+    expect(selected(scopedQuery)).toMatchObject({ query: scopedQuery, row: session, total: 42 });
+    expect(selected(scopedQuery, 'Europe/Paris', null).query).toBeUndefined();
+    expect(selected(scopedQuery, 'Europe/Paris', neighborStepKey(scopedQuery, 'different')).query).toBeUndefined();
+    const stale = neighborStepKey({ ...scopedQuery, revision: 'older' }, session.rowId);
+    expect(selected(scopedQuery, 'Europe/Paris', stale).query).toBeUndefined();
+    const otherScope = neighborStepKey(query, session.rowId);
+    expect(selected(scopedQuery, 'Europe/Paris', otherScope).query).toBeUndefined();
+    expect(selected(scopedQuery, 'UTC').query).toBeUndefined();
+    expect(selected({ ...query, filters: { ...query.filters, fields: { campaign: 'other' } } }).query).toBeUndefined();
+    expect(selected({ ...query, range: { from: '2026-08-02T00:00:00.000Z', to: null } }).query).toBeUndefined();
   });
 
   test('resolves a campaign the window does not hold through the campaign lookup', () => {

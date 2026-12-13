@@ -3,7 +3,7 @@ import {
   type SourceControlEntryView,
   type SourceControlView,
 } from '@ai-usage/report-core/source-control';
-import { expect, test } from './browser-test';
+import { expect, test, waitForFocusedReportSettled } from './browser-test';
 
 test('compact workspace geometry', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -41,7 +41,9 @@ test('Work mobile utility links and filters stay usable', async ({ page }) => {
   await page.goto('/work');
   await expect(page.locator('#work-task-search')).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
-  for (const link of await page.locator('.wt-page-meta a').all()) {
+  const utilityLinks = page.locator('[data-workspace-header] .wt-head-actions a');
+  await expect(utilityLinks).toHaveCount(2);
+  for (const link of await utilityLinks.all()) {
     const box = await link.boundingBox();
     expect(box?.height).toBeGreaterThanOrEqual(44);
     // One line of text. The hidden arrow is a box of its own, in a fallback font whose box sits a
@@ -159,6 +161,9 @@ test('compact atmosphere keeps the whole crest at desktop and mobile widths', as
       ['/campaigns', 'campaigns'],
     ] as const) {
       await page.goto(path);
+      if (name === 'sessions') {
+        await waitForFocusedReportSettled(page);
+      }
       await page.evaluate(() => document.fonts.ready);
       const fits = await page.locator('[data-workspace-atmosphere] svg').evaluate((svg) => {
         const bounds = svg.getBoundingClientRect();

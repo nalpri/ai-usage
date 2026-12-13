@@ -92,14 +92,12 @@
   const failure = $derived(retained.current?.message ?? null);
 </script>
 
-<header class="wt-page-head" data-scene-head>
+<header class="wd-head" data-scene-head>
   <div>
     <p class="wt-eyebrow">Work · Disk</p>
     <h1>Checkouts on this machine</h1>
   </div>
-  <div class="wt-page-meta">
-    {@render switcher()}
-  </div>
+  {@render switcher()}
 </header>
 {#if failure}
   <WorkReadFailure

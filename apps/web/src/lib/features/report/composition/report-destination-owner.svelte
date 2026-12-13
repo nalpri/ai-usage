@@ -1,7 +1,6 @@
 <script lang="ts">
   import { useQueryClient } from '@tanstack/svelte-query';
-  import { onDestroy, onMount, tick, untrack } from 'svelte';
-  import { dev } from '$app/env';
+  import { onDestroy, onMount, tick } from 'svelte';
   import { afterNavigate } from '$app/navigation';
   import { page } from '$app/state';
   import type { DashboardSearch } from '../../../foundation/dashboard/dashboard-search';
@@ -15,10 +14,6 @@
   import type { RuntimeMode } from '../../../foundation/runtime-mode';
   import type { AvailableReportBootstrap } from '../../../query/options/report';
   import { createSurfaceRefusal, type SurfaceRead } from '../../../query/retained-failure.svelte';
-  import { useOptionalWebQueryRpcContext } from '../../../query/rpc-context.svelte';
-  import { createReportClient } from '../../../rpc/report-client';
-  import { createSessionClientAdapter } from '../../../rpc/session-client';
-  import { ssrUnavailableClient } from '../../../rpc/ssr-placeholder';
   import {
     panelOpenedFromReport,
     type SessionRoute,
@@ -29,21 +24,23 @@
   import { dashboardSearchCodec, routedPageUrl, routedReportDetail, shellPageFor } from '../../shell/navigation';
   import { useShellNavigationOwner } from '../../shell/navigation-owner-context';
   import ReportBootstrapOverview from '../core/report-bootstrap-overview.svelte';
+  import type { ReportClients } from '../core/report-clients';
   import ReportStatus, { provideSurfaceRefusal } from '../core/report-status.svelte';
   import type { ReportShellModel } from '../core/report-view-model';
   import ReportWarnings from '../core/report-warnings.svelte';
   import ReportWorkspace from '../core/report-workspace.svelte';
   import LiveReportDestination from './live-report-destination.svelte';
   import { createReportNavigation } from './report-navigation';
-  import SyntheticReportDestination from './synthetic-report-destination.svelte';
 
   let {
+    clients,
     liveError = null,
     liveResult,
     mode,
     model,
     onRetryBootstrap = () => Promise.resolve(),
   }: {
+    clients: ReportClients;
     /** The last bootstrap refresh failure. A report already shown stays mounted beside it. */
     liveError?: Error | null;
     liveResult: AvailableReportBootstrap | undefined;
@@ -204,29 +201,6 @@
     const url = dashboardUrlFor(baseUrl, modelsSearch, dashboardSearchCodec);
     return `${url.pathname}${url.search}${url.hash}`;
   });
-  const browserRpc = useOptionalWebQueryRpcContext()?.rpc;
-  // Built eagerly rather than in onMount so the report renders during SSR too. Report owners only
-  // store these clients at construction; every call site sits behind an effect or an event handler,
-  // and neither runs on the server — hence the placeholder that rejects loudly if that ever changes.
-  const runtime = untrack(() => {
-    if (mode !== 'live') {
-      return;
-    }
-    if (typeof globalThis.location === 'undefined') {
-      return {
-        reportClient: ssrUnavailableClient<ReturnType<typeof createReportClient>>('report'),
-        sessionClient: ssrUnavailableClient<ReturnType<typeof createSessionClientAdapter>>('session'),
-      };
-    }
-    if (!browserRpc) {
-      throw new Error('The shared browser RPC context is unavailable.');
-    }
-    return {
-      reportClient: createReportClient(browserRpc),
-      sessionClient: createSessionClientAdapter(browserRpc.session),
-    };
-  });
-
   onMount(() => {
     const port = createSvelteNavigationPort({
       getCurrentUrl: () => pageUrl,
@@ -247,7 +221,7 @@
   <p aria-live="polite" role="status">{navigationFailure}</p>
 {/if}
 
-{#if mode === 'live' && liveResult && runtime}
+{#if liveResult}
   <ReportStatus
     onRetry={refusal.retry}
     pending={false}
@@ -264,36 +238,20 @@
     onDetailRouteChange={changeDetailRoute}
     onOpenRowChange={(rowId) => (openRowId = rowId)}
     onRefreshRead={(read) => (destinationRead = read)}
+    presentation={clients.presentation}
     {queryClient}
-    reportClient={runtime.reportClient}
+    reportClient={clients.reportClient}
     runtimeMode={mode}
     {search}
-    sessionClient={runtime.sessionClient}
+    sessionClient={clients.sessionClient}
     warnings={model.warnings}
-  />
-{:else if dev && mode !== 'live'}
-  <!--
-    `dev` is SvelteKit's compile-time constant: demo and e2e run on the Vite development server, so a
-    production build drops this branch, the synthetic destination and its fixtures from the first
-    load. The report load refuses a synthetic mode in a production build before this renders.
-  -->
-  <ReportWarnings omittedSupportItemCount={model.omittedSupportItemCount} warnings={model.warnings} />
-  <SyntheticReportDestination
-    {detailRoute}
-    {mode}
-    {modelsHref}
-    {navigate}
-    onDetailRouteChange={changeDetailRoute}
-    onOpenRowChange={(rowId) => (openRowId = rowId)}
-    {queryClient}
-    {search}
   />
 {:else}
   <ReportWarnings omittedSupportItemCount={model.omittedSupportItemCount} warnings={model.warnings} />
   <ReportWorkspace
     hasOutput={model.hasReportData}
     onRetry={onRetryBootstrap}
-    pending={mode === 'live' && liveResult === undefined && liveError === null}
+    pending={liveResult === undefined && liveError === null}
     refreshError={liveError?.message ?? null}
   >
     {#snippet children()}

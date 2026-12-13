@@ -1,10 +1,12 @@
 import {
+  matchesSessionQuery,
   type SessionLookupRequest,
   type SessionLookupSource,
   type SessionPageItem,
   type SessionPresentationRow,
   type SessionQueryRequest,
   sessionLookupSourceFor,
+  sessionNeighborFingerprint,
 } from '@ai-usage/report-core/session-query';
 import {
   sessionAnalysisTargetForOverviewRow,
@@ -26,7 +28,9 @@ export interface DetailSelectionWindow {
   readonly campaignSessions: ReadonlyMap<string, CampaignPageLike>;
   readonly items: readonly SessionPageItem[];
   readonly query: SessionQueryRequest;
+  readonly requestedNeighbor?: string | null;
   readonly sessionCount: number;
+  readonly timeZone: string;
 }
 
 export interface DetailSelectionInput {
@@ -97,6 +101,31 @@ const campaignSelectionFor = (
     ? { query: window.query, row: item.row, target: sessionAnalysisTargetForPageItem(item), total: window.sessionCount }
     : { ...withRevision(revision), row: item.row, target: sessionAnalysisTargetForPageItem(item) };
 
+/** A keyboard step belongs to the exact row, filters, order and revision that supplied its neighbor. */
+export const neighborStepKey = (query: SessionQueryRequest, rowId: string): string =>
+  `${query.revision}:${sessionNeighborFingerprint({ query, rowId })}`;
+
+/**
+ * A step from the report can cross a page boundary or reach a collapsed campaign's child.
+ * A direct URL outside the loaded window has no prior navigation context.
+ */
+const sessionOutsidePage = (
+  row: SessionPresentationRow,
+  revision: string | undefined,
+  window: DetailSelectionWindow | undefined,
+): SessionSelectionInput => {
+  const selection = { ...withRevision(revision), row, target: sessionAnalysisTargetForSession(row) };
+  if (
+    window?.requestedNeighbor &&
+    window.query.revision === revision &&
+    window.requestedNeighbor === neighborStepKey(window.query, row.rowId) &&
+    matchesSessionQuery(row, window.query, window.timeZone)
+  ) {
+    return { ...selection, query: window.query, total: window.sessionCount };
+  }
+  return selection;
+};
+
 /**
  * The panel's selection follows the URL. A route names a row; the row comes
  * from the loaded Sessions window, from the rows the reader was looking at,
@@ -150,14 +179,7 @@ export const resolveDetailSelection = (input: DetailSelectionInput): DetailSelec
   // Context rows may be table rows, which aggregate campaigns; a session URL takes only plain rows.
   const contextRow = input.contextRows.find((row) => row.rowId === route.rowId && (row.campaignTotalCount ?? 1) <= 1);
   if (contextRow) {
-    return {
-      kind: 'open',
-      selection: {
-        ...withRevision(input.revision),
-        row: contextRow,
-        target: sessionAnalysisTargetForSession(contextRow),
-      },
-    };
+    return { kind: 'open', selection: sessionOutsidePage(contextRow, input.revision, input.window) };
   }
   if (input.lookupRow === undefined) {
     return { kind: 'loading', lookup: 'session' };
@@ -174,14 +196,7 @@ export const resolveDetailSelection = (input: DetailSelectionInput): DetailSelec
       return { kind: 'open', selection: memberSelection(window, campaignKey, page, input.lookupRow) };
     }
   }
-  return {
-    kind: 'open',
-    selection: {
-      ...withRevision(lookupRevision),
-      row: input.lookupRow,
-      target: sessionAnalysisTargetForSession(input.lookupRow),
-    },
-  };
+  return { kind: 'open', selection: sessionOutsidePage(input.lookupRow, lookupRevision, window) };
 };
 
 /** A row that aggregates a campaign (it carries member counts) opens the campaign; any other row opens the session. */

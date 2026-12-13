@@ -14,6 +14,7 @@
 <script lang="ts">
   import { css, cx } from '@ai-usage/design-system/css';
   import { ghostButton } from '@ai-usage/design-system/svelte';
+  import { tick } from 'svelte';
 
   let {
     onRetry = () => Promise.resolve(),
@@ -42,14 +43,26 @@
   const surfaceRefusalShown = getContext<(() => boolean) | undefined>(surfaceRefusalKey);
   // Written only by the Retry's own activation and its settling, never by an effect.
   let busy = $state(false);
+  let failedRetry = $state<string | null>(null);
+  $effect(() => {
+    if (!refreshError) {
+      failedRetry = null;
+    }
+  });
   // One retry at a time: a second activation would restart the request already in flight.
   const retry = async (): Promise<void> => {
     if (busy) {
       return;
     }
     busy = true;
+    failedRetry = null;
+    const message = refreshError;
     try {
       await onRetry();
+      await tick();
+      if (message && refreshError === message) {
+        failedRetry = message;
+      }
     } finally {
       busy = false;
     }
@@ -99,7 +112,7 @@
     bind:this={region}
   >
     <div class={unavailableContent}>
-      <div class={unavailableText}>{refreshError}</div>
+      <div class={unavailableText}>{refreshError}{failedRetry === refreshError ? ' Retry failed. Try again.' : ''}</div>
       <!-- aria-disabled keeps keyboard focus on the busy control; the handler drops repeated activations. -->
       <button aria-busy={busy} aria-disabled={busy} class={cx(ghostButton, retryButton)} onclick={retry} type="button">
         Retry

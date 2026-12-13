@@ -430,6 +430,10 @@ const reserveFreePort = (): Promise<number> =>
     });
   });
 
+// The isolated dev server uses browser-owned fixtures. Its initial HTML must render the report's pending surface.
+export const isIsolationReportResponse = (status: number, body: string): boolean =>
+  status === 200 && body.includes('data-route-shell="report"') && body.includes('data-report-pending');
+
 const requestApplication = async (port: number, signal?: AbortSignal): Promise<boolean> => {
   try {
     const timeoutSignal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
@@ -437,9 +441,7 @@ const requestApplication = async (port: number, signal?: AbortSignal): Promise<b
       signal: signal ? AbortSignal.any([timeoutSignal, signal]) : timeoutSignal,
     });
     const body = await response.text();
-    // The Overview root attribute is present in both the served and empty states; the h1 wording
-    // is editorial and has already been renamed once.
-    return response.status === 200 && body.includes('data-report-overview');
+    return isIsolationReportResponse(response.status, body);
   } catch {
     return false;
   }

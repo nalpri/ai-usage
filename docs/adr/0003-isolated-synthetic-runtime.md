@@ -31,6 +31,15 @@ unless its data is part of the committed synthetic report.
 
 Hiding navigation alone was rejected because presentation is not a privacy boundary.
 
+## Shared report destination (2026-12-13)
+
+The demo renders the production report through an in-memory oRPC client. It
+uses the same bootstrap, query keys, projections and session navigation on
+bundled data. The server acquires no report data. No report request leaves
+the demo browser. The header and filters identify synthetic data, and the
+demo omits provider status and quota history. Session analysis reports
+unavailable detail. Campaign labels last only for the current browser page, including route changes.
+
 ## Evidence
 
 - [Owned demo launcher](../../tools/run-web-demo.ts)

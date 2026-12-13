@@ -1,16 +1,20 @@
 <script lang="ts">
   import { page, shell } from '@ai-usage/design-system/svelte';
-  import { onDestroy, onMount } from 'svelte';
-  import { browser } from '$app/env';
+  import { onDestroy, onMount, untrack } from 'svelte';
+  import { browser, dev } from '$app/env';
   import { page as pageState } from '$app/state';
   import { askUntilReadEnds, createRetainedQueryFailure } from '../../../query/retained-failure.svelte';
+  import { useOptionalWebQueryRpcContext } from '../../../query/rpc-context.svelte';
   import { activeReportTab, reportDestinationHeading } from '../../shell/navigation';
+  import { useSourceControl } from '../../sources/context.svelte';
+  import { createSyntheticReportRuntime } from '../composition/focused-report-e2e-fixture';
   import ReportDestinationOwner from '../composition/report-destination-owner.svelte';
   import type { ReportPageData } from './report-bootstrap';
+  import { createReportClients } from './report-clients';
   import ReportHeader from './report-header.svelte';
   import { provideReportIdentityChannel } from './report-identity-context.svelte';
   import { createHydratedReportBootstrapQuery } from './report-query.svelte';
-  import { liveReportShellModel, syntheticReportShellModel } from './report-view-model';
+  import { liveReportShellModel } from './report-view-model';
 
   let { data }: { data: ReportPageData } = $props();
   let hydrated = $state(false);
@@ -35,16 +39,26 @@
   onDestroy(() => {
     mounted = false;
   });
-  const liveQuery = createHydratedReportBootstrapQuery(() => browser && data.mode === 'live');
+  const rpc = useOptionalWebQueryRpcContext()?.rpc;
+  const sourceControl = useSourceControl();
+  // The build-time dev guard keeps fixture data and its in-memory client out of production.
+  const clients = untrack(() =>
+    createReportClients({
+      browser,
+      mode: data.mode,
+      publicationRevision: () => sourceControl.state().publication?.revision,
+      rpc,
+      synthetic: dev ? createSyntheticReportRuntime : undefined,
+    }),
+  );
+  const liveQuery = createHydratedReportBootstrapQuery(clients.reportClient, () => browser);
   const liveResult = $derived(liveQuery.data);
   // Query clears the failure of a bootstrap without data while it asks again; the refusal and its Retry
   // stay shown until an answer settles, so Retry never trades them for "Updating report…".
   const liveFailure = createRetainedQueryFailure(() => liveQuery);
   // SvelteKit 3 types `page.url` as read-only; the shared URL helpers take a URL.
   const pageUrl = $derived(new URL(pageState.url.href));
-  const model = $derived(
-    data.mode === 'live' ? liveReportShellModel(liveResult) : syntheticReportShellModel(data.mode, data.payload),
-  );
+  const model = $derived({ ...liveReportShellModel(liveResult), isDemo: clients.presentation.isDemo });
 </script>
 
 <main class={page} data-hydrated={hydrated ? 'true' : 'false'} data-route-shell="report" bind:this={reportElement}>
@@ -54,9 +68,10 @@
       hasReportData={model.hasReportData}
       heading={reportDestinationHeading(activeReportTab(pageUrl))}
       isDemo={model.isDemo}
-      showFreshness={data.mode !== 'live' || liveResult === undefined}
+      showFreshness={liveResult === undefined}
     />
     <ReportDestinationOwner
+      {clients}
       liveError={liveFailure.current}
       {liveResult}
       mode={data.mode}

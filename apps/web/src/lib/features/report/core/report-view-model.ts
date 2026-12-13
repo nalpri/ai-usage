@@ -1,7 +1,20 @@
 import type { FocusedSupportResult } from '@ai-usage/report-core/focused-report-query';
 import type { UsageReportWarning } from '@ai-usage/report-core/report-data';
 import type { AvailableReportBootstrap } from '../../../query/options/report';
-import type { WebReportPayload } from '../web-report-payload';
+
+export interface ReportModePresentation {
+  readonly freshnessStatus: string | null;
+  readonly isDemo: boolean;
+  readonly providerStatus: boolean;
+  readonly quotaHistory: 'from-providers' | 'hidden' | 'offered';
+}
+
+export const LIVE_REPORT_MODE_PRESENTATION: ReportModePresentation = {
+  freshnessStatus: null,
+  isDemo: false,
+  providerStatus: true,
+  quotaHistory: 'from-providers',
+};
 
 export interface ReportOverviewItem {
   readonly label: string;
@@ -72,26 +85,6 @@ export const liveReportShellModel = (result: AvailableReportBootstrap | undefine
     revision: result.manifest.revision,
     support: result.bootstrap,
     warnings: result.bootstrap.support.warnings ?? [],
-  };
-};
-
-export const syntheticReportShellModel = (mode: 'demo' | 'e2e', payload: WebReportPayload): ReportShellModel => {
-  const harnesses = new Set(payload.rows.map(({ harness }) => harness));
-  const providers = new Set(payload.rows.map(({ provider }) => provider));
-  return {
-    generatedAt: payload.generatedAt,
-    hasReportData: payload.rows.length > 0,
-    isDemo: mode === 'demo',
-    omittedSupportItemCount: 0,
-    overviewItems: [
-      { label: 'Sessions', value: numberFormatter.format(payload.rows.length) },
-      { label: 'Harnesses', value: numberFormatter.format(harnesses.size) },
-      { label: 'Providers', value: numberFormatter.format(providers.size) },
-    ],
-    publicationLabel: mode === 'demo' ? 'Synthetic demo publication' : 'Synthetic test publication',
-    revision: null,
-    support: null,
-    warnings: payload.warnings ?? [],
   };
 };
 

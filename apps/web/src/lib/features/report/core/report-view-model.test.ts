@@ -1,8 +1,7 @@
 import { describe, expect, it } from 'bun:test';
 import { projectFocusedSupport } from '@ai-usage/report-core/focused-report-query';
 import { demoReportPayload } from '../../../foundation/report-data';
-import { toWebReportPayload } from '../web-report-payload';
-import { liveReportShellModel, reportFreshnessLabel, syntheticReportShellModel } from './report-view-model';
+import { LIVE_REPORT_MODE_PRESENTATION, liveReportShellModel, reportFreshnessLabel } from './report-view-model';
 
 const support = () => {
   const { rows: _rows, tableRows: _tableRows, ...reportSupport } = demoReportPayload;
@@ -41,17 +40,12 @@ describe('report SSR view model', () => {
     expect(reportFreshnessLabel('2026-08-01T10:00:00', model.hasReportData)).toBe('Data as of Aug 01, 10:00');
   });
 
-  it('keeps demo and E2E payloads meaningful without labelling E2E as demo', () => {
-    const payload = toWebReportPayload(demoReportPayload);
-    expect(syntheticReportShellModel('demo', payload)).toMatchObject({
-      hasReportData: true,
-      isDemo: true,
-      publicationLabel: 'Synthetic demo publication',
-    });
-    expect(syntheticReportShellModel('e2e', payload)).toMatchObject({
-      hasReportData: true,
+  it('keeps the default presentation tied to machine and provider data', () => {
+    expect(LIVE_REPORT_MODE_PRESENTATION).toEqual({
+      freshnessStatus: null,
       isDemo: false,
-      publicationLabel: 'Synthetic test publication',
+      providerStatus: true,
+      quotaHistory: 'from-providers',
     });
   });
 
