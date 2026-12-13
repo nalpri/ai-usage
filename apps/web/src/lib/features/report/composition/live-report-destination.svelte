@@ -78,7 +78,11 @@
   import { reportSurfaceRead, type SurfaceRead } from '../../../query/retained-failure.svelte';
   import type { ReportClient } from '../../../rpc/report-client';
   import type { SessionClientAdapter } from '../../../rpc/session-client';
-  import { missingDetailRouteMessage, routeForSelection } from '../../sessions/detail/detail-selection';
+  import {
+    missingDetailRouteMessage,
+    neighborStepKey,
+    routeForSelection,
+  } from '../../sessions/detail/detail-selection';
   import SessionDetailQuerySlot from '../../sessions/detail/session-detail-query-slot.svelte';
   import type { SessionRoute } from '../../sessions/detail/session-route';
   import type { SessionSelectionInput } from '../../sessions/detail/types';
@@ -293,11 +297,14 @@
     mounted = false;
     handRefreshRead(null);
   });
+  // A direct panel can also take a neighbor step. Its Close action still replaces the direct entry.
+  let requestedNeighbor = $state<string | null>(null);
   const sessionWindow = $derived(
     commit?.sessions === undefined
       ? undefined
       : {
           ...sessionWindowView(commit.sessions, activeSessionWindowIntent, false),
+          requestedNeighbor,
           timeZone: commit.descriptor.bootstrap.support.timeZone,
         },
   );
@@ -328,6 +335,7 @@
     onOpenRowChange(selectedRowId);
   });
   const changeSelection = (next: SessionSelectionInput | null): void => {
+    requestedNeighbor = next?.query ? neighborStepKey(next.query, next.row.rowId) : null;
     if (next === null) {
       onDetailRouteChange(null, selection?.row.rowId ?? null);
       return;

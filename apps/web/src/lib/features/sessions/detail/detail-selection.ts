@@ -6,6 +6,7 @@ import {
   type SessionPresentationRow,
   type SessionQueryRequest,
   sessionLookupSourceFor,
+  sessionNeighborFingerprint,
 } from '@ai-usage/report-core/session-query';
 import {
   sessionAnalysisTargetForOverviewRow,
@@ -27,6 +28,7 @@ export interface DetailSelectionWindow {
   readonly campaignSessions: ReadonlyMap<string, CampaignPageLike>;
   readonly items: readonly SessionPageItem[];
   readonly query: SessionQueryRequest;
+  readonly requestedNeighbor?: string | null;
   readonly sessionCount: number;
   readonly timeZone: string;
 }
@@ -99,9 +101,13 @@ const campaignSelectionFor = (
     ? { query: window.query, row: item.row, target: sessionAnalysisTargetForPageItem(item), total: window.sessionCount }
     : { ...withRevision(revision), row: item.row, target: sessionAnalysisTargetForPageItem(item) };
 
+/** A keyboard step belongs to the exact row, filters, order and revision that supplied its neighbor. */
+export const neighborStepKey = (query: SessionQueryRequest, rowId: string): string =>
+  `${query.revision}:${sessionNeighborFingerprint({ query, rowId })}`;
+
 /**
- * Neighbors are individual matching sessions, even when the table displays their campaign only.
- * An exact lookup can also resolve a deep link outside this query, which has no such neighbors.
+ * A step from the report can cross a page boundary or reach a collapsed campaign's child.
+ * A direct URL outside the loaded window has no prior navigation context.
  */
 const sessionOutsidePage = (
   row: SessionPresentationRow,
@@ -109,7 +115,12 @@ const sessionOutsidePage = (
   window: DetailSelectionWindow | undefined,
 ): SessionSelectionInput => {
   const selection = { ...withRevision(revision), row, target: sessionAnalysisTargetForSession(row) };
-  if (window && window.query.revision === revision && matchesSessionQuery(row, window.query, window.timeZone)) {
+  if (
+    window?.requestedNeighbor &&
+    window.query.revision === revision &&
+    window.requestedNeighbor === neighborStepKey(window.query, row.rowId) &&
+    matchesSessionQuery(row, window.query, window.timeZone)
+  ) {
     return { ...selection, query: window.query, total: window.sessionCount };
   }
   return selection;

@@ -590,6 +590,33 @@ test('keeps the mobile Session drawer modal, trapped, safe, and restorable', asy
   expect(lifecycleWarnings()).toEqual([]);
 });
 
+test('returns from a collapsed child after opening a campaign URL directly', async ({ page }) => {
+  await openHydratedReport(page, '/?tab=sessions');
+  await openBuildReportRootSession(page, 'desktop');
+  const drawer = page.getByRole('dialog', { name: 'Session details' });
+  await expect(drawer).toBeVisible();
+  const campaignUrl = page.url();
+  expect(new URL(campaignUrl).pathname.startsWith('/campaigns/')).toBe(true);
+
+  // Give the direct address a non-report predecessor. Closing must replace the entry.
+  await page.goto('/sources');
+  const previousUrl = page.url();
+  await openHydratedReport(page, campaignUrl);
+  await expect(drawer.getByRole('button', { name: 'Next session (j)' })).toBeEnabled();
+  await drawer.focus();
+  await page.keyboard.press('j');
+  await expect(drawer.getByText('Review analytics model', { exact: true }).first()).toBeVisible();
+  await expect(drawer.getByRole('button', { name: 'Previous session (k)' })).toBeEnabled();
+  await page.keyboard.press('k');
+  await expect(page).toHaveURL(campaignUrl);
+  await expect(drawer.getByText('Build report UI', { exact: true }).first()).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(drawer).toBeHidden();
+  await expect.poll(() => new URL(page.url()).pathname).toBe('/');
+  await page.goBack();
+  await expect(page).toHaveURL(previousUrl);
+});
+
 test('keeps the desktop Session drawer nonmodal and outside-focus friendly', async ({ page }, testInfo) => {
   const lifecycleWarnings = captureLifecycleWarnings(page);
   await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });

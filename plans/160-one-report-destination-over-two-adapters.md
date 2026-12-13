@@ -36,12 +36,15 @@ The integration tests exposed four differences that the old synthetic
 component obscured. An edited campaign label must carry into the drawer.
 A failed retry must be announced. Moving through the Overview with the
 keyboard must preserve the campaign aggregate when returning to it. A
-matching session outside the current page still needs the active query to
-look up its neighbors. A query and the synthetic transport now also share
-a browser lifetime so a return from another route can use a cached revision.
+keyboard step outside the current page needs the active query to look up
+its neighbors. Direct links to unloaded sessions keep navigation disabled.
+The cache and the synthetic transport share a browser lifetime so a return
+from another route can use a cached revision.
 
 Verify with `bun run verify`, `bun run test:e2e`, `bun run test:e2e-demo`
 and `bun run test:e2e-production`. The report tests exercise both the
 in-memory transport and server rendering. The browser cases cover cancellation,
 a failed retry, keyboard navigation through sessions outside the current page,
 the real export toolbar, and the absence of business requests from the demo.
+The dev/build probe verifies the pending report shell served before the
+browser loads its fixture. The production probe still requires Overview.
