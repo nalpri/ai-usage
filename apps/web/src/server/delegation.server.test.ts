@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { LocalRoutingDeclarations } from '@ai-usage/local-machine/routing-config';
 import type { DelegationJob } from '@ai-usage/report-core/delegation-contracts';
+import { DELEGATION_JOB_BOUNDS, projectDelegationJobView } from '@ai-usage/report-core/delegation-job';
 import { DEFAULT_DELEGATION_CONFIG } from '@ai-usage/report-core/delegation-policy';
 import { DELEGATION_BOUNDS } from '@ai-usage/report-core/delegation-vocabulary';
 import type { UsageEngineCommandCompletion, UsageEngineCommandId } from '@ai-usage/usage-engine-control';
@@ -177,7 +178,7 @@ const readers = (overrides: Partial<DelegationServerReaders> = {}): DelegationSe
 });
 
 /** A job whose view only fits the byte bound once its findings are cut: the near-limit case. */
-const heavyJob = (jobId: string): DelegationJob => ({
+const heavyJob = (jobId: string, pathSuffixLength = 400): DelegationJob => ({
   ...job,
   jobId,
   result: {
@@ -188,7 +189,10 @@ const heavyJob = (jobId: string): DelegationJob => ({
       coverage: { notReviewed: [], reviewed: 'x' },
       findings: Array.from({ length: 50 }, (_entry, finding) => ({
         detail: `${finding} ${'d'.repeat(1990)}`,
-        evidence: Array.from({ length: 8 }, (_line, line) => ({ line: line + 1, path: `src/${'p'.repeat(400)}` })),
+        evidence: Array.from({ length: 8 }, (_line, line) => ({
+          line: line + 1,
+          path: `src/${'p'.repeat(pathSuffixLength)}`,
+        })),
         severity: 'minor' as const,
         title: `Finding ${finding}`,
       })),
@@ -671,7 +675,15 @@ describe('delegation server: live reads', () => {
     }
 
     // A near-limit view with the longest row id appended still parses against the wire's byte bound.
-    const longRowId = 'r'.repeat(512);
+    const longRowId = 'r'.repeat(DELEGATION_JOB_BOUNDS.maxIdCharacters);
+    const workerJob = { ...heavyJob(JOB_ID, 374), nativeSessionId: 'claude-session-1' };
+    // The same job projected without a reservation must overflow once the server appends the row id.
+    const unreserved = {
+      ...projectDelegationJobView(workerJob, [], { now: NOW.toISOString() }),
+      nativeSessionRowId: longRowId,
+    };
+    const bytesOf = (view: unknown) => new TextEncoder().encode(JSON.stringify(view)).byteLength;
+    expect(bytesOf(unreserved)).toBeGreaterThan(DELEGATION_BOUNDS.maxJobViewBytes);
     const nearLimit = await listDelegationJobsForServer(
       { limit: 1 },
       {
@@ -680,7 +692,7 @@ describe('delegation server: live reads', () => {
           readJobs: () =>
             Promise.resolve({
               evaluations: [],
-              jobs: [{ ...heavyJob(JOB_ID), nativeSessionId: 'claude-session-1' }],
+              jobs: [workerJob],
               kind: 'ok',
               skipped: 0,
               truncated: false,
@@ -696,9 +708,7 @@ describe('delegation server: live reads', () => {
     expect(nearLimitView.truncation.findings).toBeGreaterThan(0);
     expect(nearLimitView.nativeSessionRowId).toBe(longRowId);
     expect<unknown>(parseDelegationJobView(nearLimitView)).toEqual(nearLimitView);
-    expect(new TextEncoder().encode(JSON.stringify(nearLimitView)).byteLength).toBeLessThanOrEqual(
-      DELEGATION_BOUNDS.maxJobViewBytes,
-    );
+    expect(bytesOf(nearLimitView)).toBeLessThanOrEqual(DELEGATION_BOUNDS.maxJobViewBytes);
 
     // A failed join fails the read, classified; never a list with silently missing links.
     const failing = (reason: 'busy' | 'corrupt' | 'schema-too-old') =>
