@@ -67,7 +67,7 @@ until declared, and the export checker fails in both directions.
 
 | Packet | What | Chain | Status |
 |---|---|---|---|
-| A | Delete exports and modules production never reaches | 1 | MERGED to main, with step 3b (the `delegation.job` route), as #236 (`4e739ecb`, 2026-12-11); left: candidates in files other plans own and two Skills names for a later sweep (execution note of 2026-12-11) |
+| A | Delete exports and modules production never reaches | 1 | MERGED to main, with step 3b (the `delegation.job` route), as #236 (`4e739ecb`, 2026-12-11); the 2026-12-13 note resolves the candidates left on 2026-12-11 |
 | B | Prune package entry points; export checker in both directions; delete `auth.ts` | 1 (after A) | MERGED to main, without step B3, as #184 (`48d0e5e8`, 2026-12-07); step B3 as #236 (`4e739ecb`, 2026-12-11) |
 | D | `report-core` reads no host state; Biome enforces it | 1 (after A) | MERGED to main as #148 (`aae2afbb`, 2026-12-07) |
 | C | One copy of fnv1a64, the session cursor codec, canonical JSON, `isAbortError`, boolean columns | 2 | MERGED to main as #148 (`aae2afbb`, 2026-12-07), without its `isAbortError` step; that step (one `isRequestAbort` in `request-abort.ts`) as #238 (execution note of 2026-12-11) |
@@ -1972,3 +1972,29 @@ Cut from main at `e2257b72`. Plan 148 B4 and plan 137 D had merged, so the step 
   named `AbortError` is not. The suites of the five modules pass unchanged (`bun test src/lib/server/rpc/` in
   `apps/web`: 161 pass, 0 fail).
 - Done criterion: `rg -n "const isAbortError" apps/web/src/lib/server/rpc` finds no match.
+
+### Packet A, remaining candidates (2026-12-13)
+
+Rechecked the list from 2026-12-11 on `3427686e` after the affected plans landed.
+
+- Removed five unused type aliases. The Work contract had no consumer of
+  `WorkContractClient`. The server uses the three router factories directly,
+  so `WorkRpcRouter`, `WorkAttemptsRpcRouter` and `WorkRoutingRpcRouter` had
+  no callers. The alias `Remainder` had no references to distinguish it from
+  `WorkThreadRemainder`.
+- Already removed by #243 were `findLatestCodexQuotaSnapshot`,
+  `readCodexUsageSessions`, `reviveCollectorRows`, `clusterTurns`,
+  `collectCursorCsvTurns`, `LocalHistoryStorageLive`, `noSourceProgress`
+  and `sourceControlLayer`.
+- The in-memory cache stores (`createMemoryCodexSessionCacheStore`,
+  `createMemoryCollectionCacheStore`) and the two limit overrides
+  (`setOpenCodeSkillPartLimitForTesting`, `setClaudeSkillObservationCeilingForTesting`)
+  support isolated tests. Tests exercise the active parsers through
+  `parseClaudeSessionFacts` and `decodeCodexCommand`.
+- `WorkAttentionDatasetWire`, `WorkRootWire`, `WorkFactWire`,
+  `work-threads-values` and `syntheticWorkThreadSeed` support typed fixtures.
+  `parseSkillMutationInput` and `SkillTokenDiagnosticCode` remain part of
+  the tested Skills contracts documented under `./config` and `./shared`
+  in [the package guide](../docs/public-package-interfaces.md).
+- Decision 3 assigns `ClaudeCollectionResult` to plan 146 D. This sweep
+  leaves that name alone.
