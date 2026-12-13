@@ -67,7 +67,7 @@ export const createCodexAppServerBatchSource = (
               reason: 'malformed-result',
             });
           }
-          if (observation.windows.length === 0) {
+          if (observation.windows.length === 0 && observation.resetCreditSummary === undefined) {
             throw new CodexQuotaCollectionError({
               message: 'Codex app-server returned no quota windows',
               reason: 'empty-limits',

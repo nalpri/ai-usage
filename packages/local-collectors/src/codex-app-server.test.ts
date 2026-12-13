@@ -9,11 +9,14 @@ import { codexAccountFingerprint } from './codex-app-server-client';
 const fixturePath = path.join(import.meta.dir, 'test-fixtures', 'fake-codex-app-server.ts');
 
 describe('Codex app-server quota collector', () => {
-  test('binds quota to the same ChatGPT account handshake used by launch', async () => {
+  test.each([
+    { mode: 'success', state: 'ok', windows: ['5h', 'Weekly'] },
+    { mode: 'resets-only', state: 'partial', windows: [] },
+  ])('binds quota to the same ChatGPT account handshake used by launch ($mode)', async ({ mode, state, windows }) => {
     const directory = mkdtempSync(path.join(tmpdir(), 'ai-usage-codex-app-server-'));
     const logPath = path.join(directory, 'requests.json');
     const source = createCodexAppServerBatchSource({
-      args: [fixturePath, logPath, 'success'],
+      args: [fixturePath, logPath, mode],
       command: process.execPath,
       timeoutMs: 2000,
     });
@@ -29,7 +32,9 @@ describe('Codex app-server quota collector', () => {
       }),
     );
 
-    expect(result.observations[0]?.windows.map(({ label }) => label)).toEqual(['5h', 'Weekly']);
+    expect(result.observations[0]?.windows.map(({ label }) => label)).toEqual([...windows]);
+    expect(result.observations[0]?.state).toBe(state);
+    expect(result.observations[0]?.resetCreditSummary).toEqual({ availableCount: 2, credits: null });
     expect(JSON.parse(readFileSync(logPath, 'utf8'))).toEqual([
       { id: 1, method: 'initialize' },
       { method: 'initialized' },

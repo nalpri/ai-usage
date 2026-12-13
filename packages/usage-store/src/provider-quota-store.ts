@@ -12,7 +12,7 @@ import { readUsageLocalMachineWithDatabase } from './machine-fleet';
 import { MAX_PROVIDER_QUOTA_STREAMS } from './provider-quota-schema';
 import type { ServedRevisionQueryTrace } from './served-revision';
 import { inTransaction } from './sqlite-database';
-import { decodeNullableStoredJson } from './stored-json';
+import { anyJsonValue, decodeNullableStoredJson } from './stored-json';
 
 export interface ProviderQuotaCheckpointUpdate {
   cursor: unknown;
@@ -169,6 +169,7 @@ interface ProviderQuotaObservationRecord {
   provider_generated_at: string | null;
   provider_key: string;
   provider_label: string;
+  reset_credits_json?: string | null;
   source_confidence: ProviderQuotaObservation['source']['confidence'];
   source_key: string;
   source_mode: ProviderQuotaObservation['source']['mode'];
@@ -227,8 +228,8 @@ const insertQuotaObservation = (db: SqliteDatabase, item: ProviderQuotaImportIte
         INSERT INTO provider_quota_observations (
           provider_key, provider_label, account_scope, machine_id, machine_label,
           source_key, source_mode, source_confidence, source_event_key, state, plan,
-          provider_generated_at, first_observed_at, last_observed_at, content_hash
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          provider_generated_at, first_observed_at, last_observed_at, content_hash, reset_credits_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         RETURNING id
       `)
     .get(
@@ -247,6 +248,7 @@ const insertQuotaObservation = (db: SqliteDatabase, item: ProviderQuotaImportIte
       observation.observedAt,
       observation.observedAt,
       contentHash,
+      observation.resetCreditSummary === undefined ? null : JSON.stringify(observation.resetCreditSummary),
     ) as { id: number };
   const insertWindow = db.query(`
       INSERT INTO provider_quota_windows (
@@ -456,6 +458,15 @@ const quotaObservationFromRecords = (
   record: ProviderQuotaObservationRecord,
   windows: ProviderQuotaWindowRecord[],
 ): StoredProviderQuotaObservation | null => {
+  // A read-only connection to an older schema 5 store sees no such column in observations.*.
+  const summary = decodeNullableStoredJson(
+    'provider_quota_observations.reset_credits_json',
+    record.reset_credits_json ?? null,
+    anyJsonValue,
+  );
+  if (!summary.ok) {
+    return null;
+  }
   const observation = parseProviderQuotaObservation({
     accountScope: record.account_scope,
     machineId: record.machine_id,
@@ -465,6 +476,7 @@ const quotaObservationFromRecords = (
     providerGeneratedAt: record.provider_generated_at,
     providerKey: record.provider_key,
     providerLabel: record.provider_label,
+    ...(summary.value === null ? {} : { resetCreditSummary: summary.value }),
     source: {
       confidence: record.source_confidence,
       key: record.source_key,
@@ -608,15 +620,24 @@ export const queryProviderQuotaObservations = (
         const filters = quotaQueryFilters(input);
         const filterSql = filters.clauses.length ? ` AND ${filters.clauses.join(' AND ')}` : '';
         const rangeIndex = quotaRangeIndex(input);
-        const rangeSql = `
+        const rangeSelect = `
             SELECT * FROM provider_quota_observations INDEXED BY ${rangeIndex}
-            WHERE first_observed_at >= ? AND first_observed_at <= ?${filterSql}
-            ORDER BY first_observed_at ASC, id ASC
-            LIMIT ?
-          `;
+            WHERE first_observed_at >= ? AND first_observed_at <= ?${filterSql}`;
+        const rangeSql = `${rangeSelect} ORDER BY first_observed_at DESC, id DESC LIMIT ?`;
         const rangeParams = [input.from, input.to, ...filters.params, maximum + 1];
         input.trace?.({ params: rangeParams, sql: rangeSql });
         const rangeRows = db.query(rangeSql).all(...rangeParams) as ProviderQuotaObservationRecord[];
+        // Preserve both time boundaries even before the report samples the visible series.
+        // One indexed seek avoids counting or scanning the omitted middle of a dense range.
+        if (rangeRows.length > maximum && maximum > 1) {
+          const sql = `${rangeSelect} ORDER BY first_observed_at ASC, id ASC LIMIT 1`;
+          const params = [input.from, input.to, ...filters.params];
+          input.trace?.({ sql, params });
+          const first = db.query(sql).get(...params) as ProviderQuotaObservationRecord | null;
+          if (first) {
+            rangeRows[maximum - 1] = first;
+          }
+        }
         const streamFilters = quotaQueryFilters(input, 'streams.');
         const streamFilterSql = streamFilters.clauses.length ? `WHERE ${streamFilters.clauses.join(' AND ')}` : '';
         const hasExactAccountScope = input.accountScope !== undefined;
@@ -663,18 +684,14 @@ export const queryProviderQuotaObservations = (
                 ORDER BY candidate.first_observed_at DESC, candidate.id DESC
                 LIMIT 1
               )
-            ORDER BY observations.first_observed_at ASC, observations.id ASC
+            ORDER BY observations.first_observed_at DESC, observations.id DESC
             LIMIT ?
           `;
-        const anchorParams = [...streamFilters.params, input.from, maximum];
+        // Both reads share one budget plus one row to detect any loss, including an omitted anchor.
+        const anchorParams = [...streamFilters.params, input.from, maximum + 1 - rangeRows.length];
         input.trace?.({ params: anchorParams, sql: anchorSql });
         const beforeRows = db.query(anchorSql).all(...anchorParams) as ProviderQuotaObservationRecord[];
-        const rows = [...beforeRows, ...rangeRows]
-          .sort((left, right) => left.first_observed_at.localeCompare(right.first_observed_at) || left.id - right.id)
-          .slice(0, maximum);
-        if (rows.length === 0) {
-          return { observations: [], skipped: 0, truncated: rangeRows.length > maximum };
-        }
+        const rows = [...rangeRows, ...beforeRows].slice(0, maximum).reverse();
         const windowsByObservation = readQuotaWindows(db, rows);
         const observations: StoredProviderQuotaObservation[] = [];
         let skipped = 0;
@@ -686,7 +703,7 @@ export const queryProviderQuotaObservations = (
             skipped++;
           }
         }
-        return { observations, skipped, truncated: rangeRows.length > maximum };
+        return { observations, skipped, truncated: rangeRows.length + beforeRows.length > maximum };
       },
       catch: (cause) => usageStoreReadError('queryProviderQuotaObservations', input.dbPath, cause),
     }),
