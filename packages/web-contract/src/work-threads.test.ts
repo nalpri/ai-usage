@@ -260,10 +260,43 @@ describe('Work thread wire contract', () => {
     expect(rowOf(withRemainders(many)).reading.situation.remainders).toHaveLength(bound);
     expect(refuses(withRemainders([...many, many[0]]))).toBe(true);
   });
+  test('coverage follows the read and its counters independently of pricing', () => {
+    const refuses = (value: unknown) => !standardValidate(workThreadsListOutputSchema, listWith(value)).ok;
+    const complete = {
+      ...row.volume,
+      measuredSessions: 20,
+      incomplete: false,
+      partialSessions: 0,
+      unmeasuredSessions: 0,
+      coverage: 'complete',
+    };
+    expect(rowOf({ ...row, volume: complete }).volume.coverage).toBe('complete');
+    expect(refuses({ ...row, volume: { ...complete, coverage: 'partial' } })).toBe(true);
+    for (const gap of [{ incomplete: true }, { unmeasuredSessions: 1, measuredSessions: 19 }, { partialSessions: 1 }]) {
+      const volume = { ...complete, ...gap };
+      expect(refuses({ ...row, volume })).toBe(true);
+      expect(rowOf({ ...row, volume: { ...volume, coverage: 'partial' } }).volume.coverage).toBe('partial');
+    }
+    expect(refuses({ ...row, volume: { ...row.volume, partialSessions: row.volume.measuredSessions + 1 } })).toBe(true);
+  });
+
   test('a task volume is required, exact, and its API value obeys the domain measurement', () => {
     expect(row.volume).toEqual(rowOf(row).volume);
     const zero = { knownCost: 0, state: 'zero', unpricedFreshTokens: 0 };
-    expect(rowOf({ ...row, volume: { ...row.volume, apiValue: zero, coverage: 'complete' } }).volume).toMatchObject({
+    expect(
+      rowOf({
+        ...row,
+        volume: {
+          ...row.volume,
+          apiValue: zero,
+          measuredSessions: 20,
+          coverage: 'complete',
+          incomplete: false,
+          unmeasuredSessions: 0,
+          partialSessions: 0,
+        },
+      }).volume,
+    ).toMatchObject({
       apiValue: zero,
       coverage: 'complete',
     });

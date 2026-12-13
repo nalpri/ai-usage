@@ -330,6 +330,29 @@ describe('the JSON wire walk', () => {
     expect(innerAnswer).toBe(true);
   });
 
+  test('refuses an unreadable object without leaking inspection failures through the schema', () => {
+    const revoked = Proxy.revocable({}, {});
+    revoked.revoke();
+    const unreadable = new Proxy(
+      {},
+      {
+        ownKeys: () => {
+          throw new Error('Private inspection details');
+        },
+      },
+    );
+    for (const value of [revoked.proxy, { nested: unreadable }]) {
+      expect(isJsonWireValue(value)).toBe(false);
+      expect(accepts(JsonWireValue, value)).toBe(false);
+    }
+  });
+
+  test('refuses a value that exceeds the runtime call stack without throwing', () => {
+    const value = nested(100_000, true);
+    expect(isJsonWireValue(value)).toBe(false);
+    expect(accepts(JsonWireValue, value)).toBe(false);
+  });
+
   test('accepts a value nested 2,000 deep', () => {
     expect(isJsonWireValue(nested(2000, [null, 'leaf']))).toBe(true);
     expect(accepts(JsonWireValue, nested(2000, [null, 'leaf']))).toBe(true);

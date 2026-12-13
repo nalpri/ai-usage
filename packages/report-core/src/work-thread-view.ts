@@ -181,6 +181,16 @@ export interface WorkThreadVolume {
   readonly unmeasuredSessions: number;
 }
 
+/** Pricing gaps are independent of whether all session counters were observed. */
+export const workThreadVolumeCoverage = (
+  counts: Pick<WorkThreadVolume, 'incomplete' | 'partialSessions' | 'unmeasuredSessions'>,
+): WorkThreadVolume['coverage'] => {
+  if (counts.incomplete || counts.unmeasuredSessions > 0 || counts.partialSessions > 0) {
+    return 'partial';
+  }
+  return 'complete';
+};
+
 /**
  * Sums the sessions a task counts. A session without a readable volume, or whose usage is unavailable,
  * is unmeasured and adds nothing; a root-owned Codex fork adds nothing and lowers nothing when its root
@@ -211,7 +221,7 @@ export const workThreadVolumeOf = (input: {
   }
   return {
     apiValue: combineApiPriceMeasurements(measured),
-    coverage: input.incomplete || unmeasuredSessions > 0 || partialSessions > 0 ? 'partial' : 'complete',
+    coverage: workThreadVolumeCoverage({ incomplete: input.incomplete, partialSessions, unmeasuredSessions }),
     incomplete: input.incomplete,
     measuredSessions: measured.length,
     partialSessions,
