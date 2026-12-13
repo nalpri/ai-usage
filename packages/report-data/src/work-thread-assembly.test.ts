@@ -8,6 +8,7 @@ import {
   type WorkThreadLink,
 } from '@ai-usage/report-core/work-thread';
 import { deriveWorkThreadSituation, readWorkThread } from '@ai-usage/report-core/work-thread-situation';
+import { WORK_THREAD_VIEW_BOUNDS } from '@ai-usage/report-core/work-thread-view';
 import type { WorkThreadSessionEvidence } from '@ai-usage/usage-store/reader';
 import {
   assembleWorkThreadDetail,
@@ -125,7 +126,99 @@ const RUN_STATES: WorkThreadRunStates = {
   skipped: 0,
 };
 
+const linkedSessionRead = (parents: readonly (readonly [string, string | null, (readonly string[])?])[]) => {
+  const sessions: WorkThreadSessionEvidence['sessions'] = parents.map(([id, parent, launches]) => ({
+    campaign: null,
+    desktop: null,
+    firstPrompt: null,
+    harness: launches ? 'claude' : 'codex',
+    member: {
+      activeAt: null,
+      branch: null,
+      campaignRoot: false,
+      checkoutPath: null,
+      delegatedSessions: (launches ?? []).map((sourceSessionId) => ({ harness: 'codex', sourceSessionId })),
+      delegatedSessionsTruncated: false,
+      durationMs: null,
+      machineId: MACHINE,
+      origin: parent === null ? 'human' : 'subagent',
+      parentSourceSessionId: parent,
+      projectLabel: null,
+      rowId: `row-${id}`,
+      sourceSessionId: id,
+      startedAt: NOW,
+      title: id,
+    },
+    volume: null,
+  }));
+  const links = sessions.map(({ harness, member }) =>
+    link(sessionLinkKey({ harness, machineId: MACHINE, sessionId: member.sourceSessionId }), { kind: 'session' }),
+  );
+  const [read] = assembleWorkThreadRows([scope({ links, evidence: evidence({ sessions }) })], facts(), NOW);
+  if (!read) {
+    throw new Error('Expected a task with linked sessions');
+  }
+  return read;
+};
+
 describe('work thread assembly', () => {
+  test('a child listed before its cyclic parents appears once under its parent with one timeline root', () => {
+    const read = linkedSessionRead([
+      ['child', 'left'],
+      ['left', 'right'],
+      ['right', 'left'],
+    ]);
+    expect(read.episodes.map((episode) => episode.sourceSessionId)).toEqual(['left']);
+    expect(read.episodes[0]?.children.map((child) => child.sourceSessionId)).toEqual(['child', 'right']);
+    expect(read.episodes[0]?.children.every((child) => child.children.length === 0)).toBe(true);
+    expect(read.row.marks.map((mark) => mark.label)).toEqual(['left']);
+    expect(read.row.sessionCount).toBe(3);
+    expect(read.truncated.has('sessions')).toBe(true);
+    expect(read.row.volume.incomplete).toBe(true);
+  });
+
+  test('a separately linked child stays visible when every cyclic parent is a delegated session', () => {
+    const read = linkedSessionRead([
+      ['launcher', null, ['left', 'right']],
+      ['child', 'left'],
+      ['left', 'right'],
+      ['right', 'left'],
+    ]);
+    expect(read.episodes.map((episode) => episode.sourceSessionId).sort()).toEqual(['child', 'launcher']);
+    expect(read.row.sessionCount).toBe(2);
+    expect(read.row.delegatedSessionCount).toBe(0);
+    expect(read.truncated.has('sessions')).toBe(true);
+  });
+
+  test('a self-parent is a visible cycle with incomplete evidence', () => {
+    const read = linkedSessionRead([['left', 'left']]);
+    expect(read.episodes.map((episode) => episode.sourceSessionId)).toEqual(['left']);
+    expect(read.truncated.has('sessions')).toBe(true);
+    expect(read.row.volume.incomplete).toBe(true);
+  });
+
+  test('a cycle member omitted by the child cap cannot become a second root', () => {
+    const { maxEpisodeChildren } = WORK_THREAD_VIEW_BOUNDS;
+    const children = Array.from({ length: maxEpisodeChildren }, (_, index) => [`child-${index}`, 'left'] as const);
+    const read = linkedSessionRead([['left', 'right'], ...children, ['right', 'left']]);
+    expect(read.episodes.map((episode) => episode.sourceSessionId)).toEqual(['left']);
+    expect(read.episodes[0]?.children).toHaveLength(maxEpisodeChildren);
+    expect(read.row.sessionCount).toBe(maxEpisodeChildren + 1);
+    expect(read.evidence.sessions).toHaveLength(maxEpisodeChildren + 2);
+    expect(read.truncated.has('sessions')).toBe(true);
+  });
+
+  test('a linked child beyond the child limit stays in the evidence without becoming a root', () => {
+    const { maxEpisodeChildren } = WORK_THREAD_VIEW_BOUNDS;
+    const children = Array.from({ length: maxEpisodeChildren }, (_, index) => [`child-${index}`, 'left'] as const);
+    const read = linkedSessionRead([['left', 'right'], ['right', 'left'], ...children]);
+    expect(read.episodes.map((episode) => episode.sourceSessionId)).toEqual(['left']);
+    expect(read.episodes[0]?.children).toHaveLength(maxEpisodeChildren);
+    expect(read.row.sessionCount).toBe(maxEpisodeChildren + 1);
+    expect(read.evidence.sessions).toHaveLength(maxEpisodeChildren + 2);
+    expect(read.truncated.has('sessions')).toBe(true);
+  });
+
   test('a merged pull request closed within a minute of its merge yields one merged fact event', () => {
     const mergedAt = instant('2026-10-23T14:00:00.000Z');
     const observation = pullRequest({
