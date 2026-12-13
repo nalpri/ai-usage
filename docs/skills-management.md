@@ -48,6 +48,11 @@ as JSON data, not executable TypeScript:
 <sourceRepoPath>/.skill-tracker/state.json
 ```
 
+When saving a managed `SKILL.md`, the writer renames the original to a recovery
+file. On systems other than Windows, it syncs the directory before recording
+that rename in the journal. If this sync fails, the save stops before publishing
+the edit. The next read or save uses the journal to recover the original.
+
 ## Discovery Rules
 
 Skill inventory is local-machine only. Project and repository discovery combines
