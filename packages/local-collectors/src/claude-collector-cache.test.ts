@@ -11,6 +11,7 @@ import { MAX_SKILL_OBSERVATIONS_PER_SESSION } from '@ai-usage/report-core/skill-
 import { Effect } from 'effect';
 import { collectorCachePath } from './collector-cache';
 import { collectClaudeResult, collectClaudeResultWith } from './collectors/claude';
+import type { CollectorRow } from './rtk-enrichment';
 
 const homes: string[] = [];
 
@@ -21,6 +22,11 @@ afterEach(async () => {
 });
 
 const jsonl = (...records: unknown[]): string => `${records.map((entry) => JSON.stringify(entry)).join('\n')}\n`;
+
+const subagentParents = (rows: readonly CollectorRow[]) =>
+  Object.fromEntries(
+    rows.filter((row) => row.subagent).map(({ source }) => [source?.sourceSessionId, source?.parentSourceSessionId]),
+  );
 
 const skillCall = (id: string) => ({ type: 'tool_use', id, name: 'Skill', input: { skill: 'review' } });
 
@@ -520,6 +526,55 @@ describe('Claude per-file collector cache', () => {
       cold.rows.find((row) => row.source?.sourceSessionId === 'agent-child')?.source?.parentSourceSessionId,
     ).toBeUndefined();
     expect(cold.warnings).toEqual([]);
+    reads.clear();
+    expect(await run()).toEqual(cold);
+    expect(reads.size).toBe(0);
+  });
+
+  test('reports a cycle of recorded parents without changing them or counting a child outside the cycle', async () => {
+    const { directory, reads, run } = await fixture();
+    const direct = (child: string, parent: string) =>
+      writeFile(path.join(directory, `agent-${child}.jsonl`), jsonl({ ...assistant(child), sessionId: parent }));
+    await direct('child', 'agent-left');
+    await direct('left', 'agent-right');
+    await direct('right', 'agent-left');
+
+    const cold = await run();
+    expect(subagentParents(cold.rows)).toEqual({
+      'agent-child': 'agent-left',
+      'agent-left': 'agent-right',
+      'agent-right': 'agent-left',
+    });
+    expect(cold.retiredSourceSessionIds).toEqual([]);
+    expect(cold.warnings).toEqual([
+      expect.objectContaining({ operation: 'claude.lineage-conflict', affectedSessions: 2 }),
+    ]);
+    reads.clear();
+    expect(await run()).toEqual(cold);
+    expect(reads.size).toBe(0);
+
+    await direct('right', 'alpha');
+    expect((await run()).warnings).toEqual([]);
+    expect(reads).toEqual(new Map([[path.join(directory, 'agent-right.jsonl'), 1]]));
+  });
+
+  test('counts both ends of a mixed parent cycle and rejects only inferred links leading into it', async () => {
+    const { directory, reads, run } = await fixture();
+    await writeFile(
+      path.join(directory, 'agent-left.jsonl'),
+      jsonl({ ...assistant('left'), sessionId: 'agent-right' }, ...launch('left-call', 'right')),
+    );
+    await writeFile(path.join(directory, 'agent-right.jsonl'), jsonl(...launch('right', 'child')));
+    await writeFile(path.join(directory, 'agent-child.jsonl'), jsonl(assistant('child')));
+    const cold = await run();
+    expect(subagentParents(cold.rows)).toStrictEqual({
+      'agent-child': undefined,
+      'agent-left': 'agent-right',
+      'agent-right': undefined,
+    });
+    expect(cold.warnings).toEqual([
+      expect.objectContaining({ operation: 'claude.lineage-conflict', affectedSessions: 3 }),
+    ]);
     reads.clear();
     expect(await run()).toEqual(cold);
     expect(reads.size).toBe(0);

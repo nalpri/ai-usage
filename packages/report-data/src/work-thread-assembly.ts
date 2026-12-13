@@ -135,6 +135,41 @@ const episodeOf = (
   };
 };
 
+/** Only members of a cycle can anchor it. If none can, keep the nearest linked descendants visible. */
+const episodeCycleRoots = (parents: ReadonlyMap<string, string>, canRoot: (key: string) => boolean): Set<string> => {
+  const order = new Map(Array.from(parents.keys(), (key, index) => [key, index] as const));
+  const seen = new Set<string>();
+  const hidden = new Set<string>();
+  const roots: string[] = [];
+  for (const start of parents.keys()) {
+    const path: string[] = [];
+    let key: string | undefined = start;
+    while (key !== undefined && !seen.has(key)) {
+      seen.add(key);
+      path.push(key);
+      key = parents.get(key);
+    }
+    if (key === undefined) {
+      continue;
+    }
+    const cycleStart = path.indexOf(key);
+    const anchors = cycleStart < 0 ? [] : path.slice(cycleStart).filter(canRoot);
+    if (anchors.length > 0) {
+      // One anchor per cycle in evidence order, even when a child limit hides the next member.
+      roots.push(anchors.reduce((first, next) => ((order.get(first) ?? 0) < (order.get(next) ?? 0) ? first : next)));
+    } else if (cycleStart >= 0 || hidden.has(key)) {
+      for (const child of path.reverse()) {
+        if (canRoot(child)) {
+          roots.push(child);
+          break;
+        }
+        hidden.add(child);
+      }
+    }
+  }
+  return new Set(roots);
+};
+
 const episodesOf = (
   evidence: WorkThreadSessionEvidence,
   links: readonly WorkThreadLink[],
@@ -160,20 +195,14 @@ const episodesOf = (
     }
   }
   const parents = new Map<string, string>();
-  for (const session of sessions.values()) {
-    const key = keyOf(session);
-    const nativeParent = parentKeyOf(session);
-    // Native lineage keeps its harness namespace; an attestation supplies only the cross-harness edge.
-    const parentKey = nativeParent ?? delegationParents.get(key) ?? null;
-    if (parentKey !== null) {
-      parents.set(key, parentKey);
-    }
-  }
   const episodes = new Map<string, WorkThreadEpisode>();
   let omitted = false;
-  for (const session of sessions.values()) {
-    const key = keyOf(session);
-    const parentKey = parents.get(key);
+  for (const [key, session] of sessions) {
+    // Native lineage keeps its harness namespace; an attestation supplies only the cross-harness edge.
+    const parentKey = parentKeyOf(session) ?? delegationParents.get(key);
+    if (parentKey !== undefined) {
+      parents.set(key, parentKey);
+    }
     const episode = episodeOf(
       session,
       parentKey === undefined ? undefined : sessions.get(parentKey),
@@ -198,46 +227,27 @@ const episodesOf = (
       children.set(parentKey, siblings);
     }
   }
-  const roots = [...episodes.values()].filter((episode) => {
-    if (!linked.has(episode.linkKey) || delegationParents.has(episode.linkKey)) {
-      return false;
-    }
-    const parentKey = parents.get(episode.linkKey);
-    return parentKey === undefined || parentKey === episode.linkKey || !episodes.has(parentKey);
+  const canRoot = (key: string) => linked.has(key) && !delegationParents.has(key) && episodes.has(key);
+  const roots = [...episodes.values()].filter(({ linkKey }) => {
+    const parent = parents.get(linkKey);
+    return canRoot(linkKey) && (parent === undefined || !episodes.has(parent));
   });
   const rendered = new Set<string>();
-  const nest = (episode: WorkThreadEpisode, ancestors: ReadonlySet<string>): WorkThreadEpisode => {
+  const nest = (episode: WorkThreadEpisode): WorkThreadEpisode => {
     rendered.add(episode.linkKey);
-    const path = new Set([...ancestors, episode.linkKey]);
-    return {
-      ...episode,
-      children: (children.get(episode.linkKey) ?? []).flatMap((child) => {
-        if (path.has(child.linkKey)) {
-          omitted = true;
-          return [];
-        }
-        return [nest(child, path)];
-      }),
-    };
+    const direct = children.get(episode.linkKey) ?? [];
+    return { ...episode, children: direct.filter((child) => !rendered.has(child.linkKey)).map(nest) };
   };
-  const nested = roots.map((episode) => nest(episode, new Set()));
-  for (const episode of episodes.values()) {
-    if (delegationParents.has(episode.linkKey) && !rendered.has(episode.linkKey)) {
-      omitted = true;
+  const nested = roots.map(nest);
+  let cycleRoots: Set<string> | undefined;
+  for (const [key, episode] of episodes) {
+    if (rendered.has(key) || !(linked.has(key) || delegationParents.has(key))) {
       continue;
     }
-    if (linked.has(episode.linkKey) && !rendered.has(episode.linkKey)) {
-      omitted = true;
-      const ancestors = new Set<string>();
-      let candidate: string | null = episode.linkKey;
-      while (candidate !== null && !ancestors.has(candidate)) {
-        ancestors.add(candidate);
-        candidate = parents.get(candidate) ?? null;
-      }
-      // Only a cycle needs a visible root. A child omitted by its parent's bound stays a child.
-      if (candidate !== null) {
-        nested.push(nest(episode, new Set()));
-      }
+    omitted = true;
+    cycleRoots ??= episodeCycleRoots(parents, canRoot);
+    if (cycleRoots.has(key)) {
+      nested.push(nest(episode));
     }
   }
   nested.sort(

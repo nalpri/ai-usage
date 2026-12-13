@@ -84,7 +84,15 @@ const isJsonWireValueInternal = (value: unknown, ancestors: Set<object>): value 
   }
 };
 
-export const isJsonWireValue = (value: unknown): value is JsonWireValue => isJsonWireValueInternal(value, new Set());
+export const isJsonWireValue = (value: unknown): value is JsonWireValue => {
+  try {
+    return isJsonWireValueInternal(value, new Set());
+  } catch {
+    // Inspection can fail on revoked proxies or exceed the runtime stack. An unverified
+    // value must follow the same schema refusal path as other non-JSON inputs.
+    return false;
+  }
+};
 
 // Contract schemas are Effect Schema (ADR 0106): nested sub-schemas are raw, only exported contract
 // schemas go through `contractSchema`.

@@ -1,6 +1,8 @@
 # Public package interfaces
 
-Existing workspace packages expose only their current seams below.
+The `exports` map in each workspace package's `package.json` is the complete
+list of its entry points. The guide below describes selected entry points and
+their intended consumers.
 Cross-package imports must use declared package exports, never private `src`
 paths or relative workspace paths.
 
@@ -33,6 +35,9 @@ This package imports no other `@ai-usage/*` package.
 - `./project-alias`: legacy project-alias configuration.
 - `./project-group`: project-group configuration and selector matching.
 - `./provenance`: usage-row provenance.
+- `./work-thread-view`: task readings and volume. The report assembler and the
+  Work contract use `workThreadVolumeCoverage` to classify missing or partial
+  counters separately from gaps in pricing.
 - `./provider-quota`: provider-neutral quota observations/history.
 - `./provider-status`: provider status windows and reset helpers.
 - `./report-activity-range`: the shell's activity range contract (sessions per

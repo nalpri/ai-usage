@@ -287,24 +287,6 @@ const claudeRetentionWarnings: Effect.Effect<LocalHistoryWarning[], never, Local
   },
 );
 
-export interface ClaudeCollectionResult {
-  observationCompleteness: SkillObservationCollectionCompleteness;
-  /**
-   * A new fact drawn from the collection source this collector already reads —
-   * not a new collection source. The source vocabulary is unchanged.
-   */
-  observations: SkillObservation[];
-  /**
-   * Source session ids whose transcript exists, parsed cleanly and holds neither usage nor a human
-   * prompt (mode, permission and system records only): positively observed and deliberately not a
-   * usage row, so a row stored for them earlier may be retired. Never a session that is merely
-   * absent, unreadable, over budget, or only known from the prompt-history fallback.
-   */
-  retiredSourceSessionIds: string[];
-  rows: CollectorRow[];
-  warnings: LocalHistoryWarning[];
-}
-
 const claudeObservationCompleteness = (
   rejected: number,
   truncated: boolean,
@@ -565,10 +547,13 @@ const reconcileClaudeLineage = (
       }
     }
   }
-  // Memoised walks remain linear even for deeply nested launches. Any path into a
-  // cycle is unresolved; recorded direct parents remain intact for diagnosis.
+  // Check recorded parents too. The first repeated key starts the cycle in walk order.
+  // A direct link leading into it is still valid, but we cannot infer a link along that path.
   const reachesCycle = new Map<string, boolean>();
-  for (const start of supplements.keys()) {
+  for (const start of parentKeys.keys()) {
+    if (reachesCycle.has(start)) {
+      continue;
+    }
     const visiting = new Set<string>();
     let current: string | undefined = start;
     while (current !== undefined && !visiting.has(current) && !reachesCycle.has(current)) {
@@ -576,8 +561,13 @@ const reconcileClaudeLineage = (
       current = parentKeys.get(current);
     }
     const cycle = current !== undefined && (visiting.has(current) || reachesCycle.get(current) === true);
+    let inCycle = false;
     for (const key of visiting) {
       reachesCycle.set(key, cycle);
+      inCycle ||= key === current;
+      if (inCycle) {
+        conflicts.add(key);
+      }
     }
   }
   const linkedRows = rows.map((row) => {

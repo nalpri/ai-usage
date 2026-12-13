@@ -314,6 +314,12 @@ immutable revision. It derives:
 - recorded `system.turn_duration` intervals where present, kept separate from
   the derived first-to-last session span.
 
+Claude collection reports `claude.lineage-conflict` when parent links form a
+cycle, even when every agent recorded its parent directly. It keeps recorded
+links for diagnosis and skips inferred links that would lead into a cycle.
+Each session in the cycle or missing an inferred link due to that cycle counts
+once in the warning.
+
 Timing is explicit per metric. Complete recorded turn coverage is `recorded`;
 some timed and some untimed turns are `partial`; no usable duration records is
 `unavailable`. Partial activity is displayed as a lower bound and its

@@ -37,6 +37,7 @@ import {
   WORK_THREAD_VIEW_BOUNDS,
   type WorkThreadEpisode,
   type WorkThreadListQuery,
+  workThreadVolumeCoverage,
 } from '@ai-usage/report-core/work-thread-view';
 import type { ContractRouterClient } from '@orpc/contract';
 import * as Exit from 'effect/Exit';
@@ -237,7 +238,13 @@ export const workThreadRowSchema = Schema.Struct({
     partialSessions: count,
     rootOwnedSessions: count,
     unmeasuredSessions: count,
-  }),
+  }).check(
+    Schema.makeFilter(
+      (volume) =>
+        volume.partialSessions <= volume.measuredSessions && volume.coverage === workThreadVolumeCoverage(volume),
+      { message: 'Task coverage must agree with the observed session counters.' },
+    ),
+  ),
 });
 export const workThreadsListInputSchema = contractSchema(
   Schema.Struct({
