@@ -17,7 +17,6 @@ import {
   WORK_FACT_SOURCES,
   WORK_INTERPRETATION_KINDS,
 } from '@ai-usage/report-core/work-attention';
-import type { ContractRouterClient } from '@orpc/contract';
 import * as Schema from 'effect/Schema';
 import { publicErrorMap } from './errors';
 import { rpcProcedure } from './rpc-procedure';
@@ -391,5 +390,3 @@ export const workContract = {
     .input(workAttentionInputSchema)
     .output(workAttentionOutputSchema),
 } as const;
-
-export type WorkContractClient = ContractRouterClient<typeof workContract>;

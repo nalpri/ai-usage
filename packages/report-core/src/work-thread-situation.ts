@@ -107,7 +107,6 @@ export type WorkThreadRemainder = RemainderEvidence &
     | { readonly kind: 'source-unavailable'; readonly outcome: string }
     | { readonly kind: (typeof WORK_THREAD_PLAIN_REMAINDER_KINDS)[number] }
   );
-export type Remainder = WorkThreadRemainder;
 const UNREAD_KINDS = ['source-unavailable', 'source-stale', 'source-unknown'] as const;
 export type WorkThreadUnreadRemainder = WorkThreadRemainder & { readonly kind: (typeof UNREAD_KINDS)[number] };
 /** A source that was not read, failed or went stale: what it would say is unknown, not absent. */
