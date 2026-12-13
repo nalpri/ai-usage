@@ -6,6 +6,9 @@ The usage report works without Work. Some sources run by default. The home
 configuration lives at `~/.config/ai-usage/config.json`. Only the operator can
 configure provider access and review routes.
 
+Compact task rows use short ages to leave room for the title. Hover over
+the age to see the date and the event it refers to.
+
 - [Background collection](#background-collection)
 
 - [Declare which local harness may run a read-only review](#declare-which-local-harness-may-run-a-read-only-review)
