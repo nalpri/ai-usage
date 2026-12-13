@@ -73,12 +73,12 @@ validated more strictly than today.
 | B | B2–B4 | Contract families in three groups (table in phase B) | MERGED to main (B2, B3) as #144 (`f78d377b`, 2026-12-07), (B4) as #190 (`4fb56a0e`, 2026-12-09) and (B4, Work attempts) as #211 (`ab54c995`, 2026-12-09) |
 | B | B5 | Remove valibot from the workspace | MERGED to main as #211 (`ab54c995`, 2026-12-09) |
 | C | C1–C6 | report-core wire vocabularies, one family per packet | MERGED to main (C1) as #156 (`076ae0b7`, 2026-12-07), (C2) as #210 (`0025c356`, 2026-12-09), (C3) as #177 (`7c32de02`, 2026-12-07), (C4) as #214 (`e5bb4928`, 2026-12-09), (C5) as #192 (`521d9b17`, 2026-12-09) and (C6) as #160 (`5b719997`, 2026-12-07) |
-| D | D1 | Server-side structure of the four session query outputs | NOT MERGED: no merged change carries it and no note records a decision about it (status note of 2026-12-11) |
+| D | D1 | Server-side structure of the four session query outputs | The four output contracts use the C2 result schemas in this change (2026-12-13) |
 | D | D2 | Served-revision JSON (`row_json`, `support_json`) | MERGED to main as #223 (`eae63df8`, 2026-12-10) |
 | D | D3 | Environment values that are parsed but not validated | MERGED to main as #148 (`aae2afbb`, 2026-12-07), #208 (`2aa6b21e`, 2026-12-09) and #221 (`6096c9ab`, 2026-12-10) |
 | D | D4 | Foreign tool outputs (`gh`, `acli`) with foreign parse options | MERGED to main as #137 (`3dae8e5d`, 2026-12-06) |
 | E | E1 | Stored usage rows (merge-row guard) on the plan 133 seam | MERGED to main as #145 (`a5e08f82`, 2026-12-07) |
-| E | E2 | Other stored facts, one table family per commit | MERGED to main as #183 (`ebe0f38c`, 2026-12-07), #194 (`cc60b30e`, 2026-12-09), #197 (`60957bcd`, 2026-12-09), #201 (`dff71913`, 2026-12-09), #219 (`c0ee0085`, 2026-12-10) and #233 (`9b954ed8`, 2026-12-11); left: the served-revision family's result parsers and the nested `parseApiPriceMeasurement`, still hand parsers over stored served revisions, with no owner (status note of 2026-12-11) |
+| E | E2 | Other stored facts, one table family per commit | MERGED to main as #183 (`ebe0f38c`, 2026-12-07), #194 (`cc60b30e`, 2026-12-09), #197 (`60957bcd`, 2026-12-09), #201 (`dff71913`, 2026-12-09), #219 (`c0ee0085`, 2026-12-10) and #233 (`9b954ed8`, 2026-12-11); the 2026-12-13 follow-up covers the nested `parseApiPriceMeasurement` and corrects the classification of the C2 result readers |
 | E | E3 | Merge bundles, snapshots, machine config | MERGED to main as #157 (`582083bc`, 2026-12-07) |
 
 **Order and parallelism.** 0 → A1 → A2 → A3 → A4 → B0 → B1 → (B2, B3, B4 in
@@ -2792,3 +2792,45 @@ this note states each amendment.
   - The table of the Work contract bridges note gives criterion 13 (the `plans/README.md` row) as open: the row is
     written (IN PROGRESS) on 2026-12-11.
 - **Status.** The plan stays IN PROGRESS in `plans/README.md`, with the remainder above.
+
+## Session result validation (2026-12-13)
+
+The status note of 2026-12-11 misclassified three readers. On `3427686e`,
+`parseSessionPageResult`, the three branches of `parseFocusedReportQueryResult`
+and `parseSessionDetailAnchorResult` already decode through the schemas from
+packet C2. Their refusal paths replay field checks to preserve the error
+class and the first diagnostic. Counting calls to `assertExactKeys` includes
+those diagnostics. The request-specific checks still belong in the parsers.
+
+Packet D1 uses the existing result schemas for the data in successful page,
+campaign children, neighbor and lookup responses. The envelope still checks
+JSON safety. The package exports four schemas from the existing session query
+entry point so the contract can share the same structure and limits.
+The tests cover unchanged valid responses and malformed nested values,
+including an unexpected row field.
+
+On the base revision, decoding a synthetic 200-row page (350,065 bytes) with
+`decodeOwned(SessionPageResultSchema)` took a median of 1.92 ms over 20 runs
+with Bun 1.4.5, below the 20 ms decision threshold.
+
+The JSON preflight requires an ordinary array prototype before the size and
+item checks. A custom prototype could otherwise supply its own `toJSON`
+or `every`. A regression test records any invocation of either method.
+
+### Served price measurements (2026-12-13)
+
+`parseApiPriceMeasurement` now decodes with `ApiPriceMeasurementSchema`.
+The reader retains the existing own-field checks, enumerable string key
+count, first error, field order and frozen output. The wire contract still
+rejects symbol keys. A row checks the measurement once alongside its
+subtotal. Grouping can reuse immutable prices built by the local constructor.
+A frozen value supplied by a caller still goes through validation.
+
+On 50,000 synthetic rows, the median grouping time rose from 16.32 ms to
+23.67 ms. Decoding every intermediate price took 55.66 ms in the same
+experiment. These are local measurements, not a throughput guarantee.
+
+`bun tools/compare-stored-guards.ts --db <copy>` on the same private copy of
+a schema 5 backup gave byte-identical results on `3427686e` and the changed
+price reader, including the served revision. This comparison covers the
+backup and does not establish compatibility with later data.

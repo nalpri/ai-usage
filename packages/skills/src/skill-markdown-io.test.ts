@@ -24,6 +24,7 @@ import {
   readSkillMarkdown,
   recoverSkillMarkdownWrite,
   recoveryPathsForMarkdown,
+  type SkillMarkdownPublishPort,
   writeSkillMarkdown,
   writeSkillMarkdownWithHooks,
 } from './skill-markdown-io';
@@ -37,6 +38,26 @@ const writeSourceSkill = async (sourceRepoPath: string, skillName: string, conte
 const temporaryNamePattern = /^\.SKILL\.md\.ai-usage\.[a-z0-9-]+\.tmp$/;
 
 const markdownSha256 = (content: string): string => createHash('sha256').update(content).digest('hex');
+
+/** Sync the claim normally and inject the sync for publication or rollback after the link attempt. */
+const publishWithLinkSync = (
+  publishLink: SkillMarkdownPublishPort['link'],
+  sync: SkillMarkdownPublishPort['syncDirectory'],
+): SkillMarkdownPublishPort => {
+  let linkAttempted = false;
+  return {
+    link: (existingPath, newPath) => {
+      linkAttempted = true;
+      return publishLink(existingPath, newPath);
+    },
+    syncDirectory: (directory) => {
+      if (linkAttempted) {
+        return sync(directory);
+      }
+      return syncDirectory(directory);
+    },
+  };
+};
 
 describe('skill markdown IO', () => {
   test('reads and writes only source SKILL.md with sha conflict protection', async () => {
@@ -853,7 +874,7 @@ describe('skill markdown IO', () => {
     });
   }
 
-  test('syncs the skill directory after the publishing link', async () => {
+  test('syncs the skill directory after the claim rename and again after the publishing link', async () => {
     const sourceRepoPath = await mkdtemp(path.join(tmpdir(), 'ai-usage-skill-md-publish-sync-'));
     try {
       await writeSourceSkill(sourceRepoPath, 'example-skill', '# Original\n');
@@ -881,7 +902,7 @@ describe('skill markdown IO', () => {
       );
 
       expect(result).toEqual({ ok: true });
-      expect(calls).toEqual([`link temporary ${markdownPath}`, `sync ${skillPath}`]);
+      expect(calls).toEqual([`sync ${skillPath}`, `link temporary ${markdownPath}`, `sync ${skillPath}`]);
       await expect(readFile(markdownPath, 'utf8')).resolves.toBe('# Edited\n');
       expect(await readdir(skillPath)).toEqual(['SKILL.md']);
     } finally {
@@ -900,12 +921,7 @@ describe('skill markdown IO', () => {
       await expect(
         writeSkillMarkdownWithHooks(
           { baseSha256: document.sha256, content: '# Edited\n', skillName: 'example-skill', sourceRepoPath },
-          {
-            publish: {
-              link,
-              syncDirectory: () => Promise.reject(failure),
-            },
-          },
+          { publish: publishWithLinkSync(link, () => Promise.reject(failure)) },
         ),
       ).rejects.toBe(failure);
 
@@ -928,7 +944,7 @@ describe('skill markdown IO', () => {
       await expect(
         writeSkillMarkdownWithHooks(
           { baseSha256: document.sha256, content: '# Edited\n', skillName: 'example-skill', sourceRepoPath },
-          { publish: { link, syncDirectory: () => Promise.reject(failure) } },
+          { publish: publishWithLinkSync(link, () => Promise.reject(failure)) },
         ),
       ).rejects.toBe(failure);
       const artifacts = (await readdir(skillPath)).sort();
@@ -1037,7 +1053,7 @@ describe('skill markdown IO', () => {
               skillName: 'example-skill',
               sourceRepoPath,
             },
-            { publish: { link: () => Promise.reject(linkFailure()), syncDirectory: sync } },
+            { publish: publishWithLinkSync(() => Promise.reject(linkFailure()), sync) },
           ),
         setUp: async () => undefined,
       },
@@ -1072,6 +1088,31 @@ describe('skill markdown IO', () => {
         await rm(sourceRepoPath, { recursive: true, force: true });
       }
     };
+
+    test('a failed claim sync leaves the original and the prepared journal for the next read', async () => {
+      await withRestoreFixture(async ({ markdownPath, skillPath, sourceRepoPath }) => {
+        const paths = recoveryPathsForMarkdown(markdownPath);
+        const failure = Object.assign(new Error('claim sync failed'), { code: 'EIO' });
+        await expect(
+          writeSkillMarkdownWithHooks(
+            {
+              baseSha256: markdownSha256(baseContent),
+              content: editedContent,
+              skillName: 'example-skill',
+              sourceRepoPath,
+            },
+            { publish: { link, syncDirectory: () => Promise.reject(failure) } },
+          ),
+        ).rejects.toBe(failure);
+
+        expect((await readdir(skillPath)).sort()).toEqual([claimName, journalName]);
+        expect(await readFile(paths.claimPath, 'utf8')).toBe(baseContent);
+        expect(JSON.parse(await readFile(paths.journalPath, 'utf8'))).toMatchObject({ phase: 'prepared' });
+        const recovered = await readSkillMarkdown({ skillName: 'example-skill', sourceRepoPath });
+        expect(recovered.content).toBe(baseContent);
+        expect(await readdir(skillPath)).toEqual(['SKILL.md']);
+      });
+    }, 30_000);
 
     for (const site of sites) {
       test(`${site.name}: the link, then a sync of the SKILL.md directory, then the removals`, async () => {
@@ -1169,13 +1210,13 @@ describe('skill markdown IO', () => {
           ),
         ).rejects.toBe(failure);
 
-        expect(syncs).toEqual([]);
+        expect(syncs).toEqual([[claimName, journalName]]);
         const leftBehind = [claimName, journalName, 'SKILL.md', 'temporary'];
         expect(await describeDirectory(fixture)).toEqual(leftBehind);
         await expect(readFile(fixture.markdownPath, 'utf8')).resolves.toBe(editedContent);
 
         await expect(recover(fixture, recordingSync)).resolves.toBe('ready');
-        expect(syncs).toEqual([leftBehind]);
+        expect(syncs).toEqual([[claimName, journalName], leftBehind]);
         expect(await readdir(fixture.skillPath)).toEqual(['SKILL.md']);
         await expect(readFile(fixture.markdownPath, 'utf8')).resolves.toBe(editedContent);
       });

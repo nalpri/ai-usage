@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import * as Result from 'effect/Result';
 import {
+  type ApiPriceMeasurement,
   ApiPriceMeasurementSchema,
   apiPriceMeasurement,
   combineApiPriceMeasurements,
@@ -208,17 +209,6 @@ describe('usage row provenance', () => {
 
 describe('ApiPriceMeasurementSchema', () => {
   const decode = decodeOwned(ApiPriceMeasurementSchema);
-  const parsed = (value: unknown): unknown => {
-    try {
-      return parseApiPriceMeasurement(value);
-    } catch {
-      return 'refused';
-    }
-  };
-  const decoded = (value: unknown): unknown => {
-    const result = decode(value);
-    return Result.isSuccess(result) ? result.success : 'refused';
-  };
   const costs: unknown[] = [0, -0, 1.25, Number.MAX_VALUE, -1, Number.NaN, Number.POSITIVE_INFINITY, '1', null];
   const states: unknown[] = ['measured', 'partially measured', 'zero', 'estimated', 'Zero', 1, null];
   const tokens: unknown[] = [
@@ -235,8 +225,8 @@ describe('ApiPriceMeasurementSchema', () => {
   const grid = costs.flatMap((knownCost) =>
     states.flatMap((state) => tokens.map((unpricedFreshTokens) => ({ knownCost, state, unpricedFreshTokens }))),
   );
-  const valid = { knownCost: 1.25, state: 'partially measured', unpricedFreshTokens: 400 };
-  const shapes: unknown[] = [
+  const valid: ApiPriceMeasurement = { knownCost: 1.25, state: 'partially measured', unpricedFreshTokens: 400 };
+  const refusedShapes: unknown[] = [
     null,
     undefined,
     'measured',
@@ -244,29 +234,96 @@ describe('ApiPriceMeasurementSchema', () => {
     [],
     [1.25, 'partially measured', 400],
     {},
-    { unpricedFreshTokens: 400, state: 'partially measured', knownCost: 1.25 },
     { ...valid, extra: 1 },
     { ...valid, knownCost: undefined },
     { knownCost: 1.25, state: 'partially measured' },
     { knownCost: 1.25, unpricedFreshTokens: 400 },
     { state: 'partially measured', unpricedFreshTokens: 400 },
-    Object.freeze({ ...valid }),
   ];
 
-  // Plain JSON-like values only: `Object.keys` ignores a symbol key the schema refuses, and the contract
-  // that reads this schema refuses any symbol key before it.
-  test('decides every value as parseApiPriceMeasurement does and returns the same frozen value', () => {
-    const cases = [...grid, ...shapes];
-    expect(cases.filter((value) => parsed(value) !== 'refused')).toHaveLength(18);
-    for (const value of cases) {
-      const fromParser = parsed(value);
-      const fromSchema = decoded(value);
-      // `toStrictEqual` tells -0 from 0.
-      expect(fromSchema).toStrictEqual(fromParser);
-      if (fromParser !== 'refused') {
-        expect(JSON.stringify(fromSchema)).toBe(JSON.stringify(fromParser));
-        expect(Object.isFrozen(fromSchema)).toBe(true);
+  test('accepts exactly the recorded 18 cases and returns the frozen fields in canonical order', () => {
+    // Outcomes of the original parser, independent of both decoders. Keep -0 distinct from 0.
+    const accepted = [0, -0, 1.25, Number.MAX_VALUE].flatMap<ApiPriceMeasurement>((knownCost) => [
+      { knownCost, state: knownCost === 0 ? 'zero' : 'measured', unpricedFreshTokens: 0 },
+      ...[0, 5, Number.MAX_SAFE_INTEGER].map<ApiPriceMeasurement>((unpricedFreshTokens) => ({
+        knownCost,
+        state: 'partially measured',
+        unpricedFreshTokens,
+      })),
+    ]);
+    const cases = new Map<unknown, ApiPriceMeasurement | undefined>([
+      [{ unpricedFreshTokens: 400, state: 'partially measured', knownCost: 1.25 }, valid],
+      [Object.freeze({ ...valid }), valid],
+    ]);
+    for (const value of grid) {
+      cases.set(
+        value,
+        accepted.find(
+          (price) =>
+            Object.is(price.knownCost, value.knownCost) &&
+            price.state === value.state &&
+            price.unpricedFreshTokens === value.unpricedFreshTokens,
+        ),
+      );
+    }
+    for (const value of refusedShapes) {
+      cases.set(value, undefined);
+    }
+    expect([...cases.values()].filter((value) => value !== undefined)).toHaveLength(18);
+    for (const [value, expected] of cases) {
+      const result = decode(value);
+      if (expected === undefined) {
+        expect(Result.isFailure(result)).toBe(true);
+        expect(() => parseApiPriceMeasurement(value)).toThrow();
+        continue;
+      }
+      for (const actual of [parseApiPriceMeasurement(value), Result.getOrThrow(result)]) {
+        expect(actual).toStrictEqual(expected);
+        expect(JSON.stringify(actual)).toBe(JSON.stringify(expected));
+        expect(Object.isFrozen(actual)).toBe(true);
       }
     }
+  });
+
+  test('the parser counts enumerable string keys and reads its own fields, while the wire schema refuses symbols', () => {
+    const withSymbol = { ...valid, [Symbol('extra')]: 1 };
+    expect(parseApiPriceMeasurement(withSymbol)).toStrictEqual(valid);
+    expect(Result.isFailure(decode(withSymbol))).toBe(true);
+    const hidden = Object.defineProperty({ ...valid }, 'state', { enumerable: false });
+    expect(() => parseApiPriceMeasurement(hidden)).toThrow('contains unknown or missing fields');
+    Object.defineProperty(hidden, 'extra', { enumerable: true, value: true });
+    expect(parseApiPriceMeasurement(hidden)).toStrictEqual(valid);
+    const inherited = Object.create({ state: valid.state });
+    Object.assign(inherited, { knownCost: 1.25, unpricedFreshTokens: 400, extra: true });
+    expect(() => parseApiPriceMeasurement(inherited)).toThrow('contains unknown or missing fields');
+  });
+
+  test('reports the first fault in parser order even when several fields are invalid', () => {
+    const cases: [unknown, string][] = [
+      [[], 'must be an object'],
+      [{ knownCost: -1, extra: 1 }, 'contains unknown or missing fields'],
+      [{ knownCost: -1, state: 'bad', unpricedFreshTokens: -1 }, 'known cost must be non-negative and finite'],
+      [{ ...valid, state: 'bad', unpricedFreshTokens: -1 }, 'unpriced tokens must be a non-negative safe integer'],
+      [{ ...valid, state: 'bad' }, 'state is invalid'],
+      [{ ...valid, state: 'zero' }, 'zero state is inconsistent'],
+      [{ ...valid, state: 'measured' }, 'unpriced volume is inconsistent'],
+    ];
+    for (const [value, reason] of cases) {
+      expect(() => parseApiPriceMeasurement(value)).toThrow(new Error(`API price measurement ${reason}`));
+    }
+  });
+
+  test('combining prices still rejects malformed inputs and overflowing sums', () => {
+    const measured = { knownCost: Number.MAX_VALUE, state: 'measured', unpricedFreshTokens: 0 } as const;
+    const partial = {
+      knownCost: 0,
+      state: 'partially measured',
+      unpricedFreshTokens: Number.MAX_SAFE_INTEGER,
+    } as const;
+    const extra = Object.freeze({ ...measured, extra: true });
+    expect(() => combineApiPriceMeasurements([extra])).toThrow('contains unknown or missing fields');
+    expect(() => combineApiPriceMeasurements([{ ...measured, knownCost: 0 }])).toThrow('zero state is inconsistent');
+    expect(() => combineApiPriceMeasurements([measured, measured])).toThrow('known cost must be non-negative');
+    expect(() => combineApiPriceMeasurements([partial, partial])).toThrow('unpriced tokens must be a non-negative');
   });
 });

@@ -101,7 +101,7 @@ const nodeSkillMarkdownPublishPort: SkillMarkdownPublishPort = {
 
 export interface SkillMarkdownWriteHooks {
   afterClaim?: (paths: SkillMarkdownRecoveryPaths) => Promise<void>;
-  /** The publishing link and the directory sync after it; the real calls when absent. */
+  /** The publishing link and the directory syncs for claim, publication and recovery. */
   publish?: SkillMarkdownPublishPort;
 }
 
@@ -540,6 +540,8 @@ export const writeSkillMarkdownWithHooks = async (
         ? { ok: false, reason: 'not-found' }
         : { ok: false, reason: 'conflict' };
     }
+    // A claimed journal requires a durable rename. On sync failure the prepared journal still allows rollback.
+    await publish.syncDirectory(path.dirname(location.markdownPath));
     await hooks.afterClaim?.(recoveryPaths);
     journal = { ...journal, phase: 'claimed' };
     await writeSkillMarkdownJournal(recoveryPaths.journalPath, journal);

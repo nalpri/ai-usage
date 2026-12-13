@@ -61,5 +61,3 @@ export const createWorkRpcRouter = (dependencies: WorkRpcDependencies) => {
     }),
   };
 };
-
-export type WorkRpcRouter = ReturnType<typeof createWorkRpcRouter>;

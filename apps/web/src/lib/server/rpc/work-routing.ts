@@ -53,5 +53,3 @@ export const createWorkRoutingRpcRouter = (dependencies: WorkRoutingRpcDependenc
     ),
   };
 };
-
-export type WorkRoutingRpcRouter = ReturnType<typeof createWorkRoutingRpcRouter>;

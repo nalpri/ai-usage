@@ -154,5 +154,3 @@ export const createWorkAttemptsRpcRouter = (dependencies: WorkAttemptsRpcDepende
     ),
   };
 };
-
-export type WorkAttemptsRpcRouter = ReturnType<typeof createWorkAttemptsRpcRouter>;

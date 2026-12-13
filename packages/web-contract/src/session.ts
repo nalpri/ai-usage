@@ -4,11 +4,15 @@ import { SessionDetailRequestSchema } from '@ai-usage/report-core/session-detail
 import {
   SessionCampaignChildrenRequestSchema,
   type SessionCampaignChildrenResult,
+  SessionCampaignChildrenResultSchema,
   SessionLookupRequestSchema,
   type SessionLookupResult,
+  SessionLookupResultSchema,
   SessionNeighborRequestSchema,
   type SessionNeighborResult,
+  SessionNeighborResultSchema,
   type SessionPageResult,
+  SessionPageResultSchema,
   SessionQueryRequestSchema,
 } from '@ai-usage/report-core/session-query';
 import { SessionVcsResolveRequestSchema, SessionVcsResolveResponseSchema } from '@ai-usage/report-core/session-vcs';
@@ -42,17 +46,14 @@ export const sessionLookupRequestSchema = contractSchema(SessionLookupRequestSch
 export const sessionDetailRequestSchema = contractSchema(SessionDetailRequestSchema.annotate({}));
 export const sessionVcsResolveRequestSchema = contractSchema(SessionVcsResolveRequestSchema.annotate({}));
 
-// Envelope-only on purpose: the browser parses the data structure (plan 148 packet D1 changes this).
-const sessionQueryOutputSchema = <Output>() =>
+// The envelope checks JSON safety once. The shared result schemas check structure, and the
+// request-aware parsers in the server and browser still verify which request the result answers.
+const sessionQueryOutputSchema = <Output>(data: Schema.Codec<Output>) =>
   contractSchema(
     jsonWire(
       Schema.Union([
         Schema.Struct({
-          // jsonWire has already checked every descendant. Require the field without walking it again.
-          data: Schema.declare((input: unknown): input is Output => input !== undefined, {
-            message:
-              'Expected finite JSON Session query data without files, streams, dates, class instances, or accessors.',
-          }),
+          data,
           ok: Schema.Literal(true),
           requestFingerprint: Schema.String,
           revision: Schema.String,
@@ -71,10 +72,12 @@ const sessionQueryOutputSchema = <Output>() =>
     ),
   );
 
-export const sessionPageOutputSchema = sessionQueryOutputSchema<SessionPageResult>();
-export const sessionCampaignChildrenOutputSchema = sessionQueryOutputSchema<SessionCampaignChildrenResult>();
-export const sessionNeighborOutputSchema = sessionQueryOutputSchema<SessionNeighborResult>();
-export const sessionLookupOutputSchema = sessionQueryOutputSchema<SessionLookupResult>();
+export const sessionPageOutputSchema = sessionQueryOutputSchema<SessionPageResult>(SessionPageResultSchema);
+export const sessionCampaignChildrenOutputSchema = sessionQueryOutputSchema<SessionCampaignChildrenResult>(
+  SessionCampaignChildrenResultSchema,
+);
+export const sessionNeighborOutputSchema = sessionQueryOutputSchema<SessionNeighborResult>(SessionNeighborResultSchema);
+export const sessionLookupOutputSchema = sessionQueryOutputSchema<SessionLookupResult>(SessionLookupResultSchema);
 export const sessionDetailResponseSchema = contractSchema(SessionDetailResponseSchema.annotate({}));
 export const sessionVcsResolveResponseSchema = contractSchema(SessionVcsResolveResponseSchema.annotate({}));
 
