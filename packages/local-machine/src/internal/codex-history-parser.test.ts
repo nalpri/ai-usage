@@ -119,6 +119,249 @@ describe('Codex session parser counter resets', () => {
   );
 });
 
+describe('Codex context compaction', () => {
+  const event = (second: number, type: string, payload: Record<string, unknown>) =>
+    JSON.stringify({ timestamp: at(second), ordinal: second, type, payload });
+  const start = [sessionMeta, taskStarted('own', 1), turnContext('own', 2)];
+  const usage = (input: number, cached: number, output: number) => ({
+    input_tokens: input,
+    cached_input_tokens: cached,
+    output_tokens: output,
+    total_tokens: input + output,
+  });
+  const count = (second: number, total: ReturnType<typeof usage>, last = total) =>
+    event(second, 'event_msg', { type: 'token_count', info: { total_token_usage: total, last_token_usage: last } });
+  const response = {
+    thread_id: 'capacity-session',
+    session_id: 'root',
+    turn_id: 'own',
+    response_id: 'summary',
+    usage: usage(15, 10, 3),
+    turn_token_usage: usage(100, 20, 9),
+    thread_token_usage: usage(9000, 1000, 90),
+  };
+  const summary = event(4, 'token_usage_record', response);
+  const compacted = event(5, 'compacted', { compaction_response_id: 'summary', latest_token_usage_record: response });
+  const read = (...lines: string[]) => {
+    const parser = createCodexSessionParser(true);
+    for (const line of lines) {
+      parser.visit(line);
+    }
+    const { session } = parser.finish();
+    return { session, ...parser.analysis() };
+  };
+
+  test('adds a confirmed response once to the active task and phase without changing ordinary deltas or resets', () => {
+    const { session, detail, projection } = read(
+      ...start,
+      count(3, usage(100, 60, 20)),
+      summary,
+      compacted,
+      summary,
+      compacted,
+      event(6, 'turn_context', { turn_id: 'own', model: 'gpt-second' }),
+      count(7, usage(120, 72, 24), usage(20, 12, 4)),
+      count(8, usage(10, 6, 2)),
+      event(9, 'event_msg', { type: 'task_complete', turn_id: 'own' }),
+    );
+    expect(session).toMatchObject({ maxTotal: 144, turns: 1, tin: 57, tcr: 88, tout: 29, rejectedMetricRecords: 0 });
+    expect(detail?.phases.map(({ model, tokens }) => [model, tokens.total])).toEqual([
+      ['gpt-fixture', 138],
+      ['gpt-second', 36],
+    ]);
+    expect(projection?.tokens).toEqual({ cacheRead: 88, cacheWrite: 0, input: 57, output: 29, total: 174 });
+    expect(projection?.tokens).toEqual(detail?.turns[0]?.tokens);
+    expect(detail?.turns).toHaveLength(1);
+  });
+
+  test('a child owns its own response even when session_id names the parent, and never inherits a copied summary', () => {
+    const { session, detail, projection } = read(
+      event(0, 'session_meta', { id: response.thread_id, forked_from_id: 'root', timestamp: at(0) }),
+      compacted,
+      event(1, 'event_msg', { type: 'task_started', turn_id: 'own', started_at: Date.parse(at(0)) / 1000 - 50 }),
+      turnContext('own', 1),
+      summary,
+      compacted,
+      event(2, 'event_msg', { type: 'task_started', turn_id: 'own', started_at: Date.parse(at(2)) / 1000 }),
+      turnContext('own', 3),
+      summary,
+      compacted,
+    );
+    expect(session).toMatchObject({ turns: 1, tin: 5, tcr: 10, tout: 3, hasTokenUsage: true });
+    expect(detail?.turns[0]?.tokens.total).toBe(18);
+    expect(projection?.tokens?.total).toBe(18);
+    expect(detail?.endedAt).toBe(at(4));
+  });
+
+  test('does not count ordinary, unpaired, foreign or unmatched responses', () => {
+    const { session } = read(
+      ...start,
+      compacted,
+      summary,
+      count(5, response.usage),
+      compacted,
+      summary,
+      event(6, 'compacted', { compaction_response_id: 'other' }),
+      event(4, 'token_usage_record', { ...response, thread_id: 'foreign' }),
+      compacted,
+      event(4, 'token_usage_record', { ...response, turn_id: 'unrelated' }),
+      compacted,
+      summary,
+    );
+    expect(session).toMatchObject({ tin: 5, tcr: 10, tout: 3, rejectedMetricRecords: 0 });
+  });
+
+  test('a response model prices only that response and leaves the turn context in effect', () => {
+    const { projection, detail } = read(
+      sessionMeta,
+      taskStarted('own', 1),
+      event(2, 'turn_context', { turn_id: 'own', model: 'gpt-5.2', effort: 'high' }),
+      event(4, 'token_usage_record', { ...response, model: 'gpt-5.4' }),
+      compacted,
+      count(6, usage(100, 60, 20)),
+      event(7, 'event_msg', { type: 'task_complete', turn_id: 'own' }),
+    );
+    expect(projection?.modelSegments?.map(({ model, tokens }) => [model, tokens.total])).toEqual([
+      ['gpt-5.2', 120],
+      ['gpt-5.4', 18],
+    ]);
+    expect(detail?.turns[0]?.model).toBe('gpt-5.2');
+    expect(detail?.phases.map((phase) => [phase.model, phase.startAt, phase.endAt])).toEqual([
+      ['gpt-5.2', at(1), at(4)],
+      ['gpt-5.4', at(4), at(6)],
+      ['gpt-5.2', at(6), at(7)],
+    ]);
+    expect(detail?.turns[0]?.costKind).toBe('approximate');
+    expect(detail?.turns[0]?.cost).toBeCloseTo(
+      detail?.phases.reduce((sum, phase) => sum + (phase.cost ?? 0), 0) ?? -1,
+      10,
+    );
+  });
+
+  test('keeps a legacy counter outside a native task alongside an independently attributed response', () => {
+    const { session } = read(
+      sessionMeta,
+      count(0, usage(100, 60, 20)),
+      taskStarted('own', 1),
+      turnContext('own', 2),
+      summary,
+      compacted,
+    );
+    expect(session).toMatchObject({ tin: 45, tcr: 70, tout: 23, maxTotal: 120, turns: 1 });
+  });
+
+  test.each([
+    { ...response, thread_id: 'foreign' },
+    { ...response, usage: { ...response.usage, cache_write_input_tokens: 99 } },
+    { ...response, model: 'gpt-5.4' },
+  ])('a contradictory embedded record cannot confirm a response (%j)', (latest) => {
+    const { session } = read(
+      ...start,
+      event(4, 'token_usage_record', { ...response, model: 'gpt-5.2' }),
+      event(5, 'compacted', {
+        compaction_response_id: 'summary',
+        latest_token_usage_record: latest,
+      }),
+    );
+    expect(session).toMatchObject({ hasTokenUsage: false, rejectedMetricRecords: 1, reportPartial: true });
+  });
+
+  const maximum = usage(Number.MAX_SAFE_INTEGER, 0, 0);
+  const complete = event(7, 'event_msg', { type: 'task_complete', turn_id: 'own' });
+  test.each([
+    {
+      name: 'contextual count followed by compaction',
+      lines: [...start, count(3, maximum), summary, compacted, complete],
+      kept: Number.MAX_SAFE_INTEGER,
+      rejected: at(4),
+    },
+    {
+      name: 'compaction followed by contextual count',
+      lines: [...start, summary, compacted, count(6, maximum), complete],
+      kept: 18,
+      rejected: at(6),
+    },
+    {
+      name: 'legacy count before the task',
+      lines: [
+        sessionMeta,
+        count(0, maximum),
+        taskStarted('own', 1),
+        turnContext('own', 2),
+        summary,
+        compacted,
+        complete,
+      ],
+      kept: 18,
+      rejected: at(0),
+    },
+    {
+      name: 'legacy count after the task',
+      lines: [...start, summary, compacted, complete, count(8, maximum)],
+      kept: 18,
+      rejected: at(8),
+    },
+  ])('keeps the previous safe total on overflow: $name', ({ lines, kept, rejected }) => {
+    const { session, detail, projection } = read(...lines);
+    expect(session).toMatchObject({ reportPartial: true, rejectedMetricRecords: 1, lastRejectedMetricAt: rejected });
+    expect(projection?.tokens?.total).toBe(kept);
+    expect(projection?.tokens).toEqual(detail?.turns[0]?.tokens);
+    expect(projection?.tokens).toEqual(detail?.phases[0]?.tokens);
+  });
+
+  test('bounds the deduplication set without forgetting earlier responses or counting the excess', () => {
+    const parser = createCodexSessionParser();
+    for (const line of start) {
+      parser.visit(line);
+    }
+    const pair = (id: string) => {
+      parser.visit(event(4, 'token_usage_record', { ...response, response_id: id }));
+      parser.visit(event(5, 'compacted', { compaction_response_id: id }));
+    };
+    pair('x'.repeat(513));
+    pair('x'.repeat(32_768));
+    for (let index = 0; index < 4097; index++) {
+      pair(`summary-${index}`);
+    }
+    pair('summary-0');
+    expect(parser.finish().session).toMatchObject({
+      tin: 4096 * 5,
+      tcr: 4096 * 10,
+      tout: 4096 * 3,
+      rejectedMetricRecords: 3,
+      reportPartial: true,
+    });
+  });
+
+  test('leaves ordinary responses and stand-alone replacement histories unparsed', () => {
+    const parser = createCodexSessionParser();
+    const skipped = event(6, 'compacted', { replacement_history: [{ role: 'user', content: 'copy' }] });
+    for (const line of [...start, summary, count(5, response.usage), skipped]) {
+      parser.visit(line);
+    }
+    expect(parser.finish()).toMatchObject({ parsedLines: 4, skippedLines: 2, session: { turns: 1, tout: 3 } });
+  });
+
+  test.each([
+    null,
+    usage(15, 16, 3),
+    usage(1.5, 0, 4),
+    { ...response.usage, total_tokens: 999 },
+    { ...response.usage, cache_write_input_tokens: 1 },
+  ])('rejects invalid response counters without accepting their cumulative substitutes (%j)', (invalid) => {
+    const { session } = read(...start, event(4, 'token_usage_record', { ...response, usage: invalid }), compacted);
+    expect(session).toMatchObject({
+      tin: 0,
+      tcr: 0,
+      tout: 0,
+      hasTokenUsage: false,
+      rejectedMetricRecords: 1,
+      lastRejectedMetricAt: at(4),
+      reportPartial: true,
+    });
+  });
+});
+
 describe('a finished Codex session is already in the form its cache entry revives to (plan 146 C2)', () => {
   const line = (second: number, type: string, payload: Record<string, unknown>) =>
     // The parser recognises a record by the prefix of its line, as Codex writes it: timestamp and type first.

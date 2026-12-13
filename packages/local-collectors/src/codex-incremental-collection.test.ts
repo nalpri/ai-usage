@@ -145,6 +145,44 @@ describe('incremental Codex collection', () => {
     rmSync(home, { recursive: true, force: true });
   });
 
+  test('a compaction confirmed on append reaches the row, the cache and the detail exactly once', async () => {
+    const id = 'compact';
+    const name = 'rollout-2026-01-01T00-01-00-compact.jsonl';
+    const response = {
+      thread_id: id,
+      turn_id: 'turn-compact',
+      response_id: 'summary',
+      usage: { input_tokens: 40, cached_input_tokens: 30, output_tokens: 7, total_tokens: 47 },
+    };
+    const before =
+      rollout({ id, minute: 1, skill: 'alpha', total: 100 }) +
+      jsonl({ timestamp: '2026-01-01T00:01:05.000Z', type: 'token_usage_record', payload: response });
+    writeRollout(name, before);
+    const collect = createCodexIncrementalCollector();
+    const initial = await run(collect({ complete: true }), storage);
+    expect(initial.rows[0]).toMatchObject({ tokIn: 90, tokCr: 0, tokOut: 10 });
+    writeRollout(
+      name,
+      before +
+        jsonl(
+          { timestamp: '2026-01-01T00:01:06.000Z', type: 'compacted', payload: { compaction_response_id: 'summary' } },
+          {
+            timestamp: '2026-01-01T00:01:07.000Z',
+            type: 'event_msg',
+            payload: { type: 'task_complete', turn_id: 'turn-compact' },
+          },
+        ),
+    );
+    const updated = await run(collect({ complete: false }), storage);
+    expect(updated.rows[0]).toMatchObject({ tokIn: 100, tokCr: 30, tokOut: 17, turns: 1, model: 'gpt-5.2' });
+    expect((await run(collect({ complete: false }), storage)).rows).toEqual(updated.rows);
+    expect((await fullCollection()).rows).toEqual(updated.rows);
+    const analysis = await run(readCodexSessionAnalysis(id), storage);
+    expect(analysis?.projection.tokens?.total).toBe(147);
+    expect(analysis?.projection.tokens).toEqual(analysis?.detail.turns[0]?.tokens);
+    expect(analysis?.projection.tokens).toEqual(analysis?.detail.phases[0]?.tokens);
+  });
+
   test('gives each unchanged sibling its own observations when two session ids change in one pass', async () => {
     writeRollout('rollout-a-first.jsonl', rollout({ id: 'first', minute: 1, skill: 'alpha', total: 900 }));
     writeRollout('rollout-a-second.jsonl', rollout({ id: 'second', minute: 2, skill: 'beta', total: 900 }));
@@ -1045,6 +1083,96 @@ describe('Codex sessions read as values: rows, cache and detail through every pa
     }
   };
 
+  const writeChildWithCompaction = () => {
+    const at = (second: number) => new Date(Date.UTC(2026, 0, 1, 0, 2, second)).toISOString();
+    const usage = (input: number) => ({
+      total_tokens: input,
+      input_tokens: input,
+      cached_input_tokens: 0,
+      output_tokens: 0,
+    });
+    write(
+      `${day}/rollout-state-child.jsonl`,
+      jsonl(
+        { timestamp: at(0), type: 'session_meta', payload: { id: 'state-child' } },
+        {
+          timestamp: at(1),
+          type: 'event_msg',
+          payload: { type: 'token_count', info: { total_token_usage: usage(100), last_token_usage: usage(10) } },
+        },
+        { timestamp: at(2), type: 'event_msg', payload: { type: 'task_started', turn_id: 'local' } },
+        { timestamp: at(3), type: 'turn_context', payload: { model: 'codex', turn_id: 'local' } },
+        {
+          timestamp: at(4),
+          type: 'token_usage_record',
+          payload: { thread_id: 'state-child', turn_id: 'local', response_id: 'summary', usage: usage(5) },
+        },
+        { timestamp: at(5), type: 'compacted', payload: { compaction_response_id: 'summary' } },
+        { timestamp: at(6), type: 'event_msg', payload: { type: 'task_complete', turn_id: 'local' } },
+      ),
+    );
+    writeStateDatabase();
+  };
+
+  const compactionChild = (result: CodexCollectionResult) =>
+    result.rows.find((row) => row.source?.sourceSessionId === 'state-child');
+
+  test('a state-only child keeps its own compaction without the inherited counter, even on cache hits', async () => {
+    write(`${day}/rollout-state-root.jsonl`, valueRollout({ id: 'state-root', minute: 1, totals: [100] }));
+    writeChildWithCompaction();
+    const collect = createCodexIncrementalCollector();
+    const cold = compactionChild(await run(collect({ complete: true }), storage));
+    expect(cold).toMatchObject({
+      tokIn: 5,
+      tokCr: 0,
+      tokOut: 0,
+      turns: 1,
+      source: { parentSourceSessionId: 'state-root' },
+    });
+    expect(compactionChild(await run(collect({ complete: false }), storage))).toEqual(cold);
+    expect(compactionChild(await run(collectCodexResult, storage))).toEqual(cold);
+    const analysis = await run(readCodexSessionAnalysis('state-child'), storage);
+    expect(analysis?.projection.tokens?.total).toBe(5);
+    expect(analysis?.projection.tokens).toEqual(analysis?.detail.turns[0]?.tokens);
+    expect(analysis?.projection.tokens).toEqual(analysis?.detail.phases[0]?.tokens);
+    removeStateChild();
+    expect(compactionChild(await run(collect({ complete: false }), storage))?.tokIn).toBe(105);
+  });
+
+  test.each([40, null])(
+    'a compaction keeps an uncovered legacy counter with its child (root total %j)',
+    async (total) => {
+      writeChildWithCompaction();
+      if (total !== null) {
+        write(`${day}/rollout-state-root.jsonl`, valueRollout({ id: 'state-root', minute: 1, totals: [total] }));
+      }
+      const collect = createCodexIncrementalCollector();
+      const cold = await run(collect({ complete: true }), storage);
+      expect(compactionChild(cold)).toMatchObject({ tokIn: 105, tokCr: 0, tokOut: 0, turns: 1 });
+      expect(cold.rows.reduce((sum, row) => sum + row.tokIn + row.tokCr + row.tokOut, 0)).toBe((total ?? 0) + 105);
+      const analysis = await run(readCodexSessionAnalysis('state-child'), storage);
+      expect(analysis?.projection.tokens?.total).toBe(105);
+      expect(analysis?.detail.turns[0]?.tokens.total).toBe(5);
+
+      // The cached child is unchanged. A later root now covers the whole cumulative snapshot.
+      write(`${day}/rollout-state-root.jsonl`, valueRollout({ id: 'state-root', minute: 1, totals: [150] }));
+      expect(compactionChild(await run(collect({ complete: false }), storage))?.tokIn).toBe(5);
+      expect((await run(readCodexSessionAnalysis('state-child'), storage))?.projection.tokens?.total).toBe(5);
+    },
+  );
+
+  test('a child with a local compaction still defers its cumulative counter while the root is unreadable', async () => {
+    writeChildWithCompaction();
+    write(`${day}/rollout-state-root.jsonl.zst`, Buffer.alloc(48, 0xff));
+    const result = await run(collectCodexResult, storage);
+    expect(compactionChild(result)).toBeUndefined();
+    expect(result.warnings.map((warning) => warning.operation)).toContain('deferredUsageOwnership');
+    const analysis = await run(readCodexSessionAnalysis('state-child'), storage);
+    expect(analysis?.projection.tokens).toBeNull();
+    expect(analysis?.projection.modelSegments).toBeNull();
+    expect(analysis?.detail.turns[0]?.tokens.total).toBe(5);
+  });
+
   /** Packet C1's fixtures, on a home on disk so the cache and the resident index take part. */
   const writeFixtures = () => {
     write(
@@ -1733,8 +1861,8 @@ describe('the Codex cache on the collection cache contract, on the memory storag
     const compressed = await runOn(collectCodexResult, storage, store);
     expect(storage.takeReads()).toEqual([...brokenArchives, `${plainName}.zst`].sort());
     expect(compressed).toEqual(before);
-    expect(await cachedEntries(store, storage.home)).toContain(`31:${plainName}.zst`);
-    expect(await cachedEntries(store, storage.home)).not.toContain(`31:${plainName}`);
+    expect(await cachedEntries(store, storage.home)).toContain(`32:${plainName}.zst`);
+    expect(await cachedEntries(store, storage.home)).not.toContain(`32:${plainName}`);
 
     await runOn(collectCodexResult, storage, store);
     expect(storage.takeReads()).toEqual(brokenArchives);
@@ -1759,7 +1887,7 @@ describe('the Codex cache on the collection cache contract, on the memory storag
     // The reading is stored under neither path: not under the listed one, which still holds only the earlier
     // parse's entry (keyed on a file that is gone), and not under the read one, which this pass did not list.
     expect((await cachedEntries(store, storage.home)).filter((entry) => entry.includes(plainName))).toEqual([
-      `31:${plainName}`,
+      `32:${plainName}`,
     ]);
 
     const next = await runOn(collectCodexResult, storage, store);
@@ -1768,7 +1896,7 @@ describe('the Codex cache on the collection cache contract, on the memory storag
     expect(next).toEqual(await runOn(collectCodexResult, storage, createMemoryCodexSessionCacheStore()));
     storage.takeReads();
     expect((await cachedEntries(store, storage.home)).filter((entry) => entry.includes(plainName))).toEqual([
-      `31:${plainName}.zst`,
+      `32:${plainName}.zst`,
     ]);
 
     await runOn(collectCodexResult, storage, store);
@@ -1816,12 +1944,12 @@ describe('the Codex cache on the collection cache contract, on the memory storag
     const first = await runOn(collectCodexResult, storage, store);
     storage.takeReads();
     expect(first.rows.find((row) => row.source?.sourceSessionId === 'plain')?.tokIn).toBe(90);
-    expect(await cachedEntries(store, storage.home)).not.toContain(`31:${plainName}`);
+    expect(await cachedEntries(store, storage.home)).not.toContain(`32:${plainName}`);
 
     const second = await runOn(collectCodexResult, storage, store);
     expect(storage.takeReads()).toEqual([...brokenArchives, plainName].sort());
     expect(second.rows.find((row) => row.source?.sourceSessionId === 'plain')?.tokIn).toBe(170);
-    expect(await cachedEntries(store, storage.home)).toContain(`31:${plainName}`);
+    expect(await cachedEntries(store, storage.home)).toContain(`32:${plainName}`);
   });
 
   test('entries of another cache version are ignored', async () => {
@@ -1830,13 +1958,13 @@ describe('the Codex cache on the collection cache contract, on the memory storag
     await runOn(collectCodexResult, storage, store);
     storage.takeReads();
     const connection = await store.open(storage.home);
-    connection?.db.exec('UPDATE codex_session_cache SET version = 29');
+    connection?.db.exec('UPDATE codex_session_cache SET version = 31');
 
     const reread = await runOn(collectCodexResult, storage, store);
     expect(storage.takeReads()).toHaveLength(11);
     expect(reread).toEqual(await runOn(collectCodexResult, storage, createMemoryCodexSessionCacheStore()));
     const versions = (await cachedEntries(store, storage.home)).map((entry) => entry.split(':')[0]);
-    expect(new Set(versions)).toEqual(new Set(['31']));
+    expect(new Set(versions)).toEqual(new Set(['32']));
     expect(versions).toHaveLength(9);
   });
 
@@ -1868,7 +1996,7 @@ describe('the Codex cache on the collection cache contract, on the memory storag
     await runOn(collectCodexResult, storage, store);
     storage.takeReads();
     const before = await cachedEntries(store, storage.home);
-    expect(before).toEqual(expect.arrayContaining([`31:${plainName}`, `31:${storedName}`, `31:${keptName}`]));
+    expect(before).toEqual(expect.arrayContaining([`32:${plainName}`, `32:${storedName}`, `32:${keptName}`]));
     // Neither entry is written again: the archived rollout is not listed, the plain one changes during its read.
     await plantVersion29(store, storage.home, [storedName, plainName]);
     storage.changeOnRead(`${day}/${plainName}`, () =>
@@ -1886,9 +2014,9 @@ describe('the Codex cache on the collection cache contract, on the memory storag
     expect(pass.warnings.map((warning) => warning.operation)).toContain('unlistedHistoryDirectory');
     expect(storage.takeReads()).toEqual([...brokenArchives, plainName].sort());
     // Fails when `version != ?` is dropped from the deletion: both version-29 entries would stay. The
-    // version-31 entry of the unlisted archived rollout and those of the listed rollouts this pass hit stay.
+    // version-32 entry of the unlisted archived rollout and those of the listed rollouts this pass hit stay.
     expect(await cachedEntries(store, storage.home)).toEqual(
-      before.filter((entry) => entry !== `31:${plainName}` && entry !== `31:${storedName}`),
+      before.filter((entry) => entry !== `32:${plainName}` && entry !== `32:${storedName}`),
     );
   });
 
@@ -1901,14 +2029,14 @@ describe('the Codex cache on the collection cache contract, on the memory storag
     await runOn(collectCodexResult, storage, store);
     storage.takeReads();
     const before = await cachedEntries(store, storage.home);
-    expect(before).toEqual(expect.arrayContaining([`31:${plainName}`, `31:${packedName}`]));
+    expect(before).toEqual(expect.arrayContaining([`32:${plainName}`, `32:${packedName}`]));
     await plantVersion29(store, storage.home, [plainName]);
 
     const pass = await runOn(readCodexUsageSessionsResultWith(undefined, { maxFiles: 8 }), storage, store);
     expect(pass.omittedFiles).toBe(2);
     expect(storage.takeReads()).toEqual(brokenArchives);
     // Fails when the version deletion of this path does nothing: the version-29 entry of the left-out plain
-    // rollout would stay. The version-31 entry of the left-out packed rollout stays: it may be unseen, not gone.
-    expect(await cachedEntries(store, storage.home)).toEqual(before.filter((entry) => entry !== `31:${plainName}`));
+    // rollout would stay. The version-32 entry of the left-out packed rollout stays: it may be unseen, not gone.
+    expect(await cachedEntries(store, storage.home)).toEqual(before.filter((entry) => entry !== `32:${plainName}`));
   });
 });
