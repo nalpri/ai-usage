@@ -27,6 +27,11 @@ const isPlainRecord = (value: object): value is Record<string, unknown> => {
   return prototype === null || prototype === Object.prototype;
 };
 
+// A custom prototype could supply toJSON or override the methods used by a result schema.
+// An ordinary dense array owns exactly its indices and length.
+const isPlainArray = (value: readonly unknown[]): boolean =>
+  Object.getPrototypeOf(value) === Array.prototype && Reflect.ownKeys(value).length === value.length + 1;
+
 // Missing, hidden and accessor properties all produce undefined, which is invalid JSON.
 const enumerableDataValue = (owner: object, key: string | number): unknown => {
   const descriptor = Object.getOwnPropertyDescriptor(owner, key);
@@ -53,11 +58,10 @@ const isJsonWireValueInternal = (value: unknown, ancestors: Set<object>): value 
   ancestors.add(value);
   try {
     if (Array.isArray(value)) {
-      // An array owns exactly its indices and length. Never call a method on untrusted input.
-      const length = value.length;
-      if (Reflect.ownKeys(value).length !== length + 1) {
+      if (!isPlainArray(value)) {
         return false;
       }
+      const length = value.length;
       for (let index = 0; index < length; index += 1) {
         if (!isJsonWireValueInternal(enumerableDataValue(value, index), ancestors)) {
           return false;

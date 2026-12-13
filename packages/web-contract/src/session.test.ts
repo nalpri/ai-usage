@@ -1,4 +1,6 @@
 import { describe, expect, test } from 'bun:test';
+import { serializeUsageRow } from '@ai-usage/report-core/report-data';
+import { parseSessionQueryRequest, projectSessionPage } from '@ai-usage/report-core/session-query';
 import {
   sessionCampaignChildrenOutputSchema,
   sessionCampaignChildrenRequestSchema,
@@ -249,27 +251,85 @@ describe('Session contract', () => {
     ).toBe(false);
   });
 
-  test('preflights the full JSON envelope once before reading any session data', () => {
-    const envelope = { ok: true, requestFingerprint: 'fingerprint', revision: 'revision-1' };
-    for (const schema of [
-      sessionCampaignChildrenOutputSchema,
-      sessionLookupOutputSchema,
-      sessionNeighborOutputSchema,
-      sessionPageOutputSchema,
-    ]) {
+  test('preserves a projected page and rejects an undeclared field in a session row', () => {
+    const session = serializeUsageRow({
+      calls: 1,
+      costActual: null,
+      costApprox: 1,
+      costKnown: true,
+      date: new Date('2026-07-01T12:00:00Z'),
+      durationMs: 60_000,
+      endDate: new Date('2026-07-01T12:01:00Z'),
+      harness: 'Codex',
+      linesAdded: 4,
+      linesDeleted: 1,
+      model: 'gpt-5.4',
+      name: 'Example session',
+      project: 'alpha',
+      provider: 'OpenAI',
+      tokCr: 2,
+      tokCw: 0,
+      tokIn: 10,
+      tokOut: 5,
+      tools: 1,
+      turns: 1,
+    });
+    const query = parseSessionQueryRequest({
+      ...queryRequest,
+      filters: { ...queryRequest.filters, harness: [], query: '' },
+    });
+    const data = projectSessionPage([session], query);
+    const output = { data, ok: true as const, requestFingerprint: data.requestFingerprint, revision: data.revision };
+    expect(data.items).toHaveLength(1);
+    expect(standardValidate(sessionPageOutputSchema, output)).toEqual({ ok: true, value: output });
+    const items = data.items.map((item) => ({ ...item, row: { ...item.row, privatePath: '/private' } }));
+    expect(standardValidate(sessionPageOutputSchema, { ...output, data: { ...data, items } }).ok).toBe(false);
+  });
+
+  test('refuses a custom items prototype before invoking its methods', () => {
+    const identity = { requestFingerprint: 'fingerprint', revision: 'revision-1' };
+    const items = [{}];
+    const calls: string[] = [];
+    Object.setPrototypeOf(items, {
+      every() {
+        calls.push('every');
+        return true;
+      },
+      toJSON() {
+        calls.push('toJSON');
+        return [];
+      },
+    });
+    const data = { ...identity, itemCount: 1, items, nextCursor: null, sessionCount: 1 };
+    const result = standardValidate(sessionPageOutputSchema, { ...identity, data, ok: true });
+    expect(calls).toEqual([]);
+    expect(result.ok).toBe(false);
+  });
+
+  test('preflights JSON once and validates each exact query against its own result structure', () => {
+    const identity = { requestFingerprint: 'fingerprint', revision: 'revision-1' };
+    const envelope = { ...identity, ok: true };
+    const page = { ...identity, itemCount: 0, items: [], nextCursor: null, sessionCount: 0 };
+    const children = { ...page, campaignKey: 'campaign-1', root: null };
+    const lookup = { ...identity, found: false, row: null };
+    const neighbors = { ...identity, found: false, next: null, previous: null };
+    for (const [schema, valid, invalid] of [
+      [sessionCampaignChildrenOutputSchema, children, { ...children, root: {} }],
+      [sessionLookupOutputSchema, lookup, { ...lookup, found: true }],
+      [sessionNeighborOutputSchema, neighbors, { ...neighbors, next: {} }],
+      [sessionPageOutputSchema, page, { ...page, sessionCount: -1 }],
+    ] as const) {
       let visits = 0;
-      const leaf = new Proxy(
-        {},
-        {
-          getPrototypeOf(target) {
-            visits += 1;
-            return Reflect.getPrototypeOf(target);
-          },
+      const data = new Proxy(valid, {
+        getPrototypeOf(target) {
+          visits += 1;
+          return Reflect.getPrototypeOf(target);
         },
-      );
-      const output = { ...envelope, data: { items: [leaf] } };
-      expect(standardValidate<unknown>(schema, output).ok).toBe(true);
+      });
+      const result = standardValidate<unknown>(schema, { ...envelope, data });
       expect(visits).toBe(1);
+      expect(result).toEqual({ ok: true, value: { ...envelope, data: valid } });
+      expect(standardValidate<unknown>(schema, { ...envelope, data: invalid }).ok).toBe(false);
 
       const cycle: unknown[] = [];
       cycle.push(cycle);
@@ -279,8 +339,8 @@ describe('Session contract', () => {
           throw new Error('A nested accessor must never run');
         },
       });
-      for (const data of [accessor, cycle, { items: [Number.NaN] }]) {
-        expect(standardValidate<unknown>(schema, { ...envelope, data })).toEqual({ ok: false, paths: [''] });
+      for (const unsafe of [accessor, cycle, { items: [Number.NaN] }]) {
+        expect(standardValidate<unknown>(schema, { ...envelope, data: unsafe })).toEqual({ ok: false, paths: [''] });
       }
     }
   });

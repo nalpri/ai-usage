@@ -1,6 +1,8 @@
+import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
+import { isRecord } from './datasets';
 import { rowHarnessKey } from './harness-metadata';
-import { normalizedBy } from './schema-boundary';
+import { decodeOwned, normalizedBy } from './schema-boundary';
 import type { OriginProvenanceKind, UsageRow } from './types';
 
 export type UsageMetricKey =
@@ -54,64 +56,25 @@ const API_PRICE_MEASUREMENT_STATES = [
   'partially measured',
   'zero',
 ] as const satisfies readonly ApiPriceMeasurementState[];
-const apiPriceMeasurementStates = new Set<ApiPriceMeasurementState>(API_PRICE_MEASUREMENT_STATES);
+const invalidCost = 'API price measurement known cost must be non-negative and finite';
+const invalidTokens = 'API price measurement unpriced tokens must be a non-negative safe integer';
+const validCost = (value: number) => Number.isFinite(value) && value >= 0;
+const validTokens = (value: number) => Number.isSafeInteger(value) && value >= 0;
+const consistentZero = (knownCost: unknown, state: unknown) =>
+  (state === 'zero') === (knownCost === 0 && state !== 'partially measured');
 
-export const parseApiPriceMeasurement = (value: unknown): ApiPriceMeasurement => {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new Error('API price measurement must be an object');
-  }
-  const record = value as Record<string, unknown>;
-  const keys = Object.keys(record);
-  if (
-    keys.length !== 3 ||
-    !Object.hasOwn(record, 'knownCost') ||
-    !Object.hasOwn(record, 'state') ||
-    !Object.hasOwn(record, 'unpricedFreshTokens')
-  ) {
-    throw new Error('API price measurement contains unknown or missing fields');
-  }
-  const { knownCost, state, unpricedFreshTokens } = record;
-  if (!(typeof knownCost === 'number' && Number.isFinite(knownCost) && knownCost >= 0)) {
-    throw new Error('API price measurement known cost must be non-negative and finite');
-  }
-  if (
-    !(typeof unpricedFreshTokens === 'number' && Number.isSafeInteger(unpricedFreshTokens) && unpricedFreshTokens >= 0)
-  ) {
-    throw new Error('API price measurement unpriced tokens must be a non-negative safe integer');
-  }
-  if (!(typeof state === 'string' && apiPriceMeasurementStates.has(state as ApiPriceMeasurementState))) {
-    throw new Error('API price measurement state is invalid');
-  }
-  if ((state === 'zero') !== (knownCost === 0 && state !== 'partially measured')) {
-    throw new Error('API price measurement zero state is inconsistent');
-  }
-  if (state !== 'partially measured' && unpricedFreshTokens !== 0) {
-    throw new Error('API price measurement unpriced volume is inconsistent');
-  }
-  return Object.freeze({ knownCost, state: state as ApiPriceMeasurementState, unpricedFreshTokens });
-};
-
-/**
- * `parseApiPriceMeasurement`'s decision as a schema, decoded to what the parser returns: a frozen value in
- * its key order. The parser stays as it is: it also reads stored served-revision rows, and narrowing it
- * needs plan 148's phase E store comparison. `provenance.test.ts` holds the two to the same decision and
- * value on plain JSON values (the schema also refuses a symbol key, which the parser's `Object.keys` never
- * sees). Decode only (`normalizedBy`).
- */
+/** Decode only. The API value in the Work contract and the stored report share the same field rules. */
 export const ApiPriceMeasurementSchema = normalizedBy(
   Schema.Struct({
-    knownCost: Schema.Number.check(Schema.isFinite(), Schema.isGreaterThanOrEqualTo(0)),
+    knownCost: Schema.Number.check(Schema.makeFilter(validCost, { expected: 'a non-negative finite cost' })),
     state: Schema.Literals(API_PRICE_MEASUREMENT_STATES),
     unpricedFreshTokens: Schema.Number.check(
-      Schema.makeFilter((value: number) => Number.isSafeInteger(value) && value >= 0, {
-        expected: 'a non-negative safe integer',
-      }),
+      Schema.makeFilter(validTokens, { expected: 'a non-negative safe integer' }),
     ),
   }).check(
     Schema.makeFilter(
       ({ knownCost, state, unpricedFreshTokens }) =>
-        (state === 'zero') === (knownCost === 0 && state !== 'partially measured') &&
-        (state === 'partially measured' || unpricedFreshTokens === 0),
+        consistentZero(knownCost, state) && (state === 'partially measured' || unpricedFreshTokens === 0),
       { expected: 'a state that matches the known cost and the unpriced volume' },
     ),
   ),
@@ -119,6 +82,42 @@ export const ApiPriceMeasurementSchema = normalizedBy(
     Object.freeze({ knownCost, state, unpricedFreshTokens }),
   'a normalized API price measurement',
 );
+const decodePrice = decodeOwned(ApiPriceMeasurementSchema);
+
+export const parseApiPriceMeasurement = (value: unknown): ApiPriceMeasurement => {
+  if (!isRecord(value)) {
+    throw new Error('API price measurement must be an object');
+  }
+  // Stored prices count enumerable string keys and require all three own fields. Project only those
+  // fields because the wire schema also rejects extra symbols, which the stored parser has always ignored.
+  if (
+    Object.keys(value).length !== 3 ||
+    !Object.hasOwn(value, 'knownCost') ||
+    !Object.hasOwn(value, 'state') ||
+    !Object.hasOwn(value, 'unpricedFreshTokens')
+  ) {
+    throw new Error('API price measurement contains unknown or missing fields');
+  }
+  const { knownCost, state, unpricedFreshTokens } = value;
+  const decoded = decodePrice({ knownCost, state, unpricedFreshTokens });
+  if (Result.isSuccess(decoded)) {
+    return decoded.success;
+  }
+  // The first fault in report diagnostics follows the original parser's order, independent of key order.
+  if (decoded.failure.some((issue) => issue.path === 'knownCost')) {
+    throw new Error(invalidCost);
+  }
+  if (decoded.failure.some((issue) => issue.path === 'unpricedFreshTokens')) {
+    throw new Error(invalidTokens);
+  }
+  if (decoded.failure.some((issue) => issue.path === 'state')) {
+    throw new Error('API price measurement state is invalid');
+  }
+  if (!consistentZero(knownCost, state)) {
+    throw new Error('API price measurement zero state is inconsistent');
+  }
+  throw new Error('API price measurement unpriced volume is inconsistent');
+};
 
 const apiPriceMeasurementState = (costKnown: boolean, knownCost: number): ApiPriceMeasurementState => {
   if (!costKnown) {
@@ -127,32 +126,42 @@ const apiPriceMeasurementState = (costKnown: boolean, knownCost: number): ApiPri
   return knownCost === 0 ? 'zero' : 'measured';
 };
 
+// Grouping a report combines each row's prices several times. Only skip decoding immutable prices
+// constructed here. A frozen object from a caller or a stored row still needs schema validation.
+const builtPrices = new WeakSet<ApiPriceMeasurement>();
+
 export const apiPriceMeasurement = ({
   costKnown,
   freshTokens,
   knownCost,
-}: ApiPriceMeasurementInput): ApiPriceMeasurement =>
-  parseApiPriceMeasurement({
+}: ApiPriceMeasurementInput): ApiPriceMeasurement => {
+  const unpricedFreshTokens = costKnown ? 0 : freshTokens;
+  if (!validCost(knownCost)) {
+    throw new Error(invalidCost);
+  }
+  if (!validTokens(unpricedFreshTokens)) {
+    throw new Error(invalidTokens);
+  }
+  const price = Object.freeze({
     knownCost,
     state: apiPriceMeasurementState(costKnown, knownCost),
-    unpricedFreshTokens: costKnown ? 0 : freshTokens,
+    unpricedFreshTokens,
   });
+  builtPrices.add(price);
+  return price;
+};
 
 export const combineApiPriceMeasurements = (measurements: Iterable<ApiPriceMeasurement>): ApiPriceMeasurement => {
   let knownCost = 0;
   let partiallyMeasured = false;
   let unpricedFreshTokens = 0;
   for (const measurement of measurements) {
-    const parsed = parseApiPriceMeasurement(measurement);
+    const parsed = builtPrices.has(measurement) ? measurement : parseApiPriceMeasurement(measurement);
     knownCost += parsed.knownCost;
     partiallyMeasured ||= parsed.state === 'partially measured';
     unpricedFreshTokens += parsed.unpricedFreshTokens;
   }
-  return parseApiPriceMeasurement({
-    knownCost,
-    state: apiPriceMeasurementState(!partiallyMeasured, knownCost),
-    unpricedFreshTokens,
-  });
+  return apiPriceMeasurement({ costKnown: !partiallyMeasured, freshTokens: unpricedFreshTokens, knownCost });
 };
 
 export const PARTIALLY_MEASURED_LABEL = 'Partially measured';

@@ -195,6 +195,11 @@ keys include revision and request fingerprint. Publication cycles invalidate
 current aliases and Skill observations while leaving exact pages alone.
 An exact selection resolves independently of the bounded list visible on screen.
 
+The session page, campaign children, neighbor and lookup procedures check
+the JSON envelope and the structure of each successful result at the RPC
+boundary. The server and browser also check that the result answers the
+request, including its revision and fingerprint.
+
 ### Supervision and build outputs
 
 [Development](development.md) describes the supervised engine and web tasks,

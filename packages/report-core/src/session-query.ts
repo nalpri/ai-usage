@@ -1020,7 +1020,8 @@ const SessionPresentationFieldsSchema = Schema.Struct({
   modelKey: Schema.String,
   modelLabel: Schema.String,
   origin: Schema.optional(Schema.Literals(sessionOrigins)),
-  priceMeasurement: Schema.optional(Schema.declare(isApiPriceMeasurement, { expected: 'an API price measurement' })),
+  // The row filter below validates the measurement once, alongside the subtotal it must match.
+  priceMeasurement: Schema.optional(Schema.Unknown),
   projectKey: Schema.String,
   projectLabel: Schema.String,
   providerDisplay: Schema.String,
@@ -1319,7 +1320,7 @@ export const isOverviewPresentationRow = (value: unknown): boolean => {
 /** A declared list rather than `Schema.Array`: the result has always skipped holes (and kept them). */
 const presentList = <T>(decode: (value: unknown) => Result.Result<unknown, unknown>, expected: string) =>
   Schema.declare(
-    (value: unknown): value is readonly T[] =>
+    (value: unknown): value is T[] =>
       Array.isArray(value) &&
       value.length <= MAX_SESSION_QUERY_PAGE_SIZE &&
       value.every((entry) => Result.isSuccess(decode(entry))),
@@ -1429,7 +1430,7 @@ const countsCoverPage = Schema.makeFilter(
   { expected: 'counts at least as large as the returned page' },
 );
 
-const SessionPageResultSchema = withinResultBudget(
+export const SessionPageResultSchema = withinResultBudget(
   Schema.Struct({
     itemCount: NonNegativeSafeIntegerSchema,
     items: presentList<SessionPageItem>(decodeSessionPageItem, 'a bounded list of session page items'),
@@ -1442,7 +1443,7 @@ const SessionPageResultSchema = withinResultBudget(
 
 const decodeSessionPageResult = decodeOwned(SessionPageResultSchema);
 
-const SessionCampaignChildrenResultSchema = withinResultBudget(
+export const SessionCampaignChildrenResultSchema = withinResultBudget(
   Schema.Struct({
     campaignKey: Schema.String,
     itemCount: NonNegativeSafeIntegerSchema,
@@ -1457,7 +1458,7 @@ const SessionCampaignChildrenResultSchema = withinResultBudget(
 
 const decodeSessionCampaignChildrenResult = decodeOwned(SessionCampaignChildrenResultSchema);
 
-const SessionNeighborResultSchema = withinResultBudget(
+export const SessionNeighborResultSchema = withinResultBudget(
   Schema.Struct({
     found: Schema.Boolean,
     next: Schema.NullOr(SessionPresentationRowSchema),
@@ -1473,7 +1474,7 @@ const SessionNeighborResultSchema = withinResultBudget(
 
 const decodeSessionNeighborResult = decodeOwned(SessionNeighborResultSchema);
 
-const SessionLookupResultSchema = withinResultBudget(
+export const SessionLookupResultSchema = withinResultBudget(
   Schema.Struct({
     found: Schema.Boolean,
     requestFingerprint: Schema.String,
