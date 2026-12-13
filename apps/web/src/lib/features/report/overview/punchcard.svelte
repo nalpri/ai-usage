@@ -51,7 +51,8 @@
     localTimeWeekdayNames,
   } from '@ai-usage/report-core/session-query';
   import { PUNCH_DAYS, punchcardSessionMark } from '../../../foundation/overview-model';
-  import { fmtMoney, fmtNum } from '../../../foundation/presentation/format';
+  import { fmtNum } from '../../../foundation/presentation/format';
+  import { activityValue } from './view-model';
 
   let {
     onSelectTimeCell = () => undefined,
@@ -64,7 +65,7 @@
     punchcard?.cells.flatMap((dayCells, weekday) =>
       dayCells.flatMap((item, hour) =>
         item.sessions > 0
-          ? [{ cost: item.cost, day: localTimeWeekdayNames[weekday] ?? '', hour, sessions: item.sessions }]
+          ? [{ ...activityValue(item), day: localTimeWeekdayNames[weekday] ?? '', hour, sessions: item.sessions }]
           : [],
       ),
     ) ?? [],
@@ -88,6 +89,7 @@
           <span class={punchCell}>
             {#if timeCell}
               {@const mark = punchcardSessionMark(item.sessions, punchcard.maxSessions)}
+              {@const value = activityValue(item)}
               <Tooltip contentClass={tooltip}>
                 {#snippet trigger(
                   _triggerProps,
@@ -118,7 +120,10 @@
                   <strong class={tooltipCount}>
                     {fmtNum(item.sessions)} {item.sessions === 1 ? 'session' : 'sessions'}
                   </strong>
-                  <span class={tooltipDetail}>{fmtMoney(item.cost)} est. API value</span>
+                  <span class={tooltipDetail}>{value.label} est. API value</span>
+                  {#if value.mention}
+                    <span class={tooltipDetail}>{value.mention}</span>
+                  {/if}
                 {/snippet}
               </Tooltip>
             {/if}
@@ -167,7 +172,7 @@
               <th scope="row">{item.day}</th>
               <td>{String(item.hour).padStart(2, '0')}:00</td>
               <td>{fmtNum(item.sessions)}</td>
-              <td>{fmtMoney(item.cost)}</td>
+              <td>{item.label}{item.mention ? ` · ${item.mention}` : ''}</td>
             </tr>
           {/each}
         </tbody>

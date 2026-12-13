@@ -72,7 +72,8 @@ bun run cli -- --csv
 
 ## Cost columns
 
-- **`$API`** is an estimated cost at standard API prices, computed from local token counters and the editable pricing table in `packages/report-core/src/pricing.ts`. A `≥` value is the known subtotal when only some model segments have pricing; wholly unpriced usage remains unknown.
+- **`$API`** estimates the value at standard API prices from local token counters and the editable pricing table in `packages/report-core/src/pricing.ts`. A `≥` value is the known subtotal when only some model segments have pricing. Wholly unpriced usage remains unknown.
+- **Missing counters** are counted separately from missing prices. Overview’s Pricing coverage uses sessions with measured usage. Busiest day, the activity calendar and Punchcard count missing sessions within each day or hour. A fork counted by its root is covered only when that bucket also contains the measured root. An unmeasured total reads `—`, while a measured free model still reads `$0.00`. A session drawer includes the value of a measured automated review even when filters hide that review.
 - **`$Actual`** is out-of-pocket spend when a harness reports it. Subscription products bill differently from per-token API rates, so the two columns can diverge.
 
 ## Fresh and stored reads
@@ -204,6 +205,9 @@ and Delegation in [delegation](delegation.md). Sources shows the collection
 sources described above.
 
 ### Campaigns
+
+Closing a session panel returns keyboard focus to its opener when that session
+is still available.
 
 Campaigns are observed root-session groups, including standalone sessions; they
 are not durable Work threads. The list is paged, and selecting a campaign loads

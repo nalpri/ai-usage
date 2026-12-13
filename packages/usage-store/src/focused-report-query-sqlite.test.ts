@@ -43,7 +43,8 @@ import {
   type UsageCostInput,
 } from '@ai-usage/report-core/usage-row';
 import { Effect } from 'effect';
-import { executeFocusedReportQuery, rootOwnedForkCandidateSql } from './focused-report-query-sqlite';
+import { rootOwnedForkCandidateSql } from './counter-coverage-sql';
+import { executeFocusedReportQuery } from './focused-report-query-sqlite';
 import { createServedRevisionQueryDatabase } from './served-revision';
 import {
   assertSessionQueryDatabase,
@@ -2676,6 +2677,61 @@ describe('focused report SQLite queries', () => {
     }
   });
 
+  test('counts missing counters within each local day and hour in both Overview paths', async () => {
+    const sameDayFork = {
+      ...codexRootOwnedFork,
+      date: codexCampaignRoot.date,
+      activeDate: codexCampaignRoot.activeDate,
+      endDate: codexCampaignRoot.endDate,
+      source: { ...codexRootOwnedFork.source!, sourceSessionId: 'same-day-fork' },
+    };
+    const fixtureRows = [
+      { ...codexCampaignRoot, durationMs: 4_000_000 },
+      sameDayFork,
+      claudePromptHistoryRow,
+      codexRootOwnedFork,
+      codexChildWithoutUsage,
+      tokenedUnpricedRow,
+    ];
+    const revisionDirectory = await mkdtemp(path.join(tmpdir(), 'ai-usage-focused-day-coverage-'));
+    temporaryDirectories.add(revisionDirectory);
+    const dbPath = await publishFixture(revisionDirectory, fixtureRows, support);
+    for (const includeAdvanced of [false, true]) {
+      const request: FocusedOverviewRequest = {
+        ...overviewRequest,
+        includeAdvanced,
+        includeCounterCoverage: true,
+        query: {
+          ...overviewRequest.query,
+          range: { from: '2026-07-02T00:00:00.000Z', to: '2026-07-04T23:59:59.999Z' },
+        },
+      };
+      const database = openServedFixture(dbPath, 'revision-a');
+      try {
+        const overview = executeFocusedReportQuery(database, 'overview', request);
+        if (!('view' in overview)) {
+          throw new Error('Missing overview');
+        }
+        expect(overview).toEqual(projectFocusedOverview(fixtureRows, support, request));
+        expect(parseFocusedReportQueryResult('overview', overview, request)).toEqual(overview);
+        const days = overview.view.heatmap?.weeks.flatMap((week) => week.days.filter((day) => day?.sessions));
+        expect(days?.map((day) => [day?.sessions, day?.unmeasuredSessions])).toEqual([
+          [2, 0],
+          [1, 1],
+          [3, 2],
+        ]);
+        expect(overview.view.records?.busiest).toMatchObject({ sessions: 3, unmeasuredSessions: 2 });
+        expect(overview.summary).toMatchObject({ pricedMeasuredSessions: 0, sessionCount: 4, unmeasuredSessions: 3 });
+        if (includeAdvanced) {
+          const cells = overview.view.punchcard?.cells.flat().filter((cell) => cell.sessions);
+          expect(cells?.map(({ unmeasuredSessions }) => unmeasuredSessions).sort()).toEqual([1, 2]);
+        }
+      } finally {
+        database.close();
+      }
+    }
+  });
+
   test('prices zero-token sessions on unpriced models as the pure engine does in every focused aggregate', async () => {
     const pricedRow = row('priced-session', 1, 1);
     const codexCampaign = [codexCampaignRoot, codexRootOwnedFork, codexChildWithoutUsage];
@@ -3372,6 +3428,7 @@ describe('focused report SQLite queries', () => {
     try {
       const request: FocusedOverviewRequest = {
         includeAdvanced: false,
+        includeCounterCoverage: true,
         query: {
           filters: { fields: {}, harness: [], machine: [], query: '' },
           range: { from: '2026-07-01T00:00:00.000Z', to: '2026-07-04T23:59:59.999Z' },

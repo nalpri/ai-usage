@@ -30,8 +30,8 @@
   import { onMount } from 'svelte';
   import { sessionDisplayTitle } from '../../../foundation/presentation/display-title';
   import { fmtCompact, fmtNum } from '../../../foundation/presentation/format';
-  import { apiValuePresentation } from '../../../foundation/presentation/report-value';
   import CampaignVirtualList from '../../campaigns/campaign-virtual-list.svelte';
+  import { drawerApiValue } from './drawer-api-value';
 
   let {
     campaign,
@@ -59,21 +59,17 @@
   let listElement = $state<HTMLDivElement>();
   let availableHeight = $state(420);
   const virtualRows = $derived(rows.map((row) => ({ key: row.rowId, row })));
-  const campaignTotals = $derived(
-    [
-      `${apiValuePresentation(campaign).label} API`,
-      `${fmtCompact(campaign.freshTokens)} fresh tokens`,
-      `${fmtNum(campaign.turns)} turns`,
-      `${fmtNum(campaign.tools)} tools`,
-    ].join(' · '),
-  );
-  const sessionSummary = (row: SessionPresentationRow): string =>
-    [
-      `${apiValuePresentation(row).label} API`,
-      `${fmtCompact(row.freshTokens)} fresh`,
+  // The total is the served campaign row, independent of which members the virtual list has acquired.
+  const usageSummary = (row: SessionPresentationRow, freshLabel: 'fresh' | 'fresh tokens'): string => {
+    const value = drawerApiValue(row);
+    return [
+      `${value.label} API`,
+      `${row.usageUnavailable ? '—' : fmtCompact(row.freshTokens)} ${freshLabel}`,
       `${fmtNum(row.turns)} turns`,
       `${fmtNum(row.tools)} tools`,
+      ...(value.mention ? [value.mention] : []),
     ].join(' · ');
+  };
 
   onMount(() => {
     const host = listElement;
@@ -121,7 +117,7 @@
 
 <section class={shell} data-campaign-session-controls={campaign.campaignKey}>
   <div class={title}>Campaign</div>
-  <div class={note} data-campaign-totals>{campaignTotals}</div>
+  <div class={note} data-campaign-totals>{usageSummary(campaign, 'fresh tokens')}</div>
   <p class={note} data-session-members-scope>
     All campaign members, including automated reviews. Report filters stay applied to the report and its campaign
     totals.
@@ -153,7 +149,7 @@
           type="button"
         >
           <div title={_member.row.sessionLabel}>{sessionDisplayTitle(_member.row)}</div>
-          <div>{sessionSummary(_member.row)}</div>
+          <div>{usageSummary(_member.row, 'fresh')}</div>
         </button>
       {/snippet}
       {#snippet footer()}

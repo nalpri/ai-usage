@@ -86,6 +86,7 @@ export const overviewRequestFor = (
   revision: string,
 ): FocusedOverviewRequest => ({
   includeAdvanced: destination.kind === 'overview' && destination.includeAdvanced,
+  ...(destination.kind === 'overview' ? { includeCounterCoverage: true } : {}),
   query: queryForRevision(destination.query, revision),
   timeline: destination.timeline,
 });

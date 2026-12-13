@@ -134,6 +134,33 @@ const overviewRequest: FocusedOverviewRequest = {
 };
 
 describe('focused report query contracts', () => {
+  test('counter coverage is requested explicitly and each answer carries bounded counts for its own request', () => {
+    const request = { ...overviewRequest, includeCounterCoverage: true } as const;
+    const plain = projectFocusedOverview(rows, support, overviewRequest);
+    const counted = projectFocusedOverview(rows, support, request);
+    expect(counted.requestFingerprint).not.toBe(plain.requestFingerprint);
+    expect(plain.summary).not.toHaveProperty('pricedMeasuredSessions');
+    expect(plain.view.records?.busiest).not.toHaveProperty('unmeasuredSessions');
+    expect(plain.view.punchcard?.cells[0]?.[0]).not.toHaveProperty('unmeasuredSessions');
+    expect(parseFocusedReportQueryResult('overview', plain, overviewRequest)).toEqual(plain);
+    expect(parseFocusedReportQueryResult('overview', counted, request)).toEqual(counted);
+    const refuse = (value: typeof counted) =>
+      expect(() => parseFocusedReportQueryResult('overview', value, request)).toThrow();
+    refuse({ ...plain, requestFingerprint: counted.requestFingerprint });
+    const invalid = structuredClone(counted);
+    invalid.summary.pricedMeasuredSessions = invalid.summary.sessionCount + 1;
+    refuse(invalid);
+    const missing = structuredClone(counted);
+    Reflect.deleteProperty(missing.view.records!.busiest!, 'unmeasuredSessions');
+    refuse(missing);
+    const hour = structuredClone(counted);
+    hour.view.punchcard!.cells[0]![0]!.unmeasuredSessions = -1;
+    refuse(hour);
+    const day = structuredClone(counted);
+    day.view.heatmap!.weeks.flatMap((week) => week.days).find((entry) => entry !== null)!.unmeasuredSessions = 99;
+    refuse(day);
+  });
+
   test('strictly validates canonical requests and fingerprints semantic scope', () => {
     expect(parseFocusedOverviewRequest(overviewRequest)).toEqual(overviewRequest);
     expect(focusedOverviewFingerprint(overviewRequest)).toStartWith('focused-overview-v1:');
@@ -2058,6 +2085,7 @@ describe('focused report query contracts', () => {
     };
     const request: FocusedOverviewRequest = {
       includeAdvanced: true,
+      includeCounterCoverage: true,
       query: {
         filters: { fields: {}, harness: [], machine: [], query: '' },
         range: { from: null, to: null },

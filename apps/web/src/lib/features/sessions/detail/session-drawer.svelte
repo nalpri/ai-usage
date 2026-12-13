@@ -60,11 +60,18 @@
   import { onDestroy, type Snippet, tick } from 'svelte';
   import { MediaQuery } from 'svelte/reactivity';
   import { sessionDisplayTitle } from '../../../foundation/presentation/display-title';
-  import { fmtCompact, fmtDate, fmtDuration, fmtMoney, fmtNum } from '../../../foundation/presentation/format';
-  import { apiValuePresentation } from '../../../foundation/presentation/report-value';
+  import {
+    fmtCompact,
+    fmtCount,
+    fmtDate,
+    fmtDuration,
+    fmtMoney,
+    fmtNum,
+  } from '../../../foundation/presentation/format';
   import { sessionDurationSemantics } from '../../../foundation/session/session-analysis-model';
   import RecoverableRegion from '../../shell/recoverable-region.svelte';
   import { lineDeltaLabel, rtkSavedLabel, rtkSavedTitle } from '../dashboard-sort';
+  import { drawerApiValue } from './drawer-api-value';
   import DrawerDetailItem from './drawer-detail-item.svelte';
   import { buildRoundsViewForRevision } from './rounds-model';
   import RoundsReader from './rounds-reader.svelte';
@@ -152,7 +159,7 @@
   const fmtRatio = (ratio: number): string => (ratio >= 10 ? `${Math.round(ratio)}×` : `${ratio.toFixed(1)}×`);
   const positionLabel = (): string => {
     if (snapshot.navigation) {
-      return `${fmtNum(snapshot.navigation.total)} matching sessions`;
+      return fmtCount(snapshot.navigation.total, 'matching session');
     }
     return position >= 0 ? `${fmtNum(position + 1)} / ${fmtNum(rows.length)}` : 'Outside filters';
   };
@@ -478,7 +485,7 @@
         {#if row.usageUnavailable}
           <DrawerDetailItem
             {...detailHintControl}
-            hint="Session came from prompt history, but detailed local token counters are missing"
+            hint="Local token counters are missing for this selection."
             label="Usage data"
             value="Unavailable"
           />
@@ -529,6 +536,7 @@
   trapFocus={mobileDrawer}
 >
   {#if row && target}
+    {@const apiValue = drawerApiValue(row)}
     <div class={drawerTop} data-session-drawer-header>
       <span data-session-drawer-harness><HarnessBadge name={row.harness} size="lg" /></span>
       <nav aria-label={`Session navigation, ${positionLabel()}`} class={drawerNav} data-session-drawer-navigation>
@@ -589,15 +597,16 @@
         <div class={statStrip} data-session-drawer-stats>
           <DrawerDetailItem
             {...detailHintControl}
-            hint={apiValuePresentation(row).title}
+            hint={apiValue.title}
             label="API value"
-            value={apiValuePresentation(row).label}
+            qualification={apiValue.mention}
+            value={apiValue.label}
           />
           <DrawerDetailItem
             {...detailHintControl}
-            hint={`Exact token count: ${fmtNum(row.tokenTotal)}`}
+            hint={row.usageUnavailable ? 'Token counters are missing.' : `Exact token count: ${fmtNum(row.tokenTotal)}`}
             label="Total tokens"
-            value={fmtCompact(row.tokenTotal)}
+            value={row.usageUnavailable ? '—' : fmtCompact(row.tokenTotal)}
           />
           <DrawerDetailItem
             {...detailHintControl}

@@ -483,6 +483,25 @@ describe('executive Overview model', () => {
 });
 
 describe('sessions without token counters on the headline (ADR 0118)', () => {
+  test('pricing coverage counts measured sessions and keeps missing counters separate from an unknown price', () => {
+    const model = buildExecutiveOverviewModel(
+      modelInput({
+        summary: summary({
+          pricedMeasuredSessions: 1,
+          pricedSessions: 2,
+          sessionCount: 4,
+          unmeasuredSessions: 2,
+          priceMeasurement: apiPriceMeasurement({ costKnown: false, freshTokens: 300, knownCost: 4 }),
+          totalCost: 4,
+        }),
+      }),
+    );
+    const coverage = model.supportMetrics.find(({ key }) => key === 'pricing-coverage');
+    expect(coverage?.value).toBe('1 / 2');
+    expect(coverage?.detail).toContain('50% fully priced');
+    expect(coverage?.qualification).toContain('2 of 4 sessions without token counters');
+    expect(coverage?.qualification).toContain('300');
+  });
   test('names the unmeasured sessions beside an exact headline value, and nothing without them', () => {
     const counted = buildExecutiveOverviewModel(
       modelInput({ summary: summary({ sessionCount: 41, unmeasuredSessions: 2 }) }),

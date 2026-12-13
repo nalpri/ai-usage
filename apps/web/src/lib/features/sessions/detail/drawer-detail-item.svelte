@@ -33,6 +33,7 @@
   });
   const detailItem = css({
     display: 'grid',
+    alignContent: 'start',
     gap: '8px',
     minW: 0,
     py: '10px',
@@ -59,7 +60,7 @@
 </script>
 
 <script lang="ts">
-  import { Popover, provenanceMarkerClass } from '@ai-usage/design-system/svelte';
+  import { muted, Popover, provenanceMarkerClass } from '@ai-usage/design-system/svelte';
   import { onDestroy } from 'svelte';
 
   let {
@@ -69,6 +70,7 @@
     onHintSettled,
     openHint,
     onHintOpenChange,
+    qualification,
     value,
   }: {
     hint?: string;
@@ -77,6 +79,7 @@
     onHintSettled?: (hintId: symbol) => void;
     openHint?: symbol | null;
     onHintOpenChange?: (hintId: symbol, open: boolean) => void;
+    qualification?: string | null;
     value: string;
   } = $props();
 
@@ -107,4 +110,7 @@
     {/if}
   </div>
   <div class={detailValue}>{value}</div>
+  {#if qualification}
+    <div class={muted}>{qualification}</div>
+  {/if}
 </div>

@@ -142,13 +142,32 @@ const periodScopeFor = (rangeMode: DateRangeMode): string => {
 const pricingQualification = (measurement: ApiPriceMeasurement): string | null =>
   aggregateApiPriceProvenance(measurement)?.description ?? null;
 
+const pricingCoverage = (summary: FocusedReportSummary): ExecutiveSupportMetric => {
+  const sessions = summary.sessionCount - summary.unmeasuredSessions;
+  const missing = sessionsWithoutTokenCountersLabel(summary.unmeasuredSessions, summary.sessionCount);
+  const priced =
+    summary.pricedMeasuredSessions ?? (summary.unmeasuredSessions === 0 ? summary.pricedSessions : undefined);
+  const metric = {
+    key: 'pricing-coverage',
+    label: 'Pricing coverage',
+    qualification: [pricingQualification(summary.priceMeasurement), missing].filter(Boolean).join(' · ') || null,
+  } as const;
+  if (sessions === 0 || priced === undefined) {
+    return { ...metric, value: '—', detail: sessions === 0 ? 'No measured sessions' : 'Pricing coverage unavailable' };
+  }
+  return {
+    ...metric,
+    detail: `${fmtPct((priced / sessions) * 100)} fully priced${missing ? ' among measured sessions' : ''}`,
+    value: `${fmtNum(priced)} / ${fmtNum(sessions)}`,
+  };
+};
+
 const buildSupportMetrics = (
   summary: FocusedReportSummary,
   processedTokensComparison: MetricPeriodComparison,
 ): readonly ExecutiveSupportMetric[] => {
   const processedTokens = processedTokensReading(summary).value;
   const cacheVolume = summary.cacheRead + summary.cacheWrite;
-  const pricingPercentage = summary.sessionCount > 0 ? (summary.pricedSessions / summary.sessionCount) * 100 : 0;
   return [
     {
       comparison: presentPeriodComparison(processedTokensComparison, PROCESSED_TOKENS_COMPARISON_COPY),
@@ -172,13 +191,7 @@ const buildSupportMetrics = (
       qualification: null,
       value: fmtCompact(summary.tokOut),
     },
-    {
-      detail: `${fmtPct(pricingPercentage)} fully priced`,
-      key: 'pricing-coverage',
-      label: 'Pricing coverage',
-      qualification: pricingQualification(summary.priceMeasurement),
-      value: `${fmtNum(summary.pricedSessions)} / ${fmtNum(summary.sessionCount)}`,
-    },
+    pricingCoverage(summary),
   ];
 };
 
