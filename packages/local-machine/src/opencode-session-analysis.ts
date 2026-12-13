@@ -23,6 +23,7 @@ import {
   OPENCODE_MESSAGE_METRIC_COLUMNS,
   OPENCODE_SCHEMA_SQL,
   OPENCODE_TOOL_PART_PREDICATE,
+  OPENCODE_V2_COMPACTION_METRICS,
   OPENCODE_V2_TOOL_CONTENT_PREDICATE,
   type OpenCodeSchemaKind,
   openCodeSchemaError,
@@ -108,8 +109,8 @@ ORDER BY message_id
 LIMIT ?`;
 
 /**
- * The `session_v2` counterparts. The role is the row's `type`; there is no
- * parent message id, so an assistant message is attributed to the prompt that
+ * The `session_v2` counterparts. A token-bearing compaction is grouped like
+ * an assistant call. There is no parent message id, so each call belongs to the prompt that
  * precedes it in sequence once both schemas' rows are merged. A prompt is the
  * user row itself (its text is in the payload, not in a part), so its id is
  * the message id. Synthetic and system inputs carry their own `type`, which
@@ -124,7 +125,8 @@ SELECT
   NULL AS parent_id,
   ${OPENCODE_MESSAGE_METRIC_COLUMNS}
 FROM session_message
-WHERE session_id = ? AND type IN ('user', 'assistant') AND json_valid(data)
+WHERE session_id = ? AND type IN ('user', 'assistant', 'compaction') AND json_valid(data)
+  AND (type != 'compaction' OR (${OPENCODE_V2_COMPACTION_METRICS}))
 ORDER BY seq, time_created, id
 LIMIT ?`;
 export const OPENCODE_DETAIL_V2_PROMPT_SQL = `
@@ -621,6 +623,15 @@ const readOpenCodeDetailRows = (
       for (const row of messageRows) {
         const messageId = boundedString(row.id, MAX_ID_LENGTH);
         if (!claim(messageId)) {
+          continue;
+        }
+        if (isCurrent && row.role === 'compaction') {
+          // The collector warns about invalid counters and excludes that call. Keep the
+          // same projection without losing the rest of the session or extending its span.
+          const call = { ...row, role: 'assistant', schema: kind };
+          if (decodeOpenCodeMessageColumns(call).kind === 'fact') {
+            mergedRows.push(call);
+          }
           continue;
         }
         mergedRows.push({ ...row, schema: kind });
