@@ -121,7 +121,10 @@ test('uses one token magnitude and accessible drawer explanations', async ({ pag
   );
   await expect(partialExplanation).toBeVisible();
 
+  // Reopening from Sessions after Overview switches from local rows to a served neighbor query.
+  await expect(drawer.getByRole('button', { name: 'Previous session (k)' })).toBeEnabled();
   await drawer.getByRole('button', { name: 'Previous session (k)' }).click();
+  await expect(drawer.getByText('Inspect OpenCode root', { exact: true }).first()).toBeVisible();
   await expect(partialHelp).toHaveCount(0);
   await drawer.getByRole('button', { name: 'Close session details' }).evaluate((button) => {
     if (!(button instanceof HTMLButtonElement)) {

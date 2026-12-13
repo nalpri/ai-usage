@@ -81,7 +81,10 @@ test('loads a deterministic report overview', async ({ page }) => {
   expect(response).not.toBeNull();
   const initialHtml = await response?.text();
   expect(initialHtml).not.toContain('Loading report data…');
-  expect(initialHtml).toContain('Daily activity calendar');
+  // The development report reads its fixture in the browser. No report rows are inlined in HTML.
+  expect(initialHtml).not.toContain('Daily activity calendar');
+  expect(initialHtml).not.toContain('Build report UI');
+  await expect(page.locator('[aria-label^="Daily activity calendar"]')).toBeVisible();
   expect(initialHtml).not.toContain('Generated ');
 
   await expect(page.getByRole('heading', { level: 1, name: 'Usage overview' })).toBeVisible();
@@ -941,10 +944,19 @@ test('navigates and closes the selected session with drawer keyboard commands', 
   }
   // Moving between neighbouring sessions keeps the one mounted Drawer rather than remounting it.
   await drawer.evaluate((element) => element.setAttribute('data-e2e-drawer-instance', 'first'));
+  const campaignUrl = page.url();
+  const tokens = drawer.locator('[data-detail-item="Total tokens"]');
+  await expect(tokens).toContainText('401k');
+  // Overview navigation follows Top sessions. The campaign's own children belong to Members.
+  await expect(drawer.getByRole('button', { name: 'Next session (j)' })).toBeEnabled();
   await page.keyboard.press('j');
-  await expect(drawer.getByText('Review analytics model', { exact: true }).first()).toBeVisible();
+  await expect(drawer.getByText('Recover Claude history', { exact: true }).first()).toBeVisible();
+  await expect(drawer.getByRole('button', { name: 'Previous session (k)' })).toBeEnabled();
   await page.keyboard.press('k');
   await expect(drawer.getByText('Build report UI', { exact: true }).first()).toBeVisible();
+  await expect(page).toHaveURL(campaignUrl);
+  await expect(tokens).toContainText('401k');
+  await expect(drawer.getByRole('tab', { name: 'Members · 3' })).toBeVisible();
   await expect(drawer).toHaveAttribute('data-e2e-drawer-instance', 'first');
   await page.keyboard.press('Escape');
   await expect(drawer).not.toBeVisible();
@@ -1256,9 +1268,14 @@ test('mounts one Sessions surface across viewport changes without losing state',
   await page.setViewportSize({ height: 800, width: 361 });
   await openHydratedReport(page);
   await reportViewsFor(page).getByRole('link', { exact: true, name: 'Sessions' }).click();
-  await page.getByRole('button', { name: 'Show children' }).click();
+  // Sorting starts a new session query. Expand the campaign in the sorted window before resizing it.
   const mobileSort = page.getByRole('combobox', { name: 'Sort mobile session summaries' });
   await mobileSort.selectOption('fresh');
+  await expect(page).toHaveURL(SORT_URL_PATTERN);
+  await waitForFocusedReportSettled(page);
+  await expect(mobileSort).toHaveValue('fresh');
+  await page.getByRole('button', { name: 'Show children' }).click();
+  await expect(page.locator('li[data-session-row-id][data-depth="1"]')).toHaveCount(2);
 
   await expect(page.locator('[data-session-surface="mobile"]')).toHaveCount(1);
   await expect(page.locator('[data-session-surface="desktop"]')).toHaveCount(0);
