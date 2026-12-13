@@ -97,6 +97,7 @@
   import { readSelection } from '../breakdown/selection';
   import ReportFreshness from '../core/report-freshness.svelte';
   import { installReportIntentResolver } from '../core/report-intent';
+  import { LIVE_REPORT_MODE_PRESENTATION, type ReportModePresentation } from '../core/report-view-model';
   import ReportWarnings from '../core/report-warnings.svelte';
   import { overviewResultScope } from '../overview/overview-result-scope';
   import { buildProjectGroupReferenceCommand } from '../project-group-control';
@@ -138,6 +139,7 @@
     onDetailRouteChange,
     onOpenRowChange = () => undefined,
     onRefreshRead = () => undefined,
+    presentation = LIVE_REPORT_MODE_PRESENTATION,
     queryClient,
     reportClient,
     runtimeMode,
@@ -151,6 +153,7 @@
     bootstrapResult: Extract<ReportRevisionBootstrapResult, { readonly ok: true }>;
     modelsHref: string;
     navigate: SearchNavigationIntent<DashboardSearch>;
+    presentation?: ReportModePresentation;
     queryClient: QueryClient;
     reportClient: ReportClient;
     runtimeMode: RuntimeMode;
@@ -291,7 +294,12 @@
     handRefreshRead(null);
   });
   const sessionWindow = $derived(
-    commit?.sessions === undefined ? undefined : sessionWindowView(commit.sessions, activeSessionWindowIntent, false),
+    commit?.sessions === undefined
+      ? undefined
+      : {
+          ...sessionWindowView(commit.sessions, activeSessionWindowIntent, false),
+          timeZone: commit.descriptor.bootstrap.support.timeZone,
+        },
   );
   const servedRevision = $derived(commit?.descriptor.revision);
   const detailRows = $derived.by(() => {
@@ -379,7 +387,15 @@
       sessionWindow: focused.kind === 'sessions' ? sessionWindowIntentFingerprint(sessionIntent) : undefined,
     });
   let requestedRefreshIdentity = untrack(() => {
-    if (initialDestination.focused === null) {
+    // On a route return, a fresh alias may still describe the previous view or session window.
+    const visible = destinationQuery.data;
+    if (
+      initialDestination.focused === null ||
+      (visible &&
+        (destinationFingerprint(visible.destination) !== destinationFingerprint(initialDestination.focused) ||
+          (initialDestination.focused.kind === 'sessions' &&
+            !(visible.sessions && sessionWindowSatisfiesIntent(visible.sessions, activeSessionWindowIntent)))))
+    ) {
       return '';
     }
     return refreshIdentityFor(
@@ -478,12 +494,15 @@
   );
   // Only offer the history drawer when a provider can plausibly have stored observations behind it;
   // a live or local-history source is what the quota store writes from.
-  const quotaHistoryAvailable = $derived(
-    providerHistoryAvailable(
+  const quotaHistoryAvailable = $derived.by(() => {
+    if (presentation.quotaHistory !== 'from-providers') {
+      return presentation.quotaHistory === 'offered';
+    }
+    return providerHistoryAvailable(
       undefined,
       providers.some(({ provider }) => provider.source === 'live-api' || provider.source === 'local-history'),
-    ),
-  );
+    );
+  });
   const totalSessions = $derived(bootstrap.support.analytics.sessionCount);
   const reportEmptyState = $derived(
     commit
@@ -573,6 +592,13 @@
     );
   const presentSessionRow = (row: SessionPresentationRow): SessionPresentationRow =>
     presentServedCampaignDisplayRow(row, campaignIndex);
+  // Retain the original label for Reset. Only the drawer receives the edited title.
+  const drawerSelection = $derived.by(() => {
+    if (!selection?.row.campaignKey) {
+      return selection;
+    }
+    return { ...selection, row: presentSessionRow(selection.row) };
+  });
   const selectOverviewSession = (item: FocusedOverviewSessionItem): void => {
     if (sessionDrawerClosing) {
       return;
@@ -781,8 +807,8 @@
   breakdownReady={commit?.breakdown !== undefined && modules.breakdown !== undefined}
   fetching={destinationQuery.isFetching}
   filters={{
-    freshnessStatus: machineFreshnessStatusLabel(machineSnapshot),
-    freshnessUnavailable: machineSnapshot.kind === 'unavailable',
+    freshnessStatus: presentation.freshnessStatus ?? machineFreshnessStatusLabel(machineSnapshot),
+    freshnessUnavailable: presentation.freshnessStatus === null && machineSnapshot.kind === 'unavailable',
     source: {
       revision: bootstrap.revision,
       generatedAt: bootstrap.support.generatedAt,
@@ -830,7 +856,7 @@
         onSelectSession: selectOverviewSession,
         onSelectTimeCell: selectTimeCell,
         presentSessionItem,
-        providers,
+        providers: presentation.providerStatus ? providers : [],
         result: commit.overview,
         // The destination Query keeps the last committed result while another one loads or after
         // its refresh failed: the result is described by the query it answers, not by the URL.
@@ -902,7 +928,7 @@
   onSelectMember={selectCampaignSession}
   {queryClient}
   rows={detailRows}
-  {selection}
+  selection={drawerSelection}
 />
 <QuotaHistoryOwner
   client={reportClient}

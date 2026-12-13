@@ -398,16 +398,16 @@ describe('report bootstrap', () => {
     expect(error.message.length).toBeGreaterThan(0);
   });
 
-  it.each(['demo', 'e2e'] as const)('selects the %s payload without acquiring server state', (mode) => {
+  it.each(['demo', 'e2e'] as const)('selects %s without acquiring server state', (mode) => {
     const data = reportPageDataFor(mode, undefined, { developmentServer: true });
 
     expect(data.mode).toBe(mode);
     expect(data.queryState.dehydratedState.queries).toHaveLength(0);
-    expect(data.mode === 'live' ? undefined : data.payload.rows.length).toBeGreaterThan(0);
+    expect(data).not.toHaveProperty('payload');
   });
 
   it.each(['demo', 'e2e'] as const)(
-    'refuses the %s report in a production build, which compiles the synthetic destination out',
+    'refuses the %s report in a production build, which compiles the in-memory adapter out',
     (mode) => {
       expect(() => reportPageDataFor(mode, undefined, { developmentServer: false })).toThrow(
         SyntheticReportUnavailableError,

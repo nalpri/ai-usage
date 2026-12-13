@@ -10,8 +10,11 @@ controller snapshot.
 1. Mount one `session-detail-query-slot.svelte` outside the desktop/mobile
    virtual projections and pass a nullable `SessionSelectionInput`.
 2. A served selection carries the exact current query, selected row, count, and
-   page-item-derived analysis target. An Overview selection carries the row and
-   accepted revision without fabricating a served page query.
+   page-item-derived analysis target. Sessions keyboard navigation follows
+   individual matches, including children of a collapsed campaign. A row
+   acquired outside the page keeps the query only if it matches at the same
+   revision and in the report's time zone. Overview navigation follows the
+   displayed Top sessions with the accepted revision and no page query.
 3. Create neighbors, detail, and VCS observers from the same persistent Query
    client and `SessionClientAdapter` used by the report destination.
 4. Query keys include immutable revision and canonical row/query identity.

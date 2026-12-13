@@ -7,11 +7,12 @@ import { dehydrate } from '@tanstack/svelte-query';
 import type { Component } from 'svelte';
 import { createServer } from 'vite';
 import { demoReportPayload } from '../../../foundation/report-data';
-import { createWebQueryClient, dehydrateWebQueryClient, type WebQueryHydrationState } from '../../../query/client';
+import { createWebQueryClient, type WebQueryHydrationState } from '../../../query/client';
 import type { ReportQueryClient } from '../../../query/options/report';
 import { reportBootstrapKey } from '../../../query/options/report';
 import { createWebRpcClient } from '../../../rpc/client';
-import { toWebReportPayload } from '../web-report-payload';
+import { syntheticReportRpcOptions } from '../composition/focused-report-e2e-fixture';
+import { createInMemoryReportRpc } from '../composition/in-memory-report-rpc';
 import { acquireLiveReportQueryState } from './report-bootstrap';
 import { ReportBootstrapUnavailableError, reportUnavailableCopy } from './report-errors';
 
@@ -208,6 +209,8 @@ describe('report Svelte SSR components', () => {
     expect(data.queryState.dehydratedState.queries[0]?.queryKey).toEqual(reportBootstrapKey());
     const { body } = render(reportRoot, { props: { data } });
     expect(bootstrapCount).toBe(1);
+    expect(body).not.toContain('Demo data');
+    expect(body).toContain('Freshness unavailable');
     expect(body).toContain('<main');
     expect(body).toContain('data-route-shell="report"');
     // The live destination — not the bootstrap placeholder — is what the server now emits.
@@ -220,15 +223,19 @@ describe('report Svelte SSR components', () => {
     expect(body.replaceAll(/<!--[^>]*-->/g, '')).toMatch(EMPTY_UPDATE_ANNOUNCEMENT_PATTERN);
   });
 
-  it('renders filters, period, active summary, then the Overview in decision order', () => {
-    const queryClient = createWebQueryClient();
+  it('renders filters, period, active summary, then the Overview in decision order', async () => {
     const data = {
       mode: 'demo',
-      payload: toWebReportPayload(demoReportPayload),
-      queryState: dehydrateWebQueryClient(queryClient),
+      queryState: await acquireLiveReportQueryState({
+        ...liveAcquisitionOptions(),
+        rpc: createInMemoryReportRpc(syntheticReportRpcOptions('demo', () => undefined)),
+      }),
     } as const;
 
     const { body } = render(reportRoot, { props: { data } });
+    expect(body).toContain('Demo data');
+    expect(body).toContain('Synthetic data');
+    expect(body).not.toContain('provider-status-title');
     const orderedSurfaces = [
       'data-dashboard-filter-stack',
       'data-report-period-control',

@@ -3,7 +3,10 @@
   import { createQuery, type QueryClient } from '@tanstack/svelte-query';
   import { onMount, type Snippet, tick } from 'svelte';
   import { drawerCommandForKey } from '../../../foundation/navigation/svelte/navigation';
-  import { sessionAnalysisTargetForSession } from '../../../foundation/session/session-analysis-target';
+  import {
+    sessionAnalysisTargetForOverviewRow,
+    sessionAnalysisTargetForSession,
+  } from '../../../foundation/session/session-analysis-target';
   import {
     optionalSessionDetailQueryOptions,
     optionalSessionNeighborsQueryOptions,
@@ -107,17 +110,20 @@
       { browser: typeof globalThis.location !== 'undefined' },
     ),
   );
-  const neighbors = $derived(neighborsQuery.data?.ok ? neighborsQuery.data.data : undefined);
-  const navigation = $derived(
-    selection?.query
-      ? {
-          loading: neighborsQuery.isFetching,
-          next: neighbors?.next ?? null,
-          previous: neighbors?.previous ?? null,
-          total: selection.total ?? rows.length,
-        }
-      : undefined,
-  );
+  // Keep observing the query across a closed panel or an Overview selection without a page query.
+  const navigation = $derived.by(() => {
+    const { data, isFetching } = neighborsQuery;
+    if (!selection?.query) {
+      return;
+    }
+    const neighbors = data?.ok ? data.data : undefined;
+    return {
+      loading: isFetching,
+      next: neighbors?.next ?? null,
+      previous: neighbors?.previous ?? null,
+      total: selection.total ?? rows.length,
+    };
+  });
   const snapshot = $derived<SessionDetailControllerSnapshot>({
     analysisError: detailQuery.error ? classifySessionAnalysisError(detailQuery.error) : null,
     analysisLoading: detailQuery.isFetching,
@@ -170,8 +176,7 @@
     }
     const next = rows[index + delta];
     if (next) {
-      const { target: _target, ...preserved } = current;
-      onSelectionChange({ ...preserved, row: next });
+      onSelectionChange({ ...current, row: next, target: sessionAnalysisTargetForOverviewRow(next) });
     }
   };
 

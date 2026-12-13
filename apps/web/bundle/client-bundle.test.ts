@@ -176,9 +176,9 @@ describe('report app client bundle', () => {
     }
   });
 
-  test('compiles the synthetic report destination out of the production first load', () => {
-    // Demo and e2e run on the Vite development server; the destination owner selects the synthetic
-    // destination behind SvelteKit's compile-time `dev`, so its in-memory report fixtures must not
+  test('compiles the in-memory report adapter out of the production first load', () => {
+    // Demo and e2e run on the Vite development server; the report root selects the in-memory
+    // adapter behind SvelteKit's compile-time `dev`, so its in-memory report fixtures must not
     // reach the bytes a production report downloads.
     const scripts = initialAssetPaths()
       .filter((assetPath) => assetPath.endsWith('.js'))

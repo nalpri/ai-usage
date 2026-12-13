@@ -1,4 +1,5 @@
 import {
+  matchesSessionQuery,
   type SessionLookupRequest,
   type SessionLookupSource,
   type SessionPageItem,
@@ -27,6 +28,7 @@ export interface DetailSelectionWindow {
   readonly items: readonly SessionPageItem[];
   readonly query: SessionQueryRequest;
   readonly sessionCount: number;
+  readonly timeZone: string;
 }
 
 export interface DetailSelectionInput {
@@ -98,6 +100,22 @@ const campaignSelectionFor = (
     : { ...withRevision(revision), row: item.row, target: sessionAnalysisTargetForPageItem(item) };
 
 /**
+ * Neighbors are individual matching sessions, even when the table displays their campaign only.
+ * An exact lookup can also resolve a deep link outside this query, which has no such neighbors.
+ */
+const sessionOutsidePage = (
+  row: SessionPresentationRow,
+  revision: string | undefined,
+  window: DetailSelectionWindow | undefined,
+): SessionSelectionInput => {
+  const selection = { ...withRevision(revision), row, target: sessionAnalysisTargetForSession(row) };
+  if (window && window.query.revision === revision && matchesSessionQuery(row, window.query, window.timeZone)) {
+    return { ...selection, query: window.query, total: window.sessionCount };
+  }
+  return selection;
+};
+
+/**
  * The panel's selection follows the URL. A route names a row; the row comes
  * from the loaded Sessions window, from the rows the reader was looking at,
  * or from an exact lookup at the served revision. Nothing here fetches: the
@@ -150,14 +168,7 @@ export const resolveDetailSelection = (input: DetailSelectionInput): DetailSelec
   // Context rows may be table rows, which aggregate campaigns; a session URL takes only plain rows.
   const contextRow = input.contextRows.find((row) => row.rowId === route.rowId && (row.campaignTotalCount ?? 1) <= 1);
   if (contextRow) {
-    return {
-      kind: 'open',
-      selection: {
-        ...withRevision(input.revision),
-        row: contextRow,
-        target: sessionAnalysisTargetForSession(contextRow),
-      },
-    };
+    return { kind: 'open', selection: sessionOutsidePage(contextRow, input.revision, input.window) };
   }
   if (input.lookupRow === undefined) {
     return { kind: 'loading', lookup: 'session' };
@@ -174,14 +185,7 @@ export const resolveDetailSelection = (input: DetailSelectionInput): DetailSelec
       return { kind: 'open', selection: memberSelection(window, campaignKey, page, input.lookupRow) };
     }
   }
-  return {
-    kind: 'open',
-    selection: {
-      ...withRevision(lookupRevision),
-      row: input.lookupRow,
-      target: sessionAnalysisTargetForSession(input.lookupRow),
-    },
-  };
+  return { kind: 'open', selection: sessionOutsidePage(input.lookupRow, lookupRevision, window) };
 };
 
 /** A row that aggregates a campaign (it carries member counts) opens the campaign; any other row opens the session. */

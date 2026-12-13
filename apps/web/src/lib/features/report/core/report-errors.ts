@@ -27,9 +27,9 @@ export class ReportBootstrapUnavailableError extends Error {
 
 /**
  * Demo and e2e reports run on the Vite development server only (`tools/run-web-demo.ts`,
- * `playwright.config.ts`). A production build compiles the synthetic destination and its fixtures
+ * `playwright.config.ts`). A production build compiles the in-memory adapter and its fixtures
  * out of the bundle, so a production server started in a synthetic mode refuses the report rather
- * than rendering a report it no longer contains.
+ * than starting without the selected adapter.
  */
 export class SyntheticReportUnavailableError extends Error {
   readonly status = 500;
