@@ -799,6 +799,18 @@ The first collection with this version rebuilds the Claude (30), OpenCode
 a cold pass. Codex recalculates costs from cached token counts. Previously
 unpriced sessions can gain an estimated API cost without a schema migration.
 
+## Context compaction usage (2026-12-13)
+
+The first collection rebuilds the Codex session cache (32) and OpenCode
+database cache (22). Allow time for a cold pass. The usage store stays at
+schema 5. There is no migration or automatic pre-migration snapshot.
+
+Sessions with confirmed Codex summarization responses or OpenCode v2
+compaction calls can gain tokens and estimated API value on recollection.
+These are observed model counters. They do not establish how a subscription
+meters the call. See [session sources](session-analysis-sources.md) for the
+identity, ownership and timing rules.
+
 ## Backup
 
 1. Back up before updating the checkout, with the revision that last wrote the
