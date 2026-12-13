@@ -86,6 +86,8 @@
   import SessionDetailQuerySlot from '../../sessions/detail/session-detail-query-slot.svelte';
   import type { SessionRoute } from '../../sessions/detail/session-route';
   import type { SessionSelectionInput } from '../../sessions/detail/types';
+  import { quotasDestination } from '../../shell/navigation';
+  import { useDestinationHref } from '../../shell/navigation-owner-context';
   import { useSessionWindowAnchorOwner } from '../../shell/session-window-anchor-context';
   import { useSourceControl } from '../../sources/context.svelte';
   import { campaignRenameMutation, campaignResetMutation } from '../actions/campaign';
@@ -94,7 +96,6 @@
   import type { CampaignSessionControlsBinding } from '../actions/campaign-session-controls-binding';
   import { createEditorProjectGroupPersist, projectGroupsAfterWarningCleanup } from '../actions/project';
   import { createProjectWarningCleanup } from '../actions/project-group-save';
-  import QuotaHistoryOwner from '../actions/quota-history-owner.svelte';
   import { reportMutationsEnabled } from '../actions/report-mutation-availability';
   import ActiveFilters from '../breakdown/active-filters.svelte';
   import { createBreakdownNavigation } from '../breakdown/navigation';
@@ -173,6 +174,7 @@
   } = $props();
 
   const sessionWindowAnchorOwner = useSessionWindowAnchorOwner();
+  const hrefFor = useDestinationHref();
   const dimension = $derived(search.group?.[0] ?? INITIAL_REPORT_TIMELINE.dimension);
   let granularityPreference = $state<TimelineGranularityPreference>('auto');
   let knownDateDomain = $state<FocusedDateDomain | null>(null);
@@ -193,7 +195,6 @@
     readonly rows: readonly SessionPresentationRow[];
   }>({ revision: undefined, rows: [] });
   let sessionDrawerClosing = false;
-  let quotaHistoryOpen = $state(false);
   let servedSessionCount = $state<number>();
   let campaignSessionControls = $state<CampaignSessionControlsBinding | null>(null);
   // A view module that failed to load is shown with its own Retry; the data Retry only asks the read.
@@ -500,8 +501,7 @@
   const providers = $derived(
     buildProviderStatusViews(bootstrap.support, bootstrap.providerRows, bootstrap.support.generatedAt),
   );
-  // Only offer the history drawer when a provider can plausibly have stored observations behind it;
-  // a live or local-history source is what the quota store writes from.
+  // Overview offers the history link beside providers that can have stored observations.
   const quotaHistoryAvailable = $derived.by(() => {
     if (presentation.quotaHistory !== 'from-providers') {
       return presentation.quotaHistory === 'offered';
@@ -859,7 +859,7 @@
         modelsHref,
         onClearFilters: navigation.clearAllFilters,
         onOpenModels: () => navigation.setBreakdownTab('models'),
-        ...(quotaHistoryAvailable ? { onOpenQuotaHistory: () => (quotaHistoryOpen = true) } : {}),
+        ...(quotaHistoryAvailable ? { quotaHistoryHref: hrefFor(quotasDestination.href) } : {}),
         onSelectDay: selectDay,
         onSelectSession: selectOverviewSession,
         onSelectTimeCell: selectTimeCell,
@@ -937,11 +937,4 @@
   {queryClient}
   rows={detailRows}
   selection={drawerSelection}
-/>
-<QuotaHistoryOwner
-  client={reportClient}
-  generation={commit?.descriptor.revision ?? initialDescriptor.revision}
-  onClose={() => (quotaHistoryOpen = false)}
-  open={quotaHistoryOpen}
-  {runtimeMode}
 />

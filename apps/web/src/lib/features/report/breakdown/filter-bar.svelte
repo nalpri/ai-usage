@@ -8,7 +8,7 @@
     MAX_SELECTION_GROUPS,
   } from '@ai-usage/report-core/focused-report-query';
   import { isSessionOrigin } from '@ai-usage/report-core/session-query';
-  import { createQuery } from '@tanstack/svelte-query';
+  import { createQueries } from '@tanstack/svelte-query';
   import { type ComponentProps, onMount, type Snippet, tick } from 'svelte';
   import { browser } from '$app/env';
   import { afterNavigate } from '$app/navigation';
@@ -25,8 +25,8 @@
   import { shouldFocusReportFilter } from './filter-shortcut';
   import type { BreakdownNavigation } from './navigation';
   import {
+    type FilterSource,
     groupLabel,
-    type SelectionSource,
     type Suggestion,
     selectionQuery,
     selectionSuggestions,
@@ -56,7 +56,7 @@
     children?: Snippet;
     presentMachineLabel: (value: string) => string;
     search: DashboardSearch;
-    source: SelectionSource;
+    source: FilterSource;
     period?: ComponentProps<typeof ReportPeriodControl> | undefined;
   } = $props();
 
@@ -133,7 +133,7 @@
     inHeader = true;
     return register({
       get canInspect() {
-        return !source.awaitingRevision;
+        return !(source.awaitingRevision || source.choices);
       },
       get canZoomOut() {
         return zoomed;
@@ -189,21 +189,30 @@
     }, 150);
     return () => clearTimeout(timer);
   });
-  const waiting = $derived(draft.trim() !== needle);
-  const suggestions = createQuery(() =>
-    selectionQuery(
-      source,
-      axis ? withoutDimension(search, axis) : search,
-      axis ? [axis] : [],
-      browser && open && !waiting && Boolean(axis || needle),
-      needle,
-    ),
+  const waiting = $derived(!source.choices && draft.trim() !== needle);
+  const remoteOptions = $derived.by((): ReturnType<typeof selectionQuery>[] =>
+    source.choices
+      ? []
+      : [
+          selectionQuery(
+            source,
+            axis ? withoutDimension(search, axis) : search,
+            axis ? [axis] : [],
+            browser && open && !waiting && Boolean(axis || needle),
+            needle,
+          ),
+        ],
   );
+  const remote = createQueries(() => ({ queries: remoteOptions }));
+  const suggestions = $derived(remote[0]);
   const options = $derived.by(() => {
     if (source.awaitingRevision && !draft.trim()) {
       return [];
     }
-    return selectionSuggestions(search, waiting ? [] : (suggestions.data ?? []), axis, draft);
+    if (source.choices) {
+      return selectionSuggestions(search, source.choices, axis, draft, true);
+    }
+    return selectionSuggestions(search, waiting ? [] : (suggestions?.data ?? []), axis, draft);
   });
   const close = () => {
     open = false;
@@ -281,6 +290,9 @@
     }
     if (axis) {
       return `Choose ${focusedTimelineDimensionLabel(axis).toLowerCase()}`;
+    }
+    if (source.choices) {
+      return 'Filter quotas by';
     }
     if (draft.trim()) {
       return 'Search or choose a matching filter';
@@ -423,7 +435,9 @@
           aria-controls="analysis-options"
           aria-expanded={open}
           aria-keyshortcuts="/"
-          aria-label="Filter sessions by title, project, model, provider, or harness"
+          aria-label={source.choices
+            ? 'Filter quotas by harness or machine'
+            : 'Filter sessions by title, project, model, provider, or harness'}
           autocomplete="off"
           maxlength="512"
           onblur={close}
@@ -441,7 +455,7 @@
         >
         <kbd aria-hidden="true">/</kbd>
         <div
-          aria-label="Session filters"
+          aria-label={source.choices ? 'Quota filters' : 'Session filters'}
           class="panel options"
           hidden={!open}
           id="analysis-options"
@@ -473,72 +487,76 @@
                     : groupLabel(option.group)}
                 <span class="type">{focusedTimelineDimensionLabel(option.group.dimension)}</span>
                 <span class="value" title={label}>{label}</span>
-                <small
-                  >{option.group.sessions.toLocaleString()}
-                  {option.group.sessions === 1 ? 'session' : 'sessions'}</small
-                >
+                {#if option.group.sessions !== undefined}
+                  <small
+                    >{option.group.sessions.toLocaleString()}
+                    {option.group.sessions === 1 ? 'session' : 'sessions'}</small
+                  >
+                {/if}
               {/if}
             </div>
           {/each}
-          {#if !source.awaitingRevision && (waiting || suggestions.isFetching)}
+          {#if !source.awaitingRevision && (waiting || suggestions?.isFetching)}
             <div class="caption" role="presentation">Loading values…</div>
-          {:else if suggestions.isError}
+          {:else if suggestions?.isError}
             <div class="caption" role="presentation">Values unavailable. Close and reopen to retry.</div>
           {:else if !(source.awaitingRevision || options.length)}
             <div class="caption" role="presentation">No more matches. Press Esc to return.</div>
           {/if}
-          {#if axis && (suggestions.data?.length ?? 0) > MAX_SELECTION_GROUPS}
+          {#if axis && (suggestions?.data?.length ?? 0) > MAX_SELECTION_GROUPS}
             <div class="caption" role="presentation">
               Top {MAX_SELECTION_GROUPS} values. Narrow with text or period for more.
             </div>
           {/if}
         </div>
       </div>
-      <div class="grouping">
-        <label
-          >Group by
-          <select
-            aria-label="Group by"
-            data-activity-group-by
-            onchange={(event) => setGroups(event.currentTarget.value, secondary)}
-            value={primary ?? ''}
-          >
-            <option value="">Auto</option>
-            {#each focusedTimelineDimensionDefinitions as d (d.value)}
-              <option value={d.value}>{d.label}</option>
-            {/each}
-          </select>
-        </label>
-        {#if primary}
-          {#if secondary || adding}
-            <label
-              >Then by<select
-                aria-label="Then by"
-                onblur={() => (adding = false)}
-                onchange={(event) => setGroups(primary, event.currentTarget.value)}
-                value={secondary ?? ''}
-                bind:this={thenSelect}
+      {#if !source.choices}
+        <div class="grouping">
+          <label
+            >Group by
+            <select
+              aria-label="Group by"
+              data-activity-group-by
+              onchange={(event) => setGroups(event.currentTarget.value, secondary)}
+              value={primary ?? ''}
+            >
+              <option value="">Auto</option>
+              {#each focusedTimelineDimensionDefinitions as d (d.value)}
+                <option value={d.value}>{d.label}</option>
+              {/each}
+            </select>
+          </label>
+          {#if primary}
+            {#if secondary || adding}
+              <label
+                >Then by<select
+                  aria-label="Then by"
+                  onblur={() => (adding = false)}
+                  onchange={(event) => setGroups(primary, event.currentTarget.value)}
+                  value={secondary ?? ''}
+                  bind:this={thenSelect}
+                >
+                  <option value="">None</option>
+                  {#each focusedTimelineDimensionDefinitions.filter((item) => item.value !== primary) as d (d.value)}
+                    <option value={d.value}>{d.label}</option>
+                  {/each}
+                </select></label
               >
-                <option value="">None</option>
-                {#each focusedTimelineDimensionDefinitions.filter((item) => item.value !== primary) as d (d.value)}
-                  <option value={d.value}>{d.label}</option>
-                {/each}
-              </select></label
-            >
-          {:else}
-            <button
-              onclick={async () => {
-                adding = true;
-                await tick();
-                thenSelect?.focus();
-              }}
-              type="button"
-            >
-              + Then by
-            </button>
+            {:else}
+              <button
+                onclick={async () => {
+                  adding = true;
+                  await tick();
+                  thenSelect?.focus();
+                }}
+                type="button"
+              >
+                + Then by
+              </button>
+            {/if}
           {/if}
-        {/if}
-      </div>
+        </div>
+      {/if}
     </div>
   </div>
 {/snippet}
@@ -605,7 +623,7 @@
   </div>
 {/if}
 {@render children?.()}
-{#if primary && !source.awaitingRevision}
+{#if primary && !source.awaitingRevision && !source.choices}
   <SelectionGroups {navigate} {search} {source} />
 {/if}
 <style>

@@ -88,7 +88,7 @@ interface RenderedSlot {
 
 /**
  * Each compact-value element with its own classes and its own text. Scoping to the element matters:
- * the flyout repeats the same percentage later in the document, so a
+ * the link label repeats the same percentage, so a
  * whole-document `toContain('71%')` would pass even if every compact span rendered empty.
  */
 const compactValueSlots = (html: string): RenderedSlot[] => {
@@ -113,8 +113,8 @@ const compactValueSlots = (html: string): RenderedSlot[] => {
   }
 };
 
-const renderRail = (entries: ProviderQuotaRailEntry[]): string =>
-  render(ProviderQuotaRail, { props: { entries } }).body;
+const renderRail = (entries: ProviderQuotaRailEntry[], activeProvider: string | null = null): string =>
+  render(ProviderQuotaRail, { props: { activeProvider, entries } }).body;
 
 describe('rendered provider quota rail', () => {
   test('renders one slot per provider with the measured percentage in the first paint', () => {
@@ -123,25 +123,24 @@ describe('rendered provider quota rail', () => {
     expect(html).toContain('data-provider-quota-rail');
     for (const key of ['claude', 'codex', 'opencode', 'cursor']) {
       expect(html).toContain(`data-provider-quota="${key}"`);
+      expect(html).toContain(`href="/quotas?provider=${key}"`);
     }
-    expect(html).toContain('71%');
-    expect(html).toContain('resets');
+    expect(html).not.toContain('aria-current="page"');
   });
 
-  test('states which direction the percentage runs, in both the heading and each window', () => {
+  test('names each destination and states which direction the percentage runs, even when the value is hidden', () => {
     const html = renderRail(measuredEntries());
 
-    // A bare "71%" beside a ring is ambiguous: some providers publish what is left, not what is used.
-    expect(html).toContain('Quota used');
-    expect(html).toContain('29% left');
+    expect(html).toContain('aria-label="Codex quotas, 71% used"');
+    expect(html).toContain('aria-label="Cursor quotas, No quota source"');
+    expect(html).not.toContain('aria-expanded');
   });
 
-  test('ships the detail flyout collapsed rather than absent, so hover has nothing to fetch', () => {
-    const html = renderRail(measuredEntries());
-
-    expect(html).toContain('data-quota-flyout');
-    expect(html).toContain('aria-expanded="false"');
-    expect(html).toContain('aria-controls="app-provider-quota"');
+  test('marks only the selected provider link as current even when there is no reading for it', () => {
+    const html = renderRail(measuredEntries(), 'cursor');
+    const selectedLinks = html.split('</a>').filter((link) => link.includes('aria-current="page"'));
+    expect(selectedLinks).toHaveLength(1);
+    expect(selectedLinks[0]).toContain('href="/quotas?provider=cursor"');
   });
 
   test('states the unmeasured providers instead of dropping them', () => {
@@ -175,14 +174,14 @@ describe('rendered provider quota rail', () => {
 
     // The dock is the rail's only home and it is 56px wide at every desktop width, so no breakpoint
     // may hide the compact value, and no labelled row repeats the percentage beside it: the measured
-    // value appears once in the trigger, then in the flyout's provider line and its window.
+    // value appears once in the ring and once in the accessible name.
     // Shown unconditionally here: only the dock's compact tier around it draws it away, never a width
     // breakpoint or a height threshold of the rail's own. The e2e short-viewport suite pins where
     // each tier starts.
     const classes = compact?.classes.split(' ') ?? [];
     expect(classes).toContain('d_block');
     expect(classes.some((atom) => atom.includes(':'))).toBe(false);
-    expect(html.split('71%').length - 1).toBe(3);
+    expect(html.split('71%').length - 1).toBe(2);
   });
 
   test('gives the compact value the same em dash and absent tone the labelled value uses', () => {

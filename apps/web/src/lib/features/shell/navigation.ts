@@ -1,3 +1,4 @@
+import { harnessLabel, harnessMetadataForLabel, isHarnessKey } from '@ai-usage/report-core/harness-metadata';
 import type { RouteId } from '$app/types';
 import {
   breakdownTabFor,
@@ -26,6 +27,7 @@ export type ShellIconName =
   | 'delegation'
   | 'observatory'
   | 'overview'
+  | 'quotas'
   | 'sessions'
   | 'skills'
   | 'sources'
@@ -33,6 +35,19 @@ export type ShellIconName =
   | 'work';
 
 export const workDestination = { href: '/work', icon: 'work', label: 'Work' } as const;
+export const quotasDestination = { href: '/quotas', icon: 'quotas', label: 'Quotas' } as const;
+
+// A provider focuses one chart inside the shared harness selection.
+export function quotaFocus(url: URL): string {
+  const selected = parseDashboardSearchUrl(url, dashboardSearchCodec).harness.map(
+    (label) => harnessMetadataForLabel(label)?.key ?? label,
+  );
+  const requested = url.searchParams.get('provider')?.trim();
+  if (requested && (!selected.length || selected.includes(requested))) {
+    return requested;
+  }
+  return selected[0] ?? 'codex';
+}
 
 export const reportTabs = [
   { icon: 'overview', label: 'Overview', tab: 'overview' },
@@ -46,12 +61,15 @@ export interface ShellDestination {
   readonly label: string;
 }
 
-export const shellManagementDestinations = [
+export const desktopManagementLinks = [
   { href: '/skills', icon: 'skills', label: 'Skills' },
   { href: '/sync', icon: 'sync', label: 'Sync' },
   { href: '/sources', icon: 'sources', label: 'Sources' },
   { href: '/delegation', icon: 'delegation', label: 'Delegation' },
 ] as const satisfies readonly ShellDestination[];
+
+// Quotas occupies its own slot at the bottom of the desktop dock.
+export const shellManagementDestinations = [...desktopManagementLinks, quotasDestination] as const;
 
 /** The report destinations beside the three report tabs; they read the report filters as the tabs do. */
 export const reportExtraDestinations = [
@@ -145,6 +163,7 @@ const routeOwners: Readonly<Record<RouteId, RouteOwner>> = {
   '/campaigns': ownedBy(campaignsDestination),
   '/delegation': ownedBy(delegationDestination),
   '/observatory': ownedBy(observatoryDestination),
+  '/quotas': ownedBy(quotasDestination),
   '/rpc/[...rest]': null,
   '/skills': ownedBy(skillsDestination),
   '/skills/global': ownedBy(skillsDestination),
@@ -286,6 +305,21 @@ export const destinationUrl = (page: RoutedPage, selectionUrl: URL, destination:
     if (value !== null) {
       result.searchParams.set(`analysis.${key}`, value);
     }
+  }
+  const provider = target.searchParams.get('provider');
+  if (
+    target.pathname === quotasDestination.href &&
+    provider &&
+    isHarnessKey(provider) &&
+    quotaFocus(result) !== provider
+  ) {
+    // An explicit click on a filtered-out ring includes it without dropping the other harnesses.
+    const search = parseDashboardSearchUrl(result, dashboardSearchCodec);
+    return dashboardUrlFor(
+      result,
+      { ...search, harness: [...search.harness, harnessLabel(provider)] },
+      dashboardSearchCodec,
+    );
   }
   return result;
 };

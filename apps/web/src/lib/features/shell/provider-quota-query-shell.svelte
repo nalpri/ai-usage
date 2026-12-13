@@ -5,6 +5,7 @@
   import { resetQuotaRailForRecovery } from '../../query/options/quota';
   import AppShell from './app-shell.svelte';
   import ProviderQuotaQueryRail from './provider-quota-query-rail.svelte';
+  import type { ProviderQuotaLinks } from './provider-quota-rail';
   import RecoverableRegion from './recoverable-region.svelte';
 
   let {
@@ -21,9 +22,11 @@
   const queryClient = useQueryClient();
 </script>
 
-{#snippet quotaRail()}
+{#snippet quotaRail(
+  links: ProviderQuotaLinks,
+)}
   <RecoverableRegion compact label="Provider quota" onRetry={() => resetQuotaRailForRecovery(queryClient)}>
-    <ProviderQuotaQueryRail {quotaE2eFailure} {runtimeMode} />
+    <ProviderQuotaQueryRail {links} {quotaE2eFailure} {runtimeMode} />
   </RecoverableRegion>
 {/snippet}
 
