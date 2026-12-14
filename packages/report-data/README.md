@@ -14,7 +14,11 @@ lease files, spawn per-query subprocesses, or expose network transport.
 
 ## Public interface
 
-- `.`: explicit-config stored report assembly and publication captures.
+- `.` exposes `assembleReport` for pure assembly. The engine reads stored inputs
+  with `createStoredReportCapture` and passes the result through
+  `toStoredReportPublicationCapture`. The store compares the private capture
+  fingerprint, including source authorities, when deciding whether to reuse
+  an assembled revision.
 - `./portable-report`: pure portable snapshot assembly.
 - `./provider-quota-history`: bounded read-only quota history.
 - `./served-revision-query`: strict bounded revision-keyed query validation and
