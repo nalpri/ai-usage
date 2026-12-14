@@ -1,10 +1,45 @@
 # Plan 161 — History fidelity and the SOLID audit follow-up
 
-Proposed on 2026-12-14 against `326e2b7f`. All packets are pending.
-The first change fixes a reproduced history read defect. The remaining work
-makes the test adapter faithful and localizes changes to collection, reports,
-engine commands, Work and backups. The production behavior change is confined
-to A and its effects on subsequent collection.
+Planned on 2026-12-14 against `326e2b7f`. All eight packets are in review.
+The source links below point to that baseline. The first change fixes a
+reproduced history read defect. The remaining work aligns the test adapter
+with disk reads and localizes changes to collection, reports, engine commands,
+Work and backups. Only A changes the intended production behavior.
+
+## Implementation and verification
+
+| Packet | Pull request | Evidence on synthetic data |
+| --- | --- | --- |
+| A, B, E | [History reads and directory operations](https://github.com/nalpri/ai-usage/pull/255) | The split-CRLF regression failed before A. Both 32 MiB alignments passed on disk and in memory for plain and Zstandard files. Each produced three visits, one stripped CR, the expected byte count and no oversized record. |
+| C | [Session source catalogue](https://github.com/nalpri/ai-usage/pull/253) | 1,135 targeted tests passed, including source identity, order, refresh selection and RTK eligibility. |
+| D | [Focused reports](https://github.com/nalpri/ai-usage/pull/254) | 252 tests passed, including SQL parity, query budgets and wire compatibility. The existing characterization fixtures and the 81 exported names were preserved. |
+| F | [Command execution](https://github.com/nalpri/ai-usage/pull/252) | The command tests and runtime type check passed with the narrower dependencies. |
+| G | [Work combinations](https://github.com/nalpri/ai-usage/pull/256) | 424 tests passed on temporary memory-backed storage, including stale previews and rejection without writes. |
+| H | [Manual backups and migration snapshots](https://github.com/nalpri/ai-usage/pull/257) | 122 tests passed. The store's static value-import graph went from one cycle to zero. |
+
+A, B and E share a branch because they build on the same reader and
+fixtures. Each has a separate commit. The reporting changes are split into
+coverage, projection and result-contract commits.
+
+Review found two defects in the memory adapter. Listing a database with
+a `bigint` row ID failed while calculating its size. Reading a directory
+at the WAL path misclassified it as a missing file. Three regression cases
+failed before correction. All 56 local history tests passed afterward.
+Follow-up checks confirmed consistent sizes and refusal to cache a database
+with a directory at its WAL path.
+
+The integrated code passed `bun run verify` with 12,415 package tests,
+320 tooling tests and 38 bundle tests. This includes results reused by
+Turbo. The opt-in observation of installed CLIs stayed disabled.
+`bun run test:e2e-demo` passed 11 tests. `bun run test:e2e-production`
+passed 78 tests, including the 5,000-session scroll exercise.
+All 611 functional browser cases passed with the Chromium revision
+installed for Playwright. The system Chrome override produced the same
+five screenshot differences and one CSS value difference on the audited
+revision and on the integrated code. The reference images are unchanged.
+
+The first eligible collection will rebuild the Claude and Codex session
+caches. No live collection or store migration was run.
 
 ## Delivery order and scope
 
@@ -34,13 +69,13 @@ operation is part of this plan.
 
 ## A. Make history line limits independent of chunk boundaries
 
-**Reproduction.** In [the emitter](../packages/local-machine/src/local-history.ts#L339),
+**Reproduction.** In [the emitter](https://github.com/nalpri/ai-usage/blob/326e2b7f94efe39b63a487052f342655912dc372/packages/local-machine/src/local-history.ts#L339),
 a completed line loses one trailing CR before measurement. An incomplete
 piece is charged for that CR and discarded immediately if it crosses the
 limit. With a two-byte limit, one push of `"{}\r\n"` visits `"{}"`.
 Pushing `"{}\r"` then `"\n"` instead reports one oversized record.
 
-The audit also reproduced this with the [default limit](../packages/local-machine/src/history-budgets.ts#L12)
+The audit also reproduced this with the [default limit](https://github.com/nalpri/ai-usage/blob/326e2b7f94efe39b63a487052f342655912dc372/packages/local-machine/src/history-budgets.ts#L12)
 on regular and single-frame Zstandard files. Use three ASCII JSON records.
 End the first with LF, the second with CRLF and the third with LF. Generate
 the first two at the exact byte lengths below and use `{}` for the last.
@@ -51,7 +86,7 @@ All lengths exclude terminators.
 | 65,533 | 33,554,432 | 65,533 / 33,554,432 / 2 | all three |
 | 65,534 | 33,554,432 | 65,534 / 2, one oversized | all three |
 
-1. Add a failing case in [local-history.test.ts](../packages/local-machine/src/local-history.test.ts#L263).
+1. Add a failing case in [local-history.test.ts](https://github.com/nalpri/ai-usage/blob/326e2b7f94efe39b63a487052f342655912dc372/packages/local-machine/src/local-history.test.ts#L263).
    Use every cut of short inputs, empty pushes and several pieces. Check
    literal visited strings and all counters. Include a multibyte character,
    a split between CR and LF, CR at EOF, two CRs, CR followed by content,
@@ -68,19 +103,19 @@ All lengths exclude terminators.
    typed failures, streaming cancellation and decompression budgets.
 3. Invalidate stale **disposable** session readings. The old parser can
    cache a partial result against unchanged size and mtime. Advance the
-   [Claude](../packages/local-collectors/src/collectors/claude-cache.ts#L143)
-   and [Codex](../packages/local-collectors/src/codex-history.ts#L213) cache
+   [Claude](https://github.com/nalpri/ai-usage/blob/326e2b7f94efe39b63a487052f342655912dc372/packages/local-collectors/src/collectors/claude-cache.ts#L143)
+   and [Codex](https://github.com/nalpri/ai-usage/blob/326e2b7f94efe39b63a487052f342655912dc372/packages/local-collectors/src/codex-history.ts#L213) cache
    versions once each from the current baseline (30 and 32 at audit time).
-   Update the [Claude](../packages/local-collectors/src/claude-collector-cache.test.ts#L272)
-   and [Codex](../packages/local-collectors/src/codex-incremental-collection.test.ts#L1967)
+   Update the [Claude](https://github.com/nalpri/ai-usage/blob/326e2b7f94efe39b63a487052f342655912dc372/packages/local-collectors/src/claude-collector-cache.test.ts#L272)
+   and [Codex](https://github.com/nalpri/ai-usage/blob/326e2b7f94efe39b63a487052f342655912dc372/packages/local-collectors/src/codex-incremental-collection.test.ts#L1967)
    current-version assertions. Keep historical fixture versions pinned.
    Seed prior-version entries in temporary caches. Verify a cold reparse,
    corrected facts and warning counts, then a stable warm read with the new
    version. Cover Codex incremental collection and agreement with exact
    Session Analysis. Preserve unrelated observations and the rule that
    absence alone cannot retire a Session.
-4. Exercise [archive quota offsets](../packages/local-collectors/src/codex-quota-history.ts#L299)
-   and [Cursor CSV](../packages/local-collectors/src/collectors/cursor-csv.ts#L165).
+4. Exercise [archive quota offsets](https://github.com/nalpri/ai-usage/blob/326e2b7f94efe39b63a487052f342655912dc372/packages/local-collectors/src/codex-quota-history.ts#L299)
+   and [Cursor CSV](https://github.com/nalpri/ai-usage/blob/326e2b7f94efe39b63a487052f342655912dc372/packages/local-collectors/src/collectors/cursor-csv.ts#L165).
    Keep the quota reader's refusal of unrecoverable offsets, including
    stripped CRs. A failed batch must not advance checkpoints. Keep CSV
    header and empty-record handling. Do not change the Cursor database
@@ -100,13 +135,13 @@ No manual cache deletion or live recollection.
 
 ## B. Give the history test adapter the same observable contract
 
-[Memory storage](../packages/local-machine/src/testing/memory-storage.ts#L175)
+[Memory storage](https://github.com/nalpri/ai-usage/blob/326e2b7f94efe39b63a487052f342655912dc372/packages/local-machine/src/testing/memory-storage.ts#L175)
 currently splits a whole string, defaults to unlimited reads and reports
-an empty listing for an absent directory. [The empty archive test](../packages/local-machine/src/local-history.test.ts#L1452)
+an empty listing for an absent directory. [The empty archive test](https://github.com/nalpri/ai-usage/blob/326e2b7f94efe39b63a487052f342655912dc372/packages/local-machine/src/local-history.test.ts#L1452)
 even filters the extra visit. Start with failing expectations for each gap.
 
 - Resolve fixture contents and check file sizes when the read Effect runs,
-  matching [the disk reader](../packages/local-machine/src/local-history.ts#L840).
+  matching [the disk reader](https://github.com/nalpri/ai-usage/blob/326e2b7f94efe39b63a487052f342655912dc372/packages/local-machine/src/local-history.ts#L840).
   Construct a read, remove the file, then run it. Both adapters must fail
   with `ENOENT` and zero visits for plain and archived inputs.
 - Feed regular fixture bytes and streamed archive chunks through the same
@@ -114,8 +149,8 @@ even filters the extra visit. Start with failing expectations for each gap.
   reads and asynchronous archive reads, default byte and line limits,
   explicit overrides, original byte counts, invalid UTF-8 failures and
   `readLines.decompress` classification. Avoid collecting a whole decoded
-  archive. Distinguish [early frame rejection](../packages/local-machine/src/local-history.test.ts#L1432)
-  with zero visits from [late decoding failure](../packages/local-machine/src/local-history.test.ts#L1094)
+  archive. Distinguish [early frame rejection](https://github.com/nalpri/ai-usage/blob/326e2b7f94efe39b63a487052f342655912dc372/packages/local-machine/src/local-history.test.ts#L1432)
+  with zero visits from [late decoding failure](https://github.com/nalpri/ai-usage/blob/326e2b7f94efe39b63a487052f342655912dc372/packages/local-machine/src/local-history.test.ts#L1094)
   after a valid prefix has been delivered. Check cancellation between chunks.
 - Run a shared, literal expectation table through disk and memory, plain
   and compressed. Include empty content (zero visits), `"{}\n"` (one),
@@ -143,11 +178,11 @@ warning suites pass without special branches for the fake in production.
 
 ## C. Let the collection catalogue drive session behavior
 
-The [catalogue](../packages/report-core/src/source-control.ts#L58) already
-describes the four session sources. The [engine registry](../packages/usage-engine-runtime/src/source-adapters.ts#L122),
-[session input](../packages/usage-engine-runtime/src/session-sources.ts#L203),
-[refresh selection](../packages/usage-engine-control/src/contracts.ts#L472)
-and [RTK dependency](../packages/usage-engine-runtime/src/source-control-state.ts#L382)
+The [catalogue](https://github.com/nalpri/ai-usage/blob/326e2b7f94efe39b63a487052f342655912dc372/packages/report-core/src/source-control.ts#L58) already
+describes the four session sources. The [engine registry](https://github.com/nalpri/ai-usage/blob/326e2b7f94efe39b63a487052f342655912dc372/packages/usage-engine-runtime/src/source-adapters.ts#L122),
+[session input](https://github.com/nalpri/ai-usage/blob/326e2b7f94efe39b63a487052f342655912dc372/packages/usage-engine-runtime/src/session-sources.ts#L203),
+[refresh selection](https://github.com/nalpri/ai-usage/blob/326e2b7f94efe39b63a487052f342655912dc372/packages/usage-engine-control/src/contracts.ts#L472)
+and [RTK dependency](https://github.com/nalpri/ai-usage/blob/326e2b7f94efe39b63a487052f342655912dc372/packages/usage-engine-runtime/src/source-control-state.ts#L382)
 repeat parts of it. The existing registry check verifies presence, leaving
 room for two valid identifiers to be paired incorrectly.
 
@@ -155,17 +190,17 @@ room for two valid identifiers to be paired incorrectly.
    `harnessKey`, label and cadence. Require a harness key for a session
    entry. Derive the session definition and ID types from the literal
    entries. Retain the public ID tuple and [its ordered equality and
-   uniqueness checks](../packages/report-core/src/source-control.test.ts#L63).
+   uniqueness checks](https://github.com/nalpri/ai-usage/blob/326e2b7f94efe39b63a487052f342655912dc372/packages/report-core/src/source-control.test.ts#L63).
    Follow the `providerUsageSourceIds` precedent for derived lists. Keep
    them on the existing source-control entry point.
    Independently compare the sorted session keys, including duplicates,
-   with [harnessKeys](../packages/report-core/src/harness-metadata.ts#L49).
-   Every harness accepted by [the refresh command](../packages/usage-engine-control/src/contracts.ts#L393)
+   with [harnessKeys](https://github.com/nalpri/ai-usage/blob/326e2b7f94efe39b63a487052f342655912dc372/packages/report-core/src/harness-metadata.ts#L49).
+   Every harness accepted by [the refresh command](https://github.com/nalpri/ai-usage/blob/326e2b7f94efe39b63a487052f342655912dc372/packages/usage-engine-control/src/contracts.ts#L393)
    must have exactly one session source, even if disabled. Exercise the
    explicit selection of each harness against that independent list.
 2. Build session sources in catalogue order. Use a typed, exhaustive set
    of detection and input factories keyed by the catalogue's harness keys.
-   Resolve the [collector](../packages/local-collectors/src/collectors/index.ts#L87)
+   Resolve the [collector](https://github.com/nalpri/ai-usage/blob/326e2b7f94efe39b63a487052f342655912dc372/packages/local-collectors/src/collectors/index.ts#L87)
    from that same key. Derive warning and retirement labels from the entry.
    Delete `SESSION_SOURCE_HARNESS`, the handwritten session ID union and
    repeated registrations. Update `createSessionSource` fixtures. Keep
@@ -196,9 +231,9 @@ logic. It requires no edits to the common batch or publication algorithms.
 
 ## D. Separate report calculations, projections and wire contracts
 
-[focused-report-query.ts](../packages/report-core/src/focused-report-query.ts)
+[focused-report-query.ts](https://github.com/nalpri/ai-usage/blob/326e2b7f94efe39b63a487052f342655912dc372/packages/report-core/src/focused-report-query.ts)
 owns request identity, calculations, presentation projections, schemas and
-the historical first-error diagnostics. The [SQLite implementation](../packages/usage-store/src/focused-report-query-sqlite.ts)
+the historical first-error diagnostics. The [SQLite implementation](https://github.com/nalpri/ai-usage/blob/326e2b7f94efe39b63a487052f342655912dc372/packages/usage-store/src/focused-report-query-sqlite.ts)
 depends on several of its builders. Keep the supported `./focused-report-query`
 entry point and the behavior of all consumers. Make the following changes
 in order, checking compatibility after each.
@@ -206,25 +241,25 @@ in order, checking compatibility after each.
 ### D1. Share invariants and extract counter coverage
 
 - Start with the duplicated condition on `pricedMeasuredSessions` in the
-  [diagnostic](../packages/report-core/src/focused-report-query.ts#L2508)
-  and [schema](../packages/report-core/src/focused-report-query.ts#L3569).
+  [diagnostic](https://github.com/nalpri/ai-usage/blob/326e2b7f94efe39b63a487052f342655912dc372/packages/report-core/src/focused-report-query.ts#L2508)
+  and [schema](https://github.com/nalpri/ai-usage/blob/326e2b7f94efe39b63a487052f342655912dc372/packages/report-core/src/focused-report-query.ts#L3569).
   A present value must be a nonnegative safe integer no larger than
   `sessionCount - unmeasuredSessions`. Share the numeric relation. Preserve
   diagnostic coercion, ordering and paths for malformed inputs and keep
   presence checks separate from arithmetic. Test absent, zero, equal,
   excessive and malformed values, including multiple simultaneous faults.
 - Isolate campaign membership and counter coverage in a pure module.
-  [Campaign identity and root](../packages/report-core/src/session-query.ts#L2324)
+  [Campaign identity and root](https://github.com/nalpri/ai-usage/blob/326e2b7f94efe39b63a487052f342655912dc372/packages/report-core/src/session-query.ts#L2324)
   come from all rows of the served revision, including rows outside the filter.
-  The [CLI](../apps/cli/src/render/analytics.ts#L121) keeps its supplied row set.
+  The [CLI](https://github.com/nalpri/ai-usage/blob/326e2b7f94efe39b63a487052f342655912dc372/apps/cli/src/render/analytics.ts#L121) keeps its supplied row set.
   Never elect a new root from a filtered subset. Only the measured roots that
-  [cover a root-owned fork](../packages/report-core/src/focused-report-query.ts#L818)
+  [cover a root-owned fork](https://github.com/nalpri/ai-usage/blob/326e2b7f94efe39b63a487052f342655912dc372/packages/report-core/src/focused-report-query.ts#L818)
   are local to each aggregate. Preserve missing counters, measured zero and
   unpriced tokens as distinct cases.
-- Compare [bounded SQL aggregation](../packages/usage-store/src/counter-coverage-sql.ts)
+- Compare [bounded SQL aggregation](https://github.com/nalpri/ai-usage/blob/326e2b7f94efe39b63a487052f342655912dc372/packages/usage-store/src/counter-coverage-sql.ts)
   and pure results for roots inside and outside the selected period, previous
   period, model group, local day and hour. Include a classifier with a
-  filtered-out parent. The [calendar](../packages/report-core/src/focused-report-query.ts#L2051)
+  filtered-out parent. The [calendar](https://github.com/nalpri/ai-usage/blob/326e2b7f94efe39b63a487052f342655912dc372/packages/report-core/src/focused-report-query.ts#L2051)
   covers filtered history beyond the visible range. A root outside the
   selection can still cover a fork in the same calendar day.
 
@@ -254,8 +289,8 @@ in order, checking compatibility after each.
 - Pin the distinction between a missing field and zero. Test requested
   counter coverage on nonempty buckets, absence on empty buckets and the
   previous summary, and the existing normalization of retired Cursor fields.
-- Keep the [characterization corpus](../packages/report-core/src/focused-report-query.characterization.test.ts)
-  and [Standard Schema comparison](../packages/report-core/src/contract-parity.characterization.test.ts)
+- Keep the [characterization corpus](https://github.com/nalpri/ai-usage/blob/326e2b7f94efe39b63a487052f342655912dc372/packages/report-core/src/focused-report-query.characterization.test.ts)
+  and [Standard Schema comparison](https://github.com/nalpri/ai-usage/blob/326e2b7f94efe39b63a487052f342655912dc372/packages/report-core/src/contract-parity.characterization.test.ts)
   unchanged as external oracles. Compare exact success values, including
   missing versus undefined fields, and literal failures. Add focused cases
   separately for any uncovered rule.
@@ -268,20 +303,20 @@ changed snapshot expectation or regenerated characterization baseline.
 
 ## E. Narrow history interfaces and the Claude listing cache
 
-1. In [platform-paths.ts](../packages/local-machine/src/platform-paths.ts#L75),
+1. In [platform-paths.ts](https://github.com/nalpri/ai-usage/blob/326e2b7f94efe39b63a487052f342655912dc372/packages/local-machine/src/platform-paths.ts#L75),
    pass only `home` to path construction, retaining object call sites with
    `Pick` where useful. Give `firstExisting` only `exists`. Apply the same
    home-only requirement to `historyPath`, `machineConfigPath` and
    `aiUsageConfigPath`. Preserve platform ordering and error policy.
-2. Type [history traversal](../packages/local-machine/src/history-walk.ts#L72)
+2. Type [history traversal](https://github.com/nalpri/ai-usage/blob/326e2b7f94efe39b63a487052f342655912dc372/packages/local-machine/src/history-walk.ts#L72)
    against `exists` and `readDir`. Narrow helpers further when they only list
    a directory. Keep depth, visit and result budgets and newest-file tie breaks.
-3. Make [recordWalkedListings](../packages/local-collectors/src/collectors/claude-cache.ts#L279)
+3. Make [recordWalkedListings](https://github.com/nalpri/ai-usage/blob/326e2b7f94efe39b63a487052f342655912dc372/packages/local-collectors/src/collectors/claude-cache.ts#L279)
    expose the listing operations and recorded facts. Remove the unrelated
-   file, config and database forwarders. The [collector](../packages/local-collectors/src/collectors/claude.ts#L896)
+   file, config and database forwarders. The [collector](https://github.com/nalpri/ai-usage/blob/326e2b7f94efe39b63a487052f342655912dc372/packages/local-collectors/src/collectors/claude.ts#L896)
    currently supplies that wrapper as the entire Effect service. Pass the
    narrow listing dependency to the walk and to both sidecar fingerprinting
-   and [transcript reading](../packages/local-machine/src/claude-session-analysis.ts#L345).
+   and [transcript reading](https://github.com/nalpri/ai-usage/blob/326e2b7f94efe39b63a487052f342655912dc372/packages/local-machine/src/claude-session-analysis.ts#L345).
    Keep the original storage service for metadata, transcript and sidecar
    content. Exact analysis uses its own storage for directory access.
    Preserve the difference between an unvisited directory, a proven absence,
@@ -295,8 +330,8 @@ walk. Do not cast a partial fixture to the full service.
 
 ## F. Give command execution its own dependency interface
 
-[The executor](../packages/usage-engine-runtime/src/runtime-command-executor.ts#L59)
-accepts all 16 [runtime dependencies](../packages/usage-engine-runtime/src/runtime.ts#L236).
+[The executor](https://github.com/nalpri/ai-usage/blob/326e2b7f94efe39b63a487052f342655912dc372/packages/usage-engine-runtime/src/runtime-command-executor.ts#L59)
+accepts all 16 [runtime dependencies](https://github.com/nalpri/ai-usage/blob/326e2b7f94efe39b63a487052f342655912dc372/packages/usage-engine-runtime/src/runtime.ts#L236).
 Keep construction in `createUsageEngineRuntime`. Restrict the executor to
 `delegation`, `mutation`, `now`, `observeCommand`, `reviewAttempts`,
 `routingQualification`, `sourceControl` and `workThreads`. Retain optional
@@ -313,10 +348,10 @@ terminal outcomes and ownership of cancellation. No new public runtime port.
 
 ## G. Extract the Work task combination decision
 
-[Combination logic](../packages/usage-store/src/work-thread-combination.ts#L145)
+[Combination logic](https://github.com/nalpri/ai-usage/blob/326e2b7f94efe39b63a487052f342655912dc372/packages/usage-store/src/work-thread-combination.ts#L145)
 reads SQL, decides eligibility and writes the preview explanations in one
-function. [Preview](../packages/usage-store/src/work-thread-reads.ts#L517) and
-[confirmation](../packages/usage-store/src/work-thread-commands.ts#L189)
+function. [Preview](https://github.com/nalpri/ai-usage/blob/326e2b7f94efe39b63a487052f342655912dc372/packages/usage-store/src/work-thread-reads.ts#L517) and
+[confirmation](https://github.com/nalpri/ai-usage/blob/326e2b7f94efe39b63a487052f342655912dc372/packages/usage-store/src/work-thread-commands.ts#L189)
 already agree through that function. Preserve this property.
 
 1. Keep machine-scoped candidate discovery, ticket evidence, active and
@@ -344,8 +379,8 @@ events unchanged. Preserve existing command-result recording semantics.
 
 ## H. Break the backup import cycle
 
-[connections.ts](../packages/usage-store/src/connections.ts#L5) needs the
-synchronous pre-migration snapshot. [backup.ts](../packages/usage-store/src/backup.ts#L7)
+[connections.ts](https://github.com/nalpri/ai-usage/blob/326e2b7f94efe39b63a487052f342655912dc372/packages/usage-store/src/connections.ts#L5) needs the
+synchronous pre-migration snapshot. [backup.ts](https://github.com/nalpri/ai-usage/blob/326e2b7f94efe39b63a487052f342655912dc372/packages/usage-store/src/backup.ts#L7)
 needs the read-only manual source opener. Make the dependency direction
 explicit using private modules in `usage-store`.
 
@@ -354,17 +389,17 @@ explicit using private modules in `usage-store`.
   Move pre-migration orchestration and `UsageStoreSnapshotError` together
   into an internal snapshot module. Connections import that module. Neither
   the snapshot nor shared copy code may import connections, directly or
-  transitively. Point the existing [writer entry](../packages/usage-store/src/writer.ts#L1)
+  transitively. Point the existing [writer entry](https://github.com/nalpri/ai-usage/blob/326e2b7f94efe39b63a487052f342655912dc372/packages/usage-store/src/writer.ts#L1)
   at the owning modules. Keep the reader and public package exports unchanged.
 - Keep manual backups read-only at any supported source version, including
   versions the report reader refuses. Preserve the lease-free open,
   `integrity_check` and typed destination errors.
-- Keep [the migration callback](../packages/usage-store/src/migration.ts#L889)
+- Keep [the migration callback](https://github.com/nalpri/ai-usage/blob/326e2b7f94efe39b63a487052f342655912dc372/packages/usage-store/src/migration.ts#L889)
   synchronous. For a store that already had tables, invoke it once when the
   probe or steps report a change, after running the steps and before setting
   `user_version` and committing. Skip it on creation and unchanged opens.
   Under the writer lease and inside that write
-  transaction, [a separate read-only connection](../packages/usage-store/src/backup.ts#L481)
+  transaction, [a separate read-only connection](https://github.com/nalpri/ai-usage/blob/326e2b7f94efe39b63a487052f342655912dc372/packages/usage-store/src/backup.ts#L481)
   sees the previously committed state. Resolve `bun:sqlite` at call time.
   Preserve `quick_check`, migration digest, per-store partial cleanup and
   the repeated-start limit. A snapshot failure must roll back the transaction
@@ -376,10 +411,10 @@ explicit using private modules in `usage-store`.
 the two modules no longer reach one another in both directions and no
 replacement cycle exists. Run the backup, migration, reader and failure tests
 on synthetic stores. Cover concurrent WAL writes, interrupted copies,
-collisions, existing backups, [fresh and unchanged opens](../packages/usage-store/src/backup.test.ts#L381)
+collisions, existing backups, [fresh and unchanged opens](https://github.com/nalpri/ai-usage/blob/326e2b7f94efe39b63a487052f342655912dc372/packages/usage-store/src/backup.test.ts#L381)
 and repeated starts. Verify that the copy
 contains the old committed rows even after a successful migration and
-[force a snapshot failure](../packages/usage-store/src/backup.test.ts#L507)
+[force a snapshot failure](https://github.com/nalpri/ai-usage/blob/326e2b7f94efe39b63a487052f342655912dc372/packages/usage-store/src/backup.test.ts#L507)
 to prove that the old schema and rows survive rollback. Keep file names,
 manifests, restoration and the database schema unchanged.
 
