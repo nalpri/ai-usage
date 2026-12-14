@@ -9,12 +9,10 @@ import type {
   UsageReportWarning,
 } from '@ai-usage/report-core/report-data';
 import {
-  deserializeSnapshotRow,
-  mergeUsageSnapshots,
+  mergeUsageSnapshotsWithProvenance,
   type SnapshotMergeWarning,
   type UsageMachine,
   type UsageSnapshot,
-  usageSnapshotRowDedupeKey,
 } from '@ai-usage/report-core/snapshot';
 import { systemReportTimeZone } from '@ai-usage/report-core/time-zone';
 import {
@@ -93,29 +91,22 @@ const authorizeSnapshots = (
   ...localSnapshots.map((snapshot) => ({ authority: 'local-observed' as const, snapshot })),
 ];
 
-const mergeAuthorizedSnapshotRows = (snapshots: readonly AuthorizedSnapshot[]): AuthorizedSourceRow[] => {
-  const winners = new Map<string, { readonly candidate: AuthorizedSourceRow; readonly generatedAt: number }>();
-  for (const { authority, snapshot } of snapshots) {
-    const generatedAt = new Date(snapshot.generatedAt).getTime();
-    for (const serializedRow of snapshot.rows) {
-      const key = usageSnapshotRowDedupeKey(serializedRow);
-      const existing = winners.get(key);
-      if (!existing || generatedAt >= existing.generatedAt) {
-        winners.set(key, { candidate: { authority, row: deserializeSnapshotRow(serializedRow) }, generatedAt });
-      }
+const mergeAuthorizedSnapshots = (request: Pick<ProjectSourcesRequest, 'snapshots' | 'localSnapshots'>) => {
+  const authorized = authorizeSnapshots(request.snapshots, request.localSnapshots);
+  const { winners, ...summary } = mergeUsageSnapshotsWithProvenance(authorized.map(({ snapshot }) => snapshot));
+  const rows = winners.map(({ row, snapshotIndex }): AuthorizedSourceRow => {
+    const input = authorized[snapshotIndex];
+    if (!input) {
+      throw new Error(`Unknown winning snapshot index: ${snapshotIndex}`);
     }
-  }
-  return [...winners.values()].map(({ candidate }) => candidate);
+    return { authority: input.authority, row };
+  });
+  return { rows, ...summary };
 };
 
 export const assembleMergedUsageReport = (request: ProjectedMergedUsageReportRequest): MergedUsageReport => {
-  const authorizedSnapshots = authorizeSnapshots(request.snapshots, request.localSnapshots);
-  const merged = mergeUsageSnapshots(authorizedSnapshots.map(({ snapshot }) => snapshot));
-  const projection = buildProjectProjection(
-    mergeAuthorizedSnapshotRows(authorizedSnapshots),
-    request.projectGroupConfigs,
-    request.projectAliases,
-  );
+  const merged = mergeAuthorizedSnapshots(request);
+  const projection = buildProjectProjection(merged.rows, request.projectGroupConfigs, request.projectAliases);
   const allWarnings = [...merged.warnings, ...projection.warnings];
   const payloadWarnings = allWarnings.map((warning) => {
     if (!('key' in warning)) {
@@ -148,13 +139,9 @@ export const assembleMergedUsageReport = (request: ProjectedMergedUsageReportReq
 };
 
 export const collectProjectSourcesFromSnapshots = (request: ProjectSourcesRequest): ProjectSourcesResult => {
-  const authorizedSnapshots = authorizeSnapshots(request.snapshots, request.localSnapshots);
+  const merged = mergeAuthorizedSnapshots(request);
   return {
-    sources: collectProjectSources(
-      mergeAuthorizedSnapshotRows(authorizedSnapshots),
-      request.includeGitRemote ?? false,
-      request.readGitFile,
-    ),
-    warnings: mergeUsageSnapshots(authorizedSnapshots.map(({ snapshot }) => snapshot)).warnings,
+    sources: collectProjectSources(merged.rows, request.includeGitRemote ?? false, request.readGitFile),
+    warnings: merged.warnings,
   };
 };

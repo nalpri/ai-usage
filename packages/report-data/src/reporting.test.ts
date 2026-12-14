@@ -721,6 +721,71 @@ describe('stored reporting', () => {
 });
 
 describe('portable reporting', () => {
+  test('matches the source list after interleaved replacements and reversed portable ties', () => {
+    const source = { hostname: 'host-test', platform: 'linux' } as const;
+    const generatedAt = new Date('2026-01-02T00:00:00.000Z');
+    const row = (project: string) => makeSourcedRow({ project, sessionId: 'shared', sourcePath: '' });
+    const anonymous = { ...row('anonymous'), source: { harnessKey: 'claude', sourceSessionId: null } };
+    const initial = createUsageSnapshot({
+      source,
+      generatedAt: new Date('2026-01-01T00:00:00.000Z'),
+      machine: testMachine,
+      rows: [row('old'), anonymous, row('updated'), anonymous],
+    });
+    const peer = createUsageSnapshot({
+      source,
+      generatedAt,
+      machine: { id: 'peer', label: 'Peer' },
+      rows: [row('zeta')],
+    });
+    const candidate = (project: string) =>
+      createUsageSnapshot({
+        source,
+        generatedAt,
+        machine: testMachine,
+        rows: [row(project)],
+        datasets: { future: project },
+      });
+    const conflict = {
+      key: 'machine-1|claude|shared',
+      message: 'Duplicate source row differs; kept newest snapshot row',
+      operation: 'mergeUsageSnapshots',
+    };
+    for (const [first, last] of [
+      ['left', 'right'],
+      ['right', 'left'],
+    ] as const) {
+      const request = {
+        generatedAt,
+        harness: null,
+        includeCursor: false,
+        snapshots: [initial, peer, candidate(first), candidate(last)],
+      };
+      const merged = assembleMergedUsageReport({ ...request, options: defaultOptions });
+      const listed = collectProjectSourcesFromSnapshots(request);
+      expect(merged.rows.map(({ project }) => project)).toEqual([
+        `${last} — Test Machine`,
+        'anonymous — Test Machine',
+        'zeta — Peer',
+      ]);
+      expect(merged.duplicatesDropped).toBe(4);
+      expect(merged.warnings).toEqual([conflict, conflict, conflict]);
+      expect(merged.payload.warnings).toEqual(
+        merged.warnings.map(() => ({
+          operation: conflict.operation,
+          message: `${conflict.message}: ${conflict.key}`,
+        })),
+      );
+      expect(merged.payload.datasets).toEqual({ future: last });
+      expect(listed.warnings).toEqual(merged.warnings);
+      expect(listed.sources.map(({ project, machineId }) => [project, machineId])).toEqual([
+        ['anonymous', 'machine-1'],
+        [last, 'machine-1'],
+        ['zeta', 'peer'],
+      ]);
+    }
+  });
+
   test('surfaces provider status from remote snapshots', () => {
     const remoteStatus = createProviderStatusDataset(
       [

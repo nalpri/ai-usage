@@ -68,7 +68,10 @@ This package imports no other `@ai-usage/*` package.
 - `./skill-observation-summary`: the pure fold from observations into the
   presented per-tier, per-harness dataset, preserving the nullable end-to-end
   producer-proof deadline supplied by its reader.
-- `./snapshot`: portable usage snapshots.
+- `./snapshot`: portable usage snapshots. `mergeUsageSnapshotsWithProvenance`
+  pairs each winning row with its input index so `report-data` can apply the
+  caller's source authority. The index stays out of portable files and the
+  `mergeUsageSnapshots` result.
 - `./source-control`: canonical source identifiers, policies, status, command,
   and event contracts.
 - `./types`: usage-row and provenance types.
