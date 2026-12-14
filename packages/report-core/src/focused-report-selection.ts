@@ -1,23 +1,22 @@
 import {
-  type FocusedBreakdownRequest,
   type FocusedBreakdownResult,
   type FocusedTimelineDimension,
   focusedTimelineDimensions,
   MAX_SELECTION_GROUPS,
   type SelectionGroup,
 } from './focused-report-model';
-import { focusedBreakdownFingerprint } from './focused-report-requests';
 import { type SessionPresentationRow, sessionCampaignIdentityForRow, sessionModelKeys } from './session-query';
 
-export const selectionBreakdown = (
-  request: FocusedBreakdownRequest,
+export const buildSelectionBreakdown = (
+  revision: string,
+  requestFingerprint: string,
   partitions: readonly SelectionGroup[],
 ): FocusedBreakdownResult => ({
   context: {},
   groups: { harnesses: [], harnessProviders: [], models: [], projects: [], providers: [] },
   partitions,
-  requestFingerprint: focusedBreakdownFingerprint(request),
-  revision: request.query.revision,
+  requestFingerprint,
+  revision,
 });
 
 interface SelectionValue {

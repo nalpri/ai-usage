@@ -147,6 +147,28 @@ const caught = async (promise: Promise<unknown>): Promise<unknown> => {
 };
 
 describe('report RPC handler', () => {
+  test('rejects a raw overlong search at both procedures before a reader runs', async () => {
+    const seen: Array<{ operation: string; signal: AbortSignal | undefined }> = [];
+    const router = createReportRpcRouter(createServices(seen));
+    for (const text of [
+      'x'.repeat(513),
+      'İ'.repeat(513),
+      'i\u0307'.repeat(257),
+      ' '.repeat(513),
+      `${'x'.repeat(512)} `,
+      `${'İ'.repeat(512)} `,
+    ]) {
+      const input = { ...query, filters: { ...query.filters, query: text } };
+      expect(await caught(call(router.report.focusedOverview, { ...overviewInput, query: input }))).toMatchObject({
+        code: 'BAD_REQUEST',
+      });
+      expect(await caught(call(router.report.focusedBreakdown, { query: input }))).toMatchObject({
+        code: 'BAD_REQUEST',
+      });
+    }
+    expect(seen).toEqual([]);
+  });
+
   test('dispatches all eleven operations through injected services and forwards the request signal', async () => {
     const seen: Array<{ operation: string; signal: AbortSignal | undefined }> = [];
     const router = createReportRpcRouter(createServices(seen));

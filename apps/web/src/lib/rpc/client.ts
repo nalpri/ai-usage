@@ -3,6 +3,7 @@ import { rpcGetPaths } from '@ai-usage/web-contract/rpc-get-paths';
 import { createORPCClient } from '@orpc/client';
 import { RPCLink } from '@orpc/client/fetch';
 import { createORPCSvelteQueryUtils, type RouterUtils } from '@orpc/svelte-query';
+import { MAX_RPC_URL_BYTES } from './request-limits';
 
 // Generated from the contract's `rpcProcedure` declarations; the contract itself never reaches the
 // browser through this module, so choosing a method adds no schema to the bundle (ADR 0076).
@@ -26,6 +27,9 @@ export const createWebRpcClient = ({ fetch, headers, url }: WebRpcClientOptions)
   const link = new RPCLink({
     ...(fetch === undefined ? {} : { fetch }),
     ...(headers === undefined ? {} : { headers }),
+    // oRPC otherwise changes a long GET into a POST at 2,083 characters.
+    // URL serialization percent-encodes non-ASCII input, so each character is one byte.
+    maxUrlLength: MAX_RPC_URL_BYTES,
     method: (_options, path) => rpcMethodForPath(path),
     url,
   });

@@ -12,20 +12,20 @@ import type {
   FocusedReportSupport,
   FocusedRevisionRequest,
   FocusedSupportResult,
+  SelectionGroup,
 } from './focused-report-model';
 import { refuseFocusedOverviewResult } from './focused-report-overview-diagnostics';
 import { decodeFocusedOverviewResult, type FocusedOverviewResultSchema } from './focused-report-overview-schema';
 import {
-  focusedBreakdownFingerprint,
-  focusedOverviewFingerprint,
   focusedRevisionFingerprint,
-  parseFocusedBreakdownRequest,
-  parseFocusedOverviewRequest,
   parseFocusedRevisionRequest,
+  prepareBreakdownRequest,
+  prepareOverviewRequest,
 } from './focused-report-requests';
 import { refuseFocusedReportSupport, refuseFocusedSupportResult } from './focused-report-support-diagnostics';
 import { decodeFocusedReportSupport, decodeFocusedSupportResult } from './focused-report-support-schema';
 import { answersRequest, hasAdvancedAnalysis, matchesTimeline } from './focused-report-validation';
+import { freezePreparedSearch } from './prepared-search';
 import type { BoundaryIssue } from './schema-boundary';
 import type { SessionPresentationRow } from './session-query';
 
@@ -96,7 +96,9 @@ export {
 } from './focused-report-overview';
 export {
   FocusedBreakdownRequestSchema,
+  FocusedBreakdownTransportSchema,
   FocusedOverviewRequestSchema,
+  FocusedOverviewTransportSchema,
   FocusedRevisionRequestSchema,
   focusedBreakdownFingerprint,
   focusedOverviewFingerprint,
@@ -107,7 +109,7 @@ export {
   parseFocusedReportQueryScope,
   parseFocusedRevisionRequest,
 } from './focused-report-requests';
-export { projectSelectionGroups, selectionBreakdown } from './focused-report-selection';
+export { projectSelectionGroups } from './focused-report-selection';
 export { projectFocusedSupport } from './focused-report-support';
 export { FocusedReportSupportSchema } from './focused-report-support-schema';
 export {
@@ -137,6 +139,11 @@ export const parseFocusedReportSupport = (value: unknown): FocusedReportSupport 
 /** The issue of an answer the schema accepts but that answers another request (never a message on its own). */
 const UNANSWERED_REQUEST: readonly BoundaryIssue[] = [{ message: 'does not answer its request', path: '' }];
 
+export const selectionBreakdown = (
+  request: FocusedBreakdownRequest,
+  partitions: readonly SelectionGroup[],
+): FocusedBreakdownResult => prepareBreakdownRequest(request).selectionResult(partitions);
+
 // Only nonempty buckets carry a count. An absent count never means zero for a client that requested coverage.
 const answersCounterCoverage = (result: typeof FocusedOverviewResultSchema.Type, requested: boolean): boolean => {
   const { summary, view } = result;
@@ -151,12 +158,22 @@ const answersCounterCoverage = (result: typeof FocusedOverviewResultSchema.Type,
   );
 };
 
-const parseFocusedOverviewResult = (value: unknown, input: FocusedOverviewRequest): FocusedOverviewResult => {
-  const request = parseFocusedOverviewRequest(input);
-  const requestFingerprint = focusedOverviewFingerprint(request);
+export const prepareFocusedOverview = (value: unknown) => {
+  const prepared = prepareOverviewRequest(value);
+  return freezePreparedSearch({
+    ...prepared,
+    validateResult: (data: unknown) => parseFocusedOverviewResult(data, prepared.request, prepared.fingerprint),
+  });
+};
+
+const parseFocusedOverviewResult = (
+  value: unknown,
+  request: FocusedOverviewRequest,
+  requestFingerprint: string,
+): FocusedOverviewResult => {
   const decoded = decodeFocusedOverviewResult(value);
   if (Result.isFailure(decoded)) {
-    return refuseFocusedOverviewResult(value, request, decoded.failure);
+    return refuseFocusedOverviewResult(value, request, requestFingerprint, decoded.failure);
   }
   const { timeline, view } = decoded.success;
   if (
@@ -167,24 +184,34 @@ const parseFocusedOverviewResult = (value: unknown, input: FocusedOverviewReques
     (timeline !== null && !matchesTimeline(timeline, request.timeline)) ||
     (!request.includeAdvanced && hasAdvancedAnalysis(view))
   ) {
-    return refuseFocusedOverviewResult(value, request, UNANSWERED_REQUEST);
+    return refuseFocusedOverviewResult(value, request, requestFingerprint, UNANSWERED_REQUEST);
   }
   return value as FocusedOverviewResult;
 };
 
-const parseFocusedBreakdownResult = (value: unknown, input: FocusedBreakdownRequest): FocusedBreakdownResult => {
-  const request = parseFocusedBreakdownRequest(input);
-  const requestFingerprint = focusedBreakdownFingerprint(request);
+export const prepareFocusedBreakdown = (value: unknown) => {
+  const prepared = prepareBreakdownRequest(value);
+  return freezePreparedSearch({
+    ...prepared,
+    validateResult: (data: unknown) => parseFocusedBreakdownResult(data, prepared.request, prepared.fingerprint),
+  });
+};
+
+const parseFocusedBreakdownResult = (
+  value: unknown,
+  request: FocusedBreakdownRequest,
+  requestFingerprint: string,
+): FocusedBreakdownResult => {
   const decoded = decodeFocusedBreakdownResult(value);
   if (Result.isFailure(decoded)) {
-    return refuseFocusedBreakdownResult(value, request, decoded.failure);
+    return refuseFocusedBreakdownResult(value, request, requestFingerprint, decoded.failure);
   }
   if (
     !answersRequest(decoded.success, request.query.revision, requestFingerprint) ||
     Object.hasOwn(decoded.success, 'partitions') !== Boolean(request.partition) ||
     Object.hasOwn(decoded.success, 'tokenFlow') !== (request.includeObservatory === true)
   ) {
-    return refuseFocusedBreakdownResult(value, request, UNANSWERED_REQUEST);
+    return refuseFocusedBreakdownResult(value, request, requestFingerprint, UNANSWERED_REQUEST);
   }
   const record = value as Record<string, unknown>;
   const { cursorCommitAttribution: _retired, ...context } = record.context as Record<string, unknown>;
@@ -231,10 +258,10 @@ export function parseFocusedReportQueryResult(
   request: FocusedBreakdownRequest | FocusedOverviewRequest | FocusedRevisionRequest,
 ): FocusedReportQueryResult {
   if (kind === 'overview') {
-    return parseFocusedOverviewResult(value, request as FocusedOverviewRequest);
+    return prepareFocusedOverview(request).validateResult(value);
   }
   if (kind === 'breakdown') {
-    return parseFocusedBreakdownResult(value, request as FocusedBreakdownRequest);
+    return prepareFocusedBreakdown(request).validateResult(value);
   }
   return parseFocusedSupportResult(value, request as FocusedRevisionRequest);
 }

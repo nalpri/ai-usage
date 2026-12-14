@@ -60,10 +60,25 @@ export const activitySelectionIdentity = (selection: ReportActivitySelection): s
  */
 export const activityRangeQueryOptions = (
   client: ActivityRangeQueryClient,
-  selection: ReportActivitySelection,
+  input: ReportActivitySelection,
   execution: ActivityRangeQueryExecution,
-) =>
-  queryOptions({
+) => {
+  const { harness, machine, origin, fields, localTimeCell, ...rest } = input;
+  const selection: ReportActivitySelection = {
+    ...rest,
+    harness: [...harness],
+    machine: [...machine],
+    origin: [...origin],
+    ...(localTimeCell ? { localTimeCell: { ...localTimeCell } } : {}),
+    ...(fields
+      ? {
+          fields: Object.fromEntries(
+            Object.entries(fields).map(([key, value]) => [key, Array.isArray(value) ? [...value] : value]),
+          ),
+        }
+      : {}),
+  };
+  return queryOptions({
     ...(selection.revision ? webQueryPolicies.immutableRevision : webQueryPolicies.currentAliasSwr),
     enabled: execution.browser,
     placeholderData: keepPreviousData,
@@ -91,6 +106,7 @@ export const activityRangeQueryOptions = (
             : activitySelectionIdentity(selection),
         ),
   });
+};
 
 export const prefetchActivityRange = async (
   queryClient: QueryClient,

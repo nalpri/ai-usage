@@ -5,7 +5,7 @@ import {
   HARNESS_FIXTURE_PROVIDER_STDERR_SENTINEL,
 } from '@ai-usage/local-machine/testing/harness-home';
 import { isRecord } from '@ai-usage/report-core/datasets';
-import { parseSessionQueryRequest, sessionQueryFingerprint } from '@ai-usage/report-core/session-query';
+import { prepareSessionQuery } from '@ai-usage/report-core/session-query';
 import { collectionSourceDefinitions } from '@ai-usage/report-core/source-control';
 import type { Locator, Page, Request } from '@playwright/test';
 import { expect, reportViewsFor, test, waitForFocusedReportSettled } from './browser-test';
@@ -68,7 +68,7 @@ const expectedPageFingerprintFor = (pathname: string, postData: string | null): 
   if (!pathname.endsWith(SESSION_PAGE_RPC_SUFFIX) || postData === null) {
     return null;
   }
-  return sessionQueryFingerprint(parseSessionQueryRequest(decodeRpcResponseBody(postData)));
+  return prepareSessionQuery(decodeRpcResponseBody(postData)).fingerprint;
 };
 
 interface ProtocolIdentity {
@@ -582,6 +582,36 @@ test('records destination request counts and report DOM identity', async ({ page
     workspaceRetainedAcrossDestinations: true,
   });
   trace.dispose();
+});
+
+test('production SSR keeps an expanding Sessions search scoped for typed suggestions', async ({ page }) => {
+  const text = 'İ'.repeat(512);
+  await openSettledProductionReport(page, `/?tab=sessions&q=${encodeURIComponent(text)}`);
+  await expect(page.getByTitle('Clear Query filter')).toContainText(text);
+  await expect(
+    page
+      .getByRole('region', { name: 'Report table region' })
+      .getByText('No sessions match these filters', { exact: false }),
+  ).toBeVisible();
+  const search = page.getByRole('combobox', { name: 'Filter sessions by title, project, model, provider, or harness' });
+  const suggestion = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === '/rpc/report/focusedBreakdown' &&
+      Boolean(response.request().postData()?.includes('partitionText')),
+  );
+  await search.fill('codex');
+  const reply = await suggestion;
+  expect(reply.ok()).toBe(true);
+  expect(decodeRpcResponseBody(reply.request().postData() ?? '')).toMatchObject({
+    query: { filters: { query: text } },
+    partitionText: 'codex',
+    partition: [],
+  });
+  expect(decodeRpcResponseBody(await reply.text())).toMatchObject({ ok: true, data: { partitions: [] } });
+  await expect(search).toBeFocused();
+  await search.press('Escape');
+  await page.getByTitle('Clear Query filter').click();
+  await expect(page.locator('[data-session-surface="desktop"]')).toBeVisible();
 });
 
 test('records filter range sort and history request counts without route data', async ({ page }) => {

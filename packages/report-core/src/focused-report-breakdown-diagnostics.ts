@@ -1,5 +1,4 @@
 import type { FocusedBreakdownRequest } from './focused-report-model';
-import { focusedBreakdownFingerprint } from './focused-report-requests';
 import {
   ANALYTICS_GROUP_KEYS,
   assertAnalyticsGroup,
@@ -221,6 +220,7 @@ const assertBreakdownContext = (value: unknown): void => {
 export const refuseFocusedBreakdownResult = (
   value: unknown,
   request: FocusedBreakdownRequest,
+  requestFingerprint: string,
   issues: readonly BoundaryIssue[],
 ): never => {
   const record = assertResultEnvelope(
@@ -234,7 +234,7 @@ export const refuseFocusedBreakdownResult = (
       ...(request.partition ? ['partitions'] : []),
     ],
     request.query.revision,
-    focusedBreakdownFingerprint(request),
+    requestFingerprint,
   );
   if (request.includeObservatory) {
     parseTokenFlow(record.tokenFlow);

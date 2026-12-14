@@ -1,16 +1,27 @@
 import { describe, expect, test } from 'bun:test';
 import { makeCaptureWideEventSink, makeTestWideEventSinkLayer } from '@ai-usage/effect-runtime';
 import {
+  focusedBreakdownFingerprint,
+  focusedOverviewFingerprint,
+  projectFocusedBreakdown,
+  projectFocusedOverview,
+} from '@ai-usage/report-core/focused-report-query';
+import {
   type SessionDetailAnchorResult,
   type SessionDetailRequest,
   sessionDetailRequestFingerprint,
 } from '@ai-usage/report-core/session-detail';
 import {
+  projectSessionCampaignChildren,
+  projectSessionNeighbors,
   type SessionQueryRequest,
   type SessionQueryServerResult,
+  sessionCampaignChildrenFingerprint,
+  sessionNeighborFingerprint,
   sessionQueryFingerprint,
 } from '@ai-usage/report-core/session-query';
 import { Effect } from 'effect';
+import { demoReportPayload } from '../lib/foundation/report-data';
 import { createWebReadObservabilityLifecycle } from '../lib/server/observability/web-read-lifecycle.server';
 import {
   type RevisionQueryKind,
@@ -131,6 +142,80 @@ const expectedQueryFailure = (path: RevisionQueryParityPath) => ({
 });
 
 describe('direct revision query server', () => {
+  describe('expanding search', () => {
+    const { revision, range } = sessionRequest;
+    const filters = { ...sessionRequest.filters, query: 'İ'.repeat(300) };
+    const page = { ...sessionRequest, filters };
+    const query = { filters, range, revision };
+    const children = { campaignKey: 'one', query: page };
+    const neighbors = { rowId: 'two', query: page };
+    const overview = { includeAdvanced: false, query, timeline: { dimension: 'model', granularity: 'day' } } as const;
+    const breakdown = { query, partition: [] } as const;
+    const { rows: _rows, tableRows: _table, ...support } = demoReportPayload;
+    const run = (
+      kind: RevisionQueryKind,
+      input: unknown,
+      data: { requestFingerprint: string },
+      execute: (deps: RevisionQueryRunnerDependencies) => Promise<SessionQueryServerResult<unknown>>,
+    ) => {
+      test(`executes ${kind} and validates its exact response`, async () => {
+        const seen: unknown[] = [];
+        const fixture = makeWebEventDependencies({
+          execute: (operation) => {
+            seen.push(operation);
+            return Promise.resolve({ ok: true as const, value: data });
+          },
+        });
+        expect(await execute(fixture.dependencies)).toEqual({
+          ok: true,
+          data,
+          revision,
+          requestFingerprint: data.requestFingerprint,
+        });
+        expect(seen).toMatchObject([{ kind, request: input, revision }]);
+      });
+    };
+    run('sessions', page, { ...emptySessionPage, requestFingerprint: sessionQueryFingerprint(page) }, (deps) =>
+      runRevisionQueryForServer('sessions', page, deps),
+    );
+    run(
+      'campaign-children',
+      children,
+      {
+        ...projectSessionCampaignChildren([], { ...children, query: sessionRequest }),
+        requestFingerprint: sessionCampaignChildrenFingerprint(children),
+      },
+      (deps) => runRevisionQueryForServer('campaign-children', children, deps),
+    );
+    run(
+      'neighbors',
+      neighbors,
+      {
+        ...projectSessionNeighbors([], { ...neighbors, query: sessionRequest }),
+        requestFingerprint: sessionNeighborFingerprint(neighbors),
+      },
+      (deps) => runRevisionQueryForServer('neighbors', neighbors, deps),
+    );
+    run(
+      'overview',
+      overview,
+      {
+        ...projectFocusedOverview([], support, { ...overview, query: { ...query, filters: sessionRequest.filters } }),
+        requestFingerprint: focusedOverviewFingerprint(overview),
+      },
+      (deps) => runRevisionQueryForServer('overview', overview, deps),
+    );
+    run(
+      'breakdown',
+      breakdown,
+      {
+        ...projectFocusedBreakdown([], support, { ...breakdown, query: { ...query, filters: sessionRequest.filters } }),
+        requestFingerprint: focusedBreakdownFingerprint(breakdown),
+      },
+      (deps) => runRevisionQueryForServer('breakdown', breakdown, deps),
+    );
+  });
+
   test('builds exact-revision dependencies from the mode-aware read-model resolver', async () => {
     let reads = 0;
     const dependencies = await resolveRevisionQueryRunnerDependenciesForServer(() =>

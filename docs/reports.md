@@ -211,6 +211,17 @@ view in [Work view setup](work.md), Skills in
 and Delegation in [delegation](delegation.md). Sources shows the collection
 sources described above.
 
+### Search text
+
+The search field accepts up to 512 UTF-16 code units. A character such as an
+emoji can use two units. The dashboard trims surrounding spaces when reading
+a link. Direct requests count the spaces toward the limit before trimming.
+
+Sessions, Campaigns, Overview and Analysis use the full lowercase search text,
+even when lowercasing makes it longer. For example, each capital `İ` becomes
+an `i` and a combining dot. A direct request over the limit fails validation.
+It never runs a shortened or unfiltered search.
+
 ### Campaigns
 
 Closing a session panel returns keyboard focus to its opener when that session

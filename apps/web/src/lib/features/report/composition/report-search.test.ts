@@ -1,11 +1,13 @@
 import { describe, expect, test } from 'bun:test';
+import { sessionQueryFingerprint } from '@ai-usage/report-core/session-query';
 import {
   type DashboardDateRangeSearch,
   dashboardSearchDefaultsFor,
 } from '../../../foundation/dashboard/dashboard-search';
+import { campaignsRequest } from '../../campaigns/campaigns-query';
 import { reportRangeProjection } from '../range/report-range-model';
 import { reportEmptyStateFor } from '../report-empty-state';
-import { INITIAL_REPORT_TIMELINE } from './report-destination';
+import { destinationFingerprint, INITIAL_REPORT_TIMELINE } from './report-destination';
 import {
   initialReportTimelineFor,
   periodSearchedSummary,
@@ -14,6 +16,26 @@ import {
 } from './report-search';
 
 describe('report destination URL projection', () => {
+  for (const tab of ['overview', 'sessions', 'models', 'projects', 'harness-providers'] as const) {
+    test(`keeps a bounded search through ${tab} navigation and exact revision selection`, () => {
+      const generatedAt = '2026-06-11T12:00:00.000Z';
+      for (const count of [256, 257, 300, 512]) {
+        const search = { ...dashboardSearchDefaultsFor('date'), tab, q: 'İ'.repeat(count) };
+        const { focused, sessions } = reportDestinationForSearch(search, generatedAt, INITIAL_REPORT_TIMELINE);
+        if (!focused) {
+          throw new Error('Expected a report destination');
+        }
+        expect(destinationFingerprint(focused)).toContain('focused-overview-v1:');
+        expect(sessionQueryFingerprint({ ...sessions, cursor: null, revision: 'revision-1' })).toContain(
+          'session-query-v1:',
+        );
+        expect(sessionQueryFingerprint(campaignsRequest(search, generatedAt, 'revision-1'))).toContain(
+          'session-query-v1:',
+        );
+      }
+    });
+  }
+
   test('keeps preset hydration on the seeded timeline and resolves long custom periods automatically', () => {
     const generatedAt = '2026-06-11T12:00:00.000Z';
     for (const mode of ['30d', '7d', '90d', 'today', 'all'] as const) {

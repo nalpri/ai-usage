@@ -2,18 +2,18 @@ import { contractSchema } from '@ai-usage/report-core/schema-boundary';
 import { SessionDetailResponseSchema } from '@ai-usage/report-core/session-detail';
 import { SessionDetailRequestSchema } from '@ai-usage/report-core/session-detail-request';
 import {
-  SessionCampaignChildrenRequestSchema,
   type SessionCampaignChildrenResult,
   SessionCampaignChildrenResultSchema,
+  SessionCampaignChildrenTransportSchema,
   SessionLookupRequestSchema,
   type SessionLookupResult,
   SessionLookupResultSchema,
-  SessionNeighborRequestSchema,
   type SessionNeighborResult,
   SessionNeighborResultSchema,
+  SessionNeighborTransportSchema,
   type SessionPageResult,
   SessionPageResultSchema,
-  SessionQueryRequestSchema,
+  SessionQueryTransportSchema,
 } from '@ai-usage/report-core/session-query';
 import { SessionVcsResolveRequestSchema, SessionVcsResolveResponseSchema } from '@ai-usage/report-core/session-vcs';
 import type { ContractRouterClient } from '@orpc/contract';
@@ -36,12 +36,12 @@ const localSessionErrors = {
   Unavailable: publicErrorMap.Unavailable,
 } as const;
 
-// The report-core schemas decide these inputs and return what their parsers return. Each is exposed through a
+// Search handlers receive a bounded spelling suitable for another raw boundary. Each schema is exposed through a
 // copy (`annotate({})`): contractSchema writes onto its argument, and the report-core constants stay untouched
 // for every other importer.
-export const sessionQueryRequestSchema = contractSchema(SessionQueryRequestSchema.annotate({}));
-export const sessionCampaignChildrenRequestSchema = contractSchema(SessionCampaignChildrenRequestSchema.annotate({}));
-export const sessionNeighborRequestSchema = contractSchema(SessionNeighborRequestSchema.annotate({}));
+export const sessionQueryRequestSchema = contractSchema(SessionQueryTransportSchema.annotate({}));
+export const sessionCampaignChildrenRequestSchema = contractSchema(SessionCampaignChildrenTransportSchema.annotate({}));
+export const sessionNeighborRequestSchema = contractSchema(SessionNeighborTransportSchema.annotate({}));
 export const sessionLookupRequestSchema = contractSchema(SessionLookupRequestSchema.annotate({}));
 export const sessionDetailRequestSchema = contractSchema(SessionDetailRequestSchema.annotate({}));
 export const sessionVcsResolveRequestSchema = contractSchema(SessionVcsResolveRequestSchema.annotate({}));

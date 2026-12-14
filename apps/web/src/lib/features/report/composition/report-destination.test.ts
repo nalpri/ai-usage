@@ -21,6 +21,7 @@ import { createWebQueryClient } from '../../../query/client';
 import type { ReportQueryClient } from '../../../query/options/report';
 import { reportBootstrapKey, reportBootstrapQueryOptions, reportOverviewKey } from '../../../query/options/report';
 import {
+  exactDestinationQueryOptions,
   isReportBootstrapReadFailure,
   prefetchReportDestinationIntent,
   type ReportDestinationQueryData,
@@ -38,6 +39,7 @@ import { ReportBootstrapUnavailableError, ReportReadUnavailableError } from '../
 import {
   type FocusedReportDestination,
   FocusedReportRevisionExpiredError,
+  initialFocusedReportDescriptor,
   overviewRequestFor,
   requireFocusedBreakdown,
 } from './report-destination';
@@ -154,6 +156,72 @@ const overviewDependencies = (getFocusedReportOverview: ReportQueryClient['getFo
 });
 
 describe('report destination Query', () => {
+  for (const entry of ['exact', 'alias', 'prefetch'] as const) {
+    test(`keeps the original descriptor and page depths for ${entry} reads`, async () => {
+      const deps = overviewDependencies((input) => Promise.resolve(successfulOverview(input)));
+      deps.sessionClient = sessionClientWithPage((input) =>
+        Promise.resolve(successfulSessionPage(input, input.cursor === null ? 'sq1.0000000000000000.1' : null)),
+      );
+      const source = sessionsDestination();
+      const descriptor = { ...initialFocusedReportDescriptor(bootstrap('revision-refresh')) };
+      const intent = {
+        topLevelDepth: 2,
+        campaignChildrenDepth: { 'campaign-1': 0 },
+        campaignSessionsDepth: { 'campaign-1': 0 },
+      };
+      const expected = structuredClone(descriptor);
+      const key = reportDestinationExactKey(source, descriptor, intent);
+      const prepareRead = () => {
+        if (entry === 'exact') {
+          const exact = exactDestinationQueryOptions(deps, source, descriptor, intent);
+          return () => deps.queryClient.query(exact);
+        }
+        if (entry === 'alias') {
+          const alias = reportDestinationQueryOptions(deps, source, { browser: true }, intent);
+          return () => deps.queryClient.query(alias);
+        }
+        const prefetch = prefetchReportDestinationIntent(deps, source, { browser: true }, intent);
+        return () => prefetch;
+      };
+      const read = prepareRead();
+      descriptor.revision = 'revision-later';
+      descriptor.captureFingerprint = 'changed';
+      descriptor.bootstrap.filterOptions.harness.push('later');
+      intent.topLevelDepth = 1;
+      intent.campaignChildrenDepth['campaign-1'] = 1;
+      intent.campaignSessionsDepth['campaign-1'] = 1;
+      try {
+        const result = await read();
+        expect(result?.descriptor).toEqual(expected);
+        expect(result?.sessions?.topLevel.pages).toHaveLength(2);
+        expect(result?.sessions?.query.revision).toBe(expected.revision);
+        expect(deps.queryClient.getQueryData(key)).toEqual(result);
+      } finally {
+        deps.queryClient.clear();
+      }
+    });
+  }
+
+  test('captures the destination before an asynchronous bootstrap or retry', async () => {
+    const seen: unknown[] = [];
+    const deps = overviewDependencies((input) => {
+      seen.push(input);
+      return Promise.resolve(successfulOverview(input));
+    });
+    const destination = overviewDestination('report');
+    const original = structuredClone(destination);
+    const options = reportDestinationQueryOptions(deps, destination, { browser: true });
+    destination.query.filters.harness.push('later');
+    destination.query.filters.query = 'changed';
+    try {
+      const result = await deps.queryClient.query(options);
+      expect(result.destination).toEqual(original);
+      expect(seen).toMatchObject([{ query: { filters: original.query.filters } }]);
+    } finally {
+      deps.queryClient.clear();
+    }
+  });
+
   test('region recovery resets its exact read and composite without discarding unrelated cache data', async () => {
     let calls = 0;
     const dependencies = overviewDependencies((request) => {

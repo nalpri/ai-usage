@@ -120,6 +120,37 @@ const trackAddressChanges = (page: Page): string[] => {
   });
   return addresses;
 };
+const BUILD_REPORT_SESSION = /^Open details for Build report UI\./;
+
+test('an expanding search stays scoped across history, reload and keyboard return from the drawer', async ({
+  page,
+}) => {
+  await openHydratedReport(page, '/?origin=%5B%5D');
+  const search = reportQueryField(page);
+  const text = 'İ'.repeat(300);
+  await search.fill(text);
+  await search.press('Enter');
+  const chip = page.getByTitle('Clear Query filter');
+  const empty = page.getByRole('heading', { name: 'No sessions match these filters' });
+  await expect(empty).toBeVisible();
+  await expect(chip).toContainText(text);
+  await page.goBack();
+  await expect(chip).toHaveCount(0);
+  await page.goForward();
+  await expect(empty).toBeVisible();
+  await page.reload();
+  await expect(empty).toBeVisible();
+  expect(new URL(page.url()).searchParams.get('q')).toBe(text);
+  await chip.click();
+  const opener = page.getByRole('button', { name: BUILD_REPORT_SESSION });
+  await opener.focus();
+  await page.keyboard.press('Enter');
+  const drawer = page.getByRole('dialog', { name: 'Session details', exact: true });
+  await expect(drawer).toBeVisible();
+  await page.goBack();
+  await expect(drawer).toBeHidden();
+  await expect(opener).toBeFocused();
+});
 test('only submitting the text changes the URL, Back drops a pending draft', async ({ page }) => {
   await openHydratedReport(page);
   const addresses = trackAddressChanges(page);

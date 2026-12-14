@@ -12,26 +12,27 @@ import {
   focusedTimelineDimensions,
   focusedTimelineGranularities,
   isFocusedTimelineDimension,
+  type SelectionGroup,
   timelineGranularities,
 } from './focused-report-model';
+import { buildSelectionBreakdown } from './focused-report-selection';
 import { assertAllowedKeys, assertExactKeys, requireRecord } from './focused-report-validation';
-import { type BoundaryIssue, boundaryFailureMessage, decodeOwned } from './schema-boundary';
+import { type BoundaryIssue, boundaryFailureMessage, decodeOwned, normalizedBy } from './schema-boundary';
 import { isServedRevision, parseServedRevision } from './served-revision';
 import {
   canonicalSessionQueryFilters,
   matchesSessionQuery,
   NormalizedSessionQueryFiltersSchema,
   parseSessionQueryRequest,
+  SessionFilterSnapshotSchema,
   type SessionPresentationRow,
-  SessionQueryFiltersSchema,
   SessionQueryRangeSchema,
 } from './session-query';
 
 const parseRevision = (value: unknown): string => parseServedRevision(value, 'revision');
 
 // ---------------------------------------------------------------------------------------------------
-// Request schemas. They decide whether a request is valid; the parsers then build the request from the
-// value they were given. A refused request keeps its message: the checks run in the order they always
+// Request schemas. Build only from decoded fields. For refusals, the checks run in the order they always
 // have, after the schema refused it (the fallback, never reached while the two agree, names the first
 // schema issue).
 // ---------------------------------------------------------------------------------------------------
@@ -42,7 +43,7 @@ const ServedRevisionSchema = Schema.declare((value: unknown): value is string =>
 
 /** The scope every focused read shares: the Session filters and range at one served revision. */
 const FocusedReportQueryScopeInputSchema = Schema.Struct({
-  filters: SessionQueryFiltersSchema,
+  filters: SessionFilterSnapshotSchema,
   range: SessionQueryRangeSchema,
   revision: ServedRevisionSchema,
 });
@@ -51,18 +52,19 @@ type FocusedReportQueryScopeInput = (typeof FocusedReportQueryScopeInputSchema)[
 
 const decodeFocusedReportQueryScope = decodeOwned(FocusedReportQueryScopeInputSchema);
 
-/** The scope a valid input reads as, normalized as a Session query normalizes its filters. */
-const buildFocusedReportQueryScope = (scope: FocusedReportQueryScopeInput): FocusedReportQueryScope => {
-  const parsed = parseSessionQueryRequest({
-    cursor: null,
-    filters: scope.filters,
-    pageSize: 1,
-    range: scope.range,
-    revision: scope.revision,
-    sort: [{ desc: true, id: 'date' }],
-  });
-  return { filters: parsed.filters, range: parsed.range, revision: parsed.revision };
-};
+const buildFocusedReportQueryScope = (scope: FocusedReportQueryScopeInput): FocusedReportQueryScope => ({
+  filters: scope.filters.canonical,
+  range: { ...scope.range },
+  revision: scope.revision,
+});
+
+const transportFor = <Request extends { query: FocusedReportQueryScope }>(
+  request: Request,
+  input: FocusedReportQueryScopeInput,
+): Request => ({
+  ...request,
+  query: { ...request.query, filters: input.filters.transport },
+});
 
 /** A scope once normalized: its query carries no bound, as a normalized Session query's does not. */
 const NormalizedFocusedReportQueryScopeSchema = Schema.Struct({
@@ -83,7 +85,7 @@ const FocusedReportQueryScopeSchema = FocusedReportQueryScopeInputSchema.pipe(
     ),
     SchemaTransformation.transform<FocusedReportQueryScope, FocusedReportQueryScopeInput>({
       decode: (scope) => buildFocusedReportQueryScope(scope),
-      encode: (scope) => scope,
+      encode: (scope) => ({ ...scope, filters: { canonical: scope.filters, transport: scope.filters } }),
     }),
   ),
 );
@@ -107,10 +109,10 @@ export const parseFocusedReportQueryScope = (value: unknown): FocusedReportQuery
   if (Result.isFailure(decoded)) {
     return refuseFocusedReportQueryScope(value, decoded.failure);
   }
-  return buildFocusedReportQueryScope(value as FocusedReportQueryScopeInput);
+  return buildFocusedReportQueryScope(decoded.success);
 };
 
-/** An overview request, its scope normalized as the parser normalizes it. Exported for the web contract. */
+/** An overview request, its scope normalized as the parser normalizes it. */
 export const FocusedOverviewRequestSchema = Schema.Struct({
   includeAdvanced: Schema.Boolean,
   includeCounterCoverage: Schema.optionalKey(Schema.Literal(true)),
@@ -121,7 +123,12 @@ export const FocusedOverviewRequestSchema = Schema.Struct({
   }),
 });
 
-const decodeFocusedOverviewRequest = decodeOwned(FocusedOverviewRequestSchema);
+const FocusedOverviewInputSchema = Schema.Struct({
+  ...FocusedOverviewRequestSchema.fields,
+  query: FocusedReportQueryScopeInputSchema,
+});
+type FocusedOverviewInput = typeof FocusedOverviewInputSchema.Type;
+const decodeFocusedOverviewRequest = decodeOwned(FocusedOverviewInputSchema);
 
 const refuseFocusedOverviewRequest = (value: unknown, issues: readonly BoundaryIssue[]): never => {
   const record = requireRecord(value, 'overview request');
@@ -143,19 +150,29 @@ const refuseFocusedOverviewRequest = (value: unknown, issues: readonly BoundaryI
   throw new Error(boundaryFailureMessage('overview request', issues));
 };
 
-export const parseFocusedOverviewRequest = (value: unknown): FocusedOverviewRequest => {
+const readFocusedOverview = (value: unknown): FocusedOverviewInput => {
   const decoded = decodeFocusedOverviewRequest(value);
   if (Result.isFailure(decoded)) {
     return refuseFocusedOverviewRequest(value, decoded.failure);
   }
-  const request = value as Omit<FocusedOverviewRequest, 'query'> & { readonly query: FocusedReportQueryScopeInput };
-  return {
-    includeAdvanced: request.includeAdvanced,
-    ...(request.includeCounterCoverage ? { includeCounterCoverage: true } : {}),
-    query: buildFocusedReportQueryScope(request.query),
-    timeline: { dimension: request.timeline.dimension, granularity: request.timeline.granularity },
-  };
+  return decoded.success;
 };
+
+const buildFocusedOverviewRequest = (request: FocusedOverviewInput): FocusedOverviewRequest => ({
+  includeAdvanced: request.includeAdvanced,
+  ...(request.includeCounterCoverage ? { includeCounterCoverage: true } : {}),
+  query: buildFocusedReportQueryScope(request.query),
+  timeline: { ...request.timeline },
+});
+
+export const parseFocusedOverviewRequest = (value: unknown): FocusedOverviewRequest =>
+  buildFocusedOverviewRequest(readFocusedOverview(value));
+
+export const FocusedOverviewTransportSchema = normalizedBy(
+  FocusedOverviewInputSchema,
+  (input) => transportFor(buildFocusedOverviewRequest(input), input.query),
+  'a bounded overview request',
+);
 
 const FocusedBreakdownRequestInputSchema = Schema.Struct({
   partitionText: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(512))),
@@ -181,12 +198,12 @@ const decodeNormalizedFocusedBreakdownRequest = decodeOwned(
 
 const buildFocusedBreakdownRequest = (request: FocusedBreakdownRequestInput): FocusedBreakdownRequest => ({
   query: buildFocusedReportQueryScope(request.query),
-  ...(request.partition ? { partition: request.partition } : {}),
+  ...(request.partition ? { partition: [...request.partition] } : {}),
   ...(request.partitionText ? { partitionText: request.partitionText } : {}),
   ...(request.includeObservatory === true ? { includeObservatory: true } : {}),
 });
 
-/** A breakdown request as `parseFocusedBreakdownRequest` returns it. Exported for the web contract. */
+/** A breakdown request as `parseFocusedBreakdownRequest` returns it. */
 export const FocusedBreakdownRequestSchema = FocusedBreakdownRequestInputSchema.pipe(
   Schema.decodeTo(
     // A normalized request has the shape of a request, its query unbounded.
@@ -197,7 +214,10 @@ export const FocusedBreakdownRequestSchema = FocusedBreakdownRequestInputSchema.
     ),
     SchemaTransformation.transform<FocusedBreakdownRequest, FocusedBreakdownRequestInput>({
       decode: (request) => buildFocusedBreakdownRequest(request),
-      encode: (request) => request,
+      encode: (request) => ({
+        ...request,
+        query: { ...request.query, filters: { canonical: request.query.filters, transport: request.query.filters } },
+      }),
     }),
   ),
 );
@@ -212,13 +232,21 @@ const refuseFocusedBreakdownRequest = (value: unknown, issues: readonly Boundary
   throw new Error(boundaryFailureMessage('breakdown request', issues));
 };
 
-export const parseFocusedBreakdownRequest = (value: unknown): FocusedBreakdownRequest => {
+const readFocusedBreakdown = (value: unknown): FocusedBreakdownRequestInput => {
   const decoded = decodeFocusedBreakdownRequest(value);
   if (Result.isFailure(decoded)) {
     return refuseFocusedBreakdownRequest(value, decoded.failure);
   }
-  return buildFocusedBreakdownRequest(value as FocusedBreakdownRequestInput);
+  return decoded.success;
 };
+export const parseFocusedBreakdownRequest = (value: unknown): FocusedBreakdownRequest =>
+  buildFocusedBreakdownRequest(readFocusedBreakdown(value));
+
+export const FocusedBreakdownTransportSchema = normalizedBy(
+  FocusedBreakdownRequestInputSchema,
+  (input) => transportFor(buildFocusedBreakdownRequest(input), input.query),
+  'a bounded breakdown request',
+);
 
 /** A request for the support of one served revision. Exported for the web contract. */
 export const FocusedRevisionRequestSchema = Schema.Struct({ revision: ServedRevisionSchema });
@@ -247,25 +275,39 @@ const canonicalFocusedScope = (scope: FocusedReportQueryScope) => ({
   revision: scope.revision,
 });
 
-export const focusedOverviewFingerprint = (input: FocusedOverviewRequest): string => {
-  const request = parseFocusedOverviewRequest(input);
-  return fingerprint('overview', {
+export const prepareOverviewRequest = (value: unknown) => {
+  const input = readFocusedOverview(value);
+  const request = buildFocusedOverviewRequest(input);
+  const identity = fingerprint('overview', {
     includeAdvanced: request.includeAdvanced,
     ...(request.includeCounterCoverage ? { includeCounterCoverage: true } : {}),
     query: canonicalFocusedScope(request.query),
     timeline: { dimension: request.timeline.dimension, granularity: request.timeline.granularity },
   });
+  return { request, transport: transportFor(request, input.query), fingerprint: identity };
 };
+export const focusedOverviewFingerprint = (input: FocusedOverviewRequest): string =>
+  prepareOverviewRequest(input).fingerprint;
 
-export const focusedBreakdownFingerprint = (input: FocusedBreakdownRequest): string => {
-  const request = parseFocusedBreakdownRequest(input);
-  return fingerprint('breakdown', {
+export const prepareBreakdownRequest = (value: unknown) => {
+  const input = readFocusedBreakdown(value);
+  const request = buildFocusedBreakdownRequest(input);
+  const identity = fingerprint('breakdown', {
     query: canonicalFocusedScope(request.query),
     ...(request.partition ? { partition: request.partition } : {}),
     ...(request.partitionText ? { partitionText: request.partitionText } : {}),
     ...(request.includeObservatory === true ? { includeObservatory: true } : {}),
   });
+  return {
+    request,
+    transport: transportFor(request, input.query),
+    fingerprint: identity,
+    selectionResult: (groups: readonly SelectionGroup[]) =>
+      buildSelectionBreakdown(request.query.revision, identity, groups),
+  };
 };
+export const focusedBreakdownFingerprint = (input: FocusedBreakdownRequest): string =>
+  prepareBreakdownRequest(input).fingerprint;
 
 export const focusedRevisionFingerprint = (kind: 'support', input: FocusedRevisionRequest): string =>
   fingerprint(kind, { revision: parseFocusedRevisionRequest(input).revision });

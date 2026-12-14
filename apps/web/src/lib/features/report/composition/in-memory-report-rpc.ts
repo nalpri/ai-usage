@@ -3,12 +3,10 @@ import {
   buildFocusedDateDomain,
   type FocusedReportSupport,
   type FocusedSupportResult,
-  focusedBreakdownFingerprint,
-  focusedOverviewFingerprint,
   focusedRevisionFingerprint,
-  parseFocusedBreakdownRequest,
-  parseFocusedOverviewRequest,
   parseFocusedRevisionRequest,
+  prepareFocusedBreakdown,
+  prepareFocusedOverview,
   projectFocusedBreakdown,
   projectFocusedOverview,
   projectFocusedSupport,
@@ -19,20 +17,17 @@ import type { SerializedRow } from '@ai-usage/report-core/report-data';
 import { parseSessionDetailRequest } from '@ai-usage/report-core/session-detail-request';
 import {
   enrichSessionPresentationRow,
-  parseSessionCampaignChildrenRequest,
   parseSessionLookupRequest,
-  parseSessionNeighborRequest,
-  parseSessionQueryRequest,
+  prepareSessionCampaignChildren,
+  prepareSessionNeighbor,
+  prepareSessionQuery,
   projectSessionCampaignChildren,
   projectSessionLookup,
   projectSessionNeighbors,
   projectSessionPage,
   type SessionPresentationRow,
   type SessionQueryServerResult,
-  sessionCampaignChildrenFingerprint,
   sessionLookupFingerprint,
-  sessionNeighborFingerprint,
-  sessionQueryFingerprint,
 } from '@ai-usage/report-core/session-query';
 import { parseSessionVcsResolveRequest } from '@ai-usage/report-core/session-vcs';
 import type { WebContractClient } from '@ai-usage/web-contract';
@@ -177,39 +172,39 @@ export const createInMemoryReportRpc = (options: InMemoryReportRpcOptions): WebC
           );
         }
         case 'report.focusedOverview': {
-          const request = parseFocusedOverviewRequest(input);
+          const { transport: request, fingerprint } = prepareFocusedOverview(input);
           return await exact(
             request.query.revision,
-            () => focusedOverviewFingerprint(request),
+            () => fingerprint,
             () => projectFocusedOverview(rows, support, request),
             'overview',
           );
         }
         case 'report.focusedBreakdown': {
-          const request = parseFocusedBreakdownRequest(input);
+          const { transport: request, fingerprint } = prepareFocusedBreakdown(input);
           // A linked filter suggestion runs independently of the destination and must not consume its failure.
           const leg = request.partition ? undefined : 'breakdown';
           return await exact(
             request.query.revision,
-            () => focusedBreakdownFingerprint(request),
+            () => fingerprint,
             () => projectFocusedBreakdown(rows, support, request),
             leg,
           );
         }
         case 'session.page': {
-          const request = parseSessionQueryRequest(input);
+          const { transport: request, fingerprint } = prepareSessionQuery(input);
           return await exact(
             request.revision,
-            () => sessionQueryFingerprint(request),
+            () => fingerprint,
             () => projectSessionPage(rows, request, support.timeZone),
             'session-page',
           );
         }
         case 'session.campaignChildren': {
-          const request = parseSessionCampaignChildrenRequest(input);
+          const { transport: request, fingerprint } = prepareSessionCampaignChildren(input);
           return await exact(
             request.query.revision,
-            () => sessionCampaignChildrenFingerprint(request),
+            () => fingerprint,
             () => projectSessionCampaignChildren(rows, request, support.timeZone),
             'campaign-children',
           );
@@ -223,10 +218,10 @@ export const createInMemoryReportRpc = (options: InMemoryReportRpcOptions): WebC
           );
         }
         case 'session.neighbors': {
-          const request = parseSessionNeighborRequest(input);
+          const { transport: request, fingerprint } = prepareSessionNeighbor(input);
           return await exact(
             request.query.revision,
-            () => sessionNeighborFingerprint(request),
+            () => fingerprint,
             () => projectSessionNeighbors(rows, request, support.timeZone),
           );
         }

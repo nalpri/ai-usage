@@ -1,6 +1,6 @@
 import { isRecord } from '@ai-usage/report-core/datasets';
 import {
-  parseSessionQueryRequest,
+  prepareSessionQuery,
   type SessionQueryRequest,
   sessionQueryFingerprint,
 } from '@ai-usage/report-core/session-query';
@@ -91,7 +91,7 @@ const destinationSessionsQuery = (data: unknown): SessionQueryRequest | undefine
     return;
   }
   try {
-    return parseSessionQueryRequest(data.sessions.query);
+    return prepareSessionQuery(data.sessions.query).transport;
   } catch {
     // A malformed sessions query is left out of canonicalization.
   }
@@ -185,7 +185,7 @@ const seedDestinationSessionsFromSessionPages = (client: QueryClient): void => {
     if (!(isRecord(data) && isSessionPagesSeed(data.sessions))) {
       continue;
     }
-    const sessionsQuery = parseSessionQueryRequest(data.sessions.query);
+    const sessionsQuery = prepareSessionQuery(data.sessions.query).transport;
     const topLevel = sessionPagesByIdentity.get(
       sessionQueryIdentity(sessionsQuery.revision, sessionQueryFingerprint(sessionsQuery)),
     );

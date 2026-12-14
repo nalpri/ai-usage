@@ -1,5 +1,6 @@
 import {
   parseSessionQueryRequest,
+  prepareSessionQuery,
   type SessionQueryRange,
   type SessionQueryRequest,
   sessionQueryFingerprint,
@@ -24,6 +25,7 @@ import {
   sessionCampaignInfiniteOptions,
   sessionPagesInfiniteOptions,
   sessionWindowIntentFingerprint,
+  snapshotSessionWindowIntent,
 } from './session-window';
 
 export class CampaignPageProgressError extends Error {
@@ -258,8 +260,39 @@ const restoreCollectedInfiniteEntries = (options: CampaignExplorationOptions): v
   }
 };
 
+const snapshotExploration = (input: CampaignExplorationOptions) => {
+  const { client, queryClient, intent, matching, timelineRange, anchors } = input;
+  const { transport: request, fingerprint } = prepareSessionQuery(input.request);
+  const options: CampaignExplorationOptions = {
+    client,
+    queryClient,
+    request,
+    intent: snapshotSessionWindowIntent(intent),
+    ...(timelineRange ? { timelineRange: { ...timelineRange } } : {}),
+    ...(matching ? { matching: { ...matching, rowIds: [...matching.rowIds] } } : {}),
+    ...(anchors
+      ? {
+          anchors: {
+            campaignKeys: [...(anchors.campaignKeys ?? [])],
+            memberRowIds: Object.fromEntries(
+              Object.entries(anchors.memberRowIds ?? {}).map(([key, ids]) => [key, [...ids]]),
+            ),
+          },
+        }
+      : {}),
+  };
+  return { options, fingerprint };
+};
+
 /** Replays intent with this revision's cursors and publishes only one complete coherent window. */
 export const ensureCampaignExploration = async (
+  input: CampaignExplorationOptions & { readonly signal: AbortSignal },
+): Promise<CampaignExplorationData> => {
+  input.signal.throwIfAborted();
+  return await replayExploration({ ...snapshotExploration(input).options, signal: input.signal });
+};
+
+const replayExploration = async (
   options: CampaignExplorationOptions & { readonly signal: AbortSignal },
   // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
 ): Promise<CampaignExplorationData> => {
@@ -346,14 +379,16 @@ const anchorsFingerprint = (anchors: CampaignExplorationAnchors | undefined): st
       .map(([key, ids]) => [key, [...ids].sort()]),
   });
 
-export const campaignsExplorationOptions = (options: CampaignExplorationOptions) =>
-  queryOptions({
+export const campaignsExplorationOptions = (input: CampaignExplorationOptions) => {
+  const { options, fingerprint } = snapshotExploration(input);
+  return queryOptions({
     ...webQueryPolicies.immutableRevision,
-    queryFn: ({ signal }) => ensureCampaignExploration({ ...options, signal }),
+    queryFn: ({ signal }) => replayExploration({ ...options, signal }),
     queryKey: immutableRevisionKey(
       'campaign-exploration',
       options.request.revision,
-      sessionQueryFingerprint(options.request),
+      fingerprint,
       `${sessionWindowIntentFingerprint(options.intent)}\0${anchorsFingerprint(options.anchors)}\0${JSON.stringify(options.matching ?? null)}\0${JSON.stringify(options.timelineRange ?? options.request.range)}`,
     ),
   });
+};

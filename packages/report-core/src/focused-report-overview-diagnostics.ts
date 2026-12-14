@@ -5,7 +5,6 @@ import {
   MAX_TIMELINE_SERIES,
   OTHER_MEMBER_SUMMARY_LIMIT,
 } from './focused-report-model';
-import { focusedOverviewFingerprint } from './focused-report-requests';
 import {
   assertApiPriceMeasurement,
   assertFocusedDateDomain,
@@ -566,13 +565,14 @@ const assertOverviewView = (value: unknown, includeAdvanced: boolean): void => {
 export const refuseFocusedOverviewResult = (
   value: unknown,
   request: FocusedOverviewRequest,
+  requestFingerprint: string,
   issues: readonly BoundaryIssue[],
 ): never => {
   const record = assertResultEnvelope(
     value,
     ['dateDomain', 'metadata', 'requestFingerprint', 'revision', 'summary', 'timeline', 'view'],
     request.query.revision,
-    focusedOverviewFingerprint(request),
+    requestFingerprint,
   );
   assertFocusedDateDomain(record.dateDomain, 'overview dateDomain');
   const metadata = requireRecord(record.metadata, 'overview metadata');

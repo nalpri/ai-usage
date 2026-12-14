@@ -4,11 +4,9 @@ import {
 } from '@ai-usage/report-core/session-detail-request';
 import {
   parseSessionLookupRequest,
-  parseSessionNeighborRequest,
-  parseSessionQueryRequest,
+  prepareSessionNeighbor,
+  prepareSessionQuery,
   sessionLookupFingerprint,
-  sessionNeighborFingerprint,
-  sessionQueryFingerprint,
 } from '@ai-usage/report-core/session-query';
 import { parseSessionVcsResolveRequest } from '@ai-usage/report-core/session-vcs';
 import type {
@@ -46,20 +44,12 @@ const isPageFromIdentity = (key: readonly unknown[] | undefined, identity: Sessi
   typeof key[5] === 'string' &&
   key[5].startsWith('page:');
 
-export const sessionPageKey = (request: SessionQueryRequest) => {
-  const parsed = parseSessionQueryRequest(request);
-  return immutableRevisionKey(
-    sessionFamily,
-    parsed.revision,
-    sessionQueryFingerprint(parsed),
-    pageDestination(parsed.cursor),
-  );
-};
-
-export const sessionNeighborsKey = (request: SessionNeighborRequest) => {
-  const parsed = parseSessionNeighborRequest(request);
-  return immutableRevisionKey(sessionFamily, parsed.query.revision, sessionNeighborFingerprint(parsed), 'neighbors');
-};
+const pageKey = ({ transport, fingerprint }: ReturnType<typeof prepareSessionQuery>) =>
+  immutableRevisionKey(sessionFamily, transport.revision, fingerprint, pageDestination(transport.cursor));
+const neighborsKey = ({ transport, fingerprint }: ReturnType<typeof prepareSessionNeighbor>) =>
+  immutableRevisionKey(sessionFamily, transport.query.revision, fingerprint, 'neighbors');
+export const sessionPageKey = (request: SessionQueryRequest) => pageKey(prepareSessionQuery(request));
+export const sessionNeighborsKey = (request: SessionNeighborRequest) => neighborsKey(prepareSessionNeighbor(request));
 
 export const sessionLookupKey = (request: SessionLookupRequest) => {
   const parsed = parseSessionLookupRequest(request);
@@ -81,15 +71,15 @@ export const sessionPageQueryOptions = (
   request: SessionQueryRequest,
   execution: SessionQueryExecution,
 ) => {
-  const parsed = parseSessionQueryRequest(request);
-  const identity = { fingerprint: sessionQueryFingerprint(parsed), revision: parsed.revision };
+  const prepared = prepareSessionQuery(request);
+  const identity = { fingerprint: prepared.fingerprint, revision: prepared.transport.revision };
   return queryOptions({
     ...webQueryPolicies.immutableRevision,
     enabled: execution.browser,
     placeholderData: (previousData, previousQuery) =>
       isPageFromIdentity(previousQuery?.queryKey, identity) ? keepPreviousData(previousData) : undefined,
-    queryFn: async ({ signal }) => await client.page(parsed, signal),
-    queryKey: sessionPageKey(parsed),
+    queryFn: async ({ signal }) => await client.page(prepared.transport, signal),
+    queryKey: pageKey(prepared),
   });
 };
 
@@ -98,12 +88,12 @@ export const sessionNeighborsQueryOptions = (
   request: SessionNeighborRequest,
   execution: SessionQueryExecution,
 ) => {
-  const parsed = parseSessionNeighborRequest(request);
+  const prepared = prepareSessionNeighbor(request);
   return queryOptions({
     ...webQueryPolicies.immutableRevision,
     enabled: execution.browser,
-    queryFn: async ({ signal }) => await client.neighbors(parsed, signal),
-    queryKey: sessionNeighborsKey(parsed),
+    queryFn: async ({ signal }) => await client.neighbors(prepared.transport, signal),
+    queryKey: neighborsKey(prepared),
   });
 };
 
@@ -167,14 +157,14 @@ export const sessionVcsQueryOptions = (
   });
 };
 
-const disabledSessionRequest = parseSessionQueryRequest({
+const disabledSessionRequest: SessionQueryRequest = {
   cursor: null,
   filters: { fields: {}, harness: [], machine: [], origin: [], query: '' },
   pageSize: 1,
   range: { from: null, to: null },
   revision: 'disabled-session-query',
   sort: [{ desc: true, id: 'date' }],
-});
+};
 
 /**
  * One exact page for a detail route the window does not hold (a campaign
@@ -186,7 +176,7 @@ export const optionalSessionPageQueryOptions = (
   request: SessionQueryRequest | undefined,
   execution: SessionQueryExecution,
 ) => {
-  const parsed = parseSessionQueryRequest(request ?? disabledSessionRequest);
+  const prepared = prepareSessionQuery(request ?? disabledSessionRequest);
   return queryOptions({
     ...webQueryPolicies.immutableRevision,
     enabled: execution.browser && request !== undefined,
@@ -194,12 +184,12 @@ export const optionalSessionPageQueryOptions = (
       const previousRevision = previousQuery?.queryKey[3];
       return request !== undefined &&
         typeof previousRevision === 'string' &&
-        previousQuery?.queryKey[4] === sessionQueryFingerprint({ ...parsed, revision: previousRevision })
+        previousQuery?.queryKey[4] === prepared.fingerprint
         ? previousData
         : undefined;
     },
-    queryFn: async ({ signal }) => await client.page(parsed, signal),
-    queryKey: sessionPageKey(parsed),
+    queryFn: async ({ signal }) => await client.page(prepared.transport, signal),
+    queryKey: pageKey(prepared),
   });
 };
 

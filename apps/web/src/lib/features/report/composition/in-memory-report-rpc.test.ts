@@ -9,8 +9,8 @@ import {
   projectSessionPage,
 } from '@ai-usage/report-core/session-query';
 import { demoReportPayload } from '../../../foundation/report-data';
-import { createWebQueryClient } from '../../../query/client';
-import { refreshReportDestination } from '../../../query/options/report-destination';
+import { createHydratedWebQueryClient, createWebQueryClient, dehydrateWebQueryClient } from '../../../query/client';
+import { refreshReportDestination, reportDestinationKey } from '../../../query/options/report-destination';
 import { createReportClient } from '../../../rpc/report-client';
 import { createSessionClientAdapter } from '../../../rpc/session-client';
 import { readSelection } from '../breakdown/selection';
@@ -50,6 +50,61 @@ const clients = (options: Partial<InMemoryReportRpcOptions> = {}) => {
 };
 
 describe('in-memory report contract', () => {
+  test('matches the expanding search in a hydrated window, preserves activity scope and isolates linked suggestions', async () => {
+    const text = 'İ'.repeat(300);
+    const matching = rows.slice(0, 1).map((row) => ({ ...row, name: text, sessionLabel: text }));
+    const legs: InMemoryReadLeg[] = [];
+    const services = clients({
+      rows: [...matching, ...rows],
+      beforeAnswer: (leg) => {
+        legs.push(leg);
+        if (leg === 'breakdown') {
+          return Promise.reject(new Error('Main analysis failed'));
+        }
+        return Promise.resolve();
+      },
+    });
+    const queryClient = createWebQueryClient();
+    const filters = { ...page.filters, query: text };
+    const scope = { ...query, filters };
+    try {
+      const result = await refreshReportDestination(
+        { ...services, queryClient },
+        { kind: 'sessions', query: scope, sessions: { ...sessions, filters }, timeline: INITIAL_REPORT_TIMELINE },
+      );
+      expect(result.sessions?.topLevel.pages[0]?.sessionCount).toBe(1);
+      expect(result.overview.summary.sessionCount).toBe(1);
+      const hydrated = createHydratedWebQueryClient(dehydrateWebQueryClient(queryClient));
+      try {
+        expect(hydrated.getQueryData(reportDestinationKey())).toMatchObject({
+          sessions: { query: { filters: { query: text } } },
+        });
+      } finally {
+        hydrated.clear();
+      }
+      const activity = await services.reportClient.getReportActivityRange({
+        ...defaultReportActivitySelection,
+        range: 'all',
+        revision,
+        query: text,
+      });
+      expect(activity.ok && activity.range.cells.reduce((n, cell) => n + cell[2], 0)).toBe(1);
+      const search = { ...scope, revision };
+      const read = readSelection(services.reportClient);
+      const suggestions = await read(
+        { query: search, partition: ['model'], partitionText: 'no-match' },
+        new AbortController().signal,
+      );
+      expect(suggestions.partitions).toEqual([]);
+      expect(legs).not.toContain('breakdown');
+      await expect(services.reportClient.getFocusedReportBreakdown({ query: search })).rejects.toThrow(
+        'Main analysis failed',
+      );
+    } finally {
+      queryClient.clear();
+    }
+  });
+
   test('loads all three destinations through the composite Query at one revision', async () => {
     const dependencies = { ...clients(), queryClient: createWebQueryClient() };
     try {

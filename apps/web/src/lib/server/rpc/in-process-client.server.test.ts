@@ -1,7 +1,17 @@
 import { describe, expect, type Mock, spyOn, test } from 'bun:test';
+import { projectFocusedBreakdown, projectFocusedOverview } from '@ai-usage/report-core/focused-report-query';
+import {
+  projectSessionCampaignChildren,
+  projectSessionNeighbors,
+  projectSessionPage,
+  type SessionQueryRequest,
+} from '@ai-usage/report-core/session-query';
 import type { WebContractClient } from '@ai-usage/web-contract';
 import { ORPCError } from '@orpc/server';
+import { demoReportPayload } from '../../foundation/report-data';
 import { createWebRpcClient } from '../../rpc/client';
+import { createReportClient } from '../../rpc/report-client';
+import { createSessionClientAdapter } from '../../rpc/session-client';
 import { E2E_SKILLS_FIXTURE_HEADER } from './e2e-fixture-profile';
 import { createWebRpcHttpHandler } from './handler.server';
 import { createInProcessWebRpcClient, ssrSkillsFixtureVariant } from './in-process-client.server';
@@ -91,6 +101,92 @@ const failureOf = async (call: () => Promise<unknown>): Promise<ObservedError & 
 const shapeOf = ({ code, defined, status }: ObservedError): ObservedError => ({ code, defined, status });
 
 describe('in-process Web RPC client', () => {
+  test('a maximum length Unicode activity search reaches the GET-only reader', async () => {
+    const seen: unknown[] = [];
+    const answer = {
+      error: { message: 'No publication', reason: 'no-publication', tag: 'RevisionUnavailable' },
+      ok: false,
+    } as const;
+    const client = httpClient(
+      dependencies({
+        report: services({
+          getReportActivityRange: (input: unknown) => {
+            seen.push(input);
+            return Promise.resolve(answer);
+          },
+        }),
+      }),
+    );
+    const selection = { range: '30d', query: 'İ'.repeat(512), machine: [], harness: [], origin: [] };
+    expect(await client.report.activityRange(selection)).toEqual(answer);
+    expect(seen).toEqual([selection]);
+    const refused = await enforceRpcRequestPolicy(
+      new Request('http://127.0.0.1:3000/rpc/report/activityRange', { method: 'POST' }),
+      'live',
+    );
+    expect(refused).toBeInstanceOf(Response);
+    if (refused instanceof Response) {
+      expect(refused.status).toBe(405);
+    }
+  });
+  test('SSR and HTTP hand bounded search text to all five readers and return matching envelopes', async () => {
+    const revision = 'revision-1';
+    const filters = { fields: {}, harness: [], machine: [], origin: [], query: 'İ'.repeat(300) };
+    const scope = { filters, revision, range: { from: null, to: null } };
+    const page: SessionQueryRequest = { ...scope, cursor: null, pageSize: 2, sort: [{ desc: true, id: 'date' }] };
+    const children = { query: page, campaignKey: 'campaign-1' };
+    const neighbors = { query: page, rowId: 'row-1' };
+    const overview = {
+      includeAdvanced: false,
+      query: scope,
+      timeline: { dimension: 'model', granularity: 'day' },
+    } as const;
+    const breakdown = { query: scope, partition: ['model'] } as const;
+    const { rows, tableRows: _table, ...support } = demoReportPayload;
+    const envelope = <Data extends { requestFingerprint: string }>(data: Data) => ({
+      data,
+      ok: true as const,
+      requestFingerprint: data.requestFingerprint,
+      revision,
+    });
+    const answers = {
+      sessions: envelope(projectSessionPage(rows, page)),
+      'campaign-children': envelope(projectSessionCampaignChildren(rows, children)),
+      neighbors: envelope(projectSessionNeighbors(rows, neighbors)),
+      overview: envelope(projectFocusedOverview(rows, support, overview)),
+      breakdown: envelope(projectFocusedBreakdown(rows, support, breakdown)),
+    };
+    const seen: unknown[] = [];
+    const deps = dependencies({
+      session: services({
+        runRevisionQuery: (kind: keyof typeof answers, input: unknown) => {
+          seen.push(input);
+          return Promise.resolve(answers[kind]);
+        },
+      }),
+      report: services({
+        runFocusedOverview: (input: unknown) => {
+          seen.push(input);
+          return Promise.resolve(answers.overview);
+        },
+        runFocusedBreakdown: (input: unknown) => {
+          seen.push(input);
+          return Promise.resolve(answers.breakdown);
+        },
+      }),
+    });
+    for (const rpc of [await inProcessClient(deps), httpClient(deps)]) {
+      const session = createSessionClientAdapter(rpc.session);
+      const report = createReportClient(rpc);
+      expect(await session.page(page)).toEqual(answers.sessions);
+      expect(await session.campaignChildren(children)).toEqual(answers['campaign-children']);
+      expect(await session.neighbors(neighbors)).toEqual(answers.neighbors);
+      expect(await report.getFocusedReportOverview(overview)).toEqual(answers.overview);
+      expect(await report.getFocusedReportBreakdown(breakdown)).toEqual(answers.breakdown);
+      expect(seen.splice(0)).toEqual([page, children, neighbors, overview, breakdown]);
+    }
+  });
+
   test('runs the procedure the browser calls and returns its validated output', async () => {
     let calls = 0;
     const routerDependencies = dependencies({

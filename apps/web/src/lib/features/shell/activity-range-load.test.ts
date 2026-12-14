@@ -109,6 +109,25 @@ test('a defect in acquiring the client is reported, but still cannot fail the do
 const pageSelection = (routeId: string | null, address: string): ReportActivitySelection =>
   activitySelectionForPage(routeId, new URL(address, 'http://127.0.0.1'));
 
+test('an unrelated page never widens a refused activity search', async () => {
+  const text = 'x'.repeat(513);
+  expect(pageSelection('/work', `/work?q=${text}`)).toEqual(defaultReportActivitySelection);
+  const selection = pageSelection('/(report)', `/?q=${text}`);
+  expect(selection.query).toBe(text);
+  const seen: ReportActivitySelection[] = [];
+  const logged = spyOn(console, 'error').mockImplementation(() => undefined);
+  try {
+    const state = await loadWith((input) => {
+      seen.push(input);
+      return Promise.reject(new ORPCError('BAD_REQUEST'));
+    }, selection);
+    expect(seen).toEqual([selection]);
+    expect(state.dehydratedState.queries).toHaveLength(0);
+    expect(logged).toHaveBeenCalledTimes(1);
+  } finally {
+    logged.mockRestore();
+  }
+});
 test('the selection of a page is the period and filters its address carries through the dashboard codec', () => {
   expect(pageSelection('/(report)', '/')).toEqual(defaultReportActivitySelection);
   expect(pageSelection('/work', '/work?range=7d&harness=%5B%22Codex%22%5D&machine=%5B%22m1%22%5D')).toEqual({
