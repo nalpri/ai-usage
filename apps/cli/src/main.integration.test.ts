@@ -953,6 +953,16 @@ const parseQuotaFeed = (stdout: string): ProviderStatusDataset => {
   return feed;
 };
 
+test('Ctrl-C during a stored quota read exits 130 without a feed or a stack trace', async () => {
+  await withCliSandbox(async ({ root, runCli }) => {
+    const preload = new URL('./test-support/fixtures/interrupt-store-read.ts', import.meta.url);
+    const result = await runCli(['quota', '--stored', '--json'], { env: { BUN_OPTIONS: `--preload=${preload}` } });
+    expect(result).toMatchObject({ exitCode: 130, signalCode: null, stdout: '', stderr: '' });
+    const events = await readWideEvents(path.join(root, 'logs'));
+    expect(events).toMatchObject([{ boundary: 'cli.quota', outcome: 'interrupted' }]);
+  });
+});
+
 test('quota --stored --json reads an empty sandbox as an empty feed without starting an engine', async () => {
   // No codex stub on PATH on purpose: a stored read must never reach a provider or an engine.
   await withCliSandbox(async ({ root, runCli }) => {

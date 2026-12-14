@@ -20,6 +20,7 @@ import {
   createServedUsageSnapshot,
   hostSnapshotSource,
   readLatestProviderQuotas,
+  readProviderQuotaHistory,
   reportSourceIdsFor,
   withoutPreRangePoints,
 } from './usage-read-model';
@@ -280,16 +281,24 @@ test('drops a series whose only observation predates the requested range', () =>
   expect(withoutPreRangePoints([anchorOnly], from)).toEqual([]);
 });
 
-test('reports a missing store to latest-quota callers as a typed store-missing error without creating it', async () => {
+test('reports store-missing to both quota readers without creating a store', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'ai-usage-cli-latest-quota-'));
   try {
-    const failure = await readLatestProviderQuotas(path.join(root, 'usage.sqlite')).then(
-      () => null,
-      (error: unknown) => error,
+    const input = { dbPath: path.join(root, 'usage.sqlite'), signal: new AbortController().signal };
+    const latest = await Effect.runPromise(Effect.flip(readLatestProviderQuotas(input)));
+    const history = await Effect.runPromise(
+      Effect.flip(
+        readProviderQuotaHistory({
+          ...input,
+          from: '2026-07-14T00:00:00.000Z',
+          to: '2026-07-15T00:00:00.000Z',
+        }),
+      ),
     );
-
-    expect(failure).toBeInstanceOf(UsageStoreError);
-    expect((failure as UsageStoreError).reason).toBe('store-missing');
+    for (const failure of [latest, history]) {
+      expect(failure).toBeInstanceOf(UsageStoreError);
+      expect(failure.reason).toBe('store-missing');
+    }
     expect(await readdir(root)).toEqual([]);
   } finally {
     await rm(root, { force: true, recursive: true });
@@ -335,6 +344,56 @@ const storedQuota = (
       },
     ],
   },
+});
+
+test('quota history keeps every provider, drops the pre-range anchor and marks reduced results partial', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'ai-usage-cli-quota-history-'));
+  try {
+    const dbPath = path.join(root, 'usage.sqlite');
+    const at = (minute: number) => new Date(Date.UTC(2026, 6, 15, 11, minute)).toISOString();
+    const reading = (minute: number, windows: number, providerKey = 'codex') => {
+      const observation = storedQuota(at(minute), at(minute)).observation;
+      return {
+        observation: {
+          ...observation,
+          providerKey,
+          windows: Array.from({ length: windows }, (_, index) => ({
+            ...observation.windows[0]!,
+            id: `window-${index}`,
+            usedPercent: minute,
+            remainingPercent: 100 - minute,
+          })),
+        },
+        sourceEventKey: `event-${minute}`,
+      };
+    };
+    await Effect.runPromise(
+      importProviderQuotaBatch({
+        dbPath,
+        checkpointUpdates: [],
+        items: [
+          reading(1, 1),
+          reading(3, 1),
+          reading(4, 1, 'other'),
+          ...[5, 6, 7, 8, 9].map((minute) => reading(minute, 200)),
+        ],
+      }),
+    );
+    const input = { dbPath, from: at(2), signal: new AbortController().signal };
+    const history = await Effect.runPromise(readProviderQuotaHistory({ ...input, to: at(4) }));
+    expect(history.partial).toBe(false);
+    expect(history.points.map(({ firstObservedAt, providerKey }) => [firstObservedAt, providerKey])).toEqual([
+      [at(3), 'codex'],
+      [at(4), 'other'],
+    ]);
+    const reduced = await Effect.runPromise(readProviderQuotaHistory({ ...input, to: at(9) }));
+    expect(reduced.partial).toBe(true);
+    expect(reduced.points.length).toBeLessThanOrEqual(1000);
+    expect(reduced.points[0]?.firstObservedAt).toBe(at(3));
+    expect(reduced.points.at(-1)?.firstObservedAt).toBe(at(9));
+  } finally {
+    await rm(root, { force: true, recursive: true });
+  }
 });
 
 test('keeps a merged reading confirmed recently fresh even though it was first seen long ago', () => {
@@ -383,7 +442,7 @@ test('reads one Codex entry from a store holding a superseded unscoped head', as
       }),
     );
 
-    const latest = await readLatestProviderQuotas(dbPath);
+    const latest = await Effect.runPromise(readLatestProviderQuotas({ dbPath, signal: new AbortController().signal }));
 
     expect(latest.map((provider) => ({ generatedAt: provider.generatedAt, key: provider.key }))).toEqual([
       { generatedAt: '2026-10-27T20:33:00.000Z', key: 'codex:ee40c8e243efcef5' },
