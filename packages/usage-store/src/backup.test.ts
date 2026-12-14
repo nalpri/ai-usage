@@ -117,8 +117,12 @@ const failureOf = async (effect: Effect.Effect<unknown, { readonly reason: strin
 const shapeSchemaFour = (dbPath: string): void =>
   withDatabase(dbPath, (db) => {
     db.exec('CREATE TABLE replication_outbox_state (singleton INTEGER PRIMARY KEY CHECK (singleton = 1))');
+    db.exec('INSERT INTO replication_outbox_state (singleton) VALUES (1)');
     db.exec('PRAGMA user_version = 4');
   });
+
+const outboxRowsOf = (dbPath: string) =>
+  readOnly(dbPath, (db) => db.query('SELECT singleton FROM replication_outbox_state').all());
 
 /** Runs `use` and returns the paths whose descriptors were fsynced meanwhile, in order. */
 const syncedPathsDuring = async (use: () => Promise<unknown>): Promise<readonly string[]> => {
@@ -226,6 +230,7 @@ describe('backupUsageStore: the manual store backup', () => {
     const writer = new Database(dbPath, { create: false, readwrite: true });
     let result: { readonly file: string; readonly manifest: UsageStoreBackupManifest };
     try {
+      expect(writer.query('PRAGMA journal_mode').get()).toEqual({ journal_mode: 'wal' });
       writer.exec('BEGIN IMMEDIATE');
       writer.exec("INSERT INTO usage_store_metadata (key, value) VALUES ('uncommitted-marker', 1)");
       writer.exec('DELETE FROM usage_rows WHERE row_key = (SELECT min(row_key) FROM usage_rows)');
@@ -363,6 +368,7 @@ describe('the pre-migration snapshot of the writer open', () => {
     const copyPath = path.join(snapshotDirectoryOf(dbPath), copies[0] ?? '');
     expect(userVersionOf(copyPath)).toBe(4);
     expect(tablesOf(copyPath)).toContain('replication_outbox_state');
+    expect(outboxRowsOf(copyPath)).toEqual([{ singleton: 1 }]);
     expect(usageRowCountOf(copyPath)).toBe(2);
     expect(await modeOf(copyPath)).toBe(0o600);
     expect(await modeOf(snapshotDirectoryOf(dbPath))).toBe(0o700);
@@ -513,6 +519,7 @@ describe('the pre-migration snapshot of the writer open', () => {
     expect(await openFailure(dbPath)).toBe('migration-failure');
     expect(userVersionOf(dbPath)).toBe(4);
     expect(tablesOf(dbPath)).toContain('replication_outbox_state');
+    expect(outboxRowsOf(dbPath)).toEqual([{ singleton: 1 }]);
     expect(await readFile(occupied, 'utf8')).toBe('not a directory');
   });
 
