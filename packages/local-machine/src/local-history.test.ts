@@ -8,6 +8,7 @@ import { isMissingHistoryFileError, LocalHistoryError } from '@ai-usage/local-ma
 import {
   HISTORY_ARCHIVE_MAX_DECOMPRESSED_BYTES,
   HISTORY_JSONL_MAX_BYTES,
+  HISTORY_LINE_MAX_BYTES,
 } from '@ai-usage/local-machine/history-budgets';
 import {
   createBoundedLineEmitter,
@@ -580,6 +581,142 @@ const withRealAndMemoryFixture = async (
 
 const failureOf = (effect: Effect.Effect<unknown, LocalHistoryError>): Promise<LocalHistoryError> =>
   Effect.runPromise(Effect.flip(effect));
+
+test('disk and memory visit the same literal records in plain files and archives', async () => {
+  for (const [content, expected, bytes, carriageReturns, oversizedLines] of [
+    ['', [], 0, 0, 0],
+    ['{}\n', ['{}'], 3, 0, 0],
+    ['{}\n\n', ['{}', ''], 4, 0, 0],
+    ['{}', ['{}'], 2, 0, 0],
+    ['{}\r\n\r\n', ['{}', ''], 6, 2, 0],
+    ['\uFEFFé\r', ['é'], 6, 1, 0],
+    ['abc\r\né\nok!\nok', ['é', 'ok'], 14, 0, 2],
+  ] as const) {
+    await withRealAndMemoryFixture({ a: content, 'a.zst': Bun.zstdCompressSync(content) }, async (reader, at) => {
+      for (const name of ['a', 'a.zst']) {
+        const visited: string[] = [];
+        const read = reader.readLines(at(name), (line) => visited.push(line), { maxLineBytes: 2 });
+        const stats = name === 'a' ? Effect.runSync(read) : await Effect.runPromise(read);
+        expect(visited).toEqual([...expected]);
+        expect(stats).toEqual({ bytes, carriageReturns, lines: expected.length, oversizedLines });
+      }
+    });
+  }
+});
+
+test.each(['plain.jsonl', 'archive.jsonl.zst'])(
+  'reads %s only when the Effect runs, including its size check',
+  async (name) => {
+    const bytes = name.endsWith('.zst') ? Bun.zstdCompressSync('{}\n') : Buffer.from('{}\n');
+    await withRealAndMemoryFixture({ [name]: bytes }, async (reader, at) => {
+      const visited: string[] = [];
+      const read = reader.readLines(at(name), (line) => visited.push(line));
+      const bounded = reader.readLines(at(name), (line) => visited.push(line), { maxBytes: bytes.length - 1 });
+      if (reader instanceof TestMemoryStorage) {
+        reader.remove(name);
+      } else {
+        fs.unlinkSync(at(name));
+      }
+      for (const effect of [read, bounded]) {
+        const failure = await failureOf(effect);
+        expect(failure.operation).toBe('readLines');
+        expect(isMissingHistoryFileError(failure)).toBe(true);
+      }
+      expect(visited).toEqual([]);
+    });
+  },
+);
+
+test('both adapters reject invalid UTF-8 separately from archive failures', async () => {
+  const invalid = Buffer.from([0xc3]);
+  await withRealAndMemoryFixture({ a: invalid, 'a.zst': Bun.zstdCompressSync(invalid) }, async (reader, at) => {
+    for (const name of ['a', 'a.zst']) {
+      const visited: string[] = [];
+      const failure = await failureOf(reader.readLines(at(name), (line) => visited.push(line)));
+      expect(failure.operation).toBe('readLines');
+      expect(visited).toEqual([]);
+    }
+  });
+});
+
+test('fixture text, metadata and range reads see the current bytes when run', async () => {
+  const storage = new TestMemoryStorage();
+  const file = path.join(storage.home, 'config');
+  storage.writeText('config', 'old');
+  const text = storage.readText(file, 3);
+  const config = storage.readConfigText(file, 3);
+  const metadata = storage.readFileMetadata(file);
+  const range = storage.readTextRange(file, 0, 9);
+  const lines = storage.readLines(file, () => undefined, { maxBytes: 3 });
+  storage.writeText('config', 'éé');
+  for (const [operation, read] of [
+    ['readText', text],
+    ['readConfigText', config],
+    ['readLines', lines],
+  ] as const) {
+    expect((await failureOf(read)).operation).toBe(operation);
+  }
+  expect(Effect.runSync(metadata).size).toBe(4);
+  expect(Effect.runSync(range)).toEqual({ bytesRead: 4, text: 'éé' });
+  storage.remove('config');
+  expect(isMissingHistoryFileError(await failureOf(metadata))).toBe(true);
+});
+
+test('memory enforces the default line budget and allows an explicit override', async () => {
+  const reader = new TestMemoryStorage();
+  const content = `${'x'.repeat(HISTORY_LINE_MAX_BYTES + 1)}\nok\n`;
+  reader.writeText('a', content);
+  reader.writeBytes('a.zst', Bun.zstdCompressSync(content));
+  for (const name of ['a', 'a.zst']) {
+    const file = path.join(reader.home, name);
+    const visited: number[] = [];
+    const visit = (line: string) => visited.push(line.length);
+    expect(await Effect.runPromise(reader.readLines(file, visit))).toEqual({
+      bytes: content.length,
+      carriageReturns: 0,
+      lines: 1,
+      oversizedLines: 1,
+    });
+    expect(visited.splice(0)).toEqual([2]);
+    expect(
+      await Effect.runPromise(reader.readLines(file, visit, { maxLineBytes: HISTORY_LINE_MAX_BYTES + 1 })),
+    ).toEqual({ bytes: content.length, carriageReturns: 0, lines: 2, oversizedLines: 0 });
+    expect(visited).toEqual([HISTORY_LINE_MAX_BYTES + 1, 2]);
+  }
+});
+
+test('memory distinguishes missing and empty directories and files', async () => {
+  const reader = new TestMemoryStorage();
+  const at = (name: string) => path.join(reader.home, name);
+  const missing = await failureOf(reader.readDir(at('absent')));
+  expect(missing).toMatchObject({ operation: 'readDir', path: at('absent') });
+  expect(isMissingHistoryFileError(missing)).toBe(true);
+  expect(Effect.runSync(reader.exists(at('absent')))).toBe(false);
+  expect(Effect.runSync(walkFiles(reader, at('absent'), isHistory))).toEqual([]);
+  expect(Effect.runSync(reader.exists(reader.home))).toBe(true);
+  expect(Effect.runSync(reader.readDir(reader.home))).toEqual([]);
+  reader.createDirectory('empty/');
+  reader.writeBytes('binary/file', Buffer.from([1]));
+  reader.writeText('text/line', 'line');
+  reader.writeDatabaseRows('sql/sub/database', 'SELECT 1', []);
+  expect(Effect.runSync(reader.readDir(reader.home)).map((entry) => entry.name)).toEqual([
+    'binary',
+    'empty',
+    'sql',
+    'text',
+  ]);
+  expect(Effect.runSync(reader.exists(at('sql/sub')))).toBe(true);
+  expect(Effect.runSync(reader.readDir(at('sql/sub'))).map((entry) => entry.name)).toEqual(['database']);
+  const wrongKind = await failureOf(reader.readDir(at('binary/file')));
+  expect(wrongKind.operation).toBe('readDir');
+  expect(isMissingHistoryFileError(wrongKind)).toBe(false);
+  reader.remove('binary/file');
+  reader.remove('text/line');
+  for (const name of ['binary', 'text', 'empty']) {
+    expect(Effect.runSync(reader.exists(at(name)))).toBe(true);
+    expect(Effect.runSync(reader.readDir(at(name)))).toEqual([]);
+  }
+});
 
 test('readFileMetadata gives the size and modification time of a file, and fails a missing one as missing', async () => {
   await withRealAndMemoryFixture({ 'rollout.jsonl': 'é\nline\n' }, async (reader, at, kind) => {
@@ -1171,19 +1308,23 @@ test('fails an archive whose later block is corrupt after its earlier lines were
     ]);
     const archivePath = path.join(root, 'late-corruption.jsonl.zst');
     fs.writeFileSync(archivePath, archive);
-    const visited: string[] = [];
-    const result = await Effect.runPromise(
-      Effect.result(createLocalHistoryStorage(root).readLines(archivePath, (visitedLine) => visited.push(visitedLine))),
-    );
-    expect(result._tag).toBe('Failure');
-    if (result._tag === 'Failure') {
-      expect(result.failure).toMatchObject({ operation: 'readLines.decompress', path: archivePath });
-      expect(((result.failure.cause as Error).cause as Error).message).toBe(
-        (await readerDecoderFailure(archive)) as string,
+    const memory = new TestMemoryStorage(root);
+    memory.writeBytes('late-corruption.jsonl.zst', archive);
+    for (const reader of [createLocalHistoryStorage(root), memory]) {
+      const visited: string[] = [];
+      const result = await Effect.runPromise(
+        Effect.result(reader.readLines(archivePath, (visitedLine) => visited.push(visitedLine))),
       );
+      expect(result._tag).toBe('Failure');
+      if (result._tag === 'Failure') {
+        expect(result.failure).toMatchObject({ operation: 'readLines.decompress', path: archivePath });
+        expect(((result.failure.cause as Error).cause as Error).message).toBe(
+          (await readerDecoderFailure(archive)) as string,
+        );
+      }
+      expect(visited.length).toBeGreaterThan(0);
+      expect(visited.length).toBeLessThanOrEqual(200);
     }
-    expect(visited.length).toBeGreaterThan(0);
-    expect(visited.length).toBeLessThanOrEqual(200);
   } finally {
     fs.rmSync(root, { force: true, recursive: true });
   }
@@ -1196,26 +1337,31 @@ test('stops decoding an archive when its read is interrupted', async () => {
     // first chunk holds.
     const totalLines = 4 * 1024 * 1024;
     const archivePath = path.join(root, 'long.jsonl.zst');
-    fs.writeFileSync(archivePath, Bun.zstdCompressSync('{"n":1234567}\n'.repeat(totalLines)));
-    let visitedLines = 0;
-    let firstLineSeen: () => void = () => undefined;
-    const firstLine = new Promise<void>((resolve) => {
-      firstLineSeen = resolve;
-    });
-    const fiber = Effect.runFork(
-      createLocalHistoryStorage(root).readLines(archivePath, () => {
-        visitedLines++;
-        if (visitedLines === 1) {
-          firstLineSeen();
-        }
-      }),
-    );
-    await firstLine;
-    await Effect.runPromise(Fiber.interrupt(fiber));
-    const visitedAtInterrupt = visitedLines;
-    await Bun.sleep(100);
-    expect(visitedLines).toBe(visitedAtInterrupt);
-    expect(visitedLines).toBeLessThan(totalLines);
+    const archive = Bun.zstdCompressSync('{"n":1234567}\n'.repeat(totalLines));
+    fs.writeFileSync(archivePath, archive);
+    const memory = new TestMemoryStorage(root);
+    memory.writeBytes('long.jsonl.zst', archive);
+    for (const reader of [createLocalHistoryStorage(root), memory]) {
+      let visitedLines = 0;
+      let firstLineSeen: () => void = () => undefined;
+      const firstLine = new Promise<void>((resolve) => {
+        firstLineSeen = resolve;
+      });
+      const fiber = Effect.runFork(
+        reader.readLines(archivePath, () => {
+          visitedLines++;
+          if (visitedLines === 1) {
+            firstLineSeen();
+          }
+        }),
+      );
+      await firstLine;
+      await Effect.runPromise(Fiber.interrupt(fiber));
+      const visitedAtInterrupt = visitedLines;
+      await Bun.sleep(100);
+      expect(visitedLines).toBe(visitedAtInterrupt);
+      expect(visitedLines).toBeLessThan(totalLines);
+    }
   } finally {
     fs.rmSync(root, { force: true, recursive: true });
   }
@@ -1506,11 +1652,8 @@ test('TestMemoryStorage reads byte fixtures and zstd archives through readLines'
       emptyFrameVisited.push(line),
     ),
   );
-  // The double splits text, so empty content is one empty segment where the
-  // real reader emits no line; the decompressed byte count is what the
-  // shared archive path pins here.
-  expect(emptyFrame).toMatchObject({ bytes: 0, oversizedLines: 0 });
-  expect(emptyFrameVisited.filter((line) => line !== '')).toEqual([]);
+  expect(emptyFrame).toEqual({ bytes: 0, carriageReturns: 0, lines: 0, oversizedLines: 0 });
+  expect(emptyFrameVisited).toEqual([]);
 
   // Under the compressed size the archive itself is refused; between the
   // compressed and the declared size (a compressible fixture) the declaration

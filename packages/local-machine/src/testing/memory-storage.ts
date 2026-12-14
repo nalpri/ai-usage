@@ -1,6 +1,12 @@
 import path from 'node:path';
 import { LocalHistoryError } from '@ai-usage/local-machine/errors';
 import {
+  HISTORY_FILE_MAX_BYTES,
+  HISTORY_JSONL_MAX_BYTES,
+  HISTORY_LINE_MAX_BYTES,
+} from '@ai-usage/local-machine/history-budgets';
+import {
+  createBoundedLineEmitter,
   HistoryArchiveError,
   type LocalHistoryDatabase,
   type LocalHistoryDirEntry,
@@ -11,8 +17,7 @@ import {
   streamHistoryArchive,
 } from '@ai-usage/local-machine/local-history';
 import { Effect } from 'effect';
-
-const TRAILING_CARRIAGE_RETURN = /\r$/;
+import { createHistoryLineDecoder, READ_CHUNK_BYTES } from '../internal/history-line-decoder';
 
 const databaseParameterKey = (parameter: LocalHistorySqlParameter): unknown => {
   if (typeof parameter === 'bigint') {
@@ -42,11 +47,12 @@ interface TestDatabaseRowsMatcher extends TestSqlMatcher {
 const fixtureByteLength = (content: string | Uint8Array): number =>
   typeof content === 'string' ? Buffer.byteLength(content, 'utf8') : content.byteLength;
 
-const decodeFixture = (content: string | Uint8Array): string =>
-  typeof content === 'string' ? content : new TextDecoder('utf-8', { fatal: true }).decode(content);
+const missingFixture = (filePath: string) =>
+  Object.assign(new Error(`Missing fixture: ${filePath}`), { code: 'ENOENT' });
 
 export class TestMemoryStorage implements LocalHistoryStorage {
   readonly home: string;
+  private readonly directories = new Map<string, Set<string>>();
   private readonly files = new Map<string, string | Uint8Array>();
   private readonly mtimes = new Map<string, number>();
   private readonly databases = new Map<string, Map<string, Record<string, unknown>[]>>();
@@ -57,6 +63,29 @@ export class TestMemoryStorage implements LocalHistoryStorage {
 
   constructor(home = '/home/test') {
     this.home = home;
+    this.directories.set(path.join(home, '.'), new Set());
+  }
+
+  /** Keep empty directories, including parents left behind when a fixture disappears. */
+  createDirectory(relativePath: string) {
+    this.ensureDirectory(path.join(this.home, relativePath, '.'));
+  }
+
+  private ensureDirectory(directory: string): Set<string> {
+    const existing = this.directories.get(directory);
+    if (existing) {
+      return existing;
+    }
+    if (this.inodes.has(directory)) {
+      throw new Error(`Fixture is not a directory: ${directory}`);
+    }
+    const parent = path.dirname(directory);
+    if (parent !== directory) {
+      this.ensureDirectory(parent).add(path.basename(directory));
+    }
+    const entries = new Set<string>();
+    this.directories.set(directory, entries);
+    return entries;
   }
 
   writeText(relativePath: string, content: string) {
@@ -65,9 +94,15 @@ export class TestMemoryStorage implements LocalHistoryStorage {
 
   /** Remove a fixture, as a harness does when it compresses or moves a file after a scan listed it. */
   remove(relativePath: string) {
-    this.files.delete(path.join(this.home, relativePath));
-    this.mtimes.delete(path.join(this.home, relativePath));
-    this.inodes.delete(path.join(this.home, relativePath));
+    const file = path.join(this.home, relativePath);
+    if (!this.inodes.delete(file)) {
+      return;
+    }
+    this.directories.get(path.dirname(file))?.delete(path.basename(file));
+    this.files.delete(file);
+    this.databases.delete(file);
+    this.databaseRowsMatchers.delete(file);
+    this.mtimes.delete(file);
   }
 
   /** Give a fixture file the modification time `readDir` reports for it; a file never given one reports 0. */
@@ -83,7 +118,11 @@ export class TestMemoryStorage implements LocalHistoryStorage {
   /** The absolute path of a fixture, given an inode the first time it is written. */
   private named(relativePath: string): string {
     const filePath = path.join(this.home, relativePath);
+    if (this.directories.has(filePath)) {
+      throw new Error(`Fixture is a directory: ${filePath}`);
+    }
     if (!this.inodes.has(filePath)) {
+      this.ensureDirectory(path.dirname(filePath)).add(path.basename(filePath));
       this.inodes.set(filePath, this.nextInode++);
     }
     return filePath;
@@ -111,43 +150,26 @@ export class TestMemoryStorage implements LocalHistoryStorage {
   }
 
   exists(filePath: string) {
-    return Effect.succeed(
-      this.files.has(filePath) ||
-        this.databases.has(filePath) ||
-        [...this.files.keys(), ...this.databases.keys()].some((storedPath) =>
-          storedPath.startsWith(filePath.endsWith(path.sep) ? filePath : `${filePath}${path.sep}`),
-        ),
-    );
+    return Effect.sync(() => this.inodes.has(filePath) || this.directories.has(path.join(filePath, '.')));
   }
 
-  readText(filePath: string, maxBytes = Number.POSITIVE_INFINITY) {
-    const content = this.files.get(filePath);
-    if (content == null) {
-      return Effect.fail(
-        new LocalHistoryError({
-          operation: 'readText',
-          path: filePath,
-          cause: new Error(`Missing fixture file: ${filePath}`),
-        }),
-      );
-    }
-    if (fixtureByteLength(content) > maxBytes) {
-      return Effect.fail(
-        new LocalHistoryError({ operation: 'readText', path: filePath, cause: new Error('Fixture exceeds limit') }),
-      );
-    }
-    // Like the real reader, the text read never decompresses: a byte fixture
-    // is decoded as it is stored.
+  readText(filePath: string, maxBytes = HISTORY_FILE_MAX_BYTES) {
+    return this.readFixtureText('readText', filePath, maxBytes);
+  }
+
+  readConfigText(filePath: string, maxBytes = HISTORY_FILE_MAX_BYTES) {
+    return this.readFixtureText('readConfigText', filePath, maxBytes);
+  }
+
+  private readFixtureText(operation: string, filePath: string, maxBytes: number) {
     return Effect.try({
-      try: () => decodeFixture(content),
-      catch: (cause) => new LocalHistoryError({ operation: 'readText', path: filePath, cause }),
+      try: () => {
+        const content = this.storedFile(filePath, maxBytes);
+        const bytes = typeof content === 'string' ? Buffer.from(content) : content;
+        return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+      },
+      catch: (cause) => new LocalHistoryError({ operation, path: filePath, cause }),
     });
-  }
-
-  readConfigText(filePath: string, maxBytes?: number) {
-    // The in-memory fixture store has no symlinks, so config reads behave
-    // exactly like plain reads.
-    return this.readText(filePath, maxBytes);
   }
 
   readLines(
@@ -155,102 +177,72 @@ export class TestMemoryStorage implements LocalHistoryStorage {
     visit: (line: string) => void,
     limits: { maxBytes?: number; maxLineBytes?: number } = {},
   ) {
-    const stored = this.files.get(filePath);
-    if (stored == null) {
-      return Effect.fail(
-        // Coded like the real reader's failure, so a vanished file is told
-        // apart from an unreadable one.
-        new LocalHistoryError({
-          operation: 'readLines',
-          path: filePath,
-          cause: Object.assign(new Error(`Missing fixture file: ${filePath}`), { code: 'ENOENT' }),
-        }),
-      );
-    }
-    const maxBytes = limits.maxBytes ?? Number.POSITIVE_INFINITY;
-    const visitFixture = (bytes: string | Uint8Array) => {
-      if (fixtureByteLength(bytes) > maxBytes) {
-        throw new Error('Fixture exceeds limit');
-      }
-      const content = decodeFixture(bytes);
-      let carriageReturns = 0;
-      let lines = 0;
-      let oversizedLines = 0;
-      for (const record of content.split('\n')) {
-        // Mirrors the real reader: a trailing carriage return is stripped and
-        // counted, and an oversized record is dropped and counted, never thrown.
-        const line = record.replace(TRAILING_CARRIAGE_RETURN, '');
-        if (Buffer.byteLength(line, 'utf8') > (limits.maxLineBytes ?? Number.POSITIVE_INFINITY)) {
-          oversizedLines++;
-          continue;
-        }
-        carriageReturns += Number(line.length < record.length);
-        visit(line);
-        lines++;
-      }
-      return { bytes: Buffer.byteLength(content, 'utf8'), carriageReturns, lines, oversizedLines };
-    };
-    if (!filePath.endsWith('.zst')) {
-      return Effect.try({
-        try: () => visitFixture(stored),
-        catch: (cause) => new LocalHistoryError({ operation: 'readLines', path: filePath, cause }),
+    const maxBytes = limits.maxBytes ?? HISTORY_JSONL_MAX_BYTES;
+    const maxLineBytes = limits.maxLineBytes ?? HISTORY_LINE_MAX_BYTES;
+    const readFailure = (cause: unknown) =>
+      new LocalHistoryError({
+        operation: cause instanceof HistoryArchiveError ? 'readLines.decompress' : 'readLines',
+        path: filePath,
+        cause,
+      });
+    if (filePath.endsWith('.zst')) {
+      return Effect.tryPromise({
+        try: async (signal) => {
+          const stored = this.storedFile(filePath, maxBytes);
+          const compressed = typeof stored === 'string' ? Buffer.from(stored, 'utf8') : Buffer.from(stored);
+          const decoder = createHistoryLineDecoder(createBoundedLineEmitter(visit, maxLineBytes));
+          const bytes = await streamHistoryArchive(compressed, filePath, maxBytes, decoder.push, signal);
+          return decoder.finish(bytes);
+        },
+        catch: readFailure,
       });
     }
-    // Mirrors the real reader: a `.zst` path is a zstd archive of the text
-    // decoded through the reader's own frame walk, streaming decoder and size
-    // checks, so a fixture fails exactly as a file would (and, like the real
-    // archive read, asynchronously): the limits apply to the compressed and
-    // the declared bytes, a malformed, truncated or corrupt archive is its own
-    // typed failure, and a budget breach is a plain read error.
-    const archive = typeof stored === 'string' ? Buffer.from(stored, 'utf8') : Buffer.from(stored);
-    if (archive.byteLength > maxBytes) {
-      return Effect.fail(
-        new LocalHistoryError({ operation: 'readLines', path: filePath, cause: new Error('Fixture exceeds limit') }),
-      );
-    }
-    return Effect.tryPromise({
-      try: async (signal) => {
-        const chunks: Uint8Array[] = [];
-        await streamHistoryArchive(archive, filePath, maxBytes, (chunk) => chunks.push(chunk.slice()), signal);
-        return visitFixture(Buffer.concat(chunks));
+    return Effect.try({
+      try: () => {
+        const stored = this.storedFile(filePath, maxBytes);
+        const bytes = typeof stored === 'string' ? Buffer.from(stored) : stored;
+        const decoder = createHistoryLineDecoder(createBoundedLineEmitter(visit, maxLineBytes));
+        for (let offset = 0; offset < bytes.length; offset += READ_CHUNK_BYTES) {
+          decoder.push(bytes.subarray(offset, offset + READ_CHUNK_BYTES));
+        }
+        return decoder.finish(bytes.byteLength);
       },
-      catch: (cause) =>
-        new LocalHistoryError({
-          operation: cause instanceof HistoryArchiveError ? 'readLines.decompress' : 'readLines',
-          path: filePath,
-          cause,
-        }),
+      catch: readFailure,
     });
   }
 
-  /** A stored fixture, or the real adapter's missing-file failure (coded `ENOENT`) under `operation`. */
-  private storedFile(operation: string, filePath: string): Effect.Effect<string | Uint8Array, LocalHistoryError> {
+  /** Resolve inside the read Effect, before decoding or allocating a buffer. */
+  private storedFile(filePath: string, maxBytes?: number): string | Uint8Array {
     const stored = this.files.get(filePath);
-    return stored == null
-      ? Effect.fail(
-          new LocalHistoryError({
-            operation,
-            path: filePath,
-            cause: Object.assign(new Error(`Missing fixture file: ${filePath}`), { code: 'ENOENT' }),
-          }),
-        )
-      : Effect.succeed(stored);
+    if (stored === undefined) {
+      throw missingFixture(filePath);
+    }
+    if (maxBytes !== undefined && fixtureByteLength(stored) > maxBytes) {
+      throw new Error(`History input exceeds its ${maxBytes}-byte limit: ${filePath}`);
+    }
+    return stored;
   }
 
-  /**
-   * Mirrors the real adapter: the fixture's inode (device 0), byte size and the modification time `setMtime` gave
-   * it, 0 otherwise. A database fixture's size is the byte length of its row sets as JSON, so new rows change it.
-   */
-  readFileMetadata(filePath: string): Effect.Effect<LocalHistoryFileMetadata, LocalHistoryError> {
-    const identity = { dev: 0, ino: this.inodes.get(filePath) ?? 0, mtimeMs: this.mtimes.get(filePath) ?? 0 };
+  /** Database fixtures use their row sets as JSON for both listing and file metadata. */
+  private fixtureSize(filePath: string): number {
     const database = this.databases.get(filePath);
     if (database && !this.files.has(filePath)) {
       const rowSets = [...database.entries(), ...(this.databaseRowsMatchers.get(filePath) ?? [])];
-      return Effect.succeed({ ...identity, size: Buffer.byteLength(JSON.stringify(rowSets), 'utf8') });
+      return Buffer.byteLength(JSON.stringify(rowSets), 'utf8');
     }
-    return this.storedFile('readFileMetadata', filePath).pipe(
-      Effect.map((stored) => ({ ...identity, size: fixtureByteLength(stored) })),
-    );
+    return fixtureByteLength(this.storedFile(filePath));
+  }
+
+  readFileMetadata(filePath: string): Effect.Effect<LocalHistoryFileMetadata, LocalHistoryError> {
+    return Effect.try({
+      try: () => ({
+        dev: 0,
+        ino: this.inodes.get(filePath) ?? 0,
+        mtimeMs: this.mtimes.get(filePath) ?? 0,
+        size: this.fixtureSize(filePath),
+      }),
+      catch: (cause) => new LocalHistoryError({ operation: 'readFileMetadata', path: filePath, cause }),
+    });
   }
 
   /**
@@ -262,53 +254,50 @@ export class TestMemoryStorage implements LocalHistoryStorage {
     offset: number,
     maximumBytes: number,
   ): Effect.Effect<LocalHistoryTextRange, LocalHistoryError> {
-    return this.storedFile('readTextRange', filePath).pipe(
-      Effect.flatMap((stored) =>
-        Effect.try({
-          try: () => {
-            if (
-              !(Number.isSafeInteger(offset) && offset >= 0 && Number.isSafeInteger(maximumBytes) && maximumBytes >= 0)
-            ) {
-              throw new Error(`History range is invalid for ${filePath}`);
-            }
-            const bytes = typeof stored === 'string' ? Buffer.from(stored, 'utf8') : Buffer.from(stored);
-            const range = bytes.subarray(offset, offset + maximumBytes);
-            return {
-              bytesRead: range.byteLength,
-              text: new TextDecoder('utf-8', { fatal: true }).decode(range, { stream: true }),
-            };
-          },
-          catch: (cause) => new LocalHistoryError({ operation: 'readTextRange', path: filePath, cause }),
-        }),
-      ),
-    );
+    return Effect.try({
+      try: () => {
+        const stored = this.storedFile(filePath);
+        if (!(Number.isSafeInteger(offset) && offset >= 0 && Number.isSafeInteger(maximumBytes) && maximumBytes >= 0)) {
+          throw new Error(`History range is invalid for ${filePath}`);
+        }
+        const bytes = typeof stored === 'string' ? Buffer.from(stored, 'utf8') : Buffer.from(stored);
+        const range = bytes.subarray(offset, offset + maximumBytes);
+        return {
+          bytesRead: range.byteLength,
+          text: new TextDecoder('utf-8', { fatal: true }).decode(range, { stream: true }),
+        };
+      },
+      catch: (cause) => new LocalHistoryError({ operation: 'readTextRange', path: filePath, cause }),
+    });
   }
 
   readDir(dirPath: string): Effect.Effect<LocalHistoryDirEntry[], LocalHistoryError> {
-    const prefix = dirPath.endsWith(path.sep) ? dirPath : `${dirPath}${path.sep}`;
-    const entries = new Map<string, boolean>();
-    for (const filePath of [...this.files.keys(), ...this.databases.keys()]) {
-      if (!filePath.startsWith(prefix)) {
-        continue;
-      }
-      const rest = filePath.slice(prefix.length);
-      const [name, ...remaining] = rest.split(path.sep);
-      if (!name) {
-        continue;
-      }
-      entries.set(name, remaining.length > 0);
-    }
-    return Effect.succeed(
-      [...entries.entries()]
-        .map(([name, isDirectory]) => ({
-          name,
-          isDirectory,
-          isRegularFile: !isDirectory,
-          mtimeMs: isDirectory ? 0 : (this.mtimes.get(path.join(dirPath, name)) ?? 0),
-          size: isDirectory ? 0 : fixtureByteLength(this.files.get(path.join(dirPath, name)) ?? ''),
-        }))
-        .sort((a, b) => a.name.localeCompare(b.name)),
-    );
+    return Effect.try({
+      try: () => {
+        const directory = path.join(dirPath, '.');
+        const entries = this.directories.get(directory);
+        if (!entries) {
+          if (this.inodes.has(directory)) {
+            throw new Error(`History scan root is not a directory: ${dirPath}`);
+          }
+          throw missingFixture(dirPath);
+        }
+        return [...entries]
+          .sort((a, b) => a.localeCompare(b))
+          .map((name) => {
+            const filePath = path.join(directory, name);
+            const isDirectory = this.directories.has(filePath);
+            return {
+              name,
+              isDirectory,
+              isRegularFile: !isDirectory,
+              mtimeMs: this.mtimes.get(filePath) ?? 0,
+              size: isDirectory ? 0 : this.fixtureSize(filePath),
+            };
+          });
+      },
+      catch: (cause) => new LocalHistoryError({ operation: 'readDir', path: dirPath, cause }),
+    });
   }
 
   openDatabase(dbPath: string): Effect.Effect<LocalHistoryDatabase, LocalHistoryError> {
