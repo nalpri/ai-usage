@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { appendFile, mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { readClaudeSessionAnalysis } from '@ai-usage/local-machine/claude-session-analysis';
 import { MAX_CLAUDE_RECORDS, parseClaudeSessionFacts } from '@ai-usage/local-machine/claude-session-facts';
 import { createLocalHistoryStorage, LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
 import { serializeUsageRow } from '@ai-usage/report-core/report-data';
@@ -269,7 +270,7 @@ describe('Claude per-file collector cache', () => {
     }
     await writeCache(cachePath, cache);
     expect(await run()).toEqual(cold);
-    expect((await readCache(cachePath)).version).toBe(30);
+    expect((await readCache(cachePath)).version).toBe(31);
     expect(reads).toEqual(
       new Map([
         [alpha, 2],
@@ -343,7 +344,7 @@ describe('Claude per-file collector cache', () => {
         { harness: 'codex', sourceSessionId: delegatedId(0) },
       ]);
       const cache = await readCache(cachePath);
-      expect(cache.version).toBe(30);
+      expect(cache.version).toBe(31);
       cache.version = version;
       const cachedRows = record(cache.files[alpha]).rows;
       if (!Array.isArray(cachedRows)) {
@@ -360,7 +361,7 @@ describe('Claude per-file collector cache', () => {
           [beta, 2],
         ]),
       );
-      expect((await readCache(cachePath)).version).toBe(30);
+      expect((await readCache(cachePath)).version).toBe(31);
       expect(await run()).toEqual(cold);
       expect(await run()).toEqual(cold);
       expect(reads).toEqual(
@@ -431,7 +432,7 @@ describe('Claude per-file collector cache', () => {
     reads.clear();
     expect(await run()).toEqual(cold);
     expect([...reads.keys()].sort()).toEqual([alpha, beta, child].sort());
-    expect((await readCache(cachePath)).version).toBe(30);
+    expect((await readCache(cachePath)).version).toBe(31);
   });
 
   test('keeps competing declarations unresolved on cold and warm scans, then rechecks the remaining evidence', async () => {
@@ -619,7 +620,7 @@ describe('Claude per-file collector cache', () => {
     );
     expect(result.rows).toHaveLength(2);
     const cache = await readCache(cachePath);
-    expect(cache.version).toBe(30);
+    expect(cache.version).toBe(31);
     expect(cache.provider).toBe('Claude sub');
     expect(Object.keys(cache.files)).toEqual([...reads.keys()]);
     expect(result.rows.map((row) => row.source?.sourceSessionId)).toEqual(
@@ -739,7 +740,51 @@ describe('Claude per-file collector cache', () => {
     expect(Object.keys((await readCache(cachePath)).files)).toEqual([beta]);
   });
 
-  test('ignores version 14 caches and rewrites them as version 30 after a full parse', async () => {
+  test('replaces a version 30 reading missing an exact-limit CRLF record, then serves warm hits', async () => {
+    const { alpha, beta, cachePath, reads, run, storage } = await fixture();
+    const prefix = JSON.stringify(assistant('first')).padEnd(65_534);
+    const recovered = JSON.stringify(assistant('second', 30)).padEnd(65_536);
+    await writeFile(alpha, `${prefix}\n${recovered}\r\n`);
+    // Simulate the old reader losing the second record at the CR/LF boundary.
+    const bounded = (maxLineBytes: number): LocalHistoryStorage => ({
+      ...storage,
+      readLines: (file, visit, limits) => storage.readLines(file, visit, { ...limits, maxLineBytes }),
+    });
+    const old = await run(bounded(65_535));
+    expect(old.warnings).toMatchObject([{ operation: 'oversizedHistoryLine', rejectedRecords: 1 }]);
+    expect(old.rows.find((row) => row.source?.sourceSessionId === 'alpha')?.tokIn).toBe(10);
+    await writeCache(cachePath, { ...(await readCache(cachePath)), version: 30 });
+    reads.clear();
+
+    const corrected = await run(bounded(65_536));
+    expect(reads).toEqual(
+      new Map([
+        [alpha, 1],
+        [beta, 1],
+      ]),
+    );
+    expect(corrected.warnings).toEqual([]);
+    expect(corrected.retiredSourceSessionIds).toEqual([]);
+    expect(corrected.observations.filter((entry) => entry.sessionId === 'beta')).toEqual(
+      old.observations.filter((entry) => entry.sessionId === 'beta'),
+    );
+    expect(corrected.rows.find((row) => row.source?.sourceSessionId === 'alpha')).toMatchObject({
+      tokIn: 40,
+      tokOut: 10,
+      tokCr: 4,
+      tokCw: 2,
+    });
+    const exact = await Effect.runPromise(
+      readClaudeSessionAnalysis('alpha').pipe(Effect.provideService(LocalHistoryStorage, storage)),
+    );
+    expect(exact?.projection.tokens?.total).toBe(56);
+    expect((await readCache(cachePath)).version).toBe(31);
+    reads.clear();
+    expect(await run(bounded(65_536))).toEqual(corrected);
+    expect(reads.size).toBe(0);
+  });
+
+  test('ignores version 14 caches and rewrites them as version 31 after a full parse', async () => {
     const { alpha, beta, cachePath, reads, run } = await fixture();
     const cold = await run();
     await writeFile(
@@ -755,7 +800,7 @@ describe('Claude per-file collector cache', () => {
       ]),
     );
     const cache = await readCache(cachePath);
-    expect(cache.version).toBe(30);
+    expect(cache.version).toBe(31);
     expect(Object.keys(cache.files)).toEqual([...reads.keys()]);
   });
 

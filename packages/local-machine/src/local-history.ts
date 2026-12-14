@@ -386,9 +386,10 @@ export const createBoundedLineEmitter = (visit: (line: string) => void, maxLineB
       const rest = text.slice(start);
       pendingPieces.push(rest);
       pendingBytes += Buffer.byteLength(rest, 'utf8');
-      // Nothing arriving later can shrink an unterminated record that is
-      // already over the bound, so commit to discarding it now.
-      if (pendingBytes > maxLineBytes) {
+      // LF or EOF can still strip exactly one trailing CR. Any further
+      // payload makes the pending CR count against the byte limit.
+      const minimumPayloadBytes = pendingBytes - Number(rest.endsWith('\r'));
+      if (minimumPayloadBytes > maxLineBytes) {
         discardingOversizedLine = true;
         clearPending();
       }

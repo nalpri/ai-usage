@@ -210,7 +210,8 @@ interface SqliteDatabase {
 // 31: sessions carry `unrecognizedRecords` and `unrecognizedTypes` (dropped lines the
 // reader cannot place, plan 159 packet D), which a version 30 entry cannot report.
 // 32: confirmed context-compaction responses now contribute to the task, phases and session totals.
-const CODEX_SESSION_CACHE_VERSION = 32;
+// 33: re-read rollouts that could have lost an exact-limit record at a split CRLF.
+const CODEX_SESSION_CACHE_VERSION = 33;
 
 // The runtime's op-count yielding cannot split one long synchronous
 // decompress-and-parse, and a cold pass over thousands of rollouts chains many

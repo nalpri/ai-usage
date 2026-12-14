@@ -140,7 +140,8 @@ export interface ClaudeFileResult {
 // transcript's size or mtime, its session's sidecar fingerprint, its resolved origin repository or its
 // project root changing, or another pricing provider (the scope every entry shares).
 // Reprice cached rows for the December 13 catalog update.
-const CLAUDE_CACHE_VERSION = 30;
+// 31: re-read transcripts that could have lost an exact-limit record at a split CRLF.
+const CLAUDE_CACHE_VERSION = 31;
 const MAX_DECLARED_CLAUDE_CHILDREN = 512;
 const UNRECOGNIZED_TYPE_NAME = /^[a-zA-Z0-9._-]{1,64}$/;
 const SIDECAR_FINGERPRINT = /^(?:[0-9a-f]{64})?$/;

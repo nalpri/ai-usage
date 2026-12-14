@@ -299,6 +299,63 @@ test('closes the trailing record at finish', () => {
   expect(emitPieces([], 8)).toEqual({ lines: 0, oversizedLines: 0, visited: [] });
 });
 
+test('counts the payload before a single trailing CR at every UTF-8 cut', () => {
+  for (const [text, expected, carriageReturns, oversizedLines] of [
+    ['{}\r\n', ['{}'], 1, 0],
+    ['{}\r', ['{}'], 1, 0],
+    ['é\r\n\n', ['é', ''], 1, 0],
+    ['a\r\r\n', ['a\r'], 1, 0],
+    ['{}\r\r\nx', ['x'], 0, 1],
+    ['{}\rx\n\r\n', [''], 1, 1],
+    ['é!\r\nok\n', ['ok'], 0, 1],
+    ['{}\rX', [], 0, 1],
+  ] as const) {
+    const bytes = Buffer.from(text);
+    for (let start = 0; start <= bytes.length; start++) {
+      for (let end = start; end <= bytes.length; end++) {
+        const decoder = new TextDecoder('utf-8', { fatal: true });
+        const visited: string[] = [];
+        const emitter = createBoundedLineEmitter((line) => visited.push(line), 2);
+        for (const piece of [bytes.subarray(0, start), bytes.subarray(start, end), bytes.subarray(end)]) {
+          emitter.push(decoder.decode(piece, { stream: true }));
+          emitter.push('');
+        }
+        emitter.push(decoder.decode());
+        emitter.finish();
+        expect({
+          visited,
+          lines: emitter.lines,
+          carriageReturns: emitter.carriageReturns,
+          oversizedLines: emitter.oversizedLines,
+        }).toEqual({ visited: [...expected], lines: expected.length, carriageReturns, oversizedLines });
+      }
+    }
+  }
+});
+
+test('accepts a full payload with CR on either side of the 64 KiB read boundary', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'local-history-crlf-'));
+  try {
+    const reader = createLocalHistoryStorage(root);
+    for (const first of [65_533, 65_534]) {
+      const payload = 'x'.repeat(65_536);
+      const content = `${'a'.repeat(first)}\n${payload}\r\n${payload}!\r\n{}\n`;
+      for (const name of ['history.jsonl', 'history.jsonl.zst']) {
+        const filePath = path.join(root, name);
+        fs.writeFileSync(filePath, name.endsWith('.zst') ? Bun.zstdCompressSync(content) : content);
+        const visited: number[] = [];
+        const read = await Effect.runPromise(
+          reader.readLines(filePath, (line) => visited.push(line.length), { maxLineBytes: 65_536 }),
+        );
+        expect(visited).toEqual([first, 65_536, 2]);
+        expect(read).toEqual({ bytes: content.length, carriageReturns: 1, lines: 3, oversizedLines: 1 });
+      }
+    }
+  } finally {
+    fs.rmSync(root, { force: true, recursive: true });
+  }
+});
+
 test('bounds iterative history traversal and ignores symlink entries', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'local-history-walk-'));
   try {
