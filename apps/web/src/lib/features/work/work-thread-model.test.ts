@@ -27,6 +27,13 @@ import {
   createSyntheticWorkThreadStore,
   WORK_THREADS_FIXTURE_IDS,
 } from '../../../server/work-threads-e2e-fixture.server';
+import { threadDisplayMarkers, threadSessionsLabel } from './work-thread-facts';
+import {
+  THREAD_LIFECYCLE_STEPS,
+  type ThreadLifecycleStep,
+  threadLifecycle,
+  threadLifecycleSummary,
+} from './work-thread-lifecycle';
 import {
   acknowledgedRemainderCopy,
   bucketThreadMarks,
@@ -49,10 +56,8 @@ import {
   remainderEvidenceCopy,
   THREAD_BANDS,
   THREAD_LANE_MAX_TRACKS,
-  THREAD_LIFECYCLE_STEPS,
   THREAD_TIMELINE_MIN_DAYS,
   type ThreadBand,
-  type ThreadLifecycleStep,
   taskSourceStatuses,
   threadAge,
   threadBandCounts,
@@ -60,13 +65,10 @@ import {
   threadDate,
   threadDayKey,
   threadDayMarks,
-  threadDisplayMarkers,
   threadEventActor,
   threadEventCopy,
   threadFactEventCopy,
   threadHistory,
-  threadLifecycle,
-  threadLifecycleSummary,
   threadListNeeded,
   threadListQuery,
   threadMoreUrl,
@@ -74,7 +76,6 @@ import {
   threadPullRequestTracks,
   threadRecentActivity,
   threadRowMeta,
-  threadSessionsLabel,
   threadSideUrl,
   threadSituationCopy,
   threadSourceAvailability,
@@ -1944,14 +1945,13 @@ describe('the lifecycle rail', () => {
     key: ThreadLifecycleStep['key'],
     sources: readonly WorkThreadSourceStatus[] = payment.sources,
   ) => {
-    const step = threadLifecycle(row, copyOf(row, sources).remainders).find((item) => item.key === key);
+    const step = threadLifecycle(served(row, sources, NOW)).find((item) => item.key === key);
     if (!step) {
       throw new Error(`Missing lifecycle step ${key}`);
     }
     return { state: step.state, detail: step.detail };
   };
-  const statesOf = (row: WorkThreadRow) =>
-    threadLifecycle(row, copyOf(row).remainders).map((step) => `${step.key}:${step.state}`);
+  const statesOf = (row: WorkThreadRow) => threadLifecycle(row).map((step) => `${step.key}:${step.state}`);
 
   test('always shows the same eight positions in the same order', () => {
     const fixed = THREAD_LIFECYCLE_STEPS.map((step) => [step.key, step.short, step.name]);
@@ -1966,13 +1966,13 @@ describe('the lifecycle rail', () => {
       ['ticket', 'Ticket', 'Ticket'],
     ]);
     for (const row of [payment.row, analysis.row, review.row, ended.row, task({}, withoutSessions)]) {
-      const steps = threadLifecycle(row, copyOf(row).remainders);
+      const steps = threadLifecycle(row);
       expect(steps.map((step) => [step.key, step.short, step.name])).toEqual(fixed);
       expect(steps.every((step) => step.detail.length > 0)).toBe(true);
     }
   });
   test('reads a task in review end to end, with a text equivalent', () => {
-    const steps = threadLifecycle(payment.row, copyOf(payment.row).remainders);
+    const steps = threadLifecycle(payment.row);
     expect(steps.map((step) => [step.key, step.state, step.detail])).toEqual([
       ['sessions', 'unread', '4 sessions · 1 delegated · not fully read'],
       ['push', 'done', 'Pushed · a pull request exists'],
