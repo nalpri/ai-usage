@@ -158,9 +158,9 @@ export interface QueryServedReportRevisionLocalSnapshotInput extends QueryServed
   readonly revision: string;
 }
 
-export interface ServedReportRevisionLocalSnapshot {
+/** Local rows and their private grouping rules from the same exact revision. */
+export interface ServedReportRevisionLocalSnapshot extends ServedReportRevisionPortableConfig {
   readonly machine: UsageMachine;
-  readonly manifest: ServedReportRevisionManifest;
   readonly rows: readonly SerializedRow[];
   readonly support: FocusedReportSupport;
 }
@@ -1223,7 +1223,7 @@ export const queryServedReportRevisionLocalSnapshot = (
 ): Effect.Effect<ServedReportRevisionLocalSnapshot, UsageStoreError> =>
   readServedReportRevision(input, ({ database, manifest, revision, storeDatabase }) => {
     const support = readServedReportSupport(database, manifest);
-    const { machine } = readServedReportLocalContext(storeDatabase, revision);
+    const { machine, projectAliases, projectGroupConfigs } = readServedReportLocalContext(storeDatabase, revision);
     const records = database
       .query(`
           SELECT source_row_json
@@ -1255,6 +1255,8 @@ export const queryServedReportRevisionLocalSnapshot = (
     return {
       machine,
       manifest,
+      projectAliases,
+      projectGroupConfigs,
       rows,
       support,
     };

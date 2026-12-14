@@ -1,9 +1,37 @@
 import fs from 'node:fs';
 import { open } from 'node:fs/promises';
 import { MAX_PORTABLE_USAGE_BYTES } from '@ai-usage/report-core/portable-usage';
-import { parseUsageSnapshot, type UsageSnapshot } from '@ai-usage/report-core/snapshot';
+import type { ProjectGroupingWarningReason } from '@ai-usage/report-core/project-group';
+import type { UsageReportWarning } from '@ai-usage/report-core/report-data';
+import { parseUsageSnapshot, serializeUsageSnapshot, type UsageSnapshot } from '@ai-usage/report-core/snapshot';
 import { Effect } from 'effect';
 import { CliArgumentError } from './errors';
+
+const groupingMessages: Record<ProjectGroupingWarningReason, string> = {
+  'broad-selector': 'A project group selector matched several sources on the exporting machine.',
+  'legacy-alias': 'The exporting machine applied a legacy project alias.',
+  'partial-group': 'Only some selectors in a project group matched sources on the exporting machine.',
+  'unmatched-group': 'A project group matched no sources on the exporting machine.',
+};
+
+// Local grouping warnings can embed selectors in both structured fields and the message.
+const portableWarning = (warning: UsageReportWarning): UsageReportWarning => {
+  const { operation, reason } = warning;
+  if (operation !== 'projectGrouping') {
+    return warning;
+  }
+  if (reason === undefined) {
+    return { operation, message: 'Project grouping needs attention on the exporting machine.' };
+  }
+  return { operation, reason, message: groupingMessages[reason] };
+};
+
+export const serializeLocalUsageSnapshot = (snapshot: UsageSnapshot): string => {
+  if (!snapshot.warnings) {
+    return serializeUsageSnapshot(snapshot);
+  }
+  return serializeUsageSnapshot({ ...snapshot, warnings: snapshot.warnings.map(portableWarning) });
+};
 
 // The supported 50,000-row deterministic audit fixture is below 40 MiB as a
 // single snapshot. 64 MiB leaves explicit format headroom while bounding one
