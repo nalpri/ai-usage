@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import * as Result from 'effect/Result';
+import { harnessKeys } from './harness-metadata';
 import { decodeOwned } from './schema-boundary';
 import {
   CollectionSourceIdSchema,
@@ -19,6 +20,7 @@ import {
   SourceControlCommandSchema,
   sanitizeSourceWarningCode,
   sanitizeSourceWarningCodes,
+  sessionSourceDefinitions,
   sourceControlBounds,
   updateSourcePolicyOverrides,
 } from './source-control';
@@ -98,6 +100,16 @@ describe('collection source contracts', () => {
 
   test('enables every source by default', () => {
     expect(collectionSourceDefinitions.every(({ defaultEnabled }) => defaultEnabled)).toBe(true);
+  });
+
+  test('defines exactly one session source for every harness, independently of policy', () => {
+    expect(sessionSourceDefinitions.map(({ harnessKey }) => harnessKey).sort()).toEqual([...harnessKeys].sort());
+    expect(sessionSourceDefinitions.map(({ id, harnessKey, label }) => [id, harnessKey, label])).toEqual([
+      ['claude.sessions', 'claude', 'Claude sessions'],
+      ['codex.sessions', 'codex', 'Codex sessions'],
+      ['opencode.sessions', 'opencode', 'OpenCode sessions'],
+      ['cursor.sessions', 'cursor', 'Cursor sessions'],
+    ]);
   });
 
   test('derives the enabled session harness roster from catalogue policy', () => {

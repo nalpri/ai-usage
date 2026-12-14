@@ -380,10 +380,7 @@ export const withSourceState = (
 });
 
 export const sourceNeedsRtk = (sourceId: CollectionSourceId): boolean =>
-  sourceId === 'claude.sessions' ||
-  sourceId === 'codex.sessions' ||
-  sourceId === 'opencode.sessions' ||
-  sourceId === 'cursor.sessions';
+  getCollectionSourceDefinition(sourceId).group === 'sessions';
 
 const transition = <Decision>(
   state: InternalControlState,

@@ -32,7 +32,7 @@ export type CollectionSourceGroup = 'sessions' | 'provider-usage' | 'enrichments
 
 export type CollectionSourceKind = 'producer' | 'enricher' | 'dataset-producer';
 
-export interface CollectionSourceDefinition {
+interface CollectionSourceProperties {
   readonly cadenceMs: number;
   readonly defaultEnabled: boolean;
   /**
@@ -42,13 +42,16 @@ export interface CollectionSourceDefinition {
    * override. Absent means the source rests on a documented, stable upstream.
    */
   readonly experimental?: boolean;
-  readonly group: CollectionSourceGroup;
-  /** The harness whose session history this source produces, when applicable. */
-  readonly harnessKey?: HarnessKey;
   readonly id: CollectionSourceId;
   readonly kind: CollectionSourceKind;
   readonly label: string;
 }
+
+export type CollectionSourceDefinition = CollectionSourceProperties &
+  (
+    | { readonly group: 'sessions'; readonly harnessKey: HarnessKey }
+    | { readonly group: Exclude<CollectionSourceGroup, 'sessions'>; readonly harnessKey?: never }
+  );
 
 const oneMinuteMs = 60_000;
 const fiveMinutesMs = 5 * oneMinuteMs;
@@ -182,6 +185,14 @@ export const collectionSourceDefinitions = [
   },
 ] as const satisfies readonly CollectionSourceDefinition[];
 
+export type SessionSourceDefinition = Extract<(typeof collectionSourceDefinitions)[number], { group: 'sessions' }>;
+export type SessionSourceId = SessionSourceDefinition['id'];
+
+/** Session producers in refresh order, independent of machine policy and available inputs. */
+export const sessionSourceDefinitions: readonly SessionSourceDefinition[] = collectionSourceDefinitions.filter(
+  (definition) => definition.group === 'sessions',
+);
+
 const collectionSourceIdSet = new Set<string>(collectionSourceIds);
 const collectionSourceDefinitionById = new Map(
   collectionSourceDefinitions.map((definition) => [definition.id, definition] as const),
@@ -244,13 +255,7 @@ export const resolveSourceEnabled = (id: CollectionSourceId, overrides?: SourceP
  * for persisted completeness.
  */
 export const enabledSessionHarnessKeys = (overrides?: SourcePolicyOverrides): readonly HarnessKey[] =>
-  collectionSourceDefinitions.flatMap((definition) =>
-    definition.group === 'sessions' &&
-    definition.harnessKey !== undefined &&
-    resolveSourceEnabled(definition.id, overrides)
-      ? [definition.harnessKey]
-      : [],
-  );
+  sessionSourceDefinitions.filter(({ id }) => resolveSourceEnabled(id, overrides)).map(({ harnessKey }) => harnessKey);
 
 export const updateSourcePolicyOverrides = (
   overrides: SourcePolicyOverrides | undefined,
