@@ -62,7 +62,11 @@ This package imports no other `@ai-usage/*` package.
 - `./session-detail`: strict detail request, anchor, comparison, and local
   projection contracts.
 - `./session-lineage`: parent/root session normalization.
-- `./session-query`: strict Session paging/campaign/neighbor/cursor contracts, including full-campaign observed chronology on each bounded page item.
+- `./session-query` owns Session request and response identity. Campaigns
+  resolve their roots across the full revision before filtering. Each page
+  item carries the full campaign's observed chronology. Page cursors bind
+  the revision and request fingerprint. Neighbors follow individual Sessions
+  across the full filtered order, independent of page boundaries.
 - `./campaign-map`: pure temporal hierarchy and bounded-member metrics for a canonical served campaign.
 - `./session-vcs`: bounded credential-free repository/branch/commit/PR facts.
 - `./skill-observation`: the persisted skill-observation fact, parser, producer

@@ -42,7 +42,9 @@ import {
   SessionQueryCursorError,
   type SessionQueryRequest,
   SessionQueryValidationError,
+  sessionCampaignChildrenFingerprint,
   sessionLookupSourceFor,
+  sessionNeighborFingerprint,
   sessionOriginLabels,
   sessionQueryFingerprint,
   sessionQueryNextCursor,
@@ -470,6 +472,48 @@ describe('session query contracts', () => {
     ).not.toBe(sessionQueryFingerprint(first));
   });
 
+  test('retains the page and nested request fingerprints across equivalent retries', () => {
+    const first = defaultRequest({
+      filters: {
+        fields: { project: [' beta ', 'alpha'] },
+        harness: ['OpenCode', ' Codex '],
+        localTimeCell: { weekday: 1, hour: 3 },
+        machine: [' b ', 'a'],
+        origin: ['human', 'subagent'],
+        query: ' Foo  ',
+      },
+    });
+    const retry = defaultRequest({
+      cursor: 'next',
+      filters: {
+        fields: { project: ['alpha', 'beta'] },
+        harness: ['Codex', 'OpenCode'],
+        localTimeCell: { hour: 3, weekday: 1 },
+        machine: ['a', 'b'],
+        origin: ['subagent', 'human'],
+        query: 'foo',
+      },
+      revision: 'revision-2',
+    });
+    for (const query of [first, retry]) {
+      expect(sessionQueryFingerprint(query)).toBe('session-query-v1:aaba89b6d9299c62');
+      expect(sessionCampaignChildrenFingerprint({ campaignKey: 'machine-a:codex:root', query })).toBe(
+        'session-campaign-children-v2:1481e6d4fe4567ce',
+      );
+      expect(sessionNeighborFingerprint({ query, rowId: 'row' })).toBe('session-neighbor-v1:f6d3b75f2a8d7ce0');
+    }
+    expect(sessionQueryFingerprint({ ...retry, sort: [{ desc: false, id: 'date' }] })).not.toBe(
+      sessionQueryFingerprint(first),
+    );
+    const { origin: _origin, ...filters } = first.filters;
+    expect(sessionQueryFingerprint({ ...first, filters })).toBe(
+      sessionQueryFingerprint({ ...first, filters: { ...filters, origin: [] } }),
+    );
+    expect(() => parseSessionQueryRequest({ ...first, filters: { ...filters, origin: undefined } })).toThrow(
+      SessionQueryValidationError,
+    );
+  });
+
   test('matches bounded local punchcard cells across Monday and Sunday', () => {
     const timedRow = (label: string, day: number, hour: number, minute: number): SerializedRow =>
       sourcedRow(label, localTimeRowFields(day, hour, minute));
@@ -795,6 +839,68 @@ describe('session query contracts', () => {
     expect(page.items.map(({ row: itemRow }) => itemRow.costApprox).sort()).toEqual([1, 2]);
   });
 
+  test('breaks campaign ties by machine-scoped identity and keeps hidden roots for root-owned forks', () => {
+    const rows = ['machine-b', 'machine-a'].flatMap((machineId) => {
+      const source = { harnessKey: 'codex', machineId, machineLabel: machineId, rootSourceSessionId: 'root' };
+      return [
+        sourcedRow('fork', {
+          costActual: null,
+          costApprox: 0,
+          freshTokens: 0,
+          source: { ...source, sourceSessionId: 'fork', parentSourceSessionId: 'root' },
+          tokCr: 0,
+          tokCw: 0,
+          tokIn: 0,
+          tokOut: 0,
+          tokenTotal: 0,
+          usageUnavailable: true,
+        }),
+        sourcedRow('root', { source: { ...source, sourceSessionId: 'root' } }),
+      ];
+    });
+    const query = defaultRequest({ filters: { ...defaultRequest().filters, query: 'fork' }, pageSize: 1 });
+    const first = projectSessionPage(rows, query);
+    const last = projectSessionPage(rows, { ...query, cursor: first.nextCursor });
+    expect(last.nextCursor).toBeNull();
+    const items = [...first.items, ...last.items];
+    expect(items.map((item) => item.campaignKey)).toEqual(['machine-a:codex:root', 'machine-b:codex:root']);
+    expect(items.map((item) => item.row.rowId)).toEqual([
+      'session-row-v1:58908f7f5c81ccbd',
+      'session-row-v1:e184323db383f306',
+    ]);
+    for (const item of items) {
+      expect(item.row).toMatchObject({ sessionLabel: 'root', tokenTotal: 0, usageUnavailable: true });
+      expect(campaignBadgeLabelForSessionRow(item.row)).toBe('Campaign · 1 of 2 sessions');
+    }
+  });
+
+  test('resolves incomplete lineage before filtering and retains the root on an empty child page', () => {
+    const rows = ['first', 'second'].map((sourceSessionId) =>
+      sourcedRow(sourceSessionId, {
+        source: {
+          harnessKey: 'codex',
+          machineId: 'machine-a',
+          machineLabel: 'Machine A',
+          rootSourceSessionId: 'missing',
+          sourceSessionId,
+        },
+      }),
+    );
+    const children = (query: string) =>
+      projectSessionCampaignChildren(rows, {
+        campaignKey: 'machine-a:codex:missing',
+        query: defaultRequest({ filters: { ...defaultRequest().filters, query } }),
+      });
+    expect(children('second')).toMatchObject({ root: { sessionLabel: 'first' }, items: [{ sessionLabel: 'second' }] });
+    expect(children('absent')).toMatchObject({
+      itemCount: 0,
+      items: [],
+      nextCursor: null,
+      root: { sessionLabel: 'first' },
+      sessionCount: 0,
+    });
+  });
+
   test('represents every singleton as a one-session campaign', () => {
     const page = projectSessionPage(
       [sourcedRow('singleton', { origin: 'human', subagent: false })],
@@ -849,6 +955,27 @@ describe('session query contracts', () => {
 
     expect(() => projectSessionPage(classifiers, defaultRequest({ pageSize: 10 }))).toThrow(
       'Classifier campaign machine-a:codex:missing-root has no resolvable parent session',
+    );
+    expect(() =>
+      projectSessionCampaignChildren([...classifiers, sourcedRow('valid')], {
+        campaignKey: 'machine-a:codex:valid',
+        query: defaultRequest({ filters: { ...defaultRequest().filters, query: 'valid' } }),
+      }),
+    ).toThrow('Classifier campaign machine-a:codex:missing-root has no resolvable parent session');
+  });
+
+  test('checks hidden campaign prices after the visible campaigns on a children read', () => {
+    const hidden = sourcedRow('hidden', { costApprox: -1 });
+    const children = (visible: SerializedRow) =>
+      projectSessionCampaignChildren([hidden, visible], {
+        campaignKey: 'machine-a:codex:visible',
+        query: defaultRequest({ filters: { ...defaultRequest().filters, query: 'visible' } }),
+      });
+    expect(() => children(sourcedRow('visible'))).toThrow(
+      'API price measurement known cost must be non-negative and finite',
+    );
+    expect(() => children(sourcedRow('visible', { costKnown: false, tokIn: Number.MAX_SAFE_INTEGER }))).toThrow(
+      'API price measurement unpriced tokens must be a non-negative safe integer',
     );
   });
 
@@ -1001,6 +1128,22 @@ describe('session query contracts', () => {
     expect(() => sessionQueryNextCursor(firstRequest, first.requestFingerprint, -1)).toThrow(SessionQueryCursorError);
   });
 
+  test('distinguishes malformed requests, unsafe offsets, and valid cursors past the final page', () => {
+    const query = defaultRequest();
+    const fingerprint = sessionQueryFingerprint(query);
+    const afterEnd = sessionQueryNextCursor(query, fingerprint, Number.MAX_SAFE_INTEGER);
+    const read = (cursor: string) => projectSessionPage([sourcedRow('single')], { ...query, cursor });
+    expect(read(afterEnd)).toMatchObject({ itemCount: 1, items: [], nextCursor: null, sessionCount: 1 });
+    expect(() => read('')).toThrow(SessionQueryValidationError);
+    const unsafe = `${afterEnd}0`;
+    expect(() => read(unsafe)).toThrow(SessionQueryCursorError);
+    expect(() => read(unsafe)).toThrow('Session query cursor contains an invalid offset');
+    expect(() => sessionQueryNextCursor(query, fingerprint, Number.MAX_SAFE_INTEGER + 1)).toThrow(
+      SessionQueryCursorError,
+    );
+    expect(() => sessionQueryPageOffset({ ...query, cursor: 'opaque' }, ' ')).toThrow(SessionQueryValidationError);
+  });
+
   test('pages filtered campaign children independently of top-level results', () => {
     const parent = sourcedRow('root');
     const children = ['child-a', 'child-b', 'child-c'].map((sourceSessionId) =>
@@ -1096,6 +1239,18 @@ describe('session query contracts', () => {
     expect(result.revision).toBe('revision-1');
     expect(result.previous?.sessionLabel).toBe('beta');
     expect(result.next?.sessionLabel).toBe('delta');
+    const neighbors = (rowId: string) => projectSessionNeighbors(rows, { ...request, rowId });
+    expect(neighbors(presentationRows[0]!.rowId)).toMatchObject({
+      found: true,
+      previous: null,
+      next: { sessionLabel: 'beta' },
+    });
+    expect(neighbors(presentationRows[3]!.rowId)).toMatchObject({
+      found: true,
+      previous: { sessionLabel: 'charlie' },
+      next: null,
+    });
+    expect(neighbors('absent')).toMatchObject({ found: false, previous: null, next: null });
   });
 
   test('strictly validates child and neighbor protocol envelopes', () => {
