@@ -123,6 +123,93 @@ export interface WorkThread {
   readonly waitingOn: WorkThreadWait | null;
 }
 
+type CombinationParticipant = Pick<
+  WorkThread,
+  'createdAt' | 'followState' | 'intent' | 'note' | 'originKey' | 'threadId' | 'title'
+>;
+
+interface CombinationFacts {
+  readonly combinedThreadIds: ReadonlySet<string>;
+  readonly distinctActiveLinks: number;
+  readonly vetoedKeys: readonly string[];
+}
+
+type CombinationReason =
+  | { readonly kind: 'waiting' | 'done' | 'review' | 'note' | 'combined'; readonly title: string }
+  | { readonly kind: 'participants' | 'links' }
+  | { readonly kind: 'veto'; readonly key: string };
+
+const combinationReasons = (
+  threads: readonly CombinationParticipant[],
+  facts: CombinationFacts,
+): CombinationReason[] => {
+  const reasons: CombinationReason[] = [];
+  for (const { title, threadId, followState, intent, note } of threads) {
+    if (followState !== 'following') {
+      reasons.push({ kind: followState, title });
+    }
+    if (intent === 'review') {
+      reasons.push({ kind: 'review', title });
+    }
+    if (note !== null) {
+      reasons.push({ kind: 'note', title });
+    }
+    if (facts.combinedThreadIds.has(threadId)) {
+      reasons.push({ kind: 'combined', title });
+    }
+  }
+  if (threads.length > WORK_THREAD_BOUNDS.maxCombinedThreads) {
+    reasons.push({ kind: 'participants' });
+  }
+  if (facts.distinctActiveLinks > WORK_THREAD_BOUNDS.maxLinksPerThread) {
+    reasons.push({ kind: 'links' });
+  }
+  for (const key of facts.vetoedKeys) {
+    reasons.push({ kind: 'veto', key });
+  }
+  return reasons;
+};
+
+const combinationTitle = (title: string): string => `“${title.slice(0, 60)}”`;
+
+const combinationMessage = (reason: CombinationReason): string => {
+  switch (reason.kind) {
+    case 'done':
+    case 'waiting':
+      return `${combinationTitle(reason.title)} is ${reason.kind === 'done' ? 'Done' : 'Waiting'}; resume following it first.`;
+    case 'review':
+      return `${combinationTitle(reason.title)} is a review; a review stays its own task.`;
+    case 'note':
+      return `${combinationTitle(reason.title)} has a note; move or clear it first.`;
+    case 'combined':
+      return `${combinationTitle(reason.title)} is already part of a combination.`;
+    case 'participants':
+      return `More than ${WORK_THREAD_BOUNDS.maxCombinedThreads} tasks follow this ticket.`;
+    case 'links':
+      return `Together they hold more than ${WORK_THREAD_BOUNDS.maxLinksPerThread} links.`;
+    case 'veto':
+      return `${reason.key} is detached from one task but active on another.`;
+    default:
+      return reason satisfies never;
+  }
+};
+
+/**
+ * The ticket task keeps the combination, otherwise the oldest does. The caller can reject
+ * a stale choice before gathering membership and link facts in the same read or transaction.
+ */
+export const decideWorkThreadCombination = (ticketKey: string, threads: readonly CombinationParticipant[]) => {
+  const kept =
+    threads.find((thread) => thread.originKey === ticketKey) ??
+    threads.toSorted(
+      (left, right) => left.createdAt.localeCompare(right.createdAt) || left.threadId.localeCompare(right.threadId),
+    )[0];
+  return {
+    keptThreadId: kept?.threadId,
+    blockers: (facts: CombinationFacts) => combinationReasons(threads, facts).map(combinationMessage),
+  };
+};
+
 export interface WorkThreadLink {
   readonly createdAt: CanonicalInstant;
   readonly detachedAt: CanonicalInstant | null;
