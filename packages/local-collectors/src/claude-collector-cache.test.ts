@@ -1,9 +1,14 @@
 import { afterEach, describe, expect, test } from 'bun:test';
+import { writeFileSync } from 'node:fs';
 import { appendFile, mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { readClaudeSessionAnalysis } from '@ai-usage/local-machine/claude-session-analysis';
+import {
+  readClaudeSessionAnalysis,
+  readClaudeSidecarFingerprint,
+} from '@ai-usage/local-machine/claude-session-analysis';
 import { MAX_CLAUDE_RECORDS, parseClaudeSessionFacts } from '@ai-usage/local-machine/claude-session-facts';
+import { LocalHistoryError } from '@ai-usage/local-machine/errors';
 import { createLocalHistoryStorage, LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
 import { serializeUsageRow } from '@ai-usage/report-core/report-data';
 import { normalizeSessionLineage, type SessionLaunchEvidence } from '@ai-usage/report-core/session-lineage';
@@ -12,6 +17,7 @@ import { MAX_SKILL_OBSERVATIONS_PER_SESSION } from '@ai-usage/report-core/skill-
 import { Effect } from 'effect';
 import { collectorCachePath } from './collector-cache';
 import { collectClaudeResult, collectClaudeResultWith } from './collectors/claude';
+import { recordWalkedListings } from './collectors/claude-cache';
 import type { CollectorRow } from './rtk-enrichment';
 
 const homes: string[] = [];
@@ -934,6 +940,115 @@ describe('Claude per-file collector cache', () => {
     };
     const childRow = (result: Awaited<ReturnType<Awaited<ReturnType<typeof fixture>>['run']>>) =>
       result.rows.find((row) => row.source?.sourceSessionId === 'agent-kid');
+
+    test('separates unvisited, absent, empty and unreadable sidecar directories', () => {
+      const root = '/fixture';
+      const calls: string[] = [];
+      const walked = recordWalkedListings({
+        exists: () => Effect.succeed(true),
+        readDir: (directory) => {
+          calls.push(directory);
+          if (directory === root) {
+            return Effect.succeed(
+              ['empty', 'unreadable'].map((name) => ({
+                name,
+                isDirectory: true,
+                isRegularFile: false,
+                size: 0,
+                mtimeMs: 0,
+              })),
+            );
+          }
+          if (directory.endsWith('/unreadable/subagents')) {
+            return Effect.fail(
+              new LocalHistoryError({ operation: 'readDir', path: directory, cause: new Error('unreadable') }),
+            );
+          }
+          return Effect.succeed([]);
+        },
+      });
+      const missing = '/fixture/absent/subagents';
+      const empty = '/fixture/empty/subagents';
+      expect(walked.listed(missing)).toBeUndefined();
+      Effect.runSync(walked.readDir(root));
+      expect(walked.listed(missing)).toBe('missing');
+      expect(walked.listed(empty)).toBeUndefined();
+      const fingerprint = (id: string) => Effect.runSync(readClaudeSidecarFingerprint(`/fixture/${id}.jsonl`, walked));
+      expect(fingerprint('absent')).toBe('');
+      const emptyFingerprint = fingerprint('empty');
+      expect(emptyFingerprint).not.toBe('');
+      expect(walked.listed(empty)).toEqual([]);
+      expect(fingerprint('empty')).toBe(emptyFingerprint);
+      const unreadable = fingerprint('unreadable');
+      expect(unreadable).not.toBe(emptyFingerprint);
+      expect(unreadable).not.toBe('');
+      expect(calls).toEqual([root, empty, '/fixture/unreadable/subagents']);
+    });
+
+    test('reuses the walk and sees a Workflow sidecar written during a transcript read on the next pass', async () => {
+      const { alpha, directory, reads, run, storage } = await fixture();
+      const runDir = path.join(directory, 'alpha', 'subagents', 'workflows', 'run-1');
+      await mkdir(runDir, { recursive: true });
+      await writeFile(path.join(runDir, 'agent-kid.jsonl'), jsonl(assistant('kid')));
+      const sidecar = path.join(runDir, 'agent-kid.meta.json');
+      const listed: string[] = [];
+      const extraReads: string[] = [];
+      let written = false;
+      const measured: LocalHistoryStorage = {
+        ...storage,
+        readDir: (dir) => {
+          listed.push(dir);
+          return storage.readDir(dir);
+        },
+        readFileMetadata: (file) => {
+          extraReads.push(file);
+          return storage.readFileMetadata(file);
+        },
+        openDatabase: (file) => {
+          extraReads.push(file);
+          return storage.openDatabase(file);
+        },
+        readLines: (file, visit, limits) =>
+          storage.readLines(
+            file,
+            (line) => {
+              if (file === alpha && !written) {
+                writeFileSync(sidecar, JSON.stringify({ agentType: 'Reviewer' }));
+                written = true;
+              }
+              visit(line);
+            },
+            limits,
+          ),
+      };
+      const pass = async () => {
+        listed.length = 0;
+        reads.clear();
+        const result = await run(measured);
+        expect(listed).toEqual([
+          path.dirname(directory),
+          directory,
+          path.join(directory, 'alpha'),
+          path.join(directory, 'alpha', 'subagents'),
+          path.dirname(runDir),
+          runDir,
+        ]);
+        expect(extraReads).toEqual([]);
+        return result;
+      };
+      const initial = await pass();
+      expect(childRow(initial)?.source?.parentSourceSessionId).toBeUndefined();
+      expect(written).toBe(true);
+      const linked = await pass();
+      expect(childRow(linked)?.source?.parentSourceSessionId).toBe('alpha');
+      expect(reads).toEqual(new Map([[alpha, 1]]));
+      expect(await pass()).toEqual(linked);
+      expect(reads.size).toBe(0);
+      const exact = await Effect.runPromise(
+        readClaudeSessionAnalysis('alpha').pipe(Effect.provideService(LocalHistoryStorage, storage)),
+      );
+      expect(exact?.detail.children.map((child) => child.sourceSessionId)).toEqual(['agent-kid']);
+    });
 
     test('re-parses an unchanged transcript once a sidecar is added, changed or removed, and nothing else', async () => {
       const { alpha, beta, directory, reads, run } = await fixture();

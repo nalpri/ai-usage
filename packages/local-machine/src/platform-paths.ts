@@ -72,9 +72,9 @@ export interface HarnessPathCandidates {
 
 const unique = <T>(values: T[]) => [...new Set(values)];
 
-const pathSet = (storage: LocalHistoryStorage) => {
-  const home = storage.home;
+type HistoryHome = Pick<LocalHistoryStorage, 'home'>;
 
+const pathSet = (home: string) => {
   const join = (...segments: string[]) => path.join(home, ...segments);
 
   // Claude Code keeps one home layout on every platform; only the Desktop app follows the OS.
@@ -153,13 +153,13 @@ const pathSet = (storage: LocalHistoryStorage) => {
   return { macos, linux, windows } satisfies Record<Platform, HarnessPaths>;
 };
 
-export const resolvePaths = (storage: LocalHistoryStorage): HarnessPaths => {
+export const resolvePaths = (storage: HistoryHome): HarnessPaths => {
   const os = platform();
-  return pathSet(storage)[os];
+  return pathSet(storage.home)[os];
 };
 
-export const resolvePathCandidates = (storage: LocalHistoryStorage): HarnessPathCandidates => {
-  const paths = pathSet(storage);
+export const resolvePathCandidates = (storage: HistoryHome): HarnessPathCandidates => {
+  const paths = pathSet(storage.home);
   const ordered = unique([platform(), 'macos', 'linux', 'windows'] satisfies Platform[]).map((os) => paths[os]);
   return {
     claude: {
@@ -188,7 +188,7 @@ export const resolvePathCandidates = (storage: LocalHistoryStorage): HarnessPath
 };
 
 export const firstExisting = (
-  storage: LocalHistoryStorage,
+  storage: Pick<LocalHistoryStorage, 'exists'>,
   ...candidates: string[]
 ): Effect.Effect<string | null, never, never> =>
   Effect.gen(function* () {

@@ -11,7 +11,7 @@ import type { LocalHistoryDirEntry, LocalHistoryStorage } from './local-history'
  * walk's root, and any other failure, still fail the walk (ADR 0095).
  */
 const readWalkedDirectory = (
-  storage: LocalHistoryStorage,
+  storage: Pick<LocalHistoryStorage, 'readDir'>,
   directory: string,
   root: string,
 ): Effect.Effect<LocalHistoryDirEntry[], LocalHistoryError> =>
@@ -35,6 +35,8 @@ const completenessLimit = (dirPath: string, limit: string): LocalHistoryError =>
 
 /** Returns a failure to stop the walk with it, `null` to continue. */
 type HistoryFileVisitor = (filePath: string, entry: LocalHistoryDirEntry) => LocalHistoryError | null;
+
+type HistoryDirectories = Pick<LocalHistoryStorage, 'exists' | 'readDir'>;
 
 interface PendingDirectory {
   depth: number;
@@ -69,7 +71,7 @@ const visitListedEntries = (
  * skipped (see `readWalkedDirectory`). A missing root is an empty history.
  */
 const visitHistoryFiles = (
-  storage: LocalHistoryStorage,
+  storage: HistoryDirectories,
   dirPath: string,
   include: (fileName: string, filePath: string) => boolean,
   maxDepth: number,
@@ -107,7 +109,7 @@ const visitHistoryFiles = (
  * `maxBytes` aggregate bytes: for callers that must see the whole tree or nothing.
  */
 export const walkFiles = (
-  storage: LocalHistoryStorage,
+  storage: HistoryDirectories,
   dirPath: string,
   include: (fileName: string, filePath: string) => boolean,
   budgets: { maxBytes?: number; maxDepth?: number; maxFiles?: number } = {},
@@ -161,7 +163,7 @@ const newestFirst = (left: NewestCandidate, right: NewestCandidate): number =>
  * from a pruned one.
  */
 export const walkNewestFiles = (
-  storage: LocalHistoryStorage,
+  storage: HistoryDirectories,
   dirPath: string,
   include: (fileName: string, filePath: string) => boolean,
   omittedKey: (fileName: string) => string,

@@ -13,12 +13,15 @@ import {
 import {
   createBoundedLineEmitter,
   createLocalHistoryStorage,
+  historyPath,
   type LocalHistoryStorage as LocalHistoryStorageService,
   readConfigFileText,
   readRegularFileText,
   walkFiles,
   walkNewestFiles,
 } from '@ai-usage/local-machine/local-history';
+import { aiUsageConfigPath, machineConfigPath } from '@ai-usage/local-machine/machine-config';
+import { firstExisting, resolvePathCandidates, resolvePaths } from '@ai-usage/local-machine/platform-paths';
 import { TestMemoryStorage } from '@ai-usage/local-machine/testing/memory-storage';
 import { Effect, Fiber } from 'effect';
 
@@ -487,6 +490,47 @@ const datedHistory = () => {
 
 const sessionKey = (fileName: string) => path.basename(fileName, '.jsonl');
 const isHistory = (name: string) => name.endsWith('.jsonl');
+
+test('builds paths from a home alone and probes candidates in order through exists', () => {
+  const home = { home: '/virtual/home' };
+  expect(historyPath(home, '.codex', 'sessions')).toBe('/virtual/home/.codex/sessions');
+  expect(machineConfigPath(home)).toBe('/virtual/home/.config/ai-usage/machine.json');
+  expect(aiUsageConfigPath(home)).toBe('/virtual/home/.config/ai-usage/config.json');
+  const paths = resolvePaths(home);
+  const candidates = resolvePathCandidates(home);
+  expect(paths.claude.projectsDir).toBe('/virtual/home/.claude/projects');
+  expect(candidates.claude.projectsDir).toEqual([paths.claude.projectsDir]);
+  expect(candidates.cursor.stateVscdb[0]).toBe(paths.cursor.stateVscdb);
+  const probes: string[] = [];
+  const exists = (file: string) => {
+    probes.push(file);
+    if (file === 'unreadable') {
+      return Effect.fail(new LocalHistoryError({ operation: 'exists', cause: new Error('fixture') }));
+    }
+    return Effect.succeed(file !== 'absent');
+  };
+  expect(Effect.runSync(firstExisting({ exists }, 'unreadable', 'absent', 'found', 'unused'))).toBe('found');
+  expect(probes).toEqual(['unreadable', 'absent', 'found']);
+});
+
+test('both walks require only directory operations and break recency ties by path', () => {
+  const directories = {
+    exists: (file: string) => Effect.succeed(file === historyRoot),
+    readDir: () =>
+      Effect.succeed(
+        ['a.jsonl', 'b.jsonl'].map((name) => ({ name, mtimeMs: 5, size: 2, isDirectory: false, isRegularFile: true })),
+      ),
+  };
+  expect(Effect.runSync(walkFiles(directories, historyRoot, isHistory))).toEqual([
+    `${historyRoot}/b.jsonl`,
+    `${historyRoot}/a.jsonl`,
+  ]);
+  expect(Effect.runSync(walkNewestFiles(directories, historyRoot, isHistory, sessionKey, { maxFiles: 1 }))).toEqual({
+    files: [`${historyRoot}/a.jsonl`],
+    omittedFiles: 1,
+    omittedKeys: new Set(['b']),
+  });
+});
 
 test('keeps the newest history files past the file budget and names the keys it omitted', async () => {
   const root = datedHistory();

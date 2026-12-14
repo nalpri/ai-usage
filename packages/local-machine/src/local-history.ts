@@ -945,5 +945,5 @@ export const createLocalHistoryStorage = (home = os.homedir()): LocalHistoryStor
     }),
 });
 
-export const historyPath = (storage: LocalHistoryStorage, ...segments: string[]) =>
+export const historyPath = (storage: Pick<LocalHistoryStorage, 'home'>, ...segments: string[]) =>
   path.join(storage.home, ...segments);
