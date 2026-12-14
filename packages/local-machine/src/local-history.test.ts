@@ -762,6 +762,34 @@ test('memory distinguishes missing and empty directories and files', async () =>
   }
 });
 
+test('disk and memory distinguish a directory at a WAL path from a missing file', async () => {
+  await withRealAndMemoryFixture({}, async (reader, at) => {
+    const name = 'history.sqlite-wal';
+    const file = at(name);
+    const reads = [
+      ['readFileMetadata', reader.readFileMetadata(file)],
+      ['readText', reader.readText(file)],
+      ['readConfigText', reader.readConfigText(file)],
+      ['readTextRange', reader.readTextRange(file, 0, 1)],
+      ['readLines', reader.readLines(file, () => undefined)],
+    ] as const;
+    for (const [, read] of reads) {
+      expect(isMissingHistoryFileError(await failureOf(read))).toBe(true);
+    }
+    if (reader instanceof TestMemoryStorage) {
+      reader.createDirectory(name);
+    } else {
+      fs.mkdirSync(file);
+    }
+    for (const [operation, read] of reads) {
+      const failure = await failureOf(read);
+      expect(failure).toMatchObject({ operation, path: file });
+      expect(isMissingHistoryFileError(failure)).toBe(false);
+      expect(String(failure.cause)).toContain('not a regular file');
+    }
+  });
+});
+
 test('readFileMetadata gives the size and modification time of a file, and fails a missing one as missing', async () => {
   await withRealAndMemoryFixture({ 'rollout.jsonl': 'é\nline\n' }, async (reader, at, kind) => {
     const memoryMtime = 1_700_000_000_000;
@@ -1030,6 +1058,29 @@ test('keeps one read-only SQLite snapshot and sees committed WAL rows', async ()
   } finally {
     writer.close();
     fs.rmSync(root, { force: true, recursive: true });
+  }
+});
+
+const rowIdQuery = 'SELECT rowid FROM events';
+
+test.each([
+  { kind: 'exact', query: rowIdQuery },
+  { kind: 'matcher', query: { includes: ['FROM events'] } },
+])('lists the metadata size of a bigint SQLite fixture using the $kind query', ({ query }) => {
+  const storage = new TestMemoryStorage();
+  const file = path.join(storage.home, 'history.sqlite');
+  const rowid = 9_007_199_254_740_993n;
+  storage.writeDatabaseRows('history.sqlite', query, [{ rowid }]);
+
+  const [entry] = Effect.runSync(storage.readDir(storage.home));
+  const metadata = Effect.runSync(storage.readFileMetadata(file));
+  expect(metadata.size).toBeGreaterThan(0);
+  expect(entry).toMatchObject({ name: 'history.sqlite', isRegularFile: true, size: metadata.size });
+  const database = Effect.runSync(storage.openDatabase(file));
+  try {
+    expect(Effect.runSync(database.all(rowIdQuery))).toEqual([{ rowid }]);
+  } finally {
+    Effect.runSync(database.close);
   }
 });
 

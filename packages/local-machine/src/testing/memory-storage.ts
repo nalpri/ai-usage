@@ -215,6 +215,9 @@ export class TestMemoryStorage implements LocalHistoryStorage {
   private storedFile(filePath: string, maxBytes?: number): string | Uint8Array {
     const stored = this.files.get(filePath);
     if (stored === undefined) {
+      if (this.directories.has(path.join(filePath, '.'))) {
+        throw new Error(`History input is not a regular file: ${filePath}`);
+      }
       throw missingFixture(filePath);
     }
     if (maxBytes !== undefined && fixtureByteLength(stored) > maxBytes) {
@@ -228,7 +231,13 @@ export class TestMemoryStorage implements LocalHistoryStorage {
     const database = this.databases.get(filePath);
     if (database && !this.files.has(filePath)) {
       const rowSets = [...database.entries(), ...(this.databaseRowsMatchers.get(filePath) ?? [])];
-      return Buffer.byteLength(JSON.stringify(rowSets), 'utf8');
+      const serialized = JSON.stringify(rowSets, (_key, value: unknown) => {
+        if (typeof value === 'bigint') {
+          return databaseParameterKey(value);
+        }
+        return value;
+      });
+      return Buffer.byteLength(serialized, 'utf8');
     }
     return fixtureByteLength(this.storedFile(filePath));
   }
