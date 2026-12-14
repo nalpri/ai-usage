@@ -53,8 +53,8 @@ describe('report destination URL projection', () => {
           query: 'migration',
         },
         range: {
-          from: '2026-08-01T00:00:00.000Z',
-          to: '2026-08-02T23:59:59.999Z',
+          from: new Date(2026, 7, 1).toISOString(),
+          to: new Date(2026, 7, 2, 23, 59, 59, 999).toISOString(),
         },
       },
       timeline: { dimension: 'project', granularity: 'week' },
@@ -72,13 +72,14 @@ describe('report destination URL projection', () => {
     const search = { ...dashboardSearchDefaultsFor('date'), tab: 'sessions' as const };
     const timeline = { dimension: 'harness' as const, granularity: 'day' as const };
 
-    const destination = reportDestinationForSearch(search, '2026-08-02T12:00:00.000Z', timeline);
+    const generatedAt = new Date(2026, 7, 2, 12).toISOString();
+    const destination = reportDestinationForSearch(search, generatedAt, timeline);
 
     expect(destination.focused).toEqual({
       kind: 'sessions',
       query: {
         filters: { fields: {}, harness: [], machine: [], origin: [], query: '' },
-        range: { from: '2026-07-03T00:00:00.000Z', to: null },
+        range: { from: new Date(2026, 6, 3).toISOString(), to: null },
       },
       sessions: destination.sessions,
       timeline,
