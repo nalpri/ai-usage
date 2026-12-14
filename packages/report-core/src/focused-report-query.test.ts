@@ -161,6 +161,43 @@ describe('focused report query contracts', () => {
     refuse(day);
   });
 
+  test('keeps priced coverage optional and bounds a present count by measured sessions', () => {
+    const request = { ...overviewRequest, includeCounterCoverage: true } as const;
+    const result = projectFocusedOverview(rows, support, request);
+    const summary = { ...result.summary, sessionCount: 3, unmeasuredSessions: 1 };
+    const parse = (changes: Record<string, unknown>) =>
+      parseFocusedReportQueryResult('overview', { ...result, summary: { ...summary, ...changes } }, request);
+    for (const covered of [0, 2]) {
+      expect(parse({ pricedMeasuredSessions: covered }).summary.pricedMeasuredSessions).toBe(covered);
+    }
+    const { pricedMeasuredSessions: _covered, ...withoutCoverage } = summary;
+    expect(() => parseFocusedReportQueryResult('overview', { ...result, summary: withoutCoverage }, request)).toThrow(
+      new Error('focused report result: (root) does not answer its request'),
+    );
+    const plain = projectFocusedOverview(rows, support, overviewRequest);
+    expect(parseFocusedReportQueryResult('overview', plain, overviewRequest).summary).not.toHaveProperty(
+      'pricedMeasuredSessions',
+    );
+    for (const invalid of [-1, 0.5, Number.MAX_SAFE_INTEGER + 1, null, '0']) {
+      expect(() => parse({ pricedMeasuredSessions: invalid, actualCost: 'invalid' })).toThrow(
+        new Error('overview summary.pricedMeasuredSessions must be a non-negative safe integer'),
+      );
+    }
+    expect(() => parse({ pricedMeasuredSessions: undefined })).toThrow(
+      new Error('Focused report result has an invalid revision, fingerprint, or JSON value'),
+    );
+    expect(() => parse({ pricedMeasuredSessions: 3 })).toThrow(
+      new Error('overview summary.pricedMeasuredSessions exceeds its measured sessions'),
+    );
+    // The first diagnostic compares numeric strings, but leaves a nonnumeric count to its own field check.
+    expect(() => parse({ pricedMeasuredSessions: 3, sessionCount: '3', actualCost: 'invalid' })).toThrow(
+      new Error('overview summary.pricedMeasuredSessions exceeds its measured sessions'),
+    );
+    expect(() => parse({ pricedMeasuredSessions: 3, sessionCount: 'invalid' })).toThrow(
+      new Error('overview summary.sessionCount must be a finite number between 0 and Infinity'),
+    );
+  });
+
   test('strictly validates canonical requests and fingerprints semantic scope', () => {
     expect(parseFocusedOverviewRequest(overviewRequest)).toEqual(overviewRequest);
     expect(focusedOverviewFingerprint(overviewRequest)).toStartWith('focused-overview-v1:');
