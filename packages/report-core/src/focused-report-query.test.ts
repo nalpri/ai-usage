@@ -198,6 +198,39 @@ describe('focused report query contracts', () => {
     );
   });
 
+  test.each(['heatmap', 'punchcard'] as const)(
+    'reports zero only for occupied %s buckets when coverage was requested',
+    (kind) => {
+      const request = { ...overviewRequest, includeCounterCoverage: true } as const;
+      const fixtures = [row('previous', 1, 1), row('visible', 3, 1)];
+      const result = projectFocusedOverview(fixtures, support, request);
+      const buckets =
+        kind === 'heatmap'
+          ? result.view.heatmap?.weeks.flatMap(({ days }) => days).filter((day) => day !== null)
+          : result.view.punchcard?.cells.flat();
+      const occupied = buckets?.find((bucket) => bucket.sessions > 0);
+      const empty = buckets?.find((bucket) => bucket.sessions === 0);
+      const previous = result.view.previousSummary;
+      if (!(occupied && empty && previous)) {
+        throw new Error('Expected occupied and empty buckets and a previous summary');
+      }
+      const parse = () => parseFocusedReportQueryResult('overview', result, request);
+      const refused = new Error('focused report result: (root) does not answer its request');
+      expect(parse()).toStrictEqual(result);
+      expect(occupied.unmeasuredSessions).toBe(0);
+      expect(empty).not.toHaveProperty('unmeasuredSessions');
+      expect(previous).not.toHaveProperty('pricedMeasuredSessions');
+      Reflect.deleteProperty(occupied, 'unmeasuredSessions');
+      expect(parse).toThrow(refused);
+      occupied.unmeasuredSessions = 0;
+      empty.unmeasuredSessions = 0;
+      expect(parse).toThrow(refused);
+      Reflect.deleteProperty(empty, 'unmeasuredSessions');
+      previous.pricedMeasuredSessions = 0;
+      expect(parse).toThrow(refused);
+    },
+  );
+
   test('strictly validates canonical requests and fingerprints semantic scope', () => {
     expect(parseFocusedOverviewRequest(overviewRequest)).toEqual(overviewRequest);
     expect(focusedOverviewFingerprint(overviewRequest)).toStartWith('focused-overview-v1:');
@@ -1612,8 +1645,8 @@ describe('focused report query contracts', () => {
       datasets: { cursorCommitAttribution: [{ commitHash: 'old' }], retained: { ok: true } },
       facets: { cursor: { commitAttribution: [{ commitHash: 'old' }] }, retained: { ok: true } },
     });
-    expect(parsed.datasets).toEqual({ retained: { ok: true } });
-    expect(parsed.facets).toEqual({ retained: { ok: true } });
+    expect(parsed.datasets).toStrictEqual({ retained: { ok: true } });
+    expect(parsed.facets).toStrictEqual({ retained: { ok: true } });
     expect(parsed.analytics).toEqual(support.analytics);
   });
 
@@ -1825,7 +1858,7 @@ describe('focused report query contracts', () => {
         { ...result, context: { ...result.context, cursorCommitAttribution: [{ commitHash: 'incomplete' }] } },
         request,
       ),
-    ).toEqual(result);
+    ).toStrictEqual(result);
   });
 
   test('prunes large destination-only context from bootstrap support', () => {
