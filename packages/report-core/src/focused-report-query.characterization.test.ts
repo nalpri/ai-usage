@@ -5,8 +5,8 @@
  * message. Cases sharing the same answer are grouped together.
  */
 import { describe, expect, test } from 'bun:test';
-import { focusedReportQueryCharacterizationCases } from './focused-report-query.characterization.test-fixture';
-import { outcomesOf, recordedOutcomes } from './parser-characterization.test-fixture';
+import { focusedReportOutcomesInUtc } from '../test-fixtures/focused-report-query-utc';
+import { recordedOutcomes } from './parser-characterization.test-fixture';
 
 // recorded on 0833f005, 2026-12-07
 const FOCUSED_REPORT_QUERY_OUTCOMES = recordedOutcomes({
@@ -8046,6 +8046,6 @@ const FOCUSED_REPORT_QUERY_OUTCOMES = recordedOutcomes({
 
 describe('focused report query parsers (characterization recorded on 0833f005)', () => {
   test('every case keeps its recorded outcome, class and message', () => {
-    expect(outcomesOf(focusedReportQueryCharacterizationCases())).toStrictEqual(FOCUSED_REPORT_QUERY_OUTCOMES);
-  });
+    expect(focusedReportOutcomesInUtc()).toStrictEqual(FOCUSED_REPORT_QUERY_OUTCOMES);
+  }, 35_000);
 });

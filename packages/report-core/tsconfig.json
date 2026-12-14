@@ -1,6 +1,6 @@
 {
   "extends": "../../tsconfig.json",
-  "include": ["src/**/*.ts"],
+  "include": ["src/**/*.ts", "test-fixtures/**/*.ts"],
   "compilerOptions": {
     "strictNullChecks": true
   }

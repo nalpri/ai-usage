@@ -42,18 +42,23 @@ import {
   type TokenCounts,
   type UsageCostInput,
 } from '@ai-usage/report-core/usage-row';
-import { Effect } from 'effect';
 import { rootOwnedForkCandidateSql } from './counter-coverage-sql';
 import { executeFocusedReportQuery } from './focused-report-query-sqlite';
+import {
+  openServedFixture,
+  overviewRequest,
+  publishFixture,
+  row,
+  supportFor,
+  type TestQueryDatabase,
+} from './focused-report-query-sqlite.test-fixture';
 import { createServedRevisionQueryDatabase } from './served-revision';
 import {
-  assertSessionQueryDatabase,
   parseServedOverviewPresentationRow,
   parseServedPresentationRow,
   resetSessionQueryTotalsCacheForTests,
   type SessionQuerySqliteDatabase,
 } from './session-query-sqlite';
-import { publishServedReportRevision, updateUsageMachineLabel } from './writer';
 
 const UNBOUNDED_PRESENTATION_SCAN_PATTERN = /SELECT\s+row_json\s+FROM\s+session_rows\s+ORDER BY/u;
 const temporaryDirectories = new Set<string>();
@@ -61,44 +66,6 @@ const temporaryDirectories = new Set<string>();
 afterEach(async () => {
   await Promise.all([...temporaryDirectories].map((directory) => rm(directory, { force: true, recursive: true })));
   temporaryDirectories.clear();
-});
-
-const row = (name: string, day: number, cost: number): SerializedRow => ({
-  activeDate: `2026-07-0${day}T10:00:00.000Z`,
-  calls: day,
-  costActual: cost / 2,
-  costApprox: cost,
-  costKnown: true,
-  date: `2026-07-0${day}T09:00:00.000Z`,
-  durationMs: day * 60_000,
-  endDate: `2026-07-0${day}T10:00:00.000Z`,
-  freshTokens: day * 3,
-  harness: day % 2 ? 'Codex' : 'Claude Code',
-  lineDelta: day,
-  linesAdded: day,
-  linesDeleted: 0,
-  model: day % 2 ? 'gpt-5.4' : 'claude-opus-4-6',
-  name,
-  project: 'AI Usage — Machine A',
-  projectGroupId: 'group:ai-usage',
-  provider: day % 2 ? 'Codex API' : 'Anthropic',
-  rawProject: 'ai-usage',
-  sessionLabel: name,
-  source: {
-    harnessKey: 'codex',
-    machineId: 'machine-a',
-    machineLabel: 'Machine A',
-    ...(name === 'two' ? { parentSourceSessionId: 'one' } : {}),
-    rootSourceSessionId: name === 'two' ? 'one' : name,
-    sourceSessionId: name,
-  },
-  tokCr: day,
-  tokCw: day,
-  tokIn: day,
-  tokOut: day,
-  tokenTotal: day * 4,
-  tools: day,
-  turns: day,
 });
 
 interface CollectedRowInput {
@@ -440,87 +407,7 @@ const rows = [
   row('three', 3, 3),
   row('four', 4, 4),
 ];
-const support: FocusedReportSupport = {
-  analytics: {
-    averageDurationMs: null,
-    byHarness: [],
-    byModel: [],
-    byProvider: [],
-    costPer100Lines: null,
-    durationMs: 0,
-    durationRows: 0,
-    lineCount: 0,
-    linesA: 0,
-    linesD: 0,
-    meanCost: 0,
-    medianCost: 0,
-    pricedCount: 0,
-    recentSessions: 0,
-    sessionCount: rows.length,
-    tools: 0,
-    totalCost: 0,
-    turns: 0,
-    unpricedCount: 0,
-  },
-  filters: { limit: 2, minTokens: 0, project: null, since: null, sort: 'date' },
-  generatedAt: '2026-07-13T12:00:00.000Z',
-  omittedRows: 0,
-  timeZone: 'UTC',
-  warnings: [{ message: 'warning' }],
-};
-const overviewRequest: FocusedOverviewRequest = {
-  includeAdvanced: true,
-  query: {
-    filters: { fields: {}, harness: [], machine: [], query: '' },
-    range: { from: '2026-07-02T00:00:00.000Z', to: '2026-07-04T23:59:59.999Z' },
-    revision: 'revision-a',
-  },
-  timeline: { dimension: 'model', granularity: 'day' },
-};
-
-type TestQueryDatabase = SessionQuerySqliteDatabase & { readonly close: () => void };
-
-const publishFixture = async (
-  revisionDirectory: string,
-  fixtureRows: readonly SerializedRow[],
-  fixtureSupport: FocusedReportSupport,
-  revision = 'revision-a',
-): Promise<string> => {
-  const dbPath = path.join(revisionDirectory, 'usage.sqlite');
-  await Effect.runPromise(
-    updateUsageMachineLabel({
-      dbPath,
-      machine: { id: 'machine-a', label: 'Machine A' },
-      updatedAt: new Date(fixtureSupport.generatedAt),
-    }),
-  );
-  await Effect.runPromise(
-    publishServedReportRevision({
-      assemble: () => ({
-        configFingerprint: 'c'.repeat(64),
-        generatedAt: fixtureSupport.generatedAt,
-        projectAliases: [],
-        projectGroupConfigs: [],
-        rows: fixtureRows,
-        sourceAuthorities: fixtureRows.map(() => 'local-observed' as const),
-        support: fixtureSupport,
-      }),
-      dbPath,
-      now: 1000,
-      revision,
-      ttlMs: 300_000,
-    }),
-  );
-  return dbPath;
-};
-
-const openServedFixture = (dbPath: string, revision: string): TestQueryDatabase => {
-  const rawDatabase = new Database(dbPath, { readonly: true });
-  const scoped = createServedRevisionQueryDatabase(rawDatabase, revision) as SessionQuerySqliteDatabase;
-  const database = { close: () => rawDatabase.close(), query: (sql: string) => scoped.query(sql) };
-  assertSessionQueryDatabase(database);
-  return database;
-};
+const support = supportFor(rows.length, 'UTC');
 
 const fixture = async (): Promise<{ database: TestQueryDatabase; revisionDirectory: string }> => {
   const revisionDirectory = await mkdtemp(path.join(tmpdir(), 'ai-usage-focused-query-'));
@@ -1877,6 +1764,44 @@ describe('focused report SQLite queries', () => {
       database.close();
     }
   });
+
+  test('matches exact instants and local-day totals in memory and SQLite across both Paris clock changes', async () => {
+    // SQLite localtime and JavaScript Date must both start in Paris, independently of the test runner.
+    const directory = await mkdtemp(path.join(tmpdir(), 'ai-usage-focused-calendar-'));
+    temporaryDirectories.add(directory);
+    const script = path.join(import.meta.dir, 'test-fixtures', 'focused-report-calendar.ts');
+    const child = Bun.spawnSync([process.execPath, '--no-env-file', script], {
+      env: { TMPDIR: directory, TZ: 'Europe/Paris' },
+      maxBuffer: 128 * 1024,
+      stderr: 'pipe',
+      timeout: 15_000,
+    });
+    if (!child.success) {
+      throw new Error(`Paris calendar fixture failed (${child.signalCode ?? child.exitCode}): ${child.stderr}`);
+    }
+    const both = (sessionCount: number, totalCost: number, timeline: { rangeTotals: unknown } | null) => {
+      const fields = { sessionCount, totalCost, timeline };
+      return { memory: fields, sqlite: fields };
+    };
+    const expectedDay = (day: string, nextDay: string, hours: number) => ({
+      day,
+      hours,
+      hoursBetween: 1,
+      full: both(4, 30, { rangeTotals: { firstDay: day, lastDay: day, sessions: 4, total: 30 } }),
+      open: both(5, 62, { rangeTotals: { firstDay: day, lastDay: nextDay, sessions: 5, total: 62 } }),
+      partialStart: both(3, 28, { rangeTotals: null }),
+      partialEnd: both(3, 14, { rangeTotals: null }),
+      empty: both(0, 0, null),
+    });
+    expect(JSON.parse(child.stdout.toString())).toMatchObject({
+      days: [
+        expectedDay('2026-03-29', '2026-03-30', 23),
+        expectedDay('2026-07-14', '2026-07-15', 24),
+        expectedDay('2026-10-25', '2026-10-26', 25),
+      ],
+      zone: 'Europe/Paris',
+    });
+  }, 20_000);
 
   test('totals exactly the requested local days of a week timeline in pure/SQLite parity', async () => {
     // Monday 6 July to Sunday 19 July 2026 at local noon; the range runs Wednesday 8 to Tuesday 14 July.
