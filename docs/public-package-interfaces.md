@@ -38,6 +38,11 @@ This package imports no other `@ai-usage/*` package.
 - `./work-thread-view`: task readings and volume. The report assembler and the
   Work contract use `workThreadVolumeCoverage` to classify missing or partial
   counters separately from gaps in pricing.
+- `./work-thread`: task and command contracts. `decideWorkThreadCombination`
+  selects the task to keep and evaluates the reasons a combination is
+  blocked. Preview and confirmation use the same decision. Confirmation
+  checks the participants and revisions again and reads current membership
+  and link facts inside its transaction.
 - `./provider-quota`: provider-neutral quota observations/history.
 - `./provider-status`: provider status windows and reset helpers.
 - `./report-activity-range`: the shell's activity range contract (sessions per
