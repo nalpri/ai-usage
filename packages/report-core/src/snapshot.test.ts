@@ -12,7 +12,7 @@ import {
 } from './snapshot';
 import type { SourcedRow } from './types';
 
-const row = (name: string, sourceSessionId: string, overrides: Partial<SourcedRow> = {}): SourcedRow => ({
+const row = (name: string, sourceSessionId: string | null, overrides: Partial<SourcedRow> = {}): SourcedRow => ({
   date: new Date('2026-01-01T00:00:00.000Z'),
   endDate: new Date('2026-01-01T00:01:00.000Z'),
   harness: 'Codex',
@@ -500,6 +500,52 @@ describe('usage snapshots', () => {
     expect(merged.warnings).toHaveLength(1);
   });
 
+  test('keeps first-key order and compares duplicates against the current winner, including fallback keys', () => {
+    const first = row('first', 'a');
+    const anonymous = row('anonymous', null);
+    const sameExport = createUsageSnapshot({
+      source: snapshotSource,
+      machine,
+      generatedAt: new Date('2026-01-02T00:00:00.000Z'),
+      rows: [
+        first,
+        anonymous,
+        row('second', 'b'),
+        row('updated', 'a'),
+        anonymous,
+        { ...anonymous, calls: 2 },
+        { ...anonymous, tokIn: 20 },
+      ],
+    });
+    const notice = { operation: 'collect', message: 'Older snapshot warning' };
+    const older = createUsageSnapshot({
+      source: snapshotSource,
+      machine,
+      generatedAt: new Date('2026-01-01T00:00:00.000Z'),
+      rows: [first],
+      warnings: [notice],
+    });
+    const merged = mergeUsageSnapshots([sameExport, older]);
+    expect(merged.rows.map(({ name, calls, tokIn }) => [name, calls, tokIn])).toEqual([
+      ['updated', 1, 10],
+      ['anonymous', 2, 10],
+      ['second', 1, 10],
+      ['anonymous', 1, 20],
+    ]);
+    expect(merged.duplicatesDropped).toBe(4);
+    const conflict = (key: string) => ({
+      key,
+      message: 'Duplicate source row differs; kept newest snapshot row',
+      operation: 'mergeUsageSnapshots',
+    });
+    expect(merged.warnings).toEqual([
+      conflict('machine-1|codex|a'),
+      conflict('machine-1|Codex|2026-01-01T00:01:00.000Z|gpt-5.3-codex||ai-usage|anonymous|15'),
+      notice,
+      conflict('machine-1|codex|a'),
+    ]);
+  });
+
   test('serializes and merges report warnings', () => {
     const snapshot = createUsageSnapshot({
       source: snapshotSource,
@@ -538,15 +584,30 @@ describe('usage snapshots', () => {
     const snapshot = createUsageSnapshot({
       source: snapshotSource,
       machine,
+      generatedAt: new Date('2026-01-03T00:00:00.000Z'),
       rows: [row('a', 'session-1')],
       datasets: { providerStatus, futureSkills: { preserved: true } },
     });
 
     const parsed = parseUsageSnapshot(JSON.stringify(snapshot));
-    const merged = mergeUsageSnapshots([parsed]);
+    const observed = new Date('2026-01-02T00:00:00.000Z');
+    const fresherStatus = createProviderStatusDataset(
+      providerStatus.providers.map((provider) => ({ ...provider, generatedAt: observed.toISOString() })),
+      observed,
+    );
+    const olderSnapshot = createUsageSnapshot({
+      source: snapshotSource,
+      machine,
+      generatedAt: observed,
+      rows: [],
+      datasets: { providerStatus: fresherStatus, futureSkills: { preserved: false }, other: 'retained' },
+    });
+    const merged = mergeUsageSnapshots([parsed, olderSnapshot]);
 
     expect(parsed.datasets?.futureSkills).toEqual({ preserved: true });
     expect(merged.datasets?.futureSkills).toEqual({ preserved: true });
+    expect(merged.datasets?.other).toBe('retained');
+    expect(merged.datasets?.providerStatus).toEqual(fresherStatus);
     expect(merged.datasets?.providerStatus?.providers[0]).toMatchObject({
       key: 'codex',
       machineId: 'machine-1',
