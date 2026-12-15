@@ -2,6 +2,8 @@ import os from 'node:os';
 import { parseReportDatasets, withoutRetiredCursorFacet } from '@ai-usage/report-core/datasets';
 import type { FocusedReportSupport } from '@ai-usage/report-core/focused-report-query';
 import { type HarnessKey, isHarnessKey } from '@ai-usage/report-core/harness-metadata';
+import type { ProjectAliasEntry } from '@ai-usage/report-core/project-alias';
+import type { ProjectGroupConfig } from '@ai-usage/report-core/project-group';
 import {
   downsampleProviderQuotaHistoryPoints,
   type ProviderQuotaHistoryPoint,
@@ -249,6 +251,8 @@ export const readServedUsageReport = async (input: {
 };
 
 export interface ServedLocalUsageSnapshot {
+  readonly projectAliases: readonly ProjectAliasEntry[];
+  readonly projectGroupConfigs: readonly ProjectGroupConfig[];
   readonly snapshot: UsageSnapshot;
   readonly support: FocusedReportSupport;
 }
@@ -263,6 +267,8 @@ export const readServedLocalUsageSnapshot = async (input: {
     queryServedReportRevisionLocalSnapshot({ dbPath: input.dbPath, revision: input.revision }),
   );
   return {
+    projectAliases: served.projectAliases,
+    projectGroupConfigs: served.projectGroupConfigs,
     snapshot: createServedUsageSnapshot({
       machine: served.machine,
       rows: served.rows,
@@ -275,15 +281,8 @@ export const readServedLocalUsageSnapshot = async (input: {
   };
 };
 
-export const readServedPortableConfig = async (dbPath: string, revision?: string) => {
-  const result = await Effect.runPromise(
-    Effect.result(
-      queryServedReportRevisionPortableConfig({
-        dbPath,
-        ...(revision === undefined ? {} : { revision }),
-      }),
-    ),
-  );
+export const readServedPortableConfig = async (dbPath: string) => {
+  const result = await Effect.runPromise(Effect.result(queryServedReportRevisionPortableConfig({ dbPath })));
   if (result._tag === 'Failure') {
     throw result.failure;
   }

@@ -7,7 +7,7 @@ import type { ProjectGroupConfig } from '@ai-usage/report-core/project-group';
 import type { ProviderQuotaHistoryPoint } from '@ai-usage/report-core/provider-quota';
 import type { ProviderStatus } from '@ai-usage/report-core/provider-status';
 import type { UsageReportWarning } from '@ai-usage/report-core/report-data';
-import { serializeUsageSnapshot, type UsageSnapshot } from '@ai-usage/report-core/snapshot';
+import type { UsageSnapshot } from '@ai-usage/report-core/snapshot';
 import { providerUsageSourceIds, sanitizeSourceWarningCodes } from '@ai-usage/report-core/source-control';
 import {
   assembleMergedUsageReport,
@@ -30,7 +30,7 @@ import { setColor } from './render/colors';
 import { fmtNum, pad, trunc } from './render/format';
 import { renderUsagePayloadForCli, renderUsageReportForCli, renderWarnings, renderWarningsForStderr } from './report';
 import { CliRuntime, type CliRuntime as CliRuntimeService } from './runtime';
-import { readUsageSnapshotFile } from './snapshot-file';
+import { readUsageSnapshotFile, serializeLocalUsageSnapshot } from './snapshot-file';
 import { CliUsageEngineError, type CliUsageEngineExecution } from './usage-engine';
 import {
   type CliSourceExecutionOutcome,
@@ -395,7 +395,7 @@ export const app = Effect.gen(function* () {
         warnings,
       }),
     );
-    yield* writePortableFile(command.args.out, serializeUsageSnapshot(local.snapshot));
+    yield* writePortableFile(command.args.out, serializeLocalUsageSnapshot(local.snapshot));
     yield* writeWarningsStderr(local.snapshot.warnings);
     yield* Console.log(`Wrote ${command.args.out}`);
     return;
@@ -405,8 +405,8 @@ export const app = Effect.gen(function* () {
     yield* Effect.sync(() => setColor(command.args.color === null ? runtime.stdoutIsTTY : command.args.color));
     const snapshots = yield* readSnapshots(command.args.files);
     let localSnapshot: UsageSnapshot | undefined;
-    let projectAliases: ProjectAliasEntry[] | undefined;
-    let projectGroupConfigs: ProjectGroupConfig[] | undefined;
+    let projectAliases: readonly ProjectAliasEntry[] | undefined;
+    let projectGroupConfigs: readonly ProjectGroupConfig[] | undefined;
     if (command.args.local) {
       const selection = { harness: command.args.harness, includeCursor: command.args.cursor };
       const execution = yield* executeEngine(runtime, { command: 'collect-fresh-report', ...selection });
@@ -421,13 +421,12 @@ export const app = Effect.gen(function* () {
         }),
       );
       localSnapshot = local.snapshot;
-      const config = yield* fromPromise(() => readServedPortableConfig(runtime.paths.databasePath, revision));
-      projectAliases = [...config.projectAliases];
-      projectGroupConfigs = [...config.projectGroupConfigs];
+      projectAliases = local.projectAliases;
+      projectGroupConfigs = local.projectGroupConfigs;
     } else {
       const config = yield* fromPromise(() => readOptionalCurrentPortableConfig(runtime.paths.databasePath));
-      projectAliases = config === undefined ? undefined : [...config.projectAliases];
-      projectGroupConfigs = config === undefined ? undefined : [...config.projectGroupConfigs];
+      projectAliases = config?.projectAliases;
+      projectGroupConfigs = config?.projectGroupConfigs;
     }
     const merged = assembleMergedUsageReport({
       harness: command.args.harness,
