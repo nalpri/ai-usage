@@ -41,9 +41,16 @@ and local configuration out of fixtures, logs and commits.
   For documentation alone, check references and the diff.
 - Report what ran and any gaps. Fixture results cannot establish live-store safety.
 
-## Working in a shared checkout
+## Delivering changes
 
-Stage explicit paths only. Commit and push only on request. Keep generated
+For requested changes, use a dedicated worktree and branch. Stage explicit
+paths, commit as needed, push the branch and open a pull request ready for
+review without asking for confirmation. Reuse the branch and PR for follow-up
+fixes. Check CI, fix failures caused by the change and report the PR link and
+check results. Leave the merge to the user unless explicitly asked to merge.
+
+Respect any narrower scope in the current request. Git instructions from past
+plans apply only to their original runs. Keep generated
 [outputs](docs/generated-tooling-ownership.md) out of commits and working
 notes in `.agent-memory/`. When executing a plan, update its status in
 [the plan index](plans/README.md) and preserve existing history.
