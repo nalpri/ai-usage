@@ -161,6 +161,76 @@ describe('focused report query contracts', () => {
     refuse(day);
   });
 
+  test('keeps priced coverage optional and bounds a present count by measured sessions', () => {
+    const request = { ...overviewRequest, includeCounterCoverage: true } as const;
+    const result = projectFocusedOverview(rows, support, request);
+    const summary = { ...result.summary, sessionCount: 3, unmeasuredSessions: 1 };
+    const parse = (changes: Record<string, unknown>) =>
+      parseFocusedReportQueryResult('overview', { ...result, summary: { ...summary, ...changes } }, request);
+    for (const covered of [0, 2]) {
+      expect(parse({ pricedMeasuredSessions: covered }).summary.pricedMeasuredSessions).toBe(covered);
+    }
+    const { pricedMeasuredSessions: _covered, ...withoutCoverage } = summary;
+    expect(() => parseFocusedReportQueryResult('overview', { ...result, summary: withoutCoverage }, request)).toThrow(
+      new Error('focused report result: (root) does not answer its request'),
+    );
+    const plain = projectFocusedOverview(rows, support, overviewRequest);
+    expect(parseFocusedReportQueryResult('overview', plain, overviewRequest).summary).not.toHaveProperty(
+      'pricedMeasuredSessions',
+    );
+    for (const invalid of [-1, 0.5, Number.MAX_SAFE_INTEGER + 1, null, '0']) {
+      expect(() => parse({ pricedMeasuredSessions: invalid, actualCost: 'invalid' })).toThrow(
+        new Error('overview summary.pricedMeasuredSessions must be a non-negative safe integer'),
+      );
+    }
+    expect(() => parse({ pricedMeasuredSessions: undefined })).toThrow(
+      new Error('Focused report result has an invalid revision, fingerprint, or JSON value'),
+    );
+    expect(() => parse({ pricedMeasuredSessions: 3 })).toThrow(
+      new Error('overview summary.pricedMeasuredSessions exceeds its measured sessions'),
+    );
+    // The first diagnostic compares numeric strings, but leaves a nonnumeric count to its own field check.
+    expect(() => parse({ pricedMeasuredSessions: 3, sessionCount: '3', actualCost: 'invalid' })).toThrow(
+      new Error('overview summary.pricedMeasuredSessions exceeds its measured sessions'),
+    );
+    expect(() => parse({ pricedMeasuredSessions: 3, sessionCount: 'invalid' })).toThrow(
+      new Error('overview summary.sessionCount must be a finite number between 0 and Infinity'),
+    );
+  });
+
+  test.each(['heatmap', 'punchcard'] as const)(
+    'reports zero only for occupied %s buckets when coverage was requested',
+    (kind) => {
+      const request = { ...overviewRequest, includeCounterCoverage: true } as const;
+      const fixtures = [row('previous', 1, 1), row('visible', 3, 1)];
+      const result = projectFocusedOverview(fixtures, support, request);
+      const buckets =
+        kind === 'heatmap'
+          ? result.view.heatmap?.weeks.flatMap(({ days }) => days).filter((day) => day !== null)
+          : result.view.punchcard?.cells.flat();
+      const occupied = buckets?.find((bucket) => bucket.sessions > 0);
+      const empty = buckets?.find((bucket) => bucket.sessions === 0);
+      const previous = result.view.previousSummary;
+      if (!(occupied && empty && previous)) {
+        throw new Error('Expected occupied and empty buckets and a previous summary');
+      }
+      const parse = () => parseFocusedReportQueryResult('overview', result, request);
+      const refused = new Error('focused report result: (root) does not answer its request');
+      expect(parse()).toStrictEqual(result);
+      expect(occupied.unmeasuredSessions).toBe(0);
+      expect(empty).not.toHaveProperty('unmeasuredSessions');
+      expect(previous).not.toHaveProperty('pricedMeasuredSessions');
+      Reflect.deleteProperty(occupied, 'unmeasuredSessions');
+      expect(parse).toThrow(refused);
+      occupied.unmeasuredSessions = 0;
+      empty.unmeasuredSessions = 0;
+      expect(parse).toThrow(refused);
+      Reflect.deleteProperty(empty, 'unmeasuredSessions');
+      previous.pricedMeasuredSessions = 0;
+      expect(parse).toThrow(refused);
+    },
+  );
+
   test('strictly validates canonical requests and fingerprints semantic scope', () => {
     expect(parseFocusedOverviewRequest(overviewRequest)).toEqual(overviewRequest);
     expect(focusedOverviewFingerprint(overviewRequest)).toStartWith('focused-overview-v1:');
@@ -1575,8 +1645,8 @@ describe('focused report query contracts', () => {
       datasets: { cursorCommitAttribution: [{ commitHash: 'old' }], retained: { ok: true } },
       facets: { cursor: { commitAttribution: [{ commitHash: 'old' }] }, retained: { ok: true } },
     });
-    expect(parsed.datasets).toEqual({ retained: { ok: true } });
-    expect(parsed.facets).toEqual({ retained: { ok: true } });
+    expect(parsed.datasets).toStrictEqual({ retained: { ok: true } });
+    expect(parsed.facets).toStrictEqual({ retained: { ok: true } });
     expect(parsed.analytics).toEqual(support.analytics);
   });
 
@@ -1788,7 +1858,7 @@ describe('focused report query contracts', () => {
         { ...result, context: { ...result.context, cursorCommitAttribution: [{ commitHash: 'incomplete' }] } },
         request,
       ),
-    ).toEqual(result);
+    ).toStrictEqual(result);
   });
 
   test('prunes large destination-only context from bootstrap support', () => {

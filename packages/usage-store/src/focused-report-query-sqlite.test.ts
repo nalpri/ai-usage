@@ -2677,6 +2677,45 @@ describe('focused report SQLite queries', () => {
     }
   });
 
+  test('keeps the campaign root outside a selected hour and covers its fork only in the full calendar day', async () => {
+    const fixtureRows = [
+      { ...codexCampaignRoot, ...localTimeRowFields(1, 9, 0) },
+      { ...codexRootOwnedFork, ...localTimeRowFields(1, 10, 0) },
+      { ...codexClassifierWithoutUsage, ...localTimeRowFields(1, 10, 30) },
+    ];
+    const revisionDirectory = await mkdtemp(path.join(tmpdir(), 'ai-usage-focused-filtered-root-'));
+    temporaryDirectories.add(revisionDirectory);
+    const dbPath = await publishFixture(revisionDirectory, fixtureRows, support);
+    const database = openServedFixture(dbPath, 'revision-a');
+    try {
+      for (const from of ['2026-07-01T09:00:00.000Z', '2026-07-01T10:00:00.000Z']) {
+        const request: FocusedOverviewRequest = {
+          ...overviewRequest,
+          includeCounterCoverage: true,
+          query: { ...overviewRequest.query, range: { from, to: '2026-07-01T11:00:00.000Z' } },
+        };
+        const result = executeFocusedReportQuery(database, 'overview', request);
+        if (!('view' in result)) {
+          throw new Error('Missing overview');
+        }
+        expect(result).toStrictEqual(projectFocusedOverview(fixtureRows, support, request));
+        const selectedRoot = from === '2026-07-01T09:00:00.000Z';
+        expect(result.summary.unmeasuredSessions).toBe(selectedRoot ? 1 : 2);
+        expect(result.view.previousSummary?.sessionCount).toBe(selectedRoot ? undefined : 1);
+        expect(result.view.previousSummary?.unmeasuredSessions).toBe(selectedRoot ? undefined : 0);
+        const calendar = result.view.heatmap?.weeks.flatMap((week) => week.days).find((day) => day?.sessions);
+        expect(calendar).toMatchObject({ sessions: 3, unmeasuredSessions: 1 });
+        const hour = result.view.punchcard?.cells.flat().find((cell) => cell.sessions === 2);
+        expect(hour).toMatchObject({ sessions: 2, unmeasuredSessions: 2 });
+        const breakdown = breakdownOf(executeFocusedReportQuery(database, 'breakdown', { query: request.query }));
+        expect(breakdown).toStrictEqual(projectFocusedBreakdown(fixtureRows, support, { query: request.query }));
+        expect(breakdown.groups.models[0]?.unmeasuredSessions).toBe(selectedRoot ? 1 : 2);
+      }
+    } finally {
+      database.close();
+    }
+  });
+
   test('counts missing counters within each local day and hour in both Overview paths', async () => {
     const sameDayFork = {
       ...codexRootOwnedFork,
