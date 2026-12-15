@@ -99,6 +99,13 @@ plan then went through two review rounds; see the section below.
 
 ## Execution order & status
 
+### December 14 report maintenance
+
+[Plan 162](162-report-maintenance.md) is in review. It covers search and
+calendar fixes, report readers, portable merges, CLI reads and Work lifecycle
+labels. The plan reuses plan 161 D for focused reports and records the
+branch dependencies and cross-time-zone checks.
+
 ### December 13 follow-up
 
 The December 6 [coverage review](#coverage-review-2026-12-06) below is a
