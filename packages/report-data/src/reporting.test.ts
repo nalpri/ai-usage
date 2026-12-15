@@ -8,13 +8,14 @@ import { createProviderStatusDataset } from '@ai-usage/report-core/provider-stat
 import { createUsageSnapshot, type UsageMachine } from '@ai-usage/report-core/snapshot';
 import type { SourcedRow } from '@ai-usage/report-core/types';
 import { approximateApiCost, normalizeUsageRow } from '@ai-usage/report-core/usage-row';
-import { queryLocalMergeBundle } from '@ai-usage/usage-store/reader';
+import { queryCurrentServedLocalProjectSources, queryLocalMergeBundle } from '@ai-usage/usage-store/reader';
 import {
   importClaudeDesktopSessions,
   importLocalRows,
   importPeerMergeBundle,
   importProviderQuotaBatch,
   initializeUsageStore,
+  publishServedReportRevision,
   queryReportRows,
   USAGE_ROW_FRESHNESS_HEARTBEAT_MS,
   updateUsageMachineLabel,
@@ -27,6 +28,7 @@ import {
   createStoredReportCapture,
   parseGitConfigRemote,
   readStoredReportSourceFingerprint,
+  type StoredReportCapture,
   toStoredReportPublicationCapture,
 } from './index';
 
@@ -207,6 +209,87 @@ describe('stored reporting', () => {
       ).toEqual({
         'peer-machine': { label: 'Peer Machine', lastSeenAt: '2026-01-01T11:00:00.000Z' },
         [testMachine.id]: { label: testMachine.label, lastSeenAt: '2026-01-01T10:00:00.000Z' },
+      });
+    } finally {
+      rmSync(home, { force: true, recursive: true });
+    }
+  });
+
+  test('renews after clock and field order changes but republishes when source authority changes', async () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'reporting-publication-'));
+    try {
+      const dbPath = usageStorePath(home);
+      const now = Date.parse('2026-01-01T10:00:00.000Z');
+      await Effect.runPromise(updateUsageMachineLabel({ dbPath, machine: testMachine, updatedAt: new Date(now) }));
+      await Effect.runPromise(
+        importLocalRows({
+          dbPath,
+          importedAt: new Date(now),
+          machine: testMachine,
+          rows: [makeSourcedRow({ project: 'fixture', sessionId: 'session', sourcePath: '/work/fixture' })],
+        }),
+      );
+      const { configFingerprint } = await Effect.runPromise(readStoredReportSourceFingerprint({ config: {}, dbPath }));
+      const captureAt = (time: number) =>
+        Effect.runPromise(
+          createStoredReportCapture({
+            config: {},
+            dbPath,
+            generatedAt: new Date(time),
+            harness: null,
+            includeCursor: true,
+            includeFacets: true,
+            machine: testMachine,
+            options: defaultOptions,
+          }),
+        );
+      // Force assembly so renewal compares the private digests even when store generations match.
+      const publish = (revision: string, capture: StoredReportCapture) =>
+        Effect.runPromise(
+          publishServedReportRevision({
+            assemble: () => toStoredReportPublicationCapture(capture, configFingerprint),
+            dbPath,
+            now: Date.parse(capture.payload.generatedAt),
+            revision,
+            ttlMs: 120_000,
+          }),
+        );
+      const first = await publish('local', await captureAt(now));
+      expect((await Effect.runPromise(queryCurrentServedLocalProjectSources({ dbPath, now }))).sources).toHaveLength(1);
+
+      // The generation check can skip assembly altogether when the configuration also matches.
+      const unchanged = await Effect.runPromise(
+        publishServedReportRevision({
+          assemble: () => {
+            throw new Error('Unchanged generations and configuration must skip assembly.');
+          },
+          dbPath,
+          now: now + 1,
+          revision: 'unchanged',
+          unchangedConfigFingerprint: configFingerprint,
+        }),
+      );
+      expect(unchanged).toMatchObject({ changed: false, renewed: false, manifest: { revision: 'local' } });
+
+      const later = await captureAt(now + 60_000);
+      const rows = later.payload.rows.map(({ tokenTotal, ...row }) => ({ tokenTotal, ...row }));
+      expect(JSON.stringify(rows)).not.toBe(JSON.stringify(later.payload.rows));
+      const reordered = { ...later, payload: { ...later.payload, rows } };
+      expect(await publish('unused', reordered)).toMatchObject({
+        changed: false,
+        renewed: true,
+        manifest: { revision: 'local', generatedAt: first.manifest.generatedAt, expiresAt: now + 180_000 },
+      });
+
+      const portable = await publish('portable', { ...reordered, rowSourceAuthorities: ['portable-opaque'] });
+      expect(portable).toMatchObject({
+        changed: true,
+        renewed: false,
+        manifest: { revision: 'portable', captureFingerprint: first.manifest.captureFingerprint },
+      });
+      expect(await Effect.runPromise(queryCurrentServedLocalProjectSources({ dbPath, now: now + 60_000 }))).toEqual({
+        revision: 'portable',
+        sources: [],
       });
     } finally {
       rmSync(home, { force: true, recursive: true });
