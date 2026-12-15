@@ -259,7 +259,8 @@ const createBaseSchema: MigrationStep = (db) => {
       provider_generated_at TEXT,
       first_observed_at TEXT NOT NULL,
       last_observed_at TEXT NOT NULL,
-      content_hash TEXT NOT NULL
+      content_hash TEXT NOT NULL,
+      reset_credits_json TEXT
     );
 
     CREATE TABLE IF NOT EXISTS provider_quota_windows (
@@ -584,6 +585,15 @@ const assertLocalMachineProjection: MigrationStep = (db) => {
   return false;
 };
 
+// Additive under schema 5. Older readings have no saved reset information.
+const addProviderQuotaResetCredits: MigrationStep = (db) => {
+  if (tableColumns(db, 'provider_quota_observations').includes('reset_credits_json')) {
+    return false;
+  }
+  db.exec('ALTER TABLE provider_quota_observations ADD COLUMN reset_credits_json TEXT');
+  return true;
+};
+
 const backfillProviderQuotaReadProjections: MigrationStep = (db, probe) => {
   if (probe.quotaReadProjectionMissing) {
     db.exec(`
@@ -844,6 +854,7 @@ const MIGRATION_STEPS = {
   dropReplicationOutbox,
   createServedReportTables,
   assertLocalMachineProjection,
+  addProviderQuotaResetCredits,
   backfillProviderQuotaReadProjections,
   addUsageRowColumns,
   backfillSkillObservationCollectionState,

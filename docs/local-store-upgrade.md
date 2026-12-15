@@ -71,6 +71,15 @@ decoder can hide valid history even when no SQL row changes.
   Upgrading a real store requires operator authorization. Use the
   [backup](#backup), [verification](#verify) and [recovery](#recover) procedures below.
 
+## Saved Codex resets
+
+The quotas page adds a nullable `reset_credits_json` column to
+`provider_quota_observations` under schema 5. Existing stores remain readable
+before the engine adds the column. Older rows retain an unknown balance.
+New Codex observations can carry the available count and bounded grant dates,
+expiration dates and statuses. No redemption IDs or provider messages are stored.
+The normal engine backup and upgrade procedure applies.
+
 ## Version history
 
 The entries below record what each change did when it landed and are kept as

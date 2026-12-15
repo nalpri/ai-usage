@@ -52,6 +52,7 @@ export const APP_LOCAL_CUSTOM_PROPERTIES: ReadonlySet<string> = new Set([
   '--hero-chars',
   '--mark-strength',
   '--punch-size',
+  '--quota-color',
   '--slider-range-end',
   '--slider-range-start',
   // Work thread aliases, each set from a theme token by the extracted `threadSurface` style

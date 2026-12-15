@@ -8,11 +8,18 @@
   import { createRetainedQueryFailure } from '../../query/retained-failure.svelte';
   import { useOptionalWebQueryRpcContext } from '../../query/rpc-context.svelte';
   import { createReportClient } from '../../rpc/report-client';
-  import { providerQuotaRailEntriesForQuery, providerQuotaRailQueryView } from './provider-quota-rail';
-  import ProviderQuotaRail from './provider-quota-rail.svelte';
+  import {
+    type ProviderQuotaLinks,
+    providerQuotaRailEntriesForQuery,
+    providerQuotaRailQueryView,
+  } from './provider-quota-rail';
   import UnavailableRegion from './unavailable-region.svelte';
 
-  let { runtimeMode, quotaE2eFailure = false }: { runtimeMode: RuntimeMode; quotaE2eFailure?: boolean } = $props();
+  let {
+    links,
+    runtimeMode,
+    quotaE2eFailure = false,
+  }: { links: ProviderQuotaLinks; runtimeMode: RuntimeMode; quotaE2eFailure?: boolean } = $props();
   const fixtureEnabled = untrack(() => runtimeMode === 'e2e' && quotaE2eFailure);
   let failOnce = fixtureEnabled;
   const rpc = useOptionalWebQueryRpcContext()?.rpc;
@@ -46,11 +53,9 @@
   };
 </script>
 
+{@render links(entries)}
 {#if view === 'unavailable'}
   <UnavailableRegion compact label="Provider quota" onRetry={retry} />
-{:else}
-  <ProviderQuotaRail {entries} />
-  {#if view === 'readings-refresh-failed'}
-    <UnavailableRegion compact label="Provider quota refresh" onRetry={retry} />
-  {/if}
+{:else if view === 'readings-refresh-failed'}
+  <UnavailableRegion compact label="Provider quota refresh" onRetry={retry} />
 {/if}

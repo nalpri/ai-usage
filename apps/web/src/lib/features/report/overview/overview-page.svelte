@@ -47,12 +47,12 @@
     modelsHref: string;
     onClearFilters?: () => void;
     onOpenModels: () => void;
-    onOpenQuotaHistory?: () => void;
     onSelectDay?: (date: string) => void;
     onSelectSession?: (item: FocusedOverviewSessionItem) => void;
     onSelectTimeCell?: (cell: LocalTimeCell) => void;
     presentSessionItem?: (item: FocusedOverviewSessionItem) => FocusedOverviewSessionItem;
     providers?: readonly ProviderStatusView[];
+    quotaHistoryHref?: string;
     result: FocusedOverviewResult;
     /** What `result` answers, which differs from the URL while another period or filter set loads. */
     resultScope: OverviewResultScope;
@@ -67,12 +67,12 @@
     modelsHref,
     onClearFilters = () => undefined,
     onOpenModels,
-    onOpenQuotaHistory,
     onSelectDay = () => undefined,
     onSelectSession = () => undefined,
     onSelectTimeCell = () => undefined,
     presentSessionItem = unchangedSessionItem,
     providers = [],
+    quotaHistoryHref,
     result,
     resultScope,
     totalSessionCount,
@@ -153,7 +153,7 @@
   {/if}
   {#if providers.length > 0}
     <div class={sectionDivider}>
-      <ProviderStatus {...onOpenQuotaHistory === undefined ? {} : { onOpenHistory: onOpenQuotaHistory }} {providers} />
+      <ProviderStatus {providers} {quotaHistoryHref} />
     </div>
   {/if}
 </div>

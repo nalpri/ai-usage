@@ -7,6 +7,7 @@ describe('Svelte shell demo route policy', () => {
     expect(demoRouteDecision('/sources', 'demo')).toBe('redirect-report');
     expect(demoRouteDecision('/sync', 'demo')).toBe('redirect-report');
     expect(demoRouteDecision('/delegation', 'demo')).toBe('redirect-report');
+    expect(demoRouteDecision('/quotas', 'demo')).toBe('redirect-report');
   });
 
   test('returns an empty not-found decision for protected transports', () => {
@@ -26,5 +27,6 @@ describe('Svelte shell demo route policy', () => {
   test('leaves the synthetic report and every live-mode route available', () => {
     expect(demoRouteDecision('/', 'demo')).toBe('allow');
     expect(demoRouteDecision('/skills', 'live')).toBe('allow');
+    expect(demoRouteDecision('/quotas', 'live')).toBe('allow');
   });
 });

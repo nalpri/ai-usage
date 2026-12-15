@@ -12,6 +12,9 @@ import {
   providerFamilyLabel,
   providerStatusWithFeedFreshness,
 } from '@ai-usage/report-core/provider-status';
+import type { Snippet } from 'svelte';
+
+export type ProviderQuotaLinks = Snippet<[readonly ProviderQuotaRailEntry[]]>;
 
 /**
  * The rail always lists every harness, including the ones no collector can measure. A provider that

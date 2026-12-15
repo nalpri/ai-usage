@@ -421,7 +421,7 @@ export const normalizeCodexRateLimitStatus = (input: CodexRateLimitStatusInput):
     ...(accountId ? { accountLabel: accountId } : {}),
     ...(machineId === null ? {} : { machineId }),
     ...(machineLabel === null ? {} : { machineLabel }),
-    ...(creditsValue === null ? {} : { creditsBalance: String(creditsValue), resetCreditsAvailable: creditsValue }),
+    ...(creditsValue === null ? {} : { creditsBalance: String(creditsValue) }),
     ...(warnings.length ? { warnings } : {}),
     windows,
   };
@@ -431,7 +431,7 @@ export const normalizeCodexRateLimitStatus = (input: CodexRateLimitStatusInput):
 export const earliestResetCreditExpiry = (credits: ProviderResetCredit[]): string | null => {
   let earliest: string | null = null;
   for (const credit of credits) {
-    if (!credit.expiresAt) {
+    if (credit.status !== 'available' || !credit.expiresAt) {
       continue;
     }
     if (!earliest || new Date(credit.expiresAt).getTime() < new Date(earliest).getTime()) {

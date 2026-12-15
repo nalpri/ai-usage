@@ -17,6 +17,7 @@ import {
   isManagementPath,
   mobileNavigationFor,
   navigationTypeForScroll,
+  quotaFocus,
   reportDestinationHeading,
   reportDestinationUrl,
   reportExtraDestinations,
@@ -71,7 +72,33 @@ describe('Svelte application shell navigation', () => {
       'Sync',
       'Sources',
       'Delegation',
+      'Quotas',
     ]);
+  });
+
+  test('marks Quotas in Manage even on provider links and leaves quota parameters on that page', () => {
+    const quotas = '/quotas?provider=claude&period=24h&range=7d&analysis.q=report';
+    const navigation = mobileFor(quotas, 'live');
+    expect(navigation.manageActive).toBe(true);
+    expect(navigation.overflow.filter(({ active }) => active)).toEqual([
+      { active: true, href: '/quotas?range=7d&analysis.q=report', icon: 'quotas', label: 'Quotas' },
+    ]);
+    expect(navigation.primary.find(({ label }) => label === 'Overview')?.href).toBe(
+      'http://localhost/?range=7d&q=report',
+    );
+    expect(mobileFor(quotas, 'demo').manageActive).toBe(false);
+  });
+
+  test('an explicit ring includes its harness and preserves existing selection', () => {
+    const address = '/?range=all&harness=%5B%22Codex%22%5D&machine=%5B%22office%22%5D';
+    const href = destinationHref(routedPage(address), '/quotas?provider=claude');
+    const target = new URL(href, 'http://localhost');
+    expect(target.searchParams.get('range')).toBe('all');
+    expect(target.searchParams.get('machine')).toBe('["office"]');
+    expect(target.searchParams.get('harness')).toBe('["Codex","Claude Code"]');
+    expect(quotaFocus(target)).toBe('claude');
+    target.searchParams.set('harness', '["OpenCode"]');
+    expect(quotaFocus(target)).toBe('opencode');
   });
 
   test('publishes Delegation as a management destination that demo hides', () => {
@@ -129,6 +156,7 @@ describe('Svelte application shell navigation', () => {
       '/sync?range=2026-01-20..2026-05-18&analysis.q=report',
       '/sources?range=2026-01-20..2026-05-18&analysis.q=report',
       '/delegation?range=2026-01-20..2026-05-18&analysis.q=report',
+      '/quotas?range=2026-01-20..2026-05-18&analysis.q=report',
     ]);
     expect(navigation.primary[0]?.href).toBe('/work?range=2026-01-20..2026-05-18&analysis.q=report');
   });
@@ -275,6 +303,7 @@ describe('links carry the selection across views', () => {
       `/work/sessions?${selection}#work-delegations-heading`,
     );
     expect(destinationHref(work, '/delegation?section=models')).toBe(`/delegation?section=models&${selection}`);
+    expect(destinationHref(work, '/quotas?provider=codex')).toBe(`/quotas?provider=codex&${selection}`);
   });
 
   test('writes the selection canonically: a default leaves no parameter, a legacy form is rewritten', () => {
@@ -344,6 +373,7 @@ describe('shell location', () => {
     ['/sync', ['Sync'], 'Sync · ai-usage'],
     ['/sources', ['Sources'], 'Sources · ai-usage'],
     ['/delegation', ['Delegation'], 'Delegation · ai-usage'],
+    ['/quotas', ['Quotas'], 'Quotas · ai-usage'],
     ['/unknown', ['ai-usage'], 'ai-usage'],
     ['/campaigns-copy', ['ai-usage'], 'ai-usage'],
     // A destination without child routes does not name an address below it (a not-found page).
@@ -351,6 +381,7 @@ describe('shell location', () => {
     ['/sync/x', ['ai-usage'], 'ai-usage'],
     ['/sources/x', ['ai-usage'], 'ai-usage'],
     ['/delegation/x', ['ai-usage'], 'ai-usage'],
+    ['/quotas/x', ['ai-usage'], 'ai-usage'],
   ] as const)('names %s by its destination', (path, breadcrumb, documentTitle) => {
     expect(locationFor(path)).toEqual({ breadcrumb, documentTitle });
   });
@@ -465,6 +496,7 @@ describe('the page the router matched', () => {
     ['/w%6Frk/sessions', '/work/sessions', 'Session intake · ai-usage', ['Work', 'Session intake'], 'Work', null],
     ['/observatory', '/observatory', 'Observatory · ai-usage', ['Observatory'], 'Observatory', null],
     ['/%6Fbservatory', '/observatory', 'Observatory · ai-usage', ['Observatory'], 'Observatory', null],
+    ['/%71uotas?provider=codex', '/quotas', 'Quotas · ai-usage', ['Quotas'], 'Quotas', null],
     ['/%E0%A4%A', null, 'ai-usage', ['ai-usage'], null, null],
   ] as const)(
     '%s renders %s and is named, marked and opened as that page',

@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import {
   clampPercent,
   createProviderStatusDataset,
+  earliestResetCreditExpiry,
   limitWindowRemainingPercent,
   limitWindowSeverity,
   limitWindowUsedPercent,
@@ -147,7 +148,8 @@ describe('provider status', () => {
 
     expect(status?.key).toBe('codex:acct_123');
     expect(status?.plan).toBe('plus');
-    expect(status?.resetCreditsAvailable).toBe(2);
+    expect(status?.creditsBalance).toBe('2');
+    expect(status).not.toHaveProperty('resetCreditsAvailable');
     expect(status?.state).toBe('partial');
     expect(
       status?.windows.map((window) => [window.id, window.label, window.usedPercent, window.group, window.blocked]),
@@ -212,7 +214,7 @@ describe('provider status', () => {
 
     expect(read).not.toThrow();
     const status = read();
-    expect(status?.resetCreditsAvailable).toBeUndefined();
+    expect(status?.creditsBalance).toBeUndefined();
     expect(
       status?.windows.map((window) => [window.id, window.usedPercent, window.limitSeconds, window.resetsAt]),
     ).toEqual([
@@ -241,10 +243,18 @@ describe('provider status', () => {
       ['secondary', null, null, null],
     ]);
     for (const credits of ['', '   ', '\t', 'Infinity', '1e400']) {
-      expect(read({ credits })).not.toHaveProperty('resetCreditsAvailable');
+      expect(read({ credits })).not.toHaveProperty('creditsBalance');
     }
-    expect(read({ credits: ' 3 ' })).toMatchObject({ creditsBalance: '3', resetCreditsAvailable: 3 });
-    expect(read({ credits: 0 })).toMatchObject({ creditsBalance: '0', resetCreditsAvailable: 0 });
+    expect(read({ credits: ' 3 ' })?.creditsBalance).toBe('3');
+    expect(read({ credits: 0 })?.creditsBalance).toBe('0');
+    expect(read({ credits: 0 })).not.toHaveProperty('resetCreditsAvailable');
+  });
+
+  test('uses only available saved resets for the next expiry', () => {
+    const unavailable = ['redeeming', 'redeemed', 'unknown'].map((status) => providerResetCreditFixture({ status }));
+    expect(earliestResetCreditExpiry(unavailable)).toBeNull();
+    const expiresAt = '2026-01-03T00:00:00.000Z';
+    expect(earliestResetCreditExpiry([...unavailable, providerResetCreditFixture({ expiresAt })])).toBe(expiresAt);
   });
 
   test('reads a blank percentage as absent and a numeric one as before', () => {

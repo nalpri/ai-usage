@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
   normalizeClaudeAgentSdkQuotaObservation,
+  normalizeCodexAppServerQuotaObservation,
   type ProviderQuotaObservation,
   projectLatestProviderQuotaObservation,
 } from '@ai-usage/report-core/provider-quota';
@@ -76,6 +77,100 @@ const createStore = async (): Promise<string> => {
 };
 
 describe('bounded provider quota readers', () => {
+  test('stores saved reset changes independently from unchanged quota windows and coalesces matching readings', async () => {
+    const dbPath = await createStore();
+    const read = (minute: number, availableCount: number | null, expiresAt: number | null = null) => {
+      const credit = {
+        expiresAt,
+        grantedAt: 1_767_225_600,
+        id: `private-id-${minute}`,
+        resetType: 'private-type',
+        status: 'available',
+        title: 'private-title',
+      };
+      const reading = normalizeCodexAppServerQuotaObservation({
+        machineId: 'saved-reset-machine',
+        observedAt: `2026-07-15T10:0${minute}:00.000Z`,
+        result: {
+          rateLimitResetCredits:
+            availableCount === null ? null : { availableCount, credits: expiresAt === null ? null : [credit] },
+          rateLimits: { primary: { usedPercent: 20, windowDurationMins: 300 } },
+        },
+      });
+      if (!reading) {
+        throw new Error('Expected a Codex observation');
+      }
+      return { observation: reading };
+    };
+    const filter = { dbPath, machineId: 'saved-reset-machine' };
+    const result = await Effect.runPromise(
+      importProviderQuotaBatch({
+        checkpointUpdates: [],
+        dbPath,
+        items: [
+          read(0, null),
+          read(1, 0),
+          read(2, 2),
+          read(3, 2, 1_800_000_000),
+          read(4, 2, 1_800_000_001),
+          read(5, 2, 1_800_000_001),
+        ],
+      }),
+    );
+    expect(result).toEqual({ coalesced: 1, inserted: 5, unchanged: 0 });
+    const history = await Effect.runPromise(
+      queryProviderQuotaObservations({ ...filter, from: '2026-07-15T09:00:00.000Z', to: '2026-07-15T11:00:00.000Z' }),
+    );
+    expect(
+      history.observations.map(projectLatestProviderQuotaObservation).map((status) => status.resetCreditsAvailable),
+    ).toEqual([undefined, 0, 2, 2, 2]);
+    const latest = await Effect.runPromise(queryLatestProviderQuotaObservations(filter));
+    expect(latest.observations.map(projectLatestProviderQuotaObservation)).toMatchObject([
+      {
+        generatedAt: '2026-07-15T10:05:00.000Z',
+        resetCredits: [{ expiresAt: '2027-01-15T08:00:01.000Z', status: 'available' }],
+        resetCreditsAvailable: 2,
+      },
+    ]);
+
+    const db = new Database(dbPath, { readonly: true });
+    try {
+      const rows = db
+        .query('SELECT reset_credits_json FROM provider_quota_observations WHERE machine_id = ?')
+        .all(filter.machineId);
+      expect(JSON.stringify(rows)).not.toContain('private-');
+    } finally {
+      db.close(true);
+    }
+    await Effect.runPromise(importProviderQuotaBatch({ checkpointUpdates: [], dbPath, items: [read(6, null)] }));
+    const unknown = await Effect.runPromise(queryLatestProviderQuotaObservations(filter));
+    expect(unknown.observations.map(projectLatestProviderQuotaObservation)[0]).not.toHaveProperty(
+      'resetCreditsAvailable',
+    );
+  });
+
+  test('counts a malformed or non-allowlisted saved reset payload as a skipped quota reading', async () => {
+    const dbPath = await createStore();
+    const db = new Database(dbPath);
+    try {
+      const write = db.query('UPDATE provider_quota_observations SET reset_credits_json = ? WHERE account_scope = ?');
+      write.run('invalid', 'account-1');
+      write.run('{"availableCount":-1,"credits":null}', 'account-2');
+      write.run(
+        '{"availableCount":1,"credits":[{"id":"private-id","status":"available","expiresAt":null,"grantedAt":null}]}',
+        'account-3',
+      );
+    } finally {
+      db.close(true);
+    }
+    const latest = await Effect.runPromise(queryLatestProviderQuotaObservations({ dbPath }));
+    expect(latest).toEqual({ observations: [], skipped: 3, truncated: false });
+    const history = await Effect.runPromise(
+      queryProviderQuotaObservations({ dbPath, from: '2026-07-15T00:00:00.000Z', to: '2026-07-15T11:00:00.000Z' }),
+    );
+    expect(history).toEqual(latest);
+  });
+
   test('reads only the local machine quota heads from one store snapshot', async () => {
     const dbPath = await createStore();
     await Effect.runPromise(updateUsageMachineLabel({ dbPath, machine: { id: 'machine-a', label: 'Machine A' } }));
@@ -117,14 +212,46 @@ describe('bounded provider quota readers', () => {
     const latest = await Effect.runPromise(queryLatestProviderQuotaObservations({ dbPath, maximumObservations: 2 }));
 
     expect(history.observations.map(({ firstObservedAt }) => firstObservedAt)).toEqual([
-      '2026-07-15T01:00:00.000Z',
       '2026-07-15T02:00:00.000Z',
+      '2026-07-15T03:00:00.000Z',
     ]);
+    expect(history.truncated).toBe(true);
     expect(latest.observations.map(({ firstObservedAt }) => firstObservedAt)).toEqual([
       '2026-07-15T03:00:00.000Z',
       '2026-07-15T02:00:00.000Z',
     ]);
     expect(latest.truncated).toBe(true);
+  });
+
+  test.each(['00', '02', '03'])('keeps the range endpoints ahead of anchors from %s:00', async (hour) => {
+    const dbPath = await createStore();
+    const history = await Effect.runPromise(
+      queryProviderQuotaObservations({
+        dbPath,
+        from: `2026-07-15T${hour}:00:00.000Z`,
+        maximumObservations: 2,
+        to: '2026-07-15T03:00:00.000Z',
+      }),
+    );
+    expect(history.observations.map(({ firstObservedAt }) => firstObservedAt)).toEqual([
+      hour === '00' ? '2026-07-15T01:00:00.000Z' : '2026-07-15T02:00:00.000Z',
+      '2026-07-15T03:00:00.000Z',
+    ]);
+    expect(history.truncated).toBe(true);
+    expect(history.skipped).toBe(0);
+  });
+
+  test('an exact fit of observations and anchors is complete', async () => {
+    const history = await Effect.runPromise(
+      queryProviderQuotaObservations({
+        dbPath: await createStore(),
+        from: '2026-07-15T02:00:00.000Z',
+        maximumObservations: 3,
+        to: '2026-07-15T03:00:00.000Z',
+      }),
+    );
+    expect(history.observations).toHaveLength(3);
+    expect(history.truncated).toBe(false);
   });
 
   test('rejects caller-selected observation limits above the store budget', async () => {

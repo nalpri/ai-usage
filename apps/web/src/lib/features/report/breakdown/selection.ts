@@ -16,6 +16,8 @@ import type { ReportClient } from '../../../rpc/report-client';
 import { requireFocusedBreakdown } from '../composition/report-destination';
 import { scopesForSearch } from '../composition/report-search';
 
+export type FilterChoice = Pick<SelectionGroup, 'dimension' | 'key' | 'label'> & { sessions?: number };
+
 export interface SelectionSource {
   readonly awaitingRevision?: boolean;
   generatedAt: string;
@@ -23,6 +25,10 @@ export interface SelectionSource {
   revision: string;
   timeZone: string;
 }
+
+export type FilterSource =
+  | (SelectionSource & { choices?: never })
+  | (Pick<SelectionSource, 'generatedAt' | 'timeZone' | 'awaitingRevision'> & { choices: readonly FilterChoice[] });
 
 export const readSelection =
   (client: Pick<ReportClient, 'getFocusedReportBreakdown'>): SelectionSource['read'] =>
@@ -66,7 +72,7 @@ export const withoutDimension = (search: DashboardSearch, dimension: Dimension):
   return { ...search, filters };
 };
 
-export const groupLabel = (g: SelectionGroup) => {
+export const groupLabel = (g: FilterChoice) => {
   if (g.dimension === 'origin' && isSessionOrigin(g.key)) {
     return sessionOriginLabel(g.key);
   }
@@ -76,20 +82,23 @@ export const groupLabel = (g: SelectionGroup) => {
 export type Suggestion =
   | { kind: 'text'; value: string }
   | { kind: 'dimension'; dimension: Dimension }
-  | { kind: 'value'; group: SelectionGroup };
+  | { kind: 'value'; group: FilterChoice };
 
 export const selectionSuggestions = (
   search: DashboardSearch,
-  rows: readonly SelectionGroup[],
+  rows: readonly FilterChoice[],
   dimension: Dimension | undefined,
   text: string,
+  local = false,
 ): Suggestion[] => {
   const q = text.trim().toLowerCase();
   if (!(q || dimension)) {
-    return focusedTimelineDimensionDefinitions.map((item) => ({ kind: 'dimension', dimension: item.value }));
+    return focusedTimelineDimensionDefinitions
+      .filter((item) => !local || rows.some((row) => row.dimension === item.value))
+      .map((item) => ({ kind: 'dimension', dimension: item.value }));
   }
   const results: Suggestion[] = [];
-  if (!dimension) {
+  if (!(dimension || local)) {
     results.push({ kind: 'text', value: text.trim() });
   }
   for (const group of rows) {

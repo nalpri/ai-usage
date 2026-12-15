@@ -23,16 +23,18 @@
   import { createHistoryFocusReset, documentHistoryFocusPort } from './history-focus';
   import ManageButton from './manage-button.svelte';
   import {
+    desktopManagementLinks,
     destinationHref,
     ensureHistoryEntryKey,
     isActiveReportTab,
     isActiveShellDestination,
     mobileNavigationFor,
     navigationTypeForScroll,
+    quotaFocus,
+    quotasDestination,
     reportExtraDestinations,
     reportTabs,
     reportTabUrl,
-    shellManagementDestinations,
     shellPageFor,
     shouldPreserveReportScroll,
     workDestination,
@@ -42,7 +44,7 @@
   import { usePageStateWriter } from './page-state-writer';
   import { reportUnexpectedPrefetchFailure } from './prefetch-errors';
   import ProductMark from './product-mark.svelte';
-  import type { ProviderQuotaRailEntry } from './provider-quota-rail';
+  import type { ProviderQuotaLinks, ProviderQuotaRailEntry } from './provider-quota-rail';
   import ProviderQuotaRail from './provider-quota-rail.svelte';
   import { useSessionWindowAnchorOwner } from './session-window-anchor-context';
   import ThemeToggle from './theme-toggle.svelte';
@@ -56,7 +58,7 @@
     /** A history annotation written outside the rail was rejected. */
     pageStateFailure?: boolean;
     providerQuota?: readonly ProviderQuotaRailEntry[];
-    quotaRail?: Snippet;
+    quotaRail?: Snippet<[ProviderQuotaLinks]>;
     runtimeMode: RuntimeMode;
   } = $props();
 
@@ -76,10 +78,9 @@
   // present) plus the two 14px margins and 4px of slack:
   //
   // | variant                          | full (height) | compact (height) | document below |
-  // | no quota block                   | from 668 (635) | 593-667 (561)   | 593            |
-  // | quota rings, or their unavailable | from 892 (860) | 718-891 (686)   | 718            |
-  // |   region alone (smaller)         |                |                 |                |
-  // | rings + refresh-failure region   | from 936 (902) | 760-935 (728)   | 760            |
+  // | single Quotas link              | from 716 (683) | 641-715 (609)   | 641            |
+  // | quota rings or retry region     | from 892 (860) | 790-891 (758)   | 790            |
+  // | rings + refresh-failure region  | from 936 (902) | 832-935 (800)   | 832            |
   //
   // - compact: still fixed and centred; the brand mark and the rings' percentages are drawn away
   //   (both `aria-hidden` visual repeats: the wordmark, every accessible name and the quota flyout
@@ -96,10 +97,8 @@
     '& [data-dock-mark]': { display: 'none' },
     '& nav': { mb: '6px' },
     '& [data-dock-divider]': { pt: '8px' },
-    '& [data-provider-quota-rail]': { mb: '6px', pt: '8px' },
-    '& [data-provider-quota-rail] > button': { gap: '2px' },
-    // A ring alone: the row is the ring's own 26px.
-    '& [data-provider-quota]': { minH: 0 },
+    // Each ring is a separate link, so keep its 44px target even without the percentage.
+    '& [data-provider-quota-rail]': { mb: '6px', pt: '8px', gap: '2px' },
     '& [data-provider-quota-compact-value]': { display: 'none' },
   } as const;
   const documentDock = { position: 'absolute', insetBlockEnd: 'auto', my: 0 } as const;
@@ -122,18 +121,18 @@
     bg: 'surface',
     boxShadow: 'popover',
     color: 'ink',
-    '@media screen and (max-height: 667.98px)': compactDock,
+    '@media screen and (max-height: 715.98px)': compactDock,
     '@media screen and (max-height: 891.98px)': {
       '&:has([data-provider-quota-rail], [data-region-unavailable])': compactDock,
     },
     '@media screen and (max-height: 935.98px)': {
       '&:has([data-provider-quota-rail]):has([data-region-unavailable])': compactDock,
     },
-    '@media screen and (max-height: 592.98px)': documentDock,
-    '@media screen and (max-height: 717.98px)': {
+    '@media screen and (max-height: 640.98px)': documentDock,
+    '@media screen and (max-height: 789.98px)': {
       '&:has([data-provider-quota-rail], [data-region-unavailable])': documentDock,
     },
-    '@media screen and (max-height: 759.98px)': {
+    '@media screen and (max-height: 831.98px)': {
       '&:has([data-provider-quota-rail]):has([data-region-unavailable])': documentDock,
     },
     _darkScheme: {
@@ -256,6 +255,8 @@
     display: { base: 'grid', md: 'none' },
     gap: '6px',
     minW: '190px',
+    maxH: 'calc(100dvh - 80px)',
+    overflowY: 'auto',
     p: '10px',
     border: '1px solid token(colors.lineStrong)',
     borderRadius: 'md',
@@ -294,6 +295,7 @@
   const selectionUrl = $derived(shellNavigation.headingUrl() ?? pageUrl);
   // The page on screen, as the router matched it, marks the active destination.
   const shellPage = $derived(shellPageFor(page));
+  const quotasActive = $derived(isActiveShellDestination(shellPage, quotasDestination.href));
   const mobileDestinations = $derived(mobileNavigationFor(page, runtimeMode, selectionUrl));
   // SvelteKit 3 has no goto or link option that keeps the scroll position while still resetting
   // focus, which is what SvelteKit 2's `noScroll` alone did. Navigations that ask for it (a shell
@@ -562,6 +564,21 @@
 
 <DiscardNavigationDialog onDiscard={discardBlockedNavigation} onKeep={keepBlockedNavigation} open={blockedNavigation} />
 
+{#snippet quotaLinks(
+  entries: readonly ProviderQuotaRailEntry[],
+)}
+  <ProviderQuotaRail activeProvider={quotasActive ? quotaFocus(pageUrl) : null} {entries}>
+    <NavigationLink
+      active={quotasActive}
+      class={cx(linkClass(quotasActive), css({ mb: '4px' }))}
+      href={destinationHref(page, quotasDestination.href, selectionUrl)}
+      icon={quotasDestination.icon}
+      indicator
+      label={quotasDestination.label}
+    />
+  </ProviderQuotaRail>
+{/snippet}
+
 <aside
   aria-label="Application navigation"
   class={desktopRail}
@@ -608,7 +625,7 @@
   </nav>
   {#if showManagement}
     <nav aria-label="Manage destinations" class={cx(navigationGroup, navigationGroupDivider)} data-dock-divider>
-      {#each shellManagementDestinations as destination (destination.href)}
+      {#each desktopManagementLinks as destination (destination.href)}
         <NavigationLink
           active={isActiveShellDestination(shellPage, destination.href)}
           class={linkClass(isActiveShellDestination(shellPage, destination.href))}
@@ -621,10 +638,12 @@
     </nav>
   {/if}
   <div class={railBottom}>
-    {#if quotaRail}
-      {@render quotaRail()}
-    {:else}
-      <ProviderQuotaRail entries={providerQuota} />
+    {#if showManagement}
+      {#if quotaRail}
+        {@render quotaRail(quotaLinks)}
+      {:else}
+        {@render quotaLinks(providerQuota)}
+      {/if}
     {/if}
     <div class={railFooter}><ThemeToggle /></div>
   </div>

@@ -674,13 +674,13 @@ describe('Codex quota normalization and storage validation', () => {
       readable: { 'a negative number': '1969-12-31T23:59:55.000Z' },
     },
     credits: {
-      control: { expected: 3, value: 3 },
+      control: { expected: '3', value: 3 },
       rateLimits: (value) => ({
         credits: value,
         primary: { resets_at: resetsAt, used_percent: 20, window_minutes: 300 },
       }),
-      readable: { '1e308': 1e308, 'a numeric instant past year 9999': 300_000_000_000 },
-      readStatus: (status) => status.resetCreditsAvailable,
+      readable: { '1e308': '1e+308', 'a numeric instant past year 9999': '300000000000' },
+      readStatus: (status) => status.creditsBalance,
       readWindow: null,
     },
   };
@@ -746,8 +746,8 @@ describe('Codex quota normalization and storage validation', () => {
       }
       expect(isProviderStatusDataset(createProviderStatusDataset([status], new Date(at)))).toBe(true);
       expect(rule.readStatus(status)).toEqual(expected);
+      expect(status).not.toHaveProperty('resetCreditsAvailable');
       if (expected === undefined) {
-        expect(status).not.toHaveProperty('resetCreditsAvailable');
         expect(status).not.toHaveProperty('creditsBalance');
       }
 
