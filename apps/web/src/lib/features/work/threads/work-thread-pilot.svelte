@@ -11,13 +11,12 @@
     WorkThreadRow,
   } from '@ai-usage/report-core/work-thread-view';
   import WorkJiraIntake from '../jira/work-jira-intake.svelte';
+  import { THREAD_LIFECYCLE_LEGEND, THREAD_LIFECYCLE_STEPS } from '../work-thread-lifecycle';
   import {
     groupThreadRowsByBand,
     THREAD_BANDS,
-    THREAD_LIFECYCLE_STEPS,
     THREAD_TIMELINE_MIN_DAYS,
     type ThreadBand,
-    type ThreadLifecycleStep,
     threadBandCounts,
     threadSituationCopy,
   } from '../work-thread-model';
@@ -30,16 +29,6 @@
   /** Ended follow-ups have their own list (the Done button), so they are not a band to filter on. */
   const CHIP_BANDS = THREAD_BANDS.filter((item) => item.band !== 'done');
   const DORMANT_ROWS_ID = 'wt-band-dormant-rows';
-  const [legendStep] = THREAD_LIFECYCLE_STEPS;
-  const LEGEND: readonly ThreadLifecycleStep[] = [
-    { ...legendStep, state: 'done', name: 'Done', detail: 'the step is complete' },
-    { ...legendStep, state: 'yours', name: 'Yours', detail: 'the step waits on you' },
-    { ...legendStep, state: 'running', name: 'Running', detail: 'the step moves without you' },
-    { ...legendStep, state: 'failed', name: 'Failing', detail: 'the step failed' },
-    { ...legendStep, state: 'upcoming', name: 'To come', detail: 'the step has not started' },
-    { ...legendStep, state: 'unread', name: 'Not read', detail: 'its source was not read' },
-    { ...legendStep, state: 'none', name: 'Not applicable', detail: 'the task has no such step' },
-  ];
   const lowerFirst = (text: string): string => text.charAt(0).toLowerCase() + text.slice(1);
   const tasksWord = (count: number): string => (count === 1 ? 'task' : 'tasks');
 
@@ -371,7 +360,7 @@
 {/if}
 <p class="wt-sr" role="status">{rows.length} tasks loaded.</p>
 <ul aria-label="Lifecycle step states" class="wt-pilot-legend">
-  {#each LEGEND as step (step.state)}
+  {#each THREAD_LIFECYCLE_LEGEND as step (step.state)}
     <li>
       <span aria-hidden="true"><WorkThreadRail steps={[step]} /></span>{step.name}
     </li>

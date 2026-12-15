@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { type ThreadLifecycleStep, threadLifecycleSummary } from '../work-thread-model';
+  import { type ThreadLifecycleStep, threadLifecycleLabel, threadLifecycleSummary } from '../work-thread-lifecycle';
 
   let { steps }: { steps: readonly ThreadLifecycleStep[] } = $props();
 </script>
@@ -7,7 +7,7 @@
 <!-- One shape per state, so no state is told by colour alone; the label says the rail in words. -->
 <div aria-label={`Lifecycle. ${threadLifecycleSummary(steps)}`} class="wt-rail" role="img">
   {#each steps as step (step.key)}
-    <span class="wt-rail-step" data-state={step.state} data-step={step.key} title={`${step.name}: ${step.detail}`}>
+    <span class="wt-rail-step" data-state={step.state} data-step={step.key} title={threadLifecycleLabel(step)}>
       <svg aria-hidden="true" height="12" viewBox="0 0 12 12" width="12">
         {#if step.state === 'done'}
           <circle cx="6" cy="6" fill="currentColor" r="3.5" />

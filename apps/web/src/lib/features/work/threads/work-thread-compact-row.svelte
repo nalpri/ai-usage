@@ -1,11 +1,11 @@
 <script lang="ts">
   import type { WorkThreadRow } from '@ai-usage/report-core/work-thread-view';
+  import { threadLifecycle } from '../work-thread-lifecycle';
   import {
     projectShortLabel,
     type ThreadBand,
     threadAge,
     threadDate,
-    threadLifecycle,
     threadRecentActivity,
     threadRowMeta,
     type threadSituationCopy,
@@ -110,7 +110,7 @@
     >
     <p class="wt-row-meta">{threadRowMeta(row)}</p>
   </div>
-  <WorkThreadRail steps={threadLifecycle(row, situation.remainders)} />
+  <WorkThreadRail steps={threadLifecycle(row)} />
   <svg
     aria-label={activity.description}
     class="wt-row-activity"

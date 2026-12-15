@@ -15,7 +15,6 @@ import {
   WORK_THREAD_VIEW_BOUNDS,
   type WorkThreadDetailDataset,
   type WorkThreadEpisode,
-  type WorkThreadFact,
   type WorkThreadFactEvent,
   type WorkThreadFactEventKind,
   type WorkThreadListQuery,
@@ -27,6 +26,19 @@ import {
   workThreadFactEventLabel,
 } from '@ai-usage/report-core/work-thread-view';
 import { fmtMeasuredDuration } from '../../foundation/presentation/format';
+import {
+  counted,
+  isLostCheckout,
+  LOST_CHECKOUT_COPY,
+  lastKnownFact,
+  localChangeCount,
+  pullRequestNumber,
+  pullRequestRef,
+  runningSessionsLabel,
+  threadDisplayMarkers,
+  threadSessionsLabel,
+  ticketKey,
+} from './work-thread-facts';
 
 /** The lenses of the page, in the order of its switcher. The first is the one a URL without `view` shows. */
 export const THREAD_VIEWS = ['lanes', 'pilot', 'timeline', 'disk'] as const;
@@ -408,7 +420,7 @@ export type PullRequestTone =
 export const pullRequestBadge = (
   marker: WorkThreadPullRequestMarker,
 ): { readonly tone: PullRequestTone; readonly label: string } => {
-  const fact = marker.latest?.outcome === 'observed' ? marker.latest : marker.latestSuccessful;
+  const fact = lastKnownFact(marker);
   if (!fact?.state) {
     return { tone: 'unknown', label: 'State unknown' };
   }
@@ -446,7 +458,7 @@ export const pullRequestBadge = (
 export const pullRequestChecks = (
   marker: WorkThreadPullRequestMarker,
 ): { readonly tone: 'passing' | 'failing' | 'pending' | 'unknown'; readonly label: string } | null => {
-  const fact = marker.latest?.outcome === 'observed' ? marker.latest : marker.latestSuccessful;
+  const fact = lastKnownFact(marker);
   if (fact?.state !== 'OPEN') {
     return null;
   }
@@ -483,26 +495,6 @@ export const harnessGlyph = (harness: string | null): string => {
   );
 };
 
-/** A linked source with no observation must remain a visible unknown marker. */
-export const threadDisplayMarkers = (row: WorkThreadRow): WorkThreadMarkers => {
-  const local = [...row.markers.local];
-  const pullRequests = [...row.markers.pullRequests];
-  const jiraIssues = [...row.markers.jiraIssues];
-  for (const link of row.links.filter((item) => item.detachedAt === null)) {
-    const unknown = { key: link.key, latest: null, latestSuccessful: null };
-    if (link.kind === 'branch' && !local.some((marker) => marker.key === link.key)) {
-      local.push({ ...unknown, checkoutPath: null, lastSessionActivityAt: null, via: 'branch-link' });
-    }
-    if (link.kind === 'pull-request' && !pullRequests.some((marker) => marker.key === link.key)) {
-      pullRequests.push({ ...unknown, mergeable: null, mergeStateStatus: null, role: null });
-    }
-    if (link.kind === 'jira-issue' && !jiraIssues.some((marker) => marker.key === link.key)) {
-      jiraIssues.push(unknown);
-    }
-  }
-  return { local, pullRequests, jiraIssues };
-};
-
 export const acknowledgedRemainderCopy = (remainders: readonly WorkThreadRemainder[]): readonly string[] => {
   const summaries = remainders.map((item) =>
     `${remainderCopy(item)} · ${item.key} · ${item.observedAt ?? 'date unknown'}`.slice(0, 512),
@@ -514,11 +506,6 @@ export const acknowledgedRemainderCopy = (remainders: readonly WorkThreadRemaind
         `${summaries.length - 15} additional remainders shown in the confirmation were acknowledged.`,
       ];
 };
-
-/** A checkout read as gone from disk whose last successful read still held local work. */
-const isLostCheckout = (remainder: WorkThreadRemainder): boolean =>
-  remainder.kind === 'source-unavailable' && remainder.source === 'local' && remainder.outcome === 'missing';
-const LOST_CHECKOUT_COPY = 'Checkout gone from disk · local work was last seen there';
 
 export const remainderCopy = (remainder: WorkThreadRemainder): string => {
   switch (remainder.kind) {
@@ -579,34 +566,6 @@ export const remainderCopy = (remainder: WorkThreadRemainder): string => {
 export const sourceName = (source: string): string =>
   ({ local: 'Local', checkouts: 'Local', github: 'GitHub', jira: 'Jira', sessions: 'Sessions' })[source] ?? source;
 
-const counted = (count: number, noun: string): string => `${count} ${count === 1 ? noun : `${noun}s`}`;
-
-/** The last state a source established: its latest read when it succeeded, else its latest success. */
-const lastKnownFact = <Observation extends { readonly outcome: string }>(
-  fact: WorkThreadFact<Observation>,
-): Observation | null => (fact.latest?.outcome === 'observed' ? fact.latest : fact.latestSuccessful);
-
-type PullRequestFact = NonNullable<WorkThreadPullRequestMarker['latest']>;
-
-const pullRequestNumber = (key: string): number | null => {
-  const parsed = parseWorkThreadLinkKey('pull-request', key);
-  return parsed?.kind === 'pull-request' ? parsed.number : null;
-};
-const pullRequestRef = (key: string): string => {
-  const number = pullRequestNumber(key);
-  return number === null ? 'the PR' : `#${number}`;
-};
-const ticketKey = (key: string): string | null => {
-  const parsed = parseWorkThreadLinkKey('jira-issue', key);
-  return parsed?.kind === 'jira-issue' ? parsed.key : null;
-};
-
-/** The changes git counted; `null` when it reported no count, so a dirty checkout never reads "0 changes". */
-const localChangeCount = (remainder: Extract<WorkThreadRemainder, { kind: 'local-files' }>): number | null => {
-  const total = (remainder.modified ?? 0) + (remainder.staged ?? 0) + (remainder.untracked ?? 0);
-  return total > 0 ? total : null;
-};
-
 /**
  * The gesture a remainder asks for, where `remainderCopy` states the fact. A remainder the
  * operator cannot act on (checks running, reviewers reading) names what is moving instead.
@@ -660,7 +619,7 @@ export const remainderActionCopy = (remainder: WorkThreadRemainder, row: WorkThr
     case 'open-pr':
       return `Check on ${pullRequestRef(remainder.key)}`;
     case 'running-session':
-      return `${counted(remainder.count, 'session')} running`;
+      return runningSessionsLabel(remainder.count);
     case 'source-unavailable':
     case 'source-stale':
     case 'source-unknown':
@@ -774,17 +733,6 @@ const settledPullRequestsCopy = (row: WorkThreadRow, state: 'MERGED' | 'CLOSED')
   }
   return numbers.length === 1 ? `PR #${only} ${verb}` : `${numbers.length} PRs ${verb}`;
 };
-
-/**
- * The pull requests whose GitHub read is not current (never read, failed or aged). What was last
- * known of them is not a fact to act on: a merge is terminal, everything else may have changed.
- */
-const unreadPullRequestKeys = (remainders: readonly WorkThreadRemainder[]): ReadonlySet<string> =>
-  new Set(
-    remainders.flatMap((remainder) =>
-      remainder.source === 'github' && isUnreadRemainder(remainder) ? [remainder.key] : [],
-    ),
-  );
 
 const hasUnreadSource = (remainders: readonly WorkThreadRemainder[], source: WorkThreadRemainder['source']): boolean =>
   remainders.some((remainder) => isUnreadRemainder(remainder) && remainder.source === source);
@@ -964,15 +912,6 @@ export const threadSituationCopy = (row: WorkThreadRow, timeZone = 'UTC') => {
   return { ...situation, label, headline, caption, note: explained ? caption : null };
 };
 
-/** Linked sessions as this machine read them: none read never means none ran elsewhere. */
-export const threadSessionsLabel = (row: WorkThreadRow): string => {
-  if (row.sessionCount === 0 && row.delegatedSessionCount === 0) {
-    return 'No sessions on this machine';
-  }
-  const delegated = row.delegatedSessionCount > 0 ? ` · ${row.delegatedSessionCount} delegated` : '';
-  return `${counted(row.sessionCount, 'session')}${delegated}`;
-};
-
 const localBranch = (marker: WorkThreadMarkers['local'][number]): string | null => {
   const observed = lastKnownFact(marker)?.branch ?? marker.latest?.branch;
   if (observed) {
@@ -1106,387 +1045,6 @@ export const threadBandCounts = (
   }
   return counts;
 };
-
-export const THREAD_LIFECYCLE_STEPS = [
-  { key: 'sessions', short: 'Sess', name: 'Sessions' },
-  { key: 'push', short: 'Push', name: 'Push' },
-  { key: 'pull-request', short: 'PR', name: 'Pull request' },
-  { key: 'checks', short: 'CI', name: 'Checks' },
-  { key: 'review', short: 'Rev', name: 'Review' },
-  { key: 'merge', short: 'Merge', name: 'Merge' },
-  { key: 'disk', short: 'Disk', name: 'Disk' },
-  { key: 'ticket', short: 'Ticket', name: 'Ticket' },
-] as const;
-export type ThreadLifecycleKey = (typeof THREAD_LIFECYCLE_STEPS)[number]['key'];
-export type ThreadLifecycleState = 'done' | 'yours' | 'running' | 'failed' | 'upcoming' | 'unread' | 'none';
-export interface ThreadLifecycleStep {
-  /** A short plain phrase for the fact that decided the state. */
-  readonly detail: string;
-  readonly key: ThreadLifecycleKey;
-  readonly name: string;
-  readonly short: string;
-  readonly state: ThreadLifecycleState;
-}
-
-interface LifecycleFact {
-  readonly detail: string;
-  readonly state: ThreadLifecycleState;
-}
-interface LifecycleContext {
-  /** Observed markers plus the links never read, so an unread link still holds its step. */
-  readonly display: WorkThreadMarkers;
-  readonly remainders: readonly WorkThreadRemainder[];
-  readonly row: WorkThreadRow;
-}
-
-/** Worst first: when several facts apply to one step, the first state of this order wins. */
-const LIFECYCLE_SEVERITY: readonly ThreadLifecycleState[] = [
-  'failed',
-  'yours',
-  'running',
-  'unread',
-  'upcoming',
-  'done',
-  'none',
-];
-/** The worst of the facts that apply, the first one among equals; `otherwise` when none applies. */
-const worstFact = (facts: readonly LifecycleFact[], otherwise: LifecycleFact): LifecycleFact => {
-  const [first, ...others] = facts;
-  return first === undefined
-    ? otherwise
-    : others.reduce(
-        (worst, fact) =>
-          LIFECYCLE_SEVERITY.indexOf(fact.state) < LIFECYCLE_SEVERITY.indexOf(worst.state) ? fact : worst,
-        first,
-      );
-};
-
-/** The known remainders that speak for a step; they are the single source of what waits. */
-const projectedFacts = (
-  remainders: readonly WorkThreadRemainder[],
-  project: (remainder: WorkThreadRemainder) => LifecycleFact | null,
-): readonly LifecycleFact[] =>
-  remainders.flatMap((remainder) => {
-    const fact = project(remainder);
-    return fact === null ? [] : [fact];
-  });
-
-const pullRequestNotRead = (key: string): LifecycleFact => ({
-  state: 'unread',
-  detail: `${pullRequestRef(key)} not read`,
-});
-
-/**
- * The known remainders of pull requests that speak for a step. One read from a pull request whose
- * read is not current shows as not read: its last known fact is not what waits now.
- */
-const projectedPullRequestFacts = (
-  { remainders }: LifecycleContext,
-  project: (remainder: WorkThreadRemainder) => LifecycleFact | null,
-): readonly LifecycleFact[] => {
-  const unread = unreadPullRequestKeys(remainders);
-  return remainders.flatMap((remainder) => {
-    const fact = project(remainder);
-    if (fact === null) {
-      return [];
-    }
-    return [remainder.source === 'github' && unread.has(remainder.key) ? pullRequestNotRead(remainder.key) : fact];
-  });
-};
-
-/** What the pull request steps show while the task has no pull request. */
-const withoutPullRequestFact = ({ display }: LifecycleContext): LifecycleFact =>
-  display.local.length > 0
-    ? { state: 'upcoming', detail: 'No pull request yet' }
-    : { state: 'none', detail: 'No pull request' };
-
-/**
- * One base fact per pull request for the steps a pull request goes through. A merged or closed
- * pull request, one never read and someone else's read the same on each of them; `ownOpen` says
- * what the operator's own open pull request shows on the step. A merge is terminal and counts by
- * its last known state; any other state whose read is not current shows as not read.
- */
-const pullRequestBaseFacts = (
-  { display, remainders }: LifecycleContext,
-  ownOpen: (fact: PullRequestFact, key: string) => LifecycleFact,
-): readonly LifecycleFact[] => {
-  const unread = unreadPullRequestKeys(remainders);
-  return display.pullRequests.map((marker): LifecycleFact => {
-    const fact = lastKnownFact(marker);
-    if (!fact?.state) {
-      return { state: 'unread', detail: `State of ${pullRequestRef(marker.key)} unknown` };
-    }
-    if (fact.state === 'MERGED') {
-      return { state: 'done', detail: 'Merged' };
-    }
-    if (unread.has(marker.key)) {
-      return pullRequestNotRead(marker.key);
-    }
-    if (fact.state === 'CLOSED') {
-      return { state: 'none', detail: 'Closed without merge' };
-    }
-    return marker.role === 'review-requested' || marker.role === 'team-review-requested'
-      ? { state: 'none', detail: "Someone else's pull request" }
-      : ownOpen(fact, marker.key);
-  });
-};
-
-const sessionsLifecycleFact = ({ row, remainders }: LifecycleContext): LifecycleFact => {
-  if (row.sessionCount + row.delegatedSessionCount === 0) {
-    return row.links.some((link) => link.kind === 'session' && link.detachedAt === null)
-      ? { state: 'unread', detail: 'Linked sessions could not be read' }
-      : { state: 'none', detail: 'No sessions on this machine' };
-  }
-  const partlyRead =
-    row.nativeRequestCoverage === 'partial' ||
-    remainders.some((remainder) => isUnreadRemainder(remainder) && remainder.source === 'sessions');
-  const base: LifecycleFact = partlyRead
-    ? { state: 'unread', detail: `${threadSessionsLabel(row)} · not fully read` }
-    : { state: 'done', detail: threadSessionsLabel(row) };
-  const waits = projectedFacts(remainders, (remainder) => {
-    switch (remainder.kind) {
-      case 'running-session':
-        return { state: 'running', detail: remainderActionCopy(remainder, row) };
-      case 'native-request':
-        return { state: 'yours', detail: 'An agent waits for your answer' };
-      default:
-        return null;
-    }
-  });
-  return worstFact([...waits, base], base);
-};
-
-const pushLifecycleFact = ({ row, remainders, display }: LifecycleContext): LifecycleFact => {
-  const unpushed = remainders.reduce((sum, item) => sum + (item.kind === 'unpushed-commits' ? item.count : 0), 0);
-  if (unpushed > 0) {
-    return { state: 'yours', detail: `${counted(unpushed, 'commit')} to push` };
-  }
-  if (row.markers.pullRequests.some((marker) => lastKnownFact(marker) !== null)) {
-    // The pull request is what establishes the push, not a checkout read.
-    return { state: 'done', detail: 'Pushed · a pull request exists' };
-  }
-  if (display.local.length === 0) {
-    return display.pullRequests.length > 0
-      ? { state: 'unread', detail: 'Push state unknown' }
-      : { state: 'none', detail: 'No branch or pull request' };
-  }
-  // A checkout never read, or whose read failed, may hold commits: another one, pushed, says nothing of it.
-  const unread = display.local.some(
-    (marker) => marker.latest?.outcome !== 'observed' && marker.latest?.outcome !== 'missing',
-  );
-  if (unread) {
-    return { state: 'unread', detail: 'Checkout not read on this machine' };
-  }
-  const onDisk = display.local.flatMap((marker) => (marker.latest?.outcome === 'observed' ? [marker.latest] : []));
-  if (onDisk.length === 0) {
-    return { state: 'unread', detail: 'Checkout gone from disk · push state unknown' };
-  }
-  if (onDisk.every((fact) => fact.ahead === 0)) {
-    return { state: 'done', detail: 'Branch pushed' };
-  }
-  return onDisk.some((fact) => fact.upstream === null)
-    ? { state: 'upcoming', detail: 'Branch not pushed yet' }
-    : { state: 'unread', detail: 'Push state unknown' };
-};
-
-const PULL_REQUEST_STATE_WORDS = { OPEN: 'open', MERGED: 'merged', CLOSED: 'closed without merge' } as const;
-
-const pullRequestLifecycleFact = (context: LifecycleContext): LifecycleFact => {
-  const drafts = projectedPullRequestFacts(context, (remainder) => {
-    if (remainder.kind !== 'draft-pr') {
-      return null;
-    }
-    const number = pullRequestNumber(remainder.key);
-    return { state: 'yours', detail: number === null ? 'Draft pull request' : `Draft #${number}` };
-  });
-  const known: string[] = [];
-  const unread: LifecycleFact[] = [];
-  const notCurrent = unreadPullRequestKeys(context.remainders);
-  for (const marker of context.display.pullRequests) {
-    const state = lastKnownFact(marker)?.state;
-    if (state && state !== 'MERGED' && notCurrent.has(marker.key)) {
-      unread.push(pullRequestNotRead(marker.key));
-    } else if (state) {
-      known.push(`${pullRequestRef(marker.key)} ${PULL_REQUEST_STATE_WORDS[state]}`);
-    } else {
-      unread.push({ state: 'unread', detail: `State of ${pullRequestRef(marker.key)} unknown` });
-    }
-  }
-  const [only] = known;
-  const read: readonly LifecycleFact[] =
-    only === undefined
-      ? []
-      : [{ state: 'done', detail: known.length === 1 ? only : counted(known.length, 'pull request') }];
-  return worstFact([...drafts, ...unread, ...read], withoutPullRequestFact(context));
-};
-
-const checksLifecycleFact = (context: LifecycleContext): LifecycleFact =>
-  worstFact(
-    [
-      ...projectedPullRequestFacts(context, (remainder) => {
-        switch (remainder.kind) {
-          case 'failing-checks':
-            return { state: 'failed', detail: `Checks failing on ${pullRequestRef(remainder.key)}` };
-          case 'pending-checks':
-            return { state: 'running', detail: `Checks running on ${pullRequestRef(remainder.key)}` };
-          default:
-            return null;
-        }
-      }),
-      ...pullRequestBaseFacts(context, (fact) =>
-        fact.checksRollup === 'success'
-          ? { state: 'done', detail: 'Checks pass' }
-          : { state: 'unread', detail: 'Checks not reported' },
-      ),
-    ],
-    withoutPullRequestFact(context),
-  );
-
-const ownOpenReviewFact = (fact: PullRequestFact): LifecycleFact => {
-  if (fact.reviewDecision === 'APPROVED') {
-    return { state: 'done', detail: 'Approved' };
-  }
-  return fact.draft === true
-    ? { state: 'upcoming', detail: 'Draft · review not started' }
-    : { state: 'none', detail: 'No review required' };
-};
-
-const reviewLifecycleFact = (context: LifecycleContext): LifecycleFact =>
-  worstFact(
-    [
-      ...projectedPullRequestFacts(context, (remainder) => {
-        switch (remainder.kind) {
-          case 'changes-requested':
-            return { state: 'yours', detail: `Changes requested on ${pullRequestRef(remainder.key)}` };
-          case 'unresolved-review-threads':
-            return {
-              state: 'yours',
-              detail: `${counted(remainder.count, 'review thread')} to address on ${pullRequestRef(remainder.key)}`,
-            };
-          case 'review-requested':
-            return { state: 'yours', detail: `Your review is requested on ${pullRequestRef(remainder.key)}` };
-          case 'awaiting-review':
-            return { state: 'running', detail: 'Waiting on reviewers' };
-          case 'team-review-requested':
-            return { state: 'upcoming', detail: 'Your team was asked · take it or leave it' };
-          default:
-            return null;
-        }
-      }),
-      ...pullRequestBaseFacts(context, ownOpenReviewFact),
-    ],
-    withoutPullRequestFact(context),
-  );
-
-const mergeLifecycleFact = (context: LifecycleContext): LifecycleFact =>
-  worstFact(
-    [
-      ...projectedPullRequestFacts(context, (remainder) => {
-        switch (remainder.kind) {
-          case 'merge-conflict':
-            return { state: 'failed', detail: `Conflicts on ${pullRequestRef(remainder.key)}` };
-          case 'ready-to-merge':
-            return { state: 'yours', detail: `${pullRequestRef(remainder.key)} ready to merge` };
-          default:
-            return null;
-        }
-      }),
-      ...pullRequestBaseFacts(context, (_fact, key) => ({
-        state: 'upcoming',
-        detail: context.remainders.some((remainder) => remainder.kind === 'behind-base' && remainder.key === key)
-          ? 'Behind its base'
-          : 'Not merged yet',
-      })),
-    ],
-    withoutPullRequestFact(context),
-  );
-
-const diskLifecycleFact = ({ row, remainders, display }: LifecycleContext): LifecycleFact => {
-  const settled = settledPullRequests(row) !== null;
-  // Only files wait on the operator. A checkout on disk asks nothing by itself: the list cannot
-  // tell a dedicated worktree from a primary clone.
-  const waits = projectedFacts(remainders, (remainder) => {
-    if (isLostCheckout(remainder)) {
-      return { state: 'unread', detail: LOST_CHECKOUT_COPY };
-    }
-    if (remainder.kind !== 'local-files') {
-      return null;
-    }
-    const count = localChangeCount(remainder);
-    return {
-      state: 'yours',
-      detail: count === null ? 'Local changes on disk' : `${counted(count, 'local change')} on disk`,
-    };
-  });
-  const checkouts = display.local.map((marker): LifecycleFact => {
-    if (marker.latest?.outcome === 'observed') {
-      return { state: 'upcoming', detail: settled ? 'Checkout still on disk' : 'Checkout on disk' };
-    }
-    return marker.latest?.outcome === 'missing'
-      ? { state: 'done', detail: 'Checkout gone from disk' }
-      : { state: 'unread', detail: 'Checkout not read on this machine' };
-  });
-  // Without any checkout marker there is no disk to speak of, whatever a remainder says.
-  return worstFact(checkouts.length > 0 ? [...waits, ...checkouts] : [], {
-    state: 'none',
-    detail: 'No checkout linked',
-  });
-};
-
-const ticketLifecycleFact = ({ remainders, display }: LifecycleContext): LifecycleFact => {
-  const waits = projectedFacts(remainders, (remainder) => {
-    switch (remainder.kind) {
-      case 'jira-open':
-        return { state: 'yours', detail: `${ticketKey(remainder.key) ?? 'Ticket'} to update` };
-      case 'jira-after-merge':
-        return { state: 'running', detail: 'Moves on without you' };
-      default:
-        return null;
-    }
-  });
-  const tickets = display.jiraIssues.map((marker): LifecycleFact => {
-    const name = ticketKey(marker.key) ?? 'Ticket';
-    const fact = lastKnownFact(marker);
-    if (fact?.statusCategory === 'done') {
-      return { state: 'done', detail: `${name} done` };
-    }
-    const unread = remainders.some(
-      (remainder) => isUnreadRemainder(remainder) && remainder.source === 'jira' && remainder.key === marker.key,
-    );
-    // An unfinished ticket that is nobody's step yet: its pull request is still open.
-    return fact === null || unread
-      ? { state: 'unread', detail: `${name} state unknown` }
-      : { state: 'upcoming', detail: `${name} follows the open pull request` };
-  });
-  return worstFact(tickets.length > 0 ? [...waits, ...tickets] : [], { state: 'none', detail: 'No ticket' });
-};
-
-/**
- * The task's eight fixed positions, from its first session to its ticket. Each state is the worst
- * of the known remainders that speak for the step (what waits, as the situation ranks it) and of
- * the base state its markers establish; a source that was not read shows as unread, never as done.
- */
-export const threadLifecycle = (
-  row: WorkThreadRow,
-  remainders: readonly WorkThreadRemainder[],
-): readonly ThreadLifecycleStep[] => {
-  const context: LifecycleContext = { row, remainders, display: threadDisplayMarkers(row) };
-  const facts: Record<ThreadLifecycleKey, LifecycleFact> = {
-    sessions: sessionsLifecycleFact(context),
-    push: pushLifecycleFact(context),
-    'pull-request': pullRequestLifecycleFact(context),
-    checks: checksLifecycleFact(context),
-    review: reviewLifecycleFact(context),
-    merge: mergeLifecycleFact(context),
-    disk: diskLifecycleFact(context),
-    ticket: ticketLifecycleFact(context),
-  };
-  return THREAD_LIFECYCLE_STEPS.map((step) => ({ ...step, ...facts[step.key] }));
-};
-
-/** The rail in words, for assistive technology: "Sessions: 3 sessions; Push: Pushed; …". */
-export const threadLifecycleSummary = (steps: readonly ThreadLifecycleStep[]): string =>
-  steps.map((step) => `${step.name}: ${step.detail}`).join('; ');
 
 export interface ThreadRecentActivity {
   readonly days: readonly {
