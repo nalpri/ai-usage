@@ -1011,6 +1011,8 @@ describe('focused report query contracts', () => {
       durationMs: 3_600_000,
     };
 
+    const lastLocalDay = new Date(standalone.activeDate!);
+    lastLocalDay.setHours(0, 0, 0, 0);
     const result = projectFocusedOverview([campaignRoot, campaignChild, standalone], support, overviewRequest);
 
     expect(result.view.records?.topCost).toMatchObject({
@@ -1027,11 +1029,11 @@ describe('focused report query contracts', () => {
     });
     expect(result.view.records?.busiest).toEqual({
       cost: 10,
-      date: '2026-07-04T00:00:00.000Z',
+      date: lastLocalDay.toISOString(),
       sessions: 1,
     });
     expect(result.view.records?.streak).toBe(3);
-    expect(result.view.records?.streakEnd).toBe('2026-07-04T00:00:00.000Z');
+    expect(result.view.records?.streakEnd).toBe(lastLocalDay.toISOString());
 
     // The item's row is the campaign aggregate the Sessions page serves, not the
     // campaign root, so the drawer it opens cannot disagree with the row.
