@@ -99,6 +99,15 @@ plan then went through two review rounds; see the section below.
 
 ## Execution order & status
 
+### December 15 Rust backend migration
+
+[Plan 163](163-rust-backend-and-static-web.md) is planned. The first
+campaign starts from main with [#250](https://github.com/nalpri/ai-usage/pull/250)
+integrated and ends with an independently verified
+[comparison harness](163/verification.md). The [coverage map](163/coverage.md)
+tracks the behaviors to preserve. The native port and the installed switch
+are separate decisions.
+
 ### December 14 report maintenance
 
 [Plan 162](162-report-maintenance.md) is in review. It covers search and
