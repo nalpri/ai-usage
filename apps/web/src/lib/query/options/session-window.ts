@@ -1,11 +1,10 @@
 import {
-  parseSessionCampaignChildrenRequest,
-  parseSessionQueryRequest,
+  prepareSessionCampaignChildren,
+  prepareSessionQuery,
   type SessionCampaignChildrenRequest,
   type SessionPageItem,
   type SessionPresentationRow,
   type SessionQueryRequest,
-  sessionCampaignChildrenFingerprint,
   sessionQueryFingerprint,
 } from '@ai-usage/report-core/session-query';
 import {
@@ -87,6 +86,12 @@ export const initialSessionWindowIntent = (): SessionWindowIntent => ({
   topLevelDepth: 1,
 });
 
+export const snapshotSessionWindowIntent = (intent: SessionWindowIntent): SessionWindowIntent => ({
+  campaignChildrenDepth: { ...intent.campaignChildrenDepth },
+  campaignSessionsDepth: { ...intent.campaignSessionsDepth },
+  topLevelDepth: intent.topLevelDepth,
+});
+
 const normalizedDepthEntries = (depths: Readonly<Record<string, number>>): readonly (readonly [string, number])[] =>
   Object.entries(depths)
     .filter(([, depth]) => Number.isInteger(depth) && depth > 0)
@@ -125,11 +130,11 @@ const errorFromResult = (result: { readonly error: { readonly message: string; r
 const requireSessionPage = (
   result: Awaited<ReturnType<SessionClientAdapter['page']>>,
   request: SessionQueryRequest,
+  fingerprint: string,
 ): SessionPageData => {
   if (!result.ok) {
     throw errorFromResult(result);
   }
-  const fingerprint = sessionQueryFingerprint(request);
   if (
     result.revision !== request.revision ||
     result.requestFingerprint !== fingerprint ||
@@ -144,11 +149,11 @@ const requireSessionPage = (
 const requireCampaignPage = (
   result: Awaited<ReturnType<SessionClientAdapter['campaignChildren']>>,
   request: SessionCampaignChildrenRequest,
+  fingerprint: string,
 ): SessionCampaignData => {
   if (!result.ok) {
     throw errorFromResult(result);
   }
-  const fingerprint = sessionCampaignChildrenFingerprint(request);
   if (
     result.revision !== request.query.revision ||
     result.requestFingerprint !== fingerprint ||
@@ -160,26 +165,16 @@ const requireCampaignPage = (
   return result.data;
 };
 
-export const sessionPagesKey = (request: SessionQueryRequest): QueryKey =>
-  immutableRevisionKey('session-pages', request.revision, sessionQueryFingerprint(request), 'infinite');
-
-const sessionCampaignPagesKey = (
-  request: SessionCampaignChildrenRequest,
-  family: 'campaign-children' | 'campaign-sessions',
-): QueryKey =>
-  immutableRevisionKey(
-    'session-campaign-pages',
-    request.query.revision,
-    sessionCampaignChildrenFingerprint(request),
-    family,
-  );
+export const sessionPagesKey = (request: SessionQueryRequest): QueryKey => pageWindowKey(prepareSessionQuery(request));
+const pageWindowKey = ({ transport, fingerprint }: ReturnType<typeof prepareSessionQuery>): QueryKey =>
+  immutableRevisionKey('session-pages', transport.revision, fingerprint, 'infinite');
 
 export const sessionPagesInfiniteOptions = (
   client: SessionClientAdapter,
   scope: SessionQueryScope,
   revision: string,
 ) => {
-  const initialRequest = parseSessionQueryRequest({ ...scope, cursor: null, revision });
+  const prepared = prepareSessionQuery({ ...scope, cursor: null, revision });
   return infiniteQueryOptions<
     SessionPageData,
     Error,
@@ -191,20 +186,12 @@ export const sessionPagesInfiniteOptions = (
     getNextPageParam: (lastPage: SessionPageData) => lastPage.nextCursor,
     initialPageParam: null as SessionCursor,
     queryFn: async ({ pageParam, signal }) => {
-      const request = parseSessionQueryRequest({ ...initialRequest, cursor: pageParam });
-      return requireSessionPage(await client.page(request, signal), request);
+      const request = prepareSessionQuery({ ...prepared.transport, cursor: pageParam }).transport;
+      return requireSessionPage(await client.page(request, signal), request, prepared.fingerprint);
     },
-    queryKey: sessionPagesKey(initialRequest),
+    queryKey: pageWindowKey(prepared),
   });
 };
-
-const unfilteredCampaignQuery = (query: SessionQueryRequest, cursor: SessionCursor): SessionQueryRequest =>
-  parseSessionQueryRequest({
-    ...query,
-    cursor,
-    filters: { fields: {}, harness: [], machine: [], origin: [], query: '' },
-    range: { from: null, to: null },
-  });
 
 export const sessionCampaignInfiniteOptions = (
   client: SessionClientAdapter,
@@ -212,13 +199,18 @@ export const sessionCampaignInfiniteOptions = (
   campaignKey: string,
   family: 'campaign-children' | 'campaign-sessions',
 ) => {
-  const queryForCursor = (cursor: SessionCursor): SessionQueryRequest =>
-    family === 'campaign-sessions'
-      ? unfilteredCampaignQuery(query, cursor)
-      : parseSessionQueryRequest({ ...query, cursor });
-  const initialRequest = parseSessionCampaignChildrenRequest({
+  const { transport: initialRequest, fingerprint } = prepareSessionCampaignChildren({
     campaignKey,
-    query: queryForCursor(null),
+    query: {
+      ...query,
+      cursor: null,
+      ...(family === 'campaign-sessions'
+        ? {
+            filters: { fields: {}, harness: [], machine: [], origin: [], query: '' },
+            range: { from: null, to: null },
+          }
+        : {}),
+    },
   });
   return infiniteQueryOptions<
     SessionCampaignData,
@@ -231,13 +223,13 @@ export const sessionCampaignInfiniteOptions = (
     getNextPageParam: (lastPage: SessionCampaignData) => lastPage.nextCursor,
     initialPageParam: null as SessionCursor,
     queryFn: async ({ pageParam, signal }) => {
-      const request = parseSessionCampaignChildrenRequest({
+      const request = prepareSessionCampaignChildren({
         campaignKey,
-        query: queryForCursor(pageParam),
-      });
-      return requireCampaignPage(await client.campaignChildren(request, signal), request);
+        query: { ...initialRequest.query, cursor: pageParam },
+      }).transport;
+      return requireCampaignPage(await client.campaignChildren(request, signal), request, fingerprint);
     },
-    queryKey: sessionCampaignPagesKey(initialRequest, family),
+    queryKey: immutableRevisionKey('session-campaign-pages', initialRequest.query.revision, fingerprint, family),
   });
 };
 
@@ -311,32 +303,34 @@ export const ensureSessionWindow = async (options: {
   readonly scope: SessionQueryScope;
   readonly signal: AbortSignal;
 }): Promise<SessionWindowQueryData> => {
-  const query = parseSessionQueryRequest({ ...options.scope, cursor: null, revision: options.revision });
+  const intent = snapshotSessionWindowIntent(options.intent);
+  const { client, queryClient, signal } = options;
+  const { transport: query } = prepareSessionQuery({ ...options.scope, cursor: null, revision: options.revision });
   const topLevel = await ensureInfiniteDepth<SessionPageData>(
-    options.queryClient,
-    sessionPagesInfiniteOptions(options.client, options.scope, options.revision),
-    options.intent.topLevelDepth,
-    options.signal,
+    queryClient,
+    sessionPagesInfiniteOptions(client, query, query.revision),
+    intent.topLevelDepth,
+    signal,
   );
   const availableCampaigns = new Set(topLevel.pages.flatMap((page) => page.items.map((item) => item.campaignKey)));
   const [campaignChildren, campaignSessions] = await Promise.all([
     ensureCampaignWindows(
-      options.client,
-      options.queryClient,
+      client,
+      queryClient,
       query,
       'campaign-children',
-      options.intent.campaignChildrenDepth,
+      intent.campaignChildrenDepth,
       availableCampaigns,
-      options.signal,
+      signal,
     ),
     ensureCampaignWindows(
-      options.client,
-      options.queryClient,
+      client,
+      queryClient,
       query,
       'campaign-sessions',
-      options.intent.campaignSessionsDepth,
+      intent.campaignSessionsDepth,
       availableCampaigns,
-      options.signal,
+      signal,
     ),
   ]);
   return { campaignChildren, campaignSessions, query, topLevel };

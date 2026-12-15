@@ -4,6 +4,8 @@ import {
   focusedBreakdownFingerprint,
   focusedOverviewFingerprint,
   focusedRevisionFingerprint,
+  projectFocusedBreakdown,
+  projectFocusedOverview,
   projectFocusedSupport,
 } from '@ai-usage/report-core/focused-report-query';
 import type {
@@ -100,6 +102,49 @@ const createReportClientStub = (overrides: Partial<ReportQueryClient> = {}): Rep
 });
 
 describe('Report Query options', () => {
+  test('keeps partitions, filters and timeline bound to the original cache identity until dispatch', async () => {
+    const queryClient = createWebQueryClient();
+    const seen: unknown[] = [];
+    const client = createReportClientStub({
+      getFocusedReportBreakdown: (request) => {
+        seen.push(request);
+        const data = projectFocusedBreakdown(demoReportPayload.rows, demoSupport, request);
+        return Promise.resolve({ ok: true as const, data, requestFingerprint: data.requestFingerprint, revision });
+      },
+      getFocusedReportOverview: (request) => {
+        seen.push(request);
+        const data = projectFocusedOverview(demoReportPayload.rows, demoSupport, request);
+        return Promise.resolve({ ok: true as const, data, requestFingerprint: data.requestFingerprint, revision });
+      },
+    });
+    const partition: ('model' | 'project')[] = ['model'];
+    const timeline = { ...overviewRequest.timeline };
+    const harness = ['Codex'];
+    const model = ['gpt-5.3-codex', 'unseen'];
+    const query = { ...reportQuery, filters: { ...reportQuery.filters, harness, fields: { model } } };
+    const breakdown = { query, partition };
+    const overview = { ...overviewRequest, query, timeline };
+    const original = structuredClone({ breakdown, overview });
+    const groups = reportBreakdownQueryOptions(client, breakdown, { browser: true });
+    const summary = reportOverviewQueryOptions(client, overview, { browser: true });
+    partition.push('project');
+    model.push('later');
+    harness.push('later');
+    timeline.dimension = 'model';
+    try {
+      const result = await queryClient.query(groups);
+      const totals = await queryClient.query(summary);
+      expect(seen).toEqual([original.breakdown, original.overview]);
+      expect<readonly unknown[]>(groups.queryKey).toEqual(reportBreakdownKey(original.breakdown));
+      expect<readonly unknown[]>(summary.queryKey).toEqual(reportOverviewKey(original.overview));
+      expect(result.requestFingerprint).toBe(focusedBreakdownFingerprint(original.breakdown));
+      expect(totals.requestFingerprint).toBe(focusedOverviewFingerprint(original.overview));
+      expect(result.partitions?.map((group) => group.dimension)).toEqual(['model']);
+    } finally {
+      queryClient.clear();
+    }
+  });
+
   test('QUERY-REPORT-EXACT-IMMUTABLE: keys exact revision, fingerprint, and destination without collisions', () => {
     expect(reportManifestKey()).not.toEqual(reportBootstrapKey());
     expect(reportSupportKey({ revision })).toEqual([

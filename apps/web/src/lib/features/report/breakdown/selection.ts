@@ -38,7 +38,7 @@ export const selectionQuery = (
 ) => {
   const request = {
     query: { ...scopesForSearch(search, source.generatedAt).focused, revision: source.revision },
-    partition,
+    partition: [...partition],
     ...(partitionText ? { partitionText } : {}),
   };
   return queryOptions({

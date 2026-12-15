@@ -27,11 +27,7 @@ import {
   MAX_EXECUTIVE_GROUPS,
   OTHER_EXECUTIVE_GROUP_KEY,
 } from './focused-report-model';
-import {
-  focusedOverviewFingerprint,
-  matchesFocusedReportQuery,
-  parseFocusedOverviewRequest,
-} from './focused-report-requests';
+import { matchesFocusedReportQuery, prepareOverviewRequest } from './focused-report-requests';
 import {
   buildFocusedDateDomain,
   buildFocusedTimeline,
@@ -538,7 +534,7 @@ export const projectFocusedOverviewFromPresentationRows = (
   support: FocusedReportSupport,
   input: FocusedOverviewRequest,
 ): FocusedOverviewResult => {
-  const request = parseFocusedOverviewRequest(input);
+  const { request, fingerprint: requestFingerprint } = prepareOverviewRequest(input);
   const timelineQuery = { ...request.query, range: { from: null, to: null } };
   const timelineRows = allRows.filter((row) => matchesFocusedReportQuery(row, timelineQuery, support.timeZone));
   const visible = timelineRows.filter((row) => matchesFocusedReportQuery(row, request.query, support.timeZone));
@@ -570,7 +566,7 @@ export const projectFocusedOverviewFromPresentationRows = (
       omittedRows: support.omittedRows,
       timeZone: support.timeZone,
     },
-    requestFingerprint: focusedOverviewFingerprint(request),
+    requestFingerprint,
     revision: request.query.revision,
     summary: buildFocusedReportSummary(visible, membership, request.includeCounterCoverage),
     timeline: buildFocusedTimeline(timelineRows, request.timeline, allRows, request.query.range),

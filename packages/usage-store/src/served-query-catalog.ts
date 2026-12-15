@@ -4,10 +4,10 @@ import {
   type FocusedReportQueryKind,
   type FocusedReportQueryResult,
   type FocusedRevisionRequest,
-  parseFocusedBreakdownRequest,
-  parseFocusedOverviewRequest,
   parseFocusedReportQueryResult,
   parseFocusedRevisionRequest,
+  prepareFocusedBreakdown,
+  prepareFocusedOverview,
 } from '@ai-usage/report-core/focused-report-query';
 import {
   parseSessionDetailAnchorResult,
@@ -16,14 +16,14 @@ import {
   type SessionDetailRequest,
 } from '@ai-usage/report-core/session-detail';
 import {
-  parseSessionCampaignChildrenRequest,
   parseSessionCampaignChildrenResult,
   parseSessionLookupRequest,
   parseSessionLookupResult,
-  parseSessionNeighborRequest,
   parseSessionNeighborResult,
   parseSessionPageResult,
-  parseSessionQueryRequest,
+  prepareSessionCampaignChildren,
+  prepareSessionNeighbor,
+  prepareSessionQuery,
   type SessionCampaignChildrenRequest,
   type SessionCampaignChildrenResult,
   type SessionLookupRequest,
@@ -32,8 +32,6 @@ import {
   type SessionNeighborResult,
   type SessionPageResult,
   type SessionQueryRequest,
-  sessionCampaignChildrenFingerprint,
-  sessionQueryFingerprint,
   sessionQueryPageOffset,
 } from '@ai-usage/report-core/session-query';
 import { executeFocusedReportQuery } from './focused-report-query-sqlite';
@@ -65,18 +63,18 @@ export type ParsedServedRevisionQuery =
 
 export const parseServedRevisionQuery = (kind: ServedRevisionQueryKind, value: unknown): ParsedServedRevisionQuery => {
   if (kind === 'sessions') {
-    const request = parseSessionQueryRequest(value);
+    const { transport: request, fingerprint } = prepareSessionQuery(value);
     // Called for its check only: a cursor issued for another revision or query throws here.
-    sessionQueryPageOffset(request, sessionQueryFingerprint(request));
+    sessionQueryPageOffset(request, fingerprint);
     return { kind, request, revision: request.revision };
   }
   if (kind === 'campaign-children') {
-    const request = parseSessionCampaignChildrenRequest(value);
-    sessionQueryPageOffset(request.query, sessionCampaignChildrenFingerprint(request));
+    const { transport: request, fingerprint } = prepareSessionCampaignChildren(value);
+    sessionQueryPageOffset(request.query, fingerprint);
     return { kind, request, revision: request.query.revision };
   }
   if (kind === 'neighbors') {
-    const request = parseSessionNeighborRequest(value);
+    const { transport: request } = prepareSessionNeighbor(value);
     return { kind, request, revision: request.query.revision };
   }
   if (kind === 'session-detail-anchor') {
@@ -88,11 +86,11 @@ export const parseServedRevisionQuery = (kind: ServedRevisionQueryKind, value: u
     return { kind, request, revision: request.revision };
   }
   if (kind === 'overview') {
-    const request = parseFocusedOverviewRequest(value);
+    const { transport: request } = prepareFocusedOverview(value);
     return { kind, request, revision: request.query.revision };
   }
   if (kind === 'breakdown') {
-    const request = parseFocusedBreakdownRequest(value);
+    const { transport: request } = prepareFocusedBreakdown(value);
     return { kind, request, revision: request.query.revision };
   }
   if (kind !== 'support') {

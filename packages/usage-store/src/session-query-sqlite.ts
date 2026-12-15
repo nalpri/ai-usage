@@ -10,9 +10,7 @@ import {
 } from '@ai-usage/report-core/session-detail';
 import type {
   CampaignChronology,
-  SessionCampaignChildrenRequest,
   SessionCampaignChildrenResult,
-  SessionNeighborRequest,
   SessionNeighborResult,
   SessionPageItem,
   SessionPageResult,
@@ -24,19 +22,16 @@ import type {
 import {
   fieldValues,
   isOverviewPresentationRow,
-  parseSessionCampaignChildrenRequest,
   parseSessionLookupRequest,
-  parseSessionNeighborRequest,
   parseSessionPresentationRow,
-  parseSessionQueryRequest,
+  prepareSessionCampaignChildren,
+  prepareSessionNeighbor,
+  prepareSessionQuery,
   type SessionLookupRequest,
   type SessionLookupResult,
   SessionQueryValidationError,
-  sessionCampaignChildrenFingerprint,
   sessionCampaignCostFields,
   sessionLookupFingerprint,
-  sessionNeighborFingerprint,
-  sessionQueryFingerprint,
   sessionQueryNextCursor,
   sessionQueryPageOffset,
 } from '@ai-usage/report-core/session-query';
@@ -751,11 +746,10 @@ const resolveSessionQueryProjection = (
 
 const runSessionPage = (
   database: SessionQuerySqliteDatabase,
-  input: SessionQueryRequest,
+  input: ReturnType<typeof prepareSessionQuery>,
   trace?: SessionQuerySqliteTrace,
 ): SessionPageResult => {
-  const request = parseSessionQueryRequest(input);
-  const requestFingerprint = sessionQueryFingerprint(request);
+  const { request, fingerprint: requestFingerprint } = input;
   const offset = sessionQueryPageOffset(request, requestFingerprint);
   const filter = buildSessionQuerySqlFilter(request);
   const identity = sessionQueryPageIdentity(database, request.revision, requestFingerprint, trace);
@@ -795,11 +789,10 @@ const runSessionPage = (
 
 const runCampaignChildren = (
   database: SessionQuerySqliteDatabase,
-  input: SessionCampaignChildrenRequest,
+  input: ReturnType<typeof prepareSessionCampaignChildren>,
   trace?: SessionQuerySqliteTrace,
 ): SessionCampaignChildrenResult => {
-  const request = parseSessionCampaignChildrenRequest(input);
-  const requestFingerprint = sessionCampaignChildrenFingerprint(request);
+  const { request, fingerprint: requestFingerprint } = input;
   const offset = sessionQueryPageOffset(request.query, requestFingerprint);
   const filter = buildSessionQuerySqlFilter(request.query);
   const matchedWhere = `(${filter.where}) AND session_rows.campaign_key = ? AND session_rows.campaign_root = 0`;
@@ -843,11 +836,10 @@ const runCampaignChildren = (
 
 const runNeighbors = (
   database: SessionQuerySqliteDatabase,
-  input: SessionNeighborRequest,
+  input: ReturnType<typeof prepareSessionNeighbor>,
   trace?: SessionQuerySqliteTrace,
 ): SessionNeighborResult => {
-  const request = parseSessionNeighborRequest(input);
-  const requestFingerprint = sessionNeighborFingerprint(request);
+  const { request, fingerprint: requestFingerprint } = input;
   const filter = buildSessionQuerySqlFilter(request.query);
   const order = buildSessionQuerySqlOrder(request.query.sort, 'row_identity_rank', 'ordinal');
   // Windowing over ordinals keeps the sort payload to a few integers per row; carrying
@@ -1021,10 +1013,10 @@ export function executeMaterializedSessionQuery(
   | SessionDetailAnchorResult
   | SessionLookupResult {
   if (kind === 'sessions') {
-    return runSessionPage(database, parseSessionQueryRequest(request), trace);
+    return runSessionPage(database, prepareSessionQuery(request), trace);
   }
   if (kind === 'campaign-children') {
-    return runCampaignChildren(database, parseSessionCampaignChildrenRequest(request), trace);
+    return runCampaignChildren(database, prepareSessionCampaignChildren(request), trace);
   }
   if (kind === 'session-detail-anchor') {
     return runSessionDetailAnchor(database, parseSessionDetailRequest(request), trace);
@@ -1032,7 +1024,7 @@ export function executeMaterializedSessionQuery(
   if (kind === 'session-lookup') {
     return runSessionLookup(database, parseSessionLookupRequest(request), trace);
   }
-  return runNeighbors(database, parseSessionNeighborRequest(request), trace);
+  return runNeighbors(database, prepareSessionNeighbor(request), trace);
 }
 
 interface LookupRecord {

@@ -1,3 +1,4 @@
+import { prepareFocusedBreakdown, prepareFocusedOverview } from '@ai-usage/report-core/focused-report-query';
 import {
   type CampaignLabelOverrideMutation,
   type CampaignLabelOverridesResult,
@@ -65,10 +66,20 @@ export interface ReportClient {
 
 export const createReportClient = (client: ReportContractClient): ReportClient => ({
   getCampaignLabelOverrides: async (options) => await client.campaign.labelOverrides({}, signalOptions(options)),
-  getFocusedReportBreakdown: async (input, options) =>
-    parseFocusedBreakdownServerResult(await client.report.focusedBreakdown(input, signalOptions(options)), input),
-  getFocusedReportOverview: async (input, options) =>
-    parseFocusedOverviewServerResult(await client.report.focusedOverview(input, signalOptions(options)), input),
+  getFocusedReportBreakdown: async (input, options) => {
+    const { transport } = prepareFocusedBreakdown(input);
+    return parseFocusedBreakdownServerResult(
+      await client.report.focusedBreakdown(transport, signalOptions(options)),
+      transport,
+    );
+  },
+  getFocusedReportOverview: async (input, options) => {
+    const { transport } = prepareFocusedOverview(input);
+    return parseFocusedOverviewServerResult(
+      await client.report.focusedOverview(transport, signalOptions(options)),
+      transport,
+    );
+  },
   getFocusedReportSupport: async (input, options) =>
     parseFocusedSupportServerResult(await client.report.focusedSupport(input, signalOptions(options)), input),
   getProviderQuotaHistory: async (input, options) => await client.quota.history(input, signalOptions(options)),

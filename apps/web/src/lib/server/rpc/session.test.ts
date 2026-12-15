@@ -7,7 +7,9 @@ import {
   sessionQueryFingerprint,
 } from '@ai-usage/report-core/session-query';
 import { ORPCError } from '@orpc/client';
-import { call } from '@orpc/server';
+import { call, createRouterClient } from '@orpc/server';
+import { sessionPageKey } from '../../query/options/session';
+import { createSessionClientAdapter } from '../../rpc/session-client';
 import { createSessionRpcRouter, type SessionRpcDependencies } from './session';
 
 const query = parseSessionQueryRequest({
@@ -102,6 +104,71 @@ const requireOrpcError = (error: unknown): ORPCError<string, unknown> => {
 };
 
 describe('Session RPC server adapter', () => {
+  for (const [label, text] of [
+    ['ASCII boundary', 'x'.repeat(512)],
+    ['lowercase boundary', 'İ'.repeat(256)],
+    ['first expanding case', 'İ'.repeat(257)],
+    ['long expansion', 'İ'.repeat(300)],
+    ['maximum expansion', 'İ'.repeat(512)],
+    ['mixed text', `${'İ'.repeat(256)}a`],
+    ['spaces and mixed case', ' AbC '],
+    ['combining characters', 'e\u0301'.repeat(256)],
+    ['surrogate pairs', '🎒'.repeat(256)],
+  ] as const) {
+    test(`keeps the same page identity through key, client and procedure for ${label}`, async () => {
+      const normalized = text.trim().toLowerCase();
+      const input = { ...query, filters: { ...query.filters, query: text } };
+      const answer = pageEnvelope(input);
+      const calls: unknown[] = [];
+      const client = createRouterClient(
+        createSessionRpcRouter({
+          getDetail: async () => detailUnavailable,
+          resolveVcs: async () => vcsUnavailable,
+          runRevisionQuery: (_kind, request) => {
+            calls.push(request);
+            return Promise.resolve(answer);
+          },
+        }),
+      );
+      expect(await createSessionClientAdapter(client).page(input)).toEqual(answer);
+      expect(calls).toEqual([
+        { ...input, filters: { ...input.filters, query: normalized.length <= 512 ? normalized : text } },
+      ]);
+      expect(sessionPageKey(input)).toContain(answer.requestFingerprint);
+    });
+  }
+  test('refuses overlong raw page, child and neighbor filters before reading', async () => {
+    let calls = 0;
+    const client = createRouterClient(
+      createSessionRpcRouter({
+        getDetail: async () => detailUnavailable,
+        resolveVcs: async () => vcsUnavailable,
+        runRevisionQuery: () => {
+          calls++;
+          return Promise.resolve(pageEnvelope());
+        },
+      }),
+    );
+    for (const text of [
+      'x'.repeat(513),
+      'İ'.repeat(513),
+      'i\u0307'.repeat(257),
+      ' '.repeat(513),
+      `${'x'.repeat(512)} `,
+      `${'İ'.repeat(512)} `,
+    ]) {
+      const input = { ...query, filters: { ...query.filters, query: text } };
+      for (const operation of [
+        client.page(input),
+        client.campaignChildren({ ...campaignRequest, query: input }),
+        client.neighbors({ ...neighborRequest, query: input }),
+      ]) {
+        expect(requireOrpcError(await catchError(operation)).code).toBe('BAD_REQUEST');
+      }
+    }
+    expect(calls).toBe(0);
+  });
+
   test('routes all five procedures through their narrow deep ports with canonical inputs', async () => {
     const calls: Array<{ kind: string; request: unknown; signal: AbortSignal | undefined }> = [];
     const dependencies: SessionRpcDependencies = {

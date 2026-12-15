@@ -16,13 +16,11 @@ import {
   type FocusedReportQueryKind,
   type FocusedRevisionRequest,
   type FocusedSupportResult,
-  focusedBreakdownFingerprint,
-  focusedOverviewFingerprint,
   focusedRevisionFingerprint,
-  parseFocusedBreakdownRequest,
-  parseFocusedOverviewRequest,
   parseFocusedReportQueryResult,
   parseFocusedRevisionRequest,
+  prepareFocusedBreakdown,
+  prepareFocusedOverview,
 } from '@ai-usage/report-core/focused-report-query';
 import {
   parseSessionDetailAnchorResult,
@@ -32,14 +30,11 @@ import {
   sessionDetailRequestFingerprint,
 } from '@ai-usage/report-core/session-detail';
 import {
-  parseSessionCampaignChildrenRequest,
-  parseSessionCampaignChildrenResult,
   parseSessionLookupRequest,
   parseSessionLookupResult,
-  parseSessionNeighborRequest,
-  parseSessionNeighborResult,
-  parseSessionPageResult,
-  parseSessionQueryRequest,
+  prepareSessionCampaignChildren,
+  prepareSessionNeighbor,
+  prepareSessionQuery,
   type SessionCampaignChildrenRequest,
   type SessionCampaignChildrenResult,
   type SessionLookupRequest,
@@ -49,10 +44,7 @@ import {
   type SessionPageResult,
   type SessionQueryRequest,
   type SessionQueryServerResult,
-  sessionCampaignChildrenFingerprint,
   sessionLookupFingerprint,
-  sessionNeighborFingerprint,
-  sessionQueryFingerprint,
 } from '@ai-usage/report-core/session-query';
 import { sourceControlBounds } from '@ai-usage/report-core/source-control';
 import { Effect, Exit, Option } from 'effect';
@@ -297,34 +289,34 @@ const revisionQuerySpecs: {
 } = {
   breakdown: {
     parse: (input) => {
-      const request = parseFocusedBreakdownRequest(input);
+      const { transport: request, fingerprint, validateResult } = prepareFocusedBreakdown(input);
       return {
-        fingerprint: focusedBreakdownFingerprint(request),
+        fingerprint,
         request,
+        validateResult,
         revision: parseReportRevision(request.query.revision),
-        validateResult: (value) => parseFocusedReportQueryResult('breakdown', value, request),
       };
     },
   },
   'campaign-children': {
     parse: (input) => {
-      const request = parseSessionCampaignChildrenRequest(input);
+      const { transport: request, fingerprint, validateResult } = prepareSessionCampaignChildren(input);
       return {
-        fingerprint: sessionCampaignChildrenFingerprint(request),
+        fingerprint,
         request,
+        validateResult,
         revision: parseReportRevision(request.query.revision),
-        validateResult: (value) => parseSessionCampaignChildrenResult(value, request),
       };
     },
   },
   neighbors: {
     parse: (input) => {
-      const request = parseSessionNeighborRequest(input);
+      const { transport: request, fingerprint, validateResult } = prepareSessionNeighbor(input);
       return {
-        fingerprint: sessionNeighborFingerprint(request),
+        fingerprint,
         request,
+        validateResult,
         revision: parseReportRevision(request.query.revision),
-        validateResult: (value) => parseSessionNeighborResult(value, request),
       };
     },
   },
@@ -352,24 +344,24 @@ const revisionQuerySpecs: {
   },
   overview: {
     parse: (input) => {
-      const request = parseFocusedOverviewRequest(input);
+      const { transport: request, fingerprint, validateResult } = prepareFocusedOverview(input);
       return {
-        fingerprint: focusedOverviewFingerprint(request),
+        fingerprint,
         request,
+        validateResult,
         revision: parseReportRevision(request.query.revision),
-        validateResult: (value) => parseFocusedReportQueryResult('overview', value, request),
       };
     },
   },
   sessions: {
     parse: (input) => {
-      const request = parseSessionQueryRequest(input);
+      const { transport: request, fingerprint, validateResult } = prepareSessionQuery(input);
       return {
-        fingerprint: sessionQueryFingerprint(request),
+        fingerprint,
         request,
+        validateResult,
         revision: parseReportRevision(request.revision),
         sessionSummary: { hasCursor: request.cursor !== null, pageSize: request.pageSize },
-        validateResult: (value) => parseSessionPageResult(value, request),
       };
     },
   },

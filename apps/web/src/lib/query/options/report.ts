@@ -1,11 +1,9 @@
 import { type CampaignLabelOverrideMutation, parseCampaignLabelOverrides } from '@ai-usage/report-core/campaign-label';
 import {
-  focusedBreakdownFingerprint,
-  focusedOverviewFingerprint,
   focusedRevisionFingerprint,
-  parseFocusedBreakdownRequest,
-  parseFocusedOverviewRequest,
   parseFocusedRevisionRequest,
+  prepareFocusedBreakdown,
+  prepareFocusedOverview,
 } from '@ai-usage/report-core/focused-report-query';
 import type {
   FocusedBreakdownRequest,
@@ -56,11 +54,13 @@ export const campaignLabelOverridesKey = () => finiteSwrKey('campaign-label-over
 export const reportSupportKey = (request: FocusedRevisionRequest) =>
   immutableRevisionKey(reportExactFamily, request.revision, focusedRevisionFingerprint('support', request), 'support');
 
-export const reportOverviewKey = (request: FocusedOverviewRequest) =>
-  immutableRevisionKey(reportExactFamily, request.query.revision, focusedOverviewFingerprint(request), 'overview');
+const overviewKey = ({ request, fingerprint }: ReturnType<typeof prepareFocusedOverview>) =>
+  immutableRevisionKey(reportExactFamily, request.query.revision, fingerprint, 'overview');
+export const reportOverviewKey = (request: FocusedOverviewRequest) => overviewKey(prepareFocusedOverview(request));
 
-export const reportBreakdownKey = (request: FocusedBreakdownRequest) =>
-  immutableRevisionKey(reportExactFamily, request.query.revision, focusedBreakdownFingerprint(request), 'breakdown');
+const breakdownKey = ({ request, fingerprint }: ReturnType<typeof prepareFocusedBreakdown>) =>
+  immutableRevisionKey(reportExactFamily, request.query.revision, fingerprint, 'breakdown');
+export const reportBreakdownKey = (request: FocusedBreakdownRequest) => breakdownKey(prepareFocusedBreakdown(request));
 
 export const campaignLabelOverridesQueryOptions = (
   client: Pick<ReportMutationClient, 'getCampaignLabelOverrides'>,
@@ -137,13 +137,13 @@ export const reportOverviewQueryOptions = (
   request: FocusedOverviewRequest,
   execution: ReportQueryExecution,
 ) => {
-  const parsed = parseFocusedOverviewRequest(request);
+  const prepared = prepareFocusedOverview(request);
   return queryOptions({
     ...webQueryPolicies.immutableRevision,
     enabled: execution.browser,
     queryFn: async ({ signal }) =>
-      requireFocusedOverview(await client.getFocusedReportOverview(parsed, { signal }), parsed),
-    queryKey: reportOverviewKey(parsed),
+      requireFocusedOverview(await client.getFocusedReportOverview(prepared.transport, { signal }), prepared.transport),
+    queryKey: overviewKey(prepared),
   });
 };
 
@@ -152,13 +152,16 @@ export const reportBreakdownQueryOptions = (
   request: FocusedBreakdownRequest,
   execution: ReportQueryExecution,
 ) => {
-  const parsed = parseFocusedBreakdownRequest(request);
+  const prepared = prepareFocusedBreakdown(request);
   return queryOptions({
     ...webQueryPolicies.immutableRevision,
     enabled: execution.browser,
     queryFn: async ({ signal }) =>
-      requireFocusedBreakdown(await client.getFocusedReportBreakdown(parsed, { signal }), parsed),
-    queryKey: reportBreakdownKey(parsed),
+      requireFocusedBreakdown(
+        await client.getFocusedReportBreakdown(prepared.transport, { signal }),
+        prepared.transport,
+      ),
+    queryKey: breakdownKey(prepared),
   });
 };
 

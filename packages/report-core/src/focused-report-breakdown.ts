@@ -20,12 +20,8 @@ import type {
   FocusedProjectGroup,
   FocusedReportSupport,
 } from './focused-report-model';
-import {
-  focusedBreakdownFingerprint,
-  matchesFocusedReportQuery,
-  parseFocusedBreakdownRequest,
-} from './focused-report-requests';
-import { projectSelectionGroups, selectionBreakdown } from './focused-report-selection';
+import { matchesFocusedReportQuery, prepareBreakdownRequest } from './focused-report-requests';
+import { projectSelectionGroups } from './focused-report-selection';
 import { buildTokenFlow } from './observatory';
 import { apiPriceMeasurement } from './provenance';
 import type { SerializedRow } from './report-data';
@@ -104,7 +100,7 @@ export const projectFocusedBreakdown = (
   support: FocusedReportSupport,
   input: FocusedBreakdownRequest,
 ): FocusedBreakdownResult => {
-  const request = parseFocusedBreakdownRequest(input);
+  const { request, fingerprint: requestFingerprint, selectionResult } = prepareBreakdownRequest(input);
   const allRows = rows.map(enrichSessionPresentationRow);
   const visible = allRows.filter((row) => matchesFocusedReportQuery(row, request.query, support.timeZone));
   const partitions = request.partition
@@ -116,7 +112,7 @@ export const projectFocusedBreakdown = (
       )
     : undefined;
   if (partitions && !request.includeObservatory) {
-    return selectionBreakdown(request, partitions);
+    return selectionResult(partitions);
   }
   const membership = campaignMembership(buildSessionCampaignViews(allRows, visible));
   const totalCost = visible.reduce((sum, row) => sum + usageRowApiPriceMeasurement(row).knownCost, 0);
@@ -168,7 +164,7 @@ export const projectFocusedBreakdown = (
         membership,
       ),
     },
-    requestFingerprint: focusedBreakdownFingerprint(request),
+    requestFingerprint,
     revision: request.query.revision,
   };
 };

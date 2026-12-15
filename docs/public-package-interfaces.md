@@ -87,6 +87,15 @@ This package imports no other `@ai-usage/*` package.
 - `./usage-row`: usage-row derivations and shared model identity checks for
   stored rows and collector caches.
 
+The Session and focused report request parsers return normalized search text.
+Their `prepareSessionQuery`, `prepareSessionCampaignChildren`,
+`prepareSessionNeighbor`, `prepareFocusedOverview` and `prepareFocusedBreakdown`
+counterparts also bind a fingerprint and result validator to the decoded
+request. Web and SQLite use `request` for matching and `transport` when
+crossing another raw request boundary. Both snapshots are frozen after decoding.
+The caller retains ownership of its original input. There is no wire format
+for a prepared value.
+
 `report-core` is pure: no filesystem, SQLite, host identity, process
 environment, Effect runtime, browser, or app state; it may use the validation
 modules `effect/Schema`, `effect/SchemaIssue`, `effect/SchemaAST`, `effect/Exit`
@@ -340,6 +349,12 @@ storage API.
 - `./rpc-get-paths`: the generated, import-free table of GET procedure paths
   the browser client reads; `bun run generate` rewrites it and a test checks it
   against the contract.
+
+The page, campaign children, neighbors, focused Overview and focused
+Breakdown procedures validate the same raw inputs as their domain parsers.
+They hand the handler a bounded request. When lowercasing would exceed
+512 UTF-16 units, only `filters.query` retains its original spelling. All
+other fields and ordinary searches use the canonical form.
 
 There is no Memory, Projects, replication or Session-distillation export or
 router branch. Browser imports remain contract-first.

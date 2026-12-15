@@ -1,18 +1,30 @@
 import { Database } from 'bun:sqlite';
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import type { FocusedReportSupport } from '@ai-usage/report-core/focused-report-query';
+import {
+  type FocusedReportSupport,
+  projectFocusedBreakdown,
+  projectFocusedOverview,
+} from '@ai-usage/report-core/focused-report-query';
 import type { SerializedRow } from '@ai-usage/report-core/report-data';
 import {
   enrichSessionPresentationRow,
+  projectSessionCampaignChildren,
+  projectSessionNeighbors,
+  projectSessionPage,
   type SessionQueryRequest,
   sessionCampaignIdentityForRow,
   sessionRowIdentity,
 } from '@ai-usage/report-core/session-query';
-import type { ServedRevisionQueryTrace } from '@ai-usage/usage-store/reader';
-import { importLocalRows, publishServedReportRevision, updateUsageMachineLabel } from '@ai-usage/usage-store/testing';
+import { queryServedRevisionData as queryStore, type ServedRevisionQueryTrace } from '@ai-usage/usage-store/reader';
+import {
+  importLocalRows,
+  publishServedReportRevision,
+  setServedReportReadFaultInjectorForTesting,
+  updateUsageMachineLabel,
+} from '@ai-usage/usage-store/testing';
 import { Effect } from 'effect';
 import {
   queryServedRevisionData,
@@ -184,6 +196,122 @@ const sqliteBindings = (values: readonly unknown[]): Array<bigint | boolean | nu
   });
 
 describe('durable served revision query dispatcher', () => {
+  test('dispatches bounded expanding input and refuses the expanded spelling before either store read', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'search-input-'));
+    temporaryRoots.push(root);
+    const missing = path.join(root, 'missing.sqlite');
+    const { dbPath } = await fixture();
+    const revision = 'revision-a';
+    const base = sessionRequest(revision);
+    const input = (target: string, search: string) => ({
+      dbPath: target,
+      revision,
+      now: 3000,
+      kind: 'sessions' as const,
+      request: { ...base, filters: { ...base.filters, query: search } },
+    });
+    const text = 'İ'.repeat(257);
+    for (const [read, reason] of [
+      [queryServedRevisionData, 'invalid-request'],
+      [queryStore, 'invalid-input'],
+    ] as const) {
+      const phases: string[] = [];
+      const restore = setServedReportReadFaultInjectorForTesting((phase) => phases.push(phase));
+      try {
+        expect(await Effect.runPromise(Effect.result(read(input(missing, text))))).toMatchObject({
+          _tag: 'Failure',
+          failure: { reason: 'store-missing' },
+        });
+        expect(await readdir(root)).toEqual([]);
+        for (const target of [missing, dbPath]) {
+          const trace: ServedRevisionQueryTrace[] = [];
+          const invalid = read({ ...input(target, text.toLowerCase()), trace: (entry) => trace.push(entry) });
+          expect(await Effect.runPromise(Effect.result(invalid))).toMatchObject({
+            _tag: 'Failure',
+            failure: { reason },
+          });
+          expect(trace).toEqual([]);
+        }
+        expect(phases).not.toContain('after-resolve');
+        expect(await Effect.runPromise(read(input(dbPath, text)))).toMatchObject({ sessionCount: 0 });
+        expect(phases).toContain('after-resolve');
+        expect(await readdir(root)).toEqual([]);
+      } finally {
+        restore();
+      }
+    }
+  });
+
+  test('matches the complete normalized search across pages, children, neighbors, summaries and suggestions', async () => {
+    const { dbPath } = await fixture();
+    const revision = 'revision-search';
+    const text = 'İ'.repeat(512);
+    const matching = rows(text).map((session) => {
+      const title = `${text}-${session.source?.rootSourceSessionId}`;
+      return { ...session, name: title, sessionLabel: title };
+    });
+    const [root, child, standalone] = matching;
+    if (!(root && child && standalone)) {
+      throw new Error('Expected campaign and standalone fixtures');
+    }
+    const fixtureRows = [...matching, row(text.slice(1), 'near-miss', 5)];
+    await publish(dbPath, revision, fixtureRows, 2100);
+    await publish(dbPath, 'revision-other', rows('other'), 2200);
+    const campaignKey = sessionCampaignIdentityForRow(enrichSessionPresentationRow(root)).campaignKey;
+    const base = sessionRequest(revision);
+    for (const hit of [true, false]) {
+      const filters = { ...base.filters, query: hit ? text : `${text.slice(1)}B` };
+      const page = { ...base, filters, pageSize: 1 };
+      const first = projectSessionPage(fixtureRows, page);
+      expect(first.sessionCount).toBe(hit ? 4 : 0);
+      expect(first.itemCount).toBe(hit ? 3 : 0);
+      expect(await query(dbPath, 'sessions', revision, page)).toEqual(first);
+      if (hit) {
+        expect(first.nextCursor).not.toBeNull();
+        const second = { ...page, cursor: first.nextCursor };
+        expect(await query(dbPath, 'sessions', revision, second)).toEqual(projectSessionPage(fixtureRows, second));
+      }
+      const children = { query: page, campaignKey };
+      const members = projectSessionCampaignChildren(fixtureRows, children);
+      expect(members.items.map((member) => member.rowId)).toEqual(hit ? [sessionRowIdentity(child)] : []);
+      expect(await query(dbPath, 'campaign-children', revision, children)).toEqual(members);
+      const neighbors = { query: page, rowId: sessionRowIdentity(standalone) };
+      const adjacent = projectSessionNeighbors(fixtureRows, neighbors);
+      expect(adjacent.found).toBe(hit);
+      expect(adjacent.previous?.source?.sourceSessionId).toBe(hit ? 'extra' : undefined);
+      expect(adjacent.next?.source?.sourceSessionId).toBe(hit ? 'campaign-child' : undefined);
+      expect(await query(dbPath, 'neighbors', revision, neighbors)).toEqual(adjacent);
+      const scope = { filters, revision, range: page.range };
+      for (const includeAdvanced of [false, true]) {
+        const overview = {
+          includeAdvanced,
+          includeCounterCoverage: true,
+          query: scope,
+          timeline: { dimension: 'model', granularity: 'day' },
+        } as const;
+        const expected = projectFocusedOverview(fixtureRows, support(fixtureRows.length), overview);
+        expect(expected.summary.sessionCount).toBe(first.sessionCount);
+        expect(await query(dbPath, 'overview', revision, overview)).toEqual(expected);
+      }
+      for (const partition of [undefined, [], ['model']] as const) {
+        for (const observatory of [true, false]) {
+          const request = {
+            query: scope,
+            ...(partition ? { partition } : {}),
+            ...(observatory ? { includeObservatory: true as const } : {}),
+          };
+          const groups = projectFocusedBreakdown(fixtureRows, support(fixtureRows.length), request);
+          expect(Object.hasOwn(groups, 'tokenFlow')).toBe(observatory);
+          expect(Object.hasOwn(groups, 'partitions')).toBe(Boolean(partition));
+          if (partition?.length && hit) {
+            expect(groups.partitions).toMatchObject([{ dimension: 'model', sessions: 4 }]);
+          }
+          expect(await query(dbPath, 'breakdown', revision, request)).toEqual(groups);
+        }
+      }
+    }
+  });
+
   test('executes all seven query kinds without cross-revision fallthrough', async () => {
     const { dbPath, revisionARows } = await fixture();
     const baseRequest = sessionRequest('revision-a');

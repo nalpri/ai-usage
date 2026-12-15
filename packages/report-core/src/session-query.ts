@@ -1,17 +1,20 @@
 // biome-ignore-all lint/style/noExcessiveLinesPerFile: legacy, plan 127
+import * as Exit from 'effect/Exit';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
+import * as SchemaIssue from 'effect/SchemaIssue';
 import * as SchemaTransformation from 'effect/SchemaTransformation';
 import { buildCampaignChronology, type CampaignChronology } from './campaign-chronology';
 import { rtkSavingsPct } from './csv';
 import { isRecord } from './datasets';
 import { fnv1a64 } from './fnv1a64';
 import { modelGroupKey } from './model-identity';
+import { freezePreparedSearch } from './prepared-search';
 import { normalizeProjectIdentity } from './project-group';
 import { type ApiPriceMeasurement, combineApiPriceMeasurements, parseApiPriceMeasurement } from './provenance';
 import { MAX_SESSION_QUERY_PAGE_SIZE, MAX_SESSION_QUERY_RESULT_BYTES } from './report-budgets';
 import type { SerializedRow } from './report-data';
-import { type BoundaryIssue, boundaryFailureMessage, decodeOwned } from './schema-boundary';
+import { type BoundaryIssue, boundaryFailureMessage, decodeOwned, normalizedBy } from './schema-boundary';
 import {
   hasOnlyKeys,
   hasValidSerializedUsageDerivedFields,
@@ -592,8 +595,7 @@ const parseSessionRevision = (value: unknown): string => {
 };
 
 // ---------------------------------------------------------------------------------------------------
-// Request schemas. They decide whether a request is valid; the parsers then build the request from the
-// value they were given. A refused request keeps its message: the `refuse*` functions below run the checks
+// Request schemas. Build only from decoded fields. For refusals, the `refuse*` functions run the checks
 // in the order they have always run and throw the first fault (the fallback, never reached while the two
 // agree, names the first schema issue).
 // ---------------------------------------------------------------------------------------------------
@@ -666,29 +668,83 @@ const decodeSortEntry = decodeOwned(SessionQuerySortEntrySchema);
  * A non-empty, bounded sort with each field once. A declared array rather than `Schema.Array`: the request
  * has always skipped holes (and kept them), so only the present entries are read.
  */
-const isSessionQuerySort = (value: unknown): value is readonly SessionQuerySort[] => {
-  if (!Array.isArray(value) || value.length === 0 || value.length > sessionSortFields.length) {
-    return false;
-  }
-  const seen = new Set<string>();
-  return value.every((entry) => {
-    if (Result.isFailure(decodeSortEntry(entry))) {
-      return false;
+const SessionQuerySortSchema = Schema.declareConstructor<readonly SessionQuerySort[]>()(
+  [],
+  () => (value, ast) => {
+    if (!Array.isArray(value) || value.length === 0 || value.length > sessionSortFields.length) {
+      return Exit.fail(new SchemaIssue.InvalidType(ast));
     }
-    const { id } = entry as SessionQuerySort;
-    const unique = !seen.has(id);
-    seen.add(id);
-    return unique;
-  });
+    const sort: SessionQuerySort[] = new Array(value.length);
+    const seen = new Set<string>();
+    for (let index = 0; index < sort.length; index += 1) {
+      if (!(index in value)) {
+        continue;
+      }
+      const entry = decodeSortEntry(value[index]);
+      if (Result.isFailure(entry) || seen.has(entry.success.id)) {
+        return Exit.fail(new SchemaIssue.InvalidType(ast));
+      }
+      seen.add(entry.success.id);
+      sort[index] = { desc: entry.success.desc, id: entry.success.id };
+    }
+    return Exit.succeed(sort);
+  },
+  { expected: 'a non-empty bounded sort with each field once' },
+);
+
+const normalizedStringList = (list: readonly string[]): string[] =>
+  [...new Set(list.map((entry) => entry.trim()))].sort(compareSessionIdentityValues);
+
+/**
+ * The filters once normalized. The query carries no bound: lower-casing can lengthen a query that was
+ * within its bound as sent (U+0130 becomes two units), and the parser has always accepted it.
+ */
+export const NormalizedSessionQueryFiltersSchema = Schema.Struct({
+  ...SessionQueryFiltersSchema.fields,
+  query: Schema.String,
+});
+
+// Read the spelling once from decoded fields. Lowercasing can expand a valid search
+// beyond the raw input bound, in which case the wire must keep the original spelling.
+const snapshotFilters = (input: typeof SessionQueryFiltersSchema.Type) => {
+  const { fields, localTimeCell } = input;
+  const filters: SessionQueryFilters = {
+    fields: parseFieldFilters(fields),
+    harness: normalizedStringList(input.harness),
+    ...(localTimeCell === undefined
+      ? {}
+      : { localTimeCell: { hour: localTimeCell.hour, weekday: localTimeCell.weekday } as LocalTimeCell }),
+    machine: normalizedStringList(input.machine),
+    origin: normalizedStringList(input.origin ?? []) as SessionOrigin[],
+    query: input.query.trim().toLowerCase(),
+  };
+  const transport = filters.query.length <= MAX_STRING_LENGTH ? filters : { ...filters, query: input.query };
+  return { canonical: filters, transport };
 };
 
-const SessionQuerySortSchema = Schema.declare(isSessionQuerySort, {
-  expected: 'a non-empty bounded sort with each field once',
-});
+const decodeFilterSnapshot = decodeOwned(
+  Schema.Struct({
+    canonical: NormalizedSessionQueryFiltersSchema,
+    transport: SessionQueryFiltersSchema,
+  }),
+);
+
+export const SessionFilterSnapshotSchema = SessionQueryFiltersSchema.pipe(
+  Schema.decodeTo(
+    Schema.declare(
+      (value: unknown): value is ReturnType<typeof snapshotFilters> => Result.isSuccess(decodeFilterSnapshot(value)),
+      { expected: 'a validated search with its bounded spelling' },
+    ),
+    SchemaTransformation.transform<ReturnType<typeof snapshotFilters>, typeof SessionQueryFiltersSchema.Type>({
+      decode: snapshotFilters,
+      encode: (snapshot) => snapshot.transport,
+    }),
+  ),
+);
 
 const SessionQueryRequestInputSchema = Schema.Struct({
   cursor: Schema.NullOr(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(MAX_CURSOR_LENGTH))),
-  filters: SessionQueryFiltersSchema,
+  filters: SessionFilterSnapshotSchema,
   pageSize: Schema.Number.check(
     Schema.makeFilter(
       (value: number) => Number.isSafeInteger(value) && value >= 1 && value <= MAX_SESSION_QUERY_PAGE_SIZE,
@@ -706,39 +762,25 @@ type SessionQueryRequestInput = (typeof SessionQueryRequestInputSchema)['Type'];
 
 const decodeSessionQueryRequest = decodeOwned(SessionQueryRequestInputSchema);
 
-const normalizedStringList = (list: readonly string[]): string[] =>
-  [...new Set(list.map((entry) => entry.trim()))].sort(compareSessionIdentityValues);
-
-/** The request a valid input reads as: lists trimmed, de-duplicated and sorted, the query lower-cased. */
-const buildSessionQueryRequest = (request: SessionQueryRequestInput): SessionQueryRequest => {
-  const { fields, localTimeCell } = request.filters;
-  return {
-    cursor: request.cursor,
-    filters: {
-      fields: parseFieldFilters(fields),
-      harness: normalizedStringList(request.filters.harness),
-      ...(localTimeCell === undefined
-        ? {}
-        : { localTimeCell: { hour: localTimeCell.hour, weekday: localTimeCell.weekday } as LocalTimeCell }),
-      machine: normalizedStringList(request.filters.machine),
-      origin: normalizedStringList(request.filters.origin ?? []) as SessionOrigin[],
-      query: request.filters.query.trim().toLowerCase(),
-    },
-    pageSize: request.pageSize,
-    range: { from: request.range.from, to: request.range.to },
-    revision: request.revision,
-    sort: request.sort.map((entry) => ({ desc: entry.desc, id: entry.id })),
-  };
-};
-
-/**
- * The filters once normalized. The query carries no bound: lower-casing can lengthen a query that was
- * within its bound as sent (U+0130 becomes two units), and the parser has always accepted it.
- */
-export const NormalizedSessionQueryFiltersSchema = Schema.Struct({
-  ...SessionQueryFiltersSchema.fields,
-  query: Schema.String,
+const buildSessionQueryRequest = (input: SessionQueryRequestInput): SessionQueryRequest => ({
+  cursor: input.cursor,
+  filters: input.filters.canonical,
+  pageSize: input.pageSize,
+  range: { ...input.range },
+  revision: input.revision,
+  sort: input.sort.slice(),
 });
+
+const transportQuery = (request: SessionQueryRequest, input: SessionQueryRequestInput): SessionQueryRequest => ({
+  ...request,
+  filters: input.filters.transport,
+});
+
+export const SessionQueryTransportSchema = normalizedBy(
+  SessionQueryRequestInputSchema,
+  (input) => transportQuery(buildSessionQueryRequest(input), input),
+  'a bounded Session request',
+);
 
 const decodeNormalizedSessionQueryRequest = decodeOwned(
   Schema.Struct({ ...SessionQueryRequestInputSchema.fields, filters: NormalizedSessionQueryFiltersSchema }),
@@ -746,7 +788,7 @@ const decodeNormalizedSessionQueryRequest = decodeOwned(
 
 /**
  * A Session query request as `parseSessionQueryRequest` returns it: decided by the same schema, then
- * normalized by the same build. Exported for the web contract's input schemas.
+ * normalized by the same build. Transport schemas keep bounded search text for the next decoder.
  */
 export const SessionQueryRequestSchema = SessionQueryRequestInputSchema.pipe(
   Schema.decodeTo(
@@ -757,7 +799,7 @@ export const SessionQueryRequestSchema = SessionQueryRequestInputSchema.pipe(
     ),
     SchemaTransformation.transform<SessionQueryRequest, SessionQueryRequestInput>({
       decode: (request) => buildSessionQueryRequest(request),
-      encode: (request) => request,
+      encode: (request) => ({ ...request, filters: { canonical: request.filters, transport: request.filters } }),
     }),
   ),
 );
@@ -781,23 +823,34 @@ const refuseSessionQueryRequest = (value: unknown, issues: readonly BoundaryIssu
   throw new SessionQueryValidationError(boundaryFailureMessage('session query request', issues));
 };
 
-export const parseSessionQueryRequest = (value: unknown): SessionQueryRequest => {
+const readSessionQuery = (value: unknown) => {
   const decoded = decodeSessionQueryRequest(value);
   if (Result.isFailure(decoded)) {
     return refuseSessionQueryRequest(value, decoded.failure);
   }
-  return buildSessionQueryRequest(value as SessionQueryRequestInput);
+  return decoded.success;
 };
 
-/** A campaign-children request, its query normalized as the parser normalizes it. Exported for the web contract. */
+export const parseSessionQueryRequest = (value: unknown): SessionQueryRequest =>
+  buildSessionQueryRequest(readSessionQuery(value));
+
+/** A campaign-children request, its query normalized as the parser normalizes it. */
 export const SessionCampaignChildrenRequestSchema = Schema.Struct({
   campaignKey: trimmedText(MAX_STRING_LENGTH),
   query: SessionQueryRequestSchema,
 });
 
-const decodeSessionCampaignChildrenRequest = decodeOwned(SessionCampaignChildrenRequestSchema);
+const SessionCampaignChildrenInputSchema = Schema.Struct({
+  ...SessionCampaignChildrenRequestSchema.fields,
+  query: SessionQueryRequestInputSchema,
+});
+const decodeSessionCampaignChildrenRequest = decodeOwned(SessionCampaignChildrenInputSchema);
+export const SessionCampaignChildrenTransportSchema = Schema.Struct({
+  ...SessionCampaignChildrenRequestSchema.fields,
+  query: SessionQueryTransportSchema,
+});
 
-export const parseSessionCampaignChildrenRequest = (value: unknown): SessionCampaignChildrenRequest => {
+const readSessionCampaignChildren = (value: unknown) => {
   const decoded = decodeSessionCampaignChildrenRequest(value);
   if (Result.isFailure(decoded)) {
     const record = requireRecord(value, 'campaign children request');
@@ -806,19 +859,31 @@ export const parseSessionCampaignChildrenRequest = (value: unknown): SessionCamp
     parseSessionQueryRequest(record.query);
     throw new SessionQueryValidationError(boundaryFailureMessage('campaign children request', decoded.failure));
   }
-  const request = value as { readonly campaignKey: string; readonly query: SessionQueryRequestInput };
-  return { campaignKey: request.campaignKey, query: buildSessionQueryRequest(request.query) };
+  return decoded.success;
 };
 
-/** A neighbor request, its query normalized as the parser normalizes it. Exported for the web contract. */
+export const parseSessionCampaignChildrenRequest = (value: unknown): SessionCampaignChildrenRequest => {
+  const input = readSessionCampaignChildren(value);
+  return { campaignKey: input.campaignKey, query: buildSessionQueryRequest(input.query) };
+};
+
+/** A neighbor request, its query normalized as the parser normalizes it. */
 export const SessionNeighborRequestSchema = Schema.Struct({
   query: SessionQueryRequestSchema,
   rowId: trimmedText(MAX_CURSOR_LENGTH),
 });
 
-const decodeSessionNeighborRequest = decodeOwned(SessionNeighborRequestSchema);
+const SessionNeighborInputSchema = Schema.Struct({
+  ...SessionNeighborRequestSchema.fields,
+  query: SessionQueryRequestInputSchema,
+});
+const decodeSessionNeighborRequest = decodeOwned(SessionNeighborInputSchema);
+export const SessionNeighborTransportSchema = Schema.Struct({
+  ...SessionNeighborRequestSchema.fields,
+  query: SessionQueryTransportSchema,
+});
 
-export const parseSessionNeighborRequest = (value: unknown): SessionNeighborRequest => {
+const readSessionNeighbor = (value: unknown) => {
   const decoded = decodeSessionNeighborRequest(value);
   if (Result.isFailure(decoded)) {
     const record = requireRecord(value, 'session neighbor request');
@@ -827,8 +892,12 @@ export const parseSessionNeighborRequest = (value: unknown): SessionNeighborRequ
     requireTrimmedString(record.rowId, 'rowId', MAX_CURSOR_LENGTH);
     throw new SessionQueryValidationError(boundaryFailureMessage('session neighbor request', decoded.failure));
   }
-  const request = value as { readonly query: SessionQueryRequestInput; readonly rowId: string };
-  return { query: buildSessionQueryRequest(request.query), rowId: request.rowId };
+  return decoded.success;
+};
+
+export const parseSessionNeighborRequest = (value: unknown): SessionNeighborRequest => {
+  const input = readSessionNeighbor(value);
+  return { query: buildSessionQueryRequest(input.query), rowId: input.rowId };
 };
 
 // A source identity is asked as the store holds it and compared byte for byte, so
@@ -947,20 +1016,60 @@ const canonicalQueryScope = (request: SessionQueryRequest): string =>
     sort: request.sort.map((entry) => ({ desc: entry.desc, id: entry.id })),
   });
 
-export const sessionQueryFingerprint = (request: SessionQueryRequest): string => {
-  const validated = parseSessionQueryRequest(request);
-  return `session-query-v1:${fnv1a64(canonicalQueryScope(validated))}`;
+/** Bind matching, transport and response checks to the same validated request. */
+export const prepareSessionQuery = (value: unknown) => {
+  const input = readSessionQuery(value);
+  const request = buildSessionQueryRequest(input);
+  const fingerprint = `session-query-v1:${fnv1a64(canonicalQueryScope(request))}`;
+  const validateResult = (data: unknown) => readSessionPageResult(data, request, fingerprint);
+  return freezePreparedSearch({
+    request,
+    fingerprint,
+    transport: transportQuery(request, input),
+    validateResult,
+    validateServerResult: (response: unknown) =>
+      parseSessionQueryServerResult(response, request.revision, fingerprint, validateResult),
+  });
 };
 
-export const sessionCampaignChildrenFingerprint = (request: SessionCampaignChildrenRequest): string => {
-  const validated = parseSessionCampaignChildrenRequest(request);
-  return `session-campaign-children-v2:${fnv1a64(`${validated.campaignKey}\n${canonicalQueryScope(validated.query)}`)}`;
+export const prepareSessionCampaignChildren = (value: unknown) => {
+  const { campaignKey, query: input } = readSessionCampaignChildren(value);
+  const query = buildSessionQueryRequest(input);
+  const request = { campaignKey, query };
+  const fingerprint = `session-campaign-children-v2:${fnv1a64(`${campaignKey}\n${canonicalQueryScope(query)}`)}`;
+  const validateResult = (data: unknown) => readSessionCampaignChildrenResult(data, request, fingerprint);
+  return freezePreparedSearch({
+    request,
+    fingerprint,
+    transport: { campaignKey, query: transportQuery(query, input) },
+    validateResult,
+    validateServerResult: (response: unknown) =>
+      parseSessionQueryServerResult(response, query.revision, fingerprint, validateResult),
+  });
 };
 
-export const sessionNeighborFingerprint = (request: SessionNeighborRequest): string => {
-  const validated = parseSessionNeighborRequest(request);
-  return `session-neighbor-v1:${fnv1a64(`${validated.rowId}\n${canonicalQueryScope(validated.query)}`)}`;
+export const prepareSessionNeighbor = (value: unknown) => {
+  const { rowId, query: input } = readSessionNeighbor(value);
+  const query = buildSessionQueryRequest(input);
+  const request = { query, rowId };
+  const fingerprint = `session-neighbor-v1:${fnv1a64(`${rowId}\n${canonicalQueryScope(query)}`)}`;
+  const validateResult = (data: unknown) => readSessionNeighborResult(data, request, fingerprint);
+  return freezePreparedSearch({
+    request,
+    fingerprint,
+    transport: { query: transportQuery(query, input), rowId },
+    validateResult,
+    validateServerResult: (response: unknown) =>
+      parseSessionQueryServerResult(response, query.revision, fingerprint, validateResult),
+  });
 };
+
+export const sessionQueryFingerprint = (request: SessionQueryRequest): string =>
+  prepareSessionQuery(request).fingerprint;
+export const sessionCampaignChildrenFingerprint = (request: SessionCampaignChildrenRequest): string =>
+  prepareSessionCampaignChildren(request).fingerprint;
+export const sessionNeighborFingerprint = (request: SessionNeighborRequest): string =>
+  prepareSessionNeighbor(request).fingerprint;
 
 export const sessionLookupFingerprint = (request: SessionLookupRequest): string => {
   const validated = parseSessionLookupRequest(request);
@@ -1778,9 +1887,14 @@ const refuseSessionPageResult = (
   throw new SessionQueryValidationError(boundaryFailureMessage('session page result', issues));
 };
 
-export const parseSessionPageResult = (value: unknown, input: SessionQueryRequest): SessionPageResult => {
-  const request = parseSessionQueryRequest(input);
-  const requestFingerprint = sessionQueryFingerprint(request);
+export const parseSessionPageResult = (value: unknown, input: SessionQueryRequest): SessionPageResult =>
+  prepareSessionQuery(input).validateResult(value);
+
+const readSessionPageResult = (
+  value: unknown,
+  request: SessionQueryRequest,
+  requestFingerprint: string,
+): SessionPageResult => {
   const decoded = decodeSessionPageResult(value);
   if (Result.isFailure(decoded)) {
     return refuseSessionPageResult(value, request, requestFingerprint, decoded.failure);
@@ -1839,9 +1953,13 @@ const refuseSessionCampaignChildrenResult = (
 export const parseSessionCampaignChildrenResult = (
   value: unknown,
   input: SessionCampaignChildrenRequest,
+): SessionCampaignChildrenResult => prepareSessionCampaignChildren(input).validateResult(value);
+
+const readSessionCampaignChildrenResult = (
+  value: unknown,
+  request: SessionCampaignChildrenRequest,
+  requestFingerprint: string,
 ): SessionCampaignChildrenResult => {
-  const request = parseSessionCampaignChildrenRequest(input);
-  const requestFingerprint = sessionCampaignChildrenFingerprint(request);
   const decoded = decodeSessionCampaignChildrenResult(value);
   if (Result.isFailure(decoded)) {
     return refuseSessionCampaignChildrenResult(value, request, requestFingerprint, decoded.failure);
@@ -1890,9 +2008,14 @@ const refuseSessionNeighborResult = (
   throw new SessionQueryValidationError(boundaryFailureMessage('session neighbor result', issues));
 };
 
-export const parseSessionNeighborResult = (value: unknown, input: SessionNeighborRequest): SessionNeighborResult => {
-  const request = parseSessionNeighborRequest(input);
-  const requestFingerprint = sessionNeighborFingerprint(request);
+export const parseSessionNeighborResult = (value: unknown, input: SessionNeighborRequest): SessionNeighborResult =>
+  prepareSessionNeighbor(input).validateResult(value);
+
+const readSessionNeighborResult = (
+  value: unknown,
+  request: SessionNeighborRequest,
+  requestFingerprint: string,
+): SessionNeighborResult => {
   const decoded = decodeSessionNeighborResult(value);
   if (Result.isFailure(decoded)) {
     return refuseSessionNeighborResult(value, request, requestFingerprint, decoded.failure);
@@ -1973,25 +2096,13 @@ const parseSessionQueryServerResult = <Data>(
 export const parseSessionPageServerResult = (
   value: unknown,
   input: SessionQueryRequest,
-): SessionQueryServerResult<SessionPageResult> => {
-  const request = parseSessionQueryRequest(input);
-  return parseSessionQueryServerResult(value, request.revision, sessionQueryFingerprint(request), (data) =>
-    parseSessionPageResult(data, request),
-  );
-};
+): SessionQueryServerResult<SessionPageResult> => prepareSessionQuery(input).validateServerResult(value);
 
 export const parseSessionCampaignChildrenServerResult = (
   value: unknown,
   input: SessionCampaignChildrenRequest,
-): SessionQueryServerResult<SessionCampaignChildrenResult> => {
-  const request = parseSessionCampaignChildrenRequest(input);
-  return parseSessionQueryServerResult(
-    value,
-    request.query.revision,
-    sessionCampaignChildrenFingerprint(request),
-    (data) => parseSessionCampaignChildrenResult(data, request),
-  );
-};
+): SessionQueryServerResult<SessionCampaignChildrenResult> =>
+  prepareSessionCampaignChildren(input).validateServerResult(value);
 
 const refuseSessionLookupResult = (
   value: unknown,
@@ -2050,12 +2161,7 @@ export const parseSessionLookupServerResult = (
 export const parseSessionNeighborServerResult = (
   value: unknown,
   input: SessionNeighborRequest,
-): SessionQueryServerResult<SessionNeighborResult> => {
-  const request = parseSessionNeighborRequest(input);
-  return parseSessionQueryServerResult(value, request.query.revision, sessionNeighborFingerprint(request), (data) =>
-    parseSessionNeighborResult(data, request),
-  );
-};
+): SessionQueryServerResult<SessionNeighborResult> => prepareSessionNeighbor(input).validateServerResult(value);
 
 export const localTimeCellForTimestamp = (timestamp: number, timeZone = 'UTC'): LocalTimeCell => {
   const { hour, weekday } = zonedWeekdayHourForTimestamp(timestamp, timeZone);
@@ -2723,8 +2829,7 @@ export const projectSessionPage = (
   input: SessionQueryRequest,
   timeZone = 'UTC',
 ): SessionPageResult => {
-  const request = parseSessionQueryRequest(input);
-  const requestFingerprint = sessionQueryFingerprint(request);
+  const { request, fingerprint: requestFingerprint } = prepareSessionQuery(input);
   const offset = sessionQueryPageOffset(request, requestFingerprint);
   const allRows = rows.map(enrichSessionPresentationRow);
   const visibleRows = allRows.filter((row) => matchesSessionQuery(row, request, timeZone));
@@ -2751,8 +2856,7 @@ export const projectSessionCampaignChildren = (
   input: SessionCampaignChildrenRequest,
   timeZone = 'UTC',
 ): SessionCampaignChildrenResult => {
-  const request = parseSessionCampaignChildrenRequest(input);
-  const requestFingerprint = sessionCampaignChildrenFingerprint(request);
+  const { request, fingerprint: requestFingerprint } = prepareSessionCampaignChildren(input);
   const offset = sessionQueryPageOffset(request.query, requestFingerprint);
   const allRows = rows.map(enrichSessionPresentationRow);
   const visibleRows = allRows.filter((row) => matchesSessionQuery(row, request.query, timeZone));
@@ -2801,8 +2905,7 @@ export const projectSessionNeighbors = (
   input: SessionNeighborRequest,
   timeZone = 'UTC',
 ): SessionNeighborResult => {
-  const request = parseSessionNeighborRequest(input);
-  const requestFingerprint = sessionNeighborFingerprint(request);
+  const { request, fingerprint: requestFingerprint } = prepareSessionNeighbor(input);
   const sequence = buildSortedSessionPresentationRows(
     rows.map(enrichSessionPresentationRow).filter((row) => matchesSessionQuery(row, request.query, timeZone)),
     request.query.sort,

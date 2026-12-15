@@ -16,6 +16,50 @@ import {
 import { createSyntheticCampaignClient } from './campaigns-synthetic';
 
 describe('Campaign focused query integration', () => {
+  test('restores the original campaign, member and matching row anchors under the original key', async () => {
+    const queryClient = createWebQueryClient();
+    const client = createSyntheticCampaignClient();
+    const request = structuredClone(
+      campaignsRequest(
+        validateDashboardSearch({ q: 'edge cases', range: 'all' }, dashboardSearchDefaultsFor('date')),
+        campaignMapFixtureGeneratedAt,
+        'campaign-revision-a',
+      ),
+    );
+    const campaignKey = campaignMapFixtureRootKey;
+    const anchors = { campaignKeys: ['missing-campaign'], memberRowIds: { [campaignKey]: ['missing-member'] } };
+    const intent = { ...initialSessionWindowIntent(), campaignSessionsDepth: { [campaignKey]: 1 } };
+    const matching = { campaignKey, depth: 1, rowIds: ['missing-match'] };
+    const timelineRange = { ...request.range };
+    const options = campaignsExplorationOptions({
+      client,
+      queryClient,
+      request,
+      intent,
+      anchors,
+      matching,
+      timelineRange,
+    });
+    const key = [...options.queryKey];
+    anchors.campaignKeys[0] = 'later';
+    anchors.memberRowIds[campaignKey]![0] = 'later';
+    matching.rowIds[0] = 'later';
+    matching.campaignKey = 'later';
+    intent.campaignSessionsDepth[campaignKey] = 0;
+    timelineRange.from = '2026-07-14T00:00:00.000Z';
+    request.filters.query = 'later';
+    try {
+      const data = await queryClient.query(options);
+      expect(data.missingAnchors).toEqual(['missing-campaign', 'missing-member', 'missing-match']);
+      expect(data.request.filters.query).toBe('edge cases');
+      expect(data.members.map((member) => member.campaignKey)).toEqual([campaignKey]);
+      expect(data.timelineRange.from).toBeNull();
+      expect(queryClient.getQueryData(key)).toEqual(data);
+    } finally {
+      queryClient.clear();
+    }
+  });
+
   test('a matching child discovers its campaign while inspection restores the full unfiltered hierarchy', async () => {
     const request = campaignsRequest(
       validateDashboardSearch({ q: 'edge cases', range: 'all' }, dashboardSearchDefaultsFor('date')),
