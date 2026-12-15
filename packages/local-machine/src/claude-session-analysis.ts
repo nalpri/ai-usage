@@ -77,7 +77,11 @@ export interface ClaudeSessionReading extends ClaudeSessionCopy {
   readonly unparseableLines: number;
 }
 
+type SidecarDirectories = Pick<LocalHistoryStorageService, 'exists' | 'readDir'>;
+
 export interface ClaudeSessionReadOptions {
+  /** Reuse the collection walk's listings. Exact analysis lists through its own storage. */
+  readonly directories?: SidecarDirectories;
   /** Resolves a working folder to its checkout's repository; the caller may memoise it. */
   readonly resolveRepository: (sourcePath: string) => SessionVcsRepository | null;
 }
@@ -224,10 +228,7 @@ function* traverseClaudeSidecars(directory: string): ClaudeSidecarTraversal {
   };
 }
 
-const requestDirectory = (
-  storage: LocalHistoryStorageService,
-  directory: string,
-): Effect.Effect<ClaudeSidecarDirectory> =>
+const requestDirectory = (storage: SidecarDirectories, directory: string): Effect.Effect<ClaudeSidecarDirectory> =>
   Effect.flatMap(
     Effect.orElseSucceed(storage.exists(directory), () => true),
     (present): Effect.Effect<ClaudeSidecarDirectory> =>
@@ -236,10 +237,7 @@ const requestDirectory = (
         : Effect.succeed('missing'),
   );
 
-const listClaudeSidecars = (
-  storage: LocalHistoryStorageService,
-  directory: string,
-): Effect.Effect<ClaudeSidecarListing> =>
+const listClaudeSidecars = (storage: SidecarDirectories, directory: string): Effect.Effect<ClaudeSidecarListing> =>
   Effect.gen(function* () {
     const traversal = traverseClaudeSidecars(directory);
     let step = traversal.next();
@@ -267,14 +265,24 @@ const sidecarFingerprint = (listing: ClaudeSidecarListing): string => {
  * agent transcript or a session without a `subagents` directory. It equals the `sidecars.fingerprint`
  * of a reading of the same file while no sidecar changes.
  */
-export const readClaudeSidecarFingerprint = (
+export function readClaudeSidecarFingerprint(filePath: string, directories: SidecarDirectories): Effect.Effect<string>;
+export function readClaudeSidecarFingerprint(
   filePath: string,
-): Effect.Effect<string, never, LocalHistoryStorageService> =>
-  isAgentTranscript(filePath)
-    ? Effect.succeed('')
-    : LocalHistoryStorage.use((storage) =>
-        Effect.map(listClaudeSidecars(storage, sidecarDirectory(filePath)), sidecarFingerprint),
-      );
+): Effect.Effect<string, never, LocalHistoryStorageService>;
+export function readClaudeSidecarFingerprint(
+  filePath: string,
+  directories?: SidecarDirectories,
+): Effect.Effect<string, never, LocalHistoryStorageService> {
+  if (isAgentTranscript(filePath)) {
+    return Effect.succeed('');
+  }
+  const read = (source: SidecarDirectories) =>
+    Effect.map(listClaudeSidecars(source, sidecarDirectory(filePath)), sidecarFingerprint);
+  if (directories) {
+    return read(directories);
+  }
+  return LocalHistoryStorage.use(read);
+}
 
 /**
  * `readClaudeSidecarFingerprint` answered from directory listings already made, such as a collection
@@ -308,7 +316,7 @@ const optionalString = (value: unknown): string | null => {
 
 /** Read the listed sidecars. One that cannot be read within budget is counted, never fatal. */
 const readClaudeAgentMetas = (
-  storage: LocalHistoryStorageService,
+  storage: Pick<LocalHistoryStorageService, 'readText'>,
   listing: ClaudeSidecarListing,
 ): Effect.Effect<{ agentMetas: ClaudeAgentMeta[]; agentMetasUnreadable: number }> =>
   Effect.gen(function* () {
@@ -350,7 +358,9 @@ export const readClaudeSessionFile = (
     const storage = yield* LocalHistoryStorage;
     const sourceSessionId = path.basename(filePath, '.jsonl');
     const isAgentFile = isAgentTranscript(filePath);
-    const listing = isAgentFile ? NO_SIDECARS : yield* listClaudeSidecars(storage, sidecarDirectory(filePath));
+    const listing = isAgentFile
+      ? NO_SIDECARS
+      : yield* listClaudeSidecars(options.directories ?? storage, sidecarDirectory(filePath));
     const records: unknown[] = [];
     let lines = 0;
     let unparseableLines = 0;
@@ -420,7 +430,7 @@ const isTranscriptFile = (entry: { readonly isRegularFile: boolean; readonly nam
 
 /** Every transcript file named for the session: a sub-agent session can be copied under several parents. */
 const findClaudeTranscripts = (
-  storage: LocalHistoryStorageService,
+  storage: Pick<LocalHistoryStorageService, 'home' | 'exists' | 'readDir'>,
   sourceSessionId: string,
   budgets: ClaudeTranscriptSearchBudgets,
 ): Effect.Effect<string[], LocalHistoryError> =>

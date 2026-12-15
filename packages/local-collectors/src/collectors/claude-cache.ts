@@ -140,7 +140,8 @@ export interface ClaudeFileResult {
 // transcript's size or mtime, its session's sidecar fingerprint, its resolved origin repository or its
 // project root changing, or another pricing provider (the scope every entry shares).
 // Reprice cached rows for the December 13 catalog update.
-const CLAUDE_CACHE_VERSION = 30;
+// 31: re-read transcripts that could have lost an exact-limit record at a split CRLF.
+const CLAUDE_CACHE_VERSION = 31;
 const MAX_DECLARED_CLAUDE_CHILDREN = 512;
 const UNRECOGNIZED_TYPE_NAME = /^[a-zA-Z0-9._-]{1,64}$/;
 const SIDECAR_FINGERPRINT = /^(?:[0-9a-f]{64})?$/;
@@ -252,8 +253,10 @@ export const claudeFileFingerprint = (
   });
 };
 
-/** The directory listings one pass's walk made, and a storage that replays them. */
-export interface WalkedListings {
+type DirectoryReader = Pick<LocalHistoryStorage, 'exists' | 'readDir'>;
+
+/** Record a walk's directory facts and replay them for the same pass. */
+export interface WalkedListings extends DirectoryReader {
   /**
    * A file's entry in the walk's listing of its directory; `null` when that listing does not name it,
    * `undefined` when the walk did not list the directory.
@@ -264,11 +267,6 @@ export interface WalkedListings {
    * it does not name the next folder down, `undefined` when the walk did not list it.
    */
   readonly listed: (directory: string) => ClaudeSidecarDirectory | undefined;
-  /**
-   * The pass's storage: a directory the walk listed is not listed again, and a path in a listed
-   * directory exists exactly when that listing names it. Everything else goes to the storage.
-   */
-  readonly storage: LocalHistoryStorage;
 }
 
 /**
@@ -276,7 +274,7 @@ export interface WalkedListings {
  * checking a cached transcript's sidecars lists nothing twice; a sidecar written after the walk is
  * seen by the next pass.
  */
-export const recordWalkedListings = (storage: LocalHistoryStorage): WalkedListings => {
+export const recordWalkedListings = (storage: DirectoryReader): WalkedListings => {
   const listings = new Map<string, LocalHistoryDirEntry[]>();
   const names = new Map<string, ReadonlyMap<string, LocalHistoryDirEntry>>();
   const listedNames = (directory: string): ReadonlyMap<string, LocalHistoryDirEntry> | undefined => {
@@ -309,27 +307,22 @@ export const recordWalkedListings = (storage: LocalHistoryStorage): WalkedListin
       listedNames(path.dirname(filePath))?.get(path.basename(filePath)) ??
       (listings.has(path.dirname(filePath)) ? null : undefined),
     listed: (directory) => listings.get(directory) ?? (namedByListing(directory) === false ? 'missing' : undefined),
-    storage: {
-      home: storage.home,
-      exists: (filePath) => {
-        const named = namedByListing(filePath);
-        return named === undefined ? storage.exists(filePath) : Effect.succeed(named);
-      },
-      openDatabase: (dbPath) => storage.openDatabase(dbPath),
-      readConfigText: (filePath, maxBytes) => storage.readConfigText(filePath, maxBytes),
-      readDir: (dirPath) => {
-        const listing = listings.get(dirPath);
-        return listing
-          ? Effect.succeed(listing)
-          : Effect.map(storage.readDir(dirPath), (entries) => {
-              listings.set(dirPath, entries);
-              return entries;
-            });
-      },
-      readFileMetadata: (filePath) => storage.readFileMetadata(filePath),
-      readLines: (filePath, visit, limits) => storage.readLines(filePath, visit, limits),
-      readText: (filePath, maxBytes) => storage.readText(filePath, maxBytes),
-      readTextRange: (filePath, offset, maximumBytes) => storage.readTextRange(filePath, offset, maximumBytes),
+    exists: (filePath) => {
+      const named = namedByListing(filePath);
+      if (named === undefined) {
+        return storage.exists(filePath);
+      }
+      return Effect.succeed(named);
+    },
+    readDir: (dirPath) => {
+      const listing = listings.get(dirPath);
+      if (listing !== undefined) {
+        return Effect.succeed(listing);
+      }
+      return Effect.map(storage.readDir(dirPath), (entries) => {
+        listings.set(dirPath, entries);
+        return entries;
+      });
     },
   };
 };
