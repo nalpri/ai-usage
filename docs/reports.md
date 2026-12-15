@@ -99,6 +99,9 @@ If the engine stops after a compatible revision is published, Web and
 fail explicitly. A live protocol mismatch fails closed instead of starting a
 competing writer.
 
+When a signal interrupts a pending store read, the CLI exits without printing
+a result. Ctrl-C (`SIGINT`) gives exit code 130 and `SIGTERM` gives 143.
+
 ## Collection sources
 
 The usage engine runs collection independently from browser visibility.

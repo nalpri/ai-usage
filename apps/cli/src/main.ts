@@ -5,7 +5,7 @@
 import { randomUUID } from 'node:crypto';
 import { makeAiUsageWideEventResource } from '@ai-usage/effect-runtime';
 import { LogEnvironmentError, makeCliWideEventSinkLayer } from '@ai-usage/effect-runtime/node';
-import { Console, Effect, Layer } from 'effect';
+import { Cause, Console, Effect } from 'effect';
 import { runnableApp } from './app';
 import { createCliRuntimeLayer } from './runtime';
 
@@ -20,24 +20,27 @@ if (import.meta.main) {
   process.once('SIGTERM', forwardSignal);
 
   const runnable = runnableApp.pipe(
-    Effect.provide(
-      Layer.mergeAll(
-        createCliRuntimeLayer({ signal: abortController.signal }),
-        makeCliWideEventSinkLayer({
-          resource: makeAiUsageWideEventResource({
-            instanceId: randomUUID(),
-            nodeEnvironment: process.env.NODE_ENV,
-            surface: 'cli',
-          }),
+    Effect.provide([
+      createCliRuntimeLayer({ signal: abortController.signal }),
+      makeCliWideEventSinkLayer({
+        resource: makeAiUsageWideEventResource({
+          instanceId: randomUUID(),
+          nodeEnvironment: process.env.NODE_ENV,
+          surface: 'cli',
         }),
-      ),
-    ),
+      }),
+    ]),
     // The sink layer refuses an AI_USAGE_LOG_DIR outside its vocabulary before the app runs, so the
     // app's own `Error: …` line never sees it: print the same one line here (it names the variable,
-    // never the value). Any other failure keeps its default handling.
+    // never the value).
     Effect.catchIf(
       (error): error is LogEnvironmentError => error instanceof LogEnvironmentError,
       (error) => Console.error(`Error: ${error.message}`).pipe(Effect.as(1)),
+    ),
+    // Let an interrupted reader exit with the process signal's code after its finalizers run.
+    Effect.catchCauseIf(
+      (cause) => abortController.signal.aborted && Cause.hasInterruptsOnly(cause),
+      () => Effect.succeed(signalExitCode),
     ),
   );
 
