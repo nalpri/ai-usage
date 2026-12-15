@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Context, Effect, Exit } from 'effect';
-import { snapshotUsageStoreBeforeMigration, UsageStoreSnapshotError } from './backup';
+import { snapshotUsageStoreBeforeMigration, UsageStoreSnapshotError } from './backup-snapshot';
 import {
   isBusyStoreCause,
   previewStaleError,
