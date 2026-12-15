@@ -3,6 +3,7 @@ import { type CanonicalInstant, parseCanonicalInstant } from '@ai-usage/report-c
 import { isRecord } from '@ai-usage/report-core/datasets';
 import { normalizeIsoTimestamp } from '@ai-usage/report-core/provider-status';
 import {
+  decideWorkThreadCombination,
   isBranchRefName,
   isWorkThreadId,
   parseWorkThreadEvent,
@@ -17,7 +18,7 @@ import type { Effect } from 'effect';
 import type { UsageStoreError } from './errors';
 import { decodeStoredJson } from './stored-json';
 import { validWorkSessionReadScope, workSessionScopeSql } from './work-session-scope';
-import { combineBlockers, keptThreadFor, keptThreadIdOf, openTasksByTicket } from './work-thread-combination';
+import { keptThreadIdOf, openTasksByTicket, readCombinationFacts } from './work-thread-combination';
 import {
   evidenceText,
   invalidInput,
@@ -523,8 +524,8 @@ export const queryWorkThreadCombineSuggestions = (input: {
     let oversized = false;
     for (const [ticketKey, threads] of openTasksByTicket(db, input.machineId)) {
       const effective = new Set(threads.map((thread) => keptThreadIdOf(db, thread.threadId) ?? thread.threadId));
-      const kept = keptThreadFor(threads, ticketKey);
-      if (effective.size < 2 || !kept) {
+      const decision = decideWorkThreadCombination(ticketKey, threads);
+      if (effective.size < 2 || decision.keptThreadId === undefined) {
         continue;
       }
       if (threads.length > WORK_THREAD_VIEW_BOUNDS.maxCombineParticipants) {
@@ -532,8 +533,10 @@ export const queryWorkThreadCombineSuggestions = (input: {
         continue;
       }
       items.push({
-        blockers: combineBlockers(db, threads).slice(0, WORK_THREAD_VIEW_BOUNDS.maxCombineBlockers),
-        keptThreadId: kept.threadId,
+        blockers: decision
+          .blockers(readCombinationFacts(db, threads))
+          .slice(0, WORK_THREAD_VIEW_BOUNDS.maxCombineBlockers),
+        keptThreadId: decision.keptThreadId,
         participants: threads.map((thread) => {
           const links = db
             .query(

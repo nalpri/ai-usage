@@ -3,6 +3,7 @@ import type { CanonicalInstant } from '@ai-usage/report-core/canonical-instant';
 import { isRecord } from '@ai-usage/report-core/datasets';
 import { storedGuard } from '@ai-usage/report-core/schema-boundary';
 import {
+  decideWorkThreadCombination,
   isWorkThreadId,
   parseWorkThreadCommand,
   parseWorkThreadLinkKey,
@@ -19,13 +20,7 @@ import {
 import { type Effect, Schema } from 'effect';
 import type { UsageStoreError } from './errors';
 import { anyJsonValue, decodeStoredJson, storedJsonOrFail } from './stored-json';
-import {
-  combineBlockers,
-  keptThreadFor,
-  keptThreadIdOf,
-  memberThreadIdsOf,
-  openTasksByTicket,
-} from './work-thread-combination';
+import { keptThreadIdOf, memberThreadIdsOf, openTasksByTicket, readCombinationFacts } from './work-thread-combination';
 import {
   addEvent,
   addLink,
@@ -209,10 +204,11 @@ const applyCombine = (
       return failure('revision-conflict', `“${thread.title}” changed since the preview`, thread.followRevision);
     }
   }
-  if (keptThreadFor(threads, ticketKey)?.threadId !== kept.threadId) {
+  const decision = decideWorkThreadCombination(ticketKey, threads);
+  if (decision.keptThreadId !== kept.threadId) {
     return failure('stale-preview', 'Another task now keeps this combination; review it again.', kept.followRevision);
   }
-  const blockers = combineBlockers(db, threads);
+  const blockers = decision.blockers(readCombinationFacts(db, threads));
   if (blockers.length > 0) {
     return failure('invalid-transition', blockers.join(' '), kept.followRevision);
   }

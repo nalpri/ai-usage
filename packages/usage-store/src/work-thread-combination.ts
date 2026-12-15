@@ -1,10 +1,5 @@
 import { jiraKeysInBranch } from '@ai-usage/report-core/work-attention-facts';
-import {
-  jiraIssueLinkKey,
-  parseWorkThreadLinkKey,
-  WORK_THREAD_BOUNDS,
-  type WorkThread,
-} from '@ai-usage/report-core/work-thread';
+import { jiraIssueLinkKey, parseWorkThreadLinkKey, type WorkThread } from '@ai-usage/report-core/work-thread';
 import { readThread, record, type SqliteDatabase, threadFromRecord } from './work-thread-rows';
 
 // ---------------------------------------------------------------------------------------------
@@ -141,43 +136,17 @@ const crossVetoedKeys = (db: SqliteDatabase, threadIds: readonly string[]): stri
     .all(JSON.stringify(threadIds), JSON.stringify(threadIds))
     .map((row) => String(record(row).key));
 
-/** Why a group cannot be combined yet; empty when it can. Readable as preview text. */
-export const combineBlockers = (db: SqliteDatabase, threads: readonly WorkThread[]): string[] => {
-  const blockers: string[] = [];
-  const ids = threads.map((thread) => thread.threadId);
-  for (const thread of threads) {
-    const name = `“${thread.title.slice(0, 60)}”`;
-    if (thread.followState !== 'following') {
-      blockers.push(`${name} is ${thread.followState === 'done' ? 'Done' : 'Waiting'}; resume following it first.`);
-    }
-    if (thread.intent === 'review') {
-      blockers.push(`${name} is a review; a review stays its own task.`);
-    }
-    if (thread.note !== null) {
-      blockers.push(`${name} has a note; move or clear it first.`);
-    }
-    if (keptThreadIdOf(db, thread.threadId) !== null || memberThreadIdsOf(db, thread.threadId).length > 0) {
-      blockers.push(`${name} is already part of a combination.`);
-    }
-  }
-  if (threads.length > WORK_THREAD_BOUNDS.maxCombinedThreads) {
-    blockers.push(`More than ${WORK_THREAD_BOUNDS.maxCombinedThreads} tasks follow this ticket.`);
-  }
-  if (distinctActiveLinkCount(db, ids) > WORK_THREAD_BOUNDS.maxLinksPerThread) {
-    blockers.push(`Together they hold more than ${WORK_THREAD_BOUNDS.maxLinksPerThread} links.`);
-  }
-  for (const key of crossVetoedKeys(db, ids)) {
-    blockers.push(`${key} is detached from one task but active on another.`);
-  }
-  return blockers;
+/** Read only after the group and the kept task pass their checks in the caller's scope. */
+export const readCombinationFacts = (db: SqliteDatabase, threads: readonly WorkThread[]) => {
+  const ids = threads.map(({ threadId }) => threadId);
+  return {
+    combinedThreadIds: new Set(
+      ids.filter((id) => keptThreadIdOf(db, id) !== null || memberThreadIdsOf(db, id).length > 0),
+    ),
+    distinctActiveLinks: distinctActiveLinkCount(db, ids),
+    vetoedKeys: crossVetoedKeys(db, ids),
+  };
 };
-
-/** The ticket's own task keeps the combination; otherwise the oldest. */
-export const keptThreadFor = (threads: readonly WorkThread[], ticketKey: string): WorkThread | undefined =>
-  threads.find((thread) => thread.originKey === ticketKey) ??
-  threads.toSorted(
-    (left, right) => left.createdAt.localeCompare(right.createdAt) || left.threadId.localeCompare(right.threadId),
-  )[0];
 
 interface JiraKeyFollowers {
   /** Done tasks following the ticket: a new PR does not silently reopen or join them. */
