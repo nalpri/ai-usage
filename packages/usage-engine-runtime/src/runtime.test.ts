@@ -891,7 +891,10 @@ describe('usage engine runtime', () => {
     await runtime.dispose();
   });
 
-  test('applies source policy while a manual source command is still running', async () => {
+  test.each([
+    { command: 'run-source', sourceId: 'codex.sessions' },
+    { command: 'collect-fresh-report', harness: 'codex', includeCursor: false },
+  ] as const)('applies source policy during the active command %j', async (active) => {
     let releaseRun: (() => void) | undefined;
     let signalRunStarted: (() => void) | undefined;
     const runStarted = new Promise<void>((resolve) => {
@@ -912,8 +915,9 @@ describe('usage engine runtime', () => {
     };
     const runtime = createUsageEngineRuntime(createDependencies({ sourceControl }));
     await runtime.start();
-    await runtime.executeCommand({ command: 'run-source', sourceId: 'codex.sessions' }, 'manual-run');
+    await runtime.executeCommand(active, 'manual-run');
     await runStarted;
+    expect(await runtime.executeCommand(active, 'manual-run')).toMatchObject({ admission: 'coalesced' });
     await runtime.executeCommand(
       { command: 'set-source-enabled', enabled: false, sourceId: 'codex.sessions' },
       'disable-running-source',
@@ -928,6 +932,7 @@ describe('usage engine runtime', () => {
     expect(policyOutcome).toMatchObject({ command: 'set-source-enabled', state: 'succeeded' });
     expect(sourceControl.calls).toContain('set-source:codex.sessions:false');
     await runtime.waitForCommand('manual-run');
+    expect(sourceControl.calls.filter((call) => call === 'run-source:codex.sessions')).toHaveLength(1);
     await runtime.dispose();
   });
 

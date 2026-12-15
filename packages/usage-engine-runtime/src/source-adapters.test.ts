@@ -16,6 +16,7 @@ import { LocalHistoryError } from '@ai-usage/local-machine/errors';
 import { createLocalHistoryStorage, LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
 import { aiUsageConfigPath, repoAiUsageConfigPath } from '@ai-usage/local-machine/machine-config';
 import { resolvePathCandidates } from '@ai-usage/local-machine/platform-paths';
+import { seedHarnessHome } from '@ai-usage/local-machine/testing/harness-home';
 import { TestMemoryStorage } from '@ai-usage/local-machine/testing/memory-storage';
 import { canonicalInstantFromDate, parseCanonicalInstant } from '@ai-usage/report-core/canonical-instant';
 import type { CodexWorkObservation } from '@ai-usage/report-core/codex-work-observation';
@@ -28,6 +29,7 @@ import {
   collectionSourceIds,
   type SourceDetectionResult,
   sanitizeSourceWarningCodes,
+  sessionSourceDefinitions,
 } from '@ai-usage/report-core/source-control';
 import { actualCost, normalizeUsageRow } from '@ai-usage/report-core/usage-row';
 import type { WorkThreadLinkInput } from '@ai-usage/report-core/work-thread';
@@ -333,6 +335,31 @@ describe('skill observation import preparation', () => {
 });
 
 describe('scheduled source adapters', () => {
+  test.each(sessionSourceDefinitions)(
+    'collects the catalogue harness from its own input (%j)',
+    async ({ id, harnessKey, cadenceMs }) => {
+      const home = mkdtempSync(path.join(tmpdir(), 'engine-session-catalogue-'));
+      try {
+        const registry = await createRegistry(home);
+        const source = registry.get(id);
+        if (!source) {
+          throw new Error(`Missing session source ${id}`);
+        }
+        expect(source.id).toBe(id);
+        expect(Duration.toMillis(source.cadence)).toBe(cadenceMs);
+        expect((await Effect.runPromise(source.detect)).availability).toBe('not-detected');
+        await seedHarnessHome(home, { harnesses: [harnessKey] });
+        expect((await Effect.runPromise(source.detect)).availability).toBe('detected');
+        await Effect.runPromise(source.run(progressContext([])));
+        const { rows } = await Effect.runPromise(queryReportRows({ dbPath: usageStorePath(home) }));
+        expect(rows.length).toBeGreaterThan(0);
+        expect(new Set(rows.map(({ harness }) => harness))).toEqual(new Set([HARNESS_METADATA[harnessKey].label]));
+      } finally {
+        rmSync(home, { force: true, recursive: true });
+      }
+    },
+  );
+
   test('registers the complete catalogue with independent cadence and detection', async () => {
     const home = mkdtempSync(path.join(tmpdir(), 'plan052-engine-source-adapters-'));
     try {
@@ -4015,7 +4042,6 @@ describe('collector-declared row retirement', () => {
         dbPath,
         detect: Effect.succeed({ availability: 'detected', reason: { code: 'none' } }),
         id: 'opencode.sessions',
-        label: 'OpenCode sessions',
         machine,
         now: () => new Date('2026-07-16T10:00:00.000Z'),
         storage: createLocalHistoryStorage(home),
@@ -4100,7 +4126,6 @@ describe('session source perf spans', () => {
       dbPath: usageStorePath(home),
       detect: Effect.succeed({ availability: 'detected', reason: { code: 'none' } }),
       id: 'opencode.sessions',
-      label: 'OpenCode sessions',
       machine,
       now: () => new Date('2026-07-16T10:00:00.000Z'),
       storage: createLocalHistoryStorage(home),
@@ -4192,7 +4217,6 @@ describe('source run branches (plan 127 characterization)', () => {
         dbPath: usageStorePath(home),
         detect: Effect.succeed({ availability: 'detected', reason: { code: 'none' } }),
         id: 'codex.sessions',
-        label: 'Codex sessions',
         machine,
         now: () => new Date('2026-07-16T10:00:00.000Z'),
         storage: createLocalHistoryStorage(home),
@@ -4246,7 +4270,6 @@ describe('source run branches (plan 127 characterization)', () => {
         dbPath,
         detect: Effect.succeed({ availability: 'detected', reason: { code: 'none' } }),
         id: 'codex.sessions',
-        label: 'Codex sessions',
         machine,
         now: () => new Date('2026-07-16T10:00:00.000Z'),
         storage: createLocalHistoryStorage(home),
@@ -4302,7 +4325,6 @@ describe('source run branches (plan 127 characterization)', () => {
         dbPath,
         detect: Effect.succeed({ availability: 'detected', reason: { code: 'none' } }),
         id: 'codex.sessions',
-        label: 'Codex sessions',
         machine,
         now: () => new Date('2026-07-16T10:00:00.000Z'),
         storage: createLocalHistoryStorage(home),
@@ -4409,7 +4431,6 @@ describe('source run branches (plan 127 characterization)', () => {
           return { availability: 'not-detected', reason: { code: 'input-missing', message: 'Gone.' } };
         }),
         id: 'claude.sessions',
-        label: 'Claude sessions',
         machine,
         now: () => new Date('2026-07-16T10:00:00.000Z'),
         storage: createLocalHistoryStorage(home),
@@ -4448,7 +4469,6 @@ describe('source run branches (plan 127 characterization)', () => {
         dbPath,
         detect: Effect.succeed({ availability: 'detected', reason: { code: 'none' } } satisfies SourceDetectionResult),
         id: 'claude.sessions',
-        label: 'Claude sessions',
         machine,
         now: () => new Date('2026-07-16T10:00:00.000Z'),
         storage: createLocalHistoryStorage(home),
@@ -4496,7 +4516,6 @@ describe('source run branches (plan 127 characterization)', () => {
           } satisfies SourceDetectionResult;
         }),
         id: 'claude.sessions',
-        label: 'Claude sessions',
         machine,
         now: () => new Date('2026-07-16T10:00:00.000Z'),
         storage: createLocalHistoryStorage(home),
@@ -4546,7 +4565,6 @@ describe('source run branches (plan 127 characterization)', () => {
         dbPath,
         detect: Effect.sync(() => availability),
         id: 'codex.sessions',
-        label: 'Codex sessions',
         machine,
         now: () => new Date('2026-07-16T10:00:00.000Z'),
         storage: createLocalHistoryStorage(home),
@@ -4704,7 +4722,6 @@ describe('source run branches (plan 127 characterization)', () => {
           return { availability: 'detected', reason: { code: 'none' } } satisfies SourceDetectionResult;
         }),
         id: 'claude.sessions',
-        label: 'Claude sessions',
         machine,
         now: () => new Date('2026-07-16T10:00:00.000Z'),
         storage: createLocalHistoryStorage(home),
@@ -4812,7 +4829,6 @@ describe('Claude transcript retention notice', () => {
         dbPath: usageStorePath(storeRoot),
         detect: Effect.succeed({ availability: 'detected', reason: { code: 'none' } }),
         id: 'claude.sessions',
-        label: 'Claude sessions',
         machine,
         now: () => new Date('2026-07-16T10:00:00.000Z'),
         storage,
@@ -4888,7 +4904,6 @@ describe('session launch evidence', () => {
         dbPath,
         detect: Effect.succeed({ availability: 'detected', reason: { code: 'none' } }),
         id: 'claude.sessions',
-        label: 'Claude sessions',
         machine,
         now: () => new Date('2026-07-16T10:00:00.000Z'),
         storage: createLocalHistoryStorage(home),
@@ -4940,7 +4955,6 @@ describe('session launch evidence', () => {
         dbPath: usageStorePath(home),
         detect: Effect.succeed({ availability: 'detected', reason: { code: 'none' } }),
         id: 'claude.sessions',
-        label: 'Claude sessions',
         machine,
         now: () => new Date('2026-07-16T10:00:00.000Z'),
         storage: createLocalHistoryStorage(home),

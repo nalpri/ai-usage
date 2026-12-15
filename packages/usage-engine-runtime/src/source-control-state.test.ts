@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import {
+  type CollectionSourceId,
   collectionSourceDefinitions,
   parseSourceControlSnapshot,
   type SourceAvailability,
@@ -139,7 +140,7 @@ const detectedState = (...sourceIds: Parameters<typeof initialSourceControlState
  */
 const runSourceToFinish = (
   state: InternalControlState,
-  sourceId: 'checkouts.status' | 'claude.sessions' | 'rtk.savings',
+  sourceId: CollectionSourceId,
   queuedJob: SourceJob | undefined,
   completion: Parameters<typeof finishSourceJobTransition>[4],
   at: number,
@@ -161,6 +162,25 @@ const runSourceToFinish = (
 };
 
 describe('source control state transitions', () => {
+  test.each(collectionSourceDefinitions)('requires RTK only for changes from session sources (%j)', ({ group, id }) => {
+    const initial = detectedState(id, 'rtk.savings');
+    for (const changed of [false, true]) {
+      const finished = runSourceToFinish(
+        initial,
+        id,
+        undefined,
+        { _tag: 'success', result: { changed, inputCount: 1, outputCount: 1, warnings: [] } },
+        10,
+      );
+      const requiresRtk = changed && group === 'sessions';
+      expect(finished.state.rtkRequiredGeneration).toBe(requiresRtk ? 1 : 0);
+      expect(finished.rtkJob?.sourceId).toBe(requiresRtk ? 'rtk.savings' : undefined);
+      const requested = requestPublicationTransition(finished.state, 11).state;
+      const started = startPublicationJobTransition(admitPublicationJob(requested, 11, 'request').state, 12);
+      expect(started.decision.ready).toBe(!requiresRtk);
+    }
+  });
+
   test('omits retired source state and outcomes from the Sources status projection', () => {
     const initial = initialSourceControlState('instance-a', ['cursor.sessions'], {}, 0);
     const legacyState = {

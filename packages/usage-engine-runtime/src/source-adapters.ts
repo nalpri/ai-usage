@@ -7,9 +7,13 @@ import {
 } from '@ai-usage/local-machine/local-history';
 import { ensureMachineConfig, readMergedAiUsageConfigFrom } from '@ai-usage/local-machine/machine-config';
 import { firstExisting, resolvePathCandidates } from '@ai-usage/local-machine/platform-paths';
-import type { HarnessKey } from '@ai-usage/report-core/harness-metadata';
-import type { CollectionSourceId, SourceDetectionResult } from '@ai-usage/report-core/source-control';
-import { collectionSourceDefinitions } from '@ai-usage/report-core/source-control';
+import {
+  type CollectionSourceId,
+  collectionSourceDefinitions,
+  type SessionSourceDefinition,
+  type SourceDetectionResult,
+  sessionSourceDefinitions,
+} from '@ai-usage/report-core/source-control';
 import { usageStorePath } from '@ai-usage/usage-store/writer';
 import { Effect, Exit } from 'effect';
 import { createClaudeDesktopSessionSource } from './claude-desktop-session-source';
@@ -109,29 +113,30 @@ const detectPathCandidates = (
 ): Effect.Effect<SourceDetectionResult> =>
   Effect.map(firstExisting(storage, ...candidates), (inputPath) => (inputPath ? detected() : notDetected()));
 
-const cursorOptions = (
-  storage: LocalHistoryStorageService,
-  configCwd: string | undefined,
-): Effect.Effect<Parameters<typeof selectedHarnessAdapters>[0]['cursorCsv'], SourceRunError> =>
-  // A refused managed export is a plain source failure, not a config failure.
-  resolveCursorInputOptions(storage, configCwd).pipe(
-    Effect.mapError((cause) => configFailure('cursor.sessions', cause)),
-  );
+interface SessionInput {
+  readonly detect: Effect.Effect<SourceDetectionResult>;
+  readonly readCursorCsv?: () => Effect.Effect<CursorInputOptions | undefined, unknown>;
+}
 
-/** The harness each session source collects: both sides are checked against the source and harness tables. */
-const SESSION_SOURCE_HARNESS = {
-  'claude.sessions': 'claude',
-  'codex.sessions': 'codex',
-  'opencode.sessions': 'opencode',
-} as const satisfies Partial<Record<CollectionSourceId, HarnessKey>>;
-
-const harnessAdapter = (
-  sourceId: keyof typeof SESSION_SOURCE_HARNESS,
-): Effect.Effect<HarnessAdapter, SourceRunError> => {
-  const harness = SESSION_SOURCE_HARNESS[sourceId];
-  const adapter = selectedHarnessAdapters({ harness, includeCursor: true })[0];
-  return adapter ? Effect.succeed(adapter) : Effect.fail(sourceFailure(sourceId, new Error('Missing harness adapter')));
-};
+const sessionAdapter = (
+  { id, harnessKey }: SessionSourceDefinition,
+  input: SessionInput,
+): Effect.Effect<HarnessAdapter, SourceRunError> =>
+  Effect.gen(function* () {
+    // Read the config again on each pass. A refused managed export remains a source failure.
+    const cursorCsv = input.readCursorCsv
+      ? yield* input.readCursorCsv().pipe(Effect.mapError((cause) => configFailure(id, cause)))
+      : undefined;
+    const adapter = selectedHarnessAdapters({
+      harness: harnessKey,
+      includeCursor: true,
+      ...(cursorCsv === undefined ? {} : { cursorCsv }),
+    })[0];
+    if (adapter?.metadata.key !== harnessKey) {
+      return yield* Effect.fail(sourceFailure(id, new Error(`Missing adapter for ${harnessKey}`)));
+    }
+    return adapter;
+  });
 
 /** A fact producer whose successful runs record the Desktop targets they read as consumed. */
 const consumingDesktopTargets = (
@@ -151,16 +156,23 @@ export const createScheduledSourceRegistry = (
     const machine = options.machine ?? (yield* ensureMachineConfig);
     const dbPath = options.dbPath ?? usageStorePath(storage.home);
     const candidates = resolvePathCandidates(storage);
-    const detections = {
-      claude: detectPathCandidates(storage, [...candidates.claude.projectsDir, ...candidates.claude.historyFile]),
-      claudeDesktop: detectPathCandidates(storage, candidates.claude.desktopSessionsDir),
-      codex: detectPathCandidates(storage, [...candidates.codex.sessionsDir, ...candidates.codex.sessionIndexFile]),
-      cursor: detectConfiguredCursorInputs(storage, options.configCwd),
-      opencode: detectPathCandidates(storage, [...candidates.opencode.liveDb, ...candidates.opencode.stableDb]),
-      rtk: detectPathCandidates(storage, candidates.rtk.historyDb),
+    const sessionInputs: Record<SessionSourceDefinition['harnessKey'], SessionInput> = {
+      claude: {
+        detect: detectPathCandidates(storage, [...candidates.claude.projectsDir, ...candidates.claude.historyFile]),
+      },
+      codex: {
+        detect: detectPathCandidates(storage, [...candidates.codex.sessionsDir, ...candidates.codex.sessionIndexFile]),
+      },
+      cursor: {
+        detect: detectConfiguredCursorInputs(storage, options.configCwd),
+        readCursorCsv: () => resolveCursorInputOptions(storage, options.configCwd),
+      },
+      opencode: {
+        detect: detectPathCandidates(storage, [...candidates.opencode.liveDb, ...candidates.opencode.stableDb]),
+      },
     };
     const quotaDetection = Effect.gen(function* () {
-      const rollout = yield* detections.codex;
+      const rollout = yield* sessionInputs.codex.detect;
       const liveAvailable = options.codexLiveAvailable?.() ?? Bun.which('codex') !== null;
       return liveAvailable || rollout.availability === 'detected' ? detected() : notDetected();
     });
@@ -170,14 +182,14 @@ export const createScheduledSourceRegistry = (
     // Whether that session then carries plan limits still cannot be known until it is open, and the
     // source already handles that by recording a window-less observation.
     const claudeQuotaDetection = Effect.gen(function* () {
-      const history = yield* detections.claude;
+      const history = yield* sessionInputs.claude.detect;
       const liveAvailable = options.claudeLiveAvailable?.() ?? Bun.which('claude') !== null;
       return liveAvailable && history.availability === 'detected' ? detected() : notDetected();
     });
     // Same rule as Claude: the CLI on PATH and a local OpenCode store. Whether the CLI is recent enough
     // to serve the route, and whether it is signed in to the Console, are outcomes the read records.
     const opencodeQuotaDetection = Effect.gen(function* () {
-      const history = yield* detections.opencode;
+      const history = yield* sessionInputs.opencode.detect;
       const liveAvailable = options.opencodeLiveAvailable?.() ?? Bun.which('opencode') !== null;
       return liveAvailable && history.availability === 'detected' ? detected() : notDetected();
     });
@@ -218,57 +230,17 @@ export const createScheduledSourceRegistry = (
     });
     const desktopWake = createDesktopWakeLedger();
     const sources: ScheduledSource[] = [
-      createSessionSource({
-        adapter: () => harnessAdapter('claude.sessions'),
-        dbPath,
-        detect: detections.claude,
-        id: 'claude.sessions',
-        label: 'Claude sessions',
-        machine,
-        now: options.now ?? (() => new Date()),
-        storage,
-      }),
-      createSessionSource({
-        adapter: () => harnessAdapter('codex.sessions'),
-        dbPath,
-        detect: detections.codex,
-        id: 'codex.sessions',
-        label: 'Codex sessions',
-        machine,
-        now: options.now ?? (() => new Date()),
-        storage,
-      }),
-      createSessionSource({
-        adapter: () => harnessAdapter('opencode.sessions'),
-        dbPath,
-        detect: detections.opencode,
-        id: 'opencode.sessions',
-        label: 'OpenCode sessions',
-        machine,
-        now: options.now ?? (() => new Date()),
-        storage,
-      }),
-      createSessionSource({
-        adapter: () =>
-          cursorOptions(storage, options.configCwd).pipe(
-            Effect.flatMap((cursorCsv) => {
-              const adapter = selectedHarnessAdapters({
-                harness: 'cursor',
-                includeCursor: true,
-                ...(cursorCsv === undefined ? {} : { cursorCsv }),
-              })[0];
-              return adapter
-                ? Effect.succeed(adapter)
-                : Effect.fail(sourceFailure('cursor.sessions', new Error('Missing Cursor adapter')));
-            }),
-          ),
-        dbPath,
-        detect: detections.cursor,
-        id: 'cursor.sessions',
-        label: 'Cursor sessions',
-        machine,
-        now: options.now ?? (() => new Date()),
-        storage,
+      ...sessionSourceDefinitions.map((definition) => {
+        const input = sessionInputs[definition.harnessKey];
+        return createSessionSource({
+          adapter: () => sessionAdapter(definition, input),
+          dbPath,
+          detect: input.detect,
+          id: definition.id,
+          machine,
+          now: options.now ?? (() => new Date()),
+          storage,
+        });
       }),
       createProviderQuotaSource({
         dbPath,
@@ -308,7 +280,7 @@ export const createScheduledSourceRegistry = (
       }),
       createRtkSource({
         dbPath,
-        detect: detections.rtk,
+        detect: detectPathCandidates(storage, candidates.rtk.historyDb),
         machine,
         storage,
       }),
@@ -316,7 +288,7 @@ export const createScheduledSourceRegistry = (
       createClaudeDesktopSessionSource({
         dbPath,
         desktopWake,
-        detect: detections.claudeDesktop,
+        detect: detectPathCandidates(storage, candidates.claude.desktopSessionsDir),
         machine,
         now: options.now ?? (() => new Date()),
         storage,

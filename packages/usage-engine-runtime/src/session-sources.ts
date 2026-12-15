@@ -16,7 +16,11 @@ import {
   type SkillObservationCollectionCompleteness,
 } from '@ai-usage/report-core/skill-observation';
 import type { UsageMachine } from '@ai-usage/report-core/snapshot';
-import type { SourceDetectionResult } from '@ai-usage/report-core/source-control';
+import {
+  getCollectionSourceDefinition,
+  type SessionSourceId,
+  type SourceDetectionResult,
+} from '@ai-usage/report-core/source-control';
 import type { HeldSourceTurns, UsageRowWithOptionalSource } from '@ai-usage/report-core/types';
 import {
   importCodexWorkObservations,
@@ -204,8 +208,7 @@ interface SessionSourceInput {
   adapter: () => Effect.Effect<HarnessAdapter, SourceRunError>;
   dbPath: string;
   detect: Effect.Effect<SourceDetectionResult>;
-  id: 'claude.sessions' | 'codex.sessions' | 'cursor.sessions' | 'opencode.sessions';
-  label: string;
+  id: SessionSourceId;
   machine: UsageMachine;
   now: () => Date;
   storage: LocalHistoryStorageService;
@@ -457,7 +460,7 @@ const retireDeclaredSessions = (
     if (retired.retired > 0) {
       yield* reportProgress(context, {
         completed: rows.length,
-        message: `Retired ${retired.retired} ${retired.retired === 1 ? 'session' : 'sessions'} the collector no longer counts as ${input.label}.`,
+        message: `Retired ${retired.retired} ${retired.retired === 1 ? 'session' : 'sessions'} the collector no longer counts as ${getCollectionSourceDefinition(input.id).label}.`,
         phase: 'importing',
         total: rows.length,
       });
@@ -695,7 +698,7 @@ const runSessionSource = (
       sourceId: input.id,
       ...(context.signal === undefined ? {} : { signal: context.signal }),
     }).pipe(Effect.mapError((cause) => sourceFailure(input.id, cause)));
-    const warnings = sanitizeSourceWarnings(input.label, [
+    const warnings = sanitizeSourceWarnings(getCollectionSourceDefinition(input.id).label, [
       ...collection.warnings,
       ...retirementWarnings,
       ...heldTurnWarnings,

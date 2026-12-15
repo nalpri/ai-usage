@@ -70,7 +70,11 @@ This package imports no other `@ai-usage/*` package.
   producer-proof deadline supplied by its reader.
 - `./snapshot`: portable usage snapshots.
 - `./source-control`: canonical source identifiers, policies, status, command,
-  and event contracts.
+  and event contracts. `sessionSourceDefinitions` lists the session sources
+  in refresh order. Each `SessionSourceDefinition` pairs a `SessionSourceId`
+  with its harness and label. The engine uses this roster for registration,
+  report refresh and RTK scheduling. Machine policy and detection remain
+  separate from membership in the roster.
 - `./types`: usage-row and provenance types.
 - `./usage-row`: usage-row derivations and shared model identity checks for
   stored rows and collector caches.
