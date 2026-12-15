@@ -663,7 +663,8 @@ export const createServedRevisionQueryDatabase = (
           throw new ServedRevisionQueryValidationError('Served revision query exceeded its parameter budget');
         }
         const values = scopedParams(revision, params);
-        trace?.({ params: values, sql: scopedSql });
+        // A trace observer must not be able to redirect this read to another revision.
+        trace?.({ params: structuredClone(values), sql: scopedSql });
         return values;
       };
       return {

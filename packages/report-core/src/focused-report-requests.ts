@@ -261,7 +261,7 @@ export const parseFocusedRevisionRequest = (value: unknown): FocusedRevisionRequ
     parseRevision(record.revision);
     throw new Error(boundaryFailureMessage('focused revision request', decoded.failure));
   }
-  return { revision: (value as FocusedRevisionRequest).revision };
+  return { revision: decoded.success.revision };
 };
 
 const fingerprint = (kind: FocusedReportQueryKind, scope: unknown): string =>

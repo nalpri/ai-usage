@@ -204,7 +204,9 @@ not belong here.
 - `./skill-observation-read`: the one bounded read of durable skill
   observations, folded and clamped to the caller's response caps.
 - `./served-revision-query`: strict bounded support/focused/Session query
-  validation and direct revision-keyed execution through the read-only store.
+  execution through the read-only store. It maps preparation failures to
+  `invalid-request` or `revision-mismatch`, enforces the result byte budgets
+  and preserves storage failures, including `invalid-input` during execution.
 - `./work-context-read`: the bounded Work context for one checkout or project
   label, a projection of the Work attention read through the
   read-only store, shared by `ai-usage work context` and the `work.context`
@@ -229,7 +231,11 @@ lease, or subprocess exports. Production `report-data` code may import only
   stored report/quota/fleet reads, time-anchored skill-observation
   proof expiry, and typed read failures. Opens only an existing database
   read-only and query-only; never creates, migrates, checkpoints, changes
-  journal mode, or writes.
+  journal mode, or writes. `prepareServedRevisionData` lets
+  `report-data/served-revision-query` validate a raw request and its revision
+  synchronously and obtain a read Effect bound to that request. The direct
+  `queryServedRevisionData` entry runs the same preparation when its Effect
+  executes. Neither entry accepts a prepared request or a database callback.
 - `./writer`: migrations, normalized imports, write units, enrichment,
   transfer mutations, source checkpoints/attempts, atomic served-revision
   publication, recovery, and retention. Production use

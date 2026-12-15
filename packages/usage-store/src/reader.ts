@@ -56,6 +56,7 @@ export type {
   ServedReportRevisionManifest,
 } from './served-report-store';
 export {
+  prepareServedRevisionData,
   queryCurrentServedLocalProjectSources,
   queryCurrentServedReportActivityRange,
   queryCurrentServedReportRevision,

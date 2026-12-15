@@ -3,11 +3,13 @@ import * as Schema from 'effect/Schema';
 import {
   parseFocusedBreakdownRequest,
   parseFocusedOverviewRequest,
+  parseFocusedRevisionRequest,
   prepareFocusedBreakdown,
   prepareFocusedOverview,
 } from './focused-report-query';
 import {
   parseSessionCampaignChildrenRequest,
+  parseSessionLookupRequest,
   parseSessionNeighborRequest,
   parseSessionPageServerResult,
   parseSessionQueryRequest,
@@ -89,6 +91,36 @@ for (const [kind, parse] of Object.entries(parsers)) {
     });
   });
 }
+
+test('support retains the revision that passed validation', () => {
+  let reads = 0;
+  const request = parseFocusedRevisionRequest({
+    get revision() {
+      return ++reads === 1 ? page.revision : ' ';
+    },
+  });
+  expect(request.revision).toBe(page.revision);
+});
+
+test('a session lookup retains the row and source identity that passed validation', () => {
+  let rowReads = 0;
+  let sourceReads = 0;
+  const request = parseSessionLookupRequest({
+    revision: page.revision,
+    get rowId() {
+      return ++rowReads === 1 ? 'row' : ' ';
+    },
+    source: {
+      harness: 'Codex',
+      machineId: 'machine-a',
+      get sourceSessionId() {
+        return ++sourceReads === 1 ? 'source' : '';
+      },
+    },
+  });
+  expect(request.rowId).toBe('row');
+  expect(request.source?.sourceSessionId).toBe('source');
+});
 
 test('prepared searches keep a fixed revision and filter snapshot without freezing caller data', () => {
   const filters = { ...page.filters, harness: ['Codex'], fields: { model: ['a', 'b'] }, query: 'İ'.repeat(300) };

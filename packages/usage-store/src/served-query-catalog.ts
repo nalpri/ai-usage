@@ -1,103 +1,22 @@
-import {
-  type FocusedBreakdownRequest,
-  type FocusedOverviewRequest,
-  type FocusedReportQueryKind,
-  type FocusedReportQueryResult,
-  type FocusedRevisionRequest,
-  parseFocusedReportQueryResult,
-  parseFocusedRevisionRequest,
-  prepareFocusedBreakdown,
-  prepareFocusedOverview,
-} from '@ai-usage/report-core/focused-report-query';
-import {
-  parseSessionDetailAnchorResult,
-  parseSessionDetailRequest,
-  type SessionDetailAnchorResult,
-  type SessionDetailRequest,
-} from '@ai-usage/report-core/session-detail';
-import {
-  parseSessionCampaignChildrenResult,
-  parseSessionLookupRequest,
-  parseSessionLookupResult,
-  parseSessionNeighborResult,
-  parseSessionPageResult,
-  prepareSessionCampaignChildren,
-  prepareSessionNeighbor,
-  prepareSessionQuery,
-  type SessionCampaignChildrenRequest,
-  type SessionCampaignChildrenResult,
-  type SessionLookupRequest,
-  type SessionLookupResult,
-  type SessionNeighborRequest,
-  type SessionNeighborResult,
-  type SessionPageResult,
-  type SessionQueryRequest,
-  sessionQueryPageOffset,
-} from '@ai-usage/report-core/session-query';
-import { executeFocusedReportQuery } from './focused-report-query-sqlite';
+import type { SessionQueryRequest } from '@ai-usage/report-core/session-query';
+import { focusedReportQueryReaders } from './focused-report-query-sqlite';
 import {
   assertSessionQueryDatabase,
-  executeMaterializedSessionQuery,
-  type SessionQueryKind,
   type SessionQuerySqliteDatabase,
+  sessionQueryReaders,
 } from './session-query-sqlite';
 
-export type ServedRevisionQueryKind = FocusedReportQueryKind | SessionQueryKind;
-export type ServedRevisionQueryResult =
-  | FocusedReportQueryResult
-  | SessionCampaignChildrenResult
-  | SessionDetailAnchorResult
-  | SessionLookupResult
-  | SessionNeighborResult
-  | SessionPageResult;
+const readers = { ...sessionQueryReaders, ...focusedReportQueryReaders };
 
-export type ParsedServedRevisionQuery =
-  | { readonly kind: 'breakdown'; readonly request: FocusedBreakdownRequest; readonly revision: string }
-  | { readonly kind: 'campaign-children'; readonly request: SessionCampaignChildrenRequest; readonly revision: string }
-  | { readonly kind: 'neighbors'; readonly request: SessionNeighborRequest; readonly revision: string }
-  | { readonly kind: 'overview'; readonly request: FocusedOverviewRequest; readonly revision: string }
-  | { readonly kind: 'session-detail-anchor'; readonly request: SessionDetailRequest; readonly revision: string }
-  | { readonly kind: 'session-lookup'; readonly request: SessionLookupRequest; readonly revision: string }
-  | { readonly kind: 'sessions'; readonly request: SessionQueryRequest; readonly revision: string }
-  | { readonly kind: 'support'; readonly request: FocusedRevisionRequest; readonly revision: string };
+export type ServedRevisionQueryKind = keyof typeof readers;
+type ParsedServedRevisionQuery = ReturnType<(typeof readers)[ServedRevisionQueryKind]>;
+export type ServedRevisionQueryResult = ReturnType<ParsedServedRevisionQuery['validateResult']>;
 
 export const parseServedRevisionQuery = (kind: ServedRevisionQueryKind, value: unknown): ParsedServedRevisionQuery => {
-  if (kind === 'sessions') {
-    const { transport: request, fingerprint } = prepareSessionQuery(value);
-    // Called for its check only: a cursor issued for another revision or query throws here.
-    sessionQueryPageOffset(request, fingerprint);
-    return { kind, request, revision: request.revision };
-  }
-  if (kind === 'campaign-children') {
-    const { transport: request, fingerprint } = prepareSessionCampaignChildren(value);
-    sessionQueryPageOffset(request.query, fingerprint);
-    return { kind, request, revision: request.query.revision };
-  }
-  if (kind === 'neighbors') {
-    const { transport: request } = prepareSessionNeighbor(value);
-    return { kind, request, revision: request.query.revision };
-  }
-  if (kind === 'session-detail-anchor') {
-    const request = parseSessionDetailRequest(value);
-    return { kind, request, revision: request.revision };
-  }
-  if (kind === 'session-lookup') {
-    const request = parseSessionLookupRequest(value);
-    return { kind, request, revision: request.revision };
-  }
-  if (kind === 'overview') {
-    const { transport: request } = prepareFocusedOverview(value);
-    return { kind, request, revision: request.query.revision };
-  }
-  if (kind === 'breakdown') {
-    const { transport: request } = prepareFocusedBreakdown(value);
-    return { kind, request, revision: request.query.revision };
-  }
-  if (kind !== 'support') {
+  if (typeof kind !== 'string' || !Object.hasOwn(readers, kind)) {
     throw new Error(`Unknown served revision query kind: ${String(kind)}`);
   }
-  const request = parseFocusedRevisionRequest(value);
-  return { kind, request, revision: request.revision };
+  return readers[kind](value);
 };
 
 export const executeServedRevisionQuery = (
@@ -105,55 +24,7 @@ export const executeServedRevisionQuery = (
   parsed: ParsedServedRevisionQuery,
 ): ServedRevisionQueryResult => {
   assertSessionQueryDatabase(database);
-  if (parsed.kind === 'sessions') {
-    return parseSessionPageResult(
-      executeMaterializedSessionQuery(database, parsed.kind, parsed.request),
-      parsed.request,
-    );
-  }
-  if (parsed.kind === 'campaign-children') {
-    return parseSessionCampaignChildrenResult(
-      executeMaterializedSessionQuery(database, parsed.kind, parsed.request),
-      parsed.request,
-    );
-  }
-  if (parsed.kind === 'neighbors') {
-    return parseSessionNeighborResult(
-      executeMaterializedSessionQuery(database, parsed.kind, parsed.request),
-      parsed.request,
-    );
-  }
-  if (parsed.kind === 'session-detail-anchor') {
-    return parseSessionDetailAnchorResult(
-      executeMaterializedSessionQuery(database, parsed.kind, parsed.request),
-      parsed.request,
-    );
-  }
-  if (parsed.kind === 'session-lookup') {
-    return parseSessionLookupResult(
-      executeMaterializedSessionQuery(database, parsed.kind, parsed.request),
-      parsed.request,
-    );
-  }
-  if (parsed.kind === 'overview') {
-    return parseFocusedReportQueryResult(
-      parsed.kind,
-      executeFocusedReportQuery(database, parsed.kind, parsed.request),
-      parsed.request,
-    );
-  }
-  if (parsed.kind === 'breakdown') {
-    return parseFocusedReportQueryResult(
-      parsed.kind,
-      executeFocusedReportQuery(database, parsed.kind, parsed.request),
-      parsed.request,
-    );
-  }
-  return parseFocusedReportQueryResult(
-    parsed.kind,
-    executeFocusedReportQuery(database, parsed.kind, parsed.request),
-    parsed.request,
-  );
+  return parsed.validateResult(parsed.run(database));
 };
 
 const catalogSessionRequest = (revision: string): SessionQueryRequest => ({
@@ -170,29 +41,21 @@ export const validateServedRevisionQueryCatalog = (
   revision: string,
 ): void => {
   const query = catalogSessionRequest(revision);
-  const requests: readonly ParsedServedRevisionQuery[] = [
-    { kind: 'sessions', request: query, revision },
-    { kind: 'campaign-children', request: { campaignKey: 'catalog-missing', query }, revision },
-    { kind: 'neighbors', request: { query, rowId: 'catalog-missing' }, revision },
-    { kind: 'session-detail-anchor', request: { revision, rowId: 'catalog-missing' }, revision },
-    { kind: 'session-lookup', request: { revision, rowId: 'catalog-missing' }, revision },
-    {
-      kind: 'overview',
-      request: {
-        includeAdvanced: true,
-        query: { filters: query.filters, range: query.range, revision },
-        timeline: { dimension: 'model', granularity: 'day' },
-      },
-      revision,
+  const requests = {
+    sessions: query,
+    'campaign-children': { campaignKey: 'catalog-missing', query },
+    neighbors: { query, rowId: 'catalog-missing' },
+    'session-detail-anchor': { revision, rowId: 'catalog-missing' },
+    'session-lookup': { revision, rowId: 'catalog-missing' },
+    overview: {
+      includeAdvanced: true,
+      query: { filters: query.filters, range: query.range, revision },
+      timeline: { dimension: 'model', granularity: 'day' },
     },
-    {
-      kind: 'breakdown',
-      request: { query: { filters: query.filters, range: query.range, revision } },
-      revision,
-    },
-    { kind: 'support', request: { revision }, revision },
-  ];
-  for (const request of requests) {
-    executeServedRevisionQuery(createDatabase(), request);
+    breakdown: { query: { filters: query.filters, range: query.range, revision } },
+    support: { revision },
+  } satisfies Record<ServedRevisionQueryKind, unknown>;
+  for (const kind of Object.keys(requests) as ServedRevisionQueryKind[]) {
+    executeServedRevisionQuery(createDatabase(), parseServedRevisionQuery(kind, requests[kind]));
   }
 };

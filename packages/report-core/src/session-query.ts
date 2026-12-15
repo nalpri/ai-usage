@@ -964,7 +964,7 @@ export const parseSessionLookupRequest = (value: unknown): SessionLookupRequest 
   if (Result.isFailure(decoded)) {
     return refuseSessionLookupRequest(value, decoded.failure);
   }
-  const request = value as (typeof SessionLookupRequestSchema)['Type'];
+  const request = decoded.success;
   return {
     revision: request.revision,
     rowId: request.rowId,

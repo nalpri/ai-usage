@@ -1,6 +1,7 @@
 import { isRecord } from '@ai-usage/report-core/datasets';
 import type { ApiPriceMeasurement } from '@ai-usage/report-core/provenance';
 import {
+  parseSessionDetailAnchorResult,
   parseSessionDetailRequest,
   type SessionDetailAnchorResult,
   type SessionDetailRequest,
@@ -23,6 +24,7 @@ import {
   fieldValues,
   isOverviewPresentationRow,
   parseSessionLookupRequest,
+  parseSessionLookupResult,
   parseSessionPresentationRow,
   prepareSessionCampaignChildren,
   prepareSessionNeighbor,
@@ -42,12 +44,7 @@ import { hydrateCampaignSummaries } from './session-campaign-summaries-sqlite';
 import { createSessionQueryExactRevisionCache } from './session-query-exact-revision-cache';
 import { measureSessionQueryPerfPhase, recordSessionQueryPerfCounter } from './session-query-perf';
 
-export type SessionQueryKind =
-  | 'campaign-children'
-  | 'neighbors'
-  | 'session-detail-anchor'
-  | 'session-lookup'
-  | 'sessions';
+export type SessionQueryKind = keyof typeof sessionQueryReaders;
 
 export interface SessionQuerySqliteStatement {
   all: (...params: SqliteQueryBinding[]) => unknown[];
@@ -157,7 +154,7 @@ interface CampaignRootRecord {
   row_json: string;
 }
 
-const executeAll = <RecordType>(
+export const executeAll = <RecordType>(
   database: SessionQuerySqliteDatabase,
   sql: string,
   params: readonly SqliteQueryBinding[],
@@ -167,7 +164,7 @@ const executeAll = <RecordType>(
   return database.query(sql).all(...params) as RecordType[];
 };
 
-const executeGet = <RecordType>(
+export const executeGet = <RecordType>(
   database: SessionQuerySqliteDatabase,
   sql: string,
   params: readonly SqliteQueryBinding[],
@@ -747,10 +744,10 @@ const resolveSessionQueryProjection = (
 const runSessionPage = (
   database: SessionQuerySqliteDatabase,
   input: ReturnType<typeof prepareSessionQuery>,
+  offset: number,
   trace?: SessionQuerySqliteTrace,
 ): SessionPageResult => {
   const { request, fingerprint: requestFingerprint } = input;
-  const offset = sessionQueryPageOffset(request, requestFingerprint);
   const filter = buildSessionQuerySqlFilter(request);
   const identity = sessionQueryPageIdentity(database, request.revision, requestFingerprint, trace);
   const counts = resolveSessionQueryTotals(database, request, identity, filter, trace);
@@ -790,10 +787,10 @@ const runSessionPage = (
 const runCampaignChildren = (
   database: SessionQuerySqliteDatabase,
   input: ReturnType<typeof prepareSessionCampaignChildren>,
+  offset: number,
   trace?: SessionQuerySqliteTrace,
 ): SessionCampaignChildrenResult => {
   const { request, fingerprint: requestFingerprint } = input;
-  const offset = sessionQueryPageOffset(request.query, requestFingerprint);
   const filter = buildSessionQuerySqlFilter(request.query);
   const matchedWhere = `(${filter.where}) AND session_rows.campaign_key = ? AND session_rows.campaign_root = 0`;
   const rollupWhere = `session_rows.campaign_key = ? AND session_rows.campaign_root = 0
@@ -881,10 +878,9 @@ const runNeighbors = (
 
 const runSessionDetailAnchor = (
   database: SessionQuerySqliteDatabase,
-  input: SessionDetailRequest,
+  request: SessionDetailRequest,
   trace?: SessionQuerySqliteTrace,
 ): SessionDetailAnchorResult => {
-  const request = parseSessionDetailRequest(input);
   const rows = executeAll<SessionDetailAnchorRecord>(
     database,
     `SELECT source_authority, source_row_json
@@ -1012,19 +1008,7 @@ export function executeMaterializedSessionQuery(
   | SessionNeighborResult
   | SessionDetailAnchorResult
   | SessionLookupResult {
-  if (kind === 'sessions') {
-    return runSessionPage(database, prepareSessionQuery(request), trace);
-  }
-  if (kind === 'campaign-children') {
-    return runCampaignChildren(database, prepareSessionCampaignChildren(request), trace);
-  }
-  if (kind === 'session-detail-anchor') {
-    return runSessionDetailAnchor(database, parseSessionDetailRequest(request), trace);
-  }
-  if (kind === 'session-lookup') {
-    return runSessionLookup(database, parseSessionLookupRequest(request), trace);
-  }
-  return runNeighbors(database, prepareSessionNeighbor(request), trace);
+  return sessionQueryReaders[kind](request).run(database, trace);
 }
 
 interface LookupRecord {
@@ -1066,10 +1050,9 @@ const lookupBySourceSession = (
  */
 const runSessionLookup = (
   database: SessionQuerySqliteDatabase,
-  input: SessionLookupRequest,
+  request: SessionLookupRequest,
   trace?: SessionQuerySqliteTrace,
 ): SessionLookupResult => {
-  const request = parseSessionLookupRequest(input);
   const records = executeAll<LookupRecord>(
     database,
     `SELECT row_json
@@ -1091,4 +1074,56 @@ const runSessionLookup = (
     revision: request.revision,
     row,
   };
+};
+
+// Both the direct SQLite executor and the served reader bind each request to its own
+// query and response checks. Resolve the cursor before a served read can open SQLite.
+export const sessionQueryReaders = {
+  sessions: (value: unknown) => {
+    const prepared = prepareSessionQuery(value);
+    const offset = sessionQueryPageOffset(prepared.request, prepared.fingerprint);
+    return {
+      revision: prepared.request.revision,
+      run: (database: SessionQuerySqliteDatabase, trace?: SessionQuerySqliteTrace) =>
+        runSessionPage(database, prepared, offset, trace),
+      validateResult: prepared.validateResult,
+    };
+  },
+  'campaign-children': (value: unknown) => {
+    const prepared = prepareSessionCampaignChildren(value);
+    const offset = sessionQueryPageOffset(prepared.request.query, prepared.fingerprint);
+    return {
+      revision: prepared.request.query.revision,
+      run: (database: SessionQuerySqliteDatabase, trace?: SessionQuerySqliteTrace) =>
+        runCampaignChildren(database, prepared, offset, trace),
+      validateResult: prepared.validateResult,
+    };
+  },
+  neighbors: (value: unknown) => {
+    const prepared = prepareSessionNeighbor(value);
+    return {
+      revision: prepared.request.query.revision,
+      run: (database: SessionQuerySqliteDatabase, trace?: SessionQuerySqliteTrace) =>
+        runNeighbors(database, prepared, trace),
+      validateResult: prepared.validateResult,
+    };
+  },
+  'session-detail-anchor': (value: unknown) => {
+    const request = parseSessionDetailRequest(value);
+    return {
+      revision: request.revision,
+      run: (database: SessionQuerySqliteDatabase, trace?: SessionQuerySqliteTrace) =>
+        runSessionDetailAnchor(database, request, trace),
+      validateResult: (result: unknown) => parseSessionDetailAnchorResult(result, request),
+    };
+  },
+  'session-lookup': (value: unknown) => {
+    const request = parseSessionLookupRequest(value);
+    return {
+      revision: request.revision,
+      run: (database: SessionQuerySqliteDatabase, trace?: SessionQuerySqliteTrace) =>
+        runSessionLookup(database, request, trace),
+      validateResult: (result: unknown) => parseSessionLookupResult(result, request),
+    };
+  },
 };
