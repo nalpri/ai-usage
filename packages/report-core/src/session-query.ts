@@ -5,13 +5,10 @@ import * as Schema from 'effect/Schema';
 import * as SchemaIssue from 'effect/SchemaIssue';
 import * as SchemaTransformation from 'effect/SchemaTransformation';
 import { buildCampaignChronology, type CampaignChronology } from './campaign-chronology';
-import { rtkSavingsPct } from './csv';
 import { isRecord } from './datasets';
 import { fnv1a64 } from './fnv1a64';
-import { modelGroupKey } from './model-identity';
 import { freezePreparedSearch } from './prepared-search';
-import { normalizeProjectIdentity } from './project-group';
-import { type ApiPriceMeasurement, combineApiPriceMeasurements, parseApiPriceMeasurement } from './provenance';
+import { type ApiPriceMeasurement, parseApiPriceMeasurement } from './provenance';
 import { MAX_SESSION_QUERY_PAGE_SIZE, MAX_SESSION_QUERY_RESULT_BYTES } from './report-budgets';
 import type { SerializedRow } from './report-data';
 import { type BoundaryIssue, boundaryFailureMessage, decodeOwned, normalizedBy } from './schema-boundary';
@@ -25,9 +22,31 @@ import {
   SERIALIZED_USAGE_ROW_KEYS,
 } from './serialized-usage-validation';
 import { isServedRevision, parseServedRevision } from './served-revision';
+import {
+  buildSessionCampaignTableItems,
+  sessionCampaignChildren,
+  sessionCampaignDisplayRow,
+  sessionCampaignIdentityForRow,
+} from './session-campaigns';
+import {
+  CURSOR_PATTERN,
+  nextCursor,
+  offsetFromCursor,
+  type SessionCursorScope,
+  sessionNeighbors,
+  sessionPageWindow,
+} from './session-pagination';
+import {
+  compareSessionIdentityValues,
+  enrichSessionPresentationRow,
+  isSessionSortField,
+  type SessionPresentationRow,
+  type SessionSortField,
+  sessionModelKeys,
+  sessionSortFields,
+} from './session-presentation';
 import { zonedWeekdayHourForTimestamp } from './time-zone';
 import { isSessionOrigin, type SessionOrigin, sessionOrigins } from './types';
-import { usageRowApiPriceMeasurement, usageRowModelContributions } from './usage-row';
 
 export {
   buildCampaignChronology,
@@ -37,54 +56,47 @@ export {
   createCampaignChronologyAccumulator,
 } from './campaign-chronology';
 export { MAX_SESSION_QUERY_PAGE_SIZE } from './report-budgets';
+export {
+  buildSessionCampaignTableItems,
+  buildSessionCampaignTimelineIdentities,
+  buildSessionCampaignTotals,
+  buildSessionCampaignViews,
+  campaignBadgeLabelForSessionRow,
+  classifierRollupLabelForSessionRow,
+  type SessionCampaignTableItem,
+  type SessionCampaignTimelineIdentity,
+  type SessionCampaignTotals,
+  type SessionCampaignView,
+  sessionCampaignCostFields,
+  sessionCampaignDisplayRow,
+  sessionCampaignIdentityForRow,
+  sessionCampaignKeyFor,
+} from './session-campaigns';
+export { SessionQueryCursorError } from './session-pagination';
+export {
+  buildSortedSessionPresentationRows,
+  compareSessionIdentityValues,
+  compareSessionPresentationRows,
+  compareSessionTextValues,
+  enrichSessionPresentationRow,
+  isSessionSortField,
+  type SessionPresentationRow,
+  type SessionSortField,
+  type SessionTextSortField,
+  sessionModelKeys,
+  sessionOriginLabel,
+  sessionOriginLabels,
+  sessionRowIdentity,
+  sessionSortFields,
+  sessionTextSortFields,
+  sortValueForSessionColumn,
+} from './session-presentation';
 export type { SessionOrigin } from './types';
 export { isSessionOrigin, sessionOrigins } from './types';
 
 const MAX_CURSOR_LENGTH = 4096;
 const MAX_FILTER_LIST_LENGTH = 100;
 const MAX_STRING_LENGTH = 512;
-const CURSOR_PATTERN = /^sq1\.([0-9a-f]{16})\.([0-9a-z]+)$/;
-const OPENCODE_PROVIDER_SUFFIX = /\s*\(OC\)\s*$/;
-
-export const sessionSortFields = [
-  'date',
-  'session',
-  'harness',
-  'machine',
-  'provider',
-  'project',
-  'model',
-  'tokIn',
-  'tokOut',
-  'cache',
-  'tokCw',
-  'fresh',
-  'total',
-  'rtkSaved',
-  'cost',
-  'actual',
-  'quota',
-  'duration',
-  'calls',
-  'turns',
-  'tools',
-  'lines',
-  'subagent',
-  'partial',
-  'ambiguous',
-] as const;
-
-export type SessionSortField = (typeof sessionSortFields)[number];
-
-export const sessionTextSortFields = [
-  'session',
-  'harness',
-  'machine',
-  'provider',
-  'project',
-  'model',
-] as const satisfies readonly SessionSortField[];
-export type SessionTextSortField = (typeof sessionTextSortFields)[number];
 
 export const sessionFieldFilterKeys = ['campaign', 'provider', 'model', 'project'] as const;
 export type SessionFieldFilterKey = (typeof sessionFieldFilterKeys)[number];
@@ -208,13 +220,6 @@ export class SessionQueryValidationError extends Error {
   }
 }
 
-export class SessionQueryCursorError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'SessionQueryCursorError';
-  }
-}
-
 const assertSessionQueryResultSize = (value: unknown, label: string): void => {
   let serialized: string;
   try {
@@ -226,99 +231,6 @@ const assertSessionQueryResultSize = (value: unknown, label: string): void => {
     throw new SessionQueryValidationError(`${label} exceeds the ${MAX_SESSION_QUERY_RESULT_BYTES}-byte limit`);
   }
 };
-
-export type SessionPresentationRow = SerializedRow & {
-  activeTime: number | null;
-  /** Campaign members that reported no actual cost; present only when `costActual` is a known subtotal. */
-  campaignActualUnknownCount?: number;
-  campaignClassifierCount?: number;
-  campaignClassifierFreshTokens?: number;
-  campaignKey?: string;
-  /** Campaign members that reported no subscription value; present only when `costQuota` is a known subtotal. */
-  campaignQuotaUnknownCount?: number;
-  campaignTotalCount?: number;
-  campaignVisibleCount?: number;
-  children?: SessionPresentationRow[];
-  modelLabel: string;
-  modelKey: string;
-  origin?: SessionOrigin;
-  priceMeasurement?: ApiPriceMeasurement;
-  projectLabel: string;
-  projectKey: string;
-  providerDisplay: string;
-  rowId: string;
-  searchText: string;
-  sortDate: number;
-  sortHarness: string;
-  sortMachine: string;
-  sortModel: string;
-  sortProject: string;
-  sortProvider: string;
-  sortSession: string;
-};
-
-export const sessionOriginLabels = {
-  classifier: 'Automated review',
-  human: 'Human',
-  subagent: 'Delegated',
-} as const satisfies Record<SessionOrigin, string>;
-
-export const sessionOriginLabel = (origin: SessionOrigin): string => sessionOriginLabels[origin];
-
-export interface SessionCampaignTotals {
-  actualCost: number | null;
-  /** Members whose actual cost is unknown; a non-null `actualCost` with a count above 0 is a known subtotal. */
-  actualUnknownCount: number;
-  cacheRead: number;
-  cacheWrite: number;
-  calls: number;
-  costKnown: boolean;
-  costQuota: number | null;
-  durationMs: number | null;
-  freshTokens: number;
-  lineDelta: number | null;
-  linesAdded: number | null;
-  linesDeleted: number | null;
-  priceMeasurement: ApiPriceMeasurement;
-  /** Whether any member declares a subscription value (only the Cursor export does). */
-  quotaDeclared: boolean;
-  /** Members whose subscription value is unknown; a non-null `costQuota` with a count above 0 is a known subtotal. */
-  quotaUnknownCount: number;
-  rtkCommandCount: number;
-  rtkInputTokens: number;
-  rtkOutputTokens: number;
-  rtkSavedTokens: number;
-  tokenTotal: number;
-  tokIn: number;
-  tokOut: number;
-  tools: number;
-  totalCost: number;
-  turns: number;
-}
-
-export interface SessionCampaignView {
-  allChildren: SessionPresentationRow[];
-  allClassifiers: SessionPresentationRow[];
-  allRows: SessionPresentationRow[];
-  allTotals: SessionCampaignTotals;
-  campaignKey: string;
-  /** Members that satisfy the current query; the classifier rollup is excluded. */
-  matchedRows: SessionPresentationRow[];
-  root: SessionPresentationRow;
-  rootSourceSessionId: string;
-  totalCount: number;
-  visibleChildren: SessionPresentationRow[];
-  visibleCount: number;
-  visibleRows: SessionPresentationRow[];
-  visibleTotals: SessionCampaignTotals;
-}
-
-export interface SessionCampaignTableItem {
-  campaign: SessionCampaignView;
-  children: SessionPresentationRow[];
-  kind: 'campaign';
-  row: SessionPresentationRow;
-}
 
 export interface SessionPageItem {
   campaignKey: string;
@@ -380,7 +292,6 @@ export type SessionQueryServerResult<Result> =
       revision: string;
     };
 
-const sessionSortFieldSet = new Set<string>(sessionSortFields);
 const sessionFieldFilterKeySet = new Set<string>(sessionFieldFilterKeys);
 /** Every key a presentation row may hold: its serialized usage row's, then the presentation fields. */
 export const SESSION_PRESENTATION_ROW_KEYS: ReadonlySet<string> = new Set([
@@ -411,9 +322,6 @@ export const SESSION_PRESENTATION_ROW_KEYS: ReadonlySet<string> = new Set([
   'sortSession',
 ]);
 
-export const isSessionSortField = (value: unknown): value is SessionSortField =>
-  typeof value === 'string' && sessionSortFieldSet.has(value);
-
 export const isSessionFieldFilterKey = (value: unknown): value is SessionFieldFilterKey =>
   typeof value === 'string' && sessionFieldFilterKeySet.has(value);
 
@@ -438,15 +346,6 @@ const requireTrimmedString = (value: unknown, label: string, maxLength = MAX_STR
   }
   return value;
 };
-
-export const compareSessionIdentityValues = (left: string, right: string): number => {
-  if (left === right) {
-    return 0;
-  }
-  return left < right ? -1 : 1;
-};
-
-export const compareSessionTextValues = (left: string, right: string): number => left.localeCompare(right);
 
 const normalizeStringList = (value: unknown, label: string): string[] => {
   if (!Array.isArray(value) || value.length > MAX_FILTER_LIST_LENGTH) {
@@ -2186,524 +2085,6 @@ export const activeTimeMatchesLocalTimeCell = (
   return activeCell.weekday === cell.weekday && activeCell.hour === cell.hour;
 };
 
-const activeTimeForRow = (row: SerializedRow): number | null => {
-  const value = row.activeDate ?? row.date;
-  if (!value) {
-    return null;
-  }
-  const time = new Date(value).getTime();
-  return Number.isFinite(time) ? time : null;
-};
-
-export const sessionRowIdentity = (row: SerializedRow): string =>
-  `session-row-v1:${fnv1a64(
-    JSON.stringify([
-      row.source?.machineId ?? '',
-      row.source?.sourceSessionId ?? '',
-      row.projectSourceId ?? '',
-      row.source?.sourcePath ?? '',
-      row.source?.artifactPath ?? '',
-      row.activeDate ?? row.date ?? '',
-      row.harness,
-      row.provider,
-      row.model,
-      row.models ?? [],
-      row.project,
-      row.sessionLabel,
-    ]),
-  )}`;
-
-const sessionModelLabel = (row: SerializedRow): string => (row.models?.length ? row.models.join(' → ') : row.model);
-
-export const sessionModelKeys = (row: SerializedRow): string[] => [
-  ...new Set([
-    ...usageRowModelContributions(row).map(({ key }) => key),
-    ...(row.models?.length ? row.models : [row.model]).map((model) => modelGroupKey(model)),
-  ]),
-];
-
-const providerPresentationLabel = (provider: string): string =>
-  provider.replace(OPENCODE_PROVIDER_SUFFIX, ' · via OpenCode');
-
-export const enrichSessionPresentationRow = (row: SerializedRow): SessionPresentationRow => {
-  const activeTime = activeTimeForRow(row);
-  const modelLabel = sessionModelLabel(row);
-  const modelKey = modelGroupKey(row.model);
-  const projectLabel = row.project || '(unknown)';
-  const projectKey =
-    row.projectGroupId ??
-    row.projectSourceId ??
-    (normalizeProjectIdentity(row.rawProject ?? projectLabel) || '(unknown)');
-  const providerDisplay = providerPresentationLabel(row.provider);
-  const machineLabel = row.source?.machineLabel ?? '';
-  return {
-    ...row,
-    activeTime,
-    modelLabel,
-    modelKey,
-    projectLabel,
-    projectKey,
-    providerDisplay,
-    rowId: sessionRowIdentity(row),
-    searchText:
-      `${row.sessionLabel} ${row.project} ${row.rawProject ?? ''} ${projectLabel} ${modelLabel} ${row.provider} ${providerDisplay} ${row.harness} ${machineLabel}`.toLowerCase(),
-    sortDate: activeTime ?? 0,
-    sortHarness: row.harness.toLowerCase(),
-    sortMachine: machineLabel.toLowerCase(),
-    sortModel: modelKey.toLowerCase(),
-    sortProject: projectLabel.toLowerCase(),
-    sortProvider: providerDisplay.toLowerCase(),
-    sortSession: row.sessionLabel.toLowerCase(),
-  };
-};
-
-export const sortValueForSessionColumn = (row: SessionPresentationRow, columnId: SessionSortField): number | string => {
-  switch (columnId) {
-    case 'date':
-      return row.sortDate;
-    case 'session':
-      return row.sortSession;
-    case 'harness':
-      return row.sortHarness;
-    case 'machine':
-      return row.sortMachine;
-    case 'provider':
-      return row.sortProvider;
-    case 'project':
-      return row.sortProject;
-    case 'model':
-      return row.sortModel;
-    case 'tokIn':
-      return row.tokIn;
-    case 'tokOut':
-      return row.tokOut;
-    case 'cache':
-      return row.tokCr;
-    case 'tokCw':
-      return row.tokCw;
-    case 'fresh':
-      return row.freshTokens;
-    case 'total':
-      return row.tokenTotal;
-    case 'rtkSaved':
-      return rtkSavingsPct(row) ?? 0;
-    case 'cost':
-      return row.costKnown || row.costApprox > 0 ? row.costApprox : Number.NEGATIVE_INFINITY;
-    case 'actual':
-      return row.costActual ?? Number.NEGATIVE_INFINITY;
-    case 'quota':
-      return row.costQuota ?? 0;
-    case 'duration':
-      return row.durationMs ?? 0;
-    case 'calls':
-      return row.calls;
-    case 'turns':
-      return row.turns;
-    case 'tools':
-      return row.tools;
-    case 'lines':
-      return row.lineDelta ?? 0;
-    case 'subagent':
-      return row.subagent ? 1 : 0;
-    case 'partial':
-      return row.partial ? 1 : 0;
-    case 'ambiguous':
-      return row.ambiguous ? 1 : 0;
-    default:
-      throw new Error(`Unknown session sort field: ${columnId}`);
-  }
-};
-
-const compareSortValues = (left: number | string, right: number | string): number => {
-  if (typeof left === 'string' || typeof right === 'string') {
-    return compareSessionTextValues(String(left), String(right));
-  }
-  if (left === right) {
-    return 0;
-  }
-  return left > right ? 1 : -1;
-};
-
-export const compareSessionPresentationRows =
-  (sorting: readonly { desc: boolean; id: string }[]) =>
-  (left: SessionPresentationRow, right: SessionPresentationRow): number => {
-    for (const sort of sorting) {
-      if (!isSessionSortField(sort.id)) {
-        continue;
-      }
-      const comparison = compareSortValues(
-        sortValueForSessionColumn(left, sort.id),
-        sortValueForSessionColumn(right, sort.id),
-      );
-      if (comparison !== 0) {
-        return sort.desc ? -comparison : comparison;
-      }
-    }
-    return compareSessionIdentityValues(left.rowId, right.rowId);
-  };
-
-export const buildSortedSessionPresentationRows = (
-  rows: SessionPresentationRow[],
-  sorting: readonly { desc: boolean; id: string }[],
-): SessionPresentationRow[] => [...rows].sort(compareSessionPresentationRows(sorting));
-
-export const sessionCampaignKeyFor = (row: SessionPresentationRow, rootSourceSessionId: string): string =>
-  [row.source?.machineId ?? 'local', row.source?.harnessKey ?? row.harness, rootSourceSessionId].join(':');
-
-// Missing lineage defaults to the row itself, which makes a parentless automated review a standalone
-// campaign. An explicitly declared root remains authoritative and is validated when the campaign is built.
-export const sessionCampaignIdentityForRow = (row: SessionPresentationRow) => {
-  const declaredSourceSessionId = row.source?.sourceSessionId ?? null;
-  const declaredRootSourceSessionId = row.source?.rootSourceSessionId ?? null;
-  const sourceSessionId = declaredSourceSessionId ?? row.rowId;
-  const rootSourceSessionId = declaredRootSourceSessionId ?? declaredSourceSessionId ?? row.rowId;
-  return {
-    campaignKey: sessionCampaignKeyFor(row, rootSourceSessionId),
-    rootSourceSessionId,
-    sourceSessionId,
-  };
-};
-
-const sumNullable = (
-  rows: SessionPresentationRow[],
-  value: (row: SessionPresentationRow) => number | null | undefined,
-): number | null => {
-  let present = false;
-  let total = 0;
-  for (const row of rows) {
-    const next = value(row);
-    if (next == null) {
-      continue;
-    }
-    present = true;
-    total += next;
-  }
-  return present ? total : null;
-};
-
-const campaignRootFromRows = (rows: SessionPresentationRow[]): SessionPresentationRow | undefined =>
-  rows.find((row) => {
-    const sourceSessionId = row.source?.sourceSessionId;
-    return Boolean(sourceSessionId && sourceSessionId === row.source?.rootSourceSessionId);
-  });
-
-/**
- * The root duration represents the orchestrator's active work. Child
- * rollout spans overlap the root and each other, so summing them inflates the
- * campaign duration.
- */
-export const buildSessionCampaignTotals = (
-  rows: SessionPresentationRow[],
-  campaignRoot = campaignRootFromRows(rows),
-): SessionCampaignTotals => {
-  const priceMeasurement = combineApiPriceMeasurements(rows.map(usageRowApiPriceMeasurement));
-  return {
-    // Unknown stays unknown (null); a sum of known and unknown members is a known subtotal (ADR 0016).
-    actualCost: sumNullable(rows, (row) => row.costActual),
-    actualUnknownCount: rows.filter((row) => row.costActual == null).length,
-    cacheRead: rows.reduce((sum, row) => sum + row.tokCr, 0),
-    cacheWrite: rows.reduce((sum, row) => sum + row.tokCw, 0),
-    calls: rows.reduce((sum, row) => sum + row.calls, 0),
-    costKnown: priceMeasurement.state !== 'partially measured',
-    costQuota: sumNullable(rows, (row) => row.costQuota),
-    durationMs: campaignRoot?.durationMs ?? null,
-    freshTokens: rows.reduce((sum, row) => sum + row.freshTokens, 0),
-    lineDelta: sumNullable(rows, (row) => row.lineDelta),
-    linesAdded: sumNullable(rows, (row) => row.linesAdded),
-    linesDeleted: sumNullable(rows, (row) => row.linesDeleted),
-    priceMeasurement,
-    quotaDeclared: rows.some((row) => Object.hasOwn(row, 'costQuota')),
-    quotaUnknownCount: rows.filter((row) => row.costQuota == null).length,
-    rtkCommandCount: rows.reduce((sum, row) => sum + (row.rtkCommandCount ?? 0), 0),
-    rtkInputTokens: rows.reduce((sum, row) => sum + (row.rtkInputTokens ?? 0), 0),
-    rtkOutputTokens: rows.reduce((sum, row) => sum + (row.rtkOutputTokens ?? 0), 0),
-    rtkSavedTokens: rows.reduce((sum, row) => sum + (row.rtkSavedTokens ?? 0), 0),
-    tokenTotal: rows.reduce((sum, row) => sum + row.tokenTotal, 0),
-    tokIn: rows.reduce((sum, row) => sum + row.tokIn, 0),
-    tokOut: rows.reduce((sum, row) => sum + row.tokOut, 0),
-    tools: rows.reduce((sum, row) => sum + row.tools, 0),
-    totalCost: priceMeasurement.knownCost,
-    turns: rows.reduce((sum, row) => sum + row.turns, 0),
-  };
-};
-
-export const buildSessionCampaignViews = (
-  allRows: SessionPresentationRow[],
-  visibleRows: SessionPresentationRow[],
-): SessionCampaignView[] => {
-  const visibleIds = new Set(visibleRows.map((row) => row.rowId));
-  const groups = new Map<string, SessionPresentationRow[]>();
-  for (const row of allRows) {
-    const identity = sessionCampaignIdentityForRow(row);
-    const group = groups.get(identity.campaignKey) ?? [];
-    group.push(row);
-    groups.set(identity.campaignKey, group);
-  }
-
-  const campaigns: SessionCampaignView[] = [];
-  for (const [campaignKey, rows] of groups) {
-    const firstIdentity = sessionCampaignIdentityForRow(rows[0]!);
-    const root =
-      rows.find(
-        (row) =>
-          row.source?.sourceSessionId === firstIdentity.rootSourceSessionId ||
-          (!row.source?.sourceSessionId && row.rowId === firstIdentity.rootSourceSessionId),
-      ) ?? (rows.some((row) => row.origin === 'classifier') ? undefined : rows[0]);
-    if (!root) {
-      throw new Error(`Classifier campaign ${campaignKey} has no resolvable parent session`);
-    }
-    const allChildren = rows.filter((row) => row !== root);
-    // A parentless automated review is the campaign root itself, not a
-    // classifier child to roll up into its own totals a second time.
-    const allClassifiers = rows.filter((row) => row !== root && row.origin === 'classifier');
-    const matchedRows = rows.filter((row) => visibleIds.has(row.rowId));
-    if (matchedRows.length === 0) {
-      continue;
-    }
-    const visibleIdsWithClassifierRollup = new Set([...matchedRows, ...allClassifiers].map((row) => row.rowId));
-    const visibleRowsForTotals = rows.filter((row) => visibleIdsWithClassifierRollup.has(row.rowId));
-    const visibleChildren = allChildren.filter((row) => visibleIdsWithClassifierRollup.has(row.rowId));
-    campaigns.push({
-      allChildren,
-      allClassifiers,
-      allRows: rows,
-      allTotals: buildSessionCampaignTotals(rows, root),
-      campaignKey,
-      matchedRows,
-      root,
-      rootSourceSessionId: firstIdentity.rootSourceSessionId,
-      totalCount: rows.length,
-      visibleChildren,
-      visibleCount: matchedRows.length,
-      visibleRows: visibleRowsForTotals,
-      visibleTotals: buildSessionCampaignTotals(visibleRowsForTotals, root),
-    });
-  }
-  return campaigns;
-};
-
-export interface SessionCampaignTimelineIdentity {
-  key: string;
-  label: string;
-}
-
-export const buildSessionCampaignTimelineIdentities = (
-  rows: SessionPresentationRow[],
-): ReadonlyMap<string, SessionCampaignTimelineIdentity> => {
-  const identities = new Map<string, SessionCampaignTimelineIdentity>();
-  for (const row of rows) {
-    identities.set(row.rowId, { key: `session:${row.rowId}`, label: row.sessionLabel });
-  }
-  for (const campaign of buildSessionCampaignViews(rows, rows)) {
-    const identity = { key: `campaign:${campaign.campaignKey}`, label: campaign.root.sessionLabel };
-    for (const row of campaign.allRows) {
-      identities.set(row.rowId, identity);
-    }
-  }
-  return identities;
-};
-
-const campaignSortValue = (campaign: SessionCampaignView, columnId: SessionSortField): number | string => {
-  const { matchedRows, root, visibleRows, visibleTotals: totals } = campaign;
-  switch (columnId) {
-    case 'date':
-      return Math.max(...matchedRows.map((row) => row.sortDate));
-    case 'tokIn':
-      return totals.tokIn;
-    case 'tokOut':
-      return totals.tokOut;
-    case 'cache':
-      return totals.cacheRead;
-    case 'tokCw':
-      return totals.cacheWrite;
-    case 'fresh':
-      return totals.freshTokens;
-    case 'total':
-      return totals.tokenTotal;
-    case 'rtkSaved':
-      return totals.rtkInputTokens ? (totals.rtkSavedTokens / totals.rtkInputTokens) * 100 : 0;
-    case 'cost':
-      return totals.costKnown || totals.totalCost > 0 ? totals.totalCost : Number.NEGATIVE_INFINITY;
-    // An unknown campaign value sorts like an unknown child value (`sortValueForSessionColumn`).
-    case 'actual':
-      return totals.actualCost ?? Number.NEGATIVE_INFINITY;
-    case 'quota':
-      return totals.costQuota ?? 0;
-    case 'duration':
-      return totals.durationMs ?? 0;
-    case 'calls':
-      return totals.calls;
-    case 'turns':
-      return totals.turns;
-    case 'tools':
-      return totals.tools;
-    case 'lines':
-      return totals.lineDelta ?? 0;
-    case 'subagent':
-      return visibleRows.some((row) => row.subagent) ? 1 : 0;
-    case 'partial':
-      return visibleRows.some((row) => row.partial) ? 1 : 0;
-    case 'ambiguous':
-      return visibleRows.some((row) => row.ambiguous) ? 1 : 0;
-    default:
-      return sortValueForSessionColumn(root, columnId);
-  }
-};
-
-const campaignItemIdentity = (item: SessionCampaignTableItem): string => `campaign:${item.campaign.campaignKey}`;
-
-const campaignItemSortValue = (item: SessionCampaignTableItem, columnId: SessionSortField): number | string =>
-  campaignSortValue(item.campaign, columnId);
-
-const compareCampaignItems =
-  (sorting: readonly { desc: boolean; id: string }[]) =>
-  (left: SessionCampaignTableItem, right: SessionCampaignTableItem): number => {
-    for (const sort of sorting) {
-      if (!isSessionSortField(sort.id)) {
-        continue;
-      }
-      const comparison = compareSortValues(campaignItemSortValue(left, sort.id), campaignItemSortValue(right, sort.id));
-      if (comparison !== 0) {
-        return sort.desc ? -comparison : comparison;
-      }
-    }
-    return compareSessionIdentityValues(campaignItemIdentity(left), campaignItemIdentity(right));
-  };
-
-export const buildSessionCampaignTableItems = (
-  allRows: SessionPresentationRow[],
-  visibleRows: SessionPresentationRow[],
-  sorting: readonly { desc: boolean; id: string }[],
-  preparedCampaigns?: SessionCampaignView[],
-): SessionCampaignTableItem[] => {
-  const campaigns = preparedCampaigns ?? buildSessionCampaignViews(allRows, visibleRows);
-  const campaignByKey = new Map(campaigns.map((campaign) => [campaign.campaignKey, campaign]));
-  const emittedCampaigns = new Set<string>();
-  const items: SessionCampaignTableItem[] = [];
-
-  for (const row of visibleRows) {
-    const identity = sessionCampaignIdentityForRow(row);
-    const campaign = campaignByKey.get(identity.campaignKey);
-    if (campaign && !emittedCampaigns.has(campaign.campaignKey)) {
-      emittedCampaigns.add(campaign.campaignKey);
-      items.push({ campaign, children: campaign.visibleChildren, kind: 'campaign', row: campaign.root });
-    }
-  }
-  for (const campaign of campaigns) {
-    if (!emittedCampaigns.has(campaign.campaignKey)) {
-      emittedCampaigns.add(campaign.campaignKey);
-      items.push({ campaign, children: campaign.visibleChildren, kind: 'campaign', row: campaign.root });
-    }
-  }
-  return items.sort(compareCampaignItems(sorting));
-};
-
-/**
- * A campaign row's actual cost and subscription value. Unknown stays `null`; a known subtotal that
- * left members out carries their count, so it presents as a lower bound (ADR 0016). Subscription
- * value is declared only when a contributing member declares it, as on session rows (only the
- * Cursor export does). Exported so the SQLite projection emits exactly the same keys (ADR 0018).
- */
-export const sessionCampaignCostFields = (
-  totals: Pick<
-    SessionCampaignTotals,
-    'actualCost' | 'actualUnknownCount' | 'costQuota' | 'quotaDeclared' | 'quotaUnknownCount'
-  >,
-): Pick<
-  SessionPresentationRow,
-  'campaignActualUnknownCount' | 'campaignQuotaUnknownCount' | 'costActual' | 'costQuota'
-> => ({
-  costActual: totals.actualCost,
-  ...(totals.actualCost !== null && totals.actualUnknownCount > 0
-    ? { campaignActualUnknownCount: totals.actualUnknownCount }
-    : {}),
-  ...(totals.quotaDeclared ? { costQuota: totals.costQuota } : {}),
-  ...(totals.costQuota !== null && totals.quotaUnknownCount > 0
-    ? { campaignQuotaUnknownCount: totals.quotaUnknownCount }
-    : {}),
-});
-
-export const sessionCampaignDisplayRow = (
-  campaign: SessionCampaignView,
-  sorting: readonly { desc: boolean; id: string }[],
-  includeChildren = true,
-): SessionPresentationRow => {
-  const totals = campaign.visibleTotals;
-  const rootWithoutModelAttribution = { ...campaign.root };
-  Reflect.deleteProperty(rootWithoutModelAttribution, 'modelSegments');
-  // The campaign declares its own subscription value (`sessionCampaignCostFields`), never the root's.
-  Reflect.deleteProperty(rootWithoutModelAttribution, 'costQuota');
-  const latestVisibleRow = campaign.matchedRows.reduce(
-    (latest, row) => (row.sortDate > latest.sortDate ? row : latest),
-    campaign.matchedRows[0] ?? campaign.root,
-  );
-  return {
-    ...rootWithoutModelAttribution,
-    activeDate: latestVisibleRow.activeDate,
-    activeTime: latestVisibleRow.activeTime,
-    ambiguous: campaign.visibleRows.some((row) => row.ambiguous),
-    campaignClassifierCount: campaign.allClassifiers.length,
-    campaignClassifierFreshTokens: campaign.allClassifiers.reduce((sum, row) => sum + row.freshTokens, 0),
-    campaignKey: campaign.campaignKey,
-    campaignTotalCount: campaign.totalCount,
-    campaignVisibleCount: campaign.visibleCount,
-    calls: totals.calls,
-    ...(includeChildren ? { children: buildSortedSessionPresentationRows(campaign.visibleChildren, sorting) } : {}),
-    ...sessionCampaignCostFields(totals),
-    costApprox: totals.totalCost,
-    costKnown: totals.costKnown,
-    durationMs: totals.durationMs,
-    freshTokens: totals.freshTokens,
-    lineDelta: totals.lineDelta,
-    linesAdded: totals.linesAdded,
-    linesDeleted: totals.linesDeleted,
-    // The latest child only controls campaign recency; model identity remains
-    // representative of the root orchestrator session.
-    model: campaign.root.model,
-    modelKey: campaign.root.modelKey,
-    modelLabel: campaign.root.modelLabel,
-    partial: campaign.visibleRows.some((row) => row.partial),
-    priceMeasurement: totals.priceMeasurement,
-    rtkCommandCount: totals.rtkCommandCount,
-    rtkInputTokens: totals.rtkInputTokens,
-    rtkOutputTokens: totals.rtkOutputTokens,
-    rtkSavedTokens: totals.rtkSavedTokens,
-    sessionLabel: campaign.root.sessionLabel,
-    sortDate: latestVisibleRow.sortDate,
-    sortModel: campaign.root.sortModel,
-    tokCr: totals.cacheRead,
-    tokCw: totals.cacheWrite,
-    tokenTotal: totals.tokenTotal,
-    tokIn: totals.tokIn,
-    tokOut: totals.tokOut,
-    tools: totals.tools,
-    turns: totals.turns,
-    usageUnavailable: campaign.visibleRows.every((row) => row.usageUnavailable),
-  };
-};
-
-export const campaignBadgeLabelForSessionRow = (row: SessionPresentationRow): string | null => {
-  if (!row.campaignKey || row.campaignTotalCount == null || row.campaignVisibleCount == null) {
-    return null;
-  }
-  // A one-session campaign is just a session; the qualifier only earns its
-  // place when there are members to qualify. A filtered campaign says how
-  // many of its members the current filters show.
-  if (row.campaignTotalCount <= 1) {
-    return null;
-  }
-  const count =
-    row.campaignVisibleCount < row.campaignTotalCount
-      ? `${row.campaignVisibleCount} of ${row.campaignTotalCount}`
-      : `${row.campaignVisibleCount}`;
-  return `Campaign · ${count} sessions`;
-};
-
-export const classifierRollupLabelForSessionRow = (row: SessionPresentationRow): string | null => {
-  const count = row.campaignClassifierCount ?? 0;
-  return count > 0 ? `+ ${count} automated ${count === 1 ? 'review' : 'reviews'}` : null;
-};
-
 const matchesExactFields = (row: SessionPresentationRow, fields: SessionFieldFilters): boolean => {
   if (
     fields.campaign !== undefined &&
@@ -2756,68 +2137,27 @@ export const matchesSessionQuery = (
   return true;
 };
 
-const cursorScopeHash = (revision: string, requestFingerprint: string): string =>
-  fnv1a64(`${revision}\n${requestFingerprint}`);
-
 const parseCursorScope = (
   request: Pick<SessionQueryRequest, 'cursor' | 'revision'>,
   requestFingerprint: string,
-): { cursor: string | null; requestFingerprint: string; revision: string } => ({
+): SessionCursorScope => ({
   cursor: parseCursor(request.cursor),
   requestFingerprint: requireTrimmedString(requestFingerprint, 'requestFingerprint'),
   revision: parseSessionRevision(request.revision),
 });
 
-const offsetFromCursor = (cursor: string | null, revision: string, requestFingerprint: string): number => {
-  if (cursor === null) {
-    return 0;
-  }
-  const match = CURSOR_PATTERN.exec(cursor);
-  if (!match || match[1] !== cursorScopeHash(revision, requestFingerprint)) {
-    throw new SessionQueryCursorError('Session query cursor does not match the requested revision and query');
-  }
-  const offset = Number.parseInt(match[2] ?? '', 36);
-  if (!Number.isSafeInteger(offset) || offset < 0) {
-    throw new SessionQueryCursorError('Session query cursor contains an invalid offset');
-  }
-  return offset;
-};
-
 /** Validate an opaque cursor and return its storage offset for a validated query scope. */
 export const sessionQueryPageOffset = (
   request: Pick<SessionQueryRequest, 'cursor' | 'revision'>,
   requestFingerprint: string,
-): number => {
-  const scope = parseCursorScope(request, requestFingerprint);
-  return offsetFromCursor(scope.cursor, scope.revision, scope.requestFingerprint);
-};
+): number => offsetFromCursor(parseCursorScope(request, requestFingerprint));
 
 /** Issue the next opaque cursor after storage has fetched pageSize + 1 rows. */
 export const sessionQueryNextCursor = (
   request: Pick<SessionQueryRequest, 'cursor' | 'revision'>,
   requestFingerprint: string,
   nextOffset: number,
-): string => {
-  const scope = parseCursorScope(request, requestFingerprint);
-  if (!Number.isSafeInteger(nextOffset) || nextOffset < 0) {
-    throw new SessionQueryCursorError('Session query cursor offset must be a non-negative safe integer');
-  }
-  return `sq1.${cursorScopeHash(scope.revision, scope.requestFingerprint)}.${nextOffset.toString(36)}`;
-};
-
-const boundedPage = <T>(
-  items: T[],
-  pageSize: number,
-  offset: number,
-): { hasMore: boolean; items: T[]; nextOffset: number } => {
-  const pageWithSentinel = items.slice(offset, offset + pageSize + 1);
-  const hasMore = pageWithSentinel.length > pageSize;
-  return {
-    hasMore,
-    items: hasMore ? pageWithSentinel.slice(0, pageSize) : pageWithSentinel,
-    nextOffset: offset + pageSize,
-  };
-};
+): string => nextCursor(parseCursorScope(request, requestFingerprint), nextOffset);
 
 /**
  * Static/fixture projection for parity with the storage query contract. Served
@@ -2830,11 +2170,11 @@ export const projectSessionPage = (
   timeZone = 'UTC',
 ): SessionPageResult => {
   const { request, fingerprint: requestFingerprint } = prepareSessionQuery(input);
-  const offset = sessionQueryPageOffset(request, requestFingerprint);
+  const takePage = sessionPageWindow(parseCursorScope(request, requestFingerprint), request.pageSize);
   const allRows = rows.map(enrichSessionPresentationRow);
   const visibleRows = allRows.filter((row) => matchesSessionQuery(row, request, timeZone));
   const campaignItems = buildSessionCampaignTableItems(allRows, visibleRows, request.sort);
-  const page = boundedPage(campaignItems, request.pageSize, offset);
+  const page = takePage(campaignItems);
   const items: SessionPageItem[] = page.items.map((item) => ({
     campaignKey: item.campaign.campaignKey,
     chronology: buildCampaignChronology(item.campaign.allRows),
@@ -2844,7 +2184,7 @@ export const projectSessionPage = (
   return {
     itemCount: campaignItems.length,
     items,
-    nextCursor: page.hasMore ? sessionQueryNextCursor(request, requestFingerprint, page.nextOffset) : null,
+    nextCursor: page.nextCursor,
     requestFingerprint,
     revision: request.revision,
     sessionCount: visibleRows.length,
@@ -2857,28 +2197,25 @@ export const projectSessionCampaignChildren = (
   timeZone = 'UTC',
 ): SessionCampaignChildrenResult => {
   const { request, fingerprint: requestFingerprint } = prepareSessionCampaignChildren(input);
-  const offset = sessionQueryPageOffset(request.query, requestFingerprint);
+  const takePage = sessionPageWindow(parseCursorScope(request.query, requestFingerprint), request.query.pageSize);
   const allRows = rows.map(enrichSessionPresentationRow);
   const visibleRows = allRows.filter((row) => matchesSessionQuery(row, request.query, timeZone));
-  const campaign = buildSessionCampaignViews(allRows, visibleRows).find(
-    (candidate) => candidate.campaignKey === request.campaignKey,
+  const { children, root, sessionCount } = sessionCampaignChildren(
+    allRows,
+    visibleRows,
+    request.campaignKey,
+    request.query.sort,
   );
-  const root = buildSessionCampaignViews(allRows, allRows).find(
-    (candidate) => candidate.campaignKey === request.campaignKey,
-  )?.root;
-  const children = campaign ? buildSortedSessionPresentationRows(campaign.visibleChildren, request.query.sort) : [];
-  const visibleIds = new Set(visibleRows.map((row) => row.rowId));
-  const visibleSessionCount = campaign?.allChildren.filter((row) => visibleIds.has(row.rowId)).length ?? 0;
-  const page = boundedPage(children, request.query.pageSize, offset);
+  const page = takePage(children);
   return {
     campaignKey: request.campaignKey,
     itemCount: children.length,
     items: page.items,
-    nextCursor: page.hasMore ? sessionQueryNextCursor(request.query, requestFingerprint, page.nextOffset) : null,
+    nextCursor: page.nextCursor,
     requestFingerprint,
     revision: request.query.revision,
-    root: root ?? null,
-    sessionCount: visibleSessionCount,
+    root,
+    sessionCount,
   };
 };
 
@@ -2906,15 +2243,11 @@ export const projectSessionNeighbors = (
   timeZone = 'UTC',
 ): SessionNeighborResult => {
   const { request, fingerprint: requestFingerprint } = prepareSessionNeighbor(input);
-  const sequence = buildSortedSessionPresentationRows(
-    rows.map(enrichSessionPresentationRow).filter((row) => matchesSessionQuery(row, request.query, timeZone)),
-    request.query.sort,
-  );
-  const index = sequence.findIndex((row) => row.rowId === request.rowId);
+  const visibleRows = rows
+    .map(enrichSessionPresentationRow)
+    .filter((row) => matchesSessionQuery(row, request.query, timeZone));
   return {
-    found: index >= 0,
-    next: index >= 0 ? (sequence[index + 1] ?? null) : null,
-    previous: index >= 0 ? (sequence[index - 1] ?? null) : null,
+    ...sessionNeighbors(visibleRows, request.query.sort, request.rowId),
     requestFingerprint,
     revision: request.query.revision,
   };
