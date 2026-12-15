@@ -7,6 +7,7 @@ import {
   buildFocusedHeatmapFromAggregates,
   type FocusedBreakdownRequest,
   type FocusedOverviewRequest,
+  type FocusedOverviewResult,
   type FocusedReportQueryScope,
   type FocusedReportSupport,
   type FocusedRevisionRequest,
@@ -195,29 +196,11 @@ const insideRow = (path: Path): boolean => {
   return (index >= 0 && path.length > index + 1) || (providerIndex >= 0 && path.length > providerIndex + 2);
 };
 
-// The projected heatmap reads the clock; the fixture replaces it with one built at a fixed instant, so the
-// recorded outcomes do not change from one day to the next.
-const fixedHeatmap = buildFocusedHeatmapFromAggregates(
-  rows.map((entry) => ({
-    cost: entry.costApprox,
-    priceMeasurement: apiPriceMeasurement({
-      costKnown: true,
-      freshTokens: entry.freshTokens,
-      knownCost: entry.costApprox,
-    }),
-    sessions: 1,
-    time: Date.parse(entry.activeDate ?? ''),
-  })),
-  new Date('2026-07-13T12:00:00.000Z'),
-);
-const atFixedTime = <T extends { view: { heatmap: unknown } }>(result: T): T =>
-  result.view.heatmap === null ? result : { ...result, view: { ...result.view, heatmap: fixedHeatmap } };
-
-const overview = atFixedTime(projectFocusedOverview(rows, support, overviewRequest));
-const basicOverview = atFixedTime(projectFocusedOverview(rows, support, basicOverviewRequest));
-const emptyOverview = atFixedTime(projectFocusedOverview([], support, overviewRequest));
-
-const overviewInputs = (): Input[] => [
+const overviewInputs = (
+  overview: FocusedOverviewResult,
+  basicOverview: FocusedOverviewResult,
+  emptyOverview: FocusedOverviewResult,
+): Input[] => [
   ['the overview', overview],
   ['the empty overview', emptyOverview],
   ['the basic overview', basicOverview],
@@ -369,6 +352,47 @@ const overviewInputs = (): Input[] => [
   // pairs it forms come before the last recorded ones; 203 keeps every recorded pair.
   ...pairedFaults('overview', overview, { limit: 203, maxDepth: 2 }),
 ];
+
+// Contract parity imports only the request builders. Defer all host-calendar reads to the UTC run.
+const overviewCases = (): CharacterizationCase[] => {
+  // The projected heatmap reads the clock; the fixture replaces it with one built at a fixed instant, so the
+  // recorded outcomes do not change from one day to the next.
+  const fixedHeatmap = buildFocusedHeatmapFromAggregates(
+    rows.map((entry) => ({
+      cost: entry.costApprox,
+      priceMeasurement: apiPriceMeasurement({
+        costKnown: true,
+        freshTokens: entry.freshTokens,
+        knownCost: entry.costApprox,
+      }),
+      sessions: 1,
+      time: Date.parse(entry.activeDate ?? ''),
+    })),
+    new Date('2026-07-13T12:00:00.000Z'),
+  );
+  const atFixedTime = <T extends { view: { heatmap: unknown } }>(result: T): T =>
+    result.view.heatmap === null ? result : { ...result, view: { ...result.view, heatmap: fixedHeatmap } };
+
+  const overview = atFixedTime(projectFocusedOverview(rows, support, overviewRequest));
+  const basicOverview = atFixedTime(projectFocusedOverview(rows, support, basicOverviewRequest));
+  const emptyOverview = atFixedTime(projectFocusedOverview([], support, overviewRequest));
+
+  return [
+    ...casesFor(
+      'overview result',
+      (input) => parseFocusedReportQueryResult('overview', input, overviewRequest),
+      overviewInputs(overview, basicOverview, emptyOverview),
+    ),
+    ...casesFor(
+      'basic overview result',
+      (input) => parseFocusedReportQueryResult('overview', input, basicOverviewRequest),
+      [
+        ['the basic overview', basicOverview],
+        ['the advanced overview', overview],
+      ],
+    ),
+  ];
+};
 
 const breakdown = projectFocusedBreakdown(rows, support, breakdownRequest);
 const observatory = projectFocusedBreakdown(rows, support, observatoryRequest);
@@ -526,19 +550,7 @@ export const focusedReportQueryCharacterizationCases = (): CharacterizationCase[
   ...casesFor('parseFocusedBreakdownRequest', parseFocusedBreakdownRequest, breakdownRequestInputs()),
   ...casesFor('parseFocusedRevisionRequest', parseFocusedRevisionRequest, revisionRequestInputs()),
   ...casesFor('parseFocusedReportSupport', parseFocusedReportSupport, supportInputs()),
-  ...casesFor(
-    'overview result',
-    (input) => parseFocusedReportQueryResult('overview', input, overviewRequest),
-    overviewInputs(),
-  ),
-  ...casesFor(
-    'basic overview result',
-    (input) => parseFocusedReportQueryResult('overview', input, basicOverviewRequest),
-    [
-      ['the basic overview', basicOverview],
-      ['the advanced overview', overview],
-    ],
-  ),
+  ...overviewCases(),
   ...casesFor(
     'breakdown result',
     (input) => parseFocusedReportQueryResult('breakdown', input, breakdownRequest),
