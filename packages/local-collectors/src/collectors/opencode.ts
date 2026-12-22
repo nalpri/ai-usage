@@ -167,7 +167,9 @@ export interface OpenCodeCollectionResult {
 // wrote a version 20 file without them.
 // Version 21 repriced cached rows for the December 13 catalog update.
 // Version 22 includes summarisation calls recorded on v2 compaction messages.
-const OPENCODE_DB_CACHE_VERSION = 22;
+// Version 23 no longer marks a session partial for such a call alone, and gives a call without a
+// model to claude-agent when that provider owns the rest of the session.
+const OPENCODE_DB_CACHE_VERSION = 23;
 const OPENCODE_DB_CACHE_FILE = 'opencode-db-cache.json';
 // Observations are tens to hundreds; the bound guards a corrupt database, not
 // ordinary volume.
@@ -225,7 +227,7 @@ export const openCodeV2SkillPartSql = (limit: number) =>
 // direct prompt; the legacy schema needs the part predicate for the same cut.
 export const OPENCODE_V2_TURN_SQL = "SELECT session_id, id AS message_id FROM session_message WHERE type = 'user'";
 export const OPENCODE_V2_MESSAGE_SQL = `
-SELECT id, session_id, 'assistant' AS role, ${OPENCODE_MESSAGE_METRIC_COLUMNS}
+SELECT id, session_id, 'assistant' AS role, type = 'compaction' AS compaction, ${OPENCODE_MESSAGE_METRIC_COLUMNS}
 FROM session_message
 WHERE type IN ('assistant', 'compaction') AND json_valid(data)
   AND (type != 'compaction' OR (${OPENCODE_V2_COMPACTION_METRICS}))

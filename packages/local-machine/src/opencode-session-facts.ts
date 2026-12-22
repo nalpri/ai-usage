@@ -16,6 +16,8 @@ import {
 import { dominant, isJsonObject } from './text';
 
 export interface OpenCodeMessageFact {
+  /** Present on a v2 `compaction` call: OpenCode records no completion for it, and no model when it failed. */
+  compaction?: true;
   completedMs: number | null;
   cost: number;
   createdMs: number | null;
@@ -73,6 +75,10 @@ export const OPENCODE_FOREIGN_USAGE_PROVIDER_IDS: ReadonlySet<string> = new Set(
 export const isOpenCodeForeignUsageProvider = (providerId: string): boolean =>
   OPENCODE_FOREIGN_USAGE_PROVIDER_IDS.has(providerId);
 
+const UNRECORDED_PROVIDER_ID = '?';
+
+const isForeignFact = (fact: OpenCodeMessageFact): boolean => isOpenCodeForeignUsageProvider(fact.providerId);
+
 export interface OpenCodeUsageFactPartition {
   /** Facts another harness owns; never summed into OpenCode usage. */
   foreign: OpenCodeMessageFact[];
@@ -85,11 +91,19 @@ export interface OpenCodeUsageFactPartition {
  * ones another harness owns. Both the report collector and the on-demand
  * session analysis build their usage projection from `owned` only, so the two
  * stay identical; a session with no owned fact is not an OpenCode usage row.
+ * A failed compaction can keep its tokens and name no provider. When every other
+ * call of the session is foreign, that call is too. Anywhere else it stays an
+ * OpenCode call of an unrecorded model.
  */
 export const partitionOpenCodeUsageFacts = (facts: readonly OpenCodeMessageFact[]): OpenCodeUsageFactPartition => {
+  const foreignSession =
+    facts.some(isForeignFact) &&
+    facts.every(
+      (fact) => isForeignFact(fact) || (fact.compaction === true && fact.providerId === UNRECORDED_PROVIDER_ID),
+    );
   const partition: OpenCodeUsageFactPartition = { foreign: [], owned: [] };
   for (const fact of facts) {
-    (isOpenCodeForeignUsageProvider(fact.providerId) ? partition.foreign : partition.owned).push(fact);
+    (foreignSession || isForeignFact(fact) ? partition.foreign : partition.owned).push(fact);
   }
   return partition;
 };
@@ -168,11 +182,13 @@ export const decodeOpenCodeMessageRow = (value: unknown): OpenCodeMessageDecodeR
     return { kind: 'invalid' };
   }
   const time = isJsonObject(value.time) ? value.time : null;
-  const providerId = boundedString(value.providerID ?? value.provider_id ?? model?.providerID) ?? '?';
+  const providerId =
+    boundedString(value.providerID ?? value.provider_id ?? model?.providerID) ?? UNRECORDED_PROVIDER_ID;
   const modelId = boundedString(value.modelID ?? value.model_id ?? model?.id) ?? '?';
   return {
     kind: 'fact',
     value: {
+      ...(value.compaction === 1 ? { compaction: true as const } : {}),
       completedMs: timestampMs(time?.completed ?? value.completed),
       cost: cost.value,
       createdMs: timestampMs(time?.created ?? value.created),
@@ -200,6 +216,8 @@ export const decodeOpenCodeMessageRow = (value: unknown): OpenCodeMessageDecodeR
  * `decodeOpenCodeMessageRow`.
  */
 export interface OpenCodeMessageColumnRow {
+  /** 1 on a v2 `compaction` row, which is read as an assistant call. */
+  compaction?: unknown;
   completed?: unknown;
   cost: unknown;
   created: unknown;
@@ -240,6 +258,7 @@ export const decodeOpenCodeMessageColumns = (row: OpenCodeMessageColumnRow): Ope
         }
       : undefined;
   return decodeOpenCodeMessageRow({
+    compaction: row.compaction,
     completed: row.completed,
     cost: row.cost,
     created: row.created,
@@ -477,7 +496,8 @@ export const buildOpenCodeProjectionSummary = (
       endMs = endMs === null ? observedEnd : Math.max(endMs, observedEnd);
       if (fact.completedMs !== null && fact.completedMs >= fact.createdMs) {
         intervals.push({ endMs: fact.completedMs, startMs: fact.createdMs });
-      } else {
+      } else if (fact.completedMs !== null || !fact.compaction) {
+        // A compaction never records its completion: that alone says nothing about its counters.
         partial = true;
       }
     }
