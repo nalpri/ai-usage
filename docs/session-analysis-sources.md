@@ -155,6 +155,11 @@ Only the response's own `usage` belongs to the matching local thread and
 active turn. The reader counts a confirmed ID once, in its model phase,
 without moving the cumulative baseline. An unpaired response or a marker
 without matching evidence adds nothing. Replayed parent turns stay excluded.
+A compaction that opens a turn is recorded before that turn's `turn_context`:
+the reader holds it until the context names the model. A manual compaction
+turn that records no context is a turn of its own. Both need the turn's
+recorded `started_at`, which is what tells a live turn from a copied one.
+Without it, a compaction before the context stays excluded.
 
 Forked rollouts can stamp copied `task_started` events at replay time while
 preserving their original, second-resolution `started_at`. A lag over two
@@ -231,7 +236,11 @@ summarization call. Tokenless markers add nothing. These calls use the same
 message identity and provider rules as assistant messages, including the
 exclusion of usage owned by Claude Agent SDK. They can contribute to the
 preceding prompt's turn without adding a user prompt or tool invocation.
-Missing completion times leave duration coverage partial.
+OpenCode records no completion time for them: duration coverage is partial,
+while the session's counters stay complete. A failed call can also lack its
+model and provider. It follows Claude Agent SDK when that provider made every
+other call of the session. Anywhere else it is a call of an unrecorded model,
+with no known price.
 
 Reasoning-token counters are usage metrics, not an effort level. When an
 assistant message has no `variant`, the analysis displays effort as unavailable
