@@ -388,10 +388,10 @@ const enqueueAiUsageConfigUpdate = async <A>(
   }
 };
 
-export const machineConfigPath = (storage: LocalHistoryStorageService) =>
+export const machineConfigPath = (storage: Pick<LocalHistoryStorageService, 'home'>) =>
   path.join(storage.home, '.config', 'ai-usage', 'machine.json');
 
-export const aiUsageConfigPath = (storage: LocalHistoryStorageService) =>
+export const aiUsageConfigPath = (storage: Pick<LocalHistoryStorageService, 'home'>) =>
   path.join(storage.home, '.config', 'ai-usage', 'config.json');
 
 export const repoAiUsageConfigPath = (cwd = process.cwd()) => path.join(cwd, 'ai-usage.config.ts');

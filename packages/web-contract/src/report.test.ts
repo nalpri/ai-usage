@@ -35,6 +35,38 @@ const overviewRequest: FocusedOverviewRequest = {
 const breakdownRequest: FocusedBreakdownRequest = { query };
 
 describe('report contract', () => {
+  test('the handler receives the validated spelling even for an expanding search', () => {
+    const text = 'İ'.repeat(300);
+    const scope = () => {
+      let read = false;
+      return {
+        ...query,
+        filters: {
+          ...query.filters,
+          get query() {
+            if (read) {
+              return 'x'.repeat(513);
+            }
+            read = true;
+            return text;
+          },
+        },
+      };
+    };
+    expect(
+      standardValidate(reportContract.report.focusedOverview['~orpc'].inputSchema!, {
+        ...overviewRequest,
+        query: scope(),
+      }),
+    ).toMatchObject({ ok: true, value: { query: { filters: { query: text } } } });
+    expect(
+      standardValidate(reportContract.report.focusedBreakdown['~orpc'].inputSchema!, {
+        ...breakdownRequest,
+        query: scope(),
+      }),
+    ).toMatchObject({ ok: true, value: { query: { filters: { query: text } } } });
+  });
+
   test('declares the eleven frozen operations with their exact methods', () => {
     expect({
       campaignLabelOverrides: reportContract.campaign.labelOverrides['~orpc'].route.method,

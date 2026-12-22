@@ -43,12 +43,7 @@ export {
   type ProjectSourcesResult,
 } from './portable-report';
 export { type ProjectedRow, type ProjectSource, parseGitConfigRemote, type ReadGitFile } from './project-projection';
-export {
-  assembleReport,
-  captureReport,
-  reportAssemblyInputFingerprint,
-  reportCaptureFingerprint,
-} from './report-assembly';
+export { assembleReport } from './report-assembly';
 
 export interface ReportDatasetSelection {
   readonly includeProviderStatus?: boolean;

@@ -33,7 +33,7 @@ import { storedGuard } from '@ai-usage/report-core/schema-boundary';
 import type { SessionDetailSourceAuthority } from '@ai-usage/report-core/session-detail';
 import type { UsageMachine } from '@ai-usage/report-core/snapshot';
 import { parseWorkThreadLinkKey, pullRequestLinkKey, sessionLinkKey } from '@ai-usage/report-core/work-thread';
-import { Effect, Schema } from 'effect';
+import { Effect, Result, Schema } from 'effect';
 import { withUsageStoreReader, withUsageStoreWriter } from './connections';
 import { UsageStoreError, usageStoreError, usageStoreServedReadError } from './errors';
 import { readLocalDayKey, readSessionsByLocalHour } from './focused-report-query-sqlite';
@@ -158,9 +158,9 @@ export interface QueryServedReportRevisionLocalSnapshotInput extends QueryServed
   readonly revision: string;
 }
 
-export interface ServedReportRevisionLocalSnapshot {
+/** Local rows and their private grouping rules from the same exact revision. */
+export interface ServedReportRevisionLocalSnapshot extends ServedReportRevisionPortableConfig {
   readonly machine: UsageMachine;
-  readonly manifest: ServedReportRevisionManifest;
   readonly rows: readonly SerializedRow[];
   readonly support: FocusedReportSupport;
 }
@@ -868,31 +868,58 @@ const readServedReportRevision = <Result>(
     }),
   );
 
+type ServedRevisionPreparation = Result.Result<
+  {
+    readonly kind: ServedRevisionQueryKind;
+    readonly read: Effect.Effect<ServedRevisionQueryResult, UsageStoreError>;
+  },
+  | { readonly reason: 'invalid-request'; readonly cause: unknown }
+  | { readonly reason: 'revision-mismatch'; readonly message: string }
+>;
+
+/** Capture one raw request and scope. No caller-supplied parsed value can enter the read. */
+export const prepareServedRevisionData = (input: QueryServedRevisionDataInput): ServedRevisionPreparation => {
+  try {
+    const { kind, request } = input;
+    const parsed = parseServedRevisionQuery(kind, request);
+    const { revision } = input;
+    if (parsed.revision !== revision) {
+      return Result.fail({
+        reason: 'revision-mismatch',
+        message: `Served revision query request ${parsed.revision} does not match scope ${revision}`,
+      });
+    }
+    const { dbPath, now, trace } = input;
+    const scope = {
+      dbPath,
+      revision,
+      ...(now === undefined ? {} : { now }),
+      ...(trace === undefined ? {} : { trace }),
+    };
+    return Result.succeed({
+      kind,
+      read: readServedReportRevision(scope, ({ database }) => executeServedRevisionQuery(database, parsed)),
+    });
+  } catch (cause) {
+    return Result.fail({ reason: 'invalid-request', cause });
+  }
+};
+
 export const queryServedRevisionData = (
   input: QueryServedRevisionDataInput,
 ): Effect.Effect<ServedRevisionQueryResult, UsageStoreError> =>
-  Effect.try({
-    try: () => {
-      const parsed = parseServedRevisionQuery(input.kind, input.request);
-      if (parsed.revision !== input.revision) {
-        throw usageStoreError(
-          'queryServedRevisionData',
-          input.dbPath,
-          `Served revision query request ${parsed.revision} does not match scope ${input.revision}`,
-          'invalid-input',
-        );
-      }
-      return parsed;
-    },
-    catch: (cause) =>
-      cause instanceof UsageStoreError
-        ? cause
-        : usageStoreError('queryServedRevisionData', input.dbPath, cause, 'invalid-input'),
-  }).pipe(
-    Effect.flatMap((parsed) =>
-      readServedReportRevision(input, ({ database }) => executeServedRevisionQuery(database, parsed)),
-    ),
-  );
+  Effect.suspend(() => {
+    const prepared = prepareServedRevisionData(input);
+    if (Result.isSuccess(prepared)) {
+      return prepared.success.read;
+    }
+    const failure = prepared.failure;
+    const cause = failure.reason === 'revision-mismatch' ? failure.message : failure.cause;
+    if (cause instanceof UsageStoreError) {
+      return Effect.fail(cause);
+    }
+    return Effect.fail(usageStoreError('queryServedRevisionData', input.dbPath, cause, 'invalid-input'));
+  });
 
 export const queryCurrentServedReportRevision = (
   input: Omit<QueryServedReportRevisionInput, 'revision'>,
@@ -1223,7 +1250,7 @@ export const queryServedReportRevisionLocalSnapshot = (
 ): Effect.Effect<ServedReportRevisionLocalSnapshot, UsageStoreError> =>
   readServedReportRevision(input, ({ database, manifest, revision, storeDatabase }) => {
     const support = readServedReportSupport(database, manifest);
-    const { machine } = readServedReportLocalContext(storeDatabase, revision);
+    const { machine, projectAliases, projectGroupConfigs } = readServedReportLocalContext(storeDatabase, revision);
     const records = database
       .query(`
           SELECT source_row_json
@@ -1255,6 +1282,8 @@ export const queryServedReportRevisionLocalSnapshot = (
     return {
       machine,
       manifest,
+      projectAliases,
+      projectGroupConfigs,
       rows,
       support,
     };

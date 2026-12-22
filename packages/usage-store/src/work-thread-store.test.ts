@@ -389,12 +389,14 @@ const seed = (overrides: Partial<WorkThreadSeed> = {}): WorkThreadSeed => ({
   ...overrides,
 });
 
-const threadSnapshot = (dbPath: string): unknown[] => {
+const threadSnapshot = (dbPath: string, { includeCommands = true } = {}): unknown[] => {
   const db = new Database(dbPath, { readonly: true });
   try {
-    return ['work_threads', 'work_thread_links', 'work_thread_events', 'work_thread_commands'].map((table) =>
-      db.query(`SELECT * FROM ${table} ORDER BY rowid`).all(),
-    );
+    const tables = ['work_threads', 'work_thread_links', 'work_thread_events', 'work_thread_combinations'];
+    if (includeCommands) {
+      tables.push('work_thread_commands');
+    }
+    return tables.map((table) => db.query(`SELECT * FROM ${table} ORDER BY rowid`).all());
   } finally {
     db.close();
   }
@@ -3121,12 +3123,7 @@ describe('combined tasks (ADR 0080)', () => {
     );
     await observeBranch(dbPath, 1, 'fix/SHOP-7/first');
     await observeBranch(dbPath, 2, 'fix/SHOP-7/second');
-    const suggestions = await run(queryWorkThreadCombineSuggestions({ dbPath, machineId: MACHINE }));
-    const [suggestion] = suggestions.items;
-    if (!suggestion) {
-      throw new Error('Expected a combination suggestion');
-    }
-    return { dbPath, suggestion };
+    return { dbPath, suggestion: await preview(dbPath) };
   };
   const combineCommand = (suggestion: WorkThreadCombineSuggestionEntry): WorkThreadTaskCommand => ({
     commandId: randomUUID(),
@@ -3138,6 +3135,100 @@ describe('combined tasks (ADR 0080)', () => {
     threadId: suggestion.keptThreadId,
     ticketKey: suggestion.ticketKey,
   });
+
+  const issue = { kind: 'jira-issue', key: 'jira:default/SHOP-7' } as const;
+
+  const preview = async (dbPath: string) => {
+    const { items } = await run(queryWorkThreadCombineSuggestions({ dbPath, machineId: MACHINE }));
+    const [suggestion] = items;
+    if (!suggestion) {
+      throw new Error('Expected a combination suggestion');
+    }
+    return suggestion;
+  };
+
+  test('rechecks the actual membership and replays a recorded rejection after the group recovers', async () => {
+    const { dbPath, suggestion } = await splitTicket();
+    const prepared = combineCommand(suggestion);
+    const joined = await create(dbPath, { links: [issue] });
+    const before = threadSnapshot(dbPath, { includeCommands: false });
+    const rejected = await command(dbPath, prepared);
+    expect(rejected).toMatchObject({ ok: false, failure: 'stale-preview' });
+    expect(threadSnapshot(dbPath, { includeCommands: false })).toEqual(before);
+    expect(await command(dbPath, follow(joined, 1, 'done'))).toMatchObject({ ok: true });
+    expect(await command(dbPath, prepared)).toEqual(rejected);
+    expect(await command(dbPath, combineCommand(suggestion))).toMatchObject({ ok: true });
+  });
+
+  test.each([63, 64])('counts the shared ticket once alongside %i distinct sessions', async (count) => {
+    const dbPath = await createStore();
+    const links = Array.from({ length: count }, (_, index) => ({
+      kind: 'session' as const,
+      key: `${SESSION}-${index}`,
+    }));
+    const first = await create(dbPath, { title: 'First', links: [issue, ...links.slice(0, 32)] });
+    const second = await create(dbPath, { title: 'Second', links: [issue, ...links.slice(32)] });
+    const suggestion = await preview(dbPath);
+    const [kept, other] = first.localeCompare(second) < 0 ? [first, second] : [second, first];
+    expect(suggestion.keptThreadId).toBe(kept);
+    expect(await command(dbPath, combineCommand({ ...suggestion, keptThreadId: other }))).toMatchObject({
+      ok: false,
+      failure: 'stale-preview',
+      message: 'Another task now keeps this combination; review it again.',
+    });
+    if (count === 63) {
+      expect(suggestion.blockers).toEqual([]);
+      expect(await command(dbPath, combineCommand(suggestion))).toMatchObject({ ok: true, threadId: kept });
+      await create(dbPath, { links: [issue] }, LATER);
+      const existing = await preview(dbPath);
+      expect(existing.blockers.toSorted()).toEqual([
+        '“First” is already part of a combination.',
+        '“Second” is already part of a combination.',
+      ]);
+      expect(await command(dbPath, combineCommand(existing))).toMatchObject({
+        ok: false,
+        failure: 'invalid-transition',
+        message: existing.blockers.join(' '),
+      });
+    } else {
+      expect(suggestion.blockers).toEqual(['Together they hold more than 64 links.']);
+      expect(await command(dbPath, combineCommand(suggestion))).toMatchObject({
+        ok: false,
+        failure: 'invalid-transition',
+        message: suggestion.blockers.join(' '),
+      });
+    }
+  });
+
+  test('rechecks cross-task vetoes after preview and caps explanations only in the preview', async () => {
+    const dbPath = await createStore();
+    const sessions = Array.from({ length: 13 }, (_, index) => ({
+      kind: 'session' as const,
+      key: `${SESSION}-${index}`,
+    }));
+    const first = await create(dbPath, { links: [issue, ...sessions] });
+    await create(dbPath, { links: [issue, ...sessions] });
+    const original = await preview(dbPath);
+    expect(original.blockers).toEqual([]);
+    for (const { key } of sessions) {
+      expect(
+        await command(dbPath, { commandId: randomUUID(), key, op: 'detach-session', threadId: first }),
+      ).toMatchObject({ ok: true });
+    }
+    const blocked = await preview(dbPath);
+    expect(blocked.blockers).toHaveLength(12);
+    const before = threadSnapshot(dbPath, { includeCommands: false });
+    const rejected = await command(dbPath, combineCommand(original));
+    expect(threadSnapshot(dbPath, { includeCommands: false })).toEqual(before);
+    if (rejected.ok) {
+      throw new Error('The active links should conflict with the detached sessions');
+    }
+    expect(rejected.failure).toBe('invalid-transition');
+    expect(rejected.message.startsWith(blocked.blockers.join(' '))).toBe(true);
+    for (const { key } of sessions) {
+      expect(rejected.message).toContain(`${key} is detached from one task but active on another.`);
+    }
+  }, 30_000);
 
   test('proposes the ticket task as kept, combines the group into one task and separates it again', async () => {
     const { dbPath, suggestion } = await splitTicket();

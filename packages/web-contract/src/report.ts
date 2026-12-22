@@ -7,21 +7,19 @@ import { isCanonicalInstant } from '@ai-usage/report-core/canonical-instant';
 import { isRecord } from '@ai-usage/report-core/datasets';
 import {
   type FocusedBreakdownRequest,
-  FocusedBreakdownRequestSchema,
   type FocusedBreakdownResult,
+  FocusedBreakdownTransportSchema,
   type FocusedOverviewRequest,
-  FocusedOverviewRequestSchema,
   type FocusedOverviewResult,
+  FocusedOverviewTransportSchema,
   type FocusedRevisionRequest,
   FocusedRevisionRequestSchema,
   type FocusedSupportResult,
-  focusedBreakdownFingerprint,
-  focusedOverviewFingerprint,
   focusedRevisionFingerprint,
-  parseFocusedBreakdownRequest,
-  parseFocusedOverviewRequest,
   parseFocusedReportQueryResult,
   parseFocusedRevisionRequest,
+  prepareFocusedBreakdown,
+  prepareFocusedOverview,
 } from '@ai-usage/report-core/focused-report-query';
 import {
   type ProviderQuotaHistoryRequest as CoreProviderQuotaHistoryRequest,
@@ -316,19 +314,18 @@ const parseFocusedEnvelopeShape = <Result>(value: unknown, maximumBytes: number)
   };
 };
 
-const parseFocusedResultFor = <Request, Result>(
+const parseFocusedResultFor = <Result>(
   value: unknown,
-  request: Request,
   maximumBytes: number,
   revision: string,
   fingerprint: string,
-  parseData: (value: unknown, request: Request) => Result,
+  parseData: (value: unknown) => Result,
 ): FocusedReportServerResult<Result> => {
   const envelope = parseFocusedEnvelopeShape<Result>(value, maximumBytes);
   if (envelope.revision !== revision || envelope.requestFingerprint !== fingerprint) {
     throw new Error('Focused report result identity does not match its request.');
   }
-  return envelope.ok ? { ...envelope, data: parseData(envelope.data, request) } : envelope;
+  return envelope.ok ? { ...envelope, data: parseData(envelope.data) } : envelope;
 };
 
 export const parseFocusedSupportServerResult = (
@@ -338,11 +335,10 @@ export const parseFocusedSupportServerResult = (
   const request = parseFocusedRevisionRequest(input);
   return parseFocusedResultFor(
     value,
-    request,
     MAX_SERVED_BOOTSTRAP_BYTES,
     request.revision,
     focusedRevisionFingerprint('support', request),
-    (data, parsed) => parseFocusedReportQueryResult('support', data, parsed),
+    (data) => parseFocusedReportQueryResult('support', data, request),
   );
 };
 
@@ -350,14 +346,13 @@ export const parseFocusedOverviewServerResult = (
   value: unknown,
   input: FocusedOverviewRequest,
 ): FocusedReportServerResult<FocusedOverviewResult> => {
-  const request = parseFocusedOverviewRequest(input);
+  const prepared = prepareFocusedOverview(input);
   return parseFocusedResultFor(
     value,
-    request,
     MAX_OVERVIEW_REFRESH_BYTES,
-    request.query.revision,
-    focusedOverviewFingerprint(request),
-    (data, parsed) => parseFocusedReportQueryResult('overview', data, parsed),
+    prepared.request.query.revision,
+    prepared.fingerprint,
+    prepared.validateResult,
   );
 };
 
@@ -365,22 +360,21 @@ export const parseFocusedBreakdownServerResult = (
   value: unknown,
   input: FocusedBreakdownRequest,
 ): FocusedReportServerResult<FocusedBreakdownResult> => {
-  const request = parseFocusedBreakdownRequest(input);
+  const prepared = prepareFocusedBreakdown(input);
   return parseFocusedResultFor(
     value,
-    request,
     MAX_BREAKDOWN_REFRESH_BYTES,
-    request.query.revision,
-    focusedBreakdownFingerprint(request),
-    (data, parsed) => parseFocusedReportQueryResult('breakdown', data, parsed),
+    prepared.request.query.revision,
+    prepared.fingerprint,
+    prepared.validateResult,
   );
 };
 
-// The report-core schemas decide these inputs and return what their parsers return, through copies
+// Search handlers receive bounded text even if lowercasing expands it. Use copies
 // (`annotate({})`) because contractSchema writes onto its argument.
 const focusedRevisionRequestSchema = contractSchema(FocusedRevisionRequestSchema.annotate({}));
-const focusedOverviewRequestSchema = contractSchema(FocusedOverviewRequestSchema.annotate({}));
-const focusedBreakdownRequestSchema = contractSchema(FocusedBreakdownRequestSchema.annotate({}));
+const focusedOverviewRequestSchema = contractSchema(FocusedOverviewTransportSchema.annotate({}));
+const focusedBreakdownRequestSchema = contractSchema(FocusedBreakdownTransportSchema.annotate({}));
 /**
  * The envelope of a focused answer, as the server returns it: the data stays the record it is (the
  * browser's `parseFocused*ServerResult` checks it against the request), a failure names the revision of

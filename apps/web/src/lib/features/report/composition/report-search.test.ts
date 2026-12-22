@@ -1,11 +1,13 @@
 import { describe, expect, test } from 'bun:test';
+import { sessionQueryFingerprint } from '@ai-usage/report-core/session-query';
 import {
   type DashboardDateRangeSearch,
   dashboardSearchDefaultsFor,
 } from '../../../foundation/dashboard/dashboard-search';
+import { campaignsRequest } from '../../campaigns/campaigns-query';
 import { reportRangeProjection } from '../range/report-range-model';
 import { reportEmptyStateFor } from '../report-empty-state';
-import { INITIAL_REPORT_TIMELINE } from './report-destination';
+import { destinationFingerprint, INITIAL_REPORT_TIMELINE } from './report-destination';
 import {
   initialReportTimelineFor,
   periodSearchedSummary,
@@ -14,6 +16,26 @@ import {
 } from './report-search';
 
 describe('report destination URL projection', () => {
+  for (const tab of ['overview', 'sessions', 'models', 'projects', 'harness-providers'] as const) {
+    test(`keeps a bounded search through ${tab} navigation and exact revision selection`, () => {
+      const generatedAt = '2026-06-11T12:00:00.000Z';
+      for (const count of [256, 257, 300, 512]) {
+        const search = { ...dashboardSearchDefaultsFor('date'), tab, q: 'İ'.repeat(count) };
+        const { focused, sessions } = reportDestinationForSearch(search, generatedAt, INITIAL_REPORT_TIMELINE);
+        if (!focused) {
+          throw new Error('Expected a report destination');
+        }
+        expect(destinationFingerprint(focused)).toContain('focused-overview-v1:');
+        expect(sessionQueryFingerprint({ ...sessions, cursor: null, revision: 'revision-1' })).toContain(
+          'session-query-v1:',
+        );
+        expect(sessionQueryFingerprint(campaignsRequest(search, generatedAt, 'revision-1'))).toContain(
+          'session-query-v1:',
+        );
+      }
+    });
+  }
+
   test('keeps preset hydration on the seeded timeline and resolves long custom periods automatically', () => {
     const generatedAt = '2026-06-11T12:00:00.000Z';
     for (const mode of ['30d', '7d', '90d', 'today', 'all'] as const) {
@@ -53,8 +75,8 @@ describe('report destination URL projection', () => {
           query: 'migration',
         },
         range: {
-          from: '2026-08-01T00:00:00.000Z',
-          to: '2026-08-02T23:59:59.999Z',
+          from: new Date(2026, 7, 1).toISOString(),
+          to: new Date(2026, 7, 2, 23, 59, 59, 999).toISOString(),
         },
       },
       timeline: { dimension: 'project', granularity: 'week' },
@@ -72,13 +94,14 @@ describe('report destination URL projection', () => {
     const search = { ...dashboardSearchDefaultsFor('date'), tab: 'sessions' as const };
     const timeline = { dimension: 'harness' as const, granularity: 'day' as const };
 
-    const destination = reportDestinationForSearch(search, '2026-08-02T12:00:00.000Z', timeline);
+    const generatedAt = new Date(2026, 7, 2, 12).toISOString();
+    const destination = reportDestinationForSearch(search, generatedAt, timeline);
 
     expect(destination.focused).toEqual({
       kind: 'sessions',
       query: {
         filters: { fields: {}, harness: [], machine: [], origin: [], query: '' },
-        range: { from: '2026-07-03T00:00:00.000Z', to: null },
+        range: { from: new Date(2026, 6, 3).toISOString(), to: null },
       },
       sessions: destination.sessions,
       timeline,

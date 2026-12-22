@@ -4,10 +4,9 @@ import path from 'node:path';
 import { type BoundaryClassification, classifyExit, runBoundaryEffect } from '@ai-usage/effect-runtime';
 import type { ProjectAliasEntry } from '@ai-usage/report-core/project-alias';
 import type { ProjectGroupConfig } from '@ai-usage/report-core/project-group';
-import type { ProviderQuotaHistoryPoint } from '@ai-usage/report-core/provider-quota';
 import type { ProviderStatus } from '@ai-usage/report-core/provider-status';
 import type { UsageReportWarning } from '@ai-usage/report-core/report-data';
-import { serializeUsageSnapshot, type UsageSnapshot } from '@ai-usage/report-core/snapshot';
+import type { UsageSnapshot } from '@ai-usage/report-core/snapshot';
 import { providerUsageSourceIds, sanitizeSourceWarningCodes } from '@ai-usage/report-core/source-control';
 import {
   assembleMergedUsageReport,
@@ -15,11 +14,7 @@ import {
   type ProjectSource,
 } from '@ai-usage/report-data/portable-report';
 import { readWorkContext } from '@ai-usage/report-data/work-context-read';
-import type {
-  UsageEngineCollectionOutput,
-  UsageEngineCommand,
-  UsageEnginePublicationOutput,
-} from '@ai-usage/usage-engine-control';
+import type { UsageEngineCollectionOutput, UsageEngineCommand } from '@ai-usage/usage-engine-control';
 import { UsageStoreError } from '@ai-usage/usage-store/reader';
 import { Console, Effect, Exit } from 'effect';
 import { type Args, helpText, parseCommand, type QuotaHistoryRange } from './cli';
@@ -30,17 +25,19 @@ import { setColor } from './render/colors';
 import { fmtNum, pad, trunc } from './render/format';
 import { renderUsagePayloadForCli, renderUsageReportForCli, renderWarnings, renderWarningsForStderr } from './report';
 import { CliRuntime, type CliRuntime as CliRuntimeService } from './runtime';
-import { readUsageSnapshotFile } from './snapshot-file';
+import { readUsageSnapshotFile, serializeLocalUsageSnapshot } from './snapshot-file';
 import { CliUsageEngineError, type CliUsageEngineExecution } from './usage-engine';
 import {
   type CliSourceExecutionOutcome,
+  type CliStoreRead,
   readLatestProviderQuotas,
+  readOptionalCurrentPortableConfig,
   readProviderQuotaHistory,
   readServedLocalUsageSnapshot,
-  readServedPortableConfig,
   readServedUsageReport,
   readUsageMachine,
   reportSourceIdsFor,
+  type ServedUsageReport,
   sourceExecutionOutcomes,
   sourceExecutionWarnings,
 } from './usage-read-model';
@@ -150,8 +147,7 @@ const classifyCliStoredQuotaOutcome = (exit: Exit.Exit<CliQuotaBoundaryResult, u
 const fromPromise = <Value>(run: () => Promise<Value>): Effect.Effect<Value, unknown> =>
   Effect.tryPromise({ catch: (error: unknown) => error, try: run });
 
-const isStoreMissing = (error: unknown): error is UsageStoreError =>
-  error instanceof UsageStoreError && error.reason === 'store-missing';
+const isStoreMissing = (error: UsageStoreError): boolean => error.reason === 'store-missing';
 
 const executeEngine = (runtime: CliRuntimeService, command: UsageEngineCommand) =>
   fromPromise(() => runtime.usageEngine.execute(command, { signal: runtime.signal }));
@@ -174,46 +170,34 @@ const requiredCollectionOutput = (
   return completion.output;
 };
 
-const requiredPublicationOutput = (execution: CliUsageEngineExecution): UsageEnginePublicationOutput => {
-  const completion = execution.completion;
-  if (
-    !(completion.state === 'succeeded' && completion.command === 'publish' && completion.output.kind === 'publication')
-  ) {
-    throw new CliUsageEngineError('invalid-response', 'Usage engine publication result is invalid.');
-  }
-  return completion.output;
-};
+const storeFor = (runtime: CliRuntimeService): CliStoreRead => ({
+  dbPath: runtime.paths.databasePath,
+  signal: runtime.signal,
+});
 
-const readOrInitializeUsageMachine = async (runtime: CliRuntimeService) => {
-  try {
-    return await readUsageMachine(runtime.paths.databasePath);
-  } catch (error) {
-    const canInitialize =
-      error instanceof UsageStoreError &&
-      (error.reason === 'machine-unavailable' || error.reason === 'schema-too-old' || error.reason === 'store-missing');
-    if (!canInitialize) {
-      throw error;
-    }
-  }
-  const execution = await runtime.usageEngine.execute({ command: 'publish' }, { signal: runtime.signal });
-  requiredPublicationOutput(execution);
-  return await readUsageMachine(runtime.paths.databasePath);
-};
-
-const readOptionalCurrentPortableConfig = async (dbPath: string) => {
-  try {
-    return await readServedPortableConfig(dbPath);
-  } catch (error) {
-    const isUnavailable =
-      error instanceof UsageStoreError &&
-      (error.reason === 'revision-expired' ||
-        error.reason === 'revision-unavailable' ||
-        error.reason === 'store-missing');
-    if (isUnavailable) {
-      return;
-    }
-    throw error;
-  }
+const readOrInitializeUsageMachine = (runtime: CliRuntimeService) => {
+  const read = readUsageMachine(storeFor(runtime));
+  return read.pipe(
+    Effect.catchIf(
+      ({ reason }) => reason === 'machine-unavailable' || reason === 'schema-too-old' || reason === 'store-missing',
+      () =>
+        Effect.gen(function* () {
+          const { completion } = yield* executeEngine(runtime, { command: 'publish' });
+          if (
+            !(
+              completion.state === 'succeeded' &&
+              completion.command === 'publish' &&
+              completion.output.kind === 'publication'
+            )
+          ) {
+            return yield* Effect.fail(
+              new CliUsageEngineError('invalid-response', 'Usage engine publication result is invalid.'),
+            );
+          }
+          return yield* read;
+        }),
+    ),
+  );
 };
 
 const reportWarningsFor = (
@@ -238,12 +222,10 @@ const runFreshReport = (runtime: CliRuntimeService, args: Args) =>
     const collection = requiredCollectionOutput(execution, reportSourceIdsFor(selection));
     const revision = collection.publication.revision;
     const warnings = reportWarningsFor(collection, selection);
-    return yield* fromPromise(() =>
-      readServedUsageReport({ args, dbPath: runtime.paths.databasePath, revision, warnings }),
-    );
+    return yield* readServedUsageReport({ ...storeFor(runtime), args, revision, warnings });
   });
 
-const renderReport = (args: Args, report: Awaited<ReturnType<typeof readServedUsageReport>>): string =>
+const renderReport = (args: Args, report: ServedUsageReport): string =>
   args.format === 'payload'
     ? renderUsagePayloadForCli(report.payload)
     : renderUsageReportForCli(report.rows, args, undefined, report.warnings);
@@ -251,6 +233,7 @@ const renderReport = (args: Args, report: Awaited<ReturnType<typeof readServedUs
 // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
 export const app = Effect.gen(function* () {
   const runtime = yield* CliRuntime;
+  const store = storeFor(runtime);
   const command = yield* parseCommand(runtime.argv);
   if (command._tag === 'Help') {
     yield* Console.log(helpText);
@@ -270,18 +253,14 @@ export const app = Effect.gen(function* () {
           // Quota refresh lives on the engine command seam and quota reads on the durable-observation
           // seam, so --history deliberately issues no collect-fresh-quota: it reports what is stored.
           const to = new Date();
-          const history = yield* fromPromise(() =>
-            readProviderQuotaHistory({
-              dbPath: runtime.paths.databasePath,
-              from: new Date(to.getTime() - QUOTA_HISTORY_DURATION_MS[historyRange]).toISOString(),
-              to: to.toISOString(),
-            }),
-          ).pipe(
+          const history = yield* readProviderQuotaHistory({
+            ...store,
+            from: new Date(to.getTime() - QUOTA_HISTORY_DURATION_MS[historyRange]).toISOString(),
+            to: to.toISOString(),
+          }).pipe(
             // A machine that has never collected has no store file, which is "no history yet" rather
             // than a read failure — the same reading the report's stored-config path already takes.
-            Effect.catchIf(isStoreMissing, () =>
-              Effect.succeed({ partial: false, points: [] as ProviderQuotaHistoryPoint[] }),
-            ),
+            Effect.catchIf(isStoreMissing, () => Effect.succeed({ partial: false, points: [] })),
           );
           yield* Console.log(renderQuotaHistory(history.points, historyRange, { partial: history.partial }));
           return {
@@ -295,9 +274,9 @@ export const app = Effect.gen(function* () {
           // The desktop feed polls this every minute, so it reads the durable-observation seam only: no
           // collect-fresh-quota, no foreground engine, and no request to a running one. Plain `quota`
           // (or a timer running it) owns refreshing.
-          const latest = yield* fromPromise(() => readLatestProviderQuotas(runtime.paths.databasePath)).pipe(
+          const latest = yield* readLatestProviderQuotas(store).pipe(
             // Never collected means nothing stored yet, exactly as --history reads it, not a failure.
-            Effect.catchIf(isStoreMissing, () => Effect.succeed([] as ProviderStatus[])),
+            Effect.catchIf(isStoreMissing, () => Effect.succeed([])),
           );
           yield* writeQuota(command.json, latest);
           return { kind: 'stored', outputCount: latest.length } as const;
@@ -318,7 +297,7 @@ export const app = Effect.gen(function* () {
             }),
           );
         }
-        const latest = yield* fromPromise(() => readLatestProviderQuotas(runtime.paths.databasePath));
+        const latest = yield* readLatestProviderQuotas(store);
         yield* writeQuota(command.json, latest);
         // A failed or timed-out refresh still prints the stored readings and exits 0 (a timer treats
         // any other exit as a unit failure), but it is never silent: stdout stays the pure feed and
@@ -331,7 +310,7 @@ export const app = Effect.gen(function* () {
   }
 
   if (command._tag === 'Machine') {
-    const machine = yield* fromPromise(() => readOrInitializeUsageMachine(runtime));
+    const machine = yield* readOrInitializeUsageMachine(runtime);
     yield* Console.log(`Machine: ${machine.label}\nID: ${machine.id}`);
     return;
   }
@@ -387,15 +366,8 @@ export const app = Effect.gen(function* () {
     const collection = requiredCollectionOutput(execution, reportSourceIdsFor(selection));
     const revision = collection.publication.revision;
     const warnings = reportWarningsFor(collection, selection);
-    const local = yield* fromPromise(() =>
-      readServedLocalUsageSnapshot({
-        dbPath: runtime.paths.databasePath,
-        revision,
-        selection,
-        warnings,
-      }),
-    );
-    yield* writePortableFile(command.args.out, serializeUsageSnapshot(local.snapshot));
+    const local = yield* readServedLocalUsageSnapshot({ ...store, revision, selection, warnings });
+    yield* writePortableFile(command.args.out, serializeLocalUsageSnapshot(local.snapshot));
     yield* writeWarningsStderr(local.snapshot.warnings);
     yield* Console.log(`Wrote ${command.args.out}`);
     return;
@@ -405,29 +377,26 @@ export const app = Effect.gen(function* () {
     yield* Effect.sync(() => setColor(command.args.color === null ? runtime.stdoutIsTTY : command.args.color));
     const snapshots = yield* readSnapshots(command.args.files);
     let localSnapshot: UsageSnapshot | undefined;
-    let projectAliases: ProjectAliasEntry[] | undefined;
-    let projectGroupConfigs: ProjectGroupConfig[] | undefined;
+    let projectAliases: readonly ProjectAliasEntry[] | undefined;
+    let projectGroupConfigs: readonly ProjectGroupConfig[] | undefined;
     if (command.args.local) {
       const selection = { harness: command.args.harness, includeCursor: command.args.cursor };
       const execution = yield* executeEngine(runtime, { command: 'collect-fresh-report', ...selection });
       const collection = requiredCollectionOutput(execution, reportSourceIdsFor(selection));
       const revision = collection.publication.revision;
-      const local = yield* fromPromise(() =>
-        readServedLocalUsageSnapshot({
-          dbPath: runtime.paths.databasePath,
-          revision,
-          selection,
-          warnings: reportWarningsFor(collection, selection),
-        }),
-      );
+      const local = yield* readServedLocalUsageSnapshot({
+        ...store,
+        revision,
+        selection,
+        warnings: reportWarningsFor(collection, selection),
+      });
       localSnapshot = local.snapshot;
-      const config = yield* fromPromise(() => readServedPortableConfig(runtime.paths.databasePath, revision));
-      projectAliases = [...config.projectAliases];
-      projectGroupConfigs = [...config.projectGroupConfigs];
+      projectAliases = local.projectAliases;
+      projectGroupConfigs = local.projectGroupConfigs;
     } else {
-      const config = yield* fromPromise(() => readOptionalCurrentPortableConfig(runtime.paths.databasePath));
-      projectAliases = config === undefined ? undefined : [...config.projectAliases];
-      projectGroupConfigs = config === undefined ? undefined : [...config.projectGroupConfigs];
+      const config = yield* readOptionalCurrentPortableConfig(store);
+      projectAliases = config?.projectAliases;
+      projectGroupConfigs = config?.projectGroupConfigs;
     }
     const merged = assembleMergedUsageReport({
       harness: command.args.harness,
@@ -455,14 +424,12 @@ export const app = Effect.gen(function* () {
       const execution = yield* executeEngine(runtime, { command: 'collect-fresh-report', ...selection });
       const collection = requiredCollectionOutput(execution, reportSourceIdsFor(selection));
       const revision = collection.publication.revision;
-      const local = yield* fromPromise(() =>
-        readServedLocalUsageSnapshot({
-          dbPath: runtime.paths.databasePath,
-          revision,
-          selection,
-          warnings: reportWarningsFor(collection, selection),
-        }),
-      );
+      const local = yield* readServedLocalUsageSnapshot({
+        ...store,
+        revision,
+        selection,
+        warnings: reportWarningsFor(collection, selection),
+      });
       localSnapshot = local.snapshot;
     }
     const { sources, warnings } = collectProjectSourcesFromSnapshots({
@@ -501,7 +468,7 @@ export const app = Effect.gen(function* () {
 
   yield* Effect.sync(() => setColor(command.args.color === null ? runtime.stdoutIsTTY : command.args.color));
   const report = command.args.stored
-    ? yield* fromPromise(() => readServedUsageReport({ args: command.args, dbPath: runtime.paths.databasePath }))
+    ? yield* readServedUsageReport({ ...store, args: command.args })
     : yield* runFreshReport(runtime, command.args);
   yield* writeFormatWarningsStderr(command.args, report.warnings);
   yield* writeStdout(`${renderReport(command.args, report)}\n`);
@@ -581,7 +548,10 @@ const writePortableFile = (filePath: string, text: string) =>
 const formatDefect = (defect: unknown): string => (defect instanceof Error ? defect.message : String(defect));
 
 const isAppError = (error: unknown): error is AppError =>
-  error instanceof CliArgumentError || error instanceof CliUsageEngineError || error instanceof CliWorkContextError;
+  error instanceof CliArgumentError ||
+  error instanceof CliUsageEngineError ||
+  error instanceof CliWorkContextError ||
+  error instanceof UsageStoreError;
 
 export const runnableApp = app.pipe(
   Effect.as(0 as number),

@@ -3,6 +3,7 @@ import { demoNotFoundResponse } from '../../../server/demo-boundary.server';
 import { validateTrustedLocalRequest } from '../../../server/local-request-trust.server';
 import { getServerRuntimeMode } from '../../../server/runtime-mode.server';
 import type { RuntimeMode } from '../../foundation/runtime-mode';
+import { MAX_RPC_URL_BYTES } from '../../rpc/request-limits';
 import {
   type ExplicitHttpRequestPolicy,
   explicitHttpRequestPolicies,
@@ -12,7 +13,6 @@ import {
 } from './request-policy';
 
 const MAX_RPC_CONTENT_LENGTH_BYTES = 12 * 1024 * 1024;
-const MAX_RPC_URL_BYTES = 16 * 1024;
 const MAX_SOURCE_CONTROL_COMMAND_BYTES = 4 * 1024;
 const textEncoder = new TextEncoder();
 const CONTENT_LENGTH_PATTERN = /^(?:0|[1-9][0-9]*)$/u;

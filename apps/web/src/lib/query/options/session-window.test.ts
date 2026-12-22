@@ -20,6 +20,7 @@ import {
   type SessionQueryScope,
   SessionRevisionExpiredError,
   type SessionWindowQueryData,
+  sessionCampaignInfiniteOptions,
   sessionWindowProjectionStats,
   sessionWindowSatisfiesIntent,
   sessionWindowView,
@@ -91,6 +92,37 @@ const clientWith = (overrides: Partial<SessionClientAdapter>): SessionClientAdap
 };
 
 describe('Session infinite Query window', () => {
+  test('snapshots sort and filters before a campaign page is fetched', async () => {
+    const queryClient = createWebQueryClient();
+    const seen: SessionCampaignChildrenRequest[] = [];
+    const client = clientWith({
+      campaignChildren: (input) => {
+        seen.push(input);
+        return Promise.resolve(successfulCampaignPage(input));
+      },
+    });
+    const sort = [{ desc: true, id: 'date' as const }];
+    const model = ['alpha', 'bravo'];
+    const request = {
+      ...scope(),
+      cursor: null,
+      revision: 'revision-1',
+      sort,
+      filters: { ...scope().filters, fields: { model } },
+    };
+    const original = structuredClone({ campaignKey: 'one', query: request });
+    const options = sessionCampaignInfiniteOptions(client, request, 'one', 'campaign-children');
+    sort[0]!.desc = false;
+    model.push('beta');
+    try {
+      await queryClient.fetchInfiniteQuery(options);
+      expect(seen).toEqual([original]);
+      expect(options.queryKey).toContain(sessionCampaignChildrenFingerprint(original));
+    } finally {
+      queryClient.clear();
+    }
+  });
+
   test('fetches only the newly requested top-level page and deduplicates concurrent depth growth', async () => {
     const queryClient = createWebQueryClient();
     const requests: (string | null)[] = [];

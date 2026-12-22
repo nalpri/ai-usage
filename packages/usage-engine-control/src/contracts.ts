@@ -54,6 +54,7 @@ import {
   type ReportPublishedEvent,
   type SourceControlEntryView,
   type SourceControlView,
+  sessionSourceDefinitions,
   sourceControlBounds,
 } from '@ai-usage/report-core/source-control';
 // The import-free vocabulary module: the shell closure must not pull the launch policy with two arrays.
@@ -472,19 +473,17 @@ export interface UsageEngineFreshReportSelection {
 export const usageEngineReportSourceIdsFor = (
   selection: UsageEngineFreshReportSelection,
 ): readonly CollectionSourceId[] => {
-  const cursorIsSelected = selection.includeCursor && (selection.harness === null || selection.harness === 'cursor');
-  let sessionSourceIds: CollectionSourceId[];
-  if (selection.harness === null) {
-    sessionSourceIds = ['claude.sessions', 'codex.sessions', 'opencode.sessions'];
-  } else if (selection.harness === 'cursor' && !cursorIsSelected) {
-    sessionSourceIds = [];
-  } else {
-    sessionSourceIds = [`${selection.harness}.sessions`];
+  const sourceIds: CollectionSourceId[] = sessionSourceDefinitions
+    .filter(
+      ({ harnessKey }) =>
+        (selection.harness === null || harnessKey === selection.harness) &&
+        (selection.includeCursor || harnessKey !== 'cursor'),
+    )
+    .map(({ id }) => id);
+  if (sourceIds.length > 0) {
+    sourceIds.push('rtk.savings');
   }
-  if (cursorIsSelected && selection.harness === null) {
-    sessionSourceIds.push('cursor.sessions');
-  }
-  return [...sessionSourceIds, ...(sessionSourceIds.length === 0 ? [] : (['rtk.savings'] as const))];
+  return sourceIds;
 };
 
 type UsageEngineFileCommand = Extract<UsageEngineCommand, { readonly input: UsageEngineFileInput }>;

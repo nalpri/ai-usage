@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { parseMergePreviewProof } from '@ai-usage/report-core/merge-proof';
 import { collectionSourceDefinitions, type SourceControlView } from '@ai-usage/report-core/source-control';
 import {
+  parseUsageEngineCommandId,
   parseUsageEnginePublicationRevision,
   type UsageEngineCommand,
   type UsageEngineCommandCompletion,
@@ -24,6 +25,7 @@ import {
   type UsageEngineSourceControlPort,
   UsageEngineStartupError,
 } from './runtime';
+import { createRuntimeCommandExecutor } from './runtime-command-executor';
 
 // A bound on settling, not a performance target; a blocked operation never settles.
 const SETTLE_BOUND_MS = 5000;
@@ -301,6 +303,32 @@ const nextCompletion = async (
   }
   throw new Error(`No completion was emitted for ${commandId}`);
 };
+
+test('executes a command without lifecycle ports or handoff cleanup', async () => {
+  const calls: string[] = [];
+  const { discardFileInput: _discard, ...mutation } = createMutationPort(calls);
+  const { detectAll, publish, redetectAndRunSource, runAllEnabled, runSource, setSourceEnabled } =
+    createTestSourceControl();
+  const execute = createRuntimeCommandExecutor(
+    {
+      mutation,
+      sourceControl: { detectAll, publish, redetectAndRunSource, runAllEnabled, runSource, setSourceEnabled },
+    },
+    {
+      currentPublicationFor: () => null,
+      sourceControl: publishedSourceControl,
+      withCurrentPublication: (view) => view,
+    },
+  );
+  expect(
+    await execute(
+      { command: 'preview-merge', input: { filePath: '/synthetic/merge.json', kind: 'operator-file' } },
+      new AbortController().signal,
+      parseUsageEngineCommandId(COMMAND_ID),
+    ),
+  ).toEqual(mergePreview);
+  expect(calls).toEqual(['preview-merge']);
+});
 
 describe('usage engine runtime', () => {
   test('acquires one writer lease before migration and starts collection only after recovery and initial publication', async () => {
@@ -595,6 +623,63 @@ describe('usage engine runtime', () => {
     await runtime.dispose();
   });
 
+  test('relays review attempt outcomes and fails each command when the port is unavailable', async () => {
+    const attemptId = 'attempt-a';
+    const start = {
+      attempt: { attemptId, reused: false, state: 'running' },
+      kind: 'review-attempt',
+      refusal: null,
+    } as const;
+    const stop = { attemptId, kind: 'review-attempt-stop', result: 'requested' } as const;
+    const release = {
+      attemptId,
+      evidence: null,
+      kind: 'review-reservation-release',
+      pids: [],
+      releasedAt: null,
+      result: 'not-held',
+    } as const;
+    const reviewAttempts = {
+      releaseReservation: () => Promise.resolve(release),
+      start: () => Promise.resolve(start),
+      stop: () => Promise.resolve(stop),
+    };
+    const commands = [
+      [
+        {
+          action: 'read-only-review',
+          candidateId: 'declared:["machine-a","claude-code","personal"]',
+          command: 'start-review-attempt',
+          target: { desktopSessionId: null, harness: 'claude', sourceSessionId: 'session-a' },
+        },
+        start,
+      ],
+      [{ attemptId, command: 'stop-review-attempt' }, stop],
+      [{ attemptId, command: 'release-review-reservation' }, release],
+    ] as const;
+    for (const available of [true, false]) {
+      const runtime = createUsageEngineRuntime({ ...createDependencies(), ...(available ? { reviewAttempts } : {}) });
+      await runtime.start();
+      try {
+        for (const [command, output] of commands) {
+          expect(await runtime.executeCommand(command, command.command)).toMatchObject({ ok: true });
+          const completion = await runtime.waitForCommand(command.command);
+          if (available) {
+            expect(completion).toMatchObject({ command: command.command, output, state: 'succeeded' });
+          } else {
+            expect(completion).toMatchObject({
+              command: command.command,
+              error: { code: 'command-failed' },
+              state: 'failed',
+            });
+          }
+        }
+      } finally {
+        await runtime.dispose();
+      }
+    }
+  });
+
   test('qualifies routing only after observing the executors now, and relays the decision (ADR 0057)', async () => {
     const baseSourceControl = createTestSourceControl();
     const observed: SourceControlView = {
@@ -806,7 +891,10 @@ describe('usage engine runtime', () => {
     await runtime.dispose();
   });
 
-  test('applies source policy while a manual source command is still running', async () => {
+  test.each([
+    { command: 'run-source', sourceId: 'codex.sessions' },
+    { command: 'collect-fresh-report', harness: 'codex', includeCursor: false },
+  ] as const)('applies source policy during the active command %j', async (active) => {
     let releaseRun: (() => void) | undefined;
     let signalRunStarted: (() => void) | undefined;
     const runStarted = new Promise<void>((resolve) => {
@@ -827,8 +915,9 @@ describe('usage engine runtime', () => {
     };
     const runtime = createUsageEngineRuntime(createDependencies({ sourceControl }));
     await runtime.start();
-    await runtime.executeCommand({ command: 'run-source', sourceId: 'codex.sessions' }, 'manual-run');
+    await runtime.executeCommand(active, 'manual-run');
     await runStarted;
+    expect(await runtime.executeCommand(active, 'manual-run')).toMatchObject({ admission: 'coalesced' });
     await runtime.executeCommand(
       { command: 'set-source-enabled', enabled: false, sourceId: 'codex.sessions' },
       'disable-running-source',
@@ -843,6 +932,7 @@ describe('usage engine runtime', () => {
     expect(policyOutcome).toMatchObject({ command: 'set-source-enabled', state: 'succeeded' });
     expect(sourceControl.calls).toContain('set-source:codex.sessions:false');
     await runtime.waitForCommand('manual-run');
+    expect(sourceControl.calls.filter((call) => call === 'run-source:codex.sessions')).toHaveLength(1);
     await runtime.dispose();
   });
 
@@ -1220,6 +1310,7 @@ describe('usage engine runtime', () => {
       { command: 'publish' },
       { command: 'set-source-enabled', enabled: false, sourceId: 'claude.sessions' },
       { command: 'replace-project-aliases', projectAliases: [] },
+      { campaignKey: 'machine-a:codex:root-a', command: 'set-campaign-label-override', label: 'Launch' },
       { command: 'replace-project-groups', projectGroups: [] },
       {
         command: 'replace-project-groups-by-reference',
@@ -1259,6 +1350,7 @@ describe('usage engine runtime', () => {
       'redetect-and-run:cursor.sessions',
       'publish',
     ]);
+    expect(trace).toContain('set-campaign-label-override');
     expect(trace).toContain('replace-project-groups');
     expect(trace).toContain('replace-project-groups-by-reference');
     expect(trace).toContain('replace-project-aliases');

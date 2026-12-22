@@ -50,7 +50,7 @@ afterEach(async () => {
     [...readerChildren].map(
       (child) =>
         new Promise<void>((resolve) => {
-          if (child.exitCode !== null) {
+          if (child.exitCode !== null || child.signalCode !== null) {
             resolve();
             return;
           }
@@ -315,6 +315,10 @@ test('reads an exact revision local snapshot without exposing portable rows or f
 
   expect(result.manifest.revision).toBe('revision-local-a');
   expect(result.machine).toEqual({ id: 'served-machine', label: 'Served Machine' });
+  expect(result.projectAliases).toEqual([{ match: ['raw-project'], name: 'Aliased Project' }]);
+  expect(result.projectGroupConfigs).toEqual([
+    { id: 'group-a', name: 'Grouped Project', sources: [{ project: 'raw-project' }] },
+  ]);
   expect(result.rows.map(({ name }) => name)).toEqual(['local-a']);
   expect(result.support).toEqual(support(2));
   expect(traces.some(({ sql }) => sql.includes(`LIMIT ${MAX_PORTABLE_USAGE_ROWS + 1}`))).toBe(true);
@@ -332,6 +336,8 @@ test('reads an exact revision local snapshot without exposing portable rows or f
   );
   expect(emptyRevision.machine).toEqual({ id: 'renamed-machine', label: 'Renamed Machine' });
   expect(emptyRevision.rows).toEqual([]);
+  expect(emptyRevision.projectAliases).toEqual([]);
+  expect(emptyRevision.projectGroupConfigs).toEqual([]);
   expect(
     await Effect.runPromise(
       queryServedReportRevisionPortableConfig({ dbPath, now: 2000, revision: 'revision-local-b' }),
@@ -412,32 +418,36 @@ const CONCURRENT_GENERATION_WRITER_SCRIPT = `
 `;
 
 interface BarrierReader {
-  readonly complete: () => Promise<string>;
+  readonly complete: () => Promise<unknown>;
   readonly release: () => void;
 }
 
 const SERVED_REPORT_STORE_MODULE_URL = new URL('./served-report-store.ts', import.meta.url).href;
 const USAGE_STORE_TESTING_MODULE_URL = new URL('./testing.ts', import.meta.url).href;
 
-const startBarrierReader = async (dbPath: string, revision: string): Promise<BarrierReader> => {
+const startBarrierReader = async (
+  dbPath: string,
+  revision: string,
+  query: 'queryServedReportRevisionRows' | 'queryServedReportRevisionLocalSnapshot',
+): Promise<BarrierReader> => {
   const program = `
-    const fs = await import('node:fs');
-    const { Effect } = await import('effect');
-    const { queryServedReportRevisionRows } = await import(${JSON.stringify(SERVED_REPORT_STORE_MODULE_URL)});
-    const { setServedReportReadFaultInjectorForTesting } = await import(${JSON.stringify(USAGE_STORE_TESTING_MODULE_URL)});
+    import fs from 'node:fs';
+    import { Effect } from 'effect';
+    import { ${query} } from ${JSON.stringify(SERVED_REPORT_STORE_MODULE_URL)};
+    import { setServedReportReadFaultInjectorForTesting } from ${JSON.stringify(USAGE_STORE_TESTING_MODULE_URL)};
     const clear = setServedReportReadFaultInjectorForTesting((phase) => {
       if (phase === 'after-resolve') {
         fs.writeSync(1, 'ready\\n');
         fs.readFileSync(0, 'utf8');
       }
     });
-    const result = await Effect.runPromise(queryServedReportRevisionRows(
+    const result = await Effect.runPromise(${query}(
       { dbPath: ${JSON.stringify(dbPath)}, now: 2000, revision: ${JSON.stringify(revision)} },
     ));
     clear();
     fs.writeSync(1, 'result:' + JSON.stringify(result) + '\\n');
   `;
-  const child = spawn(process.execPath, ['-e', program]);
+  const child = spawn(process.execPath, ['--no-env-file', '-e', program], { timeout: 10_000, killSignal: 'SIGKILL' });
   readerChildren.add(child);
   let errorOutput = '';
   let output = '';
@@ -452,7 +462,7 @@ const startBarrierReader = async (dbPath: string, revision: string): Promise<Bar
       }
     });
     child.once('error', reject);
-    child.once('exit', (code) => {
+    child.once('close', (code) => {
       if (!output.includes('ready\n')) {
         reject(new Error(`Revision reader exited before its barrier with code ${code}: ${errorOutput}`));
       }
@@ -460,7 +470,7 @@ const startBarrierReader = async (dbPath: string, revision: string): Promise<Bar
   });
   const completion = new Promise<void>((resolve, reject) => {
     child.once('error', reject);
-    child.once('exit', (code) => {
+    child.once('close', (code) => {
       if (code === 0) {
         resolve();
         return;
@@ -472,7 +482,11 @@ const startBarrierReader = async (dbPath: string, revision: string): Promise<Bar
     complete: async () => {
       await completion;
       readerChildren.delete(child);
-      return output;
+      const resultLine = output.split('\n').find((line) => line.startsWith('result:'));
+      if (!resultLine) {
+        throw new Error(`Revision reader returned no result: ${output}`);
+      }
+      return JSON.parse(resultLine.slice('result:'.length));
     },
     release: () => child.stdin.end('continue\n'),
   };
@@ -534,28 +548,61 @@ describe('durable served report revisions', () => {
   test('keeps an open revision-A snapshot isolated while revision B publishes', async () => {
     const dbPath = await createStore();
     await Effect.runPromise(publishServedReportRevision(publication(dbPath, 'revision-a', [row('a', 1)])));
-    const reader = await startBarrierReader(dbPath, 'revision-a');
+    const reader = await startBarrierReader(dbPath, 'revision-a', 'queryServedReportRevisionRows');
 
     await Effect.runPromise(
       publishServedReportRevision(publication(dbPath, 'revision-b', [row('b', 2)], { now: 1500 })),
     );
     reader.release();
-    const output = await reader.complete();
-    const resultLine = output.split('\n').find((line) => line.startsWith('result:'));
-    if (!resultLine) {
-      throw new Error(`Revision reader returned no result: ${output}`);
-    }
-    const result = JSON.parse(resultLine.slice('result:'.length)) as {
-      manifest: { revision: string };
-      rows: SerializedRow[];
-    };
-
-    expect(result.manifest.revision).toBe('revision-a');
-    expect(result.rows.map(({ name }) => name)).toEqual(['a']);
+    expect(await reader.complete()).toMatchObject({ manifest: { revision: 'revision-a' }, rows: [{ name: 'a' }] });
     expect((await Effect.runPromise(queryCurrentServedReportRevision({ dbPath, now: 2000 }))).revision).toBe(
       'revision-b',
     );
   });
+
+  test('pins the local rows and private grouping to A while B replaces it and A is pruned', async () => {
+    const dbPath = await createStore();
+    const config = (name: string) => ({
+      projectAliases: [{ name, match: [`alias-${name}`] }],
+      projectGroupConfigs: [{ id: `group-${name}`, name, sources: [{ project: name }] }],
+    });
+    await Effect.runPromise(
+      publishServedReportRevision(
+        publication(dbPath, 'revision-a', [row('local-a', 1), row('imported-a', 2)], {
+          capture: { ...config('a'), sourceAuthorities: ['local-observed', 'portable-opaque'] },
+          expiresAt: 2500,
+        }),
+      ),
+    );
+    const reader = await startBarrierReader(dbPath, 'revision-a', 'queryServedReportRevisionLocalSnapshot');
+    await Effect.runPromise(
+      publishServedReportRevision(
+        publication(dbPath, 'revision-b', [row('local-b', 3)], { now: 3000, capture: config('b') }),
+      ),
+    );
+    expect(
+      await failureReason(
+        queryServedReportRevisionLocalSnapshot({
+          dbPath,
+          now: 3000,
+          revision: 'revision-a',
+        }),
+      ),
+    ).toBe('revision-expired');
+    expect(await Effect.runPromise(retainServedReportRevisions({ dbPath, now: 3000 }))).toMatchObject({
+      deletedRevisions: 1,
+    });
+    reader.release();
+    expect(await reader.complete()).toMatchObject({
+      ...config('a'),
+      manifest: { revision: 'revision-a' },
+      rows: [{ name: 'local-a' }],
+    });
+    expect(await Effect.runPromise(queryServedReportRevisionPortableConfig({ dbPath, now: 3000 }))).toMatchObject({
+      ...config('b'),
+      manifest: { revision: 'revision-b' },
+    });
+  }, 20_000);
 
   test('rolls back every publication phase and leaves the previous pointer authoritative', async () => {
     const dbPath = await createStore();

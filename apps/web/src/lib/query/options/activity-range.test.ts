@@ -99,6 +99,32 @@ describe('activity selection of an address', () => {
 });
 
 describe('activity range query options', () => {
+  test('dispatches the same mutable search and exact field lists the activity key captured', async () => {
+    const queryClient = createWebQueryClient();
+    const calls: Call[] = [];
+    const client = clientAnswering(() => Promise.resolve({ ok: true, range }), calls);
+    const input = {
+      ...selection,
+      query: 'İ'.repeat(300),
+      fields: { project: ['one', 'two'] },
+      harness: ['Codex'],
+      localTimeCell: { hour: 9, weekday: 0 },
+    };
+    const original = structuredClone(input);
+    const options = activityRangeQueryOptions(client, input, { browser: true });
+    input.query = 'later';
+    input.fields.project.push('later');
+    input.harness.push('later');
+    input.localTimeCell.hour++;
+    try {
+      await queryClient.query(options);
+      expect(calls[0]?.selection).toEqual(original);
+      expect<readonly unknown[]>(options.queryKey).toEqual(keyOf(original));
+    } finally {
+      queryClient.clear();
+    }
+  });
+
   test('reads one current-alias key per selection on the named current-alias-swr policy, browser only', () => {
     const client = clientAnswering(() => Promise.resolve({ ok: true, range }));
     const browser = activityRangeQueryOptions(client, selection, { browser: true });

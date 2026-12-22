@@ -334,16 +334,21 @@ const claudeDeclaredChildren = (
   };
 };
 
+interface ClaudeFileResolvers {
+  readonly directories: WalkedListings;
+  readonly resolveProjectRoot: ClaudeProjectRootResolver;
+  readonly resolveRepository: ClaudeRepositoryResolver;
+}
+
 /** Convert one reading of a history file (`readClaudeSessionFile`) into its cache entry content and row. */
 const parseClaudeFile = (
   filePath: string,
   provider: ClaudeProvider,
-  resolveRepository: ClaudeRepositoryResolver,
-  resolveProjectRoot: ClaudeProjectRootResolver,
+  resolvers: ClaudeFileResolvers,
 ): Effect.Effect<{ lines: number; result: ClaudeFileResult }, LocalHistoryError, LocalHistoryStorage> =>
   Effect.gen(function* () {
     const sourceSessionId = path.basename(filePath, '.jsonl');
-    const reading = yield* readClaudeSessionFile(filePath, { resolveRepository });
+    const reading = yield* readClaudeSessionFile(filePath, resolvers);
     const { lines, oversizedLines, parse: parsed, skillExtraction: extraction, unparseableLines } = reading;
     const result: ClaudeFileResult = {
       declaredChildSourceSessionIds: [],
@@ -381,10 +386,10 @@ const parseClaudeFile = (
     }
     const facts = parsed.facts;
     // The parse resolved the repository of this folder already; the memoised resolver answers again for the cache key.
-    result.repositoryKey = repositoryCacheKey(resolveRepository(facts.source.sourcePath));
+    result.repositoryKey = repositoryCacheKey(resolvers.resolveRepository(facts.source.sourcePath));
     result.repositorySourcePath = facts.source.sourcePath;
     result.sourcePaths = [...facts.source.sourcePaths];
-    result.projectRoot = claudeProjectRootFor(result.sourcePaths, resolveProjectRoot);
+    result.projectRoot = claudeProjectRootFor(result.sourcePaths, resolvers.resolveProjectRoot);
     const { projection, report, source } = facts;
     Object.assign(result, claudeDeclaredChildren(facts.detailFacts, reading.sidecars.childSourceSessionIds));
     result.lineageIncomplete =
@@ -652,14 +657,14 @@ const readClaudeFileOrFailure = (
   filePath: string,
   fingerprint: string | null,
   provider: ClaudeProvider,
-  resolvers: { repository: ClaudeRepositoryResolver; projectRoot: ClaudeProjectRootResolver },
+  resolvers: ClaudeFileResolvers,
   pass: ClaudeParsePass,
 ): Effect.Effect<ClaudeFileResult, never, LocalHistoryStorage> =>
   Effect.gen(function* () {
     if (pass.parsed > 0) {
       yield* Effect.promise(() => scheduler.yield());
     }
-    const read = yield* Effect.result(parseClaudeFile(filePath, provider, resolvers.repository, resolvers.projectRoot));
+    const read = yield* Effect.result(parseClaudeFile(filePath, provider, resolvers));
     pass.parsed++;
     if (Result.isFailure(read)) {
       pass.readFailures.push(read.failure);
@@ -682,21 +687,23 @@ const claudeCacheHit = (
   cache: CollectionCache<ClaudeFileResult>,
   filePath: string,
   fingerprint: string | null,
-  resolvers: { repository: ClaudeRepositoryResolver; projectRoot: ClaudeProjectRootResolver },
-  walked: WalkedListings,
-): ClaudeFileResult | null | Effect.Effect<ClaudeFileResult | null, never, LocalHistoryStorage> => {
+  resolvers: ClaudeFileResolvers,
+): ClaudeFileResult | null | Effect.Effect<ClaudeFileResult | null> => {
   const cached = cache.lookup(filePath, fingerprint);
   const unchanged =
     cached !== undefined &&
-    cached.repositoryKey === repositoryCacheKey(resolvers.repository(cached.repositorySourcePath)) &&
-    cached.projectRoot === claudeProjectRootFor(cached.sourcePaths, resolvers.projectRoot);
+    cached.repositoryKey === repositoryCacheKey(resolvers.resolveRepository(cached.repositorySourcePath)) &&
+    cached.projectRoot === claudeProjectRootFor(cached.sourcePaths, resolvers.resolveProjectRoot);
   if (!unchanged) {
     return null;
   }
   const same = (sidecars: string) => (sidecars === cached.sidecarFingerprint ? cached : null);
   // The walk listed the session's directories already; the storage answers only what it did not list.
-  const replayed = claudeSidecarFingerprintFrom(filePath, walked.listed);
-  return replayed === undefined ? Effect.map(readClaudeSidecarFingerprint(filePath), same) : same(replayed);
+  const replayed = claudeSidecarFingerprintFrom(filePath, resolvers.directories.listed);
+  if (replayed !== undefined) {
+    return same(replayed);
+  }
+  return Effect.map(readClaudeSidecarFingerprint(filePath, resolvers.directories), same);
 };
 
 interface ClaudeFileLookup {
@@ -708,14 +715,13 @@ interface ClaudeFileLookup {
 const lookupClaudeFile = (
   cache: CollectionCache<ClaudeFileResult>,
   filePath: string,
-  resolvers: { repository: ClaudeRepositoryResolver; projectRoot: ClaudeProjectRootResolver },
-  walked: WalkedListings,
+  resolvers: ClaudeFileResolvers,
 ): ClaudeFileLookup | Effect.Effect<ClaudeFileLookup, never, LocalHistoryStorage> => {
   const withFingerprint = (fingerprint: string | null) => {
-    const hit = claudeCacheHit(cache, filePath, fingerprint, resolvers, walked);
+    const hit = claudeCacheHit(cache, filePath, fingerprint, resolvers);
     return Effect.isEffect(hit) ? Effect.map(hit, (cached) => ({ cached, fingerprint })) : { cached: hit, fingerprint };
   };
-  const listed = claudeFileFingerprint(walked, filePath);
+  const listed = claudeFileFingerprint(resolvers.directories, filePath);
   if (!Effect.isEffect(listed)) {
     return withFingerprint(listed);
   }
@@ -800,7 +806,7 @@ export const collectClaudeResultWith = (options: { maxFiles?: number }) =>
     const fileBudget = options.maxFiles ?? HISTORY_SCAN_MAX_FILES;
     const walked = yield* withPerfSpan(
       'aiUsage.collect.claude.walkFiles',
-      walkNewestFiles(walkListings.storage, dir, (fileName) => fileName.endsWith('.jsonl'), claudeSessionIdOf, {
+      walkNewestFiles(walkListings, dir, (fileName) => fileName.endsWith('.jsonl'), claudeSessionIdOf, {
         maxFiles: fileBudget,
       }),
       (value) => ({ files: value.files.length, omitted: value.omittedFiles }),
@@ -848,12 +854,13 @@ export const collectClaudeResultWith = (options: { maxFiles?: number }) =>
       Effect.gen(function* () {
         let hits = 0;
         const resolvers = {
-          repository: createClaudeRepositoryResolver(),
-          projectRoot: createClaudeProjectRootResolver(),
+          resolveRepository: createClaudeRepositoryResolver(),
+          resolveProjectRoot: createClaudeProjectRootResolver(),
+          directories: walkListings,
         };
         const transcripts: ClaudeParsedFile[] = [];
         for (const filePath of files) {
-          const lookup = lookupClaudeFile(cache, filePath, resolvers, walkListings);
+          const lookup = lookupClaudeFile(cache, filePath, resolvers);
           const { cached, fingerprint } = Effect.isEffect(lookup) ? yield* lookup : lookup;
           let result: ClaudeFileResult;
           if (cached) {
@@ -893,7 +900,7 @@ export const collectClaudeResultWith = (options: { maxFiles?: number }) =>
           retired: retiredSourceSessionIds.length,
           sessions: rows.length,
         };
-      }).pipe(Effect.provideService(LocalHistoryStorage, walkListings.storage)),
+      }),
       (result) => result,
     );
 

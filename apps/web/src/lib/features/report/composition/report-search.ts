@@ -1,9 +1,5 @@
 import type { FocusedOverviewRequest, FocusedReportQueryScope } from '@ai-usage/report-core/focused-report-query';
-import {
-  isSessionSortField,
-  parseSessionQueryRequest,
-  type SessionQueryRequest,
-} from '@ai-usage/report-core/session-query';
+import { isSessionSortField, prepareSessionQuery, type SessionQueryRequest } from '@ai-usage/report-core/session-query';
 import {
   type DashboardDateRangeSearch,
   type DashboardSearch,
@@ -84,7 +80,7 @@ export const scopesForSearch = (
     }
     return { desc, id };
   });
-  const validated = parseSessionQueryRequest({
+  const { transport } = prepareSessionQuery({
     cursor: null,
     filters: {
       fields: search.filters,
@@ -99,7 +95,7 @@ export const scopesForSearch = (
     revision: 'pending-revision',
     sort: sort.length > 0 ? sort : [{ desc: true, id: 'date' }],
   });
-  const { cursor: _cursor, revision: _revision, ...sessions } = validated;
+  const { cursor: _cursor, revision: _revision, ...sessions } = transport;
   const focused: FocusedQuerySnapshot = {
     filters: sessions.filters,
     range: sessions.range,

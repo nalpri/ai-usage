@@ -6,7 +6,6 @@ import {
   buildFocusedRecordsFromAggregates,
   buildFocusedTimelineFromAggregates,
   type FocusedBreakdownGroup,
-  type FocusedBreakdownRequest,
   type FocusedBreakdownResult,
   type FocusedDateDomain,
   type FocusedDayAggregate,
@@ -23,14 +22,12 @@ import {
   type FocusedRevisionRequest,
   type FocusedSupportResult,
   type FocusedTimelineAggregate,
-  focusedBreakdownFingerprint,
-  focusedOverviewFingerprint,
-  parseFocusedBreakdownRequest,
-  parseFocusedOverviewRequest,
+  parseFocusedReportQueryResult,
   parseFocusedRevisionRequest,
+  prepareFocusedBreakdown,
+  prepareFocusedOverview,
   projectFocusedOverviewFromPresentationRows,
   projectFocusedSupport,
-  selectionBreakdown,
 } from '@ai-usage/report-core/focused-report-query';
 import { buildTokenFlow, type TokenFlowContribution } from '@ai-usage/report-core/observatory';
 import { MAX_PORTABLE_USAGE_ROWS } from '@ai-usage/report-core/portable-usage';
@@ -55,9 +52,10 @@ import {
 } from './counter-coverage-sql';
 import { partialPriceSql } from './price-measurement-sql';
 import { readSelectionGroups, timelineDimensionProjections } from './selection-groups';
-import type { SqliteQueryBinding } from './served-revision';
 import {
   buildSessionQuerySqlFilter,
+  executeAll,
+  executeGet,
   executeMaterializedSessionQuery,
   parseServedOverviewPresentationRow,
   parseServedPresentationRow,
@@ -66,26 +64,6 @@ import {
 } from './session-query-sqlite';
 
 export type FocusedReportQueryResult = FocusedBreakdownResult | FocusedOverviewResult | FocusedSupportResult;
-
-const executeAll = <RecordType>(
-  database: SessionQuerySqliteDatabase,
-  sql: string,
-  params: readonly SqliteQueryBinding[],
-  trace?: SessionQuerySqliteTrace,
-): RecordType[] => {
-  trace?.({ params, sql });
-  return database.query(sql).all(...params) as RecordType[];
-};
-
-const executeGet = <RecordType>(
-  database: SessionQuerySqliteDatabase,
-  sql: string,
-  params: readonly SqliteQueryBinding[],
-  trace?: SessionQuerySqliteTrace,
-): RecordType | null => {
-  trace?.({ params, sql });
-  return (database.query(sql).get(...params) as RecordType | null) ?? null;
-};
 
 const sessionRequest = (
   query: FocusedReportQueryScope,
@@ -1060,13 +1038,13 @@ const runAdvancedOverview = (
 
 const runOverview = (
   database: SessionQuerySqliteDatabase,
-  input: FocusedOverviewRequest,
+  input: ReturnType<typeof prepareFocusedOverview>,
   trace?: SessionQuerySqliteTrace,
 ): FocusedOverviewResult => {
-  const request = parseFocusedOverviewRequest(input);
+  const { request, fingerprint: requestFingerprint } = input;
   const support = readSupport(database, trace);
   if (request.includeAdvanced) {
-    return runAdvancedOverview(database, request, support, trace);
+    return runAdvancedOverview(database, input.transport, support, trace);
   }
   const visibleFilter = buildSessionQuerySqlFilter(sessionRequest(request.query));
   const timelineFilter = buildSessionQuerySqlFilter(
@@ -1079,7 +1057,8 @@ const runOverview = (
     countDayCoverage(database, timelineFilter, timelineAggregates.days, trace);
     countDayCoverage(database, visibleFilter, visibleDays, trace);
   }
-  const sessionSelections = readOverviewSessionSelections(database, request.query, visibleFilter, trace);
+  // A selected campaign performs a nested Session read with its own raw input boundary.
+  const sessionSelections = readOverviewSessionSelections(database, input.transport.query, visibleFilter, trace);
   return {
     dateDomain: timelineAggregates.dateDomain,
     metadata: {
@@ -1088,7 +1067,7 @@ const runOverview = (
       omittedRows: support.omittedRows,
       timeZone: support.timeZone,
     },
-    requestFingerprint: focusedOverviewFingerprint(request),
+    requestFingerprint,
     revision: request.query.revision,
     summary,
     timeline: buildFocusedTimelineFromAggregates(timelineAggregates.timeline, request.timeline, request.query.range),
@@ -1501,10 +1480,10 @@ const readTokenFlow = (database: SessionQuerySqliteDatabase, filter: SqlFilter, 
 
 const runBreakdown = (
   database: SessionQuerySqliteDatabase,
-  input: FocusedBreakdownRequest,
+  input: ReturnType<typeof prepareFocusedBreakdown>,
   trace?: SessionQuerySqliteTrace,
 ): FocusedBreakdownResult => {
-  const request = parseFocusedBreakdownRequest(input);
+  const { request, fingerprint: requestFingerprint, selectionResult } = input;
   const filter = buildSessionQuerySqlFilter(sessionRequest(request.query));
   const partitions = request.partition
     ? readSelectionGroups(
@@ -1517,7 +1496,7 @@ const runBreakdown = (
       )
     : undefined;
   if (partitions && !request.includeObservatory) {
-    return selectionBreakdown(request, partitions);
+    return selectionResult(partitions);
   }
   const support = readSupport(database, trace);
   const groups = readAnalyticsGroups(database, filter, trace);
@@ -1530,17 +1509,16 @@ const runBreakdown = (
     groups: { ...groups, projects: readProjectGroups(database, filter, trace) },
     ...(partitions ? { partitions } : {}),
     ...(request.includeObservatory ? { tokenFlow: readTokenFlow(database, filter, trace) } : {}),
-    requestFingerprint: focusedBreakdownFingerprint(request),
+    requestFingerprint,
     revision: request.query.revision,
   };
 };
 
 const runSupport = (
   database: SessionQuerySqliteDatabase,
-  input: FocusedRevisionRequest,
+  request: FocusedRevisionRequest,
   trace?: SessionQuerySqliteTrace,
 ): FocusedSupportResult => {
-  const request = parseFocusedRevisionRequest(input);
   const optionCounts = executeGet<{
     first_time: number | null;
     harness_count: number;
@@ -1608,17 +1586,39 @@ const runSupport = (
   );
 };
 
+export const focusedReportQueryReaders = {
+  overview: (value: unknown) => {
+    const prepared = prepareFocusedOverview(value);
+    return {
+      revision: prepared.request.query.revision,
+      run: (database: SessionQuerySqliteDatabase, trace?: SessionQuerySqliteTrace) =>
+        runOverview(database, prepared, trace),
+      validateResult: prepared.validateResult,
+    };
+  },
+  breakdown: (value: unknown) => {
+    const prepared = prepareFocusedBreakdown(value);
+    return {
+      revision: prepared.request.query.revision,
+      run: (database: SessionQuerySqliteDatabase, trace?: SessionQuerySqliteTrace) =>
+        runBreakdown(database, prepared, trace),
+      validateResult: prepared.validateResult,
+    };
+  },
+  support: (value: unknown) => {
+    const request = parseFocusedRevisionRequest(value);
+    return {
+      revision: request.revision,
+      run: (database: SessionQuerySqliteDatabase, trace?: SessionQuerySqliteTrace) =>
+        runSupport(database, request, trace),
+      validateResult: (result: unknown) => parseFocusedReportQueryResult('support', result, request),
+    };
+  },
+};
+
 export const executeFocusedReportQuery = (
   database: SessionQuerySqliteDatabase,
   kind: FocusedReportQueryKind,
   request: unknown,
   trace?: SessionQuerySqliteTrace,
-): FocusedReportQueryResult => {
-  if (kind === 'overview') {
-    return runOverview(database, parseFocusedOverviewRequest(request), trace);
-  }
-  if (kind === 'breakdown') {
-    return runBreakdown(database, parseFocusedBreakdownRequest(request), trace);
-  }
-  return runSupport(database, parseFocusedRevisionRequest(request), trace);
-};
+): FocusedReportQueryResult => focusedReportQueryReaders[kind](request).run(database, trace);

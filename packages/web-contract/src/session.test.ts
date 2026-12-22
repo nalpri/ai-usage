@@ -33,6 +33,36 @@ const queryRequest = {
 } as const;
 
 describe('Session contract', () => {
+  test('procedure inputs preserve the bounded spelling even for a changing getter', () => {
+    const text = 'İ'.repeat(300);
+    const input = () => {
+      let read = false;
+      return {
+        ...queryRequest,
+        filters: {
+          ...queryRequest.filters,
+          get query() {
+            if (read) {
+              return 'x'.repeat(513);
+            }
+            read = true;
+            return text;
+          },
+        },
+      };
+    };
+    expect(standardValidate(sessionContract.page['~orpc'].inputSchema!, input())).toMatchObject({
+      ok: true,
+      value: { filters: { query: text } },
+    });
+    expect(
+      standardValidate(sessionContract.campaignChildren['~orpc'].inputSchema!, { campaignKey: 'one', query: input() }),
+    ).toMatchObject({ ok: true, value: { query: { filters: { query: text } } } });
+    expect(
+      standardValidate(sessionContract.neighbors['~orpc'].inputSchema!, { rowId: 'one', query: input() }),
+    ).toMatchObject({ ok: true, value: { query: { filters: { query: text } } } });
+  });
+
   test('defines five POST query procedures with their exact closed public error families', () => {
     expect(Object.keys(sessionContract).sort()).toEqual([
       'campaignChildren',

@@ -468,7 +468,10 @@ const servedContextOutcomes = async (root: string): Promise<Record<string, strin
       queryServedReportRevisionPortableConfig({ dbPath, now: 2000, revision }),
     );
     outcomes[`served snapshot | ${name}`] = await outcomeOf(
-      queryServedReportRevisionLocalSnapshot({ dbPath, now: 2000, revision }),
+      queryServedReportRevisionLocalSnapshot({ dbPath, now: 2000, revision }).pipe(
+        // Keep the original snapshot digest. The config read above pins the two fields added for local merges.
+        Effect.map(({ projectAliases: _aliases, projectGroupConfigs: _groups, ...snapshot }) => snapshot),
+      ),
     );
   }
   return outcomes;

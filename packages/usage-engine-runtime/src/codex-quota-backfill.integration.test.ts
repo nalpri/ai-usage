@@ -175,11 +175,11 @@ const rolloutFixture = async (text: string) => {
     ).observations.map(({ observation }) => observation);
   const storedObservedAt = async (): Promise<string[]> =>
     (await storedObservations()).map(({ observedAt }) => observedAt).sort();
-  const cursorOffset = async (id = machineId): Promise<unknown[]> =>
+  const cursorOffset = async (id = machineId, cursorPath = filePath): Promise<unknown[]> =>
     (
       await Effect.runPromise(
         queryProviderQuotaSourceStates({
-          cursorKeys: [filePath],
+          cursorKeys: [cursorPath],
           dbPath,
           machineId: id,
           providerKey: 'codex',
@@ -189,6 +189,25 @@ const rolloutFixture = async (text: string) => {
     ).map(({ cursor }) => (cursor as { offset?: unknown } | null)?.offset);
   return { cursorOffset, filePath, refresh, storedObservations, storedObservedAt };
 };
+
+test('a CRLF archive fails without advancing the quota batch or its checkpoints', async () => {
+  const first = `${validLine(firstAt, 10)}\n`;
+  const fixture = await rolloutFixture(first);
+  await fixture.refresh();
+  const before = await fixture.cursorOffset();
+  expect(before).toEqual([Buffer.byteLength(first)]);
+  appendFileSync(fixture.filePath, `${validLine(secondAt, 30)}\n`);
+  const archive = path.join(path.dirname(fixture.filePath), 'rollout-other.jsonl.zst');
+  writeFileSync(archive, Bun.zstdCompressSync(`${validLine(lineAt, 20)}\r\n`));
+  expect((await fixture.refresh()).backfill).toBe('failed');
+  expect(await fixture.cursorOffset()).toEqual(before);
+  expect(await fixture.cursorOffset(machineId, archive)).toEqual([]);
+  expect(await fixture.storedObservedAt()).toEqual([firstAt]);
+
+  writeFileSync(archive, Bun.zstdCompressSync(`${validLine(lineAt, 20)}\n`));
+  expect((await fixture.refresh()).backfill).toBe('complete');
+  expect(await fixture.storedObservedAt()).toEqual([firstAt, lineAt, secondAt]);
+});
 
 describe('a Codex rollout line between two valid lines, over two refreshes', () => {
   test.each(lines)('$name', async ({ ids, stored, text: poison }) => {

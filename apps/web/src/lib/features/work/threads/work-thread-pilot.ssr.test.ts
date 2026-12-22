@@ -10,14 +10,12 @@ import {
   createSyntheticWorkThreadStore,
   WORK_THREADS_FIXTURE_IDS,
 } from '../../../../server/work-threads-e2e-fixture.server';
+import { THREAD_LIFECYCLE_STEPS, threadLifecycle, threadLifecycleSummary } from '../work-thread-lifecycle';
 import {
   THREAD_BANDS,
-  THREAD_LIFECYCLE_STEPS,
   type ThreadBand,
   threadAge,
   threadBandCounts,
-  threadLifecycle,
-  threadLifecycleSummary,
   threadListQuery,
   threadRecentActivity,
   threadRowMeta,
@@ -547,7 +545,7 @@ describe('a compact row', () => {
     );
   });
   test('the rail is one image whose name is the lifecycle in words, with eight shaped steps', () => {
-    const steps = threadLifecycle(payments, situation.remainders);
+    const steps = threadLifecycle(payments);
     const rail = body.match(RAIL);
     expect(rail?.[0]).toContain('role="img"');
     expect(rail?.[0]).toContain(`aria-label="${escaped(`Lifecycle. ${threadLifecycleSummary(steps)}`)}"`);
@@ -556,8 +554,9 @@ describe('a compact row', () => {
     );
     expect(steps).toHaveLength(8);
     expect((rail?.[1] ?? '').split('<svg aria-hidden="true"').length - 1).toBe(8);
-    const [first] = steps;
-    expect(rail?.[1]).toContain(`title="${escaped(`${first?.name}: ${first?.detail}`)}"`);
+    const titles = [...(rail?.[1] ?? '').matchAll(/title="([^"]+)"/g)].map((match) => match[1]);
+    expect(titles).toEqual(steps.map((step) => escaped(`${step.name}: ${step.detail}`)));
+    expect(rail?.[0]).toContain(`aria-label="Lifecycle. ${titles.join('; ')}"`);
   });
   test('the activity strip is one described image with a bar per day', () => {
     const at = (daysAgo: number) => instant(-daysAgo * DAY);

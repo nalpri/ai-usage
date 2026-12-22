@@ -4,7 +4,13 @@ import { hostname, tmpdir } from 'node:os';
 import path from 'node:path';
 import type { WideEventSnapshot } from '@ai-usage/effect-runtime';
 import { isProviderStatusDataset, type ProviderStatusDataset } from '@ai-usage/report-core/provider-status';
-import { parseUsageSnapshot, snapshotPlatform } from '@ai-usage/report-core/snapshot';
+import {
+  createUsageSnapshot,
+  parseUsageSnapshot,
+  serializeUsageSnapshot,
+  snapshotPlatform,
+  USAGE_SNAPSHOT_SCHEMA_VERSION,
+} from '@ai-usage/report-core/snapshot';
 import { createUsageEngineControlClient } from '@ai-usage/usage-engine-control/client';
 import { loadUsageEngineRendezvous } from '@ai-usage/usage-engine-control/node';
 import { importProviderQuotaBatch, updateUsageMachineLabel } from '@ai-usage/usage-store/testing';
@@ -554,37 +560,129 @@ test('renders a snapshot merge and rejects retired HTML arguments as real proces
   });
 });
 
-test('merges a portable snapshot with durable config while the engine and source config are absent', async () => {
+test('merge without --local tolerates a missing store and rejects an incompatible one', async () => {
   await withCliSandbox(async ({ root, runCli }) => {
-    const profile = path.join(root, 'profile');
-    const configPath = path.join(root, 'ai-usage.config.ts');
-    const databasePath = path.join(root, 'store', 'usage.sqlite');
-    const rendezvousPath = path.join(root, 'state', 'rendezvous.json');
     const snapshotPath = path.join(root, 'portable.json');
-    await mkdir(path.join(profile, '.codex', 'sessions', '2026', '01', '01'), { recursive: true });
-    await writeFile(path.join(profile, '.codex', 'sessions', '2026', '01', '01', 'fixture.jsonl'), codexHistory);
-    await writeFile(
-      configPath,
-      "export default { projectAliases: [{ name: 'Durable Alias', match: ['/work/fixture-project'] }] };\n",
-    );
+    const databasePath = path.join(root, 'store', 'usage.sqlite');
+    const snapshot = createUsageSnapshot({
+      machine: { id: 'peer', label: 'Peer' },
+      rows: [],
+      source: { hostname: 'peer-host', platform: 'linux' },
+    });
+    await writeFile(snapshotPath, serializeUsageSnapshot(snapshot));
+    const args = ['merge', snapshotPath, '--json'];
+    const absent = await runCli(args);
+    expect(absent.exitCode).toBe(0);
+    expect(JSON.parse(absent.stdout)).toEqual([]);
+    await expect(Bun.file(databasePath).exists()).resolves.toBe(false);
 
-    const snapshot = await runCli(['snapshot', '--no-cursor', '--out', snapshotPath]);
-    expect(snapshot.exitCode).toBe(0);
-    await rm(configPath);
-    await expect(Bun.file(rendezvousPath).exists()).resolves.toBe(false);
-    const before = await stat(databasePath);
-
-    const merged = await runCli(['merge', snapshotPath, '--json', '--no-cursor']);
-
-    expect(merged.exitCode).toBe(0);
-    expect(merged.stderr).toContain('Durable Alias');
-    expect(JSON.parse(merged.stdout)).toEqual([expect.objectContaining({ project: 'Durable Alias' })]);
-    const after = await stat(databasePath);
-    expect({ mtimeMs: after.mtimeMs, size: after.size }).toEqual({ mtimeMs: before.mtimeMs, size: before.size });
-    await expect(Bun.file(rendezvousPath).exists()).resolves.toBe(false);
-    await expect(Bun.file(`${databasePath}.engine.lock`).exists()).resolves.toBe(false);
+    // SQLite opens an empty file at user_version 0.
+    await mkdir(path.dirname(databasePath), { mode: 0o700, recursive: true });
+    await writeFile(databasePath, '', { mode: 0o600 });
+    const incompatible = await runCli(args);
+    expect(incompatible.exitCode).toBe(1);
+    expect(incompatible.stderr).toContain('Usage store schema 0 is older than required schema');
+    expect(incompatible.stdout).toBe('');
+    expect((await stat(databasePath)).size).toBe(0);
   });
 });
+
+const traceServedReads = {
+  env: { BUN_OPTIONS: `--preload=${new URL('./test-support/fixtures/trace-served-reads.ts', import.meta.url)}` },
+};
+
+test(
+  'merge reads grouping once with or without --local and keeps private inputs out of exports',
+  async () => {
+    await withCliSandbox(async ({ root, runCli }) => {
+      const profile = path.join(root, 'profile');
+      const configPath = path.join(root, 'ai-usage.config.ts');
+      const databasePath = path.join(root, 'store', 'usage.sqlite');
+      const rendezvousPath = path.join(root, 'state', 'rendezvous.json');
+      const snapshotPath = path.join(root, 'portable.json');
+      const sessions = path.join(profile, '.codex', 'sessions', '2026', '01', '01');
+      await mkdir(sessions, { recursive: true });
+      await writeFile(path.join(sessions, 'fixture.jsonl'), codexHistory);
+      await writeFile(
+        path.join(sessions, 'grouped.jsonl'),
+        codexHistory.replace('fixture-project', 'grouped-project').replace('fixture-thread', 'grouped-thread'),
+      );
+      const config = {
+        projectAliases: [{ name: 'Durable Alias', match: ['/work/fixture-project', 'private-alias-rule'] }],
+        projectGroups: [
+          {
+            id: 'private-group-id',
+            name: 'Durable Group',
+            sources: [{ sourcePath: '/work/grouped-project' }, { sourcePath: '/private/partial-selector' }],
+          },
+          { id: 'private-unmatched-id', name: 'Unused Group', sources: [{ sourcePath: '/private/missing-selector' }] },
+        ],
+      };
+      await writeFile(configPath, `export default ${JSON.stringify(config)};\n`);
+
+      const snapshot = await runCli(['snapshot', '--no-cursor', '--out', snapshotPath]);
+      expect(snapshot.exitCode).toBe(0);
+      expect(snapshot.stderr).toContain('/private/partial-selector');
+      const text = await readFile(snapshotPath, 'utf8');
+      expect(JSON.parse(text).schemaVersion).toBe(USAGE_SNAPSHOT_SCHEMA_VERSION);
+      const parsed = parseUsageSnapshot(text);
+      expect(parsed.schemaVersion).toBe(USAGE_SNAPSHOT_SCHEMA_VERSION);
+      expect(parsed.machine.id).toBeTruthy();
+      expect(parsed.machine.label).toBeTruthy();
+      expect(
+        parsed.warnings?.filter(({ operation }) => operation === 'projectGrouping').map(({ reason }) => reason),
+      ).toEqual(['partial-group', 'unmatched-group', 'legacy-alias']);
+      expect(parsed.rows.map(({ project }) => project).sort()).toEqual(['fixture-project', 'grouped-project']);
+      for (const { source } of parsed.rows) {
+        expect(source).toMatchObject({ machineId: parsed.machine.id, machineLabel: parsed.machine.label });
+      }
+      for (const privateField of [
+        'private-alias-rule',
+        'private-group-id',
+        'private-unmatched-id',
+        '/private/partial-selector',
+        '/private/missing-selector',
+        'projectAliases',
+        'projectGroupConfigs',
+        'localContext',
+        'sourceAuthority',
+        'sourceAuthorities',
+        'local-observed',
+        'portable-opaque',
+        'snapshotIndex',
+      ]) {
+        expect(text).not.toContain(privateField);
+      }
+
+      const local = await runCli(['merge', '--local', '--json', '--no-cursor'], traceServedReads);
+      const projects = await runCli(['projects', 'list', '--paths', '--local']);
+      expect(projects.exitCode).toBe(0);
+      expect(projects.stdout).toContain('fixture-project');
+      expect(projects.stdout).toContain('grouped-project');
+      expect(projects.stdout).not.toContain('private-alias-rule');
+      expect(projects.stdout).not.toContain('private-group-id');
+
+      await rm(configPath);
+      await expect(Bun.file(rendezvousPath).exists()).resolves.toBe(false);
+      const before = await stat(databasePath);
+
+      const merged = await runCli(['merge', snapshotPath, '--json', '--no-cursor'], traceServedReads);
+
+      for (const result of [local, merged]) {
+        expect(result.exitCode).toBe(0);
+        const rows: { project: string }[] = JSON.parse(result.stdout);
+        expect(rows.map(({ project }) => project).sort()).toEqual(['Durable Alias', 'Durable Group']);
+        expect(result.stderr.match(/served-read:after-resolve/g)).toHaveLength(1);
+      }
+      expect(merged.stderr).toContain('Durable Alias');
+      const after = await stat(databasePath);
+      expect({ mtimeMs: after.mtimeMs, size: after.size }).toEqual({ mtimeMs: before.mtimeMs, size: before.size });
+      await expect(Bun.file(rendezvousPath).exists()).resolves.toBe(false);
+      await expect(Bun.file(`${databasePath}.engine.lock`).exists()).resolves.toBe(false);
+    });
+  },
+  PROCESS_INTEGRATION_TEST_TIMEOUT_MS,
+);
 
 test('imports Cursor files idempotently and keeps invalid input out of state', async () => {
   await withCliSandbox(async ({ root, runCli }) => {
@@ -854,6 +952,16 @@ const parseQuotaFeed = (stdout: string): ProviderStatusDataset => {
   }
   return feed;
 };
+
+test('Ctrl-C during a stored quota read exits 130 without a feed or a stack trace', async () => {
+  await withCliSandbox(async ({ root, runCli }) => {
+    const preload = new URL('./test-support/fixtures/interrupt-store-read.ts', import.meta.url);
+    const result = await runCli(['quota', '--stored', '--json'], { env: { BUN_OPTIONS: `--preload=${preload}` } });
+    expect(result).toMatchObject({ exitCode: 130, signalCode: null, stdout: '', stderr: '' });
+    const events = await readWideEvents(path.join(root, 'logs'));
+    expect(events).toMatchObject([{ boundary: 'cli.quota', outcome: 'interrupted' }]);
+  });
+});
 
 test('quota --stored --json reads an empty sandbox as an empty feed without starting an engine', async () => {
   // No codex stub on PATH on purpose: a stored read must never reach a provider or an engine.

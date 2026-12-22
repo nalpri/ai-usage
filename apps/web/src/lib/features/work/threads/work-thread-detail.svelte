@@ -18,6 +18,7 @@
   import { createWorkCommandEpisode } from '../work-command-episode.svelte';
   import WorkMilestoneGlyph from '../work-milestone-glyph.svelte';
   import WorkSkippedHistory from '../work-skipped-history.svelte';
+  import { threadDisplayMarkers } from '../work-thread-facts';
   import {
     acknowledgedRemainderCopy,
     episodeResumeText,
@@ -28,7 +29,6 @@
     taskSourceStatuses,
     threadContext,
     threadDate,
-    threadDisplayMarkers,
     threadEventActor,
     threadEventCopy,
     threadFactEventCopy,

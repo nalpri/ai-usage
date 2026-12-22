@@ -1,5 +1,5 @@
-export type { UsageStoreBackupManifest, UsageStoreBackupResult } from './backup';
 export { backupUsageStore } from './backup';
+export type { UsageStoreBackupManifest, UsageStoreBackupResult } from './backup-copy';
 export {
   importClaudeDesktopSessions,
   MAX_CLAUDE_DESKTOP_SESSION_READ,

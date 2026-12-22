@@ -1,4 +1,4 @@
-import { parseSessionQueryRequest, type SessionQueryRequest } from '@ai-usage/report-core/session-query';
+import { prepareSessionQuery, type SessionQueryRequest } from '@ai-usage/report-core/session-query';
 import type { DashboardSearch } from '../../foundation/dashboard/dashboard-search';
 import { CAMPAIGN_PAGE_SIZE } from '../../query/options/campaigns';
 import { INITIAL_REPORT_TIMELINE } from '../report/composition/report-destination';
@@ -20,10 +20,10 @@ export {
 } from '../../query/options/campaigns';
 
 export const campaignsRequest = (search: DashboardSearch, generatedAt: string, revision: string): SessionQueryRequest =>
-  parseSessionQueryRequest({
+  prepareSessionQuery({
     ...reportDestinationForSearch({ ...search, tab: 'sessions' }, generatedAt, INITIAL_REPORT_TIMELINE).sessions,
     cursor: null,
     pageSize: CAMPAIGN_PAGE_SIZE,
     revision,
     sort: [{ desc: true, id: 'date' }],
-  });
+  }).transport;

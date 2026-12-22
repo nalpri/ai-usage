@@ -1,3 +1,5 @@
+import { prepareFocusedOverview } from '@ai-usage/report-core/focused-report-query';
+import { prepareSessionQuery } from '@ai-usage/report-core/session-query';
 import { type QueryClient, queryOptions } from '@tanstack/svelte-query';
 import type {
   FocusedReportCommit,
@@ -22,6 +24,7 @@ import {
   type SessionWindowIntent,
   type SessionWindowQueryData,
   sessionWindowIntentFingerprint,
+  snapshotSessionWindowIntent,
 } from './session-window';
 
 export type ReportDestinationQueryKey = ReturnType<typeof currentAliasKey>;
@@ -153,39 +156,77 @@ const loadDestination = async (
   };
 };
 
-export const exactDestinationQueryOptions = (
+// The descriptor may arrive after the caller has already edited the next search.
+const snapshotDestination = (source: FocusedReportDestination): FocusedReportDestination => {
+  const revision = 'destination-snapshot';
+  const { transport } = prepareFocusedOverview(overviewRequestFor(source, revision));
+  const {
+    timeline,
+    query: { filters, range },
+  } = transport;
+  const query = { filters, range };
+  if (source.kind === 'sessions') {
+    const {
+      cursor: _cursor,
+      revision: _revision,
+      ...sessions
+    } = prepareSessionQuery({ ...source.sessions, cursor: null, revision }).transport;
+    return { kind: 'sessions', query, sessions, timeline };
+  }
+  if (source.kind === 'overview') {
+    return { kind: 'overview', includeAdvanced: transport.includeAdvanced, query, timeline };
+  }
+  return { kind: 'breakdown', query, timeline };
+};
+
+const exactOptionsForSnapshot = (
   dependencies: ReportDestinationQueryDependencies,
   destination: FocusedReportDestination,
   descriptor: FocusedReportDescriptor,
-  sessionWindowIntent: SessionWindowIntent,
+  intent: SessionWindowIntent,
 ) =>
   queryOptions({
     ...queryPolicy('immutable-revision'),
-    queryFn: async ({ signal }) =>
-      await loadDestination(dependencies, destination, descriptor, signal, sessionWindowIntent),
-    queryKey: reportDestinationExactKey(destination, descriptor, sessionWindowIntent),
+    queryFn: async ({ signal }) => await loadDestination(dependencies, destination, descriptor, signal, intent),
+    queryKey: reportDestinationExactKey(destination, descriptor, intent),
   });
+
+export const exactDestinationQueryOptions = (
+  dependencies: ReportDestinationQueryDependencies,
+  source: FocusedReportDestination,
+  descriptor: FocusedReportDescriptor,
+  intent: SessionWindowIntent,
+) =>
+  exactOptionsForSnapshot(
+    dependencies,
+    snapshotDestination(source),
+    structuredClone(descriptor),
+    snapshotSessionWindowIntent(intent),
+  );
 
 export const reportDestinationQueryOptions = (
   dependencies: ReportDestinationQueryDependencies,
-  destination: FocusedReportDestination,
+  source: FocusedReportDestination,
   execution: ReportDestinationQueryExecution,
-  sessionWindowIntent: SessionWindowIntent = initialSessionWindowIntent(),
-) =>
-  queryOptions({
+  intent: SessionWindowIntent = initialSessionWindowIntent(),
+) => {
+  const destination = snapshotDestination(source);
+  const sessionWindowIntent = snapshotSessionWindowIntent(intent);
+  const { browser, preserveSessionRevision } = execution;
+  return queryOptions({
     ...queryPolicy('current-alias-swr'),
-    enabled: execution.browser,
+    enabled: browser,
     queryFn: async ({ signal }) => {
       const visible = dependencies.queryClient.getQueryData<ReportDestinationQueryData>(reportDestinationKey());
       // Drawer filters change the destination while the reader still inspects this revision.
       // Reproject the requested scope at that descriptor until preservation is released.
-      const preservedDescriptor = execution.preserveSessionRevision ? visible?.descriptor : undefined;
+      const preservedDescriptor = preserveSessionRevision ? visible?.descriptor : undefined;
       for (let attempt = 0; attempt < 2; attempt += 1) {
         try {
           const descriptor = preservedDescriptor ?? (await descriptorFor(dependencies, attempt > 0));
           signal.throwIfAborted();
           const result = await dependencies.queryClient.query(
-            exactDestinationQueryOptions(dependencies, destination, descriptor, sessionWindowIntent),
+            exactOptionsForSnapshot(dependencies, destination, descriptor, sessionWindowIntent),
           );
           signal.throwIfAborted();
           return result;
@@ -202,20 +243,23 @@ export const reportDestinationQueryOptions = (
     },
     queryKey: reportDestinationKey(),
   });
+};
 
 export const REPORT_INTENT_ERROR_COOLDOWN_MS = 5000;
 
 /** Warm only the exact entry; do not mutate or cancel the report currently being read. */
 export const prefetchReportDestinationIntent = async (
   dependencies: ReportDestinationQueryDependencies,
-  destination: FocusedReportDestination,
+  source: FocusedReportDestination,
   execution: ReportDestinationQueryExecution,
   intent: SessionWindowIntent = initialSessionWindowIntent(),
 ): Promise<ReportDestinationQueryData | undefined> => {
+  const destination = snapshotDestination(source);
+  const sessionWindowIntent = snapshotSessionWindowIntent(intent);
   const visible = dependencies.queryClient.getQueryData<ReportDestinationQueryData>(reportDestinationKey());
   const descriptor =
     execution.preserveSessionRevision && visible ? visible.descriptor : await descriptorFor(dependencies, false);
-  const options = exactDestinationQueryOptions(dependencies, destination, descriptor, intent);
+  const options = exactOptionsForSnapshot(dependencies, destination, descriptor, sessionWindowIntent);
   const state = dependencies.queryClient.getQueryState(options.queryKey);
   if (state?.status === 'error' && Date.now() - state.errorUpdatedAt < REPORT_INTENT_ERROR_COOLDOWN_MS) {
     return undefined;

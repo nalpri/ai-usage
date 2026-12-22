@@ -1,6 +1,8 @@
 import { expect, test } from 'bun:test';
-import type { ProviderQuotaHistoryResult } from '@ai-usage/report-core/provider-quota';
-import { E2E_PROVIDER_QUOTA_FIXTURE_POINT_COUNT } from '../lib/features/report/composition/provider-quota-e2e-fixture';
+import {
+  createE2EProviderQuotaHistoryFixture,
+  E2E_PROVIDER_QUOTA_FIXTURE_POINT_COUNT,
+} from '../lib/features/report/composition/provider-quota-e2e-fixture';
 import { resolveProviderQuotaHistoryForServer } from './provider-quota-resolver.server';
 
 const request = {
@@ -41,22 +43,56 @@ test('rejects demo quota reads before loading the live adapter', async () => {
 
 test('delegates validated live quota requests to the query-only adapter', async () => {
   let received: unknown;
-  const fixture: ProviderQuotaHistoryResult = {
-    coverage: [],
-    generatedAt: '2026-07-15T11:00:00.000Z',
-    latest: [],
-    points: [],
-    skipped: 0,
-    truncated: false,
-  };
-
-  const result = await resolveProviderQuotaHistoryForServer(request, 'live', () =>
+  const fixture = createE2EProviderQuotaHistoryFixture();
+  const input = { ...request, machineId: ' machine-a ', providerKey: ' codex ' };
+  const pending = resolveProviderQuotaHistoryForServer(input, 'live', () =>
     Promise.resolve((value) => {
       received = value;
       return Promise.resolve(fixture);
     }),
   );
 
-  expect(result).toBe(fixture);
-  expect(received).toEqual({ ...request, maximumPoints: 1000 });
+  input.machineId = 'changed';
+  expect(await pending).toBe(fixture);
+  expect(received).toEqual({ ...request, machineId: 'machine-a', providerKey: 'codex', maximumPoints: 1000 });
+});
+
+test('validates every mode before loading a reader, unless the resolver was already cancelled', async () => {
+  let loads = 0;
+  const unavailable = () => {
+    loads += 1;
+    return Promise.reject(new Error('Live reader unavailable'));
+  };
+  const reversed = { from: request.to, to: request.from };
+  for (const mode of ['live', 'demo', 'e2e'] as const) {
+    await expect(resolveProviderQuotaHistoryForServer(reversed, mode, unavailable)).rejects.toMatchObject({
+      name: 'ProviderQuotaValidationError',
+      message: 'Quota history from must not be after to',
+    });
+    await expect(
+      resolveProviderQuotaHistoryForServer(reversed, mode, unavailable, { signal: AbortSignal.abort() }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+  }
+  expect(loads).toBe(0);
+  await expect(resolveProviderQuotaHistoryForServer(request, 'live', unavailable)).rejects.toThrow(
+    'Live reader unavailable',
+  );
+  expect(loads).toBe(1);
+});
+
+test('rejects a live answer cancelled while the reader is running', async () => {
+  const controller = new AbortController();
+  await expect(
+    resolveProviderQuotaHistoryForServer(
+      request,
+      'live',
+      () =>
+        Promise.resolve((_value, options) => {
+          expect(options?.signal).toBe(controller.signal);
+          controller.abort();
+          return Promise.resolve(createE2EProviderQuotaHistoryFixture());
+        }),
+      { signal: controller.signal },
+    ),
+  ).rejects.toMatchObject({ name: 'AbortError' });
 });

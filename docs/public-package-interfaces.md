@@ -38,6 +38,11 @@ This package imports no other `@ai-usage/*` package.
 - `./work-thread-view`: task readings and volume. The report assembler and the
   Work contract use `workThreadVolumeCoverage` to classify missing or partial
   counters separately from gaps in pricing.
+- `./work-thread`: task and command contracts. `decideWorkThreadCombination`
+  selects the task to keep and evaluates the reasons a combination is
+  blocked. Preview and confirmation use the same decision. Confirmation
+  checks the participants and revisions again and reads current membership
+  and link facts inside its transaction.
 - `./provider-quota`: provider-neutral quota observations/history.
 - `./provider-status`: provider status windows and reset helpers.
 - `./report-activity-range`: the shell's activity range contract (sessions per
@@ -57,7 +62,11 @@ This package imports no other `@ai-usage/*` package.
 - `./session-detail`: strict detail request, anchor, comparison, and local
   projection contracts.
 - `./session-lineage`: parent/root session normalization.
-- `./session-query`: strict Session paging/campaign/neighbor/cursor contracts, including full-campaign observed chronology on each bounded page item.
+- `./session-query` owns Session request and response identity. Campaigns
+  resolve their roots across the full revision before filtering. Each page
+  item carries the full campaign's observed chronology. Page cursors bind
+  the revision and request fingerprint. Neighbors follow individual Sessions
+  across the full filtered order, independent of page boundaries.
 - `./campaign-map`: pure temporal hierarchy and bounded-member metrics for a canonical served campaign.
 - `./session-vcs`: bounded credential-free repository/branch/commit/PR facts.
 - `./skill-observation`: the persisted skill-observation fact, parser, producer
@@ -68,12 +77,28 @@ This package imports no other `@ai-usage/*` package.
 - `./skill-observation-summary`: the pure fold from observations into the
   presented per-tier, per-harness dataset, preserving the nullable end-to-end
   producer-proof deadline supplied by its reader.
-- `./snapshot`: portable usage snapshots.
+- `./snapshot`: portable usage snapshots. `mergeUsageSnapshotsWithProvenance`
+  pairs each winning row with its input index so `report-data` can apply the
+  caller's source authority. The index stays out of portable files and the
+  `mergeUsageSnapshots` result.
 - `./source-control`: canonical source identifiers, policies, status, command,
-  and event contracts.
+  and event contracts. `sessionSourceDefinitions` lists the session sources
+  in refresh order. Each `SessionSourceDefinition` pairs a `SessionSourceId`
+  with its harness and label. The engine uses this roster for registration,
+  report refresh and RTK scheduling. Machine policy and detection remain
+  separate from membership in the roster.
 - `./types`: usage-row and provenance types.
 - `./usage-row`: usage-row derivations and shared model identity checks for
   stored rows and collector caches.
+
+The Session and focused report request parsers return normalized search text.
+Their `prepareSessionQuery`, `prepareSessionCampaignChildren`,
+`prepareSessionNeighbor`, `prepareFocusedOverview` and `prepareFocusedBreakdown`
+counterparts also bind a fingerprint and result validator to the decoded
+request. Web and SQLite use `request` for matching and `transport` when
+crossing another raw request boundary. Both snapshots are frozen after decoding.
+The caller retains ownership of its original input. There is no wire format
+for a prepared value.
 
 `report-core` is pure: no filesystem, SQLite, host identity, process
 environment, Effect runtime, browser, or app state; it may use the validation
@@ -183,7 +208,9 @@ not belong here.
 - `./skill-observation-read`: the one bounded read of durable skill
   observations, folded and clamped to the caller's response caps.
 - `./served-revision-query`: strict bounded support/focused/Session query
-  validation and direct revision-keyed execution through the read-only store.
+  execution through the read-only store. It maps preparation failures to
+  `invalid-request` or `revision-mismatch`, enforces the result byte budgets
+  and preserves storage failures, including `invalid-input` during execution.
 - `./work-context-read`: the bounded Work context for one checkout or project
   label, a projection of the Work attention read through the
   read-only store, shared by `ai-usage work context` and the `work.context`
@@ -208,7 +235,11 @@ lease, or subprocess exports. Production `report-data` code may import only
   stored report/quota/fleet reads, time-anchored skill-observation
   proof expiry, and typed read failures. Opens only an existing database
   read-only and query-only; never creates, migrates, checkpoints, changes
-  journal mode, or writes.
+  journal mode, or writes. `prepareServedRevisionData` lets
+  `report-data/served-revision-query` validate a raw request and its revision
+  synchronously and obtain a read Effect bound to that request. The direct
+  `queryServedRevisionData` entry runs the same preparation when its Effect
+  executes. Neither entry accepts a prepared request or a database callback.
 - `./writer`: migrations, normalized imports, write units, enrichment,
   transfer mutations, source checkpoints/attempts, atomic served-revision
   publication, recovery, and retention. Production use
@@ -328,6 +359,12 @@ storage API.
 - `./rpc-get-paths`: the generated, import-free table of GET procedure paths
   the browser client reads; `bun run generate` rewrites it and a test checks it
   against the contract.
+
+The page, campaign children, neighbors, focused Overview and focused
+Breakdown procedures validate the same raw inputs as their domain parsers.
+They hand the handler a bounded request. When lowercasing would exceed
+512 UTF-16 units, only `filters.query` retains its original spelling. All
+other fields and ordinary searches use the canonical form.
 
 There is no Memory, Projects, replication or Session-distillation export or
 router branch. Browser imports remain contract-first.

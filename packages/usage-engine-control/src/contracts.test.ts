@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { parseCanonicalInstant } from '@ai-usage/report-core/canonical-instant';
+import { harnessKeys } from '@ai-usage/report-core/harness-metadata';
+import { sessionSourceDefinitions } from '@ai-usage/report-core/source-control';
 import type { WorkThreadCommand, WorkThreadCommandResult } from '@ai-usage/report-core/work-thread';
 import {
   boundUsageEngineDelegationConfigIssues,
@@ -29,6 +31,7 @@ import {
   UsageEngineContractError,
   usageEngineControlBounds,
   usageEngineMaxReviewMessageBytes,
+  usageEngineReportSourceIdsFor,
 } from './contracts';
 import { stabilizeUsageEngineCommandResult, stabilizeUsageEngineEvent } from './errors';
 import { fixtureGeneratedAt, fixtureInstanceId, fixtureStatus } from './test-fixtures';
@@ -49,6 +52,32 @@ const contractFailure = (parse: () => unknown): { readonly path: string | null; 
 const WORK_THREAD_ID = '11111111-1111-4111-8111-111111111111';
 const WORK_THREAD_COMMAND_ID = '22222222-2222-4222-8222-222222222222';
 const WORK_THREAD_LINK_ID = '33333333-3333-4333-8333-333333333333';
+
+describe('fresh report selection', () => {
+  test.each([
+    [null, false, ['claude.sessions', 'codex.sessions', 'opencode.sessions', 'rtk.savings']],
+    [null, true, ['claude.sessions', 'codex.sessions', 'opencode.sessions', 'cursor.sessions', 'rtk.savings']],
+    ['claude', false, ['claude.sessions', 'rtk.savings']],
+    ['claude', true, ['claude.sessions', 'rtk.savings']],
+    ['codex', false, ['codex.sessions', 'rtk.savings']],
+    ['codex', true, ['codex.sessions', 'rtk.savings']],
+    ['opencode', false, ['opencode.sessions', 'rtk.savings']],
+    ['opencode', true, ['opencode.sessions', 'rtk.savings']],
+    ['cursor', false, []],
+    ['cursor', true, ['cursor.sessions', 'rtk.savings']],
+  ] as const)('selects %s with includeCursor=%s in catalogue order', (harness, includeCursor, expected) => {
+    expect(usageEngineReportSourceIdsFor({ harness, includeCursor })).toEqual(expected);
+  });
+
+  test.each(harnessKeys)('refreshes the only session source for %s', (harness) => {
+    const selection = { harness, includeCursor: true };
+    const command = { command: 'collect-fresh-report', ...selection } as const;
+    expect(parseUsageEngineCommand(command)).toEqual(command);
+    const matches = sessionSourceDefinitions.filter(({ harnessKey }) => harnessKey === harness);
+    expect(matches).toHaveLength(1);
+    expect(usageEngineReportSourceIdsFor(selection)).toEqual([...matches.map(({ id }) => id), 'rtk.savings']);
+  });
+});
 
 describe('narrow project group reference command parser', () => {
   const reference = `project-source:${'a'.repeat(64)}`;

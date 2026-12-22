@@ -16,6 +16,11 @@ import {
 } from './dashboard-search';
 
 describe('dashboard search params', () => {
+  test('trims URL search text before the request bound applies', () => {
+    for (const q of [`${'x'.repeat(512)} `, ' '.repeat(513), `${'İ'.repeat(512)} `, 'x'.repeat(513)]) {
+      expect(validateDashboardSearch({ q }, dashboardSearchDefaultsFor('date')).q).toBe(q.trim());
+    }
+  });
   test('maps legacy analysis tabs, new selection, and history snapshots without rewriting deep links', () => {
     expect(primaryDashboardTabFor('overview')).toBe('overview');
     expect(primaryDashboardTabFor('sessions')).toBe('sessions');

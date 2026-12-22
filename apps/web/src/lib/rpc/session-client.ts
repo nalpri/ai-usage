@@ -1,13 +1,10 @@
 import { parseSessionDetailRequest, SessionDetailValidationError } from '@ai-usage/report-core/session-detail-request';
 import {
-  parseSessionCampaignChildrenRequest,
-  parseSessionCampaignChildrenServerResult,
   parseSessionLookupRequest,
   parseSessionLookupServerResult,
-  parseSessionNeighborRequest,
-  parseSessionNeighborServerResult,
-  parseSessionPageServerResult,
-  parseSessionQueryRequest,
+  prepareSessionCampaignChildren,
+  prepareSessionNeighbor,
+  prepareSessionQuery,
 } from '@ai-usage/report-core/session-query';
 import { parseSessionVcsResolveRequest, parseSessionVcsResolveResponse } from '@ai-usage/report-core/session-vcs';
 import type {
@@ -55,9 +52,9 @@ export interface SessionClientAdapter {
 
 export const createSessionClientAdapter = (transport: SessionRpcTransport): SessionClientAdapter => ({
   campaignChildren: async (input, signal) => {
-    const request = parseSessionCampaignChildrenRequest(input);
-    const response = await transport.campaignChildren(request, signalOptions(signal));
-    return parseSessionCampaignChildrenServerResult(response, request);
+    const prepared = prepareSessionCampaignChildren(input);
+    const response = await transport.campaignChildren(prepared.transport, signalOptions(signal));
+    return prepared.validateServerResult(response);
   },
   detail: async (input, signal) => {
     const request = parseSessionDetailRequest(input);
@@ -77,14 +74,14 @@ export const createSessionClientAdapter = (transport: SessionRpcTransport): Sess
     return parseSessionLookupServerResult(response, request);
   },
   neighbors: async (input, signal) => {
-    const request = parseSessionNeighborRequest(input);
-    const response = await transport.neighbors(request, signalOptions(signal));
-    return parseSessionNeighborServerResult(response, request);
+    const prepared = prepareSessionNeighbor(input);
+    const response = await transport.neighbors(prepared.transport, signalOptions(signal));
+    return prepared.validateServerResult(response);
   },
   page: async (input, signal) => {
-    const request = parseSessionQueryRequest(input);
-    const response = await transport.page(request, signalOptions(signal));
-    return parseSessionPageServerResult(response, request);
+    const prepared = prepareSessionQuery(input);
+    const response = await transport.page(prepared.transport, signalOptions(signal));
+    return prepared.validateServerResult(response);
   },
   vcs: async (input, signal) => {
     const request = parseSessionVcsResolveRequest(input);

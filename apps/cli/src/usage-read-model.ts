@@ -2,6 +2,8 @@ import os from 'node:os';
 import { parseReportDatasets, withoutRetiredCursorFacet } from '@ai-usage/report-core/datasets';
 import type { FocusedReportSupport } from '@ai-usage/report-core/focused-report-query';
 import { type HarnessKey, isHarnessKey } from '@ai-usage/report-core/harness-metadata';
+import type { ProjectAliasEntry } from '@ai-usage/report-core/project-alias';
+import type { ProjectGroupConfig } from '@ai-usage/report-core/project-group';
 import {
   downsampleProviderQuotaHistoryPoints,
   type ProviderQuotaHistoryPoint,
@@ -42,6 +44,7 @@ import {
   queryServedReportRevisionPortableConfig,
   queryServedReportRevisionSlices,
   queryUsageLocalMachine,
+  type UsageStoreError,
 } from '@ai-usage/usage-store/reader';
 import { Effect } from 'effect';
 import type { Args } from './cli';
@@ -51,6 +54,25 @@ export interface UsageSelection {
   readonly harness: HarnessKey | null;
   readonly includeCursor: boolean;
 }
+
+export interface CliStoreRead {
+  readonly dbPath: string;
+  readonly signal: AbortSignal;
+}
+
+// Scope the CLI signal to the read. The engine adapter owns its own cancellation and cleanup.
+const readStore = <A>(signal: AbortSignal, read: Effect.Effect<A, UsageStoreError>) => {
+  const cancelled = Effect.callback<never>((resume) => {
+    const interrupt = () => resume(Effect.interrupt);
+    if (signal.aborted) {
+      interrupt();
+      return;
+    }
+    signal.addEventListener('abort', interrupt, { once: true });
+    return Effect.sync(() => signal.removeEventListener('abort', interrupt));
+  });
+  return Effect.raceFirst(cancelled, read);
+};
 
 export interface ServedUsageReport {
   readonly payload: UsageReportPayload;
@@ -224,94 +246,85 @@ export const createServedUsageSnapshot = (input: {
   });
 };
 
-export const readServedUsageReport = async (input: {
-  readonly args: Args;
-  readonly dbPath: string;
-  readonly revision?: string;
-  readonly warnings?: readonly UsageReportWarning[];
-}): Promise<ServedUsageReport> => {
-  const slices = await Effect.runPromise(
+export const readServedUsageReport = (
+  input: CliStoreRead & {
+    readonly args: Args;
+    readonly revision?: string;
+    readonly warnings?: readonly UsageReportWarning[];
+  },
+): Effect.Effect<ServedUsageReport, UsageStoreError> =>
+  readStore(
+    input.signal,
     queryServedReportRevisionSlices({
       dbPath: input.dbPath,
       ...(input.revision === undefined ? {} : { revision: input.revision }),
     }),
+  ).pipe(
+    Effect.map((slices) => ({
+      ...createServedUsageReport({
+        args: input.args,
+        rows: slices.rows,
+        selection: { harness: input.args.harness, includeCursor: input.args.cursor },
+        support: slices.support,
+        ...(input.warnings === undefined ? {} : { warnings: input.warnings }),
+      }),
+      revision: slices.manifest.revision,
+    })),
   );
-  return {
-    ...createServedUsageReport({
-      args: input.args,
-      rows: slices.rows,
-      selection: { harness: input.args.harness, includeCursor: input.args.cursor },
-      support: slices.support,
-      ...(input.warnings === undefined ? {} : { warnings: input.warnings }),
-    }),
-    revision: slices.manifest.revision,
-  };
-};
 
 export interface ServedLocalUsageSnapshot {
+  readonly projectAliases: readonly ProjectAliasEntry[];
+  readonly projectGroupConfigs: readonly ProjectGroupConfig[];
   readonly snapshot: UsageSnapshot;
   readonly support: FocusedReportSupport;
 }
 
-export const readServedLocalUsageSnapshot = async (input: {
-  readonly dbPath: string;
-  readonly revision: string;
-  readonly selection: UsageSelection;
-  readonly warnings?: readonly UsageReportWarning[];
-}): Promise<ServedLocalUsageSnapshot> => {
-  const served = await Effect.runPromise(
+export const readServedLocalUsageSnapshot = (
+  input: CliStoreRead & {
+    readonly revision: string;
+    readonly selection: UsageSelection;
+    readonly warnings?: readonly UsageReportWarning[];
+  },
+): Effect.Effect<ServedLocalUsageSnapshot, UsageStoreError> =>
+  readStore(
+    input.signal,
     queryServedReportRevisionLocalSnapshot({ dbPath: input.dbPath, revision: input.revision }),
-  );
-  return {
-    snapshot: createServedUsageSnapshot({
-      machine: served.machine,
-      rows: served.rows,
-      selection: input.selection,
-      source: hostSnapshotSource(),
-      support: served.support,
-      ...(input.warnings === undefined ? {} : { warnings: input.warnings }),
-    }),
-    support: served.support,
-  };
-};
-
-export const readServedPortableConfig = async (dbPath: string, revision?: string) => {
-  const result = await Effect.runPromise(
-    Effect.result(
-      queryServedReportRevisionPortableConfig({
-        dbPath,
-        ...(revision === undefined ? {} : { revision }),
+  ).pipe(
+    Effect.map((served) => ({
+      projectAliases: served.projectAliases,
+      projectGroupConfigs: served.projectGroupConfigs,
+      snapshot: createServedUsageSnapshot({
+        machine: served.machine,
+        rows: served.rows,
+        selection: input.selection,
+        source: hostSnapshotSource(),
+        support: served.support,
+        ...(input.warnings === undefined ? {} : { warnings: input.warnings }),
       }),
+      support: served.support,
+    })),
+  );
+
+export const readOptionalCurrentPortableConfig = ({ dbPath, signal }: CliStoreRead) =>
+  readStore(signal, queryServedReportRevisionPortableConfig({ dbPath })).pipe(
+    Effect.catchIf(
+      ({ reason }) => reason === 'revision-expired' || reason === 'revision-unavailable' || reason === 'store-missing',
+      () => Effect.void,
     ),
   );
-  if (result._tag === 'Failure') {
-    throw result.failure;
-  }
-  return result.success;
-};
 
-export const readUsageMachine = async (dbPath: string): Promise<UsageMachine> => {
-  const result = await Effect.runPromise(Effect.result(queryUsageLocalMachine({ dbPath })));
-  if (result._tag === 'Failure') {
-    throw result.failure;
-  }
-  return result.success;
-};
+export const readUsageMachine = ({ dbPath, signal }: CliStoreRead) =>
+  readStore(signal, queryUsageLocalMachine({ dbPath }));
 
 /**
  * Every provider head, not a nominated one. Filtering to a single `providerKey` here is what kept the
  * second provider invisible after it was collecting and storing correctly: the store held the reading
  * and the renderer could already draw it, but the query in between asked for one provider by name.
  */
-export const readLatestProviderQuotas = async (dbPath: string) => {
-  // Result-then-throw keeps the typed UsageStoreError explicit at the Promise boundary, so
-  // `quota --stored` can tell a never-collected machine (store-missing) from a real read failure.
-  const result = await Effect.runPromise(Effect.result(queryCurrentProviderQuotaHeads({ dbPath, machine: 'local' })));
-  if (result._tag === 'Failure') {
-    throw result.failure;
-  }
-  return result.success.heads;
-};
+export const readLatestProviderQuotas = ({ dbPath, signal }: CliStoreRead) =>
+  readStore(signal, queryCurrentProviderQuotaHeads({ dbPath, machine: 'local' })).pipe(
+    Effect.map(({ heads }) => heads),
+  );
 
 /** The web history read bounds itself by observation count rather than by point count; match it. */
 const QUOTA_HISTORY_MAXIMUM_POINTS = 1000;
@@ -338,37 +351,33 @@ export interface CliProviderQuotaHistory {
 export const withoutPreRangePoints = (points: ProviderQuotaHistoryPoint[], from: string): ProviderQuotaHistoryPoint[] =>
   points.filter((point) => point.firstObservedAt >= from);
 
-export const readProviderQuotaHistory = async (input: {
-  readonly dbPath: string;
-  readonly from: string;
-  readonly to: string;
-}): Promise<CliProviderQuotaHistory> => {
-  // Result-then-throw like the other readers here, so callers receive the typed UsageStoreError
-  // as a value before it is rethrown.
-  const result = await Effect.runPromise(
-    Effect.result(
-      queryProviderQuotaObservations({
-        dbPath: input.dbPath,
-        from: input.from,
-        maximumObservations: QUOTA_HISTORY_MAXIMUM_POINTS * QUOTA_HISTORY_OBSERVATIONS_PER_POINT,
-        to: input.to,
-      }),
-    ),
+export const readProviderQuotaHistory = (
+  input: CliStoreRead & {
+    readonly from: string;
+    readonly to: string;
+  },
+): Effect.Effect<CliProviderQuotaHistory, UsageStoreError> =>
+  readStore(
+    input.signal,
+    queryProviderQuotaObservations({
+      dbPath: input.dbPath,
+      from: input.from,
+      maximumObservations: QUOTA_HISTORY_MAXIMUM_POINTS * QUOTA_HISTORY_OBSERVATIONS_PER_POINT,
+      to: input.to,
+    }),
+  ).pipe(
+    Effect.map((stored) => {
+      const points = flattenProviderQuotaHistoryPoints(stored.observations);
+      const reduced = downsampleProviderQuotaHistoryPoints(
+        withoutPreRangePoints(points, input.from),
+        QUOTA_HISTORY_MAXIMUM_POINTS,
+      );
+      return {
+        partial: stored.truncated || stored.skipped > 0 || reduced.truncated,
+        points: reduced.points,
+      };
+    }),
   );
-  if (result._tag === 'Failure') {
-    throw result.failure;
-  }
-  const stored = result.success;
-  const points = flattenProviderQuotaHistoryPoints(stored.observations);
-  const reduced = downsampleProviderQuotaHistoryPoints(
-    withoutPreRangePoints(points, input.from),
-    QUOTA_HISTORY_MAXIMUM_POINTS,
-  );
-  return {
-    partial: stored.truncated || stored.skipped > 0 || reduced.truncated,
-    points: reduced.points,
-  };
-};
 
 export const reportSourceIdsFor = usageEngineReportSourceIdsFor;
 

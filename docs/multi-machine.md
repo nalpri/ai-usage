@@ -34,7 +34,13 @@ bun run cli -- merge ./mac-usage.json --local
 bun run cli -- merge ./mac-usage.json --local --since 30d --project meridian --csv
 ```
 
-Duplicate sessions (same machine, same harness, same session ID) are deduplicated automatically. The newest snapshot wins. The report options are listed in [reports](reports.md#options).
+When the same machine, harness and session ID appear more than once, the
+newest snapshot wins. At equal timestamps, the last matching row wins in
+file order, with local history last for `--local`. Both `merge` and
+`projects list` keep imported paths as labels. Only a winning local row
+can trigger a lookup of the parent Git repository.
+
+The report options are listed in [reports](reports.md#options).
 
 ## Import or export stored usage in the web app
 

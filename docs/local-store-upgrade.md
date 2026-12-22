@@ -820,6 +820,17 @@ These are observed model counters. They do not establish how a subscription
 meters the call. See [session sources](session-analysis-sources.md) for the
 identity, ownership and timing rules.
 
+## History records at the line limit (2026-12-14)
+
+The first eligible collection rebuilds the Claude session cache (31) and
+the Codex session cache (33). Allow time for a cold pass. A record exactly
+32 MiB long could previously be skipped when a read ended between CR and LF.
+If the input is still available, the next published report can include
+the recovered usage. Earlier revisions keep their original totals.
+
+This change leaves the store at schema 5 and triggers no migration or
+automatic snapshot. No manual cache deletion is needed.
+
 ## Backup
 
 1. Back up before updating the checkout, with the revision that last wrote the

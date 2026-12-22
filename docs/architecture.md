@@ -72,6 +72,11 @@ rollouts share a reader. Plain copies take precedence and decompression has
 its own size limit. An unreadable archive or directory produces a warning.
 Collection never changes permissions on harness-owned files.
 
+The history reader measures each line in UTF-8 bytes after stripping its
+line ending. A record exactly at the limit survives even when CR and LF
+arrive in different chunks. A longer record is counted once and skipped.
+Reading resumes at the next line. A final newline adds no extra record.
+
 Reports count each call once, including replayed calls and imported histories.
 Collectors identify duplicates using source evidence and retain retirement
 information through merges. Preserve known facts when a classification is

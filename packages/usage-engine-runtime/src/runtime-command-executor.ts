@@ -46,6 +46,18 @@ export type UsageEngineCommandOutput =
   | UsageEngineWorkThreadOutput
   | undefined;
 
+interface RuntimeCommandExecutorDependencies
+  extends Pick<
+    UsageEngineRuntimeDependencies,
+    'delegation' | 'now' | 'observeCommand' | 'reviewAttempts' | 'routingQualification' | 'workThreads'
+  > {
+  readonly mutation: Omit<UsageEngineRuntimeDependencies['mutation'], 'discardFileInput'>;
+  readonly sourceControl: Pick<
+    UsageEngineRuntimeDependencies['sourceControl'],
+    'detectAll' | 'publish' | 'redetectAndRunSource' | 'runAllEnabled' | 'runSource' | 'setSourceEnabled'
+  >;
+}
+
 interface RuntimeCommandExecutorState {
   readonly currentPublicationFor: (
     sourceControl: SourceControlView,
@@ -57,7 +69,7 @@ interface RuntimeCommandExecutorState {
 type ConfirmMergeCommand = Extract<UsageEngineCommand, { readonly command: 'confirm-merge' }>;
 
 export const createRuntimeCommandExecutor = (
-  dependencies: UsageEngineRuntimeDependencies,
+  dependencies: RuntimeCommandExecutorDependencies,
   state: RuntimeCommandExecutorState,
 ): ((
   command: UsageEngineCommand,

@@ -48,7 +48,14 @@ bun run cli -- --harness codex
 - `--no-color` / `--color`: control ANSI color output (default: auto)
 - `--json` / `--csv` / `--payload-json`: pick an output format (mutually exclusive)
 
-`merge` accepts one or more snapshot file paths plus the same report options. Add `--local` to include this machine's local history.
+`merge` accepts one or more snapshot file paths plus the same report options.
+Add `--local` to include this machine's local history. The CLI reads local rows,
+project aliases and project groups together from the revision the engine
+published. Without `--local`, the CLI uses the current stored grouping rules
+when available and can merge files without a local store. An incompatible
+store produces an error. Snapshot exports keep raw project names and omit
+the private grouping configuration. The terminal prints detailed grouping
+warnings. The file carries their reasons without group IDs or selector paths.
 
 Merged CSV/JSON payloads include row provenance (`source.machineLabel`, `source.machineId`, harness key, and source session ID) when available. The terminal table shows `Machine` in `--wide` mode.
 
@@ -91,6 +98,9 @@ If the engine stops after a compatible revision is published, Web and
 `--stored` CLI reads continue while fresh and usage-domain mutating actions
 fail explicitly. A live protocol mismatch fails closed instead of starting a
 competing writer.
+
+When a signal interrupts a pending store read, the CLI exits without printing
+a result. Ctrl-C (`SIGINT`) gives exit code 130 and `SIGTERM` gives 143.
 
 ## Collection sources
 
@@ -274,6 +284,17 @@ view in [Work view setup](work.md), Skills in
 [multi-machine usage](multi-machine.md#import-or-export-stored-usage-in-the-web-app)
 and Delegation in [delegation](delegation.md). Sources shows the collection
 sources described above.
+
+### Search text
+
+The search field accepts up to 512 UTF-16 code units. A character such as an
+emoji can use two units. The dashboard trims surrounding spaces when reading
+a link. Direct requests count the spaces toward the limit before trimming.
+
+Sessions, Campaigns, Overview and Analysis use the full lowercase search text,
+even when lowercasing makes it longer. For example, each capital `İ` becomes
+an `i` and a combining dot. A direct request over the limit fails validation.
+It never runs a shortened or unfiltered search.
 
 ### Campaigns
 

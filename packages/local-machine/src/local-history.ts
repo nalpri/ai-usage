@@ -10,12 +10,11 @@ import {
   HISTORY_JSONL_MAX_BYTES,
   HISTORY_LINE_MAX_BYTES,
 } from './history-budgets';
+import { createHistoryLineDecoder, READ_CHUNK_BYTES } from './internal/history-line-decoder';
 
 export { type NewestHistoryFiles, walkFiles, walkNewestFiles } from './history-walk';
 
 const TRAILING_CARRIAGE_RETURN = /\r$/;
-
-const READ_CHUNK_BYTES = 64 * 1024;
 
 const ZSTD_FRAME_MAGIC = 0xfd_2f_b5_28;
 
@@ -386,9 +385,10 @@ export const createBoundedLineEmitter = (visit: (line: string) => void, maxLineB
       const rest = text.slice(start);
       pendingPieces.push(rest);
       pendingBytes += Buffer.byteLength(rest, 'utf8');
-      // Nothing arriving later can shrink an unterminated record that is
-      // already over the bound, so commit to discarding it now.
-      if (pendingBytes > maxLineBytes) {
+      // LF or EOF can still strip exactly one trailing CR. Any further
+      // payload makes the pending CR count against the byte limit.
+      const minimumPayloadBytes = pendingBytes - Number(rest.endsWith('\r'));
+      if (minimumPayloadBytes > maxLineBytes) {
         discardingOversizedLine = true;
         clearPending();
       }
@@ -435,8 +435,7 @@ export const visitRegularFileLines = (
   }
   // biome-ignore lint/suspicious/noBitwiseOperators: Node combines open flags as a bit mask.
   const descriptor = fs.openSync(filePath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
-  const decoder = new TextDecoder('utf-8', { fatal: true });
-  const emitter = createBoundedLineEmitter(visit, maxLineBytes);
+  const decoder = createHistoryLineDecoder(createBoundedLineEmitter(visit, maxLineBytes));
   let bytes = 0;
   try {
     const opened = fs.fstatSync(descriptor);
@@ -453,20 +452,14 @@ export const visitRegularFileLines = (
       if (bytes > maxBytes) {
         throw new Error(`History input exceeds its ${maxBytes}-byte limit: ${filePath}`);
       }
-      emitter.push(decoder.decode(chunk.subarray(0, bytesRead), { stream: true }));
+      decoder.push(chunk.subarray(0, bytesRead));
     }
-    emitter.push(decoder.decode());
-    emitter.finish();
+    const result = decoder.finish(bytes);
     const after = fs.lstatSync(filePath);
     if (after.isSymbolicLink() || after.dev !== opened.dev || after.ino !== opened.ino) {
       throw new Error(`History input changed while it was read: ${filePath}`);
     }
-    return {
-      bytes,
-      carriageReturns: emitter.carriageReturns,
-      lines: emitter.lines,
-      oversizedLines: emitter.oversizedLines,
-    };
+    return result;
   } finally {
     fs.closeSync(descriptor);
   }
@@ -775,23 +768,9 @@ export const visitCompressedFileLines = async (
   } finally {
     fs.closeSync(descriptor);
   }
-  const decoder = new TextDecoder('utf-8', { fatal: true });
-  const emitter = createBoundedLineEmitter(visit, maxLineBytes);
-  const bytes = await streamHistoryArchive(
-    compressed,
-    filePath,
-    maxBytes,
-    (chunk) => emitter.push(decoder.decode(chunk, { stream: true })),
-    signal,
-  );
-  emitter.push(decoder.decode());
-  emitter.finish();
-  return {
-    bytes,
-    carriageReturns: emitter.carriageReturns,
-    lines: emitter.lines,
-    oversizedLines: emitter.oversizedLines,
-  };
+  const decoder = createHistoryLineDecoder(createBoundedLineEmitter(visit, maxLineBytes));
+  const bytes = await streamHistoryArchive(compressed, filePath, maxBytes, decoder.push, signal);
+  return decoder.finish(bytes);
 };
 
 const MAX_CONFIG_SYMLINK_DEPTH = 16;
@@ -966,5 +945,5 @@ export const createLocalHistoryStorage = (home = os.homedir()): LocalHistoryStor
     }),
 });
 
-export const historyPath = (storage: LocalHistoryStorage, ...segments: string[]) =>
+export const historyPath = (storage: Pick<LocalHistoryStorage, 'home'>, ...segments: string[]) =>
   path.join(storage.home, ...segments);

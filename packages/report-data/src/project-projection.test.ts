@@ -1,7 +1,12 @@
 import { describe, expect, test } from 'bun:test';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { createUsageSnapshot } from '@ai-usage/report-core/snapshot';
 import type { SourcedRow } from '@ai-usage/report-core/types';
 import { approximateApiCost, normalizeUsageRow } from '@ai-usage/report-core/usage-row';
-import { buildProjectProjection } from './project-projection';
+import { assembleMergedUsageReport, collectProjectSourcesFromSnapshots } from './portable-report';
+import { buildProjectProjection, defaultReadGitFile } from './project-projection';
 
 type AuthorizedRows = Parameters<typeof buildProjectProjection>[0];
 
@@ -38,6 +43,75 @@ const legacyGroupMembers = (sourcePaths: readonly string[], pattern: string): st
     .map((row) => row.source.sourcePath ?? '')
     .sort();
 };
+
+describe('snapshot winner authority', () => {
+  for (const { scenario, localDay, localWins, sameRow } of [
+    { scenario: 'newer import', localDay: 1, localWins: false },
+    { scenario: 'newer local snapshot', localDay: 3, localWins: true },
+    { scenario: 'equal timestamps', localDay: 2, localWins: true },
+    { scenario: 'identical rows and timestamps', localDay: 2, localWins: true, sameRow: true },
+  ]) {
+    test(`only resolves the worktree and remote for a local winner with ${scenario}`, () => {
+      const root = mkdtempSync(path.join(tmpdir(), 'snapshot-winner-'));
+      try {
+        const parent = path.join(root, 'parent');
+        const worktree = path.join(root, 'checkout');
+        const gitDir = path.join(parent, '.git', 'worktrees', 'checkout');
+        const gitFile = path.join(worktree, '.git');
+        const commonFile = path.join(gitDir, 'commondir');
+        const config = path.join(parent, '.git', 'config');
+        mkdirSync(worktree);
+        mkdirSync(gitDir, { recursive: true });
+        writeFileSync(gitFile, `gitdir: ${gitDir}\n`);
+        writeFileSync(commonFile, '../..\n');
+        writeFileSync(config, '[remote "origin"]\n  url = git@github.com:owner/parent.git\n');
+
+        const snapshot = (day: number, tokIn: number) =>
+          createUsageSnapshot({
+            machine: { id: 'm', label: 'Machine' },
+            source: { hostname: 'test', platform: 'linux' },
+            generatedAt: new Date(Date.UTC(2026, 0, day)),
+            rows: [{ ...sourcedRow('checkout', worktree), tokIn }],
+          });
+        const request = {
+          harness: null,
+          includeCursor: false,
+          snapshots: [snapshot(2, 10)],
+          localSnapshots: [snapshot(localDay, sameRow ? 10 : 20)],
+        };
+        const merged = assembleMergedUsageReport({
+          ...request,
+          generatedAt: new Date('2026-01-04T00:00:00.000Z'),
+          options: { limit: null, minTokens: 1, project: null, since: null, sort: 'date' },
+        });
+        const reads: string[] = [];
+        const listed = collectProjectSourcesFromSnapshots({
+          ...request,
+          includeGitRemote: true,
+          readGitFile: (file) => {
+            reads.push(file);
+            return defaultReadGitFile(file);
+          },
+        });
+
+        const project = localWins ? 'parent' : 'checkout';
+        const sourcePath = localWins ? parent : worktree;
+        const expectedInput = localWins && !sameRow ? 20 : 10;
+        expect(merged.rows).toMatchObject([{ project: `${project} — Machine`, tokIn: expectedInput }]);
+        expect(merged.payload.projectGroups?.[0]?.sources).toMatchObject([{ project, sourcePath }]);
+        expect(merged.duplicatesDropped).toBe(1);
+        expect(merged.warnings).toHaveLength(sameRow ? 0 : 1);
+        expect(listed.warnings).toEqual(merged.warnings);
+        expect(listed.sources).toMatchObject([
+          { gitRemote: localWins ? 'owner/parent' : '', project, sourcePath, tokens: expectedInput + 5 },
+        ]);
+        expect(reads).toEqual(localWins ? [gitFile, commonFile, config] : []);
+      } finally {
+        rmSync(root, { force: true, recursive: true });
+      }
+    });
+  }
+});
 
 describe('legacy project aliases', () => {
   test('match every character but the * wildcard literally', () => {

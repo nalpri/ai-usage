@@ -325,68 +325,87 @@ export const serializeUsageSnapshot = (snapshot: UsageSnapshot, maxBytes = MAX_P
   return text;
 };
 
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
-export const mergeUsageSnapshots = (snapshots: UsageSnapshot[]): SnapshotMergeResult => {
-  const byKey = new Map<string, { snapshot: UsageSnapshot; row: SnapshotUsageRow }>();
+interface SnapshotDatasets {
+  readonly byKey: Map<string, { generatedAt: number; value: unknown }>;
+  readonly providerStatus: ProviderStatusDataset[];
+}
+
+const addSnapshotDatasets = (target: SnapshotDatasets, input: ReportDatasets | undefined, generatedAt: number) => {
+  const datasets = parseReportDatasets(input);
+  const providerStatus = parseProviderStatusDataset(datasets?.providerStatus);
+  if (providerStatus) {
+    target.providerStatus.push(providerStatus);
+  }
+  for (const [key, value] of Object.entries(datasets ?? {})) {
+    if (key === 'providerStatus') {
+      continue;
+    }
+    const existing = target.byKey.get(key);
+    if (!existing || generatedAt >= existing.generatedAt) {
+      target.byKey.set(key, { generatedAt, value });
+    }
+  }
+};
+
+const mergedSnapshotDatasets = (input: SnapshotDatasets): ReportDatasets => {
+  const datasets: ReportDatasets = {};
+  for (const [key, { value }] of input.byKey) {
+    datasets[key] = value;
+  }
+  const providerStatus = mergeProviderStatusDatasets(input.providerStatus);
+  if (providerStatus) {
+    datasets.providerStatus = providerStatus;
+  }
+  return datasets;
+};
+
+/** The index identifies the winning input in this call only. It never comes from a serialized row. */
+export const mergeUsageSnapshotsWithProvenance = (snapshots: readonly UsageSnapshot[]) => {
+  const byKey = new Map<string, { snapshotIndex: number; generatedAt: number; row: SnapshotUsageRow }>();
   const warnings: SnapshotMergeWarning[] = [];
-  const datasetsByKey = new Map<string, { generatedAt: string; value: unknown }>();
-  const providerStatusDatasets: ProviderStatusDataset[] = [];
+  const snapshotDatasets: SnapshotDatasets = { byKey: new Map(), providerStatus: [] };
   let duplicatesDropped = 0;
 
-  for (const snapshot of snapshots) {
-    const snapshotDatasets = parseReportDatasets(snapshot.datasets);
-    const providerStatus = parseProviderStatusDataset(snapshotDatasets?.providerStatus);
-    if (providerStatus) {
-      providerStatusDatasets.push(providerStatus);
-    }
-    for (const [key, value] of Object.entries(snapshotDatasets ?? {})) {
-      if (key === 'providerStatus') {
-        continue;
-      }
-      const existing = datasetsByKey.get(key);
-      if (!existing || new Date(snapshot.generatedAt).getTime() >= new Date(existing.generatedAt).getTime()) {
-        datasetsByKey.set(key, { generatedAt: snapshot.generatedAt, value });
-      }
-    }
+  for (const [snapshotIndex, snapshot] of snapshots.entries()) {
+    const generatedAt = new Date(snapshot.generatedAt).getTime();
+    addSnapshotDatasets(snapshotDatasets, snapshot.datasets, generatedAt);
     if (snapshot.warnings?.length) {
       warnings.push(...snapshot.warnings);
     }
     for (const row of snapshot.rows) {
       const key = usageSnapshotRowDedupeKey(row);
       const existing = byKey.get(key);
-      if (!existing) {
-        byKey.set(key, { snapshot, row });
-        continue;
+      if (existing) {
+        duplicatesDropped++;
+        if (JSON.stringify(existing.row) !== JSON.stringify(row)) {
+          warnings.push({
+            operation: 'mergeUsageSnapshots',
+            message: 'Duplicate source row differs; kept newest snapshot row',
+            key,
+          });
+        }
       }
-
-      duplicatesDropped++;
-      if (JSON.stringify(existing.row) !== JSON.stringify(row)) {
-        warnings.push({
-          operation: 'mergeUsageSnapshots',
-          message: 'Duplicate source row differs; kept newest snapshot row',
-          key,
-        });
-      }
-      if (new Date(snapshot.generatedAt).getTime() >= new Date(existing.snapshot.generatedAt).getTime()) {
-        byKey.set(key, { snapshot, row });
+      if (!existing || generatedAt >= existing.generatedAt) {
+        byKey.set(key, { snapshotIndex, generatedAt, row });
       }
     }
   }
 
-  const datasets: ReportDatasets = {};
-  for (const [key, { value }] of datasetsByKey) {
-    datasets[key] = value;
-  }
-  const providerStatus = mergeProviderStatusDatasets(providerStatusDatasets);
-  if (providerStatus) {
-    datasets.providerStatus = providerStatus;
-  }
+  const datasets = mergedSnapshotDatasets(snapshotDatasets);
   return {
-    rows: [...byKey.values()].map(({ row }) => deserializeSnapshotRow(row)),
+    winners: Array.from(byKey.values(), ({ row, snapshotIndex }) => ({
+      row: deserializeSnapshotRow(row),
+      snapshotIndex,
+    })),
     warnings,
     duplicatesDropped,
     ...(Object.keys(datasets).length ? { datasets } : {}),
   };
+};
+
+export const mergeUsageSnapshots = (snapshots: UsageSnapshot[]): SnapshotMergeResult => {
+  const { winners, ...summary } = mergeUsageSnapshotsWithProvenance(snapshots);
+  return { rows: winners.map(({ row }) => row), ...summary };
 };
 
 export const deserializeSnapshotRow = (row: SnapshotUsageRow): CollectedUsageRow => ({

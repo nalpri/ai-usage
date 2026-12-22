@@ -3,10 +3,15 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, truncateSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { MAX_PORTABLE_USAGE_BYTES } from '@ai-usage/report-core/portable-usage';
-import { createUsageSnapshot } from '@ai-usage/report-core/snapshot';
+import { createUsageSnapshot, parseUsageSnapshot } from '@ai-usage/report-core/snapshot';
 import type { SourcedRow } from '@ai-usage/report-core/types';
 import { Effect } from 'effect';
-import { createUsageSnapshotFileReader, readUsageSnapshotFile, type UsageSnapshotFileHandle } from './snapshot-file';
+import {
+  createUsageSnapshotFileReader,
+  readUsageSnapshotFile,
+  serializeLocalUsageSnapshot,
+  type UsageSnapshotFileHandle,
+} from './snapshot-file';
 
 const row = (): SourcedRow => ({
   calls: 1,
@@ -33,6 +38,35 @@ const row = (): SourcedRow => ({
 });
 
 describe('usage snapshot files', () => {
+  test('keeps grouping details readable in old snapshots and local diagnostics only', () => {
+    const historyWarning = { operation: 'history', message: 'Incomplete history' };
+    const groupingWarning = {
+      operation: 'projectGrouping',
+      reason: 'broad-selector' as const,
+      message: 'Several matches for /private/group-selector',
+      groupId: 'private-id',
+      groupName: 'Private group',
+      selectors: [{ sourcePath: '/private/group-selector' }],
+    };
+    const snapshot = createUsageSnapshot({
+      machine: { id: 'machine-1', label: 'Machine 1' },
+      rows: [row()],
+      source: { hostname: 'host-test', platform: 'linux' },
+      warnings: [historyWarning, groupingWarning],
+    });
+    const previous = parseUsageSnapshot(JSON.stringify(snapshot));
+    const exported = parseUsageSnapshot(serializeLocalUsageSnapshot(previous));
+    expect(previous.warnings).toEqual([historyWarning, groupingWarning]);
+    expect(exported.warnings).toEqual([
+      historyWarning,
+      {
+        operation: 'projectGrouping',
+        reason: 'broad-selector',
+        message: 'A project group selector matched several sources on the exporting machine.',
+      },
+    ]);
+  });
+
   test('reads a current snapshot file', async () => {
     const directory = mkdtempSync(path.join(tmpdir(), 'ai-usage-snapshot-file-'));
     try {

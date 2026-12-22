@@ -54,6 +54,19 @@ describe('Cursor CSV reconciliation', () => {
     expect(empty).toEqual({ missingInputs: [], rejectedMetricRecords: 0, turns: [], turnsByFile: [] });
   });
 
+  test('uses the first nonempty record as the CSV header and skips empty CRLF records', () => {
+    const storage = new TestMemoryStorage();
+    const usageExportPaths = [`${storage.home}/cursor.csv`];
+    const row =
+      '"2026-06-03T09:00:57.773Z","alex@example.com","","","Included","claude-opus-4-8","No","0","10","20","3","33","0.10"';
+    storage.writeText('cursor.csv', `\r\n${csv(['', row, '', '']).replaceAll('\n', '\r\n')}`);
+    const result = runWithStorage(collectCursorCsvTurnsResult({ usageExportPaths }), storage);
+    expect(result.rejectedMetricRecords).toBe(0);
+    expect(result.turns).toHaveLength(1);
+    storage.writeText('cursor.csv', '\r\nbad,header\r\n');
+    expect(() => runWithStorage(collectCursorCsvTurnsResult({ usageExportPaths }), storage)).toThrow();
+  });
+
   test('keeps valid CSV rows and reports malformed metrics without leaking values', () => {
     const storage = new TestMemoryStorage();
     const exportPath = `${storage.home}/cursor.csv`;

@@ -1,8 +1,8 @@
 import {
-  parseSessionCampaignChildrenRequest,
   parseSessionLookupRequest,
-  parseSessionNeighborRequest,
-  parseSessionQueryRequest,
+  prepareSessionCampaignChildren,
+  prepareSessionNeighbor,
+  prepareSessionQuery,
 } from '@ai-usage/report-core/session-query';
 import { parseWebUsageEngineCommand } from '@ai-usage/usage-engine-control';
 import { ownedParser } from '@ai-usage/web-contract/schema-conventions';
@@ -268,7 +268,7 @@ const createSessionDependencies = (): WebRpcRouterDependencies['session'] => ({
       if (kind === 'campaign-children') {
         return await server.runRevisionQueryForServer(
           kind,
-          parseSessionCampaignChildrenRequest(input),
+          prepareSessionCampaignChildren(input).transport,
           undefined,
           abortOptions(signal),
         );
@@ -276,7 +276,7 @@ const createSessionDependencies = (): WebRpcRouterDependencies['session'] => ({
       if (kind === 'neighbors') {
         return await server.runRevisionQueryForServer(
           kind,
-          parseSessionNeighborRequest(input),
+          prepareSessionNeighbor(input).transport,
           undefined,
           abortOptions(signal),
         );
@@ -291,7 +291,7 @@ const createSessionDependencies = (): WebRpcRouterDependencies['session'] => ({
       }
       return await server.runRevisionQueryForServer(
         kind,
-        parseSessionQueryRequest(input),
+        prepareSessionQuery(input).transport,
         undefined,
         abortOptions(signal),
       );
