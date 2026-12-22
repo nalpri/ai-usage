@@ -174,6 +174,144 @@ describe('Codex context compaction', () => {
     expect(detail?.turns).toHaveLength(1);
   });
 
+  const started = (second: number, turnId = 'own', startedSecond = second) =>
+    event(second, 'event_msg', {
+      type: 'task_started',
+      turn_id: turnId,
+      started_at: Date.parse(at(startedSecond)) / 1000,
+    });
+  const completed = (second: number, turnId = 'own') =>
+    event(second, 'event_msg', { type: 'task_complete', turn_id: turnId });
+
+  const openingPair = [
+    event(2, 'token_usage_record', response),
+    event(3, 'compacted', { compaction_response_id: 'summary', latest_token_usage_record: response }),
+  ];
+  test.each([
+    { name: 'recorded once', before: openingPair, after: [] },
+    { name: 'repeated before the context', before: [...openingPair, ...openingPair], after: [] },
+    { name: 'repeated after the context', before: openingPair, after: openingPair },
+  ])('counts a compaction that opens a turn once, under the context recorded next ($name)', ({ before, after }) => {
+    const { session, detail, projection } = read(
+      sessionMeta,
+      started(1),
+      ...before,
+      turnContext('own', 4),
+      ...after,
+      count(6, usage(100, 60, 20)),
+      completed(7),
+    );
+    expect(session).toMatchObject({ turns: 1, tin: 45, tcr: 70, tout: 23, reportPartial: false });
+    expect(session.models).toEqual(['gpt-fixture']);
+    expect(detail?.phases.map(({ model, startAt, endAt, tokens }) => [model, startAt, endAt, tokens.total])).toEqual([
+      ['gpt-fixture', at(1), at(7), 138],
+    ]);
+    expect(detail?.turns.map(({ model, tokens }) => [model, tokens.total])).toEqual([['gpt-fixture', 138]]);
+    expect(projection?.tokens?.total).toBe(138);
+  });
+
+  test('a response model recorded before the context prices only that response', () => {
+    const { session, detail } = read(
+      sessionMeta,
+      started(1),
+      event(2, 'token_usage_record', { ...response, model: 'gpt-5.4' }),
+      event(3, 'compacted', { compaction_response_id: 'summary' }),
+      event(4, 'turn_context', { turn_id: 'own', model: 'gpt-5.2' }),
+      count(6, usage(100, 60, 20)),
+      completed(7),
+    );
+    expect(session.model).toBe('gpt-5.2');
+    expect(detail?.turns.map(({ model, tokens }) => [model, tokens.total])).toEqual([['gpt-5.2', 138]]);
+    expect(detail?.phases.map(({ model, startAt, endAt, tokens }) => [model, startAt, endAt, tokens.total])).toEqual([
+      ['gpt-5.4', at(1), at(4), 18],
+      ['gpt-5.2', at(4), at(7), 120],
+    ]);
+  });
+
+  test.each([
+    { name: 'closed', end: [completed(9, 'manual')], partial: false, endedAt: at(9) },
+    { name: 'still open', end: [], partial: true, endedAt: at(7) },
+  ])('a manual compaction turn without any context is a round of its own ($name)', ({ end, partial, endedAt }) => {
+    const manual = { ...response, turn_id: 'manual', response_id: 'manual-summary' };
+    const { session, detail, projection } = read(
+      sessionMeta,
+      started(1),
+      turnContext('own', 2),
+      count(3, usage(100, 60, 20)),
+      completed(4),
+      started(6, 'manual'),
+      event(7, 'token_usage_record', manual),
+      event(8, 'compacted', { compaction_response_id: 'manual-summary' }),
+      event(8, 'token_usage_record', manual),
+      event(8, 'compacted', { compaction_response_id: 'manual-summary' }),
+      ...end,
+    );
+    expect(session).toMatchObject({ turns: 2, tin: 45, tcr: 70, tout: 23, reportPartial: partial });
+    expect(session.models).toEqual(['gpt-fixture']);
+    expect(detail?.turns.map(({ model, startAt, endAt, tokens }) => [model, startAt, endAt, tokens.total])).toEqual([
+      ['gpt-fixture', at(1), at(4), 120],
+      ['gpt-fixture', at(6), endedAt, 18],
+    ]);
+    expect(detail?.phases.map(({ model, tokens }) => [model, tokens.total])).toEqual([['gpt-fixture', 138]]);
+    expect(projection?.tokens?.total).toBe(138);
+    expect(detail?.endedAt).toBe(endedAt);
+  });
+
+  test('a manual compaction leaves no phase for a model it did not use and keeps the counters outside tasks', () => {
+    const { session, detail } = read(
+      sessionMeta,
+      count(0, usage(100, 60, 20)),
+      started(1),
+      event(2, 'token_usage_record', { ...response, model: 'gpt-5.4' }),
+      event(3, 'compacted', { compaction_response_id: 'summary' }),
+      count(4, usage(100, 60, 20)),
+      completed(5),
+      started(8, 'next'),
+      turnContext('next', 9),
+      completed(10, 'next'),
+    );
+    expect(session).toMatchObject({ turns: 2, tin: 45, tcr: 70, tout: 23 });
+    expect(detail?.phases.map(({ model, startAt, endAt, tokens }) => [model, startAt, endAt, tokens.total])).toEqual([
+      ['gpt-5.4', at(1), at(9), 18],
+      ['gpt-fixture', at(8), at(10), 0],
+    ]);
+  });
+
+  test('never counts, before a context, a response the task cannot prove it owns', () => {
+    const forked = event(0, 'session_meta', { id: response.thread_id, forked_from_id: 'root', timestamp: at(0) });
+    const early = (record: Record<string, unknown>) => [
+      event(4, 'token_usage_record', record),
+      event(5, 'compacted', { compaction_response_id: 'summary' }),
+    ];
+    const cases = {
+      foreignThread: [sessionMeta, started(1), ...early({ ...response, thread_id: 'foreign' })],
+      forkedStart: [forked, started(3, 'own', -50), ...early(response)],
+      importedReplay: [sessionMeta, started(3, 'own', -50), ...early(response)],
+      outOfWindow: [sessionMeta, started(5), ...early(response)],
+      // A start with no recorded time is dated by its own line: a copied task then looks like a live one.
+      startNotRecorded: [sessionMeta, taskStarted('own', 1), ...early(response)],
+    };
+    for (const [name, lines] of Object.entries(cases)) {
+      const { session } = read(...lines, turnContext('own', 6), completed(7));
+      expect([name, session.tin + session.tcr + session.tout, session.hasTokenUsage]).toEqual([name, 0, false]);
+      const withoutContext = read(...lines, completed(7)).session;
+      expect([name, withoutContext.turns, withoutContext.hasTokenUsage]).toEqual([name, 0, false]);
+    }
+  });
+
+  test('keeps a compaction held by a task that restarts or outlives the open-task capacity', () => {
+    const early = [
+      event(1, 'token_usage_record', response),
+      event(2, 'compacted', { compaction_response_id: 'summary' }),
+    ];
+    const restarted = read(sessionMeta, started(1), ...early, started(1), turnContext('own', 3), completed(4));
+    expect(restarted.session).toMatchObject({ turns: 1, tin: 5, tcr: 10, tout: 3 });
+
+    const crowd = Array.from({ length: MAX_OPEN_TASKS }, (_, index) => started(2, `crowd-${index}`));
+    const crowded = read(sessionMeta, started(1), ...early, ...crowd, turnContext('own', 3), completed(4));
+    expect(crowded.session).toMatchObject({ turns: 1, tin: 5, tcr: 10, tout: 3 });
+  });
+
   test('a child owns its own response even when session_id names the parent, and never inherits a copied summary', () => {
     const { session, detail, projection } = read(
       event(0, 'session_meta', { id: response.thread_id, forked_from_id: 'root', timestamp: at(0) }),

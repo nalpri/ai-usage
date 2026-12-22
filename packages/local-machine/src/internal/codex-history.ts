@@ -847,9 +847,20 @@ const shouldParseCodexPrefix = (prefix: string) =>
   prefix.includes('"role":"user"') ||
   prefix.includes('"role": "user"');
 
+/** A confirmed compaction recorded before the context that attributes its task. */
+interface EarlyCodexCompaction {
+  at: Date;
+  delta: SessionDetailTokenCounts;
+  /** Null when the response names no model: the context of the task then does. */
+  model: string | null;
+}
+
 interface MutableCodexTask {
   canonicalPromptSeen: boolean;
+  /** Held until the context, the end of the task or the end of the file; a replayed task holds none. */
+  earlyCompactions: EarlyCodexCompaction[];
   effort: string | null;
+  /** The task counts as a turn: its context was recorded, or it ended with only a compaction to show. */
   hasContext: boolean;
   lastPromptAt: Date | null;
   lastPromptNormalized: string | null;
@@ -861,6 +872,8 @@ interface MutableCodexTask {
   promptIds: string[];
   replayed: boolean;
   start: Date;
+  /** Whether the task recorded its own start, the only evidence that tells a live task from a copied one. */
+  startRecorded: boolean;
   tokens: SessionDetailTokenCounts;
   tools: number;
   turnId: string;
@@ -1307,6 +1320,59 @@ export const createCodexSessionParser = (captureDetail = false, evidenceOnly = f
     return usage;
   };
 
+  const countCompaction = (
+    task: MutableCodexTask,
+    delta: SessionDetailTokenCounts,
+    at: Date,
+    model: string,
+    phaseStart: Date,
+  ): void => {
+    // Compaction never advances the token_count baseline or the copy-selection counter.
+    if (recordTokenDelta(delta, at, task, phaseStart, { effort: task.effort, model })) {
+      session.hasTokenUsage = true;
+      observeTask(task, at);
+      addModel(model);
+    }
+  };
+
+  const countEarlyCompactions = (task: MutableCodexTask): void => {
+    // Nothing the task recorded comes before its first compaction, so that phase starts with the task.
+    let phaseStart = task.start;
+    for (const { at, delta, model } of task.earlyCompactions.splice(0)) {
+      countCompaction(task, delta, at, model ?? task.model, phaseStart);
+      phaseStart = at;
+    }
+  };
+
+  /** The task becomes one of the session's turns. */
+  const anchorTask = (task: MutableCodexTask): void => {
+    task.hasContext = true;
+    session.turns++;
+    if (!taskObservedStart || task.start < taskObservedStart) {
+      taskObservedStart = task.start;
+    }
+  };
+
+  /** A manual compaction can be a whole turn that never records a context. */
+  const anchorCompactionTask = (task: MutableCodexTask): void => {
+    if (task.earlyCompactions.length > 0) {
+      anchorTask(task);
+      countEarlyCompactions(task);
+    }
+  };
+
+  /**
+   * The live task that owns a response. Replay is settled when the task starts, from its recorded start:
+   * a task that recorded none cannot be told from a copied one before its context, so it owns nothing until then.
+   */
+  const compactionTask = (turnId: string, respondedAt: Date, confirmedAt: Date): MutableCodexTask | null => {
+    const task = openTasks.get(turnId);
+    if (!task || task.replayed || !(task.hasContext || task.startRecorded)) {
+      return null;
+    }
+    return respondedAt < task.start || respondedAt > confirmedAt ? null : task;
+  };
+
   const recordCompaction = (payload: Record<string, unknown>, at: Date): void => {
     const line = pendingResponseLine;
     pendingResponseLine = null;
@@ -1337,8 +1403,8 @@ export const createCodexSessionParser = (captureDetail = false, evidenceOnly = f
     ) {
       return;
     }
-    const task = openTasks.get(response.turn_id);
-    if (!task?.hasContext || task.replayed || timestamp < task.start || timestamp > at) {
+    const task = compactionTask(response.turn_id, timestamp, at);
+    if (!task) {
       return;
     }
     const usage = compactionUsage(response, payload.latest_token_usage_record);
@@ -1353,14 +1419,13 @@ export const createCodexSessionParser = (captureDetail = false, evidenceOnly = f
       return;
     }
     compactionResponses.add(responseId);
-    const model = nonEmpty(response.model) ?? task.model;
+    const model = nonEmpty(response.model);
     const delta = detailDelta(usage, { cacheRead: 0, input: 0, output: 0, total: 0 });
-    // Compaction never advances the token_count baseline or the copy-selection counter.
-    if (recordTokenDelta(delta, timestamp, task, timestamp, { effort: task.effort, model })) {
-      session.hasTokenUsage = true;
-      observeTask(task, timestamp);
-      addModel(model);
+    if (task.hasContext) {
+      countCompaction(task, delta, timestamp, model ?? task.model, timestamp);
+      return;
     }
+    task.earlyCompactions.push({ at: timestamp, delta, model });
   };
 
   // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
@@ -1722,15 +1787,12 @@ export const createCodexSessionParser = (captureDetail = false, evidenceOnly = f
       currentEffort = nonEmpty(payload.effort) ?? nonEmpty(payload.reasoning_effort);
       addModel(currentModel);
       if (!task.hasContext) {
-        task.hasContext = true;
-        session.turns++;
-        if (!taskObservedStart || task.start < taskObservedStart) {
-          taskObservedStart = task.start;
-        }
+        anchorTask(task);
       }
       observeTask(task, date);
       task.model = currentModel;
       task.effort = currentEffort;
+      countEarlyCompactions(task);
       ensurePhase(date);
     }
   };
@@ -1779,9 +1841,8 @@ export const createCodexSessionParser = (captureDetail = false, evidenceOnly = f
       return;
     }
     const recordedTaskStart = unixDate(payload.started_at);
-    const taskStart = recordedTaskStart ?? date;
     const replayed = classifyStartedTask(turnId, recordedTaskStart, date);
-    openStartedTask(turnId, replayed, taskStart, date);
+    openStartedTask(turnId, replayed, recordedTaskStart, date);
   };
 
   /** Settles child-token ownership and replay for a started task; returns whether it is a replay. */
@@ -1816,10 +1877,14 @@ export const createCodexSessionParser = (captureDetail = false, evidenceOnly = f
     return replayed;
   };
 
-  /** Opens the task unless the bounded open-task map is full of tasks that already have context. */
-  const openStartedTask = (turnId: string, replayed: boolean, taskStart: Date, date: Date): void => {
-    if (!(openTasks.has(turnId) || openTasks.size < CODEX_DETAIL_MAX_TURNS)) {
-      const oldestUnanchored = [...openTasks].find(([, task]) => !task.hasContext)?.[0];
+  /** Opens the task unless the bounded open-task map is full of tasks that already have context or usage. */
+  const openStartedTask = (turnId: string, replayed: boolean, recordedTaskStart: Date | null, date: Date): void => {
+    const taskStart = recordedTaskStart ?? date;
+    const restarted = openTasks.get(turnId);
+    if (!(restarted || openTasks.size < CODEX_DETAIL_MAX_TURNS)) {
+      const oldestUnanchored = [...openTasks].find(
+        ([, task]) => !(task.hasContext || task.earlyCompactions.length > 0),
+      )?.[0];
       if (!oldestUnanchored) {
         return;
       }
@@ -1827,6 +1892,7 @@ export const createCodexSessionParser = (captureDetail = false, evidenceOnly = f
     }
     openTasks.set(turnId, {
       canonicalPromptSeen: false,
+      earlyCompactions: replayed ? [] : (restarted?.earlyCompactions ?? []),
       effort: currentEffort,
       hasContext: false,
       lastPromptAt: null,
@@ -1838,6 +1904,7 @@ export const createCodexSessionParser = (captureDetail = false, evidenceOnly = f
       promptIds: [],
       replayed,
       start: taskStart,
+      startRecorded: recordedTaskStart !== null,
       tokens: emptyDetailTokens(),
       tools: 0,
       turnId,
@@ -1858,7 +1925,7 @@ export const createCodexSessionParser = (captureDetail = false, evidenceOnly = f
     }
   };
 
-  const closeContextualTask = (task: MutableCodexTask, taskEnd: Date, payload: Record<string, unknown>): void => {
+  const closeAnchoredTask = (task: MutableCodexTask, taskEnd: Date, payload: Record<string, unknown>): void => {
     flushResponsePrompt(task);
     const parsedDuration = parseNonNegativeSafeInteger(payload.duration_ms);
     const recordedDurationMs = parsedDuration.ok ? parsedDuration.value : taskEnd.getTime() - task.start.getTime();
@@ -1875,7 +1942,15 @@ export const createCodexSessionParser = (captureDetail = false, evidenceOnly = f
       completedTasks.push({ ...task, durationMs, end: turnEnd });
     }
     taskObservedEnd = !taskObservedEnd || taskEnd > taskObservedEnd ? taskEnd : taskObservedEnd;
-    ensurePhase(taskEnd);
+  };
+
+  /** Ends the last phase with a turn that named no context, so no model it did not use gets a phase. */
+  const endCompactionPhase = (taskEnd: Date): void => {
+    const phase = session.phases.at(-1);
+    if (phase && taskEnd > phase.end) {
+      phase.end = taskEnd;
+    }
+    compactionPhase = null;
   };
 
   const completeTask = (payload: Record<string, unknown>, date: Date): void => {
@@ -1885,11 +1960,22 @@ export const createCodexSessionParser = (captureDetail = false, evidenceOnly = f
     }
     const task = turnId ? (openTasks.get(turnId) ?? null) : latestOpenTask();
     const taskEnd = unixDate(payload.completed_at) ?? date;
-    if (task && taskEnd >= task.start) {
-      openTasks.delete(task.turnId);
-      if (task.hasContext) {
-        closeContextualTask(task, taskEnd, payload);
-      }
+    if (!task || taskEnd < task.start) {
+      return;
+    }
+    const contextual = task.hasContext;
+    if (!contextual) {
+      anchorCompactionTask(task);
+    }
+    openTasks.delete(task.turnId);
+    if (!task.hasContext) {
+      return;
+    }
+    closeAnchoredTask(task, taskEnd, payload);
+    if (contextual) {
+      ensurePhase(taskEnd);
+    } else {
+      endCompactionPhase(taskEnd);
     }
   };
 
@@ -2141,6 +2227,11 @@ export const createCodexSessionParser = (captureDetail = false, evidenceOnly = f
     finalized = true;
     materializeSkillObservations();
     finishUnanchoredTokens(null, null);
+    for (const task of openTasks.values()) {
+      if (!task.hasContext) {
+        anchorCompactionTask(task);
+      }
+    }
     if (childRollout && session.hasTokenUsage && session.phases.length === 0) {
       session.reportPartial = true;
     }
