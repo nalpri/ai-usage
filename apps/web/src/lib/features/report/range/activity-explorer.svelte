@@ -65,6 +65,7 @@
     timeSliderThumb,
   } from '@ai-usage/design-system/svelte';
   import {
+    type FocusedCalendarHeatmap,
     type FocusedDateDomain,
     type FocusedTimelineData,
     type FocusedTimelineSeries,
@@ -119,6 +120,8 @@
 
   interface Props {
     activeSeriesKeys?: readonly string[];
+    /** The calendar of the same answer, for the days whose sessions have no token counters. */
+    calendar?: FocusedCalendarHeatmap | null;
     dateDomain: FocusedDateDomain | null;
     dimension: TimelineDimension;
     generatedAt: string;
@@ -145,6 +148,7 @@
 
   let {
     activeSeriesKeys = [],
+    calendar = null,
     dateDomain,
     dimension,
     generatedAt,
@@ -545,6 +549,7 @@
   </div>
   <ActivityTimeline
     {activeSeriesKeys}
+    {calendar}
     {machineFreshnessStatus}
     {onDimensionFilter}
     {...presentCampaignSeries ? { presentCampaignSeries } : {}}

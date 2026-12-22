@@ -37,6 +37,7 @@ const SINGLE_SESSION_FIRST_PATTERN = / — 1 session · /;
 const SESSION_FIRST_PATTERN = / — [\d,]+ sessions? · /;
 const PARTIALLY_MEASURED_MARKER_PATTERN = /<button[^>]*aria-label="Partially measured"/;
 const HERO_VALUE_TITLE_PATTERN = /<strong[^>]*title=/;
+const TIMELINE_BUCKET_LABEL_PATTERN = /<span aria-label="([^"]* · API value: [^"]*)"[^>]*role="img"/;
 
 const componentFrom = (loaded: unknown): Component => {
   if (typeof loaded !== 'object' || loaded === null || !('default' in loaded) || typeof loaded.default !== 'function') {
@@ -785,7 +786,7 @@ describe('sessions without token counters beside the Overview totals (ADR 0118)'
   test('distinguishes an unmeasured day and hour from a measured free session on the same surfaces', () => {
     const { rows, tableRows: _tableRows, ...support } = demoReportPayload;
     const first = rows[0]!;
-    const renderAmount = (usageUnavailable: boolean) => {
+    const renderAmount = (usageUnavailable: boolean, priced: Partial<typeof first> = {}) => {
       const result = projectFocusedOverview(
         [
           {
@@ -800,6 +801,7 @@ describe('sessions without token counters beside the Overview totals (ADR 0118)'
             tokCw: 0,
             tokenTotal: 0,
             usageUnavailable,
+            ...priced,
           },
         ],
         support,
@@ -824,6 +826,7 @@ describe('sessions without token counters beside the Overview totals (ADR 0118)'
         ),
         heatmap: body.split('data-heatmap-day=')[1]?.split('</button>')[0],
         punchcard: textOf(body.split('aria-label="Punchcard"')[1]?.split('</table>')[0] ?? ''),
+        timeline: TIMELINE_BUCKET_LABEL_PATTERN.exec(body)?.[1],
       };
     };
     const missing = renderAmount(true);
@@ -833,11 +836,41 @@ describe('sessions without token counters beside the Overview totals (ADR 0118)'
       expect(surface).not.toContain('$0.00');
     }
     const free = renderAmount(false);
-    for (const surface of [free.busiest, free.heatmap, free.punchcard]) {
+    for (const surface of [free.busiest, free.heatmap, free.punchcard, free.timeline]) {
       expect(surface).toContain('$0.00');
       expect(surface).not.toContain(MENTION);
     }
     expect(free.coverage).toContain('1 / 1');
+
+    // A measured session on a model without a price: the day and the hour say so, as the calendar does.
+    const segment = {
+      costApprox: 0,
+      costKnown: false,
+      model: 'unpriced-model',
+      tokCr: 0,
+      tokCw: 0,
+      tokIn: 5,
+      tokOut: 0,
+    };
+    const tokens = { freshTokens: 5, tokIn: 5, tokenTotal: 5 };
+    const unpriced = renderAmount(false, { ...tokens, costKnown: false, modelSegments: [segment] });
+    for (const surface of [unpriced.busiest, unpriced.heatmap, unpriced.punchcard, unpriced.timeline]) {
+      expect(surface).toContain('—');
+      expect(surface).not.toContain('$0.00');
+      expect(surface).not.toContain(MENTION);
+    }
+    const partly = renderAmount(false, {
+      ...tokens,
+      costApprox: 2.5,
+      costKnown: false,
+      freshTokens: 10,
+      modelSegments: [{ ...segment, costApprox: 2.5, costKnown: true, model: 'gpt-5.4' }, segment],
+      tokenTotal: 10,
+      tokIn: 10,
+    });
+    for (const surface of [partly.busiest, partly.heatmap, partly.punchcard, partly.timeline]) {
+      expect(surface).toContain('≥ $2.50');
+    }
   });
 
   test('names them in the headline section, and nowhere without them', () => {

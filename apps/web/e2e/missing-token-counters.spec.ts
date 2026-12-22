@@ -25,6 +25,10 @@ test('a session known only from prompt history stays unmeasured in its activity 
   await expect(day).toContainText(mention);
   await expect(day).not.toContainText('$0.00');
   await expect(page.locator('[data-heatmap-day]')).toHaveAttribute('title', missingMention);
+  await page.getByRole('button', { name: 'Inspect activity timeline' }).focus();
+  const readout = page.locator('[data-timeline-readout]');
+  await expect(readout).toContainText(`API value: — · ${mention}`);
+  await expect(readout).not.toContainText('$0.00');
   const hour = page.locator('button[data-weekday="0"][data-hour="9"]');
   await hour.scrollIntoViewIfNeeded();
   await hour.hover();

@@ -135,7 +135,11 @@
     ProvenanceMarker,
     timelineHoverLayer,
   } from '@ai-usage/design-system/svelte';
-  import type { FocusedTimelineData, FocusedTimelineSeries } from '@ai-usage/report-core/focused-report-query';
+  import type {
+    FocusedCalendarHeatmap,
+    FocusedTimelineData,
+    FocusedTimelineSeries,
+  } from '@ai-usage/report-core/focused-report-query';
   import { type ApiPriceMeasurement, apiPriceMeasurement } from '@ai-usage/report-core/provenance';
   import { tick as afterDomUpdate, onMount } from 'svelte';
   import type { ResolvedTimelineMetric, TimelineValue } from '../../../foundation/overview-model';
@@ -151,6 +155,7 @@
     type TimelineValuePresentation,
     timelineGapValue,
     timelineMetricLabel,
+    timelineMissingCounterMentions,
     timelineOtherDisclosure,
     timelineReadoutFor,
     timelineSeriesIsFilterable,
@@ -175,6 +180,8 @@
 
   interface Props {
     activeSeriesKeys?: readonly string[];
+    /** The calendar of the same filtered history: the only one of the two that counts sessions without counters. */
+    calendar?: FocusedCalendarHeatmap | null;
     /** What the legend lists and divides shares by; the last exact summary while `summary` is a lower bound. */
     legendSummary?: VisibleTimelineSummary | null;
     machineFreshnessStatus?: string | null;
@@ -196,6 +203,7 @@
 
   let {
     activeSeriesKeys = [],
+    calendar = null,
     machineFreshnessStatus = null,
     onDimensionFilter = () => undefined,
     onInspect = () => undefined,
@@ -271,8 +279,25 @@
   };
   const presentedAmount = (amount: number, total: number, priceMeasurement: ApiPriceMeasurement) =>
     presentTimelineValue(amount, total, value, metric, priceMeasurement);
-  const accessibleAmount = (presentation: TimelineValuePresentation): string =>
-    presentation.provenance ? `${presentation.label}. ${presentation.provenance.label}.` : presentation.label;
+  const missingCounterMentions = $derived(
+    timeline && value === 'cost' ? timelineMissingCounterMentions(timeline, calendar) : new Map<number, string>(),
+  );
+  /** The value of a whole bucket, or the part of it the origin gap leaves out. */
+  const presentedBucketAmount = (
+    index: number,
+    amount: number,
+    total: number,
+    priceMeasurement: ApiPriceMeasurement,
+  ): TimelineValuePresentation & { readonly mention: string | null } => {
+    const mention = missingCounterMentions.get(index) ?? null;
+    return mention
+      ? { label: '—', mention, provenance: null, title: mention }
+      : { ...presentedAmount(amount, total, priceMeasurement), mention };
+  };
+  const accessibleAmount = (presentation: ReturnType<typeof presentedBucketAmount>): string => {
+    const label = presentation.mention ? `${presentation.label} · ${presentation.mention}` : presentation.label;
+    return presentation.provenance ? `${label}. ${presentation.provenance.label}.` : label;
+  };
   const inspect = (index: number): void => {
     inspectedIndex = index;
     onInspect(index);
@@ -553,7 +578,12 @@
         style:justify-content={layout.stackJustify}
       >
         {#each bars as bar (bar.bucket.date)}
-          {@const barValue = presentedAmount(bar.total, bar.total, classifiedBucketPriceMeasurement(bar.bucket))}
+          {@const barValue = presentedBucketAmount(
+            bar.index,
+            bar.total,
+            bar.total,
+            classifiedBucketPriceMeasurement(bar.bucket),
+          )}
           <span
             aria-label={`${fmtDateOnly(bar.bucket.date)} · ${metricLabel}: ${accessibleAmount(barValue)}`}
             class={bucketClass}
@@ -644,13 +674,18 @@
     {#if timeline.dimension === 'machine' && machineFreshnessStatus}
       <p class={percentage} data-machine-freshness-status>{machineFreshnessStatus}</p>
     {/if}
-    {#if readoutData}
-      {@const readoutValue = presentedAmount(readoutData.total, readoutData.total, readoutData.bucket.priceMeasurement)}
+    {#if readoutData && inspectedIndex !== null}
+      {@const readoutValue = presentedBucketAmount(
+        inspectedIndex,
+        readoutData.total,
+        readoutData.total,
+        readoutData.bucket.priceMeasurement,
+      )}
       <div aria-live="polite" class={readout} data-timeline-readout role="status" bind:this={readoutElement}>
         <div class={readoutRow}>
           <strong>{fmtDateOnly(readoutData.bucket.date)}</strong>
           <span class={valueWithMarker}
-            >{metricLabel}: {readoutValue.label}
+            >{metricLabel}: {readoutValue.label}{readoutValue.mention ? ` · ${readoutValue.mention}` : ''}
             {#if readoutValue.provenance}
               <span>{readoutValue.provenance.label}</span>
               <ProvenanceMarker facts={[readoutValue.provenance]} />
@@ -678,7 +713,8 @@
           </div>
         {/each}
         {#if readoutData.bucket.unclassified}
-          {@const gapValue = presentedAmount(
+          {@const gapValue = presentedBucketAmount(
+            inspectedIndex,
             timelineGapValue(readoutData.bucket.unclassified, readoutData.metric),
             readoutData.total,
             readoutData.bucket.unclassified.priceMeasurement,

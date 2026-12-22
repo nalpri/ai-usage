@@ -95,7 +95,7 @@
 
 <div class={overviewGrid} data-report-overview data-report-revision={result.revision}>
   <ExecutiveOverview
-    {...activity === undefined ? {} : { activity }}
+    {...activity === undefined ? {} : { activity: { ...activity, calendar: result.view.heatmap } }}
     {draggedWindowPreview}
     model={executiveModel}
     {modelsHref}

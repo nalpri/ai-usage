@@ -1,4 +1,5 @@
 import type {
+  FocusedCalendarHeatmap,
   FocusedTimelineBucket,
   FocusedTimelineBucketEntry,
   FocusedTimelineData,
@@ -11,6 +12,8 @@ import { fmtNum, fmtPct } from '../../../foundation/presentation/format';
 import {
   aggregateApiPriceProvenance,
   aggregateApiValuePresentation,
+  noMeasuredSession,
+  sessionsWithoutTokenCountersLabel,
 } from '../../../foundation/presentation/report-value';
 
 export interface MachineTimelinePresentation {
@@ -94,6 +97,39 @@ export const presentTimelineValue = (
     provenance: aggregateApiPriceProvenance(amountMeasurement),
     title: presentation.title,
   };
+};
+
+/**
+ * The mention of each bucket none of whose sessions has token counters, by bucket index (ADR 0118): its API
+ * value reads "—", as the same days do on the calendar. A bucket carries no such count, so it comes from the
+ * calendar, which covers the same filtered history. A bucket the calendar does not show whole has no mention.
+ */
+export const timelineMissingCounterMentions = (
+  { buckets }: Pick<FocusedTimelineData, 'buckets'>,
+  calendar: FocusedCalendarHeatmap | null,
+): ReadonlyMap<number, string> => {
+  const mentions = new Map<number, string>();
+  const days = calendar?.weeks.flatMap((week) => week.days.filter((day) => day !== null)) ?? [];
+  let next = 0;
+  for (const [index, bucket] of buckets.entries()) {
+    const start = Date.parse(bucket.date);
+    const end = Date.parse(buckets[index + 1]?.date ?? '');
+    let missing = 0;
+    let sessions = 0;
+    // The last bucket has no next one, and no day follows it.
+    for (let day = days[next]; day && !(Date.parse(day.date) >= end); day = days[next]) {
+      if (Date.parse(day.date) >= start) {
+        missing += day.unmeasuredSessions ?? 0;
+        sessions += day.sessions;
+      }
+      next += 1;
+    }
+    const mention = sessionsWithoutTokenCountersLabel(missing, sessions);
+    if (mention && noMeasuredSession(missing, sessions) && sessions === bucket.sessions) {
+      mentions.set(index, mention);
+    }
+  }
+  return mentions;
 };
 
 // Internal to the readout: bars read their own segment values from

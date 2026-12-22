@@ -80,7 +80,7 @@ bun run cli -- --csv
 ## Cost columns
 
 - **`$API`** estimates the value at standard API prices from local token counters and the editable pricing table in `packages/report-core/src/pricing.ts`. A `≥` value is the known subtotal when only some model segments have pricing. Wholly unpriced usage remains unknown.
-- **Missing counters** are counted separately from missing prices. Overview’s Pricing coverage uses sessions with measured usage. Busiest day, the activity calendar and Punchcard count missing sessions within each day or hour. A fork counted by its root is covered only when that bucket also contains the measured root. An unmeasured total reads `—`, while a measured free model still reads `$0.00`. A session drawer includes the value of a measured automated review even when filters hide that review.
+- **Missing counters** are counted separately from missing prices. Overview’s Pricing coverage uses sessions with measured usage. Busiest day, the activity calendar and Punchcard count missing sessions within each day or hour. A fork counted by its root is covered only when that bucket also contains the measured root. An unmeasured total reads `—`, while a measured free model still reads `$0.00`. The same days and hours read `—` when no session has a known price and `≥` when only some do. The Activity timeline reads `—` for a day, week or month without any measured session. It takes that count from the activity calendar, which keeps the last two years. A session drawer includes the value of a measured automated review even when filters hide that review.
 - **`$Actual`** is out-of-pocket spend when a harness reports it. Subscription products bill differently from per-token API rates, so the two columns can diverge.
 
 ## Fresh and stored reads
