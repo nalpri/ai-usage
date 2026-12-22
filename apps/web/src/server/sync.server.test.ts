@@ -41,6 +41,7 @@ const readModel = (overrides: Partial<UsageReadModel>): UsageReadModel => ({
   readLocalMergeBundle: () => Promise.resolve(bundle),
   readLocalMachine: () => Promise.resolve(bundle.machine),
   readLocalRowLastSeen: () => Promise.reject(new Error('Unexpected last-seen read')),
+  readSessionLaunches: () => Promise.reject(new Error('Unexpected launch read')),
   readSyncFleet: () =>
     Promise.resolve({
       currentMachine: bundle.machine,

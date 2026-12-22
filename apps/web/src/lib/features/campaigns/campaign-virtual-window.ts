@@ -54,13 +54,20 @@ export const campaignViewportHeight = ({
   hostTop,
   innerHeight,
   innerWidth,
+  minimumShare = 0,
 }: {
   readonly hostTop: number;
   readonly innerHeight: number;
   readonly innerWidth: number;
+  /** A list the reader works in keeps this share of the window, even when it starts far down the page. */
+  readonly minimumShare?: number | undefined;
 }): number => {
   const reserve = innerWidth < 768 ? 88 : 40;
-  return Math.max(220, Math.floor(innerHeight - Math.max(0, hostTop) - reserve));
+  return Math.max(
+    220,
+    Math.floor(innerHeight * minimumShare),
+    Math.floor(innerHeight - Math.max(0, hostTop) - reserve),
+  );
 };
 
 export const campaignAnchorFor = (

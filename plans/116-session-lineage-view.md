@@ -1,7 +1,8 @@
 # 116 — Session lineage view: campaign lanes, then project × time
 
-Status: TODO, promoted 2026-10-20 from the 2026-10-17 lineage exploration; nothing
-implemented.
+Status: IN PROGRESS. Phase 1 and a first phase 2 screen are implemented (2026-12-23);
+phases 3 and 4 wait for the operator's verdict on that screen. Promoted 2026-10-20 from
+the 2026-10-17 lineage exploration.
 Baseline: `main` at `8f7ac54a`, 2026-10-17. Re-check against current `main` before
 executing.
 Depends on: plan 114 phases 1–3 (merged, PR #55). The Codex part of phase 1 and
@@ -143,3 +144,30 @@ depth 2. The evidence is richer than the readers assume:
 ## Execution log
 
 - 2026-10-20 — Promoted from the exploration draft. Nothing implemented.
+- 2026-12-23 — Re-checked against `main` at `2bd48924`, 262 commits after the baseline.
+  Premises that changed:
+  - Claude launches are already stored: ADR 0111 (plan 154) added
+    `session_launch_edges` and `session_launch_edge_sessions`, with no production
+    reader. Phase 1 extends that store to Codex and OpenCode instead of adding a second
+    derivation, and phase 2 reads it.
+  - ADR 0111 §13 settles the fallback: stored edges, otherwise the gutter alone with
+    "launch time not recorded". A launch is never inferred from the child's start. By §11,
+    Claude Desktop `spawnedFrom` and Codex `forkedFromId` relate campaigns and are not
+    membership. By §12, merged machines keep the gutter only.
+  - PR #62 is merged, so the Codex part of phase 1 was free to start.
+  - OpenCode now also writes `session_v2` with a `subagent` tool, read beside `task`.
+  - Campaigns have grown: the largest Claude campaign counts about 1,690 sessions, not 48.
+- 2026-12-23 — Phase 1 delivered. New child evidence `claude-agent-parent`,
+  `codex-spawn-output` and `opencode-task-part`; new coverage reasons
+  `interaction-target-unknown` and `launch-not-recorded` (which replaces the wrong
+  `harness-no-spawn-evidence`). Codex `send_message` is deliberately not read as a
+  follow-up. Canonical rows of the existing fixtures are byte-identical.
+- 2026-12-23 — Phase 2, first screen delivered: gutter, timed connectors, folded reviews,
+  evidence readout, three time scales. On a copy of a real store, a recorded launch covers
+  2,020 of 2,076 local Codex children, 460 of 475 OpenCode children and 1,542 of 2,843
+  Claude children. The Claude gap is mostly agents of a Workflow run, whose individual
+  launches the parent never dates. The dotted line is worded as "first recorded activity",
+  not as a wait: about a tenth of Codex children have dated activity only from later than
+  their start.
+- Left in phase 2, waiting for the verdict: round links from the selected session's lane,
+  and the ADR for decisions 1–4.

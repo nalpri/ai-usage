@@ -67,6 +67,9 @@ This package imports no other `@ai-usage/*` package.
   item carries the full campaign's observed chronology. Page cursors bind
   the revision and request fingerprint. Neighbors follow individual Sessions
   across the full filtered order, independent of page boundaries.
+- `./session-launch-query`: request, answer and bounds of the recorded launches
+  of a group of parent sessions. A parent whose capture was never stored is
+  absent from the answer, which differs from a captured parent with no launch.
 - `./campaign-map`: pure temporal hierarchy and bounded-member metrics for a canonical served campaign.
 - `./session-vcs`: bounded credential-free repository/branch/commit/PR facts.
 - `./skill-observation`: the persisted skill-observation fact, parser, producer

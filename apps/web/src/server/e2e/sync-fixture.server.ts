@@ -152,6 +152,7 @@ const readModel: UsageReadModel = {
   readLocalMergeBundle: () => Promise.resolve(localBundle()),
   readLocalMachine: () => Promise.resolve({ ...CURRENT_MACHINE }),
   readLocalRowLastSeen: () => Promise.resolve(E2E_LOCAL_ROW_LAST_SEEN_AT),
+  readSessionLaunches: () => Promise.resolve({ incomplete: false, launches: [], parents: [] }),
   readSyncFleet: () =>
     Promise.resolve({
       currentMachine: { ...CURRENT_MACHINE },

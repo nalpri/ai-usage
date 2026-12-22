@@ -1,9 +1,12 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import { fileURLToPath } from 'node:url';
-import type { CampaignMap } from '@ai-usage/report-core/campaign-map';
+import { buildCampaignMap, type CampaignMap } from '@ai-usage/report-core/campaign-map';
+import { enrichSessionPresentationRow, sessionCampaignIdentityForRow } from '@ai-usage/report-core/session-query';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { type Component, createRawSnippet } from 'svelte';
 import { createServer } from 'vite';
+import { campaignMapFixtureLaunches, campaignMapFixtureRows } from '../../foundation/campaign-map-fixture';
+import { type CampaignLaunchAnswer, campaignLaunchRequests } from './campaign-lanes-model';
 
 const SVELTE_COMMENT_PATTERN = /<!--[\s\S]*?-->/g;
 const SPAN_METRIC_PATTERN = /<span class="[^"]*">((?:Wall-clock|Recorded) span)<\/span>([^<]*)<\/div>/;
@@ -46,6 +49,14 @@ const [componentModule, serverModule] = await Promise.all([
 const CampaignAgentMap = componentFrom(componentModule);
 const { render } = rendererFrom(serverModule);
 
+interface LaunchReads {
+  readonly answers: readonly CampaignLaunchAnswer[];
+  readonly failed: boolean;
+  readonly retry: () => void;
+}
+
+const noLaunches: LaunchReads = { answers: [], failed: false, retry: () => undefined };
+
 const campaignMap = (timing: Pick<CampaignMap, 'observedSpanMs' | 'timingComplete' | 'wallClockDurationMs'>) =>
   ({
     campaignKey: 'fixture-machine:codex:root',
@@ -70,15 +81,19 @@ const campaignMap = (timing: Pick<CampaignMap, 'observedSpanMs' | 'timingComplet
     ...timing,
   }) satisfies CampaignMap;
 
-const spanMetric = (map: CampaignMap): readonly [string, string] => {
-  const html = render(CampaignAgentMap, {
+const renderMap = (map: CampaignMap, launches: LaunchReads = noLaunches): string =>
+  render(CampaignAgentMap, {
     props: {
       footer: createRawSnippet(() => ({ render: () => '<span>footer</span>' })),
+      launches,
       map,
       onNearEnd: () => false,
       onOpen: () => undefined,
     },
   }).body.replaceAll(SVELTE_COMMENT_PATTERN, '');
+
+const spanMetric = (map: CampaignMap): readonly [string, string] => {
+  const html = renderMap(map);
   const match = html.match(SPAN_METRIC_PATTERN);
   return [match?.[1] ?? '', match?.[2]?.trim() ?? ''];
 };
@@ -94,6 +109,42 @@ describe('campaign agent map', () => {
     expect(
       spanMetric(campaignMap({ observedSpanMs: 7_200_000, timingComplete: false, wallClockDurationMs: null })),
     ).toEqual(['Recorded span', '2h']);
+  });
+
+  test('names the evidence of each lane and counts the tiers side by side', () => {
+    const rows = campaignMapFixtureRows
+      .filter((row) => row.source?.rootSourceSessionId === 'forecast-root')
+      .map(enrichSessionPresentationRow);
+    const [root, ...children] = rows;
+    if (!root) {
+      throw new Error('The fixture campaign has a root');
+    }
+    const map = buildCampaignMap({
+      campaignKey: sessionCampaignIdentityForRow(root).campaignKey,
+      children,
+      root,
+      totalCount: rows.length,
+    });
+    const html = renderMap(map, {
+      ...noLaunches,
+      answers: campaignLaunchRequests(rows).map((request) => ({
+        request,
+        result: {
+          incomplete: false,
+          launches: campaignMapFixtureLaunches,
+          parents: [{ complete: true, sourceSessionId: 'forecast-root' }],
+        },
+      })),
+    });
+    expect(html).toContain('3 recorded launches · 1 child without a launch time');
+    expect(html).toContain('Launch recorded 06-11 08:07:00 UTC by Build forecast model');
+    expect(html).toContain('Parent declared · no launch time recorded for this session');
+    expect(html.match(/data-campaign-connector="land"/g)).toHaveLength(3);
+
+    const failed = renderMap(map, { ...noLaunches, failed: true });
+    expect(failed).toContain('Some launch times could not be read.');
+    expect(failed).toContain('4 children with an unread launch');
+    expect(failed).not.toContain('data-campaign-connector');
   });
 
   test('says the span was not recorded rather than inventing one', () => {

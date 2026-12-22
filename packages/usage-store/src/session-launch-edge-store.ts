@@ -270,8 +270,7 @@ const readLaunchEvidenceRows = (
 };
 
 /**
- * The stored launch evidence of some parent sessions, re-validated on read. No production caller until
- * plan 116 phase 2 draws it (ADR 0111): a dead-export sweep must not delete it.
+ * The stored launch evidence of some parent sessions, re-validated on read. The Agent Map draws it (ADR 0111).
  */
 export const querySessionLaunchEdges = (
   input: QuerySessionLaunchEdgesInput,

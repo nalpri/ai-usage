@@ -6,6 +6,7 @@
   import { sessionQueryFingerprint } from '@ai-usage/report-core/session-query';
   import {
     createInfiniteQuery,
+    createQueries,
     createQuery,
     keepPreviousData,
     type QueryKey,
@@ -28,6 +29,7 @@
   } from '../../query/options/campaigns';
   import { campaignLabelOverridesQueryOptions, reportBootstrapQueryOptions } from '../../query/options/report';
   import { optionalSessionLookupQueryOptions } from '../../query/options/session';
+  import { sessionLaunchesQueryOptions } from '../../query/options/session-launches';
   import { SessionRevisionExpiredError, type SessionWindowIntent } from '../../query/options/session-window';
   import { createRetainedQueryFailure } from '../../query/retained-failure.svelte';
   import { useOptionalWebQueryRpcContext } from '../../query/rpc-context.svelte';
@@ -38,6 +40,7 @@
   import WorkspaceHeader from '../shell/workspace-header.svelte';
   import CampaignAgentMap from './campaign-agent-map.svelte';
   import { resolveCampaignDetailSelection } from './campaign-detail-selection';
+  import { campaignLaunchRequests } from './campaign-lanes-model';
   import CampaignProjectTimeline from './campaign-project-timeline.svelte';
   import { buildCampaignTimeline, campaignTimelineRange } from './campaign-timeline-model';
   import CampaignVirtualList from './campaign-virtual-list.svelte';
@@ -231,6 +234,30 @@
   const root = $derived(memberPages[0]?.root);
   const mapRevision = $derived(memberPages[0]?.revision);
   const map = $derived(root ? campaignMapFor(selectedKey, root, memberPages) : null);
+  // One read per loaded page of members, so acquiring a page never repeats the reads of the earlier ones.
+  const launchRequests = $derived(
+    root
+      ? memberPages.flatMap((entry, index) =>
+          campaignLaunchRequests(index === 0 ? [root, ...entry.items] : entry.items),
+        )
+      : [],
+  );
+  const launchQueries = createQueries(() => ({
+    queries: launchRequests.map((launchRequest) =>
+      sessionLaunchesQueryOptions(clients.launches, mapRevision ?? 'pending-campaigns', launchRequest, { browser }),
+    ),
+  }));
+  const launches = $derived({
+    answers: launchQueries.flatMap((query) => (query.data ? [query.data] : [])),
+    failed: launchQueries.some((query) => query.isError),
+    retry: () => {
+      for (const query of launchQueries) {
+        if (query.isError) {
+          query.refetch();
+        }
+      }
+    },
+  });
   const rows = $derived(map?.nodes.map((node) => node.row) ?? []);
   const presentedMap = $derived(
     map ? { ...map, title: campaignDisplayLabelFor(labels, selectedKey, map.title) } : null,
@@ -744,6 +771,7 @@
             {/if}
             <CampaignAgentMap
               footer={membersFooter}
+              {launches}
               map={presentedMap}
               onNearEnd={loadMembers}
               onOpen={openSession}
