@@ -9,6 +9,7 @@ import {
 import { REPORT_LAZY_MODULE_E2E_FAILURE_KEY } from '../src/lib/features/report/composition/lazy-module-e2e-fixture';
 import { expect, reportViewsFor, test, waitForFocusedReportSettled, waitForHydratedNavigation } from './browser-test';
 import { encodeRpcResponseBody } from './rpc-test-transport';
+import { createServerStateNetworkTrace } from './server-state-network';
 
 const ADVANCED_COLUMNS_PATTERN = /Advanced columns/;
 const CALENDAR_NAME_PATTERN = /Daily activity calendar/;
@@ -600,6 +601,7 @@ test('Quota page shares the period, harness and machine filters and keeps histor
   await expect(history.locator('[data-quota-series="older-provider:5h"]')).toBeVisible();
   await page.goBack();
   await expect(history.locator('[data-quota-series="codex:5h"]')).toBeVisible();
+  const trace = createServerStateNetworkTrace(page);
   const picker = page.getByRole('combobox', { name: 'Filter quotas by harness or machine' });
   await picker.click();
   await page.getByRole('option', { name: 'Harness' }).first().click();
@@ -609,6 +611,8 @@ test('Quota page shares the period, harness and machine filters and keeps histor
   await picker.fill('Fixture Machine');
   await page.getByRole('option', { name: 'Fixture Machine' }).click();
   await expect(history.getByTitle('Clear Machine filter')).toBeVisible();
+  expect(trace.counts().operations['report.focusedBreakdown']).toBeUndefined();
+  trace.dispose();
   const params = new URL(page.url()).searchParams;
   expect(params.get('range')).toBe('all');
   expect(params.get('machine')).toBe('["fixture-machine"]');

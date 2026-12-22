@@ -8,7 +8,7 @@
     MAX_SELECTION_GROUPS,
   } from '@ai-usage/report-core/focused-report-query';
   import { isSessionOrigin } from '@ai-usage/report-core/session-query';
-  import { createQueries } from '@tanstack/svelte-query';
+  import { createQuery, skipToken } from '@tanstack/svelte-query';
   import { type ComponentProps, onMount, type Snippet, tick } from 'svelte';
   import { browser } from '$app/env';
   import { afterNavigate } from '$app/navigation';
@@ -19,6 +19,8 @@
     withoutDashboardTimeCell,
   } from '../../../foundation/dashboard/dashboard-search';
   import type { SearchNavigationIntent } from '../../../foundation/navigation/search-intent';
+  import { immutableRevisionKey } from '../../../query/keys';
+  import { webQueryPolicies } from '../../../query/policies';
   import { useAnalysisToolbar } from '../../shell/analysis-toolbar';
   import ReportPeriodControl from '../range/report-period-control.svelte';
   import { reportRangeEditKey, reportRangeProjection, widerReportRange } from '../range/report-range-model';
@@ -190,21 +192,25 @@
     return () => clearTimeout(timer);
   });
   const waiting = $derived(!source.choices && draft.trim() !== needle);
-  const remoteOptions = $derived.by((): ReturnType<typeof selectionQuery>[] =>
-    source.choices
-      ? []
-      : [
-          selectionQuery(
-            source,
-            axis ? withoutDimension(search, axis) : search,
-            axis ? [axis] : [],
-            browser && open && !waiting && Boolean(axis || needle),
-            needle,
-          ),
-        ],
-  );
-  const remote = createQueries(() => ({ queries: remoteOptions }));
-  const suggestions = $derived(remote[0]);
+  // A single observer can mount while the outgoing Skills page still watches the cache.
+  // Quota choices come from the page itself and never request a report breakdown.
+  const suggestions = createQuery(() => {
+    if (source.choices) {
+      return {
+        ...webQueryPolicies.immutableRevision,
+        enabled: false,
+        queryFn: skipToken,
+        queryKey: immutableRevisionKey('quota-filters', 'local', 'choices', 'quotas'),
+      };
+    }
+    return selectionQuery(
+      source,
+      axis ? withoutDimension(search, axis) : search,
+      axis ? [axis] : [],
+      browser && open && !waiting && Boolean(axis || needle),
+      needle,
+    );
+  });
   const options = $derived.by(() => {
     if (source.awaitingRevision && !draft.trim()) {
       return [];
@@ -212,7 +218,7 @@
     if (source.choices) {
       return selectionSuggestions(search, source.choices, axis, draft, true);
     }
-    return selectionSuggestions(search, waiting ? [] : (suggestions?.data ?? []), axis, draft);
+    return selectionSuggestions(search, waiting ? [] : (suggestions.data ?? []), axis, draft);
   });
   const close = () => {
     open = false;
@@ -496,14 +502,14 @@
               {/if}
             </div>
           {/each}
-          {#if !source.awaitingRevision && (waiting || suggestions?.isFetching)}
+          {#if !source.awaitingRevision && (waiting || suggestions.isFetching)}
             <div class="caption" role="presentation">Loading values…</div>
-          {:else if suggestions?.isError}
+          {:else if suggestions.isError}
             <div class="caption" role="presentation">Values unavailable. Close and reopen to retry.</div>
           {:else if !(source.awaitingRevision || options.length)}
             <div class="caption" role="presentation">No more matches. Press Esc to return.</div>
           {/if}
-          {#if axis && (suggestions?.data?.length ?? 0) > MAX_SELECTION_GROUPS}
+          {#if axis && (suggestions.data?.length ?? 0) > MAX_SELECTION_GROUPS}
             <div class="caption" role="presentation">
               Top {MAX_SELECTION_GROUPS} values. Narrow with text or period for more.
             </div>
