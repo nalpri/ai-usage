@@ -1,6 +1,6 @@
 # Plan 161 — History fidelity and the SOLID audit follow-up
 
-Planned on 2026-12-14 against `326e2b7f`. All eight packets are in review.
+Planned on 2026-12-14 against `326e2b7f`. All eight packets merged on 2026-12-15.
 The source links below point to that baseline. The first change fixes a
 reproduced history read defect. The remaining work aligns the test adapter
 with disk reads and localizes changes to collection, reports, engine commands,
