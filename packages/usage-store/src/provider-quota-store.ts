@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import {
+  PROVIDER_QUOTA_FULL_RESOLUTION_MS,
   type ProviderQuotaObservation,
   parseProviderQuotaObservation,
   providerQuotaObservationFingerprintInput,
@@ -136,7 +137,6 @@ const MAX_PROVIDER_QUOTA_SOURCE_STATES = 1000;
 export { MAX_PROVIDER_QUOTA_STREAMS } from './provider-quota-schema';
 
 const MAX_PROVIDER_QUOTA_WINDOWS_PER_OBSERVATION = 256;
-const DEFAULT_PROVIDER_QUOTA_FULL_RESOLUTION_MS = 30 * 24 * 60 * 60 * 1000;
 const DEFAULT_PROVIDER_QUOTA_GRANULARITY_MS = 60 * 60 * 1000;
 // Bounds the WAL growth of each retention transaction; every batch commits independently.
 const PROVIDER_QUOTA_RETENTION_BATCH_SIZE = 20_000;
@@ -1045,7 +1045,7 @@ export const retainProviderQuotaObservations = (
     Effect.try({
       try: () => {
         const now = input.now ?? Date.now();
-        const fullResolutionMs = input.fullResolutionMs ?? DEFAULT_PROVIDER_QUOTA_FULL_RESOLUTION_MS;
+        const fullResolutionMs = input.fullResolutionMs ?? PROVIDER_QUOTA_FULL_RESOLUTION_MS;
         const granularityMs = input.granularityMs ?? DEFAULT_PROVIDER_QUOTA_GRANULARITY_MS;
         const batchSize = input.batchSize ?? PROVIDER_QUOTA_RETENTION_BATCH_SIZE;
         if (

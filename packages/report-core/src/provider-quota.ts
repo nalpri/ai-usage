@@ -22,6 +22,8 @@ import { decodeOwned, storedGuard } from './schema-boundary';
 export const PROVIDER_QUOTA_DEFAULT_MAXIMUM_POINTS = 1000;
 export const PROVIDER_QUOTA_MAXIMUM_POINTS = 5000;
 export const PROVIDER_QUOTA_LIVE_GAP_MS = 10 * 60 * 1000;
+/** Retention thins readings older than this, by default to one per hour. */
+export const PROVIDER_QUOTA_FULL_RESOLUTION_MS = 30 * 24 * 60 * 60 * 1000;
 
 export interface ProviderQuotaObservationSource {
   confidence: 'authoritative' | 'historical' | 'derived';

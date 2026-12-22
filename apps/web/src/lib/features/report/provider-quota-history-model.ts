@@ -1,6 +1,7 @@
 import {
   isCodexQuotaAvailabilityWindow,
   type ProviderQuotaHistoryPoint as Point,
+  PROVIDER_QUOTA_FULL_RESOLUTION_MS,
   type ProviderQuotaHistoryResult,
 } from '@ai-usage/report-core/provider-quota';
 import {
@@ -9,7 +10,7 @@ import {
   providerStatusWithFeedFreshness,
 } from '@ai-usage/report-core/provider-status';
 import type { ResetTimeline } from '@ai-usage/web-contract/report';
-
+import { startOfDay } from '../../foundation/date-range';
 import { analyseWindow, type QuotaChange, sameAllowance, type WindowStats } from '../quotas/analysis';
 
 export interface ProviderQuotaHistoryWindow {
@@ -25,10 +26,13 @@ export interface QuotaSeries {
   label: string;
   last: Point;
   nextResetAt: string | null;
-  plans: { plan: string | null; from: string; to: string; stats: WindowStats }[];
+  /** `stats` is null for a plan whose readings all predate full resolution. */
+  plans: { plan: string | null; from: string; to: string; stats: WindowStats | null }[];
   points: Point[];
   scope: ProviderStatus['windows'][number]['scope'];
   stats: WindowStats;
+  /** Where plan statistics start, when the period holds readings from an earlier day. */
+  statsFrom: string | null;
   windowId: string;
 }
 
@@ -66,7 +70,13 @@ export function freshHead(head: ProviderStatus | undefined) {
   }
 }
 
-const planIntervals = (points: Point[], window: ProviderQuotaHistoryWindow, complete: boolean) => {
+const planIntervals = (
+  points: Point[],
+  window: ProviderQuotaHistoryWindow,
+  complete: boolean,
+  fullResolutionFrom: number,
+) => {
+  const measuredFrom = Math.max(Date.parse(window.from), fullResolutionFrom);
   const runs: Point[][] = [];
   for (const point of points) {
     const run = runs.at(-1);
@@ -82,7 +92,10 @@ const planIntervals = (points: Point[], window: ProviderQuotaHistoryWindow, comp
       plan: run[0]!.plan ?? null,
       from: run[0]!.firstObservedAt < window.from ? window.from : run[0]!.firstObservedAt,
       to: run.at(-1)!.lastObservedAt,
-      stats: analyseWindow(run, Date.parse(window.from), Date.parse(window.to), complete),
+      stats:
+        Date.parse(run.at(-1)!.lastObservedAt) < measuredFrom
+          ? null
+          : analyseWindow(run, measuredFrom, Date.parse(window.to), complete),
     }));
 };
 
@@ -91,6 +104,7 @@ function makeSeries(
   head: ProviderStatus | undefined,
   window: ProviderQuotaHistoryWindow,
   complete: boolean,
+  now: Date,
 ): QuotaSeries | null {
   const last = points.at(-1);
   if (!last || last.lastObservedAt < window.from) {
@@ -103,6 +117,10 @@ function makeSeries(
       : undefined;
   const reset = current?.resetsAt;
   const before = points.at(-2);
+  // Retention keeps one older reading per hour. That is too sparse to date a reset or time at the limit.
+  const fullResolutionFrom = now.getTime() - PROVIDER_QUOTA_FULL_RESOLUTION_MS;
+  const firstDay = startOfDay(new Date(fullResolutionFrom)).toISOString();
+  const thinned = points.some((point) => point.lastObservedAt >= window.from && point.lastObservedAt < firstDay);
   const moving = before?.resetAt && before.resetAt !== last.resetAt && before.usedPercent === 0;
   return {
     key: streamKey(last) + last.windowId,
@@ -118,7 +136,8 @@ function makeSeries(
       !!current &&
       limitWindowUsedPercent(current) === 0 &&
       (!!moving || last.providerKey === 'codex' || last.group === '5h'),
-    plans: planIntervals(points, window, complete),
+    plans: planIntervals(points, window, complete, fullResolutionFrom),
+    statsFrom: thinned ? new Date(fullResolutionFrom).toISOString() : null,
     stats: analyseWindow(points, Date.parse(window.from), Date.parse(window.to), complete),
   };
 }
@@ -160,7 +179,7 @@ function buildStream(
     .flatMap((values) => {
       const byTime = new Map(values?.map((point) => [point.firstObservedAt, point]));
       const points = [...byTime.values()];
-      return makeSeries(points, head, window, complete) ?? [];
+      return makeSeries(points, head, window, complete, now) ?? [];
     })
     .sort(ordered);
   if (!series.length) {
@@ -198,6 +217,10 @@ export function quotaStreams(
   // account even when an unrelated account has more detailed history.
   for (const latest of result.latest) {
     if (latest.key.split(':')[0] !== provider || latest.source !== 'live-api' || latest.resetCreditsAvailable == null) {
+      continue;
+    }
+    // A balance read after the period says nothing about it, and must not hide the readings inside it.
+    if (latest.generatedAt > window.to) {
       continue;
     }
     if (streams.some((s) => s.head?.key === latest.key && s.head.machineId === latest.machineId)) {

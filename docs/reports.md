@@ -206,8 +206,11 @@ a measured decrease before the previous deadline. A scheduled reset requires
 a decrease across the deadline, a later deadline and readings within 15
 minutes on both sides. Average unused quota uses the remaining share at the
 last reading before each scheduled reset. Unobserved last-minute use can
-overstate the estimate. Time at the limit excludes gaps. Truncated, unreadable
-or replayed history cannot supply these statistics.
+overstate the estimate. Time at the limit excludes gaps. Readings older than 30
+days are thinned to one per hour, so these statistics start 30 days ago and the
+page says so when the selected period is longer. Older drops stay listed, often
+with uncertain timing, and an older peak can miss usage between two readings.
+Truncated, unreadable or replayed history cannot supply these statistics.
 
 For Codex, **Match public resets** asks the web server for the public
 [announcement timeline](https://codex-reset.com/) on demand. The request contains

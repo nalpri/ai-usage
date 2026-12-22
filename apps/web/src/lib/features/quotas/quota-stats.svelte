@@ -31,6 +31,12 @@
     <span class={css({ textAlign: 'left' })}>Plan</span><span>Avg. unused</span><span>Scheduled</span><span>Early</span
     ><span class={hideNarrow}>At limit</span>
   </div>
+  {#if series.statsFrom}
+    <span class={muted} data-quota-stats-from={series.statsFrom}
+      >Statistics start {shortDate(series.statsFrom)}. Older readings are kept once per hour, too sparse to measure
+      resets or time at the limit.</span
+    >
+  {/if}
   {#each series.plans as plan}
     {@const stats = plan.stats}
     <details data-quota-plan={plan.plan ?? ''}>
@@ -42,31 +48,37 @@
           ><span>{shortDate(plan.from)} – {shortDate(plan.to)}</span></span
         >
         <strong class={value}
-          ><span class={sr}>Average unused </span>{stats.unused === null ? '—' : fmtPct(stats.unused)}</strong
+          ><span class={sr}>Average unused </span>{stats?.unused == null ? '—' : fmtPct(stats.unused)}</strong
         >
-        <span class={value}><span class={sr}>Scheduled resets </span>{stats.scheduled}</span>
-        <span class={value}><span class={sr}>Early drops </span>{stats.early}</span>
-        <span class={cx(value, hideNarrow)}><span class={sr}>At limit </span>{fmtMeasuredDuration(stats.fullMs)}</span>
+        <span class={value}><span class={sr}>Scheduled resets </span>{stats?.scheduled ?? '—'}</span>
+        <span class={value}><span class={sr}>Early drops </span>{stats?.early ?? '—'}</span>
+        <span class={cx(value, hideNarrow)}
+          ><span class={sr}>At limit </span>{stats ? fmtMeasuredDuration(stats.fullMs) : '—'}</span
+        >
       </summary>
-      <div class={cx(muted, css({ display: 'grid', gap: '2', py: '2' }))}>
-        <div class={row}>
-          {#if stats.unused !== null}
-            <strong>{((stats.unused * stats.scheduled) / 100).toFixed(2)} unused windows</strong>
-          {/if}
-          {fmtCount(stats.saturations, 'time')}
-          at 100% · {fmtMeasuredDuration(stats.fullMs)} at limit · {stats.excluded} uncertain ·
-          {fmtCount(stats.gaps, 'gap')}
-        </div>
-        <span>Unused quota is estimated at scheduled resets with readings within 15 minutes on both sides.</span>
-        {#each stats.changes.filter((change) => change.kind === 'scheduled').reverse() as change}
-          <div>
-            {instant(change.before.resetAt ?? change.after.firstObservedAt)}
-            · {fmtPct(100 - (change.before.usedPercent ?? 100))} left · read
-            {fmtMeasuredDuration(Date.parse(change.before.resetAt ?? '') - Date.parse(change.before.lastObservedAt))}
-            before reset
+      {#if stats}
+        <div class={cx(muted, css({ display: 'grid', gap: '2', py: '2' }))}>
+          <div class={row}>
+            {#if stats.unused !== null}
+              <strong>{((stats.unused * stats.scheduled) / 100).toFixed(2)} unused windows</strong>
+            {/if}
+            {fmtCount(stats.saturations, 'time')}
+            at 100% · {fmtMeasuredDuration(stats.fullMs)} at limit · {stats.excluded} uncertain ·
+            {fmtCount(stats.gaps, 'gap')}
           </div>
-        {/each}
-      </div>
+          <span>Unused quota is estimated at scheduled resets with readings within 15 minutes on both sides.</span>
+          {#each stats.changes.filter((change) => change.kind === 'scheduled').reverse() as change}
+            <div>
+              {instant(change.before.resetAt ?? change.after.firstObservedAt)}
+              · {fmtPct(100 - (change.before.usedPercent ?? 100))} left · read
+              {fmtMeasuredDuration(Date.parse(change.before.resetAt ?? '') - Date.parse(change.before.lastObservedAt))}
+              before reset
+            </div>
+          {/each}
+        </div>
+      {:else}
+        <p class={cx(muted, css({ py: '2' }))}>No readings at full resolution for this plan.</p>
+      {/if}
     </details>
   {/each}
 </div>

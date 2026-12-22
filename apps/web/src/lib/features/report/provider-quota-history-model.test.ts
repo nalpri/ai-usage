@@ -1,5 +1,10 @@
 import { describe, expect, test } from 'bun:test';
-import type { ProviderQuotaHistoryPoint, ProviderQuotaHistoryResult } from '@ai-usage/report-core/provider-quota';
+import {
+  PROVIDER_QUOTA_FULL_RESOLUTION_MS,
+  type ProviderQuotaHistoryPoint,
+  type ProviderQuotaHistoryResult,
+} from '@ai-usage/report-core/provider-quota';
+import { DAY_MS } from '../../foundation/date-range';
 import { chartLayout, comparisonItem, comparisonWindow, peerItem, valueAt } from '../quotas/comparison';
 import { peakUsage } from '../quotas/peaks';
 import { buildPlot, readingAt } from '../quotas/plot';
@@ -216,6 +221,23 @@ describe('provider readings', () => {
     expect(all[0]?.head?.resetCreditsAvailable).toBe(2);
     expect(all[1]?.head).toBeUndefined();
   });
+  test('opens the readings of a past period instead of a balance read after it', () => {
+    const result = historyResult([sample('10:00', 71)], now.toISOString());
+    result.latest = [
+      {
+        key: 'codex:another',
+        label: 'Codex',
+        machineId: 'machine-1',
+        source: 'live-api',
+        state: 'partial',
+        windows: [],
+        resetCreditsAvailable: 0,
+        generatedAt: time('17:55'),
+      },
+    ];
+    const past = quotaStreams(result, 'codex', now, { from: time('09:00'), to: time('12:00') });
+    expect(past.map((stream) => stream.series.length)).toEqual([1]);
+  });
   test('isolates account, provider, source and machine without inventing absent windows', () => {
     const p = sample('10:00', 25);
     const all = streams([
@@ -325,7 +347,7 @@ describe('reset evidence', () => {
     ];
     const series = streams(readings)[0]!.series[0]!;
     expect(series.stats.changes).toHaveLength(1);
-    expect(series.plans.map((p) => [p.plan, p.stats.unused])).toEqual([
+    expect(series.plans.map((p) => [p.plan, p.stats?.unused])).toEqual([
       ['plus', null],
       ['pro', 40],
       ['plus', null],
@@ -355,6 +377,36 @@ describe('reset evidence', () => {
       [90, 90],
       [5, 90],
     ]);
+  });
+  test('measures statistics only over the readings retention keeps at full resolution', () => {
+    const later = new Date(now.getTime() + 60 * DAY_MS);
+    const day = (offset: number, clock: string) =>
+      `${new Date(later.getTime() - offset * DAY_MS).toISOString().slice(0, 10)}T${clock}:00.000Z`;
+    const cycle = (offset: number, plan: string) =>
+      [
+        { ...point({ firstObservedAt: day(offset, '12:00'), usedPercent: 100 }), plan },
+        { ...point({ firstObservedAt: day(offset, '14:55'), usedPercent: 60 }), plan },
+        { ...point({ firstObservedAt: day(offset, '15:05'), usedPercent: 4 }), plan },
+      ].map((row, index) => ({ ...row, resetAt: day(offset, index === 2 ? '20:00' : '15:00') }));
+    const view = (points: ProviderQuotaHistoryPoint[], from: string) =>
+      quotaStreams(historyResult(points, later.toISOString()), 'codex', later, { from, to: later.toISOString() })[0]!
+        .series[0]!;
+
+    const recent = view(cycle(10, 'pro'), day(20, '00:00'));
+    expect(recent.statsFrom).toBeNull();
+    expect(recent.plans.map((plan) => plan.stats?.scheduled)).toEqual([1]);
+
+    const all = view([...cycle(50, 'plus'), ...cycle(40, 'pro'), ...cycle(10, 'pro')], new Date(0).toISOString());
+    expect(all.statsFrom).toBe(new Date(later.getTime() - PROVIDER_QUOTA_FULL_RESOLUTION_MS).toISOString());
+    expect(
+      all.plans.map((plan) => [plan.plan, plan.stats?.scheduled ?? null, plan.stats?.saturations ?? null]),
+    ).toEqual([
+      ['plus', null, null],
+      ['pro', 1, 1],
+    ]);
+    // The drops themselves stay inspectable, whatever their age.
+    expect(all.stats.changes.map((change) => change.kind)).toContain('scheduled');
+    expect(all.stats.changes.length).toBeGreaterThan(all.plans[1]!.stats!.changes.length);
   });
   test('an open period admits old readings and a custom upper bound excludes later changes', () => {
     const old = point({ firstObservedAt: '2025-01-16T12:00:00.000Z', usedPercent: 57 });
