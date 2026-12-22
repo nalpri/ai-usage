@@ -22,6 +22,8 @@ import { decodeOwned, storedGuard } from './schema-boundary';
 export const PROVIDER_QUOTA_DEFAULT_MAXIMUM_POINTS = 1000;
 export const PROVIDER_QUOTA_MAXIMUM_POINTS = 5000;
 export const PROVIDER_QUOTA_LIVE_GAP_MS = 10 * 60 * 1000;
+/** Retention thins readings older than this, by default to one per hour. */
+export const PROVIDER_QUOTA_FULL_RESOLUTION_MS = 30 * 24 * 60 * 60 * 1000;
 
 export interface ProviderQuotaObservationSource {
   confidence: 'authoritative' | 'historical' | 'derived';
@@ -38,6 +40,7 @@ export interface ProviderQuotaObservation {
   providerGeneratedAt: string | null;
   providerKey: string;
   providerLabel: string;
+  resetCreditSummary?: typeof ResetCreditSummary.Type;
   source: ProviderQuotaObservationSource;
   state: ProviderStatusState;
   windows: ProviderLimitWindow[];
@@ -60,9 +63,12 @@ export interface ProviderQuotaHistoryPoint {
   limitSeconds: number | null;
   machineId: string;
   machineLabel: string | null;
+  plan?: string | null;
   providerKey: string;
   providerLabel: string;
   resetAt: string | null;
+  /** First measurement after a windowless observation in this account and source. */
+  resumed?: true;
   source: ProviderQuotaObservationSource;
   usedPercent: number | null;
   windowId: string;
@@ -109,6 +115,64 @@ const nonEmptyString = (value: unknown): string | null =>
 
 const isTimestamp = (value: unknown): value is string =>
   typeof value === 'string' && normalizeIsoTimestamp(value) === value;
+
+/** An instant in the canonical spelling `normalizeIsoTimestamp` writes. */
+const CanonicalTimestamp = Schema.String.check(
+  Schema.makeFilter((value: string) => isTimestamp(value), { expected: 'a canonical instant' }),
+);
+
+// The count is authoritative even when the provider omits or caps the list. If the list
+// exceeds the store budget, keep the count alone rather than reporting a partial expiry.
+const MAX_RESET_CREDIT_DETAILS = 64;
+const ResetCreditStatus = Schema.Literals(['available', 'redeeming', 'redeemed', 'unknown']);
+const isResetCreditStatus = Schema.is(ResetCreditStatus);
+const ResetCreditInstant = Schema.NullOr(CanonicalTimestamp.check(Schema.isMaxLength(24)));
+const ResetCreditDetail = Schema.Struct({
+  expiresAt: ResetCreditInstant,
+  grantedAt: ResetCreditInstant,
+  status: ResetCreditStatus,
+});
+const ResetCreditSummary = Schema.Struct({
+  availableCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  credits: Schema.NullOr(Schema.Array(ResetCreditDetail).check(Schema.isMaxLength(MAX_RESET_CREDIT_DETAILS))),
+});
+
+const resetCreditInstant = (value: unknown): string | null => {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value)) {
+    return null;
+  }
+  // ProviderStatus timestamps require a four-digit year.
+  const instant = normalizeUnixSecondsTimestamp(value);
+  return instant?.length === 24 ? instant : null;
+};
+
+const resetCreditDetails = (values: unknown): (typeof ResetCreditDetail.Type)[] | null => {
+  if (!Array.isArray(values) || values.length > MAX_RESET_CREDIT_DETAILS) {
+    return null;
+  }
+  const details: (typeof ResetCreditDetail.Type)[] = [];
+  for (const credit of values) {
+    if (isRecord(credit) && isResetCreditStatus(credit.status)) {
+      details.push({
+        expiresAt: resetCreditInstant(credit.expiresAt),
+        grantedAt: resetCreditInstant(credit.grantedAt),
+        status: credit.status,
+      });
+    }
+  }
+  return details;
+};
+
+const codexResetCreditSummary = (value: unknown): typeof ResetCreditSummary.Type | null => {
+  if (!isRecord(value)) {
+    return null;
+  }
+  const { availableCount, credits } = value;
+  if (typeof availableCount !== 'number' || !Number.isSafeInteger(availableCount) || availableCount < 0) {
+    return null;
+  }
+  return { availableCount, credits: resetCreditDetails(credits) };
+};
 
 const CODEX_MODEL_WINDOW_PREFIX = 'model:codex:';
 const CODEX_AVAILABILITY_PREFIX = 'availability:codex:';
@@ -354,6 +418,7 @@ export const normalizeCodexAppServerQuotaObservation = (
     }
   }
   const normalizedWindows = [...windows.values()];
+  const resetCreditSummary = codexResetCreditSummary(input.result.rateLimitResetCredits);
   return {
     accountScope: input.accountScope ?? null,
     machineId: input.machineId,
@@ -363,6 +428,7 @@ export const normalizeCodexAppServerQuotaObservation = (
     providerGeneratedAt: null,
     providerKey: 'codex',
     providerLabel: 'Codex',
+    ...(resetCreditSummary ? { resetCreditSummary } : {}),
     source: { confidence: 'authoritative', key: 'codex-app-server', mode: 'poll' },
     state:
       normalizedWindows.length === 0 ||
@@ -687,11 +753,6 @@ const NonBlankText = Schema.String.check(
   Schema.makeFilter((value: string) => value.trim().length > 0, { expected: 'a non-blank string' }),
 );
 
-/** An instant in the canonical spelling `normalizeIsoTimestamp` writes. */
-const CanonicalTimestamp = Schema.String.check(
-  Schema.makeFilter((value: string) => isTimestamp(value), { expected: 'a canonical instant' }),
-);
-
 /**
  * The text `String(value)` reads, or `null` when it throws: an object whose `toString` is not callable (JSON
  * can write `{"toString": null}`) has no text. The hand guards threw there; a value without text is refused here
@@ -752,6 +813,7 @@ const ProviderQuotaObservationSchema = KeyedStruct({
   providerGeneratedAt: Schema.NullOr(CanonicalTimestamp),
   providerKey: NonBlankText,
   providerLabel: NonBlankText,
+  resetCreditSummary: Schema.optionalKey(ResetCreditSummary),
   source: ObservationSourceSchema,
   state: Vocabulary(STATUS_STATES, 'a provider status state'),
   windows: Schema.optional(StoredWindowsSchema),
@@ -790,6 +852,7 @@ export const providerQuotaObservationFingerprintInput = (observation: ProviderQu
     canonicalize({
       plan: observation.plan,
       providerKey: observation.providerKey,
+      resetCreditSummary: observation.resetCreditSummary,
       source: observation.source,
       state: observation.state,
       windows: [...observation.windows].sort((left, right) => left.id.localeCompare(right.id)),
@@ -803,6 +866,16 @@ const projectProviderQuotaObservation = (observation: ProviderQuotaObservation):
   machineId: observation.machineId,
   ...(observation.machineLabel === null ? {} : { machineLabel: observation.machineLabel }),
   plan: observation.plan,
+  ...(observation.resetCreditSummary ? { resetCreditsAvailable: observation.resetCreditSummary.availableCount } : {}),
+  ...(observation.resetCreditSummary?.credits
+    ? {
+        resetCredits: observation.resetCreditSummary.credits.map((credit) => ({
+          ...credit,
+          daysLeft: null,
+          title: 'Saved reset',
+        })),
+      }
+    : {}),
   source: observation.source.confidence === 'authoritative' ? 'live-api' : 'local-history',
   state: observation.state,
   windows: observation.windows,
@@ -1006,9 +1079,11 @@ const HistoryPointSchema = KeyedStruct({
   limitSeconds: Schema.NullOr(Schema.Number.check(Schema.isGreaterThan(0))),
   machineId: NonBlankText,
   machineLabel: Schema.NullOr(Schema.String),
+  plan: Schema.optionalKey(Schema.NullOr(Schema.String)),
   providerKey: NonBlankText,
   providerLabel: NonBlankText,
   resetAt: Schema.NullOr(CanonicalTimestamp),
+  resumed: Schema.optionalKey(Schema.Literal(true)),
   source: ObservationSourceSchema,
   usedPercent: Schema.NullOr(Schema.Number.check(Schema.isBetween({ maximum: 100, minimum: 0 }))),
   windowId: NonBlankText,
@@ -1086,64 +1161,103 @@ export const parseProviderQuotaHistoryResult = (value: unknown): ProviderQuotaHi
 
 const pointTime = (point: ProviderQuotaHistoryPoint): number => Date.parse(point.firstObservedAt);
 
+// A missing percentage breaks the line without implying a gap or a reset.
+// A deadline can be revised every poll. Only a measured drop shows a new usage run.
+const quotaBoundary = (
+  previous: ProviderQuotaHistoryPoint,
+  point: ProviderQuotaHistoryPoint,
+  maximumGapMs: number,
+): ProviderQuotaSegment['breakReason'] | undefined => {
+  if (point.resumed || (previous.plan ?? null) !== (point.plan ?? null)) {
+    return null;
+  }
+  if (pointTime(point) - Date.parse(previous.lastObservedAt) > maximumGapMs) {
+    return 'gap';
+  }
+  if (point.usedPercent === null || previous.usedPercent === null) {
+    if (point.usedPercent !== previous.usedPercent) {
+      return null;
+    }
+    return undefined;
+  }
+  if (point.usedPercent < previous.usedPercent) {
+    return 'reset';
+  }
+  return undefined;
+};
+
+const chronological = (left: ProviderQuotaHistoryPoint, right: ProviderQuotaHistoryPoint): number =>
+  pointTime(left) - pointTime(right);
+
 export const segmentProviderQuotaHistoryPoints = (
   points: ProviderQuotaHistoryPoint[],
   maximumGapMs = PROVIDER_QUOTA_LIVE_GAP_MS,
 ): ProviderQuotaSegment[] => {
-  const sorted = [...points].sort((left, right) => pointTime(left) - pointTime(right));
+  // Readers can reconcile several sources into one window before segmenting it.
+  const series = Map.groupBy(points.toSorted(chronological), (point) =>
+    JSON.stringify([point.providerKey, point.machineId, point.accountScope, point.windowId]),
+  );
   const segments: ProviderQuotaSegment[] = [];
-  for (const point of sorted) {
-    const current = segments.at(-1);
-    const previous = current?.points.at(-1);
-    let breakReason: ProviderQuotaSegment['breakReason'] = null;
-    if (previous && previous.resetAt !== point.resetAt) {
-      breakReason = 'reset';
-    } else if (previous && pointTime(point) - Date.parse(previous.lastObservedAt) > maximumGapMs) {
-      breakReason = 'gap';
-    }
-    if (current && breakReason === null) {
-      current.points.push(point);
-    } else {
-      segments.push({ breakReason, points: [point] });
+  for (const rows of series.values()) {
+    let current: ProviderQuotaSegment | undefined;
+    for (const point of rows) {
+      const previous = current?.points.at(-1);
+      const boundary = previous && quotaBoundary(previous, point, maximumGapMs);
+      if (current && boundary === undefined) {
+        current.points.push(point);
+      } else {
+        current = { breakReason: boundary ?? null, points: [point] };
+        segments.push(current);
+      }
     }
   }
   return segments;
 };
 
-const requiredPointIndexes = (points: ProviderQuotaHistoryPoint[], gapMs: number): Set<number> => {
-  const required = new Set<number>(points.length ? [0, points.length - 1] : []);
-  let minimumIndex = 0;
-  let maximumIndex = 0;
-  for (let index = 0; index < points.length; index++) {
-    const point = points[index];
-    if (!point) {
-      continue;
-    }
-    if (
-      (point.usedPercent ?? Number.POSITIVE_INFINITY) < (points[minimumIndex]?.usedPercent ?? Number.POSITIVE_INFINITY)
-    ) {
-      minimumIndex = index;
-    }
-    if (
-      (point.usedPercent ?? Number.NEGATIVE_INFINITY) > (points[maximumIndex]?.usedPercent ?? Number.NEGATIVE_INFINITY)
-    ) {
-      maximumIndex = index;
-    }
-    if (point.blocked) {
-      required.add(index);
-    }
+const samplingPriorities = (points: ProviderQuotaHistoryPoint[], maximumGapMs: number): Iterable<number>[] => {
+  const blocked: number[] = [];
+  const unknown: number[] = [];
+  const boundaries = new Set<number>();
+  let lowest = 0;
+  let highest = 0;
+  for (const [index, point] of points.entries()) {
     const previous = points[index - 1];
-    if (
-      previous &&
-      (previous.resetAt !== point.resetAt || pointTime(point) - Date.parse(previous.lastObservedAt) > gapMs)
-    ) {
-      required.add(index - 1);
-      required.add(index);
+    const next = points[index + 1];
+    if ((point.usedPercent ?? Number.POSITIVE_INFINITY) < (points[lowest]?.usedPercent ?? Number.POSITIVE_INFINITY)) {
+      lowest = index;
+    }
+    if ((point.usedPercent ?? Number.NEGATIVE_INFINITY) > (points[highest]?.usedPercent ?? Number.NEGATIVE_INFINITY)) {
+      highest = index;
+    }
+    if (point.blocked && !(previous?.blocked && next?.blocked)) {
+      blocked.push(index);
+    }
+    if (point.usedPercent === null && (previous?.usedPercent !== null || next?.usedPercent !== null)) {
+      unknown.push(index);
+    }
+    if (previous && quotaBoundary(previous, point, maximumGapMs) !== undefined) {
+      boundaries.add(index - 1);
+      boundaries.add(index);
     }
   }
-  required.add(minimumIndex);
-  required.add(maximumIndex);
-  return required;
+
+  return [[0], [highest], blocked, [lowest], unknown, boundaries, points.keys()];
+};
+
+// Split each priority level equally. Short streams give their unused slots to longer ones.
+const samplePriority = (streams: { available: number[]; selected: Set<number> }[], budget: number): number => {
+  let remaining = budget;
+  streams.sort((left, right) => left.available.length - right.available.length);
+  for (const [index, { available, selected }] of streams.entries()) {
+    const share = Math.floor(remaining / (streams.length - index));
+    const count = Math.min(share, available.length);
+    // When even the boundaries exceed the budget, spread the slots over the entire run.
+    for (let slot = 0; slot < count; slot++) {
+      selected.add(available[Math.floor(((slot + 0.5) * available.length) / count)]!);
+    }
+    remaining -= count;
+  }
+  return remaining;
 };
 
 export const downsampleProviderQuotaHistoryPoints = (
@@ -1151,17 +1265,36 @@ export const downsampleProviderQuotaHistoryPoints = (
   maximumPoints: number,
   maximumGapMs = PROVIDER_QUOTA_LIVE_GAP_MS,
 ): { points: ProviderQuotaHistoryPoint[]; truncated: boolean } => {
-  const points = [...input].sort((left, right) => pointTime(left) - pointTime(right));
+  const points = input.toSorted(chronological);
   if (points.length <= maximumPoints) {
     return { points, truncated: false };
   }
-  const required = requiredPointIndexes(points, maximumGapMs);
-  if (required.size < maximumPoints) {
-    const slots = maximumPoints - required.size;
-    for (let slot = 1; slot <= slots; slot++) {
-      required.add(Math.round((slot * (points.length - 1)) / (slots + 1)));
-    }
+  const streams = Map.groupBy(points, (point) =>
+    JSON.stringify([point.providerKey, point.machineId, point.accountScope, point.source.key, point.windowId]),
+  );
+  if (streams.size >= maximumPoints) {
+    const latest = [...streams.values()].map((rows) => rows.at(-1)!);
+    return { points: latest.sort(chronological).slice(streams.size - maximumPoints), truncated: true };
   }
-  const selected = [...required].sort((left, right) => left - right).slice(0, maximumPoints);
-  return { points: selected.map((index) => points[index]).filter((point) => point !== undefined), truncated: true };
+
+  // Keep every latest reading, then the starts, peaks and blocked periods of every stream
+  // before spending any remaining slots on less informative readings.
+  const samples = [...streams.values()].map((rows) => ({
+    rows,
+    priorities: samplingPriorities(rows, maximumGapMs),
+    selected: new Set([rows.length - 1]),
+  }));
+  let remaining = maximumPoints - samples.length;
+  for (const level of samples[0]!.priorities.keys()) {
+    if (remaining === 0) {
+      break;
+    }
+    const choices = samples.map(({ priorities, selected }) => ({
+      available: [...priorities[level]!].filter((index) => !selected.has(index)),
+      selected,
+    }));
+    remaining = samplePriority(choices, remaining);
+  }
+  const sampled = samples.flatMap(({ rows, selected }) => rows.filter((_, index) => selected.has(index)));
+  return { points: sampled.sort(chronological), truncated: true };
 };

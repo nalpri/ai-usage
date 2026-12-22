@@ -88,6 +88,10 @@ const createServices = (
     seen.push({ operation: 'campaign.labelOverrides', signal });
     return Promise.resolve({ campaignLabelOverrides: [] });
   },
+  getResetTimeline: ({ signal }) => {
+    seen.push({ operation: 'quota.announcements', signal });
+    return Promise.resolve({ checkedAt: quotaResult.generatedAt, events: [], stale: false });
+  },
   getProviderQuotaHistory: (_input, { signal }) => {
     seen.push({ operation: 'quota.history', signal });
     return Promise.resolve(quotaResult);
@@ -169,7 +173,7 @@ describe('report RPC handler', () => {
     expect(seen).toEqual([]);
   });
 
-  test('dispatches all eleven operations through injected services and forwards the request signal', async () => {
+  test('dispatches all twelve operations through injected services and forwards the request signal', async () => {
     const seen: Array<{ operation: string; signal: AbortSignal | undefined }> = [];
     const router = createReportRpcRouter(createServices(seen));
     const signal = new AbortController().signal;
@@ -191,6 +195,7 @@ describe('report RPC handler', () => {
       },
       { signal },
     );
+    await call(router.quota.announcements, {}, { signal });
     await call(router.quota.history, quotaInput, { signal });
     await call(router.report.activityRange, activitySelection, { signal });
     await call(router.report.focusedBreakdown, breakdownInput, { signal });
@@ -204,6 +209,7 @@ describe('report RPC handler', () => {
       'campaign.labelOverrides',
       'campaign.setLabelOverride',
       'projectGroup.save',
+      'quota.announcements',
       'quota.history',
       'report.activityRange',
       'report.focusedBreakdown',

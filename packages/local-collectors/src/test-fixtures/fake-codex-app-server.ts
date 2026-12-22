@@ -2,6 +2,13 @@ import { writeFileSync } from 'node:fs';
 
 const logPath = process.argv[2];
 const mode = process.argv[3] ?? 'success';
+const windows =
+  mode === 'resets-only'
+    ? { primary: null, secondary: null }
+    : {
+        primary: { resetsAt: 1_752_576_000, usedPercent: 25, windowDurationMins: 300 },
+        secondary: { resetsAt: 1_753_056_000, usedPercent: 70, windowDurationMins: 10_080 },
+      };
 if (!logPath) {
   throw new Error('A request log path is required');
 }
@@ -43,16 +50,15 @@ process.stdin.on('data', (chunk: string) => {
           result: {
             accountId: 'quota-account',
             ordinaryUsageAllowed: true,
-            rateLimitResetCredits: null,
+            rateLimitResetCredits: { availableCount: 2, credits: null },
             rateLimits: {
               credits: null,
               individualLimit: null,
               limitId: 'codex',
               limitName: 'Codex',
               planType: 'plus',
-              primary: { resetsAt: 1_752_576_000, usedPercent: 25, windowDurationMins: 300 },
               rateLimitReachedType: null,
-              secondary: { resetsAt: 1_753_056_000, usedPercent: 70, windowDurationMins: 10_080 },
+              ...windows,
             },
             rateLimitsByLimitId: null,
           },

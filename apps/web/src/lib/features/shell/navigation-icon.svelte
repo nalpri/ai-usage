@@ -38,6 +38,10 @@
   {:else if name === 'breakdown'}
     <path d="M21.2 15.9A10 10 0 1 1 8 2.8"></path>
     <path d="M22 12A10 10 0 0 0 12 2v10z"></path>
+  {:else if name === 'quotas'}
+    <path d="M4 18a10 10 0 1 1 16 0H4Z"></path>
+    <path d="m12 13 5-5M6 12h1m5-6v1m5 5h1"></path>
+    <circle cx="12" cy="13" r="1.5"></circle>
   {:else if name === 'skills'}
     <path d="m11.3 3.2-1.6 4.6-4.6 1.6 4.6 1.6 1.6 4.6 1.6-4.6 4.6-1.6-4.6-1.6z"></path>
     <path d="M18 14.5V19M20.2 16.8h-4.4"></path>

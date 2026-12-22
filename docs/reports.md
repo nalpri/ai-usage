@@ -148,6 +148,80 @@ bun run cli -- quota --stored
 
 `quota --history [24h|7d|30d]` prints a trend from stored observations only (default `7d`).
 
+### Quotas page
+
+Open [Quotas](../apps/web/src/routes/quotas/+page.svelte) from a provider ring
+at the bottom of the dock, **View quota history** in Overview, or **Manage →
+Quotas** on mobile. Each measured provider shows its current usage and next
+known deadlines. Choose a window to inspect its history. **Refresh** rereads
+local data without starting collection.
+
+The report toolbar shares period, harness and machine selections across pages.
+Select **All time** to include the complete stored history for the selected
+source, or choose a preset or custom calendar interval. An explicit click on a
+ring includes that harness if a previous selection excluded it. Session-only
+criteria stay in the address for the return trip. Provider-wide quotas cannot
+be attributed to a session origin, project, model or text match.
+
+**Forecast** compares live windows of the same duration in provider colors.
+Selecting a model-specific window replaces that provider's line and labels
+the model. The other providers keep their provider-wide comparison lines.
+Each other provider contributes one provider-wide window from its most
+recently observed matching account. The number beside an ambiguous provider
+matches the account number above. Select a meter above the chart to focus another
+window or account. The shared period controls the observed portion. The time
+scales on either side of **Now** adjust independently to keep the upcoming
+deadlines in view. A clock marks a reset and a filled diamond marks an early
+drop. An outline diamond indicates uncertain timing. Select a marker to
+inspect the two readings that bracket the decrease.
+
+Dashed lines show estimated demand through each provider's next fixed reset.
+Demand above 100% indicates how far the current pace would exceed the allowance.
+The plot stops at 250% and the summary retains the full estimate. A window
+already at 100% stays there because additional demand is unknown. A provider
+block below 100% stops the projection and appears in the window summary.
+Use the pointer, touch or arrow keys to inspect a time across providers.
+
+The estimate extends net percentage growth over elapsed time in the current
+cycle, using up to seven days of the selected history. A drop, change of plan
+or duration, missing value, or deadline shift greater than a minute ends the
+sample. Gaps over 30 minutes reduce coverage. Longer windows require six
+hours of coverage, at least half the sample, and no break longer than 12 hours.
+Five-hour windows require 30 minutes of coverage with no such gap over 30
+minutes. A fresh matching reading and a fixed deadline are required. The
+estimate assumes the same pace continues, including idle periods. Shorter
+selections can change the pace or leave too little history to project.
+
+Choose **History** to focus on one series. Historical periods open directly
+in this mode. **Peak** shows the highest observed usage in each local calendar day, week,
+month or year. A short bar on the baseline represents a measured zero. Empty
+periods have no measured value. **Readings** shows individual changes. The
+curve stops across an unknown value, a change in allowance, or more than 30
+minutes without readings. Hover, touch or use the arrow keys to inspect the
+chart. **View readings** opens its observations inline.
+
+The summary separates successive plans, including a return to a previous plan.
+A moving estimate during inactivity never counts as a reset. An early drop is
+a measured decrease before the previous deadline. A scheduled reset requires
+a decrease across the deadline, a later deadline and readings within 15
+minutes on both sides. Average unused quota uses the remaining share at the
+last reading before each scheduled reset. Unobserved last-minute use can
+overstate the estimate. Time at the limit excludes gaps. Readings older than 30
+days are thinned to one per hour, so these statistics start 30 days ago and the
+page says so when the selected period is longer. Older drops stay listed, often
+with uncertain timing, and an older peak can miss usage between two readings.
+Truncated, unreadable or replayed history cannot supply these statistics.
+
+For Codex, **Match public resets** asks the web server for the public
+[announcement timeline](https://codex-reset.com/) on demand. The request contains
+no account data, quota readings or browser credentials. The server caches the
+public result in memory for five minutes and flags cached results on failure.
+A matching announcement falls between the two local readings. It cannot confirm
+eligibility. Saved reset grants are listed separately. The available count and
+expiry come only from the [Codex app-server](https://learn.chatgpt.com/docs/app-server)
+when collected. Earlier readings have no saved reset data. No action on this
+page redeems or purchases a reset.
+
 ### Quota JSON feed
 
 Add `--json` to either form to print the same observations as a provider-status dataset on stdout, with nothing else on stdout and diagnostics on stderr:

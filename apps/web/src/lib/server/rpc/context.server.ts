@@ -16,6 +16,7 @@ import {
   skillObservationsSchema,
   skillReconcileResultSchema,
 } from '@ai-usage/web-contract/skills';
+import { getResetTimeline } from '../../../server/reset-timeline.server';
 import type { SkillsServerAdapter, SkillsServerAdapterResult } from '../../../server/skills-contracts';
 import type { RuntimeMode } from '../../foundation/runtime-mode';
 import { type E2ESkillsFixtureVariant, e2eSkillsFixtureVariantForHeaders } from './e2e-fixture-profile';
@@ -188,6 +189,8 @@ const createReportDependencies = (request: Request): WebRpcRouterDependencies['r
       const server = await import('../../../server/campaign-labels.server');
       return await server.getCampaignLabelOverridesForServer();
     }),
+  getResetTimeline: async ({ signal }) =>
+    await phaseBound(signal, async () => getResetTimeline(await runtimeMode(abortOptions(signal)))),
   getProviderQuotaHistory: async (input, { signal }) =>
     await phaseBound(signal, async () => {
       const server = await import('../../../server/provider-quota-resolver.server');

@@ -1,5 +1,6 @@
 import {
   downsampleProviderQuotaHistoryPoints,
+  PROVIDER_QUOTA_DEFAULT_MAXIMUM_POINTS,
   type ProviderQuotaCoverage,
   type ProviderQuotaHistoryPoint,
   type ProviderQuotaHistoryRequest,
@@ -7,7 +8,7 @@ import {
   parseProviderQuotaHistoryRequest,
   projectLatestProviderQuotaObservation,
 } from '@ai-usage/report-core/provider-quota';
-import type { ProviderStatus } from '@ai-usage/report-core/provider-status';
+import { limitWindowUsedPercent, type ProviderStatus } from '@ai-usage/report-core/provider-status';
 import {
   queryLatestLocalProviderQuotaObservations,
   queryLatestProviderQuotaObservations,
@@ -61,37 +62,53 @@ export const queryCurrentProviderQuotaHeads = (
   }));
 };
 
-/** One point per limit window of each stored observation: the shape the web drawer and the CLI trend read. */
+/** One point per limit window of each stored observation: the shape the quotas page and the CLI trend read. */
 export const flattenProviderQuotaHistoryPoints = (
   observations: readonly Pick<StoredProviderQuotaObservation, 'firstObservedAt' | 'lastObservedAt' | 'observation'>[],
-): ProviderQuotaHistoryPoint[] =>
-  observations.flatMap(({ firstObservedAt, lastObservedAt, observation }) =>
-    observation.windows.map((window) => ({
-      accountScope: observation.accountScope,
-      blocked: window.blocked,
-      firstObservedAt,
-      group: window.group,
-      lastObservedAt,
-      limitSeconds: window.limitSeconds,
-      machineId: observation.machineId,
-      machineLabel: observation.machineLabel,
-      providerKey: observation.providerKey,
-      providerLabel: observation.providerLabel,
-      resetAt: window.resetsAt,
-      source: observation.source,
-      usedPercent: window.usedPercent,
-      windowId: window.id,
-      windowLabel: window.label,
-    })),
-  );
+): ProviderQuotaHistoryPoint[] => {
+  // A credit-only poll can hide a plan switch. Carry the interruption to
+  // the next measured poll, including when that empty poll was the SQL anchor.
+  const interrupted = new Set<string>();
+  return observations.flatMap(({ firstObservedAt, lastObservedAt, observation }) => {
+    const key = JSON.stringify([
+      observation.providerKey,
+      observation.machineId,
+      observation.accountScope,
+      observation.source.key,
+    ]);
+    if (!observation.windows.length) {
+      interrupted.add(key);
+      return [];
+    }
+    const resumed = interrupted.delete(key);
+    return observation.windows.map(
+      (window): ProviderQuotaHistoryPoint => ({
+        ...(resumed ? { resumed: true } : {}),
+        accountScope: observation.accountScope,
+        blocked: window.blocked,
+        firstObservedAt,
+        group: window.group,
+        lastObservedAt,
+        limitSeconds: window.limitSeconds,
+        machineId: observation.machineId,
+        machineLabel: observation.machineLabel,
+        plan: observation.plan,
+        providerKey: observation.providerKey,
+        providerLabel: observation.providerLabel,
+        resetAt: window.resetsAt,
+        source: observation.source,
+        usedPercent: limitWindowUsedPercent(window),
+        windowId: window.id,
+        windowLabel: window.label,
+      }),
+    );
+  });
+};
 
 const coverageForPoints = (points: ProviderQuotaHistoryPoint[]): ProviderQuotaCoverage[] => {
-  const groups = new Map<string, ProviderQuotaHistoryPoint[]>();
-  for (const point of points) {
-    const key = `${point.providerKey}|${point.machineId}|${point.accountScope ?? ''}|${point.source.key}|${point.windowId}`;
-    const rows = groups.getOrInsertComputed(key, () => []);
-    rows.push(point);
-  }
+  const groups = Map.groupBy(points, (point) =>
+    JSON.stringify([point.providerKey, point.machineId, point.accountScope, point.source.key, point.windowId]),
+  );
   return [...groups.values()].map((rows) => {
     rows.sort((left, right) => left.firstObservedAt.localeCompare(right.firstObservedAt));
     const first = rows[0];
@@ -125,6 +142,22 @@ const coverageForPoints = (points: ProviderQuotaHistoryPoint[]): ProviderQuotaCo
   });
 };
 
+// Only a run confirmed into the range can be drawn at its left edge. If sampling is necessary,
+// discard the oldest expired anchors first, before reserving the endpoints of the visible series.
+const historyCandidates = (points: ProviderQuotaHistoryPoint[], from: string, maximumPoints: number) => {
+  let excess = points.length - maximumPoints;
+  if (excess <= 0) {
+    return points;
+  }
+  return points.filter((point) => {
+    if (excess > 0 && point.lastObservedAt < from) {
+      excess--;
+      return false;
+    }
+    return true;
+  });
+};
+
 export const queryProviderQuotaHistory = (
   input: QueryProviderQuotaHistoryInput,
 ): Effect.Effect<ProviderQuotaHistoryResult, UsageStoreError> =>
@@ -136,16 +169,18 @@ export const queryProviderQuotaHistory = (
       ...(input.providerKey === undefined ? {} : { providerKey: input.providerKey }),
       to: input.to,
     });
+    const maximumPoints = request.maximumPoints ?? PROVIDER_QUOTA_DEFAULT_MAXIMUM_POINTS;
     const stored = yield* queryProviderQuotaObservations({
       dbPath: input.dbPath,
       from: request.from,
       ...(request.machineId === undefined ? {} : { machineId: request.machineId }),
-      maximumObservations: (request.maximumPoints ?? 1000) * 4,
+      maximumObservations: Math.min(maximumPoints * 4, 10_000),
       ...(request.providerKey === undefined ? {} : { providerKey: request.providerKey }),
       to: request.to,
     });
     const points = flattenProviderQuotaHistoryPoints(stored.observations);
-    const reduced = downsampleProviderQuotaHistoryPoints(points, request.maximumPoints ?? 1000);
+    const candidates = historyCandidates(points, request.from, maximumPoints);
+    const reduced = downsampleProviderQuotaHistoryPoints(candidates, maximumPoints);
     const latest = yield* queryCurrentProviderQuotaHeads({
       dbPath: input.dbPath,
       machine: request.machineId === undefined ? 'all' : { id: request.machineId },
@@ -157,6 +192,6 @@ export const queryProviderQuotaHistory = (
       latest: latest.heads,
       points: reduced.points,
       skipped: stored.skipped + latest.skipped,
-      truncated: stored.truncated || reduced.truncated,
+      truncated: stored.truncated || points.length > reduced.points.length,
     };
   });

@@ -16,7 +16,7 @@
   } from './navigation-owner-context';
   import { createPageStateWriter, providePageStateWriter } from './page-state-writer';
   import ProductMark from './product-mark.svelte';
-  import type { ProviderQuotaRailEntry } from './provider-quota-rail';
+  import type { ProviderQuotaLinks, ProviderQuotaRailEntry } from './provider-quota-rail';
   import { provideReportPendingIndicator } from './report-pending-context';
   import ReportProgress from './report-progress.svelte';
   import RidgelineSceneQuery from './ridgeline-scene-query.svelte';
@@ -31,7 +31,7 @@
   }: {
     children: Snippet;
     providerQuota?: readonly ProviderQuotaRailEntry[];
-    quotaRail?: Snippet;
+    quotaRail?: Snippet<[ProviderQuotaLinks]>;
     runtimeMode: RuntimeMode;
     sourceControlSummary?: Snippet;
   } = $props();

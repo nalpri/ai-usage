@@ -19,18 +19,18 @@ import { encodeRpcResponseBody } from './rpc-test-transport';
  * both sides with the real content of the plain and the quota dock: at every tier the whole dock
  * and everything it opens stays reachable. If the dock grows, a "fits" assertion fails before a
  * reader meets a clipped theme toggle. The third variant (the rings plus their refresh-failure
- * region: full from 936px, document below 760px) has no browser seam to reach that state and is
+ * region: full from 936px, document below 832px) has no browser seam to reach that state and is
  * derived from the same measurements.
  */
 const DOCK_MARGIN_PX = 14;
 /** The plain dock (no quota block) is drawn in full from this height up; below it, compact. */
-const PLAIN_FULL_MIN_HEIGHT_PX = 668;
+const PLAIN_FULL_MIN_HEIGHT_PX = 716;
 /** The dock with the quota block's four rings is drawn in full from this height up; below it, compact. */
 const QUOTA_FULL_MIN_HEIGHT_PX = 892;
 /** The compact dock without a quota block stays fixed down to this height. */
-const PLAIN_FIXED_MIN_HEIGHT_PX = 593;
+const PLAIN_FIXED_MIN_HEIGHT_PX = 641;
 /** The compact dock with the quota block's four rings stays fixed down to this height. */
-const QUOTA_FIXED_MIN_HEIGHT_PX = 718;
+const QUOTA_FIXED_MIN_HEIGHT_PX = 790;
 const TOLERANCE_PX = 0.5;
 const QUOTA_GENERATED_AT = createE2EProviderQuotaHistoryFixture().generatedAt;
 const measuredProvider = (key: string, label: string, usedPercents: readonly number[]): ProviderStatus => ({
@@ -70,9 +70,12 @@ const openWithQuotaRail = async (context: BrowserContext, page: Page): Promise<v
       status: 200,
     });
   });
-  await page.goto('/');
+  await page.goto('/?range=7d');
   await waitForHydratedReport(page);
+  const quotaLink = page.getByRole('link', { name: 'Quotas', exact: true });
+  await expect(quotaLink).toHaveAttribute('href', '/quotas?range=7d');
   await page.getByRole('button', { name: 'Provider quota unavailable. Retry', exact: true }).click();
+  await expect(quotaLink).toHaveCount(0);
   await expect(page.locator('[data-provider-quota-rail]')).toBeVisible();
   await expect(page.locator('[data-provider-quota]')).toHaveCount(4);
 };
@@ -159,8 +162,8 @@ const expectTier = async (page: Page, dock: Locator, tier: DockTier): Promise<vo
 const expectDockUsable = async (page: Page, dock: Locator, tier: DockTier, quota: boolean): Promise<string> => {
   const controls = dock.locator('a, button');
   const controlCount = await controls.count();
-  // Ten destinations and the theme toggle, plus the quota trigger when the rings are drawn.
-  expect(controlCount).toBe(quota ? 12 : 11);
+  // Ten destinations and the theme toggle, plus four provider links or one Quotas link.
+  expect(controlCount).toBe(quota ? 15 : 12);
   await controls.first().focus();
   for (let index = 0; index < controlCount; index += 1) {
     const control = controls.nth(index);
@@ -169,7 +172,7 @@ const expectDockUsable = async (page: Page, dock: Locator, tier: DockTier, quota
     await page.keyboard.press('Tab');
   }
 
-  for (const link of await dock.getByRole('link').all()) {
+  for (const link of await dock.locator('a:not([data-provider-quota])').all()) {
     await link.hover();
     const tooltip = link.locator('[data-rail-tooltip]');
     await expect(tooltip).toBeVisible();
@@ -179,24 +182,39 @@ const expectDockUsable = async (page: Page, dock: Locator, tier: DockTier, quota
   await page.mouse.move(DOCK_MARGIN_PX * 8, 0);
 
   if (!quota) {
+    await expect(dock.getByRole('link', { name: 'Quotas', exact: true })).toHaveAttribute('href', '/quotas');
     return await dock.ariaSnapshot();
   }
-  const trigger = dock.getByRole('button', { name: 'Provider quota', exact: true });
-  await trigger.click();
-  await expect(trigger).toHaveAttribute('aria-expanded', 'true');
   if (tier === 'document') {
-    // The flyout is placed against the dock's bottom: with that edge in view it opens whole.
     await dock.evaluate((element) => element.scrollIntoView({ block: 'end' }));
   }
-  const flyout = page.locator('[data-quota-flyout]');
-  await expect(flyout).toBeVisible();
-  await expectInsideViewport(flyout);
-  await expectInsideViewport(trigger);
-  await expectNoClippingAncestorWithin(flyout);
-  expect((await viewportBox(flyout)).left).toBeGreaterThanOrEqual((await viewportBox(dock)).right);
+  const flyout = dock.getByRole('tooltip');
+  for (const provider of ['Claude', 'Codex', 'OpenCode', 'Cursor']) {
+    const link = dock.getByRole('link', { name: `${provider} quotas` });
+    await expect(link).toHaveAttribute('href', `/quotas?provider=${provider.toLowerCase()}&range=7d`);
+    const box = await viewportBox(link);
+    expect(box.bottom - box.top).toBeGreaterThanOrEqual(44);
+    expect(box.right - box.left).toBeGreaterThanOrEqual(44);
+    await link.hover();
+    await expect(flyout).toContainText(provider);
+    await expectInsideViewport(flyout);
+    await expectInsideViewport(link);
+    await expectNoClippingAncestorWithin(flyout);
+    expect((await viewportBox(flyout)).left).toBeGreaterThanOrEqual((await viewportBox(dock)).right);
+    await page.keyboard.press('Escape');
+    await expect(flyout).toHaveCount(0);
+  }
+  await page.mouse.move(DOCK_MARGIN_PX * 8, 0);
+  const codex = dock.getByRole('link', { name: 'Codex quotas, 71% used' });
+  await codex.focus();
+  await expect(flyout).toContainText('Quota used');
+  await expect(flyout).toContainText('29% left');
+  await expect(flyout).toContainText('resets');
+  await expect(flyout).not.toContainText('Claude');
   const tree = await dock.ariaSnapshot();
   await page.keyboard.press('Escape');
-  await expect(trigger).toHaveAttribute('aria-expanded', 'false');
+  await expect(flyout).toHaveCount(0);
+  await expect(codex).toBeFocused();
   return tree;
 };
 
@@ -228,17 +246,13 @@ test('the quota dock is full, then compact, then in the document, with the same 
   await page.setViewportSize({ width: 1280, height: QUOTA_FULL_MIN_HEIGHT_PX });
   await openWithQuotaRail(context, page);
   const dock = dockOf(page);
-  const trigger = dock.getByRole('button', { name: 'Provider quota', exact: true });
   const percentages = dock.locator('[data-provider-quota-compact-value]');
   await expectTier(page, dock, 'full');
   for (const percentage of await percentages.all()) {
     await expect(percentage).toHaveCSS('display', 'block');
   }
-  await expect(trigger).toHaveAccessibleName('Provider quota');
-  await expect(trigger).toHaveAccessibleDescription('');
   const fullTree = await expectDockUsable(page, dock, 'full', true);
-  // The flyout is where the values reach assistive technology: the ring content is `aria-hidden`.
-  expect(fullTree).toContain('71%');
+  expect(fullTree).toContain('Codex quotas, 71% used');
 
   for (const [height, tier] of [
     [QUOTA_FULL_MIN_HEIGHT_PX - 1, 'compact'],
@@ -251,10 +265,133 @@ test('the quota dock is full, then compact, then in the document, with the same 
     for (const percentage of await percentages.all()) {
       await expect(percentage).toHaveCSS('display', 'none');
     }
-    await expect(trigger).toHaveAccessibleName('Provider quota');
-    await expect(trigger).toHaveAccessibleDescription('');
     expect(await expectDockUsable(page, dock, tier, true)).toBe(fullTree);
   }
+});
+
+test('Quota page stays on a chosen account or window even when only another one has readings', async ({ page }) => {
+  const history = createE2EProviderQuotaHistoryFixture();
+  const head = measuredProvider('codex:fixture-account', 'Codex', [40, 58]);
+  head.machineId = 'fixture-machine';
+  head.windows = head.windows.map((w) => ({ ...w, id: `codex:${w.id}` }));
+  const extra = {
+    ...head,
+    key: 'codex:extra',
+    windows: head.windows.map((w) => ({ ...w, usedPercent: 87, remainingPercent: 13 })),
+  };
+  await page.route('**/rpc/quota/history**', async (route) => {
+    await route.fulfill({
+      body: encodeRpcResponseBody({ ...history, latest: [head, extra] }),
+      contentType: 'application/json',
+    });
+  });
+  await page.goto('/quotas?range=2026-07-13..2026-07-14');
+  const meters = page
+    .locator('[data-quota-provider="codex"] button[aria-pressed]')
+    .filter({ has: page.locator('strong') });
+  const chart = page.locator('[data-quota-chart]');
+  await expect(chart).toHaveCount(1);
+  await meters.filter({ hasText: 'Weekly' }).first().click();
+  await expect(page.getByText('No quota readings for Codex', { exact: false })).toBeVisible();
+  await expect(chart).toHaveCount(0);
+  await meters.filter({ hasText: '5h' }).first().click();
+  await expect(chart).toHaveCount(1);
+  await meters.nth(2).click();
+  await expect(page.getByText('No quota readings for Codex', { exact: false })).toBeVisible();
+  await expect(chart).toHaveCount(0);
+  await expect(meters.nth(2)).toHaveAttribute('aria-pressed', 'true');
+});
+
+test('Quota page projects matching weekly limits together and keeps the focused history reachable', async ({
+  page,
+}) => {
+  const history = createE2EProviderQuotaHistoryFixture();
+  const latest: ProviderStatus[] = [];
+  const points: typeof history.points = [];
+  for (const [key, label, used, previous, reset] of [
+    ['codex', 'Codex', 60, 40, '2026-07-16T22:40:00.000Z'],
+    ['claude', 'Claude Code', 35, 30, '2026-07-16T10:40:00.000Z'],
+  ] as const) {
+    const head = measuredProvider(`${key}:fixture-account`, label, [0, used]);
+    const point = history.points.find((p) => p.providerKey === key && p.group === 'weekly')!;
+    head.machineId = point.machineId;
+    head.windows = [{ ...head.windows[1]!, id: point.windowId, resetsAt: reset }];
+    latest.push(head);
+    const reading = { ...point, resetAt: reset, plan: head.plan ?? null };
+    points.push(
+      {
+        ...reading,
+        usedPercent: 95,
+        firstObservedAt: '2026-07-14T22:35:00.000Z',
+        lastObservedAt: '2026-07-14T22:35:00.000Z',
+      },
+      {
+        ...reading,
+        usedPercent: previous,
+        firstObservedAt: '2026-07-14T22:40:00.000Z',
+        lastObservedAt: '2026-07-15T10:35:00.000Z',
+      },
+      { ...reading, usedPercent: used, firstObservedAt: history.generatedAt, lastObservedAt: history.generatedAt },
+    );
+  }
+  await page.route('**/rpc/quota/history**', async (route) => {
+    await route.fulfill({
+      body: encodeRpcResponseBody({ ...history, points, latest }),
+      contentType: 'application/json',
+    });
+  });
+  await page.goto('/quotas?range=7d&provider=codex');
+  const chart = page.locator('[data-quota-chart]');
+  await expect(chart).toHaveAttribute('data-chart-mode', 'forecast');
+  await expect(chart.locator('[data-projection]')).toHaveCount(2);
+  await expect(page.locator('[data-forecast-summary="codex"]')).toContainText('60% → 120%');
+  await expect(page.locator('[data-forecast-summary="codex"]')).toContainText('Limit ≈ 16 Jul · 10:40');
+  await expect(page.locator('[data-forecast-summary="claude"]')).toContainText('55% left at reset');
+  const slider = page.getByRole('slider', { name: 'Inspect quota history and forecast' });
+  await slider.press('End');
+  await expect(slider).toHaveAttribute('aria-valuetext', '16 Jul · 22:40 · Projected · Codex 120% · Claude Code —');
+  await page.getByRole('button', { name: 'Claude Code · Early drop' }).click();
+  await expect(page).toHaveURL((url) => url.searchParams.get('provider') === 'claude');
+  await expect(page.getByRole('button', { name: 'Close reset preview' })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Reset history' })).toContainText('95% → 30%');
+  await page.getByRole('button', { name: 'History', exact: true }).click();
+  await expect(chart).toHaveAttribute('data-chart-mode', 'readings');
+  await page.getByRole('button', { name: 'Forecast', exact: true }).click();
+  await page.setViewportSize({ height: 800, width: 320 });
+  await expect(chart.locator('[data-projection]')).toHaveCount(2);
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+});
+
+test('Quota page includes other windows that dropped at the same instant', async ({ page }) => {
+  const history = createE2EProviderQuotaHistoryFixture();
+  const points = history.points.map((p) =>
+    p.windowId === 'codex:weekly' && p.usedPercent === 63 ? { ...p, usedPercent: 1 } : p,
+  );
+  await page.route('**/rpc/quota/history**', async (route) => {
+    await route.fulfill({ body: encodeRpcResponseBody({ ...history, points }), contentType: 'application/json' });
+  });
+  await page.goto('/quotas?range=today');
+  const events = page.getByRole('region', { name: 'Reset history' });
+  await expect(events).toContainText('5h · 35% → 4.0%');
+  await expect(events).toContainText('Weekly · 61% → 1.0%');
+});
+
+test('the active quota ring and number remain centered without an edge stripe', async ({ context, page }) => {
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await openWithQuotaRail(context, page);
+  const ring = page.locator('[data-provider-quota="codex"]');
+  await ring.click();
+  await expect(ring).toHaveAttribute('aria-current', 'page');
+  await expect(ring).toHaveCSS('box-shadow', 'none');
+  await expect(ring).toHaveCSS('border-left-width', '0px');
+  const offsets = await ring.evaluate((element) => {
+    const { x, width } = element.getBoundingClientRect();
+    return Array.from(element.children, (child) => {
+      const box = child.getBoundingClientRect();
+      return Math.abs(x + width / 2 - box.x - box.width / 2);
+    });
+  });
+  expect(Math.max(...offsets)).toBeLessThan(1);
 });
 
 test('a viewport shorter than the dock keeps every destination, the quota block and the theme toggle reachable', async ({
@@ -271,40 +408,7 @@ test('a viewport shorter than the dock keeps every destination, the quota block 
     true,
   );
 
-  // Keyboard: every control of the dock, in order, scrolls into view as it takes focus.
-  const controls = dock.locator('a, button');
-  const controlCount = await controls.count();
-  // Ten destinations, the quota trigger and the theme toggle.
-  expect(controlCount).toBe(12);
-  await controls.first().focus();
-  for (let index = 0; index < controlCount; index += 1) {
-    const control = controls.nth(index);
-    await expect(control).toBeFocused();
-    await expectInsideViewport(control);
-    await page.keyboard.press('Tab');
-  }
-
-  // Pointer: each destination's hover label opens beside it, whole, with nothing clipping it.
-  for (const link of await dock.getByRole('link').all()) {
-    await link.hover();
-    const tooltip = link.locator('[data-rail-tooltip]');
-    await expect(tooltip).toBeVisible();
-    await expectInsideViewport(tooltip);
-    await expectNoClippingAncestorWithin(tooltip);
-  }
-
-  // The flyout is placed against the dock's bottom: with that edge scrolled into view it opens whole.
-  const trigger = dock.getByRole('button', { name: 'Provider quota', exact: true });
-  await trigger.click();
-  await expect(trigger).toHaveAttribute('aria-expanded', 'true');
-  await dock.evaluate((element) => element.scrollIntoView({ block: 'end' }));
-  const flyout = page.locator('[data-quota-flyout]');
-  await expect(flyout).toBeVisible();
-  await expectInsideViewport(flyout);
-  await expectInsideViewport(trigger);
-  await expectNoClippingAncestorWithin(flyout);
-  await page.keyboard.press('Escape');
-  await expect(trigger).toHaveAttribute('aria-expanded', 'false');
+  await expectDockUsable(page, dock, 'document', true);
 
   const toggle = dock.getByRole('button', { name: 'Switch to dark theme', exact: true });
   await toggle.click();

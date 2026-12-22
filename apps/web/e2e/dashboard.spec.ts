@@ -9,6 +9,7 @@ import {
 import { REPORT_LAZY_MODULE_E2E_FAILURE_KEY } from '../src/lib/features/report/composition/lazy-module-e2e-fixture';
 import { expect, reportViewsFor, test, waitForFocusedReportSettled, waitForHydratedNavigation } from './browser-test';
 import { encodeRpcResponseBody } from './rpc-test-transport';
+import { createServerStateNetworkTrace } from './server-state-network';
 
 const ADVANCED_COLUMNS_PATTERN = /Advanced columns/;
 const CALENDAR_NAME_PATTERN = /Daily activity calendar/;
@@ -31,15 +32,9 @@ const QUERY_URL_PATTERN = /q=ai-usage/;
 const RANGE_URL_PATTERN = /range=/;
 const DETAIL_URL_PATTERN = /\/(sessions|campaigns)\/[^/?]+\?.*tab=sessions/;
 const LIST_URL_PATTERN = /^[^?]*\/\?.*tab=sessions/;
-const RESET_COUNT_PATTERN = /1 reset/;
-const GAP_COUNT_PATTERN = /1 collection gap/;
-const CLAUDE_SERIES_PATTERN = /^Claude · /;
-const OLDER_PROVIDER_SERIES_PATTERN = /^Older provider ·/;
 const SORT_URL_PATTERN = /sort=/;
 const UUID_PATTERN = /\b[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b/i;
 const HIDDEN_FILTERS_PATTERN = /hidden by filters/;
-/** The quota chart's authored viewBox is 600x200; the drawer must present it at that ratio. */
-const QUOTA_CHART_ASPECT_RATIO = 3;
 const NO_SESSIONS_PATTERN = /No sessions/;
 const SESSION_COUNTER_PATTERN = /^\d+ \/ \d+ sessions$/;
 const NON_EMPTY_ATTRIBUTE_PATTERN = /.+/;
@@ -585,144 +580,84 @@ test('summarizes providers with no limit reading per machine and shows details o
   );
 });
 
-test('Provider quota history shows reset and gap-aware ranges on desktop and mobile', async ({ page }) => {
-  await openHydratedReport(page);
-
-  const historyButton = page.getByRole('button', { name: 'View quota history' });
-  await expect(historyButton).toHaveCount(1);
-  await historyButton.click();
-  const history = page.getByRole('dialog', { name: 'Provider quota history' });
-  await expect(history.getByRole('heading', { name: 'Provider quota history' })).toBeVisible();
-  await expect(history.getByText('5h', { exact: true }).first()).toBeVisible();
-  await expect(history.getByText('Weekly', { exact: true }).first()).toBeVisible();
-  await expect(history.getByText(RESET_COUNT_PATTERN).first()).toBeVisible();
-  await expect(history.getByText(GAP_COUNT_PATTERN).first()).toBeVisible();
-
-  const historyRoot = history.locator('[data-quota-history]');
-  await expect(historyRoot).toHaveAttribute('data-quota-window-from', '2026-07-14T10:40:00.000Z');
-  await expect(historyRoot).toHaveAttribute('data-quota-window-to', '2026-07-15T10:40:00.000Z');
-  const carriedIn = history.locator('[data-quota-carried-in]');
-  await expect(carriedIn).toHaveCount(1);
-  await expect(carriedIn).toHaveAttribute('cx', '20');
-
-  const chart = history.locator('article', { hasText: RESET_COUNT_PATTERN }).first().locator('[data-quota-chart]');
-  await expect(chart.locator('css=text')).toHaveCount(0);
-  const geometry = await chart.evaluate((svg) => {
-    // `querySelectorAll('*')` is document order, so painting order is index order: a guide drawn
-    // before every series path can never be painted over the data it annotates.
-    const ordered = [...svg.querySelectorAll('*')];
-    const indexesOf = (selector: string) =>
-      ordered.flatMap((element, index) => (element.matches(selector) ? [index] : []));
-    const rects = (selector: string) => [...svg.querySelectorAll(selector)].map((el) => el.getBoundingClientRect());
-    const guideIndexes = indexesOf('[data-quota-break-guide]');
-    const pathIndexes = indexesOf('[data-quota-series-path]');
-    const markerRects = rects('[data-quota-break-marker]');
-    const pointRects = rects('[data-quota-point]');
-    const svgRect = svg.getBoundingClientRect();
-    const firstPoint = pointRects[0];
-    return {
-      guideCount: guideIndexes.length,
-      lastGuideIndex: guideIndexes.at(-1) ?? -1,
-      firstPathIndex: pathIndexes[0] ?? -1,
-      markerBottom: markerRects.length > 0 ? Math.max(...markerRects.map((r) => r.bottom)) : -1,
-      markerCount: markerRects.length,
-      pathCount: pathIndexes.length,
-      pointAspectRatio: firstPoint && firstPoint.height > 0 ? firstPoint.width / firstPoint.height : 0,
-      pointCount: pointRects.length,
-      pointTop: pointRects.length > 0 ? Math.min(...pointRects.map((r) => r.top)) : -1,
-      svgAspectRatio: svgRect.height > 0 ? svgRect.width / svgRect.height : 0,
-    };
-  });
-  // Counts first: without them `Math.min(...[])`/`Math.max(...[])` are ±Infinity and every ordering
-  // and separation assertion below would pass by an element vanishing from the chart entirely.
-  expect(geometry.guideCount).toBeGreaterThan(0);
-  expect(geometry.pathCount).toBeGreaterThan(0);
-  expect(geometry.markerCount).toBeGreaterThan(0);
-  expect(geometry.pointCount).toBeGreaterThan(0);
-  expect(geometry.lastGuideIndex).toBeLessThan(geometry.firstPathIndex);
-  expect(geometry.markerBottom).toBeLessThanOrEqual(geometry.pointTop);
-  // A stretched viewBox renders an r=3 circle as an ellipse (~0.63 wide) and squashes the chart out
-  // of the ratio its geometry is drawn in. Uniform scaling keeps both at their authored proportions.
-  expect(Math.abs(geometry.pointAspectRatio - 1)).toBeLessThanOrEqual(0.05);
-  expect(Math.abs(geometry.svgAspectRatio - QUOTA_CHART_ASPECT_RATIO)).toBeLessThanOrEqual(0.05);
-
-  const controlWidths = await Promise.all(
-    ['Provider', 'Machine', 'Account scope'].map(
-      async (name) => (await history.getByRole('combobox', { name }).boundingBox())?.width ?? 0,
-    ),
-  );
-  expect(Math.max(...controlWidths) - Math.min(...controlWidths)).toBeLessThanOrEqual(1);
-  expect(Math.min(...controlWidths)).toBeGreaterThanOrEqual(120);
-
-  const rangeBox = await history.getByRole('button', { name: '24h' }).boundingBox();
-  const selectBox = await history.getByRole('combobox', { name: 'Provider' }).boundingBox();
-  expect(rangeBox?.width ?? 0).toBeGreaterThanOrEqual(56);
-  expect(Math.abs((rangeBox?.height ?? 0) - (selectBox?.height ?? 0))).toBeLessThanOrEqual(1);
-
-  // The words the SVG no longer carries have to exist somewhere a reader can read them: the legend,
-  // the HTML axis under each chart, and the per-series footer. Deleting any of them must fail here.
-  const legend = history.locator('[data-quota-legend]');
-  await expect(legend).toHaveCount(1);
-  await expect(legend).toHaveText('▼ reset boundary · ▽ collection gap · ○ held from before the window');
-
-  const carriedInArticle = history.locator('article', { hasText: RESET_COUNT_PATTERN }).first();
-  const axisLabels = carriedInArticle.locator('[data-quota-axis] span');
-  await expect(axisLabels).toHaveCount(3);
-  const axisAt24h = await axisLabels.allTextContents();
-  for (const label of axisAt24h) {
-    expect(label.trim()).not.toBe('');
-  }
-  expect(axisAt24h[0]).not.toBe(axisAt24h[2]);
-
-  const footer = carriedInArticle.locator('[data-quota-series-footer]');
-  await expect(footer).toContainText('Latest observation');
-  await expect(footer).toContainText('held at 48% since');
-  await expect(footer).toContainText('Next reset');
-  await expect(history.locator('[data-quota-hold-line]')).toHaveCount(1);
-  const carriedInRow = carriedInArticle.locator('[data-quota-carried-in-row]');
-  await expect(carriedInRow).toHaveCount(1);
-  await expect(carriedInRow).toContainText('held since');
-  await expect(carriedInRow).toContainText('48%');
-
-  const providerSelect = history.getByRole('combobox', { name: 'Provider' });
-  await expect(providerSelect.locator('option[value="codex"]')).toHaveCount(1);
-  await expect(providerSelect.locator('option[value="claude"]')).toHaveCount(1);
-  const claudeSeries = history.getByText(CLAUDE_SERIES_PATTERN);
-  await expect(claudeSeries.first()).toBeVisible();
-  await providerSelect.selectOption('codex');
-  await expect(claudeSeries).toHaveCount(0);
-  await providerSelect.selectOption('');
-  await expect(claudeSeries.first()).toBeVisible();
-
-  await history.getByRole('button', { name: '7d' }).click();
-  await expect(history.getByRole('button', { name: '7d' })).toHaveAttribute('aria-pressed', 'true');
-  await expect(historyRoot).toHaveAttribute('data-quota-window-from', '2026-07-08T10:40:00.000Z');
-  await expect(carriedIn).toHaveCount(0);
-  // The held value is in range at 7d, so every trace of carrying it in must be gone with it.
-  await expect(history.locator('[data-quota-hold-line]')).toHaveCount(0);
-  await expect(history.locator('[data-quota-carried-in-row]')).toHaveCount(0);
-  await expect(history.locator('[data-quota-series-footer]').first()).not.toContainText('held at');
-  // The axis is bound to the window, not to a fixed caption: a wider range must relabel it.
-  await expect
-    .poll(async () => (await history.locator('[data-quota-axis]').first().locator('span').allTextContents())[0])
-    .not.toBe(axisAt24h[0]);
-
-  await providerSelect.selectOption('older-provider');
-  await expect(history.getByText(OLDER_PROVIDER_SERIES_PATTERN)).toBeVisible();
-  await history.getByRole('button', { name: '24h' }).click();
-  await expect(history.getByRole('button', { name: '24h' })).toHaveAttribute('aria-pressed', 'true');
-  await expect(providerSelect).toHaveValue('');
-  await expect(providerSelect.locator('option[value="older-provider"]')).toHaveCount(0);
-  await expect(history.locator('article').first()).toBeVisible();
-
-  await page.keyboard.press('Escape');
-  await expect(history).not.toBeVisible();
-
+test('Quota page shares the period, harness and machine filters and keeps historical providers reachable', async ({
+  page,
+}) => {
+  await openHydratedReport(page, '/?range=7d');
+  await page.getByRole('link', { name: 'View quota history' }).click();
+  const history = page.locator('[data-quota-history]');
+  await expect(history).toHaveAttribute('data-quota-window-from', '2026-07-08T00:00:00.000Z');
+  await expect(history.locator('[data-quota-chart]')).toHaveAttribute('data-chart-mode', 'readings');
+  await expect(history.locator('[data-quota-chart] pattern')).toHaveCount(0);
+  await expect(history.getByText('Early drop', { exact: true })).toBeVisible();
+  await history.getByRole('button', { name: 'Match public resets' }).click();
+  await history.getByText('Reset details').click();
+  await expect(history.getByText('Announced during this interval')).toBeVisible();
+  await page.locator('.period summary').click();
+  await page.locator('[data-report-period-control]').getByRole('button', { name: 'All time', exact: true }).click();
+  await expect(history).toHaveAttribute('data-quota-window-from', '2026-07-13T00:00:00.000Z');
+  await expect(page.locator('.period summary')).toHaveText('All time⌄');
+  await history.getByRole('button', { name: 'Older provider', exact: true }).click();
+  await expect(history.locator('[data-quota-series="older-provider:5h"]')).toBeVisible();
+  await page.goBack();
+  await expect(history.locator('[data-quota-series="codex:5h"]')).toBeVisible();
+  const trace = createServerStateNetworkTrace(page);
+  const picker = page.getByRole('combobox', { name: 'Filter quotas by harness or machine' });
+  await picker.click();
+  await page.getByRole('option', { name: 'Harness' }).first().click();
+  await page.getByRole('option', { name: 'Claude Code' }).click();
+  await expect(history.locator('[data-quota-series="claude:5h"]')).toBeVisible();
+  await expect(history.locator('[data-quota-provider="codex"]')).toHaveCount(0);
+  await picker.fill('Fixture Machine');
+  await page.getByRole('option', { name: 'Fixture Machine' }).click();
+  await expect(history.getByTitle('Clear Machine filter')).toBeVisible();
+  expect(trace.counts().operations['report.focusedBreakdown']).toBeUndefined();
+  trace.dispose();
+  const params = new URL(page.url()).searchParams;
+  expect(params.get('range')).toBe('all');
+  expect(params.get('machine')).toBe('["fixture-machine"]');
+  expect(params.get('harness')).toBe('["Claude Code"]');
+  expect(params.has('period')).toBe(false);
   await page.setViewportSize({ height: 800, width: 390 });
-  await historyButton.click();
-  await expect(page.getByRole('dialog', { name: 'Provider quota history' })).toBeVisible();
-  await page.keyboard.press('Escape');
-  await expect(page.getByRole('dialog', { name: 'Provider quota history' })).not.toBeVisible();
+  await history.getByText('View readings', { exact: true }).click();
+  await expect(history.getByRole('table')).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+test('Quota page keeps custom calendar bounds and excludes future readings', async ({ page }) => {
+  await page.goto('/quotas?range=2026-07-13..2026-07-14&provider=codex');
+  const chart = page.locator('[data-quota-chart]');
+  await expect(chart).toHaveCount(1);
+  await expect(page.locator('[data-quota-history]')).toHaveAttribute(
+    'data-quota-window-to',
+    '2026-07-14T23:59:59.999Z',
+  );
+  await expect(page.getByText('Early drop', { exact: true })).toHaveCount(0);
+  await page.getByRole('slider').focus();
+  await expect(page.getByRole('slider')).toHaveAttribute('aria-valuetext', '14 Jul · 23:59 · 48%');
+});
+
+test('Quota page keeps public announcements accessible when there are no local readings', async ({ page }) => {
+  await page.route('**/rpc/quota/history**', async (route) => {
+    await route.fulfill({
+      body: encodeRpcResponseBody({
+        coverage: [],
+        generatedAt: '2026-07-15T10:40:00.000Z',
+        latest: [],
+        points: [],
+        skipped: 0,
+        truncated: false,
+      }),
+      contentType: 'application/json',
+    });
+  });
+  await page.goto('/quotas?provider=codex');
+  const history = page.locator('[data-quota-history]');
+  await expect(history.getByText('No quota readings for Codex', { exact: false })).toBeVisible();
+  await history.getByRole('button', { name: 'Match public resets' }).click();
+  await history.getByText('Public announcements (1)').click({ timeout: 3000 });
+  await expect(history.getByText('Public reset announcement', { exact: false })).toBeVisible();
+  await expect(history.getByRole('link', { name: 'codex-reset.com' })).toBeVisible();
 });
 
 test('keeps the collection source pill independent of the report filter', async ({ page }) => {

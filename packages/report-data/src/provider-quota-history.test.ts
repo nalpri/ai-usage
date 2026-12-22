@@ -48,6 +48,40 @@ const liveQuotaReading = (observedAt: string): ProviderQuotaObservation => ({
   ],
 });
 
+test('converts remaining-only windows in history like the current readout', () => {
+  const reading = liveQuotaReading(QUOTA_FIRST_SIGHTING);
+  const observation = { ...reading, windows: reading.windows.map((window) => ({ ...window, usedPercent: null })) };
+  const rows = flattenProviderQuotaHistoryPoints([
+    { observation, firstObservedAt: reading.observedAt, lastObservedAt: reading.observedAt },
+  ]);
+  expect(rows[0]?.usedPercent).toBe(25);
+  expect(rows[0]?.plan).toBe('plus');
+});
+
+test('a credit-only observation interrupts the previous allowance even at a split read boundary', () => {
+  const initial = liveQuotaReading('2026-07-30T09:55:00.000Z');
+  const grant = {
+    ...liveQuotaReading('2026-07-30T10:00:00.000Z'),
+    plan: 'pro',
+    windows: [],
+    resetCreditSummary: { availableCount: 1, credits: null },
+  };
+  const next = liveQuotaReading('2026-07-30T10:05:00.000Z');
+  const project = (observations: ProviderQuotaObservation[]) =>
+    flattenProviderQuotaHistoryPoints(
+      observations.map((observation) => ({
+        observation,
+        firstObservedAt: observation.observedAt,
+        lastObservedAt: observation.observedAt,
+      })),
+    );
+  const all = project([initial, grant, next]);
+  expect(all).toHaveLength(2);
+  expect(all[1]?.resumed).toBe(true);
+  expect(all[1]).toEqual(project([grant, next])[0]);
+  expect(project([initial, { ...grant, accountScope: 'other' }, next])[1]?.resumed).toBeUndefined();
+});
+
 const storeWithLiveQuotaReadings = async (observedAts: readonly string[]) => {
   const root = await mkdtemp(path.join(tmpdir(), 'report-data-provider-quota-history-'));
   roots.push(root);
@@ -65,6 +99,53 @@ const storeWithLiveQuotaReadings = async (observedAts: readonly string[]) => {
 };
 
 describe('provider quota history read', () => {
+  test('accepts the largest point budget without exceeding the store observation limit', async () => {
+    const { dbPath } = await storeWithLiveQuotaReadings([QUOTA_FIRST_SIGHTING]);
+    const history = await Effect.runPromise(
+      queryProviderQuotaHistory({
+        dbPath,
+        from: '2026-07-30T07:00:00.000Z',
+        maximumPoints: 5000,
+        to: QUOTA_READ_AT.toISOString(),
+      }),
+    );
+    expect(history.points).toHaveLength(1);
+    expect(history.truncated).toBe(false);
+  });
+
+  test('reports coverage before sampling and distinguishes a bounded read from corrupt rows', async () => {
+    const times = Array.from({ length: 10 }, (_, index) => new Date(Date.UTC(2026, 6, 30, index)).toISOString());
+    const { dbPath } = await storeWithLiveQuotaReadings(times);
+    const history = await Effect.runPromise(
+      queryProviderQuotaHistory({
+        dbPath,
+        from: times[0]!,
+        maximumPoints: 2,
+        to: times[9]!,
+      }),
+    );
+    expect(history.points.map(({ firstObservedAt }) => firstObservedAt)).toEqual([times[0]!, times[9]!]);
+    expect(history.coverage).toMatchObject([{ largestGapMs: 10_800_000, pointCount: 8 }]);
+    expect(history.truncated).toBe(true);
+    expect(history.skipped).toBe(0);
+  });
+
+  test('does not let an expired anchor displace the first plotted point', async () => {
+    const times = ['2026-07-30T06:00:00.000Z', '2026-07-30T07:00:00.000Z', QUOTA_FIRST_SIGHTING];
+    const { dbPath } = await storeWithLiveQuotaReadings(times);
+    const history = await Effect.runPromise(
+      queryProviderQuotaHistory({
+        dbPath,
+        from: '2026-07-30T07:00:00.000Z',
+        maximumPoints: 2,
+        to: QUOTA_READ_AT.toISOString(),
+      }),
+    );
+    expect(history.points.map(({ firstObservedAt }) => firstObservedAt)).toEqual(times.slice(1));
+    expect(history.truncated).toBe(true);
+    expect(history.skipped).toBe(0);
+  });
+
   test('dates the latest coalesced reading by its last confirmation while points keep both bounds', async () => {
     const { dbPath, imports } = await storeWithLiveQuotaReadings([QUOTA_FIRST_SIGHTING, QUOTA_CONFIRMATION]);
     // The confirmation must merge into the first sighting's row, or there is nothing to date by it.

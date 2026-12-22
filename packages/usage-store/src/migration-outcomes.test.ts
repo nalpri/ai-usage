@@ -14,6 +14,7 @@ import { initializeUsageStore, migrateWriterDatabase, quiesceUsageStoreForShutdo
 import type { UsageStoreError } from './errors';
 import { migrate, USAGE_STORE_SCHEMA_VERSION, UsageStoreSchemaTooNewError } from './migration';
 import { MAX_PROVIDER_QUOTA_STREAMS } from './provider-quota-store';
+import { queryLatestProviderQuotaObservations, queryProviderQuotaObservations } from './reader';
 import { queryReportRows } from './report-rows';
 import { enrichmentContentHash, RTK_SAVINGS_SCHEMA_VERSION, RTK_SAVINGS_SOURCE_ID } from './rtk-savings';
 import { SERVED_REPORT_PROJECTION_SCHEMA_VERSION } from './served-revision';
@@ -1162,7 +1163,7 @@ const FRESH_INDEXES: readonly string[] = [
 // The SHA-256 of the fresh store's DDL: the `sqlite_schema` text of every table, index, trigger and view,
 // `--` comments removed and whitespace normalised, one `type name: sql` line each, ordered by name. See the
 // tripwire test for what a change means.
-const FRESH_SCHEMA_DIGEST = '62e97bdee6c3153be9e6706483fffeaa90d243fcb2fa96314706ed21e28b53cc';
+const FRESH_SCHEMA_DIGEST = '377e215db1a951735654afda2bb02727746d72466fb43246d17cb125602a116c';
 
 const freshSchemaDigest = (dbPath: string): string => {
   const lines = (
@@ -1363,6 +1364,35 @@ describe('schema versions', () => {
 });
 
 describe('provider quota read projections', () => {
+  test('reads a schema 5 store without saved resets and adds the nullable column once on writer open', async () => {
+    const dbPath = await populatedShape(
+      execOn('ALTER TABLE provider_quota_observations DROP COLUMN reset_credits_json;'),
+    );
+    const before = storeStateOf(dbPath);
+    const readQuotas = () =>
+      Promise.all([
+        Effect.runPromise(queryLatestProviderQuotaObservations({ dbPath })),
+        Effect.runPromise(
+          queryProviderQuotaObservations({
+            dbPath,
+            from: '2026-10-20T00:00:00.000Z',
+            to: '2026-10-21T00:00:00.000Z',
+          }),
+        ),
+      ]);
+    const quotas = await readQuotas();
+    for (const result of quotas) {
+      expect(result.skipped).toBe(0);
+      expect(result.observations.map(({ observation }) => observation)).toEqual([quotaObservation]);
+    }
+    expect(storeStateOf(dbPath)).toEqual(before);
+    expect(await migrationAgainstFresh(dbPath)).toEqual(convergedToFresh(true));
+    expect(await readQuotas()).toEqual(quotas);
+    expect(rowsOf(dbPath, 'SELECT reset_credits_json FROM provider_quota_observations')).toEqual([
+      { reset_credits_json: null },
+    ]);
+  });
+
   test('missing projections are rebuilt to exactly what the writer maintained', async () => {
     const dbPath = await populatedShape();
     const maintained = {
@@ -1455,6 +1485,7 @@ describe('provider quota read projections', () => {
 
   test('history over the stream read budget fails with migration-failure and leaves the store untouched', async () => {
     const dbPath = await populatedShape(execOn(QUOTA_OVER_STREAM_BUDGET_SQL));
+    execOn('ALTER TABLE provider_quota_observations DROP COLUMN reset_credits_json;')(dbPath);
     const { failure, storeAfter, storeBefore } = await failWriterOpen(dbPath);
     expect(storeAfter).toEqual(storeBefore);
     expect(failure).toMatchObject({ operation: 'openUsageStoreWriter', reason: 'migration-failure' });

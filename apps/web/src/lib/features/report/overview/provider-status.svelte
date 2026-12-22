@@ -147,7 +147,7 @@
   const compactProviderName = css({ display: 'grid', gap: '2px', minW: 0 });
   const compactProviderMetrics = css({ alignItems: 'center', display: 'flex', flexWrap: 'wrap', gap: '6px' });
   const compactEmpty = css({ color: 'muted', fontSize: '12px' });
-  const historyButton = css({
+  const historyLink = css({
     bg: 'surface',
     border: '1px solid token(colors.line)',
     borderRadius: 'md',
@@ -158,6 +158,8 @@
     justifySelf: 'start',
     px: '10px',
     py: '6px',
+    textDecoration: 'none',
+    _hover: { bg: 'surfaceMuted' },
     _focusVisible: { borderRadius: 'sm', outline: '2px solid token(colors.accent)', outlineOffset: '2px' },
   });
   const machineLineList = css({ display: 'grid', gap: '4px', listStyle: 'none', m: 0, p: 0 });
@@ -203,7 +205,13 @@
   import { providerProgressState } from '../provider-status-progress';
   import { providerPercentLabel, providerWindowAriaLabel } from './provider-presentation';
 
-  let { onOpenHistory, providers }: { onOpenHistory?: () => void; providers: readonly ProviderStatusView[] } = $props();
+  let {
+    providers,
+    quotaHistoryHref,
+  }: {
+    providers: readonly ProviderStatusView[];
+    quotaHistoryHref?: string | undefined;
+  } = $props();
   const summary = $derived(buildProviderStatusPanelSummary([...providers]));
   const details = $derived(detailedProviders(summary));
   const machineLines = $derived(providerMachineLines(summary.providersWithoutQuotaSource));
@@ -335,8 +343,8 @@
         <h2 class={panelTitle} id="provider-status-title">Provider status</h2>
         <div class={panelSub}>Quota usage and operational issues at a glance.</div>
       </div>
-      {#if onOpenHistory}
-        <button class={historyButton} onclick={onOpenHistory} type="button">View quota history</button>
+      {#if quotaHistoryHref}
+        <a class={historyLink} href={quotaHistoryHref}>View quota history</a>
       {/if}
     </div>
 
