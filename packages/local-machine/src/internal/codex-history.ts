@@ -32,6 +32,13 @@ import type { UsageModelSegment } from '@ai-usage/report-core/types';
 import { UNSEGMENTED_MULTI_MODEL_LABEL } from '@ai-usage/report-core/usage-row';
 import { Effect, Result } from 'effect';
 import {
+  type CodexChildThread,
+  type CodexLaunchCalls,
+  codexLaunchesFromCalls,
+  createCodexLaunchObserver,
+  NO_CODEX_LAUNCH_CALLS,
+} from '../codex-launches';
+import {
   CODEX_AVAILABLE_SKILLS_HEADING,
   type CodexSkillCatalogueEntry,
   codexSkillCatalogueObservations,
@@ -48,6 +55,7 @@ import {
   walkNewestFiles,
 } from '../local-history';
 import { parseNonNegativeSafeInteger } from '../metric-validation';
+import { linkNativeLaunches } from '../native-launches';
 import { resolvePaths } from '../platform-paths';
 import { deriveSessionLabelFromPrompt } from '../session-label';
 import { safeJSON, usablePrompt } from '../text';
@@ -89,6 +97,8 @@ export interface CodexSession {
    */
   readonly importedTasks: number;
   readonly lastRejectedMetricAt?: string;
+  /** The sub-agent launches this thread recorded, before its children are identified. */
+  readonly launchCalls: CodexLaunchCalls;
   /** `session_meta.source` when it is a plain string: `exec` for `codex exec`, `cli`, `vscode`… */
   readonly launchSource: string | null;
   /**
@@ -172,6 +182,8 @@ interface CodexTaskInterval {
 
 export interface CodexThreadMetadata {
   agentNickname: string | null;
+  /** The agent path the parent's launch call returns (`/root/review`); null outside that protocol. */
+  agentPath: string | null;
   cwd: string | null;
   end: Date | null;
   firstUser: string | null;
@@ -511,24 +523,30 @@ export interface CodexThreadSpawnEdgeRow {
 }
 
 /**
- * Child threads of one session as the detail contract states them. A spawn
- * edge proves parentage, not the task that launched the child, so every link
- * leaves its spawning turn unknown and the coverage fact says why.
+ * Child threads of one session as the state database lists them. A spawn edge
+ * proves parentage, not the task that launched the child, so every link leaves
+ * its spawning turn unknown; the thread's own launch calls then fill it in.
  */
 export interface CodexChildLinks {
-  childDiscovery: SessionDetailCoverageFact;
+  /** Null when the database was read; otherwise why it lists no child. */
+  childDiscovery: SessionDetailCoverageFact | null;
   children: SessionDetailChildLink[];
+  childrenOmitted: boolean;
+  /** What the launch calls are matched against. */
+  threads: CodexChildThread[];
 }
 
 export const codexChildLinksWithoutDatabase = (): CodexChildLinks => ({
   childDiscovery: { omittedCount: null, reasons: ['harness-no-child-evidence'], status: 'unavailable' },
   children: [],
+  childrenOmitted: false,
+  threads: [],
 });
 
 export const codexChildLinksFromEdges = (
   parentSessionId: string,
   edges: readonly CodexThreadSpawnEdgeRow[],
-  nicknames: ReadonlyMap<string, string | null>,
+  threads: ReadonlyMap<string, Pick<CodexThreadMetadata, 'agentNickname' | 'agentPath'> | null>,
   maximumChildren: number,
 ): CodexChildLinks => {
   const childIds = new Set<string>();
@@ -542,21 +560,18 @@ export const codexChildLinksFromEdges = (
   const children: SessionDetailChildLink[] = ordered.slice(0, maximumChildren).map((child) => ({
     agentType: null,
     evidence: 'codex-thread-edge',
-    label: nicknames.get(child) ?? null,
+    label: threads.get(child)?.agentNickname ?? null,
     sourceSessionId: child,
     spawnTurnIndex: null,
   }));
-  const omitted = ordered.length - children.length;
-  if (children.length === 0 && omitted === 0) {
-    return { childDiscovery: { omittedCount: 0, reasons: [], status: 'complete' }, children };
-  }
   return {
-    childDiscovery: {
-      omittedCount: omitted,
-      reasons: omitted > 0 ? ['harness-no-spawn-evidence', 'child-budget'] : ['harness-no-spawn-evidence'],
-      status: 'partial',
-    },
+    childDiscovery: null,
     children,
+    childrenOmitted: ordered.length > children.length,
+    threads: children.map(({ sourceSessionId }) => ({
+      agentPath: threads.get(sourceSessionId)?.agentPath ?? null,
+      id: sourceSessionId,
+    })),
   };
 };
 
@@ -608,6 +623,9 @@ const agentNicknameFromSource = (source: string | null | undefined): string | nu
   return nonEmpty(spawn?.agent_nickname) ?? nonEmpty(spawn?.agent_role);
 };
 
+const agentPathFromSource = (source: string | null | undefined): string | null =>
+  source ? nonEmpty(threadSpawnFromSource(safeJSON(source))?.agent_path) : null;
+
 export const codexThreadMetadataFromRow = (
   row: CodexThreadMetadataRow,
   parent: string | null,
@@ -624,6 +642,7 @@ export const codexThreadMetadataFromRow = (
     firstUser: nonEmpty(row.firstUser),
     threadSource: nonEmpty(row.threadSource),
     agentNickname: agentNicknameFromSource(row.source),
+    agentPath: agentPathFromSource(row.source),
     subagentKind: subagent?.kind ?? null,
     model: nonEmpty(row.model),
     start: unixDate(row.createdAt),
@@ -632,6 +651,7 @@ export const codexThreadMetadataFromRow = (
 };
 
 const emptySession = (): ParsingCodexSession => ({
+  launchCalls: NO_CODEX_LAUNCH_CALLS,
   workObservation: null,
   activeDurationMs: null,
   classifierParent: null,
@@ -1018,6 +1038,7 @@ interface PendingCodexCatalogueSignal {
 
 export const createCodexSessionParser = (captureDetail = false, evidenceOnly = false) => {
   const workObserver = createCodexWorkObserver();
+  const launchObserver = createCodexLaunchObserver();
   const session = emptySession();
   const completedTasks: (MutableCodexTask & { durationMs: number; end: Date })[] = [];
   const observedTaskIntervals: CodexTaskInterval[] = [];
@@ -1617,6 +1638,7 @@ export const createCodexSessionParser = (captureDetail = false, evidenceOnly = f
   ): void => {
     session.malformedLines++;
     workObserver.rejectUndated(event, ownsWorkEvent(payload));
+    launchObserver.visit(payload, null, ownsWorkEvent(payload));
     if (isCodexToolCallPrefix(prefix) && isCodexExecToolCall(payload)) {
       unplacedInvocationSignals += matchCodexSkillDocuments(codexToolCallCommandBlob(payload)).length;
     }
@@ -1738,6 +1760,7 @@ export const createCodexSessionParser = (captureDetail = false, evidenceOnly = f
   const visitWorkAndPrompt = (event: Record<string, unknown>, payload: Record<string, unknown>, date: Date): void => {
     const userText = userTextFromPayload(payload);
     workObserver.visit(event, date, ownsWorkEvent(payload));
+    launchObserver.visit(payload, date, ownsWorkEvent(payload));
     if (userText) {
       if (session.subagentKind === 'guardian' && !session.classifierParent) {
         session.classifierParent = guardianParentSessionId(userText);
@@ -1991,7 +2014,8 @@ export const createCodexSessionParser = (captureDetail = false, evidenceOnly = f
         (pendingResponseLine !== null && prefix.includes('"compacted"')) ||
         isCodexToolCallPrefix(prefix) ||
         skillCatalogueLine ||
-        workObserver.acceptsOutput(prefix)
+        workObserver.acceptsOutput(prefix) ||
+        launchObserver.acceptsOutput(prefix)
       )
     ) {
       skippedLines++;
@@ -2232,6 +2256,29 @@ export const createCodexSessionParser = (captureDetail = false, evidenceOnly = f
     return tasks.slice(0, CODEX_DETAIL_MAX_TURNS);
   };
 
+  /** The thread's launches joined to the children the state database lists, each in the task that made it. */
+  const detailLaunches = (finished: CodexSession, links: CodexChildLinks) => {
+    const turnIndexById = new Map(detailTasks().map(({ turnId }, index) => [turnId, index]));
+    const { calls, lost } = launchObserver.snapshot();
+    const recorded = codexLaunchesFromCalls(finished.id ?? '', calls, links.threads);
+    // The detail contract dates every interaction inside the session; a call outside every task is counted instead.
+    const launches = recorded.filter(({ at }) => {
+      const time = Date.parse(at);
+      return time >= (finished.start?.getTime() ?? 0) && time <= (finished.end?.getTime() ?? 0);
+    });
+    const linked = linkNativeLaunches({
+      children: links.children,
+      childrenOmitted: links.childrenOmitted,
+      evidence: 'codex-spawn-output',
+      launches: launches.map((launch) => ({
+        ...launch,
+        turnIndex: launch.turnId === null ? null : (turnIndexById.get(launch.turnId) ?? null),
+      })),
+      rejectedLaunches: lost + recorded.length - launches.length,
+    });
+    return { ...linked, childDiscovery: links.childDiscovery ?? linked.childDiscovery };
+  };
+
   const detailTurns = (finished: CodexSession): SessionDetailTurn[] => {
     // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
     return detailTasks().map((task, index) => {
@@ -2280,6 +2327,7 @@ export const createCodexSessionParser = (captureDetail = false, evidenceOnly = f
     }
     const elapsedDurationMs = finished.end.getTime() - finished.start.getTime();
     const turns = detailTurns(finished);
+    const launches = detailLaunches(finished, links);
     const openAnchoredTasks = [...openTasks.values()].filter((task) => task.hasContext && !task.replayed).length;
     const omittedTurns = Math.max(0, anchoredTaskCount + openAnchoredTasks - turns.length);
     // Past the turn budget the retained turns no longer cover every observed
@@ -2302,15 +2350,14 @@ export const createCodexSessionParser = (captureDetail = false, evidenceOnly = f
     const durationPartial = timingPartial || omittedTurns > 0;
     return {
       activeDurationMs,
-      children: links.children,
+      children: launches.children,
       coverage: {
-        childDiscovery: links.childDiscovery,
+        childDiscovery: launches.childDiscovery,
         grouping:
           omittedTurns > 0
             ? { omittedCount: omittedTurns, reasons: ['turn-budget'], status: 'partial' }
             : { omittedCount: 0, reasons: [], status: 'complete' },
-        // Codex records which thread spawned a child, never the task that did.
-        interactionAttribution: { omittedCount: null, reasons: ['harness-no-spawn-evidence'], status: 'unavailable' },
+        interactionAttribution: launches.interactionAttribution,
         promptBodies: promptsTruncated
           ? {
               omittedCount: promptBodiesOmitted + promptIdentitiesOmitted,
@@ -2331,7 +2378,7 @@ export const createCodexSessionParser = (captureDetail = false, evidenceOnly = f
       elapsedDurationMs,
       endedAt: finished.end.toISOString(),
       idleDurationMs: Math.max(0, elapsedDurationMs - activeDurationMs),
-      interactions: [],
+      interactions: launches.interactions,
       models: [...finished.models],
       observedAt: new Date().toISOString(),
       phases: detailPhases(finished),
@@ -2372,6 +2419,7 @@ export const createCodexSessionParser = (captureDetail = false, evidenceOnly = f
     finish: (): CodexSessionParseResult => {
       finalize();
       session.workObservation = workObserver.snapshot();
+      session.launchCalls = launchObserver.snapshot();
       return {
         lines,
         parseMs: Date.now() - parseStartedAt,

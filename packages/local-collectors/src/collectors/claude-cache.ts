@@ -141,7 +141,9 @@ export interface ClaudeFileResult {
 // project root changing, or another pricing provider (the scope every entry shares).
 // Reprice cached rows for the December 13 catalog update.
 // 31: re-read transcripts that could have lost an exact-limit record at a split CRLF.
-const CLAUDE_CACHE_VERSION = 31;
+// 32: a message to a name (`main`, a teammate) keeps its launch edge without a child; version 31 entries
+// name a child session that never existed.
+const CLAUDE_CACHE_VERSION = 32;
 const MAX_DECLARED_CLAUDE_CHILDREN = 512;
 const UNRECOGNIZED_TYPE_NAME = /^[a-zA-Z0-9._-]{1,64}$/;
 const SIDECAR_FINGERPRINT = /^(?:[0-9a-f]{64})?$/;

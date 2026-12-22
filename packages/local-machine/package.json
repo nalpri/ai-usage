@@ -17,6 +17,8 @@
     "./local-history": "./src/local-history.ts",
     "./machine-config": "./src/machine-config.ts",
     "./metric-validation": "./src/metric-validation.ts",
+    "./codex-launches": "./src/codex-launches.ts",
+    "./opencode-launches": "./src/opencode-launches.ts",
     "./opencode-schema": "./src/opencode-schema.ts",
     "./opencode-session-analysis": "./src/opencode-session-analysis.ts",
     "./opencode-session-facts": "./src/opencode-session-facts.ts",

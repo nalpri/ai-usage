@@ -2,6 +2,7 @@ import { hasCodexHistory } from '@ai-usage/local-machine/codex-session-reading';
 import type { LocalHistoryError, LocalHistoryWarning } from '@ai-usage/local-machine/errors';
 import type { LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
 import type { CodexWorkObservation } from '@ai-usage/report-core/codex-work-observation';
+import type { SessionLaunchEvidence } from '@ai-usage/report-core/session-lineage';
 import {
   completeSkillObservationCollection,
   MAX_SKILL_OBSERVATIONS_PER_SESSION,
@@ -32,6 +33,8 @@ import {
 } from '../metric-validation';
 
 export interface CodexCollectionResult {
+  /** The dated launches read in this pass (ADR 0111); not report data. */
+  launchEvidence: SessionLaunchEvidence[];
   observationCompleteness: SkillObservationCollectionCompleteness;
   /**
    * Present when `observations` holds only those of the rollouts read this pass (an incremental
@@ -62,6 +65,7 @@ export const collectCodexResultWith = (
   Effect.gen(function* () {
     if (!(yield* hasCodexHistory)) {
       return {
+        launchEvidence: [],
         workObservations: [],
         observationCompleteness: completeSkillObservationCollection(),
         observations: [],
@@ -102,6 +106,7 @@ export const collectCodexResultWith = (
       ? unreadableThreadMetadataWarning('codex', result.threadMetadataFailure)
       : null;
     return {
+      launchEvidence: result.launchEvidence,
       workObservations: result.workObservations,
       observationCompleteness: result.observationCompleteness,
       ...(result.observationScope === undefined ? {} : { observationScope: result.observationScope }),

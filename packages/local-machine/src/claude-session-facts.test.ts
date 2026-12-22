@@ -841,6 +841,7 @@ describe('parseClaudeSessionFacts', () => {
           agentId: 'agent-ae',
           agentType: 'codex:codex-rescue',
           description: 'Independent UI critique',
+          parentAgentId: null,
           toolUseId: 'toolu-spawn',
           workflowRunId: null,
         },
@@ -848,6 +849,7 @@ describe('parseClaudeSessionFacts', () => {
           agentId: 'agent-meta-only',
           agentType: 'Explore',
           description: 'Locate loaders',
+          parentAgentId: null,
           toolUseId: 'toolu-lost',
           workflowRunId: null,
         },
@@ -855,6 +857,7 @@ describe('parseClaudeSessionFacts', () => {
           agentId: 'agent-wf-1',
           agentType: 'workflow-subagent',
           description: null,
+          parentAgentId: null,
           toolUseId: null,
           workflowRunId: 'wf_run',
         },
@@ -862,6 +865,7 @@ describe('parseClaudeSessionFacts', () => {
           agentId: 'agent-wf-2',
           agentType: 'workflow-subagent',
           description: null,
+          parentAgentId: null,
           toolUseId: null,
           workflowRunId: 'wf_run',
         },
@@ -1025,6 +1029,76 @@ describe('parseClaudeSessionFacts', () => {
     expect(JSON.stringify(facts?.report)).not.toContain('Independent UI critique');
   });
 
+  test('tells a nested agent from a direct one and never turns a message recipient name into a child', () => {
+    const siblingId = `a${'0'.repeat(16)}`;
+    const agent = (agentId: string, parentAgentId: string | null, toolUseId: string) => ({
+      agentId,
+      agentType: 'Explore',
+      description: null,
+      parentAgentId,
+      toolUseId,
+      workflowRunId: null,
+    });
+    const message = (id: string, to: string) => ({ type: 'tool_use', id, name: 'SendMessage', input: { to } });
+    const facts = parseClaudeSessionFacts({
+      agentMetas: [agent('outer', null, 'toolu-outer'), agent('inner', 'outer', 'toolu-in-the-outer-transcript')],
+      isAgentFile: false,
+      records: [
+        event({
+          type: 'user',
+          timestamp: '2026-08-17T10:00:00.000Z',
+          uuid: 'prompt-1',
+          message: { role: 'user', content: 'Go' },
+        }),
+        event({
+          type: 'assistant',
+          timestamp: '2026-08-17T10:00:10.000Z',
+          uuid: 'assistant-1',
+          parentUuid: 'prompt-1',
+          requestId: 'request-1',
+          message: {
+            id: 'message-1',
+            model: 'claude-sonnet-4-6',
+            content: [
+              { type: 'tool_use', id: 'toolu-outer', name: 'Agent', input: { description: 'Outer' } },
+              message('toolu-known', 'outer'),
+              message('toolu-sibling', siblingId),
+              message('toolu-main', 'main'),
+            ],
+            usage: { input_tokens: 5, output_tokens: 1 },
+          },
+        }),
+      ],
+      repository: null,
+      sourceSessionId: 'nested',
+    });
+
+    expect(
+      facts?.detailFacts.children.map(({ evidence, sourceSessionId, spawnTurnIndex }) => [
+        sourceSessionId,
+        evidence,
+        spawnTurnIndex,
+      ]),
+    ).toEqual([
+      ['agent-outer', 'claude-agent-meta', 0],
+      [`agent-${siblingId}`, 'claude-agent-link', null],
+      ['agent-inner', 'claude-agent-parent', null],
+    ]);
+    expect(
+      facts?.detailFacts.interactions.map(({ childSourceSessionId, toolUseId }) => [toolUseId, childSourceSessionId]),
+    ).toEqual([
+      ['toolu-outer', 'agent-outer'],
+      ['toolu-known', 'agent-outer'],
+      ['toolu-sibling', `agent-${siblingId}`],
+      ['toolu-main', null],
+    ]);
+    expect(facts?.detailFacts.coverage.interactionAttribution).toEqual({
+      omittedCount: 1,
+      reasons: ['interaction-target-unknown'],
+      status: 'partial',
+    });
+  });
+
   test('keeps prompt identities past the body budget so late rounds still group', () => {
     const records: Record<string, unknown>[] = [];
     const bigBody = 'x'.repeat(32 * 1024);
@@ -1073,6 +1147,7 @@ describe('parseClaudeSessionFacts', () => {
           agentId: 'a6331997c22b0d1fb',
           agentType: 'general-purpose',
           description: 'y'.repeat(300),
+          parentAgentId: null,
           toolUseId: 'toolu-1',
           workflowRunId: null,
         },

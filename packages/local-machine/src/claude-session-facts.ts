@@ -126,6 +126,9 @@ const unrecognizedTypeCharacters = /[^a-zA-Z0-9._-]/g;
 export const claudeChildSessionId = (agentId: string): string =>
   agentId.startsWith(CLAUDE_AGENT_SESSION_PREFIX) ? agentId : `${CLAUDE_AGENT_SESSION_PREFIX}${agentId}`;
 
+/** The shape Claude Code gives every agent id; any other message recipient is a name (`main`, a teammate). */
+const CLAUDE_AGENT_ID = /^(?:agent-)?[0-9a-f]{17}$/;
+
 const boundedLabel = (value: string | null): string | null => {
   if (value === null) {
     return null;
@@ -143,6 +146,8 @@ export interface ClaudeAgentMeta {
   agentId: string;
   agentType: string | null;
   description: string | null;
+  /** The agent that launched this one, when it was not the session itself (a nested agent). */
+  parentAgentId: string | null;
   toolUseId: string | null;
   /** Run id of the Workflow that spawned the agent, when the sidecar lives under `subagents/workflows/<run>/`. */
   workflowRunId: string | null;
@@ -1800,6 +1805,10 @@ const collectClaudeLinks = (
       spawnTurnIndex: turnIndex,
     });
   };
+  // Every agent a launch result or a sidecar names. A message recipient outside it that is not an agent id is a
+  // name, and a name never becomes a child session.
+  const knownAgents = new Set([...metasByAgent.keys(), ...spawnResults.agentIdsByToolUse.values()]);
+  let targetsUnknown = 0;
   for (const call of calls) {
     if (call.name === 'Bash') {
       continue;
@@ -1836,8 +1845,12 @@ const collectClaudeLinks = (
         );
       }
     } else {
-      agentId = stringInput(call.input, 'to');
-      if (agentId !== null) {
+      const recipient = stringInput(call.input, 'to');
+      agentId =
+        recipient !== null && (knownAgents.has(recipient) || CLAUDE_AGENT_ID.test(recipient)) ? recipient : null;
+      if (agentId === null) {
+        targetsUnknown += 1;
+      } else {
         // A message names the agent it reaches; the launch that created it may
         // sit in an earlier, possibly dropped, record. The child exists either way.
         childFor(agentId, 'claude-agent-link', null, null, null);
@@ -1862,7 +1875,8 @@ const collectClaudeLinks = (
   // Sidecars name children whose launch record never survived at all.
   for (const meta of metasByAgent.values()) {
     if (!children.has(claudeChildSessionId(meta.agentId))) {
-      childFor(meta.agentId, 'claude-agent-meta', meta.description, meta.agentType, null);
+      const evidence = meta.parentAgentId === null ? 'claude-agent-meta' : 'claude-agent-parent';
+      childFor(meta.agentId, evidence, meta.description, meta.agentType, null);
     }
   }
   const orderedChildren = [...children.values()];
@@ -1903,10 +1917,13 @@ const collectClaudeLinks = (
   if (interactionsOmitted > 0) {
     interactionReasons.push('interaction-budget');
   }
+  if (targetsUnknown > 0) {
+    interactionReasons.push('interaction-target-unknown');
+  }
   const interactionAttribution: SessionDetailCoverageFact =
     interactionReasons.length === 0
       ? completeCoverage()
-      : { omittedCount: interactionsOmitted, reasons: interactionReasons, status: 'partial' };
+      : { omittedCount: interactionsOmitted + targetsUnknown, reasons: interactionReasons, status: 'partial' };
   return {
     children: retainedChildren,
     codexLaunches,

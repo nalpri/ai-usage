@@ -198,7 +198,7 @@ describe('rounds view', () => {
             ...detail.coverage,
             interactionAttribution: {
               omittedCount: null,
-              reasons: ['harness-no-spawn-evidence'],
+              reasons: ['launch-not-recorded'],
               status: 'unavailable',
             },
           },
