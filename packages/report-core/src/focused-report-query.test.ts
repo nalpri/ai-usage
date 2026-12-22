@@ -142,6 +142,10 @@ describe('focused report query contracts', () => {
     expect(plain.summary).not.toHaveProperty('pricedMeasuredSessions');
     expect(plain.view.records?.busiest).not.toHaveProperty('unmeasuredSessions');
     expect(plain.view.punchcard?.cells[0]?.[0]).not.toHaveProperty('unmeasuredSessions');
+    expect(Object.keys(plain.view.records?.busiest ?? {}).sort()).toEqual(['cost', 'date', 'sessions']);
+    expect(new Set(plain.view.punchcard?.cells.flat().flatMap((cell) => Object.keys(cell)))).toEqual(
+      new Set(['cost', 'sessions']),
+    );
     expect(parseFocusedReportQueryResult('overview', plain, overviewRequest)).toEqual(plain);
     expect(parseFocusedReportQueryResult('overview', counted, request)).toEqual(counted);
     const refuse = (value: typeof counted) =>
@@ -159,6 +163,40 @@ describe('focused report query contracts', () => {
     const day = structuredClone(counted);
     day.view.heatmap!.weeks.flatMap((week) => week.days).find((entry) => entry !== null)!.unmeasuredSessions = 99;
     refuse(day);
+  });
+
+  test('an answer that carries counter coverage prices its busiest day and every hour, or is refused', () => {
+    const request = { ...overviewRequest, includeCounterCoverage: true } as const;
+    const counted = projectFocusedOverview(rows, support, request);
+    const busiest = counted.view.records?.busiest;
+    expect(busiest?.priceMeasurement?.knownCost).toBe(busiest?.cost ?? -1);
+    const hours = counted.view.punchcard?.cells.flat() ?? [];
+    expect(hours.filter((cell) => cell.priceMeasurement !== undefined)).toEqual(hours.filter((cell) => cell.sessions));
+    const refusal = (change: (value: typeof counted) => void) => {
+      const value = structuredClone(counted);
+      change(value);
+      return () => parseFocusedReportQueryResult('overview', value, request);
+    };
+    const usedHour = (value: typeof counted) => value.view.punchcard!.cells.flat().find((cell) => cell.sessions > 0)!;
+    const unanswered = new Error('focused report result: (root) does not answer its request');
+    expect(refusal((value) => Reflect.deleteProperty(value.view.records!.busiest!, 'priceMeasurement'))).toThrow(
+      unanswered,
+    );
+    expect(refusal((value) => Reflect.deleteProperty(usedHour(value), 'priceMeasurement'))).toThrow(unanswered);
+    expect(
+      refusal((value) => {
+        value.view.records!.busiest!.cost += 1;
+      }),
+    ).toThrow(new Error('overview records.busiest.priceMeasurement.knownCost must match its aggregate cost'));
+    expect(
+      refusal((value) => {
+        usedHour(value).cost += 1;
+      }),
+    ).toThrow(new Error('overview punchcard cell.priceMeasurement.knownCost must match its aggregate cost'));
+    // A caller that did not ask for coverage is never handed the field either.
+    const plain = projectFocusedOverview(rows, support, overviewRequest);
+    plain.view.records!.busiest!.priceMeasurement = busiest!.priceMeasurement!;
+    expect(() => parseFocusedReportQueryResult('overview', plain, overviewRequest)).toThrow(unanswered);
   });
 
   test('keeps priced coverage optional and bounds a present count by measured sessions', () => {
