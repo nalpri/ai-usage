@@ -26,7 +26,6 @@
     borderRadius: 'sm',
     textDecoration: 'none',
     _hover: { bg: 'surfaceMuted' },
-    '&[aria-current="page"]': { bg: 'accentSoft' },
     _focusVisible: { outline: '2px solid token(colors.accent)', outlineOffset: '2px' },
   });
   // The product's most glanceable number, kept beside its ring where the dock has no room for names.
@@ -282,7 +281,7 @@
           aria-current={activeProvider === entry.key ? 'page' : undefined}
           aria-describedby={preview === entry.key ? flyoutId : undefined}
           aria-label={linkLabel(entry)}
-          class={providerRow}
+          class={cx(providerRow, activeProvider === entry.key && css({ bg: 'accentSoft' }))}
           data-provider-quota={entry.key}
           href={hrefFor(`${quotasDestination.href}?provider=${entry.key}`)}
           onblur={() => (focused = null)}
