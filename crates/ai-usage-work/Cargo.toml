@@ -1,0 +1,32 @@
+[package]
+name = "ai-usage-work"
+description = "Work threads, reviews and delegation as the operator reads and requests them."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ai-usage-config.workspace = true
+ai-usage-control.workspace = true
+ai-usage-domain.workspace = true
+ai-usage-platform.workspace = true
+ai-usage-reports.workspace = true
+ai-usage-store.workspace = true
+hex.workspace = true
+jiff.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+ai-usage-store-writer.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

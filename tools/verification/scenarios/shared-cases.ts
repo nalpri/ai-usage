@@ -15,13 +15,18 @@ const endingOf = (process: JsonValue | undefined): string => {
 const failureOf = ({ result }: ActionRecord): { readonly ending: string; readonly process: string }[] =>
   valueAt(result, ['failure']) === undefined ? [] : [{ ending: 'failed', process: 'function' }];
 
-/** Every process of the application an action started, by the name its result gives it. */
-const processesOf = ({ result }: ActionRecord): (readonly [string, JsonValue])[] => {
+/** Every process of the application behind a result, by the name the result gives it. That of a step comes after its step. */
+const processesOf = (result: JsonValue): (readonly [string, JsonValue])[] => {
   const named = ['engine', 'server'].flatMap((name) => {
     const process = valueAt(result, [name]);
     return process === undefined ? [] : [[name, process] as const];
   });
-  return valueAt(result, ['ending']) === undefined ? named : [...named, ['command', result] as const];
+  const steps = Object.entries(valueAt(result, ['steps']) ?? {}).flatMap(([step, own]) =>
+    processesOf(own as JsonValue).map(([name, process]) => [`${step}: ${name}`, process] as const),
+  );
+  return valueAt(result, ['ending']) === undefined
+    ? [...named, ...steps]
+    : [...named, ...steps, ['command', result] as const];
 };
 
 const listed = (
@@ -34,7 +39,13 @@ const isSound = ({ exists, integrity, isPrivate, userVersion }: StoreState): boo
   exists && integrity === 'ok' && isPrivate && userVersion === STORE_VERSION;
 
 /** Their names, after the scenario's. */
-export const SHARED_CASES: ReadonlySet<string> = new Set(['endings', 'left-running', 'public-files', 'unsound-stores']);
+export const SHARED_CASES: ReadonlySet<string> = new Set([
+  'endings',
+  'left-running',
+  'public-files',
+  'stores-rewritten-by-readers',
+  'unsound-stores',
+]);
 
 export interface SharedExpectations {
   /** Processes that must not end well, by action. Every other one exits with 0. */
@@ -54,7 +65,7 @@ export const sharedCases = (
     project: (observation) =>
       listed(observation, (action) => [
         ...failureOf(action),
-        ...processesOf(action)
+        ...processesOf(action.result)
           .map(([process, result]) => ({ ending: endingOf(result), process }))
           .filter(({ ending }) => ending !== 'exited 0'),
       ]),
@@ -75,6 +86,12 @@ export const sharedCases = (
           .filter((file) => !isPrivateFile(file))
           .map((file) => ({ ...(file as unknown as { readonly [key: string]: JsonValue }) })),
       ),
+  },
+  {
+    // Whoever only reads leaves the store to its engine: no page of it is moved, and nothing of its write-ahead log.
+    expected: [],
+    id: `${scenario}/stores-rewritten-by-readers`,
+    project: (observation) => listed(observation, ({ rewrittenByReader }) => (rewrittenByReader ? [{}] : [])),
   },
   {
     // Once there is a store there always is one, and it can be read, opened by the reference and seen by its owner alone.

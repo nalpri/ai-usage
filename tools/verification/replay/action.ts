@@ -19,14 +19,17 @@ export interface HttpRequest {
 export type InterruptionPoint = 'publication' | 'quota-import';
 
 export interface ProcedureCall {
-  /** The fields of the input that repeat what an earlier answer said. The scenario decides all the others. */
+  /**
+   * The fields of the input that repeat what an earlier answer said, those of a nested one as `query.cursor`. The
+   * scenario decides all the others.
+   */
   readonly answered?: readonly string[];
   readonly input: { readonly [key: string]: JsonValue };
   readonly procedure: string;
 }
 
 /** One thing done to an implementation, named by what it does and not by how the implementation does it. */
-export type ProductAction =
+export type SingleAction =
   /** One command-line invocation. `besideEngine` gives it an engine to find and counts its attempts to reach it. */
   | { readonly arguments: readonly string[]; readonly besideEngine?: true; readonly kind: 'cli' }
   /** One engine command in a process of its own, given as the raw text it receives. It may be killed on the way. */
@@ -41,6 +44,33 @@ export type ProductAction =
   | { readonly events: readonly JsonValue[]; readonly importedAt: string; readonly kind: 'import-quota' }
   /** The drawing the Quotas page computes from a history answer, which may be a sampled or an incomplete one. */
   | { readonly kind: 'plot'; readonly partial: boolean; readonly points: JsonValue; readonly window: JsonValue };
+
+/** One of several things done as one action. Whether an engine is there is said once, for all of them. */
+export type Step = SingleAction & { readonly besideEngine?: never };
+
+/**
+ * Several things done as one action, by name: one after the other, or all at once. `besideEngine` gives them one real
+ * engine to find, which has nothing left to do before each of them. Their effects are those of the whole action.
+ */
+export interface StepsAction {
+  readonly atOnce?: true;
+  readonly besideEngine?: true;
+  readonly kind: 'steps';
+  readonly steps: Readonly<Record<string, Step>>;
+}
+
+export type ProductAction = SingleAction | StepsAction;
+
+/** What an action is made of. */
+export const partsOf = (action: Action): readonly Action[] =>
+  action.kind === 'steps' ? Object.values(action.steps) : [action];
+
+const WITHOUT_ENGINE: ReadonlySet<Action['kind']> = new Set(['cli', 'plot', 'procedures', 'web']);
+
+/** Whether an action starts no engine. The one that a command line finds beside it is no real one. */
+export const isWithoutEngine = (action: Action): boolean =>
+  (action.kind === 'cli' || !('besideEngine' in action && action.besideEngine === true)) &&
+  partsOf(action).every(({ kind }) => WITHOUT_ENGINE.has(kind));
 
 /** The harness itself reads the logical content of the store. */
 export type Action = ProductAction | { readonly kind: 'store' };
@@ -57,7 +87,7 @@ export interface StoreState {
   readonly exists: boolean;
   /** What SQLite says of its pages, or `null` without a store. */
   readonly integrity: string | null;
-  /** Whether its files are plain ones that only their owner can open. */
+  /** Whether its files, and those of the caches beside it, are plain ones that only their owner can open. */
   readonly isPrivate: boolean;
   readonly userVersion: number | null;
 }
@@ -75,6 +105,11 @@ export interface ActionRecord {
   readonly leftRunning: number;
   readonly name: string;
   readonly result: JsonValue;
+  /**
+   * Whether an action that starts no engine and changes no row left other bytes in the store or its log. An engine may
+   * tidy both. A command that collects or renames writes rows, which `stored` tells.
+   */
+  readonly rewrittenByReader: boolean;
   readonly store: StoreState;
   /** Whether the rows or the schema of the store differ from before. Its pages and its write-ahead log may. */
   readonly stored: 'changed' | 'unchanged';

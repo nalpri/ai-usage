@@ -8,6 +8,8 @@ import { labelPlaces } from './places';
 import { readWire } from './wire';
 
 const STORE_FILES = /^<home>\/\.config\/ai-usage\/usage-store\.sqlite(?:-wal|-shm)?$/;
+/** The store, and what an implementation keeps in the same way of the histories it read. */
+const HISTORY_FILES = /^<home>\/\.config\/ai-usage\/(?:usage-store|[a-z-]+-cache)\.sqlite(?:-wal|-shm)?$/;
 
 /**
  * Files whose content and layout are the implementation's own affair: its log, the caches of its runtime and its
@@ -15,7 +17,7 @@ const STORE_FILES = /^<home>\/\.config\/ai-usage\/usage-store\.sqlite(?:-wal|-sh
  * implementations need not agree on it.
  */
 const PRIVATE_FILES =
-  /^(?:<logs>|<home>\/\.cache\/(?:ai-usage|bun)|<home>\/\.config\/ai-usage\/(?:engine|[a-z-]+-cache\.json))(?:\/|$)/;
+  /^(?:<logs>|<home>\/\.cache\/(?:ai-usage|bun)|<home>\/\.config\/ai-usage\/(?:engine|[a-z-]+-cache\.(?:json|sqlite(?:-wal|-shm)?)))(?:\/|$)/;
 const CACHES = '<home>/.cache';
 /** How other programs find a serving engine and what lets them in: gone with it, its owner's alone, never published. */
 const RENDEZVOUS = '<home>/.config/ai-usage/engine/rendezvous.json';
@@ -61,12 +63,33 @@ const entryOf = (tree: Manifest, relativePath: string): readonly (string | undef
 /** Mode bits that let the group or anybody else in. */
 const OTHERS = 0o77;
 
-/** Whether the store and what SQLite keeps beside it are plain files that only their owner can open. */
+/**
+ * Whether the store, the caches beside it and what SQLite keeps beside each are plain files that only their owner can
+ * open. Which caches there are is the implementation's own affair. Who may read them is not.
+ */
 export const isStorePrivate = (tree: Manifest, places: Places): boolean =>
   [...tree.keys()]
-    .filter((relativePath) => STORE_FILES.test(placeOf(relativePath, places)))
+    .filter((relativePath) => HISTORY_FILES.test(placeOf(relativePath, places)))
     .map((relativePath) => entryOf(tree, relativePath))
     .every(([kind, mode = '777']) => kind === 'file' && Number.parseInt(mode, 8) % (OTHERS + 1) === 0);
+
+const NOTHING = sha256('');
+/** The files of the store whose bytes hold what is stored. The third only coordinates those who read it. */
+const DATA_FILE = /\.sqlite(?:-wal)?$/;
+
+/** The bytes of the store and of its write-ahead log. An empty log holds as much as none. */
+const storedBytes = (tree: Manifest, places: Places): string =>
+  [...tree.entries()]
+    .filter(([relativePath]) => DATA_FILE.test(relativePath) && STORE_FILES.test(placeOf(relativePath, places)))
+    .map(([relativePath, entry]) => [relativePath, entry.split(' ').at(-1)])
+    .filter(([, digest]) => digest !== NOTHING)
+    .join('\n');
+
+/** Whether an action left other bytes in the store, whatever its rows say: a checkpoint moves them and changes none. */
+export const isStoreRewritten = (
+  { after, before }: { readonly after: Manifest; readonly before: Manifest },
+  places: Places,
+): boolean => storedBytes(before, places) !== storedBytes(after, places);
 
 const describe = async (work: string, change: FileChange, placed: string, after: Manifest): Promise<FileRecord> => {
   const [kind, mode] = entryOf(after, change.path);

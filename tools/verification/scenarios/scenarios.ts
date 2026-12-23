@@ -1,5 +1,11 @@
 import type { Scenario } from '../replay/replay';
+import { cliPortableFiles } from './cli-portable-files';
+import { cliRefusedLines } from './cli-refused-lines';
+import { cliReports } from './cli-reports';
+import { cliStoredLookups } from './cli-stored-lookups';
+import { cliWorkContext } from './cli-work-context';
 import { collectionClaudeHistories } from './collection-claude-histories';
+import { collectionCodexHistories } from './collection-codex-histories';
 import { engineCommandRefusal } from './engine-command-refusal';
 import { quotaProviderPoll } from './quota-provider-poll';
 import { quotaTwoAccounts } from './quota-two-accounts';
@@ -19,7 +25,13 @@ export const SCENARIOS: readonly Scenario[] = [
   engineCommandRefusal,
   storeInterruptedWrite,
   storeMissing,
+  cliRefusedLines,
+  cliReports,
+  cliPortableFiles,
+  cliStoredLookups,
+  cliWorkContext,
   collectionClaudeHistories,
   reportSessionsAtScaleSmall,
+  collectionCodexHistories,
   storeRefusedVersions,
 ];

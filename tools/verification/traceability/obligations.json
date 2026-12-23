@@ -114,7 +114,8 @@
     },
     "report.unchanged-capture-renews-only-its-term": {
       "evidence": [
-        "collection.claude-histories/unchanged-histories-write-nothing"
+        "collection.claude-histories/unchanged-histories-write-nothing",
+        "collection.codex-histories/unchanged-histories-write-nothing"
       ],
       "packet": "P",
       "source": "packages/usage-store/src/served-report-store.ts",
@@ -226,7 +227,7 @@
       "statement": "Files, depth, decompression, records and time have limits, and links lead nowhere else"
     },
     "history.sources-are-never-edited": {
-      "evidence": ["collection.claude-histories/public-files"],
+      "evidence": [],
       "packet": "C1",
       "source": "packages/local-machine/src/claude-session-facts.ts",
       "statement": "The files of the coding tools keep their content, owner and permissions"
@@ -333,15 +334,15 @@
     }
   },
   "counts": {
-    "cases": { "covered": 61, "pending": 0 },
-    "cli.command": { "covered": 5, "pending": 40 },
-    "collection.source": { "covered": 6, "pending": 59 },
+    "cases": { "covered": 99, "pending": 0 },
+    "cli.command": { "covered": 33, "pending": 12 },
+    "collection.source": { "covered": 11, "pending": 54 },
     "engine.command": { "covered": 11, "pending": 64 },
     "engine.endpoint": { "covered": 3, "pending": 9 },
     "engine.mode": { "covered": 6, "pending": 6 },
     "mcp.tool": { "covered": 0, "pending": 21 },
     "store.migration-marker": { "covered": 0, "pending": 4 },
-    "store.object": { "covered": 137, "pending": 24 },
+    "store.object": { "covered": 139, "pending": 22 },
     "store.query": { "covered": 0, "pending": 16 },
     "store.version-gate": { "covered": 0, "pending": 4 },
     "web.handler": { "covered": 0, "pending": 4 },
@@ -350,61 +351,131 @@
     "web.page": { "covered": 0, "pending": 28 },
     "web.path-reading": { "covered": 0, "pending": 9 },
     "web.redirect": { "covered": 0, "pending": 3 },
-    "web.rpc": { "covered": 38, "pending": 112 },
+    "web.rpc": { "covered": 36, "pending": 114 },
     "web.server-load": { "covered": 0, "pending": 18 },
     "web.shell": { "covered": 0, "pending": 4 },
     "web.universal-load": { "covered": 0, "pending": 16 },
-    "behaviours": { "covered": 18, "pending": 29 }
+    "behaviours": { "covered": 17, "pending": 30 }
   },
   "referenceCommit": "422c15c5c201c2aa6e19e08578ab3046aaf4649e",
   "surfaces": {
     "cli.command": {
       "CursorImport": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": ["cli.refused-lines/reasons", "cli.refused-lines/effects"]
+        },
         "packet": "C1"
       },
       "DelegationCancel": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": [
+            "cli.refused-lines/reasons",
+            "cli.refused-lines/effects",
+            "cli.stored-lookups/delegation"
+          ]
+        },
         "packet": "C3"
       },
       "DelegationList": {
         "evidence": {
           "answer": [],
-          "effects": [],
-          "refusal": ["store.missing/commands", "store.missing/effects"]
+          "effects": ["cli.stored-lookups/questions-change-nothing"],
+          "refusal": [
+            "store.missing/commands",
+            "store.missing/effects",
+            "cli.refused-lines/reasons",
+            "cli.refused-lines/effects"
+          ]
         },
         "packet": "C3"
       },
       "DelegationQualify": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": ["cli.refused-lines/reasons", "cli.refused-lines/effects"]
+        },
         "packet": "C3"
       },
       "DelegationStart": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": ["cli.refused-lines/reasons", "cli.refused-lines/effects"]
+        },
         "packet": "C3"
       },
       "DelegationStatus": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": [
+            "cli.refused-lines/reasons",
+            "cli.refused-lines/effects",
+            "cli.stored-lookups/delegation"
+          ]
+        },
         "packet": "C3"
       },
       "Help": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": ["cli.refused-lines/help"],
+          "effects": ["cli.refused-lines/effects"],
+          "refusal": []
+        },
         "packet": "C5"
       },
       "Machine": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": ["cli.stored-lookups/machine"],
+          "effects": [
+            "cli.stored-lookups/public-files",
+            "cli.stored-lookups/questions-change-nothing"
+          ],
+          "refusal": ["cli.refused-lines/reasons", "cli.refused-lines/effects"]
+        },
         "packet": "C2"
       },
       "MachineSetLabel": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": ["cli.stored-lookups/machine"],
+          "effects": ["cli.stored-lookups/public-files"],
+          "refusal": ["cli.refused-lines/reasons", "cli.refused-lines/effects"]
+        },
         "packet": "C2"
       },
       "Merge": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [
+            "cli.portable-files/merged",
+            "cli.portable-files/conflicts-are-said",
+            "cli.portable-files/with-this-machine"
+          ],
+          "effects": [
+            "cli.portable-files/files-alone-change-nothing",
+            "cli.portable-files/stores-its-own-alone"
+          ],
+          "refusal": [
+            "cli.refused-lines/reasons",
+            "cli.refused-lines/effects",
+            "cli.portable-files/refused-files"
+          ]
+        },
         "packet": "C2"
       },
       "ProjectsList": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": ["cli.portable-files/projects"],
+          "effects": [
+            "cli.portable-files/files-alone-change-nothing",
+            "cli.portable-files/stores-its-own-alone"
+          ],
+          "refusal": ["cli.refused-lines/reasons", "cli.refused-lines/effects"]
+        },
         "packet": "C2"
       },
       "Quota": {
@@ -414,34 +485,63 @@
             "quota.window-coverage/feed-one-millisecond-later",
             "quota.two-accounts/feed",
             "quota.provider-poll/feed",
-            "store.missing/commands"
+            "store.missing/commands",
+            "cli.stored-lookups/quota",
+            "cli.stored-lookups/quota-history"
           ],
           "effects": [
             "quota.window-coverage/stored-read-effects",
             "quota.provider-poll/stored-read-effects",
-            "store.missing/effects"
+            "store.missing/effects",
+            "cli.stored-lookups/questions-change-nothing"
           ],
           "refusal": [
             "engine.command-refusal/process-answers",
-            "engine.command-refusal/process-effects"
+            "engine.command-refusal/process-effects",
+            "cli.refused-lines/reasons",
+            "cli.refused-lines/effects"
           ]
         },
         "packet": "Q"
       },
       "Report": {
         "evidence": {
-          "answer": [],
-          "effects": [],
-          "refusal": ["store.missing/commands", "store.missing/effects"]
+          "answer": [
+            "cli.reports/rows",
+            "cli.reports/selections",
+            "cli.reports/table",
+            "cli.reports/colour",
+            "cli.reports/csv",
+            "cli.reports/payload",
+            "cli.reports/fresh"
+          ],
+          "effects": ["cli.reports/stored-read-effects"],
+          "refusal": [
+            "store.missing/commands",
+            "store.missing/effects",
+            "cli.refused-lines/reasons",
+            "cli.refused-lines/effects"
+          ]
         },
         "packet": "P"
       },
       "Snapshot": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [
+            "cli.portable-files/with-this-machine",
+            "cli.portable-files/public-files"
+          ],
+          "effects": ["cli.portable-files/public-files"],
+          "refusal": ["cli.refused-lines/reasons", "cli.refused-lines/effects"]
+        },
         "packet": "C2"
       },
       "WorkContext": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": ["cli.work-context/found", "cli.work-context/table"],
+          "effects": ["cli.work-context/questions-change-nothing"],
+          "refusal": ["cli.refused-lines/reasons", "cli.refused-lines/effects"]
+        },
         "packet": "C3"
       }
     },
@@ -471,7 +571,8 @@
           "absent": ["collection.claude-histories/source-states"],
           "degraded": [
             "collection.claude-histories/what-was-left-out-is-said",
-            "collection.claude-histories/each-call-counts-once"
+            "collection.claude-histories/each-call-counts-once",
+            "collection.claude-histories/unreadable-remains-retire-nothing"
           ],
           "disabled": [
             "collection.claude-histories/source-states",
@@ -480,11 +581,13 @@
           "healthy": [
             "report.pinned-revision/first-revision",
             "report.pinned-revision/after-a-newer-revision",
-            "collection.claude-histories/report"
+            "cli.reports/rows",
+            "collection.claude-histories/source-states"
           ],
           "resumed": [
             "collection.claude-histories/growing-transcript",
-            "collection.claude-histories/retired-session"
+            "collection.claude-histories/retired-session",
+            "collection.claude-histories/report"
           ]
         },
         "packet": "P"
@@ -501,11 +604,26 @@
       },
       "codex.sessions": {
         "evidence": {
-          "absent": [],
-          "degraded": [],
-          "disabled": [],
-          "healthy": [],
-          "resumed": []
+          "absent": ["collection.codex-histories/source-states"],
+          "degraded": [
+            "collection.codex-histories/what-was-left-out-is-said",
+            "collection.codex-histories/each-answer-counts-once",
+            "collection.codex-histories/archive-that-becomes-whole",
+            "collection.codex-histories/report"
+          ],
+          "disabled": [
+            "collection.codex-histories/source-states",
+            "collection.codex-histories/served-sessions"
+          ],
+          "healthy": [
+            "cli.reports/rows",
+            "collection.codex-histories/source-states",
+            "collection.codex-histories/record-across-two-reads"
+          ],
+          "resumed": [
+            "collection.codex-histories/growing-rollout",
+            "collection.codex-histories/new-while-disabled"
+          ]
         },
         "packet": "C1"
       },
@@ -1110,14 +1228,14 @@
       "table codex_work_collection_coverage": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": []
+          "rows": ["collection.codex-histories/parity/first"]
         },
         "packet": "B3"
       },
       "table codex_work_observations": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": []
+          "rows": ["collection.codex-histories/parity/first"]
         },
         "packet": "B3"
       },
@@ -1460,13 +1578,28 @@
         "evidence": { "answer": [], "refusal": [] },
         "packet": "P"
       },
-      "support": { "evidence": { "answer": [], "refusal": [] }, "packet": "P" }
+      "support": {
+        "evidence": { "answer": [], "refusal": [] },
+        "packet": "P"
+      }
     },
     "store.version-gate": {
-      "user_version 3": { "evidence": { "outcome": [] }, "packet": "B3" },
-      "user_version 4": { "evidence": { "outcome": [] }, "packet": "B3" },
-      "user_version 5": { "evidence": { "outcome": [] }, "packet": "B3" },
-      "user_version 6": { "evidence": { "outcome": [] }, "packet": "B3" }
+      "user_version 3": {
+        "evidence": { "outcome": [] },
+        "packet": "B3"
+      },
+      "user_version 4": {
+        "evidence": { "outcome": [] },
+        "packet": "B3"
+      },
+      "user_version 5": {
+        "evidence": { "outcome": [] },
+        "packet": "B3"
+      },
+      "user_version 6": {
+        "evidence": { "outcome": [] },
+        "packet": "B3"
+      }
     },
     "web.handler": {
       "handleApplicationRequest": {
@@ -1545,10 +1678,16 @@
         "evidence": { "behaviour": [] },
         "packet": "C5"
       },
-      "/rpc": { "evidence": { "behaviour": [] }, "packet": "C5" }
+      "/rpc": {
+        "evidence": { "behaviour": [] },
+        "packet": "C5"
+      }
     },
     "web.page": {
-      "/": { "evidence": { "direct": [], "navigation": [] }, "packet": "C5" },
+      "/": {
+        "evidence": { "direct": [], "navigation": [] },
+        "packet": "C5"
+      },
       "/campaigns": {
         "evidence": { "direct": [], "navigation": [] },
         "packet": "C5"
@@ -1641,8 +1780,14 @@
       }
     },
     "web.redirect": {
-      "/skills/global": { "evidence": { "behaviour": [] }, "packet": "C5" },
-      "/skills/matrix": { "evidence": { "behaviour": [] }, "packet": "C5" },
+      "/skills/global": {
+        "evidence": { "behaviour": [] },
+        "packet": "C5"
+      },
+      "/skills/matrix": {
+        "evidence": { "behaviour": [] },
+        "packet": "C5"
+      },
       "/skills/projects/[projectKey]": {
         "evidence": { "behaviour": [] },
         "packet": "C5"
@@ -1656,7 +1801,7 @@
             "report.sessions-at-scale-small/current-revision"
           ],
           "effects": ["report.sessions-at-scale-small/read-effects"],
-          "refusal": ["report.sessions-at-scale-small/current-revision"]
+          "refusal": []
         },
         "packet": "C2"
       },
@@ -1719,7 +1864,7 @@
         "evidence": {
           "answer": ["report.sessions-at-scale-small/activity"],
           "effects": ["report.sessions-at-scale-small/read-effects"],
-          "refusal": ["report.sessions-at-scale-small/current-revision"]
+          "refusal": ["report.sessions-at-scale-small/refusals"]
         },
         "packet": "C2"
       },
@@ -1727,7 +1872,7 @@
         "evidence": {
           "answer": [],
           "effects": [],
-          "refusal": ["report.sessions-at-scale-small/refused-aggregates"]
+          "refusal": ["report.sessions-at-scale-small/refusals"]
         },
         "packet": "C2"
       },
@@ -1735,7 +1880,7 @@
         "evidence": {
           "answer": [],
           "effects": [],
-          "refusal": ["report.sessions-at-scale-small/refused-aggregates"]
+          "refusal": ["report.sessions-at-scale-small/refusals"]
         },
         "packet": "C2"
       },
@@ -1743,16 +1888,12 @@
         "evidence": {
           "answer": [],
           "effects": [],
-          "refusal": ["report.sessions-at-scale-small/refused-aggregates"]
+          "refusal": ["report.sessions-at-scale-small/refusals"]
         },
         "packet": "C2"
       },
       "report.revisionBootstrap": {
-        "evidence": {
-          "answer": [],
-          "effects": [],
-          "refusal": ["report.sessions-at-scale-small/current-revision"]
-        },
+        "evidence": { "answer": [], "effects": [], "refusal": [] },
         "packet": "P"
       },
       "report.revisionManifest": {
@@ -1772,9 +1913,12 @@
       },
       "session.campaignChildren": {
         "evidence": {
-          "answer": ["report.sessions-at-scale-small/followed"],
+          "answer": [
+            "report.sessions-at-scale-small/followed",
+            "report.sessions-at-scale-small/next-pages"
+          ],
           "effects": ["report.sessions-at-scale-small/read-effects"],
-          "refusal": ["report.sessions-at-scale-small/followed"]
+          "refusal": ["report.sessions-at-scale-small/refusals"]
         },
         "packet": "C2"
       },
@@ -1782,7 +1926,7 @@
         "evidence": {
           "answer": ["report.sessions-at-scale-small/followed"],
           "effects": ["report.sessions-at-scale-small/read-effects"],
-          "refusal": ["report.sessions-at-scale-small/followed"]
+          "refusal": ["report.sessions-at-scale-small/refusals"]
         },
         "packet": "C1"
       },
@@ -1790,7 +1934,7 @@
         "evidence": {
           "answer": ["report.sessions-at-scale-small/followed"],
           "effects": ["report.sessions-at-scale-small/read-effects"],
-          "refusal": ["report.sessions-at-scale-small/followed"]
+          "refusal": ["report.sessions-at-scale-small/refusals"]
         },
         "packet": "C2"
       },
@@ -1798,7 +1942,7 @@
         "evidence": {
           "answer": ["report.sessions-at-scale-small/followed"],
           "effects": ["report.sessions-at-scale-small/read-effects"],
-          "refusal": ["report.sessions-at-scale-small/followed"]
+          "refusal": ["report.sessions-at-scale-small/refusals"]
         },
         "packet": "C2"
       },
@@ -1810,7 +1954,7 @@
             "report.pinned-revision/after-a-newer-revision",
             "report.pinned-revision/page-identity",
             "report.sessions-at-scale-small/pages",
-            "report.sessions-at-scale-small/followed"
+            "report.sessions-at-scale-small/next-pages"
           ],
           "effects": [
             "report.pinned-revision/read-effects",
@@ -1819,7 +1963,7 @@
           "refusal": [
             "report.pinned-revision/expired-revision",
             "report.pinned-revision/unknown-revision",
-            "report.sessions-at-scale-small/followed"
+            "report.sessions-at-scale-small/refusals"
           ]
         },
         "packet": "P"
@@ -1828,7 +1972,7 @@
         "evidence": {
           "answer": [],
           "effects": ["report.sessions-at-scale-small/read-effects"],
-          "refusal": ["report.sessions-at-scale-small/followed"]
+          "refusal": ["report.sessions-at-scale-small/refusals"]
         },
         "packet": "C1"
       },
@@ -1949,7 +2093,10 @@
         "evidence": { "data": [], "failure": [] },
         "packet": "C5"
       },
-      "layout /": { "evidence": { "data": [], "failure": [] }, "packet": "C5" },
+      "layout /": {
+        "evidence": { "data": [], "failure": [] },
+        "packet": "C5"
+      },
       "layout skills": {
         "evidence": { "data": [], "failure": [] },
         "packet": "C5"
@@ -1984,8 +2131,14 @@
         "evidence": { "behaviour": [] },
         "packet": "C5"
       },
-      "+error.svelte": { "evidence": { "behaviour": [] }, "packet": "C5" },
-      "+layout.svelte": { "evidence": { "behaviour": [] }, "packet": "C5" },
+      "+error.svelte": {
+        "evidence": { "behaviour": [] },
+        "packet": "C5"
+      },
+      "+layout.svelte": {
+        "evidence": { "behaviour": [] },
+        "packet": "C5"
+      },
       "skills/+layout.svelte": {
         "evidence": { "behaviour": [] },
         "packet": "C5"
@@ -2000,8 +2153,14 @@
         "evidence": { "data": [], "failure": [] },
         "packet": "C5"
       },
-      "/sync": { "evidence": { "data": [], "failure": [] }, "packet": "C5" },
-      "/work": { "evidence": { "data": [], "failure": [] }, "packet": "C5" },
+      "/sync": {
+        "evidence": { "data": [], "failure": [] },
+        "packet": "C5"
+      },
+      "/work": {
+        "evidence": { "data": [], "failure": [] },
+        "packet": "C5"
+      },
       "/work/sessions": {
         "evidence": { "data": [], "failure": [] },
         "packet": "C5"
@@ -2010,7 +2169,10 @@
         "evidence": { "data": [], "failure": [] },
         "packet": "C5"
       },
-      "layout /": { "evidence": { "data": [], "failure": [] }, "packet": "C5" },
+      "layout /": {
+        "evidence": { "data": [], "failure": [] },
+        "packet": "C5"
+      },
       "layout skills": {
         "evidence": { "data": [], "failure": [] },
         "packet": "C5"

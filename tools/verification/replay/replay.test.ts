@@ -4,18 +4,18 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { JsonValue } from '../digest';
 import { captureManifest } from '../sandbox/world';
-import { type ActionRecord, effectsOf, type Observation, recordOf, valueAt } from './action';
+import { type ActionRecord, effectsOf, isWithoutEngine, type Observation, recordOf, valueAt } from './action';
 import type { Places } from './adapter';
 import { withInterruption } from './alterations';
 import { conversationsOf } from './conversations';
 import { differences } from './difference';
-import { fileRecords, isPrivateFile, isStorePrivate } from './files';
+import { fileRecords, isPrivateFile, isStorePrivate, isStoreRewritten } from './files';
 import { missedCases, rejectDisagreement } from './judge';
 import { createLabeller } from './opaque';
 import { labelPlaces } from './places';
 import { framed, unframed } from './procedures';
 import { assertInterruptible, inputOf } from './replay';
-import { labelContent, readContent, type StoreDump } from './store-content';
+import { decidedOf, EARLIER_REVISIONS, labelContent, readContent, type StoreDump } from './store-content';
 import { readWire } from './wire';
 
 const A = 'aaaaaaaa-0000-4000-8000-000000000001';
@@ -284,6 +284,22 @@ describe('changed files', () => {
     expect(await observe(() => writeFile(wal, ''))).toEqual({ files: [], mayHaveStored: true });
   });
 
+  test('of the store are written again by whoever moves its bytes, and not by whoever opens it', async () => {
+    const store = path.join(work, CONFIGURATION, 'usage-store.sqlite');
+    await writeFile(store, 'pages', { mode: 0o600 });
+    const isRewrittenBy = async (change: () => Promise<unknown>) => {
+      const before = await captureManifest(work);
+      await change();
+      return isStoreRewritten({ after: await captureManifest(work), before }, PLACES);
+    };
+    expect(await isRewrittenBy(() => writeFile(`${store}-wal`, ''))).toBe(false);
+    expect(await isRewrittenBy(() => writeFile(`${store}-shm`, 'index'))).toBe(false);
+    expect(await isRewrittenBy(() => writeFile(`${store}-wal`, 'frames'))).toBe(true);
+    expect(await isRewrittenBy(() => writeFile(`${store}-wal`, ''))).toBe(true);
+    expect(await isRewrittenBy(() => rm(`${store}-wal`))).toBe(false);
+    expect(await isRewrittenBy(() => writeFile(store, 'pages in another order'))).toBe(true);
+  });
+
   test('of the store may be seen by their owner alone', async () => {
     const store = path.join(work, CONFIGURATION, 'usage-store.sqlite');
     const isPrivate = async () => isStorePrivate(await captureManifest(work), PLACES);
@@ -295,6 +311,20 @@ describe('changed files', () => {
     await symlink('/etc/hostname', store);
     expect(await isPrivate()).toBe(false);
   });
+
+  test.each(['codex-session-cache.sqlite', 'codex-session-cache.sqlite-wal'])(
+    'of %s may too, though what it holds is not compared',
+    async (name) => {
+      const cache = path.join(work, CONFIGURATION, name);
+      const isPrivate = async () => isStorePrivate(await captureManifest(work), PLACES);
+      expect(await observe(() => writeFile(cache, '', { mode: 0o600 }))).toMatchObject({
+        files: [{ change: 'added', kind: 'file', mode: '600' }],
+      });
+      expect(await isPrivate()).toBe(true);
+      await chmod(cache, 0o644);
+      expect(await isPrivate()).toBe(false);
+    },
+  );
 
   test('that lead elsewhere are never opened', async () => {
     const { files } = await observe(() => symlink('/etc/hostname', path.join(work, 'home/link')));
@@ -346,6 +376,33 @@ describe('the content of the store', () => {
     expect(labelledContent(A, B)).toEqual(labelledContent(B, A));
   });
 
+  test('leaves out what a scenario leaves to chance, a table or one column of it', () => {
+    const tables = { jobs: [{ digest: 'drawn', id: 'one' }], other: [{ digest: 'held' }], revisions: [{ id: 'two' }] };
+    expect(decidedOf(tables, ['jobs.digest', 'revisions'])).toEqual({
+      jobs: [{ id: 'one' }],
+      other: [{ digest: 'held' }],
+    });
+  });
+
+  test('keeps the revision that is served when the earlier ones are left to chance', () => {
+    const rows = [
+      { row_count: 1, revision: 'earlier' },
+      { row_count: 2, revision: 'served' },
+    ];
+    const tables = {
+      served_report_current: [{ revision: 'served', singleton: 1 }],
+      served_report_revisions: rows,
+      served_report_support: rows,
+      usage_rows: rows,
+    };
+    expect(decidedOf(tables, [EARLIER_REVISIONS])).toEqual({
+      served_report_current: [{ revision: 'served', singleton: 1 }],
+      served_report_revisions: [{ row_count: 2, revision: 'served' }],
+      served_report_support: [{ row_count: 2, revision: 'served' }],
+      usage_rows: rows,
+    });
+  });
+
   test('describes a table whatever the layout of its statement', () => {
     const laidOut = "CREATE TABLE t(\n  a TEXT, -- a note\n  CHECK (a <> 'x  --y')\n)";
     expect(contentOf([], laidOut)).toEqual(contentOf([], "CREATE TABLE t (a TEXT, CHECK(a<>'x  --y'))"));
@@ -373,6 +430,13 @@ describe('the input of an action', () => {
     expect(history({ cursor: 'a', range: 1 }, ['cursor'])).toEqual(history({ cursor: null, range: 1 }, ['cursor']));
     expect(plot(false, '2026-07-15T10:00:00.000Z')).toEqual(plot(true, '2026-07-15T10:00:00.000Z'));
   });
+
+  test('keeps what stands beside a nested field that it repeats', () => {
+    const asked = (cursor: string | null, size: number) => history({ query: { cursor, size } }, ['query.cursor']);
+    expect(asked('a', 1)).toEqual(asked(null, 1));
+    expect(asked('a', 1)).not.toEqual(asked('a', 2));
+    expect(history({ query: null }, ['query.cursor'])).not.toEqual(history({ query: {} }, ['query.cursor']));
+  });
 });
 
 const actionRecord = (change: Partial<Omit<ActionRecord, 'written'>>): ActionRecord => ({
@@ -382,6 +446,7 @@ const actionRecord = (change: Partial<Omit<ActionRecord, 'written'>>): ActionRec
   leftRunning: 0,
   name: 'read',
   result: null,
+  rewrittenByReader: false,
   store: { exists: false, integrity: null, isPrivate: true, userVersion: null },
   stored: 'unchanged',
   ...change,
@@ -396,6 +461,19 @@ describe('effects', () => {
     expect(effectsOf(actionRecord({ files })).files).toEqual([
       { change: 'added', path: '<home>/.config/ai-usage/logs/data' },
     ]);
+  });
+});
+
+describe('an action', () => {
+  const procedures = { calls: [], kind: 'procedures' } as const;
+
+  test('is without an engine unless one takes part in it', () => {
+    expect(isWithoutEngine(procedures)).toBe(true);
+    expect(isWithoutEngine({ arguments: ['report'], kind: 'cli' })).toBe(true);
+    expect(isWithoutEngine({ besideEngine: true, kind: 'web', requests: [] })).toBe(false);
+    expect(isWithoutEngine({ kind: 'engine-once', request: '{}' })).toBe(false);
+    expect(isWithoutEngine({ kind: 'steps', steps: { one: procedures } })).toBe(true);
+    expect(isWithoutEngine({ besideEngine: true, kind: 'steps', steps: { one: procedures } })).toBe(false);
   });
 });
 
@@ -420,6 +498,29 @@ describe('a judged observation', () => {
     };
     expect(missedCases(scenario, observation(1))).toEqual([]);
     expect(missedCases(scenario, observation(2)).map(({ id }) => id)).toEqual(['test/value']);
+  });
+
+  test('misses a case that cannot read the answer, and does not hide an action that never ran', () => {
+    const reading = (action: string) => ({
+      cases: [
+        {
+          expected: 1,
+          id: 'test/value',
+          project: (seen: Observation) =>
+            (recordOf(seen, action).result as { rows: { value: number }[] }).rows[0]?.value ?? 0,
+        },
+      ],
+      fixture: { files: {}, id: 'test', tools: {}, version: 1 as const },
+      id: 'test',
+      perform: () => Promise.resolve(),
+    });
+    expect(missedCases(reading('read'), observation({ rows: [{ value: 1 }] }))).toEqual([]);
+    expect(
+      [null, [null], { rows: null }, { rows: [null] }].map((answer) =>
+        missedCases(reading('read'), observation(answer)).map(({ id }) => id),
+      ),
+    ).toEqual([['test/value'], ['test/value'], ['test/value'], ['test/value']]);
+    expect(() => missedCases(reading('never'), observation(null))).toThrow('Scenario test has no action never.');
   });
 
   test('disagrees with another by the action that differs', () => {

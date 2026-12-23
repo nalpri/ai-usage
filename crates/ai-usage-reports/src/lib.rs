@@ -1,0 +1,5 @@
+//! Assembling what a client reads: support, Overview, Breakdown, Campaign and Session projections, quota history,
+//! portable reports and the preview of a merge. The Rust counterpart of `packages/report-data` and
+//! `packages/usage-merge`.
+//!
+//! It reads through `ai-usage-store`. Applying a merge belongs to the engine.

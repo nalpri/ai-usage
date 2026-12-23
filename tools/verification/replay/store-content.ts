@@ -7,6 +7,8 @@ type Row = Readonly<Record<string, JsonValue>>;
 
 /** What `store-dump.ts` read, before anything in it was named or put in order. */
 export interface StoreDump {
+  /** Of a file that is no database, or a broken one: the digest of its bytes. */
+  readonly bytes?: string;
   readonly exists: boolean;
   readonly integrity?: string;
   readonly objects?: readonly Row[];
@@ -60,6 +62,40 @@ export const readContent = (dump: StoreDump): StoreDump => {
     tables: Object.fromEntries(sorted),
   };
 };
+
+/**
+ * Left to chance after an action that publishes twice in one instant: which of the earlier revisions of the report are
+ * kept. The one that is served always is, and stays compared with everything that belongs to it.
+ */
+export const EARLIER_REVISIONS = 'earlier revisions of the report';
+const REVISION_TABLE = /^served_/;
+
+/** The rows of the revision that is served. */
+const servedOf = (tables: Readonly<Record<string, readonly Row[]>>): Readonly<Record<string, readonly Row[]>> => {
+  const served = tables.served_report_current?.[0]?.revision;
+  return Object.fromEntries(
+    Object.entries(tables).map(([table, rows]) => [
+      table,
+      REVISION_TABLE.test(table) ? rows.filter(({ revision }) => revision === undefined || revision === served) : rows,
+    ]),
+  );
+};
+
+/** The tables without what is left to chance: a `table`, one `table.column` of it, or the earlier revisions. */
+export const decidedOf = (
+  tables: Readonly<Record<string, readonly Row[]>>,
+  undecided: readonly string[],
+): Readonly<Record<string, readonly Row[]>> =>
+  Object.fromEntries(
+    Object.entries(undecided.includes(EARLIER_REVISIONS) ? servedOf(tables) : tables)
+      .filter(([table]) => !undecided.includes(table))
+      .map(([table, rows]) => [
+        table,
+        rows.map((row) =>
+          Object.fromEntries(Object.entries(row).filter(([column]) => !undecided.includes(`${table}.${column}`))),
+        ),
+      ]),
+  );
 
 /** The content with its random identifiers named, a table at a time in the order of the table names. */
 export const labelContent = ({ tables, ...rest }: StoreDump, labeller: Labeller): JsonValue => {
