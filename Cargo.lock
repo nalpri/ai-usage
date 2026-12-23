@@ -200,6 +200,7 @@ dependencies = [
  "jiff",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror",
 ]
 
@@ -254,8 +255,11 @@ dependencies = [
  "ai-usage-store-writer",
  "base64",
  "hex",
+ "icu_collator",
  "jiff",
  "rusqlite",
+ "rustix",
+ "ryu-js",
  "serde",
  "serde_json",
  "sha2",

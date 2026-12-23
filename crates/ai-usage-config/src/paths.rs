@@ -114,13 +114,18 @@ pub fn resolve_from(base: &Path, path: &Path) -> PathBuf {
     without_dots(&base.join(path))
 }
 
-fn without_dots(path: &Path) -> PathBuf {
+/// The path without `.`, and without `..` except at the start of a relative one.
+pub(crate) fn without_dots(path: &Path) -> PathBuf {
     let mut resolved = PathBuf::new();
     for component in path.components() {
         match component {
-            Component::ParentDir => {
-                resolved.pop();
-            }
+            Component::ParentDir => match resolved.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    resolved.pop();
+                }
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                Some(Component::ParentDir | Component::CurDir) | None => resolved.push(component),
+            },
             Component::CurDir => {}
             Component::Prefix(_) | Component::RootDir | Component::Normal(_) => resolved.push(component),
         }

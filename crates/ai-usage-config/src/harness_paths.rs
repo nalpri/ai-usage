@@ -2,6 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::paths::without_dots;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Platform {
     Macos,
@@ -70,6 +72,7 @@ impl HarnessPaths {
     }
 
     pub fn on(platform: Platform, home: &Path) -> Self {
+        let home = &without_dots(home);
         // Where applications keep their settings, where those of Cursor track their edits, and where tools keep data.
         let (settings, cursor_tracking, data) = match platform {
             Platform::Macos => (

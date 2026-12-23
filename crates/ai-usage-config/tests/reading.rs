@@ -3,13 +3,14 @@
 #![allow(clippy::unwrap_used, reason = "a fixture that cannot be made fails its test")]
 
 use std::fs;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 
 use ai_usage_config::catalogue::SourceId;
 use ai_usage_config::config::Config;
 use ai_usage_config::error::ConfigFault;
 use ai_usage_config::files::ConfigFiles;
+use ai_usage_config::harness_paths::HarnessPaths;
 use ai_usage_config::paths::{Environment, RuntimePaths};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -89,6 +90,49 @@ fn a_relative_setting_starts_at_the_installation() {
     ] {
         assert_eq!(files.resolve(setting).to_str(), Some(path), "{setting:?}");
     }
+}
+
+#[test]
+fn a_home_and_an_installation_are_named_without_dots() {
+    let files = ConfigFiles::new(Path::new("/absent/../home/./fixture"), Path::new("/a/../installation/"));
+    assert_eq!(
+        files.home_config().to_str(),
+        Some("/home/fixture/.config/ai-usage/config.json")
+    );
+    assert_eq!(
+        files.installation_config().to_str(),
+        Some("/installation/ai-usage.config.json")
+    );
+    for (home, sessions) in [
+        ("/absent/../../home", "/home/.codex/sessions"),
+        ("../a/../../b", "../../b/.codex/sessions"),
+    ] {
+        let paths = HarnessPaths::below(Path::new(home));
+        assert_eq!(paths.codex.sessions.to_str(), Some(sessions), "{home}");
+    }
+}
+
+#[test]
+fn an_installation_that_was_not_exported_is_refused() {
+    let places = Places::new();
+    let files = places.files();
+    let module = places.root.path().join("installation/ai-usage.config.ts");
+    fs::write(&module, "export default { cursor: { user: 'u' } };").unwrap();
+    let told = files.read_effective().unwrap_err().to_string();
+    assert!(told.contains(module.to_str().unwrap()), "{told}");
+    assert!(told.contains("tools/export-config.ts"), "{told}");
+
+    fs::write(files.installation_config(), "{}").unwrap();
+    assert_eq!(files.read_effective().unwrap(), Config::default());
+}
+
+#[test]
+fn the_schema_of_an_editor_is_a_text() {
+    assert!(
+        Places::installation(&json!({ "$schema": false }))
+            .unwrap_err()
+            .ends_with(" at $schema")
+    );
 }
 
 #[test]
@@ -237,6 +281,70 @@ fn a_home_file_with_another_name_is_refused() {
     ));
 }
 
+/// Links to a file that is not there, to themselves, and to a directory that nobody may look into.
+#[test]
+fn a_file_that_cannot_be_looked_at_is_not_an_absent_one() {
+    let places = Places::new();
+    let files = places.files();
+    let closed = places.root.path().join("closed");
+    fs::create_dir(&closed).unwrap();
+    let own = files.installation_config();
+    for target in [Path::new("/absent/file"), &own] {
+        symlink(target, &own).unwrap();
+        let error = files.read_installation().unwrap_err();
+        assert!(matches!(error.fault(), ConfigFault::Io(_)), "{error:?}");
+        fs::remove_file(&own).unwrap();
+        for file in [files.home_config(), files.machine_file()] {
+            symlink(target, file).unwrap();
+        }
+        for fault in [files.read_home().unwrap_err(), files.read_machine().unwrap_err()] {
+            assert!(matches!(fault.fault(), ConfigFault::UnsafeFile(_)), "{fault:?}");
+        }
+        for file in [files.home_config(), files.machine_file()] {
+            fs::remove_file(file).unwrap();
+        }
+    }
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+    // Permissions mean nothing to an administrator.
+    if fs::read_dir(&closed).is_err() {
+        let files = ConfigFiles::new(&closed, &closed);
+        for fault in [files.read_home().unwrap_err(), files.read_installation().unwrap_err()] {
+            assert!(matches!(fault.fault(), ConfigFault::Io(_)), "{fault:?}");
+        }
+    }
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[test]
+fn a_pipe_is_refused_at_once() {
+    let places = Places::new();
+    let files = places.files();
+    let pipe = places.root.path().join("pipe");
+    let mode = rustix::fs::Mode::from_raw_mode(0o600);
+    rustix::fs::mkfifoat(rustix::fs::CWD, &pipe, mode).unwrap();
+    symlink(&pipe, files.installation_config()).unwrap();
+    let error = files.read_installation().unwrap_err();
+    assert!(matches!(error.fault(), ConfigFault::NotRegular(_)), "{error:?}");
+    fs::rename(&pipe, files.home_config()).unwrap();
+    let error = files.read_home().unwrap_err();
+    assert!(matches!(error.fault(), ConfigFault::UnsafeFile(_)), "{error:?}");
+}
+
+/// Another program can leave half of a character, and a number JavaScript reads as an infinity.
+#[test]
+fn a_file_javascript_wrote_is_read() {
+    let places = Places::new();
+    let files = places.files();
+    fs::write(files.machine_file(), r#"{"id": "m", "label": "cut \ud83d"}"#).unwrap();
+    assert_eq!(files.read_machine().unwrap().unwrap().label, "cut \u{fffd}");
+    let label = r#"{"campaignLabelOverrides": [{"campaignKey": "k", "label": "cut \ud83d"}], "later": 1e400}"#;
+    fs::write(files.home_config(), label).unwrap();
+    assert_eq!(files.read_home().unwrap().campaign_labels[0].label, "cut \u{fffd}");
+    fs::write(files.installation_config(), r#"{"cursor": {"user": "\ud83d"}}"#).unwrap();
+    let cursor = files.read_installation().unwrap().cursor.unwrap();
+    assert_eq!(cursor.user.as_deref(), Some("\u{fffd}"));
+}
+
 #[test]
 fn a_file_that_is_not_text_is_refused() {
     let places = Places::new();
@@ -262,6 +370,15 @@ fn a_refusal_says_where_the_value_stands_and_not_what_it_is() {
             json!({ "sourcePolicies": { "codex.sessions": { "enabled": secret } } }),
             "sourcePolicies.codex.sessions.enabled",
         ),
+        (
+            json!({ "skills": { "targets": { "codex": { "enabled": true, "kind": "native", "path": 7, "scope": "system" } } } }),
+            "skills.targets.codex.path",
+        ),
+        (
+            json!({ "skills": { "connectors": { "Not Kebab": {} } } }),
+            "skills.connectors.Not Kebab",
+        ),
+        (json!({ "skills": secret }), "skills"),
         (json!(secret), ""),
     ] {
         fs::write(places.files().home_config(), document.to_string()).unwrap();
@@ -271,6 +388,15 @@ fn a_refusal_says_where_the_value_stands_and_not_what_it_is() {
             matches!(error.fault(), ConfigFault::Invalid { field, .. } if field == place),
             "{error:?}"
         );
+        assert!(error.to_string().ends_with(place), "{error}");
+    }
+    for (document, place) in [
+        (json!({ "id": "m" }), " at label"),
+        (json!({ "id": "", "label": "a" }), " at id"),
+    ] {
+        fs::write(places.files().machine_file(), document.to_string()).unwrap();
+        let told = places.files().read_machine().unwrap_err().to_string();
+        assert!(told.ends_with(place), "{told}");
     }
     fs::write(places.files().home_config(), format!("{{ \"github\": {secret}")).unwrap();
     let error = places.files().read_home().unwrap_err();

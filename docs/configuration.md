@@ -16,9 +16,12 @@ do `skills`, `skills.targets` and `skills.connectors`. `projectAliases` and
 `sourcePolicies` say how the accounts and the work of one person are used. They
 are refused in an installation.
 
-A relative path in either file starts at the installation, wherever the program
-was started. `AI_USAGE_ROOT_DIR` names another installation. The other variables
-are in the [development guide](development.md).
+A relative path in `cursor`, in either file, starts at the installation, wherever
+the program was started. Write the paths of `skills` as absolute ones: a relative
+one starts wherever the program was started. No path expands `~`.
+
+`AI_USAGE_ROOT_DIR` names another installation. The other variables are in the
+[development guide](development.md).
 
 The home directory of ai-usage is private. A `config.json` or a `machine.json`
 that is a link, or that has a second name, is refused.
@@ -46,6 +49,11 @@ beside the place of `ai-usage.config.ts`:
 `$schema` lets an editor check and complete the file. The path above is the one
 from a checkout. It configures nothing.
 
+An installation that only has `ai-usage.config.ts` is refused, with the name of
+that file: its settings would otherwise be lost without a word. Once
+`ai-usage.config.json` is there, the candidate no longer looks at the module.
+
 This file is new, so nothing older has to stay readable: an unknown setting is
 refused with its place, such as `unknown field: cursor.usageExportsDir`. The
 rules of the home file, of `machine.json` and of the environment do not change.
+An error also names the setting that is wrong, and never its value.
