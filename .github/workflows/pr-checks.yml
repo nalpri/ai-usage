@@ -70,10 +70,12 @@ jobs:
               # First: a text under it still has to pass the guard below.
               tools/verification/*) code=true; rust=true; verification=complete ;;
               # Before the texts: a crate may be tested against one. A script kept
-              # there is linted and type-checked with the others.
+              # there gets the checks of the application. They refuse a .ts file
+              # that no TypeScript project includes.
               crates/*.ts|crates/*.tsx|crates/*.js|crates/*.jsx|crates/*.mjs|crates/*.cjs|crates/*.svelte)
                 code=true; rust=true ;;
-              crates/*|.cargo/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|rustfmt.toml|clippy.toml) rust=true ;;
+              crates/*|.cargo/config.toml|.cargo/config) rust=true ;;
+              Cargo.toml|Cargo.lock|rust-toolchain.toml|rustfmt.toml|clippy.toml) rust=true ;;
               # A tools test runs the hook command this file declares.
               .claude/settings.json) code=true ;;
               *.md|docs/*|plans/*|.claude/*|.agent-memory/*|LICENSE) ;;

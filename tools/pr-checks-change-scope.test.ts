@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { bundlePlot } from './build-candidate';
+import { fixtureEnvironment, fixtureGit } from './git-fixture.test-helper';
 import { workflowScript, workflowShell } from './workflow-script.test-helper';
 
 /**
@@ -27,7 +28,7 @@ const scopeScript = async (): Promise<string> =>
 const run = async (command: readonly string[], cwd: string, env: Record<string, string> = {}): Promise<void> => {
   const child = Bun.spawn([...command], {
     cwd,
-    env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', ...env },
+    env: fixtureEnvironment(env),
     stderr: 'pipe',
     stdout: 'ignore',
   });
@@ -37,16 +38,13 @@ const run = async (command: readonly string[], cwd: string, env: Record<string, 
   }
 };
 
-const git = (repository: string, ...args: string[]): Promise<void> =>
-  run(['git', '-c', 'user.name=Scope', '-c', 'user.email=scope@example.invalid', ...args], repository);
-
 const commitFiles = async (repository: string, files: readonly string[], message: string): Promise<void> => {
   for (const file of files) {
     await mkdir(path.dirname(path.join(repository, file)), { recursive: true });
     await writeFile(path.join(repository, file), `${message}\n`);
   }
-  await git(repository, 'add', '--', ...files);
-  await git(repository, 'commit', '--quiet', '--no-gpg-sign', '-m', message);
+  await fixtureGit(repository, 'add', '--', ...files);
+  await fixtureGit(repository, 'commit', '--quiet', '--no-gpg-sign', '-m', message);
 };
 
 const scopeOf = async (changedFiles: readonly string[]): Promise<Record<string, string>> => {
@@ -54,7 +52,7 @@ const scopeOf = async (changedFiles: readonly string[]): Promise<Record<string, 
   temporaryDirectories.push(root);
   const repository = path.join(root, 'repository');
   await mkdir(repository);
-  await git(repository, 'init', '--quiet');
+  await fixtureGit(repository, 'init', '--quiet');
   await commitFiles(repository, ['base.txt'], 'base');
   await commitFiles(repository, changedFiles, 'change');
   const output = path.join(root, 'github-output');
@@ -98,7 +96,8 @@ describe('PR Checks change scope', () => {
       ['Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'rustfmt.toml', 'clippy.toml', 'docs/guide.md'],
       RUST,
     ],
-    ['the configuration of cargo', ['.cargo/config.toml'], RUST],
+    ['the configuration of cargo', ['.cargo/config.toml', '.cargo/config'], RUST],
+    ['a script beside the configuration of cargo', ['.cargo/hooks/check.ts'], APPLICATION],
     // The text can be what a Rust test reads.
     ['a text of a crate', ['crates/ai-usage-skills/tests/fixtures/SKILL.md'], RUST],
     ['a manifest of cargo outside the workspace', ['apps/web/Cargo.toml'], APPLICATION],

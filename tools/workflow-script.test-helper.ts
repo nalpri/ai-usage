@@ -20,13 +20,5 @@ export const workflowScript = async (job: string, stepId: string): Promise<strin
   return step.run;
 };
 
-/** GitHub's default `run` shell. */
-export const workflowShell = (script: string): readonly string[] => [
-  'bash',
-  '--noprofile',
-  '--norc',
-  '-eo',
-  'pipefail',
-  '-c',
-  script,
-];
+/** How GitHub runs a `run` step that names no shell: without `pipefail`, which only `shell: bash` adds. */
+export const workflowShell = (script: string): readonly string[] => ['bash', '-e', '-c', script];

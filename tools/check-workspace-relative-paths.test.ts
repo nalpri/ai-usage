@@ -40,17 +40,23 @@ test('reports a relative path into another workspace package', async () => {
   expect(result.stderr).toContain(`apps/web/src/index.ts:1:9 ${relativeWorkspacePrefix}`);
 });
 
-test('leaves the Rust workspace alone at the root, and nothing of the same name elsewhere', async () => {
+test('leaves the builds of the Rust workspace and the data of its tests alone, and nothing else', async () => {
   const root = await createFixture();
-  await writeSource(root, 'crates/ai-usage-domain/tests/make.ts');
   await writeSource(root, 'target/debug/build/out.ts');
+  await writeSource(root, 'crates/ai-usage-sources/tests/fixtures/session.json');
   expect(runChecker(root)).toEqual({ exitCode: 0, stderr: '' });
 
-  await writeSource(root, 'apps/web/src/target/index.ts');
-  await writeSource(root, 'apps/web/src/crates/index.ts');
+  const refused = [
+    'apps/web/src/crates/session.json',
+    'apps/web/src/target/index.ts',
+    'crates/ai-usage-domain/tests/golden/make.js',
+    'crates/ai-usage-domain/tests/golden/make.ts',
+  ];
+  await Promise.all(refused.map((file) => writeSource(root, file)));
   const { stderr } = runChecker(root);
-  expect(stderr).toContain('apps/web/src/target/index.ts:1');
-  expect(stderr).toContain('apps/web/src/crates/index.ts:1');
+  for (const file of refused) {
+    expect(stderr).toContain(`${file}:1`);
+  }
 });
 
 test('ignores the source copies in a Stryker mutation sandbox', async () => {
