@@ -39,7 +39,7 @@ const commitSource = async (): Promise<ReferencePin> => {
     planning: { main: commit, quotas: commit },
     platforms: [hostPlatform()],
     repository: 'https://example.invalid/repository',
-    sourceSha256: (await digestReferenceSource(repository)).sha256,
+    sourceSha256: (await digestReferenceSource(repository, ['.git'])).sha256,
     toolchain: { bun: Bun.version },
     tree: (await git('rev-parse', 'HEAD^{tree}')).trim(),
     version: 1,

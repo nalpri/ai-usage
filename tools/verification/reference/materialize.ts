@@ -41,10 +41,9 @@ const DEPENDENCIES = 'node_modules';
 /** The production web build. Only a copy made for it holds one, under a pinned digest of its own. */
 export const WEB_OUTPUT = 'apps/web/.output-build';
 
-const DIGESTED_APART = new Set(['.git', DEPENDENCIES, WEB_OUTPUT]);
-
-export const digestReferenceSource = (directory: string) =>
-  digestTree(directory, (relativePath) => DIGESTED_APART.has(relativePath));
+/** Everything else counts, a repository included: the reference is an export and holds none. */
+export const digestReferenceSource = (directory: string, digestedApart: readonly string[] = []) =>
+  digestTree(directory, (relativePath) => relativePath === DEPENDENCIES || digestedApart.includes(relativePath));
 
 const digestDependencies = (directory: string) => digestTree(path.join(directory, DEPENDENCIES));
 
@@ -81,6 +80,18 @@ const assertSource = async (directory: string, pin: ReferencePin): Promise<void>
 };
 
 const referenceDirectory = (cacheRoot: string, commit: string): string => path.join(cacheRoot, 'reference', commit);
+
+/** A link to a directory is not one: what it leads to is checked and may still belong to somebody else. */
+export const isRealDirectory = async (directory: string): Promise<boolean> => {
+  try {
+    return (await lstat(directory)).isDirectory();
+  } catch (error) {
+    if (errorCode(error) === 'ENOENT') {
+      return false;
+    }
+    throw error;
+  }
+};
 
 export const directoryExists = async (directory: string): Promise<boolean> => {
   try {
@@ -184,7 +195,7 @@ export const verifyReferenceTree = async (
   return { bun, directory, pin };
 };
 
-const removeInterruptedBuilds = async (directory: string): Promise<void> => {
+export const removeInterruptedBuilds = async (directory: string): Promise<void> => {
   const parent = path.dirname(directory);
   for (const name of await readdir(parent)) {
     if (name.startsWith(`${path.basename(directory)}.partial-`)) {

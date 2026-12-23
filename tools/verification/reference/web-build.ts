@@ -1,5 +1,7 @@
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import path from 'node:path';
+import { brotliDecompressSync, gunzipSync } from 'node:zlib';
 import { byCodeUnit, sha256, walkTree } from '../digest';
 import { withLease } from '../lease';
 import { VerificationRefusal } from '../refusal';
@@ -9,9 +11,11 @@ import {
   assertDependencies,
   digestReferenceSource,
   directoryExists,
+  isRealDirectory,
   type MaterializeOptions,
   materializeReference,
   type ReferenceTree,
+  removeInterruptedBuilds,
   verificationCacheRoot,
   WEB_OUTPUT,
 } from './materialize';
@@ -19,12 +23,50 @@ import type { ReferencePin } from './pin';
 
 const BUILD_SCRIPT = path.join(import.meta.dir, 'build-web.sh');
 const BUILD_TIMEOUT_MS = 240_000;
-/** The adapter embeds the modification time of every static file, which is when the build copied it. */
-const EMBEDDED_TIME = /"mtime":\d+/g;
+/** Its own processes end with it, however it ends. It sees no network. */
+const ISOLATION = [
+  '--user',
+  '--map-root-user',
+  '--mount',
+  '--net',
+  '--pid',
+  '--fork',
+  '--kill-child',
+  '--mount-proc',
+] as const;
 const ADAPTER_MODULE = 'sveltekit/adapter-bun.generated.js';
+/** One static file in the table the adapter embeds, with when the build copied it. */
+const ASSET_LINE = '["client_asset"';
+const EMBEDDED_TIME = /"mtime":\d+/g;
+const TRAILING_COMMA = /,$/;
+
+/** The table lists the static files in the order the disk gave them, which no lookup by path depends on. */
+const stableAdapterModule = (content: string): string => {
+  const lines = content
+    .replaceAll(EMBEDDED_TIME, '"mtime":0')
+    .split('\n')
+    .map((line) => (line.startsWith(ASSET_LINE) ? line.replace(TRAILING_COMMA, '') : line));
+  const assets = lines.filter((line) => line.startsWith(ASSET_LINE)).sort(byCodeUnit);
+  return lines.map((line) => (line.startsWith(ASSET_LINE) ? assets.shift() : line)).join('\n');
+};
+
+/** A file as every machine builds it. The bytes of a compressed one depend on the processor, not what it holds. */
+export const stableContent = (file: string, content: Buffer): Buffer | string => {
+  switch (path.extname(file)) {
+    case '.br':
+      return brotliDecompressSync(content);
+    case '.gz':
+      return gunzipSync(content);
+    default:
+      return file === ADAPTER_MODULE ? stableAdapterModule(content.toString('utf8')) : content;
+  }
+};
 
 const digestWebOutput = async (directory: string): Promise<string> => {
   const root = path.join(directory, WEB_OUTPUT);
+  if (!(await isRealDirectory(root))) {
+    throw new VerificationRefusal('reference.web-build-mismatch', 'The web build is not a directory of its own.');
+  }
   const lines: string[] = [];
   for (const { kind, path: file } of await walkTree(root)) {
     if (kind === 'directory') {
@@ -33,9 +75,7 @@ const digestWebOutput = async (directory: string): Promise<string> => {
     if (kind !== 'file') {
       throw new VerificationRefusal('reference.web-build-mismatch', `The web build holds a ${kind}: ${file}.`);
     }
-    const content = await readFile(path.join(root, file));
-    const stable = file === ADAPTER_MODULE ? content.toString('utf8').replaceAll(EMBEDDED_TIME, '"mtime":0') : content;
-    lines.push(`${file}\0${sha256(stable)}`);
+    lines.push(`${file}\0${sha256(stableContent(file, await readFile(path.join(root, file))))}`);
   }
   return sha256(lines.sort(byCodeUnit).join('\n'));
 };
@@ -43,7 +83,7 @@ const digestWebOutput = async (directory: string): Promise<string> => {
 /** Refuses a copy whose source, installed dependencies or web output differ from the pin. */
 export const assertBuilt = async (directory: string, pin: ReferencePin): Promise<void> => {
   await assertDependencies(directory, pin);
-  const { sha256: source } = await digestReferenceSource(directory);
+  const { sha256: source } = await digestReferenceSource(directory, [WEB_OUTPUT]);
   const output = await digestWebOutput(directory);
   if (source !== pin.sourceSha256 || output !== pin.webBuildSha256) {
     throw new VerificationRefusal(
@@ -72,7 +112,7 @@ const buildOutput = async (reference: ReferenceTree, staging: string): Promise<s
   await writeFile(path.join(source, '.git', 'HEAD'), `${reference.pin.commit}\n`);
   const { sh, unshare } = await resolveHostTools();
   await requireCommand(
-    [unshare, '--user', '--map-root-user', '--mount', '--net', sh, BUILD_SCRIPT, source, mountPoint, reference.bun],
+    [unshare, ...ISOLATION, sh, BUILD_SCRIPT, source, mountPoint, reference.bun, homedir()],
     { cwd: staging, env: hostToolEnvironment(), timeoutMs: BUILD_TIMEOUT_MS },
     'reference.web-build-failed',
   );
@@ -97,6 +137,7 @@ export const materializeWebReference = async (
       await assertBuilt(directory, pin);
       return built;
     }
+    await removeInterruptedBuilds(directory);
     const staging = await mkdtemp(`${directory}.partial-`);
     try {
       // The output joins an untouched copy: whatever else the build generated stays behind.
