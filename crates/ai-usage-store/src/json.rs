@@ -1,11 +1,12 @@
 //! JSON as the stored rows hold it: the bytes `JSON.stringify` writes for what `JSON.parse` read.
 //!
 //! The store keeps digests of such texts and compares them for ever, so a single other byte makes a known row look new.
-//! What comes from outside is read with `ai_usage_domain::json_input`, which says how a text that JavaScript cut inside a
-//! character differs.
+//! What comes from outside is read with [`json_input`](ai_usage_domain::json_input), which says how a text that JavaScript
+//! cut inside a character differs. A number that it found out of range is written as `null`.
 
 use std::cmp::Ordering;
 
+use ai_usage_domain::json_input::is_out_of_range;
 use serde_json::{Map, Value};
 use sha2::{Digest as _, Sha256};
 
@@ -48,6 +49,7 @@ type Entries<'a> = Vec<(&'a String, &'a Value)>;
 fn write_value(text: &mut String, value: &Value, order: &impl Fn(&mut Entries<'_>)) {
     match value {
         Value::Null => text.push_str("null"),
+        Value::Object(_) if is_out_of_range(value) => text.push_str("null"),
         Value::Bool(true) => text.push_str("true"),
         Value::Bool(false) => text.push_str("false"),
         Value::Number(number) => match number.as_f64() {

@@ -3,7 +3,7 @@
 
 use ai_usage_platform::interruption::{InterruptionPoint, interruption_point};
 use ai_usage_store::json::stringify;
-use ai_usage_store::quota_observation::{QuotaConfidence, QuotaObservation, ResetCredits};
+use ai_usage_store::quota_observation::{QuotaConfidence, QuotaObservation, ResetCredits, instant_ms};
 use ai_usage_store::{StoreError, StoreErrorReason, StoreFailure};
 use jiff::{SignedDuration, Timestamp};
 use rusqlite::{Connection, OptionalExtension as _, params, params_from_iter};
@@ -532,7 +532,8 @@ fn store_cursor(
 
 /// An instant in any spelling with a zone, in milliseconds. A row may hold one that no version of the store writes.
 fn read_instant(text: &str) -> Option<i64> {
-    text.parse().ok().map(Timestamp::as_millisecond)
+    // A timestamp ends a day before the last one that can be written.
+    instant_ms(text).or_else(|| text.parse().ok().map(Timestamp::as_millisecond))
 }
 
 /// An instant as every row of the store spells it.

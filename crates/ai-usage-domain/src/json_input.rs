@@ -5,24 +5,52 @@
 //! - Half of a surrogate pair, which is what a program leaves when it cuts a text inside a character. It reads as
 //!   U+FFFD. That is also what SQLite holds once the TypeScript application stored such a text.
 //! - A number out of the range of a double. JavaScript reads an infinity, which its checks for a finite number refuse
-//!   and which it writes back as `null`. It reads as `null`.
+//!   and which it writes back as `null`. A [`Value`] cannot hold one, so it holds an object in its place that
+//!   [`is_out_of_range`] knows. Whoever expects a number, a null, a text or a list refuses it, and whoever does not look
+//!   at that member never meets it. Whoever takes an object without a required member has to ask.
+//!   `ai_usage_store::json` writes it as `null`; `serde_json` would write the object.
 //!
 //! What still differs from the TypeScript application:
 //!
 //! - JSON written again from a cut text, and a digest over it: `JSON.stringify` spells the half that is left, `\ud800`,
 //!   and here it is U+FFFD. What one application stored is new to the other, once.
-//! - A check that refuses an infinity and accepts a `null` accepts such a number here.
-//! - A value nested deeper than 128 levels is refused.
+//! - Two members whose names differ only in the half that is left are one here, with the value of the last.
+//! - A value nested deeper than 127 levels is refused. A number out of range counts as one level.
+//! - A whole number written `1.0` or `1e3` is no integer to a derived type. Read a double where that may come.
 
-use serde::de::{DeserializeOwned, IgnoredAny};
+use serde::de::{DeserializeOwned, Error as _, IgnoredAny};
+use serde_json::Value;
 
-/// Reads one value, and refuses whatever else JavaScript refuses.
+/// The only member of the object that stands for a number out of range. No program writes such a member.
+const OUT_OF_RANGE: &str = "ai-usage: number out of range";
+const OUT_OF_RANGE_JSON: &str = r#"{"ai-usage: number out of range":null}"#;
+
+/// Reads one value, and refuses whatever else JavaScript refuses. A member that is repeated has its last value. The error
+/// has a position only if it is one in `text`.
 pub fn from_str<T: DeserializeOwned>(text: &str) -> Result<T, serde_json::Error> {
     // Nearly every text is read at once. Only one that was refused is searched for what JavaScript accepts.
-    serde_json::from_str(text).or_else(|error| match replaced(text) {
-        Some(text) => serde_json::from_str(&text),
-        None => Err(error),
+    serde_json::from_str(text).or_else(|refused| {
+        let replaced = replaced(text);
+        // A derived type refuses a repeated member, and a value does not.
+        match serde_json::from_str::<Value>(replaced.as_deref().unwrap_or(text)) {
+            Ok(value) => serde_json::from_value(value),
+            Err(_) if replaced.is_none() => Err(refused),
+            Err(error) => Err(without_position(&error)),
+        }
     })
+}
+
+/// Whether the value stands for a number out of the range of a double, which is an infinity to JavaScript.
+pub fn is_out_of_range(value: &Value) -> bool {
+    value
+        .as_object()
+        .is_some_and(|members| members.len() == 1 && members.contains_key(OUT_OF_RANGE))
+}
+
+fn without_position(error: &serde_json::Error) -> serde_json::Error {
+    let position = format!(" at line {} column {}", error.line(), error.column());
+    let message = error.to_string();
+    serde_json::Error::custom(message.strip_suffix(&position).unwrap_or(&message))
 }
 
 /// The text with what `serde_json` refuses replaced, or `None` when there is no such thing. What is no JSON stays so.
@@ -92,7 +120,7 @@ fn number_at(text: &str) -> (usize, Option<&'static str>) {
     let is_infinite = number.parse().is_ok_and(f64::is_infinite);
     // Rust reads numbers that are none in JSON, such as `01e400`.
     let is_json = || serde_json::from_str::<IgnoredAny>(number).is_ok();
-    (length, (is_infinite && is_json()).then_some("null"))
+    (length, (is_infinite && is_json()).then_some(OUT_OF_RANGE_JSON))
 }
 
 #[cfg(test)]
@@ -100,7 +128,7 @@ mod tests {
     use serde::Deserialize;
     use serde_json::{Value, json};
 
-    use super::from_str;
+    use super::{from_str, is_out_of_range};
 
     #[test]
     fn half_of_a_surrogate_pair_reads_as_the_replacement_character() {
@@ -123,31 +151,68 @@ mod tests {
     }
 
     #[test]
-    fn a_number_out_of_range_reads_as_null() {
-        let long = format!("[{}, 1e308, -2]", "9".repeat(400));
-        for (text, expected) in [
-            ("1e400", json!(null)),
-            ("-1E+400", json!(null)),
-            (
-                r#"{"a":1e400,"b":"1e400","c":[-1.5e999]}"#,
-                json!({ "a": null, "b": "1e400", "c": [null] }),
-            ),
-            (&long, json!([null, 1e308, -2])),
-            ("1e-400", json!(0.0)),
+    fn a_number_out_of_range_is_marked_and_is_neither_a_number_nor_a_null_nor_a_text() {
+        for text in ["1e400", "-1E+400", &"9".repeat(400)] {
+            let value: Value = from_str(text).unwrap();
+            assert!(is_out_of_range(&value), "{text}");
+            assert!(!value.is_null() && !value.is_number() && !value.is_string() && !value.is_array());
+        }
+        let value: Value = from_str(r#"{"a":1e400,"b":"1e400","c":[-1.5e999, 1e308, 1e-400]}"#).unwrap();
+        assert!(is_out_of_range(&value["a"]) && is_out_of_range(&value["c"][0]));
+        assert_eq!(
+            (&value["b"], &value["c"][1], &value["c"][2]),
+            (&json!("1e400"), &json!(1e308), &json!(0.0))
+        );
+        for other in [value, json!(null), json!({}), json!({ "a": null }), json!(f64::MAX)] {
+            assert!(!is_out_of_range(&other), "{other}");
+        }
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct Line {
+        title: String,
+        size: Option<f64>,
+    }
+
+    #[test]
+    fn a_known_shape_ignores_what_it_does_not_read_and_refuses_a_number_out_of_range_that_it_does() {
+        let line: Line = from_str(r#"{"title": "cut \ud83d", "size": 2, "other": ["\udc00", 1e400]}"#).unwrap();
+        assert_eq!((line.title.as_str(), line.size), ("cut \u{fffd}", Some(2.0)));
+        for text in [
+            r#"{"title": "one", "size": 1e400}"#,
+            r#"{"title": 1e400, "size": null}"#,
         ] {
-            assert_eq!(from_str::<Value>(text).unwrap(), expected, "{text}");
+            assert!(from_str::<Line>(text).is_err(), "{text}");
         }
     }
 
     #[test]
-    fn a_value_of_a_known_shape_is_read_the_same_way() {
-        #[derive(Deserialize)]
-        struct Line {
-            title: String,
-            size: Option<f64>,
+    fn a_repeated_member_has_its_last_value() {
+        let line: Line = from_str(r#"{"title": "one", "size": 1, "title": "two", "size": null}"#).unwrap();
+        assert_eq!((line.title.as_str(), line.size), ("two", None));
+        // Two names in JavaScript, which tells the halves apart.
+        assert_eq!(
+            from_str::<Value>(r#"{"\ud800": 1, "\udc00": 2}"#).unwrap(),
+            json!({ "\u{fffd}": 2 })
+        );
+    }
+
+    #[test]
+    fn an_error_counts_in_the_text_it_was_given_or_not_at_all() {
+        let error = from_str::<Value>(r#"{"title": "one", x}"#).unwrap_err();
+        assert_eq!((error.line(), error.column()), (1, 18));
+        for text in [r#"{"title": "\ud800", x}"#, r#"{"size": 1e400, x}"#] {
+            let error = from_str::<Value>(text).unwrap_err();
+            assert_eq!(error.to_string(), "key must be a string", "{text}");
+            assert_eq!((error.line(), error.column()), (0, 0));
         }
-        let line: Line = from_str(r#"{"title": "cut \ud83d", "size": 1e400, "other": "\udc00"}"#).unwrap();
-        assert_eq!((line.title.as_str(), line.size), ("cut \u{fffd}", None));
+    }
+
+    #[test]
+    fn lists_are_read_127_levels_deep() {
+        let nested = |levels: usize| format!("{}{}", "[".repeat(levels), "]".repeat(levels));
+        assert!(from_str::<Value>(&nested(127)).is_ok());
+        assert!(from_str::<Value>(&nested(128)).is_err());
     }
 
     #[test]
