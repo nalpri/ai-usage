@@ -222,23 +222,27 @@ export const engineCommandRefusal: Scenario = {
     const once = (request: string) => ({ kind: 'engine-once', request }) as const;
     await perform('publish', once(engineRequest(1, { command: 'publish' })), 0);
     // Serving makes the engine collect. Refused requests come at the instant it last did, in a store it knows: serving
-    // alone then changes next to nothing, and a refusal that dates an older row again is seen.
-    await perform('first-served', serve([]), 0);
-    await perform('served', serve([]), 1);
-    await perform('refused', serve(REFUSED.map(({ request }) => request)), 1);
-    await perform('refused-once', once(rename(10, { unknown: true })), 2);
-    await perform('refused-option', { arguments: ['quota', '--no-such-option'], kind: 'cli' }, 2);
-    await perform('served-with-web', web([]), 3);
-    await perform('refused-by-web', web(WEB_REFUSED.map(({ request }) => request)), 3);
+    // alone then changes next to nothing, and a refusal that dates an older row again is seen. A port publishes a quota
+    // reading at the next start, so a start that reads one comes before the start that is compared.
+    await perform('first-served', serve([]), 1);
+    await play('publish-reading', once(engineRequest(16, { command: 'publish' })), instant(2));
+    await play('settled', serve([]), instant(3));
+    await perform('served', serve([]), 3);
+    await perform('refused', serve(REFUSED.map(({ request }) => request)), 3);
+    await perform('refused-once', once(rename(10, { unknown: true })), 4);
+    await perform('refused-option', { arguments: ['quota', '--no-such-option'], kind: 'cli' }, 4);
+    await play('settled-again', serve([]), instant(5));
+    await perform('served-with-web', web([]), 5);
+    await perform('refused-by-web', web(WEB_REFUSED.map(({ request }) => request)), 5);
     // The store keeps the three latest revisions, and chooses between two of one instant by their random identifiers.
     // A serving engine publishes twice at each of its instants. These publish once, so that only the action declared
     // undecided meets that choice.
-    await play('publish-again', once(engineRequest(11, { command: 'publish' })), instant(4));
-    await play('between-1', once(rename(12, { label: BETWEEN[0] })), instant(5));
-    await perform('accepted-once', once(rename(13, { label: LABELS.once })), 6);
-    await perform('accepted', serve([commands(rename(14))]), 7);
-    await play('between-2', once(rename(15, { label: BETWEEN[1] })), instant(8));
-    await perform('accepted-by-web', web([renameByPage('POST', LABELS.page)]), 9);
+    await play('publish-again', once(engineRequest(11, { command: 'publish' })), instant(6));
+    await play('between-1', once(rename(12, { label: BETWEEN[0] })), instant(7));
+    await perform('accepted-once', once(rename(13, { label: LABELS.once })), 8);
+    await perform('accepted', serve([commands(rename(14))]), 9);
+    await play('between-2', once(rename(15, { label: BETWEEN[1] })), instant(10));
+    await perform('accepted-by-web', web([renameByPage('POST', LABELS.page)]), 11);
   },
   undecided: { 'between-1': ['served_report_local_context', 'served_report_revisions', 'served_report_support'] },
 };

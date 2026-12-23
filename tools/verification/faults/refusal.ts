@@ -11,6 +11,7 @@ const STORED_FROM_THE_REFUSAL_ON = [
   ),
   'store-refused-once',
   'store-refused-option',
+  'settled-again',
   'publish-again',
   'between-1',
   'between-2',
