@@ -84,7 +84,11 @@ const STARTUP_LOG = 'executor_observations';
 /** What serving alone added to the store: the tools each start noted, and any other value it changed. */
 const growthBetween = (observation: Observation, before: string, after: string): JsonValue => {
   const [earlier, later] = [before, after].map((action) => {
-    const tables = valueAt(recordOf(observation, action).written ?? null, ['tables']) as Record<string, JsonValue[]>;
+    // A store that is missing has no table. That is told by its own case, and shows here as every row replaced.
+    const tables = (valueAt(recordOf(observation, action).written ?? null, ['tables']) ?? {}) as Record<
+      string,
+      JsonValue[]
+    >;
     const { [STARTUP_LOG]: startups = [], usage_store_metadata: metadata = [], ...content } = tables;
     const counters = metadata.map((row) => [valueAt(row, ['key']), valueAt(row, ['value']) ?? null]);
     return { content: { ...content, metadata: Object.fromEntries(counters) }, startups };
@@ -236,5 +240,5 @@ export const engineCommandRefusal: Scenario = {
     await play('between-2', once(rename(15, { label: BETWEEN[1] })), instant(8));
     await perform('accepted-by-web', web([renameByPage('POST', LABELS.page)]), 9);
   },
-  undecided: ['between-1'],
+  undecided: { 'between-1': ['served_report_local_context', 'served_report_revisions', 'served_report_support'] },
 };

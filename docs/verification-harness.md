@@ -140,10 +140,9 @@ chart. `sandbox/reference-seams.ts` calls them directly.
 
 Time is frozen during an action. The reference orders revisions of one instant
 by their random identifiers and keeps three, so a scenario must not let two
-publications of one instant compete for the last place. An action that does is
-declared undecided, and the content it leaves is not compared. Nor may one
-action store two new revisions that nothing else tells apart: which one is
-named first would then be a matter of chance.
+publications of one instant compete for the last place. Where an action does,
+the tables of revisions are declared undecided after it: their rows are then
+not compared, and those of every other table are.
 
 The web server is the production build. It is built once per cache at a fixed
 path, without network access, the operator's home or a process that outlives
@@ -163,8 +162,10 @@ part that differs. Two kinds are reported side by side:
   both implementations share is still found this way.
 
 Only observations of the same fixture, questions, instants and time zone are
-compared. Random identifiers are matched by what stands beside them, so that a
-row too many is reported once. Nothing else is set aside than what these rules
+compared. A question that repeats part of an earlier answer, such as a cursor,
+declares it, and that part may differ as the answers did. Random identifiers
+are matched by what stands beside them, so that a row too many is reported
+once. Nothing else is set aside than what these rules
 name:
 
 | Rule | Permits | Still compared |
@@ -174,10 +175,10 @@ name:
 | `row-order` | Another order of stored rows | Every row, repeated ones included |
 | `tool-start-order` | Another order between two started tools | The requests to each one, their order and their parameters |
 | `store-layout` | Other pages, another write-ahead log, other spaces and comments in the statement of a table | Schema, version and rows, read by SQL after each action that touched the store. The words of a statement, in their order |
-| `stored-json` | The same spellings of JSON in a stored column as in an answer | Any other text, and a stored size, which counts the bytes of that spelling |
+| `stored-json` | The same spellings of JSON in a column named `*_json` as in an answer | Any other column to the letter, and a stored size, which counts the bytes of that spelling |
 | `private-files` | Another log, other caches and other files in `engine/` | Any other file, with its kind, mode and content, and whether `engine/rendezvous.json` is left behind. Two runs of one implementation must also change the same private files |
 | `telemetry` | Lines of telemetry on standard error, and on the standard output of a server | Every other line |
-| `transfer-headers` | `date`, `content-length`, `content-encoding` and a marker of the web framework | Every other response header |
+| `transfer-headers` | `date`, what frames one transfer (`content-length`, `content-encoding`, `transfer-encoding`, `connection`, `keep-alive`) and a marker of the web framework | Every other response header |
 | `json-spelling` | Spaces, key order and `1.0` for `1` | Absent, null, empty and zero values. A duplicate key or an integer a JavaScript number would round is kept beside the value |
 
 Each rule lives in one module and comes with inputs that show a variation it

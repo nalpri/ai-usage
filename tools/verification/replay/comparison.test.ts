@@ -3,11 +3,12 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { concurrently } from '../concurrently';
-import type { JsonValue } from '../digest';
+import { canonicalJson, type JsonValue } from '../digest';
 import { type ActionRecord, type Observation, recordOf } from './action';
 import { compareObservations, rejectionsOf } from './comparison';
 import { withCorrespondingIdentifiers } from './correspondence';
 import { alterOnce } from './faults';
+import { describeDifferences } from './judge';
 import { NORMALIZATIONS, normalization } from './normalizations';
 import type { Scenario } from './replay';
 
@@ -74,6 +75,30 @@ describe('a comparison', () => {
     expect(rejectionsOf(found.filter(({ reason }) => reason !== 'invariant'))).toEqual([]);
   });
 
+  test('finds the rows of a table again wherever another name puts them', () => {
+    const having = (first: string, second: string, mode: string) => {
+      const rows = [
+        { revision: first, title: 'same' },
+        { revision: second, title: 'same' },
+      ];
+      const written = { tables: { revisions: rows }, version: 5 };
+      const files = [{ change: 'added', path: `<logs>/${second}` }] as const;
+      return observation(action('read', { files, result: [mode, second, first], stored: 'changed', written }));
+    };
+    const found = compareObservations(scenario, having('<id 1>', '<id 2>', 'a'), having('<id 2>', '<id 1>', 'a'));
+    expect(rejectionsOf(found.filter(({ reason }) => reason !== 'invariant'))).toEqual([]);
+  });
+
+  test('shows the start of a side too long to be evidence', () => {
+    const long = 'x'.repeat(5000);
+    const [found] = compareObservations(
+      scenario,
+      observation(action('read', { result: long })),
+      observation(action('read', { result: 1 })),
+    );
+    expect(canonicalJson(describeDifferences(found === undefined ? [] : [found])).length).toBeLessThan(2000);
+  });
+
   test('leaves out private files and no other', () => {
     const reference = observation(action('read', { result: 1 }));
     const having = (file: string) =>
@@ -124,6 +149,26 @@ describe('identifiers of a list', () => {
       [[row(7, 'new'), row(8, 'a'), row(9, 'b')]],
     );
     expect(found).toEqual([{ id: '<unmatched id 7>', name: 'new' }, row(1, 'a'), row(2, 'b')]);
+  });
+
+  test('that already correspond tell the entries of a later list apart', () => {
+    const later = (thread: number, other: number) => ({ id: `<id ${other}>`, thread: `<id ${thread}>` });
+    const found = withCorrespondingIdentifiers(
+      [[row(1, 'a'), row(2, 'b')], [later(1, 3), later(2, 4)], '<id 4>'],
+      [[row(1, 'a'), row(2, 'b')], [later(1, 3), later(1, 4), later(2, 5)], '<id 5>'],
+    );
+    expect(found.slice(1)).toEqual([
+      [later(1, 3), { id: '<unmatched id 4>', thread: '<id 1>' }, later(2, 4)],
+      '<id 4>',
+    ]);
+  });
+
+  test('are found in the keys of an object whatever they hold', () => {
+    const keyed = (one: number, other: number, inOne: number, inOther: number) => ({
+      [`<id ${one}>`]: row(inOne, 'a'),
+      [`<id ${other}>`]: row(inOther, 'b'),
+    });
+    expect(withCorrespondingIdentifiers([keyed(1, 2, 3, 4)], [keyed(2, 1, 4, 3)])).toEqual([keyed(1, 2, 3, 4)]);
   });
 
   test('are found in the keys of an object', () => {

@@ -10,13 +10,11 @@ const secondRevision = (answers: ReadonlyMap<string, JsonValue>): JsonValue =>
   valueAt(answers.get('second-manifest') ?? null, ['answers', 0, 'value', 'manifest', 'revision']) ?? null;
 
 /** The action with something else in the input of every procedure it calls. */
-const asking = (action: ProductAction, change: (input: Readonly<Record<string, JsonValue>>) => JsonValue) => {
+const asking = (action: ProductAction, change: (input: ProcedureCall['input']) => ProcedureCall['input']) => {
   if (action.kind !== 'procedures') {
     throw new Error('Only a procedure call has an input.');
   }
-  const calls = action.calls.map(
-    (call): ProcedureCall => ({ ...call, input: change(call.input as Readonly<Record<string, JsonValue>>) }),
-  );
+  const calls = action.calls.map((call): ProcedureCall => ({ ...call, input: change(call.input) }));
   return { ...action, calls };
 };
 

@@ -11,6 +11,8 @@ import { readWire } from './wire';
 
 const ACTION_TIMEOUT_MS = 60_000;
 const READY_TIMEOUT_MS = 20_000;
+/** Longer than its waits: for the server to listen, to be idle, to answer and to be idle again. */
+const PROBE_TIMEOUT_MS = 5 * READY_TIMEOUT_MS;
 /** Longer than a probe waits: a slow host then ends the probe, which says so, and not the server. */
 const SERVER_TIMEOUT_MS = 2 * ACTION_TIMEOUT_MS;
 /** What a probe that starts the application itself needs beyond the time it gives it. */
@@ -126,7 +128,10 @@ export const typeScriptAdapter = (id: string, places: Places): Adapter => ({
       });
       const ask = async (requests: readonly HttpRequest[]): Promise<JsonValue> => {
         const plan = { ...reached, readyTimeoutMs: READY_TIMEOUT_MS, requests } as unknown as JsonValue;
-        const probe = await run([...bun, `${INNER.verifier}/http-client.ts`], { input: plan });
+        const probe = await run([...bun, `${INNER.verifier}/http-client.ts`], {
+          input: plan,
+          timeoutMs: PROBE_TIMEOUT_MS,
+        });
         if (!isDone(probe)) {
           throw probeFailed('The HTTP client', probe);
         }

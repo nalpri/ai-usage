@@ -44,6 +44,7 @@ interface PageOptions {
 }
 
 const sessionPage = (revision: JsonValue, options: PageOptions = {}) => ({
+  answered: [...(revision === NEVER_PUBLISHED ? [] : ['revision']), ...('cursor' in options ? ['cursor'] : [])],
   input: {
     cursor: options.cursor ?? null,
     filters: { fields: {}, harness: [], machine: [], query: options.query ?? '' },

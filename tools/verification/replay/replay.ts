@@ -6,7 +6,7 @@ import { decodeFixture, type Fixture } from '../sandbox/fixture';
 import type { ProductTree } from '../sandbox/namespace';
 import { type Sandbox, withSandbox } from '../sandbox/sandbox';
 import { captureTree } from '../sandbox/world';
-import type { Action, ActionRecord, Observation } from './action';
+import type { Action, ActionRecord, Observation, ProcedureCall } from './action';
 import type { Adapter, Places } from './adapter';
 import { conversationsOf } from './conversations';
 import { fileRecords, isStorePrivate } from './files';
@@ -35,8 +35,8 @@ export interface Scenario {
   readonly fixture: Fixture;
   readonly id: string;
   readonly perform: (player: Player) => Promise<void>;
-  /** Actions that leave the store to chance, by design of the reference. What they wrote is then not compared. */
-  readonly undecided?: readonly string[];
+  /** Tables that an action leaves to chance, by design of the reference. Their rows are then not compared. */
+  readonly undecided?: Readonly<Record<string, readonly string[]>>;
 }
 
 export interface ReplayOptions {
@@ -82,13 +82,19 @@ interface Seen {
   readonly record: Omit<ActionRecord, 'written'>;
 }
 
-/** The part of an action that the scenario alone decides. A question may name what an earlier answer said. */
-const inputOf = (action: Action): JsonValue => {
+const askedByScenario = ({ answered = [], input, procedure }: ProcedureCall): JsonValue => ({
+  answered,
+  input: Object.fromEntries(Object.entries(input).filter(([field]) => !answered.includes(field))),
+  procedure,
+});
+
+/** The part of an action that the scenario alone decides. The rest may differ as the answers did. */
+export const inputOf = (action: Action): JsonValue => {
   switch (action.kind) {
     case 'plot':
-      return { kind: action.kind, partial: action.partial };
+      return { kind: action.kind, window: action.window };
     case 'procedures':
-      return { kind: action.kind, procedures: action.calls.map(({ procedure }) => procedure) };
+      return { calls: action.calls.map(askedByScenario), kind: action.kind };
     default:
       return action as unknown as JsonValue;
   }
@@ -190,12 +196,10 @@ const labelled = ({ actions, declared }: Recording, scenario: Scenario, places: 
     if (content === undefined) {
       return observation;
     }
-    return scenario.undecided?.includes(rest.name)
-      ? { ...observation, written: '<undecided>' }
-      : {
-          ...observation,
-          written: labelContent(labelPlaces(content as unknown as JsonValue, places) as unknown as StoreDump, labeller),
-        };
+    const undecided = scenario.undecided?.[rest.name] ?? [];
+    const { tables = {}, ...described } = labelPlaces(content as unknown as JsonValue, places) as unknown as StoreDump;
+    const decided = Object.fromEntries(Object.entries(tables).filter(([table]) => !undecided.includes(table)));
+    return { ...observation, written: labelContent({ ...described, tables: decided }, labeller) };
   });
 };
 
@@ -214,7 +218,7 @@ export const replay = async (scenario: Scenario, options: ReplayOptions): Promis
     record(sandbox, scenario, options, homeBelowWork),
   );
   const performed = new Set(recording.actions.map(({ record: { name } }) => name));
-  const unknown = scenario.undecided?.find((name) => !performed.has(name));
+  const unknown = Object.keys(scenario.undecided ?? {}).find((name) => !performed.has(name));
   if (unknown !== undefined) {
     throw new VerificationRefusal('replay.unknown-action', `${scenario.id} never performs ${unknown}.`);
   }

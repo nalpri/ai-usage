@@ -1,5 +1,5 @@
 import type { Rejection } from '../checks';
-import type { JsonValue } from '../digest';
+import { canonicalJson, type JsonValue, sha256 } from '../digest';
 import type { Observation } from './action';
 import { type Difference, differences } from './difference';
 import type { Scenario } from './replay';
@@ -43,10 +43,20 @@ export const missedCases = (scenario: Scenario, observation: Observation): Misse
 export const rejectMissedCases = (scenario: Scenario, observation: Observation): Rejection[] =>
   missedCases(scenario, observation).map(({ id }) => ({ code: 'replay.unexpected-result', identity: id }));
 
+/** Characters of one side shown as evidence. A whole store may stand where the other side has none. */
+const SHOWN_LENGTH = 1000;
+
+const shown = (value: JsonValue): JsonValue => {
+  const text = canonicalJson(value);
+  return text.length > SHOWN_LENGTH
+    ? { length: text.length, sha256: sha256(text), start: text.slice(0, SHOWN_LENGTH) }
+    : value;
+};
+
 /** A difference as evidence: the value of an absent side is left out. */
 export const describeDifference = ({ expected, observed, path }: Difference): Readonly<Record<string, JsonValue>> => ({
-  ...(expected === undefined ? {} : { expected }),
-  ...(observed === undefined ? {} : { observed }),
+  ...(expected === undefined ? {} : { expected: shown(expected) }),
+  ...(observed === undefined ? {} : { observed: shown(observed) }),
   path,
 });
 

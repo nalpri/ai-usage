@@ -19,7 +19,7 @@ interface Plan {
     readonly when: Readonly<Record<string, unknown>>;
   };
   readonly port: number;
-  /** For each wait: until the server listens, until it answers, and until it has nothing left to do. */
+  /** For each wait: until the server listens, until it has answered everything, and until it has nothing left to do. */
   readonly readyTimeoutMs: number;
   /** The file a server publishes its token in, if it does. */
   readonly rendezvous?: string;
@@ -92,6 +92,7 @@ await until(async () => {
   return published !== undefined;
 }, 'The server does not listen.');
 await until(isIdle, 'The server never finished its own work.');
+const answersBy = performance.now() + readyTimeoutMs;
 const responses: unknown[] = [];
 const send = async ({ body, headers = {}, method, path }: Plan['requests'][number]) => {
   const response = await fetch(`http://127.0.0.1:${port}${path}`, {
@@ -99,7 +100,7 @@ const send = async ({ body, headers = {}, method, path }: Plan['requests'][numbe
     headers: withToken(headers),
     method,
     redirect: 'manual',
-    signal: AbortSignal.timeout(readyTimeoutMs),
+    signal: AbortSignal.timeout(Math.max(1, Math.round(answersBy - performance.now()))),
   });
   const text = await response.text();
   // The only header whose repetitions cannot be told as one text.

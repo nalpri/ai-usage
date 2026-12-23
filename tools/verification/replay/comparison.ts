@@ -7,6 +7,7 @@ import { type Difference, differences } from './difference';
 import { type FileRecord, isPrivateFile } from './files';
 import { describeDifference, missedCases } from './judge';
 import type { Scenario } from './replay';
+import { withRowsInOrder } from './store-content';
 
 /** `invariant`: a fact the scenario states on its own. `parity.*`: the two implementations do not do the same. */
 export type Reason =
@@ -39,6 +40,11 @@ const partsOf = ({ calls, files, leftRunning, result, store, stored, written = n
     'parity.stored': { stored, store, written },
   }) as unknown as ComparedParts;
 
+const withStoredRowsInOrder = (parts: ComparedParts): ComparedParts => {
+  const stored = parts['parity.stored'] as { readonly written: JsonValue };
+  return { ...parts, 'parity.stored': { ...stored, written: withRowsInOrder(stored.written) } };
+};
+
 const assertComparable = (reference: Observation, candidate: Observation): void => {
   const [one, other] = [reference, candidate].map(({ actions, fixtureSha256, inputsSha256, scenario }) =>
     JSON.stringify([
@@ -63,8 +69,13 @@ export const compareObservations = (
   candidate: Observation,
 ): Discrepancy[] => {
   assertComparable(reference, candidate);
-  const expected = reference.actions.map(partsOf);
-  const observed = withCorrespondingIdentifiers(expected, candidate.actions.map(partsOf)) as unknown as ComparedParts[];
+  const parts = reference.actions.map(partsOf);
+  const renamed = withCorrespondingIdentifiers(parts, candidate.actions.map(partsOf)) as unknown as ComparedParts[];
+  // Named otherwise, a row may have another place.
+  const [expected, observed] = [parts, renamed].map((actions) => actions.map(withStoredRowsInOrder)) as [
+    ComparedParts[],
+    ComparedParts[],
+  ];
   const parity = reference.actions.flatMap(({ name }, index) =>
     Object.entries(expected[index] ?? {}).flatMap(([reason, part]) =>
       differences(part, observed[index]?.[reason as keyof ComparedParts]).map((difference) => ({

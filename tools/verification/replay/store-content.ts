@@ -14,22 +14,26 @@ export interface StoreDump {
   readonly userVersion?: number;
 }
 
-const JSON_CONTAINER = /^\s*[[{]/;
+/** The columns that hold JSON. Any other one holds the text it holds, whatever that text looks like. */
+const JSON_COLUMN = /_json$/;
 const SQL_COMMENT = /--[^\n]*|\/\*[\s\S]*?\*\//;
-/** Quoted text as it is, words, and every other visible character. A comment is a token of its own. */
-const SQL_TOKEN = new RegExp(`${SQL_COMMENT.source}|'(?:[^']|'')*'|"(?:[^"]|"")*"|[\\w$]+|[^\\s\\w]`, 'g');
+/** Quoted texts and names as they are, words, and every other visible character. A comment is a token of its own. */
+const SQL_TOKEN = new RegExp(
+  `${SQL_COMMENT.source}|'(?:[^']|'')*'|"(?:[^"]|"")*"|\`(?:[^\`]|\`\`)*\`|\\[[^\\]]*\\]|[\\w$]+|[^\\s\\w]`,
+  'g',
+);
 
 /** A statement whatever its spacing and its comments. SQLite keeps the text a table was created with. */
 const readStatement = (sql: string): string =>
   (sql.match(SQL_TOKEN) ?? []).filter((token) => !(token.startsWith('--') || token.startsWith('/*'))).join(' ');
 
-/** JSON kept in a text column is the value it spells, as it is on the wire. Any other text is itself. */
-const readCell = (cell: JsonValue): JsonValue => {
-  if (typeof cell !== 'string' || !JSON_CONTAINER.test(cell)) {
+/** JSON kept in a column is the value it spells, as it is on the wire. A text that is no JSON is itself. */
+const readCell = (column: string, cell: JsonValue): JsonValue => {
+  if (typeof cell !== 'string' || !JSON_COLUMN.test(column)) {
     return cell;
   }
   const value = readWire(cell);
-  return typeof value === 'string' ? cell : { json: value };
+  return value === cell ? cell : { json: value };
 };
 
 /**
@@ -43,7 +47,7 @@ export const readContent = (dump: StoreDump): StoreDump => {
   }
   const sorted = Object.entries(tables).map(([name, rows]) => {
     const keyed = rows
-      .map((row) => Object.fromEntries(Object.entries(row).map(([column, cell]) => [column, readCell(cell)])))
+      .map((row) => Object.fromEntries(Object.entries(row).map(([column, cell]) => [column, readCell(column, cell)])))
       .map((row) => ({ key: canonicalJson(row), row }));
     return [name, keyed.sort((left, right) => byCodeUnit(left.key, right.key)).map(({ row }) => row)] as const;
   });
@@ -63,9 +67,28 @@ export const labelContent = ({ tables, ...rest }: StoreDump, labeller: Labeller)
   if (tables === undefined) {
     return described;
   }
+  labeller.introduce(tables);
   const names = Object.keys(tables).sort(byCodeUnit);
   return {
     ...described,
     tables: Object.fromEntries(names.map((name) => [name, labeller.labelRows(tables[name] ?? [])])),
   };
+};
+
+/** `content` with its rows in the order of their text again, once its identifiers have other names. */
+export const withRowsInOrder = (content: JsonValue): JsonValue => {
+  const tables = valueAt(content, ['tables']);
+  if (tables === undefined) {
+    return content;
+  }
+  const sorted = Object.entries(tables as Readonly<Record<string, JsonValue>>).map(([name, rows]) => [
+    name,
+    Array.isArray(rows)
+      ? rows
+          .map((row) => ({ key: canonicalJson(row), row }))
+          .sort((left, right) => byCodeUnit(left.key, right.key))
+          .map(({ row }) => row)
+      : rows,
+  ]);
+  return { ...(content as { readonly [key: string]: JsonValue }), tables: Object.fromEntries(sorted) };
 };

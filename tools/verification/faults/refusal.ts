@@ -4,10 +4,7 @@ import type { Mutation } from './mutation';
 
 const CONTROL = 'apps/usage-engine/src/control-server.ts';
 
-/**
- * What a refused command stored stays in the store. Every later action that writes shows it, and every reading. One
- * action in between is left to chance by the reference itself.
- */
+/** What a refused command stored stays in the store. Every later action that writes shows it, and every reading. */
 const STORED_FROM_THE_REFUSAL_ON = [
   ...['refused', 'served-with-web', 'refused-by-web', 'accepted-once', 'accepted', 'accepted-by-web'].flatMap(
     (action) => [action, `store-${action}`],
@@ -15,6 +12,7 @@ const STORED_FROM_THE_REFUSAL_ON = [
   'store-refused-once',
   'store-refused-option',
   'publish-again',
+  'between-1',
   'between-2',
 ];
 

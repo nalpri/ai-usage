@@ -10,7 +10,9 @@ export interface HttpRequest {
 }
 
 export interface ProcedureCall {
-  readonly input: JsonValue;
+  /** The fields of the input that repeat what an earlier answer said. The scenario decides all the others. */
+  readonly answered?: readonly string[];
+  readonly input: { readonly [key: string]: JsonValue };
   readonly procedure: string;
 }
 

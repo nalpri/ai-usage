@@ -1,4 +1,4 @@
-import { byCodeUnit, canonicalJson, type JsonValue } from '../digest';
+import { byCodeUnit, canonicalJson, digestJson, type JsonValue } from '../digest';
 
 /**
  * The only two spellings of a value drawn at random that may differ between two runs: a UUID, and the digest inside
@@ -9,6 +9,8 @@ const OPAQUE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b
 /** What stands for such a value in an observation. */
 export const LABEL = /<id (\d+)>/g;
 const LABEL_WIDTH = 9;
+/** Enough for an identifier that only a row two references away tells apart. */
+const DESCRIPTION_ROUNDS = 3;
 
 /** `value` with every string, object keys included, rewritten. */
 export const mapStrings = (value: JsonValue, rewrite: (text: string) => string): JsonValue => {
@@ -33,6 +35,12 @@ export const identifiersIn = (value: JsonValue): ReadonlySet<string> =>
   new Set(canonicalJson(value).match(OPAQUE) ?? []);
 
 export interface Labeller {
+  /**
+   * Names the identifiers that appear here for the first time, in an order that does not depend on how they were
+   * drawn: by everything that is said of each, over all the tables. Only two that nothing tells apart are left to
+   * chance, and exchanging those changes nothing.
+   */
+  readonly introduce: (tables: Readonly<Record<string, readonly JsonValue[]>>) => void;
   readonly label: (value: JsonValue) => JsonValue;
   /**
    * The rows of a table, which are a set. They are ordered by what is known of them: an identifier that appeared
@@ -64,7 +72,34 @@ export const createLabeller = (declared: ReadonlySet<string>): Labeller => {
     const place = number === undefined ? '~' : number.padStart(LABEL_WIDTH, '0');
     return declared.has(identifier) ? identifier : `<id ${place}>`;
   };
+  const introduce = (tables: Readonly<Record<string, readonly JsonValue[]>>): void => {
+    const said = Object.entries(tables).flatMap(([table, rows]) =>
+      rows.map((row) => {
+        const text = `${table} ${canonicalJson(row)}`;
+        const met = new Set(text.match(OPAQUE) ?? []);
+        return { met: [...met].filter((identifier) => !(declared.has(identifier) || labels.has(identifier))), text };
+      }),
+    );
+    const drawn = said.flatMap(({ met }) => met);
+    let descriptions = new Map(drawn.map((identifier): [string, string] => [identifier, '<new>']));
+    // Each round tells an identifier apart by what the round before said of those beside it.
+    for (let round = 0; round < DESCRIPTION_ROUNDS; round += 1) {
+      const lines = new Map([...descriptions.keys()].map((identifier): [string, string[]] => [identifier, []]));
+      for (const { met, text } of said) {
+        for (const self of met) {
+          const describe = (other: string): string =>
+            other === self ? '<self>' : (descriptions.get(other) ?? known(other));
+          lines.get(self)?.push(text.replaceAll(OPAQUE, describe));
+        }
+      }
+      descriptions = new Map([...lines].map(([identifier, found]) => [identifier, digestJson(found.sort(byCodeUnit))]));
+    }
+    for (const [identifier] of [...descriptions].sort(([, left], [, right]) => byCodeUnit(left, right))) {
+      nameOf(identifier);
+    }
+  };
   return {
+    introduce,
     label,
     labelRows: (rows) =>
       rows

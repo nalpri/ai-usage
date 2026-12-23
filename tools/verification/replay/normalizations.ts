@@ -91,8 +91,8 @@ const toolCall = (process: number, method: string | null, parameters: JsonValue 
   ({ arguments: ['app-server'], method, parameters, process, tool: 'codex' }) satisfies ToolCall;
 
 const STORE = [
-  'CREATE TABLE facts (id INTEGER PRIMARY KEY, value TEXT)',
-  `INSERT INTO facts VALUES (1, 'a'), (2, '{"a":1,"b":2}')`,
+  'CREATE TABLE facts (id INTEGER PRIMARY KEY, name TEXT, value_json TEXT)',
+  `INSERT INTO facts VALUES (1, 'a', NULL), (2, 'b', '{"a":1,"b":2}')`,
 ];
 
 /** The store that some statements make, as SQL reads it. */
@@ -216,17 +216,21 @@ export const NORMALIZATIONS: readonly Normalization[] = [
   normalization<readonly string[]>('store-layout', 'sandbox/store-dump.ts', (scratch) => ({
     from: STORE,
     near: {
-      'another row': [...STORE, "UPDATE facts SET value = 'c' WHERE id = 2"],
+      'another row': [...STORE, "UPDATE facts SET name = 'c' WHERE id = 2"],
       'another schema version': [...STORE, 'PRAGMA user_version = 6'],
-      'one more index': [...STORE, 'CREATE INDEX facts_by_value ON facts (value)'],
+      'one more index': [...STORE, 'CREATE INDEX facts_by_name ON facts (name)'],
       'the same columns without a constraint': [STORE[0]?.replace(' PRIMARY KEY', '') ?? '', ...STORE.slice(1)],
     },
     normalize: (statements) => readStoreMadeBy(scratch, statements),
     permitted: {
-      'freed pages': [...STORE, 'INSERT INTO facts VALUES (3, hex(zeroblob(20000)))', 'DELETE FROM facts WHERE id = 3'],
+      'freed pages': [
+        ...STORE,
+        'INSERT INTO facts VALUES (3, hex(zeroblob(20000)), NULL)',
+        'DELETE FROM facts WHERE id = 3',
+      ],
       'larger pages': ['PRAGMA page_size = 8192', ...STORE, 'VACUUM'],
       'the table laid out otherwise': [
-        'CREATE TABLE facts(\n  id INTEGER PRIMARY KEY, -- of the fact\n  value TEXT\n)',
+        'CREATE TABLE facts(\n  id INTEGER PRIMARY KEY, -- of the fact\n  name TEXT,\n  value_json TEXT\n)',
         ...STORE.slice(1),
       ],
     },
@@ -272,13 +276,13 @@ export const NORMALIZATIONS: readonly Normalization[] = [
   normalization<readonly string[]>('stored-json', 'replay/store-content.ts', (scratch) => ({
     from: STORE,
     near: {
-      'a stored key twice': [...STORE, `UPDATE facts SET value = '{"a":1,"b":1,"b":2}' WHERE id = 2`],
-      'another stored value': [...STORE, `UPDATE facts SET value = '{"a":1,"b":3}' WHERE id = 2`],
-      'a text that is no JSON': [...STORE, "UPDATE facts SET value = 'a:1' WHERE id = 2"],
+      'a stored key twice': [...STORE, `UPDATE facts SET value_json = '{"a":1,"b":1,"b":2}' WHERE id = 2`],
+      'another stored value': [...STORE, `UPDATE facts SET value_json = '{"a":1,"b":3}' WHERE id = 2`],
+      'a text that is no JSON': [...STORE, "UPDATE facts SET value_json = 'a:1' WHERE id = 2"],
     },
     normalize: (statements) => readStoreMadeBy(scratch, statements),
     permitted: {
-      'other order and spelling': [...STORE, `UPDATE facts SET value = '{ "b": 2.0, "a": 1 }' WHERE id = 2`],
+      'other order and spelling': [...STORE, `UPDATE facts SET value_json = '{ "b": 2.0, "a": 1 }' WHERE id = 2`],
     },
   })),
   normalization('json-spelling', 'replay/wire.ts', () => ({
