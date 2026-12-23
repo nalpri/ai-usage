@@ -83,20 +83,45 @@ const scopeOf = async (changedFiles: readonly string[]): Promise<Record<string, 
   );
 };
 
+const NOTHING = { browser: 'false', code: 'false', rust: 'false', verification: 'none' };
+const APPLICATION = { ...NOTHING, browser: 'true', code: 'true' };
+const RUST = { ...NOTHING, rust: 'true' };
+const HARNESS = { ...NOTHING, code: 'true', rust: 'true', verification: 'complete' };
+const TOOLCHAIN = { browser: 'true', code: 'true', rust: 'true', verification: 'fast' };
+
 describe('PR Checks change scope', () => {
   test.each([
-    ['documentation only', ['README.md', 'docs/guide.md', 'plans/999-example.md'], 'false', 'false', 'none'],
-    ['agent notes and instructions', ['.claude/CLAUDE.md', '.agent-memory/note.md'], 'false', 'false', 'none'],
+    ['documentation only', ['README.md', 'docs/guide.md', 'plans/999-example.md'], NOTHING],
+    ['agent notes and instructions', ['.claude/CLAUDE.md', '.agent-memory/note.md'], NOTHING],
     // A tools test runs the hook command this file declares.
-    ['the Claude Code hook configuration', ['.claude/settings.json'], 'true', 'false', 'none'],
-    ['CLI code', ['apps/cli/src/main.ts'], 'true', 'false', 'none'],
-    ['workspace code', ['packages/usage-store/src/backup.ts'], 'true', 'true', 'none'],
-    ['the verification harness', ['tools/verification/checks.ts'], 'true', 'false', 'complete'],
-    ['a text of the verification harness', ['tools/verification/notes.md'], 'true', 'false', 'complete'],
-    ['a name that Git would quote', ['tools/verification/né "x".json'], 'true', 'false', 'complete'],
-    ['the toolchain', ['bun.lock'], 'true', 'true', 'fast'],
-    ['the harness and its toolchain', ['bun.lock', 'tools/verification/checks.ts'], 'true', 'true', 'complete'],
-  ] as const)('%s', async (_name, files, code, browser, verification) => {
-    expect(await scopeOf(files)).toEqual({ browser, code, verification });
+    ['the Claude Code hook configuration', ['.claude/settings.json'], { ...NOTHING, code: 'true' }],
+    ['CLI code', ['apps/cli/src/main.ts'], { ...NOTHING, code: 'true' }],
+    ['workspace code', ['packages/usage-store/src/backup.ts'], APPLICATION],
+    ['the verification harness', ['tools/verification/checks.ts'], HARNESS],
+    ['a text of the verification harness', ['tools/verification/notes.md'], HARNESS],
+    ['a name that Git would quote', ['tools/verification/né "x".json'], HARNESS],
+    ['the toolchain', ['bun.lock'], TOOLCHAIN],
+    ['the scripts', ['package.json'], TOOLCHAIN],
+    ['the workflow itself', ['.github/workflows/pr-checks.yml'], TOOLCHAIN],
+    ['the harness and its toolchain', ['bun.lock', 'tools/verification/checks.ts'], { ...HARNESS, browser: 'true' }],
+    ['Rust code', ['crates/ai-usage-domain/src/lib.rs', 'crates/parity.json'], RUST],
+    [
+      'the Rust workspace',
+      ['Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'rustfmt.toml', 'clippy.toml', 'docs/guide.md'],
+      RUST,
+    ],
+    // The text can be what a Rust test reads.
+    ['a text of a crate', ['crates/ai-usage-skills/tests/fixtures/SKILL.md'], RUST],
+    ['a script of a crate', ['crates/ai-usage-domain/tests/golden/make.ts'], { ...RUST, code: 'true' }],
+    ['a manifest of cargo outside the workspace', ['apps/web/Cargo.toml'], APPLICATION],
+    ['what builds the candidate', ['tools/build-candidate.ts'], { ...APPLICATION, rust: 'true' }],
+    ['what checks the crates', ['tools/check-rust-boundaries.ts'], { ...APPLICATION, rust: 'true' }],
+    [
+      'Rust and application code',
+      ['crates/ai-usage-domain/src/lib.rs', 'packages/usage-store/src/backup.ts'],
+      { ...APPLICATION, rust: 'true' },
+    ],
+  ] as const)('%s', async (_name, files, scope) => {
+    expect(await scopeOf(files)).toEqual(scope);
   });
 });
