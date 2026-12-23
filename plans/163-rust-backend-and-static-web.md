@@ -1,6 +1,6 @@
 # Plan 163 · Move the backend to Rust and serve a static Svelte app
 
-**Planned · 15 December 2026 · No implementation work started**
+**In progress · Planned 15 December 2026 · Port started 23 December 2026** ([status](README.md#december-15-rust-backend-migration))
 
 [Verification harness](163/verification.md) · [Coverage and migration map](163/coverage.md) · [Plan index](README.md)
 

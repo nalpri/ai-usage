@@ -227,6 +227,37 @@ Use [Public package interfaces](public-package-interfaces.md) for import paths.
 | `skills`, `mcp-adapter` | Local file workflows and the separate [MCP protocol boundary](mcp.md) |
 | `effect-runtime` | Execution-scoped measurement, sanitization and event delivery |
 
+### Rust candidate
+
+The crates under `crates/` port the engine, the store, the reports, the web API,
+the CLI and the MCP server to Rust ([plan 163](../plans/163-rust-backend-and-static-web.md)).
+They stand beside the packages above. No script, launcher or build of the
+application starts or bundles them, and a program that is not ported yet exits
+with status 64 without touching anything. The TypeScript application remains the
+product and the specification.
+
+The layers follow the ownership above, and a crate depends only on lower ones:
+
+| Layer | Crates |
+| --- | --- |
+| Programs | `ai-usage-engine`, `ai-usage-web`, `ai-usage-cli`, `ai-usage-mcp`, `ai-usage-seams` |
+| Work | `ai-usage-work` |
+| Reports and writer | `ai-usage-reports`, `ai-usage-store-writer` |
+| Access | `ai-usage-control`, `ai-usage-sources`, `ai-usage-store` |
+| Configuration and API types | `ai-usage-config`, `ai-usage-contract` |
+| Skills | `ai-usage-skills` |
+| Foundations | `ai-usage-domain`, `ai-usage-platform` |
+
+Only the engine writes, so only `ai-usage-engine` depends on the writer, along
+with `ai-usage-seams`, which exists for the [verification harness](verification-harness.md)
+and in no production build. The web server, the CLI and the MCP server cannot
+reach the sources, even through another crate. The domain crate reaches no
+database, network or file system.
+
+The harness states the time and stops the candidate in the middle of a write.
+That code is behind the `verification` feature of `ai-usage-platform`. The build
+of a production candidate fails if a program contains it.
+
 ### Application services and trusted capabilities
 
 Web, CLI and MCP compose explicit ports. Only the engine composes live
@@ -241,6 +272,9 @@ extensions. Stored readers continue accepting earlier valid facts.
   workspace imports, declared exports and [browser query ownership](../tools/check-server-state-ownership.ts).
   The query check recognizes direct calls, common destructuring and constructor
   imports. Review indirect calls and new data identities when changing query code.
+- `bun run check:rust` checks the [layers of the crates](../tools/check-rust-boundaries.ts),
+  where the `verification` feature may be, and that versions and lints come from
+  the workspace.
 - After building, `bun run test:web-client-manifest` checks the
   [actual client modules](../tools/check-web-client-manifest.ts) for server,
   storage and runtime dependencies.
