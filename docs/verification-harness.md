@@ -114,8 +114,8 @@ directory, the operator, the machine or a credential is invalid.
 
 A *scenario* starts from one fixture and performs named actions, each at a
 declared instant: a command line, one engine command, requests to a serving
-engine, requests to the production web server, or a reading of the store. An
-*adapter* knows how one implementation performs them. The runner owns the
+engine, requests to the production web server, a conversation with the tool
+server, or a reading of the store. An *adapter* knows how one implementation performs them. The runner owns the
 sandbox, the fixture and everything observed: responses, exit codes, files
 changed, rows stored and what each fake tool was asked.
 
@@ -146,6 +146,7 @@ application may write to, and the scenario may change its settings on the way.
 | `cli.stored-lookups` | The identity and the name of the machine, a quota and its history, the context of some work and delegated jobs, with an engine and without one |
 | `config.effective-values` | What the home directory and the installation set, which of them wins, where a relative path starts, what is imported below the installation, and four settings changed at once |
 | `config.invalid-values` | Four configurations that cannot be used: what would write is refused, what was stored is still read, and nothing in the file is repeated |
+| `mcp.conversation` | A client over standard input and output: what the seven tools say of themselves, what they answer without a store, without an engine and beside one, what they refuse, and how the server ends |
 
 Every scenario runs twice at once and the two observations must be equal. Each
 scenario then has facts of its own to meet, so that two runs that fail alike do

@@ -25,8 +25,19 @@ export interface ProcedureCall {
   readonly procedure: string;
 }
 
+/** Messages to the server of tools, one after the other over its standard input. A text is sent as it is. */
+export interface ConversationAction {
+  /** Added to the environment of the server, as the client that starts it would. */
+  readonly env?: Readonly<Record<string, string>>;
+  /** Everything is said at once and nothing waited for: the client is gone before it was answered. */
+  readonly hangsUp?: true;
+  readonly kind: 'mcp';
+  readonly messages: readonly JsonValue[];
+}
+
 /** One thing done to an implementation, named by what it does and not by how the implementation does it. */
 export type SingleAction =
+  | ConversationAction
   /** One command-line invocation. `besideEngine` gives it an engine to find and counts its attempts to reach it. */
   | { readonly arguments: readonly string[]; readonly besideEngine?: true; readonly kind: 'cli' }
   /** One engine command in a process of its own, given as the raw text it receives. It may be killed on the way. */

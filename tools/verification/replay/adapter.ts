@@ -10,6 +10,7 @@ import { asModule, type ConfigurationFile } from './installation';
 import { framed, unframed } from './procedures';
 import { performSteps } from './steps';
 import { withoutTelemetry } from './telemetry';
+import { converse } from './tool-server';
 import { readWire } from './wire';
 
 const ACTION_TIMEOUT_MS = 60_000;
@@ -326,6 +327,8 @@ export const typeScriptAdapter = (id: string, places: Places): Adapter => ({
           beside: (during) => serve(engineServer, during),
           perform: (step) => typeScriptAdapter(id, places).perform(sandbox, step, moment),
         });
+      case 'mcp':
+        return converse([...BUN, `${product}/apps/mcp/src/main.ts`], action, run);
       case 'import-quota':
         return seam('import-quota', { dbPath: database, importedAt: action.importedAt, items: action.events });
       default:

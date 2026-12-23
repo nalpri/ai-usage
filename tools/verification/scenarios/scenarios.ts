@@ -6,6 +6,7 @@ import { cliStoredLookups } from './cli-stored-lookups';
 import { configEffectiveValues } from './config-effective-values';
 import { configInvalidValues } from './config-invalid-values';
 import { engineCommandRefusal } from './engine-command-refusal';
+import { mcpConversation } from './mcp-conversation';
 import { quotaProviderPoll } from './quota-provider-poll';
 import { quotaTwoAccounts } from './quota-two-accounts';
 import { quotaWindowCoverage } from './quota-window-coverage';
@@ -28,4 +29,5 @@ export const SCENARIOS: readonly Scenario[] = [
   cliStoredLookups,
   configEffectiveValues,
   configInvalidValues,
+  mcpConversation,
 ];
