@@ -31,15 +31,17 @@ export interface SyntheticSession {
   readonly inputTokens: number;
   readonly model?: string;
   readonly outputTokens: number;
+  /** The directory it worked in. */
+  readonly project?: string;
   /** How often the transcript repeats the answer. One call written twice is still one call. */
   readonly timesWritten?: number;
 }
 
 /** One Claude Code transcript with one request and its answer. */
 export const claudeTranscript = (session: SyntheticSession): Files => {
-  const { at, id, inputTokens, model = PRICED_MODEL, outputTokens, timesWritten = 1 } = session;
+  const { at, id, inputTokens, model = PRICED_MODEL, outputTokens, project = 'repository', timesWritten = 1 } = session;
   const shared = {
-    cwd: '/work/repository',
+    cwd: `/work/${project}`,
     gitBranch: 'main',
     isSidechain: false,
     sessionId: id,
@@ -76,7 +78,7 @@ export const claudeTranscript = (session: SyntheticSession): Files => {
     uuid: `${id}-a${index}`,
   }));
   const content = [request, ...answers].map((line) => `${JSON.stringify(line)}\n`).join('');
-  return { [`.claude/projects/-work-repository/${id}.jsonl`]: { content, modifiedAt: at } };
+  return { [`.claude/projects/-work-${project}/${id}.jsonl`]: { content, modifiedAt: at } };
 };
 
 export interface RolloutReading {

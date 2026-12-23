@@ -1,0 +1,46 @@
+/**
+ * The TypeScript side of `../typescript.rs`: `bun peer.js <operation> <JSON input>`, one JSON line for each answer.
+ * It needs the dependencies of the application, and works on the paths it is given.
+ */
+import path from 'node:path';
+
+const root = path.resolve(import.meta.dir, '../../../..');
+const load = (file) => import(path.join(root, file));
+const say = (answer) => process.stdout.write(`${JSON.stringify(answer)}\n`);
+
+const operations = {
+  /** Takes the lease and keeps it until the input ends. */
+  hold: async ({ databasePath, instanceId, stateDirectory }) => {
+    const { acquireUsageEngineLock } = await load('apps/usage-engine/src/engine-lock.ts');
+    // Starts that race are told to begin together.
+    say({ outcome: 'ready' });
+    const lines = Bun.stdin.stream().getReader();
+    await lines.read();
+    let lock;
+    try {
+      lock = await acquireUsageEngineLock({ databasePath, instanceId, stateDirectory });
+    } catch (error) {
+      const isContended = error.name === 'UsageEngineWriterLockContendedError';
+      say({ message: error.message, outcome: isContended ? 'contended' : 'failed' });
+      return;
+    }
+    say({ message: lock.path, outcome: 'acquired' });
+    await lines.read();
+    await lock.release();
+    say({ outcome: 'released' });
+  },
+  inspect: async ({ databasePath }) => {
+    const { inspectUsageEngineLock } = await load('apps/usage-engine/src/engine-lock.ts');
+    say(await inspectUsageEngineLock(databasePath));
+  },
+  /** Opens a store to write it, which migrates it, and imports one batch of quota readings. */
+  import: async ({ batch, dbPath }) => {
+    const { importProviderQuotaBatch } = await load('packages/usage-store/src/testing.ts');
+    const { runPromise } = await load('node_modules/effect/dist/Effect.js');
+    const importedAt = new Date(batch.importedAt);
+    say(await runPromise(importProviderQuotaBatch({ ...batch, dbPath, importedAt })));
+  },
+};
+
+const [operation = '', input = ''] = process.argv.slice(2);
+await operations[operation](JSON.parse(input));
