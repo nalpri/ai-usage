@@ -38,8 +38,13 @@ export const verificationCacheRoot = (): string => {
 /** Digested apart, against its own pin. Everything else below the reference is source, or does not belong there. */
 const DEPENDENCIES = 'node_modules';
 
+/** The production web build. Only a copy made for it holds one, under a pinned digest of its own. */
+export const WEB_OUTPUT = 'apps/web/.output-build';
+
+const DIGESTED_APART = new Set(['.git', DEPENDENCIES, WEB_OUTPUT]);
+
 export const digestReferenceSource = (directory: string) =>
-  digestTree(directory, (relativePath) => relativePath === DEPENDENCIES || relativePath === '.git');
+  digestTree(directory, (relativePath) => DIGESTED_APART.has(relativePath));
 
 const digestDependencies = (directory: string) => digestTree(path.join(directory, DEPENDENCIES));
 
@@ -77,7 +82,7 @@ const assertSource = async (directory: string, pin: ReferencePin): Promise<void>
 
 const referenceDirectory = (cacheRoot: string, commit: string): string => path.join(cacheRoot, 'reference', commit);
 
-const directoryExists = async (directory: string): Promise<boolean> => {
+export const directoryExists = async (directory: string): Promise<boolean> => {
   try {
     return (await stat(directory)).isDirectory();
   } catch (error) {
@@ -149,7 +154,7 @@ const installReference = async (
   await assertSource(directory, pin);
 };
 
-const assertDependencies = async (directory: string, pin: ReferencePin): Promise<void> => {
+export const assertDependencies = async (directory: string, pin: ReferencePin): Promise<void> => {
   // A link would pass the digest of its target while workspace packages resolve beside that target.
   if (!(await lstat(path.join(directory, DEPENDENCIES))).isDirectory()) {
     throw new VerificationRefusal('reference.dependencies-mismatch', 'The installed dependencies are not a directory.');

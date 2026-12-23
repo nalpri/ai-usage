@@ -22,5 +22,6 @@
     "bun": "1.4.4"
   },
   "tree": "b2871b18484391b039a8d80230c8469d3ab792e5",
-  "version": 1
+  "version": 1,
+  "webBuildSha256": "95958108996ec083f278c2ecc9521464b0ec456de1fc6d38c4b6554363ee2099"
 }

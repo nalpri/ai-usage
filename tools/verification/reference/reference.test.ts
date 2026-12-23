@@ -43,6 +43,7 @@ const commitSource = async (): Promise<ReferencePin> => {
     toolchain: { bun: Bun.version },
     tree: (await git('rev-parse', 'HEAD^{tree}')).trim(),
     version: 1,
+    webBuildSha256: EMPTY_DEPENDENCIES,
   };
 };
 
