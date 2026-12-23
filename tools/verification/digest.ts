@@ -35,6 +35,7 @@ export type TreeEntryKind = 'directory' | 'file' | 'other' | 'symlink';
 export interface TreeEntry {
   readonly kind: TreeEntryKind;
   readonly mode: number;
+  readonly modifiedMs: number;
   /** Relative to the walked root, with `/` separators. */
   readonly path: string;
   readonly size: number;
@@ -62,7 +63,8 @@ export const walkTree = async (root: string, skip: (relativePath: string) => boo
       }
       const stats = await lstat(path.join(root, relativePath));
       const kind = kindOf(stats);
-      entries.push({ kind, mode: stats.mode % 0o1000, path: relativePath, size: kind === 'file' ? stats.size : 0 });
+      const size = kind === 'file' ? stats.size : 0;
+      entries.push({ kind, mode: stats.mode % 0o1000, modifiedMs: stats.mtimeMs, path: relativePath, size });
       if (kind === 'directory') {
         await visit(relativePath);
       }

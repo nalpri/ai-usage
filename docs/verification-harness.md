@@ -102,6 +102,72 @@ that restriction on its disposable runner.
 Evidence is published with the repository. A check whose evidence names a home
 directory, the operator, the machine or a credential is invalid.
 
+## Scenarios
+
+A *scenario* starts from one fixture and performs named actions, each at a
+declared instant: a command line, one engine command, requests to a serving
+engine, requests to the production web server, or a reading of the store. An
+*adapter* knows how one implementation performs them. The runner owns the
+sandbox, the fixture and everything observed: responses, exit codes, files
+changed, rows stored and what each fake tool was asked.
+
+| Scenario | What it holds the application to |
+| --- | --- |
+| `quota.window-coverage` | Six confirmations of one value make four intervals, two segments and one gap. A replay adds nothing. The stored feed turns stale after fifteen minutes |
+| `quota.two-accounts` | Two accounts read in turn keep separate histories |
+| `quota.provider-poll` | One poll asks the provider its four questions once. Credits the provider does not mention are unknown, not zero |
+| `report.pinned-revision` | A page answers from the revision it names after a newer one is served. A repeated call counts once. Tokens without a price stay counted |
+| `engine.command-refusal` | A refused command changes nothing, whichever way it is refused. The same command, allowed, is seen |
+
+Every scenario runs twice at once and the two observations must be equal. Each
+scenario then has facts of its own to meet, so that two runs that fail alike do
+not pass. Four facts hold for every action of every scenario: each process
+ends as expected, none is left running, only the expected public files change,
+and the store is sound: once created it stays, SQLite finds it intact, it has the
+reference's version, and only its owner can open it. A probe of the harness that
+fails gives no verdict. A server that closes on a request, or a command that
+hangs, fails the application.
+
+These are set aside, and nothing else:
+
+| Set aside | Why, and what is still compared |
+| --- | --- |
+| Identifiers drawn at random | Numbered by first appearance. Every reference between them is compared. An identifier the scenario chose is data |
+| Directories and ports the harness assigned | Named by what they stand for |
+| Order of stored rows | A table is a set. All of it is read after each action that touched the store |
+| Order between two started tools | The requests to each one, their order and their parameters are compared |
+| Pages and write-ahead log of the store | Its schema, version and rows are read by SQL, and its files must be its owner's alone |
+| Content of private files | The application's log, its caches, those of its runtime and `engine/`. That one changed is compared, with its kind and mode |
+| Content of `engine/rendezvous.json` | It holds a token. Whether it is there and its mode are compared |
+| Content of a long file | Past 8 KiB, its length, digest and first characters stand for it. The parameters of a tool call past that size are cut |
+| Telemetry on standard error | And on the standard output of a server, which is its log |
+| Response headers | Only `allow`, `cache-control`, `content-type` and `location` are kept, page procedures included |
+| Spelling of JSON | Spaces, key order and `1.0` for `1`, in an answer, a file or a stored column. A duplicate key or an integer a JavaScript number would round is kept beside the value, with its place |
+| Layout of a stored statement | Spaces and comments of the text SQLite keeps for each table |
+
+Private files are `engine/` and `*-cache.json` in `~/.config/ai-usage`, and
+`ai-usage` and `bun` in `~/.cache`. A changed file anywhere else, a source
+written again with the same content included, is a difference.
+
+The page procedures are named by what they ask. How they travel belongs to the
+adapter, except in the refusals that only HTTP can express. Two functions of
+the reference have no process, protocol or page of their own: the writer that
+recognises a replayed quota event by its key, and the drawing of the Quotas
+chart. `sandbox/reference-seams.ts` calls them directly.
+
+Time is frozen during an action. The reference orders revisions of one instant
+by their random identifiers and keeps three, so a scenario must not let two
+publications of one instant compete for the last place. An action that does is
+declared undecided, and the content it leaves is not compared. Nor may one
+action store two new revisions that nothing else tells apart: which one is
+named first would then be a matter of chance.
+
+The web server is the production build. It is built once per cache at a fixed
+path, without network access, the operator's home or a process that outlives
+it, and its digest is pinned like the others. That digest leaves out what the
+machine decides: how a precompressed file was compressed, and the order and
+times of the adapter's table of static files.
+
 ## Packets, receipts and status
 
 A packet is a unit of harness work with declared checks, prerequisites and a

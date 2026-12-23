@@ -26,6 +26,8 @@ const ReferencePinRecord = Schema.Struct({
   toolchain: Schema.Struct({ bun: Schema.String }),
   tree: FullSha,
   version: Schema.Literal(1),
+  /** Digest of the production web build, modification times aside. */
+  webBuildSha256: Sha256,
 });
 
 export type ReferencePin = typeof ReferencePinRecord.Type;

@@ -127,7 +127,13 @@ describe('the call log', () => {
 
   test('acknowledges each call once it holds it, in order', async () => {
     const log = await openCallLog(world);
-    const calls = ['initialize', null].map((method) => ({ arguments: ['app-server'], method, tool: 'codex' }));
+    const calls = ['initialize', null].map((method) => ({
+      arguments: ['app-server'],
+      method,
+      parameters: { refreshToken: false },
+      process: 7,
+      tool: 'codex',
+    }));
     for (const call of calls) {
       expect(await report(`${JSON.stringify(call)}\n`)).toBe('recorded\n');
     }

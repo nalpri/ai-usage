@@ -133,6 +133,7 @@ const unexpectedFiles = (files: JsonValue | undefined): string[] =>
   );
 
 const EXPECTED_ENVIRONMENT = [
+  'BUN_RUNTIME_TRANSPILER_CACHE_PATH',
   'GIT_CONFIG_GLOBAL',
   'GIT_CONFIG_NOSYSTEM',
   'HOME',
@@ -584,7 +585,7 @@ const fakeTools: Check = {
     return withSandbox(options, async (sandbox) => {
       const git = await sandbox.run({ command: ['git', 'status'], timeoutMs: STEP_TIMEOUT_MS });
       const requests = [
-        { id: 1, method: 'initialize' },
+        { id: 1, method: 'initialize', params: { version: 1 } },
         { id: 2, method: 'account/unknown' },
       ];
       const codex = await sandbox.run({
@@ -595,17 +596,22 @@ const fakeTools: Check = {
       const absent = await sandbox.run({ command: ['claude', '--version'], timeoutMs: STEP_TIMEOUT_MS });
       const observed = {
         absentExit: absent.exitCode,
-        calls: sandbox.calls().map((call) => ({ ...call, arguments: [...call.arguments] })),
+        calls: sandbox.calls().map(({ arguments: given, method, parameters, tool }) => ({
+          arguments: [...given],
+          method,
+          parameters,
+          tool,
+        })),
         codex: { answers: codex.stdout.trim().split('\n'), ending: codex.ending, exitCode: codex.exitCode },
         git: { exitCode: git.exitCode, stderr: git.stderr },
       };
       const expected = {
         absentExit: 127,
         calls: [
-          { arguments: ['status'], method: null, tool: 'git' },
-          { arguments: ['app-server'], method: null, tool: 'codex' },
-          { arguments: ['app-server'], method: 'initialize', tool: 'codex' },
-          { arguments: ['app-server'], method: 'account/unknown', tool: 'codex' },
+          { arguments: ['status'], method: null, parameters: null, tool: 'git' },
+          { arguments: ['app-server'], method: null, parameters: null, tool: 'codex' },
+          { arguments: ['app-server'], method: 'initialize', parameters: { version: 1 }, tool: 'codex' },
+          { arguments: ['app-server'], method: 'account/unknown', parameters: null, tool: 'codex' },
         ],
         codex: {
           answers: [
@@ -619,7 +625,7 @@ const fakeTools: Check = {
       };
       return canonicalJson(observed) === canonicalJson(expected)
         ? passed('tools.recorded', { calls: observed.calls.length })
-        : failed('tools.unexpected-behaviour', { observed });
+        : failed('tools.unexpected-behaviour', { observed: observed as unknown as JsonValue });
     });
   },
 };

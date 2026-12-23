@@ -1,4 +1,4 @@
-import { lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, stat } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readdir, readFile, rename, rm } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { digestTree, sha256 } from '../digest';
@@ -38,8 +38,12 @@ export const verificationCacheRoot = (): string => {
 /** Digested apart, against its own pin. Everything else below the reference is source, or does not belong there. */
 const DEPENDENCIES = 'node_modules';
 
-export const digestReferenceSource = (directory: string) =>
-  digestTree(directory, (relativePath) => relativePath === DEPENDENCIES || relativePath === '.git');
+/** The production web build. Only a copy made for it holds one, under a pinned digest of its own. */
+export const WEB_OUTPUT = 'apps/web/.output-build';
+
+/** Everything else counts, a repository included: the reference is an export and holds none. */
+export const digestReferenceSource = (directory: string, digestedApart: readonly string[] = []) =>
+  digestTree(directory, (relativePath) => relativePath === DEPENDENCIES || digestedApart.includes(relativePath));
 
 const digestDependencies = (directory: string) => digestTree(path.join(directory, DEPENDENCIES));
 
@@ -77,9 +81,10 @@ const assertSource = async (directory: string, pin: ReferencePin): Promise<void>
 
 const referenceDirectory = (cacheRoot: string, commit: string): string => path.join(cacheRoot, 'reference', commit);
 
-const directoryExists = async (directory: string): Promise<boolean> => {
+/** A link to a directory is not one: what it leads to is checked and may still belong to somebody else. */
+export const isRealDirectory = async (directory: string): Promise<boolean> => {
   try {
-    return (await stat(directory)).isDirectory();
+    return (await lstat(directory)).isDirectory();
   } catch (error) {
     if (errorCode(error) === 'ENOENT') {
       return false;
@@ -149,7 +154,7 @@ const installReference = async (
   await assertSource(directory, pin);
 };
 
-const assertDependencies = async (directory: string, pin: ReferencePin): Promise<void> => {
+export const assertDependencies = async (directory: string, pin: ReferencePin): Promise<void> => {
   // A link would pass the digest of its target while workspace packages resolve beside that target.
   if (!(await lstat(path.join(directory, DEPENDENCIES))).isDirectory()) {
     throw new VerificationRefusal('reference.dependencies-mismatch', 'The installed dependencies are not a directory.');
@@ -171,7 +176,7 @@ export const verifyReferenceTree = async (
   assertSupportedPlatform(pin);
   const bun = await resolvePinnedBun(pin.toolchain.bun);
   const directory = referenceDirectory(cacheRoot, pin.commit);
-  if (!(await directoryExists(directory))) {
+  if (!(await isRealDirectory(directory))) {
     throw new VerificationRefusal('reference.absent', 'The reference is not materialized. Run `reference` first.');
   }
   await assertSource(directory, pin);
@@ -179,7 +184,7 @@ export const verifyReferenceTree = async (
   return { bun, directory, pin };
 };
 
-const removeInterruptedBuilds = async (directory: string): Promise<void> => {
+export const removeInterruptedBuilds = async (directory: string): Promise<void> => {
   const parent = path.dirname(directory);
   for (const name of await readdir(parent)) {
     if (name.startsWith(`${path.basename(directory)}.partial-`)) {
@@ -199,12 +204,12 @@ export const materializeReference = async (
   const directory = referenceDirectory(cacheRoot, pin.commit);
   await assertCommit(pin, repository);
   // A finished copy appears by rename and never changes, so any number of runs may verify it at once.
-  if (await directoryExists(directory)) {
+  if (await isRealDirectory(directory)) {
     return verifyReferenceTree(pin, cacheRoot);
   }
   await mkdir(path.dirname(directory), { mode: 0o700, recursive: true });
   return withLease(directory, 'reference.busy', async () => {
-    if (await directoryExists(directory)) {
+    if (await isRealDirectory(directory)) {
       return verifyReferenceTree(pin, cacheRoot);
     }
     await removeInterruptedBuilds(directory);

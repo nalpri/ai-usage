@@ -1,0 +1,231 @@
+import path from 'node:path';
+import type { JsonValue } from '../digest';
+import { VerificationRefusal } from '../refusal';
+import { type Clock, DEFAULT_LAYOUT, INNER, type Layout } from '../sandbox/environment';
+import type { Sandbox, StepResult } from '../sandbox/sandbox';
+import { type HttpRequest, type ProductAction, valueAt } from './action';
+import { framed, unframed } from './procedures';
+import { readWire } from './wire';
+
+const ACTION_TIMEOUT_MS = 60_000;
+const READY_TIMEOUT_MS = 20_000;
+/** Longer than a probe waits: a slow host then ends the probe, which says so, and not the server. */
+const SERVER_TIMEOUT_MS = 2 * ACTION_TIMEOUT_MS;
+/** What a probe that starts the application itself needs beyond the time it gives it. */
+const PROBE_MARGIN_MS = 10_000;
+const DETAIL_LENGTH = 2000;
+
+/** A serving engine collects at start. It is idle once its status counts no source and no publication under way. */
+const ENGINE_IDLE = {
+  headers: { authorization: 'Bearer {token}', 'x-ai-usage-protocol-version': '5' },
+  path: '/v1/status',
+  when: {
+    readiness: 'ready',
+    'sourceControl.publication.pendingDemand': false,
+    'sourceControl.publication.queued': false,
+    'sourceControl.publication.running': false,
+    'sourceControl.queueDepth': 0,
+    'sourceControl.runningCount': 0,
+  },
+};
+
+export interface Moment {
+  /** The scenario's name for the action. An implementation is not told it. */
+  readonly action: string;
+  readonly clock: Clock;
+  readonly timeZone: string;
+}
+
+/** Where one implementation runs. Assigned by the harness, so none of it is a fact about the application. */
+export interface Places extends Layout {
+  readonly enginePort: number;
+  readonly logs: string;
+  readonly webPort: number;
+}
+
+/** How one implementation is invoked. The runner owns the sandbox, the inputs and every observation. */
+export interface Adapter {
+  readonly id: string;
+  readonly perform: (sandbox: Sandbox, action: ProductAction, moment: Moment) => Promise<JsonValue>;
+  readonly places: Places;
+}
+
+/** A line of structured telemetry, as opposed to what a person or a script is told. */
+const isTelemetry = (line: string): boolean => valueAt(readWire(line), ['event']) === 'wide-event';
+
+const withoutTelemetry = (text: string): string =>
+  text
+    .split('\n')
+    .filter((line) => !isTelemetry(line))
+    .join('\n');
+
+type Ended = Pick<StepResult, 'ending' | 'exitCode' | 'stderr' | 'stdout'>;
+
+/** What a person or a script is told. Standard output belongs to the answer: a line of telemetry there is a fault. */
+const describeProcess = ({ ending, exitCode, stderr, stdout }: Ended): Record<string, JsonValue> => ({
+  ending,
+  exitCode,
+  stderr: withoutTelemetry(stderr).trim(),
+  stdout: readWire(stdout),
+});
+
+/** A server answers on its port. Its standard output is a log. */
+const describeServer = (result: Ended): Record<string, JsonValue> =>
+  describeProcess({ ...result, stdout: withoutTelemetry(result.stdout) });
+
+const probeFailed = (what: string, { ending, exitCode, stderr }: StepResult): VerificationRefusal =>
+  new VerificationRefusal('replay.probe-failed', `${what} of the harness ended without a result.`, {
+    detail: `${ending} ${exitCode}\n${stderr.slice(-DETAIL_LENGTH)}`,
+  });
+
+interface ServerPlan {
+  readonly command: readonly string[];
+  readonly cwd?: string;
+  readonly env?: Readonly<Record<string, string>>;
+  readonly idle?: JsonValue;
+  readonly port: number;
+  readonly rendezvous?: string;
+}
+
+/** The TypeScript application, invoked the way its own scripts invoke it, at the places it is given. */
+export const typeScriptAdapter = (id: string, places: Places): Adapter => ({
+  id,
+  perform: async (sandbox, action, { clock, timeZone }) => {
+    const { enginePort, home, logs, product, webPort } = places;
+    const bun = [INNER.bun, '--no-env-file'];
+    // What the production launcher sets: where the log goes, as the checkout is read-only here, and the installation
+    // both servers belong to. A web server finds only the engine of its own.
+    const environment = { AI_USAGE_LOG_DIR: logs, AI_USAGE_ROOT_DIR: product, TZ: timeZone };
+    const run = (
+      command: readonly string[],
+      { input, timeoutMs = ACTION_TIMEOUT_MS }: { readonly input?: JsonValue; readonly timeoutMs?: number } = {},
+    ): Promise<StepResult> =>
+      sandbox.run({
+        clock,
+        command,
+        env: environment,
+        ...(input === undefined ? {} : { stdin: JSON.stringify(input) }),
+        timeoutMs,
+      });
+    const isDone = ({ ending, exitCode }: StepResult): boolean => ending === 'exited' && exitCode === 0;
+
+    /** Starts a server, sends it requests once it is idle, and stops it. `during` runs while it serves. */
+    const serve = async <Result>(
+      { command, cwd, env, ...reached }: ServerPlan,
+      during: (ask: (requests: readonly HttpRequest[]) => Promise<JsonValue>) => Promise<Result>,
+    ): Promise<{ readonly result: Result | null; readonly server: JsonValue }> => {
+      const running = sandbox.start({
+        clock,
+        command,
+        ...(cwd === undefined ? {} : { cwd }),
+        env: { ...environment, ...env },
+        timeoutMs: SERVER_TIMEOUT_MS,
+      });
+      let hasEnded = false;
+      const finished = running.finished.finally(() => {
+        hasEnded = true;
+      });
+      const ask = async (requests: readonly HttpRequest[]): Promise<JsonValue> => {
+        const plan = { ...reached, readyTimeoutMs: READY_TIMEOUT_MS, requests } as unknown as JsonValue;
+        const probe = await run([...bun, `${INNER.verifier}/http-client.ts`], { input: plan });
+        if (!isDone(probe)) {
+          throw probeFailed('The HTTP client', probe);
+        }
+        return (JSON.parse(probe.stdout) as Record<string, JsonValue>[]).map(({ body, ...rest }) =>
+          body === undefined ? rest : { ...rest, body: readWire(String(body)) },
+        );
+      };
+      let result: Result | null = null;
+      try {
+        result = await during(ask);
+      } catch (error) {
+        // A server that ended by itself is a fact about the application. Any other failure is the harness's own.
+        if (!hasEnded) {
+          throw error;
+        }
+      } finally {
+        await running.signal('SIGTERM').catch(() => undefined);
+        await finished;
+      }
+      return { result, server: describeServer(await finished) };
+    };
+
+    const engine = [...bun, `${product}/apps/usage-engine/src/main.ts`];
+    const database = path.posix.join(home, '.config', 'ai-usage', 'usage-store.sqlite');
+    const engineServer: ServerPlan = {
+      command: [...engine, 'serve', '--port', String(enginePort)],
+      idle: ENGINE_IDLE,
+      port: enginePort,
+      rendezvous: path.posix.join(path.posix.dirname(database), 'engine', 'rendezvous.json'),
+    };
+    const webServer: ServerPlan = {
+      command: [...bun, `${product}/apps/web/start.mjs`],
+      cwd: product,
+      env: { NODE_ENV: 'production', PORT: String(webPort) },
+      port: webPort,
+    };
+    const seam = async (operation: string, input: JsonValue): Promise<JsonValue> => {
+      const seams = [...bun, `${INNER.verifier}/reference-seams.ts`, product, operation];
+      const result = await run(seams, { input });
+      if (!isDone(result)) {
+        throw probeFailed('The caller of the reference', result);
+      }
+      return JSON.parse(result.stdout) as JsonValue;
+    };
+
+    switch (action.kind) {
+      case 'cli': {
+        const command = [...bun, `${product}/apps/cli/src/main.ts`, ...action.arguments];
+        if (action.besideEngine === undefined) {
+          return describeProcess(await run(command));
+        }
+        const decoy = [`${INNER.verifier}/engine-decoy.ts`, product, String(enginePort), database];
+        // It ends the command itself, so that one which hangs is the application's failure and not its own.
+        const limits = { timeoutMs: ACTION_TIMEOUT_MS + PROBE_MARGIN_MS };
+        const probe = await run([...bun, ...decoy, String(ACTION_TIMEOUT_MS), ...command], limits);
+        if (!isDone(probe)) {
+          throw probeFailed('The stand-in for the engine', probe);
+        }
+        const { connections, ...result } = JSON.parse(probe.stdout) as Ended & { readonly connections: number };
+        return { ...describeProcess(result), engineConnections: connections };
+      }
+      case 'engine-once':
+        return describeProcess(await run([...engine, 'once', action.request]));
+      case 'engine-http': {
+        const { result, server } = await serve(engineServer, (ask) => ask(action.requests));
+        return { responses: result, server };
+      }
+      case 'procedures': {
+        const { result, server } = await serve(webServer, (ask) => ask(action.calls.map(framed)));
+        return { answers: Array.isArray(result) ? result.map(unframed) : null, server };
+      }
+      case 'web': {
+        const ask = () => serve(webServer, (send) => send(action.requests));
+        if (action.besideEngine === undefined) {
+          const { result, server } = await ask();
+          return { responses: result, server };
+        }
+        const outer = await serve(engineServer, async (settle) => {
+          await settle([]);
+          const inner = await ask();
+          // Whatever the requests made the engine do is complete before it is stopped.
+          await settle([]);
+          return inner;
+        });
+        return { engine: outer.server, responses: outer.result?.result ?? null, server: outer.result?.server ?? null };
+      }
+      case 'import-quota':
+        return seam('import-quota', { dbPath: database, importedAt: action.importedAt, items: action.events });
+      default:
+        return seam('plot', { partial: action.partial, points: action.points, window: action.window });
+    }
+  },
+  places,
+});
+
+export const referenceAdapter = typeScriptAdapter('reference', {
+  ...DEFAULT_LAYOUT,
+  enginePort: 4180,
+  logs: '/work/logs',
+  webPort: 4181,
+});

@@ -10,6 +10,7 @@ import { CALL_SOCKET_NAME } from './fake-tool-protocol';
 const CALL_SOCKET = `/effects/${CALL_SOCKET_NAME}`;
 const MAX_ARGUMENTS = 16;
 const MAX_ARGUMENT_LENGTH = 256;
+const MAX_PARAMETERS_LENGTH = 8 * 1024;
 const MEBIBYTE = 1024 * 1024;
 const FLOOD_CHUNK = 'x'.repeat(64 * 1024);
 
@@ -19,8 +20,14 @@ const recordedArguments = process.argv
   .slice(2, 2 + MAX_ARGUMENTS)
   .map((argument) => argument.slice(0, MAX_ARGUMENT_LENGTH));
 
+/** Parameters too long to keep are cut, and are then a text instead of a value. */
+const bounded = (parameters: unknown): unknown => {
+  const text = JSON.stringify(parameters);
+  return text.length > MAX_PARAMETERS_LENGTH ? text.slice(0, MAX_PARAMETERS_LENGTH) : parameters;
+};
+
 /** Resolves once the runner holds the call. A tool that cannot report one must not act on it. */
-const record = (method: string | null): Promise<void> =>
+const record = (method: string | null, parameters: unknown = null): Promise<void> =>
   new Promise((resolve, reject) => {
     const socket = connect(CALL_SOCKET);
     let isRecorded = false;
@@ -29,7 +36,8 @@ const record = (method: string | null): Promise<void> =>
     });
     socket.on('error', reject);
     socket.on('close', () => (isRecorded ? resolve() : reject(new Error('The call was not recorded.'))));
-    socket.write(`${JSON.stringify({ arguments: recordedArguments, method, tool })}\n`);
+    const call = { arguments: recordedArguments, method, parameters: bounded(parameters), process: process.pid, tool };
+    socket.write(`${JSON.stringify(call)}\n`);
   });
 
 const holdForever = (): void => {
@@ -37,11 +45,11 @@ const holdForever = (): void => {
 };
 
 const answer = async (line: string, results: Record<string, unknown>): Promise<void> => {
-  const message = JSON.parse(line) as { id?: number | string; method?: string };
+  const message = JSON.parse(line) as { id?: number | string; method?: string; params?: unknown };
   if (message.method === undefined) {
     return;
   }
-  await record(message.method);
+  await record(message.method, message.params ?? null);
   if (message.id === undefined) {
     return;
   }

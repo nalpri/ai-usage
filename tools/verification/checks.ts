@@ -27,6 +27,8 @@ export interface CheckContext {
   readonly temporaryDirectory: string;
   /** The materialized reference, verified once per run before its first use. */
   readonly tree: () => Promise<ReferenceTree>;
+  /** The same reference with its production web build, under the same rule. */
+  readonly webTree: () => Promise<ReferenceTree>;
 }
 
 export interface Check {
@@ -60,20 +62,38 @@ const asRecord = (value: JsonValue | undefined): Record<string, JsonValue> =>
 const sameRejection = (expected: Rejection, observed: Rejection): boolean =>
   expected.code === observed.code && (expected.identity === undefined || expected.identity === observed.identity);
 
+/** What must reject a fault: one rejection, or a set of them when several detectors are right to. */
+export type Expected = readonly Rejection[] | Rejection;
+
+const requiredOf = (expected: Expected): readonly Rejection[] =>
+  Array.isArray(expected) ? (expected as readonly Rejection[]) : [expected as Rejection];
+
+const describeExpected = (expected: Expected): JsonValue =>
+  Array.isArray(expected)
+    ? requiredOf(expected).map((rejection) => ({ ...rejection }))
+    : { ...(expected as Rejection) };
+
 /**
  * The rule of every negative control: silence fails, and so does a rejection for another reason. An
  * unrelated crash therefore cannot stand in for the detector under test.
  */
-export const judgeChallenge = (expected: Rejection, observed: readonly Rejection[]): CheckReport => {
+export const judgeChallenge = (expected: Expected, observed: readonly Rejection[]): CheckReport => {
+  const required = requiredOf(expected);
   const evidence = {
-    expected: { ...expected },
+    expected: describeExpected(expected),
     observed: observed.slice(0, 10).map((rejection) => ({ ...rejection })),
   };
   if (observed.length === 0) {
     return failed('challenge.not-detected', evidence);
   }
-  // Exactly one: a fault reported twice, or beside another rejection, is not the detection it claims to be.
-  return observed.length === 1 && observed.every((rejection) => sameRejection(expected, rejection))
+  // Exactly those: a fault reported twice, or beside another rejection, is not the detection it claims to be.
+  const unmatched = [...observed];
+  const areAllMatched = required.every((wanted) => {
+    const index = unmatched.findIndex((rejection) => sameRejection(wanted, rejection));
+    unmatched.splice(index, index < 0 ? 0 : 1);
+    return index >= 0;
+  });
+  return areAllMatched && unmatched.length === 0
     ? passed('challenge.detected', evidence)
     : failed('challenge.wrong-reason', evidence);
 };
@@ -140,7 +160,7 @@ export const runCheck = async (
 /** Several faults under one check: each must be detected for its own reason. The first miss is reported. */
 export const judgeChallenges = (
   outcomes: readonly {
-    readonly expected: Rejection;
+    readonly expected: Expected;
     readonly fault: string;
     readonly observed: readonly Rejection[];
   }[],
@@ -157,6 +177,6 @@ export const judgeChallenges = (
     return failed('challenge.no-fault-injected');
   }
   return passed('challenge.detected', {
-    faults: outcomes.map(({ expected, fault }) => ({ detectedAs: { ...expected }, fault })),
+    faults: outcomes.map(({ expected, fault }) => ({ detectedAs: describeExpected(expected), fault })),
   });
 };

@@ -11,6 +11,7 @@ const context = {
   repository: '/nowhere',
   temporaryDirectory: '/nowhere',
   tree: () => Promise.reject(new Error('unused')),
+  webTree: () => Promise.reject(new Error('unused')),
 };
 
 const checkRunning = (run: Check['run']): Check => ({ id: 'T.check', kind: 'requirement', run });

@@ -2,8 +2,9 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { Check } from './checks';
 import { digestJson, sha256 } from './digest';
-import { materializeReference, type ReferenceTree } from './reference/materialize';
+import { materializeReference } from './reference/materialize';
 import { hostPlatform, type ReferencePin } from './reference/pin';
+import { materializeWebReference } from './reference/web-build';
 import { VerificationRefusal } from './refusal';
 import { digestVerifier } from './register/closure';
 import type { CheckResult, PacketRecord, ReceiptIdentity } from './register/records';
@@ -105,6 +106,14 @@ const worstOutcome = (verdicts: readonly string[]): Outcome => {
   return verdicts.length > 0 && verdicts.every((verdict) => verdict === 'pass') ? 'pass' : 'invalid';
 };
 
+const once = <Value>(produce: () => Promise<Value>): (() => Promise<Value>) => {
+  let produced: Promise<Value> | undefined;
+  return () => {
+    produced ??= produce();
+    return produced;
+  };
+};
+
 /** Run the selected packets in dependency order and stop at the first one that does not pass. */
 export const verifyPackets = async (
   location: VerifierLocation,
@@ -113,11 +122,9 @@ export const verifyPackets = async (
 ): Promise<VerifySummary> => {
   let register = await loadRegister(location.register);
   const identities = await identifyPackets(location, register, pin);
-  let materialized: Promise<ReferenceTree> | undefined;
-  const tree = (): Promise<ReferenceTree> => {
-    materialized ??= materializeReference(pin, { repository: location.repository });
-    return materialized;
-  };
+  const { repository } = location;
+  const tree = once(() => materializeReference(pin, { repository }));
+  const webTree = once(() => materializeWebReference(pin, { repository }));
   const verdicts: Record<string, string> = {};
   const command = ['bun run verification verify', ...requested].join(' ');
   for (const packet of selectPackets(register, requested)) {
@@ -132,6 +139,7 @@ export const verifyPackets = async (
       register,
       repository: location.repository,
       tree,
+      webTree,
     });
     if (record) {
       await writeReceipt(location.register, packet, receipt);

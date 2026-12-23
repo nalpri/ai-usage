@@ -74,13 +74,27 @@ const describeEntry = async (directory: string, { kind, mode, path: relativePath
     : `${kind} ${mode.toString(8)}`;
 };
 
-export const captureManifest = async (directory: string): Promise<Manifest> => {
+export interface CapturedTree {
+  readonly manifest: Manifest;
+  /** When each entry was last written, in milliseconds. */
+  readonly modified: ReadonlyMap<string, number>;
+}
+
+/** One walk, so that no entry is reached through a directory that became a link. */
+export const captureTree = async (
+  directory: string,
+  skip?: (relativePath: string) => boolean,
+): Promise<CapturedTree> => {
   const manifest = new Map<string, string>();
-  for (const entry of await walkTree(directory)) {
+  const modified = new Map<string, number>();
+  for (const entry of await walkTree(directory, skip)) {
     manifest.set(entry.path, await describeEntry(directory, entry));
+    modified.set(entry.path, entry.modifiedMs);
   }
-  return manifest;
+  return { manifest, modified };
 };
+
+export const captureManifest = async (directory: string): Promise<Manifest> => (await captureTree(directory)).manifest;
 
 export interface FileChange {
   readonly change: 'added' | 'modified' | 'removed';

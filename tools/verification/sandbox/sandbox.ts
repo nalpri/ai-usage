@@ -1,6 +1,8 @@
+import { mkdir } from 'node:fs/promises';
+import path from 'node:path';
 import { errorMessage, VerificationRefusal } from '../refusal';
 import { type CallLog, openCallLog, type ToolCall } from './call-log';
-import { type Clock, INNER, sandboxEnvironment } from './environment';
+import { type Clock, DEFAULT_LAYOUT, INNER, type Layout, sandboxEnvironment } from './environment';
 import { decodeFiles, decodeFixture, emptyFixture, type Fixture, installFixture } from './fixture';
 import { type HostTools, resolveHostTools } from './host-tools';
 import { type Namespace, openNamespace, type ProductTree } from './namespace';
@@ -21,6 +23,7 @@ export interface SandboxOptions {
   /** Decoded before anything exists on disk. Without one, the sandbox starts empty. */
   readonly fixture?: unknown;
   readonly hostTools?: HostTools;
+  readonly layout?: Layout;
   /** For everything inside together, whichever step started it. Crossing one ends the whole sandbox. */
   readonly limits?: { readonly lifetimeMs?: number; readonly memoryBytes?: number };
   /** Host directory created for this sandbox alone and removed with it. */
@@ -63,6 +66,9 @@ export interface Sandbox {
   readonly calls: () => ToolCall[];
   /** Ends every process, checks none survived, and removes the files. A survivor is an error. */
   readonly close: () => Promise<void>;
+  /** Ends whatever finished steps left running. Answers how many processes there were. */
+  readonly endLeftovers: () => Promise<number>;
+  readonly layout: Layout;
   /** Host PIDs of every running process inside, the idle first one excluded. */
   readonly members: () => number[];
   readonly run: (request: StepRequest) => Promise<StepResult>;
@@ -113,15 +119,16 @@ const productPid = async (helper: Bun.Subprocess, name: string): Promise<number>
   throw new VerificationRefusal('sandbox.process-not-started', `${name} is not running.`);
 };
 
-const openParts = async ({ fixture, hostTools, root, tree }: SandboxOptions) => {
+const openParts = async ({ fixture, hostTools, layout = DEFAULT_LAYOUT, root, tree }: SandboxOptions) => {
   const initial = fixture === undefined ? emptyFixture('empty') : decodeFixture(fixture);
   const tools = hostTools ?? (await resolveHostTools());
   const world = await createWorld(root);
   let callLog: CallLog | undefined;
   try {
+    await mkdir(path.join(world.work, path.relative(INNER.work, layout.home)), { mode: 0o700, recursive: true });
     await installFixture(world, initial);
     callLog = await openCallLog(world);
-    return { callLog, namespace: await openNamespace(tools, world, tree), world };
+    return { callLog, namespace: await openNamespace(tools, world, tree, layout), world };
   } catch (error) {
     await callLog?.close();
     await removeWorld(world);
@@ -155,6 +162,28 @@ const endStep = async (step: LiveStep, live: ReadonlySet<LiveStep>, namespace: N
     await Bun.sleep(POLL_MS);
   }
   return false;
+};
+
+/** A process that is ending when its step finishes is given the time to. */
+const LEFTOVER_GRACE_MS = 1000;
+
+const endLeftovers = async (live: ReadonlySet<LiveStep>, namespace: Namespace): Promise<number> => {
+  if (live.size > 0) {
+    throw new Error('A step is still running: what it started is not left over.');
+  }
+  const startedAt = performance.now();
+  while (namespace.members().length > 0 && performance.now() - startedAt < LEFTOVER_GRACE_MS) {
+    await Bun.sleep(POLL_MS);
+  }
+  const found = namespace.members().length;
+  while (namespace.members().length > 0) {
+    if (performance.now() - startedAt > LEFTOVER_GRACE_MS + STOP_TIMEOUT_MS) {
+      throw new VerificationRefusal('sandbox.survivors', 'A process left by a finished step cannot be ended.');
+    }
+    namespace.members().forEach(killIfRunning);
+    await Bun.sleep(POLL_MS);
+  }
+  return found;
 };
 
 /**
@@ -191,7 +220,7 @@ export const openSandbox = async (options: SandboxOptions): Promise<Sandbox> => 
   watcher.unref();
 
   const start = (request: StepRequest): RunningStep => {
-    const env = sandboxEnvironment(request.env ?? {}, request.clock);
+    const env = sandboxEnvironment(request.env ?? {}, request.clock, options.layout?.home);
     if (limitReached !== undefined) {
       isReported = true;
       throw new VerificationRefusal(`sandbox.${limitReached}`, 'This sandbox already ended at one of its limits.');
@@ -284,6 +313,8 @@ export const openSandbox = async (options: SandboxOptions): Promise<Sandbox> => 
   return {
     calls: callLog.calls,
     close,
+    endLeftovers: () => endLeftovers(live, namespace),
+    layout: options.layout ?? DEFAULT_LAYOUT,
     members: namespace.members,
     run: async (request) => start(request).finished,
     start,
