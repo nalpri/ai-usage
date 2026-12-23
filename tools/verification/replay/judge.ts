@@ -7,9 +7,11 @@ import type { Scenario } from './replay';
 /** Differences shown for one case or one pair of runs. The first ones tell what went wrong. */
 const SHOWN = 5;
 
-/** Where two observations differ, whatever they were made on. */
-export const observationDifferences = (left: Observation, right: Observation): Difference[] =>
-  differences(left as unknown as JsonValue, right as unknown as JsonValue);
+/** Where two observations differ, whatever they were made on. What was exercised only repeats what the actions hold. */
+export const observationDifferences = (left: Observation, right: Observation): Difference[] => {
+  const [expected, observed] = [left, right].map(({ exercised: _, ...observation }) => observation);
+  return differences(expected as unknown as JsonValue, observed as unknown as JsonValue);
+};
 
 const ACTION_PATH = /^\/actions\/(\d+)/;
 

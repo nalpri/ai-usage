@@ -5,9 +5,9 @@ import path from 'node:path';
 import { concurrently } from '../concurrently';
 import { canonicalJson, type JsonValue } from '../digest';
 import { type ActionRecord, type Observation, recordOf } from './action';
+import { alterOnce } from './alterations';
 import { compareObservations, rejectionsOf } from './comparison';
 import { withCorrespondingIdentifiers } from './correspondence';
-import { alterOnce } from './faults';
 import { describeDifferences } from './judge';
 import { NORMALIZATIONS, normalization } from './normalizations';
 import type { Scenario } from './replay';
@@ -26,6 +26,7 @@ const action = (name: string, change: Partial<ActionRecord> = {}): ActionRecord 
 
 const observation = (...actions: readonly ActionRecord[]): Observation => ({
   actions,
+  exercised: [],
   fixtureSha256: 'a',
   inputsSha256: 'a',
   scenario: 'test',

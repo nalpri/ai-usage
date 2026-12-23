@@ -10,6 +10,7 @@ import { comparedFiles } from './comparison';
 import { conversationsOf } from './conversations';
 import { withCorrespondingIdentifiers } from './correspondence';
 import { differences } from './difference';
+import { type FileIdentities, nameFileIdentities } from './file-identity';
 import { fileRecords } from './files';
 import { comparedHeaders } from './headers';
 import { createLabeller } from './opaque';
@@ -245,6 +246,10 @@ export const NORMALIZATIONS: readonly Normalization[] = [
       },
       'one more public file': { ...MACHINE, [`${CONFIGURATION}/notes.json`]: { content: '{}' } },
       'the address of an engine left behind': { ...MACHINE, [RENDEZVOUS]: { content: '{}' } },
+      'the lock of a writer left behind': {
+        ...MACHINE,
+        [`${CONFIGURATION}/usage-store.sqlite.engine.lock`]: { content: '{}' },
+      },
     },
     normalize: (written) => compareWritten(scratch, written),
     permitted: {
@@ -285,6 +290,26 @@ export const NORMALIZATIONS: readonly Normalization[] = [
       'other order and spelling': [...STORE, `UPDATE facts SET value_json = '{ "b": 2.0, "a": 1 }' WHERE id = 2`],
     },
   })),
+  normalization('file-identities', 'replay/file-identity.ts', () => {
+    const stored = (inode: number, read: number, device = 65_024) => ({ dev: device, ino: inode, offset: read });
+    const names: FileIdentities = new Map([
+      ['65024:10', 'home/.codex/one.jsonl'],
+      ['65024:20', 'home/.codex/other.jsonl'],
+      // Where the same file has another number, and another device.
+      ['65025:11', 'home/.codex/one.jsonl'],
+    ]);
+    return {
+      from: stored(10, 894),
+      near: {
+        'another file': stored(20, 894),
+        'no file there is': stored(11, 894),
+        'the same file read less far': stored(10, 893),
+        'the same file under two texts': { dev: '65024', ino: '10', offset: 894 },
+      },
+      normalize: (value: JsonValue) => nameFileIdentities(value, names, HERE),
+      permitted: { 'the same file under another number': stored(11, 894, 65_025) },
+    };
+  }),
   normalization('json-spelling', 'replay/wire.ts', () => ({
     from: '{"id":9007199254740992,"used":30,"window":null}',
     near: {

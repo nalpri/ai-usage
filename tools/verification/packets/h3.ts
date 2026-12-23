@@ -1,62 +1,19 @@
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
-import { type Check, type CheckContext, failed, judgeChallenges, passed, refusalOf } from '../checks';
+import { type Check, failed, judgeChallenges, passed, refusalOf } from '../checks';
 import { concurrently } from '../concurrently';
-import { type Mutation, rejectionsExpectedOf } from '../faults/mutation';
 import { QUOTA_MUTATIONS } from '../faults/quota';
 import { REFUSAL_MUTATIONS } from '../faults/refusal';
 import { REPORT_MUTATIONS } from '../faults/report';
 import { VARIATIONS } from '../faults/variations';
-import type { ReferenceTree } from '../reference/materialize';
 import type { Observation } from '../replay/action';
-import { type Adapter, referenceAdapter, relocatedAdapter } from '../replay/adapter';
-import { compareObservations, type Discrepancy, describeDiscrepancies, rejectionsOf } from '../replay/comparison';
-import { alterOnce, type Fault, withFault } from '../replay/faults';
+import { relocatedAdapter } from '../replay/adapter';
+import { alterOnce } from '../replay/alterations';
+import { compareObservations, describeDiscrepancies } from '../replay/comparison';
 import { NORMALIZATIONS } from '../replay/normalizations';
-import { replay, type Scenario } from '../replay/replay';
-import type { ProductTree } from '../sandbox/namespace';
 import { SCENARIOS } from '../scenarios/scenarios';
+import { AT_ONCE, compareWithReference, detectsMutations, faulty } from './comparisons';
 import { definePacket } from './define';
-
-/** Sandboxes at once. Each one starts servers that a crowded machine would slow down past their time limits. */
-const AT_ONCE = 4;
-
-interface Implementation {
-  readonly adapter: Adapter;
-  readonly tree: ProductTree;
-}
-
-/** Runs scenarios for one check, each in a directory of its own. */
-const runnerOf = ({ temporaryDirectory }: CheckContext) => {
-  let runs = 0;
-  return (scenario: Scenario, implementation: Implementation): Promise<Observation> => {
-    runs += 1;
-    return replay(scenario, { ...implementation, root: path.join(temporaryDirectory, `run-${runs}`) });
-  };
-};
-
-/** Every scenario on the reference and on another implementation, and what they do differently. */
-const compareWithReference = async (
-  context: CheckContext,
-  tree: ReferenceTree,
-  others: readonly { readonly implementation: Implementation; readonly scenario: Scenario }[],
-): Promise<Discrepancy[][]> => {
-  const run = runnerOf(context);
-  const scenarios = [...new Set(others.map(({ scenario }) => scenario))];
-  const observations = await concurrently(
-    [...scenarios.map((scenario) => ({ implementation: { adapter: referenceAdapter, tree }, scenario })), ...others],
-    AT_ONCE,
-    ({ implementation, scenario }) => run(scenario, implementation),
-  );
-  const references = new Map(scenarios.map((scenario, index) => [scenario, observations[index] as Observation]));
-  return others.map(({ scenario }, index) =>
-    compareObservations(
-      scenario,
-      references.get(scenario) as Observation,
-      observations[scenarios.length + index] as Observation,
-    ),
-  );
-};
 
 const referenceAgainstReference: Check = {
   id: 'H3.reference-against-reference',
@@ -90,14 +47,6 @@ const normalizations: Check = {
   },
 };
 
-const faulty = async (tree: ReferenceTree, faults: readonly { readonly fault: Fault; readonly scenario: Scenario }[]) =>
-  Promise.all(
-    faults.map(async ({ fault, scenario }) => ({
-      implementation: await withFault({ adapter: referenceAdapter, tree }, fault),
-      scenario,
-    })),
-  );
-
 const permittedVariations: Check = {
   id: 'H3.permitted-variations',
   kind: 'requirement',
@@ -113,22 +62,6 @@ const permittedVariations: Check = {
       : failed('comparison.false-difference', { differences: describeDiscrepancies(discrepancies) });
   },
 };
-
-const detectsMutations = (id: string, mutations: readonly Mutation[]): Check => ({
-  id,
-  kind: 'challenge',
-  run: async (context) => {
-    const tree = await context.webTree();
-    const discrepancies = await compareWithReference(context, tree, await faulty(tree, mutations));
-    return judgeChallenges(
-      mutations.map((mutation, index) => ({
-        expected: rejectionsExpectedOf(mutation),
-        fault: mutation.id,
-        observed: rejectionsOf(discrepancies[index] ?? []),
-      })),
-    );
-  },
-});
 
 const rejectsUnlikeInputs: Check = {
   id: 'H3.rejects-unlike-inputs',
@@ -151,6 +84,7 @@ const rejectsUnlikeInputs: Check = {
     } as const;
     const observation: Observation = {
       actions: [action],
+      exercised: [],
       fixtureSha256: 'a',
       inputsSha256: 'a',
       scenario: scenario.id,

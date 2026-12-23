@@ -101,7 +101,7 @@ export const runPacket = async (run: PacketRun): Promise<ReceiptRecord> => {
   const startedAt = new Date().toISOString();
   const results: CheckResult[] = [];
   for (const check of checks) {
-    const result = await executeCheck(check, run, run.onDiagnostic);
+    const result = await executeCheck(check, { ...run, identity }, run.onDiagnostic);
     results.push(result);
     run.onCheck?.(result);
   }

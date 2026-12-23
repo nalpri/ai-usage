@@ -6,6 +6,7 @@ import type { JsonValue } from '../digest';
 import { captureManifest } from '../sandbox/world';
 import { type ActionRecord, effectsOf, type Observation, recordOf, valueAt } from './action';
 import type { Places } from './adapter';
+import { withInterruption } from './alterations';
 import { conversationsOf } from './conversations';
 import { differences } from './difference';
 import { fileRecords, isPrivateFile, isStorePrivate } from './files';
@@ -13,7 +14,7 @@ import { missedCases, rejectDisagreement } from './judge';
 import { createLabeller } from './opaque';
 import { labelPlaces } from './places';
 import { framed, unframed } from './procedures';
-import { inputOf } from './replay';
+import { assertInterruptible, inputOf } from './replay';
 import { labelContent, readContent, type StoreDump } from './store-content';
 import { readWire } from './wire';
 
@@ -401,6 +402,7 @@ describe('effects', () => {
 describe('a judged observation', () => {
   const observation = (result: JsonValue): Observation => ({
     actions: [actionRecord({ result }), actionRecord({ name: 'other' })],
+    exercised: [],
     fixtureSha256: '0',
     inputsSha256: '0',
     scenario: 'test',
@@ -444,5 +446,28 @@ describe('a judged observation', () => {
 
   test('cannot be asked for an action that never ran', () => {
     expect(() => recordOf(observation(null), 'write')).toThrow('Scenario test has no action write.');
+  });
+});
+
+describe('a point to be killed at', () => {
+  const tree = { bun: '/bun', directory: import.meta.dir };
+
+  test('that is built in leaves the implementation as it is', async () => {
+    expect(await withInterruption(tree, 'built-in')).toBe(tree);
+  });
+
+  test('is a line of the source of one that has none', async () => {
+    const line = { file: 'alterations.ts', from: "export type Interruption = Alteration | 'built-in';", to: 'stop();' };
+    const { replacements = {} } = await withInterruption(tree, line);
+    expect(Object.keys(replacements)).toEqual(['alterations.ts']);
+    expect(replacements['alterations.ts']).toContain('stop();');
+  });
+
+  test('is refused to a scenario that does not declare it', () => {
+    const killed = { interruptedAt: 'publication', kind: 'engine-once', request: '' } as const;
+    const refusal = expect.objectContaining({ code: 'replay.undeclared-interruption' });
+    const scenario = { id: 'one', interruptions: ['quota-import'] } as const;
+    expect(() => assertInterruptible(scenario, killed)).toThrow(refusal);
+    expect(() => assertInterruptible({ ...scenario, interruptions: ['publication'] }, killed)).not.toThrow();
   });
 });

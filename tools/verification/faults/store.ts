@@ -1,0 +1,120 @@
+import { storeInterruptedWrite } from '../scenarios/store-interrupted-write';
+import { storeMissing } from '../scenarios/store-missing';
+import type { Mutation } from './mutation';
+
+const QUOTA_WRITER = 'packages/usage-store/src/provider-quota-store.ts';
+const PUBLISHER = 'packages/usage-store/src/served-report-store.ts';
+
+const CONNECTIONS = 'packages/usage-store/src/connections.ts';
+
+/** Some show only once the application was killed at the wrong moment, the others where there is nothing to read. */
+export const STORE_MUTATIONS: readonly Mutation[] = [
+  {
+    fault: {
+      file: QUOTA_WRITER,
+      from: 'inTransaction(db, () => {\n          for (const item of input.items) {',
+      kind: 'source',
+      to: `inTransaction(db, () => {
+          for (const checkpoint of input.checkpointUpdates) {
+            upsertQuotaCheckpoint(db, checkpoint, updatedAt);
+          }
+        });
+        inTransaction(db, () => {
+          for (const item of input.items) {`,
+    },
+    id: 'cursor-advances-before-its-events-are-stored',
+    invariants: ['nothing-half-imported', 'nothing-pretended-after-restart', 'imported-after-restart', 'imported-once'],
+    parity: {
+      'parity.stored': [
+        'import-interrupted',
+        'restart',
+        'import',
+        'import-again',
+        'publish-interrupted',
+        'publish-again',
+      ],
+    },
+    scenario: storeInterruptedWrite,
+  },
+  {
+    fault: {
+      file: PUBLISHER,
+      from: "visitPublicationPhase('after-pointer');",
+      kind: 'source',
+      to: "database.exec('COMMIT'); database.exec('BEGIN IMMEDIATE');\nvisitPublicationPhase('after-pointer');",
+    },
+    id: 'publication-is-visible-before-it-ends',
+    invariants: ['previous-revision-stays'],
+    parity: {
+      'parity.result': ['publish-again'],
+      'parity.stored': ['publish-interrupted', 'publish-again'],
+    },
+    scenario: storeInterruptedWrite,
+  },
+  {
+    fault: {
+      file: PUBLISHER,
+      from: "visitPublicationPhase('after-pointer');",
+      kind: 'source',
+      to: `if (process.env.VERIFICATION_INTERRUPTION === 'publication') { database.exec('COMMIT'); }
+visitPublicationPhase('after-pointer');`,
+    },
+    id: 'publication-is-over-when-it-is-killed',
+    invariants: ['killed-while-writing', 'previous-revision-stays'],
+    parity: {
+      'parity.result': ['publish-again', 'publish-interrupted'],
+      'parity.stored': ['publish-interrupted', 'publish-again'],
+    },
+    scenario: storeInterruptedWrite,
+  },
+  {
+    fault: {
+      file: PUBLISHER,
+      from: "visitPublicationPhase('after-pointer');",
+      kind: 'source',
+      // A run that ends has written them all, so only the killed one stops between the two.
+      to: `if (process.env.VERIFICATION_INTERRUPTION === 'publication') {
+  database.query('DELETE FROM served_report_rows WHERE revision = ?').run(input.revision);
+  database.exec('COMMIT'); database.exec('BEGIN IMMEDIATE');
+}
+visitPublicationPhase('after-pointer');`,
+    },
+    id: 'publication-names-a-revision-before-its-rows',
+    invariants: ['previous-revision-stays'],
+    parity: { 'parity.stored': ['publish-interrupted', 'publish-again'] },
+    scenario: storeInterruptedWrite,
+  },
+  {
+    fault: {
+      file: CONNECTIONS,
+      from: `      if (!databaseStat) {
+        throw usageStoreError('openUsageStoreReader',`,
+      kind: 'source',
+      to: `      if (!databaseStat) {
+        fs.writeFileSync(dbPath, '', { mode: 0o600 });
+        throw usageStoreError('openUsageStoreReader',`,
+    },
+    id: 'reader-makes-the-store-it-does-not-find',
+    invariants: ['commands', 'effects', 'endings', 'no-store-made', 'pages', 'unsound-stores'],
+    parity: {
+      'parity.result': ['feed', 'pages', 'report'],
+      'parity.stored': ['delegations', 'feed', 'pages', 'report'],
+    },
+    scenario: storeMissing,
+  },
+  {
+    fault: {
+      file: CONNECTIONS,
+      from: `      if (!databaseStat) {
+        throw usageStoreError('openUsageStoreReader',`,
+      kind: 'source',
+      to: `      if (!databaseStat) {
+        fs.writeFileSync(\`\${dbPath}.missing\`, '');
+        throw usageStoreError('openUsageStoreReader',`,
+    },
+    id: 'reader-leaves-a-file-behind',
+    invariants: ['effects', 'public-files'],
+    parity: { 'parity.files': ['delegations'] },
+    scenario: storeMissing,
+  },
+];

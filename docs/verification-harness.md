@@ -118,6 +118,8 @@ changed, rows stored and what each fake tool was asked.
 | `quota.provider-poll` | One poll asks the provider its four questions once. Credits the provider does not mention are unknown, not zero |
 | `report.pinned-revision` | A page answers from the revision it names after a newer one is served. A repeated call counts once. Tokens without a price stay counted |
 | `engine.command-refusal` | A refused command changes nothing, whichever way it is refused. The same command, allowed, is seen |
+| `store.interrupted-write` | An application killed while it imports quotas or publishes a report leaves nothing half written. Doing it again makes up for all of it, once |
+| `store.missing` | Readers that find no store answer that nothing is known, or say why. They make none and ask no provider, and the commands ask no engine either |
 
 Every scenario runs twice at once and the two observations must be equal. Each
 scenario then has facts of its own to meet, so that two runs that fail alike do
@@ -127,6 +129,15 @@ and the store is sound: once created it stays, SQLite finds it intact, it has th
 reference's version, and only its owner can open it. A probe of the harness that
 fails gives no verdict. A server that closes on a request, or a command that
 hangs, fails the application.
+
+A scenario may kill the application at a named *interruption point*: once a
+quota import has written its events and cursors, or once a publication has
+named its new revision, and before either transaction ends. The reference has
+no such points, so its adapter adds the lines that kill the process there. A
+port must have the same two built in. Before it dies, the process prints which
+point it reached and whether its transaction is open. The scenario fails unless
+both were. A killed process logs in a directory of its own: the lock it leaves
+on its log is waited for by the wall clock, which a frozen clock never moves.
 
 Private files are `engine/` and `*-cache.json` in `~/.config/ai-usage`, and
 `ai-usage` and `bun` in `~/.cache`. A changed file anywhere else, a source
@@ -176,7 +187,8 @@ name:
 | `tool-start-order` | Another order between two started tools | The requests to each one, their order and their parameters |
 | `store-layout` | Other pages, another write-ahead log, other spaces and comments in the statement of a table | Schema, version and rows, read by SQL after each action that touched the store. The words of a statement, in their order |
 | `stored-json` | The same spellings of JSON in a column named `*_json` as in an answer | Any other column to the letter, and a stored size, which counts the bytes of that spelling |
-| `private-files` | Another log, other caches and other files in `engine/` | Any other file, with its kind, mode and content, and whether `engine/rendezvous.json` is left behind. Two runs of one implementation must also change the same private files |
+| `file-identities` | Another device and inode for a file whose identity the store keeps | Which file it is. A pair of numbers that no file has stays as it is |
+| `private-files` | Another log, other caches and other files in `engine/` | Any other file, with its kind, mode and content, and whether `engine/rendezvous.json` or the writer's lock is left behind. Two runs of one implementation must also change the same private files |
 | `telemetry` | Lines of telemetry on standard error, and on the standard output of a server | Every other line |
 | `transfer-headers` | `date`, what frames one transfer (`content-length`, `content-encoding`, `transfer-encoding`, `connection`, `keep-alive`) and a marker of the web framework | Every other response header |
 | `json-spelling` | Spaces, key order and `1.0` for `1` | Absent, null, empty and zero values. A duplicate key or an integer a JavaScript number would round is kept beside the value |
@@ -188,10 +200,56 @@ the harness. An implementation is never excused from a whole endpoint or table.
 The comparison is itself held to three things. The reference at other
 directories and ports must not differ from the reference. Neither must one
 whose store is rewritten or whose JSON keys change order, printed or stored.
-Each of twenty-three deliberate faults must be rejected by exactly the cases it breaks. A fault
-alters one place of the source, one answer, one question, or adds one side
+Each of twenty-eight deliberate faults must be rejected by exactly the cases it
+breaks. A fault alters one place of the source, one answer, one question, or adds one side
 effect. The pinned reference is never edited: an altered file is mounted over
 the original in one sandbox.
+
+## Coverage
+
+[`obligations.json`](../tools/verification/traceability/obligations.json) says what
+a port must be held to. It lists every operation of the inventory by name, with
+the packet of plan 163 that owes it and what must be shown of it. A command,
+an endpoint or a procedure owes an answer, a refusal and its effects. A table
+owes its definition and its rows. Behaviors that no single operation shows,
+such as an atomic import, are listed beside them with the file of the reference
+that decides them.
+
+Each *aspect* names the cases that show it. An empty list means that nothing
+does yet: the aspect is *pending*. The totals are written in the same file, so
+an aspect cannot turn pending, nor a case disappear, without a line that says
+so. The register is joined to the inventory and to the scenarios in both
+directions:
+
+- an operation that is not registered, or registered and gone, is rejected. So
+  is one of a kind that has no rule for what must be shown;
+- a case that supports nothing is rejected, and so is a claim whose case does
+  not exist or whose scenario never asked for the operation;
+- a scenario that leaves out one of the four cases every scenario shares is
+  rejected;
+- a scenario needs one *proof*: a comparison of all its cases with the
+  reference. A proof made from another reference, lockfile, verifier, candidate
+  or fixture is stale;
+- a difference is rejected unless
+  [`approved-changes.json`](../tools/verification/traceability/approved-changes.json)
+  holds that exact difference, with the decision, the reason and a case of the
+  same scenario for what must not change along with it. The approval then holds
+  the port to the new value: another one is a difference nobody decided, and the
+  old one leaves an approval that describes nothing. Both are rejected.
+
+Approvals apply to a port alone. The reference is always compared with itself
+without them. A fact that a scenario states cannot be approved away. Where the
+reference itself is wrong, the scenario needs a case that only a port is held
+to. No case is of that kind yet.
+
+The join knows that a scenario asked for an operation. That a case looks at the
+right part of the answer is for a reviewer to say. For collection sources, a
+scenario states which ones its commands collect. The inventory is the one of
+the reference: an operation that only a port exposes is not seen here.
+
+The register covers what the harness plans to hold a port to, not what it holds
+it to today. Its pending rows belong to the packets that port the operation.
+Code of the reference is retired only once none is left for it.
 
 ## Packets, receipts and status
 

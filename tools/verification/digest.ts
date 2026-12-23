@@ -33,6 +33,8 @@ export const digestJson = (value: unknown): string => sha256(canonicalJson(value
 export type TreeEntryKind = 'directory' | 'file' | 'other' | 'symlink';
 
 export interface TreeEntry {
+  /** The device and the number of the file on it, as the host tells files apart. */
+  readonly identity: string;
   readonly kind: TreeEntryKind;
   readonly mode: number;
   readonly modifiedMs: number;
@@ -64,7 +66,9 @@ export const walkTree = async (root: string, skip: (relativePath: string) => boo
       const stats = await lstat(path.join(root, relativePath));
       const kind = kindOf(stats);
       const size = kind === 'file' ? stats.size : 0;
-      entries.push({ kind, mode: stats.mode % 0o1000, modifiedMs: stats.mtimeMs, path: relativePath, size });
+      const identity = `${stats.dev}:${stats.ino}`;
+      const mode = stats.mode % 0o1000;
+      entries.push({ identity, kind, mode, modifiedMs: stats.mtimeMs, path: relativePath, size });
       if (kind === 'directory') {
         await visit(relativePath);
       }

@@ -4,6 +4,8 @@ import { quotaProviderPoll } from './quota-provider-poll';
 import { quotaTwoAccounts } from './quota-two-accounts';
 import { quotaWindowCoverage } from './quota-window-coverage';
 import { reportPinnedRevision } from './report-pinned-revision';
+import { storeInterruptedWrite } from './store-interrupted-write';
+import { storeMissing } from './store-missing';
 
 /** Every scenario an implementation is held to. */
 export const SCENARIOS: readonly Scenario[] = [
@@ -12,4 +14,6 @@ export const SCENARIOS: readonly Scenario[] = [
   quotaProviderPoll,
   reportPinnedRevision,
   engineCommandRefusal,
+  storeInterruptedWrite,
+  storeMissing,
 ];

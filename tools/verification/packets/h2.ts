@@ -1,24 +1,21 @@
 import { appendFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { type Check, type CheckContext, failed, judgeChallenges, passed, refusalOf } from '../checks';
-import type { ReferenceTree } from '../reference/materialize';
+import { type Check, failed, judgeChallenges, passed, refusalOf } from '../checks';
 import { assertBuilt, copyTree } from '../reference/web-build';
 import type { Observation } from '../replay/action';
 import { type Adapter, referenceAdapter } from '../replay/adapter';
-import {
-  describeDifferences,
-  missedCases,
-  observationDifferences,
-  rejectDisagreement,
-  rejectMissedCases,
-} from '../replay/judge';
-import { type ReplayOptions, replay, type Scenario } from '../replay/replay';
+import { rejectDisagreement, rejectMissedCases } from '../replay/judge';
+import { replay, type Scenario } from '../replay/replay';
 import { INNER } from '../sandbox/environment';
+import { engineCommandRefusal } from '../scenarios/engine-command-refusal';
 import { quotaProviderPoll } from '../scenarios/quota-provider-poll';
-import { SCENARIOS } from '../scenarios/scenarios';
+import { quotaTwoAccounts } from '../scenarios/quota-two-accounts';
+import { quotaWindowCoverage } from '../scenarios/quota-window-coverage';
+import { reportPinnedRevision } from '../scenarios/report-pinned-revision';
 import { sharedCases } from '../scenarios/shared-cases';
 import { claudeTranscript, codexTool, engineRequest, machineFiles } from '../scenarios/synthetic';
 import { definePacket } from './define';
+import { referenceRun, scenarioCheck } from './scenario-check';
 
 /** Dependencies, then a production build: only on a machine that never ran this packet. */
 const FIRST_BUILD_TIMEOUT_MS = 900_000;
@@ -33,41 +30,6 @@ const webReference: Check = {
   timeoutMs: FIRST_BUILD_TIMEOUT_MS,
 };
 
-const place = ({ temporaryDirectory }: CheckContext, name: string, tree: ReferenceTree): ReplayOptions => ({
-  adapter: referenceAdapter,
-  root: path.join(temporaryDirectory, name),
-  tree,
-});
-
-/** Two clean runs at once: they must agree with each other, then with what the scenario expects. */
-const scenarioCheck = (scenario: Scenario): Check => ({
-  id: `H2.${scenario.id.replaceAll('.', '-')}`,
-  kind: 'requirement',
-  run: async (context) => {
-    const tree = await context.webTree();
-    const [first, second] = await Promise.all([
-      replay(scenario, place(context, 'first', tree)),
-      replay(scenario, place(context, 'second', tree)),
-    ]);
-    const disagreements = observationDifferences(first, second);
-    if (disagreements.length > 0) {
-      return failed('replay.runs-disagree', { differences: describeDifferences(disagreements) });
-    }
-    const [missed] = missedCases(scenario, first);
-    if (missed !== undefined) {
-      return failed('replay.unexpected-result', {
-        case: missed.id,
-        differences: describeDifferences(missed.differences),
-      });
-    }
-    return passed('replay.agrees', {
-      actions: first.actions.length,
-      cases: scenario.cases.map(({ id }) => id),
-      fixtureSha256: first.fixtureSha256,
-    });
-  },
-});
-
 const pollReporting = (tools: Scenario['fixture']['tools']): Scenario => ({
   ...quotaProviderPoll,
   fixture: { ...quotaProviderPoll.fixture, tools },
@@ -81,7 +43,7 @@ const detectsDisagreement: Check = {
   run: async (context) => {
     const tree = await context.webTree();
     const run = (name: string, tools: Scenario['fixture']['tools']) =>
-      replay(pollReporting(tools), place(context, name, tree));
+      replay(pollReporting(tools), referenceRun(context, name, tree));
     // The provider belongs to the fixture. What the two runs observed is in question, not that they were set apart.
     const disagreementsOf = (left: Observation, right: Observation) =>
       rejectDisagreement(left, { ...right, fixtureSha256: left.fixtureSha256 });
@@ -180,7 +142,7 @@ const detectsOversteps: Check = {
       },
     ];
     const observed = async (name: string, adapter: Adapter) =>
-      rejectMissedCases(scenario, await replay(scenario, { ...place(context, name, tree), adapter }));
+      rejectMissedCases(scenario, await replay(scenario, { ...referenceRun(context, name, tree), adapter }));
     const [untouched, ...outcomes] = await Promise.all([
       observed('untouched', referenceAdapter),
       ...programs.map(async ({ caseName, fault, program }, index) => ({
@@ -225,9 +187,12 @@ const rejectsAlteredWebBuild: Check = {
   },
 };
 
+/** One scenario for each boundary of the reference. Later packets bring their own. */
+const REPLAYED = [quotaWindowCoverage, quotaTwoAccounts, quotaProviderPoll, reportPinnedRevision, engineCommandRefusal];
+
 export const h2 = definePacket(import.meta.path, [
   webReference,
-  ...SCENARIOS.map(scenarioCheck),
+  ...REPLAYED.map((scenario) => scenarioCheck('H2', scenario)),
   detectsDisagreement,
   detectsOversteps,
   rejectsAlteredWebBuild,

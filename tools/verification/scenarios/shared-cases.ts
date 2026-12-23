@@ -33,6 +33,9 @@ const listed = (
 const isSound = ({ exists, integrity, isPrivate, userVersion }: StoreState): boolean =>
   exists && integrity === 'ok' && isPrivate && userVersion === STORE_VERSION;
 
+/** Their names, after the scenario's. */
+export const SHARED_CASES: ReadonlySet<string> = new Set(['endings', 'left-running', 'public-files', 'unsound-stores']);
+
 export interface SharedExpectations {
   /** Processes that must not end well, by action. Every other one exits with 0. */
   readonly endings?: readonly { readonly action: string; readonly ending: string; readonly process: string }[];

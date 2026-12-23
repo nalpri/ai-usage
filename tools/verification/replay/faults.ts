@@ -1,15 +1,15 @@
-import path from 'node:path';
 import type { JsonValue } from '../digest';
 import { VerificationRefusal } from '../refusal';
 import { INNER } from '../sandbox/environment';
 import type { ProductTree } from '../sandbox/namespace';
 import type { ProductAction } from './action';
 import type { Adapter } from './adapter';
+import { type Alteration, withAlteration } from './alterations';
 
 /** One deliberate fault of the implementation under test. Nothing else about it changes. */
 export type Fault =
   /** Its source says something else at one place. The engine, the command line and both seams run their source. */
-  | { readonly file: string; readonly from: string; readonly kind: 'source'; readonly to: string }
+  | (Alteration & { readonly kind: 'source' })
   /** It gives another answer to one action. */
   | { readonly action: string; readonly change: (answer: JsonValue) => JsonValue; readonly kind: 'answer' }
   /** It does something else than what one action asks. */
@@ -22,23 +22,6 @@ export type Fault =
   | { readonly action: string; readonly kind: 'excess'; readonly program: string };
 
 const EXCESS_TIMEOUT_MS = 10_000;
-
-/** The text with one place altered. A fault that no longer applies must be seen, not silently skipped. */
-export const alterOnce = (text: string, from: string, to: string): string => {
-  const occurrences = text.split(from).length - 1;
-  if (occurrences !== 1 || from === to) {
-    throw new VerificationRefusal('fault.not-applicable', `The altered text occurs ${occurrences} times.`);
-  }
-  return text.replace(from, () => to);
-};
-
-const altered = async (tree: ProductTree, fault: Fault): Promise<ProductTree> => {
-  if (fault.kind !== 'source') {
-    return tree;
-  }
-  const text = await Bun.file(path.join(tree.directory, fault.file)).text();
-  return { ...tree, replacements: { ...tree.replacements, [fault.file]: alterOnce(text, fault.from, fault.to) } };
-};
 
 const misbehaving = (adapter: Adapter, fault: Fault): Adapter => {
   const answers = new Map<string, JsonValue>();
@@ -69,5 +52,5 @@ export const withFault = async (
   fault: Fault,
 ): Promise<{ readonly adapter: Adapter; readonly tree: ProductTree }> => ({
   adapter: misbehaving(adapter, fault),
-  tree: await altered(tree, fault),
+  tree: fault.kind === 'source' ? await withAlteration(tree, fault) : tree,
 });

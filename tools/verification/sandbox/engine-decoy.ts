@@ -3,6 +3,8 @@
  * <milliseconds> <command…>`. It publishes the address a client of the reference looks for, accepts connections and
  * answers none. Prints how the command ended, at the latest after the time given, and how many connections came.
  */
+import { existsSync } from 'node:fs';
+import { rmdir } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import path from 'node:path';
 
@@ -25,10 +27,12 @@ const server = createServer((socket) => {
 await new Promise<void>((resolve) => {
   server.listen({ host: '127.0.0.1', port: Number(port) }, resolve);
 });
+const stateDirectory = path.join(path.dirname(databasePath), 'engine');
+const hadStateDirectory = existsSync(stateDirectory);
 const published = await publishUsageEngineRendezvous?.({
   instanceId: crypto.randomUUID(),
   port: Number(port),
-  stateDirectory: path.join(path.dirname(databasePath), 'engine'),
+  stateDirectory,
   // A client looks no further when the engine serves another installation or another store.
   targetId: usageEngineTargetIdFor?.({ configCwd: product, databasePath }),
   token: createUsageEngineBearerToken?.('A'.repeat(43)),
@@ -49,5 +53,9 @@ if (ending === 'exited' && child.exitCode === null) {
   ending = 'signalled';
 }
 await published?.remove();
+if (!hadStateDirectory) {
+  // Made for this decoy alone. With anything of the command in it, it stays, and shows.
+  await rmdir(stateDirectory).catch(() => undefined);
+}
 process.stdout.write(`${JSON.stringify({ connections, ending, exitCode: child.exitCode, stderr, stdout })}\n`);
 process.exit(0);

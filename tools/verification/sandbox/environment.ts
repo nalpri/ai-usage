@@ -31,6 +31,11 @@ export const DEFAULT_LAYOUT: Layout = { home: INNER.home, product: INNER.product
 
 /** Bun's own cache of transpiled sources: neither product state nor evidence. */
 export const TRANSPILER_CACHE = 'tmp/transpiler';
+/**
+ * Where a process that is to be killed keeps its log, relative to the working directory. It may leave a lock there that
+ * the next one would wait for by the wall clock, which stands still.
+ */
+export const INTERRUPTED_LOG = 'tmp/interrupted-log';
 
 /** The names a scenario may set. Anything else, a credential above all, is refused rather than forwarded. */
 const ALLOWED_NAMES = new Set([
@@ -50,6 +55,7 @@ const ALLOWED_NAMES = new Set([
   'NO_COLOR',
   'PORT',
   'TZ',
+  'VERIFICATION_INTERRUPTION',
 ]);
 
 /** Milliseconds of an instant written exactly as `2026-07-15T10:00:00.000Z`. */

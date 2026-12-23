@@ -7,6 +7,7 @@ import { hostToolEnvironment, requireCommand } from './run-command';
 const expected = { code: 'inventory.missing-operation', identity: 'web.rpc/quota.history' };
 
 const context = {
+  identity: {} as never,
   pin: {} as never,
   repository: '/nowhere',
   temporaryDirectory: '/nowhere',

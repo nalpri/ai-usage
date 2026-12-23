@@ -1,0 +1,195 @@
+{
+  "attempt": 5,
+  "decision": {
+    "approvedDifferences": [],
+    "nextAction": "Continue with H1 once every prerequisite holds.",
+    "reason": "all-checks-passed",
+    "verdict": "pass"
+  },
+  "execution": {
+    "checks": [
+      {
+        "evidence": {
+          "commit": "422c15c5c201c2aa6e19e08578ab3046aaf4649e",
+          "dependencySha256": "acf32f1fdf6155684d05dedaa691fe6050f24b035d76a3b60f45779f65c47035",
+          "files": 2441,
+          "sourceSha256": "9884a42dc4d77bddddee6fa2af13eb31b7b2148b646978f569a85ce38eb33124",
+          "tree": "b2871b18484391b039a8d80230c8469d3ab792e5"
+        },
+        "reason": "reference.reconstructed",
+        "verdict": "pass",
+        "durationMs": 3406,
+        "id": "H0.clean-reconstruction",
+        "kind": "requirement"
+      },
+      {
+        "evidence": {
+          "counts": {
+            "cli.command": 15,
+            "collection.source": 13,
+            "engine.command": 25,
+            "engine.endpoint": 4,
+            "engine.mode": 4,
+            "mcp.tool": 7,
+            "store.migration-marker": 4,
+            "store.object": 112,
+            "store.query": 8,
+            "store.version-gate": 4,
+            "web.handler": 4,
+            "web.http": 11,
+            "web.intercepted": 2,
+            "web.page": 14,
+            "web.path-reading": 9,
+            "web.redirect": 3,
+            "web.rpc": 50,
+            "web.server-load": 9,
+            "web.shell": 4,
+            "web.universal-load": 8,
+            "web.unmatched": 0
+          },
+          "sha256": "131de10d376d312cbf095813eb06b232ec1652114f13abf30bc914831b71a12d"
+        },
+        "reason": "inventory.closed",
+        "verdict": "pass",
+        "durationMs": 957,
+        "id": "H0.closed-inventory",
+        "kind": "requirement"
+      },
+      {
+        "evidence": {
+          "faults": [
+            {
+              "detectedAs": {
+                "code": "reference.unpinned"
+              },
+              "fault": "reference named main"
+            },
+            {
+              "detectedAs": {
+                "code": "reference.unpinned"
+              },
+              "fault": "reference named 422c15c5"
+            },
+            {
+              "detectedAs": {
+                "code": "reference.unpinned"
+              },
+              "fault": "reference named v1.0.0"
+            },
+            {
+              "detectedAs": {
+                "code": "reference.unpinned"
+              },
+              "fault": "reference named HEAD"
+            }
+          ]
+        },
+        "reason": "challenge.detected",
+        "verdict": "pass",
+        "durationMs": 1,
+        "id": "H0.rejects-unpinned-reference",
+        "kind": "challenge"
+      },
+      {
+        "evidence": {
+          "faults": [
+            {
+              "detectedAs": {
+                "code": "reference.not-a-commit"
+              },
+              "fault": "tree object pinned as the commit"
+            },
+            {
+              "detectedAs": {
+                "code": "reference.not-contained"
+              },
+              "fault": "older commit pinned, without the change the pin claims"
+            },
+            {
+              "detectedAs": {
+                "code": "reference.tree-mismatch"
+              },
+              "fault": "commit pinned with another tree"
+            },
+            {
+              "detectedAs": {
+                "code": "reference.source-mismatch"
+              },
+              "fault": "one byte appended to one source file"
+            }
+          ]
+        },
+        "reason": "challenge.detected",
+        "verdict": "pass",
+        "durationMs": 1388,
+        "id": "H0.rejects-altered-source",
+        "kind": "challenge"
+      },
+      {
+        "evidence": {
+          "faults": [
+            {
+              "detectedAs": {
+                "code": "inventory.missing-operation",
+                "identity": "web.rpc/quota.announcements"
+              },
+              "fault": "operation missing from the register"
+            },
+            {
+              "detectedAs": {
+                "code": "inventory.unknown-operation",
+                "identity": "web.rpc/quota.announcements"
+              },
+              "fault": "registered operation removed from the product"
+            },
+            {
+              "detectedAs": {
+                "code": "inventory.changed-operation",
+                "identity": "web.rpc/quota.announcements"
+              },
+              "fault": "demo policy relaxed on one operation"
+            },
+            {
+              "detectedAs": {
+                "code": "inventory.missing-surface",
+                "identity": "web.rpc"
+              },
+              "fault": "whole surface missing from the register"
+            }
+          ]
+        },
+        "reason": "challenge.detected",
+        "verdict": "pass",
+        "durationMs": 5,
+        "id": "H0.rejects-inventory-drift",
+        "kind": "challenge"
+      }
+    ],
+    "command": "bun run verification verify",
+    "endedAt": "2026-12-23T11:50:19.233Z",
+    "resumedChecks": [],
+    "startedAt": "2026-12-23T11:50:13.413Z"
+  },
+  "identity": {
+    "candidateCommit": null,
+    "clock": "fixture clocks are declared per scenario; durations are real",
+    "locks": {
+      "bun.lock": "da23dd027556514b49310e068d63716df78b84cb6a547394aeddc095c99ffe9d",
+      "flake.lock": "a52bdf3a3b9a069175d3af298234c3cf7adeba54540833eed6ad902e9ccc0a64",
+      "verifier bun.lock": "da23dd027556514b49310e068d63716df78b84cb6a547394aeddc095c99ffe9d"
+    },
+    "packetSha256": "1e412504048608ad30e346c0096d6b4ab6ee0b65a21bfaaefda24440523d2f56",
+    "platform": "linux-x64",
+    "referenceCommit": "422c15c5c201c2aa6e19e08578ab3046aaf4649e",
+    "referenceSourceSha256": "9884a42dc4d77bddddee6fa2af13eb31b7b2148b646978f569a85ce38eb33124",
+    "seed": 163,
+    "toolchain": {
+      "bun": "1.4.4"
+    },
+    "verifierSha256": "462932cb47cdbecc5f930f7e51323b33b464580bdb6b1229ea67c904c848cbf4"
+  },
+  "packet": "H0",
+  "prerequisites": {},
+  "version": 1,
+  "sha256": "f2496f5d6b67c9b5a5c7090545810bee0bfb4c0198f11ea2e695e426c7e9dc87"
+}

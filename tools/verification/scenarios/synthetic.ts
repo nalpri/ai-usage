@@ -79,6 +79,38 @@ export const claudeTranscript = (session: SyntheticSession): Files => {
   return { [`.claude/projects/-work-repository/${id}.jsonl`]: { content, modifiedAt: at } };
 };
 
+export interface RolloutReading {
+  readonly at: string;
+  readonly resetsAt: string;
+  readonly usedPercent: number;
+}
+
+/** One Codex transcript with the quota Codex noted after each of its answers. */
+export const codexRollout = (id: string, startedAt: string, readings: readonly RolloutReading[]): Files => {
+  const lines = [
+    { payload: { cwd: '/work/repository', id, timestamp: startedAt }, timestamp: startedAt, type: 'session_meta' },
+    ...readings.map(({ at, resetsAt, usedPercent }) => ({
+      payload: {
+        rate_limits: {
+          limit_id: 'codex',
+          plan_type: 'pro',
+          primary: { resets_at: Date.parse(resetsAt) / 1000, used_percent: usedPercent, window_minutes: 300 },
+          secondary: null,
+        },
+        type: 'token_count',
+      },
+      timestamp: at,
+      type: 'event_msg',
+    })),
+  ];
+  const [day = '', time = ''] = startedAt.split('T');
+  const name = `rollout-${day}T${time.slice(0, 8).replaceAll(':', '-')}-${id}.jsonl`;
+  const content = lines.map((line) => `${JSON.stringify(line)}\n`).join('');
+  return {
+    [`.codex/sessions/${day.replaceAll('-', '/')}/${name}`]: { content, modifiedAt: readings.at(-1)?.at ?? startedAt },
+  };
+};
+
 /** A signed-in Codex that reports one five-hour window. */
 export const codexTool = (usedPercent: number, resetsAt: string): ToolBehaviour => ({
   kind: 'json-rpc',

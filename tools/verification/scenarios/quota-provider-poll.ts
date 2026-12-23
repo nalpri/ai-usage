@@ -88,6 +88,7 @@ export const quotaProviderPoll: Scenario = {
       project: (observation) => effectsOfActions(observation, ['feed']),
     },
   ],
+  collects: ['collection.source/codex.usage-limits'],
   fixture: { files: machineFiles, id: 'quota.provider-poll', tools: { codex: codexTool(20, RESETS_AT) }, version: 1 },
   id: 'quota.provider-poll',
   perform: async ({ play }) => {
