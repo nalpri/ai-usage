@@ -57,7 +57,7 @@ pub struct QuotaError {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum QuotaErrorReason {
-    /// The reading was cancelled.
+    /// The reading was cancelled, whatever the client answered.
     Aborted,
     /// Nobody is signed in, or somebody else than the one asked for.
     AuthRequired,
@@ -65,9 +65,9 @@ pub enum QuotaErrorReason {
     EmptyLimits,
     /// The client answered something else than limits.
     MalformedResult,
-    /// The client failed, refused, wrote too much or something that is no answer.
+    /// The client failed, ended, refused, wrote too much or something that is no answer.
     Protocol,
-    /// The client refused to start, or ended before it answered.
+    /// The client refused to start, and said why.
     StartupFailure,
     Timeout,
     /// No such client is installed, or one that cannot be asked.
@@ -107,11 +107,16 @@ impl LiveQuota {
         if cancellation.is_cancelled() {
             return Err(QuotaError::aborted());
         }
-        match self {
+        let read = match self {
             Self::Codex => codex::read(host, reading, cancellation).await,
             Self::Claude => claude::read(host, reading, cancellation).await,
             Self::OpenCode => opencode::read(host, reading, cancellation).await,
+        };
+        // The cancellation may have come with the answer, or while the client was ending.
+        if cancellation.is_cancelled() {
+            return Err(QuotaError::aborted());
         }
+        read
     }
 }
 

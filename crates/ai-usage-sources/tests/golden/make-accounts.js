@@ -16,6 +16,9 @@ const codex = [
   ['  Person@Example.TEST ', '\taccount-one\n'],
   ['\u{feff}person@example.test', 'account-one'],
   ['ÉLODIE@example.test', 'account-one'],
+  // Twice as long in lower case.
+  ['İ'.repeat(257), 'account-one'],
+  ['İ'.repeat(170), 'account-one'],
   ['person@example.test', 'account-two'],
   [longest, longest],
   [`${longest}a`, 'account-one'],

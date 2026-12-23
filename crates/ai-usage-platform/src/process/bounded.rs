@@ -1,6 +1,6 @@
 //! A program run to its end, within a time and an amount of output.
 
-use std::process::{ExitStatus, Stdio};
+use std::process::Stdio;
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt as _};
@@ -52,10 +52,13 @@ pub async fn run<Judgement>(
         () = sleep(limits.time) => Err(ProcessError::TimedOut),
         ended = read_to_end(&mut group, limits.output_bytes) => ended,
     };
-    group.kill().await;
+    let status = group.kill().await;
     let ended = ended?;
     Ok(Completed {
-        exit_code: ended.status.code().ok_or(ProcessError::Signalled)?,
+        exit_code: status
+            .ok_or(ProcessError::Closed)?
+            .code()
+            .ok_or(ProcessError::Signalled)?,
         output: String::from_utf8(ended.output).map_err(|_| ProcessError::Undecodable)?,
         judged_errors: ended
             .errors
@@ -64,7 +67,6 @@ pub async fn run<Judgement>(
 }
 
 struct Ended {
-    status: ExitStatus,
     output: Vec<u8>,
     /// `None` when there were more than anybody judges.
     errors: Option<Vec<u8>>,
@@ -74,16 +76,12 @@ async fn read_to_end(group: &mut ProcessGroup, maximum_output: usize) -> Result<
     let (mut output, mut errors) = (Pipe::new(group.take_output()), Pipe::new(group.take_errors()));
     let mut read_output = Vec::new();
     let mut read_errors = Some(Vec::new());
-    let mut status = None;
+    let mut has_ended = false;
     let mut silent_since = Instant::now();
     let mut held_at = silent_since;
     loop {
-        if let Some(status) = status
-            && !output.is_open()
-            && !errors.is_open()
-        {
+        if has_ended && !output.is_open() && !errors.is_open() {
             return Ok(Ended {
-                status,
                 output: read_output,
                 errors: read_errors,
             });
@@ -103,12 +101,12 @@ async fn read_to_end(group: &mut ProcessGroup, maximum_output: usize) -> Result<
                 }
                 silent_since = Instant::now();
             }
-            exit = group.wait(), if status.is_none() => {
-                status = Some(exit?);
+            () = group.ended(), if !has_ended => {
+                has_ended = true;
                 silent_since = Instant::now();
                 held_at = silent_since + HELD_AFTER;
             }
-            () = sleep_until(held_at.min(silent_since + HELD_AFTER_SILENCE)), if status.is_some() => {
+            () = sleep_until(held_at.min(silent_since + HELD_AFTER_SILENCE)), if has_ended => {
                 return Err(ProcessError::OutputHeld);
             }
         }

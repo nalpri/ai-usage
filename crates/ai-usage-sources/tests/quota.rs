@@ -1,9 +1,9 @@
 //! Live quota readings, against programs that stand for the installed clients: `tests/clients/client`, which does what
-//! each test writes. No real client is started, and none can be found: the `PATH` leads to the stand-in first, and its
-//! home is a directory of the test.
+//! each test writes. No real client can be started: the `PATH` leads to the stand-in alone, and the home is a directory
+//! of the test.
 #![allow(clippy::unwrap_used, reason = "helpers of the tests below")]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -15,6 +15,7 @@ use ai_usage_sources::quota::QuotaErrorReason::{
     Aborted, AuthRequired, EmptyLimits, MalformedResult, Protocol, StartupFailure, Timeout, Unsupported,
 };
 use ai_usage_sources::quota::{LiveQuota, QuotaError, QuotaErrorReason, QuotaHost, QuotaReading};
+use jiff::tz::TimeZone;
 use rustix::process::{Pid, test_kill_process};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -44,14 +45,20 @@ impl Client {
             symlink(&program, path("bin").join(name)).unwrap();
         }
         std::fs::write(path("behaviour"), behaviour).unwrap();
-        let tools = std::env::var_os("PATH").unwrap();
-        let programs = std::env::join_paths([path("bin")].into_iter().chain(std::env::split_paths(&tools))).unwrap();
+        let tools = std::env::var("PATH").unwrap();
+        std::fs::write(path("tools"), format!("PATH='{tools}'\n")).unwrap();
         let environment = Environment::default()
-            .with("PATH", programs)
+            .with("PATH", path("bin"))
             .with("HOME", home.path())
             .with("CODEX_HOME", path("codex-home"))
             .with("PROVIDER_API_KEY", "secret")
             .with("DEBUG", "1");
+        let stand_in = path("bin").join(source.provider().key);
+        assert_eq!(
+            source.find_client(&environment),
+            Some(stand_in),
+            "the stand-in cannot be started"
+        );
         let host = QuotaHost {
             environment,
             empty_directory: path("empty"),
@@ -61,7 +68,7 @@ impl Client {
 
     async fn read_as(&self, reading: Reading) -> Result<QuotaReading, QuotaError> {
         let read = self.source.read(&self.host, reading, &CancellationToken::new()).await;
-        self.is_gone().await;
+        self.is_gone(1).await;
         read
     }
 
@@ -84,16 +91,27 @@ impl Client {
             .collect()
     }
 
-    /// Fails when the client or one of its descendants is still there. The system reaps an orphan, and the runtime a client
-    /// that nobody waits for, a moment later.
-    async fn is_gone(&self) {
+    /// Fails when one of this many processes was never there, or still is. The system reaps an orphan, and the runtime a
+    /// client that nobody waits for, a moment later.
+    async fn is_gone(&self, started: usize) {
+        let processes = self.noted("processes");
+        assert!(processes.len() >= started, "only {processes:?} were started");
         let deadline = Instant::now() + Duration::from_secs(5);
-        for process in self.noted("processes") {
+        for process in processes {
             let pid = Pid::from_raw(process.parse().unwrap()).unwrap();
             while test_kill_process(pid).is_ok() {
                 assert!(Instant::now() < deadline, "the client left a process behind");
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
+        }
+    }
+
+    /// Waits until the client noted this many lines. One that never does fails the test.
+    async fn has_noted(&self, name: &str, lines: usize) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while self.noted(name).len() < lines {
+            assert!(Instant::now() < deadline, "the client noted no {name}");
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
     }
 }
@@ -104,6 +122,7 @@ fn reading() -> Reading {
         machine_id: "machine-one".to_owned(),
         machine_label: Some("Machine one".to_owned()),
         observed_at: "2026-07-15T10:00:00Z".parse().unwrap(),
+        time_zone: TimeZone::UTC,
     }
 }
 
@@ -241,6 +260,29 @@ async fn codex_fails_with_the_reasons_of_the_reference() {
             Protocol,
         ),
         ("no object", Client::new(LiveQuota::Codex, "say '[1]'; ask"), Protocol),
+        (
+            "a line that does not end",
+            Client::new(
+                LiveQuota::Codex,
+                &format!(
+                    "ask; say '{{\"id\":1}}'; ask; ask; say '{{\"id\":2,\"result\":{CODEX_ACCOUNT}}}'
+                    ask; printf '%s' '{{\"id\":3,\"result\":{CODEX_LIMITS}}}'"
+                ),
+            ),
+            Protocol,
+        ),
+        (
+            "an answer before the question",
+            Client::new(
+                LiveQuota::Codex,
+                &format!(
+                    "ask; say '{{\"id\":1}}'; ask; ask
+                    printf '%s\\n%s\\n' '{{\"id\":2,\"result\":{CODEX_ACCOUNT}}}' '{{\"id\":3,\"result\":{CODEX_LIMITS}}}'
+                    ask"
+                ),
+            ),
+            Protocol,
+        ),
         ("an end", Client::new(LiveQuota::Codex, "exit 0"), Protocol),
         ("a crash", Client::new(LiveQuota::Codex, "ask; kill -KILL $$"), Protocol),
         ("a flood", Client::new(LiveQuota::Codex, "yes '{}'"), Protocol),
@@ -262,7 +304,8 @@ async fn a_client_that_is_not_installed_is_unsupported() {
         let mut client = Client::new(source, "exit 0");
         client.host.environment = client.host.environment.with("PATH", client.home.path().join("empty"));
         assert_eq!(source.find_client(&client.host.environment), None);
-        assert_eq!(reason_of(client.read().await), Some(Unsupported), "{source:?}");
+        let read = source.read(&client.host, reading(), &CancellationToken::new()).await;
+        assert_eq!(reason_of(read), Some(Unsupported), "{source:?}");
     }
 }
 
@@ -284,35 +327,89 @@ async fn a_client_can_be_named_but_not_by_a_relative_path() {
     }
 }
 
-/// The clock leaps to the next deadline as soon as nothing else happens, so nobody waits here.
-#[tokio::test(start_paused = true)]
-async fn a_client_that_says_nothing_is_given_up() {
-    for (source, seconds) in [
-        (LiveQuota::Codex, 15..18),
-        (LiveQuota::Claude, 8..12),
-        (LiveQuota::OpenCode, 25..27),
-    ] {
-        let client = Client::new(source, "trap '' TERM; leave_behind; while :; do sleep 1; done");
+const STUBBORN: &str = "trap '' TERM; leave_behind; while :; do sleep 1; done";
+
+impl Client {
+    /// Reads until the deadline, without waiting for it: once the client noted this many lines, the clock leaps to the
+    /// next deadline whenever nothing else happens. Gives the seconds that seem to have passed as well.
+    async fn read_to_the_deadline(&self, name: &str, lines: usize) -> (Option<QuotaErrorReason>, u64) {
+        let cancellation = CancellationToken::new();
         let started = tokio::time::Instant::now();
-        assert_eq!(reason_of(client.read().await), Some(Timeout), "{source:?}");
-        let elapsed = started.elapsed();
-        assert!(seconds.contains(&elapsed.as_secs()), "{source:?}: {elapsed:?}");
+        let (read, ()) = tokio::join!(self.source.read(&self.host, reading(), &cancellation), async {
+            self.has_noted(name, lines).await;
+            tokio::time::pause();
+        });
+        (reason_of(read), started.elapsed().as_secs())
     }
+}
+
+#[tokio::test]
+async fn codex_that_says_nothing_is_given_up() {
+    let client = Client::new(LiveQuota::Codex, STUBBORN);
+    let (reason, seconds) = client.read_to_the_deadline("processes", 2).await;
+    assert_eq!(reason, Some(Timeout));
+    assert!((15..18).contains(&seconds), "{seconds}");
+    client.is_gone(2).await;
+}
+
+#[tokio::test]
+async fn claude_that_says_nothing_is_given_up() {
+    let client = Client::new(LiveQuota::Claude, STUBBORN);
+    let (reason, seconds) = client.read_to_the_deadline("processes", 2).await;
+    assert_eq!(reason, Some(Timeout));
+    assert!((8..12).contains(&seconds), "{seconds}");
+    client.is_gone(2).await;
+}
+
+#[tokio::test]
+async fn opencode_that_says_nothing_is_given_up() {
+    let client = Client::new(LiveQuota::OpenCode, STUBBORN);
+    let (reason, seconds) = client.read_to_the_deadline("processes", 2).await;
+    assert_eq!(reason, Some(Timeout));
+    assert!((25..27).contains(&seconds), "{seconds}");
+    client.is_gone(2).await;
+}
+
+/// The refusal of a request repeats its id, so a client can have this program write more than a pipe holds.
+#[tokio::test]
+async fn codex_that_stops_reading_is_given_up() {
+    let client = Client::new(
+        LiveQuota::Codex,
+        "ask; long=$(head -c 200000 /dev/zero | tr '\\0' x)
+        say \"{\\\"id\\\":\\\"$long\\\",\\\"method\\\":\\\"approve\\\"}\"
+        say '{\"id\":1,\"result\":{}}'; arrive; while :; do sleep 1; done",
+    );
+    let (reason, seconds) = client.read_to_the_deadline("arrived", 1).await;
+    assert_eq!(reason, Some(Timeout));
+    assert!((15..32).contains(&seconds), "{seconds}");
+    client.is_gone(1).await;
+}
+
+#[tokio::test]
+async fn claude_that_stops_reading_is_given_up() {
+    let client = Client::new(
+        LiveQuota::Claude,
+        "ask; long=$(head -c 200000 /dev/zero | tr '\\0' x)
+        say \"{\\\"type\\\":\\\"control_request\\\",\\\"request_id\\\":\\\"$long\\\"}\"
+        arrive; while :; do sleep 1; done",
+    );
+    let (reason, seconds) = client.read_to_the_deadline("arrived", 1).await;
+    assert_eq!(reason, Some(Timeout));
+    assert!((8..12).contains(&seconds), "{seconds}");
+    client.is_gone(1).await;
 }
 
 #[tokio::test]
 async fn a_cancelled_reading_ends_its_client() {
     for source in LiveQuota::ALL {
-        let client = Client::new(source, "trap '' TERM; leave_behind; while :; do sleep 1; done");
+        let client = Client::new(source, STUBBORN);
         let cancellation = CancellationToken::new();
         let (read, ()) = tokio::join!(source.read(&client.host, reading(), &cancellation), async {
-            while client.noted("processes").len() < 2 {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
+            client.has_noted("processes", 2).await;
             cancellation.cancel();
         });
         assert_eq!(reason_of(read), Some(Aborted), "{source:?}");
-        client.is_gone().await;
+        client.is_gone(2).await;
 
         let read = source.read(&client.host, reading(), &cancellation).await;
         assert_eq!(reason_of(read), Some(Aborted), "{source:?}");
@@ -320,42 +417,101 @@ async fn a_cancelled_reading_ends_its_client() {
     }
 }
 
+/// The client answered, and takes its time to end.
+#[tokio::test]
+async fn a_reading_that_is_cancelled_at_the_end_has_no_result() {
+    let lingers = "trap 'arrive; sleep 0.5; exit 0' TERM; while :; do sleep 0.05; done";
+    let codex = format!(
+        "ask; say '{{\"id\":1}}'; ask; ask; say '{{\"id\":2,\"result\":{CODEX_ACCOUNT}}}'
+        ask; say '{{\"id\":3,\"result\":{CODEX_LIMITS}}}'; {lingers}"
+    );
+    let claude = format!("{} arrive; {lingers}", claude_answers("{}", CLAUDE_LIMITS));
+    for (source, behaviour) in [(LiveQuota::Codex, codex), (LiveQuota::Claude, claude)] {
+        let client = Client::new(source, &behaviour);
+        let cancellation = CancellationToken::new();
+        let (read, ()) = tokio::join!(source.read(&client.host, reading(), &cancellation), async {
+            client.has_noted("arrived", 1).await;
+            cancellation.cancel();
+        });
+        assert_eq!(reason_of(read), Some(Aborted), "{source:?}");
+        client.is_gone(1).await;
+    }
+}
+
 /// A reading that nobody waits for any more is dropped where it is.
 #[tokio::test]
 async fn a_dropped_reading_ends_its_client() {
     for source in LiveQuota::ALL {
-        let client = Client::new(source, "trap '' TERM; leave_behind; while :; do sleep 1; done");
+        let client = Client::new(source, STUBBORN);
         let cancellation = CancellationToken::new();
         tokio::select! {
             read = source.read(&client.host, reading(), &cancellation) => panic!("{read:?}"),
-            () = async {
-                while client.noted("processes").len() < 2 {
-                    tokio::time::sleep(Duration::from_millis(5)).await;
-                }
-            } => {}
+            () = client.has_noted("processes", 2) => {}
         }
-        client.is_gone().await;
+        client.is_gone(2).await;
     }
 }
 
-fn claude_line(id: u32, subtype: &str, response: &str) -> String {
+/// What JavaScript reads and `serde_json` does not, in members that nobody looks at.
+#[tokio::test]
+async fn a_text_that_was_cut_does_not_spoil_an_answer() {
+    let odd = r#""title":"cut \ud83d","size":1e400"#;
+    let with = |answer: &str| answer.replacen('{', &format!("{{{odd},"), 1);
+    let clients = [
+        codex_answering(&with(CODEX_LIMITS)),
+        claude(
+            &with(r#""account":{}}"#.replacen('"', "{\"", 1).as_str()),
+            &with(CLAUDE_LIMITS),
+        ),
+        Client::new(
+            LiveQuota::OpenCode,
+            &format!("printf '\\357\\273\\277'; say '{}'", with(OPENCODE_ANSWER)),
+        ),
+    ];
+    for client in clients {
+        let read = client.read().await.unwrap();
+        assert_eq!(read.observation.state, QuotaState::Ok, "{:?}", client.source);
+    }
+}
+
+#[tokio::test]
+async fn a_machine_without_a_name_has_no_reading() {
+    for (client, reason) in [
+        (codex_answering(CODEX_LIMITS), MalformedResult),
+        (claude("{}", CLAUDE_LIMITS), Protocol),
+        (
+            Client::new(LiveQuota::OpenCode, &format!("say '{OPENCODE_ANSWER}'")),
+            MalformedResult,
+        ),
+    ] {
+        let nameless = Reading {
+            machine_id: " \t".to_owned(),
+            ..reading()
+        };
+        assert_eq!(
+            reason_of(client.read_as(nameless).await),
+            Some(reason),
+            "{:?}",
+            client.source
+        );
+    }
+}
+
+/// A Claude client that has heard both questions before it answers the first: it need not answer one to get the other.
+fn claude_answers(handshake: &str, usage: &str) -> String {
     format!(
-        "say '{{\"type\":\"control_response\",\"response\":{{\"subtype\":\"{subtype}\",\"request_id\":\"{id}\",\"response\":{response}}}}}'"
+        "ask; handshake=$id; ask; usage=$id
+        answer \"$handshake\" success '{handshake}'; answer \"$usage\" success '{usage}'; ask;"
     )
 }
 
-/// A Claude client that shakes hands and answers with these limits, then waits for its input to be closed.
+/// The same, which then waits for its input to be closed.
 fn claude(handshake: &str, usage: &str) -> Client {
-    let behaviour = format!(
-        "ask; {}
-        ask; {}
-        ask; {}
-        ask",
-        claude_line(1, "success", handshake),
-        claude_line(2, "success", usage),
-        claude_line(3, "success", "{}"),
-    );
-    Client::new(LiveQuota::Claude, &behaviour)
+    let answers = claude_answers(handshake, usage);
+    Client::new(
+        LiveQuota::Claude,
+        &format!("{answers} answer \"$id\" success '{{}}'; ask"),
+    )
 }
 
 const CLAUDE_LIMITS: &str = r#"{"subscription_type":"max","rate_limits_available":true,"rate_limits":{"limits":[{"kind":"session","group":"session","percent":42,"severity":"normal","resets_at":"2026-07-15T13:00:00Z","scope":null,"is_active":true}]}}"#;
@@ -365,7 +521,7 @@ async fn claude_is_asked_what_the_reference_asks() {
     let client = claude(r#"{"account":{},"claude_code_version":"9.9.9"}"#, CLAUDE_LIMITS);
     let read = client.read().await.unwrap();
     // Taken from the library of the vendor, version 0.3.308, with the options of the reference and a stand-in like this
-    // one. Only the numbers of the requests differ: there they are random.
+    // one.
     assert_eq!(
         client.noted("arguments"),
         [
@@ -383,14 +539,21 @@ async fn claude_is_asked_what_the_reference_asks() {
             r#"{"disableAllHooks":true}"#,
         ]
     );
+    let mut ids = HashSet::new();
+    let requests = client.noted("requests").into_iter().map(|request| {
+        let mut request: Value = serde_json::from_str(&request).unwrap();
+        ids.insert(request["request_id"].take().as_str().unwrap().to_owned());
+        request.to_string()
+    });
     assert_eq!(
-        client.noted("requests"),
+        requests.collect::<Vec<_>>(),
         [
-            r#"{"request_id":"1","type":"control_request","request":{"subtype":"initialize","hooks":{},"systemPrompt":[""],"agents":{},"skills":[]}}"#,
-            r#"{"request_id":"2","type":"control_request","request":{"subtype":"get_usage","skip_behaviors":true}}"#,
-            r#"{"request_id":"3","type":"control_request","request":{"subtype":"interrupt"}}"#,
+            r#"{"request_id":null,"type":"control_request","request":{"subtype":"initialize","hooks":{},"systemPrompt":[""],"agents":{},"skills":[]}}"#,
+            r#"{"request_id":null,"type":"control_request","request":{"subtype":"get_usage","skip_behaviors":true}}"#,
+            r#"{"request_id":null,"type":"control_request","request":{"subtype":"interrupt"}}"#,
         ]
     );
+    assert_eq!(ids.len(), 3);
     let environment = client.environment();
     assert_eq!(
         environment.keys().collect::<Vec<_>>(),
@@ -440,31 +603,47 @@ async fn claude_may_answer_without_limits() {
 }
 
 #[tokio::test]
+async fn claude_writes_its_diagnostics_when_it_is_asked_to() {
+    for (asked, debug) in [("true", Some("1")), (" YES ", Some("1")), ("0", None), ("", None)] {
+        let mut client = claude("{}", CLAUDE_LIMITS);
+        client.host.environment = client.host.environment.with("DEBUG_CLAUDE_AGENT_SDK", asked);
+        client.read().await.unwrap();
+        let environment = client.environment();
+        assert_eq!(environment.get("DEBUG").map(String::as_str), debug, "{asked:?}");
+    }
+}
+
+/// Each line but the last ones is one that the library of the vendor passes over.
+#[tokio::test]
 async fn claude_can_be_slow_and_talkative_and_gets_nothing_else() {
     let behaviour = format!(
-        "say 'a diagnostic'; say ''; say '[1]'; say '{{\"type\":\"system\"}}'; say '{{\"type\":\"result\"}}'
+        "say 'a diagnostic'; say ''; say '[1]'; say '5'; say '{{}}'; say '{{\"type\":\"system\"}}'
+        say '{{\"type\":\"result\"}}'; say '{{\"type\":\"control_response\",\"response\":{{}}}}'; printf '\\377\\n'
         say '{{\"type\":\"control_request\",\"request_id\":\"theirs\",\"request\":{{\"subtype\":\"can_use_tool\"}}}}'
-        ask; ask; sleep 0.2; {}; {}
-        ask; printf '{{\"type\":\"control_response\",\"response\":'; sleep 0.2
-        say '{{\"subtype\":\"success\",\"request_id\":\"2\",\"response\":{CLAUDE_LIMITS}}}}}'
-        leave_behind; exit 0",
-        claude_line(7, "success", "{}"),
-        claude_line(1, "success", "{}"),
+        answer 1 success null; answer 2 success null
+        ask; handshake=$id; ask; usage=$id; ask; sleep 0.2; answer nobody success '{{}}'
+        printf '{{\"type\":\"control_response\",\"response\":'; sleep 0.2
+        say '{{\"subtype\":\"success\",\"request_id\":\"'\"$usage\"'\",\"response\":{CLAUDE_LIMITS}}}}}'
+        say '{{\"type\":\"result\",\"startup_failure_reason\":\"proxy_invalid\"}}'; answer \"$usage\" error null
+        answer \"$handshake\" success '{{}}'; leave_behind; exit 0"
     );
     let client = Client::new(LiveQuota::Claude, &behaviour);
     assert_eq!(client.read().await.unwrap().observation.state, QuotaState::Ok);
+    client.is_gone(2).await;
     assert_eq!(
-        client.noted("requests")[1],
+        client.noted("requests")[2],
         r#"{"type":"control_response","response":{"subtype":"error","request_id":"theirs","error":"AI Usage answers no request."}}"#
     );
 }
 
+/// What the collector of the reference makes of the same lines, with the library of the vendor.
 #[tokio::test]
 async fn claude_fails_with_the_reasons_of_the_reference() {
     let refusal = |reason: &str| {
         format!("say '{{\"type\":\"result\",\"is_error\":true,\"startup_failure_reason\":{reason}}}'; exit 1")
     };
-    let handshake = format!("ask; {}; ask;", claude_line(1, "success", "{}"));
+    let both = "ask; handshake=$id; ask; usage=$id;";
+    let handshake = format!("{both} answer \"$handshake\" success '{{}}';");
     for (behaviour, reason, startup_refusal) in [
         (
             refusal("\"cli_version_too_old\""),
@@ -475,18 +654,38 @@ async fn claude_fails_with_the_reasons_of_the_reference() {
         (refusal("\"proxy_invalid\""), StartupFailure, Some("proxy_invalid")),
         (refusal("\"of a later version\""), StartupFailure, None),
         (refusal("null"), StartupFailure, None),
-        ("echo personal >&2; exit 1".to_owned(), StartupFailure, None),
-        ("exit 0".to_owned(), StartupFailure, None),
-        (format!("{handshake} exit 0"), StartupFailure, None),
-        (format!("{handshake} kill -KILL $$"), StartupFailure, None),
         (
-            format!("{handshake} printf '{{\"type\":\"control_resp'"),
+            format!(
+                "{both} answer \"$handshake\" error null; {}",
+                refusal("\"proxy_invalid\"")
+            ),
             StartupFailure,
+            Some("proxy_invalid"),
+        ),
+        ("echo personal >&2; exit 1".to_owned(), Protocol, None),
+        ("exit 0".to_owned(), Protocol, None),
+        (format!("{handshake} exit 0"), Protocol, None),
+        (
+            format!("{both} answer \"$usage\" success '{{}}'; exit 0"),
+            Protocol,
             None,
         ),
-        (format!("ask; {}", claude_line(1, "error", "null")), Protocol, None),
+        (format!("{handshake} kill -KILL $$"), Protocol, None),
         (
-            format!("{handshake} {}", claude_line(2, "error", "null")),
+            format!("{handshake} printf '{{\"type\":\"control_resp'"),
+            Protocol,
+            None,
+        ),
+        (
+            format!("{both} answer \"$handshake\" error null; answer \"$usage\" success '{{}}'; ask"),
+            Protocol,
+            None,
+        ),
+        (format!("{both} answer \"$usage\" error null; ask"), Protocol, None),
+        (format!("{both} answer \"$usage\" other null; ask"), Protocol, None),
+        ("say null; ask; ask; ask".to_owned(), Protocol, None),
+        (
+            "say '{\"type\":\"control_response\"}'; ask; ask; ask".to_owned(),
             Protocol,
             None,
         ),

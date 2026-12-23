@@ -1,9 +1,10 @@
 //! Untrusted JSON, read with the leniency of the TypeScript application: a number may come as text, and what cannot be
 //! read is absent.
 
+use jiff::tz::TimeZone;
 use serde_json::{Map, Value};
 
-use super::instant::{instant_ms, instant_text};
+use super::instant::{instant_ms_in, instant_text};
 
 const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 
@@ -16,8 +17,12 @@ pub(super) fn text(value: Option<&Value>) -> Option<String> {
 const MAXIMUM_IDENTIFIER_UNITS: usize = 512;
 
 /// What names an account at a provider. A text longer than any real one names nothing.
-pub(super) fn identifier(value: Option<&Value>) -> Option<String> {
-    text(value).filter(|text| text.encode_utf16().count() <= MAXIMUM_IDENTIFIER_UNITS)
+pub(super) fn identifier(text: String) -> Option<String> {
+    (text.encode_utf16().count() <= MAXIMUM_IDENTIFIER_UNITS).then_some(text)
+}
+
+pub(super) fn is_blank(text: &str) -> bool {
+    text.trim_matches(is_space).is_empty()
 }
 
 /// What `String.trim` removes: the spaces of Unicode, less the "next line" control and with the byte order mark.
@@ -78,18 +83,18 @@ pub(super) fn remaining_percent(used_percent: Option<f64>) -> Option<f64> {
 }
 
 /// The text of an instant given in seconds since 1970, or as an ISO 8601 text.
-pub(super) fn instant_of_seconds(value: Option<&Value>) -> Option<String> {
+pub(super) fn instant_of_seconds(value: Option<&Value>, zone: &TimeZone) -> Option<String> {
     match number(value) {
         Some(seconds) => instant_of_ms(seconds * 1000.0),
-        None => instant_ms(value?.as_str()?).and_then(instant_text),
+        None => instant_ms_in(value?.as_str()?, zone).and_then(instant_text),
     }
 }
 
 /// The text of an instant given as an ISO 8601 text, or in milliseconds since 1970.
-pub(super) fn instant(value: Option<&Value>) -> Option<String> {
+pub(super) fn instant(value: Option<&Value>, zone: &TimeZone) -> Option<String> {
     match value? {
         Value::Number(ms) => instant_of_ms(ms.as_f64()?),
-        Value::String(text) => instant_ms(text).and_then(instant_text),
+        Value::String(text) => instant_ms_in(text, zone).and_then(instant_text),
         Value::Null | Value::Bool(_) | Value::Array(_) | Value::Object(_) => None,
     }
 }

@@ -6,13 +6,15 @@ use ai_usage_domain::quota::observation::QuotaObservation;
 use ai_usage_domain::quota::reading::Reading;
 use ai_usage_domain::quota::status::{ProviderStatus, QuotaHead, without_superseded_heads};
 use ai_usage_domain::quota::{claude, codex, opencode};
+use jiff::tz::TimeZone;
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Golden {
     observed_at: jiff::Timestamp,
+    time_zone: String,
     observations: Vec<Observed>,
     statuses: Vec<Confirmed>,
     window_ids: Vec<WindowId>,
@@ -65,27 +67,25 @@ fn golden() -> Golden {
     serde_json::from_str(include_str!("golden/quota.json")).unwrap()
 }
 
+#[expect(clippy::unwrap_used, reason = "a zone that every host knows")]
 fn observe(golden: &Golden, observed: &Observed) -> Option<QuotaObservation> {
     let reading = |account: Option<&str>| Reading {
         account_scope: account.map(str::to_owned),
         machine_id: "machine-one".to_owned(),
         machine_label: Some("Machine one".to_owned()),
         observed_at: golden.observed_at,
+        time_zone: TimeZone::get(&golden.time_zone).unwrap(),
     };
     match observed.provider.as_str() {
         "codex" => codex::observe(reading(Some("account")), &observed.answer),
-        "claude" => Some(claude::observe(
-            reading(None),
-            &observed.answer,
-            observed.account.as_ref(),
-        )),
+        "claude" => claude::observe(reading(None), &observed.answer, observed.account.as_ref()),
         _ => opencode::observe(reading(None), &observed.answer),
     }
 }
 
 /// Compared as text: the names, their order and the spelling of the numbers count.
 #[expect(clippy::unwrap_used, reason = "a value that was just made or read")]
-fn json(value: &impl serde::Serialize) -> String {
+fn text(value: &impl serde::Serialize) -> String {
     serde_json::to_string(value).unwrap()
 }
 
@@ -94,12 +94,38 @@ fn every_answer_reads_as_the_reference_reads_it() {
     let golden = golden();
     for observed in &golden.observations {
         assert_eq!(
-            json(&observe(&golden, observed)),
-            json(&observed.expected),
+            text(&observe(&golden, observed)),
+            text(&observed.expected),
             "{}: {}",
             observed.provider,
             observed.name
         );
+    }
+}
+
+/// All three normalizers of the reference refuse it, whatever the client answered.
+#[test]
+fn a_machine_without_a_name_has_no_observation() {
+    let limits = json!({ "rateLimits": {} });
+    for (name, is_named) in [("", false), (" \t\u{feff}", false), (" one ", true)] {
+        let reading = Reading {
+            account_scope: None,
+            machine_id: name.to_owned(),
+            machine_label: None,
+            observed_at: golden().observed_at,
+            time_zone: TimeZone::UTC,
+        };
+        let observations = [
+            codex::observe(reading.clone(), &limits),
+            claude::observe(reading.clone(), &limits, None),
+            opencode::observe(reading, &limits),
+        ];
+        for observation in observations {
+            assert_eq!(
+                observation.map(|observation| observation.machine_id),
+                is_named.then(|| name.to_owned())
+            );
+        }
     }
 }
 
@@ -112,7 +138,7 @@ fn the_latest_observation_is_dated_by_its_last_confirmation() {
         let observed = golden.observations.iter().find(is_shown).unwrap();
         let observation = observe(&golden, observed).unwrap();
         let status = ProviderStatus::of_latest(observation, &confirmed.last_observed_at);
-        assert_eq!(json(&status), json(&confirmed.expected), "{}", confirmed.name);
+        assert_eq!(text(&status), text(&confirmed.expected), "{}", confirmed.name);
     }
 }
 

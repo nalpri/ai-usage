@@ -8,11 +8,16 @@
 //!
 //! The session is opened for control only: no message is ever sent in it, so no model is asked and nothing is spent. It
 //! has no tools, hooks, agents or settings of a person or a project, and it is not saved.
+//!
+//! The library also sets variables that say who it is (`CLAUDE_CODE_ENTRYPOINT`, `CLAUDE_AGENT_SDK_VERSION`). This is not
+//! that library, and does not. Nor does it set `CLAUDE_CODE_SDK_READS_SESSION_STATE`, with which the client reports when a
+//! session is busy: no answer depends on it, and nobody reads those reports here.
 
 use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use ai_usage_domain::json_input::from_str;
 use ai_usage_domain::quota::claude::observe;
 use ai_usage_domain::quota::reading::Reading;
 use ai_usage_platform::process::environment::Environment;
@@ -21,6 +26,7 @@ use ai_usage_platform::process::{ProcessCommand, ProcessError};
 use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
 use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 
 use super::{QuotaError, QuotaErrorReason, QuotaHost, QuotaReading};
 
@@ -71,7 +77,16 @@ pub(super) async fn read(
 
 struct Session {
     process: InteractiveProcess,
-    last_id: u32,
+}
+
+/// What a line of the client says that matters here.
+enum Message {
+    Answer {
+        id: String,
+        /// `None` when the client refused.
+        result: Option<Value>,
+    },
+    StartupRefusal(QuotaError),
 }
 
 impl Session {
@@ -81,11 +96,16 @@ impl Session {
         let environment = host
             .environment
             .clone()
-            // The vendor's library withholds these two as well.
+            // Diagnostics of the client, as the library of the vendor treats them.
             .without("NODE_OPTIONS")
             .without("DEBUG")
             // Without it, some refusals to start are only told to people.
             .with("CLAUDE_CODE_STARTUP_FAILURE_RESULTS", "1");
+        let environment = if is_debugged(&host.environment) {
+            environment.with("DEBUG", "1")
+        } else {
+            environment
+        };
         let command = ProcessCommand {
             program: find_executable(&host.environment).ok_or_else(unavailable)?,
             arguments: ARGUMENTS.map(str::to_owned).to_vec(),
@@ -93,24 +113,43 @@ impl Session {
             environment,
         };
         let process = InteractiveProcess::start(&command, MAXIMUM_OUTPUT_BYTES).map_err(|_| unavailable())?;
-        Ok(Self { process, last_id: 0 })
+        Ok(Self { process })
     }
 
+    /// Asks for the usage without waiting for the end of the handshake, as the library does.
     async fn ask(&mut self, reading: Reading) -> Result<QuotaReading, QuotaError> {
-        let handshake = json!({
+        let handshake_id = self.send(&json!({
             "subtype": "initialize",
             "hooks": {},
             "systemPrompt": [""],
             "agents": {},
             "skills": [],
-        });
-        let handshake = self.request(&handshake).await?;
+        }));
         // Without the last member, the client reads the transcripts of a week to describe habits.
-        let usage = self
-            .request(&json!({ "subtype": "get_usage", "skip_behaviors": true }))
-            .await?;
+        let usage_id = self.send(&json!({ "subtype": "get_usage", "skip_behaviors": true }));
+        let mut handshake = None;
+        let mut usage = None;
+        while handshake.is_none() || usage.is_none() {
+            match self.next_message().await? {
+                Message::Answer { id, result } if id == usage_id && usage.is_none() => {
+                    usage = Some(result.ok_or_else(refused)?);
+                }
+                // A handshake that is refused is only a failure once the usage is there: the client may still be about to
+                // say why it does not start.
+                Message::Answer { id, result } if id == handshake_id && handshake.is_none() => handshake = Some(result),
+                Message::StartupRefusal(refusal) if usage.is_none() => return Err(refusal),
+                Message::Answer { .. } | Message::StartupRefusal(_) => {}
+            }
+        }
+        let handshake = handshake.flatten().ok_or_else(refused)?;
+        let observation = observe(reading, &usage.unwrap_or_default(), handshake.get("account"));
         Ok(QuotaReading {
-            observation: observe(reading, &usage, handshake.get("account")),
+            observation: observation.ok_or_else(|| {
+                QuotaError::new(
+                    QuotaErrorReason::Protocol,
+                    "The Claude quota request could not be normalised.",
+                )
+            })?,
             client_version: handshake
                 .get("claude_code_version")
                 .and_then(Value::as_str)
@@ -118,41 +157,59 @@ impl Session {
         })
     }
 
-    /// Sends a control request and waits for its answer.
-    async fn request(&mut self, request: &Value) -> Result<Value, QuotaError> {
-        self.last_id += 1;
-        let id = self.last_id.to_string();
-        let line = json!({ "request_id": id, "type": "control_request", "request": request }).to_string();
-        // A client that does not listen any more may have said why.
-        let _is_heard = self.process.send(&line).await.is_ok();
-        while let Some(line) = self.process.next_line().await.map_err(conversation_failure)? {
-            // Whatever is no message is a diagnostic.
-            let Ok(message) = serde_json::from_slice::<Value>(&line) else {
+    /// Sends a control request, and gives the id that its answer will have. Nobody can guess it, so there is no answer
+    /// before the question.
+    fn send(&mut self, request: &Value) -> String {
+        let id = Uuid::new_v4().to_string();
+        let message = json!({ "request_id": id, "type": "control_request", "request": request });
+        self.process.send(&message.to_string());
+        id
+    }
+
+    async fn next_message(&mut self) -> Result<Message, QuotaError> {
+        loop {
+            let line = match self.process.next_line().await {
+                Ok(Some(line)) => line,
+                Ok(None) => {
+                    return Err(QuotaError::new(
+                        QuotaErrorReason::Protocol,
+                        "The Claude process ended before it answered the quota read.",
+                    ));
+                }
+                // It does not listen any more, and may have said why.
+                Err(ProcessError::Closed) => continue,
+                Err(error) => return Err(conversation_failure(error)),
+            };
+            // Whatever is no JSON is a diagnostic.
+            let Ok(message) = from_str::<Value>(&String::from_utf8_lossy(&line)) else {
                 continue;
             };
             match message.get("type").and_then(Value::as_str) {
                 Some("control_response") => {
-                    if let Some(answer) = answer_to(&id, &message) {
-                        return answer;
+                    let response = message.get("response").filter(|response| !response.is_null());
+                    let response = response.ok_or_else(malformed)?;
+                    if let Some(id) = response.get("request_id").and_then(Value::as_str) {
+                        let is_success = response.get("subtype").is_some_and(|subtype| subtype == "success");
+                        return Ok(Message::Answer {
+                            id: id.to_owned(),
+                            result: is_success.then(|| response.get("response").cloned().unwrap_or_default()),
+                        });
                     }
                 }
-                Some("control_request") => self.refuse(&message).await,
+                Some("control_request") => self.refuse(&message),
                 Some("result") => {
                     if let Some(refusal) = startup_refusal(&message) {
-                        return Err(refusal);
+                        return Ok(Message::StartupRefusal(refusal));
                     }
                 }
+                _ if message.is_null() => return Err(malformed()),
                 _ => {}
             }
         }
-        Err(QuotaError::new(
-            QuotaErrorReason::StartupFailure,
-            "The Claude process ended before it answered the quota read.",
-        ))
     }
 
     /// The client can ask as well, to use a tool for instance. Nothing here may allow it.
-    async fn refuse(&mut self, message: &Value) {
+    fn refuse(&mut self, message: &Value) {
         let refusal = json!({
             "type": "control_response",
             "response": {
@@ -161,30 +218,39 @@ impl Session {
                 "error": "AI Usage answers no request.",
             },
         });
-        let _is_heard = self.process.send(&refusal.to_string()).await.is_ok();
+        self.process.send(&refusal.to_string());
     }
 
     /// Leaves the session as its own library does: interrupt, then close the input. The answer does not matter.
     async fn end(mut self) {
-        let interrupt = json!({ "subtype": "interrupt" });
-        let _is_answered = timeout(LEAVES_WITHIN, self.request(&interrupt)).await.is_ok();
+        let interrupt_id = self.send(&json!({ "subtype": "interrupt" }));
+        let answered = async {
+            while let Ok(message) = self.next_message().await {
+                if matches!(message, Message::Answer { id, .. } if id == interrupt_id) {
+                    break;
+                }
+            }
+        };
+        let _is_answered = timeout(LEAVES_WITHIN, answered).await.is_ok();
         self.process.stop(LEAVES_WITHIN, LEAVES_WITHIN).await;
     }
 }
 
-/// The answer to a request, if the message is one.
-fn answer_to(id: &str, message: &Value) -> Option<Result<Value, QuotaError>> {
-    let response = message.get("response")?;
-    if response.get("request_id")?.as_str()? != id {
-        return None;
-    }
-    if response.get("subtype").and_then(Value::as_str) == Some("success") {
-        return Some(Ok(response.get("response").cloned().unwrap_or_default()));
-    }
-    Some(Err(QuotaError::new(
+/// `DEBUG_CLAUDE_AGENT_SDK` asks for the diagnostics of the client, in the words that the library understands.
+fn is_debugged(environment: &Environment) -> bool {
+    let asked = environment.get("DEBUG_CLAUDE_AGENT_SDK").and_then(OsStr::to_str);
+    asked.is_some_and(|asked| ["1", "true", "yes", "on"].contains(&asked.trim().to_lowercase().as_str()))
+}
+
+fn refused() -> QuotaError {
+    QuotaError::new(QuotaErrorReason::Protocol, "Claude Code refused the quota read.")
+}
+
+fn malformed() -> QuotaError {
+    QuotaError::new(
         QuotaErrorReason::Protocol,
-        "Claude Code refused the quota read.",
-    )))
+        "Claude Code answered with something else than its protocol.",
+    )
 }
 
 fn conversation_failure(error: ProcessError) -> QuotaError {

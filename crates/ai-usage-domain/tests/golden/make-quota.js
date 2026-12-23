@@ -4,6 +4,8 @@
  */
 import path from 'node:path';
 
+// An instant without an offset is one of the zone of the process.
+process.env.TZ = 'Europe/Paris';
 const root = path.resolve(import.meta.dir, '../../../..');
 const {
   normalizeClaudeAgentSdkQuotaObservation,
@@ -17,6 +19,7 @@ const {
 
 const OBSERVED_AT = '2026-07-15T10:00:00.000Z';
 const RESETS_AT = 1_784_120_400; // 2026-07-15T13:00:00Z
+const LOCAL = '2026-07-15T13:00:00';
 const reader = { machineId: 'machine-one', machineLabel: 'Machine one', observedAt: OBSERVED_AT };
 
 const window = (change) => ({ resetsAt: RESETS_AT, usedPercent: 20, windowDurationMins: 300, ...change });
@@ -129,6 +132,7 @@ const codex = {
       },
     ]),
   ),
+  'an instant without an offset': { rateLimits: older({ primary: window({ resetsAt: LOCAL }) }) },
   'instants as texts': {
     rateLimits: older({
       primary: window({ resetsAt: '2026-07-15T13:00:00+02:00' }),
@@ -217,6 +221,12 @@ const claude = {
       five_hour: { resets_at: 1_784_120_400_000, utilization: 100 },
       limits: [],
       seven_day: { resets_at: '2026-07-20', utilization: 5 },
+    }),
+  ],
+  'an instant without an offset': [
+    usage({
+      limits: [limit({ percent: null, resets_at: LOCAL }), limit({ kind: 'other', resets_at: '2026-10-25 02:30' })],
+      model_scoped: [{ display_name: 'Opus', resets_at: '2026-03-29T02:30:00' }],
     }),
   ],
   'the named members beside an unreadable list': [
@@ -358,6 +368,7 @@ const headLists = [
 
 const golden = {
   observedAt: OBSERVED_AT,
+  timeZone: process.env.TZ,
   observations,
   statuses,
   windowIds: windowIds.map((id) => ({

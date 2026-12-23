@@ -4,6 +4,7 @@
 //! window, never a failure.
 
 use indexmap::IndexMap;
+use jiff::tz::TimeZone;
 use serde_json::Value;
 
 use super::observation::{QuotaObservation, QuotaState};
@@ -17,12 +18,12 @@ pub const PROVIDER: Provider = Provider {
     source_key: "claude-agent-sdk",
 };
 
-/// Reads the plan limits of an account.
+/// Reads the plan limits of an account. `None` when the machine has no name.
 ///
 /// `account` is what the client said of it when the session opened. It explains a reading without a window, and nothing
 /// else: measured windows always win over it.
-pub fn observe(reading: Reading, usage: &Value, account: Option<&Value>) -> QuotaObservation {
-    let windows = windows_of(usage.get("rate_limits"));
+pub fn observe(reading: Reading, usage: &Value, account: Option<&Value>) -> Option<QuotaObservation> {
+    let windows = windows_of(usage.get("rate_limits"), &reading.time_zone);
     let state = if windows.is_empty() {
         if is_signed_out(account) {
             QuotaState::AuthRequired
@@ -36,12 +37,12 @@ pub fn observe(reading: Reading, usage: &Value, account: Option<&Value>) -> Quot
     } else {
         QuotaState::Ok
     };
-    QuotaObservation {
+    Some(QuotaObservation {
         plan: text(usage.get("subscription_type")),
         state,
         windows,
-        ..PROVIDER.observation(reading)
-    }
+        ..PROVIDER.observation(reading)?
+    })
 }
 
 /// Whether the account is, for certain, one of the vendor's own without any credential.
@@ -61,7 +62,7 @@ fn is_signed_out(account: Option<&Value>) -> bool {
         && !account.contains_key("subscriptionType")
 }
 
-fn windows_of(limits: Option<&Value>) -> Vec<QuotaWindow> {
+fn windows_of(limits: Option<&Value>, zone: &TimeZone) -> Vec<QuotaWindow> {
     let Some(limits) = limits else {
         return Vec::new();
     };
@@ -73,17 +74,19 @@ fn windows_of(limits: Option<&Value>) -> Vec<QuotaWindow> {
         }
     };
     // The list says the most. The two named members say the same with less, and serve when it is absent.
-    let listed: Vec<QuotaWindow> = entries("limits").filter_map(listed_window).collect();
+    let listed: Vec<QuotaWindow> = entries("limits")
+        .filter_map(|entry| listed_window(entry, zone))
+        .collect();
     if listed.is_empty() {
-        add(Measure::of(limits.get("five_hour"), "utilization").map(|measure| measure.window("session", "5h", "5h")));
-        add(Measure::of(limits.get("seven_day"), "utilization")
-            .map(|measure| measure.window("weekly_all", "Weekly", "weekly")));
+        let named = |member: &str| Measure::of(limits.get(member), "utilization", zone);
+        add(named("five_hour").map(|measure| measure.window("session", "5h", "5h")));
+        add(named("seven_day").map(|measure| measure.window("weekly_all", "Weekly", "weekly")));
     }
     for window in listed {
         add(Some(window));
     }
     for entry in entries("model_scoped") {
-        add(model_window(entry));
+        add(model_window(entry, zone));
     }
     windows.into_values().collect()
 }
@@ -92,9 +95,9 @@ fn windows_of(limits: Option<&Value>) -> Vec<QuotaWindow> {
 ///
 /// Its `severity` is a scale that warns well before the end, so only a window that is used up is blocked. The client
 /// never gives a duration, and none is made up from the group.
-fn listed_window(entry: &Value) -> Option<QuotaWindow> {
+fn listed_window(entry: &Value, zone: &TimeZone) -> Option<QuotaWindow> {
     let kind = text(entry.get("kind"))?;
-    let measure = Measure::of(Some(entry), "percent")?;
+    let measure = Measure::of(Some(entry), "percent", zone)?;
     let label = match kind.as_str() {
         "session" => "5h".to_owned(),
         "weekly_all" => "Weekly".to_owned(),
@@ -116,9 +119,9 @@ fn listed_window(entry: &Value) -> Option<QuotaWindow> {
     })
 }
 
-fn model_window(entry: &Value) -> Option<QuotaWindow> {
+fn model_window(entry: &Value, zone: &TimeZone) -> Option<QuotaWindow> {
     let model = text(entry.get("display_name"))?;
-    let measure = Measure::of(Some(entry), "utilization")?;
+    let measure = Measure::of(Some(entry), "utilization", zone)?;
     Some(QuotaWindow {
         scope: QuotaWindowScope::Model,
         ..measure.window(&format!("model:{model}"), &format!("{model} · Weekly"), "weekly")
@@ -146,10 +149,10 @@ struct Measure {
 }
 
 impl Measure {
-    fn of(entry: Option<&Value>, percent_member: &str) -> Option<Self> {
+    fn of(entry: Option<&Value>, percent_member: &str, zone: &TimeZone) -> Option<Self> {
         let entry = entry?.as_object()?;
         let measure = Self {
-            resets_at: instant(entry.get("resets_at")),
+            resets_at: instant(entry.get("resets_at"), zone),
             used_percent: percent(entry.get(percent_member)),
         };
         (measure.resets_at.is_some() || measure.used_percent.is_some()).then_some(measure)

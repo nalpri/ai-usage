@@ -1,9 +1,11 @@
 //! What a source knows of a reading, and the provider does not say in it.
 
 use jiff::Timestamp;
+use jiff::tz::TimeZone;
 
 use super::instant::instant_text;
 use super::observation::{QuotaConfidence, QuotaObservation, QuotaSource, QuotaSourceMode, QuotaState};
+use super::payload::is_blank;
 
 /// Who read, when, and for which account.
 #[derive(Clone, Debug)]
@@ -13,6 +15,8 @@ pub struct Reading {
     pub machine_id: String,
     pub machine_label: Option<String>,
     pub observed_at: Timestamp,
+    /// Where the clients run: an instant that they write without an offset is a time of this zone.
+    pub time_zone: TimeZone,
 }
 
 /// A provider whose client is asked, as the store and the operator know it.
@@ -25,9 +29,13 @@ pub struct Provider {
 }
 
 impl Provider {
-    /// An observation without a measure yet: a live reading of the provider's own client.
-    pub(super) fn observation(&self, reading: Reading) -> QuotaObservation {
-        QuotaObservation {
+    /// An observation without a measure yet: a live reading of the provider's own client. `None` for a machine without a
+    /// name, whose readings nobody could tell from those of another one.
+    pub(super) fn observation(&self, reading: Reading) -> Option<QuotaObservation> {
+        if is_blank(&reading.machine_id) {
+            return None;
+        }
+        Some(QuotaObservation {
             account_scope: reading.account_scope,
             machine_id: reading.machine_id,
             machine_label: reading.machine_label,
@@ -44,6 +52,6 @@ impl Provider {
             },
             state: QuotaState::Unsupported,
             windows: Vec::new(),
-        }
+        })
     }
 }

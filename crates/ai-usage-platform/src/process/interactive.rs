@@ -1,24 +1,30 @@
 //! A program that is talked with, one line at a time.
 
-use std::mem::take;
 use std::process::Stdio;
 use std::time::Duration;
 
-use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::process::{ChildStdin, ChildStdout};
 
 use super::group::ProcessGroup;
 use super::{ProcessCommand, ProcessError};
 
+const CHUNK: usize = 64 * 1024;
+
 /// A running program, its input and its output. It is killed when this is dropped. Its standard error goes nowhere.
+///
+/// Neither side can block the other for ever: what is sent waits in memory, and is written while the next line is waited
+/// for. So the caller's deadline for an answer is also the one for the question.
 pub struct InteractiveProcess {
     group: ProcessGroup,
-    input: ChildStdin,
-    output: BufReader<ChildStdout>,
+    /// `None` once the program closed it.
+    input: Option<ChildStdin>,
+    output: ChildStdout,
     /// How many bytes it may still write.
     output_left: usize,
-    /// What was read of a line whose end did not come yet.
-    line: Vec<u8>,
+    to_send: Vec<u8>,
+    chunk: Vec<u8>,
+    received: Received,
 }
 
 impl InteractiveProcess {
@@ -29,40 +35,60 @@ impl InteractiveProcess {
         let output = group.take_output().ok_or(ProcessError::Unavailable)?;
         Ok(Self {
             group,
-            input,
-            output: BufReader::new(output),
+            input: Some(input),
+            output,
             output_left: maximum_output_bytes,
-            line: Vec::new(),
+            to_send: Vec::new(),
+            chunk: vec![0; CHUNK],
+            received: Received::default(),
         })
     }
 
-    /// Sends a text that holds no line break, and ends the line.
-    pub async fn send(&mut self, line: &str) -> Result<(), ProcessError> {
-        let line = format!("{line}\n");
-        self.input
-            .write_all(line.as_bytes())
-            .await
-            .map_err(|_| ProcessError::Closed)
+    /// Sends a text that holds no line break, and ends the line. A program that closed its input does not get it.
+    pub fn send(&mut self, line: &str) {
+        if self.input.is_some() {
+            self.to_send.extend_from_slice(line.as_bytes());
+            self.to_send.push(b'\n');
+        }
     }
 
-    /// The next line, without its end. `None` when the program closed its output. A wait that is dropped loses nothing.
+    /// A line that was received already, without its end. It was written before whatever is sent next.
+    pub fn received_line(&mut self) -> Option<Vec<u8>> {
+        self.received.next_line()
+    }
+
+    /// The next line, without its end. `None` when the program closed its output: what it wrote after the last line break
+    /// is no line. A wait that is dropped loses nothing.
+    ///
+    /// It fails with [`ProcessError::Closed`] once, when the program does not take what was sent. What it wrote can still
+    /// be read then.
     pub async fn next_line(&mut self) -> Result<Option<Vec<u8>>, ProcessError> {
         loop {
-            let bytes = self.output.fill_buf().await.map_err(|_| ProcessError::Closed)?;
-            if bytes.is_empty() {
-                let rest = take(&mut self.line);
-                return Ok((!rest.is_empty()).then_some(rest));
+            if let Some(line) = self.received.next_line() {
+                return Ok(Some(line));
             }
-            let end = bytes.iter().position(|byte| *byte == b'\n');
-            let (part, read) = match end {
-                Some(end) => (bytes.get(..end).unwrap_or_default(), end + 1),
-                None => (bytes, bytes.len()),
-            };
-            self.output_left = self.output_left.checked_sub(read).ok_or(ProcessError::OutputLimit)?;
-            self.line.extend_from_slice(part);
-            self.output.consume(read);
-            if end.is_some() {
-                return Ok(Some(take(&mut self.line)));
+            tokio::select! {
+                written = write_some(&mut self.input, &self.to_send), if !self.to_send.is_empty() => {
+                    let Ok(written) = written else {
+                        self.input = None;
+                        self.to_send = Vec::new();
+                        return Err(ProcessError::Closed);
+                    };
+                    self.to_send.drain(..written);
+                }
+                read = self.output.read(&mut self.chunk) => {
+                    // An output that cannot be read has nothing more to give either.
+                    let chunk = self.chunk.get(..read.unwrap_or(0)).unwrap_or_default();
+                    if chunk.is_empty() {
+                        return Ok(None);
+                    }
+                    // Before any line of it is looked at, so that the limit does not depend on what is in there.
+                    self.output_left = self
+                        .output_left
+                        .checked_sub(chunk.len())
+                        .ok_or(ProcessError::OutputLimit)?;
+                    self.received.push(chunk);
+                }
             }
         }
     }
@@ -76,5 +102,46 @@ impl InteractiveProcess {
         } = self;
         drop((input, output));
         group.end(leaves_within, terminates_within).await;
+    }
+}
+
+/// Writes a part, and says how much. A write that is dropped wrote nothing.
+async fn write_some(input: &mut Option<ChildStdin>, bytes: &[u8]) -> Result<usize, ProcessError> {
+    let input = input.as_mut().ok_or(ProcessError::Closed)?;
+    match input.write(bytes).await {
+        Ok(0) | Err(_) => Err(ProcessError::Closed),
+        Ok(written) => Ok(written),
+    }
+}
+
+/// What was read and not looked at yet.
+#[derive(Default)]
+struct Received {
+    bytes: Vec<u8>,
+    /// Where the next line begins.
+    start: usize,
+    /// How far no line break was found.
+    searched: usize,
+}
+
+impl Received {
+    fn push(&mut self, chunk: &[u8]) {
+        self.bytes.drain(..self.start);
+        self.searched -= self.start;
+        self.start = 0;
+        self.bytes.extend_from_slice(chunk);
+    }
+
+    fn next_line(&mut self) -> Option<Vec<u8>> {
+        let mut unsearched = self.bytes.get(self.searched..)?.iter();
+        let Some(length) = unsearched.position(|byte| *byte == b'\n') else {
+            self.searched = self.bytes.len();
+            return None;
+        };
+        let end = self.searched + length;
+        let line = self.bytes.get(self.start..end)?.to_vec();
+        self.start = end + 1;
+        self.searched = self.start;
+        Some(line)
     }
 }

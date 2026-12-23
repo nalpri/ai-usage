@@ -7,6 +7,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use ai_usage_domain::json_input::from_str;
 use ai_usage_domain::quota::opencode::{account_identity, observe};
 use ai_usage_domain::quota::reading::Reading;
 use ai_usage_platform::process::bounded::{ProcessLimits, run};
@@ -76,8 +77,9 @@ pub(super) async fn read(
 
 fn observation_of(output: &str, reading: Reading) -> Result<QuotaReading, QuotaError> {
     let malformed = |message: &'static str| QuotaError::new(QuotaErrorReason::MalformedResult, message);
+    let output = output.strip_prefix('\u{feff}').unwrap_or(output);
     let response: Value =
-        serde_json::from_str(output).map_err(|_| malformed("The OpenCode usage-limits read returned no JSON."))?;
+        from_str(output).map_err(|_| malformed("The OpenCode usage-limits read returned no JSON."))?;
     let data = response
         .get("data")
         .ok_or_else(|| malformed("The OpenCode usage-limits response has no data member."))?;
@@ -92,7 +94,7 @@ fn observation_of(output: &str, reading: Reading) -> Result<QuotaReading, QuotaE
         ..reading
     };
     let observation =
-        observe(reading, data).ok_or_else(|| malformed("The OpenCode usage-limits data is not an object."))?;
+        observe(reading, data).ok_or_else(|| malformed("The OpenCode usage limits could not be normalised."))?;
     Ok(QuotaReading {
         observation,
         client_version: None,

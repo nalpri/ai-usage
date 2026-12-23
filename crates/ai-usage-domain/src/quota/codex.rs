@@ -1,13 +1,15 @@
 //! The answer of `account/rateLimits/read` of the Codex app server.
 
 use indexmap::IndexMap;
+use jiff::tz::TimeZone;
 use serde_json::{Map, Value};
 
 use super::observation::{
     MAX_RESET_CREDIT_DETAILS, QuotaObservation, QuotaState, ResetCredit, ResetCreditStatus, ResetCredits,
 };
 use super::payload::{
-    identifier, instant_of_seconds, is_given, number, percent, remaining_percent, safe_integer, text, values_in_order,
+    identifier, instant_of_ms, instant_of_seconds, is_given, number, percent, remaining_percent, safe_integer, text,
+    values_in_order,
 };
 use super::reading::{Provider, Reading};
 use super::window::{QuotaWindow, QuotaWindowScope, WindowDuration};
@@ -23,18 +25,17 @@ const AVAILABILITY: &str = "availability";
 
 type Snapshot = Map<String, Value>;
 
-/// Reads the limits of an account. `None` when the answer holds no limits at all.
+/// Reads the limits of an account. `None` when the answer holds no limits at all, or the machine has no name.
 ///
 /// The provider sends one general snapshot, and one for each limit it knows. A window of the same name in two of them is
 /// the first one, unless a later one is blocked.
 pub fn observe(reading: Reading, result: &Value) -> Option<QuotaObservation> {
     let root = result.get("rateLimits")?.as_object()?;
-    let now_ms = reading.observed_at.as_millisecond();
     let mut windows = IndexMap::new();
-    append_windows(&mut windows, root, now_ms);
+    append_windows(&mut windows, root, &reading);
     if let Some(by_limit) = result.get("rateLimitsByLimitId").and_then(Value::as_object) {
         for snapshot in values_in_order(by_limit).into_iter().filter_map(Value::as_object) {
-            append_windows(&mut windows, snapshot, now_ms);
+            append_windows(&mut windows, snapshot, &reading);
         }
     }
     let windows: Vec<QuotaWindow> = windows.into_values().collect();
@@ -47,7 +48,7 @@ pub fn observe(reading: Reading, result: &Value) -> Option<QuotaObservation> {
         reset_credits: reset_credits_of(result.get("rateLimitResetCredits")),
         state: if is_whole { QuotaState::Ok } else { QuotaState::Partial },
         windows,
-        ..PROVIDER.observation(reading)
+        ..PROVIDER.observation(reading)?
     })
 }
 
@@ -57,8 +58,8 @@ pub fn account_identity(account: &Value, result: &Value) -> Option<String> {
     if account.get("type")? != "chatgpt" {
         return None;
     }
-    let account_id = identifier(result.get("accountId"))?;
-    let email = identifier(account.get("email"))?.to_lowercase();
+    let account_id = identifier(text(result.get("accountId"))?)?;
+    let email = identifier(text(account.get("email"))?.to_lowercase())?;
     Some(format!("ai-usage codex account v1\n{account_id}\n{email}"))
 }
 
@@ -97,9 +98,9 @@ impl<'a> Scope<'a> {
     }
 }
 
-fn append_windows(windows: &mut IndexMap<String, QuotaWindow>, snapshot: &Snapshot, now_ms: i64) {
+fn append_windows(windows: &mut IndexMap<String, QuotaWindow>, snapshot: &Snapshot, reading: &Reading) {
     for (slot, fallback_label) in [("primary", "Primary"), ("secondary", "Secondary")] {
-        if let Some(window) = window_of(snapshot, slot, fallback_label)
+        if let Some(window) = window_of(snapshot, slot, fallback_label, &reading.time_zone)
             && (window.blocked || !windows.contains_key(&window.id))
         {
             windows.insert(window.id.clone(), window);
@@ -113,7 +114,7 @@ fn append_windows(windows: &mut IndexMap<String, QuotaWindow>, snapshot: &Snapsh
     let scope = Scope::of(snapshot);
     let Some(is_denied) = (match scope {
         Scope::Unknown => Some(false),
-        Scope::Global | Scope::Model(_) => denial_of(snapshot, now_ms),
+        Scope::Global | Scope::Model(_) => denial_of(snapshot, reading.observed_at.as_millisecond()),
     }) else {
         return;
     };
@@ -145,7 +146,7 @@ fn append_windows(windows: &mut IndexMap<String, QuotaWindow>, snapshot: &Snapsh
     windows.insert(id, window);
 }
 
-fn window_of(snapshot: &Snapshot, slot: &str, fallback_label: &str) -> Option<QuotaWindow> {
+fn window_of(snapshot: &Snapshot, slot: &str, fallback_label: &str, zone: &TimeZone) -> Option<QuotaWindow> {
     let raw = snapshot.get(slot)?.as_object()?;
     let duration = WindowDuration::of_minutes(number(raw.get("windowDurationMins")));
     let used_percent = percent(raw.get("usedPercent"));
@@ -165,7 +166,7 @@ fn window_of(snapshot: &Snapshot, slot: &str, fallback_label: &str) -> Option<Qu
         },
         limit_seconds: duration.map(WindowDuration::seconds),
         remaining_percent: remaining_percent(used_percent),
-        resets_at: instant_of_seconds(raw.get("resetsAt")),
+        resets_at: instant_of_seconds(raw.get("resetsAt"), zone),
         scope: match text(snapshot.get("normalModelSlug")) {
             None => QuotaWindowScope::Provider,
             Some(_) => QuotaWindowScope::Model,
@@ -246,7 +247,7 @@ fn resets_later(resets_at: Option<&Value>, now_ms: i64) -> bool {
     };
     #[expect(clippy::cast_precision_loss, reason = "the date of a reading is far below 2^53")]
     let is_later = seconds * 1000.0 > now_ms as f64;
-    is_later && instant_of_seconds(resets_at).is_some()
+    is_later && instant_of_ms(seconds * 1000.0).is_some()
 }
 
 /// The count holds even when the provider leaves out the list or sends more than an observation keeps. Then the count is
@@ -277,7 +278,7 @@ fn reset_credit_of(value: &Value) -> Option<ResetCredit> {
 fn credit_instant(value: Option<&Value>) -> Option<String> {
     const LENGTH: usize = "2026-07-15T10:00:00.000Z".len();
     safe_integer(value)?;
-    instant_of_seconds(value).filter(|instant| instant.len() == LENGTH)
+    instant_of_ms(number(value)? * 1000.0).filter(|instant| instant.len() == LENGTH)
 }
 
 /// `encodeURIComponent`.

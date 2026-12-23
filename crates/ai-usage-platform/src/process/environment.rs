@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use rustix::fs::{Access, access};
 
@@ -61,7 +61,7 @@ impl Environment {
             return is_executable(program).then(|| program.to_owned());
         }
         let mut components = program.components();
-        let is_name = matches!(components.next(), Some(std::path::Component::Normal(name)) if name == program);
+        let is_name = matches!(components.next(), Some(Component::Normal(name)) if name == program);
         if !is_name {
             return None;
         }
