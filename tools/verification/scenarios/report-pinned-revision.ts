@@ -198,6 +198,7 @@ export const reportPinnedRevision: Scenario = {
       project: (observation) => effectsOfActions(observation, READS),
     },
   ],
+  collects: ['collection.source/claude.sessions'],
   fixture: {
     files: { ...machineFiles, ...claudeTranscript(REPEATED), ...claudeTranscript(UNPRICED) },
     id: 'report.pinned-revision',

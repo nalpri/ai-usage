@@ -1,0 +1,35 @@
+{
+  "allowedPaths": ["tools/verification", "docs/verification-harness.md"],
+  "attemptBudget": 3,
+  "behaviours": [
+    "An application killed while it imports or publishes leaves nothing half written and makes up for it at the next start",
+    "A reader that finds no store says so and makes none",
+    "Every operation of the inventory is registered with its owner and with what must be shown of it",
+    "Every case supports a claim, every claim has a case that ran, and what has none is counted as pending",
+    "A proof holds only for the inputs it was made from, and a difference only when it was decided"
+  ],
+  "checks": [
+    "H4.store-interrupted-write",
+    "H4.store-missing",
+    "H4.detects-store-mutations",
+    "H4.closed-coverage",
+    "H4.detects-coverage-gaps",
+    "H4.rejects-invalid-records"
+  ],
+  "data": [
+    "coverage/approved-changes.json",
+    "coverage/obligations.json",
+    "reference/inventory.json"
+  ],
+  "forbiddenEffects": [
+    "reading operator data",
+    "contacting a provider",
+    "changing the pinned reference"
+  ],
+  "id": "H4",
+  "owner": "coverage",
+  "prerequisites": ["H3"],
+  "stopCondition": "An operation of the inventory cannot be given an owner.",
+  "title": "Account for every operation and every proof",
+  "version": 1
+}

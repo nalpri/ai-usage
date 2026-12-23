@@ -26,6 +26,7 @@ const action = (name: string, change: Partial<ActionRecord> = {}): ActionRecord 
 
 const observation = (...actions: readonly ActionRecord[]): Observation => ({
   actions,
+  exercised: [],
   fixtureSha256: 'a',
   inputsSha256: 'a',
   scenario: 'test',

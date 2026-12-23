@@ -4,6 +4,7 @@ import { assertPublishable } from './evidence';
 import type { ReferenceTree } from './reference/materialize';
 import type { ReferencePin } from './reference/pin';
 import { errorCode, errorMessage, VerificationRefusal } from './refusal';
+import type { ReceiptIdentity } from './register/records';
 
 /**
  * `fail` is a statement about the product or about a control that did not fire. `invalid` is a statement
@@ -12,6 +13,8 @@ import { errorCode, errorMessage, VerificationRefusal } from './refusal';
 export type CheckVerdict = 'fail' | 'invalid' | 'pass';
 
 export interface CheckReport {
+  /** The decided differences it relied on, by the name of their approval. */
+  readonly approvedDifferences?: readonly string[];
   /** Compact and synthetic: counts, identities, digests. Never a host path or a raw log. */
   readonly evidence?: JsonValue;
   /** Stable and machine-readable. */
@@ -20,6 +23,8 @@ export interface CheckReport {
 }
 
 export interface CheckContext {
+  /** What the evidence of the packet rests on. */
+  readonly identity: ReceiptIdentity;
   readonly pin: ReferencePin;
   /** A clone that holds the pinned commit. Only its Git objects are read. */
   readonly repository: string;

@@ -1,11 +1,14 @@
 import { storeInterruptedWrite } from '../scenarios/store-interrupted-write';
+import { storeMissing } from '../scenarios/store-missing';
 import type { Mutation } from './mutation';
 
 const QUOTA_WRITER = 'packages/usage-store/src/provider-quota-store.ts';
 const PUBLISHER = 'packages/usage-store/src/served-report-store.ts';
 
-/** What each of these breaks shows only once the application was killed at the wrong moment. */
-export const INTERRUPTION_MUTATIONS: readonly Mutation[] = [
+const CONNECTIONS = 'packages/usage-store/src/connections.ts';
+
+/** Two show only once the application was killed at the wrong moment, and one where there is nothing to read. */
+export const STORE_MUTATIONS: readonly Mutation[] = [
   {
     fault: {
       file: QUOTA_WRITER,
@@ -47,5 +50,38 @@ export const INTERRUPTION_MUTATIONS: readonly Mutation[] = [
       'parity.stored': ['publish-interrupted', 'publish-again'],
     },
     scenario: storeInterruptedWrite,
+  },
+  {
+    fault: {
+      file: CONNECTIONS,
+      from: `      if (!databaseStat) {
+        throw usageStoreError('openUsageStoreReader',`,
+      kind: 'source',
+      to: `      if (!databaseStat) {
+        fs.writeFileSync(dbPath, '', { mode: 0o600 });
+        throw usageStoreError('openUsageStoreReader',`,
+    },
+    id: 'reader-makes-the-store-it-does-not-find',
+    invariants: ['commands', 'effects', 'endings', 'no-store-made', 'pages', 'unsound-stores'],
+    parity: {
+      'parity.result': ['feed', 'pages', 'report'],
+      'parity.stored': ['delegations', 'feed', 'pages', 'report'],
+    },
+    scenario: storeMissing,
+  },
+  {
+    fault: {
+      file: CONNECTIONS,
+      from: `      if (!databaseStat) {
+        throw usageStoreError('openUsageStoreReader',`,
+      kind: 'source',
+      to: `      if (!databaseStat) {
+        fs.writeFileSync(\`\${dbPath}.missing\`, '');
+        throw usageStoreError('openUsageStoreReader',`,
+    },
+    id: 'reader-leaves-a-file-behind',
+    invariants: ['effects', 'public-files'],
+    parity: { 'parity.files': ['delegations'] },
+    scenario: storeMissing,
   },
 ];

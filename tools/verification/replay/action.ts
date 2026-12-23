@@ -83,6 +83,8 @@ export interface ActionRecord {
 /** Everything observed of one implementation in one scenario. */
 export interface Observation {
   readonly actions: readonly ActionRecord[];
+  /** Operations of the inventory it asked for, and what it read of the store. */
+  readonly exercised: readonly string[];
   readonly fixtureSha256: string;
   /** Of what the scenario asked and added on the way, and of the time zone. What an answer decided is not in it. */
   readonly inputsSha256: string;

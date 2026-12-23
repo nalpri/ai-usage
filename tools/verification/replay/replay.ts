@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { canonicalJson, digestJson, type JsonValue } from '../digest';
+import { byCodeUnit, canonicalJson, digestJson, type JsonValue } from '../digest';
 import { VerificationRefusal } from '../refusal';
 import { type Clock, INNER, INTERRUPTED_LOG, TRANSPILER_CACHE } from '../sandbox/environment';
 import { decodeFixture, type Fixture } from '../sandbox/fixture';
@@ -10,6 +10,7 @@ import type { Action, ActionRecord, InterruptionPoint, Observation, ProcedureCal
 import type { Adapter, Places } from './adapter';
 import { withAlteration } from './alterations';
 import { conversationsOf } from './conversations';
+import { operationsAskedFor, storeObjectsRead } from './exercised';
 import { type FileIdentities, nameFileIdentities } from './file-identity';
 import { fileRecords, isStorePrivate } from './files';
 import { createLabeller, identifiersIn } from './opaque';
@@ -33,6 +34,8 @@ export interface Case {
 
 export interface Scenario {
   readonly cases: readonly Case[];
+  /** Sources that a command makes the application collect. Nothing the command says names them. */
+  readonly collects?: readonly `collection.source/${string}`[];
   /** File paths are relative to the home directory. */
   readonly fixture: Fixture;
   readonly id: string;
@@ -119,6 +122,7 @@ const assertInterruptible = ({ id, interruptions = [] }: Scenario, point: Interr
 interface Recording {
   readonly actions: readonly Seen[];
   readonly declared: ReadonlySet<string>;
+  readonly exercised: ReadonlySet<string>;
   readonly inputs: readonly JsonValue[];
 }
 
@@ -137,6 +141,7 @@ const record = async (
   const inputs: JsonValue[] = [{ timeZone }];
   const declared = new Set(identifiersIn(scenario.fixture as unknown as JsonValue));
   const observed = new Set<string>();
+  const exercised = new Set<string>(scenario.collects ?? []);
   // An identifier the scenario brings in is data, unless it repeats one the application drew.
   const declare = (value: JsonValue): void => {
     for (const identifier of identifiersIn(value)) {
@@ -157,6 +162,9 @@ const record = async (
       }
       declare(action as unknown as JsonValue);
       inputs.push(inputOf(action));
+      for (const operation of operationsAskedFor(action)) {
+        exercised.add(operation);
+      }
       const clock: Clock = { at, mode: 'frozen' };
       const callsBefore = sandbox.calls().length;
       const isStore = action.kind === 'store';
@@ -187,6 +195,9 @@ const record = async (
       for (const identifier of identifiersIn([outcome, latest as unknown as JsonValue])) {
         observed.add(identifier);
       }
+      for (const object of storeObjectsRead(latest)) {
+        exercised.add(object);
+      }
       stored = latest;
       before = after;
       return outcome;
@@ -202,7 +213,7 @@ const record = async (
       before = await look();
     },
   });
-  return { actions, declared, inputs };
+  return { actions, declared, exercised, inputs };
 };
 
 /** The records in order, with everything the harness assigned or the application drew at random named. */
@@ -253,6 +264,7 @@ export const replay = async (scenario: Scenario, options: ReplayOptions): Promis
   }
   return {
     actions: labelled(recording, scenario, places),
+    exercised: [...recording.exercised].sort(byCodeUnit),
     fixtureSha256,
     inputsSha256: digestJson(recording.inputs),
     scenario: scenario.id,

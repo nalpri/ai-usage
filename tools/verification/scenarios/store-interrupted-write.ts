@@ -110,6 +110,7 @@ export const storeInterruptedWrite: Scenario = {
       project: (observation) => servedAndCollected(observation, 'publish-again'),
     },
   ],
+  collects: ['collection.source/claude.sessions', 'collection.source/codex.usage-limits'],
   fixture: {
     files: { ...machineFiles, ...ROLLOUT },
     id: 'store.interrupted-write',
