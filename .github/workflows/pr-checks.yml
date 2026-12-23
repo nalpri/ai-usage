@@ -84,6 +84,8 @@ jobs:
                 code=true; browser=true; rust=true
                 [ "$verification" = complete ] || verification=fast ;;
               tools/build-candidate.ts|tools/check-rust-*.ts) code=true; browser=true; rust=true ;;
+              # The Rust types make it, and a test there holds it to them.
+              packages/api-client/openapi.json) code=true; browser=true; rust=true ;;
               # The verification candidate draws the Quotas chart with these.
               apps/web/src/lib/features/quotas/plot.ts|apps/web/src/lib/features/quotas/analysis.ts)
                 code=true; browser=true; rust=true ;;
@@ -110,6 +112,9 @@ jobs:
       - run: bun run check
       - run: bun run lint
       - run: bun run typecheck
+      - name: Keep the API usable by the pages of the previous revision
+        # The base branch for a pull request, the commit before otherwise.
+        run: bun run check:api HEAD^1
 
   # Rebuilds the pinned reference of plan 163 and replays the harness against
   # it (docs/verification-harness.md). No product change is judged here yet, but

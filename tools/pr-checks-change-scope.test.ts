@@ -102,6 +102,7 @@ describe('PR Checks change scope', () => {
     ['a text of a crate', ['crates/ai-usage-skills/tests/fixtures/SKILL.md'], RUST],
     ['a manifest of cargo outside the workspace', ['apps/web/Cargo.toml'], APPLICATION],
     ['what builds the candidate', ['tools/build-candidate.ts'], { ...APPLICATION, rust: 'true' }],
+    ['the description of the API', ['packages/api-client/openapi.json'], { ...APPLICATION, rust: 'true' }],
     ['what checks the crates', ['tools/check-rust-boundaries.ts'], { ...APPLICATION, rust: 'true' }],
     [
       'Rust and application code',

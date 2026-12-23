@@ -1,0 +1,116 @@
+import { afterEach, describe, expect, test } from 'bun:test';
+// What the TypeScript application answered to the questions of the tests of the Rust server.
+import golden from '../../../crates/ai-usage-web/tests/golden/quota-history.json';
+import { announcements, type HistoryRefusal, history } from '../generated/quota';
+import type { CallFailure } from './call';
+
+const servers: Bun.Server<undefined>[] = [];
+
+afterEach(async () => {
+  await Promise.all(servers.splice(0).map((server) => server.stop(true)));
+});
+
+const serverOf = (answer: (request: Request) => Promise<Response> | Response): string => {
+  const server = Bun.serve({ fetch: answer, hostname: '127.0.0.1', port: 0 });
+  servers.push(server);
+  return server.url.origin;
+};
+
+const range = { from: '2026-07-15T09:00:00.000Z', to: '2026-07-15T11:00:00.000Z' };
+const empty = { coverage: [], generatedAt: range.to, latest: [], points: [], skipped: 0, truncated: false };
+
+describe('a call', () => {
+  test('asks as the server expects and gives the whole answer', async () => {
+    const asked: unknown[] = [];
+    const origin = serverOf(async (request) => {
+      asked.push(new URL(request.url).pathname, request.method, request.headers.get('content-type'));
+      asked.push(await request.json());
+      return Response.json(empty);
+    });
+    expect(await history({ ...range, maximumPoints: 30 }, { origin })).toEqual({ ok: true, value: empty });
+    expect(asked).toEqual(['/api/v1/quota/history', 'POST', 'application/json', { ...range, maximumPoints: 30 }]);
+  });
+
+  test('understands each answer of the application', async () => {
+    let refused = 0;
+    for (const { answer, status } of golden.exchanges.filter((exchange) => 'answer' in exchange)) {
+      const origin = serverOf(() => Response.json(answer, { status }));
+      const called = await history(range, { origin });
+      if (called.ok) {
+        expect(status).toBe(200);
+        expect<unknown>(called.value).toEqual(answer);
+      } else {
+        refused += 1;
+        expect<unknown>({ error: called.error }).toEqual(answer);
+      }
+    }
+    expect(refused).toBeGreaterThan(20);
+  });
+
+  test('gives none of an answer that the description does not allow', async () => {
+    const failureOf = async (body: string, status = 200): Promise<unknown> => {
+      const called = await history(range, { origin: serverOf(() => new Response(body, { status })) });
+      expect(called.ok).toBe(false);
+      return called.ok ? null : called.error;
+    };
+    const incompatible = (expected: string, path: string, status = 200) =>
+      expect.objectContaining({ code: 'IncompatibleAnswer', data: { mismatch: { expected, path }, status } });
+    expect(await failureOf(JSON.stringify({ ...empty, skipped: '0' }))).toEqual(
+      incompatible('a whole number from 0', '.skipped'),
+    );
+    expect(await failureOf(JSON.stringify({ ...empty, skipped: -1 }))).toEqual(
+      incompatible('a whole number from 0', '.skipped'),
+    );
+    expect(await failureOf('<!doctype html>')).toEqual(incompatible('an object', ''));
+    expect(await failureOf('')).toEqual(incompatible('an object', ''));
+    expect(await failureOf(JSON.stringify({ error: { code: 'Unheard', data: null, message: 'No.' } }), 500)).toEqual(
+      incompatible('one of ForbiddenDemo, INTERNAL_SERVER_ERROR, InvalidInput, Unavailable', '.error.code', 500),
+    );
+    expect(await failureOf('{}', 418)).toEqual(incompatible('another status', '', 418));
+  });
+
+  test('says that a server cannot be reached, and does not follow it elsewhere', async () => {
+    const origin = serverOf(() => Response.json(empty));
+    const elsewhere = serverOf(() => Response.redirect(`${origin}/api/v1/quota/history`, 307));
+    const unreachable = { error: expect.objectContaining({ code: 'Unreachable', data: null }), ok: false };
+    expect<unknown>(await history(range, { origin: elsewhere })).toEqual(unreachable);
+    await servers[0]?.stop(true);
+    expect<unknown>(await history(range, { origin })).toEqual(unreachable);
+  });
+
+  test('rejects with the reason of a caller who gave up', async () => {
+    const asked = Promise.withResolvers<void>();
+    const never = Promise.withResolvers<Response>();
+    const origin = serverOf(() => {
+      asked.resolve();
+      return never.promise;
+    });
+    const controller = new AbortController();
+    const called = announcements({}, { origin, signal: controller.signal });
+    await asked.promise;
+    const reason = new Error('The page was left.');
+    controller.abort(reason);
+    await expect(called).rejects.toBe(reason);
+    never.resolve(new Response());
+  });
+});
+
+describe('a failure', () => {
+  test('does not compile when a code is left out', () => {
+    const handled = (_: never): boolean => true;
+    const isLasting = (error: CallFailure | HistoryRefusal): boolean => {
+      switch (error.code) {
+        case 'BAD_REQUEST':
+        case 'InvalidInput':
+          return true;
+        case 'Unavailable':
+        case 'Unreachable':
+          return false;
+        default:
+          // @ts-expect-error the other codes are left
+          return handled(error);
+      }
+    };
+    expect(isLasting({ code: 'Unreachable', data: null, message: 'No.' })).toBe(false);
+  });
+});
