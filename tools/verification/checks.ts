@@ -87,10 +87,15 @@ export const judgeChallenge = (expected: Expected, observed: readonly Rejection[
     return failed('challenge.not-detected', evidence);
   }
   // Exactly those: a fault reported twice, or beside another rejection, is not the detection it claims to be.
-  const isExact =
-    observed.length === required.length &&
-    required.every((wanted) => observed.filter((rejection) => sameRejection(wanted, rejection)).length === 1);
-  return isExact ? passed('challenge.detected', evidence) : failed('challenge.wrong-reason', evidence);
+  const unmatched = [...observed];
+  const areAllMatched = required.every((wanted) => {
+    const index = unmatched.findIndex((rejection) => sameRejection(wanted, rejection));
+    unmatched.splice(index, index < 0 ? 0 : 1);
+    return index >= 0;
+  });
+  return areAllMatched && unmatched.length === 0
+    ? passed('challenge.detected', evidence)
+    : failed('challenge.wrong-reason', evidence);
 };
 
 /** The refusal `run` throws, as a rejection. Any other error is a crash and is left to propagate. */

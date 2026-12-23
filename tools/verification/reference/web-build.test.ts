@@ -35,6 +35,12 @@ describe('a built file', () => {
     }
   });
 
+  test('needs the separators that make its table a table', () => {
+    const [one, two] = [asset('one.js', 'a', 1), asset('two.js', 'b', 1)];
+    const broken = Buffer.from(adapterModule(one, two).toString().replace('},\n'.replace('}', '}]'), '}]\n'));
+    expect(sameBuild(ADAPTER_MODULE, adapterModule(one, two), broken)).toBe(false);
+  });
+
   test('is otherwise compared byte for byte', () => {
     expect(sameBuild('index.js', Buffer.from('a\nb'), Buffer.from('b\na'))).toBe(false);
   });

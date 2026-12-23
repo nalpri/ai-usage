@@ -10,7 +10,6 @@ import { resolveHostTools } from '../sandbox/host-tools';
 import {
   assertDependencies,
   digestReferenceSource,
-  directoryExists,
   isRealDirectory,
   type MaterializeOptions,
   materializeReference,
@@ -42,12 +41,14 @@ const TRAILING_COMMA = /,$/;
 
 /** The table lists the static files in the order the disk gave them, which no lookup by path depends on. */
 const stableAdapterModule = (content: string): string => {
-  const lines = content
-    .replaceAll(EMBEDDED_TIME, '"mtime":0')
-    .split('\n')
-    .map((line) => (line.startsWith(ASSET_LINE) ? line.replace(TRAILING_COMMA, '') : line));
-  const assets = lines.filter((line) => line.startsWith(ASSET_LINE)).sort(byCodeUnit);
-  return lines.map((line) => (line.startsWith(ASSET_LINE) ? assets.shift() : line)).join('\n');
+  const lines = content.replaceAll(EMBEDDED_TIME, '"mtime":0').split('\n');
+  const assets = lines.filter((line) => line.startsWith(ASSET_LINE));
+  // Without its comma, a line and the next one are one expression, whatever their order.
+  if (!assets.slice(0, -1).every((line) => line.endsWith(','))) {
+    return content;
+  }
+  const sorted = assets.map((line) => line.replace(TRAILING_COMMA, '')).sort(byCodeUnit);
+  return lines.map((line) => (line.startsWith(ASSET_LINE) ? sorted.shift() : line)).join('\n');
 };
 
 /** A file as every machine builds it. The bytes of a compressed one depend on the processor, not what it holds. */
@@ -127,13 +128,13 @@ export const materializeWebReference = async (
   const reference = await materializeReference(pin, { cacheRoot, repository });
   const directory = path.join(cacheRoot, 'web', pin.commit);
   const built = { ...reference, directory };
-  if (await directoryExists(directory)) {
+  if (await isRealDirectory(directory)) {
     await assertBuilt(directory, pin);
     return built;
   }
   await mkdir(path.dirname(directory), { mode: 0o700, recursive: true });
   return withLease(directory, 'reference.busy', async () => {
-    if (await directoryExists(directory)) {
+    if (await isRealDirectory(directory)) {
       await assertBuilt(directory, pin);
       return built;
     }

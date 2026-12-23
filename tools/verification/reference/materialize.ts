@@ -1,4 +1,4 @@
-import { lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, stat } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readdir, readFile, rename, rm } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { digestTree, sha256 } from '../digest';
@@ -93,17 +93,6 @@ export const isRealDirectory = async (directory: string): Promise<boolean> => {
   }
 };
 
-export const directoryExists = async (directory: string): Promise<boolean> => {
-  try {
-    return (await stat(directory)).isDirectory();
-  } catch (error) {
-    if (errorCode(error) === 'ENOENT') {
-      return false;
-    }
-    throw error;
-  }
-};
-
 /** The pin names a commit, not another object, and that commit descends from everything it claims to contain. */
 const assertCommit = async (pin: ReferencePin, repository: string): Promise<void> => {
   assertPinnedCommit(pin.commit);
@@ -187,7 +176,7 @@ export const verifyReferenceTree = async (
   assertSupportedPlatform(pin);
   const bun = await resolvePinnedBun(pin.toolchain.bun);
   const directory = referenceDirectory(cacheRoot, pin.commit);
-  if (!(await directoryExists(directory))) {
+  if (!(await isRealDirectory(directory))) {
     throw new VerificationRefusal('reference.absent', 'The reference is not materialized. Run `reference` first.');
   }
   await assertSource(directory, pin);
@@ -215,12 +204,12 @@ export const materializeReference = async (
   const directory = referenceDirectory(cacheRoot, pin.commit);
   await assertCommit(pin, repository);
   // A finished copy appears by rename and never changes, so any number of runs may verify it at once.
-  if (await directoryExists(directory)) {
+  if (await isRealDirectory(directory)) {
     return verifyReferenceTree(pin, cacheRoot);
   }
   await mkdir(path.dirname(directory), { mode: 0o700, recursive: true });
   return withLease(directory, 'reference.busy', async () => {
-    if (await directoryExists(directory)) {
+    if (await isRealDirectory(directory)) {
       return verifyReferenceTree(pin, cacheRoot);
     }
     await removeInterruptedBuilds(directory);
