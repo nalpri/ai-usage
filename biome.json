@@ -16,7 +16,8 @@
       "!**/dist",
       "!**/node_modules",
       "!**/reports/mutation",
-      "!**/styled-system"
+      "!**/styled-system",
+      "!tools/verification/register/receipts"
     ]
   },
   "formatter": {

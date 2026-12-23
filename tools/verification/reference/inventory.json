@@ -1,0 +1,1891 @@
+{
+  "commit": "422c15c5c201c2aa6e19e08578ab3046aaf4649e",
+  "sha256": "131de10d376d312cbf095813eb06b232ec1652114f13abf30bc914831b71a12d",
+  "surfaces": {
+    "cli.command": {
+      "count": 15,
+      "items": [
+        {
+          "attributes": {},
+          "id": "CursorImport"
+        },
+        {
+          "attributes": {},
+          "id": "DelegationCancel"
+        },
+        {
+          "attributes": {},
+          "id": "DelegationList"
+        },
+        {
+          "attributes": {},
+          "id": "DelegationQualify"
+        },
+        {
+          "attributes": {},
+          "id": "DelegationStart"
+        },
+        {
+          "attributes": {},
+          "id": "DelegationStatus"
+        },
+        {
+          "attributes": {},
+          "id": "Help"
+        },
+        {
+          "attributes": {},
+          "id": "Machine"
+        },
+        {
+          "attributes": {},
+          "id": "MachineSetLabel"
+        },
+        {
+          "attributes": {},
+          "id": "Merge"
+        },
+        {
+          "attributes": {},
+          "id": "ProjectsList"
+        },
+        {
+          "attributes": {},
+          "id": "Quota"
+        },
+        {
+          "attributes": {},
+          "id": "Report"
+        },
+        {
+          "attributes": {},
+          "id": "Snapshot"
+        },
+        {
+          "attributes": {},
+          "id": "WorkContext"
+        }
+      ],
+      "sha256": "5093b0483cafa0072e090e6d8b46abd2f7a87d782001041d5f722a61899f7917"
+    },
+    "collection.source": {
+      "count": 13,
+      "items": [
+        {
+          "attributes": {
+            "cadenceMs": 300000,
+            "defaultEnabled": true,
+            "group": "enrichments",
+            "kind": "producer"
+          },
+          "id": "checkouts.status"
+        },
+        {
+          "attributes": {
+            "cadenceMs": 60000,
+            "defaultEnabled": true,
+            "group": "enrichments",
+            "kind": "dataset-producer"
+          },
+          "id": "claude.desktop-sessions"
+        },
+        {
+          "attributes": {
+            "cadenceMs": 60000,
+            "defaultEnabled": true,
+            "group": "sessions",
+            "harnessKey": "claude",
+            "kind": "producer"
+          },
+          "id": "claude.sessions"
+        },
+        {
+          "attributes": {
+            "cadenceMs": 300000,
+            "defaultEnabled": true,
+            "experimental": true,
+            "group": "provider-usage",
+            "kind": "producer"
+          },
+          "id": "claude.usage-limits"
+        },
+        {
+          "attributes": {
+            "cadenceMs": 60000,
+            "defaultEnabled": true,
+            "group": "sessions",
+            "harnessKey": "codex",
+            "kind": "producer"
+          },
+          "id": "codex.sessions"
+        },
+        {
+          "attributes": {
+            "cadenceMs": 300000,
+            "defaultEnabled": true,
+            "group": "provider-usage",
+            "kind": "producer"
+          },
+          "id": "codex.usage-limits"
+        },
+        {
+          "attributes": {
+            "cadenceMs": 60000,
+            "defaultEnabled": true,
+            "group": "sessions",
+            "harnessKey": "cursor",
+            "kind": "producer"
+          },
+          "id": "cursor.sessions"
+        },
+        {
+          "attributes": {
+            "cadenceMs": 900000,
+            "defaultEnabled": true,
+            "group": "enrichments",
+            "kind": "producer"
+          },
+          "id": "executors.capabilities"
+        },
+        {
+          "attributes": {
+            "cadenceMs": 600000,
+            "defaultEnabled": true,
+            "group": "enrichments",
+            "kind": "producer"
+          },
+          "id": "github.pull-requests"
+        },
+        {
+          "attributes": {
+            "cadenceMs": 120000,
+            "defaultEnabled": true,
+            "group": "enrichments",
+            "kind": "producer"
+          },
+          "id": "jira.issues"
+        },
+        {
+          "attributes": {
+            "cadenceMs": 60000,
+            "defaultEnabled": true,
+            "group": "sessions",
+            "harnessKey": "opencode",
+            "kind": "producer"
+          },
+          "id": "opencode.sessions"
+        },
+        {
+          "attributes": {
+            "cadenceMs": 300000,
+            "defaultEnabled": true,
+            "experimental": true,
+            "group": "provider-usage",
+            "kind": "producer"
+          },
+          "id": "opencode.usage-limits"
+        },
+        {
+          "attributes": {
+            "cadenceMs": 60000,
+            "defaultEnabled": true,
+            "group": "enrichments",
+            "kind": "enricher"
+          },
+          "id": "rtk.savings"
+        }
+      ],
+      "sha256": "3e2add160e45e81f958f529e1a6a1d310203adbf1beff80cd0b90b86a9ebd22c"
+    },
+    "engine.command": {
+      "count": 25,
+      "items": [
+        {
+          "attributes": {},
+          "id": "cancel-delegation"
+        },
+        {
+          "attributes": {},
+          "id": "collect-fresh-quota"
+        },
+        {
+          "attributes": {},
+          "id": "collect-fresh-report"
+        },
+        {
+          "attributes": {},
+          "id": "confirm-merge"
+        },
+        {
+          "attributes": {},
+          "id": "detect-all"
+        },
+        {
+          "attributes": {},
+          "id": "import-cursor"
+        },
+        {
+          "attributes": {},
+          "id": "preview-merge"
+        },
+        {
+          "attributes": {},
+          "id": "publish"
+        },
+        {
+          "attributes": {},
+          "id": "qualify-delegation"
+        },
+        {
+          "attributes": {},
+          "id": "qualify-review-routing"
+        },
+        {
+          "attributes": {},
+          "id": "record-delegation-evaluation"
+        },
+        {
+          "attributes": {},
+          "id": "release-review-reservation"
+        },
+        {
+          "attributes": {},
+          "id": "replace-project-aliases"
+        },
+        {
+          "attributes": {},
+          "id": "replace-project-groups"
+        },
+        {
+          "attributes": {},
+          "id": "replace-project-groups-by-reference"
+        },
+        {
+          "attributes": {},
+          "id": "run-all-enabled"
+        },
+        {
+          "attributes": {},
+          "id": "run-source"
+        },
+        {
+          "attributes": {},
+          "id": "set-campaign-label-override"
+        },
+        {
+          "attributes": {},
+          "id": "set-machine-label"
+        },
+        {
+          "attributes": {},
+          "id": "set-source-enabled"
+        },
+        {
+          "attributes": {},
+          "id": "start-delegation"
+        },
+        {
+          "attributes": {},
+          "id": "start-review-attempt"
+        },
+        {
+          "attributes": {},
+          "id": "stop-review-attempt"
+        },
+        {
+          "attributes": {},
+          "id": "update-delegation-config"
+        },
+        {
+          "attributes": {},
+          "id": "work-thread"
+        }
+      ],
+      "sha256": "6ccc3c359906b0c2a39eb974ec39bceec0ae097660a29886935371925e7f5d88"
+    },
+    "engine.endpoint": {
+      "count": 4,
+      "items": [
+        {
+          "attributes": {},
+          "id": "DELETE /v1/commands/{}"
+        },
+        {
+          "attributes": {},
+          "id": "GET /v1/events"
+        },
+        {
+          "attributes": {},
+          "id": "GET /v1/status"
+        },
+        {
+          "attributes": {},
+          "id": "POST /v1/commands"
+        }
+      ],
+      "sha256": "25b4161dbafcfb3280d159586db9cf584bc65eedf39cabcb597e0509a7d0e58f"
+    },
+    "engine.mode": {
+      "count": 4,
+      "items": [
+        {
+          "attributes": {},
+          "id": "backup"
+        },
+        {
+          "attributes": {},
+          "id": "check"
+        },
+        {
+          "attributes": {},
+          "id": "once"
+        },
+        {
+          "attributes": {},
+          "id": "serve"
+        }
+      ],
+      "sha256": "6f7414cd69efbfb6038da398b79c8b2ddedbf1558d3f4483d696651c6d3345c8"
+    },
+    "mcp.tool": {
+      "count": 7,
+      "items": [
+        {
+          "attributes": {},
+          "id": "delegation.cancel"
+        },
+        {
+          "attributes": {},
+          "id": "delegation.evaluate"
+        },
+        {
+          "attributes": {},
+          "id": "delegation.list"
+        },
+        {
+          "attributes": {},
+          "id": "delegation.qualify"
+        },
+        {
+          "attributes": {},
+          "id": "delegation.start"
+        },
+        {
+          "attributes": {},
+          "id": "delegation.status"
+        },
+        {
+          "attributes": {},
+          "id": "work.context"
+        }
+      ],
+      "sha256": "1541f664943baa0c21ba54fb5d604ec8c8d5cbf1aa940619ec1a5ca8b8e6dcaf"
+    },
+    "store.migration-marker": {
+      "count": 4,
+      "items": [
+        {
+          "attributes": {},
+          "id": "migration.machine-fleet-metadata-v1"
+        },
+        {
+          "attributes": {},
+          "id": "migration.machine-fleet-order-v1"
+        },
+        {
+          "attributes": {},
+          "id": "migration.merge-row-v3-vcs"
+        },
+        {
+          "attributes": {},
+          "id": "migration.rtk-contributions-v1"
+        }
+      ],
+      "sha256": "a0dc6618c0f0c0ebf764fb7c56ebfeb03bc2b71df897ec4bb3c5a554c98a4335"
+    },
+    "store.object": {
+      "count": 112,
+      "items": [
+        {
+          "attributes": {},
+          "id": "index idx_checkout_status_observations_identity"
+        },
+        {
+          "attributes": {},
+          "id": "index idx_claude_desktop_sessions_activity"
+        },
+        {
+          "attributes": {},
+          "id": "index idx_claude_desktop_sessions_cli"
+        },
+        {
+          "attributes": {},
+          "id": "index idx_claude_desktop_sessions_identity"
+        },
+        {
+          "attributes": {},
+          "id": "index idx_collected_dataset_items_query"
+        },
+        {
+          "attributes": {},
+          "id": "index idx_delegation_evaluations_job"
+        },
+        {
+          "attributes": {},
+          "id": "index idx_delegation_jobs_machine_state"
+        },
+        {
+          "attributes": {},
+          "id": "index idx_delegation_jobs_pool"
+        },
+        {
+          "attributes": {},
+          "id": "index idx_delegation_jobs_reserved_target"
+        },
+        {
+          "attributes": {},
+          "id": "index idx_delegation_jobs_retry_of"
+        },
+        {
+          "attributes": {},
+          "id": "index idx_delegation_jobs_target"
+        },
+        {
+          "attributes": {},
+          "id": "index idx_delegation_qualifications_machine"
+        },
+        {
+          "attributes": {},
+          "id": "index idx_executor_observations_latest"
+        },
+        {
+          "attributes": {},
+          "id": "index idx_jira_issue_observations_identity"
+        },
+        {
+          "attributes": {},
+          "id": "index idx_provider_quota_anchor_exact"
+        },
+        {
+          "attributes": {},
+          "id": "index idx_provider_quota_anchor_normalized"
+        },
+        {
+          "attributes": {},
+          "id": "index idx_provider_quota_heads_machine"
+        },
+        {
+          "attributes": {},
+          "id": "index idx_provider_quota_heads_order"
+        },
+        {
+          "attributes": {},
+          "id": "index idx_provider_quota_heads_provider"
+        },
+        {
+          "attributes": {},
+          "id": "index idx_provider_quota_heads_provider_machine"
+        },
+        {
+          "attributes": {},
+          "id": "index idx_provider_quota_latest"
+        },
+        {
+          "attributes": {},
+          "id": "index idx_provider_quota_observed_range"
+        },
+        {
+          "attributes": {},
+          "id": "index idx_provider_quota_range_account"
+        },
+        {
+          "attributes": {},
+          "id": "index idx_provider_quota_range_all"
+        },
+        {
+          "attributes": {},
+          "id": "index idx_provider_quota_range_machine"
+        },
+        {
+          "attributes": {},
+          "id": "index idx_provider_quota_range_machine_account"
+        },
+        {
+          "attributes": {},
+          "id": "index idx_provider_quota_range_provider"
+        },
+        {
+          "attributes": {},
+          "id": "index idx_provider_quota_range_provider_account"
+        },
+        {
+          "attributes": {},
+          "id": "index idx_provider_quota_range_provider_machine"
+        },
+        {
+          "attributes": {},
+          "id": "index idx_provider_quota_range_provider_machine_account"
+        },
+        {
+          "attributes": {},
+          "id": "index idx_provider_quota_source_event"
+        },
+        {
+          "attributes": {},
+          "id": "index idx_provider_quota_source_events_observation"
+        },
+        {
+          "attributes": {},
+          "id": "index idx_pull_request_observations_identity"
+        },
+        {
+          "attributes": {},
+          "id": "index idx_review_attempts_reserved_identity"
+        },
+        {
+          "attributes": {},
+          "id": "index idx_review_attempts_target"
+        },
+        {
+          "attributes": {},
+          "id": "index idx_served_report_revisions_retention"
+        },
+        {
+          "attributes": {},
+          "id": "index idx_served_report_rows_active_time"
+        },
+        {
+          "attributes": {},
+          "id": "index idx_served_report_rows_campaign"
+        },
+        {
+          "attributes": {},
+          "id": "index idx_served_report_rows_facets"
+        },
+        {
+          "attributes": {},
+          "id": "index idx_served_report_rows_local_time_cell"
+        },
+        {
+          "attributes": {},
+          "id": "index idx_served_report_rows_provider_scope"
+        },
+        {
+          "attributes": {},
+          "id": "index idx_served_session_model_segments_model"
+        },
+        {
+          "attributes": {},
+          "id": "index idx_session_launch_edges_child"
+        },
+        {
+          "attributes": {},
+          "id": "index idx_skill_observations_identity"
+        },
+        {
+          "attributes": {},
+          "id": "index idx_skill_observations_machine"
+        },
+        {
+          "attributes": {},
+          "id": "index idx_skill_observations_range"
+        },
+        {
+          "attributes": {},
+          "id": "index idx_skill_observations_skill"
+        },
+        {
+          "attributes": {},
+          "id": "index idx_skill_observations_tier"
+        },
+        {
+          "attributes": {},
+          "id": "index idx_usage_row_enrichments_source"
+        },
+        {
+          "attributes": {},
+          "id": "index idx_usage_rows_active_date"
+        },
+        {
+          "attributes": {},
+          "id": "index idx_usage_rows_fleet"
+        },
+        {
+          "attributes": {},
+          "id": "index idx_usage_rows_model"
+        },
+        {
+          "attributes": {},
+          "id": "index idx_usage_rows_origin_status"
+        },
+        {
+          "attributes": {},
+          "id": "index idx_usage_rows_project"
+        },
+        {
+          "attributes": {},
+          "id": "index idx_work_session_branches_key"
+        },
+        {
+          "attributes": {},
+          "id": "index idx_work_thread_active_link"
+        },
+        {
+          "attributes": {},
+          "id": "index idx_work_thread_combinations_active"
+        },
+        {
+          "attributes": {},
+          "id": "index idx_work_thread_events"
+        },
+        {
+          "attributes": {},
+          "id": "index idx_work_thread_link_history"
+        },
+        {
+          "attributes": {},
+          "id": "index idx_work_threads_activity"
+        },
+        {
+          "attributes": {},
+          "id": "index idx_work_threads_scope"
+        },
+        {
+          "attributes": {},
+          "id": "table checkout_status_observations"
+        },
+        {
+          "attributes": {},
+          "id": "table claude_desktop_collection_state"
+        },
+        {
+          "attributes": {},
+          "id": "table claude_desktop_sessions"
+        },
+        {
+          "attributes": {},
+          "id": "table claude_desktop_turn_declarations"
+        },
+        {
+          "attributes": {},
+          "id": "table codex_work_collection_coverage"
+        },
+        {
+          "attributes": {},
+          "id": "table codex_work_observations"
+        },
+        {
+          "attributes": {},
+          "id": "table collected_dataset_items"
+        },
+        {
+          "attributes": {},
+          "id": "table delegation_evaluations"
+        },
+        {
+          "attributes": {},
+          "id": "table delegation_jobs"
+        },
+        {
+          "attributes": {},
+          "id": "table delegation_qualifications"
+        },
+        {
+          "attributes": {},
+          "id": "table executor_account_changes"
+        },
+        {
+          "attributes": {},
+          "id": "table executor_observations"
+        },
+        {
+          "attributes": {},
+          "id": "table jira_issue_observations"
+        },
+        {
+          "attributes": {},
+          "id": "table jira_sync_state"
+        },
+        {
+          "attributes": {},
+          "id": "table provider_quota_latest_heads"
+        },
+        {
+          "attributes": {},
+          "id": "table provider_quota_observations"
+        },
+        {
+          "attributes": {},
+          "id": "table provider_quota_source_events"
+        },
+        {
+          "attributes": {},
+          "id": "table provider_quota_source_state"
+        },
+        {
+          "attributes": {},
+          "id": "table provider_quota_streams"
+        },
+        {
+          "attributes": {},
+          "id": "table provider_quota_windows"
+        },
+        {
+          "attributes": {},
+          "id": "table pull_request_observations"
+        },
+        {
+          "attributes": {},
+          "id": "table review_attempts"
+        },
+        {
+          "attributes": {},
+          "id": "table served_report_current"
+        },
+        {
+          "attributes": {},
+          "id": "table served_report_local_context"
+        },
+        {
+          "attributes": {},
+          "id": "table served_report_revisions"
+        },
+        {
+          "attributes": {},
+          "id": "table served_report_rows"
+        },
+        {
+          "attributes": {},
+          "id": "table served_report_support"
+        },
+        {
+          "attributes": {},
+          "id": "table served_session_model_filter_keys"
+        },
+        {
+          "attributes": {},
+          "id": "table served_session_model_segments"
+        },
+        {
+          "attributes": {},
+          "id": "table session_launch_edge_sessions"
+        },
+        {
+          "attributes": {},
+          "id": "table session_launch_edges"
+        },
+        {
+          "attributes": {},
+          "id": "table skill_observation_collection_state"
+        },
+        {
+          "attributes": {},
+          "id": "table skill_observations"
+        },
+        {
+          "attributes": {},
+          "id": "table usage_local_machine"
+        },
+        {
+          "attributes": {},
+          "id": "table usage_machine_fleet_order"
+        },
+        {
+          "attributes": {},
+          "id": "table usage_row_enrichments"
+        },
+        {
+          "attributes": {},
+          "id": "table usage_row_source_turns"
+        },
+        {
+          "attributes": {},
+          "id": "table usage_rows"
+        },
+        {
+          "attributes": {},
+          "id": "table usage_store_metadata"
+        },
+        {
+          "attributes": {},
+          "id": "table work_branch_reconciliation"
+        },
+        {
+          "attributes": {},
+          "id": "table work_fact_run_state"
+        },
+        {
+          "attributes": {},
+          "id": "table work_jira_intake"
+        },
+        {
+          "attributes": {},
+          "id": "table work_session_branch_builds"
+        },
+        {
+          "attributes": {},
+          "id": "table work_session_branches"
+        },
+        {
+          "attributes": {},
+          "id": "table work_thread_combinations"
+        },
+        {
+          "attributes": {},
+          "id": "table work_thread_commands"
+        },
+        {
+          "attributes": {},
+          "id": "table work_thread_events"
+        },
+        {
+          "attributes": {},
+          "id": "table work_thread_links"
+        },
+        {
+          "attributes": {},
+          "id": "table work_threads"
+        },
+        {
+          "attributes": {},
+          "id": "trigger usage_rows_invalidate_fleet_metadata_after_insert"
+        },
+        {
+          "attributes": {},
+          "id": "trigger usage_rows_invalidate_fleet_metadata_after_update"
+        }
+      ],
+      "sha256": "e4e9286c5ae7ef8d5297fc95616015e49f76db62f11ed140c5bdd910e48b77f8"
+    },
+    "store.query": {
+      "count": 8,
+      "items": [
+        {
+          "attributes": {},
+          "id": "breakdown"
+        },
+        {
+          "attributes": {},
+          "id": "campaign-children"
+        },
+        {
+          "attributes": {},
+          "id": "neighbors"
+        },
+        {
+          "attributes": {},
+          "id": "overview"
+        },
+        {
+          "attributes": {},
+          "id": "session-detail-anchor"
+        },
+        {
+          "attributes": {},
+          "id": "session-lookup"
+        },
+        {
+          "attributes": {},
+          "id": "sessions"
+        },
+        {
+          "attributes": {},
+          "id": "support"
+        }
+      ],
+      "sha256": "61a28f1d61cd5e47f1ce847e43d9d75521d70aa37c5a2bd97800ed3ef284eafc"
+    },
+    "store.version-gate": {
+      "count": 4,
+      "items": [
+        {
+          "attributes": {
+            "reader": "schema-too-old",
+            "writer": "opened-at-5"
+          },
+          "id": "user_version 3"
+        },
+        {
+          "attributes": {
+            "reader": "schema-too-old",
+            "writer": "opened-at-5"
+          },
+          "id": "user_version 4"
+        },
+        {
+          "attributes": {
+            "reader": "opened",
+            "writer": "opened-at-5"
+          },
+          "id": "user_version 5"
+        },
+        {
+          "attributes": {
+            "reader": "schema-too-new",
+            "writer": "schema-too-new"
+          },
+          "id": "user_version 6"
+        }
+      ],
+      "sha256": "9fedba74665e0762981df58466add16b41e7712214d29698290d30d24e72f68c"
+    },
+    "web.handler": {
+      "count": 4,
+      "items": [
+        {
+          "attributes": {
+            "order": 3
+          },
+          "id": "handleApplicationRequest"
+        },
+        {
+          "attributes": {
+            "order": 0
+          },
+          "id": "handleResponseCompression"
+        },
+        {
+          "attributes": {
+            "order": 1
+          },
+          "id": "handleResponseSecurityHeaders"
+        },
+        {
+          "attributes": {
+            "order": 2
+          },
+          "id": "handleTrustedLocalRequest"
+        }
+      ],
+      "sha256": "4da77c89d32f92c9f06e2f8dbb18649cc56969c39f4a3f8e37d17ed5963e6eb1"
+    },
+    "web.http": {
+      "count": 11,
+      "items": [
+        {
+          "attributes": {
+            "demo": "not-found"
+          },
+          "id": "DELETE /rpc/[...rest]"
+        },
+        {
+          "attributes": {
+            "demo": "not-found"
+          },
+          "id": "GET /api/source-control"
+        },
+        {
+          "attributes": {
+            "demo": "not-found"
+          },
+          "id": "GET /rpc/[...rest]"
+        },
+        {
+          "attributes": {
+            "demo": "not-found"
+          },
+          "id": "HEAD /rpc/[...rest]"
+        },
+        {
+          "attributes": {
+            "demo": "not-found"
+          },
+          "id": "OPTIONS /rpc/[...rest]"
+        },
+        {
+          "attributes": {
+            "demo": "not-found"
+          },
+          "id": "PATCH /rpc/[...rest]"
+        },
+        {
+          "attributes": {
+            "demo": "not-found"
+          },
+          "id": "POST /api/manual-merge/download"
+        },
+        {
+          "attributes": {
+            "demo": "not-found"
+          },
+          "id": "POST /api/manual-merge/upload"
+        },
+        {
+          "attributes": {
+            "demo": "not-found"
+          },
+          "id": "POST /api/source-control/command"
+        },
+        {
+          "attributes": {
+            "demo": "not-found"
+          },
+          "id": "POST /rpc/[...rest]"
+        },
+        {
+          "attributes": {
+            "demo": "not-found"
+          },
+          "id": "PUT /rpc/[...rest]"
+        }
+      ],
+      "sha256": "1b1feedff6345894932a9d7963e35611e2c0697ec9fc246a2b917190b292a93a"
+    },
+    "web.intercepted": {
+      "count": 2,
+      "items": [
+        {
+          "attributes": {
+            "methods": "DELETE GET"
+          },
+          "id": "/__ai-usage/perf/session-query"
+        },
+        {
+          "attributes": {
+            "methods": ""
+          },
+          "id": "/rpc"
+        }
+      ],
+      "sha256": "11c40903ac75b8e1ade5a360801766eecd83e8cce5000da06a96fad38766e869"
+    },
+    "web.page": {
+      "count": 14,
+      "items": [
+        {
+          "attributes": {
+            "demo": "allow"
+          },
+          "id": "/"
+        },
+        {
+          "attributes": {
+            "demo": "allow"
+          },
+          "id": "/campaigns"
+        },
+        {
+          "attributes": {
+            "demo": "allow"
+          },
+          "id": "/campaigns/[campaignKey]"
+        },
+        {
+          "attributes": {
+            "demo": "redirect-report"
+          },
+          "id": "/delegation"
+        },
+        {
+          "attributes": {
+            "demo": "allow"
+          },
+          "id": "/observatory"
+        },
+        {
+          "attributes": {
+            "demo": "redirect-report"
+          },
+          "id": "/quotas"
+        },
+        {
+          "attributes": {
+            "demo": "allow"
+          },
+          "id": "/sessions/[rowId]"
+        },
+        {
+          "attributes": {
+            "demo": "redirect-report"
+          },
+          "id": "/skills"
+        },
+        {
+          "attributes": {
+            "demo": "redirect-report"
+          },
+          "id": "/skills/global/[skillName]"
+        },
+        {
+          "attributes": {
+            "demo": "redirect-report"
+          },
+          "id": "/skills/projects/[projectKey]/[skillName]"
+        },
+        {
+          "attributes": {
+            "demo": "redirect-report"
+          },
+          "id": "/sources"
+        },
+        {
+          "attributes": {
+            "demo": "redirect-report"
+          },
+          "id": "/sync"
+        },
+        {
+          "attributes": {
+            "demo": "allow"
+          },
+          "id": "/work"
+        },
+        {
+          "attributes": {
+            "demo": "allow"
+          },
+          "id": "/work/sessions"
+        }
+      ],
+      "sha256": "d8ff072dd9e9613845d3d8e115e9997f1a1f3d11dff5ed803112effa28b1e87b"
+    },
+    "web.path-reading": {
+      "count": 9,
+      "items": [
+        {
+          "attributes": {
+            "uses": 3
+          },
+          "id": "hooks.server.ts handleApplicationRequest: event.url.pathname"
+        },
+        {
+          "attributes": {
+            "uses": 1
+          },
+          "id": "lib/features/sources/endpoint.server.ts handleSourceControlEndpoint: { loadHandler, pathname, request, runtimeMode, }: SourceControlEndpointOptions"
+        },
+        {
+          "attributes": {
+            "uses": 1
+          },
+          "id": "lib/server/perf/session-query-perf-route.server.ts handleSessionQueryPerfSnapshot: { pathname } = new URL(request.url)"
+        },
+        {
+          "attributes": {
+            "uses": 1
+          },
+          "id": "lib/server/rpc/handler.server.ts createWebRpcHttpHandler: new URL(request.url).pathname"
+        },
+        {
+          "attributes": {
+            "uses": 1
+          },
+          "id": "lib/server/rpc/request-policy-handler.ts enforceRpcRequestPolicy: new URL(request.url).pathname"
+        },
+        {
+          "attributes": {
+            "uses": 1
+          },
+          "id": "routes/skills/+layout.server.ts load: url.pathname"
+        },
+        {
+          "attributes": {
+            "uses": 1
+          },
+          "id": "server/local-request-trust.server.ts parseTrustedHost: parsedHost.pathname"
+        },
+        {
+          "attributes": {
+            "uses": 1
+          },
+          "id": "server/session-vcs.server.ts providerPullRequests: new URL(repository.webUrl).pathname"
+        },
+        {
+          "attributes": {
+            "uses": 1
+          },
+          "id": "server/session-vcs.server.ts providerPullRequests: url.pathname"
+        }
+      ],
+      "sha256": "6352d7d188a28d84fbf51f2c966180e447fed8b6fc4ddad7e7ab356e52a5dac0"
+    },
+    "web.redirect": {
+      "count": 3,
+      "items": [
+        {
+          "attributes": {
+            "demo": "redirect-report"
+          },
+          "id": "/skills/global"
+        },
+        {
+          "attributes": {
+            "demo": "redirect-report"
+          },
+          "id": "/skills/matrix"
+        },
+        {
+          "attributes": {
+            "demo": "redirect-report"
+          },
+          "id": "/skills/projects/[projectKey]"
+        }
+      ],
+      "sha256": "631614aa06782335f7e6abaa512d6837711b91dbe870812aff8f435f331d2a07"
+    },
+    "web.rpc": {
+      "count": 50,
+      "items": [
+        {
+          "attributes": {
+            "demo": "forbidden",
+            "method": "GET",
+            "requestSize": "none",
+            "responseSize": "bounded-json",
+            "transport": "query",
+            "errorFamilies": "ForbiddenDemo Unavailable"
+          },
+          "id": "campaign.labelOverrides"
+        },
+        {
+          "attributes": {
+            "demo": "forbidden",
+            "method": "POST",
+            "requestSize": "bounded-rpc-json",
+            "responseSize": "bounded-json",
+            "transport": "mutation",
+            "errorFamilies": "Conflict Forbidden ForbiddenDemo InvalidInput"
+          },
+          "id": "campaign.setLabelOverride"
+        },
+        {
+          "attributes": {
+            "demo": "forbidden",
+            "method": "POST",
+            "requestSize": "bounded-rpc-json",
+            "responseSize": "bounded-json",
+            "transport": "mutation",
+            "errorFamilies": "EngineUnavailable Forbidden ForbiddenDemo InvalidInput Unavailable"
+          },
+          "id": "delegation.cancel"
+        },
+        {
+          "attributes": {
+            "demo": "forbidden",
+            "method": "GET",
+            "requestSize": "bounded-url",
+            "responseSize": "bounded-json",
+            "transport": "query",
+            "errorFamilies": "ForbiddenDemo IncompatibleStore Unavailable"
+          },
+          "id": "delegation.jobs"
+        },
+        {
+          "attributes": {
+            "demo": "forbidden",
+            "method": "POST",
+            "requestSize": "bounded-rpc-json",
+            "responseSize": "bounded-json",
+            "transport": "mutation",
+            "errorFamilies": "Conflict EngineUnavailable Forbidden ForbiddenDemo InvalidInput Unavailable"
+          },
+          "id": "delegation.recordAcceptance"
+        },
+        {
+          "attributes": {
+            "demo": "forbidden",
+            "method": "POST",
+            "requestSize": "bounded-rpc-json",
+            "responseSize": "bounded-json",
+            "transport": "mutation",
+            "errorFamilies": "Conflict EngineUnavailable Forbidden ForbiddenDemo InvalidInput Unavailable"
+          },
+          "id": "delegation.saveSettings"
+        },
+        {
+          "attributes": {
+            "demo": "forbidden",
+            "method": "GET",
+            "requestSize": "none",
+            "responseSize": "bounded-json",
+            "transport": "query",
+            "errorFamilies": "ForbiddenDemo IncompatibleStore Unavailable"
+          },
+          "id": "delegation.settings"
+        },
+        {
+          "attributes": {
+            "demo": "forbidden",
+            "method": "POST",
+            "requestSize": "bounded-rpc-json",
+            "responseSize": "bounded-json",
+            "transport": "mutation",
+            "errorFamilies": "EngineUnavailable Forbidden ForbiddenDemo InvalidInput Unavailable"
+          },
+          "id": "delegation.simulate"
+        },
+        {
+          "attributes": {
+            "demo": "forbidden",
+            "method": "POST",
+            "requestSize": "bounded-rpc-json",
+            "responseSize": "bounded-json",
+            "transport": "mutation",
+            "errorFamilies": "Conflict EngineUnavailable Forbidden ForbiddenDemo InvalidInput"
+          },
+          "id": "projectGroup.save"
+        },
+        {
+          "attributes": {
+            "demo": "forbidden",
+            "method": "GET",
+            "requestSize": "none",
+            "responseSize": "bounded-json",
+            "transport": "query",
+            "errorFamilies": "ForbiddenDemo Unavailable"
+          },
+          "id": "quota.announcements"
+        },
+        {
+          "attributes": {
+            "demo": "forbidden",
+            "method": "POST",
+            "requestSize": "bounded-rpc-json",
+            "responseSize": "bounded-json",
+            "transport": "query",
+            "errorFamilies": "ForbiddenDemo InvalidInput Unavailable"
+          },
+          "id": "quota.history"
+        },
+        {
+          "attributes": {
+            "demo": "forbidden",
+            "method": "GET",
+            "requestSize": "bounded-url",
+            "responseSize": "bounded-json",
+            "transport": "query",
+            "errorFamilies": "ForbiddenDemo IncompatibleStore Unavailable"
+          },
+          "id": "report.activityRange"
+        },
+        {
+          "attributes": {
+            "demo": "forbidden",
+            "method": "POST",
+            "requestSize": "bounded-rpc-json",
+            "responseSize": "bounded-json",
+            "transport": "query",
+            "errorFamilies": "ForbiddenDemo IncompatibleStore InvalidInput RevisionExpired"
+          },
+          "id": "report.focusedBreakdown"
+        },
+        {
+          "attributes": {
+            "demo": "forbidden",
+            "method": "POST",
+            "requestSize": "bounded-rpc-json",
+            "responseSize": "bounded-json",
+            "transport": "query",
+            "errorFamilies": "ForbiddenDemo IncompatibleStore InvalidInput RevisionExpired"
+          },
+          "id": "report.focusedOverview"
+        },
+        {
+          "attributes": {
+            "demo": "forbidden",
+            "method": "POST",
+            "requestSize": "bounded-rpc-json",
+            "responseSize": "bounded-json",
+            "transport": "query",
+            "errorFamilies": "ForbiddenDemo IncompatibleStore InvalidInput RevisionExpired"
+          },
+          "id": "report.focusedSupport"
+        },
+        {
+          "attributes": {
+            "demo": "forbidden",
+            "method": "GET",
+            "requestSize": "none",
+            "responseSize": "bounded-json",
+            "transport": "query",
+            "errorFamilies": "ForbiddenDemo IncompatibleStore Unavailable"
+          },
+          "id": "report.revisionBootstrap"
+        },
+        {
+          "attributes": {
+            "demo": "forbidden",
+            "method": "GET",
+            "requestSize": "none",
+            "responseSize": "bounded-json",
+            "transport": "query",
+            "errorFamilies": "ForbiddenDemo IncompatibleStore Unavailable"
+          },
+          "id": "report.revisionManifest"
+        },
+        {
+          "attributes": {
+            "demo": "forbidden",
+            "method": "GET",
+            "requestSize": "none",
+            "responseSize": "bounded-json",
+            "transport": "query",
+            "errorFamilies": "ForbiddenDemo"
+          },
+          "id": "runtime.reportPerfEnabled"
+        },
+        {
+          "attributes": {
+            "demo": "forbidden",
+            "method": "POST",
+            "requestSize": "bounded-rpc-json",
+            "responseSize": "bounded-json",
+            "transport": "query",
+            "errorFamilies": "ForbiddenDemo IncompatibleStore InvalidInput RevisionExpired"
+          },
+          "id": "session.campaignChildren"
+        },
+        {
+          "attributes": {
+            "demo": "forbidden",
+            "method": "POST",
+            "requestSize": "bounded-rpc-json",
+            "responseSize": "bounded-json",
+            "transport": "query",
+            "errorFamilies": "Forbidden ForbiddenDemo InvalidInput Unavailable"
+          },
+          "id": "session.detail"
+        },
+        {
+          "attributes": {
+            "demo": "forbidden",
+            "method": "POST",
+            "requestSize": "bounded-rpc-json",
+            "responseSize": "bounded-json",
+            "transport": "query",
+            "errorFamilies": "ForbiddenDemo IncompatibleStore InvalidInput RevisionExpired"
+          },
+          "id": "session.lookup"
+        },
+        {
+          "attributes": {
+            "demo": "forbidden",
+            "method": "POST",
+            "requestSize": "bounded-rpc-json",
+            "responseSize": "bounded-json",
+            "transport": "query",
+            "errorFamilies": "ForbiddenDemo IncompatibleStore InvalidInput RevisionExpired"
+          },
+          "id": "session.neighbors"
+        },
+        {
+          "attributes": {
+            "demo": "forbidden",
+            "method": "POST",
+            "requestSize": "bounded-rpc-json",
+            "responseSize": "bounded-json",
+            "transport": "query",
+            "errorFamilies": "ForbiddenDemo IncompatibleStore InvalidInput RevisionExpired"
+          },
+          "id": "session.page"
+        },
+        {
+          "attributes": {
+            "demo": "forbidden",
+            "method": "POST",
+            "requestSize": "bounded-rpc-json",
+            "responseSize": "bounded-json",
+            "transport": "query",
+            "errorFamilies": "Forbidden ForbiddenDemo InvalidInput Unavailable"
+          },
+          "id": "session.vcs"
+        },
+        {
+          "attributes": {
+            "demo": "forbidden",
+            "method": "POST",
+            "requestSize": "bounded-rpc-json",
+            "responseSize": "bounded-json",
+            "transport": "mutation",
+            "errorFamilies": "ForbiddenDemo InvalidInput SkillsConflict Unavailable"
+          },
+          "id": "skills.createTargetDirectory"
+        },
+        {
+          "attributes": {
+            "demo": "forbidden",
+            "method": "GET",
+            "requestSize": "none",
+            "responseSize": "bounded-json",
+            "transport": "query",
+            "errorFamilies": "ForbiddenDemo InvalidInput SkillsConflict Unavailable"
+          },
+          "id": "skills.knownProjectPaths"
+        },
+        {
+          "attributes": {
+            "demo": "forbidden",
+            "method": "POST",
+            "requestSize": "bounded-rpc-json",
+            "responseSize": "bounded-json",
+            "transport": "query",
+            "errorFamilies": "ForbiddenDemo InvalidInput SkillsConflict Unavailable"
+          },
+          "id": "skills.managedMarkdown"
+        },
+        {
+          "attributes": {
+            "demo": "forbidden",
+            "method": "GET",
+            "requestSize": "none",
+            "responseSize": "bounded-json",
+            "transport": "query",
+            "errorFamilies": "ForbiddenDemo InvalidInput SkillsConflict Unavailable"
+          },
+          "id": "skills.observations"
+        },
+        {
+          "attributes": {
+            "demo": "forbidden",
+            "method": "GET",
+            "requestSize": "none",
+            "responseSize": "bounded-json",
+            "transport": "query",
+            "errorFamilies": "ForbiddenDemo InvalidInput SkillsConflict Unavailable"
+          },
+          "id": "skills.previewReconcileAll"
+        },
+        {
+          "attributes": {
+            "demo": "forbidden",
+            "method": "GET",
+            "requestSize": "none",
+            "responseSize": "bounded-json",
+            "transport": "query",
+            "errorFamilies": "ForbiddenDemo InvalidInput SkillsConflict Unavailable"
+          },
+          "id": "skills.projectInventories"
+        },
+        {
+          "attributes": {
+            "demo": "forbidden",
+            "method": "GET",
+            "requestSize": "bounded-url",
+            "responseSize": "bounded-json",
+            "transport": "query",
+            "errorFamilies": "ForbiddenDemo InvalidInput SkillsConflict Unavailable"
+          },
+          "id": "skills.projectMarkdown"
+        },
+        {
+          "attributes": {
+            "demo": "forbidden",
+            "method": "POST",
+            "requestSize": "none",
+            "responseSize": "bounded-json",
+            "transport": "mutation",
+            "errorFamilies": "ForbiddenDemo InvalidInput SkillsConflict Unavailable"
+          },
+          "id": "skills.reconcileAll"
+        },
+        {
+          "attributes": {
+            "demo": "forbidden",
+            "method": "POST",
+            "requestSize": "bounded-rpc-json",
+            "responseSize": "bounded-json",
+            "transport": "mutation",
+            "errorFamilies": "ForbiddenDemo InvalidInput SkillsConflict Unavailable"
+          },
+          "id": "skills.reconcileOne"
+        },
+        {
+          "attributes": {
+            "demo": "forbidden",
+            "method": "POST",
+            "requestSize": "none",
+            "responseSize": "bounded-json",
+            "transport": "mutation",
+            "errorFamilies": "ForbiddenDemo InvalidInput SkillsConflict Unavailable"
+          },
+          "id": "skills.refreshSnapshot"
+        },
+        {
+          "attributes": {
+            "demo": "forbidden",
+            "method": "POST",
+            "requestSize": "bounded-rpc-json",
+            "responseSize": "bounded-json",
+            "transport": "mutation",
+            "errorFamilies": "ForbiddenDemo InvalidInput SkillsConflict Unavailable"
+          },
+          "id": "skills.saveConfig"
+        },
+        {
+          "attributes": {
+            "demo": "forbidden",
+            "method": "POST",
+            "requestSize": "bounded-rpc-json",
+            "responseSize": "bounded-json",
+            "transport": "mutation",
+            "errorFamilies": "ForbiddenDemo InvalidInput SkillsConflict Unavailable"
+          },
+          "id": "skills.saveManagedMarkdown"
+        },
+        {
+          "attributes": {
+            "demo": "forbidden",
+            "method": "GET",
+            "requestSize": "none",
+            "responseSize": "bounded-json",
+            "transport": "query",
+            "errorFamilies": "ForbiddenDemo InvalidInput SkillsConflict Unavailable"
+          },
+          "id": "skills.snapshot"
+        },
+        {
+          "attributes": {
+            "demo": "forbidden",
+            "method": "POST",
+            "requestSize": "bounded-rpc-json",
+            "responseSize": "bounded-json",
+            "transport": "mutation",
+            "errorFamilies": "ForbiddenDemo InvalidInput SkillsConflict Unavailable"
+          },
+          "id": "skills.toggleProjection"
+        },
+        {
+          "attributes": {
+            "demo": "forbidden",
+            "method": "GET",
+            "requestSize": "none",
+            "responseSize": "bounded-json",
+            "transport": "query",
+            "errorFamilies": "ForbiddenDemo IncompatibleStore Unavailable"
+          },
+          "id": "sync.fleet"
+        },
+        {
+          "attributes": {
+            "demo": "forbidden",
+            "method": "POST",
+            "requestSize": "bounded-rpc-json",
+            "responseSize": "bounded-json",
+            "transport": "mutation",
+            "errorFamilies": "EngineUnavailable Forbidden ForbiddenDemo InvalidInput"
+          },
+          "id": "sync.setMachineLabel"
+        },
+        {
+          "attributes": {
+            "demo": "forbidden",
+            "method": "POST",
+            "requestSize": "bounded-rpc-json",
+            "responseSize": "bounded-json",
+            "transport": "query",
+            "errorFamilies": "ForbiddenDemo IncompatibleStore Unavailable"
+          },
+          "id": "work.attention"
+        },
+        {
+          "attributes": {
+            "demo": "forbidden",
+            "method": "POST",
+            "requestSize": "bounded-rpc-json",
+            "responseSize": "bounded-json",
+            "transport": "query",
+            "errorFamilies": "ForbiddenDemo IncompatibleStore Unavailable"
+          },
+          "id": "workAttempts.list"
+        },
+        {
+          "attributes": {
+            "demo": "forbidden",
+            "method": "POST",
+            "requestSize": "bounded-rpc-json",
+            "responseSize": "bounded-json",
+            "transport": "mutation",
+            "errorFamilies": "EngineUnavailable Forbidden ForbiddenDemo InvalidInput"
+          },
+          "id": "workAttempts.release"
+        },
+        {
+          "attributes": {
+            "demo": "forbidden",
+            "method": "POST",
+            "requestSize": "bounded-rpc-json",
+            "responseSize": "bounded-json",
+            "transport": "mutation",
+            "errorFamilies": "EngineUnavailable Forbidden ForbiddenDemo InvalidInput"
+          },
+          "id": "workAttempts.start"
+        },
+        {
+          "attributes": {
+            "demo": "forbidden",
+            "method": "POST",
+            "requestSize": "bounded-rpc-json",
+            "responseSize": "bounded-json",
+            "transport": "mutation",
+            "errorFamilies": "EngineUnavailable Forbidden ForbiddenDemo InvalidInput"
+          },
+          "id": "workAttempts.stop"
+        },
+        {
+          "attributes": {
+            "demo": "forbidden",
+            "method": "GET",
+            "requestSize": "none",
+            "responseSize": "bounded-json",
+            "transport": "query",
+            "errorFamilies": "ForbiddenDemo Unavailable"
+          },
+          "id": "workRouting.context"
+        },
+        {
+          "attributes": {
+            "demo": "forbidden",
+            "method": "POST",
+            "requestSize": "bounded-rpc-json",
+            "responseSize": "bounded-json",
+            "transport": "mutation",
+            "errorFamilies": "EngineUnavailable Forbidden ForbiddenDemo InvalidInput"
+          },
+          "id": "workRouting.qualify"
+        },
+        {
+          "attributes": {
+            "demo": "synthetic-only",
+            "method": "POST",
+            "requestSize": "bounded-rpc-json",
+            "responseSize": "bounded-json",
+            "transport": "mutation",
+            "errorFamilies": "Forbidden InvalidInput Unavailable"
+          },
+          "id": "workThreads.command"
+        },
+        {
+          "attributes": {
+            "demo": "synthetic-only",
+            "method": "POST",
+            "requestSize": "bounded-rpc-json",
+            "responseSize": "bounded-json",
+            "transport": "query",
+            "errorFamilies": "Unavailable"
+          },
+          "id": "workThreads.detail"
+        },
+        {
+          "attributes": {
+            "demo": "synthetic-only",
+            "method": "POST",
+            "requestSize": "bounded-rpc-json",
+            "responseSize": "bounded-json",
+            "transport": "query",
+            "errorFamilies": "Unavailable"
+          },
+          "id": "workThreads.list"
+        }
+      ],
+      "sha256": "9ca4cb9f3cfbde34e4d807c36e486603c0295e957c0f09568d1ca2c3cd8a5e26"
+    },
+    "web.server-load": {
+      "count": 9,
+      "items": [
+        {
+          "attributes": {},
+          "id": "layout (report)"
+        },
+        {
+          "attributes": {},
+          "id": "layout /"
+        },
+        {
+          "attributes": {},
+          "id": "layout skills"
+        },
+        {
+          "attributes": {},
+          "id": "page campaigns"
+        },
+        {
+          "attributes": {},
+          "id": "page delegation"
+        },
+        {
+          "attributes": {},
+          "id": "page observatory"
+        },
+        {
+          "attributes": {},
+          "id": "page sync"
+        },
+        {
+          "attributes": {},
+          "id": "page work"
+        },
+        {
+          "attributes": {},
+          "id": "page work/sessions"
+        }
+      ],
+      "sha256": "d0b1d31852268f0e3e0d42532665412e6cb71dbfcc5ad87fe9df0ab3eec61399"
+    },
+    "web.shell": {
+      "count": 4,
+      "items": [
+        {
+          "attributes": {},
+          "id": "(report)/+layout.svelte"
+        },
+        {
+          "attributes": {},
+          "id": "+error.svelte"
+        },
+        {
+          "attributes": {},
+          "id": "+layout.svelte"
+        },
+        {
+          "attributes": {},
+          "id": "skills/+layout.svelte"
+        }
+      ],
+      "sha256": "1010c5fe6cc39c6df6d909be9876190f0b0a0dcda20628bc4baa927eb078f9f8"
+    },
+    "web.universal-load": {
+      "count": 8,
+      "items": [
+        {
+          "attributes": {},
+          "id": "/campaigns"
+        },
+        {
+          "attributes": {},
+          "id": "/delegation"
+        },
+        {
+          "attributes": {},
+          "id": "/sync"
+        },
+        {
+          "attributes": {},
+          "id": "/work"
+        },
+        {
+          "attributes": {},
+          "id": "/work/sessions"
+        },
+        {
+          "attributes": {},
+          "id": "layout (report)"
+        },
+        {
+          "attributes": {},
+          "id": "layout /"
+        },
+        {
+          "attributes": {},
+          "id": "layout skills"
+        }
+      ],
+      "sha256": "8280d7b2e270e1b058472673d30cf42622dd5f4c09808ae1f6921754c5a05a7b"
+    },
+    "web.unmatched": {
+      "count": 0,
+      "items": [],
+      "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+    }
+  },
+  "version": 1
+}
