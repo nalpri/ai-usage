@@ -65,13 +65,17 @@ export const verdictOf = (checks: readonly CheckResult[]): 'fail' | 'invalid' | 
 const sameMembers = (left: readonly string[], right: readonly string[]): boolean =>
   canonicalJson([...left].sort(byCodeUnit)) === canonicalJson([...right].sort(byCodeUnit));
 
-/** A receipt must support its own verdict: the packet's exact checks, each run once, with that outcome. */
+/**
+ * A receipt must support its own verdict: the packet's exact checks, each run once, with that outcome. A receipt of
+ * an older packet record is judged on its own content only: it is history, and already stale.
+ */
 export const assertReceipt = (packet: PacketRecord, receipt: ReceiptRecord): void => {
   const executed = receipt.execution.checks.map(({ id }) => id);
+  const isCurrent = receipt.identity.packetSha256 === digestJson(packet);
   if (receipt.packet !== packet.id) {
     refuse('register.receipt-packet-mismatch', `A receipt of ${receipt.packet} is filed under ${packet.id}.`);
   }
-  if (!sameMembers(Object.keys(receipt.prerequisites), packet.prerequisites)) {
+  if (isCurrent && !sameMembers(Object.keys(receipt.prerequisites), packet.prerequisites)) {
     refuse(
       'register.receipt-prerequisites-mismatch',
       `Receipt ${packet.id}-${receipt.attempt} does not name exactly the packet's prerequisites.`,
@@ -83,7 +87,7 @@ export const assertReceipt = (packet: PacketRecord, receipt: ReceiptRecord): voi
   if (executed.length === 0) {
     refuse('register.receipt-empty', `Receipt ${packet.id}-${receipt.attempt} executed no check.`);
   }
-  if (duplicateIn(executed) !== undefined || !sameMembers(executed, packet.checks)) {
+  if (duplicateIn(executed) !== undefined || (isCurrent && !sameMembers(executed, packet.checks))) {
     refuse(
       'register.receipt-checks-mismatch',
       `Receipt ${packet.id}-${receipt.attempt} does not cover exactly the packet's checks.`,
@@ -176,6 +180,9 @@ export const writeReceipt = async (
   packet: PacketRecord,
   receipt: ReceiptRecord,
 ): Promise<string> => {
+  if (receipt.identity.packetSha256 !== digestJson(packet)) {
+    refuse('register.receipt-outdated', `This receipt was produced for another record of ${packet.id}.`);
+  }
   assertReceipt(packet, receipt);
   const name = receiptFileName(packet.id, receipt.attempt);
   const text = `${JSON.stringify({ ...receipt, sha256: digestJson(receipt) }, null, 2)}\n`;
@@ -202,6 +209,23 @@ const prerequisitesMoved = (receipt: ReceiptRecord, { receipts }: Register): str
     .map(([id]) => `prerequisite ${id}`);
 
 /**
+ * Whether an attempt ran on today's inputs, its own and its prerequisites'. Proving a prerequisite again changes its
+ * receipt but not its identity: it must not hand back the attempts already spent. Unknown counts as unchanged.
+ */
+const ranOnCurrentInputs = (receipt: ReceiptRecord, { receipts }: Register, identities: CurrentIdentities): boolean => {
+  const identity = identities.get(receipt.packet);
+  return (
+    identity !== undefined &&
+    movedFields(receipt.identity, identity).length === 0 &&
+    Object.entries(receipt.prerequisites).every(([id, digest]) => {
+      const relied = receipts.get(id)?.find((candidate) => digestJson(candidate) === digest);
+      const current = identities.get(id);
+      return relied === undefined || current === undefined || movedFields(relied.identity, current).length === 0;
+    })
+  );
+};
+
+/**
  * Completion is derived, never stored: a packet has passed when its latest receipt passed, describes the
  * current identity, and rests on prerequisites that themselves still hold.
  */
@@ -221,16 +245,21 @@ export const deriveStatuses = (register: Register, identities: CurrentIdentities
     if (latest === undefined || identity === undefined) {
       return status('ready');
     }
+    const failures = attempts.filter(
+      (attempt) => attempt.decision.verdict !== 'pass' && ranOnCurrentInputs(attempt, register, identities),
+    );
+    if (
+      failures.includes(latest) &&
+      (latest.decision.verdict === 'blocked' || failures.length >= packet.attemptBudget)
+    ) {
+      return status('blocked');
+    }
     const moved = [...movedFields(latest.identity, identity), ...prerequisitesMoved(latest, register)];
     if (moved.length > 0) {
       return status('stale', moved);
     }
     if (latest.decision.verdict === 'pass') {
       return status('passed');
-    }
-    const spent = attempts.filter(({ identity: recorded }) => movedFields(recorded, identity).length === 0).length;
-    if (latest.decision.verdict === 'blocked' || spent >= packet.attemptBudget) {
-      return status('blocked');
     }
     return status(latest.decision.verdict === 'fail' ? 'failed' : 'invalid');
   });

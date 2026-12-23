@@ -10,6 +10,7 @@ import {
   interceptedPaths,
   listenerEndpoints,
   parseSource,
+  pathReadings,
   registeredTools,
   requestHandlers,
   unionLiterals,
@@ -44,8 +45,11 @@ const PROBE_PATH = path.join(import.meta.dir, 'inventory-probe.ts');
 const ROUTES = 'apps/web/src/routes';
 const HTTP_METHODS = new Set(['DELETE', 'GET', 'HEAD', 'OPTIONS', 'PATCH', 'POST', 'PUT']);
 const ROUTE_GROUP = /^\(.*\)$/;
+const ROUTE_PARAMETER = /\[(?:\.\.\.)?([^\]=]+)(?:=[^\]]+)?\]/g;
 
 const ProbeOutput = Schema.Struct({
+  /** What a demo answers for each path it was asked about. */
+  demo: Schema.Record(Schema.String, Schema.String),
   procedures: Schema.Array(
     Schema.Struct({
       demo: Schema.String,
@@ -139,9 +143,14 @@ const collectRequestHandlers = async (directory: string, surfaces: SurfaceItems)
   const handlers = requestHandlers(await parseSource(directory, `${WEB_SOURCE}/hooks.server.ts`));
   push(surfaces, 'web.handler', ...handlers.map((name, order) => item(name, { order })));
   push(surfaces, 'web.intercepted');
+  push(surfaces, 'web.path-reading');
   for (const { kind, path: file } of await walkTree(path.join(directory, WEB_SOURCE))) {
     if (kind === 'file' && SERVER_MODULE.test(file) && !TEST_MODULE.test(file)) {
-      const intercepted = interceptedPaths(await parseSource(directory, `${WEB_SOURCE}/${file}`));
+      const source = await parseSource(directory, `${WEB_SOURCE}/${file}`);
+      const intercepted = interceptedPaths(source);
+      for (const [reading, uses] of pathReadings(source)) {
+        push(surfaces, 'web.path-reading', item(`${file} ${reading}`, { uses }));
+      }
       push(
         surfaces,
         'web.intercepted',
@@ -179,6 +188,16 @@ const scalarAttributes = (record: Readonly<Record<string, unknown>>): InventoryI
     ),
   );
 
+/** The surfaces whose identities are paths the demo policy decides on before any route runs. */
+const DEMO_SURFACES = ['web.http', 'web.page', 'web.redirect'] as const;
+
+/** `GET /rpc/[...rest]` as `/rpc/rest`: a concrete path the route matches. */
+const pathOf = (id: string): string => id.slice(id.indexOf('/')).replaceAll(ROUTE_PARAMETER, '$1');
+
+const demoPaths = (surfaces: SurfaceItems): string[] => [
+  ...new Set(DEMO_SURFACES.flatMap((surface) => (surfaces[surface] ?? []).map(({ id }) => pathOf(id)))),
+];
+
 const collectRuntimeDeclarations = async (
   directory: string,
   bun: string,
@@ -186,7 +205,7 @@ const collectRuntimeDeclarations = async (
   surfaces: SurfaceItems,
 ): Promise<void> => {
   const stdout = await requireCommand(
-    [bun, '--no-env-file', PROBE_PATH, directory],
+    [bun, '--no-env-file', PROBE_PATH, directory, JSON.stringify(demoPaths(surfaces))],
     { cwd: directory, env: hostToolEnvironment({ HOME: temporaryDirectory, TMPDIR: temporaryDirectory }) },
     'inventory.probe-failed',
   );
@@ -196,6 +215,11 @@ const collectRuntimeDeclarations = async (
     'inventory.probe-failed',
     'The inventory probe output',
   );
+  for (const surface of DEMO_SURFACES) {
+    surfaces[surface] = (surfaces[surface] ?? []).map(({ attributes, id }) =>
+      item(id, { ...attributes, demo: probe.demo[pathOf(id)] ?? 'unasked' }),
+    );
+  }
   for (const { errorFamilies, path: segments, ...attributes } of probe.procedures) {
     const families = [...errorFamilies].sort(byCodeUnit).join(' ');
     push(surfaces, 'web.rpc', item(segments.join('.'), { ...attributes, errorFamilies: families }));

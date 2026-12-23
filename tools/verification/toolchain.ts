@@ -30,7 +30,8 @@ export const resolvePinnedBun = async (version: string): Promise<string> => {
   if (exitCode !== 0 || stdout.trim() !== version) {
     throw new VerificationRefusal(
       'toolchain.version-mismatch',
-      `${PINNED_BUN_VARIABLE} runs Bun ${stdout.trim() || '(unknown)'}, not the pinned ${version}.`,
+      `${PINNED_BUN_VARIABLE} does not run the pinned Bun ${version}.`,
+      { detail: `It answered ${JSON.stringify(stdout.trim())}.` },
     );
   }
   return configured;

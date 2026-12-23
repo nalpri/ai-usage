@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { appendFile, chmod, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { appendFile, chmod, mkdir, mkdtemp, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { digestTree, sha256 } from '../digest';
@@ -125,6 +125,24 @@ describe('the cached reference', () => {
     expect(verifyReferenceTree(pin, cache)).rejects.toMatchObject({ code: 'reference.source-mismatch' });
   });
 
+  test('is refused when its dependencies are a link to an identical copy', async () => {
+    const { directory, pin } = await cacheWith(await commitSource());
+    await rename(path.join(directory, 'node_modules'), path.join(root, 'elsewhere'));
+    await symlink(path.join(root, 'elsewhere'), path.join(directory, 'node_modules'));
+    expect(verifyReferenceTree(pin, path.join(root, 'cache'))).rejects.toMatchObject({
+      code: 'reference.dependencies-mismatch',
+    });
+  });
+
+  test('is judged against the commit even when it is already there, and by several runs at once', async () => {
+    const { pin } = await cacheWith(await commitSource());
+    const options = { cacheRoot: path.join(root, 'cache'), repository };
+    const runs = await Promise.all([1, 2, 3].map(() => materializeReference(pin, options)));
+    expect(new Set(runs.map(({ directory }) => directory)).size).toBe(1);
+    const wrongTree = { ...pin, tree: '0'.repeat(40) };
+    expect(materializeReference(wrongTree, options)).rejects.toMatchObject({ code: 'reference.tree-mismatch' });
+  });
+
   test('is refused once something was generated inside it', async () => {
     const { directory, pin } = await cacheWith(await commitSource());
     await mkdir(path.join(directory, 'packages/one/node_modules'), { recursive: true });
@@ -139,10 +157,9 @@ describe('the cached reference', () => {
     const cacheRoot = path.join(root, 'cache');
     const directory = path.join(cacheRoot, 'reference', pin.commit);
     await mkdir(`${directory}.partial-dead`, { recursive: true });
-    await writeFile(`${directory}.lock`, '1 1');
-    // The synthetic package has no dependency to install, so the build stops there, after both cleanups.
-    expect(materializeReference(pin, { cacheRoot, repository })).rejects.toBeInstanceOf(VerificationRefusal);
-    await materializeReference(pin, { cacheRoot, repository }).catch(() => undefined);
+    // The synthetic package has no dependency to install, so the build stops there, after the cleanup.
+    const stopped = await materializeReference(pin, { cacheRoot, repository }).catch((error: unknown) => error);
+    expect(stopped).toBeInstanceOf(VerificationRefusal);
     expect(await readdir(path.join(cacheRoot, 'reference'))).toEqual([]);
   });
 

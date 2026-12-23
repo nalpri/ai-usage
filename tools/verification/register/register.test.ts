@@ -39,6 +39,9 @@ const identity = (overrides: Partial<ReceiptIdentity> = {}): ReceiptIdentity => 
   ...overrides,
 });
 
+const identityOf = (record: PacketRecord, overrides: Partial<ReceiptIdentity> = {}): ReceiptIdentity =>
+  identity({ packetSha256: digestJson(record), ...overrides });
+
 const result = (id: string, verdict: CheckResult['verdict'] = 'pass'): CheckResult => ({
   durationMs: 1,
   id,
@@ -62,7 +65,7 @@ const receiptFor = (
     resumedChecks: [],
     startedAt: '2026-01-01T00:00:00.000Z',
   },
-  identity: identity(),
+  identity: identityOf(record),
   packet: record.id,
   prerequisites: Object.fromEntries(relied.map((receipt) => [receipt.packet, digestJson(receipt)])),
   version: 1,
@@ -98,8 +101,8 @@ const first = packet('H0');
 const second = packet('H1', { prerequisites: ['H0'] });
 const secondReceipt = (): ReceiptRecord => receiptFor(second, {}, [receiptFor(first)]);
 const current = new Map([
-  ['H0', identity()],
-  ['H1', identity()],
+  ['H0', identityOf(first)],
+  ['H1', identityOf(second)],
 ]);
 
 const statesOf = async (identities: ReadonlyMap<string, ReceiptIdentity> = current) =>
@@ -157,6 +160,11 @@ describe('a receipt', () => {
     expect(loadRegister(directory)).rejects.toMatchObject({ code: 'register.receipt-altered' });
   });
 
+  test('is refused when it was produced for another record of its packet', () => {
+    const outdated = receiptFor(first, { identity: identityOf(second) });
+    expect(writeReceipt(directory, first, outdated)).rejects.toMatchObject({ code: 'register.receipt-outdated' });
+  });
+
   test('names exactly the prerequisites of its packet', () => {
     expect(writeReceipt(directory, second, receiptFor(second))).rejects.toMatchObject({
       code: 'register.receipt-prerequisites-mismatch',
@@ -194,7 +202,7 @@ describe('the state of a packet', () => {
     await declare(first, second);
     await writeReceipt(directory, first, receiptFor(first));
     await writeReceipt(directory, second, secondReceipt());
-    const moved = new Map(current).set('H0', identity(change));
+    const moved = new Map(current).set('H0', identityOf(first, change));
     expect(await statesOf(moved)).toEqual([['stale', field], ['pending']]);
   });
 
@@ -212,8 +220,50 @@ describe('the state of a packet', () => {
     expect(await statesOf()).toEqual([['failed']]);
     await writeReceipt(directory, first, failing(first, 2));
     expect(await statesOf()).toEqual([['blocked']]);
-    const changed = new Map([['H0', identity({ verifierSha256: 'c'.repeat(64) })]]);
+    const changed = new Map([['H0', identityOf(first, { verifierSha256: 'c'.repeat(64) })]]);
     expect(await statesOf(changed)).toEqual([['stale', 'verifierSha256']]);
+  });
+});
+
+describe('a packet whose record changed', () => {
+  test('keeps its older receipts readable, as stale history', async () => {
+    const recorded = packet('H1');
+    await declare(first, recorded);
+    await writeReceipt(directory, first, receiptFor(first));
+    await writeReceipt(directory, recorded, receiptFor(recorded));
+    const changed = packet('H1', { checks: ['H1.other'], prerequisites: ['H0'] });
+    await declare(changed);
+    const identities = new Map(current).set('H1', identityOf(changed));
+    expect(await statesOf(identities)).toEqual([['passed'], ['stale', 'packetSha256']]);
+  });
+});
+
+describe('spent attempts', () => {
+  const failingSecond = (attempt: number, relied: ReceiptRecord): ReceiptRecord => {
+    const { decision, execution } = failing(second, attempt);
+    return receiptFor(second, { attempt, decision, execution }, [relied]);
+  };
+
+  test('are not handed back by proving a prerequisite again under the same inputs', async () => {
+    await declare(first, second);
+    const proofs = [1, 2, 3].map((attempt) => receiptFor(first, { attempt }));
+    for (const [index, proof] of proofs.slice(0, 2).entries()) {
+      await writeReceipt(directory, first, proof);
+      await writeReceipt(directory, second, failingSecond(index + 1, proof));
+    }
+    await writeReceipt(directory, first, receiptFor(first, { attempt: 3 }));
+    expect(await statesOf()).toEqual([['passed'], ['blocked']]);
+  });
+
+  test('are handed back when a prerequisite passes under other inputs', async () => {
+    await declare(first, second);
+    const proof = receiptFor(first);
+    await writeReceipt(directory, first, proof);
+    await writeReceipt(directory, second, failingSecond(1, proof));
+    await writeReceipt(directory, second, failingSecond(2, proof));
+    const changed = identityOf(first, { verifierSha256: 'c'.repeat(64) });
+    await writeReceipt(directory, first, receiptFor(first, { attempt: 2, identity: changed }));
+    expect(await statesOf(new Map(current).set('H0', changed))).toEqual([['passed'], ['stale', 'prerequisite H0']]);
   });
 });
 

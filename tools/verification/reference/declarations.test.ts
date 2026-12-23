@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import ts from 'typescript';
-import { interceptedPaths, listenerEndpoints, requestHandlers } from './declarations';
+import { interceptedPaths, listenerEndpoints, pathReadings, requestHandlers } from './declarations';
 
 const parse = (text: string): ts.SourceFile => ts.createSourceFile('fixture.ts', text, ts.ScriptTarget.Latest, true);
 
@@ -24,6 +24,7 @@ describe('the control listener', () => {
     ['a prefix', `if (pathname.startsWith('/v1/')) { if (request.method !== 'GET') { return; } }`],
     ['a pattern with alternatives', 'const match = LOOSE.exec(pathname); if (match) { request.method !== "GET"; }'],
     ['a table', 'const route = ROUTES[pathname];'],
+    ['a refused method', `if (pathname === '/v1/status') { if (request.method === 'HEAD') { return; } }`],
     ['a branch without a method', `if (pathname === '/v1/status') { return 1; }`],
   ])('is refused when it dispatches on %s', (_name, body) => {
     expect(() => listenerEndpoints(listener(body))).toThrow('fixture.ts');
@@ -47,5 +48,21 @@ const answer = (request: Request) => {
 };
 const host = (value: string) => { const { pathname } = new URL(value); return pathname === '/'; };`);
     expect(interceptedPaths(source)).toEqual([{ methods: ['DELETE', 'GET'], path: '/internal' }]);
+  });
+});
+
+describe('a server module', () => {
+  test('lists each place that takes the path out of a URL, by declaration', () => {
+    const source = parse(`export const handler = ({ event }) => {
+  if (event.url.pathname === '/diagnostics') { return 1; }
+  if (event.url.pathname === '/other') { return 2; }
+  const { pathname } = new URL(event.request.url);
+};
+function trusted(host: URL) { return host.pathname !== '/'; }`);
+    expect([...pathReadings(source)]).toEqual([
+      ['handler: event.url.pathname', 2],
+      ['handler: { pathname } = new URL(event.request.url)', 1],
+      ['trusted: host.pathname', 1],
+    ]);
   });
 });
