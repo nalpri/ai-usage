@@ -7,6 +7,7 @@ import type { HttpRequest, InterruptionPoint, ProductAction } from './action';
 import type { Alteration, Interruption } from './alterations';
 import { comparedHeaders } from './headers';
 import { framed, unframed } from './procedures';
+import { performSteps } from './steps';
 import { withoutTelemetry } from './telemetry';
 import { readWire } from './wire';
 
@@ -175,7 +176,7 @@ const INTERRUPTIONS: Adapter['interruptions'] = {
 export const typeScriptAdapter = (id: string, places: Places): Adapter => ({
   id,
   interruptions: INTERRUPTIONS,
-  perform: async (sandbox, action, { clock, timeZone }) => {
+  perform: async (sandbox, action, { action: name, clock, timeZone }) => {
     const { enginePort, product } = places;
     const environment = { ...environmentOf(places), TZ: timeZone };
     const run = (
@@ -310,6 +311,11 @@ export const typeScriptAdapter = (id: string, places: Places): Adapter => ({
         });
         return { engine: outer.server, responses: outer.result?.result ?? null, server: outer.result?.server ?? null };
       }
+      case 'steps':
+        return performSteps(action, {
+          beside: (during) => serve(engineServer, during),
+          perform: (step) => typeScriptAdapter(id, places).perform(sandbox, step, { action: name, clock, timeZone }),
+        });
       case 'import-quota':
         return seam('import-quota', { dbPath: database, importedAt: action.importedAt, items: action.events });
       default:
