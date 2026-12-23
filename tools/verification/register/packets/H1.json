@@ -10,7 +10,7 @@
     "A sandboxed process reaches no operator file, no host service, no network and no installed provider",
     "A forbidden request is refused before a file, a process or a call exists",
     "Wall-clock time is the scenario's, in UTC and in Europe/Paris, across both clock changes",
-    "Every process is bounded in time, output and memory, and none outlives its sandbox"
+    "Every process is bounded in time, output and memory, and none outlives its sandbox or its runner"
   ],
   "checks": [
     "H1.parallel-isolation",
@@ -18,15 +18,19 @@
     "H1.virtual-clock",
     "H1.rejects-forbidden-requests",
     "H1.stops-runaway-processes",
+    "H1.removes-locked-files",
+    "H1.ends-with-its-runner",
     "H1.fake-tools",
     "H1.rejects-private-evidence",
     "H1.fails-closed"
   ],
   "data": [
+    "sandbox/abandoned-runner.ts",
     "sandbox/clock.ts",
     "sandbox/fake-tool.ts",
     "sandbox/probe.ts",
-    "sandbox/setup.sh"
+    "sandbox/setup.sh",
+    "sandbox/write-files.ts"
   ],
   "forbiddenEffects": [
     "reading operator data",

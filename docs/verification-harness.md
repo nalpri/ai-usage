@@ -65,19 +65,32 @@ Every product process runs in a sandbox made of Linux namespaces. It has its
 own files, process table, host name and loopback interface. There is no other
 network interface and no route. The reference, the harness probes and the fake
 tools are mounted read-only. The product can write to its working directory
-and its temporary directory. Everything else, the operator's home included, is
-absent rather than forbidden.
+and its temporary directory. From the host's own files it sees four system
+tools and the libraries that they and Bun load. Everything else, the
+operator's home and the installed providers included, is absent rather than
+forbidden.
 
 - The environment is built from an allowlist. A credential variable, or a
   provider executable outside the fakes, is refused.
 - A *fixture* declares the initial files and the fake tools. It is decoded
   before anything exists on disk. A path that leaves its root, or a request for
   an installed tool, is refused at that point.
-- A fake tool records its bounded arguments in a log the product cannot see.
-- Dates come from the clock the scenario declares, frozen or advancing. Timers
-  and measured durations stay real. SQLite's own `now` stays real as well.
-- Each step has a time, output and memory limit. Closing the sandbox kills
-  every process in it and fails if one survives or a file remains.
+- Once the product has run, fixture files are written from inside the sandbox.
+  A path that goes through a link is refused.
+- A fake tool reports its bounded arguments to the runner and waits until they
+  are recorded. The product can add a false call but cannot erase one.
+- Dates come from the clock the scenario declares, frozen or advancing. Every
+  process of a step reads the same clock. Timers and measured durations stay
+  real. SQLite's own `now` stays real as well.
+- A step has a time and an output limit. The sandbox has a memory limit and a
+  lifetime, for all its processes together. Resident memory is sampled ten
+  times a second, so a shorter peak is not seen.
+- Closing the sandbox ends every process in it. It fails if one survives or a
+  file remains. The sandbox also ends when its runner dies.
+
+Two things are not hidden. The product can read the host path of each mount in
+`/proc/self/mountinfo`. It can also fill the disk of the temporary directory
+within its time limit.
 
 The sandbox needs unprivileged user namespaces, util-linux and iproute2. Where
 they are missing, the harness reaches no verdict. It never falls back to an

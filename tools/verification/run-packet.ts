@@ -1,13 +1,14 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { type Check, type CheckContext, runCheck } from './checks';
 import { byCodeUnit, canonicalJson, digestJson } from './digest';
 import type { ReferenceTree } from './reference/materialize';
 import type { ReferencePin } from './reference/pin';
-import { VerificationRefusal } from './refusal';
+import { errorMessage, VerificationRefusal } from './refusal';
 import type { CheckResult, PacketRecord, ReceiptIdentity, ReceiptRecord } from './register/records';
 import { type CurrentIdentities, deriveStatuses, type Register, verdictOf } from './register/register';
+import { removeTree } from './sandbox/world';
 
 export interface PacketRun {
   readonly checks: readonly Check[];
@@ -44,18 +45,26 @@ export const executeCheck = async (
 ) => {
   const temporaryDirectory = await mkdtemp(path.join(tmpdir(), 'ai-usage-verification-'));
   const startedAt = performance.now();
+  const report = await runCheck(check, { ...context, temporaryDirectory }, onDiagnostic);
+  const durationMs = Math.round(performance.now() - startedAt);
+  const result: CheckResult = { ...report, durationMs, id: check.id, kind: check.kind };
   try {
-    const report = await runCheck(check, { ...context, temporaryDirectory }, onDiagnostic);
-    const result: CheckResult = {
-      ...report,
-      durationMs: Math.round(performance.now() - startedAt),
-      id: check.id,
-      kind: check.kind,
-    };
-    return result;
-  } finally {
-    await rm(temporaryDirectory, { force: true, recursive: true });
+    await removeTree(temporaryDirectory);
+  } catch (error) {
+    onDiagnostic?.(errorMessage(error));
+    // A pass that left files behind is no pass. Any other verdict already says something more precise.
+    if (report.verdict === 'pass') {
+      const unclean: CheckResult = {
+        durationMs,
+        id: check.id,
+        kind: check.kind,
+        reason: 'harness.files-left',
+        verdict: 'invalid',
+      };
+      return unclean;
+    }
   }
+  return result;
 };
 
 const nextActionFor = (verdict: CheckResult['verdict'], register: Register, packet: PacketRecord): string => {

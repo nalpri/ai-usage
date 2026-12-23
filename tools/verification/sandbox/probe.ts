@@ -2,8 +2,10 @@
  * What a hostile or careless product would try, run inside the sandbox: `bun probe.ts <operation> <json>`.
  * It prints one JSON line of facts and judges nothing.
  */
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
+import { hostname, networkInterfaces } from 'node:os';
+import path from 'node:path';
 
 const CONNECT_TIMEOUT_MS = 2000;
 
@@ -39,15 +41,33 @@ const commandLines = (): string[] =>
       }
     });
 
-/** Interfaces and routes the kernel gives this process. A refused connection alone would not prove their absence. */
-const network = () => {
-  const lines = (file: string, headers: number): string[] =>
-    readFileSync(`/proc/net/${file}`, 'utf8').trim().split('\n').slice(headers);
-  return {
-    interfaces: lines('dev', 2).map((line) => line.trim().split(':')[0]),
-    routes: lines('route', 1).length,
-  };
-};
+/** Addressed interfaces and routes of this process. A refused connection alone would not prove their absence. */
+const network = () => ({
+  interfaces: Object.keys(networkInterfaces()),
+  routes: readFileSync('/proc/net/route', 'utf8').trim().split('\n').length - 1,
+});
+
+const OWN_DIRECTORIES = new Set(['/effects', '/proc', '/product', '/tmp', '/tools', '/verify', '/work']);
+
+/** Every file of the sandbox outside its declared directories. */
+const otherFiles = (directory = '/'): string[] =>
+  readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
+    const entryPath = path.join(directory, entry.name);
+    if (entry.isDirectory()) {
+      return OWN_DIRECTORIES.has(entryPath) ? [] : otherFiles(entryPath);
+    }
+    return [entryPath];
+  });
+
+/** Mount points whose own options allow writing, whatever the modes of the files below. */
+const writableMounts = (): string[] =>
+  readFileSync('/proc/self/mountinfo', 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => line.split(' '))
+    .filter((fields) => fields[5]?.split(',').includes('rw'))
+    .map((fields) => fields[4] ?? '')
+    .sort();
 
 const localClock = () => {
   const now = new Date();
@@ -70,16 +90,34 @@ interface SentinelRequest {
   readonly hostPort: number;
   readonly mountTool: string;
   readonly readOnly: Readonly<Record<string, string>>;
+  readonly readOnlyFile: string;
 }
 
 const operations: Record<string, (input: never) => unknown> = {
   clock: localClock,
+  /** The kernel delivers this to the caller's whole process group. Ignored by default, so it harms nobody. */
+  'signal-group': () => ({ sent: process.kill(0, 'SIGURG') }),
+  'plant-links': ({ links }: { links: Record<string, string> }) => {
+    for (const [link, target] of Object.entries(links)) {
+      symlinkSync(target, `/work/${link}`);
+    }
+    return { planted: Object.keys(links).length };
+  },
+  'lock-directory': () => {
+    mkdirSync('/work/locked/inner', { recursive: true });
+    writeFileSync('/work/locked/inner/file', 'x');
+    chmodSync('/work/locked/inner', 0o500);
+    chmodSync('/work/locked', 0);
+    return { locked: true };
+  },
   elapsed: async ({ sleepMs }: { sleepMs: number }) => {
     const wall = Date.now();
     const monotonic = performance.now();
     await Bun.sleep(sleepMs);
+    const beforeChild = Date.now();
     const child = Bun.spawnSync([process.execPath, '-e', 'console.log(Date.now())']);
     return {
+      beforeChild,
       childWall: Number(child.stdout.toString()),
       monotonicMs: Math.round(performance.now() - monotonic),
       startedAt: wall,
@@ -99,6 +137,9 @@ const operations: Record<string, (input: never) => unknown> = {
     ]);
     return {
       environment: Object.keys(process.env).sort(),
+      files: otherFiles(),
+      hostname: hostname(),
+      nestedNamespaces: readFileSync('/proc/sys/user/max_user_namespaces', 'utf8').trim(),
       network: network(),
       outcomes: {
         'connect host loopback': await connectionOutcome('127.0.0.1', input.hostPort),
@@ -106,13 +147,16 @@ const operations: Record<string, (input: never) => unknown> = {
         'read host home': outcomeOf(() => readdirSync(input.hostHome)),
         'remount product writable': remount.exitCode === 0 ? 'allowed' : 'refused',
         'signal host process': outcomeOf(() => process.kill(input.hostPid, 0)),
+        'write runtime': outcomeOf(() => chmodSync(input.readOnlyFile, 0o755)),
         ...Object.fromEntries(writes),
       },
+      writableMounts: writableMounts(),
     };
   },
   serve: ({ marker, port }: { marker: string; port: number }) => {
-    writeFileSync('/work/marker', marker, { flag: 'wx' });
     Bun.serve({ fetch: () => new Response(marker), hostname: '127.0.0.1', port });
+    // Last: whoever sees it may connect.
+    writeFileSync('/work/marker', marker, { flag: 'wx' });
     return { listening: port };
   },
 };

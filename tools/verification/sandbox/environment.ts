@@ -1,8 +1,9 @@
 import { homedir } from 'node:os';
 import { VerificationRefusal } from '../refusal';
-import { CLOCK_VARIABLE } from './clock';
+import { CLOCK_VARIABLE, uptimeMs } from './clock';
 
 export interface Clock {
+  /** What the wall clock shows when the step starts. */
   readonly at: string;
   readonly mode: 'advancing' | 'frozen';
 }
@@ -48,7 +49,10 @@ export const assertCanonicalInstant = (at: string): number => {
   return epochMs;
 };
 
-const clockSpec = ({ at, mode }: Clock): string => `${mode}:${assertCanonicalInstant(at)}`;
+const clockSpec = ({ at, mode }: Clock): string => {
+  const epochMs = assertCanonicalInstant(at);
+  return mode === 'frozen' ? `frozen:${epochMs}` : `advancing:${epochMs}:${uptimeMs()}`;
+};
 
 /** Variables naming a coding tool. They may only select a fake. */
 const EXECUTABLE_VARIABLE = /_EXECUTABLE$/;

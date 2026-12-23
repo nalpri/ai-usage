@@ -1,54 +1,42 @@
-import { readdir, readFile, readlink } from 'node:fs/promises';
+import { readdirSync, readFileSync, readlinkSync } from 'node:fs';
+import { errorCode } from '../refusal';
 
 const PID = /^\d+$/;
 const WHITESPACE = /\s+/;
-
-export const isAlive = (pid: number): boolean => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-};
-
-const readProc = async (path: string): Promise<string | undefined> => {
-  try {
-    return await readFile(path, 'utf8');
-  } catch {
-    // The process exited between the listing and the read.
-  }
-};
-
 const RESIDENT = /^VmRSS:\s+(\d+) kB$/m;
 const KIBIBYTE = 1024;
+/** An ended process holds no memory, file or port: only its exit status waits to be read. */
+const ENDED = new Set(['X', 'Z']);
 
-/** Resident bytes of the processes still alive among `pids`. Shared pages count once per process. */
-export const residentBytes = async (pids: readonly number[]): Promise<number> => {
-  const statuses = await Promise.all(pids.map((pid) => readProc(`/proc/${pid}/status`)));
-  return statuses.reduce((total, status) => total + Number(RESIDENT.exec(status ?? '')?.[1] ?? 0) * KIBIBYTE, 0);
+/** Absent when the process exited between its listing and this read. */
+const ifPresent = (read: () => string): string | undefined => {
+  try {
+    return read();
+  } catch {
+    // It exited.
+  }
 };
 
-/** Parent of every live process, as the host numbers them. */
-const parentsByPid = async (): Promise<Map<number, number>> => {
+const processIds = (): number[] =>
+  readdirSync('/proc')
+    .filter((name) => PID.test(name))
+    .map(Number);
+
+/** Parent of every running process, as the host numbers them. */
+const parentsByPid = (): Map<number, number> => {
   const parents = new Map<number, number>();
-  for (const name of await readdir('/proc')) {
-    const stat = PID.test(name) ? await readProc(`/proc/${name}/stat`) : undefined;
+  for (const pid of processIds()) {
+    const stat = ifPresent(() => readFileSync(`/proc/${pid}/stat`, 'utf8'));
     // The command may hold spaces and parentheses; the fields after its closing one do not.
-    const parent = stat?.slice(stat.lastIndexOf(')') + 2).split(WHITESPACE)[1];
-    if (parent !== undefined) {
-      parents.set(Number(name), Number(parent));
+    const [state, parent] = stat?.slice(stat.lastIndexOf(')') + 2).split(WHITESPACE) ?? [];
+    if (state !== undefined && parent !== undefined && !ENDED.has(state)) {
+      parents.set(pid, Number(parent));
     }
   }
   return parents;
 };
 
-export const childrenOf = async (pid: number): Promise<number[]> =>
-  [...(await parentsByPid())].filter(([, parent]) => parent === pid).map(([child]) => child);
-
-/** `roots` and everything below them. A process re-parented to a namespace's first process stays below it. */
-export const processTree = async (roots: readonly number[]): Promise<number[]> => {
-  const parents = await parentsByPid();
+const treeOf = (roots: readonly number[], parents: ReadonlyMap<number, number>): Set<number> => {
   const tree = new Set(roots.filter((root) => parents.has(root)));
   let grew = true;
   while (grew) {
@@ -60,16 +48,45 @@ export const processTree = async (roots: readonly number[]): Promise<number[]> =
       }
     }
   }
-  return [...tree];
+  return tree;
 };
 
-/** Every live process of one PID namespace, by the host's numbers. */
-export const namespaceMembers = async (namespaceId: string): Promise<number[]> => {
-  const members: number[] = [];
-  for (const name of await readdir('/proc')) {
-    if (PID.test(name) && (await readlink(`/proc/${name}/ns/pid`).catch(() => undefined)) === namespaceId) {
-      members.push(Number(name));
+export const isRunning = (pid: number): boolean => parentsByPid().has(pid);
+
+export const childrenOf = (pid: number): number[] =>
+  [...parentsByPid()].filter(([, parent]) => parent === pid).map(([child]) => child);
+
+/** `roots` and everything below them, as far as they still run. */
+export const processTree = (roots: readonly number[]): number[] => [...treeOf(roots, parentsByPid())];
+
+/**
+ * Every running process of the PID namespace whose first process is `init`. Descent alone misses one whose parent
+ * outside the namespace died, and the namespace link alone misses one that hides its details: the union is read.
+ */
+export const namespaceMembers = (namespaceId: string, init: number): number[] => {
+  const parents = parentsByPid();
+  const members = treeOf([init], parents);
+  for (const pid of parents.keys()) {
+    if (ifPresent(() => readlinkSync(`/proc/${pid}/ns/pid`)) === namespaceId) {
+      members.add(pid);
     }
   }
-  return members;
+  return [...members];
+};
+
+/** Resident bytes of the processes still running among `pids`. Shared pages count once per process. */
+export const residentBytes = (pids: readonly number[]): number =>
+  pids.reduce((total, pid) => {
+    const status = ifPresent(() => readFileSync(`/proc/${pid}/status`, 'utf8'));
+    return total + Number(RESIDENT.exec(status ?? '')?.[1] ?? 0) * KIBIBYTE;
+  }, 0);
+
+export const killIfRunning = (pid: number): void => {
+  try {
+    process.kill(pid, 'SIGKILL');
+  } catch (error) {
+    if (errorCode(error) !== 'ESRCH') {
+      throw error;
+    }
+  }
 };

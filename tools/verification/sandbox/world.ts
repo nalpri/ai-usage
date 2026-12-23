@@ -1,11 +1,11 @@
-import { chmod, mkdir, readFile, readlink, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, readdir, readFile, readlink, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { sha256, type TreeEntry, walkTree } from '../digest';
-import { errorCode, VerificationRefusal } from '../refusal';
+import { VerificationRefusal } from '../refusal';
 
-/** Host directories of one sandbox. Everything the product may write sits below `work` or `effects`. */
+/** Host directories of one sandbox. Everything the product may write sits below `work`. */
 export interface World {
-  /** Call logs of the fake tools, apart from the product's own files. */
+  /** Where the runner receives the calls of the fake tools. Read-only for the product. */
   readonly effects: string;
   readonly root: string;
   /** Fake executables, read-only for the product. */
@@ -32,17 +32,6 @@ export const createWorld = async (root: string): Promise<World> => {
 const pathEscape = (relativePath: string): VerificationRefusal =>
   new VerificationRefusal('fixture.path-escape', `${JSON.stringify(relativePath)} leaves the fixture root.`);
 
-const nearestExisting = async (absolutePath: string): Promise<string> => {
-  try {
-    return await realpath(absolutePath);
-  } catch (error) {
-    if (errorCode(error) === 'ENOENT') {
-      return nearestExisting(path.dirname(absolutePath));
-    }
-    throw error;
-  }
-};
-
 /** Refuses, without touching the file system, a path that is absolute or climbs out of its root. */
 export const assertRelativePath = (relativePath: string): string => {
   const normalized = path.normalize(relativePath);
@@ -52,28 +41,21 @@ export const assertRelativePath = (relativePath: string): string => {
   return normalized;
 };
 
-/** The host path of a fixture file. A path leaving `base`, by `..` or through a symlink, is refused. */
-export const containedPath = async (base: string, relativePath: string): Promise<string> => {
-  const absolutePath = path.join(base, assertRelativePath(relativePath));
-  const anchor = await nearestExisting(absolutePath);
-  const realBase = await realpath(base);
-  if (anchor !== realBase && !anchor.startsWith(`${realBase}${path.sep}`)) {
-    throw pathEscape(relativePath);
-  }
-  return absolutePath;
-};
-
+/**
+ * Writes from the host, so only where the product cannot have placed a link: anywhere before its first process, and
+ * in `tools` at any time. Its own directory is written from inside, by `Sandbox.write`.
+ */
 export const writeFixture = async (
   base: string,
   relativePath: string,
   content: string | Uint8Array,
   mode = 0o600,
 ): Promise<string> => {
-  const target = await containedPath(base, relativePath);
+  const target = path.join(base, assertRelativePath(relativePath));
   await mkdir(path.dirname(target), { mode: OWNER_ONLY, recursive: true });
   // Replaced by rename: a running process keeps the file it opened, and a read-only one can be rewritten.
   const staged = `${target}.staged`;
-  await writeFile(staged, content, { mode });
+  await writeFile(staged, content, { flag: 'wx', mode });
   await chmod(staged, mode);
   await rename(staged, target);
   return target;
@@ -120,4 +102,23 @@ export const manifestChanges = (before: Manifest, after: Manifest): FileChange[]
   });
 };
 
-export const removeWorld = (world: World): Promise<void> => rm(world.root, { force: true, recursive: true });
+/** Links are never followed: only a real directory is opened up. */
+const unlockDirectories = async (directory: string): Promise<void> => {
+  await chmod(directory, OWNER_ONLY);
+  for (const entry of await readdir(directory, { withFileTypes: true })) {
+    if (entry.isDirectory()) {
+      await unlockDirectories(path.join(directory, entry.name));
+    }
+  }
+};
+
+/** Removes a directory whatever modes the product left in it, once none of its processes runs. */
+export const removeTree = async (directory: string): Promise<void> => {
+  const stats = await lstat(directory).catch(() => undefined);
+  if (stats?.isDirectory()) {
+    await unlockDirectories(directory);
+  }
+  await rm(directory, { force: true, recursive: true });
+};
+
+export const removeWorld = (world: World): Promise<void> => removeTree(world.root);

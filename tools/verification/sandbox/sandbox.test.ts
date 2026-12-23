@@ -1,11 +1,14 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { connect } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { assertPublishable } from '../evidence';
+import { openCallLog } from './call-log';
 import { sandboxEnvironment } from './environment';
+import { CALL_SOCKET_NAME } from './fake-tool-protocol';
 import { decodeFixture, digestFixture, installFixture } from './fixture';
-import { captureManifest, createWorld, manifestChanges, type World, writeFixture } from './world';
+import { captureManifest, createWorld, manifestChanges, removeTree, type World, writeFixture } from './world';
 
 let root = '';
 let world: World;
@@ -54,12 +57,12 @@ describe('a fixture', () => {
     expect(refusal(() => decodeFixture(fixture(change)))).toMatchObject({ code });
   });
 
-  test('is never written through a link', async () => {
+  test('never replaces what already waits at its staging path', async () => {
     const outside = path.join(root, 'outside');
-    await mkdir(outside);
-    await symlink(outside, path.join(world.work, 'link'));
-    const written = await writeFixture(world.work, 'link/a', 'x').catch((error: unknown) => error);
-    expect(written).toMatchObject({ code: 'fixture.path-escape' });
+    await writeFile(outside, 'kept');
+    await symlink(outside, path.join(world.work, 'a.staged'));
+    expect(writeFixture(world.work, 'a', 'x')).rejects.toMatchObject({ code: 'EEXIST' });
+    expect(await readFile(outside, 'utf8')).toBe('kept');
   });
 
   test('has one identity per content, whatever the order of its keys', () => {
@@ -84,6 +87,58 @@ describe('the environment of a step', () => {
     expect(attempt({ CODEX_HOME: `${homedir()}/.codex` })).toMatchObject({ code: 'environment.host-path' });
     expect(attempt({ AI_USAGE_CLAUDE_EXECUTABLE: 'claude' })).toMatchObject({ code: 'provider.real-forbidden' });
     expect(attempt({ AI_USAGE_CLAUDE_EXECUTABLE: '/tools/claude' })).toBeUndefined();
+  });
+});
+
+describe('removing a tree', () => {
+  test('opens locked directories and leaves what a link points to alone', async () => {
+    const outside = path.join(root, 'outside');
+    await mkdir(outside, { mode: 0o500 });
+    const locked = path.join(world.work, 'locked');
+    await mkdir(path.join(locked, 'inner'), { recursive: true });
+    await writeFile(path.join(locked, 'inner', 'file'), 'x');
+    await symlink(outside, path.join(locked, 'link'));
+    await chmod(path.join(locked, 'inner'), 0o500);
+    await chmod(locked, 0);
+    await removeTree(world.root);
+    expect(await readdir(root)).toEqual(['outside']);
+    expect((await stat(outside)).mode % 0o1000).toBe(0o500);
+  });
+
+  test('accepts one that is already gone', async () => {
+    await removeTree(path.join(root, 'absent'));
+  });
+});
+
+describe('the call log', () => {
+  const report = (lines: string): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const socket = connect(path.join(world.effects, CALL_SOCKET_NAME));
+      let answer = '';
+      socket.setEncoding('utf8');
+      socket.on('data', (chunk: string) => {
+        answer += chunk;
+      });
+      socket.on('error', reject);
+      socket.on('close', () => resolve(answer));
+      socket.write(lines);
+    });
+
+  test('acknowledges each call once it holds it, in order', async () => {
+    const log = await openCallLog(world);
+    const calls = ['initialize', null].map((method) => ({ arguments: ['app-server'], method, tool: 'codex' }));
+    for (const call of calls) {
+      expect(await report(`${JSON.stringify(call)}\n`)).toBe('recorded\n');
+    }
+    expect(log.calls()).toEqual(calls);
+    await log.close();
+  });
+
+  test('refuses to answer for a record it cannot read', async () => {
+    const log = await openCallLog(world);
+    await report('not json\n');
+    expect(refusal(log.calls)).toMatchObject({ code: 'evidence.invalid-call' });
+    await log.close();
   });
 });
 
@@ -116,6 +171,7 @@ describe('recorded evidence', () => {
   });
 
   test('may name paths of the sandbox', () => {
-    expect(refusal(() => assertPublishable('Evidence', ['/work/home/.codex/sessions']))).toBeUndefined();
+    const paths = ['/work/home/.codex/sessions', '/work/tmp/copy.db', 'in /product/apps, not on the host'];
+    expect(refusal(() => assertPublishable('Evidence', paths))).toBeUndefined();
   });
 });

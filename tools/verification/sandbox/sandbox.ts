@@ -1,32 +1,32 @@
-import { mkdir, readlink, rm, writeFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
-import path from 'node:path';
-import type { ReferenceTree } from '../reference/materialize';
-import { errorCode, errorMessage, VerificationRefusal } from '../refusal';
+import { errorMessage, VerificationRefusal } from '../refusal';
+import { type CallLog, openCallLog, type ToolCall } from './call-log';
 import { type Clock, INNER, sandboxEnvironment } from './environment';
-import { decodeFixture, emptyFixture, installFixture } from './fixture';
+import { decodeFiles, decodeFixture, emptyFixture, type Fixture, installFixture } from './fixture';
 import { type HostTools, resolveHostTools } from './host-tools';
-import { childrenOf, isAlive, namespaceMembers, processTree, residentBytes } from './processes';
+import { type Namespace, openNamespace, type ProductTree } from './namespace';
+import { childrenOf, killIfRunning, processTree, residentBytes } from './processes';
 import { createWorld, removeWorld, type World } from './world';
 
-const SYSTEM_DIRECTORIES = ['/nix/store', '/usr', '/lib', '/lib64', '/bin'] as const;
-const SETUP_SCRIPT = path.join(import.meta.dir, 'setup.sh');
-const READY_TIMEOUT_MS = 10_000;
-const EXIT_TIMEOUT_MS = 5000;
-const POLL_MS = 20;
 const MEBIBYTE = 1024 * 1024;
 const DEFAULT_OUTPUT_LIMIT_BYTES = 4 * MEBIBYTE;
 const DEFAULT_MEMORY_LIMIT_BYTES = 2048 * MEBIBYTE;
+const DEFAULT_LIFETIME_MS = 600_000;
 const WATCH_INTERVAL_MS = 100;
+const START_TIMEOUT_MS = 5000;
+const STOP_TIMEOUT_MS = 5000;
+const WRITE_TIMEOUT_MS = 15_000;
+const POLL_MS = 5;
 
 export interface SandboxOptions {
   /** Decoded before anything exists on disk. Without one, the sandbox starts empty. */
   readonly fixture?: unknown;
   readonly hostTools?: HostTools;
+  /** For everything inside together, whichever step started it. Crossing one ends the whole sandbox. */
+  readonly limits?: { readonly lifetimeMs?: number; readonly memoryBytes?: number };
   /** Host directory created for this sandbox alone and removed with it. */
   readonly root: string;
   /** The product under test, mounted read-only, and the Bun that runs it. */
-  readonly tree: Pick<ReferenceTree, 'bun' | 'directory'>;
+  readonly tree: ProductTree;
 }
 
 export interface StepRequest {
@@ -35,14 +35,12 @@ export interface StepRequest {
   readonly command: readonly string[];
   readonly cwd?: string;
   readonly env?: Readonly<Record<string, string>>;
-  /** Resident memory of the step with its descendants. */
-  readonly memoryLimitBytes?: number;
   readonly outputLimitBytes?: number;
   readonly stdin?: string;
   readonly timeoutMs: number;
 }
 
-export type StepEnding = 'exited' | 'memory-limit' | 'output-limit' | 'signalled' | 'timeout';
+export type StepEnding = 'exited' | 'lifetime' | 'memory-limit' | 'output-limit' | 'signalled' | 'timeout';
 
 export interface StepResult {
   readonly durationMs: number;
@@ -61,62 +59,30 @@ export interface RunningStep {
 }
 
 export interface Sandbox {
-  /** Stops every process, checks none survived, and removes the files. A survivor is an error. */
+  /** Every call the fake tools received so far. */
+  readonly calls: () => ToolCall[];
+  /** Ends every process, checks none survived, and removes the files. A survivor is an error. */
   readonly close: () => Promise<void>;
-  /** Host PIDs of every process inside, the idle first process excluded. */
-  readonly members: () => Promise<number[]>;
+  /** Host PIDs of every running process inside, the idle first one excluded. */
+  readonly members: () => number[];
   readonly run: (request: StepRequest) => Promise<StepResult>;
   readonly start: (request: StepRequest) => RunningStep;
   readonly world: World;
+  /** Adds or replaces files below the working directory while the product may be running. */
+  readonly write: (files: Fixture['files']) => Promise<void>;
 }
 
-const isBelow = (candidate: string, directory: string): boolean =>
-  candidate === directory || candidate.startsWith(`${directory}${path.sep}`);
-
-/** A mount may expose the reference, the verifier or the sandbox's own files; never the operator's home. */
-const assertMountable = (source: string, allowed: readonly string[]): void => {
-  if (isBelow(homedir(), source) || (isBelow(source, homedir()) && !allowed.some((root) => isBelow(source, root)))) {
-    throw new VerificationRefusal('sandbox.mount-forbidden', `A sandbox may not see ${path.basename(source)}.`);
-  }
-};
-
-const mountSpec = async (world: World, tree: SandboxOptions['tree']): Promise<string> => {
-  const mounts: [access: 'ro' | 'rw', source: string, target: string][] = [];
-  for (const directory of SYSTEM_DIRECTORIES) {
-    if (await isDirectory(directory)) {
-      mounts.push(['ro', directory, directory]);
-    }
-  }
-  mounts.push(
-    ['ro', tree.bun, INNER.bun],
-    ['ro', tree.directory, INNER.product],
-    ['ro', import.meta.dir, INNER.verifier],
-    ['ro', world.tools, INNER.tools],
-    ['rw', world.effects, INNER.effects],
-    ['rw', world.work, INNER.work],
-    ['rw', path.join(world.work, 'tmp'), '/tmp'],
-  );
-  for (const [, source] of mounts) {
-    assertMountable(source, [tree.bun, tree.directory, import.meta.dir, world.root]);
-  }
-  return `${mounts.map((mount) => mount.join('\t')).join('\n')}\n`;
-};
-
-const isDirectory = async (directory: string): Promise<boolean> => {
-  try {
-    return (await Bun.file(directory).stat()).isDirectory();
-  } catch {
-    return false;
-  }
-};
-
-const toolPath = (tools: HostTools): string =>
-  [...new Set(Object.values(tools).map((tool) => path.dirname(tool)))].join(':');
+interface LiveStep {
+  /** Why the harness ended this step. Absent while the product decides. */
+  ending?: StepEnding;
+  finished?: Promise<StepResult>;
+  readonly helper: Bun.Subprocess;
+}
 
 const readLimited = async (
   stream: ReadableStream<Uint8Array>,
   limit: number,
-  onOverflow: () => Promise<void>,
+  onOverflow: () => void,
 ): Promise<string> => {
   const chunks: Uint8Array[] = [];
   let bytes = 0;
@@ -127,236 +93,225 @@ const readLimited = async (
       chunks.push(chunk.subarray(0, room));
     }
     if (bytes > limit) {
-      await onOverflow();
+      onOverflow();
     }
   }
   return Buffer.concat(chunks).toString('utf8');
 };
 
-const killIfAlive = (pid: number): void => {
-  try {
-    process.kill(pid, 'SIGKILL');
-  } catch (error) {
-    if (errorCode(error) !== 'ESRCH') {
-      throw error;
-    }
-  }
-};
-
-const waitFor = async <Value>(
-  probe: () => Promise<Value | undefined>,
-  timeoutMs: number,
-  code: string,
-  message: string,
-): Promise<Value> => {
-  const deadline = performance.now() + timeoutMs;
+const productPid = async (helper: Bun.Subprocess, name: string): Promise<number> => {
+  const deadline = performance.now() + START_TIMEOUT_MS;
   while (performance.now() < deadline) {
-    const value = await probe();
-    if (value !== undefined) {
-      return value;
+    const [pid] = childrenOf(helper.pid);
+    if (pid !== undefined) {
+      return pid;
     }
     await Bun.sleep(POLL_MS);
   }
-  throw new VerificationRefusal(code, message);
+  throw new VerificationRefusal('sandbox.process-not-started', `${name} is not running.`);
 };
 
-const openNamespaces = async (tools: HostTools, world: World, spec: string) => {
-  const mountPoint = path.join(world.root, 'mount');
-  const specPath = path.join(world.root, 'mounts');
-  await mkdir(mountPoint, { mode: 0o700 });
-  await writeFile(specPath, spec, { mode: 0o600 });
-  const holder = Bun.spawn(
-    [
-      tools.unshare,
-      '--user',
-      '--map-root-user',
-      '--mount',
-      '--pid',
-      '--net',
-      '--uts',
-      '--ipc',
-      '--fork',
-      '--kill-child',
-      tools.sh,
-      SETUP_SCRIPT,
-      mountPoint,
-      specPath,
-    ],
-    { cwd: world.root, env: { PATH: toolPath(tools) }, stderr: 'pipe', stdin: 'ignore', stdout: 'pipe' },
-  );
-  const reader = holder.stdout.getReader();
-  const ready = await Promise.race([
-    reader.read().then(({ value }) => value !== undefined && new TextDecoder().decode(value).startsWith('ready')),
-    Bun.sleep(READY_TIMEOUT_MS).then(() => false),
-  ]);
-  if (!ready) {
-    holder.kill('SIGKILL');
-    const stderr = await new Response(holder.stderr).text();
-    throw new VerificationRefusal('sandbox.unavailable', 'This host cannot create the isolated namespaces.', {
-      detail: stderr.trim(),
-    });
-  }
-  const init = await waitFor(
-    async () => (await childrenOf(holder.pid))[0],
-    READY_TIMEOUT_MS,
-    'sandbox.unavailable',
-    'The sandbox has no first process.',
-  );
-  return { holder, init, namespaceId: await readlink(`/proc/${init}/ns/pid`) };
-};
-
-/**
- * Open one sandbox: fresh files, its own process table, hostname and loopback, no other network, and no path to
- * the host beyond read-only system libraries and the reference. Refuses when the host cannot provide that.
- */
-export const openSandbox = async ({ fixture, hostTools, root, tree }: SandboxOptions): Promise<Sandbox> => {
+const openParts = async ({ fixture, hostTools, root, tree }: SandboxOptions) => {
   const initial = fixture === undefined ? emptyFixture('empty') : decodeFixture(fixture);
   const tools = hostTools ?? (await resolveHostTools());
   const world = await createWorld(root);
-  let namespaces: Awaited<ReturnType<typeof openNamespaces>>;
+  let callLog: CallLog | undefined;
   try {
     await installFixture(world, initial);
-    namespaces = await openNamespaces(tools, world, await mountSpec(world, tree));
+    callLog = await openCallLog(world);
+    return { callLog, namespace: await openNamespace(tools, world, tree), world };
   } catch (error) {
+    await callLog?.close();
     await removeWorld(world);
     throw error;
   }
-  const { holder, init, namespaceId } = namespaces;
-  const members = async (): Promise<number[]> => (await namespaceMembers(namespaceId)).filter((pid) => pid !== init);
+};
+
+/**
+ * End what a step started. Its descendants can multiply while they are being ended, and one whose parent died
+ * belongs to nobody: every process no other step accounts for goes, until none is left.
+ */
+const endStep = async (step: LiveStep, others: readonly LiveStep[], namespace: Namespace): Promise<void> => {
+  const deadline = performance.now() + STOP_TIMEOUT_MS;
+  // First, so that it can start nothing more inside.
+  step.helper.kill('SIGKILL');
+  await step.helper.exited;
+  while (performance.now() < deadline) {
+    const spared = new Set(processTree(others.map(({ helper }) => helper.pid)));
+    const targets = namespace.members().filter((pid) => !spared.has(pid));
+    if (targets.length === 0) {
+      return;
+    }
+    targets.forEach(killIfRunning);
+    await Bun.sleep(POLL_MS);
+  }
+  namespace.kill();
+};
+
+/**
+ * Open one sandbox: fresh files, its own process table, host name and loopback, no other network, and no path to
+ * the host beyond the reference and the few read-only files Bun needs. Refuses when the host cannot provide that.
+ */
+export const openSandbox = async (options: SandboxOptions): Promise<Sandbox> => {
+  const { callLog, namespace, world } = await openParts(options);
+  const { lifetimeMs = DEFAULT_LIFETIME_MS, memoryBytes = DEFAULT_MEMORY_LIMIT_BYTES } = options.limits ?? {};
+  const openedAt = performance.now();
+  const live = new Set<LiveStep>();
+  let limitReached: StepEnding | undefined;
+  let isReported = true;
+
+  const endAll = (ending: StepEnding): void => {
+    limitReached = ending;
+    isReported = live.size > 0;
+    for (const step of live) {
+      step.ending ??= ending;
+    }
+    namespace.kill();
+  };
+  // For the life of the sandbox: a process may outlive the step that started it.
+  const watcher = setInterval(() => {
+    if (limitReached !== undefined) {
+      return;
+    }
+    if (performance.now() - openedAt > lifetimeMs) {
+      endAll('lifetime');
+    } else if (residentBytes(namespace.members()) > memoryBytes) {
+      endAll('memory-limit');
+    }
+  }, WATCH_INTERVAL_MS);
+  watcher.unref();
 
   const start = (request: StepRequest): RunningStep => {
     const env = sandboxEnvironment(request.env ?? {}, request.clock);
+    if (limitReached !== undefined) {
+      throw new VerificationRefusal(`sandbox.${limitReached}`, 'This sandbox already ended at one of its limits.');
+    }
     const startedAt = performance.now();
-    let forced: StepEnding | undefined;
-    let ended = false;
-    let endedAt = startedAt;
-    const child = Bun.spawn(
-      [
-        tools.nsenter,
-        '--preserve-credentials',
-        '--user',
-        '--mount',
-        '--pid',
-        '--net',
-        '--uts',
-        '--ipc',
-        `--target=${init}`,
-        `--wdns=${request.cwd ?? INNER.work}`,
-        tools.setpriv,
-        '--bounding-set=-all',
-        '--inh-caps=-all',
-        '--no-new-privs',
-        ...request.command,
-      ],
-      {
-        cwd: world.root,
-        env,
-        stderr: 'pipe',
-        stdin: request.stdin === undefined ? 'ignore' : new Blob([request.stdin]),
-        stdout: 'pipe',
-      },
-    );
-    const pid = (): Promise<number> =>
-      waitFor(
-        async () => (await childrenOf(child.pid))[0],
-        EXIT_TIMEOUT_MS,
-        'sandbox.process-not-started',
-        `${path.basename(request.command[0] ?? '')} did not start.`,
+    const helper = Bun.spawn(namespace.enter(request.command, request.cwd ?? INNER.work), {
+      cwd: world.root,
+      // As for the first process: out of reach of the runner's process group.
+      detached: true,
+      env,
+      stderr: 'pipe',
+      stdin: request.stdin === undefined ? 'ignore' : new Blob([request.stdin]),
+      stdout: 'pipe',
+    });
+    const step: LiveStep = { helper };
+    live.add(step);
+    let stopping: Promise<void> | undefined;
+    const stop = (ending: StepEnding): void => {
+      step.ending ??= ending;
+      stopping ??= endStep(
+        step,
+        [...live].filter((other) => other !== step),
+        namespace,
       );
+    };
+    const timer = setTimeout(() => stop('timeout'), request.timeoutMs);
+    const limit = request.outputLimitBytes ?? DEFAULT_OUTPUT_LIMIT_BYTES;
+    const finish = async (): Promise<StepResult> => {
+      try {
+        const [stdout, stderr] = await Promise.all([
+          readLimited(helper.stdout, limit, () => stop('output-limit')),
+          readLimited(helper.stderr, limit, () => stop('output-limit')),
+          helper.exited,
+        ]);
+        const durationMs = Math.round(performance.now() - startedAt);
+        await stopping;
+        const isSignalled = helper.signalCode !== null;
+        return {
+          durationMs,
+          ending: step.ending ?? (isSignalled ? 'signalled' : 'exited'),
+          exitCode: isSignalled || step.ending !== undefined ? null : helper.exitCode,
+          stderr,
+          stdout,
+        };
+      } finally {
+        clearTimeout(timer);
+        live.delete(step);
+      }
+    };
+    const finished = finish();
+    step.finished = finished;
+    const pid = (): Promise<number> => productPid(helper, request.command[0] ?? 'The step');
     const signal = async (name: NodeJS.Signals): Promise<void> => {
       process.kill(await pid(), name);
     };
-    // Detached descendants belong to the namespace's first process once their parent died.
-    const processes = async (): Promise<number[]> =>
-      (await processTree([child.pid, ...(await childrenOf(init))])).filter((member) => member !== child.pid);
-    const stop = async (ending: StepEnding): Promise<void> => {
-      if (forced !== undefined) {
-        return;
-      }
-      forced = ending;
-      for (const member of await processes()) {
-        killIfAlive(member);
-      }
-      child.kill('SIGKILL');
-    };
-    const watch = async (): Promise<void> => {
-      const memoryLimit = request.memoryLimitBytes ?? DEFAULT_MEMORY_LIMIT_BYTES;
-      while (!ended && forced === undefined) {
-        if (performance.now() - startedAt > request.timeoutMs) {
-          await stop('timeout');
-        } else if ((await residentBytes(await processes())) > memoryLimit) {
-          await stop('memory-limit');
-        }
-        await Bun.sleep(WATCH_INTERVAL_MS);
-      }
-    };
-    const limit = request.outputLimitBytes ?? DEFAULT_OUTPUT_LIMIT_BYTES;
-    const watching = watch();
-    const outputs = Promise.all([
-      readLimited(child.stdout, limit, () => stop('output-limit')),
-      readLimited(child.stderr, limit, () => stop('output-limit')),
-      child.exited,
-    ]).finally(() => {
-      ended = true;
-      endedAt = performance.now();
-    });
-    const finished = Promise.all([outputs, watching]).then(([[stdout, stderr]]): StepResult => {
-      const signalled = child.signalCode !== null;
-      return {
-        durationMs: Math.round(endedAt - startedAt),
-        ending: forced ?? (signalled ? 'signalled' : 'exited'),
-        exitCode: signalled || forced !== undefined ? null : child.exitCode,
-        stderr,
-        stdout,
-      };
-    });
     return { finished, pid, signal };
   };
 
-  const close = async (): Promise<void> => {
-    if (isAlive(init)) {
-      // The kernel kills every other process of a PID namespace with its first one.
-      process.kill(init, 'SIGKILL');
+  const write = async (files: Fixture['files']): Promise<void> => {
+    const { ending, exitCode, stderr, stdout } = await start({
+      command: [INNER.bun, `${INNER.verifier}/write-files.ts`],
+      stdin: JSON.stringify(decodeFiles(files)),
+      timeoutMs: WRITE_TIMEOUT_MS,
+    }).finished;
+    if (ending !== 'exited' || exitCode !== 0) {
+      throw new VerificationRefusal('fixture.write-failed', 'The sandbox could not write its files.', {
+        detail: stderr,
+      });
     }
-    await holder.exited;
-    const survivors = await waitFor(
-      async () => ((await namespaceMembers(namespaceId)).length === 0 ? [] : undefined),
-      EXIT_TIMEOUT_MS,
-      'sandbox.survivors',
-      'A sandboxed process outlived its sandbox.',
-    );
-    if (survivors.length === 0) {
-      await rm(world.root, { force: true, recursive: true });
+    const { refused } = JSON.parse(stdout) as { readonly refused: readonly string[] };
+    if (refused.length > 0) {
+      throw new VerificationRefusal('fixture.path-escape', `${refused.length} fixture paths go through a link.`);
     }
   };
 
-  return { close, members, run: (request) => start(request).finished, start, world };
+  const close = async (): Promise<void> => {
+    clearInterval(watcher);
+    await namespace.destroy();
+    await Promise.all([...live].map(({ finished }) => finished));
+    await callLog.close();
+    await removeWorld(world);
+    if (limitReached !== undefined && !isReported) {
+      throw new VerificationRefusal(`sandbox.${limitReached}`, 'A process that outlived its step crossed a limit.');
+    }
+  };
+
+  return {
+    calls: callLog.calls,
+    close,
+    members: namespace.members,
+    run: (request) => start(request).finished,
+    start,
+    world,
+    write,
+  };
 };
 
-/** Open, use and always close. A cleanup failure fails the run even when `use` succeeded. */
-export const withSandbox = async <Value>(
+const closeAll = async (sandboxes: readonly Sandbox[]): Promise<unknown[]> => {
+  const closings = await Promise.allSettled(sandboxes.map((sandbox) => sandbox.close()));
+  return closings.flatMap((closing) => (closing.status === 'rejected' ? [closing.reason] : []));
+};
+
+/** Open together, use and always close, also when only some could be opened. A cleanup failure fails the run. */
+export const withSandboxes = async <Value>(
+  options: readonly SandboxOptions[],
+  use: (sandboxes: readonly Sandbox[]) => Promise<Value>,
+): Promise<Value> => {
+  const openings = await Promise.allSettled(options.map(openSandbox));
+  const sandboxes = openings.flatMap((opening) => (opening.status === 'fulfilled' ? [opening.value] : []));
+  const refused = openings.find((opening) => opening.status === 'rejected');
+  const outcome = await (refused === undefined ? use(sandboxes) : Promise.reject(refused.reason)).then(
+    (value: Value) => ({ isDone: true, value }) as const,
+    (error: unknown) => ({ error, isDone: false }) as const,
+  );
+  const cleanupErrors = await closeAll(sandboxes);
+  if (outcome.isDone) {
+    if (cleanupErrors.length > 0) {
+      throw cleanupErrors[0];
+    }
+    return outcome.value;
+  }
+  throw cleanupErrors.length === 0
+    ? outcome.error
+    : new AggregateError(
+        [outcome.error, ...cleanupErrors],
+        `The step and its cleanup failed: ${errorMessage(outcome.error)}`,
+      );
+};
+
+export const withSandbox = <Value>(
   options: SandboxOptions,
   use: (sandbox: Sandbox) => Promise<Value>,
-): Promise<Value> => {
-  const sandbox = await openSandbox(options);
-  let outcome: { readonly value: Value } | { readonly error: unknown };
-  try {
-    outcome = { value: await use(sandbox) };
-  } catch (error) {
-    outcome = { error };
-  }
-  try {
-    await sandbox.close();
-  } catch (cleanupError) {
-    throw 'error' in outcome
-      ? new AggregateError(
-          [outcome.error, cleanupError],
-          `The step and its cleanup failed: ${errorMessage(outcome.error)}`,
-        )
-      : cleanupError;
-  }
-  if ('error' in outcome) {
-    throw outcome.error;
-  }
-  return outcome.value;
-};
+): Promise<Value> => withSandboxes([options], ([sandbox]) => use(sandbox as Sandbox));

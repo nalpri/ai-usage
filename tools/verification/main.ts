@@ -126,9 +126,9 @@ const dispatch = (args: readonly string[]): Promise<Outcome> => {
   return Promise.resolve('invalid');
 };
 
-if (import.meta.main) {
+const run = async (args: readonly string[]): Promise<Outcome> => {
   try {
-    process.exitCode = EXIT_CODES[await dispatch(process.argv.slice(2))];
+    return await dispatch(args);
   } catch (error) {
     const { code, detail, message } =
       error instanceof VerificationRefusal
@@ -138,6 +138,12 @@ if (import.meta.main) {
       report(detail);
     }
     print({ code, message, verdict: 'invalid' });
-    process.exitCode = EXIT_CODES.invalid;
+    return 'invalid';
   }
+};
+
+if (import.meta.main) {
+  const outcome = await run(process.argv.slice(2));
+  // Explicit, once the output is written: a check given up at its deadline may still hold the process.
+  process.stdout.write('', () => process.exit(EXIT_CODES[outcome]));
 }

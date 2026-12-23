@@ -71,6 +71,21 @@ describe('a check that reaches no verdict', () => {
     expect(details.join('\n')).toContain('private-name');
   });
 
+  test('withholds a refusal message that may not be published, and shows it on the terminal', async () => {
+    const details: string[] = [];
+    const message = '"/home/someone/x" leaves the fixture root.';
+    const refused = checkRunning(() => Promise.reject(new VerificationRefusal('fixture.path-escape', message)));
+    const report = await runCheck(refused, context, (detail) => details.push(detail));
+    expect(report).toMatchObject({ reason: 'fixture.path-escape', verdict: 'invalid' });
+    expect(JSON.stringify(report)).not.toContain('someone');
+    expect(details.join()).toContain('someone');
+  });
+
+  test('is given up, without a verdict, once its time is over', async () => {
+    const hung = { ...checkRunning(() => Promise.withResolvers<never>().promise), timeoutMs: 5 };
+    expect(await runCheck(hung, context)).toEqual({ reason: 'harness.check-timeout', verdict: 'invalid' });
+  });
+
   test('is invalid, under the refusal code or as an unexpected error, and never a failure', async () => {
     const refused = checkRunning(() => Promise.reject(new VerificationRefusal('reference.absent', 'absent')));
     const crashed = checkRunning(() => Promise.reject(new Error('boom')));

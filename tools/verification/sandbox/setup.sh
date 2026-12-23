@@ -2,6 +2,7 @@
 # Builds the file system one sandbox sees, then becomes its first process.
 # Runs as root of a new user, mount, PID, network, UTS and IPC namespace: none of it reaches the host.
 # Arguments: <root> <spec>. Each spec line is `ro <host path> <inner path>` or `rw <host path> <inner path>`.
+# Standard input is a pipe the runner holds: the sandbox ends when the runner does, however that happens.
 set -eu
 root=$1
 spec=$2
@@ -9,7 +10,7 @@ tab=$(printf '\t')
 
 mount --make-rprivate /
 mount -t tmpfs -o mode=0755,size=1m tmpfs "$root"
-mkdir -p "$root/proc" "$root/dev" "$root/etc" "$root/.host"
+mkdir -p "$root/proc" "$root/dev" "$root/etc" "$root/mnt"
 
 while IFS="$tab" read -r access source target; do
   if [ -d "$source" ]; then
@@ -18,7 +19,8 @@ while IFS="$tab" read -r access source target; do
     mkdir -p "$root${target%/*}"
     : > "$root$target"
   fi
-  mount --rbind "$source" "$root$target"
+  # Not recursive: a mount below the source would keep its own, possibly writable, access.
+  mount --bind "$source" "$root$target"
   if [ "$access" = ro ]; then
     mount -o remount,bind,ro "$root$target"
   fi
@@ -34,13 +36,14 @@ printf 'fixture:x:0:\n' > "$root/etc/group"
 printf '127.0.0.1 localhost\n' > "$root/etc/hosts"
 hostname fixture-host
 ip link set lo up
+# A process could otherwise leave this process table for a nested one of its own.
+echo 0 > "$root/proc/sys/user/max_user_namespaces"
 
 cd "$root"
-pivot_root . .host
-umount -l /.host
-rmdir /.host
+pivot_root . mnt
+umount -l /mnt
 mount -o remount,bind,ro /
 
 # The empty bounding set makes the mounts above final: no process started here can change them.
 echo ready
-exec setpriv --bounding-set=-all --inh-caps=-all --no-new-privs sleep 2147483647
+exec setpriv --bounding-set=-all --inh-caps=-all --no-new-privs cat

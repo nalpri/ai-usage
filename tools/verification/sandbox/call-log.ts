@@ -1,0 +1,64 @@
+import { createServer, type Socket } from 'node:net';
+import path from 'node:path';
+import { Schema } from 'effect';
+import { decodeRecord, parseJsonText } from '../decode';
+import { VerificationRefusal } from '../refusal';
+import { CALL_SOCKET_NAME } from './fake-tool-protocol';
+import type { World } from './world';
+
+const MAX_CALLS = 10_000;
+const MAX_CALL_LENGTH = 64 * 1024;
+
+const ToolCall = Schema.Struct({
+  /** Cut after 16 arguments of 256 characters. */
+  arguments: Schema.Array(Schema.String),
+  /** JSON-RPC method, or `null` for the start of the process. */
+  method: Schema.NullOr(Schema.String),
+  tool: Schema.String,
+});
+
+export type ToolCall = typeof ToolCall.Type;
+
+export interface CallLog {
+  /** In order of arrival. Refuses when anything but a well-formed call was received. */
+  readonly calls: () => ToolCall[];
+  readonly close: () => Promise<void>;
+}
+
+/**
+ * The runner keeps the calls itself: a fake tool reports each one over a socket and waits for the answer before it
+ * goes on. The product could add a call that never happened, but it has no file to erase one from.
+ */
+export const openCallLog = async (world: World): Promise<CallLog> => {
+  const lines: string[] = [];
+  const receive = (socket: Socket): void => {
+    let text = '';
+    socket.setEncoding('utf8');
+    socket.on('error', () => socket.destroy());
+    socket.on('data', (chunk: string) => {
+      text += chunk;
+      if (text.endsWith('\n') || text.length > MAX_CALL_LENGTH) {
+        lines.push(text.slice(0, MAX_CALL_LENGTH));
+        socket.end('recorded\n');
+      }
+    });
+  };
+  const server = createServer(receive);
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen({ path: path.join(world.effects, CALL_SOCKET_NAME) }, resolve);
+  });
+  server.unref();
+  return {
+    calls: () => {
+      if (lines.length > MAX_CALLS) {
+        throw new VerificationRefusal('evidence.invalid-call', `More than ${MAX_CALLS} calls were reported.`);
+      }
+      return lines.map((line) => {
+        const call = parseJsonText(line, 'evidence.invalid-call', 'A call');
+        return decodeRecord(ToolCall, call, 'evidence.invalid-call', 'A call');
+      });
+    },
+    close: () => new Promise((resolve) => server.close(() => resolve())),
+  };
+};

@@ -1,5 +1,4 @@
 import { utimes } from 'node:fs/promises';
-import path from 'node:path';
 import { Schema } from 'effect';
 import { decodeRecord } from '../decode';
 import { digestJson, type JsonValue } from '../digest';
@@ -14,10 +13,12 @@ const FixtureFile = Schema.Struct({
   modifiedAt: Schema.optionalKey(Schema.String),
 });
 
+const Files = Schema.Record(Schema.String, FixtureFile);
+
 /** The complete initial state of one scenario. Its digest identifies it in a receipt. */
 export const Fixture = Schema.Struct({
   /** Files below the working directory, by relative path. */
-  files: Schema.Record(Schema.String, FixtureFile),
+  files: Files,
   id: Schema.String,
   /** Executables on the only search path the product has. A tool absent here is not installed. */
   tools: Schema.Record(Schema.String, ToolBehaviour),
@@ -30,6 +31,18 @@ const TOOL_NAME = /^[a-z][a-z0-9-]{0,40}$/;
 
 export const digestFixture = (fixture: Fixture): string => digestJson(fixture as unknown as JsonValue);
 
+/** Refuses a path that leaves the working directory, and a modification time that is not a canonical instant. */
+export const decodeFiles = (value: unknown): Fixture['files'] => {
+  const files = decodeRecord(Files, value, 'fixture.invalid', 'The fixture files');
+  for (const [relativePath, { modifiedAt }] of Object.entries(files)) {
+    assertRelativePath(relativePath);
+    if (modifiedAt !== undefined) {
+      assertCanonicalInstant(modifiedAt);
+    }
+  }
+  return files;
+};
+
 /** Every refusal happens here, before a directory exists or a process starts. */
 export const decodeFixture = (value: unknown): Fixture => {
   const fixture = decodeRecord(Fixture, value, 'fixture.invalid', 'The fixture');
@@ -41,12 +54,7 @@ export const decodeFixture = (value: unknown): Fixture => {
       throw new VerificationRefusal('provider.real-forbidden', `The fixture asks for the installed ${name}.`);
     }
   }
-  for (const [relativePath, { modifiedAt }] of Object.entries(fixture.files)) {
-    assertRelativePath(relativePath);
-    if (modifiedAt !== undefined) {
-      assertCanonicalInstant(modifiedAt);
-    }
-  }
+  decodeFiles(fixture.files);
   return fixture;
 };
 
@@ -69,5 +77,3 @@ export const installFixture = async (world: World, fixture: Fixture): Promise<vo
 };
 
 export const emptyFixture = (id: string): Fixture => ({ files: {}, id, tools: {}, version: 1 });
-
-export const callLogPath = (world: World): string => path.join(world.effects, 'calls.ndjson');

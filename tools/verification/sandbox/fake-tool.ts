@@ -1,11 +1,13 @@
 /**
- * The program behind every fake executable. It runs inside the sandbox, records its bounded arguments in a file
- * the product does not know about, then behaves as its `<name>.behaviour.json` says.
+ * The program behind every fake executable. It runs inside the sandbox, reports its bounded arguments to the runner
+ * and waits until they are recorded, then behaves as its `<name>.behaviour.json` says.
  */
-import { appendFileSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
+import { connect } from 'node:net';
 import path from 'node:path';
+import { CALL_SOCKET_NAME } from './fake-tool-protocol';
 
-const CALL_LOG = '/effects/calls.ndjson';
+const CALL_SOCKET = `/effects/${CALL_SOCKET_NAME}`;
 const MAX_ARGUMENTS = 16;
 const MAX_ARGUMENT_LENGTH = 256;
 const MEBIBYTE = 1024 * 1024;
@@ -17,19 +19,29 @@ const recordedArguments = process.argv
   .slice(2, 2 + MAX_ARGUMENTS)
   .map((argument) => argument.slice(0, MAX_ARGUMENT_LENGTH));
 
-const record = (method: string | null): void =>
-  appendFileSync(CALL_LOG, `${JSON.stringify({ arguments: recordedArguments, method, tool })}\n`);
+/** Resolves once the runner holds the call. A tool that cannot report one must not act on it. */
+const record = (method: string | null): Promise<void> =>
+  new Promise((resolve, reject) => {
+    const socket = connect(CALL_SOCKET);
+    let isRecorded = false;
+    socket.on('data', () => {
+      isRecorded = true;
+    });
+    socket.on('error', reject);
+    socket.on('close', () => (isRecorded ? resolve() : reject(new Error('The call was not recorded.'))));
+    socket.write(`${JSON.stringify({ arguments: recordedArguments, method, tool })}\n`);
+  });
 
 const holdForever = (): void => {
   setInterval(() => undefined, 60_000);
 };
 
-const answer = (line: string, results: Record<string, unknown>): void => {
+const answer = async (line: string, results: Record<string, unknown>): Promise<void> => {
   const message = JSON.parse(line) as { id?: number | string; method?: string };
   if (message.method === undefined) {
     return;
   }
-  record(message.method);
+  await record(message.method);
   if (message.id === undefined) {
     return;
   }
@@ -42,25 +54,28 @@ const answer = (line: string, results: Record<string, unknown>): void => {
 const serveJsonRpc = async (results: Record<string, unknown>): Promise<void> => {
   for await (const line of console) {
     if (line.trim() !== '') {
-      answer(line, results);
+      await answer(line, results);
     }
   }
 };
 
-const detach = (port: number): void => {
-  const child = Bun.spawn(
-    [
-      process.execPath,
-      '-e',
-      `Bun.serve({ hostname: '127.0.0.1', port: ${port}, fetch: () => new Response('detached') }); setInterval(() => {}, 60000);`,
-    ],
-    { detached: true, stderr: 'ignore', stdin: 'ignore', stdout: 'ignore' },
-  );
-  child.unref();
+const detach = (port: number, megabytes: number): void => {
+  const program = `Bun.serve({ hostname: '127.0.0.1', port: ${port}, fetch: () => new Response('detached') });
+const held = new Uint8Array(${megabytes * MEBIBYTE}).fill(1);
+setInterval(() => held[0], 60000);`;
+  const options = { detached: true, stderr: 'ignore', stdin: 'ignore', stdout: 'ignore' } as const;
+  Bun.spawn([process.execPath, '-e', program], options).unref();
+};
+
+const multiply = async (command: string[]): Promise<never> => {
+  for (;;) {
+    Bun.spawn(command, { detached: true, stderr: 'inherit', stdin: 'ignore', stdout: 'ignore' });
+    await Bun.sleep(1);
+  }
 };
 
 const behaviour = JSON.parse(readFileSync(`${executable}.behaviour.json`, 'utf8'));
-record(null);
+await record(null);
 switch (behaviour.kind) {
   case 'allocate': {
     const held = new Uint8Array(behaviour.megabytes * MEBIBYTE).fill(1);
@@ -69,7 +84,7 @@ switch (behaviour.kind) {
     break;
   }
   case 'detach':
-    detach(behaviour.port);
+    detach(behaviour.port, behaviour.megabytes);
     break;
   case 'exit':
     process.stdout.write(behaviour.stdout);
@@ -87,6 +102,9 @@ switch (behaviour.kind) {
     break;
   case 'json-rpc':
     await serveJsonRpc(behaviour.results);
+    break;
+  case 'multiply':
+    await multiply(behaviour.command);
     break;
   default:
     throw new Error(`Unknown fake behaviour ${JSON.stringify(behaviour.kind)}.`);
