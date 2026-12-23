@@ -1,7 +1,7 @@
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { errorMessage, VerificationRefusal } from '../refusal';
-import { type CallLog, openCallLog, type ToolCall } from './call-log';
+import { type CallLog, openCallLog, type ReceivedCall, type ToolCall } from './call-log';
 import { type Clock, DEFAULT_LAYOUT, INNER, type Layout, sandboxEnvironment } from './environment';
 import { decodeFiles, decodeFixture, emptyFixture, type Fixture, installFixture } from './fixture';
 import { type HostTools, resolveHostTools } from './host-tools';
@@ -62,6 +62,8 @@ export interface RunningStep {
 }
 
 export interface Sandbox {
+  /** When each of these calls came. */
+  readonly arrivals: () => ReceivedCall[];
   /** Every call the fake tools received so far. */
   readonly calls: () => ToolCall[];
   /** Ends every process, checks none survived, and removes the files. A survivor is an error. */
@@ -311,6 +313,7 @@ export const openSandbox = async (options: SandboxOptions): Promise<Sandbox> => 
   };
 
   return {
+    arrivals: callLog.arrivals,
     calls: callLog.calls,
     close,
     endLeftovers: () => endLeftovers(live, namespace),

@@ -20,9 +20,11 @@ const SERVER_TIMEOUT_MS = 2 * ACTION_TIMEOUT_MS;
 const PROBE_MARGIN_MS = 10_000;
 const DETAIL_LENGTH = 2000;
 
+const ENGINE_HEADERS = { authorization: 'Bearer {token}', 'x-ai-usage-protocol-version': '5' };
+
 /** A serving engine collects at start. It is idle once its status counts no source and no publication under way. */
 const ENGINE_IDLE = {
-  headers: { authorization: 'Bearer {token}', 'x-ai-usage-protocol-version': '5' },
+  headers: ENGINE_HEADERS,
   path: '/v1/status',
   when: {
     readiness: 'ready',
@@ -55,6 +57,7 @@ export interface Adapter {
   readonly interruptions: Readonly<Record<InterruptionPoint, Interruption>>;
   readonly perform: (sandbox: Sandbox, action: ProductAction, moment: Moment) => Promise<JsonValue>;
   readonly places: Places;
+  readonly servers: { readonly engine: ServerPlan; readonly web: ServerPlan };
 }
 
 type Ended = Pick<StepResult, 'ending' | 'exitCode' | 'stderr' | 'stdout'>;
@@ -81,14 +84,46 @@ type Response =
   | { readonly failure: string }
   | { readonly body: string; readonly headers: Readonly<Record<string, JsonValue>>; readonly status: number };
 
-interface ServerPlan {
+/** One server of an implementation: how it is started, where it answers and what says that it has nothing left to do. */
+export interface ServerPlan {
   readonly command: readonly string[];
   readonly cwd?: string;
-  readonly env?: Readonly<Record<string, string>>;
+  readonly env: Readonly<Record<string, string>>;
+  /** Where it tells what it does while it does it. */
+  readonly events?: { readonly headers: Readonly<Record<string, string>>; readonly path: string };
   readonly idle?: JsonValue;
   readonly port: number;
   readonly rendezvous?: string;
 }
+
+const BUN = [INNER.bun, '--no-env-file'];
+
+/**
+ * What the production launcher sets: where the log goes, as the checkout is read-only here, and the installation both
+ * servers belong to. A web server finds only the engine of its own.
+ */
+const environmentOf = ({ logs, product }: Places) => ({ AI_USAGE_LOG_DIR: logs, AI_USAGE_ROOT_DIR: product });
+
+const engineCommand = ({ product }: Places): string[] => [...BUN, `${product}/apps/usage-engine/src/main.ts`];
+
+const databaseIn = ({ home }: Places): string => path.posix.join(home, '.config', 'ai-usage', 'usage-store.sqlite');
+
+const serversOf = (places: Places): Adapter['servers'] => ({
+  engine: {
+    command: [...engineCommand(places), 'serve', '--port', String(places.enginePort)],
+    env: environmentOf(places),
+    events: { headers: { ...ENGINE_HEADERS, accept: 'text/event-stream' }, path: '/v1/events' },
+    idle: ENGINE_IDLE,
+    port: places.enginePort,
+    rendezvous: path.posix.join(path.posix.dirname(databaseIn(places)), 'engine', 'rendezvous.json'),
+  },
+  web: {
+    command: [...BUN, `${places.product}/apps/web/start.mjs`],
+    cwd: places.product,
+    env: { ...environmentOf(places), NODE_ENV: 'production', PORT: String(places.webPort) },
+    port: places.webPort,
+  },
+});
 
 const INTERRUPTION_VARIABLE = 'VERIFICATION_INTERRUPTION';
 
@@ -141,11 +176,8 @@ export const typeScriptAdapter = (id: string, places: Places): Adapter => ({
   id,
   interruptions: INTERRUPTIONS,
   perform: async (sandbox, action, { clock, timeZone }) => {
-    const { enginePort, home, logs, product, webPort } = places;
-    const bun = [INNER.bun, '--no-env-file'];
-    // What the production launcher sets: where the log goes, as the checkout is read-only here, and the installation
-    // both servers belong to. A web server finds only the engine of its own.
-    const environment = { AI_USAGE_LOG_DIR: logs, AI_USAGE_ROOT_DIR: product, TZ: timeZone };
+    const { enginePort, product } = places;
+    const environment = { ...environmentOf(places), TZ: timeZone };
     const run = (
       command: readonly string[],
       {
@@ -185,7 +217,7 @@ export const typeScriptAdapter = (id: string, places: Places): Adapter => ({
       });
       const ask = async (requests: readonly HttpRequest[]): Promise<JsonValue> => {
         const plan = { ...reached, readyTimeoutMs: READY_TIMEOUT_MS, requests } as unknown as JsonValue;
-        const probe = await run([...bun, `${INNER.verifier}/http-client.ts`], {
+        const probe = await run([...BUN, `${INNER.verifier}/http-client.ts`], {
           input: plan,
           timeoutMs: PROBE_TIMEOUT_MS,
         });
@@ -217,22 +249,10 @@ export const typeScriptAdapter = (id: string, places: Places): Adapter => ({
       return { result, server: describeServer(await finished) };
     };
 
-    const engine = [...bun, `${product}/apps/usage-engine/src/main.ts`];
-    const database = path.posix.join(home, '.config', 'ai-usage', 'usage-store.sqlite');
-    const engineServer: ServerPlan = {
-      command: [...engine, 'serve', '--port', String(enginePort)],
-      idle: ENGINE_IDLE,
-      port: enginePort,
-      rendezvous: path.posix.join(path.posix.dirname(database), 'engine', 'rendezvous.json'),
-    };
-    const webServer: ServerPlan = {
-      command: [...bun, `${product}/apps/web/start.mjs`],
-      cwd: product,
-      env: { NODE_ENV: 'production', PORT: String(webPort) },
-      port: webPort,
-    };
+    const database = databaseIn(places);
+    const { engine: engineServer, web: webServer } = serversOf(places);
     const seam = async (operation: string, input: JsonValue): Promise<JsonValue> => {
-      const seams = [...bun, `${INNER.verifier}/reference-seams.ts`, product, operation];
+      const seams = [...BUN, `${INNER.verifier}/reference-seams.ts`, product, operation];
       const result = await run(seams, { input });
       if (!isDone(result)) {
         throw probeFailed('The caller of the reference', result);
@@ -242,14 +262,14 @@ export const typeScriptAdapter = (id: string, places: Places): Adapter => ({
 
     switch (action.kind) {
       case 'cli': {
-        const command = [...bun, `${product}/apps/cli/src/main.ts`, ...action.arguments];
+        const command = [...BUN, `${product}/apps/cli/src/main.ts`, ...action.arguments];
         if (action.besideEngine === undefined) {
           return describeProcess(await run(command));
         }
         const decoy = [`${INNER.verifier}/engine-decoy.ts`, product, String(enginePort), database];
         // It ends the command itself, so that one which hangs is the application's failure and not its own.
         const limits = { timeoutMs: ACTION_TIMEOUT_MS + PROBE_MARGIN_MS };
-        const probe = await run([...bun, ...decoy, String(ACTION_TIMEOUT_MS), ...command], limits);
+        const probe = await run([...BUN, ...decoy, String(ACTION_TIMEOUT_MS), ...command], limits);
         if (!isDone(probe)) {
           throw probeFailed('The stand-in for the engine', probe);
         }
@@ -262,7 +282,7 @@ export const typeScriptAdapter = (id: string, places: Places): Adapter => ({
           [INTERRUPTION_VARIABLE]: interruptedAt ?? '',
           AI_USAGE_LOG_DIR: path.posix.join(INNER.work, INTERRUPTED_LOG),
         };
-        const command = [...engine, 'once', request];
+        const command = [...engineCommand(places), 'once', request];
         return interruptedAt === undefined
           ? describeProcess(await run(command))
           : describeInterrupted(await run(command, { env }));
@@ -297,6 +317,7 @@ export const typeScriptAdapter = (id: string, places: Places): Adapter => ({
     }
   },
   places,
+  servers: serversOf(places),
 });
 
 export const referenceAdapter = typeScriptAdapter('reference', {

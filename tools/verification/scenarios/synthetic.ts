@@ -111,26 +111,36 @@ export const codexRollout = (id: string, startedAt: string, readings: readonly R
   };
 };
 
+const RATE_LIMITS = 'account/rateLimits/read';
+
+const rateLimits = (usedPercent: number, resetsAt: string) => ({
+  accountId: 'synthetic-account',
+  rateLimits: {
+    limitId: 'codex',
+    limitName: 'Codex',
+    planType: 'pro',
+    primary: { resetsAt: Date.parse(resetsAt) / 1000, usedPercent, windowDurationMins: 300 },
+    secondary: null,
+  },
+});
+
 /** A signed-in Codex that reports one five-hour window. */
-export const codexTool = (usedPercent: number, resetsAt: string): ToolBehaviour => ({
-  kind: 'json-rpc',
+export const codexTool = (usedPercent: number, resetsAt: string) => ({
+  kind: 'json-rpc' as const,
   results: {
-    'account/rateLimits/read': {
-      accountId: 'synthetic-account',
-      rateLimits: {
-        limitId: 'codex',
-        limitName: 'Codex',
-        planType: 'pro',
-        primary: { resetsAt: Date.parse(resetsAt) / 1000, usedPercent, windowDurationMins: 300 },
-        secondary: null,
-      },
-    },
+    [RATE_LIMITS]: rateLimits(usedPercent, resetsAt),
     'account/read': {
       account: { email: 'synthetic@example.invalid', planType: 'pro', type: 'chatgpt' },
       requiresOpenaiAuth: true,
     },
     initialize: { userAgent: 'synthetic' },
   },
+});
+
+/** The same, with one percent more used each time it is asked, whichever process asks. */
+export const codexToolInUse = (resetsAt: string, readings: number): ToolBehaviour => ({
+  ...codexTool(0, resetsAt),
+  turns: { [RATE_LIMITS]: Array.from({ length: readings }, (_, index) => rateLimits(index, resetsAt)) },
 });
 
 export interface QuotaReading {

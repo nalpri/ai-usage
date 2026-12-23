@@ -26,16 +26,25 @@ const bounded = (parameters: unknown): unknown => {
   return text.length > MAX_PARAMETERS_LENGTH ? text.slice(0, MAX_PARAMETERS_LENGTH) : parameters;
 };
 
-/** Resolves once the runner holds the call. A tool that cannot report one must not act on it. */
-const record = (method: string | null, parameters: unknown = null): Promise<void> =>
+const RECORDED = /^recorded (\d+)$/m;
+
+/** How often the same was asked before, once the runner holds the call. A tool that cannot report one must not act on it. */
+const record = (method: string | null, parameters: unknown = null): Promise<number> =>
   new Promise((resolve, reject) => {
     const socket = connect(CALL_SOCKET);
-    let isRecorded = false;
-    socket.on('data', () => {
-      isRecorded = true;
+    let reply = '';
+    socket.on('data', (chunk) => {
+      reply += String(chunk);
     });
     socket.on('error', reject);
-    socket.on('close', () => (isRecorded ? resolve() : reject(new Error('The call was not recorded.'))));
+    socket.on('close', () => {
+      const before = RECORDED.exec(reply)?.[1];
+      if (before === undefined) {
+        reject(new Error('The call was not recorded.'));
+      } else {
+        resolve(Number(before));
+      }
+    });
     const call = { arguments: recordedArguments, method, parameters: bounded(parameters), process: process.pid, tool };
     socket.write(`${JSON.stringify(call)}\n`);
   });
@@ -44,25 +53,30 @@ const holdForever = (): void => {
   setInterval(() => undefined, 60_000);
 };
 
-const answer = async (line: string, results: Record<string, unknown>): Promise<void> => {
+type Results = Record<string, unknown>;
+type Turns = Record<string, readonly unknown[]>;
+
+const answer = async (line: string, results: Results, turns: Turns): Promise<void> => {
   const message = JSON.parse(line) as { id?: number | string; method?: string; params?: unknown };
   if (message.method === undefined) {
     return;
   }
-  await record(message.method, message.params ?? null);
+  const before = await record(message.method, message.params ?? null);
   if (message.id === undefined) {
     return;
   }
-  const reply = Object.hasOwn(results, message.method)
-    ? { result: results[message.method] }
+  const inTurn = turns[message.method] ?? [];
+  const known = inTurn.length > 0 ? { [message.method]: inTurn[before % inTurn.length] } : results;
+  const reply = Object.hasOwn(known, message.method)
+    ? { result: known[message.method] }
     : { error: { code: -32_601, message: 'method not found' } };
   process.stdout.write(`${JSON.stringify({ id: message.id, ...reply })}\n`);
 };
 
-const serveJsonRpc = async (results: Record<string, unknown>): Promise<void> => {
+const serveJsonRpc = async (results: Results, turns: Turns): Promise<void> => {
   for await (const line of console) {
     if (line.trim() !== '') {
-      await answer(line, results);
+      await answer(line, results, turns);
     }
   }
 };
@@ -122,7 +136,7 @@ switch (behaviour.kind) {
     holdForever();
     break;
   case 'json-rpc':
-    await serveJsonRpc(behaviour.results);
+    await serveJsonRpc(behaviour.results, behaviour.turns ?? {});
     break;
   case 'multiply':
     await multiply(behaviour.command);
