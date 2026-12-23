@@ -70,7 +70,7 @@ jobs:
               *) code=true; browser=true ;;
             esac
           done <<EOF
-          $(git diff --name-only HEAD^1 HEAD)
+          $(git diff --no-renames --name-only HEAD^1 HEAD)
           EOF
           echo "code=$code" >> "$GITHUB_OUTPUT"
           echo "browser=$browser" >> "$GITHUB_OUTPUT"

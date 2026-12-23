@@ -1,6 +1,6 @@
 {
   "commit": "422c15c5c201c2aa6e19e08578ab3046aaf4649e",
-  "sha256": "aeeaae48fe0282c1215d4747d7b44fb74dbca4699d8c899b8ab0a6dc57b622d0",
+  "sha256": "f6c2b93f827db40d9bf930eb8347ebbbc54736ec8005d14888477d4c3b288775",
   "surfaces": {
     "cli.command": {
       "count": 15,
@@ -304,22 +304,26 @@
       "sha256": "6ccc3c359906b0c2a39eb974ec39bceec0ae097660a29886935371925e7f5d88"
     },
     "engine.endpoint": {
-      "count": 3,
+      "count": 4,
       "items": [
         {
           "attributes": {},
-          "id": "/v1/commands"
+          "id": "DELETE /v1/commands/{}"
         },
         {
           "attributes": {},
-          "id": "/v1/events"
+          "id": "GET /v1/events"
         },
         {
           "attributes": {},
-          "id": "/v1/status"
+          "id": "GET /v1/status"
+        },
+        {
+          "attributes": {},
+          "id": "POST /v1/commands"
         }
       ],
-      "sha256": "b79b23fd15ff4b2370ce5b2564ecfd0aad542fa2b8fd9bf534ac65a4c670f5bf"
+      "sha256": "25b4161dbafcfb3280d159586db9cf584bc65eedf39cabcb597e0509a7d0e58f"
     },
     "engine.mode": {
       "count": 4,
@@ -925,6 +929,36 @@
       ],
       "sha256": "9fedba74665e0762981df58466add16b41e7712214d29698290d30d24e72f68c"
     },
+    "web.handler": {
+      "count": 4,
+      "items": [
+        {
+          "attributes": {
+            "order": 3
+          },
+          "id": "handleApplicationRequest"
+        },
+        {
+          "attributes": {
+            "order": 0
+          },
+          "id": "handleResponseCompression"
+        },
+        {
+          "attributes": {
+            "order": 1
+          },
+          "id": "handleResponseSecurityHeaders"
+        },
+        {
+          "attributes": {
+            "order": 2
+          },
+          "id": "handleTrustedLocalRequest"
+        }
+      ],
+      "sha256": "4da77c89d32f92c9f06e2f8dbb18649cc56969c39f4a3f8e37d17ed5963e6eb1"
+    },
     "web.http": {
       "count": 11,
       "items": [
@@ -974,6 +1008,24 @@
         }
       ],
       "sha256": "b7b071e6961745d7d76ff58c2d6f1ea244ab4c46b8e368e1c4c9fe0fa817084a"
+    },
+    "web.intercepted": {
+      "count": 2,
+      "items": [
+        {
+          "attributes": {
+            "methods": "DELETE GET"
+          },
+          "id": "/__ai-usage/perf/session-query"
+        },
+        {
+          "attributes": {
+            "methods": ""
+          },
+          "id": "/rpc"
+        }
+      ],
+      "sha256": "11c40903ac75b8e1ade5a360801766eecd83e8cce5000da06a96fad38766e869"
     },
     "web.page": {
       "count": 14,

@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { VerificationRefusal } from './refusal';
 
 export interface CommandResult {
@@ -41,10 +42,9 @@ export const requireCommand = async (
 ): Promise<string> => {
   const result = await runCommand(command, options);
   if (result.exitCode !== 0) {
-    throw new VerificationRefusal(
-      code,
-      `\`${command.slice(0, 3).join(' ')}\` exited ${result.exitCode}: ${result.stderr.trim().slice(-DIAGNOSTIC_LIMIT)}`,
-    );
+    throw new VerificationRefusal(code, `${path.basename(command[0] ?? '')} exited ${result.exitCode}.`, {
+      detail: result.stderr.trim().slice(-DIAGNOSTIC_LIMIT),
+    });
   }
   return result.stdout;
 };

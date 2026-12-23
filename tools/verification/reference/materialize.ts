@@ -1,9 +1,8 @@
-import { mkdir, mkdtemp, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
-import { Schema } from 'effect';
-import { readRecordFile } from '../decode';
 import { digestTree, sha256 } from '../digest';
+import { withLease } from '../lease';
 import { errorCode, VerificationRefusal } from '../refusal';
 import { hostToolEnvironment, requireCommand } from '../run-command';
 import { resolvePinnedBun } from '../toolchain';
@@ -11,21 +10,10 @@ import { assertPinnedCommit, assertSupportedPlatform, type ReferencePin } from '
 
 export const CACHE_VARIABLE = 'AI_USAGE_VERIFICATION_CACHE';
 
-const GENERATED_DIRECTORY = /(?:^|\/)(?:node_modules|styled-system|\.svelte-kit|\.output-build|\.turbo)$/;
 const INSTALL_TIMEOUT_MS = 300_000;
-
-const DependencyReceipt = Schema.Struct({
-  bun: Schema.String,
-  commit: Schema.String,
-  entries: Schema.Int,
-  platform: Schema.String,
-  sha256: Schema.String,
-  version: Schema.Literal(1),
-});
 
 export interface ReferenceTree {
   readonly bun: string;
-  readonly dependencySha256: string;
   readonly directory: string;
   readonly pin: ReferencePin;
 }
@@ -47,14 +35,13 @@ export const verificationCacheRoot = (): string => {
   return configured;
 };
 
-export const isGeneratedPath = (relativePath: string): boolean => GENERATED_DIRECTORY.test(relativePath);
-
-const isGitMetadata = (relativePath: string): boolean => relativePath === '.git';
+/** Digested apart, against its own pin. Everything else below the reference is source, or does not belong there. */
+const DEPENDENCIES = 'node_modules';
 
 export const digestReferenceSource = (directory: string) =>
-  digestTree(directory, (relativePath) => isGeneratedPath(relativePath) || isGitMetadata(relativePath));
+  digestTree(directory, (relativePath) => relativePath === DEPENDENCIES || relativePath === '.git');
 
-const digestDependencies = (directory: string) => digestTree(path.join(directory, 'node_modules'));
+const digestDependencies = (directory: string) => digestTree(path.join(directory, DEPENDENCIES));
 
 const exportCommit = async (repository: string, commit: string, destination: string): Promise<void> => {
   const archive = `${destination}.tar`;
@@ -90,8 +77,6 @@ const assertSource = async (directory: string, pin: ReferencePin): Promise<void>
 
 const referenceDirectory = (cacheRoot: string, commit: string): string => path.join(cacheRoot, 'reference', commit);
 
-const dependencyReceiptPath = (directory: string): string => `${directory}.dependencies.json`;
-
 const directoryExists = async (directory: string): Promise<boolean> => {
   try {
     return (await stat(directory)).isDirectory();
@@ -103,31 +88,60 @@ const directoryExists = async (directory: string): Promise<boolean> => {
   }
 };
 
+/** The pin names a commit, not another object, and that commit descends from everything it claims to contain. */
+const assertCommit = async (pin: ReferencePin, repository: string): Promise<void> => {
+  assertPinnedCommit(pin.commit);
+  const git = (...args: string[]): Promise<string> =>
+    requireCommand(
+      ['git', '-C', repository, ...args],
+      { cwd: repository, env: hostToolEnvironment() },
+      'reference.commit-unavailable',
+    );
+  const kind = await git('cat-file', '-t', pin.commit);
+  const tree = await git('rev-parse', '--verify', `${pin.commit}^{tree}`);
+  if (kind.trim() !== 'commit') {
+    throw new VerificationRefusal('reference.not-a-commit', `${pin.commit} names a ${kind.trim()}.`);
+  }
+  for (const { commit: contained, pullRequest } of pin.contains) {
+    const base = await git('merge-base', contained, pin.commit);
+    if (base.trim() !== contained) {
+      throw new VerificationRefusal('reference.not-contained', `${pin.commit} does not contain #${pullRequest}.`);
+    }
+  }
+  if (tree.trim() !== pin.tree) {
+    throw new VerificationRefusal('reference.tree-mismatch', `Commit ${pin.commit} does not hold tree ${pin.tree}.`);
+  }
+};
+
 /** Export the pinned commit from Git objects. The caller's working tree, index and branch play no part. */
 export const exportReferenceSource = async (
   pin: ReferencePin,
   repository: string,
   destination: string,
 ): Promise<void> => {
-  assertPinnedCommit(pin.commit);
-  const tree = await requireCommand(
-    ['git', '-C', repository, 'rev-parse', '--verify', `${pin.commit}^{tree}`],
-    { cwd: repository, env: hostToolEnvironment() },
-    'reference.commit-unavailable',
-  );
-  if (tree.trim() !== pin.tree) {
-    throw new VerificationRefusal('reference.tree-mismatch', `Commit ${pin.commit} does not hold tree ${pin.tree}.`);
-  }
+  await assertCommit(pin, repository);
   await exportCommit(repository, pin.commit, destination);
   await assertSource(destination, pin);
 };
 
-const installReference = async (directory: string, pin: ReferencePin, bun: string): Promise<void> => {
+/** The operator's home, package cache and Bun configuration play no part: the install has its own, in the cache. */
+const installReference = async (
+  directory: string,
+  pin: ReferencePin,
+  bun: string,
+  cacheRoot: string,
+): Promise<void> => {
+  const home = path.join(cacheRoot, 'home');
+  await mkdir(home, { mode: 0o700, recursive: true });
   await requireCommand(
     [bun, 'install', '--frozen-lockfile', '--ignore-scripts'],
     {
       cwd: directory,
-      env: hostToolEnvironment({ HOME: homedir(), PATH: `${path.dirname(bun)}:${process.env.PATH ?? ''}` }),
+      env: hostToolEnvironment({
+        BUN_INSTALL_CACHE_DIR: path.join(cacheRoot, 'packages'),
+        HOME: home,
+        PATH: `${path.dirname(bun)}:${process.env.PATH ?? ''}`,
+      }),
       timeoutMs: INSTALL_TIMEOUT_MS,
     },
     'reference.install-failed',
@@ -135,29 +149,17 @@ const installReference = async (directory: string, pin: ReferencePin, bun: strin
   await assertSource(directory, pin);
 };
 
-const withMaterializationLock = async <Value>(directory: string, run: () => Promise<Value>): Promise<Value> => {
-  const lockPath = `${directory}.lock`;
-  let lock: Awaited<ReturnType<typeof open>>;
-  try {
-    lock = await open(lockPath, 'wx', 0o600);
-  } catch (error) {
-    if (errorCode(error) === 'EEXIST') {
-      throw new VerificationRefusal(
-        'reference.busy',
-        `Another process materializes the reference (${path.basename(lockPath)}). If none runs, remove that file.`,
-      );
-    }
-    throw error;
-  }
-  try {
-    return await run();
-  } finally {
-    await lock.close();
-    await rm(lockPath, { force: true });
+const assertDependencies = async (directory: string, pin: ReferencePin): Promise<void> => {
+  const { sha256: actual } = await digestDependencies(directory);
+  if (actual !== pin.dependencySha256) {
+    throw new VerificationRefusal(
+      'reference.dependencies-mismatch',
+      `The installed dependencies digest to ${actual}, not the pinned ${pin.dependencySha256}.`,
+    );
   }
 };
 
-/** Reject a reference whose source, locks or installed dependencies differ from what was pinned and recorded. */
+/** Reject a reference whose source, locks or installed dependencies differ from the pin. */
 export const verifyReferenceTree = async (
   pin: ReferencePin,
   cacheRoot: string = verificationCacheRoot(),
@@ -169,20 +171,17 @@ export const verifyReferenceTree = async (
     throw new VerificationRefusal('reference.absent', 'The reference is not materialized. Run `reference` first.');
   }
   await assertSource(directory, pin);
-  const receipt = await readRecordFile(
-    DependencyReceipt,
-    dependencyReceiptPath(directory),
-    'reference.dependencies-unrecorded',
-    'The dependency receipt',
-  );
-  const { sha256: dependencySha256 } = await digestDependencies(directory);
-  if (receipt.commit !== pin.commit || receipt.bun !== pin.toolchain.bun || receipt.sha256 !== dependencySha256) {
-    throw new VerificationRefusal(
-      'reference.dependencies-mismatch',
-      'The installed dependencies differ from those recorded when the reference was materialized.',
-    );
+  await assertDependencies(directory, pin);
+  return { bun, directory, pin };
+};
+
+const removeInterruptedBuilds = async (directory: string): Promise<void> => {
+  const parent = path.dirname(directory);
+  for (const name of await readdir(parent)) {
+    if (name.startsWith(`${path.basename(directory)}.partial-`)) {
+      await rm(path.join(parent, name), { force: true, recursive: true });
+    }
   }
-  return { bun, dependencySha256, directory, pin };
 };
 
 /** Build the pinned source and its locked dependencies in the cache, or verify the copy already there. */
@@ -194,28 +193,20 @@ export const materializeReference = async (
   assertSupportedPlatform(pin);
   const bun = await resolvePinnedBun(pin.toolchain.bun);
   const directory = referenceDirectory(cacheRoot, pin.commit);
-  if (await directoryExists(directory)) {
-    return verifyReferenceTree(pin, cacheRoot);
-  }
   await mkdir(path.dirname(directory), { mode: 0o700, recursive: true });
-  return withMaterializationLock(directory, async () => {
+  return withLease(`${directory}.lock`, 'reference.busy', async () => {
+    if (await directoryExists(directory)) {
+      return verifyReferenceTree(pin, cacheRoot);
+    }
+    await removeInterruptedBuilds(directory);
     const staging = await mkdtemp(`${directory}.partial-`);
     try {
       const source = path.join(staging, 'source');
       await exportReferenceSource(pin, repository, source);
-      await installReference(source, pin, bun);
-      const { entries, sha256: dependencySha256 } = await digestDependencies(source);
-      const receipt: typeof DependencyReceipt.Type = {
-        bun: pin.toolchain.bun,
-        commit: pin.commit,
-        entries,
-        platform: `${process.platform}-${process.arch}`,
-        sha256: dependencySha256,
-        version: 1,
-      };
-      await writeFile(dependencyReceiptPath(directory), `${JSON.stringify(receipt, null, 2)}\n`, { mode: 0o600 });
+      await installReference(source, pin, bun, cacheRoot);
+      await assertDependencies(source, pin);
       await rename(source, directory);
-      return { bun, dependencySha256, directory, pin };
+      return { bun, directory, pin };
     } finally {
       await rm(staging, { force: true, recursive: true });
     }

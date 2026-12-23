@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { digestJson } from '../digest';
-import { moduleClosure } from './closure';
+import { digestVerifier, moduleClosure } from './closure';
 import type { CheckResult, PacketRecord, ReceiptIdentity, ReceiptRecord } from './records';
 import { deriveStatuses, loadRegister, receiptFileName, writeReceipt } from './register';
 
@@ -47,7 +47,12 @@ const result = (id: string, verdict: CheckResult['verdict'] = 'pass'): CheckResu
   verdict,
 });
 
-const receiptFor = (record: PacketRecord, overrides: Partial<ReceiptRecord> = {}): ReceiptRecord => ({
+/** `relied` lists the receipts the prerequisites had when this one was written, in their order. */
+const receiptFor = (
+  record: PacketRecord,
+  overrides: Partial<ReceiptRecord> = {},
+  relied: readonly ReceiptRecord[] = [],
+): ReceiptRecord => ({
   attempt: 1,
   decision: { approvedDifferences: [], nextAction: 'next', reason: 'all-checks-passed', verdict: 'pass' },
   execution: {
@@ -59,7 +64,7 @@ const receiptFor = (record: PacketRecord, overrides: Partial<ReceiptRecord> = {}
   },
   identity: identity(),
   packet: record.id,
-  prerequisites: Object.fromEntries(record.prerequisites.map((id) => [id, digestJson(identity())])),
+  prerequisites: Object.fromEntries(relied.map((receipt) => [receipt.packet, digestJson(receipt)])),
   version: 1,
   ...overrides,
 });
@@ -91,6 +96,7 @@ const declare = async (...packets: PacketRecord[]): Promise<void> => {
 
 const first = packet('H0');
 const second = packet('H1', { prerequisites: ['H0'] });
+const secondReceipt = (): ReceiptRecord => receiptFor(second, {}, [receiptFor(first)]);
 const current = new Map([
   ['H0', identity()],
   ['H1', identity()],
@@ -101,6 +107,7 @@ const statesOf = async (identities: ReadonlyMap<string, ReceiptIdentity> = curre
 
 describe('the packet declarations', () => {
   test.each([
+    ['no packet at all', [], 'register.empty'],
     ['an unknown prerequisite', [packet('H0', { prerequisites: ['H4'] })], 'register.unknown-prerequisite'],
     ['a cycle', [packet('H0', { prerequisites: ['H1'] }), second], 'register.unknown-prerequisite'],
     ['no check', [packet('H0', { checks: [] })], 'register.no-checks'],
@@ -150,6 +157,12 @@ describe('a receipt', () => {
     expect(loadRegister(directory)).rejects.toMatchObject({ code: 'register.receipt-altered' });
   });
 
+  test('names exactly the prerequisites of its packet', () => {
+    expect(writeReceipt(directory, second, receiptFor(second))).rejects.toMatchObject({
+      code: 'register.receipt-prerequisites-mismatch',
+    });
+  });
+
   test('cannot skip an attempt', async () => {
     await declare(first);
     await writeReceipt(directory, first, receiptFor(first, { attempt: 2 }));
@@ -167,7 +180,7 @@ describe('the state of a packet', () => {
   test('is passed when receipts match the current inputs', async () => {
     await declare(first, second);
     await writeReceipt(directory, first, receiptFor(first));
-    await writeReceipt(directory, second, receiptFor(second));
+    await writeReceipt(directory, second, secondReceipt());
     expect(await statesOf()).toEqual([['passed'], ['passed']]);
   });
 
@@ -180,17 +193,17 @@ describe('the state of a packet', () => {
   ])('is stale once %s changes, and its dependents wait again', async (_label, change, field) => {
     await declare(first, second);
     await writeReceipt(directory, first, receiptFor(first));
-    await writeReceipt(directory, second, receiptFor(second));
+    await writeReceipt(directory, second, secondReceipt());
     const moved = new Map(current).set('H0', identity(change));
     expect(await statesOf(moved)).toEqual([['stale', field], ['pending']]);
   });
 
-  test('is stale when a prerequisite was proved again under other inputs', async () => {
+  test('is stale when a prerequisite was proved again, even under the same inputs', async () => {
     await declare(first, second);
-    const changed = identity({ verifierSha256: 'c'.repeat(64) });
-    await writeReceipt(directory, first, receiptFor(first, { identity: changed }));
-    await writeReceipt(directory, second, receiptFor(second));
-    expect(await statesOf(new Map(current).set('H0', changed))).toEqual([['passed'], ['stale', 'prerequisite H0']]);
+    await writeReceipt(directory, first, receiptFor(first));
+    await writeReceipt(directory, second, secondReceipt());
+    await writeReceipt(directory, first, receiptFor(first, { attempt: 2 }));
+    expect(await statesOf()).toEqual([['passed'], ['stale', 'prerequisite H0']]);
   });
 
   test('is blocked once its attempts under one identity are spent, and reopens when the inputs change', async () => {
@@ -205,6 +218,18 @@ describe('the state of a packet', () => {
 });
 
 describe('the verifier closure', () => {
+  test('refuses declared data that lives outside the verifier', async () => {
+    const verifier = path.join(directory, 'verifier');
+    await mkdir(verifier);
+    await writeFile(path.join(directory, 'outside.json'), '{}');
+    await writeFile(path.join(verifier, 'inside.json'), '{}');
+    await symlink(path.join(directory, 'outside.json'), path.join(verifier, 'link.json'));
+    expect(await digestVerifier(verifier, [], ['inside.json'])).toHaveLength(64);
+    expect(digestVerifier(verifier, [], ['../outside.json'])).rejects.toMatchObject({ code: 'verifier.foreign-data' });
+    expect(digestVerifier(verifier, [], ['link.json'])).rejects.toMatchObject({ code: 'verifier.foreign-data' });
+    expect(digestVerifier(verifier, [], ['absent.json'])).rejects.toMatchObject({ code: 'verifier.missing-data' });
+  });
+
   test('follows relative imports and refuses one that leaves the verifier', async () => {
     const verifier = path.join(directory, 'verifier');
     await mkdir(verifier);

@@ -1,26 +1,27 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import type { Check } from './checks';
-import { digestJson } from './digest';
-import { h0Checks } from './packets/h0';
+import { PACKETS } from './packets/registry';
 import { collectInventory } from './reference/inventory';
 import {
   assertInventoryRegistered,
   loadRegisteredInventory,
   REGISTERED_INVENTORY_PATH,
 } from './reference/inventory-check';
-import { materializeReference, type ReferenceTree } from './reference/materialize';
-import { hostPlatform, loadReferencePin, type ReferencePin } from './reference/pin';
+import { materializeReference } from './reference/materialize';
+import { loadReferencePin } from './reference/pin';
 import { VerificationRefusal } from './refusal';
-import { digestVerifier } from './register/closure';
-import type { CheckResult, PacketRecord, ReceiptIdentity } from './register/records';
-import { type CurrentIdentities, deriveStatuses, loadRegister, type Register, writeReceipt } from './register/register';
-import { runPacket } from './run-packet';
+import type { CheckResult } from './register/records';
+import { deriveStatuses, loadRegister } from './register/register';
+import { identifyPackets, type Outcome, type VerifierLocation, verifyPackets } from './verify';
 
-const VERIFIER_DIRECTORY = import.meta.dir;
-const REPOSITORY = path.resolve(VERIFIER_DIRECTORY, '../..');
-const REGISTER_DIRECTORY = path.join(VERIFIER_DIRECTORY, 'register');
+const REPOSITORY = path.resolve(import.meta.dir, '../..');
+const LOCATION: VerifierLocation = {
+  packets: PACKETS,
+  register: path.join(import.meta.dir, 'register'),
+  repository: REPOSITORY,
+  verifier: import.meta.dir,
+};
 
 const USAGE = `Usage: bun run verification <operation>
 
@@ -31,25 +32,7 @@ const USAGE = `Usage: bun run verification <operation>
 `;
 
 /** Zero means every requirement of the invoked scope passed. A refusal is not a product failure. */
-const EXIT_CODES = { fail: 1, invalid: 2, pass: 0 } as const;
-
-type Outcome = keyof typeof EXIT_CODES;
-
-interface PacketImplementation {
-  readonly checks: readonly Check[];
-  /** The module whose imports, with the runner's, are what the packet's evidence rests on. */
-  readonly module: string;
-}
-
-const PACKETS: Readonly<Record<string, PacketImplementation>> = {
-  H0: { checks: h0Checks, module: 'packets/h0.ts' },
-};
-
-const RUNNER_MODULE = 'run-packet.ts';
-
-/** The harness draws no random input of its own; scenarios that need one derive it from this seed. */
-const SEED = 163;
-const CLOCK = 'fixture clocks are declared per scenario; durations are real';
+const EXIT_CODES: Readonly<Record<Outcome, number>> = { fail: 1, invalid: 2, pass: 0 };
 
 const print = (value: unknown): void => {
   process.stdout.write(`${JSON.stringify(value, null, 2)}\n`);
@@ -70,11 +53,11 @@ const withTemporaryDirectory = async <Value>(operate: (directory: string) => Pro
 
 const runReference = async (): Promise<Outcome> => {
   const pin = await loadReferencePin();
-  const tree = await materializeReference(pin, { repository: REPOSITORY });
+  await materializeReference(pin, { repository: REPOSITORY });
   print({
     bun: pin.toolchain.bun,
     commit: pin.commit,
-    dependencySha256: tree.dependencySha256,
+    dependencySha256: pin.dependencySha256,
     sourceSha256: pin.sourceSha256,
     tree: pin.tree,
     verdict: 'pass',
@@ -96,110 +79,27 @@ const runInventory = async (write: boolean): Promise<Outcome> => {
   return 'pass';
 };
 
-const implementationOf = (packet: PacketRecord): PacketImplementation => {
-  const implementation = PACKETS[packet.id];
-  if (implementation === undefined) {
-    throw new VerificationRefusal('register.unimplemented-packet', `Packet ${packet.id} has no implementation.`);
-  }
-  return implementation;
-};
-
-const identifyPackets = async (register: Register, pin: ReferencePin): Promise<CurrentIdentities> => {
-  const identities = new Map<string, ReceiptIdentity>();
-  for (const packet of register.packets) {
-    const { module } = implementationOf(packet);
-    identities.set(packet.id, {
-      candidateCommit: null,
-      clock: CLOCK,
-      locks: pin.locks,
-      packetSha256: digestJson(packet),
-      platform: hostPlatform(),
-      referenceCommit: pin.commit,
-      referenceSourceSha256: pin.sourceSha256,
-      seed: SEED,
-      toolchain: pin.toolchain,
-      verifierSha256: await digestVerifier(VERIFIER_DIRECTORY, [RUNNER_MODULE, module], packet.data),
-    });
-  }
-  return identities;
-};
-
 const runStatus = async (): Promise<Outcome> => {
   const pin = await loadReferencePin();
-  const register = await loadRegister(REGISTER_DIRECTORY);
-  const statuses = deriveStatuses(register, await identifyPackets(register, pin));
+  const register = await loadRegister(LOCATION.register);
+  const statuses = deriveStatuses(register, await identifyPackets(LOCATION, register, pin));
   const next = statuses.find(({ state }) => state !== 'passed');
   print({ next: next?.id ?? null, packets: statuses, reference: pin.commit });
   return statuses.every(({ state }) => state === 'passed') ? 'pass' : 'invalid';
 };
 
-/** The packets asked for and what they rest on, in register order. */
-const selectPackets = (register: Register, requested: readonly string[]): readonly PacketRecord[] => {
-  if (requested.length === 0) {
-    return register.packets;
-  }
-  const selected = new Set<string>();
-  const include = (id: string): void => {
-    const packet = register.packets.find((candidate) => candidate.id === id);
-    if (packet === undefined) {
-      throw new VerificationRefusal('register.unknown-packet', `No packet ${id} is declared.`);
-    }
-    selected.add(id);
-    packet.prerequisites.forEach(include);
-  };
-  requested.forEach(include);
-  return register.packets.filter(({ id }) => selected.has(id));
-};
-
 const reportCheck = ({ durationMs, id, reason, verdict }: CheckResult): void =>
   report(`${verdict.padEnd(7)} ${id} (${reason}, ${durationMs} ms)`);
 
-const worstOutcome = (verdicts: readonly string[]): Outcome => {
-  if (verdicts.includes('fail')) {
-    return 'fail';
-  }
-  return verdicts.length > 0 && verdicts.every((verdict) => verdict === 'pass') ? 'pass' : 'invalid';
-};
-
 const runVerify = async (requested: readonly string[], record: boolean): Promise<Outcome> => {
   const pin = await loadReferencePin();
-  let register = await loadRegister(REGISTER_DIRECTORY);
-  const identities = await identifyPackets(register, pin);
-  let materialized: Promise<ReferenceTree> | undefined;
-  const tree = (): Promise<ReferenceTree> => {
-    materialized ??= materializeReference(pin, { repository: REPOSITORY });
-    return materialized;
-  };
-  const verdicts: Record<string, string> = {};
-  const command = ['bun run verification verify', ...requested].join(' ');
-  for (const packet of selectPackets(register, requested)) {
-    const { checks } = implementationOf(packet);
-    const receipt = await runPacket({
-      checks,
-      command,
-      identities,
-      onCheck: reportCheck,
-      packet,
-      pin,
-      register,
-      repository: REPOSITORY,
-      tree,
-    });
-    if (record) {
-      await writeReceipt(REGISTER_DIRECTORY, packet, receipt);
-      register = await loadRegister(REGISTER_DIRECTORY);
-    } else {
-      const receipts = new Map(register.receipts);
-      receipts.set(packet.id, [...(receipts.get(packet.id) ?? []), receipt]);
-      register = { ...register, receipts };
-    }
-    verdicts[packet.id] = receipt.decision.verdict;
-    if (receipt.decision.verdict !== 'pass') {
-      break;
-    }
-  }
-  const outcome = worstOutcome(Object.values(verdicts));
-  print({ packets: verdicts, recorded: record, reference: pin.commit, verdict: outcome });
+  const { outcome, packets } = await verifyPackets(LOCATION, pin, {
+    onCheck: reportCheck,
+    onDiagnostic: report,
+    record,
+    requested,
+  });
+  print({ packets, recorded: record, reference: pin.commit, verdict: outcome });
   return outcome;
 };
 
@@ -228,6 +128,9 @@ if (import.meta.main) {
   } catch (error) {
     if (!(error instanceof VerificationRefusal)) {
       throw error;
+    }
+    if (error.detail !== undefined) {
+      report(error.detail);
     }
     print({ code: error.code, message: error.message, verdict: 'invalid' });
     process.exitCode = EXIT_CODES.invalid;

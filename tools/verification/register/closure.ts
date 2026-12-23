@@ -1,4 +1,4 @@
-import { readFile, stat } from 'node:fs/promises';
+import { lstat, readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { byCodeUnit, digestTree, sha256 } from '../digest';
 import { VerificationRefusal } from '../refusal';
@@ -35,9 +35,13 @@ export const moduleClosure = async (directory: string, roots: readonly string[])
 
 const digestDataPath = async (directory: string, dataPath: string): Promise<string> => {
   const absolutePath = path.join(directory, dataPath);
-  const stats = await stat(absolutePath).catch(() => {
+  const stats = await lstat(absolutePath).catch(() => {
     throw new VerificationRefusal('verifier.missing-data', `The packet declares ${dataPath}, which does not exist.`);
   });
+  const located = path.relative(await realpath(directory), await realpath(absolutePath));
+  if (stats.isSymbolicLink() || located !== path.normalize(dataPath) || located.startsWith('..')) {
+    throw new VerificationRefusal('verifier.foreign-data', `${dataPath} is not a file of the verifier.`);
+  }
   return stats.isDirectory() ? (await digestTree(absolutePath)).sha256 : sha256(await readFile(absolutePath));
 };
 

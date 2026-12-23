@@ -12,7 +12,7 @@ export const decodeRecord = <S extends Schema.Top & { readonly DecodingServices:
   try {
     return Schema.decodeUnknownSync(schema, { onExcessProperty: 'error' })(value);
   } catch (error) {
-    throw new VerificationRefusal(code, `${label} is not a valid record: ${errorMessage(error)}`);
+    throw new VerificationRefusal(code, `${label} is not a valid record.`, { detail: errorMessage(error) });
   }
 };
 
@@ -20,7 +20,7 @@ export const parseJsonText = (text: string, code: string, label: string): unknow
   try {
     return JSON.parse(text) as unknown;
   } catch (error) {
-    throw new VerificationRefusal(code, `${label} is not JSON: ${errorMessage(error)}`);
+    throw new VerificationRefusal(code, `${label} is not JSON.`, { detail: errorMessage(error) });
   }
 };
 

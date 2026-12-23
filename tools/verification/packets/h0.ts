@@ -16,19 +16,16 @@ const reconstruction: Check = {
   run: async ({ pin, repository, temporaryDirectory, tree }) => {
     const directory = path.join(temporaryDirectory, 'source');
     await exportReferenceSource(pin, repository, directory);
-    const fresh = await digestReferenceSource(directory);
-    const { dependencySha256, directory: cached } = await tree();
-    const materialized = await digestReferenceSource(cached);
-    const evidence = {
+    const { entries, sha256: sourceSha256 } = await digestReferenceSource(directory);
+    // Both the fresh export and the cached tree refuse any digest other than the pinned one.
+    await tree();
+    return passed('reference.reconstructed', {
       commit: pin.commit,
-      dependencySha256,
-      files: fresh.entries,
-      sourceSha256: fresh.sha256,
+      dependencySha256: pin.dependencySha256,
+      files: entries,
+      sourceSha256,
       tree: pin.tree,
-    };
-    return fresh.sha256 === materialized.sha256
-      ? passed('reference.reconstructed', evidence)
-      : failed('reference.not-reproducible', evidence);
+    });
   },
 };
 
@@ -83,6 +80,18 @@ const alteredSource: Check = {
     await appendFile(path.join(altered, 'apps/cli/src/quota.ts'), '\n');
     const drifted = await digestReferenceSource(altered);
     return judgeChallenges([
+      {
+        expected: { code: 'reference.not-a-commit' },
+        fault: 'tree object pinned as the commit',
+        observed: await refusalOf(() => exportReferenceSource({ ...pin, commit: pin.tree }, repository, wrongTree)),
+      },
+      {
+        expected: { code: 'reference.not-contained' },
+        fault: 'older commit pinned, without the change the pin claims',
+        observed: await refusalOf(() =>
+          exportReferenceSource({ ...pin, commit: pin.planning.main }, repository, wrongTree),
+        ),
+      },
       {
         expected: { code: 'reference.tree-mismatch' },
         fault: 'commit pinned with another tree',

@@ -2,7 +2,7 @@ import path from 'node:path';
 import { readRecordFile } from '../decode';
 import { canonicalJson } from '../digest';
 import { VerificationRefusal } from '../refusal';
-import { type Inventory, type InventoryItem, InventoryRecord } from './inventory';
+import { type Inventory, type InventoryItem, InventoryRecord, sealInventory } from './inventory';
 
 export const REGISTERED_INVENTORY_PATH = path.join(import.meta.dir, 'inventory.json');
 
@@ -66,8 +66,16 @@ export const compareInventories = (registered: Inventory, observed: Inventory): 
   });
 };
 
-export const loadRegisteredInventory = async (filePath: string = REGISTERED_INVENTORY_PATH): Promise<Inventory> =>
-  readRecordFile(InventoryRecord, filePath, 'inventory.invalid-register', 'The registered inventory');
+/** Read the register and compute its counts and digests again: a hand-edited or doubled entry is refused. */
+export const loadRegisteredInventory = async (filePath: string = REGISTERED_INVENTORY_PATH): Promise<Inventory> => {
+  const code = 'inventory.invalid-register';
+  const registered = await readRecordFile(InventoryRecord, filePath, code, 'The registered inventory');
+  const items = Object.entries(registered.surfaces).map(([surface, declared]) => [surface, declared.items] as const);
+  if (canonicalJson(sealInventory(registered.commit, Object.fromEntries(items))) !== canonicalJson(registered)) {
+    throw new VerificationRefusal(code, 'The registered inventory does not match its own counts and digests.');
+  }
+  return registered;
+};
 
 export const assertInventoryRegistered = (registered: Inventory, observed: Inventory): void => {
   if (registered.commit !== observed.commit) {

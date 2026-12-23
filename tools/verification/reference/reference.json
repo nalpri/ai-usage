@@ -6,6 +6,7 @@
       "pullRequest": 250
     }
   ],
+  "dependencySha256": "6ec33179cb92c43322c18f0d4aa50f207711929e5677ef26cd27b6a640961062",
   "locks": {
     "bun.lock": "da23dd027556514b49310e068d63716df78b84cb6a547394aeddc095c99ffe9d",
     "flake.lock": "a52bdf3a3b9a069175d3af298234c3cf7adeba54540833eed6ad902e9ccc0a64"

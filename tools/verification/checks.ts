@@ -1,7 +1,7 @@
 import type { JsonValue } from './digest';
 import type { ReferenceTree } from './reference/materialize';
 import type { ReferencePin } from './reference/pin';
-import { errorMessage, VerificationRefusal } from './refusal';
+import { errorCode, errorMessage, VerificationRefusal } from './refusal';
 
 /**
  * `fail` is a statement about the product or about a control that did not fire. `invalid` is a statement
@@ -66,7 +66,8 @@ export const judgeChallenge = (expected: Rejection, observed: readonly Rejection
   if (observed.length === 0) {
     return failed('challenge.not-detected', evidence);
   }
-  return observed.every((rejection) => sameRejection(expected, rejection))
+  // Exactly one: a fault reported twice, or beside another rejection, is not the detection it claims to be.
+  return observed.length === 1 && observed.every((rejection) => sameRejection(expected, rejection))
     ? passed('challenge.detected', evidence)
     : failed('challenge.wrong-reason', evidence);
 };
@@ -84,14 +85,35 @@ export const refusalOf = async (run: () => Promise<unknown>): Promise<Rejection[
   }
 };
 
-export const runCheck = async (check: Check, context: CheckContext): Promise<CheckReport> => {
+const describeError = (error: unknown): { readonly detail: string; readonly report: CheckReport } => {
+  if (error instanceof VerificationRefusal) {
+    return {
+      detail: error.detail ?? '',
+      report: { evidence: { message: error.message }, reason: error.code, verdict: 'invalid' },
+    };
+  }
+  // The message of an arbitrary error may hold a host path, so only its name and code are recorded.
+  const evidence = { code: errorCode(error) ?? null, name: error instanceof Error ? error.name : typeof error };
+  return {
+    detail: errorMessage(error),
+    report: { evidence, reason: 'harness.unexpected-error', verdict: 'invalid' },
+  };
+};
+
+/** `onDiagnostic` receives what a person needs to diagnose the check and a receipt must not hold. */
+export const runCheck = async (
+  check: Check,
+  context: CheckContext,
+  onDiagnostic: (detail: string) => void = () => undefined,
+): Promise<CheckReport> => {
   try {
     return await check.run(context);
   } catch (error) {
-    if (error instanceof VerificationRefusal) {
-      return { evidence: { message: error.message }, reason: error.code, verdict: 'invalid' };
+    const { detail, report } = describeError(error);
+    if (detail !== '') {
+      onDiagnostic(detail);
     }
-    return { evidence: { message: errorMessage(error) }, reason: 'harness.unexpected-error', verdict: 'invalid' };
+    return report;
   }
 };
 

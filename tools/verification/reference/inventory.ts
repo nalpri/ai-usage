@@ -1,11 +1,20 @@
-import { readdir, readFile } from 'node:fs/promises';
+import { readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { Schema } from 'effect';
-import ts from 'typescript';
 import { decodeRecord, parseJsonText } from '../decode';
 import { byCodeUnit, digestJson, walkTree } from '../digest';
 import { VerificationRefusal } from '../refusal';
 import { hostToolEnvironment, requireCommand } from '../run-command';
+import {
+  exportedNames,
+  interceptedPaths,
+  listenerEndpoints,
+  parseSource,
+  registeredTools,
+  requestHandlers,
+  unionLiterals,
+  unreadable,
+} from './declarations';
 import type { ReferenceTree } from './materialize';
 
 /** One thing the product exposes, under an identity that survives a move of its implementation. */
@@ -60,108 +69,12 @@ const ProbeOutput = Schema.Struct({
 
 type SurfaceItems = Record<string, InventoryItem[]>;
 
-const unreadable = (file: string, problem: string): VerificationRefusal =>
-  new VerificationRefusal('inventory.unreadable-declaration', `${file} ${problem}.`);
-
-const parseSource = async (directory: string, file: string): Promise<ts.SourceFile> =>
-  ts.createSourceFile(file, await readFile(path.join(directory, file), 'utf8'), ts.ScriptTarget.Latest, true);
-
-const literalText = (node: ts.TypeNode | undefined): string | undefined =>
-  node !== undefined && ts.isLiteralTypeNode(node) && ts.isStringLiteral(node.literal) ? node.literal.text : undefined;
-
-/** The string literals `property` takes across the members of a declared union, intersections included. */
-const unionLiterals = (source: ts.SourceFile, typeName: string, property: string): string[] => {
-  const alias = source.statements.find(
-    (statement): statement is ts.TypeAliasDeclaration =>
-      ts.isTypeAliasDeclaration(statement) && statement.name.text === typeName,
-  );
-  if (alias === undefined) {
-    throw unreadable(source.fileName, `declares no type ${typeName}`);
-  }
-  const literalIn = (node: ts.TypeNode): string | undefined => {
-    if (ts.isParenthesizedTypeNode(node)) {
-      return literalIn(node.type);
-    }
-    if (ts.isIntersectionTypeNode(node)) {
-      return node.types.map(literalIn).find((literal) => literal !== undefined);
-    }
-    if (!ts.isTypeLiteralNode(node)) {
-      return;
-    }
-    const member = node.members.find(
-      (candidate): candidate is ts.PropertySignature =>
-        ts.isPropertySignature(candidate) && ts.isIdentifier(candidate.name) && candidate.name.text === property,
-    );
-    return literalText(member?.type);
-  };
-  const members = ts.isUnionTypeNode(alias.type) ? [...alias.type.types] : [alias.type];
-  return members.map((member) => {
-    const literal = literalIn(member);
-    if (literal === undefined) {
-      throw unreadable(source.fileName, `has a member of ${typeName} without a literal ${property}`);
-    }
-    return literal;
-  });
-};
-
-const visitNodes = (node: ts.Node, visit: (node: ts.Node) => void): void => {
-  visit(node);
-  ts.forEachChild(node, (child) => visitNodes(child, visit));
-};
-
-const registeredTools = (source: ts.SourceFile): string[] => {
-  const names: string[] = [];
-  visitNodes(source, (node) => {
-    if (
-      !(ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) ||
-      node.expression.name.text !== 'registerTool'
-    ) {
-      return;
-    }
-    const [name] = node.arguments;
-    if (name === undefined || !ts.isStringLiteral(name)) {
-      throw unreadable(source.fileName, 'registers an MCP tool without a literal name');
-    }
-    names.push(name.text);
-  });
-  return names;
-};
-
-/** The control listener dispatches by comparing `pathname` with string literals. */
-const comparedPathnames = (source: ts.SourceFile): string[] => {
-  const names = new Set<string>();
-  visitNodes(source, (node) => {
-    if (
-      ts.isBinaryExpression(node) &&
-      node.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken &&
-      ts.isIdentifier(node.left) &&
-      node.left.text === 'pathname' &&
-      ts.isStringLiteral(node.right)
-    ) {
-      names.add(node.right.text);
-    }
-  });
-  return [...names];
-};
-
-const exportedNames = (source: ts.SourceFile): string[] =>
-  source.statements.flatMap((statement) => {
-    const modifiers = ts.canHaveModifiers(statement) ? ts.getModifiers(statement) : undefined;
-    if (!modifiers?.some(({ kind }) => kind === ts.SyntaxKind.ExportKeyword)) {
-      return [];
-    }
-    if (ts.isVariableStatement(statement)) {
-      return statement.declarationList.declarations.flatMap(({ name }) => (ts.isIdentifier(name) ? [name.text] : []));
-    }
-    return ts.isFunctionDeclaration(statement) && statement.name !== undefined ? [statement.name.text] : [];
-  });
+const item = (id: string, attributes: InventoryItem['attributes'] = {}): InventoryItem => ({ attributes, id });
 
 const routeOf = (directory: string): string => {
   const segments = directory.split('/').filter((segment) => segment !== '' && !ROUTE_GROUP.test(segment));
   return `/${segments.join('/')}`;
 };
-
-const item = (id: string, attributes: InventoryItem['attributes'] = {}): InventoryItem => ({ attributes, id });
 
 const push = (surfaces: SurfaceItems, surface: string, ...items: InventoryItem[]): void => {
   const existing = surfaces[surface] ?? [];
@@ -218,6 +131,26 @@ const collectRoutes = async (directory: string, surfaces: SurfaceItems): Promise
   }
 };
 
+const WEB_SOURCE = 'apps/web/src';
+const SERVER_MODULE = /\.server\.ts$|(?:^|\/)server\/.+\.ts$/;
+const TEST_MODULE = /\.(?:test|spec|fixture|test-helper|test-support)\.ts$/;
+
+const collectRequestHandlers = async (directory: string, surfaces: SurfaceItems): Promise<void> => {
+  const handlers = requestHandlers(await parseSource(directory, `${WEB_SOURCE}/hooks.server.ts`));
+  push(surfaces, 'web.handler', ...handlers.map((name, order) => item(name, { order })));
+  push(surfaces, 'web.intercepted');
+  for (const { kind, path: file } of await walkTree(path.join(directory, WEB_SOURCE))) {
+    if (kind === 'file' && SERVER_MODULE.test(file) && !TEST_MODULE.test(file)) {
+      const intercepted = interceptedPaths(await parseSource(directory, `${WEB_SOURCE}/${file}`));
+      push(
+        surfaces,
+        'web.intercepted',
+        ...intercepted.map(({ methods, path: id }) => item(id, { methods: methods.join(' ') })),
+      );
+    }
+  }
+};
+
 const collectDeclarations = async (directory: string, surfaces: SurfaceItems): Promise<void> => {
   const adapterDirectory = 'packages/mcp-adapter/src';
   const adapterFiles = (await readdir(path.join(directory, adapterDirectory)))
@@ -235,7 +168,7 @@ const collectDeclarations = async (directory: string, surfaces: SurfaceItems): P
   const modes = await parseSource(directory, 'apps/usage-engine/src/process-arguments.ts');
   push(surfaces, 'engine.mode', ...unionLiterals(modes, 'UsageEngineProcessMode', 'mode').map((mode) => item(mode)));
   const listener = await parseSource(directory, 'apps/usage-engine/src/control-server.ts');
-  push(surfaces, 'engine.endpoint', ...comparedPathnames(listener).map((pathname) => item(pathname)));
+  push(surfaces, 'engine.endpoint', ...listenerEndpoints(listener).map((endpoint) => item(endpoint)));
 };
 
 const scalarAttributes = (record: Readonly<Record<string, unknown>>): InventoryItem['attributes'] =>
@@ -283,7 +216,11 @@ const collectRuntimeDeclarations = async (
   );
 };
 
-const seal = (commit: string, surfaces: SurfaceItems): Inventory => {
+/** Sorted, counted and digested, so two collections of one tree are equal and a doubled identity is refused. */
+export const sealInventory = (
+  commit: string,
+  surfaces: Readonly<Record<string, readonly InventoryItem[]>>,
+): Inventory => {
   const sealed = Object.fromEntries(
     Object.entries(surfaces)
       .sort(([left], [right]) => byCodeUnit(left, right))
@@ -310,7 +247,8 @@ export const collectInventory = async (
 ): Promise<Inventory> => {
   const surfaces: SurfaceItems = {};
   await collectRoutes(tree.directory, surfaces);
+  await collectRequestHandlers(tree.directory, surfaces);
   await collectDeclarations(tree.directory, surfaces);
   await collectRuntimeDeclarations(tree.directory, tree.bun, temporaryDirectory, surfaces);
-  return seal(commit, surfaces);
+  return sealInventory(commit, surfaces);
 };

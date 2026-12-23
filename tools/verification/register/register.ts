@@ -31,6 +31,9 @@ const duplicateIn = (values: readonly string[]): string | undefined =>
   values.find((value, index) => values.indexOf(value) !== index);
 
 const assertPackets = (packets: readonly PacketRecord[]): void => {
+  if (packets.length === 0) {
+    refuse('register.empty', 'The register declares no packet, so nothing it reports would mean anything.');
+  }
   const ids = packets.map(({ id }) => id);
   const duplicate = duplicateIn(ids);
   if (duplicate !== undefined) {
@@ -68,6 +71,12 @@ export const assertReceipt = (packet: PacketRecord, receipt: ReceiptRecord): voi
   if (receipt.packet !== packet.id) {
     refuse('register.receipt-packet-mismatch', `A receipt of ${receipt.packet} is filed under ${packet.id}.`);
   }
+  if (!sameMembers(Object.keys(receipt.prerequisites), packet.prerequisites)) {
+    refuse(
+      'register.receipt-prerequisites-mismatch',
+      `Receipt ${packet.id}-${receipt.attempt} does not name exactly the packet's prerequisites.`,
+    );
+  }
   if (receipt.decision.verdict === 'blocked') {
     return;
   }
@@ -88,7 +97,11 @@ export const assertReceipt = (packet: PacketRecord, receipt: ReceiptRecord): voi
   }
 };
 
-/** Receipts are stored with a digest of their content, so an edited one is refused rather than believed. */
+/**
+ * Receipts are stored with a digest of their content. It catches corruption and a careless edit, not a forger:
+ * whoever edits a receipt can compute the digest again. A receipt from an untrusted branch proves nothing, and
+ * the checks themselves run again wherever the result matters.
+ */
 const openReceipt = (value: unknown, label: string): ReceiptRecord => {
   const record = typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {};
   const { sha256: seal, ...content } = record;
@@ -179,11 +192,12 @@ export const movedFields = (recorded: ReceiptIdentity, current: ReceiptIdentity)
 
 export type CurrentIdentities = ReadonlyMap<string, ReceiptIdentity>;
 
-const prerequisitesMoved = (receipt: ReceiptRecord, identities: CurrentIdentities): string[] =>
+/** The prerequisites whose latest receipt is not the one this receipt was built on. */
+const prerequisitesMoved = (receipt: ReceiptRecord, { receipts }: Register): string[] =>
   Object.entries(receipt.prerequisites)
     .filter(([id, recorded]) => {
-      const current = identities.get(id);
-      return current === undefined || digestJson(current) !== recorded;
+      const latest = receipts.get(id)?.at(-1);
+      return latest === undefined || digestJson(latest) !== recorded;
     })
     .map(([id]) => `prerequisite ${id}`);
 
@@ -207,7 +221,7 @@ export const deriveStatuses = (register: Register, identities: CurrentIdentities
     if (latest === undefined || identity === undefined) {
       return status('ready');
     }
-    const moved = [...movedFields(latest.identity, identity), ...prerequisitesMoved(latest, identities)];
+    const moved = [...movedFields(latest.identity, identity), ...prerequisitesMoved(latest, register)];
     if (moved.length > 0) {
       return status('stale', moved);
     }

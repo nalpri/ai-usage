@@ -1,12 +1,15 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { appendFile, chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { appendFile, chmod, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { digestTree, sha256 } from '../digest';
+import { VerificationRefusal } from '../refusal';
 import { hostToolEnvironment, requireCommand } from '../run-command';
 import { compareInventories, loadRegisteredInventory } from './inventory-check';
-import { digestReferenceSource, exportReferenceSource, verifyReferenceTree } from './materialize';
+import { digestReferenceSource, exportReferenceSource, materializeReference, verifyReferenceTree } from './materialize';
 import { assertSupportedPlatform, hostPlatform, loadReferencePin, type ReferencePin } from './pin';
+
+const EMPTY_DEPENDENCIES = sha256('');
 
 let root = '';
 let repository = '';
@@ -27,7 +30,8 @@ const commitSource = async (): Promise<ReferencePin> => {
   const commit = (await git('rev-parse', 'HEAD')).trim();
   return {
     commit,
-    contains: [],
+    contains: [{ commit, pullRequest: 1 }],
+    dependencySha256: EMPTY_DEPENDENCIES,
     locks: { 'bun.lock': sha256('locked\n') },
     planning: { main: commit, quotas: commit },
     platforms: [hostPlatform()],
@@ -86,36 +90,60 @@ describe('the exported source', () => {
     });
     expect(attempt({ commit: 'f'.repeat(40) }, 'd')).rejects.toMatchObject({ code: 'reference.commit-unavailable' });
   });
+
+  test('is refused when the pin names a tree, or misses a change it claims to contain', async () => {
+    const older = await commitSource();
+    await appendFile(path.join(repository, 'source.ts'), 'newer\n');
+    await git('commit', '--quiet', '--no-gpg-sign', '-am', 'newer');
+    const newer = (await git('rev-parse', 'HEAD')).trim();
+    const attempt = (change: Partial<ReferencePin>, name: string) =>
+      exportReferenceSource({ ...older, ...change }, repository, path.join(root, name));
+    expect(attempt({ commit: older.tree }, 'a')).rejects.toMatchObject({ code: 'reference.not-a-commit' });
+    expect(attempt({ contains: [{ commit: newer, pullRequest: 2 }] }, 'b')).rejects.toMatchObject({
+      code: 'reference.not-contained',
+    });
+  });
 });
 
 describe('the cached reference', () => {
-  const cacheWith = async (pin: ReferencePin): Promise<string> => {
+  const cacheWith = async (pin: ReferencePin): Promise<{ directory: string; pin: ReferencePin }> => {
     const directory = path.join(root, 'cache', 'reference', pin.commit);
     await exportReferenceSource(pin, repository, directory);
     await mkdir(path.join(directory, 'node_modules', 'dependency'), { recursive: true });
     await writeFile(path.join(directory, 'node_modules', 'dependency', 'index.js'), 'module.exports = 1;\n');
-    const { entries, sha256: digest } = await digestTree(path.join(directory, 'node_modules'));
-    const receipt = {
-      bun: Bun.version,
-      commit: pin.commit,
-      entries,
-      platform: hostPlatform(),
-      sha256: digest,
-      version: 1,
-    };
-    await writeFile(`${directory}.dependencies.json`, JSON.stringify(receipt));
-    return directory;
+    const { sha256: dependencySha256 } = await digestTree(path.join(directory, 'node_modules'));
+    return { directory, pin: { ...pin, dependencySha256 } };
   };
 
   test('is accepted untouched, and refused after a change to a source or to a dependency', async () => {
-    const pin = await commitSource();
-    const directory = await cacheWith(pin);
+    const { directory, pin } = await cacheWith(await commitSource());
     const cache = path.join(root, 'cache');
     expect(await verifyReferenceTree(pin, cache)).toMatchObject({ directory });
     await appendFile(path.join(directory, 'node_modules', 'dependency', 'index.js'), '\n');
     expect(verifyReferenceTree(pin, cache)).rejects.toMatchObject({ code: 'reference.dependencies-mismatch' });
     await chmod(path.join(directory, 'source.ts'), 0o755);
     expect(verifyReferenceTree(pin, cache)).rejects.toMatchObject({ code: 'reference.source-mismatch' });
+  });
+
+  test('is refused once something was generated inside it', async () => {
+    const { directory, pin } = await cacheWith(await commitSource());
+    await mkdir(path.join(directory, 'packages/one/node_modules'), { recursive: true });
+    await writeFile(path.join(directory, 'packages/one/node_modules/injected.js'), '1');
+    expect(verifyReferenceTree(pin, path.join(root, 'cache'))).rejects.toMatchObject({
+      code: 'reference.source-mismatch',
+    });
+  });
+
+  test('replaces an interrupted build and leaves no lease', async () => {
+    const pin = await commitSource();
+    const cacheRoot = path.join(root, 'cache');
+    const directory = path.join(cacheRoot, 'reference', pin.commit);
+    await mkdir(`${directory}.partial-dead`, { recursive: true });
+    await writeFile(`${directory}.lock`, '1 1');
+    // The synthetic package has no dependency to install, so the build stops there, after both cleanups.
+    expect(materializeReference(pin, { cacheRoot, repository })).rejects.toBeInstanceOf(VerificationRefusal);
+    await materializeReference(pin, { cacheRoot, repository }).catch(() => undefined);
+    expect(await readdir(path.join(cacheRoot, 'reference'))).toEqual([]);
   });
 
   test('is refused when absent', async () => {
@@ -125,6 +153,18 @@ describe('the cached reference', () => {
 });
 
 describe('the registered inventory', () => {
+  test('is refused once an entry was doubled or edited by hand', async () => {
+    const registered = await loadRegisteredInventory();
+    const pages = registered.surfaces['web.page'];
+    const file = path.join(root, 'inventory.json');
+    const items = [...(pages?.items ?? []), ...(pages?.items.slice(0, 1) ?? [])];
+    for (const altered of [items, items.slice(2)]) {
+      const surfaces = { ...registered.surfaces, 'web.page': { count: altered.length, items: altered, sha256: 'x' } };
+      await writeFile(file, JSON.stringify({ ...registered, surfaces }));
+      expect(await loadRegisteredInventory(file).catch((error: unknown) => error)).toBeInstanceOf(VerificationRefusal);
+    }
+  });
+
   test('agrees with itself and names each kind of drift', async () => {
     const registered = await loadRegisteredInventory();
     expect(compareInventories(registered, registered)).toEqual([]);

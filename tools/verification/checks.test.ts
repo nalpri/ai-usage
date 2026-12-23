@@ -1,6 +1,8 @@
 import { describe, expect, test } from 'bun:test';
+import { readFile } from 'node:fs/promises';
 import { type Check, judgeChallenge, judgeChallenges, passed, refusalOf, runCheck } from './checks';
 import { VerificationRefusal } from './refusal';
+import { hostToolEnvironment, requireCommand } from './run-command';
 
 const expected = { code: 'inventory.missing-operation', identity: 'web.rpc/quota.history' };
 
@@ -25,6 +27,7 @@ describe('a challenge', () => {
   test.each([
     ['another code', [{ code: 'inventory.changed-operation', identity: expected.identity }]],
     ['another identity', [{ code: expected.code, identity: 'web.rpc/work.attention' }]],
+    ['the same rejection twice', [expected, expected]],
     ['an extra rejection', [expected, { code: 'inventory.missing-surface', identity: 'web.rpc' }]],
   ])('fails on %s', (_label, observed) => {
     expect(judgeChallenge(expected, observed)).toMatchObject({ reason: 'challenge.wrong-reason', verdict: 'fail' });
@@ -48,6 +51,26 @@ describe('a challenge', () => {
 });
 
 describe('a check that reaches no verdict', () => {
+  test.each([
+    ['an unexpected error', () => readFile('/nowhere/private-name')],
+    [
+      'a failed command',
+      () =>
+        requireCommand(
+          ['git', '-C', '/nowhere/private-name', 'status'],
+          { cwd: '/', env: hostToolEnvironment() },
+          'test.failed',
+        ),
+    ],
+  ])('sends a path met by %s to the terminal and keeps it out of the report', async (_label, run) => {
+    const details: string[] = [];
+    const failing = checkRunning(async () => passed(String(await run())));
+    const report = await runCheck(failing, context, (detail) => details.push(detail));
+    expect(report.verdict).toBe('invalid');
+    expect(JSON.stringify(report)).not.toContain('private-name');
+    expect(details.join('\n')).toContain('private-name');
+  });
+
   test('is invalid, under the refusal code or as an unexpected error, and never a failure', async () => {
     const refused = checkRunning(() => Promise.reject(new VerificationRefusal('reference.absent', 'absent')));
     const crashed = checkRunning(() => Promise.reject(new Error('boom')));

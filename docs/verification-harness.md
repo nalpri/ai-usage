@@ -36,16 +36,21 @@ pinned commit, so a shallow clone must fetch that commit first.
 
 [`reference.json`](../tools/verification/reference/reference.json) pins the
 full commit, its tree, a content digest, the lockfiles and the Bun release. A
-branch, a tag or a short SHA is refused. Every run checks the source and the
-installed dependencies before using them.
+branch, a tag or a short SHA is refused. So is a commit that does not descend
+from the changes the pin claims. The installed dependencies have their own
+pinned digest. Every run checks both before using them. The install uses its
+own home and package cache, never the operator's. An interrupted build is
+replaced by the next run.
 
 [`inventory.json`](../tools/verification/reference/inventory.json) lists what
-the reference exposes: web procedures, HTTP routes, pages, server loads, CLI
-commands, engine commands, MCP tools, collection sources, stored queries and
+the reference exposes: web procedures, HTTP routes, pages, server loads,
+request handlers and the paths they answer themselves, CLI commands, engine
+endpoints and commands, MCP tools, collection sources, stored queries and
 store objects. It is computed from the declarations and one disposable store.
-An operation missing from either side stops the run. After an approved change
-of reference, `bun run verification inventory --write` records the new list
-for review.
+A declaration the inventory cannot read stops it, so a new way of routing is
+never mistaken for an absent route. An operation missing from either side also
+stops the run. After an approved change of reference,
+`bun run verification inventory --write` records the new list for review.
 
 Pull request [#250](https://github.com/nalpri/ai-usage/pull/250) is part of the
 reference. Against the `main` commit plan 163 was written from, the integrated
@@ -58,12 +63,15 @@ stored queries now sit in one catalogue.
 A packet is a unit of harness work with declared checks, prerequisites and a
 stop condition. A receipt records one attempt and is never edited. The state of
 a packet is derived: its latest receipt must pass, match the current reference,
-lockfiles, toolchain and verifier code, and rest on prerequisites that still
-hold. Anything else is stale, and `status` names the input that moved.
+lockfiles, toolchain and verifier code, and rest on the receipts its
+prerequisites still have. Anything else is stale, and `status` names the input
+that moved.
 
 `bun run verification verify --record` files receipts in
-[`register/receipts`](../tools/verification/register/receipts).
+[`register/receipts`](../tools/verification/register/receipts). The digest
+inside a receipt catches corruption and careless edits, not a forger. A receipt
+from an untrusted branch proves nothing: run the packet again.
 
 A *challenge* is a check that injects one fault. It passes only when the
-expected detector rejects it for the expected reason. A crash or another
-rejection fails the challenge.
+expected detector rejects it, once, for the expected reason. Silence or another
+rejection fails the challenge. A crash makes it invalid.

@@ -13,6 +13,8 @@ const ReferencePinRecord = Schema.Struct({
   /** Pull requests the reference must contain, with the commit that carries each on the default branch. */
   contains: Schema.Array(Schema.Struct({ commit: FullSha, pullRequest: Schema.Int })),
   commit: Schema.String,
+  /** `digestTree` of the installed `node_modules`: the locks name packages, this names their files. */
+  dependencySha256: Sha256,
   /** SHA-256 of each lockfile, by path. */
   locks: Schema.Record(Schema.String, Sha256),
   /** The two inputs of plan 163, which the integrated commit reconciles. */

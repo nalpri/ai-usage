@@ -14,6 +14,8 @@ export interface PacketRun {
   readonly command: string;
   readonly identities: CurrentIdentities;
   readonly onCheck?: (result: CheckResult) => void;
+  /** Receives diagnostics for the terminal. They never enter the receipt. */
+  readonly onDiagnostic?: (detail: string) => void;
   readonly packet: PacketRecord;
   readonly pin: ReferencePin;
   readonly register: Register;
@@ -35,11 +37,15 @@ export const assertChecksMatch = (packet: PacketRecord, checks: readonly Check[]
   }
 };
 
-export const executeCheck = async (check: Check, context: Omit<CheckContext, 'temporaryDirectory'>) => {
+export const executeCheck = async (
+  check: Check,
+  context: Omit<CheckContext, 'temporaryDirectory'>,
+  onDiagnostic?: (detail: string) => void,
+) => {
   const temporaryDirectory = await mkdtemp(path.join(tmpdir(), 'ai-usage-verification-'));
   const startedAt = performance.now();
   try {
-    const report = await runCheck(check, { ...context, temporaryDirectory });
+    const report = await runCheck(check, { ...context, temporaryDirectory }, onDiagnostic);
     const result: CheckResult = {
       ...report,
       durationMs: Math.round(performance.now() - startedAt),
@@ -83,12 +89,12 @@ export const runPacket = async (run: PacketRun): Promise<ReceiptRecord> => {
   const startedAt = new Date().toISOString();
   const results: CheckResult[] = [];
   for (const check of checks) {
-    const result = await executeCheck(check, run);
+    const result = await executeCheck(check, run, run.onDiagnostic);
     results.push(result);
     run.onCheck?.(result);
   }
   const verdict = verdictOf(results);
-  const prerequisites = packet.prerequisites.map((id) => [id, digestJson(identities.get(id))]);
+  const prerequisites = packet.prerequisites.map((id) => [id, digestJson(register.receipts.get(id)?.at(-1))]);
   return {
     attempt: (register.receipts.get(packet.id)?.length ?? 0) + 1,
     decision: {
