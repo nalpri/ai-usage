@@ -58,6 +58,34 @@ tree adds the `/quotas` page and the `quota.announcements` procedure, which
 makes 50 procedures. Against the Quotas branch it adds no operation. Its eight
 stored queries now sit in one catalogue.
 
+## Sandbox
+
+Every product process runs in a sandbox made of Linux namespaces. It has its
+own files, process table, host name and loopback interface. There is no other
+network interface and no route. The reference, the harness probes and the fake
+tools are mounted read-only. The product can write to its working directory
+and its temporary directory. Everything else, the operator's home included, is
+absent rather than forbidden.
+
+- The environment is built from an allowlist. A credential variable, or a
+  provider executable outside the fakes, is refused.
+- A *fixture* declares the initial files and the fake tools. It is decoded
+  before anything exists on disk. A path that leaves its root, or a request for
+  an installed tool, is refused at that point.
+- A fake tool records its bounded arguments in a log the product cannot see.
+- Dates come from the clock the scenario declares, frozen or advancing. Timers
+  and measured durations stay real. SQLite's own `now` stays real as well.
+- Each step has a time, output and memory limit. Closing the sandbox kills
+  every process in it and fails if one survives or a file remains.
+
+The sandbox needs unprivileged user namespaces, util-linux and iproute2. Where
+they are missing, the harness reaches no verdict. It never falls back to an
+unconfined run. Ubuntu 24.04 restricts these namespaces by default, so CI lifts
+that restriction on its disposable runner.
+
+Evidence is published with the repository. A check whose evidence names a home
+directory, the operator, the machine or a credential is invalid.
+
 ## Packets, receipts and status
 
 A packet is a unit of harness work with declared checks, prerequisites and a

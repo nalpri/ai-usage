@@ -88,8 +88,12 @@ const runStatus = async (): Promise<Outcome> => {
   return statuses.every(({ state }) => state === 'passed') ? 'pass' : 'invalid';
 };
 
-const reportCheck = ({ durationMs, id, reason, verdict }: CheckResult): void =>
+const reportCheck = ({ durationMs, evidence, id, reason, verdict }: CheckResult): void => {
   report(`${verdict.padEnd(7)} ${id} (${reason}, ${durationMs} ms)`);
+  if (verdict !== 'pass' && evidence !== undefined) {
+    report(JSON.stringify(evidence, null, 2));
+  }
+};
 
 const runVerify = async (requested: readonly string[], record: boolean): Promise<Outcome> => {
   const pin = await loadReferencePin();

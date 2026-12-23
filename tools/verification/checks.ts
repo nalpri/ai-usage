@@ -1,4 +1,5 @@
 import type { JsonValue } from './digest';
+import { assertPublishable } from './evidence';
 import type { ReferenceTree } from './reference/materialize';
 import type { ReferencePin } from './reference/pin';
 import { errorCode, errorMessage, VerificationRefusal } from './refusal';
@@ -107,7 +108,9 @@ export const runCheck = async (
   onDiagnostic: (detail: string) => void = () => undefined,
 ): Promise<CheckReport> => {
   try {
-    return await check.run(context);
+    const report = await check.run(context);
+    assertPublishable(`The evidence of ${check.id}`, report.evidence ?? null);
+    return report;
   } catch (error) {
     const { detail, report } = describeError(error);
     if (detail !== '') {
