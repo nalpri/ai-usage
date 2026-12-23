@@ -3,6 +3,7 @@ import { cliPortableFiles } from './cli-portable-files';
 import { cliRefusedLines } from './cli-refused-lines';
 import { cliReports } from './cli-reports';
 import { cliStoredLookups } from './cli-stored-lookups';
+import { cliWorkContext } from './cli-work-context';
 import { engineCommandRefusal } from './engine-command-refusal';
 import { quotaProviderPoll } from './quota-provider-poll';
 import { quotaTwoAccounts } from './quota-two-accounts';
@@ -24,4 +25,5 @@ export const SCENARIOS: readonly Scenario[] = [
   cliReports,
   cliPortableFiles,
   cliStoredLookups,
+  cliWorkContext,
 ];

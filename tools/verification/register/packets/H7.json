@@ -12,6 +12,7 @@
     "H7.cli-reports",
     "H7.cli-portable-files",
     "H7.cli-stored-lookups",
+    "H7.cli-work-context",
     "H7.detects-command-line-mutations"
   ],
   "data": [],
