@@ -72,11 +72,10 @@ const probeFailed = (what: string, { ending, exitCode, stderr }: StepResult): Ve
   });
 
 /** One response as the client received it. */
-interface Response {
-  readonly body: string;
-  readonly headers: Readonly<Record<string, string>>;
-  readonly status: number;
-}
+/** One response as `http-client.ts` prints it, or why there is none. */
+type Response =
+  | { readonly failure: string }
+  | { readonly body: string; readonly headers: Readonly<Record<string, JsonValue>>; readonly status: number };
 
 interface ServerPlan {
   readonly command: readonly string[];

@@ -1,0 +1,15 @@
+import type { Scenario } from '../replay/replay';
+import { engineCommandRefusal } from './engine-command-refusal';
+import { quotaProviderPoll } from './quota-provider-poll';
+import { quotaTwoAccounts } from './quota-two-accounts';
+import { quotaWindowCoverage } from './quota-window-coverage';
+import { reportPinnedRevision } from './report-pinned-revision';
+
+/** Every scenario an implementation is held to. */
+export const SCENARIOS: readonly Scenario[] = [
+  quotaWindowCoverage,
+  quotaTwoAccounts,
+  quotaProviderPoll,
+  reportPinnedRevision,
+  engineCommandRefusal,
+];

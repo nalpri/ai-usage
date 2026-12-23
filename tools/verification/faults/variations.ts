@@ -1,0 +1,59 @@
+import type { Fault } from '../replay/faults';
+import type { Scenario } from '../replay/replay';
+import { quotaWindowCoverage } from '../scenarios/quota-window-coverage';
+import { reportPinnedRevision } from '../scenarios/report-pinned-revision';
+
+/** A change of the implementation that nobody can observe where the comparison looks. It must go unreported. */
+export interface Variation {
+  readonly change: Fault;
+  readonly id: string;
+  readonly scenario: Scenario;
+}
+
+/** Fails when it leaves the bytes of the store as they were: it would then show nothing. */
+const REWRITE_STORE = `
+  const { Database } = require('bun:sqlite');
+  const { readFileSync } = require('node:fs');
+  const file = process.env.HOME + '/.config/ai-usage/usage-store.sqlite';
+  const before = readFileSync(file);
+  const store = new Database(file);
+  store.run('CREATE TABLE padding (value TEXT)');
+  store.run('INSERT INTO padding VALUES (hex(randomblob(50000)))');
+  store.run('DROP TABLE padding');
+  store.run('VACUUM');
+  store.run('PRAGMA wal_checkpoint(TRUNCATE)');
+  store.close();
+  process.exit(before.equals(readFileSync(file)) ? 1 : 0);`;
+
+export const VARIATIONS: readonly Variation[] = [
+  {
+    change: { action: 'import', kind: 'excess', program: REWRITE_STORE },
+    id: 'store-pages-written-again',
+    scenario: quotaWindowCoverage,
+  },
+  {
+    change: {
+      file: 'apps/cli/src/quota.ts',
+      from: 'JSON.stringify(dataset, null, 2)',
+      kind: 'source',
+      to: 'JSON.stringify(Object.fromEntries(Object.entries(dataset).reverse()))',
+    },
+    id: 'feed-with-its-keys-in-another-order',
+    scenario: quotaWindowCoverage,
+  },
+  {
+    change: {
+      file: 'packages/usage-store/src/served-revision.ts',
+      from: 'const rowJson = JSON.stringify(row);',
+      kind: 'source',
+      to: 'const rowJson = JSON.stringify(Object.fromEntries(Object.entries(row).reverse()));',
+    },
+    id: 'stored-rows-with-their-keys-in-another-order',
+    scenario: reportPinnedRevision,
+  },
+  {
+    change: { action: 'first-collection', kind: 'excess', program: REWRITE_STORE },
+    id: 'report-store-pages-written-again',
+    scenario: reportPinnedRevision,
+  },
+];

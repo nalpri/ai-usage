@@ -102,9 +102,11 @@ const send = async ({ body, headers = {}, method, path }: Plan['requests'][numbe
     signal: AbortSignal.timeout(readyTimeoutMs),
   });
   const text = await response.text();
+  // The only header whose repetitions cannot be told as one text.
+  const cookies = response.headers.getSetCookie();
   return {
     body: text.slice(0, MAX_BODY_BYTES),
-    headers: Object.fromEntries(response.headers),
+    headers: { ...Object.fromEntries(response.headers), ...(cookies.length === 0 ? {} : { 'set-cookie': cookies }) },
     status: response.status,
   };
 };

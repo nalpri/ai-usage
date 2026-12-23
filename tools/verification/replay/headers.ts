@@ -11,5 +11,5 @@ const LEFT_OUT: ReadonlySet<string> = new Set([
   'x-ai-usage-sveltekit',
 ]);
 
-export const comparedHeaders = (headers: Readonly<Record<string, string>>): JsonValue =>
+export const comparedHeaders = (headers: Readonly<Record<string, JsonValue>>): JsonValue =>
   Object.fromEntries(Object.entries(headers).filter(([name]) => !LEFT_OUT.has(name)));

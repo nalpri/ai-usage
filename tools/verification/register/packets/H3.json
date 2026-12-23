@@ -1,0 +1,32 @@
+{
+  "allowedPaths": ["tools/verification", "docs/verification-harness.md"],
+  "attemptBudget": 3,
+  "behaviours": [
+    "The reference at other places observes the same thing as the reference",
+    "Everything the comparison sets aside is one named rule, shown to permit one variation and to stop beside it",
+    "Another page layout of the store and another order of JSON keys are no difference",
+    "Each deliberate fault is rejected by exactly the cases it breaks, under the same names in every run",
+    "Observations of different inputs are never compared"
+  ],
+  "checks": [
+    "H3.normalizations",
+    "H3.reference-against-reference",
+    "H3.permitted-variations",
+    "H3.detects-quota-mutations",
+    "H3.detects-report-mutations",
+    "H3.detects-refusal-mutations",
+    "H3.rejects-unlike-inputs"
+  ],
+  "data": [],
+  "forbiddenEffects": [
+    "reading operator data",
+    "contacting a provider",
+    "changing the pinned reference"
+  ],
+  "id": "H3",
+  "owner": "comparison",
+  "prerequisites": ["H2"],
+  "stopCondition": "The reference differs from itself and the cause is unknown.",
+  "title": "Compare two implementations by what they do",
+  "version": 1
+}

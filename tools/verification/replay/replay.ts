@@ -82,9 +82,22 @@ interface Seen {
   readonly record: Omit<ActionRecord, 'written'>;
 }
 
+/** The part of an action that the scenario alone decides. A question may name what an earlier answer said. */
+const inputOf = (action: Action): JsonValue => {
+  switch (action.kind) {
+    case 'plot':
+      return { kind: action.kind, partial: action.partial };
+    case 'procedures':
+      return { kind: action.kind, procedures: action.calls.map(({ procedure }) => procedure) };
+    default:
+      return action as unknown as JsonValue;
+  }
+};
+
 interface Recording {
   readonly actions: readonly Seen[];
   readonly declared: ReadonlySet<string>;
+  readonly inputs: readonly JsonValue[];
 }
 
 const record = async (
@@ -99,6 +112,7 @@ const record = async (
   const sources = new Set(Object.keys(scenario.fixture.files).map(belowHome));
   const look = () => captureTree(work, isHarnessFile);
   const actions: Seen[] = [];
+  const inputs: JsonValue[] = [{ timeZone }];
   const declared = new Set(identifiersIn(scenario.fixture as unknown as JsonValue));
   const observed = new Set<string>();
   // An identifier the scenario brings in is data, unless it repeats one the application drew.
@@ -117,6 +131,7 @@ const record = async (
         throw new VerificationRefusal('replay.duplicate-action', `${scenario.id} performs ${name} twice.`);
       }
       declare(action as unknown as JsonValue);
+      inputs.push(inputOf(action));
       const clock: Clock = { at, mode: 'frozen' };
       const callsBefore = sandbox.calls().length;
       const isStore = action.kind === 'store';
@@ -153,6 +168,7 @@ const record = async (
     },
     write: async (files) => {
       declare(files as unknown as JsonValue);
+      inputs.push(files as unknown as JsonValue);
       const placed = Object.entries(files).map(([file, content]) => [belowHome(file), content] as const);
       await sandbox.write(Object.fromEntries(placed));
       for (const [file] of placed) {
@@ -161,7 +177,7 @@ const record = async (
       before = await look();
     },
   });
-  return { actions, declared };
+  return { actions, declared, inputs };
 };
 
 /** The records in order, with everything the harness assigned or the application drew at random named. */
@@ -208,5 +224,10 @@ export const replay = async (scenario: Scenario, options: ReplayOptions): Promis
   if (digestJson(scenario.fixture as unknown as JsonValue) !== fixtureSha256) {
     throw new VerificationRefusal('replay.fixture-modified', `The declaration of ${scenario.id} changed.`);
   }
-  return { actions: labelled(recording, scenario, places), fixtureSha256, scenario: scenario.id };
+  return {
+    actions: labelled(recording, scenario, places),
+    fixtureSha256,
+    inputsSha256: digestJson(recording.inputs),
+    scenario: scenario.id,
+  };
 };

@@ -356,6 +356,7 @@ describe('a judged observation', () => {
   const observation = (result: JsonValue): Observation => ({
     actions: [actionRecord({ result }), actionRecord({ name: 'other' })],
     fixtureSha256: '0',
+    inputsSha256: '0',
     scenario: 'test',
   });
 

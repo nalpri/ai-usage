@@ -43,10 +43,12 @@ export const missedCases = (scenario: Scenario, observation: Observation): Misse
 export const rejectMissedCases = (scenario: Scenario, observation: Observation): Rejection[] =>
   missedCases(scenario, observation).map(({ id }) => ({ code: 'replay.unexpected-result', identity: id }));
 
-/** Differences as evidence: the value of an absent side is left out. */
+/** A difference as evidence: the value of an absent side is left out. */
+export const describeDifference = ({ expected, observed, path }: Difference): Readonly<Record<string, JsonValue>> => ({
+  ...(expected === undefined ? {} : { expected }),
+  ...(observed === undefined ? {} : { observed }),
+  path,
+});
+
 export const describeDifferences = (found: readonly Difference[]): JsonValue =>
-  found.slice(0, SHOWN).map(({ expected, observed, path }) => ({
-    ...(expected === undefined ? {} : { expected }),
-    ...(observed === undefined ? {} : { observed }),
-    path,
-  }));
+  found.slice(0, SHOWN).map(describeDifference);
