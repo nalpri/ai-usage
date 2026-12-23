@@ -1,17 +1,4 @@
-import {
-  chmod,
-  copyFile,
-  lstat,
-  mkdir,
-  mkdtemp,
-  readdir,
-  readFile,
-  rename,
-  rm,
-  rmdir,
-  unlink,
-  writeFile,
-} from 'node:fs/promises';
+import { chmod, copyFile, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 /**
@@ -20,6 +7,8 @@ import path from 'node:path';
  *
  * `--verification` compiles the same sources with what the verification harness steers from outside, in a target
  * directory of its own. A production program that contains any of it fails the build.
+ *
+ * The output directory must be new or empty. The build removes nothing but its own staging directory, when it fails.
  */
 
 const PROGRAMS: ReadonlyMap<string, string> = new Map([
@@ -31,19 +20,6 @@ const PROGRAMS: ReadonlyMap<string, string> = new Map([
 const SEAMS = 'ai-usage-seams';
 /** The variables only a verification build reads. */
 const VERIFICATION_VARIABLES = ['AI_USAGE_VERIFICATION_CLOCK', 'VERIFICATION_INTERRUPTION'] as const;
-const MANIFEST = 'candidate.json';
-const PLOT = 'seams/plot.js';
-const COMMIT = /^[0-9a-f]{40}$/;
-
-interface CandidateManifest {
-  readonly binaries: readonly string[];
-  /** The commit the sources were, or null when they were not exactly one. */
-  readonly commit: string | null;
-  readonly profile: 'release';
-  readonly verification: boolean;
-  readonly version: 1;
-}
-
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null;
 
 const outputOf = async (root: string, command: readonly string[], stderr: 'ignore' | 'inherit') => {
@@ -140,12 +116,11 @@ process.stdout.write(JSON.stringify(outcome) + '\\n');
     .map((file) => path.relative(root, file));
 };
 
-/** The commit the checkout is exactly, or null when it is not one. What the build writes itself is no difference. */
-const checkedOutCommit = async (root: string, written: readonly string[]): Promise<string | null> => {
-  const exclusions = written
-    .map((file) => path.relative(root, file))
-    .filter((file) => file !== '' && !file.startsWith('..'))
-    .map((file) => `:(top,exclude,literal)${file}`);
+/** The commit the checkout is exactly, or null when it is not one. The staging directory is no difference. */
+const checkedOutCommit = async (root: string, staging?: string): Promise<string | null> => {
+  const relative = staging === undefined ? '' : path.relative(root, staging);
+  const isInside = relative !== '' && !relative.startsWith('..');
+  const exclusions = isInside ? [`:(top,exclude,literal)${relative}`] : [];
   const [head, status] = await Promise.all([
     outputOf(root, ['git', 'rev-parse', 'HEAD'], 'ignore'),
     outputOf(root, ['git', 'status', '--porcelain', '--untracked-files=all', '--', '.', ...exclusions], 'ignore'),
@@ -154,107 +129,25 @@ const checkedOutCommit = async (root: string, written: readonly string[]): Promi
   return isExact ? head.output.trim() : null;
 };
 
-const isManifest = (value: unknown): value is CandidateManifest =>
-  isRecord(value) &&
-  value.version === 1 &&
-  (value.commit === null || (typeof value.commit === 'string' && COMMIT.test(value.commit))) &&
-  value.profile === 'release' &&
-  typeof value.verification === 'boolean' &&
-  Array.isArray(value.binaries) &&
-  value.binaries.every((name) => PROGRAMS.has(name) || name === SEAMS);
-
-/** Every file of the candidate this manifest describes, from its root. */
-const filesOf = ({ binaries, verification }: CandidateManifest): readonly string[] => [
-  MANIFEST,
-  ...binaries.map((name) => `bin/${name}`),
-  ...(verification ? [PLOT] : []),
-];
-
-const parseManifest = (text: string): CandidateManifest | undefined => {
+const isNewOrEmpty = async (directory: string): Promise<boolean> => {
   try {
-    const manifest: unknown = JSON.parse(text);
-    return isManifest(manifest) ? manifest : undefined;
-  } catch {
-    // Not JSON: somebody else's file of that name.
-  }
-};
-
-/** The files of the candidate in `directory`, none when it is empty. Refuses a directory that holds anything else. */
-const candidateFilesIn = async (directory: string): Promise<readonly string[]> => {
-  const refusal = new Error(`${directory} holds something other than a candidate.`);
-  if (!(await lstat(directory)).isDirectory()) {
-    throw refusal;
-  }
-  const entries = await readdir(directory, { recursive: true, withFileTypes: true });
-  if (entries.length === 0) {
-    return [];
-  }
-  const manifestFile = entries.find(
-    (entry) => entry.isFile() && path.join(entry.parentPath, entry.name) === path.join(directory, MANIFEST),
-  );
-  const manifest =
-    manifestFile === undefined ? undefined : parseManifest(await readFile(path.join(directory, MANIFEST), 'utf8'));
-  if (manifest === undefined) {
-    throw refusal;
-  }
-  const files = filesOf(manifest);
-  const directories = new Set(files.map((file) => path.dirname(file)));
-  for (const entry of entries) {
-    const name = path.relative(directory, path.join(entry.parentPath, entry.name));
-    const isOwned = entry.isDirectory() ? directories.has(name) : entry.isFile() && files.includes(name);
-    if (!isOwned) {
-      throw refusal;
-    }
-  }
-  return files;
-};
-
-const exists = async (file: string): Promise<boolean> => {
-  try {
-    await lstat(file);
-    return true;
+    return (await lstat(directory)).isDirectory() && (await readdir(directory)).length === 0;
   } catch (error) {
     if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
-      return false;
+      return true;
     }
     throw error;
   }
-};
-
-/** Removes these files and the directories they leave empty. A directory that holds anything else fails, and stays. */
-const removeOwned = async (directory: string, files: readonly string[]): Promise<void> => {
-  for (const file of files) {
-    await unlink(path.join(directory, file));
-  }
-  const parents = new Set(files.map((file) => path.dirname(file)).filter((parent) => parent !== '.'));
-  for (const parent of parents) {
-    await rmdir(path.join(directory, parent));
-  }
-  await rmdir(directory);
-};
-
-/** Puts `staging` at `out`. An earlier candidate steps aside first, so that nothing found there late is lost. */
-const publish = async (staging: string, out: string): Promise<void> => {
-  const earlier = (await exists(out)) ? await candidateFilesIn(out) : [];
-  if (earlier.length === 0) {
-    // Over an empty directory too. One that is not empty any more makes this fail.
-    await rename(staging, out);
-    return;
-  }
-  const aside = await mkdtemp(`${out}.previous-`);
-  await rename(out, aside);
-  await rename(staging, out);
-  await removeOwned(aside, earlier);
 };
 
 export const buildCandidate = async (
   root: string,
   { isVerification, out }: { readonly isVerification: boolean; readonly out: string },
 ): Promise<void> => {
-  if (await exists(out)) {
-    await candidateFilesIn(out);
+  if (!(await isNewOrEmpty(out))) {
+    throw new Error(`${out} is not an empty directory. Name a new one.`);
   }
-  const commitBefore = await checkedOutCommit(root, [out]);
+  const commitBefore = await checkedOutCommit(root);
   const executables = await compile(root, isVerification);
   await mkdir(path.dirname(out), { recursive: true });
   const staging = await mkdtemp(`${out}.partial-`);
@@ -270,20 +163,22 @@ export const buildCandidate = async (
       }
     }
     if (isVerification) {
-      await bundlePlot(root, path.join(staging, path.dirname(PLOT)));
+      await bundlePlot(root, path.join(staging, 'seams'));
     }
-    const commitAfter = await checkedOutCommit(root, [out, staging]);
-    const manifest: CandidateManifest = {
+    const commitAfter = await checkedOutCommit(root, staging);
+    const manifest = {
       version: 1,
       commit: commitBefore === commitAfter ? commitBefore : null,
       profile: 'release',
       verification: isVerification,
       binaries: [...executables.keys()],
     };
-    await writeFile(path.join(staging, MANIFEST), `${JSON.stringify(manifest, null, 2)}\n`);
-    await publish(staging, out);
-  } finally {
+    await writeFile(path.join(staging, 'candidate.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+    // Fails when something else has come to be there.
+    await rename(staging, out);
+  } catch (error) {
     await rm(staging, { force: true, recursive: true });
+    throw error;
   }
 };
 

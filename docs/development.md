@@ -233,14 +233,17 @@ bun run build:rust --out /absolute/directory --verification
 ```
 
 `candidate.json` says what was built. Its `commit` is null when the checkout had
-uncommitted changes. `--verification` adds the stated clock, the interruption
-points and the seams of the [verification harness](verification-harness.md). It
-compiles in `target/verification`, so neither build invalidates the other.
+uncommitted changes. The output directory must be new or empty: an earlier
+candidate is not replaced. `--verification` adds the stated clock, the
+interruption points and the seams of the
+[verification harness](verification-harness.md). It compiles in
+`target/verification`, so neither build invalidates the other.
 
 `crates/parity.json` lists the scenarios of the harness the candidate claims to
-pass. CI compares the candidate with the reference on each of them, and refuses
-a change that withdraws one, judged by the checker of the reviewed revision. A
-change limited to the Rust workspace runs only the Rust jobs.
+pass. CI will compare the candidate with the reference on each of them once the
+harness has its `candidate` operation; until then a claim fails the job. CI also
+refuses a change that withdraws a claim, judged by the checker of the reviewed
+revision. A change limited to the Rust workspace runs only the Rust jobs.
 
 Renaming a claimed scenario takes several pull requests, because the harness and
 the candidate may not change together. The one that adds the new name to the

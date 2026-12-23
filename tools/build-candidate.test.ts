@@ -1,8 +1,21 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { access, chmod, constants, copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import {
+  access,
+  chmod,
+  constants,
+  copyFile,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { parseCandidateArguments } from './build-candidate';
+import { fixtureEnvironment, fixtureGit } from './git-fixture.test-helper';
 
 /**
  * The tool runs as it does for a developer, with a cargo that writes small files: what the programs are is not its
@@ -76,7 +89,7 @@ const setUp = async ({
     const command = ['bun', '--preload', path.join(tools, 'preload.ts'), 'tools/build-candidate.ts'];
     const child = Bun.spawn([...command, '--out', out, ...options], {
       cwd: checkout,
-      env: { ...process.env, PATH: `${tools}:${process.env.PATH ?? ''}` },
+      env: fixtureEnvironment({ PATH: `${tools}:${process.env.PATH ?? ''}` }),
       stderr: 'pipe',
       stdout: 'ignore',
     });
@@ -92,20 +105,6 @@ const setUp = async ({
   };
 };
 
-const git = async (repository: string, ...args: readonly string[]): Promise<string> => {
-  const child = Bun.spawn(['git', '-c', 'user.name=Build', '-c', 'user.email=build@example.invalid', ...args], {
-    cwd: repository,
-    env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
-    stderr: 'inherit',
-    stdout: 'pipe',
-  });
-  const [exitCode, output] = await Promise.all([child.exited, new Response(child.stdout).text()]);
-  if (exitCode !== 0) {
-    throw new Error(`git ${args.join(' ')} exited ${exitCode}.`);
-  }
-  return output.trim();
-};
-
 /** A clean checkout that holds the tool, so that a test decides what Git says of it. */
 const createCheckout = async (): Promise<string> => {
   const checkout = await mkdtemp(path.join(tmpdir(), 'ai-usage-candidate-checkout-'));
@@ -115,15 +114,16 @@ const createCheckout = async (): Promise<string> => {
     path.join(repositoryRoot, 'tools/build-candidate.ts'),
     path.join(checkout, 'tools/build-candidate.ts'),
   );
-  await git(checkout, 'init', '--quiet');
-  await git(checkout, 'add', '--all');
-  await git(checkout, 'commit', '--quiet', '--no-gpg-sign', '-m', 'sources');
+  await fixtureGit(checkout, 'init', '--quiet');
+  await fixtureGit(checkout, 'add', '--all');
+  await fixtureGit(checkout, 'commit', '--quiet', '--no-gpg-sign', '-m', 'sources');
   return checkout;
 };
 
 const printedBy = async (command: readonly string[], input: unknown): Promise<unknown> => {
   const child = Bun.spawn([...command], {
     cwd: tmpdir(),
+    env: fixtureEnvironment(),
     stderr: 'inherit',
     stdin: new Blob([JSON.stringify(input)]),
     stdout: 'pipe',
@@ -208,60 +208,46 @@ describe('the build of the candidate', () => {
     expect(await readdir(directory)).toEqual(['tools']);
   });
 
-  test('replaces an earlier candidate, and an empty directory', async () => {
+  test('fills an empty directory, and nothing that holds a file', async () => {
     const { build, directory, manifest, out } = await setUp();
     await mkdir(out);
-    expect(await build('--verification')).toMatchObject({ exitCode: 0 });
     expect(await build()).toMatchObject({ exitCode: 0 });
+
+    const { exitCode, stderr } = await build('--verification');
+    expect(exitCode).not.toBe(0);
+    expect(stderr).toContain(`${out} is not an empty directory. Name a new one.`);
     expect(await manifest()).toMatchObject({ verification: false });
-    expect((await readdir(out)).sort()).toEqual(['bin', 'candidate.json']);
     expect((await readdir(directory)).sort()).toEqual(['candidate', 'tools']);
   });
 
-  const MANIFEST = JSON.stringify({
-    binaries: ['ai-usage'],
-    commit: null,
-    profile: 'release',
-    verification: false,
-    version: 1,
-  });
   test.each([
-    ['without a manifest', { 'notes.txt': 'kept' }],
-    ['whose manifest is of something else', { 'candidate.json': '{ "name": "Ada" }', 'history.sqlite': 'kept' }],
-    ['whose manifest is no JSON', { 'candidate.json': 'kept' }],
-    ['with a file beside a candidate', { 'bin/ai-usage': '', 'candidate.json': MANIFEST, 'notes.txt': 'kept' }],
-    ['with a file among the programs', { 'bin/ai-usage': '', 'bin/notes.txt': 'kept', 'candidate.json': MANIFEST }],
-    ['with a program its manifest does not name', { 'bin/ai-usage-web': 'kept', 'candidate.json': MANIFEST }],
-  ] as const)('refuses a directory %s, and leaves it alone', async (_name, files) => {
+    ['a file', (out: string) => writeFile(out, 'kept')],
+    ['a link to an empty directory', (out: string) => symlink(tmpdir(), out)],
+    ['a link to nowhere', (out: string) => symlink('/nowhere', out)],
+  ])('refuses %s as its output', async (_name, make) => {
     const { build, out } = await setUp();
-    for (const [file, text] of Object.entries(files)) {
-      await mkdir(path.dirname(path.join(out, file)), { recursive: true });
-      await writeFile(path.join(out, file), text);
-    }
+    await make(out);
     const { exitCode, stderr } = await build();
     expect(exitCode).not.toBe(0);
-    expect(stderr).toContain('holds something other than a candidate');
-    for (const [file, text] of Object.entries(files)) {
-      expect(await readFile(path.join(out, file), 'utf8')).toBe(text);
-    }
+    expect(stderr).toContain('is not an empty directory');
   });
 
-  test('keeps a file that reaches an earlier candidate during the build', async () => {
-    const checkout = await createCheckout();
-    const out = path.join(checkout, 'candidate');
-    expect(await (await setUp({ checkout, out })).build()).toMatchObject({ exitCode: 0 });
-    const { build } = await setUp({ checkout, during: `echo kept > '${out}/notes.txt'`, out });
+  test('keeps what reaches its output during the build, and leaves only that', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'ai-usage-candidate-output-'));
+    temporaryDirectories.push(root);
+    const out = path.join(root, 'candidate');
+    const { build } = await setUp({ during: `mkdir '${out}' && echo kept > '${out}/notes.txt'`, out });
     expect((await build()).exitCode).not.toBe(0);
+    expect(await readdir(root)).toEqual(['candidate']);
+    expect(await readdir(out)).toEqual(['notes.txt']);
     expect(await readFile(path.join(out, 'notes.txt'), 'utf8')).toBe('kept\n');
   });
 
-  test('names the commit of a clean checkout, whatever it writes there itself', async () => {
+  test('names the commit of a clean checkout, even when it builds there', async () => {
     const checkout = await createCheckout();
     const { build, manifest } = await setUp({ checkout, out: path.join(checkout, 'builds/[candidate] *') });
-    for (const attempt of ['first', 'over the first']) {
-      expect({ attempt, ...(await build()) }).toMatchObject({ attempt, exitCode: 0 });
-      expect(await manifest()).toMatchObject({ commit: await git(checkout, 'rev-parse', 'HEAD') });
-    }
+    expect(await build()).toMatchObject({ exitCode: 0 });
+    expect(await manifest()).toMatchObject({ commit: await fixtureGit(checkout, 'rev-parse', 'HEAD') });
   });
 
   test.each([
@@ -275,7 +261,7 @@ describe('the build of the candidate', () => {
   ])('names no commit when the checkout %s', async (_name, before, during) => {
     const checkout = await createCheckout();
     if (before !== '') {
-      expect(Bun.spawnSync(['bash', '-c', before], { cwd: checkout }).exitCode).toBe(0);
+      expect(Bun.spawnSync(['bash', '-c', before], { cwd: checkout, env: fixtureEnvironment() }).exitCode).toBe(0);
     }
     const { build, manifest } = await setUp({ checkout, during });
     expect(await build()).toMatchObject({ exitCode: 0 });
