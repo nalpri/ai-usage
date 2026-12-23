@@ -6,6 +6,9 @@ migration claim wrong. It rebuilds one pinned commit of ai-usage, the
 product code, uses synthetic data only and never reads this checkout's
 sources as the reference.
 
+What it proves today, what was measured and what is missing is in the
+[handoff](verification-handoff.md).
+
 "Harness" here means this test tool. In the product, a
 [harness](../CONTEXT.md) is an installed AI coding tool.
 
@@ -20,7 +23,12 @@ bun install --frozen-lockfile
 bun run verification reference   # rebuild the reference, or verify the cached copy
 bun run verification verify      # run every packet in dependency order
 bun run verification status      # what the committed receipts still prove
+bun run verification control     # list the deliberate faults, or show how one is rejected
 ```
+
+A complete run takes a few minutes. `verify --fast` leaves out the checks that
+repeat at length what others sample, and those that depend on real time. It
+names what it left out and files no receipt.
 
 The reference lives in `~/.cache/ai-usage-verification`, or in the absolute
 path `AI_USAGE_VERIFICATION_CACHE` names. It comes from the Git objects of the
@@ -30,7 +38,7 @@ that plan 163 was written from, because the harness checks that descent.
 | Exit code | Meaning |
 | ---: | --- |
 | 0 | Every requirement of the invoked scope passed |
-| 1 | A requirement failed, or a deliberate fault went undetected |
+| 1 | A requirement failed, or a deliberate fault went undetected. For `control <fault>`, the fault was rejected, as a faulty port would be |
 | 2 | The harness reached no verdict: bad input, missing capability or crash |
 
 ## Reference and inventory
@@ -391,3 +399,70 @@ from an untrusted branch proves nothing: run the packet again.
 A *challenge* is a check that injects one fault. It passes only when the
 expected detector rejects it, once, for the expected reason. Silence or another
 rejection fails the challenge. A crash makes it invalid.
+
+To see a rejection, run `bun run verification control <fault>`. It puts one fault
+in the reference, judges it like a port and fails with what gave it away.
+
+### Interruption
+
+A run notes each result before it prints it, in `register/interrupted-run.json`,
+which Git ignores. The same command goes on from there after a crash, a kill or a
+reboot. It keeps every result it finds, failures included, repeats the check that
+was cut short and removes the directory that check left, unless `TMPDIR` is
+another one by then. The receipt names the checks that were resumed.
+
+What was interrupted is taken over only if nothing moved that it rests on:
+
+| Said on the terminal | Why the run starts over |
+| --- | --- |
+| `resume.stale` | The verifier, the reference, a lockfile, the pinned toolchain or a prerequisite changed, or another receipt of a packet that had ended was filed since. Named for each packet; the others are kept |
+| `resume.altered` | The note was edited or cut short |
+| `resume.other-command` | Another set of checks had been asked for |
+
+A note that is under version control is refused altogether, with
+`resume.committed`: it did not come from a run on this machine. If an earlier
+packet fails when it is made again, the run ends there and the note keeps what it
+holds of a later one.
+
+Two runs cannot share a register: the second one is refused while the first one
+lives. To start over on purpose, delete the note.
+
+### Protected expectations
+
+What a port is held to is everything under `tools/verification`: scenarios,
+normalization rules, approved differences, budgets, the measured reference and
+the declared checks. A port that could change it could make its own fault pass.
+Two rules prevent that:
+
+- a change of the harness is a pull request of its own. `bun run verification
+  guard <commit>` refuses a commit that changes both the harness and the
+  product. It names the files. Documentation, repository tools and the JSON, lock
+  and Markdown files at the root may go with either. The tools that start the
+  product belong to the product;
+- the reviewed revision judges. The guard reads the candidate as Git objects and
+  runs none of its files. It must be started from a checkout of the revision the
+  candidate is based on, and it refuses to run from altered files. CI does this
+  for every pull request that touches the harness.
+
+`H6.protects-expectations` demonstrates it. A branch makes a scenario ask an easier
+question, so that one product fault passes by the branch's own harness. The
+reviewed harness still rejects that fault, and the guard rejects the branch.
+
+The workflow file of a pull request comes from that pull request. A change of
+`.github/workflows/pr-checks.yml` can therefore remove the guard, and only a
+reviewer or a rule of the hosting service can prevent that. The guard runs before
+anything of the pull request does. The run after it does not: `package.json` and
+the lockfile decide what is installed, so a change of them deserves the same
+attention.
+
+### CI
+
+| Change | What the `Verification Harness` job runs |
+| --- | --- |
+| The harness itself | The guard, then the complete run |
+| A push to `main` | The complete run |
+| The toolchain only: `package.json`, `bun.lock`, `bunfig.toml` or the workflow | The guard, then the fast run |
+| Anything else | Nothing yet. The first port packet connects its own run |
+
+Receipts are recorded by hand after a complete run on the machine that measured
+the baseline. CI repeats the checks and does not read them.
