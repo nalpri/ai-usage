@@ -1,34 +1,45 @@
-import { describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import type { JsonValue } from '../digest';
-import { type Observation, recordOf, valueAt } from './action';
+import { captureManifest } from '../sandbox/world';
+import { type ActionRecord, effectsOf, type Observation, recordOf, valueAt } from './action';
+import type { Places } from './adapter';
 import { conversationsOf } from './conversations';
 import { differences } from './difference';
+import { fileRecords } from './files';
 import { missedCases, rejectDisagreement } from './judge';
-import { labelOpaqueIdentifiers, sortRows } from './opaque';
+import { createLabeller } from './opaque';
+import { labelPlaces } from './places';
+import { framed, unframed } from './procedures';
+import { readWire } from './wire';
 
 const A = 'aaaaaaaa-0000-4000-8000-000000000001';
 const B = 'bbbbbbbb-0000-4000-8000-000000000002';
-const NONE: ReadonlySet<string> = new Set();
+
+const label = (value: JsonValue, declared: readonly string[] = []): JsonValue =>
+  createLabeller(new Set(declared)).label(value);
 
 describe('opaque identifiers', () => {
   test('keep every reference between their uses', () => {
     const run = (first: string, second: string) =>
-      labelOpaqueIdentifiers({ current: first, history: [second, first], note: `revision ${second}` }, NONE);
+      label({ current: first, history: [second, first], note: `revision ${second}` });
     expect(run(A, B)).toEqual({ current: '<id 1>', history: ['<id 2>', '<id 1>'], note: 'revision <id 2>' });
     expect(run(A, B)).toEqual(run(B, A));
     expect(run(A, A)).not.toEqual(run(A, B));
   });
 
   test('are labelled in one order whatever the order of the keys', () => {
-    expect(labelOpaqueIdentifiers({ one: A, two: B }, NONE)).toEqual(labelOpaqueIdentifiers({ two: B, one: A }, NONE));
+    expect(label({ one: A, two: B })).toEqual(label({ two: B, one: A }));
   });
 
-  test('that the fixture declares stay as they are', () => {
-    expect(labelOpaqueIdentifiers([A, B], new Set([A]))).toEqual([A, '<id 1>']);
+  test('that the scenario chose stay as they are', () => {
+    expect(label([A, B], [A])).toEqual([A, '<id 1>']);
   });
 
   test('inside a page cursor leave its position readable', () => {
-    expect(labelOpaqueIdentifiers('sq1.0123456789abcdef.7', NONE)).toBe('sq1.<id 1>.7');
+    expect(label('sq1.0123456789abcdef.7')).toBe('sq1.<id 1>.7');
   });
 
   test('do not decide the order of stored rows', () => {
@@ -36,8 +47,102 @@ describe('opaque identifiers', () => {
       { id: first, value: 2 },
       { id: second, value: 1 },
     ];
-    const values = (sorted: readonly JsonValue[]) => sorted.map((row) => valueAt(row, ['value']));
-    expect(values(sortRows(rows(A, B)))).toEqual(values(sortRows(rows(B, A))));
+    const values = (first: string, second: string) =>
+      createLabeller(new Set())
+        .labelRows(rows(first, second))
+        .map((row) => valueAt(row, ['value']));
+    expect(values(A, B)).toEqual(values(B, A));
+  });
+
+  test('that were named before put otherwise equal rows in one order', () => {
+    const rowsAfterNaming = (first: string, second: string, order: readonly number[]) => {
+      const labeller = createLabeller(new Set());
+      labeller.label([first, second]);
+      const rows = [{ revision: first }, { revision: second }];
+      return labeller.labelRows(order.map((index) => rows[index] as JsonValue));
+    };
+    expect(rowsAfterNaming(A, B, [0, 1])).toEqual([{ revision: '<id 1>' }, { revision: '<id 2>' }]);
+    expect(rowsAfterNaming(B, A, [1, 0])).toEqual([{ revision: '<id 1>' }, { revision: '<id 2>' }]);
+  });
+});
+
+const PLACES: Places = {
+  enginePort: 4180,
+  home: '/work/home',
+  logs: '/work/logs',
+  product: '/product',
+  webPort: 4181,
+};
+
+describe('assigned places', () => {
+  test('are named where a path or an address holds them', () => {
+    expect(labelPlaces('/work/home/.claude and /product/apps', PLACES)).toBe('<home>/.claude and <product>/apps');
+    expect(labelPlaces('http://127.0.0.1:4181/ localhost:4180', PLACES)).toBe(
+      'http://127.0.0.1:<web-port>/ localhost:<engine-port>',
+    );
+  });
+
+  test('are not mistaken for what only resembles them', () => {
+    for (const text of [
+      '/work/homes',
+      '/old/work/home',
+      '/products',
+      '4180 rows',
+      '10.0.0.1:4180',
+      '127.0.0.1:41800',
+    ]) {
+      expect(labelPlaces(text, PLACES)).toBe(text);
+    }
+  });
+});
+
+describe('text read from the wire', () => {
+  test('is the same value whatever its spacing, key order and spelling of a number', () => {
+    expect(readWire('{"b": 1.0, "a": 3e1}')).toEqual(readWire('{"a":30,"b":1}'));
+  });
+
+  test('keeps what a parser would drop', () => {
+    expect(readWire('{"a":1,"a":2}')).toEqual({
+      faults: { duplicateKeys: ['a'], inexactIntegers: [] },
+      value: { a: 2 },
+    });
+    expect(readWire(String.raw`{"a":1,"\u0061":1}`)).not.toEqual({ a: 1 });
+    expect(readWire('[9007199254740993]')).not.toEqual(readWire('[9007199254740992]'));
+  });
+
+  test('lets one key stand in several objects', () => {
+    expect(readWire('[{"a":1},{"a":{"a":":"}}]')).toEqual([{ a: 1 }, { a: { a: ':' } }]);
+  });
+
+  test('stays a text when it is not JSON', () => {
+    expect(readWire('Not found')).toBe('Not found');
+    expect(readWire('')).toBe('');
+  });
+});
+
+describe('a procedure call', () => {
+  test('loses its envelope and nothing else', () => {
+    const response = { headers: { 'cache-control': 'no-store' }, status: 200 };
+    expect(unframed({ ...response, body: { json: { at: 'x' }, meta: [[0, 'at']] } })).toEqual({
+      cacheControl: 'no-store',
+      status: 200,
+      types: [[0, 'at']],
+      value: { at: 'x' },
+    });
+    expect(unframed({ ...response, body: 'Bad gateway', status: 502 })).toEqual({
+      body: 'Bad gateway',
+      cacheControl: 'no-store',
+      status: 502,
+    });
+  });
+
+  test('travels as the browser client sends it', () => {
+    expect(framed({ input: {}, procedure: 'report.revisionManifest' }).method).toBe('GET');
+    expect(framed({ input: { a: 1 }, procedure: 'session.page' })).toMatchObject({
+      body: '{"json":{"a":1}}',
+      method: 'POST',
+      path: '/rpc/session/page',
+    });
   });
 });
 
@@ -52,21 +157,20 @@ describe('differences', () => {
 
   test('ignore the order of keys and keep the order of a sequence', () => {
     expect(differences({ a: 1, b: 2 }, { b: 2, a: 1 })).toEqual([]);
-    expect(differences([1, 2], [2, 1]).map(({ path }) => path)).toEqual(['/0', '/1']);
+    expect(differences([1, 2], [2, 1]).map(({ path: place }) => place)).toEqual(['/0', '/1']);
   });
 
   test('name the place of each one, whatever the key', () => {
-    expect(differences({ 'a/b~c': [1, { d: 2 }] }, { 'a/b~c': [1, { d: 3 }, 4] }).map(({ path }) => path)).toEqual([
-      '/a~1b~0c/1/d',
-      '/a~1b~0c/2',
-    ]);
+    const [left, right] = [{ 'a/b~c': [1, { d: 2 }] }, { 'a/b~c': [1, { d: 3 }, 4] }];
+    expect(differences(left, right).map(({ path: place }) => place)).toEqual(['/a~1b~0c/1/d', '/a~1b~0c/2']);
   });
 });
 
 describe('conversations', () => {
-  const call = (process: number, method: string | null) => ({
+  const call = (process: number, method: string | null, parameters: JsonValue = null) => ({
     arguments: ['app-server'],
     method,
+    parameters,
     process,
     tool: 'codex',
   });
@@ -77,18 +181,86 @@ describe('conversations', () => {
     expect(conversationsOf(one)).toEqual(conversationsOf(other));
   });
 
-  test('differ when the methods of one tool come in another order', () => {
-    const inOrder = [call(1, null), call(1, 'initialize'), call(1, 'read')];
-    const reversed = [call(1, null), call(1, 'read'), call(1, 'initialize')];
+  test('differ by the order and by the parameters of what one tool was asked', () => {
+    const inOrder = [call(1, null), call(1, 'initialize'), call(1, 'read', { refreshToken: false })];
+    const reversed = [call(1, null), call(1, 'read', { refreshToken: false }), call(1, 'initialize')];
+    const other = [call(1, null), call(1, 'initialize'), call(1, 'read', { refreshToken: true })];
     expect(conversationsOf(inOrder)).not.toEqual(conversationsOf(reversed));
+    expect(conversationsOf(inOrder)).not.toEqual(conversationsOf(other));
+  });
+});
+
+describe('changed files', () => {
+  const CONFIGURATION = 'home/.config/ai-usage';
+  let work = '';
+
+  beforeEach(async () => {
+    work = await mkdtemp(path.join(tmpdir(), 'verification-files-'));
+    await mkdir(path.join(work, CONFIGURATION), { recursive: true });
+    await writeFile(path.join(work, 'home/source.jsonl'), 'x');
+  });
+
+  afterEach(() => rm(work, { force: true, recursive: true }));
+
+  const observe = async (change: () => Promise<unknown>, touched: readonly string[] = []) => {
+    const before = await captureManifest(work);
+    await change();
+    return fileRecords(work, { after: await captureManifest(work), before, touched }, PLACES);
+  };
+
+  test('that others read are told with their content, and private ones are not', async () => {
+    const { files } = await observe(async () => {
+      await writeFile(path.join(work, CONFIGURATION, 'machine.json'), '{"label": "x"}', { mode: 0o600 });
+      await writeFile(path.join(work, CONFIGURATION, 'claude-cache.json'), 'secret');
+    });
+    expect(files).toEqual([
+      { change: 'added', path: '<home>/.config/ai-usage/claude-cache.json' },
+      { change: 'added', content: { label: 'x' }, mode: '600', path: '<home>/.config/ai-usage/machine.json' },
+    ]);
+  });
+
+  test('of the store are left to its logical reading', async () => {
+    const wal = path.join(work, CONFIGURATION, 'usage-store.sqlite-wal');
+    expect(await observe(() => writeFile(wal, ''))).toEqual({ files: [], mayHaveStored: true });
+  });
+
+  test('that lead elsewhere are never opened', async () => {
+    const { files } = await observe(() => symlink('/etc/hostname', path.join(work, 'home/link')));
+    expect(files).toEqual([{ change: 'added', path: '<home>/link' }]);
+  });
+
+  test('include a source that was only written again', async () => {
+    const { files } = await observe(() => Promise.resolve(), ['home/source.jsonl']);
+    expect(files).toEqual([{ change: 'touched', path: '<home>/source.jsonl' }]);
+  });
+});
+
+const actionRecord = (change: Partial<ActionRecord>): ActionRecord => ({
+  calls: [],
+  clock: { at: '2026-07-15T10:00:00.000Z', mode: 'frozen' },
+  files: [],
+  leftRunning: 0,
+  name: 'read',
+  result: null,
+  stored: 'unchanged',
+  ...change,
+});
+
+describe('effects', () => {
+  test('leave out the log of the application and nothing that resembles it', () => {
+    const files = [
+      { change: 'modified', path: '<logs>/today.ndjson' },
+      { change: 'added', path: '<home>/.config/ai-usage/logs/data' },
+    ] as const;
+    expect(effectsOf(actionRecord({ files })).files).toEqual([
+      { change: 'added', path: '<home>/.config/ai-usage/logs/data' },
+    ]);
   });
 });
 
 describe('a judged observation', () => {
   const observation = (result: JsonValue): Observation => ({
-    actions: [
-      { calls: [], clock: { at: '2026-07-15T10:00:00.000Z', mode: 'frozen' }, files: [], name: 'read', result },
-    ],
+    actions: [actionRecord({ result }), actionRecord({ name: 'other' })],
     fixtureSha256: '0',
     scenario: 'test',
   });
@@ -107,10 +279,17 @@ describe('a judged observation', () => {
     expect(missedCases(scenario, observation(2)).map(({ id }) => id)).toEqual(['test/value']);
   });
 
-  test('disagrees with another by anything it holds', () => {
+  test('disagrees with another by the action that differs', () => {
     expect(rejectDisagreement(observation({ exitCode: 1 }), observation({ exitCode: 1 }))).toEqual([]);
     expect(rejectDisagreement(observation({ exitCode: 1 }), observation({ exitCode: 2 }))).toEqual([
-      { code: 'replay.runs-disagree', identity: 'test' },
+      { code: 'replay.runs-disagree', identity: 'test/read' },
+    ]);
+  });
+
+  test('disagrees with another that did less', () => {
+    const { actions, ...rest } = observation(1);
+    expect(rejectDisagreement({ actions, ...rest }, { actions: actions.slice(0, 1), ...rest })).toEqual([
+      { code: 'replay.runs-disagree', identity: 'test/other' },
     ]);
   });
 

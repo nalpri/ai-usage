@@ -14,12 +14,18 @@ export const pick = (row: Row, keys: readonly string[]): Row =>
 export const effectsOfActions = (observation: Observation, names: readonly string[]): JsonValue =>
   names.map((name) => effectsOf(recordOf(observation, name)));
 
+/** What each procedure call of an action was answered. */
+export const answersOf = (observation: Observation, action: string): Row[] => {
+  const answers = valueAt(recordOf(observation, action).result, ['answers']);
+  // Without a server there is no list: the case then differs, and says so with what it found.
+  return (Array.isArray(answers) ? answers : []) as Row[];
+};
+
 /** The status and body of every response of an HTTP action. */
 export const responsesOf = (
   observation: Observation,
   action: string,
 ): { readonly body: JsonValue; readonly status: number }[] => {
   const responses = valueAt(recordOf(observation, action).result, ['responses']);
-  // Without a server there is no list: the case then differs, and says so with what it found.
   return (Array.isArray(responses) ? responses : []) as { body: JsonValue; status: number }[];
 };

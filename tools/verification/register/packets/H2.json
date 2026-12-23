@@ -7,7 +7,8 @@
     "A quota confirmation extends its own interval only, and a replayed event changes nothing",
     "A report read answers from the revision it names after a newer one is served",
     "A refused command and a stored read change nothing",
-    "No run changes a file of its fixture that the application does not own"
+    "No action changes a file the application does not own, leaves a process behind, or leaves an unsound store",
+    "A probe of the harness that fails gives no verdict about the application"
   ],
   "checks": [
     "H2.web-reference",
@@ -17,12 +18,13 @@
     "H2.report-pinned-revision",
     "H2.engine-command-refusal",
     "H2.detects-disagreement",
-    "H2.detects-modified-fixture",
+    "H2.detects-oversteps",
     "H2.rejects-altered-web-build"
   ],
   "data": [
     "reference/build-web.sh",
     "reference/reference.json",
+    "sandbox/engine-decoy.ts",
     "sandbox/http-client.ts",
     "sandbox/reference-seams.ts",
     "sandbox/store-dump.ts"

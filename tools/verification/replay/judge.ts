@@ -11,9 +11,15 @@ const SHOWN = 5;
 export const observationDifferences = (left: Observation, right: Observation): Difference[] =>
   differences(left as unknown as JsonValue, right as unknown as JsonValue);
 
-/** Two clean runs of one implementation must observe the same thing, failures included. */
-export const rejectDisagreement = (left: Observation, right: Observation): Rejection[] =>
-  observationDifferences(left, right).length === 0 ? [] : [{ code: 'replay.runs-disagree', identity: left.scenario }];
+/** Two clean runs of one implementation must observe the same thing, failures included. One rejection per action. */
+export const rejectDisagreement = (left: Observation, right: Observation): Rejection[] => {
+  const names = [...new Set([...left.actions, ...right.actions].map(({ name }) => name))];
+  const recorded = ({ actions }: Observation, name: string): JsonValue | undefined =>
+    actions.find((action) => action.name === name) as unknown as JsonValue | undefined;
+  return names
+    .filter((name) => differences(recorded(left, name), recorded(right, name)).length > 0)
+    .map((name) => ({ code: 'replay.runs-disagree', identity: `${left.scenario}/${name}` }));
+};
 
 export interface MissedCase {
   readonly differences: readonly Difference[];
@@ -26,6 +32,10 @@ export const missedCases = (scenario: Scenario, observation: Observation): Misse
     const found = differences(expected, project(observation));
     return found.length === 0 ? [] : [{ differences: found, id }];
   });
+
+/** Each missed case as the rejection it is. */
+export const rejectMissedCases = (scenario: Scenario, observation: Observation): Rejection[] =>
+  missedCases(scenario, observation).map(({ id }) => ({ code: 'replay.unexpected-result', identity: id }));
 
 /** Differences as evidence: the value of an absent side is left out. */
 export const describeDifferences = (found: readonly Difference[]): JsonValue =>

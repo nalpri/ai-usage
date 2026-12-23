@@ -1,7 +1,8 @@
 import type { JsonValue } from '../digest';
-import { recordOf, valueAt } from '../replay/action';
+import { NO_EFFECTS, recordOf, valueAt } from '../replay/action';
 import type { Scenario } from '../replay/replay';
 import { effectsOfActions, pick, rowsOf } from './projections';
+import { sharedCases } from './shared-cases';
 import { codexTool, engineRequest, machineFiles } from './synthetic';
 
 const FIRST = '2026-07-15T10:00:00.000Z';
@@ -14,7 +15,13 @@ const poll = (sequence: number) =>
 
 const CONVERSATION = {
   arguments: ['app-server', '--stdio'],
-  methods: ['initialize', 'initialized', 'account/read', 'account/rateLimits/read'],
+  requests: [
+    { method: 'initialize', parameters: { capabilities: null, clientInfo: { name: 'ai-usage', version: '0.1.0' } } },
+    { method: 'initialized', parameters: null },
+    // Asking for a fresh token would sign the person's own tool in again behind their back.
+    { method: 'account/read', parameters: { refreshToken: false } },
+    { method: 'account/rateLimits/read', parameters: {} },
+  ],
   tool: 'codex',
 };
 
@@ -24,6 +31,7 @@ const CONVERSATION = {
  */
 export const quotaProviderPoll: Scenario = {
   cases: [
+    ...sharedCases('quota.provider-poll'),
     {
       expected: [[CONVERSATION], [CONVERSATION]],
       id: 'quota.provider-poll/conversation',
@@ -75,7 +83,7 @@ export const quotaProviderPoll: Scenario = {
       },
     },
     {
-      expected: [{ calls: 0, files: [] }],
+      expected: [NO_EFFECTS],
       id: 'quota.provider-poll/stored-read-effects',
       project: (observation) => effectsOfActions(observation, ['feed']),
     },

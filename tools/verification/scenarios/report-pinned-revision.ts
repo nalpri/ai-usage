@@ -1,8 +1,9 @@
 import type { JsonValue } from '../digest';
-import { type Observation, recordOf, valueAt } from '../replay/action';
+import { NO_EFFECTS, type Observation, recordOf, valueAt } from '../replay/action';
 import type { Scenario } from '../replay/replay';
-import { effectsOfActions, type Row, responsesOf } from './projections';
-import { claudeTranscript, engineRequest, machineFiles, procedureCall, UNPRICED_MODEL } from './synthetic';
+import { answersOf, effectsOfActions, type Row } from './projections';
+import { sharedCases } from './shared-cases';
+import { claudeTranscript, engineRequest, machineFiles, UNPRICED_MODEL } from './synthetic';
 
 const FIRST_COLLECTION = '2026-07-15T10:00:00.000Z';
 const SECOND_COLLECTION = '2026-07-15T12:00:00.000Z';
@@ -34,27 +35,76 @@ const collection = (sequence: number) => {
   return { kind: 'engine-once', request: engineRequest(sequence, command) } as const;
 };
 
-const MANIFEST = { kind: 'web', requests: [procedureCall('GET', 'report.revisionManifest')] } as const;
+const MANIFEST = { calls: [{ input: {}, procedure: 'report.revisionManifest' }], kind: 'procedures' } as const;
 
-const sessionPage = (revision: JsonValue, options: { readonly pageSize?: number; readonly query?: string } = {}) =>
-  procedureCall('POST', 'session.page', {
-    cursor: null,
+interface PageOptions {
+  readonly cursor?: JsonValue;
+  readonly pageSize?: number;
+  readonly query?: string;
+}
+
+const sessionPage = (revision: JsonValue, options: PageOptions = {}) => ({
+  input: {
+    cursor: options.cursor ?? null,
     filters: { fields: {}, harness: [], machine: [], query: options.query ?? '' },
     pageSize: options.pageSize ?? 10,
     range: { from: null, to: null },
     revision,
     sort: [{ desc: true, id: 'date' }],
+  },
+  procedure: 'session.page',
+});
+
+const publishedRevision = (result: JsonValue): JsonValue =>
+  valueAt(result, ['answers', 0, 'value', 'manifest', 'revision']) ?? null;
+
+const PAGE_ACTIONS = ['pages', 'next-page', 'pages-again'];
+
+/**
+ * Names for the two served revisions and for each distinct question, in the order they were asked. A reader drops a
+ * page that names another revision or another question than its own.
+ */
+const namesFor = (observation: Observation) => {
+  const revisions = ['first', 'second'].map((name) => {
+    const { result } = recordOf(observation, `${name}-manifest`);
+    return [publishedRevision(result), name] as const;
   });
+  const questions = PAGE_ACTIONS.flatMap((action) =>
+    answersOf(observation, action).map((answer) => valueAt(answer, ['value', 'requestFingerprint'])),
+  );
+  const distinct = [...new Set(questions)];
+  return {
+    question: (value: JsonValue | undefined): JsonValue => ['a', 'b', 'c', 'd'][distinct.indexOf(value)] ?? null,
+    revision: (value: JsonValue | undefined): JsonValue => revisions.find(([id]) => id === value)?.[1] ?? null,
+  };
+};
 
-const publishedRevision = (web: JsonValue): JsonValue =>
-  valueAt(web, ['responses', 0, 'body', 'json', 'manifest', 'revision']) ?? null;
+/** Which question and which revision a page says it answers, in the answer and again in its data. */
+const identityOf = (answer: JsonValue, names: ReturnType<typeof namesFor>): JsonValue => ({
+  ok: valueAt(answer, ['value', 'ok']) ?? null,
+  question: names.question(valueAt(answer, ['value', 'requestFingerprint'])),
+  questionOfData: names.question(valueAt(answer, ['value', 'data', 'requestFingerprint'])),
+  revision: names.revision(valueAt(answer, ['value', 'revision'])),
+  revisionOfData: names.revision(valueAt(answer, ['value', 'data', 'revision'])),
+  status: valueAt(answer, ['status']) ?? null,
+});
 
-/** What a reader learns from one page: which revision answered, and every Session with its measures. */
-const readPage = (body: JsonValue): JsonValue => {
-  const data = valueAt(body, ['json', 'data']) ?? null;
+const answering = (revision: string, question: string) => ({
+  ok: true,
+  question,
+  questionOfData: question,
+  revision,
+  revisionOfData: revision,
+  status: 200,
+});
+
+/** What a reader learns from one page: every Session with its measures, and whether another page follows. */
+const readPage = (answer: JsonValue): JsonValue => {
+  const data = valueAt(answer, ['value', 'data']) ?? null;
   const items = (valueAt(data, ['items']) ?? []) as readonly Row[];
   return {
     hasMore: (valueAt(data, ['nextCursor']) ?? null) !== null,
+    items: valueAt(data, ['itemCount']) ?? null,
     sessions: items.map((item) => ({
       calls: valueAt(item, ['row', 'calls']) ?? null,
       freshTokens: valueAt(item, ['row', 'freshTokens']) ?? null,
@@ -65,8 +115,7 @@ const readPage = (body: JsonValue): JsonValue => {
   };
 };
 
-const pagesOf = (observation: Observation, action: string): JsonValue[] =>
-  responsesOf(observation, action).map(({ body }) => readPage(body));
+const pagesOf = (observation: Observation, action: string): JsonValue[] => answersOf(observation, action).map(readPage);
 
 const measured = (knownCost: number) => ({ knownCost, state: 'measured', unpricedFreshTokens: 0 });
 const ROWS = {
@@ -79,54 +128,65 @@ const ROWS = {
     price: { knownCost: 0, state: 'partially measured', unpricedFreshTokens: 2200 },
   },
 };
-const FIRST_PAGE = { hasMore: false, sessions: [ROWS.unpriced, ROWS.repeated], total: 2 };
+const FIRST_PAGE = { hasMore: false, items: 2, sessions: [ROWS.unpriced, ROWS.repeated], total: 2 };
+
+const READS = ['first-manifest', 'pages', 'next-page', 'second-manifest', 'pages-again', 'unknown-revision'];
 
 /** A report read names a served revision. It answers from that revision after a newer one, or not at all. */
 export const reportPinnedRevision: Scenario = {
   cases: [
+    ...sharedCases('report.pinned-revision'),
     {
       expected: [
         FIRST_PAGE,
-        { hasMore: true, sessions: [ROWS.unpriced], total: 2 },
-        { hasMore: false, sessions: [], total: 0 },
+        { hasMore: true, items: 2, sessions: [ROWS.unpriced], total: 2 },
+        { hasMore: false, items: 0, sessions: [], total: 0 },
       ],
       id: 'report.pinned-revision/first-revision',
       project: (observation) => pagesOf(observation, 'pages'),
     },
     {
-      expected: [FIRST_PAGE, { hasMore: false, sessions: [ROWS.later, ROWS.unpriced, ROWS.repeated], total: 3 }],
+      expected: [{ hasMore: false, items: 2, sessions: [ROWS.repeated], total: 2 }],
+      id: 'report.pinned-revision/next-page',
+      project: (observation) => pagesOf(observation, 'next-page'),
+    },
+    {
+      expected: [
+        FIRST_PAGE,
+        { hasMore: false, items: 3, sessions: [ROWS.later, ROWS.unpriced, ROWS.repeated], total: 3 },
+      ],
       id: 'report.pinned-revision/after-a-newer-revision',
       project: (observation) => pagesOf(observation, 'pages-again'),
     },
     {
-      expected: { areDifferent: true, answers: ['first', 'second'] },
-      id: 'report.pinned-revision/answering-revision',
+      // One question stays the same whichever revision or page of its answer is asked for.
+      expected: [
+        [answering('first', 'a'), answering('first', 'b'), answering('first', 'c')],
+        [answering('first', 'b')],
+        [answering('first', 'a'), answering('second', 'a')],
+      ],
+      id: 'report.pinned-revision/page-identity',
       project: (observation) => {
-        const names = ['first', 'second'];
-        const published = names.map((name) => publishedRevision(recordOf(observation, `${name}-manifest`).result));
-        const answers = responsesOf(observation, 'pages-again').map(({ body }) => {
-          const revision = valueAt(body, ['json', 'data', 'revision']) ?? null;
-          return names[published.indexOf(revision)] ?? null;
-        });
-        return { areDifferent: published[0] !== published[1], answers };
+        const names = namesFor(observation);
+        return PAGE_ACTIONS.map((action) => answersOf(observation, action).map((answer) => identityOf(answer, names)));
       },
     },
     {
       expected: { ok: false, status: 200, tag: 'RevisionExpired' },
       id: 'report.pinned-revision/unknown-revision',
       project: (observation) => {
-        const { body, status } = responsesOf(observation, 'unknown-revision')[0] ?? { body: null, status: 0 };
+        const [answer = {}] = answersOf(observation, 'unknown-revision');
         return {
-          ok: valueAt(body, ['json', 'ok']) ?? null,
-          status,
-          tag: valueAt(body, ['json', 'error', 'tag']) ?? null,
+          ok: valueAt(answer, ['value', 'ok']) ?? null,
+          status: answer.status ?? null,
+          tag: valueAt(answer, ['value', 'error', 'tag']) ?? null,
         };
       },
     },
     {
-      expected: [{ calls: 0, files: [] }],
+      expected: READS.map(() => NO_EFFECTS),
       id: 'report.pinned-revision/read-effects',
-      project: (observation) => effectsOfActions(observation, ['unknown-revision']),
+      project: (observation) => effectsOfActions(observation, READS),
     },
   ],
   fixture: {
@@ -140,12 +200,19 @@ export const reportPinnedRevision: Scenario = {
     await play('first-collection', collection(1), FIRST_COLLECTION);
     const first = publishedRevision(await play('first-manifest', MANIFEST, FIRST_COLLECTION));
     const pages = [sessionPage(first), sessionPage(first, { pageSize: 1 }), sessionPage(first, { query: 'nothing' })];
-    await play('pages', { kind: 'web', requests: pages }, FIRST_COLLECTION);
+    const answered = await play('pages', { calls: pages, kind: 'procedures' }, FIRST_COLLECTION);
+    const cursor = valueAt(answered, ['answers', 1, 'value', 'data', 'nextCursor']) ?? null;
+    const next = [sessionPage(first, { cursor, pageSize: 1 })];
+    await play('next-page', { calls: next, kind: 'procedures' }, FIRST_COLLECTION);
     await write(claudeTranscript(LATER));
     await play('second-collection', collection(2), SECOND_COLLECTION);
     const second = publishedRevision(await play('second-manifest', MANIFEST, SECOND_COLLECTION));
-    await play('pages-again', { kind: 'web', requests: [sessionPage(first), sessionPage(second)] }, SECOND_COLLECTION);
-    await play('unknown-revision', { kind: 'web', requests: [sessionPage(NEVER_PUBLISHED)] }, SECOND_COLLECTION);
+    await play(
+      'pages-again',
+      { calls: [sessionPage(first), sessionPage(second)], kind: 'procedures' },
+      SECOND_COLLECTION,
+    );
+    await play('unknown-revision', { calls: [sessionPage(NEVER_PUBLISHED)], kind: 'procedures' }, SECOND_COLLECTION);
     await play('store', { kind: 'store' }, SECOND_COLLECTION);
   },
 };

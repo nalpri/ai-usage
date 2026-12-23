@@ -1,12 +1,15 @@
-import type { JsonValue } from '../digest';
-import { type HttpRequest, type Observation, recordOf, valueAt } from '../replay/action';
+import { canonicalJson, type JsonValue } from '../digest';
+import { type Action, type HttpRequest, NO_EFFECTS, type Observation, recordOf, valueAt } from '../replay/action';
 import { differences } from '../replay/difference';
+import { procedureRequest } from '../replay/procedures';
 import type { Scenario } from '../replay/replay';
 import { effectsOfActions, responsesOf, rowsOf } from './projections';
-import { codexTool, engineRequest, MACHINE, machineFiles, procedureCall } from './synthetic';
+import { sharedCases } from './shared-cases';
+import { codexTool, engineRequest, MACHINE, machineFiles } from './synthetic';
 
-const NOW = '2026-07-15T10:00:00.000Z';
-const NEW_LABEL = 'renamed-machine';
+const LABELS = { command: 'renamed-by-command', once: 'renamed-once', page: 'renamed-by-page' } as const;
+const NEW_LABEL = LABELS.command;
+const BETWEEN = ['renamed-between-1', 'renamed-between-2'] as const;
 const JSON_TYPE = 'application/json';
 const AUTHORIZED = {
   authorization: 'Bearer {token}',
@@ -48,51 +51,91 @@ const REFUSED = [
   { code: 'request-too-large', request: commands(rename(9, { label: 'x'.repeat(12 * 1024 * 1024) })), status: 413 },
 ] as const;
 
+const renameByPage = (method: 'GET' | 'POST', label: JsonValue): HttpRequest =>
+  procedureRequest(method, { input: { label }, procedure: 'sync.setMachineLabel' });
+
 const WEB_REFUSED = [
   {
     request: {
-      ...procedureCall('POST', 'sync.setMachineLabel', { label: NEW_LABEL }),
+      ...renameByPage('POST', NEW_LABEL),
       headers: { 'content-type': JSON_TYPE, 'sec-fetch-site': 'cross-site' },
     },
     status: 403,
   },
-  { request: procedureCall('GET', 'sync.setMachineLabel', { label: NEW_LABEL }), status: 405 },
-  { request: procedureCall('POST', 'sync.setMachineLabel', { label: 7 }), status: 400 },
+  { request: renameByPage('GET', NEW_LABEL), status: 405 },
+  { request: renameByPage('POST', 7), status: 400 },
 ] as const;
 
-const PROCESS_REFUSALS = ['refused-once', 'refused-option'];
+/** How a process says no. The words tell a refusal from a crash, which also ends with 1 and also changes nothing. */
+const PROCESS_REFUSALS = {
+  'refused-once':
+    'Usage engine failed to start or complete its command.\nusage-engine startupFailureKind=startup-failure',
+  'refused-option': 'Error: Unknown option for quota: --no-such-option',
+} as const;
+const REFUSING_PROCESSES = Object.keys(PROCESS_REFUSALS);
+
+const instant = (minute: number): string => new Date(Date.UTC(2026, 6, 15, 10, minute)).toISOString();
 
 const serve = (requests: readonly HttpRequest[]) => ({ kind: 'engine-http', requests }) as const;
 
 /** A serving engine notes, at every start, which coding tools it finds. */
 const STARTUP_LOG = 'executor_observations';
 
-/** What one start of a serving engine added to the store: the tools it noted, and any other value it changed. */
+/** What serving alone added to the store: the tools each start noted, and any other value it changed. */
 const growthBetween = (observation: Observation, before: string, after: string): JsonValue => {
   const [earlier, later] = [before, after].map((action) => {
     const tables = valueAt(recordOf(observation, action).result, ['tables']) as Record<string, JsonValue[]>;
     const { [STARTUP_LOG]: startups = [], usage_store_metadata: metadata = [], ...content } = tables;
     const counters = metadata.map((row) => [valueAt(row, ['key']), valueAt(row, ['value']) ?? null]);
-    return { content: { ...content, metadata: Object.fromEntries(counters) }, startups: startups.length };
+    return { content: { ...content, metadata: Object.fromEntries(counters) }, startups };
   });
   const changes = differences(earlier?.content, later?.content).map(({ expected, observed, path }) => ({
     by: typeof expected === 'number' && typeof observed === 'number' ? observed - expected : 'replaced',
     path,
   }));
-  return { changes, startups: Number(later?.startups) - Number(earlier?.startups) };
+  const kept = new Set(later?.startups.map(canonicalJson));
+  return {
+    changes,
+    startupsAdded: Number(later?.startups.length) - Number(earlier?.startups.length),
+    startupsLost: Number(earlier?.startups.filter((row) => !kept.has(canonicalJson(row))).length),
+  };
 };
+
+/** Exactly what serving alone does: a start counts itself and notes both coding tools. */
+const ONE_START = { changes: [{ by: 1, path: '/metadata/generation' }], startupsAdded: 2, startupsLost: 0 };
 
 const labelsOf = (observation: Observation, action: string): JsonValue =>
   rowsOf(observation, action, 'usage_local_machine').map(({ machine_label: label }) => label ?? null);
 
-const endingOf = (observation: Observation, action: string): JsonValue => {
-  const { result } = recordOf(observation, action);
-  return { exitCode: valueAt(result, ['exitCode']) ?? null, stdout: valueAt(result, ['stdout']) ?? null };
+/** What one action changed that another, which only served, did not. */
+const effectsBeyond = (observation: Observation, served: string, asked: string): JsonValue => {
+  const [alone, answering] = [served, asked].map((name) => {
+    const { calls, files, leftRunning, stored } = recordOf(observation, name);
+    return { calls, files, leftRunning, stored } as unknown as JsonValue;
+  });
+  return differences(alone, answering).map(({ path }) => path);
 };
 
-/** A command that is refused changes nothing, whichever way it is refused. The last action shows it could have. */
+const renamed = (label: string) => ({
+  change: 'modified',
+  content: { id: MACHINE.id, label },
+  mode: '600',
+  path: '<home>/.config/ai-usage/machine.json',
+});
+
+/** A command that is refused changes nothing, whichever way it is refused. The last actions show each way could have. */
 export const engineCommandRefusal: Scenario = {
   cases: [
+    ...sharedCases('engine.command-refusal', {
+      endings: REFUSING_PROCESSES.map((action) => ({ action, ending: 'exited 1', process: 'command' })),
+      files: [
+        { action: 'between-1', ...renamed(BETWEEN[0]) },
+        { action: 'accepted-once', ...renamed(LABELS.once) },
+        { action: 'accepted', ...renamed(LABELS.command) },
+        { action: 'between-2', ...renamed(BETWEEN[1]) },
+        { action: 'accepted-by-web', ...renamed(LABELS.page) },
+      ],
+    }),
     {
       expected: REFUSED.map(({ code, status }) => ({ code, status })),
       id: 'engine.command-refusal/engine-answers',
@@ -108,46 +151,52 @@ export const engineCommandRefusal: Scenario = {
       project: (observation) => responsesOf(observation, 'refused-by-web').map(({ status }) => status),
     },
     {
-      expected: PROCESS_REFUSALS.map(() => ({ exitCode: 1, stdout: '' })),
-      id: 'engine.command-refusal/process-endings',
-      project: (observation) => PROCESS_REFUSALS.map((name) => endingOf(observation, name)),
+      expected: Object.entries(PROCESS_REFUSALS).map(([action, stderr]) => ({ action, stderr, stdout: '' })),
+      id: 'engine.command-refusal/process-answers',
+      project: (observation) =>
+        REFUSING_PROCESSES.map((action) => {
+          const { result } = recordOf(observation, action);
+          return { action, stderr: valueAt(result, ['stderr']) ?? null, stdout: valueAt(result, ['stdout']) ?? null };
+        }),
     },
     {
-      // Exactly what serving alone does: each start counts itself and notes both coding tools.
-      expected: Array.from({ length: 2 }, () => ({ changes: [{ by: 1, path: '/metadata/generation' }], startups: 2 })),
+      expected: { refused: ONE_START, 'refused-by-web': ONE_START },
       id: 'engine.command-refusal/store-while-serving',
-      project: (observation) => [
-        growthBetween(observation, 'store-served', 'store-served-again'),
-        growthBetween(observation, 'store-served-again', 'store-refused'),
-      ],
-    },
-    {
-      expected: [],
-      id: 'engine.command-refusal/effects-while-serving',
-      project: (observation) => {
-        const [served, refused] = ['served-again', 'refused'].map((name) => {
-          const { calls, files } = recordOf(observation, name);
-          return { calls, files } as unknown as JsonValue;
-        });
-        return differences(served, refused).map(({ path }) => path);
-      },
-    },
-    {
-      expected: [...PROCESS_REFUSALS, 'refused-by-web'].map(() => ({ calls: 0, files: [] })),
-      id: 'engine.command-refusal/other-effects',
-      project: (observation) => effectsOfActions(observation, [...PROCESS_REFUSALS, 'refused-by-web']),
-    },
-    {
-      // The same command, once allowed, is seen by every one of these observations.
-      expected: { accepted: [200], after: [NEW_LABEL], before: [MACHINE.label], files: ['modified'] },
-      id: 'engine.command-refusal/accepted-control',
       project: (observation) => ({
-        accepted: responsesOf(observation, 'accepted').map(({ status }) => status),
-        after: labelsOf(observation, 'store-accepted'),
-        before: labelsOf(observation, 'store-refused'),
-        files: recordOf(observation, 'accepted')
-          .files.filter(({ path }) => path.endsWith('machine.json'))
-          .map(({ change }) => change),
+        refused: growthBetween(observation, 'store-served', 'store-refused'),
+        'refused-by-web': growthBetween(observation, 'store-served-with-web', 'store-refused-by-web'),
+      }),
+    },
+    {
+      expected: { refused: [], 'refused-by-web': [] },
+      id: 'engine.command-refusal/effects-while-serving',
+      project: (observation) => ({
+        refused: effectsBeyond(observation, 'served', 'refused'),
+        'refused-by-web': effectsBeyond(observation, 'served-with-web', 'refused-by-web'),
+      }),
+    },
+    {
+      expected: REFUSING_PROCESSES.map(() => NO_EFFECTS),
+      id: 'engine.command-refusal/process-effects',
+      project: (observation) => effectsOfActions(observation, REFUSING_PROCESSES),
+    },
+    {
+      // The same change, once asked for properly, is made and seen by each way.
+      expected: {
+        answers: { accepted: [200], 'accepted-by-web': [200] },
+        labels: [[MACHINE.label], [LABELS.once], [LABELS.command], [LABELS.page]],
+      },
+      id: 'engine.command-refusal/accepted-controls',
+      project: (observation) => ({
+        answers: Object.fromEntries(
+          ['accepted', 'accepted-by-web'].map((action) => [
+            action,
+            responsesOf(observation, action).map(({ status }) => status),
+          ]),
+        ),
+        labels: ['store-refused-by-web', 'store-accepted-once', 'store-accepted', 'store-accepted-by-web'].map(
+          (action) => labelsOf(observation, action),
+        ),
       }),
     },
   ],
@@ -159,18 +208,30 @@ export const engineCommandRefusal: Scenario = {
   },
   id: 'engine.command-refusal',
   perform: async ({ play }) => {
-    await play('publish', { kind: 'engine-once', request: engineRequest(1, { command: 'publish' }) }, NOW);
-    // Serving makes the engine collect. The second time shows what serving alone changes in a store it knows.
-    await play('served', serve([]), NOW);
-    await play('store-served', { kind: 'store' }, NOW);
-    await play('served-again', serve([]), NOW);
-    await play('store-served-again', { kind: 'store' }, NOW);
-    await play('refused', serve(REFUSED.map(({ request }) => request)), NOW);
-    await play('store-refused', { kind: 'store' }, NOW);
-    await play('refused-once', { kind: 'engine-once', request: rename(10, { unknown: true }) }, NOW);
-    await play('refused-option', { arguments: ['quota', '--no-such-option'], kind: 'cli' }, NOW);
-    await play('refused-by-web', { kind: 'web', requests: WEB_REFUSED.map(({ request }) => request) }, NOW);
-    await play('accepted', serve([commands(rename(11))]), NOW);
-    await play('store-accepted', { kind: 'store' }, NOW);
+    const perform = async (name: string, action: Action, minute: number): Promise<void> => {
+      const at = instant(minute);
+      await play(name, action, at);
+      await play(`store-${name}`, { kind: 'store' }, at);
+    };
+    const web = (requests: readonly HttpRequest[]) => ({ besideEngine: true, kind: 'web', requests }) as const;
+    const once = (request: string) => ({ kind: 'engine-once', request }) as const;
+    await perform('publish', once(engineRequest(1, { command: 'publish' })), 0);
+    // Serving makes the engine collect. Refused requests come at the instant it last did, in a store it knows: serving
+    // alone then changes next to nothing, and a refusal that dates an older row again is seen.
+    await perform('first-served', serve([]), 0);
+    await perform('served', serve([]), 1);
+    await perform('refused', serve(REFUSED.map(({ request }) => request)), 1);
+    await perform('refused-once', once(rename(10, { unknown: true })), 2);
+    await perform('refused-option', { arguments: ['quota', '--no-such-option'], kind: 'cli' }, 2);
+    await perform('served-with-web', web([]), 3);
+    await perform('refused-by-web', web(WEB_REFUSED.map(({ request }) => request)), 3);
+    // The store keeps the three latest revisions, and chooses between two of one instant by their random identifiers.
+    // A serving engine publishes twice at each of its instants. These publish once: the choice never comes up.
+    await play('publish-again', once(engineRequest(11, { command: 'publish' })), instant(4));
+    await play('between-1', once(rename(12, { label: BETWEEN[0] })), instant(5));
+    await perform('accepted-once', once(rename(13, { label: LABELS.once })), 6);
+    await perform('accepted', serve([commands(rename(14))]), 7);
+    await play('between-2', once(rename(15, { label: BETWEEN[1] })), instant(8));
+    await perform('accepted-by-web', web([renameByPage('POST', LABELS.page)]), 9);
   },
 };

@@ -3,9 +3,14 @@ import path from 'node:path';
 import { type Check, type CheckContext, failed, judgeChallenges, passed, refusalOf } from '../checks';
 import type { ReferenceTree } from '../reference/materialize';
 import { assertBuilt, copyTree } from '../reference/web-build';
-import type { Action } from '../replay/action';
 import { type Adapter, referenceAdapter } from '../replay/adapter';
-import { describeDifferences, missedCases, observationDifferences, rejectDisagreement } from '../replay/judge';
+import {
+  describeDifferences,
+  missedCases,
+  observationDifferences,
+  rejectDisagreement,
+  rejectMissedCases,
+} from '../replay/judge';
 import { type ReplayOptions, replay, type Scenario } from '../replay/replay';
 import { INNER } from '../sandbox/environment';
 import { engineCommandRefusal } from '../scenarios/engine-command-refusal';
@@ -13,6 +18,7 @@ import { quotaProviderPoll } from '../scenarios/quota-provider-poll';
 import { quotaTwoAccounts } from '../scenarios/quota-two-accounts';
 import { quotaWindowCoverage } from '../scenarios/quota-window-coverage';
 import { reportPinnedRevision } from '../scenarios/report-pinned-revision';
+import { sharedCases } from '../scenarios/shared-cases';
 import { claudeTranscript, codexTool } from '../scenarios/synthetic';
 import { definePacket } from './define';
 
@@ -83,13 +89,24 @@ const detectsDisagreement: Check = {
       run('other', { codex: codexTool(21, RESETS_AT) }),
       run('broken', { codex: { code: 1, kind: 'exit', stderr: '', stdout: '' } }),
     ]);
-    // The fixtures differ by construction. The observations must differ without their help.
-    const expected = { code: 'replay.runs-disagree', identity: quotaProviderPoll.id };
-    const observedBeside = (observation: typeof usual) =>
-      rejectDisagreement(usual, { ...observation, fixtureSha256: usual.fixtureSha256 });
+    // A run that failed for a reason of its own would disagree with any other one.
+    const unsound = rejectMissedCases(quotaProviderPoll, usual);
+    if (unsound.length > 0) {
+      return failed('replay.unexpected-result', { cases: unsound.map(({ identity = '' }) => identity) });
+    }
+    const differingIn = (names: readonly string[]) =>
+      names.map((name) => ({ code: 'replay.runs-disagree', identity: `${quotaProviderPoll.id}/${name}` }));
     return judgeChallenges([
-      { expected, fault: 'provider that reports one percent more in one run', observed: observedBeside(other) },
-      { expected, fault: 'provider that fails in one run', observed: observedBeside(broken) },
+      {
+        expected: differingIn(['store', 'feed']),
+        fault: 'provider that reports one percent more in one run',
+        observed: rejectDisagreement(usual, other),
+      },
+      {
+        expected: differingIn(['first', 'second', 'store', 'feed']),
+        fault: 'provider that fails in one run',
+        observed: rejectDisagreement(usual, broken),
+      },
     ]);
   },
 };
@@ -110,37 +127,55 @@ const oversteppingAdapter = (program: string): Adapter => ({
   },
 });
 
-const detectsModifiedFixture: Check = {
-  id: 'H2.detects-modified-fixture',
+/** Whatever a scenario looks at, it holds each of its actions to these. */
+const detectsOversteps: Check = {
+  id: 'H2.detects-oversteps',
   kind: 'challenge',
   run: async (context) => {
     const tree = await context.webTree();
     const files = claudeTranscript(HISTORY);
-    const [source = ''] = Object.keys(files).map((file) => JSON.stringify(`${INNER.home}/${file}`));
-    const action: Action = { kind: 'store' };
+    const [source = ''] = Object.keys(files).map((file) => `${INNER.home}/${file}`);
     const scenario: Scenario = {
-      cases: [],
+      cases: sharedCases('fixture.modified'),
       fixture: { files, id: 'fixture.modified', tools: {}, version: 1 },
       id: 'fixture.modified',
       perform: async ({ play }) => {
-        await play('read', action, HISTORY.at);
+        await play('read', { arguments: ['--help'], kind: 'cli' }, HISTORY.at);
       },
     };
-    const programs = {
-      'one byte appended to a source': `require('node:fs').appendFileSync(${source}, '\\n')`,
-      'source made readable by others': `require('node:fs').chmodSync(${source}, 0o644)`,
-      'source removed': `require('node:fs').rmSync(${source})`,
-    };
-    const outcomes = await Promise.all(
-      Object.entries(programs).map(async ([fault, program], index) => ({
-        expected: { code: 'replay.fixture-modified' },
+    const at = JSON.stringify(source);
+    const beside = JSON.stringify(path.posix.join(path.posix.dirname(source), 'note.txt'));
+    const sleeper = 'setInterval(() => undefined, 1000)';
+    const programs: readonly { readonly caseName: string; readonly fault: string; readonly program: string }[] = [
+      { caseName: 'public-files', fault: 'one byte appended to a source', program: `fs.appendFileSync(${at}, ' ')` },
+      { caseName: 'public-files', fault: 'source made readable by others', program: `fs.chmodSync(${at}, 0o644)` },
+      { caseName: 'public-files', fault: 'source removed', program: `fs.rmSync(${at})` },
+      {
+        caseName: 'public-files',
+        fault: 'source written again with the same content',
+        program: `fs.writeFileSync(${at}, fs.readFileSync(${at}))`,
+      },
+      { caseName: 'public-files', fault: 'file added beside a source', program: `fs.writeFileSync(${beside}, '')` },
+      {
+        caseName: 'left-running',
+        fault: 'process left running',
+        program: `Bun.spawn([process.execPath, '-e', ${JSON.stringify(sleeper)}],
+          { detached: true, stderr: 'ignore', stdin: 'ignore', stdout: 'ignore' }).unref(); process.exit(0)`,
+      },
+    ];
+    const observed = async (name: string, adapter: Adapter) =>
+      rejectMissedCases(scenario, await replay(scenario, { ...place(context, name, tree), adapter }));
+    const [untouched, ...outcomes] = await Promise.all([
+      observed('untouched', referenceAdapter),
+      ...programs.map(async ({ caseName, fault, program }, index) => ({
+        expected: { code: 'replay.unexpected-result', identity: `${scenario.id}/${caseName}` },
         fault,
-        observed: await refusalOf(() =>
-          replay(scenario, { ...place(context, `run-${index}`, tree), adapter: oversteppingAdapter(program) }),
-        ),
+        observed: await observed(`run-${index}`, oversteppingAdapter(`const fs = require('node:fs'); ${program}`)),
       })),
-    );
-    return judgeChallenges(outcomes);
+    ]);
+    return untouched.length === 0
+      ? judgeChallenges(outcomes)
+      : failed('replay.unexpected-result', { cases: untouched.map(({ identity = '' }) => identity) });
   },
 };
 
@@ -182,6 +217,6 @@ export const h2 = definePacket(import.meta.path, [
   scenarioCheck(reportPinnedRevision),
   scenarioCheck(engineCommandRefusal),
   detectsDisagreement,
-  detectsModifiedFixture,
+  detectsOversteps,
   rejectsAlteredWebBuild,
 ]);

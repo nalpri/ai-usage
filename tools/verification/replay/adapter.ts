@@ -1,12 +1,16 @@
 import path from 'node:path';
 import type { JsonValue } from '../digest';
-import { type Clock, INNER } from '../sandbox/environment';
+import { VerificationRefusal } from '../refusal';
+import { type Clock, DEFAULT_LAYOUT, INNER, type Layout } from '../sandbox/environment';
 import type { Sandbox, StepResult } from '../sandbox/sandbox';
-import type { Action, HttpRequest } from './action';
+import { type HttpRequest, type ProductAction, valueAt } from './action';
+import { framed, unframed } from './procedures';
+import { readWire } from './wire';
 
-const ACTION_TIMEOUT_MS = 30_000;
-const ENGINE_PORT = 4180;
-const WEB_PORT = 4181;
+const ACTION_TIMEOUT_MS = 60_000;
+/** Shorter than the servers are given to live: a slow host then ends the probe, which says so, and not the server. */
+const READY_TIMEOUT_MS = 20_000;
+const DETAIL_LENGTH = 2000;
 
 /** A serving engine collects at start. It is idle once its status counts no source and no publication under way. */
 const ENGINE_IDLE = {
@@ -23,29 +27,28 @@ const ENGINE_IDLE = {
 };
 
 export interface Moment {
+  /** The scenario's name for the action. An implementation is not told it. */
+  readonly action: string;
   readonly clock: Clock;
   readonly timeZone: string;
+}
+
+/** Where one implementation runs. Assigned by the harness, so none of it is a fact about the application. */
+export interface Places extends Layout {
+  readonly enginePort: number;
+  readonly logs: string;
+  readonly webPort: number;
 }
 
 /** How one implementation is invoked. The runner owns the sandbox, the inputs and every observation. */
 export interface Adapter {
   readonly id: string;
-  readonly perform: (sandbox: Sandbox, action: Action, moment: Moment) => Promise<JsonValue>;
+  readonly perform: (sandbox: Sandbox, action: ProductAction, moment: Moment) => Promise<JsonValue>;
+  readonly places: Places;
 }
 
-const parseIfJson = (text: string): JsonValue => {
-  try {
-    return JSON.parse(text) as JsonValue;
-  } catch {
-    return text;
-  }
-};
-
 /** A line of structured telemetry, as opposed to what a person or a script is told. */
-const isTelemetry = (line: string): boolean => {
-  const value = parseIfJson(line);
-  return typeof value === 'object' && value !== null && 'event' in value && value.event === 'wide-event';
-};
+const isTelemetry = (line: string): boolean => valueAt(readWire(line), ['event']) === 'wide-event';
 
 const withoutTelemetry = (text: string): string =>
   text
@@ -53,102 +56,168 @@ const withoutTelemetry = (text: string): string =>
     .filter((line) => !isTelemetry(line))
     .join('\n');
 
-const describeProcess = ({ ending, exitCode, stderr, stdout }: StepResult): Record<string, JsonValue> => ({
+type Ended = Pick<StepResult, 'ending' | 'exitCode' | 'stderr' | 'stdout'>;
+
+/** What a person or a script is told. Standard output belongs to the answer: a line of telemetry there is a fault. */
+const describeProcess = ({ ending, exitCode, stderr, stdout }: Ended): Record<string, JsonValue> => ({
   ending,
   exitCode,
   stderr: withoutTelemetry(stderr).trim(),
-  stdout: parseIfJson(withoutTelemetry(stdout)),
+  stdout: readWire(stdout),
 });
 
-/** The TypeScript application at the pinned commit, invoked the way its own scripts invoke it. */
-export const referenceAdapter: Adapter = {
-  id: 'reference',
-  perform: (sandbox, action, { clock, timeZone }) => {
-    const { home, product } = sandbox.layout;
+/** A server answers on its port. Its standard output is a log. */
+const describeServer = (result: Ended): Record<string, JsonValue> =>
+  describeProcess({ ...result, stdout: withoutTelemetry(result.stdout) });
+
+const probeFailed = (what: string, { ending, exitCode, stderr }: StepResult): VerificationRefusal =>
+  new VerificationRefusal('replay.probe-failed', `${what} of the harness ended without a result.`, {
+    detail: `${ending} ${exitCode}\n${stderr.slice(-DETAIL_LENGTH)}`,
+  });
+
+interface ServerPlan {
+  readonly command: readonly string[];
+  readonly cwd?: string;
+  readonly env?: Readonly<Record<string, string>>;
+  readonly idle?: JsonValue;
+  readonly port: number;
+  readonly rendezvous?: string;
+}
+
+/** The TypeScript application, invoked the way its own scripts invoke it, at the places it is given. */
+export const typeScriptAdapter = (id: string, places: Places): Adapter => ({
+  id,
+  perform: async (sandbox, action, { clock, timeZone }) => {
+    const { enginePort, home, logs, product, webPort } = places;
     const bun = [INNER.bun, '--no-env-file'];
-    // Without it the application writes its log inside its own checkout, which is read-only here.
-    const environment = { AI_USAGE_LOG_DIR: path.posix.join(path.posix.dirname(home), 'logs'), TZ: timeZone };
-    const run = (command: readonly string[], stdin?: string): Promise<StepResult> =>
+    // What the production launcher sets: where the log goes, as the checkout is read-only here, and the installation
+    // both servers belong to. A web server finds only the engine of its own.
+    const environment = { AI_USAGE_LOG_DIR: logs, AI_USAGE_ROOT_DIR: product, TZ: timeZone };
+    const run = (command: readonly string[], input?: JsonValue): Promise<StepResult> =>
       sandbox.run({
         clock,
         command,
         env: environment,
-        ...(stdin === undefined ? {} : { stdin }),
+        ...(input === undefined ? {} : { stdin: JSON.stringify(input) }),
         timeoutMs: ACTION_TIMEOUT_MS,
       });
-    const harnessProgram = async (command: readonly string[], input?: JsonValue): Promise<JsonValue> => {
-      const result = await run([...bun, ...command], input === undefined ? undefined : JSON.stringify(input));
-      if (result.ending !== 'exited' || result.exitCode !== 0) {
-        return { failed: describeProcess(result) };
-      }
-      return JSON.parse(result.stdout) as JsonValue;
-    };
-    const serve = async (
-      server: { readonly command: readonly string[]; readonly cwd?: string; readonly env?: Record<string, string> },
-      plan: {
-        readonly idle?: JsonValue;
-        readonly port: number;
-        readonly rendezvous?: string;
-        readonly requests: readonly HttpRequest[];
-      },
-    ): Promise<JsonValue> => {
+    const isDone = ({ ending, exitCode }: StepResult): boolean => ending === 'exited' && exitCode === 0;
+
+    /** Starts a server, sends it requests once it is idle, and stops it. `during` runs while it serves. */
+    const serve = async <Result>(
+      { command, cwd, env, ...reached }: ServerPlan,
+      during: (ask: (requests: readonly HttpRequest[]) => Promise<JsonValue>) => Promise<Result>,
+    ): Promise<{ readonly result: Result | null; readonly server: JsonValue }> => {
       const running = sandbox.start({
         clock,
-        command: server.command,
-        ...(server.cwd === undefined ? {} : { cwd: server.cwd }),
-        env: { ...environment, ...server.env },
+        command,
+        ...(cwd === undefined ? {} : { cwd }),
+        env: { ...environment, ...env },
         timeoutMs: ACTION_TIMEOUT_MS,
       });
-      const responses = await harnessProgram([`${INNER.verifier}/http-client.ts`], plan as unknown as JsonValue);
-      await running.signal('SIGTERM').catch(() => undefined);
-      const stopped = await running.finished;
-      return {
-        responses: Array.isArray(responses)
-          ? responses.map((response) => {
-              const { body, ...rest } = response as Record<string, JsonValue>;
-              return { ...rest, body: parseIfJson(String(body)) };
-            })
-          : responses,
-        server: describeProcess(stopped),
+      let hasEnded = false;
+      const finished = running.finished.finally(() => {
+        hasEnded = true;
+      });
+      const ask = async (requests: readonly HttpRequest[]): Promise<JsonValue> => {
+        const plan = { ...reached, readyTimeoutMs: READY_TIMEOUT_MS, requests } as unknown as JsonValue;
+        const probe = await run([...bun, `${INNER.verifier}/http-client.ts`], plan);
+        if (!isDone(probe)) {
+          throw probeFailed('The HTTP client', probe);
+        }
+        return (JSON.parse(probe.stdout) as Record<string, JsonValue>[]).map(({ body, ...rest }) => ({
+          ...rest,
+          body: readWire(String(body)),
+        }));
       };
+      let result: Result | null = null;
+      try {
+        result = await during(ask);
+      } catch (error) {
+        // A server that ended by itself is a fact about the application. Any other failure is the harness's own.
+        if (!hasEnded) {
+          throw error;
+        }
+      } finally {
+        await running.signal('SIGTERM').catch(() => undefined);
+        await finished;
+      }
+      return { result, server: describeServer(await finished) };
     };
+
     const engine = [...bun, `${product}/apps/usage-engine/src/main.ts`];
-    const configuration = path.posix.join(home, '.config', 'ai-usage');
-    const seams = [`${INNER.verifier}/reference-seams.ts`, product];
+    const database = path.posix.join(home, '.config', 'ai-usage', 'usage-store.sqlite');
+    const engineServer: ServerPlan = {
+      command: [...engine, 'serve', '--port', String(enginePort)],
+      idle: ENGINE_IDLE,
+      port: enginePort,
+      rendezvous: path.posix.join(path.posix.dirname(database), 'engine', 'rendezvous.json'),
+    };
+    const webServer: ServerPlan = {
+      command: [...bun, `${product}/apps/web/start.mjs`],
+      cwd: product,
+      env: { NODE_ENV: 'production', PORT: String(webPort) },
+      port: webPort,
+    };
+    const seam = async (operation: string, input: JsonValue): Promise<JsonValue> => {
+      const result = await run([...bun, `${INNER.verifier}/reference-seams.ts`, product, operation], input);
+      return isDone(result) ? (JSON.parse(result.stdout) as JsonValue) : { failed: describeProcess(result) };
+    };
+
     switch (action.kind) {
-      case 'cli':
-        return run([...bun, `${product}/apps/cli/src/main.ts`, ...action.arguments]).then(describeProcess);
+      case 'cli': {
+        const command = [...bun, `${product}/apps/cli/src/main.ts`, ...action.arguments];
+        if (action.besideEngine === undefined) {
+          return describeProcess(await run(command));
+        }
+        const decoy = [`${INNER.verifier}/engine-decoy.ts`, product, String(enginePort), database];
+        const probe = await run([...bun, ...decoy, ...command]);
+        if (!isDone(probe)) {
+          throw probeFailed('The stand-in for the engine', probe);
+        }
+        const { connections, ...result } = JSON.parse(probe.stdout) as Ended & { readonly connections: number };
+        return {
+          ...describeProcess({ ...result, ending: result.exitCode === null ? 'signalled' : 'exited' }),
+          engineConnections: connections,
+        };
+      }
       case 'engine-once':
-        return run([...engine, 'once', action.request]).then(describeProcess);
-      case 'engine-http':
-        return serve(
-          { command: [...engine, 'serve', '--port', String(ENGINE_PORT)] },
-          {
-            idle: ENGINE_IDLE,
-            port: ENGINE_PORT,
-            rendezvous: `${configuration}/engine/rendezvous.json`,
-            requests: action.requests,
-          },
-        );
-      case 'web':
-        return serve(
-          {
-            command: [...bun, `${product}/apps/web/start.mjs`],
-            cwd: `${product}/apps/web`,
-            env: { NODE_ENV: 'production', PORT: String(WEB_PORT) },
-          },
-          { port: WEB_PORT, requests: action.requests },
-        );
-      case 'import-quota':
-        return harnessProgram([...seams, 'import-quota'], {
-          dbPath: `${configuration}/usage-store.sqlite`,
-          importedAt: action.importedAt,
-          items: action.events,
+        return describeProcess(await run([...engine, 'once', action.request]));
+      case 'engine-http': {
+        const { result, server } = await serve(engineServer, (ask) => ask(action.requests));
+        return { responses: result, server };
+      }
+      case 'procedures': {
+        const { result, server } = await serve(webServer, (ask) => ask(action.calls.map(framed)));
+        return { answers: Array.isArray(result) ? result.map(unframed) : null, server };
+      }
+      case 'web': {
+        const ask = () => serve(webServer, (send) => send(action.requests));
+        if (action.besideEngine === undefined) {
+          const { result, server } = await ask();
+          return { responses: result, server };
+        }
+        const outer = await serve(engineServer, async (settle) => {
+          await settle([]);
+          const inner = await ask();
+          // Whatever the requests made the engine do is complete before it is stopped.
+          await settle([]);
+          return inner;
         });
-      case 'plot':
-        return harnessProgram([...seams, 'plot'], { points: action.points, window: action.window });
+        return { engine: outer.server, responses: outer.result?.result ?? null, server: outer.result?.server ?? null };
+      }
+      case 'import-quota':
+        return seam('import-quota', { dbPath: database, importedAt: action.importedAt, items: action.events });
       default:
-        return harnessProgram([`${INNER.verifier}/store-dump.ts`, `${configuration}/usage-store.sqlite`]);
+        return seam('plot', { partial: action.partial, points: action.points, window: action.window });
     }
   },
-};
+  places,
+});
+
+export const referenceAdapter = typeScriptAdapter('reference', {
+  ...DEFAULT_LAYOUT,
+  enginePort: 4180,
+  logs: '/work/logs',
+  webPort: 4181,
+});

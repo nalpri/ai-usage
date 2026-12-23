@@ -1,8 +1,9 @@
 import type { JsonValue } from '../digest';
-import { recordOf, valueAt } from '../replay/action';
+import { NO_EFFECTS, recordOf, valueAt } from '../replay/action';
 import type { Case, Scenario } from '../replay/replay';
 import { effectsOfActions, pick, type Row, rowsOf } from './projections';
-import { codexTool, engineRequest, machineFiles, procedureCall, quotaEvent } from './synthetic';
+import { sharedCases } from './shared-cases';
+import { codexTool, engineRequest, machineFiles, quotaEvent } from './synthetic';
 
 /**
  * The mandatory quota case of plan 163. One account confirms one value six times. The writer keeps a row for at
@@ -35,7 +36,7 @@ const events = TIMES.map((observedAt, index) =>
   }),
 );
 
-const historyPoints = (web: JsonValue): JsonValue => valueAt(web, ['responses', 0, 'body', 'json', 'points']) ?? [];
+const historyOf = (result: JsonValue, key: string): JsonValue => valueAt(result, ['answers', 0, 'value', key]) ?? null;
 
 const SPANS = [
   { firstObservedAt: first, lastObservedAt: third },
@@ -45,13 +46,13 @@ const SPANS = [
 ] as const;
 
 const feedState = (action: string, state: string): Case => ({
-  expected: { exitCode: 0, observedAt: last, provider: 'codex:synthetic-account', state, usedPercent: 20 },
+  expected: { engineConnections: 0, observedAt: last, provider: 'codex:synthetic-account', state, usedPercent: 20 },
   id: `quota.window-coverage/${action}`,
   project: (observation) => {
     const { result } = recordOf(observation, action);
     const provider = (key: string): JsonValue => valueAt(result, ['stdout', 'providers', 0, key]) ?? null;
     return {
-      exitCode: valueAt(result, ['exitCode']) ?? null,
+      engineConnections: valueAt(result, ['engineConnections']) ?? null,
       observedAt: provider('generatedAt'),
       provider: provider('key'),
       state: provider('state'),
@@ -60,11 +61,13 @@ const feedState = (action: string, state: string): Case => ({
   },
 });
 
-const STORED_READS = ['feed-at-fifteen-minutes', 'feed-one-millisecond-later'];
-const STORED_FEED = { arguments: ['quota', '--stored', '--json'], kind: 'cli' } as const;
+const STORED_READS = ['history', 'feed-at-fifteen-minutes', 'feed-one-millisecond-later'];
+/** An engine is there to be found. A stored read must not look for it. */
+const STORED_FEED = { arguments: ['quota', '--stored', '--json'], besideEngine: true, kind: 'cli' } as const;
 
 export const quotaWindowCoverage: Scenario = {
   cases: [
+    ...sharedCases('quota.window-coverage'),
     {
       expected: { coalesced: 2, inserted: 4, unchanged: 0 },
       id: 'quota.window-coverage/import',
@@ -82,21 +85,30 @@ export const quotaWindowCoverage: Scenario = {
           .sort((left, right) => (String(left.firstObservedAt) < String(right.firstObservedAt) ? -1 : 1)),
     },
     {
-      expected: { events: 6, result: { coalesced: 0, inserted: 0, unchanged: 6 }, rows: 4 },
+      expected: { events: 6, result: { coalesced: 0, inserted: 0, unchanged: 6 }, stored: 'unchanged' },
       id: 'quota.window-coverage/replayed-keys',
       project: (observation) => ({
-        events: rowsOf(observation, 'store-after-replay', 'provider_quota_source_events').length,
+        events: rowsOf(observation, 'store', 'provider_quota_source_events').length,
         result: recordOf(observation, 'replay').result,
-        rows: rowsOf(observation, 'store-after-replay', 'provider_quota_observations').length,
+        stored: recordOf(observation, 'replay').stored,
       }),
     },
     {
       expected: SPANS.map((span) => ({ ...span, resetAt: RESETS_AT, usedPercent: 20 })),
       id: 'quota.window-coverage/history',
       project: (observation) =>
-        (historyPoints(recordOf(observation, 'history').result) as readonly Row[]).map((point) =>
+        ((historyOf(recordOf(observation, 'history').result, 'points') ?? []) as readonly Row[]).map((point) =>
           pick(point, ['firstObservedAt', 'lastObservedAt', 'resetAt', 'usedPercent']),
         ),
+    },
+    {
+      // Otherwise the page draws every reading apart, as it cannot tell what lies between two of them.
+      expected: { skipped: 0, truncated: false },
+      id: 'quota.window-coverage/complete-history',
+      project: (observation) => {
+        const { result } = recordOf(observation, 'history');
+        return { skipped: historyOf(result, 'skipped'), truncated: historyOf(result, 'truncated') };
+      },
     },
     {
       expected: { gaps: 1, points: 4, segments: 2 },
@@ -113,7 +125,7 @@ export const quotaWindowCoverage: Scenario = {
     feedState('feed-at-fifteen-minutes', 'ok'),
     feedState('feed-one-millisecond-later', 'stale'),
     {
-      expected: STORED_READS.map(() => ({ calls: 0, files: [] })),
+      expected: STORED_READS.map(() => NO_EFFECTS),
       id: 'quota.window-coverage/stored-read-effects',
       project: (observation) => effectsOfActions(observation, STORED_READS),
     },
@@ -127,11 +139,12 @@ export const quotaWindowCoverage: Scenario = {
     await play('import', batch, AFTER_THE_LAST);
     await play('store', { kind: 'store' }, AFTER_THE_LAST);
     await play('replay', batch, AFTER_THE_LAST);
-    await play('store-after-replay', { kind: 'store' }, AFTER_THE_LAST);
-    const requests = [procedureCall('POST', 'quota.history', RANGE)];
-    const history = await play('history', { kind: 'web', requests }, AFTER_THE_LAST);
-    const points = historyPoints(history);
-    await play('plot', { kind: 'plot', points, window: RANGE }, AFTER_THE_LAST);
+    const calls = [{ input: RANGE, procedure: 'quota.history' }];
+    const history = await play('history', { calls, kind: 'procedures' }, AFTER_THE_LAST);
+    // What the page passes to its chart: the readings, and whether some are missing.
+    const partial = historyOf(history, 'truncated') !== false || historyOf(history, 'skipped') !== 0;
+    const points = historyOf(history, 'points') ?? [];
+    await play('plot', { kind: 'plot', partial, points, window: RANGE }, AFTER_THE_LAST);
     await play('feed-at-fifteen-minutes', STORED_FEED, FIFTEEN_MINUTES_AFTER);
     await play('feed-one-millisecond-later', STORED_FEED, ONE_MILLISECOND_MORE);
   },

@@ -1,6 +1,6 @@
 import type { JsonValue } from '../digest';
 import type { Clock } from '../sandbox/environment';
-import type { FileChange } from '../sandbox/world';
+import { type FileRecord, isLog } from './files';
 
 export interface HttpRequest {
   readonly body?: string;
@@ -9,27 +9,35 @@ export interface HttpRequest {
   readonly path: string;
 }
 
+export interface ProcedureCall {
+  readonly input: JsonValue;
+  readonly procedure: string;
+}
+
 /** One thing done to an implementation, named by what it does and not by how the implementation does it. */
-export type Action =
-  /** One command-line invocation. */
-  | { readonly arguments: readonly string[]; readonly kind: 'cli' }
+export type ProductAction =
+  /** One command-line invocation. `besideEngine` gives it an engine to find and counts its attempts to reach it. */
+  | { readonly arguments: readonly string[]; readonly besideEngine?: true; readonly kind: 'cli' }
   /** One engine command in a process of its own, given as the raw text it receives. */
   | { readonly kind: 'engine-once'; readonly request: string }
   /** Requests to a serving engine's private endpoint. */
   | { readonly kind: 'engine-http'; readonly requests: readonly HttpRequest[] }
-  /** Requests to the production web server. */
-  | { readonly kind: 'web'; readonly requests: readonly HttpRequest[] }
+  /** Questions the pages ask, by the name and the input of each. How they travel is the adapter's affair. */
+  | { readonly calls: readonly ProcedureCall[]; readonly kind: 'procedures' }
+  /** Requests to the production web server, for what only HTTP can say. `besideEngine` runs a real engine too. */
+  | { readonly besideEngine?: true; readonly kind: 'web'; readonly requests: readonly HttpRequest[] }
   /** Observations handed to the store writer with the key of the event each came from. */
   | { readonly events: readonly JsonValue[]; readonly importedAt: string; readonly kind: 'import-quota' }
-  /** The drawing the Quotas page computes from a history answer. */
-  | { readonly kind: 'plot'; readonly points: JsonValue; readonly window: JsonValue }
-  /** The logical content of the store, read by the harness. */
-  | { readonly kind: 'store' };
+  /** The drawing the Quotas page computes from a history answer, which may be a sampled or an incomplete one. */
+  | { readonly kind: 'plot'; readonly partial: boolean; readonly points: JsonValue; readonly window: JsonValue };
 
-/** One start of a fake tool and the methods it was then asked, in order. */
+/** The harness itself reads the logical content of the store. */
+export type Action = ProductAction | { readonly kind: 'store' };
+
+/** One start of a fake tool and what it was then asked, in order. */
 export interface Conversation {
   readonly arguments: readonly string[];
-  readonly methods: readonly string[];
+  readonly requests: readonly { readonly method: string; readonly parameters: JsonValue }[];
   readonly tool: string;
 }
 
@@ -40,10 +48,14 @@ export interface ActionRecord {
    */
   readonly calls: readonly Conversation[];
   readonly clock: Clock;
-  /** Files below the working directory that it left different. */
-  readonly files: readonly FileChange[];
+  /** Files below the working directory that it left different, those of the SQLite store aside. */
+  readonly files: readonly FileRecord[];
+  /** Processes it left running behind it. They are ended before the next one. */
+  readonly leftRunning: number;
   readonly name: string;
   readonly result: JsonValue;
+  /** Whether the rows or the schema of the store differ from before. Its pages and its write-ahead log may. */
+  readonly stored: 'changed' | 'unchanged';
 }
 
 /** Everything observed of one implementation in one scenario. */
@@ -74,11 +86,20 @@ export const valueAt = (value: JsonValue, keys: readonly (number | string)[]): J
   return current;
 };
 
-/** The application's own log of what it did. Written on every invocation, whatever was asked. */
-const isLog = ({ path }: FileChange): boolean => path === 'logs' || path.includes('logs/');
+export interface Effects {
+  readonly calls: number;
+  readonly files: readonly { readonly change: string; readonly path: string }[];
+  readonly leftRunning: number;
+  readonly stored: 'changed' | 'unchanged';
+  readonly [key: string]: JsonValue;
+}
+
+export const NO_EFFECTS: Effects = { calls: 0, files: [], leftRunning: 0, stored: 'unchanged' };
 
 /** What an action changed outside itself, the application's log aside. */
-export const effectsOf = ({ calls, files }: ActionRecord): { readonly calls: number; readonly files: JsonValue[] } => ({
+export const effectsOf = ({ calls, files, leftRunning, stored }: ActionRecord): Effects => ({
   calls: calls.length,
   files: files.filter((file) => !isLog(file)).map(({ change, path }) => ({ change, path })),
+  leftRunning,
+  stored,
 });

@@ -1,5 +1,4 @@
 import type { JsonValue } from '../digest';
-import type { HttpRequest } from '../replay/action';
 import type { ToolBehaviour } from '../sandbox/fake-tools';
 import type { Fixture } from '../sandbox/fixture';
 
@@ -21,20 +20,6 @@ export const engineRequest = (sequence: number, command: JsonValue): string =>
     commandId: `20000000-0000-4000-8000-${String(sequence).padStart(12, '0')}`,
     protocolVersion: PROTOCOL_VERSION,
   });
-
-/** A procedure call as the browser client of the reference frames it. */
-export const procedureCall = (method: 'GET' | 'POST', procedure: string, input: JsonValue = {}): HttpRequest => {
-  const path = `/rpc/${procedure.replaceAll('.', '/')}`;
-  const headers = { 'sec-fetch-site': 'same-origin' };
-  return method === 'GET'
-    ? { headers, method, path: `${path}?data=${encodeURIComponent(JSON.stringify({ json: input }))}` }
-    : {
-        body: JSON.stringify({ json: input }),
-        headers: { ...headers, 'content-type': 'application/json' },
-        method,
-        path,
-      };
-};
 
 /** A model the reference has a price for, and one nobody can price. */
 export const PRICED_MODEL = 'claude-sonnet-4-5-20250929';

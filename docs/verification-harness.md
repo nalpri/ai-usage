@@ -119,21 +119,45 @@ changed, rows stored and what each fake tool was asked.
 | `report.pinned-revision` | A page answers from the revision it names after a newer one is served. A repeated call counts once. Tokens without a price stay counted |
 | `engine.command-refusal` | A refused command changes nothing, whichever way it is refused. The same command, allowed, is seen |
 
-Every scenario runs twice at once and the two observations must be equal. Four
-things are set aside, and nothing else: identifiers drawn at random, which are
-numbered by first appearance so that every reference between them stays
-visible; the order of stored rows; the order in which separate starts of a
-fake tool were heard; and the content of the application's own log. An identifier the fixture
-declares is data and is compared as it is.
+Every scenario runs twice at once and the two observations must be equal. Each
+scenario then has facts of its own to meet, so that two runs that fail alike do
+not pass. Four facts hold for every action of every scenario: each process
+ends as expected, none is left running, only the expected public files change,
+and the store is sound. A probe of the harness that fails gives no verdict.
 
-An application may keep state of its own in `~/.config/ai-usage`. A run that
-changes any other file of its fixture is refused.
+These are set aside, and nothing else:
 
-Two functions of the reference have no process, protocol or page of their own:
-the writer that recognises a replayed quota event by its key, and the drawing
-of the Quotas chart. `sandbox/reference-seams.ts` calls them directly. The web
-server is the production build. It is built once per cache at a fixed path
-without network access, and its digest is pinned like the others.
+| Set aside | Why, and what is still compared |
+| --- | --- |
+| Identifiers drawn at random | Numbered by first appearance. Every reference between them is compared. An identifier the scenario chose is data |
+| Directories and ports the harness assigned | Named by what they stand for |
+| Order of stored rows | A table is a set |
+| Order between two started tools | The requests to each one, their order and their parameters are compared |
+| Pages and write-ahead log of the store | Its schema, version and rows are read by SQL after each action that touched it |
+| Content of private files | The application's log, its caches and `engine/`. That one changed is compared |
+| Telemetry on standard error | And on the standard output of a server, which is its log |
+| Response headers | Only `allow`, `cache-control`, `content-type` and `location` are kept |
+| Spelling of JSON | Spaces, key order and `1.0` for `1`. A duplicate key or an integer a JavaScript number would round is kept beside the value |
+
+An application may keep state of its own in `~/.config/ai-usage`. A changed
+file anywhere else, a source written again with the same content included, is a
+difference.
+
+The page procedures are named by what they ask. How they travel belongs to the
+adapter, except in the refusals that only HTTP can express. Two functions of
+the reference have no process, protocol or page of their own: the writer that
+recognises a replayed quota event by its key, and the drawing of the Quotas
+chart. `sandbox/reference-seams.ts` calls them directly.
+
+Time is frozen during an action. The reference orders revisions of one instant
+by their random identifiers and keeps three, so a scenario must not let two
+publications of one instant compete for the last place.
+
+The web server is the production build. It is built once per cache at a fixed
+path, without network access, the operator's home or a process that outlives
+it, and its digest is pinned like the others. That digest leaves out what the
+machine decides: how a precompressed file was compressed, and the order and
+times of the adapter's table of static files.
 
 ## Packets, receipts and status
 
