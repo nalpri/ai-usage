@@ -38,8 +38,9 @@ indexmap = { version = "2.15.0", features = ["serde"] }
 # The time zones of the host first, the bundled ones where a host has none.
 jiff = { version = "1.1.1", default-features = false, features = ["std", "serde", "tz-fat", "tz-system", "tzdb-bundle-always", "tzdb-zoneinfo"] }
 regex = "1.13.2"
-# No TLS backend: the product makes no remote request itself. That does not keep a client on the loopback, which
-# ai-usage-control has to do: a numeric loopback address, no proxy, no redirect.
+# Without TLS: this is what the control client needs. It does not keep that client on the loopback, which
+# ai-usage-control has to do: a numeric loopback address, no proxy, no redirect. The web server reads one public page,
+# for `quota.announcements`. Its port adds a rustls feature in the manifest of ai-usage-web alone.
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "stream"] }
 rusqlite = { version = "0.44.0", default-features = false, features = ["backup", "bundled", "cache", "hooks"] }
 rustix = { version = "1.1.7", features = ["fs", "process"] }
