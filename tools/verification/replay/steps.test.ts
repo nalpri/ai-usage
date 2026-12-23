@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import type { JsonValue } from '../digest';
+import { digestJson, type JsonValue } from '../digest';
 import type { StepsAction } from './action';
 import { operationsAskedFor } from './exercised';
 import { atPlaces } from './places';
@@ -84,6 +84,15 @@ describe('the steps of one action', () => {
       });
     expect(asking('one', 'x')).toEqual(asking('one', 'y'));
     expect(asking('one', 'x')).not.toEqual(asking('two', 'x'));
+  });
+
+  test('are another input in another order, unless they begin together', () => {
+    const asked = (words: readonly string[], more: Omit<StepsAction, 'kind' | 'steps'> = {}): string =>
+      digestJson(
+        inputOf({ kind: 'steps', ...more, steps: Object.fromEntries(words.map((word) => [word, cli(word)])) }),
+      );
+    expect(asked(['one', 'two'])).not.toBe(asked(['two', 'one']));
+    expect(asked(['one', 'two'], { atOnce: true })).toBe(asked(['two', 'one'], { atOnce: true }));
   });
 
   test('cannot hide a point to be killed at', () => {

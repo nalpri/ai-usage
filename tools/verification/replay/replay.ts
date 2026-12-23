@@ -23,7 +23,7 @@ import { fileRecords, isStorePrivate } from './files';
 import { configurationFiles, INSTALLATION } from './installation';
 import { createLabeller, identifiersIn } from './opaque';
 import { atPlaces, fileBelowWork, labelPlaces } from './places';
-import { labelContent, readContent, type StoreDump } from './store-content';
+import { decidedOf, labelContent, readContent, type StoreDump } from './store-content';
 
 export interface Player {
   /** Gives the installation another configuration, as its owner would between two actions. */
@@ -60,7 +60,10 @@ export interface Scenario {
   /** The points at which it kills the application. */
   readonly interruptions?: readonly InterruptionPoint[];
   readonly perform: (player: Player) => Promise<void>;
-  /** Tables that an action leaves to chance, by design of the reference. Their rows are then not compared. */
+  /**
+   * What an action leaves to chance, by design of the reference, and is then not compared: a `table`, one
+   * `table.column`, such as the digest of what is drawn at random, or `EARLIER_REVISIONS`.
+   */
   readonly undecided?: Readonly<Record<string, readonly string[]>>;
 }
 
@@ -72,6 +75,8 @@ export interface ReplayOptions {
   readonly tree: ProductTree;
 }
 
+/** What a file that nobody restricts lets others do. It is inherited, so the host would decide it. */
+const UMASK = 0o022;
 const STORE_TIMEOUT_MS = 30_000;
 const STORE_LIMIT_BYTES = 256 * 1024 * 1024;
 
@@ -122,11 +127,11 @@ export const inputOf = (action: Action): JsonValue => {
       return { kind: action.kind, window: action.window };
     case 'procedures':
       return { calls: action.calls.map(askedByScenario), kind: action.kind };
-    case 'steps':
-      return {
-        ...action,
-        steps: Object.fromEntries(Object.entries(action.steps).map(([name, step]) => [name, inputOf(step)])),
-      };
+    case 'steps': {
+      const steps = Object.entries(action.steps).map(([name, step]) => [name, inputOf(step)] as const);
+      // One after the other, their order is part of what is asked. The keys of an object have none in a digest.
+      return { ...action, steps: action.atOnce === true ? Object.fromEntries(steps) : steps };
+    }
     default:
       return action as unknown as JsonValue;
   }
@@ -274,13 +279,13 @@ const labelled = ({ actions, declared }: Recording, scenario: Scenario, places: 
     }
     const undecided = scenario.undecided?.[rest.name] ?? [];
     const { tables = {}, ...described } = labelPlaces(content as unknown as JsonValue, places) as unknown as StoreDump;
-    const decided = Object.fromEntries(Object.entries(tables).filter(([table]) => !undecided.includes(table)));
-    return { ...observation, written: labelContent({ ...described, tables: decided }, labeller) };
+    return { ...observation, written: labelContent({ ...described, tables: decidedOf(tables, undecided) }, labeller) };
   });
 };
 
 /** Runs one scenario against one implementation in a sandbox of its own. */
 export const replay = async (scenario: Scenario, options: ReplayOptions): Promise<Observation> => {
+  process.umask(UMASK);
   const declared = decodeFixture(scenario.fixture);
   const fixtureSha256 = digestJson(declared as unknown as JsonValue);
   const { places } = options.adapter;
