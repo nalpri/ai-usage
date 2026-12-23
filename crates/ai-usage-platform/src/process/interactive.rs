@@ -17,7 +17,7 @@ const CHUNK: usize = 64 * 1024;
 /// for. So the caller's deadline for an answer is also the one for the question.
 pub struct InteractiveProcess {
     group: ProcessGroup,
-    /// `None` once the program closed it.
+    /// `None` once the program closed it, or its output.
     input: Option<ChildStdin>,
     output: ChildStdout,
     /// How many bytes it may still write.
@@ -44,7 +44,8 @@ impl InteractiveProcess {
         })
     }
 
-    /// Sends a text that holds no line break, and ends the line. A program that closed its input does not get it.
+    /// Sends a text that holds no line break, and ends the line. A program that closed its input or its output does not
+    /// get it.
     pub fn send(&mut self, line: &str) {
         if self.input.is_some() {
             self.to_send.extend_from_slice(line.as_bytes());
@@ -70,8 +71,7 @@ impl InteractiveProcess {
             tokio::select! {
                 written = write_some(&mut self.input, &self.to_send), if !self.to_send.is_empty() => {
                     let Ok(written) = written else {
-                        self.input = None;
-                        self.to_send = Vec::new();
+                        self.hang_up();
                         return Err(ProcessError::Closed);
                     };
                     self.to_send.drain(..written);
@@ -80,6 +80,7 @@ impl InteractiveProcess {
                     // An output that cannot be read has nothing more to give either.
                     let chunk = self.chunk.get(..read.unwrap_or(0)).unwrap_or_default();
                     if chunk.is_empty() {
+                        self.hang_up();
                         return Ok(None);
                     }
                     // Before any line of it is looked at, so that the limit does not depend on what is in there.
@@ -91,6 +92,12 @@ impl InteractiveProcess {
                 }
             }
         }
+    }
+
+    /// Closes the input of the program, and forgets what it did not take.
+    fn hang_up(&mut self) {
+        self.input = None;
+        self.to_send = Vec::new();
     }
 
     /// Closes the input of the program, waits this long for it to end by itself, asks its group to end and waits this

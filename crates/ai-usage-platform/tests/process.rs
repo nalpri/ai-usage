@@ -231,7 +231,10 @@ async fn a_program_that_ends_ends_the_conversation() {
     assert_eq!(process.next_line().await, Ok(Some(b"a".to_vec())));
     // It was cut before its end, so nobody knows whether this is all of it.
     assert_eq!(process.next_line().await, Ok(None));
+    // Nothing takes a question any more. Whether that or the end of the output is noticed first is up to the system.
     process.send("anybody");
+    let noticed = process.next_line().await;
+    assert!(matches!(noticed, Ok(None) | Err(ProcessError::Closed)), "{noticed:?}");
     assert_eq!(process.next_line().await, Ok(None));
 }
 
