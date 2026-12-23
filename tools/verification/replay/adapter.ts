@@ -283,8 +283,29 @@ export const adapterOf = (id: string, places: Places, programs: Programs): Adapt
               };
         });
       };
+      /** Why no client would trust the document of an engine. A server that is asked at a known port has none. */
+      const refusedFor = async ({ port, rendezvous }: typeof reached): Promise<string | null> => {
+        if (rendezvous === undefined) {
+          return null;
+        }
+        const found = [rendezvous, product, String(port), databaseIn(places), String(READY_TIMEOUT_MS)];
+        const probe = sandbox.start({
+          clock,
+          command: [...BUN, `${INNER.verifier}/discovery-check.ts`, ...found],
+          env: environment,
+          timeoutMs: PROBE_TIMEOUT_MS,
+        });
+        const answered = await endOf(probe, finished);
+        if (!isDone(answered)) {
+          throw probeFailed('The reader of the discovery document', answered);
+        }
+        return JSON.parse(answered.stdout) as string | null;
+      };
       let result: Result | null = null;
+      let discovery: string | null = null;
       try {
+        discovery = await refusedFor(reached);
+        // It is asked all the same: what is wrong with the document is told, and everything else is still compared.
         result = await during(ask);
       } catch (error) {
         // A server that ended by itself is a fact about the application. Any other failure is the harness's own.
@@ -295,7 +316,8 @@ export const adapterOf = (id: string, places: Places, programs: Programs): Adapt
         await running.signal('SIGTERM').catch(() => undefined);
         await finished;
       }
-      return { result, server: describeServer(await finished) };
+      const server = describeServer(await finished);
+      return { result, server: discovery === null ? server : { ...server, discovery } };
     };
 
     const database = databaseIn(places);

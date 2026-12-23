@@ -14,7 +14,7 @@ import { withInterruption } from './alterations';
 import { conversationsOf } from './conversations';
 import { operationsAskedFor, storeObjectsRead } from './exercised';
 import { type FileIdentities, nameFileIdentities } from './file-identity';
-import { fileRecords, isStorePrivate } from './files';
+import { type ChangedFiles, type FileRecord, fileRecords, isStorePrivate, sortedByPlace } from './files';
 import { createLabeller, identifiersIn } from './opaque';
 import { labelPlaces } from './places';
 import { labelContent, readContent, type StoreDump } from './store-content';
@@ -134,6 +134,34 @@ export const assertInterruptible = (
   }
 };
 
+/**
+ * An engine writes the store, and so does the seam that hands it quota events. A command may start an engine of its own,
+ * unless it finds one or is told to read what is stored. Everything else only ever reads.
+ */
+const mayWrite = (action: Action): boolean => {
+  switch (action.kind) {
+    case 'cli':
+      return !(action.besideEngine === true || action.arguments.includes('--stored'));
+    case 'engine-http':
+    case 'engine-once':
+    case 'import-quota':
+      return true;
+    case 'web':
+      return action.besideEngine === true;
+    default:
+      return false;
+  }
+};
+
+/** The files of the store count where nobody may have written them, or where they are left without a database. */
+export const filesToTell = (
+  action: Action,
+  hasStored: boolean,
+  { files, ofReader, orphans }: ChangedFiles,
+): FileRecord[] =>
+  // A store that holds something else afterwards is told by what it holds.
+  sortedByPlace([...files, ...(mayWrite(action) || hasStored || orphans.length > 0 ? orphans : ofReader)]);
+
 interface Recording {
   readonly actions: readonly Seen[];
   readonly declared: ReadonlySet<string>;
@@ -188,8 +216,8 @@ const record = async (
       const after = await look();
       const touched = [...sources].filter((file) => before.modified.get(file) !== after.modified.get(file));
       const states = { after: after.manifest, before: before.manifest, touched };
-      const { files, mayHaveStored } = await fileRecords(work, states, places);
-      const latest = mayHaveStored ? await readStore(sandbox, places, after.identities) : stored;
+      const changed = await fileRecords(work, states, places);
+      const latest = changed.touchesStore ? await readStore(sandbox, places, after.identities) : stored;
       const hasStored = canonicalJson(latest) !== canonicalJson(stored);
       const { exists, integrity = null, userVersion = null } = latest;
       actions.push({
@@ -197,7 +225,7 @@ const record = async (
         record: {
           calls: conversationsOf(sandbox.calls().slice(callsBefore)),
           clock,
-          files,
+          files: filesToTell(action, hasStored, changed),
           leftRunning,
           name,
           result: outcome,

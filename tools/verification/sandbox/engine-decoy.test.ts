@@ -22,7 +22,7 @@ const freePort = (): Promise<number> =>
   });
 
 /** What the decoy says of a command that finds the address of the engine in `address`, and Node's files in `fs`. */
-const beside = async (program: string): Promise<Readonly<Record<string, unknown>>> => {
+const beside = async (program: string, timeoutMs = 10_000): Promise<Readonly<Record<string, unknown>>> => {
   const address = path.join(directory, 'engine', 'rendezvous.json');
   const command = [
     process.execPath,
@@ -31,7 +31,7 @@ const beside = async (program: string): Promise<Readonly<Record<string, unknown>
   ];
   const decoy = [path.join(import.meta.dir, 'engine-decoy.ts'), '/product', String(await freePort())];
   const printed = await requireCommand(
-    [process.execPath, ...decoy, path.join(directory, 'usage-store.sqlite'), '10000', ...command, address],
+    [process.execPath, ...decoy, path.join(directory, 'usage-store.sqlite'), String(timeoutMs), ...command, address],
     { cwd: directory, env: hostToolEnvironment({ HOME: directory }) },
     'replay.probe-failed',
   );
@@ -62,10 +62,19 @@ test('whatever else a command does to the address of an engine is told', async (
     'fs.rmSync(address);': 'removed',
     'fs.rmSync(address); fs.mkdirSync(address);': 'replaced',
     "fs.rmSync(require('node:path').dirname(address), { recursive: true });": 'removed',
+    // Whoever may write in its directory can put another address there.
+    "fs.chmodSync(require('node:path').dirname(address), 0o777);": 'directory-changed',
   };
   for (const [program, engineAddress] of Object.entries(faults)) {
     expect(await beside(program)).toMatchObject({ ending: 'exited', engineAddress, exitCode: 0 });
   }
+});
+
+test('a command that leaves a process holding its output has not ended', async () => {
+  const leaving = `const { spawn } = require('node:child_process');
+    spawn('sleep', ['2'], { detached: true, stdio: ['ignore', 'inherit', 'inherit'] }).unref();
+    fs.writeSync(1, 'said');`;
+  expect(await beside(leaving, 500)).toMatchObject({ ending: 'timeout', exitCode: null, stdout: 'said' });
 });
 
 test('a command that never stops printing is stopped, as one is that runs without a decoy', async () => {

@@ -1,3 +1,4 @@
+import { Database } from 'bun:sqlite';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { chmod, mkdir, mkdtemp, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -14,9 +15,9 @@ import { missedCases, rejectDisagreement } from './judge';
 import { createLabeller } from './opaque';
 import { labelPlaces } from './places';
 import { framed, unframed } from './procedures';
-import { assertInterruptible, inputOf } from './replay';
+import { assertInterruptible, filesToTell, inputOf } from './replay';
 import { labelContent, readContent, type StoreDump } from './store-content';
-import { readWire } from './wire';
+import { firstKeyTwice, readWire, wireFaultsOf } from './wire';
 
 const A = 'aaaaaaaa-0000-4000-8000-000000000001';
 const B = 'bbbbbbbb-0000-4000-8000-000000000002';
@@ -141,11 +142,26 @@ describe('text read from the wire', () => {
 
   test('lets one key stand in several objects', () => {
     expect(readWire('[{"a":1},{"a":{"a":":"}}]')).toEqual([{ a: 1 }, { a: { a: ':' } }]);
+    expect(readWire(String.raw`{"a":"\\","b":"\"a\":","c":"\\\""}`)).toEqual({ a: '\\', b: '"a":', c: '\\"' });
+  });
+
+  test('is looked through up to a number of faults, and a record up to its first key held twice', () => {
+    const depth = 200;
+    const nested = `${'{"a":1,"a":'.repeat(depth)}1${'}'.repeat(depth)}`;
+    expect(wireFaultsOf(nested)).toHaveLength(100);
+    expect(firstKeyTwice(`{"n":9007199254740993,"b":1,"b":2,"c":${nested}}`)).toEqual({
+      fault: 'duplicate-key',
+      path: '/b',
+    });
+    expect(firstKeyTwice('{"n":9007199254740993}')).toBeUndefined();
   });
 
   test('stays a text when it is not JSON', () => {
     expect(readWire('Not found')).toBe('Not found');
     expect(readWire('')).toBe('');
+    // An answer that is a text, an empty one included, is another one than the text alone and than none at all.
+    expect(readWire('""\n')).toBe('""');
+    expect(readWire('"Not found"')).toBe(readWire(String.raw`"\u004eot found"`));
   });
 });
 
@@ -279,9 +295,73 @@ describe('changed files', () => {
     expect(['.cache/other/x', '.config/ai-usage/machine.json', '.config/other'].some(isPrivate)).toBe(false);
   });
 
-  test('of the store are left to its logical reading', async () => {
-    const wal = path.join(work, CONFIGURATION, 'usage-store.sqlite-wal');
-    expect(await observe(() => writeFile(wal, ''))).toEqual({ files: [], mayHaveStored: true });
+  const STORE = '<home>/.config/ai-usage/usage-store.sqlite';
+  const FEED = { arguments: ['quota', '--stored'], kind: 'cli' } as const;
+
+  test('of the store are left to its logical reading when an engine may have written them', async () => {
+    const store = path.join(work, CONFIGURATION, 'usage-store.sqlite');
+    const changed = await observe(async () => {
+      await writeFile(store, 'x', { mode: 0o600 });
+      await writeFile(`${store}-wal`, 'x', { mode: 0o600 });
+    });
+    expect(changed).toMatchObject({ files: [], orphans: [], touchesStore: true });
+    expect(filesToTell({ kind: 'engine-once', request: '' }, false, changed)).toEqual([]);
+    expect(filesToTell({ arguments: ['quota'], kind: 'cli' }, false, changed)).toEqual([]);
+    expect(filesToTell(FEED, true, changed)).toEqual([]);
+    expect(filesToTell(FEED, false, changed).map((file) => file.path)).toEqual([STORE, `${STORE}-wal`]);
+    expect(filesToTell({ kind: 'web', requests: [] }, false, changed)).toHaveLength(2);
+  });
+
+  test('of the store are left as they are by a reader, save an empty log and its index', async () => {
+    const file = path.join(work, CONFIGURATION, 'usage-store.sqlite');
+    const writer = new Database(file);
+    writer.run('PRAGMA journal_mode = WAL');
+    writer.run('CREATE TABLE one (value)');
+    writer.run('PRAGMA wal_checkpoint(TRUNCATE)');
+    const told = async (change: () => unknown) =>
+      filesToTell(FEED, false, await observe(async () => change())).map((found) => `${found.change} ${found.path}`);
+    const reading = () => {
+      const reader = new Database(file, { readonly: true });
+      reader.query('SELECT * FROM one').all();
+      reader.close();
+    };
+    expect(await told(reading)).toEqual([]);
+    writer.run('INSERT INTO one VALUES (1)');
+    expect(await told(reading)).toEqual([]);
+    // What the log holds is folded into the database: it holds the same rows, and other bytes.
+    expect(await told(() => writer.run('PRAGMA wal_checkpoint(TRUNCATE)'))).toEqual([
+      `modified ${STORE}`,
+      `modified ${STORE}-wal`,
+    ]);
+    writer.run('INSERT INTO one VALUES (2)');
+    expect(await told(() => writer.run('PRAGMA wal_checkpoint(PASSIVE)'))).toEqual([`modified ${STORE}`]);
+    writer.close();
+    expect(await told(() => writeFile(`${file}-shm`, 'x'))).toEqual([]);
+    expect(await told(() => writeFile(`${file}-wal`, ''))).toEqual([]);
+    expect(await told(() => writeFile(`${file}-wal`, 'x'))).toEqual([`modified ${STORE}-wal`]);
+    expect(await told(() => rm(`${file}-wal`))).toEqual([`removed ${STORE}-wal`]);
+  });
+
+  test('beside a store that is not there are told, whoever left them', async () => {
+    const file = path.join(work, CONFIGURATION, 'usage-store.sqlite');
+    const changed = await observe(async () => {
+      await writeFile(`${file}-wal`, '', { mode: 0o600 });
+      await writeFile(`${file}-shm`, '', { mode: 0o600 });
+    });
+    for (const action of [FEED, { kind: 'engine-once', request: '' } as const]) {
+      expect(filesToTell(action, false, changed)).toEqual([
+        { change: 'added', kind: 'file', mode: '600', path: `${STORE}-shm` },
+        { change: 'added', kind: 'file', mode: '600', path: `${STORE}-wal` },
+      ]);
+    }
+  });
+
+  test('of an engine are private as long as its directory is', async () => {
+    const directory = path.join(work, CONFIGURATION, 'engine');
+    const isPrivate = async (change: () => Promise<unknown>) => (await observe(change)).files.every(isPrivateFile);
+    expect(await isPrivate(() => mkdir(directory, { mode: 0o700 }))).toBeTrue();
+    expect(await isPrivate(() => chmod(directory, 0o777))).toBeFalse();
+    expect(await isPrivate(() => rm(directory, { recursive: true }))).toBeTrue();
   });
 
   test('of the store may be seen by their owner alone', async () => {

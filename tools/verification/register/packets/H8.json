@@ -24,6 +24,7 @@
     "H8.judges-each-scenario-alone"
   ],
   "data": [
+    "sandbox/discovery-check.ts",
     "sandbox/engine-decoy.ts",
     "sandbox/http-client.ts",
     "sandbox/reference-seams.ts",

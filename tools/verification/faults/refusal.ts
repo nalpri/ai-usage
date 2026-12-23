@@ -49,6 +49,26 @@ export const REFUSAL_MUTATIONS: readonly Mutation[] = [
   },
   {
     fault: {
+      file: 'apps/usage-engine/src/rendezvous-file.ts',
+      from: 'protocolVersion: USAGE_ENGINE_PROTOCOL_VERSION, targetId,',
+      kind: 'source',
+      to: "protocolVersion: USAGE_ENGINE_PROTOCOL_VERSION, targetId: 'a'.repeat(64),",
+    },
+    id: 'engine-is-found-under-another-name',
+    // The page server looks for its engine by the same document, and does not ask one of another installation.
+    invariants: ['public-files', 'accepted-controls'],
+    parity: {
+      'parity.files': ['accepted-by-web'],
+      'parity.result': [
+        ...['first-served', 'settled', 'served', 'refused', 'settled-again'],
+        ...['served-with-web', 'refused-by-web', 'accepted', 'accepted-by-web'],
+      ],
+      'parity.stored': ['accepted-by-web', 'store-accepted-by-web'],
+    },
+    scenario: engineCommandRefusal,
+  },
+  {
+    fault: {
       action: 'refused-once',
       kind: 'excess',
       program: `Bun.spawn([process.execPath, '-e', 'setInterval(() => undefined, 1000)'],
