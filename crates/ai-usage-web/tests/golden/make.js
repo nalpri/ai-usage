@@ -79,7 +79,7 @@ const ACCOUNTS = [
   reading(at('09:05'), [window(10), weekly(2)]),
   reading(at('08:55'), [], { accountScope: 'account-b', state: 'partial' }),
   reading(at('09:10'), [window(12.5), weekly(2)]),
-  reading(at('09:12'), [window(33.333333333333336)], { accountScope: 'account-b' }),
+  reading(at('09:12'), [window(33.333_333_333_333_336)], { accountScope: 'account-b' }),
   reading(at('09:15'), [window(100), weekly(3)]),
   reading(at('09:20'), [window(0), weekly(3, { remainingPercent: 97, usedPercent: null })]),
   reading(at('09:21'), [window(null, { group: null, limitSeconds: null, resetsAt: null })], { plan: 'team' }),
@@ -144,7 +144,8 @@ const DAMAGES = {
     "UPDATE provider_quota_windows SET reset_at = '2026-07-15T13:00:00Z' WHERE reset_at IS NOT NULL",
   'a confirmation that is no instant':
     "UPDATE provider_quota_observations SET last_observed_at = 'yesterday' WHERE id = 5",
-  'a machine without a name': "UPDATE provider_quota_observations SET machine_label = '' WHERE machine_label IS NOT NULL",
+  'a machine without a name':
+    "UPDATE provider_quota_observations SET machine_label = '' WHERE machine_label IS NOT NULL",
   'a head that names another reading': 'UPDATE provider_quota_latest_heads SET observation_id = 1',
   'no head': 'DELETE FROM provider_quota_latest_heads',
 };
@@ -212,9 +213,7 @@ const answered = async (dbPath, question) => {
     }),
   );
   const { json } = await response.json();
-  const answer = response.ok
-    ? json
-    : { error: { code: json.code, message: json.message, data: json.data ?? null } };
+  const answer = response.ok ? json : { error: { code: json.code, message: json.message, data: json.data ?? null } };
   const text = canonicalJson(answer);
   return {
     question,
