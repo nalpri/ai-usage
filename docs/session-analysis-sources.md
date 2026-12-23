@@ -158,10 +158,11 @@ without matching evidence adds nothing. Replayed parent turns stay excluded.
 A compaction that opens a turn is recorded before that turn's `turn_context`:
 the reader holds it until the context names the model. A manual compaction
 turn that records no context is a turn of its own. It shows the model its
-response names, or the one in effect, and no recorded effort. Before any named
-model, it takes the next one the session names. Both need the turn's
-recorded `started_at`, which is what tells a live turn from a copied one.
-Without it, a compaction before the context stays excluded.
+response names, or the one of the last context, and no recorded effort. Before
+any context, it takes the next model the session names, even when an earlier
+compaction named another. Both need the turn's recorded `started_at`, which is
+what tells a live turn from a copied one. Without it, a compaction before the
+context stays excluded.
 
 Forked rollouts can stamp copied `task_started` events at replay time while
 preserving their original, second-resolution `started_at`. A lag over two
