@@ -55,7 +55,15 @@
             packages = [
               pkgs.biome
               (bunFor pkgs)
+              # The pinned nixpkgs ships the release rust-toolchain.toml names.
+              # Move both together.
+              pkgs.rustc
+              pkgs.cargo
+              pkgs.clippy
+              pkgs.rustfmt
             ];
+            # Where rust-analyzer finds the sources of the standard library.
+            env.RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
           };
         }
       );

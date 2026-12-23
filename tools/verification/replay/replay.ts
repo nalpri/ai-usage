@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { withDeadline } from '../deadline';
 import { byCodeUnit, canonicalJson, digestJson, type JsonValue } from '../digest';
 import { VerificationRefusal } from '../refusal';
 import { type Clock, INNER, INTERRUPTED_LOG, TRANSPILER_CACHE } from '../sandbox/environment';
@@ -63,6 +64,7 @@ export interface ReplayOptions {
   readonly adapter: Adapter;
   /** Host directory created for this replay alone. */
   readonly root: string;
+  readonly timeoutMs?: number;
   readonly timeZone?: string;
   readonly tree: ProductTree;
 }
@@ -71,6 +73,10 @@ export interface ReplayOptions {
 const UMASK = 0o022;
 const STORE_TIMEOUT_MS = 30_000;
 const STORE_LIMIT_BYTES = 256 * 1024 * 1024;
+
+/** Past this, one replay is given up. It does not depend on how many others a check makes. */
+export const REPLAY_TIMEOUT_MS = 120_000;
+const EXPIRED = Symbol('expired');
 
 /** The harness's own files below the working directory. */
 const isHarnessFile = (relativePath: string): boolean =>
@@ -256,7 +262,10 @@ const labelled = ({ actions, declared }: Recording, scenario: Scenario, places: 
   });
 };
 
-/** Runs one scenario against one implementation in a sandbox of its own. */
+/**
+ * Runs one scenario against one implementation in a sandbox of its own. One that does not end is given up by its name,
+ * and whoever asked for it hears so once its sandbox is closed, with every process and file of it gone.
+ */
 export const replay = async (scenario: Scenario, options: ReplayOptions): Promise<Observation> => {
   process.umask(UMASK);
   const declared = decodeFixture(scenario.fixture);
@@ -272,9 +281,14 @@ export const replay = async (scenario: Scenario, options: ReplayOptions): Promis
   for (const point of scenario.interruptions ?? []) {
     tree = await withInterruption(tree, options.adapter.interruptions[point]);
   }
-  const recording = await withSandbox({ fixture, layout: places, root: options.root, tree }, (sandbox) =>
-    record(sandbox, scenario, options, homeBelowWork),
-  );
+  const { timeoutMs = REPLAY_TIMEOUT_MS } = options;
+  const recording = await withSandbox({ fixture, layout: places, root: options.root, tree }, async (sandbox) => {
+    const recorded = await withDeadline(record(sandbox, scenario, options, homeBelowWork), timeoutMs, EXPIRED);
+    if (recorded === EXPIRED) {
+      throw new VerificationRefusal('harness.replay-timeout', `${scenario.id} did not end in ${timeoutMs / 1000} s.`);
+    }
+    return recorded;
+  });
   const performed = new Set(recording.actions.map(({ record: { name } }) => name));
   const unknown = Object.keys(scenario.undecided ?? {}).find((name) => !performed.has(name));
   if (unknown !== undefined) {
