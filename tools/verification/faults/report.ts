@@ -1,7 +1,6 @@
 import type { JsonValue } from '../digest';
 import { type ProcedureCall, type ProductAction, valueAt } from '../replay/action';
 import { reportPinnedRevision } from '../scenarios/report-pinned-revision';
-import { COLLECTION_MUTATIONS } from './collection';
 import type { Mutation } from './mutation';
 
 const FACTS = 'packages/local-machine/src/claude-session-facts.ts';
@@ -112,6 +111,4 @@ export const REPORT_MUTATIONS: readonly Mutation[] = [
     parity: { 'parity.result': ['unknown-revision'] },
     scenario: reportPinnedRevision,
   },
-  // What a report says rests on what was collected.
-  ...COLLECTION_MUTATIONS,
 ];

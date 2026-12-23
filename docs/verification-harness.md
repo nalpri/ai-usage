@@ -97,6 +97,13 @@ than forbidden.
 - Closing the sandbox ends every process in it. It fails if one survives or a
   file remains. The sandbox also ends when its runner dies. A check given up at
   its deadline loses its sandboxes before its files are touched.
+- One replay of a scenario has two minutes, however many the check makes. The
+  one that hangs is given up by the name of its scenario. The deadline of a
+  check follows the number of its replays, so a new scenario never uses up the
+  time of the others.
+- Checks of one run that ask the same scenario of the same implementation, with
+  the same adapter and the same verified tree, share one replay. The two clean
+  runs of a scenario are never shared: they show that it repeats.
 
 Two things are not hidden. The product can read the host path of each mount in
 `/proc/self/mountinfo`. It can also fill the disk of the temporary directory
@@ -119,6 +126,12 @@ engine, requests to the production web server, or a reading of the store. An
 sandbox, the fixture and everything observed: responses, exit codes, files
 changed, rows stored and what each fake tool was asked.
 
+One action may have several *steps*, one after the other or all at once, with a
+real engine beside them or without one. Each step has its own result, and what
+changed is told of the whole action. Many questions that change nothing cost
+about as much as one this way. A scenario names the home directory `<home>`, in
+an argument or in a file it brings: an implementation may have it anywhere.
+
 | Scenario | What it holds the application to |
 | --- | --- |
 | `quota.window-coverage` | Six confirmations of one value make four intervals, two segments and one gap. A replay adds nothing. The stored feed turns stale after fifteen minutes |
@@ -128,15 +141,26 @@ changed, rows stored and what each fake tool was asked.
 | `engine.command-refusal` | A refused command changes nothing, whichever way it is refused. The same command, allowed, is seen |
 | `store.interrupted-write` | An application killed while it imports quotas or publishes a report leaves nothing half written. Doing it again makes up for all of it, once |
 | `store.missing` | Readers that find no store answer that nothing is known, or say why. They make none and ask no provider, and the commands ask no engine either |
+| `cli.refused-lines` | Fifty-six command lines that cannot be carried out, those of retired commands included, each say why on standard error and exit with 1. No store is made |
+| `cli.reports` | One history as a table, as rows, as CSV and as a payload, sorted and filtered, collected by the command, by an engine beside it, or read from the store |
+| `cli.portable-files` | An export only its owner can read. Files merged twice or in another order make one report, and what they disagree on is said |
+| `cli.stored-lookups` | The identity and the name of the machine, a quota and its history, the context of some work and delegated jobs, with an engine and without one |
+| `collection.claude-histories` | Forked, resumed, damaged, growing and emptied transcripts, and sub-agents that only a file beside them names. Each call counts once, and what cannot be read is said, retires no Session and is read again later. The same histories collected again write nothing |
 
 Every scenario runs twice at once and the two observations must be equal. Each
 scenario then has facts of its own to meet, so that two runs that fail alike do
-not pass. Four facts hold for every action of every scenario: each process
+not pass. Five facts hold for every action of every scenario: each process
 ends as expected, none is left running, only the expected public files change,
-and the store is sound: once created it stays, SQLite finds it intact, it has the
-reference's version, and only its owner can open it. A probe of the harness that
-fails gives no verdict. A server that closes on a request, or a command that
+an action that starts no engine and changes no row leaves the bytes of the store
+and of its write-ahead log as they were, and the store is sound: once created it
+stays, SQLite finds it intact, it has the reference's version, and only its owner
+can open it. An answer in a shape that a fact cannot read misses that fact. A
+probe of the harness that fails gives no verdict. A server that closes on a request, or a command that
 hangs, fails the application.
+
+A scenario brings files as text, or as base64 for bytes that are no text. It may
+also add to the end of a file that is there, which stays the same file, as a
+coding tool does with the transcript it keeps open.
 
 A scenario may kill the application at a named *interruption point*: once a
 quota import has written its events and cursors, or once a publication has
@@ -147,7 +171,7 @@ point it reached and whether its transaction is open. The scenario fails unless
 both were. A killed process logs in a directory of its own: the lock it leaves
 on its log is waited for by the wall clock, which a frozen clock never moves.
 
-Private files are `engine/` and `*-cache.json` in `~/.config/ai-usage`, and
+Private files are `engine/`, `*-cache.json` and `*-cache.sqlite` in `~/.config/ai-usage`, and
 `ai-usage` and `bun` in `~/.cache`. A changed file anywhere else, a source
 written again with the same content included, is a difference.
 
@@ -208,8 +232,8 @@ the harness. An implementation is never excused from a whole endpoint or table.
 The comparison is itself held to three things. The reference at other
 directories and ports must not differ from the reference. Neither must one
 whose store is rewritten or whose JSON keys change order, printed or stored.
-Each of twenty-eight deliberate faults must be rejected by exactly the cases it
-breaks. A fault alters one place of the source, one answer, one question, or adds one side
+Each deliberate fault that `verification control` lists must be rejected by
+exactly the cases it breaks. A fault alters one place of the source, one answer, one question, or adds one side
 effect. The pinned reference is never edited: an altered file is mounted over
 the original in one sandbox.
 

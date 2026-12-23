@@ -1,0 +1,29 @@
+{
+  "allowedPaths": ["tools/verification", "docs/verification-harness.md"],
+  "attemptBudget": 3,
+  "behaviours": [
+    "A command line that cannot be carried out says why, exits with 1 and changes nothing",
+    "One history reads the same as a table, as rows, as CSV and as a payload, with an engine beside and without one",
+    "What one machine exports is private, and files merged twice or in another order make one report",
+    "A question that the store answers changes nothing, and one that needs an engine says so"
+  ],
+  "checks": [
+    "H7.cli-refused-lines",
+    "H7.cli-reports",
+    "H7.cli-portable-files",
+    "H7.cli-stored-lookups",
+    "H7.detects-command-line-mutations"
+  ],
+  "data": [],
+  "forbiddenEffects": [
+    "reading operator data",
+    "contacting a provider",
+    "changing the pinned reference"
+  ],
+  "id": "H7",
+  "owner": "commands",
+  "prerequisites": ["H4"],
+  "stopCondition": "What the reference answers to a command cannot be told from what it answers by chance.",
+  "title": "Hold the commands and what they change to observable facts",
+  "version": 1
+}

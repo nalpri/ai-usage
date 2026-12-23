@@ -12,7 +12,7 @@ import { alterOnce } from '../replay/alterations';
 import { compareObservations, describeDiscrepancies } from '../replay/comparison';
 import { NORMALIZATIONS } from '../replay/normalizations';
 import { SCENARIOS } from '../scenarios/scenarios';
-import { AT_ONCE, compareWithReference, detectsMutations, faulty } from './comparisons';
+import { AT_ONCE, compareWithReference, detectsMutations, faulty, timeoutFor } from './comparisons';
 import { definePacket } from './define';
 
 const referenceAgainstReference: Check = {
@@ -26,6 +26,7 @@ const referenceAgainstReference: Check = {
       ? passed('comparison.agrees', { scenarios: SCENARIOS.map(({ id }) => id) })
       : failed('comparison.false-difference', { differences: describeDiscrepancies(discrepancies) });
   },
+  timeoutMs: timeoutFor(2 * SCENARIOS.length),
 };
 
 const normalizations: Check = {
@@ -61,6 +62,7 @@ const permittedVariations: Check = {
       ? passed('comparison.agrees', { variations: VARIATIONS.map(({ id }) => id) })
       : failed('comparison.false-difference', { differences: describeDiscrepancies(discrepancies) });
   },
+  timeoutMs: timeoutFor(2 * VARIATIONS.length),
 };
 
 const rejectsUnlikeInputs: Check = {
@@ -79,6 +81,7 @@ const rejectsUnlikeInputs: Check = {
       leftRunning: 0,
       name: 'read',
       result: 0,
+      rewrittenByReader: false,
       store: { exists: false, integrity: null, isPrivate: true, userVersion: null },
       stored: 'unchanged',
     } as const;

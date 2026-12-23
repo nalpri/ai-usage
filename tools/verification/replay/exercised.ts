@@ -1,4 +1,4 @@
-import { type Action, type HttpRequest, valueAt } from './action';
+import { type Action, type HttpRequest, partsOf, valueAt } from './action';
 import type { StoreDump } from './store-content';
 import { readWire } from './wire';
 
@@ -60,6 +60,11 @@ const byCommandLine = (words: readonly string[]): string[] => {
 /** Operations of the inventory that an action asks for, as `<surface>/<id>`. One it asks for wrongly counts. */
 export const operationsAskedFor = (action: Action): string[] => {
   switch (action.kind) {
+    case 'steps':
+      return [
+        ...(action.besideEngine === undefined ? [] : ['engine.mode/serve']),
+        ...partsOf(action).flatMap(operationsAskedFor),
+      ];
     case 'cli':
       return byCommandLine(action.arguments);
     case 'engine-once':
