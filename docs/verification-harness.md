@@ -424,6 +424,10 @@ A note that is under version control is refused altogether, with
 packet fails when it is made again, the run ends there and the note keeps what it
 holds of a later one.
 
+One moment leaves something behind. `H5.schedule-holds` suspends an engine for a
+few seconds. A run killed just then leaves three stopped processes, which use no
+processor and hold no result. `pkill -CONT -x nsenter` ends them.
+
 Two runs cannot share a register: the second one is refused while the first one
 lives. To start over on purpose, delete the note.
 

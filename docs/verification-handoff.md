@@ -239,6 +239,11 @@ Not covered by any scenario yet:
   older stores and their migration, the MCP server, delegation and Skills;
 - the cost of a page in the browser, and a control group for exact group peaks.
 
+One defect of the harness is known and left: a run killed while it suspends an
+engine leaves three stopped processes behind. No verdict depends on it. The code
+belongs to the instruments, so correcting it makes the baseline stale: do it
+together with the next measurement.
+
 The coverage join knows that a scenario asked for an operation. That a case looks
 at the right part of the answer remains a matter of review.
 
