@@ -96,6 +96,7 @@ const COMPARED = [
   },
   { code: 'measure.more-publications', counter: 'publications', isRejected: (more: number) => more > 0 },
   { code: 'measure.less-work', counter: 'sourceRuns', isRejected: (more: number) => more < 0 },
+  { code: 'measure.failed-work', counter: 'unsuccessfulRuns', isRejected: (more: number) => more > 0 },
 ] as const satisfies readonly {
   readonly code: string;
   readonly counter: Counter;
@@ -104,8 +105,8 @@ const COMPARED = [
 
 /**
  * What a candidate does that no budget of its own process would show: memory it moved into other processes, reports it
- * writes where the reference writes none, and runs of a source that it leaves out, which would make all the rest look
- * cheap. What an instrument missed on either side is a rejection too, since it may hide any of these. How much
+ * writes where the reference writes none, and runs of a source that it leaves out or that fail, which would make all
+ * the rest look cheap. What an instrument missed on either side is a rejection too, since it may hide any of these. How much
  * processor time, memory and bytes the process itself uses is for the budgets to judge.
  */
 export const compareReadings = (reference: readonly Reading[], candidate: readonly Reading[]): Rejection[] =>

@@ -137,6 +137,8 @@ const isWholeStream = (lines: readonly Line[]): boolean => {
 };
 
 const UNKNOWN = 'unknown';
+/** A source that could not read its provider ends with a warning, and goes on showing what it knew. */
+export const SUCCESS = 'success';
 
 /** Reads what `watch-engine.ts` printed from the start of an engine to its end. */
 export const readTimeline = (output: string): Timeline => {
@@ -205,6 +207,7 @@ export const countersOf = (timeline: Timeline, fromMs: number, toMs: number): Co
     queueDepthPeak: Math.max(0, ...timeline.queueDepths.filter(isWithin).map(({ depth }) => depth)),
     quotaPublications: publications.filter(isForQuotaOnly).length,
     sourceRuns: runs.length,
+    unsuccessfulRuns: runs.filter(({ outcome }) => outcome !== SUCCESS).length,
     unexplainedPublications: publications.filter(({ causes }) => causes.length === 0 || causes.includes(UNKNOWN))
       .length,
     /** From the start of the stretch until the last thing it did was done, the time it waited for it included. */

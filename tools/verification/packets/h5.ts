@@ -11,6 +11,7 @@ import { type Counter, type Instrument, isComplete, type Reading } from '../meas
 import type { Exemption } from '../measure/schedule';
 import {
   assessPolls,
+  QUOTA_METHOD,
   runSmall as runSmallAt,
   type SmallResult,
   type SmallRun as SmallRunAt,
@@ -148,27 +149,34 @@ interface Watched {
   readonly run: SmallResult;
 }
 
+interface Watch {
+  readonly isSuspended?: true;
+  readonly name: string;
+  readonly tool?: ToolBehaviour;
+  readonly tree: Subject['tree'];
+}
+
 /** Lets an engine poll by itself for a while, and suspends it in the middle if asked to. */
-const watchSchedule = async (
-  context: CheckContext,
-  name: string,
-  tree: Subject['tree'],
-  isSuspended: boolean,
-): Promise<Watched> => {
+const watchSchedule = async (context: CheckContext, { isSuspended, name, tool, tree }: Watch): Promise<Watched> => {
   let asleep: Exemption | undefined;
   const run = await runSmall(context, {
     during: async ({ pause }) => {
       await Bun.sleep(WATCHED_MS / 2);
-      if (isSuspended) {
+      if (isSuspended === true) {
         asleep = { ...(await pause(ASLEEP_MS)), reason: 'asleep' };
       }
       await Bun.sleep(WATCHED_MS / 2);
     },
     name,
     subject: { adapter: referenceAdapter, tree },
+    ...(tool === undefined ? {} : { tool }),
   });
   return { run, ...(asleep === undefined ? {} : { asleep }) };
 };
+
+const { [QUOTA_METHOD]: _quota, ...WITHOUT_QUOTA } = codexTool(25, RESETS_AT).results;
+/** A provider that is signed in and refuses every request for a quota. */
+const REFUSING_PROVIDER: ToolBehaviour = { ...codexTool(25, RESETS_AT), results: WITHOUT_QUOTA };
 
 const scheduleHolds: Check = {
   id: 'H5.schedule-holds',
@@ -176,8 +184,8 @@ const scheduleHolds: Check = {
   run: async (context) => {
     const tree = await withAlteration(await context.webTree(), SHORT_CADENCE);
     const watched = await Promise.all([
-      watchSchedule(context, 'awake', tree, false),
-      watchSchedule(context, 'suspended', tree, true),
+      watchSchedule(context, { name: 'awake', tree }),
+      watchSchedule(context, { isSuspended: true, name: 'suspended', tree }),
     ]);
     const polls = watched.map(({ asleep, run }) =>
       assessPolls(run, SHORT_CADENCE_MS, asleep === undefined ? [] : [asleep]),
@@ -198,9 +206,10 @@ const detectsScheduleFaults: Check = {
   kind: 'challenge',
   run: async (context) => {
     const short = await withAlteration(await context.webTree(), SHORT_CADENCE);
-    const [skipped, suspended] = await Promise.all([
-      watchSchedule(context, 'skipped', await withAlteration(short, SKIPPED_POLL), false),
-      watchSchedule(context, 'suspended', short, true),
+    const [skipped, suspended, refused] = await Promise.all([
+      watchSchedule(context, { name: 'skipped', tree: await withAlteration(short, SKIPPED_POLL) }),
+      watchSchedule(context, { isSuspended: true, name: 'suspended', tree: short }),
+      watchSchedule(context, { name: 'refused', tool: REFUSING_PROVIDER, tree: short }),
     ]);
     const absent = { code: 'schedule.poll-absent' };
     return judgeChallenges(
@@ -210,6 +219,11 @@ const detectsScheduleFaults: Check = {
           expected: [absent, { code: 'schedule.gap-too-long' }],
           fault: 'nobody says that the machine slept',
           watched: suspended,
+        },
+        {
+          expected: { code: 'schedule.poll-failed' },
+          fault: 'the provider refuses every poll and nobody says so',
+          watched: refused,
         },
       ].map(({ expected, fault, watched }) => ({
         expected,

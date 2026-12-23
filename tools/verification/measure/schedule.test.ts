@@ -58,10 +58,12 @@ describe('a schedule of polls', () => {
     const schedule = assessSchedule(during(24 * 60, minutes(...everySevenMinutes)));
     expect(schedule.absent).toEqual([]);
     expect(rejectSchedule(schedule, CADENCE)).toEqual([{ code: 'schedule.polls-too-rare' }]);
+    const short = assessSchedule(during(24, minutes(2, 9.4, 16.8)));
+    expect(rejectSchedule(short, CADENCE)).toEqual([{ code: 'schedule.polls-too-rare' }]);
   });
 
   test('rejects polls that fail, unless it is known that they must', () => {
-    const failing = during(20, minutes(0, 5, 10, 15), 'failed');
+    const failing = during(20, minutes(0, 5, 10, 15), 'warning');
     const exemptions = [{ fromMs: 0, reason: 'provider failing', toMs: 20 * MINUTE }] as const;
     expect(rejectSchedule(assessSchedule(failing), CADENCE)).toEqual([{ code: 'schedule.poll-failed' }]);
     expect(rejectSchedule(assessSchedule({ ...failing, exemptions }), CADENCE)).toEqual([]);

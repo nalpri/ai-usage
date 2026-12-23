@@ -1,4 +1,4 @@
-const LINE_END = /\r\n|\n|\r(?!$)/;
+const LINE_END = /\r\n|\n|\r/;
 const DATA = 'data:';
 
 /**
@@ -8,8 +8,11 @@ const DATA = 'data:';
 export const eventReader = (): ((chunk: string) => string[]) => {
   let pending = '';
   let data: string[] = [];
+  /** The line is over, but its end may have a second half in the next chunk. */
+  let isAfterReturn = false;
   return (chunk) => {
-    pending += chunk;
+    pending += isAfterReturn && chunk.startsWith('\n') ? chunk.slice(1) : chunk;
+    isAfterReturn = chunk === '' ? isAfterReturn : chunk.endsWith('\r');
     const lines = pending.split(LINE_END);
     pending = lines.pop() ?? '';
     const complete: string[] = [];

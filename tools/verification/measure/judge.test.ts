@@ -42,9 +42,11 @@ describe('a budget', () => {
 });
 
 describe('a candidate beside the reference', () => {
-  const reference = [reading({ descendantsResidentPeakBytes: 30 * MEBIBYTE, publications: 1, sourceRuns: 3 })];
+  const reference = [
+    reading({ descendantsResidentPeakBytes: 30 * MEBIBYTE, publications: 1, sourceRuns: 3, unsuccessfulRuns: 1 }),
+  ];
   const against = (counters: Counters, missing: Reading['missing'] = []) =>
-    compareReadings(reference, [reading(counters, missing)]).map(({ code }) => code);
+    compareReadings(reference, [reading({ unsuccessfulRuns: 1, ...counters }, missing)]).map(({ code }) => code);
 
   test('may use less', () => {
     expect(against({ descendantsResidentPeakBytes: 0, publications: 0, sourceRuns: 3 })).toEqual([]);
@@ -64,6 +66,9 @@ describe('a candidate beside the reference', () => {
 
   test('may not look cheap by leaving work out', () => {
     expect(against({ descendantsResidentPeakBytes: 0, publications: 0, sourceRuns: 0 })).toEqual(['measure.less-work']);
+    expect(against({ descendantsResidentPeakBytes: 0, publications: 0, sourceRuns: 3, unsuccessfulRuns: 3 })).toEqual([
+      'measure.failed-work',
+    ]);
   });
 
   test('is not judged by what an instrument missed', () => {

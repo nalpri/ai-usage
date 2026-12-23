@@ -8,7 +8,7 @@ import type { ReferencePin } from '../reference/pin';
 import { referenceAdapter } from '../replay/adapter';
 import { digestFixture } from '../sandbox/fixture';
 import { isComplete, type Reading } from './reading';
-import { type Machine, machineWith, WORKLOADS, type Workload } from './workloads';
+import { MANIFEST, type Machine, machineWith, requestTo, WORKLOADS, type Workload } from './workloads';
 
 export const BASELINE_PATH = path.join(import.meta.dir, 'baseline.json');
 /** Fewer say nothing of how far apart two runs lie. */
@@ -16,8 +16,8 @@ export const REPETITIONS = 5;
 const GIBIBYTE = 2 ** 30;
 
 /**
- * The files that decide what a number means. After a change of one, the old numbers are of something else. Of the
- * adapter only the way it starts and asks a server counts, which is read from it.
+ * The files that decide what a number means. After a change of one, the old numbers are of something else. Files that
+ * also serve much else are left out: what they say of a server, of a request and of a history is read from them.
  */
 const INSTRUMENT_FILES = [
   'measure/answers.ts',
@@ -31,11 +31,15 @@ const INSTRUMENT_FILES = [
   'sandbox/call-log.ts',
   'sandbox/client-exit.ts',
   'sandbox/clock.ts',
+  'sandbox/environment.ts',
   'sandbox/event-stream.ts',
   'sandbox/fake-tool.ts',
   'sandbox/http-client.ts',
+  'sandbox/namespace.ts',
   'sandbox/probe-latency.ts',
+  'sandbox/sandbox.ts',
   'sandbox/seed-opencode.ts',
+  'sandbox/setup.sh',
   'sandbox/watch-engine.ts',
 ] as const;
 
@@ -90,7 +94,12 @@ export const digestInstruments = async (): Promise<string> => {
     ]),
   );
   const { servers } = referenceAdapter;
-  return digestJson({ files: Object.fromEntries(contents), servers: JSON.stringify(servers) });
+  const requests = [requestTo(1, {}), MANIFEST];
+  return digestJson({
+    files: Object.fromEntries(contents),
+    requests: JSON.stringify(requests),
+    servers: JSON.stringify(servers),
+  });
 };
 
 const fixtureDigests = new Map<string, string>();

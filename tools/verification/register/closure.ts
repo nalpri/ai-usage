@@ -45,19 +45,24 @@ const digestDataPath = async (directory: string, dataPath: string): Promise<stri
   return stats.isDirectory() ? (await digestTree(absolutePath)).sha256 : sha256(await readFile(absolutePath));
 };
 
-/** The content a packet's evidence rests on: change any of it and its receipts no longer apply. */
+const PROGRAM = '.ts';
+
+/**
+ * The content a packet's evidence rests on: change any of it and its receipts no longer apply. A program among the data
+ * is started by its path instead of imported, and rests on its own imports in turn.
+ */
 export const digestVerifier = async (
   directory: string,
   roots: readonly string[],
   data: readonly string[],
 ): Promise<string> => {
-  const modules = await moduleClosure(directory, roots);
   const lines: string[] = [];
-  for (const file of modules) {
-    lines.push(`${file}\0${sha256(await readFile(path.join(directory, file)))}`);
-  }
   for (const dataPath of [...data].sort(byCodeUnit)) {
     lines.push(`${dataPath}\0${await digestDataPath(directory, dataPath)}`);
+  }
+  const programs = data.filter((dataPath) => dataPath.endsWith(PROGRAM));
+  for (const file of await moduleClosure(directory, [...roots, ...programs])) {
+    lines.push(`${file}\0${sha256(await readFile(path.join(directory, file)))}`);
   }
   return sha256(lines.join('\n'));
 };

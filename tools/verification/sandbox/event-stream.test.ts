@@ -15,6 +15,7 @@ describe('a stream of events', () => {
 
   test('is read across chunks', () => {
     expect(readAll('data: {"a"', ':1}\r', '\n\r\n', 'data: 2\n', '\n')).toEqual(['{"a":1}', '2']);
+    expect(readAll('data: 1\r\n\r', '', '\ndata: 2\r\r')).toEqual(['1', '2']);
   });
 
   test('joins the lines of one event and passes over comments', () => {

@@ -105,7 +105,7 @@ const STATUS: HttpRequest = {
   method: 'GET',
   path: '/v1/status',
 };
-const MANIFEST = procedureRequest('GET', { input: {}, procedure: 'report.revisionManifest' });
+export const MANIFEST = procedureRequest('GET', { input: {}, procedure: 'report.revisionManifest' });
 
 const seedOpenCode = async (sandbox: Sandbox, options: EngineRunOptions, sessions: number): Promise<void> => {
   const history = {

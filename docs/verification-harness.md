@@ -331,7 +331,8 @@ time is then nearer to two of them. Rejected are
 - an absent poll, and three cadences without any;
 - polls that all come late, so that there are fewer than the cadence promises;
 - a poll before half a cadence is over, unless it catches up after a gap;
-- a poll that fails, and requests that no run accounts for.
+- a poll without a result, which the reference reports as a warning;
+- requests that no run accounts for, and runs without a request.
 
 A time in which none could be expected, because the machine slept, the source was
 disabled or the provider failed, is declared with its reason. It is listed apart,
@@ -350,8 +351,8 @@ plan 163, each for one counter of one phase. They are provisional: the packet
 reports which ones the reference meets and fails on none of them. A run of five
 is judged by its worst value. Two implementations are also compared phase by
 phase, for what no budget of the engine's own process shows. A candidate may not
-hold 32 MiB more than the reference in other processes, publish more often, or
-run its sources less often. Its own processor time, memory and bytes are for the
+hold 32 MiB more than the reference in other processes, publish more often, run
+its sources less often, or have more runs without success. Its own processor time, memory and bytes are for the
 budgets alone.
 
 ## Packets, receipts and status

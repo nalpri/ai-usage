@@ -11,6 +11,7 @@ export const INSTRUMENTS = {
     'settledAfterMs',
     'sourceRuns',
     'unexplainedPublications',
+    'unsuccessfulRuns',
   ],
   /** What the kernel counts of one process. */
   kernel: [
@@ -56,6 +57,7 @@ export const isComplete = (
   instruments: readonly Instrument[],
 ): boolean =>
   missing.length === 0 &&
+  counters.wallMs !== undefined &&
   instruments
     .flatMap((instrument): readonly string[] => INSTRUMENTS[instrument])
     .every((counter) => OCCASIONAL.has(counter) || counters[counter] !== undefined);

@@ -1,4 +1,5 @@
 import type { Rejection } from '../checks';
+import { SUCCESS } from './timeline';
 
 /** A time in which no attempt could be expected, and why. It is told apart from the healthy time, never left out. */
 export interface Exemption {
@@ -47,11 +48,12 @@ export interface Schedule {
   /** More than a quarter of the cadence behind, but not a whole one. */
   readonly late: readonly Interval[];
   readonly longestAwakeMs: number;
+  /** From one attempt to the next they were late every time, and more than once. */
+  readonly wereAlwaysLate: boolean;
 }
 
 const LATE = 1.25;
 const EARLY = 0.5;
-const FAILED: ReadonlySet<string> = new Set(['failed', 'timed-out']);
 
 type Span = Pick<Interval, 'fromMs' | 'toMs'>;
 
@@ -84,6 +86,7 @@ export const assessSchedule = ({ attempts, cadenceMs, exemptions = [], fromMs, t
     const awakeMs = interval.toMs - interval.fromMs - exemptMs;
     return { ...interval, absent: Math.max(0, Math.round(awakeMs / cadenceMs) - 1), awakeMs };
   });
+  const isLate = ({ absent, awakeMs }: Interval): boolean => absent === 0 && awakeMs > LATE * cadenceMs;
   // The first interval begins with the engine and the last one ends with it, so neither can be too short.
   const between = intervals.slice(1, -1);
   // What was under way ends first, and what is overdue comes right after it.
@@ -109,10 +112,11 @@ export const assessSchedule = ({ attempts, cadenceMs, exemptions = [], fromMs, t
     }),
     failed: counted.filter(
       ({ atMs, outcome }) =>
-        FAILED.has(outcome) && !exemptSpans.some((exempt) => atMs >= exempt.fromMs && atMs <= exempt.toMs),
+        outcome !== SUCCESS && !exemptSpans.some((exempt) => atMs >= exempt.fromMs && atMs <= exempt.toMs),
     ),
-    late: intervals.filter(({ absent, awakeMs }) => absent === 0 && awakeMs > LATE * cadenceMs),
+    late: intervals.filter(isLate),
     longestAwakeMs: Math.max(0, ...intervals.map(({ awakeMs }) => awakeMs)),
+    wereAlwaysLate: between.length > 1 && between.every(isLate),
   };
 };
 
@@ -124,10 +128,10 @@ const LONGEST_GAP = 3;
  * polls that keep coming late are fewer than the cadence promises although none of them is absent.
  */
 export const rejectSchedule = (
-  { absent, attempts, awakeMs, early, failed, longestAwakeMs }: Schedule,
+  { absent, attempts, awakeMs, early, failed, longestAwakeMs, wereAlwaysLate }: Schedule,
   cadenceMs: number,
 ): Rejection[] => {
-  const areRare = absent.length === 0 && attempts < Math.floor(awakeMs / (LATE * cadenceMs));
+  const areRare = absent.length === 0 && (wereAlwaysLate || attempts < Math.floor(awakeMs / (LATE * cadenceMs)));
   return [
     ...(absent.length > 0 ? [{ code: 'schedule.poll-absent' }] : []),
     ...(areRare ? [{ code: 'schedule.polls-too-rare' }] : []),

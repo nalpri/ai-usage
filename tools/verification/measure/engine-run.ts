@@ -179,6 +179,11 @@ export const measureEngine = async (
   const answers: Answer[] = [];
   const questions: Pick<Answer, 'atMs' | 'server'>[] = [];
   let stoppedAtMs = startedAtMs;
+  let ended: StepResult | undefined;
+  const finished = engine.finished.then((result) => {
+    ended = result;
+    return result;
+  });
   const send: MeasuredEngine['send'] = (requests, server = 'engine') =>
     sendTo(sandbox, adapter.servers[server], requests, patienceMs);
   try {
@@ -215,12 +220,15 @@ export const measureEngine = async (
       },
       send,
     });
+  } catch (error) {
+    // Whoever waited for an engine that is gone only knows that it never answered.
+    throw ended === undefined ? error : failedAs('The engine', ended);
   } finally {
     meter.stop();
     stoppedAtMs = uptimeMs();
     await engine.signal('SIGTERM').catch(() => undefined);
   }
-  const [, watched] = await Promise.all([orFail('The engine', engine.finished), watcher.finished]);
+  const [, watched] = await Promise.all([orFail('The engine', finished), watcher.finished]);
   // Without its events nothing is known of what it did, and the readings say that.
   const timeline = watched.ending === 'exited' && watched.exitCode === 0 ? readTimeline(watched.stdout) : null;
   assertServed(timeline, phases, stoppedAtMs);

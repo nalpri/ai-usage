@@ -15,7 +15,7 @@ const PATIENCE_MS = 30_000;
 const MINUTE_MS = 60_000;
 const MACHINE: Machine = { claude: 20, openCode: 0, quota: 'still' };
 const QUOTA_SOURCE = 'codex.usage-limits';
-const QUOTA_METHOD = 'account/rateLimits/read';
+export const QUOTA_METHOD = 'account/rateLimits/read';
 /** It asks for the quota too, to learn whether the tool can be used. */
 const TOOL_SOURCE = 'executors.capabilities';
 /** How often the reference asks for a quota. */
@@ -67,9 +67,9 @@ export const runSmall = ({ during, lifetimeMs, memoryBytes, root, subject, tool 
 
 export interface Polls {
   readonly rejections: readonly Rejection[];
+  /** What the provider was asked, against the runs that must have asked it. */
+  readonly requests: { readonly expected: number; readonly received: number };
   readonly schedule: Schedule;
-  /** Requests for a quota that no run accounts for. */
-  readonly unreported: number;
 }
 
 /** How a run kept to its cadence of quota polls, by its own account and by that of the provider. */
@@ -88,20 +88,21 @@ export const assessPolls = (
     fromMs: timeline.openedAtMs,
     toMs: stoppedAtMs,
   });
-  const reported = timeline.runs.filter(({ id }) => id === QUOTA_SOURCE || id === TOOL_SOURCE).length;
-  // One more may be under way when the engine is told to stop.
-  const unreported = Math.max(0, asked.length - reported - 1);
+  const expected = timeline.runs.filter(({ id }) => id === QUOTA_SOURCE || id === TOOL_SOURCE).length;
+  const received = asked.length;
   return {
     rejections: [
       ...rejectSchedule(schedule, cadenceMs),
-      ...(unreported > 0 ? [{ code: 'schedule.unreported-requests' }] : []),
+      // One more may be under way when the engine is told to stop.
+      ...(received > expected + 1 ? [{ code: 'schedule.unreported-requests' }] : []),
+      ...(received < expected ? [{ code: 'schedule.invented-polls' }] : []),
     ],
+    requests: { expected, received },
     schedule,
-    unreported,
   };
 };
 
-export const summarizePolls = ({ schedule, unreported }: Polls) => ({
+export const summarizePolls = ({ requests, schedule }: Polls) => ({
   absent: schedule.absent.length,
   attempts: schedule.attempts,
   early: schedule.early.length,
@@ -109,7 +110,7 @@ export const summarizePolls = ({ schedule, unreported }: Polls) => ({
   failed: schedule.failed.length,
   late: schedule.late.length,
   longestAwakeMs: schedule.longestAwakeMs,
-  unreported,
+  requests,
 });
 
 export interface Endurance extends Pick<EngineRun, 'readings'> {
