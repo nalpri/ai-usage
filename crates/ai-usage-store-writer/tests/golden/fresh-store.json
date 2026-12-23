@@ -1,0 +1,895 @@
+{
+  "userVersion": 5,
+  "schema": [
+    {
+      "type": "table",
+      "name": "usage_rows",
+      "table": "usage_rows",
+      "sql": "CREATE TABLE usage_rows (\n      origin_machine_id TEXT NOT NULL,\n      harness_key TEXT NOT NULL,\n      source_session_id TEXT,\n      source_fingerprint TEXT NOT NULL,\n      source_authority TEXT NOT NULL DEFAULT 'portable-opaque' CHECK (source_authority IN ('local-observed', 'portable-opaque')),\n      row_key TEXT PRIMARY KEY,\n      content_hash TEXT NOT NULL,\n      row_json TEXT NOT NULL,\n      machine_label TEXT NOT NULL DEFAULT '',\n      fleet_metadata_valid INTEGER NOT NULL DEFAULT 0 CHECK (fleet_metadata_valid IN (0, 1)),\n      status TEXT NOT NULL CHECK (status IN ('active', 'superseded', 'deleted')),\n      active_date TEXT,\n      project TEXT NOT NULL,\n      model TEXT NOT NULL,\n      token_total INTEGER NOT NULL,\n      first_seen_at TEXT NOT NULL,\n      last_seen_at TEXT NOT NULL,\n      updated_at TEXT NOT NULL,\n      -- Reserved for future explicit supersession tracking; supersession is currently\n      -- carried by the status column (active | superseded | deleted).\n      superseded_by TEXT\n    )"
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_usage_rows_1",
+      "table": "usage_rows",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "idx_usage_rows_origin_status",
+      "table": "usage_rows",
+      "sql": "CREATE INDEX idx_usage_rows_origin_status ON usage_rows(origin_machine_id, status)"
+    },
+    {
+      "type": "index",
+      "name": "idx_usage_rows_active_date",
+      "table": "usage_rows",
+      "sql": "CREATE INDEX idx_usage_rows_active_date ON usage_rows(active_date)"
+    },
+    {
+      "type": "index",
+      "name": "idx_usage_rows_project",
+      "table": "usage_rows",
+      "sql": "CREATE INDEX idx_usage_rows_project ON usage_rows(project)"
+    },
+    {
+      "type": "index",
+      "name": "idx_usage_rows_model",
+      "table": "usage_rows",
+      "sql": "CREATE INDEX idx_usage_rows_model ON usage_rows(model)"
+    },
+    {
+      "type": "table",
+      "name": "usage_store_metadata",
+      "table": "usage_store_metadata",
+      "sql": "CREATE TABLE usage_store_metadata (\n      key TEXT PRIMARY KEY,\n      value INTEGER NOT NULL CHECK (value >= 0)\n    )"
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_usage_store_metadata_1",
+      "table": "usage_store_metadata",
+      "sql": null
+    },
+    {
+      "type": "table",
+      "name": "usage_machine_fleet_order",
+      "table": "usage_machine_fleet_order",
+      "sql": "CREATE TABLE usage_machine_fleet_order (\n      origin_machine_id TEXT PRIMARY KEY,\n      machine_label TEXT NOT NULL,\n      sort_rank INTEGER NOT NULL UNIQUE CHECK (sort_rank >= 0)\n    )"
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_usage_machine_fleet_order_1",
+      "table": "usage_machine_fleet_order",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_usage_machine_fleet_order_2",
+      "table": "usage_machine_fleet_order",
+      "sql": null
+    },
+    {
+      "type": "table",
+      "name": "usage_local_machine",
+      "table": "usage_local_machine",
+      "sql": "CREATE TABLE usage_local_machine (\n      singleton INTEGER PRIMARY KEY CHECK (singleton = 1),\n      machine_id TEXT NOT NULL CHECK (length(machine_id) > 0),\n      machine_label TEXT NOT NULL,\n      updated_at TEXT NOT NULL\n    )"
+    },
+    {
+      "type": "table",
+      "name": "usage_row_enrichments",
+      "table": "usage_row_enrichments",
+      "sql": "CREATE TABLE usage_row_enrichments (\n      row_key TEXT NOT NULL,\n      source_id TEXT NOT NULL,\n      schema_version INTEGER NOT NULL CHECK (schema_version > 0),\n      content_hash TEXT NOT NULL,\n      payload_json TEXT NOT NULL,\n      first_seen_at TEXT NOT NULL,\n      last_seen_at TEXT NOT NULL,\n      updated_at TEXT NOT NULL,\n      PRIMARY KEY (row_key, source_id)\n    )"
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_usage_row_enrichments_1",
+      "table": "usage_row_enrichments",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "idx_usage_row_enrichments_source",
+      "table": "usage_row_enrichments",
+      "sql": "CREATE INDEX idx_usage_row_enrichments_source\n      ON usage_row_enrichments(source_id, row_key)"
+    },
+    {
+      "type": "table",
+      "name": "collected_dataset_items",
+      "table": "collected_dataset_items",
+      "sql": "CREATE TABLE collected_dataset_items (\n      source_id TEXT NOT NULL,\n      machine_id TEXT NOT NULL,\n      dataset_key TEXT NOT NULL,\n      schema_version INTEGER NOT NULL CHECK (schema_version > 0),\n      item_key TEXT NOT NULL,\n      content_hash TEXT NOT NULL,\n      payload_json TEXT NOT NULL,\n      first_seen_at TEXT NOT NULL,\n      last_seen_at TEXT NOT NULL,\n      updated_at TEXT NOT NULL,\n      PRIMARY KEY (source_id, machine_id, dataset_key, schema_version, item_key)\n    )"
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_collected_dataset_items_1",
+      "table": "collected_dataset_items",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "idx_collected_dataset_items_query",
+      "table": "collected_dataset_items",
+      "sql": "CREATE INDEX idx_collected_dataset_items_query\n      ON collected_dataset_items(dataset_key, machine_id, source_id, item_key)"
+    },
+    {
+      "type": "table",
+      "name": "provider_quota_observations",
+      "table": "provider_quota_observations",
+      "sql": "CREATE TABLE provider_quota_observations (\n      id INTEGER PRIMARY KEY,\n      provider_key TEXT NOT NULL,\n      provider_label TEXT NOT NULL,\n      account_scope TEXT,\n      machine_id TEXT NOT NULL,\n      machine_label TEXT,\n      source_key TEXT NOT NULL,\n      source_mode TEXT NOT NULL CHECK (source_mode IN ('poll', 'push', 'backfill')),\n      source_confidence TEXT NOT NULL CHECK (source_confidence IN ('authoritative', 'historical', 'derived')),\n      source_event_key TEXT,\n      state TEXT NOT NULL,\n      plan TEXT,\n      provider_generated_at TEXT,\n      first_observed_at TEXT NOT NULL,\n      last_observed_at TEXT NOT NULL,\n      content_hash TEXT NOT NULL,\n      reset_credits_json TEXT\n    )"
+    },
+    {
+      "type": "table",
+      "name": "provider_quota_windows",
+      "table": "provider_quota_windows",
+      "sql": "CREATE TABLE provider_quota_windows (\n      observation_id INTEGER NOT NULL REFERENCES provider_quota_observations(id) ON DELETE CASCADE,\n      provider_window_id TEXT NOT NULL,\n      label TEXT NOT NULL,\n      semantic_group TEXT,\n      scope TEXT NOT NULL,\n      limit_seconds INTEGER,\n      used_percent REAL,\n      remaining_percent REAL,\n      reset_at TEXT,\n      blocked INTEGER NOT NULL CHECK (blocked IN (0, 1)),\n      PRIMARY KEY (observation_id, provider_window_id)\n    )"
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_provider_quota_windows_1",
+      "table": "provider_quota_windows",
+      "sql": null
+    },
+    {
+      "type": "table",
+      "name": "provider_quota_source_state",
+      "table": "provider_quota_source_state",
+      "sql": "CREATE TABLE provider_quota_source_state (\n      provider_key TEXT NOT NULL,\n      machine_id TEXT NOT NULL,\n      source_key TEXT NOT NULL,\n      cursor_key TEXT NOT NULL,\n      cursor_json TEXT,\n      last_attempt_at TEXT,\n      last_success_at TEXT,\n      updated_at TEXT NOT NULL,\n      PRIMARY KEY (provider_key, machine_id, source_key, cursor_key)\n    )"
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_provider_quota_source_state_1",
+      "table": "provider_quota_source_state",
+      "sql": null
+    },
+    {
+      "type": "table",
+      "name": "provider_quota_source_events",
+      "table": "provider_quota_source_events",
+      "sql": "CREATE TABLE provider_quota_source_events (\n      provider_key TEXT NOT NULL,\n      machine_id TEXT NOT NULL,\n      source_key TEXT NOT NULL,\n      source_event_key TEXT NOT NULL,\n      observation_id INTEGER NOT NULL REFERENCES provider_quota_observations(id) ON DELETE CASCADE,\n      PRIMARY KEY (provider_key, machine_id, source_key, source_event_key)\n    )"
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_provider_quota_source_events_1",
+      "table": "provider_quota_source_events",
+      "sql": null
+    },
+    {
+      "type": "table",
+      "name": "provider_quota_streams",
+      "table": "provider_quota_streams",
+      "sql": "CREATE TABLE provider_quota_streams (\n      provider_key TEXT NOT NULL,\n      machine_id TEXT NOT NULL,\n      account_scope_key TEXT NOT NULL,\n      account_scope TEXT,\n      source_key TEXT NOT NULL,\n      CHECK (account_scope_key = CASE WHEN account_scope IS NULL THEN 'n:' ELSE 's:' || account_scope END),\n      PRIMARY KEY (provider_key, machine_id, account_scope_key, source_key)\n    ) WITHOUT ROWID"
+    },
+    {
+      "type": "table",
+      "name": "provider_quota_latest_heads",
+      "table": "provider_quota_latest_heads",
+      "sql": "CREATE TABLE provider_quota_latest_heads (\n      provider_key TEXT NOT NULL,\n      machine_id TEXT NOT NULL,\n      account_scope_key TEXT NOT NULL,\n      observation_id INTEGER NOT NULL REFERENCES provider_quota_observations(id) ON DELETE CASCADE,\n      confidence_rank INTEGER NOT NULL CHECK (confidence_rank BETWEEN 0 AND 2),\n      first_observed_at TEXT NOT NULL,\n      PRIMARY KEY (provider_key, machine_id, account_scope_key)\n    ) WITHOUT ROWID"
+    },
+    {
+      "type": "index",
+      "name": "idx_provider_quota_observed_range",
+      "table": "provider_quota_observations",
+      "sql": "CREATE INDEX idx_provider_quota_observed_range\n      ON provider_quota_observations(provider_key, machine_id, first_observed_at)"
+    },
+    {
+      "type": "index",
+      "name": "idx_provider_quota_latest",
+      "table": "provider_quota_observations",
+      "sql": "CREATE INDEX idx_provider_quota_latest\n      ON provider_quota_observations(provider_key, machine_id, account_scope, source_key, first_observed_at DESC)"
+    },
+    {
+      "type": "index",
+      "name": "idx_provider_quota_anchor_normalized",
+      "table": "provider_quota_observations",
+      "sql": "CREATE INDEX idx_provider_quota_anchor_normalized\n      ON provider_quota_observations(\n        provider_key, machine_id, COALESCE(account_scope, ''), source_key, first_observed_at DESC, id DESC\n      )"
+    },
+    {
+      "type": "index",
+      "name": "idx_provider_quota_anchor_exact",
+      "table": "provider_quota_observations",
+      "sql": "CREATE INDEX idx_provider_quota_anchor_exact\n      ON provider_quota_observations(\n        provider_key, machine_id, account_scope, source_key, first_observed_at DESC, id DESC\n      )"
+    },
+    {
+      "type": "index",
+      "name": "idx_provider_quota_range_all",
+      "table": "provider_quota_observations",
+      "sql": "CREATE INDEX idx_provider_quota_range_all\n      ON provider_quota_observations(first_observed_at, id)"
+    },
+    {
+      "type": "index",
+      "name": "idx_provider_quota_range_provider",
+      "table": "provider_quota_observations",
+      "sql": "CREATE INDEX idx_provider_quota_range_provider\n      ON provider_quota_observations(provider_key, first_observed_at, id)"
+    },
+    {
+      "type": "index",
+      "name": "idx_provider_quota_range_machine",
+      "table": "provider_quota_observations",
+      "sql": "CREATE INDEX idx_provider_quota_range_machine\n      ON provider_quota_observations(machine_id, first_observed_at, id)"
+    },
+    {
+      "type": "index",
+      "name": "idx_provider_quota_range_account",
+      "table": "provider_quota_observations",
+      "sql": "CREATE INDEX idx_provider_quota_range_account\n      ON provider_quota_observations(account_scope, first_observed_at, id)"
+    },
+    {
+      "type": "index",
+      "name": "idx_provider_quota_range_provider_machine",
+      "table": "provider_quota_observations",
+      "sql": "CREATE INDEX idx_provider_quota_range_provider_machine\n      ON provider_quota_observations(provider_key, machine_id, first_observed_at, id)"
+    },
+    {
+      "type": "index",
+      "name": "idx_provider_quota_range_provider_account",
+      "table": "provider_quota_observations",
+      "sql": "CREATE INDEX idx_provider_quota_range_provider_account\n      ON provider_quota_observations(provider_key, account_scope, first_observed_at, id)"
+    },
+    {
+      "type": "index",
+      "name": "idx_provider_quota_range_machine_account",
+      "table": "provider_quota_observations",
+      "sql": "CREATE INDEX idx_provider_quota_range_machine_account\n      ON provider_quota_observations(machine_id, account_scope, first_observed_at, id)"
+    },
+    {
+      "type": "index",
+      "name": "idx_provider_quota_range_provider_machine_account",
+      "table": "provider_quota_observations",
+      "sql": "CREATE INDEX idx_provider_quota_range_provider_machine_account\n      ON provider_quota_observations(provider_key, machine_id, account_scope, first_observed_at, id)"
+    },
+    {
+      "type": "index",
+      "name": "idx_provider_quota_heads_order",
+      "table": "provider_quota_latest_heads",
+      "sql": "CREATE INDEX idx_provider_quota_heads_order\n      ON provider_quota_latest_heads(confidence_rank, first_observed_at DESC, observation_id DESC)"
+    },
+    {
+      "type": "index",
+      "name": "idx_provider_quota_heads_provider",
+      "table": "provider_quota_latest_heads",
+      "sql": "CREATE INDEX idx_provider_quota_heads_provider\n      ON provider_quota_latest_heads(\n        provider_key, confidence_rank, first_observed_at DESC, observation_id DESC\n      )"
+    },
+    {
+      "type": "index",
+      "name": "idx_provider_quota_heads_machine",
+      "table": "provider_quota_latest_heads",
+      "sql": "CREATE INDEX idx_provider_quota_heads_machine\n      ON provider_quota_latest_heads(\n        machine_id, confidence_rank, first_observed_at DESC, observation_id DESC\n      )"
+    },
+    {
+      "type": "index",
+      "name": "idx_provider_quota_heads_provider_machine",
+      "table": "provider_quota_latest_heads",
+      "sql": "CREATE INDEX idx_provider_quota_heads_provider_machine\n      ON provider_quota_latest_heads(\n        provider_key, machine_id, confidence_rank, first_observed_at DESC, observation_id DESC\n      )"
+    },
+    {
+      "type": "index",
+      "name": "idx_provider_quota_source_event",
+      "table": "provider_quota_observations",
+      "sql": "CREATE UNIQUE INDEX idx_provider_quota_source_event\n        ON provider_quota_observations(provider_key, machine_id, source_key, source_event_key)\n        WHERE source_event_key IS NOT NULL"
+    },
+    {
+      "type": "index",
+      "name": "idx_provider_quota_source_events_observation",
+      "table": "provider_quota_source_events",
+      "sql": "CREATE INDEX idx_provider_quota_source_events_observation\n        ON provider_quota_source_events(observation_id)"
+    },
+    {
+      "type": "table",
+      "name": "skill_observation_collection_state",
+      "table": "skill_observation_collection_state",
+      "sql": "CREATE TABLE skill_observation_collection_state (\n      machine_id TEXT NOT NULL,\n      harness_key TEXT NOT NULL,\n      invocation_truncated INTEGER NOT NULL CHECK (invocation_truncated IN (0, 1)),\n      invocation_rejected INTEGER NOT NULL CHECK (invocation_rejected >= 0),\n      exposure_truncated INTEGER NOT NULL CHECK (exposure_truncated IN (0, 1)),\n      exposure_rejected INTEGER NOT NULL CHECK (exposure_rejected >= 0),\n      collected_at TEXT NOT NULL,\n      PRIMARY KEY (machine_id, harness_key)\n    ) WITHOUT ROWID"
+    },
+    {
+      "type": "table",
+      "name": "skill_observations",
+      "table": "skill_observations",
+      "sql": "CREATE TABLE skill_observations (\n      id INTEGER PRIMARY KEY,\n      harness_key TEXT NOT NULL,\n      skill_name TEXT NOT NULL,\n      tier TEXT NOT NULL CHECK (tier IN ('declared', 'inferred', 'exposed')),\n      machine_id TEXT NOT NULL,\n      session_id TEXT NOT NULL,\n      observation_key TEXT NOT NULL,\n      observed_at TEXT NOT NULL,\n      project_path TEXT,\n      resolved_path TEXT,\n      args_present INTEGER CHECK (args_present IN (0, 1)),\n      success INTEGER CHECK (success IN (0, 1)),\n      first_observed_at TEXT NOT NULL,\n      last_observed_at TEXT NOT NULL\n    )"
+    },
+    {
+      "type": "index",
+      "name": "idx_skill_observations_identity",
+      "table": "skill_observations",
+      "sql": "CREATE UNIQUE INDEX idx_skill_observations_identity\n      ON skill_observations(machine_id, harness_key, session_id, tier, observation_key)"
+    },
+    {
+      "type": "index",
+      "name": "idx_skill_observations_skill",
+      "table": "skill_observations",
+      "sql": "CREATE INDEX idx_skill_observations_skill\n      ON skill_observations(skill_name, harness_key, tier, observed_at DESC, id DESC)"
+    },
+    {
+      "type": "index",
+      "name": "idx_skill_observations_range",
+      "table": "skill_observations",
+      "sql": "CREATE INDEX idx_skill_observations_range\n      ON skill_observations(observed_at, id)"
+    },
+    {
+      "type": "index",
+      "name": "idx_skill_observations_tier",
+      "table": "skill_observations",
+      "sql": "CREATE INDEX idx_skill_observations_tier\n      ON skill_observations(tier, observed_at DESC, id DESC)"
+    },
+    {
+      "type": "index",
+      "name": "idx_skill_observations_machine",
+      "table": "skill_observations",
+      "sql": "CREATE INDEX idx_skill_observations_machine\n      ON skill_observations(machine_id, observed_at, id)"
+    },
+    {
+      "type": "table",
+      "name": "executor_observations",
+      "table": "executor_observations",
+      "sql": "CREATE TABLE executor_observations (\n      id INTEGER PRIMARY KEY,\n      machine_id TEXT NOT NULL,\n      harness TEXT NOT NULL CHECK (harness IN ('claude-code', 'codex')),\n      observed_at TEXT NOT NULL,\n      binary_path TEXT,\n      version TEXT,\n      auth_state TEXT NOT NULL CHECK (auth_state IN ('logged-in', 'logged-out', 'unknown')),\n      auth_evidence TEXT NOT NULL,\n      auth_method TEXT,\n      account_fingerprint TEXT,\n      outcome TEXT NOT NULL CHECK (outcome IN ('observed', 'unavailable', 'timeout', 'invalid'))\n    )"
+    },
+    {
+      "type": "index",
+      "name": "idx_executor_observations_latest",
+      "table": "executor_observations",
+      "sql": "CREATE INDEX idx_executor_observations_latest\n      ON executor_observations(machine_id, harness, observed_at DESC, id DESC)"
+    },
+    {
+      "type": "table",
+      "name": "pull_request_observations",
+      "table": "pull_request_observations",
+      "sql": "CREATE TABLE pull_request_observations (\n    id INTEGER PRIMARY KEY,\n    machine_id TEXT NOT NULL,\n    host TEXT NOT NULL,\n    repository TEXT NOT NULL,\n    number INTEGER NOT NULL CHECK (number > 0),\n    observed_at TEXT NOT NULL,\n    outcome TEXT NOT NULL,\n    outcome_message TEXT,\n    account_label TEXT,\n    state TEXT,\n    draft INTEGER CHECK (draft IN (0, 1)),\n    review_decision TEXT,\n    merged_at TEXT,\n    updated_at TEXT,\n    title TEXT,\n    url TEXT,\n    head_ref TEXT,\n    base_ref TEXT,\n    checks_rollup TEXT,\n    discovery_role TEXT,\n    mergeable TEXT,\n    merge_state_status TEXT,\n    created_at TEXT,\n    closed_at TEXT,\n    unresolved_review_threads INTEGER,\n    cross_repository INTEGER,\n    history TEXT\n  )"
+    },
+    {
+      "type": "index",
+      "name": "idx_pull_request_observations_identity",
+      "table": "pull_request_observations",
+      "sql": "CREATE UNIQUE INDEX idx_pull_request_observations_identity\n    ON pull_request_observations(machine_id, host, repository, number, observed_at DESC)"
+    },
+    {
+      "type": "table",
+      "name": "checkout_status_observations",
+      "table": "checkout_status_observations",
+      "sql": "CREATE TABLE checkout_status_observations (\n    id INTEGER PRIMARY KEY,\n    machine_id TEXT NOT NULL,\n    checkout_path TEXT NOT NULL,\n    observed_at TEXT NOT NULL,\n    outcome TEXT NOT NULL,\n    branch TEXT,\n    head_sha TEXT,\n    upstream TEXT,\n    ahead INTEGER CHECK (ahead IS NULL OR ahead >= 0),\n    behind INTEGER CHECK (behind IS NULL OR behind >= 0),\n    staged_count INTEGER CHECK (staged_count IS NULL OR staged_count >= 0),\n    modified_count INTEGER CHECK (modified_count IS NULL OR modified_count >= 0),\n    untracked_count INTEGER CHECK (untracked_count IS NULL OR untracked_count >= 0),\n    last_commit_at TEXT,\n    counts_changed_at TEXT,\n    dirty INTEGER CHECK (dirty IN (0, 1))\n  )"
+    },
+    {
+      "type": "index",
+      "name": "idx_checkout_status_observations_identity",
+      "table": "checkout_status_observations",
+      "sql": "CREATE UNIQUE INDEX idx_checkout_status_observations_identity\n    ON checkout_status_observations(machine_id, checkout_path, observed_at DESC)"
+    },
+    {
+      "type": "table",
+      "name": "jira_issue_observations",
+      "table": "jira_issue_observations",
+      "sql": "CREATE TABLE jira_issue_observations (\n    id INTEGER PRIMARY KEY,\n    machine_id TEXT NOT NULL,\n    issue_key TEXT NOT NULL,\n    observed_at TEXT NOT NULL,\n    outcome TEXT NOT NULL,\n    outcome_message TEXT,\n    status TEXT,\n    status_category TEXT,\n    summary TEXT,\n    updated_at TEXT,\n    assignee_label TEXT,\n    sprint TEXT,\n    parent_key TEXT,\n    comment_count INTEGER CHECK (comment_count IS NULL OR comment_count >= 0),\n    comments_json TEXT NOT NULL,\n    url TEXT,\n    handed_off INTEGER\n  )"
+    },
+    {
+      "type": "index",
+      "name": "idx_jira_issue_observations_identity",
+      "table": "jira_issue_observations",
+      "sql": "CREATE UNIQUE INDEX idx_jira_issue_observations_identity\n    ON jira_issue_observations(machine_id, issue_key, observed_at DESC)"
+    },
+    {
+      "type": "table",
+      "name": "jira_sync_state",
+      "table": "jira_sync_state",
+      "sql": "CREATE TABLE jira_sync_state (\n    machine_id TEXT PRIMARY KEY,\n    state_json TEXT NOT NULL\n  ) WITHOUT ROWID"
+    },
+    {
+      "type": "table",
+      "name": "work_fact_run_state",
+      "table": "work_fact_run_state",
+      "sql": "CREATE TABLE work_fact_run_state (\n    source_id TEXT PRIMARY KEY,\n    machine_id TEXT NOT NULL,\n    ran_at TEXT NOT NULL,\n    observed INTEGER NOT NULL CHECK (observed >= 0),\n    failed INTEGER NOT NULL CHECK (failed >= 0),\n    disabled INTEGER NOT NULL CHECK (disabled IN (0, 1)),\n    message TEXT,\n    outcome_code TEXT CHECK (outcome_code IS NULL OR outcome_code = 'unauthenticated')\n  ) WITHOUT ROWID"
+    },
+    {
+      "type": "table",
+      "name": "work_threads",
+      "table": "work_threads",
+      "sql": "CREATE TABLE work_threads (\n    thread_id TEXT PRIMARY KEY,\n    machine_id TEXT NOT NULL,\n    title TEXT NOT NULL,\n    objective TEXT,\n    project_label TEXT,\n    intent TEXT CHECK (intent IS NULL OR intent IN ('analysis', 'change', 'review')),\n    origin TEXT NOT NULL CHECK (origin IN ('user', 'pull-request', 'jira-issue', 'session')),\n    origin_key TEXT UNIQUE,\n    follow_state TEXT NOT NULL CHECK (follow_state IN ('following', 'waiting', 'done')),\n    follow_revision INTEGER NOT NULL CHECK (follow_revision >= 1),\n    waiting_for TEXT,\n    waiting_on_json TEXT,\n    done_at TEXT,\n    done_reason TEXT,\n    note TEXT,\n    created_at TEXT NOT NULL,\n    updated_at TEXT NOT NULL,\n    last_activity_at TEXT NOT NULL,\n    CHECK ((origin = 'user') = (origin_key IS NULL)),\n    CHECK ((follow_state = 'done') = (done_at IS NOT NULL)),\n    CHECK (follow_state = 'done' OR done_reason IS NULL),\n    CHECK (follow_state = 'waiting' OR (waiting_for IS NULL AND waiting_on_json IS NULL))\n  )"
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_work_threads_1",
+      "table": "work_threads",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_work_threads_2",
+      "table": "work_threads",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "idx_work_threads_activity",
+      "table": "work_threads",
+      "sql": "CREATE INDEX idx_work_threads_activity ON work_threads(last_activity_at DESC, thread_id)"
+    },
+    {
+      "type": "index",
+      "name": "idx_work_threads_scope",
+      "table": "work_threads",
+      "sql": "CREATE INDEX idx_work_threads_scope\n    ON work_threads(follow_state, project_label, last_activity_at DESC, thread_id)"
+    },
+    {
+      "type": "table",
+      "name": "work_thread_links",
+      "table": "work_thread_links",
+      "sql": "CREATE TABLE work_thread_links (\n    link_id TEXT PRIMARY KEY,\n    thread_id TEXT NOT NULL REFERENCES work_threads(thread_id),\n    kind TEXT NOT NULL CHECK (kind IN ('pull-request', 'jira-issue', 'session', 'branch')),\n    link_key TEXT NOT NULL,\n    provenance TEXT NOT NULL CHECK (provenance IN ('user', 'origin', 'declared', 'launched')),\n    created_at TEXT NOT NULL,\n    detached_at TEXT\n  )"
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_work_thread_links_1",
+      "table": "work_thread_links",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "idx_work_thread_active_link",
+      "table": "work_thread_links",
+      "sql": "CREATE UNIQUE INDEX idx_work_thread_active_link\n    ON work_thread_links(thread_id, kind, link_key) WHERE detached_at IS NULL"
+    },
+    {
+      "type": "index",
+      "name": "idx_work_thread_link_history",
+      "table": "work_thread_links",
+      "sql": "CREATE INDEX idx_work_thread_link_history ON work_thread_links(thread_id, detached_at DESC)"
+    },
+    {
+      "type": "table",
+      "name": "work_thread_events",
+      "table": "work_thread_events",
+      "sql": "CREATE TABLE work_thread_events (\n    event_id TEXT PRIMARY KEY,\n    thread_id TEXT NOT NULL REFERENCES work_threads(thread_id),\n    at TEXT NOT NULL,\n    event_json TEXT NOT NULL\n  )"
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_work_thread_events_1",
+      "table": "work_thread_events",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "idx_work_thread_events",
+      "table": "work_thread_events",
+      "sql": "CREATE INDEX idx_work_thread_events ON work_thread_events(thread_id, at DESC)"
+    },
+    {
+      "type": "table",
+      "name": "work_thread_commands",
+      "table": "work_thread_commands",
+      "sql": "CREATE TABLE work_thread_commands (\n    command_id TEXT PRIMARY KEY,\n    result_json TEXT NOT NULL,\n    recorded_at TEXT NOT NULL\n  )"
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_work_thread_commands_1",
+      "table": "work_thread_commands",
+      "sql": null
+    },
+    {
+      "type": "table",
+      "name": "work_thread_combinations",
+      "table": "work_thread_combinations",
+      "sql": "CREATE TABLE work_thread_combinations (\n    combination_id INTEGER PRIMARY KEY,\n    member_thread_id TEXT NOT NULL REFERENCES work_threads(thread_id),\n    kept_thread_id TEXT NOT NULL REFERENCES work_threads(thread_id),\n    ticket_key TEXT NOT NULL,\n    combined_at TEXT NOT NULL,\n    combine_command_id TEXT NOT NULL,\n    separated_at TEXT,\n    separate_command_id TEXT,\n    CHECK (member_thread_id != kept_thread_id),\n    CHECK ((separated_at IS NULL) = (separate_command_id IS NULL))\n  )"
+    },
+    {
+      "type": "index",
+      "name": "idx_work_thread_combinations_active",
+      "table": "work_thread_combinations",
+      "sql": "CREATE UNIQUE INDEX idx_work_thread_combinations_active\n    ON work_thread_combinations(member_thread_id) WHERE separated_at IS NULL"
+    },
+    {
+      "type": "table",
+      "name": "work_jira_intake",
+      "table": "work_jira_intake",
+      "sql": "CREATE TABLE work_jira_intake (\n    machine_id TEXT NOT NULL,\n    link_key TEXT NOT NULL,\n    first_seen_at TEXT NOT NULL,\n    assigned INTEGER NOT NULL CHECK (assigned IN (0, 1)),\n    assigned_at TEXT NOT NULL,\n    dismissed_at TEXT,\n    PRIMARY KEY (machine_id, link_key)\n  )"
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_work_jira_intake_1",
+      "table": "work_jira_intake",
+      "sql": null
+    },
+    {
+      "type": "table",
+      "name": "work_session_branches",
+      "table": "work_session_branches",
+      "sql": "CREATE TABLE work_session_branches (\n    revision TEXT NOT NULL,\n    link_key TEXT NOT NULL,\n    machine_id TEXT NOT NULL,\n    harness TEXT NOT NULL,\n    session_id TEXT NOT NULL,\n    role TEXT NOT NULL CHECK (role IN ('interactive', 'exec', 'delegated', 'review', 'unknown')),\n    repository_label TEXT NOT NULL,\n    started_at TEXT,\n    title TEXT,\n    source_path TEXT,\n    PRIMARY KEY (revision, link_key, machine_id, harness, session_id)\n  ) WITHOUT ROWID"
+    },
+    {
+      "type": "index",
+      "name": "idx_work_session_branches_key",
+      "table": "work_session_branches",
+      "sql": "CREATE INDEX idx_work_session_branches_key\n    ON work_session_branches(link_key, machine_id, role, started_at)"
+    },
+    {
+      "type": "table",
+      "name": "work_session_branch_builds",
+      "table": "work_session_branch_builds",
+      "sql": "CREATE TABLE work_session_branch_builds (\n    revision TEXT PRIMARY KEY,\n    built_at TEXT NOT NULL,\n    aliases_json TEXT NOT NULL\n  )"
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_work_session_branch_builds_1",
+      "table": "work_session_branch_builds",
+      "sql": null
+    },
+    {
+      "type": "table",
+      "name": "work_branch_reconciliation",
+      "table": "work_branch_reconciliation",
+      "sql": "CREATE TABLE work_branch_reconciliation (\n    machine_id TEXT PRIMARY KEY,\n    creation_cutoff_at TEXT NOT NULL\n  )"
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_work_branch_reconciliation_1",
+      "table": "work_branch_reconciliation",
+      "sql": null
+    },
+    {
+      "type": "table",
+      "name": "executor_account_changes",
+      "table": "executor_account_changes",
+      "sql": "CREATE TABLE executor_account_changes (\n    machine_id TEXT NOT NULL,\n    harness TEXT NOT NULL CHECK (harness IN ('claude-code', 'codex')),\n    account_fingerprint TEXT NOT NULL,\n    observed_at TEXT NOT NULL,\n    changed_at TEXT,\n    PRIMARY KEY (machine_id, harness)\n  )"
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_executor_account_changes_1",
+      "table": "executor_account_changes",
+      "sql": null
+    },
+    {
+      "type": "table",
+      "name": "review_attempts",
+      "table": "review_attempts",
+      "sql": "CREATE TABLE review_attempts (\n    attempt_id TEXT PRIMARY KEY,\n    machine_id TEXT NOT NULL,\n    idempotency_key TEXT NOT NULL,\n    action TEXT NOT NULL CHECK (action IN ('read-only-review')),\n    target_harness TEXT NOT NULL,\n    source_session_id TEXT NOT NULL,\n    desktop_session_id TEXT,\n    checkout_path TEXT,\n    checkout_origin TEXT CHECK (checkout_origin IS NULL OR checkout_origin IN ('desktop-worktree', 'desktop-cwd', 'served-session')),\n    project_label TEXT,\n    session_title TEXT,\n    candidate_id TEXT NOT NULL,\n    executor_harness TEXT NOT NULL CHECK (executor_harness IN ('claude-code', 'codex')),\n    declaration_json TEXT,\n    state TEXT NOT NULL CHECK (state IN ('requested', 'starting', 'running', 'finished', 'failed', 'refused', 'lost')),\n    requested_at TEXT NOT NULL,\n    started_at TEXT,\n    ended_at TEXT,\n    updated_at TEXT NOT NULL,\n    native_session_id TEXT,\n    native_turn_id TEXT,\n    stop_requested_at TEXT,\n    stop_confirmed_at TEXT,\n    pid INTEGER,\n    exit_code INTEGER,\n    result_kind TEXT CHECK (result_kind IS NULL OR result_kind IN ('review', 'error', 'timeout')),\n    result_excerpt TEXT,\n    num_turns INTEGER,\n    duration_ms INTEGER,\n    validations_json TEXT NOT NULL DEFAULT '[]',\n    acceptance TEXT NOT NULL DEFAULT 'pending' CHECK (acceptance IN ('pending', 'accepted', 'rejected')),\n    failure_reason TEXT,\n    launch_session_id TEXT,\n    released_at TEXT,\n    release_evidence TEXT CHECK (release_evidence IS NULL OR release_evidence IN ('process-absent', 'outcome-recorded-late', 'recorded-before-reservations', 'operator-declared-ended')),\n    scope_json TEXT,\n    guarantee_json TEXT,\n    base_sha TEXT,\n    head_sha TEXT\n)"
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_review_attempts_1",
+      "table": "review_attempts",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "idx_review_attempts_target",
+      "table": "review_attempts",
+      "sql": "CREATE INDEX idx_review_attempts_target\n    ON review_attempts(machine_id, target_harness, source_session_id, requested_at DESC)"
+    },
+    {
+      "type": "index",
+      "name": "idx_review_attempts_reserved_identity",
+      "table": "review_attempts",
+      "sql": "CREATE UNIQUE INDEX idx_review_attempts_reserved_identity ON review_attempts(idempotency_key) WHERE (state IN ('requested', 'starting', 'running') OR (state = 'lost' AND released_at IS NULL))"
+    },
+    {
+      "type": "table",
+      "name": "delegation_qualifications",
+      "table": "delegation_qualifications",
+      "sql": "CREATE TABLE delegation_qualifications (\n    qualification_id TEXT PRIMARY KEY,\n    machine_id TEXT NOT NULL,\n    request_digest TEXT NOT NULL,\n    policy_revision TEXT NOT NULL,\n    purpose TEXT NOT NULL CHECK (purpose IN ('delegation', 'simulation')),\n    qualified_at TEXT NOT NULL,\n    valid_until TEXT NOT NULL,\n    qualification_json TEXT NOT NULL\n  )"
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_delegation_qualifications_1",
+      "table": "delegation_qualifications",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "idx_delegation_qualifications_machine",
+      "table": "delegation_qualifications",
+      "sql": "CREATE INDEX idx_delegation_qualifications_machine\n    ON delegation_qualifications(machine_id, qualified_at DESC)"
+    },
+    {
+      "type": "table",
+      "name": "delegation_jobs",
+      "table": "delegation_jobs",
+      "sql": "CREATE TABLE delegation_jobs (\n    job_id TEXT PRIMARY KEY,\n    machine_id TEXT NOT NULL,\n    idempotency_key TEXT NOT NULL,\n    request_digest TEXT NOT NULL,\n    selection_digest TEXT,\n    request_json TEXT NOT NULL,\n    action TEXT NOT NULL,\n    task_category TEXT NOT NULL,\n    checkout_path TEXT,\n    base_sha TEXT,\n    head_sha TEXT,\n    retry_of TEXT,\n    attempt_number INTEGER NOT NULL CHECK (attempt_number >= 1),\n    qualification_id TEXT,\n    qualification_json TEXT,\n    selection_json TEXT,\n    route_id TEXT,\n    pool_id TEXT,\n    executor_harness TEXT CHECK (executor_harness IS NULL OR executor_harness IN ('claude-code', 'codex')),\n    account_scope TEXT,\n    context TEXT CHECK (context IS NULL OR context IN ('professional', 'personal')),\n    model_requested TEXT,\n    model_resolved TEXT,\n    effort TEXT,\n    harness_version TEXT,\n    state TEXT NOT NULL CHECK (state IN ('requested', 'starting', 'running', 'finished', 'failed', 'cancelled', 'refused', 'abstained', 'lost')),\n    refusal_reason TEXT CHECK (refusal_reason IS NULL OR refusal_reason IN ('invalid-request', 'action-unsupported', 'scope-unsupported', 'scope-unavailable', 'scope-changed', 'checkout-unavailable', 'checkout-not-admitted', 'no-admissible-route', 'route-not-admissible', 'qualification-unknown', 'qualification-expired', 'qualification-mismatch', 'policy-changed', 'identity-changed', 'target-reserved', 'pool-busy', 'attempts-exhausted', 'idempotency-conflict', 'executor-unavailable', 'recursive-delegation', 'engine-stopping')),\n    failure_reason TEXT,\n    requested_at TEXT NOT NULL,\n    started_at TEXT,\n    ended_at TEXT,\n    updated_at TEXT NOT NULL,\n    cancel_requested_at TEXT,\n    launch_marker TEXT,\n    pid INTEGER,\n    native_session_id TEXT,\n    exit_code INTEGER,\n    result_kind TEXT CHECK (result_kind IS NULL OR result_kind IN ('review', 'unstructured', 'error', 'timeout', 'cancelled')),\n    result_json TEXT,\n    usage_json TEXT,\n    guarantee_json TEXT,\n    scope_json TEXT,\n    executed_scope_json TEXT,\n    released_at TEXT,\n    release_evidence TEXT CHECK (release_evidence IS NULL OR release_evidence IN ('process-absent', 'outcome-recorded-late', 'operator-declared-ended')),\n    trace_version INTEGER NOT NULL,\n    UNIQUE (machine_id, idempotency_key)\n  )"
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_delegation_jobs_1",
+      "table": "delegation_jobs",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_delegation_jobs_2",
+      "table": "delegation_jobs",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "idx_delegation_jobs_machine_state",
+      "table": "delegation_jobs",
+      "sql": "CREATE INDEX idx_delegation_jobs_machine_state\n    ON delegation_jobs(machine_id, state, requested_at DESC)"
+    },
+    {
+      "type": "index",
+      "name": "idx_delegation_jobs_target",
+      "table": "delegation_jobs",
+      "sql": "CREATE INDEX idx_delegation_jobs_target\n    ON delegation_jobs(machine_id, checkout_path, base_sha, head_sha)"
+    },
+    {
+      "type": "index",
+      "name": "idx_delegation_jobs_pool",
+      "table": "delegation_jobs",
+      "sql": "CREATE INDEX idx_delegation_jobs_pool\n    ON delegation_jobs(machine_id, pool_id)"
+    },
+    {
+      "type": "index",
+      "name": "idx_delegation_jobs_retry_of",
+      "table": "delegation_jobs",
+      "sql": "CREATE INDEX idx_delegation_jobs_retry_of\n    ON delegation_jobs(retry_of)"
+    },
+    {
+      "type": "index",
+      "name": "idx_delegation_jobs_reserved_target",
+      "table": "delegation_jobs",
+      "sql": "CREATE UNIQUE INDEX idx_delegation_jobs_reserved_target\n    ON delegation_jobs(machine_id, action, checkout_path, base_sha, head_sha)\n    WHERE (state IN ('requested', 'starting', 'running') OR (state = 'lost' AND released_at IS NULL))"
+    },
+    {
+      "type": "table",
+      "name": "delegation_evaluations",
+      "table": "delegation_evaluations",
+      "sql": "CREATE TABLE delegation_evaluations (\n    evaluation_id TEXT PRIMARY KEY,\n    job_id TEXT NOT NULL,\n    kind TEXT NOT NULL CHECK (kind IN ('verification', 'acceptance')),\n    verdict TEXT NOT NULL CHECK (verdict IN ('confirmed', 'partially-confirmed', 'refuted', 'inconclusive', 'accepted', 'rejected', 'taken-over')),\n    author TEXT NOT NULL CHECK (author IN ('operator', 'calling-model', 'automated-check')),\n    author_label TEXT,\n    note TEXT,\n    checks_json TEXT NOT NULL DEFAULT '[]',\n    recorded_at TEXT NOT NULL\n  )"
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_delegation_evaluations_1",
+      "table": "delegation_evaluations",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "idx_delegation_evaluations_job",
+      "table": "delegation_evaluations",
+      "sql": "CREATE INDEX idx_delegation_evaluations_job\n    ON delegation_evaluations(job_id, recorded_at DESC)"
+    },
+    {
+      "type": "table",
+      "name": "claude_desktop_collection_state",
+      "table": "claude_desktop_collection_state",
+      "sql": "CREATE TABLE claude_desktop_collection_state (\n    machine_id TEXT PRIMARY KEY,\n    collected_at TEXT NOT NULL,\n    files_seen INTEGER NOT NULL CHECK (files_seen >= 0),\n    files_parsed INTEGER NOT NULL CHECK (files_parsed >= 0),\n    unsupported INTEGER NOT NULL CHECK (unsupported >= 0),\n    rejected INTEGER NOT NULL CHECK (rejected >= 0),\n    truncated INTEGER NOT NULL CHECK (truncated IN (0, 1))\n  ) WITHOUT ROWID"
+    },
+    {
+      "type": "table",
+      "name": "claude_desktop_sessions",
+      "table": "claude_desktop_sessions",
+      "sql": "CREATE TABLE claude_desktop_sessions (\n    id INTEGER PRIMARY KEY,\n    machine_id TEXT NOT NULL,\n    desktop_session_id TEXT NOT NULL,\n    account_directory TEXT NOT NULL,\n    organization_directory TEXT NOT NULL,\n    cli_session_id TEXT NOT NULL,\n    prior_cli_session_ids_json TEXT NOT NULL,\n    file_path TEXT NOT NULL,\n    file_modified_at TEXT NOT NULL,\n    observed_at TEXT NOT NULL,\n    format TEXT NOT NULL,\n    unsupported_reason TEXT,\n    content_hash TEXT NOT NULL,\n    title TEXT NOT NULL,\n    title_source TEXT NOT NULL,\n    created_at TEXT NOT NULL,\n    last_activity_at TEXT NOT NULL,\n    archived INTEGER NOT NULL CHECK (archived IN (0, 1)),\n    completed_turns INTEGER CHECK (completed_turns IS NULL OR completed_turns >= 0),\n    model TEXT,\n    effort TEXT,\n    cwd TEXT NOT NULL,\n    origin_cwd TEXT,\n    worktree_path TEXT,\n    branch TEXT,\n    source_branch TEXT,\n    written_branches_json TEXT NOT NULL,\n    status_category TEXT,\n    status_detail TEXT,\n    needs_action TEXT,\n    summarizes_uuid TEXT,\n    wrap_up_description TEXT,\n    last_turn_report TEXT,\n    spawned_from_session_id TEXT,\n    spawned_from_task_id TEXT,\n    spawned_from_title TEXT,\n    spawned_from_side_session INTEGER CHECK (spawned_from_side_session IS NULL OR spawned_from_side_session IN (0, 1)),\n    open_suggestions_json TEXT NOT NULL,\n    resolved_suggestions_json TEXT NOT NULL,\n    declared_pull_requests_json TEXT NOT NULL,\n    side_session_notes_json TEXT NOT NULL,\n    first_imported_at TEXT NOT NULL,\n    last_imported_at TEXT NOT NULL,\n    -- Added under the same user_version (ADR 0056); a table from before it gains the column on open.\n    latest_user_frame_at TEXT\n  )"
+    },
+    {
+      "type": "index",
+      "name": "idx_claude_desktop_sessions_identity",
+      "table": "claude_desktop_sessions",
+      "sql": "CREATE UNIQUE INDEX idx_claude_desktop_sessions_identity\n    ON claude_desktop_sessions(machine_id, desktop_session_id)"
+    },
+    {
+      "type": "index",
+      "name": "idx_claude_desktop_sessions_activity",
+      "table": "claude_desktop_sessions",
+      "sql": "CREATE INDEX idx_claude_desktop_sessions_activity\n    ON claude_desktop_sessions(machine_id, last_activity_at DESC, id DESC)"
+    },
+    {
+      "type": "index",
+      "name": "idx_claude_desktop_sessions_cli",
+      "table": "claude_desktop_sessions",
+      "sql": "CREATE INDEX idx_claude_desktop_sessions_cli\n    ON claude_desktop_sessions(machine_id, cli_session_id)"
+    },
+    {
+      "type": "table",
+      "name": "claude_desktop_turn_declarations",
+      "table": "claude_desktop_turn_declarations",
+      "sql": "CREATE TABLE claude_desktop_turn_declarations (\n    machine_id TEXT NOT NULL,\n    desktop_session_id TEXT NOT NULL,\n    declaration_key TEXT NOT NULL,\n    status_category TEXT NOT NULL,\n    status_detail TEXT NOT NULL,\n    needs_action TEXT,\n    declared_at TEXT NOT NULL,\n    first_observed_at TEXT NOT NULL,\n    replied_at TEXT,\n    superseded_at TEXT,\n    superseded_by_key TEXT,\n    PRIMARY KEY (machine_id, desktop_session_id, declaration_key)\n  ) WITHOUT ROWID"
+    },
+    {
+      "type": "table",
+      "name": "codex_work_observations",
+      "table": "codex_work_observations",
+      "sql": "CREATE TABLE codex_work_observations (\n    machine_id TEXT NOT NULL,\n    source_session_id TEXT NOT NULL,\n    observed_at TEXT NOT NULL,\n    last_event_at TEXT NOT NULL,\n    content_hash TEXT NOT NULL,\n    observation_json TEXT NOT NULL,\n    PRIMARY KEY (machine_id, source_session_id)\n  ) WITHOUT ROWID"
+    },
+    {
+      "type": "table",
+      "name": "codex_work_collection_coverage",
+      "table": "codex_work_collection_coverage",
+      "sql": "CREATE TABLE codex_work_collection_coverage (\n    machine_id TEXT NOT NULL,\n    source_session_id TEXT NOT NULL,\n    collection_id TEXT NOT NULL,\n    complete INTEGER NOT NULL CHECK (complete IN (0, 1)),\n    PRIMARY KEY (machine_id, source_session_id)\n  ) WITHOUT ROWID"
+    },
+    {
+      "type": "table",
+      "name": "session_launch_edge_sessions",
+      "table": "session_launch_edge_sessions",
+      "sql": "CREATE TABLE session_launch_edge_sessions (\n    machine_id TEXT NOT NULL,\n    harness_key TEXT NOT NULL,\n    parent_source_session_id TEXT NOT NULL,\n    complete INTEGER NOT NULL CHECK (complete IN (0, 1)),\n    first_observed_at TEXT NOT NULL,\n    PRIMARY KEY (machine_id, harness_key, parent_source_session_id)\n  ) WITHOUT ROWID"
+    },
+    {
+      "type": "table",
+      "name": "session_launch_edges",
+      "table": "session_launch_edges",
+      "sql": "CREATE TABLE session_launch_edges (\n    machine_id TEXT NOT NULL,\n    harness_key TEXT NOT NULL,\n    parent_source_session_id TEXT NOT NULL,\n    launch_key TEXT NOT NULL,\n    kind TEXT NOT NULL,\n    evidence TEXT NOT NULL,\n    child_source_session_id TEXT,\n    occurred_at TEXT NOT NULL,\n    first_observed_at TEXT NOT NULL,\n    PRIMARY KEY (machine_id, harness_key, parent_source_session_id, launch_key)\n  ) WITHOUT ROWID"
+    },
+    {
+      "type": "index",
+      "name": "idx_session_launch_edges_child",
+      "table": "session_launch_edges",
+      "sql": "CREATE INDEX idx_session_launch_edges_child\n    ON session_launch_edges(machine_id, harness_key, child_source_session_id)"
+    },
+    {
+      "type": "table",
+      "name": "usage_row_source_turns",
+      "table": "usage_row_source_turns",
+      "sql": "CREATE TABLE usage_row_source_turns (\n    row_key TEXT PRIMARY KEY,\n    harness_key TEXT NOT NULL CHECK (length(harness_key) > 0),\n    turn_key_version INTEGER NOT NULL CHECK (turn_key_version > 0),\n    row_content_hash TEXT NOT NULL CHECK (length(row_content_hash) = 64),\n    turn_count INTEGER NOT NULL CHECK (turn_count > 0),\n    turn_digest TEXT NOT NULL CHECK (length(turn_digest) = 64),\n    turn_keys TEXT NOT NULL,\n    coverage_only INTEGER NOT NULL DEFAULT 0 CHECK (coverage_only IN (0, 1)),\n    recorded_at TEXT NOT NULL\n  )"
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_usage_row_source_turns_1",
+      "table": "usage_row_source_turns",
+      "sql": null
+    },
+    {
+      "type": "table",
+      "name": "served_report_revisions",
+      "table": "served_report_revisions",
+      "sql": "CREATE TABLE served_report_revisions (\n    revision TEXT PRIMARY KEY,\n    capture_fingerprint TEXT NOT NULL,\n    private_capture_fingerprint TEXT NOT NULL,\n    config_fingerprint TEXT NOT NULL,\n    usage_store_generation INTEGER NOT NULL CHECK (usage_store_generation >= 0),\n    machine_fleet_generation INTEGER NOT NULL CHECK (machine_fleet_generation >= 0),\n    projection_schema_version INTEGER NOT NULL CHECK (projection_schema_version > 0),\n    generated_at TEXT NOT NULL,\n    published_at INTEGER NOT NULL CHECK (published_at >= 0),\n    expires_at INTEGER NOT NULL CHECK (expires_at >= published_at),\n    complete INTEGER NOT NULL CHECK (complete IN (0, 1)),\n    row_count INTEGER NOT NULL CHECK (row_count >= 0),\n    segment_count INTEGER NOT NULL CHECK (segment_count >= 0),\n    filter_key_count INTEGER NOT NULL CHECK (filter_key_count >= 0),\n    rows_bytes INTEGER NOT NULL CHECK (rows_bytes >= 0),\n    support_bytes INTEGER NOT NULL CHECK (support_bytes >= 0),\n    projection_bytes INTEGER NOT NULL CHECK (projection_bytes >= 0),\n    UNIQUE (revision, complete)\n  )"
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_served_report_revisions_1",
+      "table": "served_report_revisions",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_served_report_revisions_2",
+      "table": "served_report_revisions",
+      "sql": null
+    },
+    {
+      "type": "table",
+      "name": "served_report_current",
+      "table": "served_report_current",
+      "sql": "CREATE TABLE served_report_current (\n    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),\n    revision TEXT NOT NULL,\n    required_complete INTEGER NOT NULL DEFAULT 1 CHECK (required_complete = 1),\n    FOREIGN KEY (revision, required_complete)\n      REFERENCES served_report_revisions(revision, complete)\n  )"
+    },
+    {
+      "type": "table",
+      "name": "served_report_support",
+      "table": "served_report_support",
+      "sql": "CREATE TABLE served_report_support (\n    revision TEXT PRIMARY KEY REFERENCES served_report_revisions(revision) ON DELETE CASCADE,\n    support_json TEXT NOT NULL,\n    support_bytes INTEGER NOT NULL CHECK (support_bytes >= 0)\n  )"
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_served_report_support_1",
+      "table": "served_report_support",
+      "sql": null
+    },
+    {
+      "type": "table",
+      "name": "served_report_local_context",
+      "table": "served_report_local_context",
+      "sql": "CREATE TABLE served_report_local_context (\n    revision TEXT PRIMARY KEY REFERENCES served_report_revisions(revision) ON DELETE CASCADE,\n    machine_id TEXT NOT NULL,\n    machine_label TEXT NOT NULL,\n    context_json TEXT NOT NULL,\n    context_bytes INTEGER NOT NULL CHECK (context_bytes >= 0)\n  )"
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_served_report_local_context_1",
+      "table": "served_report_local_context",
+      "sql": null
+    },
+    {
+      "type": "table",
+      "name": "served_report_rows",
+      "table": "served_report_rows",
+      "sql": "CREATE TABLE served_report_rows (\n    revision TEXT NOT NULL REFERENCES served_report_revisions(revision) ON DELETE CASCADE,\n    ordinal INTEGER NOT NULL,\n    row_id TEXT NOT NULL,\n    row_json TEXT NOT NULL,\n    source_row_json TEXT NOT NULL,\n    source_authority TEXT NOT NULL CHECK (source_authority IN ('local-observed', 'portable-opaque')),\n    active_date TEXT,\n    active_time INTEGER,\n    local_time_weekday INTEGER CHECK (local_time_weekday BETWEEN 0 AND 6),\n    local_time_hour INTEGER CHECK (local_time_hour BETWEEN 0 AND 23),\n    search_text TEXT NOT NULL,\n    harness TEXT NOT NULL,\n    machine_id TEXT NOT NULL,\n    machine_label TEXT NOT NULL,\n    provider_scope_key TEXT NOT NULL,\n    provider TEXT NOT NULL,\n    provider_display TEXT NOT NULL,\n    harness_provider_key TEXT NOT NULL,\n    model_key TEXT NOT NULL,\n    project_key TEXT NOT NULL,\n    project_label TEXT NOT NULL,\n    origin TEXT CHECK (origin IN ('human', 'subagent', 'classifier')),\n    origin_provenance TEXT CHECK (origin_provenance IN ('origin-unsupported', 'origin-absent', 'origin-degraded')),\n    campaign_key TEXT,\n    campaign_label TEXT NOT NULL,\n    campaign_root INTEGER NOT NULL CHECK (campaign_root IN (0, 1)),\n    campaign_total_count INTEGER,\n    sort_date REAL NOT NULL,\n    sort_session TEXT NOT NULL,\n    sort_harness TEXT NOT NULL,\n    sort_machine TEXT NOT NULL,\n    sort_provider TEXT NOT NULL,\n    sort_project TEXT NOT NULL,\n    sort_model TEXT NOT NULL,\n    sort_session_rank INTEGER NOT NULL,\n    sort_harness_rank INTEGER NOT NULL,\n    sort_machine_rank INTEGER NOT NULL,\n    sort_provider_rank INTEGER NOT NULL,\n    sort_project_rank INTEGER NOT NULL,\n    sort_model_rank INTEGER NOT NULL,\n    row_identity_rank INTEGER NOT NULL,\n    session_item_identity_rank INTEGER NOT NULL,\n    campaign_item_identity_rank INTEGER,\n    sort_tok_in REAL NOT NULL,\n    sort_tok_out REAL NOT NULL,\n    sort_cache REAL NOT NULL,\n    sort_tok_cw REAL NOT NULL,\n    sort_fresh REAL NOT NULL,\n    sort_total REAL NOT NULL,\n    sort_rtk_saved REAL NOT NULL,\n    sort_cost REAL NOT NULL,\n    sort_actual REAL NOT NULL,\n    sort_quota REAL NOT NULL,\n    sort_duration REAL NOT NULL,\n    sort_calls REAL NOT NULL,\n    sort_turns REAL NOT NULL,\n    sort_tools REAL NOT NULL,\n    sort_lines REAL NOT NULL,\n    sort_subagent INTEGER NOT NULL,\n    sort_partial INTEGER NOT NULL,\n    sort_ambiguous INTEGER NOT NULL,\n    cost_actual REAL,\n    cost_approx REAL NOT NULL,\n    cost_known INTEGER NOT NULL CHECK (cost_known IN (0, 1)),\n    cost_quota REAL,\n    duration_ms REAL,\n    fresh_tokens REAL NOT NULL,\n    unpriced_fresh_tokens REAL NOT NULL,\n    line_delta REAL,\n    lines_added REAL,\n    lines_deleted REAL,\n    lines_measured INTEGER NOT NULL CHECK (lines_measured IN (0, 1)),\n    rtk_command_count REAL NOT NULL,\n    rtk_input_tokens REAL NOT NULL,\n    rtk_output_tokens REAL NOT NULL,\n    rtk_saved_tokens REAL NOT NULL,\n    tok_cr REAL NOT NULL,\n    tok_cw REAL NOT NULL,\n    tok_in REAL NOT NULL,\n    tok_out REAL NOT NULL,\n    token_total REAL NOT NULL,\n    calls REAL NOT NULL,\n    turns REAL NOT NULL,\n    tools REAL NOT NULL,\n    usage_unavailable INTEGER NOT NULL CHECK (usage_unavailable IN (0, 1)),\n    PRIMARY KEY (revision, ordinal),\n    UNIQUE (revision, row_id)\n  )"
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_served_report_rows_1",
+      "table": "served_report_rows",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_served_report_rows_2",
+      "table": "served_report_rows",
+      "sql": null
+    },
+    {
+      "type": "table",
+      "name": "served_session_model_segments",
+      "table": "served_session_model_segments",
+      "sql": "CREATE TABLE served_session_model_segments (\n    revision TEXT NOT NULL,\n    ordinal INTEGER NOT NULL,\n    model_key TEXT NOT NULL,\n    segment_position INTEGER NOT NULL,\n    cost_approx REAL NOT NULL,\n    cost_known INTEGER NOT NULL CHECK (cost_known IN (0, 1)),\n    unpriced_fresh_tokens REAL NOT NULL,\n    tok_cr REAL NOT NULL,\n    tok_cw REAL NOT NULL,\n    tok_in REAL NOT NULL,\n    tok_out REAL NOT NULL,\n    PRIMARY KEY (revision, ordinal, model_key),\n    FOREIGN KEY (revision, ordinal) REFERENCES served_report_rows(revision, ordinal) ON DELETE CASCADE\n  )"
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_served_session_model_segments_1",
+      "table": "served_session_model_segments",
+      "sql": null
+    },
+    {
+      "type": "table",
+      "name": "served_session_model_filter_keys",
+      "table": "served_session_model_filter_keys",
+      "sql": "CREATE TABLE served_session_model_filter_keys (\n    revision TEXT NOT NULL,\n    ordinal INTEGER NOT NULL,\n    model_key TEXT NOT NULL,\n    PRIMARY KEY (revision, ordinal, model_key),\n    FOREIGN KEY (revision, ordinal) REFERENCES served_report_rows(revision, ordinal) ON DELETE CASCADE\n  )"
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_served_session_model_filter_keys_1",
+      "table": "served_session_model_filter_keys",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "idx_served_report_rows_campaign",
+      "table": "served_report_rows",
+      "sql": "CREATE INDEX idx_served_report_rows_campaign\n    ON served_report_rows(revision, campaign_key, campaign_root, ordinal)"
+    },
+    {
+      "type": "index",
+      "name": "idx_served_report_rows_active_time",
+      "table": "served_report_rows",
+      "sql": "CREATE INDEX idx_served_report_rows_active_time\n    ON served_report_rows(revision, active_time)"
+    },
+    {
+      "type": "index",
+      "name": "idx_served_report_rows_local_time_cell",
+      "table": "served_report_rows",
+      "sql": "CREATE INDEX idx_served_report_rows_local_time_cell\n    ON served_report_rows(revision, local_time_weekday, local_time_hour)"
+    },
+    {
+      "type": "index",
+      "name": "idx_served_report_rows_facets",
+      "table": "served_report_rows",
+      "sql": "CREATE INDEX idx_served_report_rows_facets\n    ON served_report_rows(revision, harness, machine_id, provider_display, model_key, project_key)"
+    },
+    {
+      "type": "index",
+      "name": "idx_served_report_rows_provider_scope",
+      "table": "served_report_rows",
+      "sql": "CREATE INDEX idx_served_report_rows_provider_scope\n    ON served_report_rows(revision, provider_scope_key, ordinal)"
+    },
+    {
+      "type": "index",
+      "name": "idx_served_session_model_segments_model",
+      "table": "served_session_model_segments",
+      "sql": "CREATE INDEX idx_served_session_model_segments_model\n    ON served_session_model_segments(revision, model_key, ordinal)"
+    },
+    {
+      "type": "index",
+      "name": "idx_served_report_revisions_retention",
+      "table": "served_report_revisions",
+      "sql": "CREATE INDEX idx_served_report_revisions_retention\n    ON served_report_revisions(complete, expires_at, published_at, revision)"
+    },
+    {
+      "type": "index",
+      "name": "idx_usage_rows_fleet",
+      "table": "usage_rows",
+      "sql": "CREATE INDEX idx_usage_rows_fleet\n        ON usage_rows(fleet_metadata_valid, origin_machine_id, last_seen_at DESC, row_key ASC)"
+    },
+    {
+      "type": "trigger",
+      "name": "usage_rows_invalidate_fleet_metadata_after_insert",
+      "table": "usage_rows",
+      "sql": "CREATE TRIGGER usage_rows_invalidate_fleet_metadata_after_insert\n      AFTER INSERT ON usage_rows\n      BEGIN\n        UPDATE usage_rows\n        SET machine_label = '', fleet_metadata_valid = 0\n        WHERE row_key = NEW.row_key;\n      END"
+    },
+    {
+      "type": "trigger",
+      "name": "usage_rows_invalidate_fleet_metadata_after_update",
+      "table": "usage_rows",
+      "sql": "CREATE TRIGGER usage_rows_invalidate_fleet_metadata_after_update\n      AFTER UPDATE OF origin_machine_id, row_json, status, active_date, last_seen_at, source_authority ON usage_rows\n      BEGIN\n        UPDATE usage_rows\n        SET machine_label = '', fleet_metadata_valid = 0\n        WHERE row_key = NEW.row_key;\n      END"
+    }
+  ],
+  "metadata": [
+    {
+      "key": "generation",
+      "value": 0
+    },
+    {
+      "key": "machine_fleet_generation",
+      "value": 0
+    },
+    {
+      "key": "migration.machine-fleet-metadata-v1",
+      "value": 1
+    },
+    {
+      "key": "migration.machine-fleet-order-v1",
+      "value": 1
+    },
+    {
+      "key": "migration.rtk-contributions-v1",
+      "value": 1
+    },
+    {
+      "key": "migration.merge-row-v3-vcs",
+      "value": 1
+    }
+  ]
+}

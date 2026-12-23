@@ -7,7 +7,14 @@ import { decodeFixture, type Fixture } from '../sandbox/fixture';
 import type { ProductTree } from '../sandbox/namespace';
 import { type Sandbox, withSandbox } from '../sandbox/sandbox';
 import { captureTree } from '../sandbox/world';
-import type { Action, ActionRecord, InterruptionPoint, Observation, ProcedureCall } from './action';
+import {
+  type Action,
+  type ActionRecord,
+  type InterruptionPoint,
+  type Observation,
+  type ProcedureCall,
+  partsOf,
+} from './action';
 import type { Adapter, Places } from './adapter';
 import { withInterruption } from './alterations';
 import { conversationsOf } from './conversations';
@@ -15,11 +22,14 @@ import { operationsAskedFor, storeObjectsRead } from './exercised';
 import { type FileIdentities, nameFileIdentities } from './file-identity';
 import { fileRecords, isStorePrivate } from './files';
 import { createLabeller, identifiersIn } from './opaque';
-import { labelPlaces } from './places';
-import { labelContent, readContent, type StoreDump } from './store-content';
+import { atPlaces, labelPlaces } from './places';
+import { decidedOf, labelContent, readContent, type StoreDump } from './store-content';
 
 export interface Player {
-  /** Performs one action at one instant and records what came of it under a name unique in the scenario. */
+  /**
+   * Performs one action at one instant and records what came of it under a name unique in the scenario. `<home>` in it
+   * is the home directory of the implementation.
+   */
   readonly play: (name: string, action: Action, at: string) => Promise<JsonValue>;
   /** Adds synthetic history below the home directory, as a coding tool would between two actions. */
   readonly write: (files: Fixture['files']) => Promise<void>;
@@ -37,13 +47,16 @@ export interface Scenario {
   readonly cases: readonly Case[];
   /** Sources that a command makes the application collect. Nothing the command says names them. */
   readonly collects?: readonly `collection.source/${string}`[];
-  /** File paths are relative to the home directory. */
+  /** File paths are relative to the home directory, which their content may name as `<home>`. */
   readonly fixture: Fixture;
   readonly id: string;
   /** The points at which it kills the application. */
   readonly interruptions?: readonly InterruptionPoint[];
   readonly perform: (player: Player) => Promise<void>;
-  /** Tables that an action leaves to chance, by design of the reference. Their rows are then not compared. */
+  /**
+   * What an action leaves to chance, by design of the reference, and is then not compared: a `table`, one
+   * `table.column`, such as the digest of what is drawn at random, or `EARLIER_REVISIONS`.
+   */
   readonly undecided?: Readonly<Record<string, readonly string[]>>;
 }
 
@@ -56,6 +69,26 @@ export interface ReplayOptions {
   readonly tree: ProductTree;
 }
 
+/** What a file that nobody restricts lets others do. Programs inherit it, so the host would decide it. */
+const UMASK = 0o022;
+/** The replays under way in this process, which has one mask for all of them, and the mask it had before. */
+const masked = { before: UMASK, replays: 0 };
+
+/** Runs `work` with the mask of a replay. The process has its own again once none is under way, however it ended. */
+const withReplayMask = async <Value>(work: () => Promise<Value>): Promise<Value> => {
+  if (masked.replays === 0) {
+    masked.before = process.umask(UMASK);
+  }
+  masked.replays += 1;
+  try {
+    return await work();
+  } finally {
+    masked.replays -= 1;
+    if (masked.replays === 0) {
+      process.umask(masked.before);
+    }
+  }
+};
 const STORE_TIMEOUT_MS = 30_000;
 const STORE_LIMIT_BYTES = 256 * 1024 * 1024;
 
@@ -110,6 +143,11 @@ export const inputOf = (action: Action): JsonValue => {
       return { kind: action.kind, window: action.window };
     case 'procedures':
       return { calls: action.calls.map(askedByScenario), kind: action.kind };
+    case 'steps': {
+      const steps = Object.entries(action.steps).map(([name, step]) => [name, inputOf(step)] as const);
+      // One after the other, their order is part of what is asked. The keys of an object have none in a digest.
+      return { ...action, steps: action.atOnce === true ? Object.fromEntries(steps) : steps };
+    }
     default:
       return action as unknown as JsonValue;
   }
@@ -120,12 +158,14 @@ export const assertInterruptible = (
   { id, interruptions = [] }: Pick<Scenario, 'id' | 'interruptions'>,
   action: Action,
 ): void => {
-  const point = action.kind === 'engine-once' ? action.interruptedAt : undefined;
-  if (point !== undefined && !interruptions.includes(point)) {
-    throw new VerificationRefusal(
-      'replay.undeclared-interruption',
-      `${id} does not declare that it kills at ${point}.`,
-    );
+  for (const part of partsOf(action)) {
+    const point = part.kind === 'engine-once' ? part.interruptedAt : undefined;
+    if (point !== undefined && !interruptions.includes(point)) {
+      throw new VerificationRefusal(
+        'replay.undeclared-interruption',
+        `${id} does not declare that it kills at ${point}.`,
+      );
+    }
   }
 };
 
@@ -177,7 +217,7 @@ const record = async (
       const callsBefore = sandbox.calls().length;
       const isStore = action.kind === 'store';
       const moment = { action: name, clock, timeZone };
-      const outcome = isStore ? null : await adapter.perform(sandbox, action, moment);
+      const outcome = isStore ? null : await adapter.perform(sandbox, atPlaces(action, places), moment);
       // Before anything is read from the host: nothing may move the files meanwhile.
       const leftRunning = await sandbox.endLeftovers();
       const after = await look();
@@ -214,7 +254,7 @@ const record = async (
       declare(files as unknown as JsonValue);
       inputs.push(files as unknown as JsonValue);
       const placed = Object.entries(files).map(([file, content]) => [belowHome(file), content] as const);
-      await sandbox.write(Object.fromEntries(placed));
+      await sandbox.write(atPlaces(Object.fromEntries(placed), places));
       for (const [file] of placed) {
         sources.add(file);
       }
@@ -236,16 +276,11 @@ const labelled = ({ actions, declared }: Recording, scenario: Scenario, places: 
     }
     const undecided = scenario.undecided?.[rest.name] ?? [];
     const { tables = {}, ...described } = labelPlaces(content as unknown as JsonValue, places) as unknown as StoreDump;
-    const decided = Object.fromEntries(Object.entries(tables).filter(([table]) => !undecided.includes(table)));
-    return { ...observation, written: labelContent({ ...described, tables: decided }, labeller) };
+    return { ...observation, written: labelContent({ ...described, tables: decidedOf(tables, undecided) }, labeller) };
   });
 };
 
-/**
- * Runs one scenario against one implementation in a sandbox of its own. One that does not end is given up by its name,
- * and whoever asked for it hears so once its sandbox is closed, with every process and file of it gone.
- */
-export const replay = async (scenario: Scenario, options: ReplayOptions): Promise<Observation> => {
+const performReplay = async (scenario: Scenario, options: ReplayOptions): Promise<Observation> => {
   const declared = decodeFixture(scenario.fixture);
   const fixtureSha256 = digestJson(declared as unknown as JsonValue);
   const { places } = options.adapter;
@@ -254,7 +289,7 @@ export const replay = async (scenario: Scenario, options: ReplayOptions): Promis
     path.posix.join(homeBelowWork, file),
     content,
   ]);
-  const fixture = { ...declared, files: Object.fromEntries(files) };
+  const fixture = { ...declared, files: atPlaces(Object.fromEntries(files), places) };
   let { tree } = options;
   for (const point of scenario.interruptions ?? []) {
     tree = await withInterruption(tree, options.adapter.interruptions[point]);
@@ -286,3 +321,10 @@ export const replay = async (scenario: Scenario, options: ReplayOptions): Promis
     scenario: scenario.id,
   };
 };
+
+/**
+ * Runs one scenario against one implementation in a sandbox of its own. One that does not end is given up by its name,
+ * and whoever asked for it hears so once its sandbox is closed, with every process and file of it gone.
+ */
+export const replay = (scenario: Scenario, options: ReplayOptions): Promise<Observation> =>
+  withReplayMask(() => performReplay(scenario, options));
