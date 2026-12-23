@@ -1,0 +1,222 @@
+{
+  "criteria": [
+    {
+      "atMost": 104857600,
+      "counter": "residentPeakBytes",
+      "id": "command-line-report-memory",
+      "phase": "command line report",
+      "source": "measured",
+      "workload": "surfaces"
+    },
+    {
+      "atMost": 250,
+      "counter": "engineAnswerMaxMs",
+      "id": "engine-answers-while-publishing",
+      "phase": "while it publishes",
+      "source": "measured",
+      "workload": "responsiveness"
+    },
+    {
+      "atMost": 1000,
+      "counter": "firstAnswerMs",
+      "id": "first-answer-of-a-reopened-engine",
+      "phase": "unchanged reopen",
+      "source": "measured",
+      "workload": "publication-16000"
+    },
+    {
+      "atMost": 50,
+      "counter": "pageAnswerMaxMs",
+      "id": "page-answers-while-publishing",
+      "phase": "while it publishes",
+      "source": "measured",
+      "workload": "responsiveness"
+    },
+    {
+      "atMost": 104857600,
+      "counter": "residentPeakBytes",
+      "id": "page-server-memory",
+      "phase": "page server until its first answer",
+      "source": "measured",
+      "workload": "surfaces"
+    },
+    {
+      "atMost": 243269632,
+      "counter": "groupResidentPeakBytes",
+      "id": "publication-16000-group-memory",
+      "phase": "cold start",
+      "source": "measured",
+      "workload": "publication-16000"
+    },
+    {
+      "atMost": 209715199,
+      "counter": "residentPeakBytes",
+      "id": "publication-16000-memory",
+      "phase": "cold start",
+      "source": "plan 163",
+      "workload": "publication-16000"
+    },
+    {
+      "atMost": 5700,
+      "counter": "cpuMs",
+      "id": "publication-16000-processor",
+      "phase": "cold start",
+      "source": "measured",
+      "workload": "publication-16000"
+    },
+    {
+      "atMost": 209715199,
+      "counter": "residentPeakBytes",
+      "id": "publication-160000-memory",
+      "phase": "cold start",
+      "source": "plan 163",
+      "workload": "publication-160000"
+    },
+    {
+      "atMost": 0,
+      "counter": "publications",
+      "id": "quota-only-publications",
+      "phase": "50 quota writes and reads",
+      "source": "plan 163",
+      "workload": "quota-only"
+    },
+    {
+      "atMost": 0,
+      "counter": "quotaPublications",
+      "id": "quota-only-publications-under-load",
+      "phase": "50 more while Sessions change",
+      "source": "plan 163",
+      "workload": "quota-only"
+    },
+    {
+      "atMost": 0,
+      "counter": "unexplainedPublications",
+      "id": "quota-only-unexplained-publications-under-load",
+      "phase": "50 more while Sessions change",
+      "source": "measured",
+      "workload": "quota-only"
+    },
+    {
+      "atMost": 138412032,
+      "counter": "groupResidentPeakBytes",
+      "id": "quota-tick-group-memory",
+      "phase": "quota tick",
+      "source": "measured",
+      "workload": "incremental"
+    },
+    {
+      "atMost": 104857600,
+      "counter": "residentPeakBytes",
+      "id": "quota-tick-memory",
+      "phase": "quota tick",
+      "source": "plan 163",
+      "workload": "incremental"
+    },
+    {
+      "atMost": 500,
+      "counter": "cpuMs",
+      "id": "quota-tick-processor",
+      "phase": "quota tick",
+      "source": "measured",
+      "workload": "incremental"
+    },
+    {
+      "atMost": 1048576,
+      "counter": "writtenBytes",
+      "id": "quota-tick-written",
+      "phase": "quota tick",
+      "source": "measured",
+      "workload": "incremental"
+    },
+    {
+      "atMost": 31457280,
+      "counter": "residentBytes",
+      "id": "resident-after-1-s",
+      "phase": "idle for 1 s",
+      "source": "plan 163",
+      "workload": "resident"
+    },
+    {
+      "atMost": 31457280,
+      "counter": "residentBytes",
+      "id": "resident-after-15-s",
+      "phase": "idle for 15 s",
+      "source": "plan 163",
+      "workload": "resident"
+    },
+    {
+      "atMost": 31457280,
+      "counter": "residentBytes",
+      "id": "resident-after-300-s",
+      "phase": "idle for 300 s",
+      "source": "plan 163",
+      "workload": "resident"
+    },
+    {
+      "atMost": 31457280,
+      "counter": "residentBytes",
+      "id": "resident-after-60-s",
+      "phase": "idle for 60 s",
+      "source": "plan 163",
+      "workload": "resident"
+    },
+    {
+      "atMost": 31457280,
+      "counter": "residentPeakBytes",
+      "id": "resident-last-minute",
+      "phase": "the minute after",
+      "source": "plan 163",
+      "workload": "resident"
+    },
+    {
+      "atMost": 104857600,
+      "counter": "residentPeakBytes",
+      "id": "rewritten-history-memory",
+      "phase": "rewritten history",
+      "source": "plan 163",
+      "workload": "incremental"
+    },
+    {
+      "atMost": 104857600,
+      "counter": "residentPeakBytes",
+      "id": "small-append-memory",
+      "phase": "small append",
+      "source": "plan 163",
+      "workload": "incremental"
+    },
+    {
+      "atMost": 100663296,
+      "counter": "walPeakBytes",
+      "id": "small-append-write-ahead-log",
+      "phase": "small append",
+      "source": "measured",
+      "workload": "incremental"
+    },
+    {
+      "atMost": 220200960,
+      "counter": "writtenBytes",
+      "id": "small-append-written",
+      "phase": "small append",
+      "source": "measured",
+      "workload": "incremental"
+    },
+    {
+      "atMost": 104857600,
+      "counter": "residentPeakBytes",
+      "id": "unchanged-pass-memory",
+      "phase": "unchanged pass",
+      "source": "plan 163",
+      "workload": "incremental"
+    },
+    {
+      "atMost": 850,
+      "counter": "cpuMs",
+      "id": "unchanged-pass-processor",
+      "phase": "unchanged pass",
+      "source": "measured",
+      "workload": "incremental"
+    }
+  ],
+  "status": "provisional",
+  "version": 1
+}

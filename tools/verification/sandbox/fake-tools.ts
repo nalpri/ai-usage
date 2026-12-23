@@ -5,7 +5,16 @@ import { INNER } from './environment';
 export const ToolBehaviour = Schema.Union([
   Schema.Struct({ code: Schema.Int, kind: Schema.Literal('exit'), stderr: Schema.String, stdout: Schema.String }),
   /** Line-delimited JSON-RPC on stdin and stdout. A method without a result answers `method not found`. */
-  Schema.Struct({ kind: Schema.Literal('json-rpc'), results: Schema.Record(Schema.String, Schema.Unknown) }),
+  Schema.Struct({
+    /** Memory it touches and holds while it answers, for no reason a caller could see. */
+    ballastMegabytes: Schema.optionalKey(Schema.Int),
+    /** The same, but held for this long by a process of its own that takes it once the tool is gone. */
+    ballastOutlivesMs: Schema.optionalKey(Schema.Int),
+    kind: Schema.Literal('json-rpc'),
+    results: Schema.Record(Schema.String, Schema.Unknown),
+    /** Methods that answer the next one of these each time they are asked, in every process of the tool alike. */
+    turns: Schema.optionalKey(Schema.Record(Schema.String, Schema.Array(Schema.Unknown))),
+  }),
   /** Never answers and ignores polite termination. */
   Schema.Struct({ kind: Schema.Literal('hang') }),
   /** Writes to stdout until stopped. */

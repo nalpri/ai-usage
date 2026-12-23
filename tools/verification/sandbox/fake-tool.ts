@@ -26,16 +26,25 @@ const bounded = (parameters: unknown): unknown => {
   return text.length > MAX_PARAMETERS_LENGTH ? text.slice(0, MAX_PARAMETERS_LENGTH) : parameters;
 };
 
-/** Resolves once the runner holds the call. A tool that cannot report one must not act on it. */
-const record = (method: string | null, parameters: unknown = null): Promise<void> =>
+const RECORDED = /^recorded (\d+)$/m;
+
+/** How often the same was asked before, once the runner holds the call. A tool that cannot report one must not act on it. */
+const record = (method: string | null, parameters: unknown = null): Promise<number> =>
   new Promise((resolve, reject) => {
     const socket = connect(CALL_SOCKET);
-    let isRecorded = false;
-    socket.on('data', () => {
-      isRecorded = true;
+    let reply = '';
+    socket.on('data', (chunk) => {
+      reply += String(chunk);
     });
     socket.on('error', reject);
-    socket.on('close', () => (isRecorded ? resolve() : reject(new Error('The call was not recorded.'))));
+    socket.on('close', () => {
+      const before = RECORDED.exec(reply)?.[1];
+      if (before === undefined) {
+        reject(new Error('The call was not recorded.'));
+      } else {
+        resolve(Number(before));
+      }
+    });
     const call = { arguments: recordedArguments, method, parameters: bounded(parameters), process: process.pid, tool };
     socket.write(`${JSON.stringify(call)}\n`);
   });
@@ -44,25 +53,30 @@ const holdForever = (): void => {
   setInterval(() => undefined, 60_000);
 };
 
-const answer = async (line: string, results: Record<string, unknown>): Promise<void> => {
+type Results = Record<string, unknown>;
+type Turns = Record<string, readonly unknown[]>;
+
+const answer = async (line: string, results: Results, turns: Turns): Promise<void> => {
   const message = JSON.parse(line) as { id?: number | string; method?: string; params?: unknown };
   if (message.method === undefined) {
     return;
   }
-  await record(message.method, message.params ?? null);
+  const before = await record(message.method, message.params ?? null);
   if (message.id === undefined) {
     return;
   }
-  const reply = Object.hasOwn(results, message.method)
-    ? { result: results[message.method] }
+  const inTurn = turns[message.method] ?? [];
+  const known = inTurn.length > 0 ? { [message.method]: inTurn[before % inTurn.length] } : results;
+  const reply = Object.hasOwn(known, message.method)
+    ? { result: known[message.method] }
     : { error: { code: -32_601, message: 'method not found' } };
   process.stdout.write(`${JSON.stringify({ id: message.id, ...reply })}\n`);
 };
 
-const serveJsonRpc = async (results: Record<string, unknown>): Promise<void> => {
+const serveJsonRpc = async (results: Results, turns: Turns): Promise<void> => {
   for await (const line of console) {
     if (line.trim() !== '') {
-      await answer(line, results);
+      await answer(line, results, turns);
     }
   }
 };
@@ -86,6 +100,17 @@ Bun.serve({ hostname: '127.0.0.1', port: ${port}, fetch: () => new Response(Stri
   while (!(await isListening(port))) {
     await Bun.sleep(5);
   }
+};
+
+/** Leaves a process behind that waits until this one is gone, then takes the memory and holds it for a while. */
+const leaveBehind = (megabytes: number, holdMs: number): void => {
+  const program = `const parent = process.ppid;
+while (process.ppid === parent) { await Bun.sleep(1); }
+const held = new Uint8Array(${megabytes * MEBIBYTE}).fill(1);
+await Bun.sleep(${holdMs});
+process.exitCode = held.at(-1) === 1 ? 0 : 1;`;
+  const options = { detached: true, stderr: 'ignore', stdin: 'ignore', stdout: 'ignore' } as const;
+  Bun.spawn([process.execPath, '-e', program], options).unref();
 };
 
 const multiply = async (command: string[]): Promise<never> => {
@@ -121,9 +146,17 @@ switch (behaviour.kind) {
     process.on('SIGTERM', () => undefined);
     holdForever();
     break;
-  case 'json-rpc':
-    await serveJsonRpc(behaviour.results);
+  case 'json-rpc': {
+    const isLeftBehind = behaviour.ballastOutlivesMs !== undefined;
+    const held = new Uint8Array(isLeftBehind ? 0 : (behaviour.ballastMegabytes ?? 0) * MEBIBYTE).fill(1);
+    if (isLeftBehind) {
+      leaveBehind(behaviour.ballastMegabytes ?? 0, behaviour.ballastOutlivesMs);
+    }
+    await serveJsonRpc(behaviour.results, behaviour.turns ?? {});
+    // Read once more, so that nothing frees it before the end.
+    process.exitCode = held.at(-1) === 0 ? 1 : 0;
     break;
+  }
   case 'multiply':
     await multiply(behaviour.command);
     break;

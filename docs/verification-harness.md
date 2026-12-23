@@ -251,6 +251,129 @@ The register covers what the harness plans to hold a port to, not what it holds
 it to today. Its pending rows belong to the packets that port the operation.
 Code of the reference is retired only once none is left for it.
 
+## Measurement
+
+`bun run verification measure` runs eight *workloads* on the reference, five
+times each, and records every run in
+[`baseline.json`](../tools/verification/measure/baseline.json). One run follows
+the other, apart from `resident`, whose five mostly wait and go side by side. It
+takes about half an hour on a machine that should do nothing else. Name a
+workload to run that one alone. New runs take the place of the ones before, and
+the file goes on saying how many of those had failed.
+
+| Workload | What happens |
+| --- | --- |
+| `incremental` | 16,000 Sessions, then one collection at a time: nothing new, one more answer, 100 files written again, a new quota |
+| `publication-16000`, `-50000`, `-160000` | First collection and publication of that many Sessions, then the same store opened again |
+| `quota-only` | Fifty new quota readings, each followed by a page read, alone and then between fifty changes of a Session |
+| `responsiveness` | How long the engine and a page keep a client waiting, at rest and while a report is written |
+| `surfaces` | The page server until its first answer, and one report on the command line |
+| `resident` | An engine that finds a valid report and is left alone for six minutes |
+
+Each *phase* of a workload gets one reading from four instruments:
+
+- the kernel counts resident memory and its peak, processor time, and bytes read
+  and written for one process, and the processor time of the children it waited
+  for;
+- samples taken every 10 ms see the memory of everything the process started, its
+  own anonymous memory and the write-ahead log. A process that outlives the one
+  that started it is still counted;
+- the engine's own event stream gives publications, source runs and queue
+  delays. A publication is attributed to the sources that finished since the one
+  before was begun. One that only a quota made necessary counts as a quota
+  publication, and one that no run explains is counted as such;
+- clients that ask all the time tell how long an answer takes. The longest wait
+  of the engine is its longest uninterrupted work.
+
+An instrument that failed leaves its counters out. They are never zero, and a
+budget that needs one is then undecided. The same holds for a run that was
+killed, for fewer than five runs, for samples that came more than 250 ms apart
+and for an event stream in which a number is missing. Known amounts of memory,
+processor time, bytes and a child of a known size check the instruments
+themselves.
+
+Work that is not done costs nothing, so it must not count as cheap. A run is
+refused when a request in it is not granted, when the engine stops by itself, or
+when a report is written between two phases. Every workload declares its phases
+and the instruments that each one needs. The one that the reference cannot do
+must fail with the code it names.
+
+The numbers hold for one commit, one set of instruments and one history. A
+baseline that rests on anything else is stale and fails the packet. They were
+taken on one machine, which the file describes. Another machine can check the
+file but adds no numbers to it. The caches of the host are neither cleared nor
+warmed: every workload starts from new files, and an engine that is opened again
+finds them in the cache.
+
+What the numbers do not show:
+
+- the memory of a group is a sum over processes, so pages that they share count
+  twice. A peak of the group that lasts less than 10 ms can be missed. The peak
+  of the engine itself cannot, because the kernel keeps it;
+- a control group would count both exactly. An ordinary user can only make one
+  through the session manager of the host, which the sandbox does not touch;
+- the bytes that children read and write are not counted, only their processor
+  time;
+- the engine writes a first report while it starts, before anybody can listen. No
+  event tells of it, so it is not among the publications. Its memory, time and
+  bytes are in those of the first phase;
+- the cost in the browser is not measured here. The browser suites have budgets
+  of their own.
+
+### Schedule
+
+An engine is watched while it polls by itself, until the harness stops it. The
+instants come from its events. Each must match a request of its own that the fake
+provider received, and each request must belong to a run that was reported. A poll
+is *late* after a cadence and a quarter, and *absent* after one and a half: the
+time is then nearer to two of them. Rejected are
+
+- an absent poll, and three cadences without any;
+- polls that all come late, so that there are fewer than the cadence promises;
+- a poll before half a cadence is over, unless it catches up after a gap;
+- a poll without a result, which the reference reports as a warning;
+- requests that no run accounts for, and runs without a request.
+
+A time in which none could be expected, because the machine slept, the source was
+disabled or the provider failed, is declared with its reason. It is listed apart,
+with the time until the next poll, and never forgiven silently.
+
+The check shortens the cadence to 2.5 seconds by altering the reference, so that
+it sees several polls in a few seconds. `bun run verification endure <minutes>`
+leaves the reference alone at its own cadence instead, for up to a day, on a
+machine that must stay awake. Plan 163 asks for 24 hours of that, which no
+verification run contains.
+
+### Budgets
+
+[`budgets.json`](../tools/verification/measure/budgets.json) holds the limits of
+plan 163, each for one counter of one phase. They are provisional: the packet
+reports which ones the reference meets and fails on none of them. A run of five
+is judged by its worst value. Two implementations are also compared phase by
+phase, for what no budget of the engine's own process shows. A candidate may not
+hold 32 MiB more than the reference in other processes, publish more often, run
+its sources less often, or have more runs without success. Its own processor
+time, memory and bytes are for the budgets alone.
+
+The reference, worst of five runs. Memory is that of the engine and everything it
+started; for the last two rows, that of the page server and of the command line.
+
+| | Memory at its peak | Memory at the end | Processor | Written | Publications |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| First collection of 16,000 Sessions | 757 MiB | 534 MiB | 8.0 s | 304 MiB | 1 |
+| One more answer in a Session | 822 MiB | 533 MiB | 3.7 s | 206 MiB | 1 |
+| 100 files written again | 1,203 MiB | 940 MiB | 3.9 s | 207 MiB | 1 |
+| A new quota and nothing else | 1,178 MiB | 876 MiB | 3.3 s | 221 MiB | 1 |
+| First publication of 50,000 Sessions | 1,608 MiB | 1,365 MiB | 13.4 s | 784 MiB | 1 |
+| 50 new quotas and nothing else | 382 MiB | 261 MiB | 14.2 s | 727 MiB | 50 |
+| Left alone for a minute | 444 MiB | 181 MiB | 1.0 s | 0.0 MiB | 0 |
+| Page server | 99 MiB | 99 MiB | 0.4 s | 2.4 MiB | — |
+| Report on the command line | 503 MiB | 451 MiB | 1.1 s | 0.3 MiB | — |
+
+A quota alone always writes the whole report again. More than 50,000 Sessions are
+never published: the publication fails and is tried again for ever, while readers
+keep the previous report. `publication-160000` therefore has no numbers.
+
 ## Packets, receipts and status
 
 A packet is a unit of harness work with declared checks, prerequisites and a

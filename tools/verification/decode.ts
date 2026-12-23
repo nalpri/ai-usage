@@ -17,6 +17,20 @@ export const decodeRecord = <S extends Schema.Top & { readonly DecodingServices:
   }
 };
 
+/** The part that a schema names of a message somebody else defines. What more it says is left aside. */
+export const decodePart = <S extends Schema.Top & { readonly DecodingServices: never }>(
+  schema: S,
+  value: unknown,
+  code: string,
+  label: string,
+): S['Type'] => {
+  try {
+    return Schema.decodeUnknownSync(schema)(value);
+  } catch (error) {
+    throw new VerificationRefusal(code, `${label} lacks something it is read for.`, { detail: errorMessage(error) });
+  }
+};
+
 export const parseJsonText = (text: string, code: string, label: string): unknown => {
   try {
     return JSON.parse(text) as unknown;

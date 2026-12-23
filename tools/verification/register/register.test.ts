@@ -289,5 +289,8 @@ describe('the verifier closure', () => {
     await writeFile(path.join(verifier, 'bad.ts'), "import { product } from '../product';\nconsole.log(product);\n");
     expect(await moduleClosure(verifier, ['root.ts'])).toEqual(['leaf.ts', 'root.ts']);
     expect(moduleClosure(verifier, ['bad.ts'])).rejects.toMatchObject({ code: 'verifier.foreign-import' });
+    const before = await digestVerifier(verifier, [], ['root.ts']);
+    await writeFile(path.join(verifier, 'leaf.ts'), 'export const leaf = 2;\n');
+    expect(await digestVerifier(verifier, [], ['root.ts'])).not.toBe(before);
   });
 });

@@ -1,6 +1,12 @@
+import { existsSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { BASELINE_PATH, emptyBaseline, loadBaseline } from './measure/baseline';
+import { measureWorkload, withWorkload, writeBaseline } from './measure/campaign';
+import { judgeBaseline, loadBudgets } from './measure/judge';
+import { endure } from './measure/small-machine';
+import { WORKLOADS } from './measure/workloads';
 import { PACKETS } from './packets/registry';
 import { collectInventory } from './reference/inventory';
 import {
@@ -10,9 +16,11 @@ import {
 } from './reference/inventory-check';
 import { materializeReference } from './reference/materialize';
 import { loadReferencePin } from './reference/pin';
+import { materializeWebReference } from './reference/web-build';
 import { errorMessage, VerificationRefusal } from './refusal';
 import type { CheckResult } from './register/records';
 import { deriveStatuses, loadRegister } from './register/register';
+import { referenceAdapter } from './replay/adapter';
 import { identifyPackets, type Outcome, type VerifierLocation, verifyPackets } from './verify';
 
 const REPOSITORY = path.resolve(import.meta.dir, '../..');
@@ -27,6 +35,8 @@ const USAGE = `Usage: bun run verification <operation>
 
   reference             materialize the pinned reference in the cache, or verify the copy already there
   inventory [--write]   compare the reference with the registered inventory; --write records it for review
+  endure <minutes>      leave the reference alone at its own cadence and hold its quota polls to it
+  measure [<workload>]  run the performance workloads on the reference, one by one, and record its numbers
   status                state of every packet, derived from its receipts and the current inputs
   verify [H<n>...]      run packets in dependency order, every one by default; --record files the receipts
 `;
@@ -107,6 +117,63 @@ const runVerify = async (requested: readonly string[], record: boolean): Promise
   return outcome;
 };
 
+/** Minutes of work on a machine that should do nothing else. What was measured is written after each workload. */
+const runMeasure = async (requested: readonly string[]): Promise<Outcome> => {
+  const unknown = requested.find((id) => !WORKLOADS.some((workload) => workload.id === id));
+  if (unknown !== undefined) {
+    throw new VerificationRefusal('measure.unknown-workload', `There is no workload ${unknown}.`);
+  }
+  const pin = await loadReferencePin();
+  const tree = await materializeWebReference(pin, { repository: REPOSITORY });
+  const ground = await emptyBaseline(pin);
+  for (const workload of WORKLOADS.filter(({ id }) => requested.length === 0 || requested.includes(id))) {
+    const measured = await withTemporaryDirectory((temporaryDirectory) =>
+      measureWorkload(workload, { onRun: report, subject: { adapter: referenceAdapter, tree }, temporaryDirectory }),
+    );
+    // One that cannot be read is not overwritten: what it holds took half an hour.
+    const previous = existsSync(BASELINE_PATH) ? await loadBaseline() : undefined;
+    await writeBaseline(withWorkload(previous, ground, workload, measured));
+  }
+  const judgements = judgeBaseline(await loadBudgets(), await loadBaseline());
+  print({ judgements, reference: pin.commit, verdict: 'recorded' });
+  return 'pass';
+};
+
+const HIGHEST_MINUTES = 24 * 60;
+
+const runEndurance = async (option: string | undefined): Promise<Outcome> => {
+  const minutes = Number(option);
+  if (!(Number.isInteger(minutes) && minutes > 0 && minutes <= HIGHEST_MINUTES)) {
+    throw new VerificationRefusal(
+      'measure.invalid-duration',
+      'An endurance run lasts a whole number of minutes, up to a day.',
+    );
+  }
+  const pin = await loadReferencePin();
+  const tree = await materializeWebReference(pin, { repository: REPOSITORY });
+  const { readings, rejections, schedule } = await withTemporaryDirectory((directory) =>
+    endure({ adapter: referenceAdapter, tree }, path.join(directory, 'run'), minutes),
+  );
+  const [start, ...minuteReadings] = readings;
+  const resident = minuteReadings.map(({ counters }) => counters.residentBytes ?? Number.NaN);
+  const publications = minuteReadings.reduce((total, { counters }) => total + (counters.publications ?? Number.NaN), 0);
+  const missing = [...new Set(readings.flatMap((reading) => reading.missing))];
+  const kept = rejections.length > 0 ? 'fail' : 'pass';
+  const outcome = missing.length > 0 ? 'invalid' : kept;
+  print({
+    minutes,
+    missing,
+    publications,
+    reference: pin.commit,
+    rejections,
+    residentBytes: { first: resident[0], highest: Math.max(...resident), last: resident.at(-1) },
+    schedule,
+    start: start?.counters,
+    verdict: outcome,
+  });
+  return outcome;
+};
+
 const dispatch = (args: readonly string[]): Promise<Outcome> => {
   const [operation, ...options] = args;
   if (operation === 'reference' && options.length === 0) {
@@ -114,6 +181,12 @@ const dispatch = (args: readonly string[]): Promise<Outcome> => {
   }
   if (operation === 'inventory' && options.every((option) => option === '--write')) {
     return runInventory(options.includes('--write'));
+  }
+  if (operation === 'endure' && options.length === 1) {
+    return runEndurance(options[0]);
+  }
+  if (operation === 'measure') {
+    return runMeasure(options);
   }
   if (operation === 'status' && options.length === 0) {
     return runStatus();
