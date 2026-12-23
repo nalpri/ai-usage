@@ -56,6 +56,22 @@ export const STORE_MUTATIONS: readonly Mutation[] = [
       file: PUBLISHER,
       from: "visitPublicationPhase('after-pointer');",
       kind: 'source',
+      to: `if (process.env.VERIFICATION_INTERRUPTION === 'publication') { database.exec('COMMIT'); }
+visitPublicationPhase('after-pointer');`,
+    },
+    id: 'publication-is-over-when-it-is-killed',
+    invariants: ['killed-while-writing', 'previous-revision-stays'],
+    parity: {
+      'parity.result': ['publish-again', 'publish-interrupted'],
+      'parity.stored': ['publish-interrupted', 'publish-again'],
+    },
+    scenario: storeInterruptedWrite,
+  },
+  {
+    fault: {
+      file: PUBLISHER,
+      from: "visitPublicationPhase('after-pointer');",
+      kind: 'source',
       // A run that ends has written them all, so only the killed one stops between the two.
       to: `if (process.env.VERIFICATION_INTERRUPTION === 'publication') {
   database.query('DELETE FROM served_report_rows WHERE revision = ?').run(input.revision);

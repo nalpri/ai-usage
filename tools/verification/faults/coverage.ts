@@ -1,10 +1,10 @@
 import type { Rejection } from '../checks';
-import type { ApprovedChange } from '../coverage/approvals';
-import type { CoverageInput } from '../coverage/closure';
-import type { Obligations } from '../coverage/obligations';
-import { type ScenarioProof, sealProof } from '../coverage/proof';
 import { digestJson } from '../digest';
 import type { Discrepancy } from '../replay/comparison';
+import type { ApprovedChange } from '../traceability/approvals';
+import type { CoverageInput } from '../traceability/closure';
+import type { Obligations } from '../traceability/obligations';
+import { type ScenarioProof, sealProof } from '../traceability/proof';
 
 /** One way in which the evidence of a port could be short of what it claims, and what must say so. */
 export interface CoverageGap {

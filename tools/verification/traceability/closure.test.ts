@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { digestJson } from '../digest';
 import { sealInventory } from '../reference/inventory';
 import type { ReceiptIdentity } from '../register/records';
 import type { Scenario } from '../replay/replay';
@@ -6,7 +7,6 @@ import { SHARED_CASES } from '../scenarios/shared-cases';
 import { type CoverageInput, closeCoverage } from './closure';
 import { aspectsOf, type Obligations } from './obligations';
 import { sealProof } from './proof';
-import { digestJson } from '../digest';
 
 const COMMIT = 'c'.repeat(40);
 const DIGEST = 'a'.repeat(64);

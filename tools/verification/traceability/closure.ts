@@ -168,7 +168,12 @@ const unfoundedClaims = (claims: readonly Claim[], { proofs, scenarios }: Covera
   const compared = proofs.flatMap(({ cases }) => cases.filter(isParityCase));
   const known = new Set([...declared, ...compared]);
   const exercised = new Map(proofs.map((proof) => [proof.scenario, new Set(proof.exercised)]));
-  const unproven = new Set(without(scenarios.map(({ id }) => id), new Set(exercised.keys())));
+  const unproven = new Set(
+    without(
+      scenarios.map(({ id }) => id),
+      new Set(exercised.keys()),
+    ),
+  );
   const claimed = new Set(claims.flatMap(({ evidence }) => evidence));
   return [
     ...without(casesOwed(scenarios), claimed).map((caseId) => reject('case-unclaimed', caseId)),
@@ -216,8 +221,7 @@ const undecided = ({ approvals, proofs, scenarios }: CoverageInput): Rejection[]
       .map(({ id }) => reject('approval-unused', id)),
     ...approvals
       .filter(
-        ({ caseId, regressionCase }) =>
-          !cases.has(regressionCase) || scenarioOf(regressionCase) !== scenarioOf(caseId),
+        ({ caseId, regressionCase }) => !cases.has(regressionCase) || scenarioOf(regressionCase) !== scenarioOf(caseId),
       )
       .map(({ id }) => reject('approval-without-a-case', id)),
     ...repeatedIn(approvals.map(({ id }) => id)).map((id) => reject('approval-repeated', id)),
@@ -232,16 +236,16 @@ export const closeCoverage = (input: CoverageInput): Coverage => {
   const claims = claimsOf(input.obligations);
   const counts = countsOf(claims, input.scenarios);
   const found = [
-      ...(input.obligations.referenceCommit === input.inventory.commit
-        ? []
-        : [reject('other-reference', input.obligations.referenceCommit)]),
-      ...unlikeInventory(input.obligations, input.inventory),
-      ...miscounted(input.obligations.counts, counts),
-      ...unsoundCases(input.scenarios),
-      ...unsoundProofs(input),
-      ...unfoundedClaims(claims, input),
-      ...undecided(input),
-    ];
+    ...(input.obligations.referenceCommit === input.inventory.commit
+      ? []
+      : [reject('other-reference', input.obligations.referenceCommit)]),
+    ...unlikeInventory(input.obligations, input.inventory),
+    ...miscounted(input.obligations.counts, counts),
+    ...unsoundCases(input.scenarios),
+    ...unsoundProofs(input),
+    ...unfoundedClaims(claims, input),
+    ...undecided(input),
+  ];
   // One case may be claimed or differ at many places: it is rejected once.
   return { counts, rejections: [...new Map(found.map((entry) => [canonicalJson(entry), entry])).values()] };
 };

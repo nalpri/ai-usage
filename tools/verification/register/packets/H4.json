@@ -17,8 +17,8 @@
     "H4.rejects-invalid-records"
   ],
   "data": [
-    "coverage/approved-changes.json",
-    "coverage/obligations.json",
+    "traceability/approved-changes.json",
+    "traceability/obligations.json",
     "reference/inventory.json"
   ],
   "forbiddenEffects": [

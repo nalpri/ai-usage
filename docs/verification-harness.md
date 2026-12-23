@@ -207,7 +207,7 @@ the original in one sandbox.
 
 ## Coverage
 
-[`obligations.json`](../tools/verification/coverage/obligations.json) says what
+[`obligations.json`](../tools/verification/traceability/obligations.json) says what
 a port must be held to. It lists every operation of the inventory by name, with
 the packet of plan 163 that owes it and what must be shown of it. A command,
 an endpoint or a procedure owes an answer, a refusal and its effects. A table
@@ -231,7 +231,7 @@ directions:
   reference. A proof made from another reference, lockfile, verifier, candidate
   or fixture is stale;
 - a difference is rejected unless
-  [`approved-changes.json`](../tools/verification/coverage/approved-changes.json)
+  [`approved-changes.json`](../tools/verification/traceability/approved-changes.json)
   holds that exact difference, with the decision, the reason and a case of the
   same scenario for what must not change along with it. The approval then holds
   the port to the new value: another one is a difference nobody decided, and the

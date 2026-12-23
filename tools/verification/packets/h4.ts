@@ -1,10 +1,6 @@
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { type Check, type CheckContext, failed, judgeChallenges, passed, type Rejection, refusalOf } from '../checks';
-import { loadApprovals } from '../coverage/approvals';
-import { type Coverage, type CoverageInput, closeCoverage } from '../coverage/closure';
-import { loadObligations, type Obligations } from '../coverage/obligations';
-import { proveScenario, sealProof } from '../coverage/proof';
 import { digestJson, type JsonValue } from '../digest';
 import { COVERAGE_GAPS, withApprovedDifference } from '../faults/coverage';
 import { STORE_MUTATIONS } from '../faults/store';
@@ -15,6 +11,10 @@ import { hostToolEnvironment, requireCommand } from '../run-command';
 import { SCENARIOS } from '../scenarios/scenarios';
 import { storeInterruptedWrite } from '../scenarios/store-interrupted-write';
 import { storeMissing } from '../scenarios/store-missing';
+import { loadApprovals } from '../traceability/approvals';
+import { type Coverage, type CoverageInput, closeCoverage } from '../traceability/closure';
+import { loadObligations, type Obligations } from '../traceability/obligations';
+import { proveScenario, sealProof } from '../traceability/proof';
 import { detectsMutations, runBesideReference } from './comparisons';
 import { definePacket } from './define';
 import { scenarioCheck } from './scenario-check';
@@ -35,7 +35,8 @@ const rejectSourceless = async (
     { cwd: repository, env: hostToolEnvironment() },
     'reference.commit-unavailable',
   );
-  const files = new Set(listing.split('\0'));
+  // The listing ends with the separator too, and nothing is no file.
+  const files = new Set(listing.split('\0').filter((file) => file !== ''));
   return Object.entries(behaviours)
     .filter(([, { source }]) => !files.has(source))
     .map(([id]) => ({ code: 'coverage.source-missing', identity: id }));
@@ -167,6 +168,11 @@ const rejectsInvalidRecords: Check = {
         expected: sourceless,
         fault: 'behaviour decided outside the reference',
         observed: await rejectSourceless(decidedIn('packages/../bun.lock'), context),
+      },
+      {
+        expected: sourceless,
+        fault: 'behaviour decided nowhere',
+        observed: await rejectSourceless(decidedIn(''), context),
       },
       {
         expected: invalidApprovals,
