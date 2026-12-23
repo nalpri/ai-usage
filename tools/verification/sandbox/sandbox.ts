@@ -202,7 +202,6 @@ export const openSandbox = async (options: SandboxOptions): Promise<Sandbox> => 
   const { lifetimeMs = DEFAULT_LIFETIME_MS, memoryBytes = DEFAULT_MEMORY_LIMIT_BYTES } = options.limits ?? {};
   const openedAt = performance.now();
   const live = new Set<LiveStep>();
-  let isClosed = false;
   let limitReached: StepEnding | undefined;
   let isReported = true;
 
@@ -228,9 +227,6 @@ export const openSandbox = async (options: SandboxOptions): Promise<Sandbox> => 
   watcher.unref();
 
   const start = (request: StepRequest): RunningStep => {
-    if (isClosed) {
-      throw new VerificationRefusal('sandbox.closed', 'This sandbox is closed: nothing starts in it any more.');
-    }
     const env = sandboxEnvironment(request.env ?? {}, request.clock, options.layout?.home);
     if (limitReached !== undefined) {
       isReported = true;
@@ -316,7 +312,6 @@ export const openSandbox = async (options: SandboxOptions): Promise<Sandbox> => 
   };
 
   const close = async (): Promise<void> => {
-    isClosed = true;
     clearInterval(watcher);
     await namespace.destroy();
     await Promise.all([...live].map(({ finished }) => finished));
