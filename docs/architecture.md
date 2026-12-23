@@ -251,8 +251,13 @@ The layers follow the ownership above, and a crate depends only on lower ones:
 Only the engine writes, so only `ai-usage-engine` depends on the writer, along
 with `ai-usage-seams`, which exists for the [verification harness](verification-harness.md)
 and in no production build. The web server, the CLI and the MCP server cannot
-reach the sources, even through another crate. The domain crate reaches no
-database, network or file system.
+reach the sources, even through another crate. SQLite itself is open to the
+store, the writer and the sources, which read the database of a harness.
+
+The domain crate is made of no database, runtime or network crate, and the check
+enforces that. It does not see the standard library. That the domain takes its
+facts as arguments, and reads no file, clock or environment, is for the review.
+Time zone rules come from the host, through `jiff`.
 
 The harness states the time and stops the candidate in the middle of a write.
 That code is behind the `verification` feature of `ai-usage-platform`. The build
