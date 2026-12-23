@@ -179,6 +179,20 @@ time, files and responsiveness. These are proposals. They are in
 | `writtenBytes` | `incremental`, small append | 210 MiB | 206 MiB | met |
 | `cpuMs` | `incremental`, unchanged pass | 850 ms | 820 ms | met |
 
+### Left alone at its real cadence
+
+The reference ran untouched on a small history of 20 Sessions, with a quota that
+never changed. No poll was absent, early or late.
+
+| Duration | Polls of the quota | Reports published | Longest interval | Resident memory, first, highest and last |
+| ---: | ---: | ---: | ---: | ---: |
+| 2 hours | 25 | 24 | 300.2 s | 111, 139 and 134 MiB |
+| 1 hour | 12 | 11 | 300.1 s | 111, 127 and 127 MiB |
+
+The two-hour run was judged before two rules were added: that a poll ends with
+success, and that it matches a request which the provider received. The one-hour
+run was judged by them as well.
+
 ### Two findings about the reference
 
 - **A quota reading always publishes the whole report**, even when it says
@@ -220,7 +234,7 @@ Not covered by any scenario yet:
   disabled source and when the wall clock jumps. A suspended machine and a
   provider that refuses every poll are exercised. The rules to judge the others
   exist, the scenarios do not;
-- 24 hours of endurance;
+- 24 hours of endurance. Two hours are the longest run so far;
 - a second time zone in the comparison of whole reports, exports and imports,
   older stores and their migration, the MCP server, delegation and Skills;
 - the cost of a page in the browser, and a control group for exact group peaks.
