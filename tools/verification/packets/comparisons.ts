@@ -9,6 +9,7 @@ import { compareObservations, type Discrepancy, rejectionsOf } from '../replay/c
 import { type Fault, withFault } from '../replay/faults';
 import { replay, type Scenario } from '../replay/replay';
 import type { ProductTree } from '../sandbox/namespace';
+import { observedOnce, REPLAY_TIMEOUT_MS } from './observed-once';
 
 /** Sandboxes at once. Each one starts servers that a crowded machine would slow down past their time limits. */
 export const AT_ONCE = 4;
@@ -18,12 +19,20 @@ export interface Implementation {
   readonly tree: ProductTree;
 }
 
-/** Runs scenarios for one check, each in a directory of its own. */
+/**
+ * How long a check of so many replays may take: as long as each of them may, for as many rounds as they need, and one
+ * more for what the check does besides. A replay that hangs is therefore given up first, by the name of its scenario.
+ */
+export const timeoutFor = (replays: number): number => (1 + Math.ceil(replays / AT_ONCE)) * REPLAY_TIMEOUT_MS;
+
+const observe = observedOnce(replay);
+
+/** Runs scenarios for one check, each in a directory of its own. What an earlier check observed is not run again. */
 const runnerOf = ({ temporaryDirectory }: Pick<CheckContext, 'temporaryDirectory'>) => {
   let runs = 0;
   return (scenario: Scenario, implementation: Implementation): Promise<Observation> => {
     runs += 1;
-    return replay(scenario, { ...implementation, root: path.join(temporaryDirectory, `run-${runs}`) });
+    return observe(scenario, { ...implementation, root: path.join(temporaryDirectory, `run-${runs}`) });
   };
 };
 
@@ -94,4 +103,5 @@ export const detectsMutations = (
       })),
     );
   },
+  timeoutMs: timeoutFor(2 * mutations.length),
 });

@@ -15,7 +15,7 @@ import { loadApprovals } from '../traceability/approvals';
 import { type Coverage, type CoverageInput, closeCoverage } from '../traceability/closure';
 import { loadObligations, type Obligations } from '../traceability/obligations';
 import { proveScenario, sealProof } from '../traceability/proof';
-import { detectsMutations, runBesideReference } from './comparisons';
+import { detectsMutations, runBesideReference, timeoutFor } from './comparisons';
 import { definePacket } from './define';
 import { scenarioCheck } from './scenario-check';
 
@@ -77,6 +77,7 @@ const closedCoverage: Check = {
           rejections: rejections.slice(0, SHOWN).map((rejection) => ({ ...rejection })),
         });
   },
+  timeoutMs: timeoutFor(2 * SCENARIOS.length),
 };
 
 /** The register as if every scenario had just run and agreed: what a gap is then opened in. */
