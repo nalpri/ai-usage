@@ -179,10 +179,11 @@ chart. `sandbox/reference-seams.ts` calls them directly.
 Time is frozen during an action. The reference orders revisions of one instant
 by their random identifiers and keeps three, so a scenario must not let two
 publications of one instant compete for the last place. Where an action does,
-the *earlier revisions* are declared undecided after it: they are then not
-compared. The one that is served still is, with all that belongs to it. A
-scenario may also declare one column undecided, such as the digest of an
-identity that is drawn at random.
+the *earlier revisions* are declared undecided after it. Only which of them
+stands in that last place is then left out: how many are kept, their instants
+and whether each has all its rows stay compared, and so does everything in the
+others. A scenario may also declare one column undecided, such as the digest of
+an identity that is drawn at random.
 
 The web server is the production build. It is built once per cache at a fixed
 path, without network access, the operator's home or a process that outlives

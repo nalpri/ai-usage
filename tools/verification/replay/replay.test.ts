@@ -5,7 +5,7 @@ import path from 'node:path';
 import type { JsonValue } from '../digest';
 import { captureManifest } from '../sandbox/world';
 import { type ActionRecord, effectsOf, type Observation, recordOf, valueAt } from './action';
-import type { Places } from './adapter';
+import { type Places, referenceAdapter } from './adapter';
 import { withInterruption } from './alterations';
 import { conversationsOf } from './conversations';
 import { differences } from './difference';
@@ -14,7 +14,7 @@ import { missedCases, rejectDisagreement } from './judge';
 import { createLabeller } from './opaque';
 import { labelPlaces } from './places';
 import { framed, unframed } from './procedures';
-import { assertInterruptible, inputOf } from './replay';
+import { assertInterruptible, inputOf, replay } from './replay';
 import { decidedOf, EARLIER_REVISIONS, labelContent, readContent, type StoreDump } from './store-content';
 import { readWire } from './wire';
 
@@ -296,7 +296,7 @@ describe('changed files', () => {
     expect(await isPrivate()).toBe(false);
   });
 
-  test.each(['codex-session-cache.sqlite', 'codex-session-cache.sqlite-wal'])(
+  test.each(['codex-session-cache.sqlite', 'codex-session-cache.sqlite-wal', 'claude-cache.json'])(
     'of %s may too, though what it holds is not compared',
     async (name) => {
       const cache = path.join(work, CONFIGURATION, name);
@@ -368,22 +368,45 @@ describe('the content of the store', () => {
     });
   });
 
-  test('keeps the revision that is served when the earlier ones are left to chance', () => {
-    const rows = [
-      { row_count: 1, revision: 'earlier' },
-      { row_count: 2, revision: 'served' },
-    ];
-    const tables = {
+  describe('leaves to chance which revision of one instant is kept', () => {
+    const revision = (name: string, publishedAt: number, rowCount = 1) => ({
+      complete: 1,
+      expires_at: publishedAt + 100,
+      filter_key_count: 0,
+      published_at: publishedAt,
+      revision: name,
+      row_count: rowCount,
+      segment_count: 0,
+    });
+    const stored = (...revisions: readonly ReturnType<typeof revision>[]) => ({
       served_report_current: [{ revision: 'served', singleton: 1 }],
-      served_report_revisions: rows,
-      served_report_support: rows,
-      usage_rows: rows,
-    };
-    expect(decidedOf(tables, [EARLIER_REVISIONS])).toEqual({
-      served_report_current: [{ revision: 'served', singleton: 1 }],
-      served_report_revisions: [{ row_count: 2, revision: 'served' }],
-      served_report_support: [{ row_count: 2, revision: 'served' }],
-      usage_rows: rows,
+      served_report_revisions: revisions,
+      served_report_rows: revisions.map((row) => ({ project_key: row.revision, revision: row.revision })),
+      usage_rows: [{ project_key: 'one' }],
+    });
+    const decided = (tables: ReturnType<typeof stored>) => decidedOf(tables, [EARLIER_REVISIONS]);
+    const [served, second, first] = [revision('served', 3), revision('second', 2), revision('first', 1)];
+    const whole = stored(served, second, first);
+
+    test('and nothing else of those that are kept', () => {
+      expect(decided(whole)).toEqual({
+        ...whole,
+        served_report_revisions: [served, second, { expires_at: 101, isWhole: true, published_at: 1 }],
+        served_report_rows: whole.served_report_rows.slice(0, 2),
+      });
+      expect(decided(stored(served, second, revision('other', 1)))).toEqual(decided(whole));
+    });
+
+    test('but neither how many there are nor when they were published', () => {
+      expect(decided(stored(served, second))).not.toEqual(decided(whole));
+      expect(decided(stored(served, first))).not.toEqual(decided(whole));
+      expect(decided(stored(served, second, first, revision('older', 0)))).not.toEqual(decided(whole));
+      expect(decided(stored(served, revision('second', 2, 0), first))).not.toEqual(decided(whole));
+    });
+
+    test('nor whether the one that is kept has all its rows', () => {
+      const emptied = { ...whole, served_report_rows: whole.served_report_rows.slice(0, 2) };
+      expect(decided(emptied)).not.toEqual(decided(whole));
     });
   });
 
@@ -414,6 +437,32 @@ describe('the input of an action', () => {
     expect(history({ cursor: 'a', range: 1 }, ['cursor'])).toEqual(history({ cursor: null, range: 1 }, ['cursor']));
     expect(plot(false, '2026-07-15T10:00:00.000Z')).toEqual(plot(true, '2026-07-15T10:00:00.000Z'));
   });
+});
+
+test('a replay gives this process its own file mode mask back, even when it is refused', async () => {
+  const masks: number[] = [];
+  const own = process.umask(0o077);
+  try {
+    const scenario = {
+      cases: [],
+      fixture: { files: { '../outside': { content: '' } }, id: 'mask', tools: {}, version: 1 as const },
+      id: 'mask',
+      perform: () => Promise.resolve(),
+    };
+    const options = {
+      adapter: referenceAdapter,
+      root: '/nowhere',
+      tree: { bun: '/nowhere/bun', directory: '/nowhere' },
+    };
+    const replays = [replay(scenario, options), replay(scenario, options)];
+    masks.push(process.umask());
+    const ended = await Promise.allSettled(replays);
+    expect(ended.map(({ status }) => status)).toEqual(['rejected', 'rejected']);
+    masks.push(process.umask());
+  } finally {
+    process.umask(own);
+  }
+  expect(masks).toEqual([0o022, 0o077]);
 });
 
 const actionRecord = (change: Partial<Omit<ActionRecord, 'written'>>): ActionRecord => ({

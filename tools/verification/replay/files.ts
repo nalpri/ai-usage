@@ -9,7 +9,8 @@ import { readWire } from './wire';
 
 const STORE_FILES = /^<home>\/\.config\/ai-usage\/usage-store\.sqlite(?:-wal|-shm)?$/;
 /** The store, and what an implementation keeps in the same way of the histories it read. */
-const HISTORY_FILES = /^<home>\/\.config\/ai-usage\/(?:usage-store|[a-z-]+-cache)\.sqlite(?:-wal|-shm)?$/;
+const HISTORY_FILES =
+  /^<home>\/\.config\/ai-usage\/(?:usage-store\.sqlite|[a-z-]+-cache\.(?:json|sqlite))(?:-wal|-shm)?$/;
 
 /**
  * Files whose content and layout are the implementation's own affair: its log, the caches of its runtime and its

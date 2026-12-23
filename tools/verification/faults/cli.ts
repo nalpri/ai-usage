@@ -139,6 +139,18 @@ export const CLI_MUTATIONS: readonly Mutation[] = [
   },
   {
     fault: {
+      file: 'packages/usage-store/src/work-session-scope.ts',
+      from: 'return [target, ',
+      kind: 'source',
+      to: 'if (target) {\n        return [target, target, target];\n      }\n      return [target, ',
+    },
+    id: 'checkout-is-found-by-how-it-begins',
+    invariants: ['found'],
+    parity: { 'parity.result': ['questions'] },
+    scenario: cliWorkContext,
+  },
+  {
+    fault: {
       file: CONTEXT,
       from: 'sessions: lists.sessions.slice(0, limits.sessions)',
       kind: 'source',
@@ -172,6 +184,19 @@ export const CLI_MUTATIONS: readonly Mutation[] = [
     id: 'cache-is-readable-by-everybody',
     invariants: ['unsound-stores'],
     parity: { 'parity.stored': ['fresh', 'stored', 'selected'] },
+    scenario: cliReports,
+  },
+  {
+    fault: {
+      file: 'packages/local-collectors/src/private-storage.ts',
+      from: 'fs.chmodSync(filePath, privateFileMode);\n    }\n  } catch',
+      kind: 'source',
+      to: 'fs.chmodSync(filePath, 0o644);\n    }\n  } catch',
+    },
+    // The other kind of cache, which is a file of JSON.
+    id: 'cache-of-json-is-readable-by-everybody',
+    invariants: ['unsound-stores'],
+    parity: { 'parity.stored': ['fresh', 'stored', 'selected', 'beside-engine'] },
     scenario: cliReports,
   },
 ];

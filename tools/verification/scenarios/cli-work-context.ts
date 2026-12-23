@@ -38,8 +38,16 @@ const QUESTIONS: Readonly<
     answer: { ...ALL_WORK, scope: { ...CHECKOUT_SCOPE, branch: 'main' }, tasks: [] },
     words: ['--checkout', WORK.checkout, '--branch', 'main'],
   },
+  'a shorter name': {
+    // What was recorded begins with it, and is not inside it.
+    answer: {
+      ...NOTHING,
+      scope: { checkoutPath: '/work/repo', kind: 'checkout', match: 'same-or-inside' },
+      sinceDays: 30,
+    },
+    words: ['--checkout', '/work/repo'],
+  },
   'another checkout': {
-    // A name that begins alike is another directory.
     answer: {
       ...NOTHING,
       scope: { checkoutPath: `${WORK.checkout}-two`, kind: 'checkout', match: 'same-or-inside' },

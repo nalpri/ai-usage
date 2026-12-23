@@ -69,8 +69,26 @@ export interface ReplayOptions {
   readonly tree: ProductTree;
 }
 
-/** What a file that nobody restricts lets others do. It is inherited, so the host would decide it. */
+/** What a file that nobody restricts lets others do. Programs inherit it, so the host would decide it. */
 const UMASK = 0o022;
+/** The replays under way in this process, which has one mask for all of them, and the mask it had before. */
+const masked = { before: UMASK, replays: 0 };
+
+/** Runs `work` with the mask of a replay. The process has its own again once none is under way, however it ended. */
+const withReplayMask = async <Value>(work: () => Promise<Value>): Promise<Value> => {
+  if (masked.replays === 0) {
+    masked.before = process.umask(UMASK);
+  }
+  masked.replays += 1;
+  try {
+    return await work();
+  } finally {
+    masked.replays -= 1;
+    if (masked.replays === 0) {
+      process.umask(masked.before);
+    }
+  }
+};
 const STORE_TIMEOUT_MS = 30_000;
 const STORE_LIMIT_BYTES = 256 * 1024 * 1024;
 
@@ -262,12 +280,7 @@ const labelled = ({ actions, declared }: Recording, scenario: Scenario, places: 
   });
 };
 
-/**
- * Runs one scenario against one implementation in a sandbox of its own. One that does not end is given up by its name,
- * and whoever asked for it hears so once its sandbox is closed, with every process and file of it gone.
- */
-export const replay = async (scenario: Scenario, options: ReplayOptions): Promise<Observation> => {
-  process.umask(UMASK);
+const performReplay = async (scenario: Scenario, options: ReplayOptions): Promise<Observation> => {
   const declared = decodeFixture(scenario.fixture);
   const fixtureSha256 = digestJson(declared as unknown as JsonValue);
   const { places } = options.adapter;
@@ -308,3 +321,10 @@ export const replay = async (scenario: Scenario, options: ReplayOptions): Promis
     scenario: scenario.id,
   };
 };
+
+/**
+ * Runs one scenario against one implementation in a sandbox of its own. One that does not end is given up by its name,
+ * and whoever asked for it hears so once its sandbox is closed, with every process and file of it gone.
+ */
+export const replay = (scenario: Scenario, options: ReplayOptions): Promise<Observation> =>
+  withReplayMask(() => performReplay(scenario, options));
