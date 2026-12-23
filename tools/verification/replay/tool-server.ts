@@ -1,34 +1,49 @@
 import type { JsonValue } from '../digest';
 import { VerificationRefusal } from '../refusal';
-import { INNER } from '../sandbox/environment';
+import { INNER, sandboxEnvironment } from '../sandbox/environment';
 import type { StepResult } from '../sandbox/sandbox';
+import type { Limits, Report } from '../sandbox/stdio-client';
 import type { ConversationAction } from './action';
 import { withoutTelemetry } from './telemetry';
 import { readWire } from './wire';
 
-/** For one answer, and for the server to end once its client is gone. */
-const ANSWER_TIMEOUT_MS = 10_000;
-/** Longer than any conversation of a scenario takes, so that the client ends first and says what it waited for. */
+const CONVERSATION_LIMITS: Limits = {
+  answerMs: 10_000,
+  conversationMs: 30_000,
+  endMs: 5000,
+  // Two streams of this length are within what the sandbox lets one program say.
+  streamLength: 1_500_000,
+};
+/** Longer than all of its waits together: whatever the server does, its client ends by itself and says what it did. */
 const CLIENT_TIMEOUT_MS = 60_000;
 
-/** What `stdio-client.ts` prints. */
-interface Conversation {
-  readonly endedByItself: boolean;
-  readonly exitCode: number | null;
-  readonly stderr: string;
-  readonly told: readonly string[];
-  readonly unanswered: readonly JsonValue[];
-}
+/** What the application starts a delegated worker with, and nobody else sets. */
+const WORKER_DEPTH = 'AI_USAGE_DELEGATION_DEPTH';
+const DEPTH = /^\d$/;
+
+/** The same rules as for every process of a sandbox. This environment travels inside the input of the client. */
+const assertEnvironment = ({ [WORKER_DEPTH]: depth, ...others }: Readonly<Record<string, string>>): void => {
+  sandboxEnvironment(others, undefined);
+  if (depth !== undefined && !DEPTH.test(depth)) {
+    throw new VerificationRefusal('environment.not-allowlisted', `${WORKER_DEPTH} is one digit.`);
+  }
+};
 
 type Fields = Readonly<Record<string, JsonValue>>;
 
 const fieldsOf = (value: JsonValue | undefined): Fields =>
   typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Fields) : {};
 
-/** An answer of a tool is a text, and most of them hold a value written as JSON. */
+/**
+ * An answer of a tool is a text, and most of them hold a value written as JSON. One that gives the value itself where
+ * the text belongs is not understood by a client, and must not read like one that does.
+ */
 const readContent = (part: JsonValue): JsonValue => {
-  const { text } = fieldsOf(part);
-  return typeof text === 'string' ? { ...fieldsOf(part), text: readWire(text) } : part;
+  const { text, ...rest } = fieldsOf(part);
+  if (text === undefined) {
+    return part;
+  }
+  return typeof text === 'string' ? { ...rest, text: readWire(text) } : { ...rest, insteadOfText: text };
 };
 
 /** One message. A line that is none stays a text: only messages belong there. */
@@ -52,7 +67,9 @@ export const converse = async (
     command: readonly string[],
     options: { readonly input: JsonValue; readonly timeoutMs: number },
   ) => Promise<Pick<StepResult, 'ending' | 'exitCode' | 'stderr' | 'stdout'>>,
+  limits: Limits = CONVERSATION_LIMITS,
 ): Promise<JsonValue> => {
+  assertEnvironment(env);
   const { ending, exitCode, stderr, stdout } = await run(
     [INNER.bun, '--no-env-file', `${INNER.verifier}/stdio-client.ts`],
     {
@@ -60,8 +77,8 @@ export const converse = async (
         command: [...command],
         env,
         hangsUp: hangsUp === true,
+        limits: { ...limits },
         lines: messages.map((message) => (typeof message === 'string' ? message : JSON.stringify(message))),
-        timeoutMs: ANSWER_TIMEOUT_MS,
       },
       timeoutMs: CLIENT_TIMEOUT_MS,
     },
@@ -71,14 +88,11 @@ export const converse = async (
       detail: `${ending} ${exitCode}\n${stderr}`,
     });
   }
-  const conversation = JSON.parse(stdout) as Conversation;
-  const answers = conversation.told.map(readMessage);
+  const { told, ...report } = JSON.parse(stdout) as Report & { readonly unanswered: JsonValue[] };
+  const answers = told.map(readMessage);
   return {
-    // What the server does once its client is gone.
-    ending: conversation.endedByItself ? 'exited' : 'stayed',
-    exitCode: conversation.exitCode,
+    ...(report as unknown as Fields),
     messages: hangsUp === true ? answers.toSorted(byQuestion) : answers,
-    stderr: withoutTelemetry(conversation.stderr).trim(),
-    unanswered: conversation.unanswered,
+    stderr: withoutTelemetry(report.stderr).trim(),
   };
 };

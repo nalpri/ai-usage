@@ -36,34 +36,52 @@ const server = (onMessage: string, onEnd = ''): string[] => [
 ];
 
 const question = (id: number) => ({ id, jsonrpc: '2.0', method: 'synthetic' });
+/** Long enough for a program to start, and short enough for a test to wait for what never comes. */
+const LIMITS = { answerMs: 1500, conversationMs: 3000, endMs: 300, streamLength: 20_000 };
 const talkTo = (command: readonly string[], action: Omit<ConversationAction, 'kind'>) =>
-  converse(command, { ...action, kind: 'mcp' }, run);
+  converse(command, { ...action, kind: 'mcp' }, run, LIMITS);
+/** What a conversation without any breach of the protocol reports beside its messages. */
+const IN_ORDER = { ending: 'exited', exitCode: 0, isLastLineEnded: true, stderr: '', unanswered: [], unasked: [] };
 
 describe('a conversation with the tool server', () => {
   test('reads the value a tool answers with, and waits for it before the next question', async () => {
     const told = server(`await Bun.sleep(message.id === 1 ? 50 : 0);
     say({ id: message.id, result: { content: [{ text: '{"b":1,"a":[]}', type: 'text' }] } });`);
     expect(await talkTo(told, { messages: [question(1), question(2)] })).toEqual({
-      ending: 'exited',
-      exitCode: 0,
+      ...IN_ORDER,
       messages: [1, 2].map((id) => ({ id, result: { content: [{ text: { a: [], b: 1 }, type: 'text' }] } })),
-      stderr: '',
-      unanswered: [],
     });
+  });
+
+  test('tells a value where its text belongs from the text of that value', async () => {
+    const answer = (text: string): string[] =>
+      server(`say({ id: message.id, result: { content: [{ text: ${text}, type: 'text' }] } });`);
+    const [asText, asValue] = await Promise.all(
+      [answer("'{}'"), answer('{}')].map((told) => talkTo(told, { messages: [question(1)] })),
+    );
+    expect(asText).toMatchObject({ messages: [{ result: { content: [{ text: {}, type: 'text' }] } }] });
+    expect(asValue).toMatchObject({ messages: [{ result: { content: [{ insteadOfText: {}, type: 'text' }] } }] });
   });
 
   test('keeps what is no message, and how the server ended', async () => {
     const told = server(
       "say('ready'); say({ id: message.id, result: {} });",
-      "console.error('told ' + process.env.SYNTHETIC); process.exitCode = 3;",
+      "console.error('told ' + process.env.LOG_LEVEL); process.exitCode = 3;",
     );
-    expect(await talkTo(told, { env: { SYNTHETIC: 'by its client' }, messages: [question(1)] })).toEqual({
-      ending: 'exited',
+    expect(await talkTo(told, { env: { LOG_LEVEL: 'by its client' }, messages: [question(1)] })).toEqual({
+      ...IN_ORDER,
       exitCode: 3,
       messages: ['ready', { id: 1, result: {} }],
       stderr: 'told by its client',
-      unanswered: [],
     });
+  });
+
+  test('gives the server no environment that a sandbox would refuse', async () => {
+    const told = server('');
+    for (const env of [{ SYNTHETIC: 'x' }, { AI_USAGE_CODEX_EXECUTABLE: '/usr/bin/codex' }]) {
+      await expect(talkTo(told, { env, messages: [] })).rejects.toThrow();
+    }
+    expect(await talkTo(told, { env: { AI_USAGE_DELEGATION_DEPTH: '1' }, messages: [] })).toMatchObject(IN_ORDER);
   });
 
   test('says which question a server left without an answer when it ended', async () => {
@@ -72,6 +90,76 @@ describe('a conversation with the tool server', () => {
       exitCode: 4,
       messages: [],
       unanswered: [1],
+    });
+  });
+
+  test('ends in time with a server that never answers, and asks it nothing more', async () => {
+    const told = server('');
+    const startedAt = performance.now();
+    expect(await talkTo(told, { messages: [1, 2, 3, 4].map(question) })).toEqual({
+      ...IN_ORDER,
+      messages: [],
+      unanswered: [1],
+    });
+    expect(performance.now() - startedAt).toBeLessThan(LIMITS.conversationMs);
+  });
+
+  test('ends in time with a server that is late each time', async () => {
+    const told = server('await Bun.sleep(1100); say({ id: message.id, result: {} });');
+    expect(await talkTo(told, { messages: [1, 2, 3, 4].map(question) })).toMatchObject({ unanswered: [3] });
+  });
+
+  test('ends a server that stays when its client is gone', async () => {
+    const told = server('say({ id: message.id, result: {} });', 'await Bun.sleep(60_000);');
+    expect(await talkTo(told, { messages: [question(1)] })).toMatchObject({ ending: 'stayed', unanswered: [] });
+  });
+
+  test('does not wait for what a server left behind with its output', async () => {
+    const told = server(
+      `Bun.spawn(['${process.execPath}', '-e', 'await Bun.sleep(5000)'], { stderr: 'inherit', stdout: 'inherit' }).unref();
+      say({ id: message.id, result: {} });`,
+      'process.exit(0);',
+    );
+    const startedAt = performance.now();
+    expect(await talkTo(told, { messages: [question(1)] })).toMatchObject({ ...IN_ORDER });
+    expect(performance.now() - startedAt).toBeLessThan(LIMITS.conversationMs);
+  });
+
+  test.each(['process.stdout', 'process.stderr'])('stops listening to a server that floods %s', async (stream) => {
+    const told = server(`while (true) { ${stream}.write('x'.repeat(4096)); await Bun.sleep(0); }`);
+    expect(await talkTo(told, { messages: [question(1)] })).toEqual({
+      ...IN_ORDER,
+      ending: 'output-limit',
+      exitCode: null,
+      isLastLineEnded: false,
+      messages: [],
+      unanswered: [1],
+    });
+  });
+
+  test('says which answers nobody waited for', async () => {
+    const told = server(`say({ id: message.id, result: {} });
+      if (message.id === 1) { say({ id: 1, result: {} }); say({ id: 9, result: {} }); }`);
+    expect(await talkTo(told, { messages: [question(1), question(2)] })).toMatchObject({
+      unanswered: [],
+      unasked: [1, 9],
+    });
+    const eager = server('if (message.id === 1) { say({ id: 2, result: {} }); say({ id: 1, result: {} }); }');
+    expect(await talkTo(eager, { messages: [question(1), question(2)] })).toMatchObject({
+      unanswered: [2],
+      unasked: [2],
+    });
+  });
+
+  test('says when the last line was not ended, and what was left without an answer at the end', async () => {
+    const told = server('process.stdout.write(JSON.stringify({ id: message.id, result: {} }));');
+    expect(await talkTo(told, { hangsUp: true, messages: [question(1)] })).toEqual({
+      ...IN_ORDER,
+      isLastLineEnded: false,
+      messages: [{ id: 1, result: {} }],
+    });
+    expect(await talkTo(server(''), { hangsUp: true, messages: [question(1), question(2)] })).toMatchObject({
+      unanswered: [1, 2],
     });
   });
 

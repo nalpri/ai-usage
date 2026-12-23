@@ -1,10 +1,25 @@
 /**
  * The client of a server that talks over its standard input and output, one JSON message a line:
  * `bun stdio-client.ts` with a plan as JSON on standard input. It starts the server, says one message after the other
- * and prints every line it was told. A message with an identifier is a question, and the next one waits for its answer.
- * It ends its side of the conversation last, and tells how the server took it.
+ * and prints what it was told. A message with an identifier is a question, and the next one waits for its answer. It
+ * ends its side of the conversation last, and tells how the server took it.
+ *
+ * Whatever the server does, the client ends in time and with a report of a bounded size: a server that says nothing,
+ * too much, or keeps its output open is what the report tells of.
  */
 import { setTimeout as after } from 'node:timers/promises';
+
+/** How long the client waits, and how much it listens to. */
+export interface Limits {
+  /** For the answer to one question. */
+  readonly answerMs: number;
+  /** For all the answers of a conversation together. */
+  readonly conversationMs: number;
+  /** For the server to end once the client is gone, and then for what it left to let go of its output. */
+  readonly endMs: number;
+  /** Of each stream, counted as the report spells it. A line that never ends is cut off there too. */
+  readonly streamLength: number;
+}
 
 interface Plan {
   readonly command: readonly string[];
@@ -12,13 +27,29 @@ interface Plan {
   readonly env: Readonly<Record<string, string>>;
   /** Says everything at once and ends its side without waiting for an answer. */
   readonly hangsUp: boolean;
+  readonly limits: Limits;
   /** Each as the line it is sent as. */
   readonly lines: readonly string[];
-  /** For each wait: until a question is answered, and until the server ended after the client did. */
-  readonly timeoutMs: number;
 }
 
-const { command, env, hangsUp, lines, timeoutMs } = JSON.parse(await Bun.stdin.text()) as Plan;
+export interface Report {
+  /** `stayed`: the client had to end it. `output-limit`: it said more than anybody reads, and that is not repeated. */
+  readonly ending: 'exited' | 'output-limit' | 'stayed';
+  /** `null` when the client ended it. */
+  readonly exitCode: number | null;
+  /** Whether its last line was ended like every other one. */
+  readonly isLastLineEnded: boolean;
+  readonly stderr: string;
+  readonly told: readonly string[];
+  /** Questions without an answer. After the first one nothing more is asked, unless all were asked at once. */
+  readonly unanswered: readonly unknown[];
+  /** Answers to nothing that was asked by then: given twice, too early, or to somebody else. */
+  readonly unasked: readonly unknown[];
+}
+
+/** Whether it came in time. What waits for the time does not keep the client. */
+const inTime = (event: Promise<unknown>, limitMs: number): Promise<boolean> =>
+  Promise.race([event.then(() => true), after(Math.max(0, limitMs), false, { ref: false })]);
 
 const parsed = (line: string): { readonly id?: unknown; readonly method?: unknown } => {
   try {
@@ -30,73 +61,149 @@ const parsed = (line: string): { readonly id?: unknown; readonly method?: unknow
   }
 };
 
-const server = Bun.spawn([...command], {
-  env: { ...process.env, ...env },
-  stderr: 'pipe',
-  stdin: 'pipe',
-  stdout: 'pipe',
-});
-/** Whether it came first. What waits for the time does not keep the client. */
-const inTime = (event: Promise<unknown>, limitMs: number): Promise<boolean> =>
-  Promise.race([event.then(() => true), after(limitMs, false, { ref: false })]);
-
-const told: string[] = [];
-let hasEnded = false;
-let noteLine = (): void => undefined;
-const reading = (async () => {
+/** Hands over what a stream says until it ends or has said more than `limit`. */
+const listen = async (
+  stream: ReadableStream<Uint8Array>,
+  limit: number,
+  hear: (text: string) => void,
+): Promise<'ended' | 'overrun'> => {
   const decoder = new TextDecoder();
-  let rest = '';
-  for await (const chunk of server.stdout) {
-    rest += decoder.decode(chunk, { stream: true });
-    const complete = rest.split('\n');
-    rest = complete.pop() ?? '';
-    told.push(...complete);
-    noteLine();
-  }
-  if (rest !== '') {
-    told.push(rest);
-  }
-  hasEnded = true;
-  noteLine();
-})();
-const errors = new Response(server.stderr).text();
-
-/** Whether it came in time. A server that ended says nothing more. */
-const until = async (holds: () => boolean): Promise<boolean> => {
-  const deadline = performance.now() + timeoutMs;
-  while (!holds()) {
-    const next = new Promise<void>((resolve) => {
-      noteLine = resolve;
-    });
-    if (hasEnded || !(await inTime(next, Math.max(0, deadline - performance.now())))) {
-      return holds();
+  let length = 0;
+  for await (const chunk of stream) {
+    const text = decoder.decode(chunk, { stream: true });
+    length += JSON.stringify(text).length;
+    if (length > limit) {
+      return 'overrun';
     }
+    hear(text);
   }
-  return true;
+  return 'ended';
 };
 
-const unanswered: unknown[] = [];
-for (const line of lines) {
-  try {
-    server.stdin.write(`${line}\n`);
-    await server.stdin.flush();
-  } catch {
-    // It ended before it was told everything, which its ending shows.
-    break;
+/** What the server says on its standard output, line by line, joined with what it was asked. */
+const createTranscript = () => {
+  const told: string[] = [];
+  const outstanding = new Set<unknown>();
+  const unasked: unknown[] = [];
+  let rest = '';
+  let wake = (): void => undefined;
+  const note = (line: string): void => {
+    told.push(line);
+    const { id, method } = parsed(line);
+    // An error that answers nobody in particular has no identifier to give.
+    if (id !== undefined && id !== null && method === undefined && !outstanding.delete(id)) {
+      unasked.push(id);
+    }
+  };
+  return {
+    ask: (id: unknown): void => {
+      outstanding.add(id);
+    },
+    hear: (text: string): void => {
+      const lines = (rest + text).split('\n');
+      rest = lines.pop() ?? '';
+      lines.forEach(note);
+      wake();
+    },
+    isWaiting: (): boolean => outstanding.size > 0,
+    /** Resolves with the next thing that is heard. */
+    next: (): Promise<void> =>
+      new Promise((resolve) => {
+        wake = resolve;
+      }),
+    summary: () => {
+      const isLastLineEnded = rest === '';
+      if (!isLastLineEnded) {
+        note(rest);
+      }
+      return { isLastLineEnded, told, unanswered: [...outstanding], unasked };
+    },
+  };
+};
+
+export const converseWith = async ({ command, env, hangsUp, limits, lines }: Plan): Promise<Report> => {
+  const server = Bun.spawn([...command], {
+    env: { ...process.env, ...env },
+    stderr: 'pipe',
+    stdin: 'pipe',
+    stdout: 'pipe',
+  });
+  const transcript = createTranscript();
+  let stderr = '';
+  let hasOverrun = false;
+  const reading = Promise.all(
+    [
+      listen(server.stdout, limits.streamLength, transcript.hear),
+      listen(server.stderr, limits.streamLength, (text) => {
+        stderr += text;
+      }),
+    ].map(async (stream) => {
+      if ((await stream) === 'overrun') {
+        hasOverrun = true;
+        server.kill('SIGKILL');
+      }
+    }),
+  );
+  const isOver = Promise.race([reading, server.exited]);
+  const talkingUntil = performance.now() + limits.conversationMs;
+
+  /** Whether everything asked so far is answered in time. A server that ended says nothing more. */
+  const isAnswered = async (): Promise<boolean> => {
+    const until = Math.min(talkingUntil, performance.now() + limits.answerMs);
+    let isListening = true;
+    while (transcript.isWaiting() && isListening) {
+      const heard = transcript.next().then(() => 'heard');
+      const ended = isOver.then(() => reading).then(() => 'ended');
+      const what = await Promise.race([
+        heard,
+        ended,
+        after(Math.max(0, until - performance.now()), 'late', { ref: false }),
+      ]);
+      isListening = what === 'heard';
+    }
+    return !transcript.isWaiting();
+  };
+
+  for (const line of lines) {
+    const { id, method } = parsed(line);
+    const isQuestion = id !== undefined && method !== undefined;
+    if (isQuestion) {
+      transcript.ask(id);
+    }
+    try {
+      server.stdin.write(`${line}\n`);
+      await inTime(Promise.resolve(server.stdin.flush()), limits.answerMs);
+    } catch {
+      // It ended before it was told everything, which its ending shows.
+      break;
+    }
+    if (isQuestion && !hangsUp && !(await isAnswered())) {
+      break;
+    }
   }
-  const { id, method } = parsed(line);
-  if (hangsUp || id === undefined || method === undefined) {
-    continue;
+  await inTime(
+    Promise.resolve(server.stdin.end()).catch(() => undefined),
+    limits.endMs,
+  );
+  const endedByItself = await inTime(server.exited, limits.endMs);
+  if (!endedByItself) {
+    server.kill('SIGKILL');
   }
-  if (!(await until(() => told.some((answer) => parsed(answer).id === id && parsed(answer).method === undefined)))) {
-    unanswered.push(id);
+  const exitCode = await server.exited;
+  // What the server started and left behind may hold its output open for ever.
+  await inTime(reading, limits.endMs);
+  const { told, ...summary } = transcript.summary();
+  if (hasOverrun) {
+    return { ...summary, ending: 'output-limit', exitCode: null, isLastLineEnded: false, stderr: '', told: [] };
   }
+  return endedByItself
+    ? { ...summary, ending: 'exited', exitCode, stderr, told }
+    : { ...summary, ending: 'stayed', exitCode: null, stderr, told };
+};
+
+if (import.meta.main) {
+  const report = await converseWith(JSON.parse(await Bun.stdin.text()) as Plan);
+  await Bun.write(Bun.stdout, `${JSON.stringify(report)}\n`);
+  // Streams that are still open would keep it.
+  process.exit(0);
 }
-await Promise.resolve(server.stdin.end()).catch(() => undefined);
-const endedByItself = await inTime(server.exited, timeoutMs);
-if (!endedByItself) {
-  server.kill('SIGKILL');
-}
-const exitCode = await server.exited;
-await reading;
-process.stdout.write(`${JSON.stringify({ endedByItself, exitCode, stderr: await errors, told, unanswered })}\n`);
