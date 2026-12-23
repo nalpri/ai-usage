@@ -50,8 +50,10 @@ describe('a question for a candidate', () => {
   });
 
   test('is refused when the reference is asked something that a candidate cannot be', () => {
-    const request = { body: '{"label":"one"}', method: 'POST', path: '/rpc/sync/setMachineLabel' } as const;
-    expect(() => restRequest(request)).toThrow('without the envelope');
+    for (const body of ['{"label":"one"}', '{"json":{"label":"one"},"meta":[]}']) {
+      const request = { body, method: 'POST', path: '/rpc/sync/setMachineLabel' } as const;
+      expect(() => restRequest(request)).toThrow('another envelope');
+    }
   });
 
   test('knows every procedure that the reference reads with GET', async () => {

@@ -7,6 +7,8 @@ import path from 'node:path';
 const APPLICATION = path.join(import.meta.dir, '..', 'application');
 const API = '/api/v1';
 const DESCRIPTION = '/api/v1/openapi.json';
+/** Where the reference answers its procedures. A candidate has nothing there, and neither has the stand-in. */
+const RPC = '/rpc';
 const { rpcGetPaths } = (await import(
   path.join(APPLICATION, 'packages/web-contract/src/rpc-get-paths.generated.ts')
 )) as { readonly rpcGetPaths: readonly string[] };
@@ -69,11 +71,17 @@ const answerOf = async (response: Response, isRead: boolean): Promise<Response> 
   return new Response(refusal(code, message, data), { headers, status });
 };
 
+const isBelow = (prefix: string, { pathname }: URL): boolean =>
+  pathname === prefix || pathname.startsWith(`${prefix}/`);
+
 const behindApi =
   (answer: Answer): Answer =>
   async (request) => {
     const url = new URL(request.url);
-    if (!(url.pathname === API || url.pathname.startsWith(`${API}/`)) || url.pathname === DESCRIPTION) {
+    if (isBelow(RPC, url)) {
+      return new Response('Nothing is here.', { status: 404 });
+    }
+    if (!isBelow(API, url) || url.pathname === DESCRIPTION) {
       return await answer(request);
     }
     const isRead = rpcGetPaths.includes(url.pathname.slice(API.length + 1));

@@ -1,16 +1,15 @@
-import { existsSync } from 'node:fs';
-import { lstat, realpath } from 'node:fs/promises';
+import { readdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { Schema } from 'effect';
 import { readRecordFile } from '../decode';
 import { digestTree } from '../digest';
 import type { Implementation } from '../packets/comparisons';
-import { VerificationRefusal } from '../refusal';
+import { errorCode, VerificationRefusal } from '../refusal';
 import { candidateAdapter } from '../replay/native-adapter';
 import { systemLibrariesOf } from '../sandbox/elf';
 import { resolveHostTools, withLibraries } from '../sandbox/host-tools';
 
-/** What a build says of itself. It is not believed: a program it names and does not hold is found missing when asked. */
+/** What a build says of itself. The names of its programs are not believed: what counts is what the directory holds. */
 const CandidateRecord = Schema.Struct({
   binaries: Schema.Array(Schema.String),
   commit: Schema.NullOr(Schema.String.check(Schema.isPattern(/^[0-9a-f]{40}$/))),
@@ -27,11 +26,16 @@ export interface Candidate {
   readonly sha256: string;
 }
 
-/** Programs of a product, and none of the links to a file of somebody else. */
-const programsOf = async (directory: string, names: readonly string[]): Promise<string[]> => {
-  const files = names.map((name) => path.join(directory, 'bin', path.basename(name)));
-  const isFile = await Promise.all(files.map(async (file) => existsSync(file) && (await lstat(file)).isFile()));
-  return files.filter((_, index) => isFile[index]);
+/** Programs of a product, and none of the links to a file of somebody else. Without any, each is found missing. */
+const programsOf = async (directory: string): Promise<string[]> => {
+  const programs = path.join(directory, 'bin');
+  const entries = await readdir(programs, { withFileTypes: true }).catch((error: unknown) => {
+    if (errorCode(error) === 'ENOENT') {
+      return [];
+    }
+    throw error;
+  });
+  return entries.filter((entry) => entry.isFile()).map(({ name }) => path.join(programs, name));
 };
 
 /** Opens a candidate without running any of it: its record, its digest and the headers of its programs are read. */
@@ -51,7 +55,7 @@ export const openCandidate = async (requested: string, bun: string): Promise<Can
       'The candidate was built without the seams of the harness, so it can be neither interrupted nor given quota events.',
     );
   }
-  const programs = await programsOf(directory, record.binaries);
+  const programs = await programsOf(directory);
   return {
     commit: record.commit,
     directory,

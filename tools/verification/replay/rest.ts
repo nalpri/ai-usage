@@ -52,10 +52,10 @@ const plainInput = (body: string): string => {
     return body;
   }
   const input = valueAt(sent, ['json']);
-  if (input === undefined) {
+  if (input === undefined || Object.keys(sent as Record<string, JsonValue>).length > 1) {
     throw new VerificationRefusal(
       'replay.untranslatable-request',
-      'A request without the envelope of the reference says nothing to a candidate, which takes the input itself.',
+      'A candidate takes the input itself, so nothing can stand for another envelope than {"json": <input>}.',
     );
   }
   const text = body.startsWith(ENVELOPE_START) ? body.slice(ENVELOPE_START.length, -ENVELOPE_END.length) : '';

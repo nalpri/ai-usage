@@ -300,8 +300,10 @@ A candidate answers a procedure at `POST /api/v1/<namespace>/<procedure>`, with
 plain JSON in both directions and one shape of refusal:
 `{"error":{"code","message","data"}}`. The adapter writes each question in those
 words and each answer in the words of the reference, by the rules of the table
-above. A refusal in any other shape is reported as it is. Requests outside the
-procedures are sent unchanged.
+above. A refusal in any other shape is reported as it is. A body that is no JSON
+is sent as it is. One with another envelope than `{"json": <input>}` has no
+counterpart, so a scenario that sends one is `invalid` for a candidate. Requests
+outside the procedures are sent unchanged.
 
 ### Decided differences
 
