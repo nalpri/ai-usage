@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { readElf, systemLibrariesOf } from './elf';
@@ -54,11 +54,17 @@ const programNaming = async (
   return file;
 };
 
+/** Where `/lib` is a link to `/usr/lib`, one library has two names, and either one loads it. */
+const filesBehind = async (libraries: readonly string[]): Promise<string[]> => [
+  ...new Set((await Promise.all(libraries.map((library) => realpath(library)))).sort()),
+];
+
 describe('the headers of a program', () => {
-  test('name what its own loader says it loads', async () => {
+  test('name the files that its own loader says it loads', async () => {
     const tools = await resolveHostTools();
     for (const program of [process.execPath, ...Object.values(tools)]) {
-      expect(await systemLibrariesOf([program])).toEqual([...new Set(await loadedObjects(program))].sort());
+      const named = await filesBehind(await systemLibrariesOf([program]));
+      expect(named).toEqual(await filesBehind(await loadedObjects(program)));
     }
   });
 
