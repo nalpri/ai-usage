@@ -5,6 +5,7 @@
 //! answered here by an `Answer` of [`Services`](services::Services), in the module of its namespace.
 
 mod announcements;
+mod idle;
 mod listener;
 mod operation;
 mod quota;
@@ -19,14 +20,19 @@ use std::time::Duration;
 
 use ai_usage_platform::clock::{Clock, ClockError};
 use tokio::net::TcpListener;
+use tokio::runtime::Runtime;
 use tokio::signal::unix::{SignalKind, signal};
 
 use crate::announcements::AnnouncementReader;
+use crate::idle::IdleListener;
 use crate::services::Services;
 use crate::settings::{Settings, SettingsError};
 
 /// How long the requests under way may take to end once the server has to stop.
 const DRAIN: Duration = Duration::from_secs(2);
+
+/// How long a connection may stay open with nothing moving on it.
+const IDLE: Duration = Duration::from_secs(45);
 
 #[derive(Debug, thiserror::Error)]
 enum StartError {
@@ -34,18 +40,22 @@ enum StartError {
     Clock(#[from] ClockError),
     #[error(transparent)]
     Settings(#[from] SettingsError),
-    #[error("The HTTP client could not be made: {0}")]
-    Client(#[from] reqwest::Error),
     #[error("The web server cannot listen on http://127.0.0.1:{port}/: {error}")]
     Listen { port: u16, error: std::io::Error },
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }
 
-#[tokio::main]
 #[expect(clippy::print_stderr, reason = "this is where the program says why it stops")]
-async fn main() -> ExitCode {
-    match run().await {
+fn main() -> ExitCode {
+    let ended = Runtime::new().map_err(StartError::from).and_then(|runtime| {
+        let ended = runtime.block_on(run());
+        // A read of the store or the search for a host may still run on a thread of its own. Nothing here waits for it:
+        // it writes nothing, and it ends with the process.
+        runtime.shutdown_background();
+        ended
+    });
+    match ended {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{error}");
@@ -58,7 +68,7 @@ async fn main() -> ExitCode {
 async fn run() -> Result<(), StartError> {
     let clock = Clock::from_environment()?;
     let Settings { database, port } = Settings::from_environment()?;
-    let services = Services::new(database, clock, AnnouncementReader::of_public_page(clock)?);
+    let services = Services::new(database, clock, AnnouncementReader::of_public_page(clock));
 
     let (mut interrupted, mut terminated) = (signal(SignalKind::interrupt())?, signal(SignalKind::terminate())?);
     let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port))
@@ -68,6 +78,7 @@ async fn run() -> Result<(), StartError> {
 
     let (stop, stopped) = tokio::sync::watch::channel(false);
     let mut until_stopped = stopped.clone();
+    let listener = IdleListener { limit: IDLE, listener };
     let server = axum::serve(listener, listener::application(services, port)).with_graceful_shutdown(async move {
         // An error says that the sender is gone, which it is not before the server.
         let _ = until_stopped.wait_for(|is_stopped| *is_stopped).await;
@@ -79,7 +90,7 @@ async fn run() -> Result<(), StartError> {
         _ = terminated.recv() => {}
     }
     stop.send_replace(true);
-    // Past that time, the requests that are left end with the process.
+    // The requests that are left after that time end with the process.
     tokio::time::timeout(DRAIN, server).await.unwrap_or(Ok(()))?;
     Ok(())
 }

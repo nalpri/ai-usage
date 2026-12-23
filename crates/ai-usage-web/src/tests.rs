@@ -346,6 +346,21 @@ async fn a_body_past_the_limit_is_refused_with_or_without_its_length() {
 }
 
 #[tokio::test]
+async fn a_refusal_past_the_limit_of_answers_is_withheld() {
+    let server = Server::of(Store::new(&golden(), "accounts")).await;
+    // Each member costs more in the answer, which names it, than in the request.
+    let members = |count: usize| {
+        let members: Vec<String> = (0..count).map(|index| format!("\"{index:06}\":0")).collect();
+        format!("{{{}}}", members.join(","))
+    };
+    let (status, _, body) = answer_of(server.post(ANNOUNCEMENTS, members(1000))).await;
+    assert_eq!((status, code_of(&body)), (StatusCode::BAD_REQUEST, "BAD_REQUEST"));
+    let (status, headers, body) = answer_of(server.post(ANNOUNCEMENTS, members(300_000))).await;
+    assert_eq!((status, code_of(&body)), (StatusCode::BAD_GATEWAY, "ResponseTooLarge"));
+    assert_eq!(headers["cache-control"], "no-store");
+}
+
+#[tokio::test]
 async fn an_answer_is_compressed_for_who_reads_it() {
     let server = Server::of(Store::new(&golden(), "accounts")).await;
     for (accepted, encoding) in [

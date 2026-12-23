@@ -1,10 +1,18 @@
 //! The program: what it listens on, and how it starts and stops.
-#![allow(clippy::unwrap_used, reason = "the helpers of these tests fail with the test")]
+#![allow(
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "the helpers of these tests fail with the test"
+)]
 
-use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::io::{BufRead as _, BufReader, ErrorKind, Read as _, Write as _};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::process::{Child, Command, Stdio};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
 
+use ai_usage_store_writer::StoreWriter;
+use rusqlite::Connection;
 use tempfile::TempDir;
 
 fn server(home: &TempDir, port: &str) -> Command {
@@ -13,6 +21,9 @@ fn server(home: &TempDir, port: &str) -> Command {
         .env_clear()
         .env("HOME", home.path())
         .env("PORT", port)
+        // A machine without certificates, which only the announcements need.
+        .env("SSL_CERT_FILE", "/dev/null")
+        .env("SSL_CERT_DIR", home.path().join("none"))
         .current_dir(home.path())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -29,6 +40,27 @@ impl Drop for Running {
     }
 }
 
+impl Running {
+    /// Starts a server and waits until it listens.
+    fn start(home: &TempDir, port: u16) -> Self {
+        let mut running = Self(server(home, &port.to_string()).spawn().unwrap());
+        let mut line = String::new();
+        BufReader::new(running.0.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        assert_eq!(line, format!("Listening on http://127.0.0.1:{port}/\n"));
+        running
+    }
+
+    fn terminate(&self) {
+        let sent = Command::new("kill")
+            .args(["-TERM", &self.0.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(sent.success());
+    }
+}
+
 /// A port that was free a moment ago.
 fn free_port() -> u16 {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
@@ -39,12 +71,7 @@ fn free_port() -> u16 {
 fn it_answers_on_the_loopback_until_it_is_told_to_stop() {
     let home = TempDir::new().unwrap();
     let port = free_port();
-    let mut running = Running(server(&home, &port.to_string()).spawn().unwrap());
-    let mut line = String::new();
-    BufReader::new(running.0.stdout.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
-    assert_eq!(line, format!("Listening on http://127.0.0.1:{port}/\n"));
+    let mut running = Running::start(&home, port);
 
     let ask = |head: &str| {
         let mut connection = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
@@ -68,13 +95,66 @@ fn it_answers_on_the_loopback_until_it_is_told_to_stop() {
         "{error}"
     );
 
-    let stopped = Command::new("kill")
-        .args(["-TERM", &running.0.id().to_string()])
-        .status()
-        .unwrap();
-    assert!(stopped.success());
+    running.terminate();
     assert_eq!(running.0.wait().unwrap().code(), Some(0));
     assert_eq!(home.path().read_dir().unwrap().count(), 0, "it wrote in the home");
+}
+
+#[test]
+fn it_stops_in_the_middle_of_a_read_that_does_not_end() {
+    let home = TempDir::new().unwrap();
+    let database = home.path().join(".config/ai-usage/usage-store.sqlite");
+    StoreWriter::open(&database).unwrap().quiesce().unwrap();
+    Connection::open(&database)
+        .unwrap()
+        .execute_batch(
+            "DROP TABLE provider_quota_windows;
+             CREATE VIEW provider_quota_windows AS
+               WITH RECURSIVE endless(n) AS (SELECT 1 UNION ALL SELECT n FROM endless)
+               SELECT n AS observation_id, n AS provider_window_id FROM endless WHERE random() IS NULL;
+             INSERT INTO provider_quota_observations (
+               provider_key, provider_label, machine_id, source_key, source_mode, source_confidence, state,
+               first_observed_at, last_observed_at, content_hash
+             ) VALUES (
+               'codex', 'Codex', 'machine', 'source', 'poll', 'authoritative', 'ok',
+               '2026-07-15T10:00:00.000Z', '2026-07-15T10:00:00.000Z', 'hash'
+             );",
+        )
+        .unwrap();
+    let port = free_port();
+    let mut running = Running::start(&home, port);
+    let mut connection = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+    let body = r#"{"from":"2026-07-15T09:00:00.000Z","to":"2026-07-15T11:00:00.000Z"}"#;
+    let head = "POST /api/v1/quota/history HTTP/1.1\r\nhost: localhost\r\ncontent-type: application/json";
+    write!(connection, "{head}\r\ncontent-length: {}\r\n\r\n{body}", body.len()).unwrap();
+    connection.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+    let mut answer = [0; 512];
+    match connection.read(&mut answer) {
+        Ok(length) => panic!("the read ended: {}", String::from_utf8_lossy(&answer[..length])),
+        Err(error) => assert_eq!(error.kind(), ErrorKind::WouldBlock),
+    }
+
+    running.terminate();
+    let told = Instant::now();
+    let status = loop {
+        if let Some(status) = running.0.try_wait().unwrap() {
+            break status;
+        }
+        assert!(told.elapsed() < Duration::from_secs(10), "it waits for the read");
+        sleep(Duration::from_millis(50));
+    };
+    assert_eq!(status.code(), Some(0));
+}
+
+#[test]
+fn it_does_not_start_in_demo_mode() {
+    let home = TempDir::new().unwrap();
+    let output = server(&home, "3000").env("VITE_AI_USAGE_DEMO", "1").output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        "This server has no demo mode: unset VITE_AI_USAGE_DEMO.\n"
+    );
 }
 
 #[test]

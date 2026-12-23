@@ -22,6 +22,9 @@ pub(crate) enum SettingsError {
     Home,
     #[error("Usage database path must be an absolute path.")]
     Database,
+    /// It would read the store of the user, which a demo never does.
+    #[error("This server has no demo mode: unset VITE_AI_USAGE_DEMO.")]
+    Demo,
 }
 
 impl Settings {
@@ -30,6 +33,9 @@ impl Settings {
     }
 
     fn of(variable: impl Fn(&str) -> Option<OsString>) -> Result<Self, SettingsError> {
+        if variable("VITE_AI_USAGE_DEMO").is_some_and(|value| value == "1") {
+            return Err(SettingsError::Demo);
+        }
         let port = variable("PORT").map_or(Ok(DEFAULT_PORT), |text| {
             text.to_str().and_then(canonical_port).ok_or(SettingsError::Port)
         })?;

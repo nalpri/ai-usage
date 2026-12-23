@@ -1,6 +1,7 @@
 //! One request for an operation, from its body to its answer.
 
 use std::error::Error;
+use std::io::Write as _;
 
 use ai_usage_contract::operation::{Access, MAXIMUM_BODY_BYTES, Operation};
 use ai_usage_contract::refusal::Refusal;
@@ -158,7 +159,7 @@ fn encode<O: Operation>(answer: &O::Answer) -> Result<Vec<u8>, Failure> {
 }
 
 /// The answer says no more than its code, so whoever runs the server finds the cause here.
-#[expect(clippy::print_stderr, reason = "the output of the server is its log")]
 fn report(operation: &str, cause: &str) {
-    eprintln!("Operation {operation} failed: {cause}");
+    // A server whose output nobody reads any more still answers.
+    let _is_written = writeln!(std::io::stderr(), "Operation {operation} failed: {cause}");
 }

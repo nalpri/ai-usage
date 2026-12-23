@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use ai_usage_contract::openapi;
-use ai_usage_contract::operation::path_of;
+use ai_usage_contract::operation::{MAXIMUM_BODY_BYTES, path_of};
 use ai_usage_contract::refusal::Refusal;
 use axum::Router;
 use axum::body::{Body, Bytes};
@@ -91,9 +91,13 @@ pub(crate) fn answered(body: impl Into<Body>) -> Response {
     ([(CONTENT_TYPE, "application/json")], body.into()).into_response()
 }
 
-/// What an operation refuses.
+/// What an operation refuses. It may name each thing that is wrong with a request, and is held to the limit of answers.
 pub(crate) fn refused(refusal: &Refusal) -> Response {
-    encoded(refusal, "application/json")
+    let body = body_of(refusal);
+    if body.len() > MAXIMUM_BODY_BYTES {
+        return rejected(&Refusal::answer_too_large());
+    }
+    with_status(refusal, "application/json", body)
 }
 
 /// What never reached the operation, or came back from it and was withheld. No cache may answer with it later.
@@ -108,9 +112,16 @@ pub(crate) fn rejected(refusal: &Refusal) -> Response {
 }
 
 fn encoded(refusal: &Refusal, content_type: &'static str) -> Response {
+    with_status(refusal, content_type, body_of(refusal))
+}
+
+/// A refusal is made of texts, which always encode.
+fn body_of(refusal: &Refusal) -> Vec<u8> {
+    serde_json::to_vec(refusal).unwrap_or_default()
+}
+
+fn with_status(refusal: &Refusal, content_type: &'static str, body: Vec<u8>) -> Response {
     let status = StatusCode::from_u16(refusal.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    // A refusal is made of texts, which always encode.
-    let body = serde_json::to_vec(refusal).unwrap_or_default();
     (status, [(CONTENT_TYPE, content_type)], body).into_response()
 }
 

@@ -28,7 +28,6 @@ const POSTS: &str = "https://x.com/thsottiaux/status/";
 /// Reads the page when somebody asks, at most once in five minutes, and once in a minute while it fails.
 #[derive(Clone)]
 pub(crate) struct AnnouncementReader {
-    client: reqwest::Client,
     page: Arc<str>,
     now_ms: Arc<dyn Fn() -> i64 + Send + Sync>,
     state: Arc<Mutex<State>>,
@@ -36,6 +35,8 @@ pub(crate) struct AnnouncementReader {
 
 #[derive(Default)]
 struct State {
+    /// Made when the page is first read. A machine without certificates cannot make one, and still has the rest.
+    client: Option<reqwest::Client>,
     latest: Option<ResetAnnouncements>,
     /// The page is not asked before this instant.
     retry_at_ms: i64,
@@ -65,21 +66,16 @@ pub(crate) enum AnnouncementError {
 }
 
 impl AnnouncementReader {
-    pub(crate) fn of_public_page(clock: Clock) -> Result<Self, reqwest::Error> {
+    pub(crate) fn of_public_page(clock: Clock) -> Self {
         Self::new(PAGE, move || clock.now().as_millisecond())
     }
 
-    fn new(page: &str, now_ms: impl Fn() -> i64 + Send + Sync + 'static) -> Result<Self, reqwest::Error> {
-        Ok(Self {
-            client: reqwest::Client::builder()
-                .user_agent(USER_AGENT)
-                .timeout(DEADLINE)
-                .redirect(Policy::none())
-                .build()?,
+    fn new(page: &str, now_ms: impl Fn() -> i64 + Send + Sync + 'static) -> Self {
+        Self {
             page: page.into(),
             now_ms: Arc::new(now_ms),
             state: Arc::default(),
-        })
+        }
     }
 
     /// The latest announcements. They are marked as stale when the page could not be read again.
@@ -95,7 +91,7 @@ impl AnnouncementReader {
             return state.latest.clone().ok_or(AnnouncementError::Waiting);
         }
         state.retry_at_ms = (self.now_ms)() + MINUTE_MS;
-        match self.fetch().await {
+        match self.fetch(&mut state.client).await {
             Ok(latest) => {
                 state.retry_at_ms = (self.now_ms)() + 5 * MINUTE_MS;
                 state.latest = Some(latest.clone());
@@ -118,8 +114,18 @@ impl AnnouncementReader {
         }
     }
 
-    async fn fetch(&self) -> Result<ResetAnnouncements, AnnouncementError> {
-        let response = self.client.get(self.page.as_ref()).send().await?;
+    async fn fetch(&self, client: &mut Option<reqwest::Client>) -> Result<ResetAnnouncements, AnnouncementError> {
+        let client = match client {
+            Some(client) => client,
+            None => client.insert(
+                reqwest::Client::builder()
+                    .user_agent(USER_AGENT)
+                    .timeout(DEADLINE)
+                    .redirect(Policy::none())
+                    .build()?,
+            ),
+        };
+        let response = client.get(self.page.as_ref()).send().await?;
         let status = response.status();
         if !status.is_success() {
             let retry_after = response
@@ -170,10 +176,38 @@ fn retry_delay_ms(retry_after: Option<&str>, now_ms: i64) -> i64 {
     delay_ms.unwrap_or(MINUTE_MS).max(MINUTE_MS)
 }
 
+/// The text of a page, with a replacement for what is no character, so that one of them does not hide every event: bytes
+/// out of UTF-8, and the escape of half a pair of surrogates, which JavaScript writes when it cuts a text in the middle.
+fn json_of(body: &[u8]) -> String {
+    let text = String::from_utf8_lossy(body);
+    let mut rest = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let mut whole = String::with_capacity(rest.len());
+    while let Some(at) = rest.find('\\') {
+        let (before, escape) = rest.split_at(at);
+        whole.push_str(before);
+        let (length, is_half) = match (escaped_unit(escape), escape.get(6..).and_then(escaped_unit)) {
+            (Some(0xd800..=0xdbff), Some(0xdc00..=0xdfff)) => (12, false),
+            (Some(0xd800..=0xdfff), _) => (6, true),
+            // The backslash and what it escapes, which may be another backslash.
+            _ => (escape.chars().take(2).map(char::len_utf8).sum(), false),
+        };
+        let (escaped, after) = escape.split_at(length);
+        whole.push_str(if is_half { r"\ufffd" } else { escaped });
+        rest = after;
+    }
+    whole.push_str(rest);
+    whole
+}
+
+/// The code unit of a text that starts with `\uXXXX`.
+fn escaped_unit(text: &str) -> Option<u16> {
+    u16::from_str_radix(text.strip_prefix("\\u")?.get(..4)?, 16).ok()
+}
+
 /// The announcements among the events of the page, latest first. The others are forecasts, or of a kind that is not
 /// known here.
 fn events_of(body: &[u8]) -> Result<Vec<ResetAnnouncement>, AnnouncementError> {
-    let page: Value = serde_json::from_slice(body).map_err(|_| AnnouncementError::Unreadable)?;
+    let page: Value = serde_json::from_str(&json_of(body)).map_err(|_| AnnouncementError::Unreadable)?;
     let listed = page
         .get("events")
         .and_then(Value::as_array)
@@ -253,7 +287,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn reader(page: &str, now_ms: impl Fn() -> i64 + Send + Sync + 'static) -> AnnouncementReader {
-        AnnouncementReader::new(page, now_ms).unwrap()
+        AnnouncementReader::new(page, now_ms)
     }
 
     fn post(id: &str) -> Value {
@@ -273,6 +307,35 @@ pub(crate) mod tests {
 
     fn json_answer(body: &Value) -> Response {
         body.to_string().into_response()
+    }
+
+    #[test]
+    fn a_character_that_is_none_hides_no_event() {
+        let event = |title: &str| {
+            let post = post("1").to_string();
+            format!(
+                r#"{{"events": [{}, "title": "{title}"}}]}}"#,
+                post.trim_end_matches('}')
+            )
+        };
+        for title in [
+            r"\ud83d",
+            r"\ude00\ud83d",
+            r"\ud83d\ud83d\ude00",
+            r"\\\ud83d",
+            r"\ud83dé",
+        ] {
+            assert_eq!(events_of(event(title).as_bytes()).unwrap().len(), 1, "{title}");
+        }
+        assert_eq!(
+            json_of(br"\ud83d\ude00 \\ud83d \u00e9 \n\ud83d"),
+            r"\ud83d\ude00 \\ud83d \u00e9 \n\ufffd"
+        );
+        let marked = [b"\xef\xbb\xbf", event("\u{1f600}").as_bytes()].concat();
+        assert_eq!(events_of(&marked).unwrap().len(), 1);
+        let broken = event("cut").replace("cut", "\u{e9}").into_bytes();
+        let broken: Vec<u8> = broken.into_iter().filter(|byte| *byte != 0xa9).collect();
+        assert_eq!(events_of(&broken).unwrap().len(), 1);
     }
 
     #[tokio::test]
