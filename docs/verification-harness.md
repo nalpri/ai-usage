@@ -352,8 +352,27 @@ reports which ones the reference meets and fails on none of them. A run of five
 is judged by its worst value. Two implementations are also compared phase by
 phase, for what no budget of the engine's own process shows. A candidate may not
 hold 32 MiB more than the reference in other processes, publish more often, run
-its sources less often, or have more runs without success. Its own processor time, memory and bytes are for the
-budgets alone.
+its sources less often, or have more runs without success. Its own processor
+time, memory and bytes are for the budgets alone.
+
+The reference, worst of five runs. Memory is that of the engine and everything it
+started; for the last two rows, that of the page server and of the command line.
+
+| | Memory at its peak | Memory at the end | Processor | Written | Publications |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| First collection of 16,000 Sessions | 757 MiB | 534 MiB | 8.0 s | 304 MiB | 1 |
+| One more answer in a Session | 822 MiB | 533 MiB | 3.7 s | 206 MiB | 1 |
+| 100 files written again | 1,203 MiB | 940 MiB | 3.9 s | 207 MiB | 1 |
+| A new quota and nothing else | 1,178 MiB | 876 MiB | 3.3 s | 221 MiB | 1 |
+| First publication of 50,000 Sessions | 1,608 MiB | 1,365 MiB | 13.4 s | 784 MiB | 1 |
+| 50 new quotas and nothing else | 382 MiB | 261 MiB | 14.2 s | 727 MiB | 50 |
+| Left alone for a minute | 444 MiB | 181 MiB | 1.0 s | 0.0 MiB | 0 |
+| Page server | 99 MiB | 99 MiB | 0.4 s | 2.4 MiB | — |
+| Report on the command line | 503 MiB | 451 MiB | 1.1 s | 0.3 MiB | — |
+
+A quota alone always writes the whole report again. More than 50,000 Sessions are
+never published: the publication fails and is tried again for ever, while readers
+keep the previous report. `publication-160000` therefore has no numbers.
 
 ## Packets, receipts and status
 

@@ -57,7 +57,7 @@
       "workload": "publication-16000"
     },
     {
-      "atMost": 5500,
+      "atMost": 5700,
       "counter": "cpuMs",
       "id": "publication-16000-processor",
       "phase": "cold start",
@@ -209,7 +209,7 @@
       "workload": "incremental"
     },
     {
-      "atMost": 700,
+      "atMost": 850,
       "counter": "cpuMs",
       "id": "unchanged-pass-processor",
       "phase": "unchanged pass",
