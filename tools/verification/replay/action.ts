@@ -9,6 +9,13 @@ export interface HttpRequest {
   readonly path: string;
 }
 
+/**
+ * A moment at which an implementation can be killed. Its writer then holds an open transaction:
+ * - `quota-import`: the observations, the events and the cursors of the first batch that has cursors are written;
+ * - `publication`: the new revision is written and named current.
+ */
+export type InterruptionPoint = 'publication' | 'quota-import';
+
 export interface ProcedureCall {
   /** The fields of the input that repeat what an earlier answer said. The scenario decides all the others. */
   readonly answered?: readonly string[];
@@ -20,8 +27,8 @@ export interface ProcedureCall {
 export type ProductAction =
   /** One command-line invocation. `besideEngine` gives it an engine to find and counts its attempts to reach it. */
   | { readonly arguments: readonly string[]; readonly besideEngine?: true; readonly kind: 'cli' }
-  /** One engine command in a process of its own, given as the raw text it receives. */
-  | { readonly kind: 'engine-once'; readonly request: string }
+  /** One engine command in a process of its own, given as the raw text it receives. It may be killed on the way. */
+  | { readonly interruptedAt?: InterruptionPoint; readonly kind: 'engine-once'; readonly request: string }
   /** Requests to a serving engine's private endpoint. */
   | { readonly kind: 'engine-http'; readonly requests: readonly HttpRequest[] }
   /** Questions the pages ask, by the name and the input of each. How they travel is the adapter's affair. */

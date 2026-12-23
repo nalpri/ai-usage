@@ -1,14 +1,16 @@
 import path from 'node:path';
 import { canonicalJson, digestJson, type JsonValue } from '../digest';
 import { VerificationRefusal } from '../refusal';
-import { type Clock, INNER, TRANSPILER_CACHE } from '../sandbox/environment';
+import { type Clock, INNER, INTERRUPTED_LOG, TRANSPILER_CACHE } from '../sandbox/environment';
 import { decodeFixture, type Fixture } from '../sandbox/fixture';
 import type { ProductTree } from '../sandbox/namespace';
 import { type Sandbox, withSandbox } from '../sandbox/sandbox';
 import { captureTree } from '../sandbox/world';
-import type { Action, ActionRecord, Observation, ProcedureCall } from './action';
+import type { Action, ActionRecord, InterruptionPoint, Observation, ProcedureCall } from './action';
 import type { Adapter, Places } from './adapter';
+import { withAlteration } from './alterations';
 import { conversationsOf } from './conversations';
+import { type FileIdentities, nameFileIdentities } from './file-identity';
 import { fileRecords, isStorePrivate } from './files';
 import { createLabeller, identifiersIn } from './opaque';
 import { labelPlaces } from './places';
@@ -34,6 +36,8 @@ export interface Scenario {
   /** File paths are relative to the home directory. */
   readonly fixture: Fixture;
   readonly id: string;
+  /** The points at which it kills the application. */
+  readonly interruptions?: readonly InterruptionPoint[];
   readonly perform: (player: Player) => Promise<void>;
   /** Tables that an action leaves to chance, by design of the reference. Their rows are then not compared. */
   readonly undecided?: Readonly<Record<string, readonly string[]>>;
@@ -51,13 +55,14 @@ const STORE_TIMEOUT_MS = 30_000;
 const STORE_LIMIT_BYTES = 256 * 1024 * 1024;
 
 /** The harness's own files below the working directory. */
-const isHarnessFile = (relativePath: string): boolean => relativePath === TRANSPILER_CACHE;
+const isHarnessFile = (relativePath: string): boolean =>
+  relativePath === TRANSPILER_CACHE || relativePath === INTERRUPTED_LOG;
 
 /** Where the application keeps files of its own, relative to the home directory. A fixture may seed some of them. */
 const APPLICATION_STATE = '.config/ai-usage/';
 
 /** The store as SQL sees it. Nothing of the application runs meanwhile. */
-const readStore = async (sandbox: Sandbox, places: Places): Promise<StoreDump> => {
+const readStore = async (sandbox: Sandbox, places: Places, identities: FileIdentities): Promise<StoreDump> => {
   const { ending, exitCode, stderr, stdout } = await sandbox.run({
     command: [
       INNER.bun,
@@ -73,7 +78,8 @@ const readStore = async (sandbox: Sandbox, places: Places): Promise<StoreDump> =
       detail: stderr,
     });
   }
-  return readContent(JSON.parse(stdout) as StoreDump);
+  const content = readContent(JSON.parse(stdout) as StoreDump) as unknown as JsonValue;
+  return nameFileIdentities(content, identities, places) as unknown as StoreDump;
 };
 
 /** An action as it was seen. The content of the store stays apart until its identifiers are named. */
@@ -97,6 +103,16 @@ export const inputOf = (action: Action): JsonValue => {
       return { calls: action.calls.map(askedByScenario), kind: action.kind };
     default:
       return action as unknown as JsonValue;
+  }
+};
+
+/** A point nobody prepared would leave the application running to its end, and the scenario testing nothing. */
+const assertInterruptible = ({ id, interruptions = [] }: Scenario, point: InterruptionPoint): void => {
+  if (!interruptions.includes(point)) {
+    throw new VerificationRefusal(
+      'replay.undeclared-interruption',
+      `${id} does not declare that it kills at ${point}.`,
+    );
   }
 };
 
@@ -129,12 +145,15 @@ const record = async (
       }
     }
   };
-  let stored = await readStore(sandbox, places);
   let before = await look();
+  let stored = await readStore(sandbox, places, before.identities);
   await scenario.perform({
     play: async (name, action, at) => {
       if (actions.some((earlier) => earlier.record.name === name)) {
         throw new VerificationRefusal('replay.duplicate-action', `${scenario.id} performs ${name} twice.`);
+      }
+      if (action.kind === 'engine-once' && action.interruptedAt !== undefined) {
+        assertInterruptible(scenario, action.interruptedAt);
       }
       declare(action as unknown as JsonValue);
       inputs.push(inputOf(action));
@@ -149,7 +168,7 @@ const record = async (
       const touched = [...sources].filter((file) => before.modified.get(file) !== after.modified.get(file));
       const states = { after: after.manifest, before: before.manifest, touched };
       const { files, mayHaveStored } = await fileRecords(work, states, places);
-      const latest = mayHaveStored ? await readStore(sandbox, places) : stored;
+      const latest = mayHaveStored ? await readStore(sandbox, places, after.identities) : stored;
       const hasStored = canonicalJson(latest) !== canonicalJson(stored);
       const { exists, integrity = null, userVersion = null } = latest;
       actions.push({
@@ -214,7 +233,11 @@ export const replay = async (scenario: Scenario, options: ReplayOptions): Promis
     content,
   ]);
   const fixture = { ...declared, files: Object.fromEntries(files) };
-  const recording = await withSandbox({ fixture, layout: places, root: options.root, tree: options.tree }, (sandbox) =>
+  let { tree } = options;
+  for (const point of scenario.interruptions ?? []) {
+    tree = await withAlteration(tree, options.adapter.interruptions[point]);
+  }
+  const recording = await withSandbox({ fixture, layout: places, root: options.root, tree }, (sandbox) =>
     record(sandbox, scenario, options, homeBelowWork),
   );
   const performed = new Set(recording.actions.map(({ record: { name } }) => name));

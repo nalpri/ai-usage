@@ -75,6 +75,8 @@ const describeEntry = async (directory: string, { kind, mode, path: relativePath
 };
 
 export interface CapturedTree {
+  /** The path of each entry, by what the host tells it apart with. */
+  readonly identities: ReadonlyMap<string, string>;
   readonly manifest: Manifest;
   /** When each entry was last written, in milliseconds. */
   readonly modified: ReadonlyMap<string, number>;
@@ -87,11 +89,13 @@ export const captureTree = async (
 ): Promise<CapturedTree> => {
   const manifest = new Map<string, string>();
   const modified = new Map<string, number>();
+  const identities = new Map<string, string>();
   for (const entry of await walkTree(directory, skip)) {
     manifest.set(entry.path, await describeEntry(directory, entry));
     modified.set(entry.path, entry.modifiedMs);
+    identities.set(entry.identity, entry.path);
   }
-  return { manifest, modified };
+  return { identities, manifest, modified };
 };
 
 export const captureManifest = async (directory: string): Promise<Manifest> => (await captureTree(directory)).manifest;

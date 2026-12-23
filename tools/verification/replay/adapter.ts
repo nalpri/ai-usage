@@ -1,9 +1,10 @@
 import path from 'node:path';
 import type { JsonValue } from '../digest';
 import { VerificationRefusal } from '../refusal';
-import { type Clock, DEFAULT_LAYOUT, INNER, type Layout } from '../sandbox/environment';
+import { type Clock, DEFAULT_LAYOUT, INNER, INTERRUPTED_LOG, type Layout } from '../sandbox/environment';
 import type { Sandbox, StepResult } from '../sandbox/sandbox';
-import type { HttpRequest, ProductAction } from './action';
+import type { HttpRequest, InterruptionPoint, ProductAction } from './action';
+import type { Alteration } from './alterations';
 import { comparedHeaders } from './headers';
 import { framed, unframed } from './procedures';
 import { withoutTelemetry } from './telemetry';
@@ -50,6 +51,8 @@ export interface Places extends Layout {
 /** How one implementation is invoked. The runner owns the sandbox, the inputs and every observation. */
 export interface Adapter {
   readonly id: string;
+  /** What lets it be killed at each point. Applied to the scenarios that ask for it, and to no other. */
+  readonly interruptions: Readonly<Record<InterruptionPoint, Alteration>>;
   readonly perform: (sandbox: Sandbox, action: ProductAction, moment: Moment) => Promise<JsonValue>;
   readonly places: Places;
 }
@@ -73,7 +76,6 @@ const probeFailed = (what: string, { ending, exitCode, stderr }: StepResult): Ve
     detail: `${ending} ${exitCode}\n${stderr.slice(-DETAIL_LENGTH)}`,
   });
 
-/** One response as the client received it. */
 /** One response as `http-client.ts` prints it, or why there is none. */
 type Response =
   | { readonly failure: string }
@@ -88,9 +90,34 @@ interface ServerPlan {
   readonly rendezvous?: string;
 }
 
+const INTERRUPTION_VARIABLE = 'VERIFICATION_INTERRUPTION';
+
+/** The reference has no such point of its own: a line at the right place kills the process when it is told to. */
+const killedAt = (point: InterruptionPoint, file: string, before: string, when = 'true'): Alteration => ({
+  file,
+  from: before,
+  to: `if (process.env.${INTERRUPTION_VARIABLE} === '${point}' && ${when}) { process.kill(process.pid, 'SIGKILL'); }
+${before}`,
+});
+
+const INTERRUPTIONS: Adapter['interruptions'] = {
+  publication: killedAt(
+    'publication',
+    'packages/usage-store/src/served-report-store.ts',
+    "visitPublicationPhase('after-pointer');",
+  ),
+  'quota-import': killedAt(
+    'quota-import',
+    'packages/usage-store/src/provider-quota-store.ts',
+    'if (result.inserted > 0 || result.coalesced > 0 || input.checkpointUpdates.length > 0) {',
+    'input.checkpointUpdates.length > 0',
+  ),
+};
+
 /** The TypeScript application, invoked the way its own scripts invoke it, at the places it is given. */
 export const typeScriptAdapter = (id: string, places: Places): Adapter => ({
   id,
+  interruptions: INTERRUPTIONS,
   perform: async (sandbox, action, { clock, timeZone }) => {
     const { enginePort, home, logs, product, webPort } = places;
     const bun = [INNER.bun, '--no-env-file'];
@@ -99,12 +126,20 @@ export const typeScriptAdapter = (id: string, places: Places): Adapter => ({
     const environment = { AI_USAGE_LOG_DIR: logs, AI_USAGE_ROOT_DIR: product, TZ: timeZone };
     const run = (
       command: readonly string[],
-      { input, timeoutMs = ACTION_TIMEOUT_MS }: { readonly input?: JsonValue; readonly timeoutMs?: number } = {},
+      {
+        env = {},
+        input,
+        timeoutMs = ACTION_TIMEOUT_MS,
+      }: {
+        readonly env?: Readonly<Record<string, string>>;
+        readonly input?: JsonValue;
+        readonly timeoutMs?: number;
+      } = {},
     ): Promise<StepResult> =>
       sandbox.run({
         clock,
         command,
-        env: environment,
+        env: { ...environment, ...env },
         ...(input === undefined ? {} : { stdin: JSON.stringify(input) }),
         timeoutMs,
       });
@@ -199,8 +234,14 @@ export const typeScriptAdapter = (id: string, places: Places): Adapter => ({
         const { connections, ...result } = JSON.parse(probe.stdout) as Ended & { readonly connections: number };
         return { ...describeProcess(result), engineConnections: connections };
       }
-      case 'engine-once':
-        return describeProcess(await run([...engine, 'once', action.request]));
+      case 'engine-once': {
+        const { interruptedAt, request } = action;
+        const env = {
+          [INTERRUPTION_VARIABLE]: interruptedAt ?? '',
+          AI_USAGE_LOG_DIR: path.posix.join(INNER.work, INTERRUPTED_LOG),
+        };
+        return describeProcess(await run([...engine, 'once', request], interruptedAt === undefined ? {} : { env }));
+      }
       case 'engine-http': {
         const { result, server } = await serve(engineServer, (ask) => ask(action.requests));
         return { responses: result, server };

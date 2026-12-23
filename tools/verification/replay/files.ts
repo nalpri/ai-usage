@@ -19,6 +19,9 @@ const PRIVATE_FILES =
 const CACHES = '<home>/.cache';
 /** How other programs find a serving engine and what lets them in: gone with it, its owner's alone, never published. */
 const RENDEZVOUS = '<home>/.config/ai-usage/engine/rendezvous.json';
+/** What keeps a second writer out. It names a process, and an engine that is killed leaves it to the next one. */
+const WRITER_LOCK = '<home>/.config/ai-usage/usage-store.sqlite.engine.lock';
+const TOLD_WITHOUT_CONTENT: ReadonlySet<string> = new Set([RENDEZVOUS, WRITER_LOCK]);
 
 /** More of a file than this tells nothing more, and is not published. */
 const MAX_CONTENT_LENGTH = 8 * 1024;
@@ -72,7 +75,7 @@ const describe = async (work: string, change: FileChange, placed: string, after:
   }
   const file = { change: change.change, kind, ...(mode === undefined ? {} : { mode }), path: placed };
   // Only what the walk found to be a regular file is opened: a link could lead out of the sandbox.
-  return kind !== 'file' || placed === RENDEZVOUS || isPrivateFile(file)
+  return kind !== 'file' || TOLD_WITHOUT_CONTENT.has(placed) || isPrivateFile(file)
     ? file
     : { ...file, content: contentOf(await readFile(path.join(work, change.path), 'utf8')) };
 };
