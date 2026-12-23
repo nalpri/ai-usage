@@ -90,6 +90,8 @@ impl StoreFailure {
             Self::Sqlite(error) => match error.sqlite_error_code() {
                 Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => StoreErrorReason::Busy,
                 Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase) => StoreErrorReason::Corrupt,
+                // A function that reads a stored JSON says so without a code of its own.
+                _ if sqlite_message(error).contains("malformed JSON") => StoreErrorReason::Corrupt,
                 _ => StoreErrorReason::StorageFailure,
             },
             Self::PrivateFile(error) if error.is_unsafe() => StoreErrorReason::Corrupt,

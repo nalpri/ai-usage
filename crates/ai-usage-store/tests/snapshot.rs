@@ -6,7 +6,8 @@ use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use ai_usage_store::{StoreErrorReason, StoreFailure, StoreSnapshot};
+use ai_usage_store::private_files::sidecars_of;
+use ai_usage_store::{StoreError, StoreErrorReason, StoreFailure, StoreSnapshot};
 use rusqlite::Connection;
 use tempfile::TempDir;
 
@@ -101,6 +102,62 @@ fn a_store_of_this_version_is_read_and_left_as_it_was() {
     assert_eq!(generation(&StoreSnapshot::open(&store.path()).unwrap()), 0);
 }
 
+/// The engine leaves the mode when it stops. A store whose engine was killed is still in it.
+#[test]
+fn a_store_in_wal_mode_gets_the_two_files_of_sqlite_and_nothing_else() {
+    for (change, reason) in [
+        ("SELECT 1", None),
+        ("PRAGMA user_version = 4", Some(StoreErrorReason::SchemaTooOld)),
+        ("DROP TABLE usage_rows", Some(StoreErrorReason::Corrupt)),
+    ] {
+        let store = Store::new();
+        store.change(change);
+        drop(store.in_wal_mode());
+        let before = files_of(store.directory.path());
+        assert_eq!(before.len(), 1);
+        let require_only_sidecars = || {
+            let (sidecars, others): (Vec<_>, Vec<_>) = files_of(store.directory.path())
+                .into_iter()
+                .partition(|(path, ..)| sidecars_of(&store.path()).contains(path));
+            assert_eq!(others, before, "{change}");
+            for (path, mode, _, _, bytes) in sidecars {
+                assert_eq!(mode & 0o7777, 0o600, "{}", path.display());
+                assert!(
+                    bytes.is_empty() || path.to_str().unwrap().ends_with("-shm"),
+                    "nothing is logged"
+                );
+            }
+        };
+
+        let opened = StoreSnapshot::open(&store.path());
+        assert_eq!(opened.as_ref().err().map(StoreError::reason), reason);
+        require_only_sidecars();
+        drop(opened);
+        require_only_sidecars();
+    }
+}
+
+/// Closing the last connection that could write would move the log into the database.
+#[test]
+fn the_log_of_a_killed_writer_is_read_and_left_as_it_was() {
+    let store = Store::new();
+    let killed = store.in_wal_mode();
+    killed.execute("UPDATE usage_store_metadata SET value = 7", []).unwrap();
+    let left = TempDir::new().unwrap();
+    fs::set_permissions(left.path(), Permissions::from_mode(0o700)).unwrap();
+    let path = left.path().join("usage-store.sqlite");
+    let [log, _] = sidecars_of(&path);
+    // Copied while the writer is open, which is what a kill leaves.
+    fs::copy(store.path(), &path).unwrap();
+    fs::copy(&sidecars_of(&store.path())[0], &log).unwrap();
+    let database_and_log = || [&path, &log].map(|file| fs::read(file).unwrap());
+    let before = database_and_log();
+    assert!(!before[1].is_empty());
+
+    assert_eq!(generation(&StoreSnapshot::open(&path).unwrap()), 7);
+    assert!(database_and_log() == before, "the reader changed the store");
+}
+
 #[test]
 fn a_missing_store_is_told_and_not_created() {
     let directory = TempDir::new().unwrap();
@@ -112,6 +169,13 @@ fn a_missing_store_is_told_and_not_created() {
         format!("openUsageStoreReader {}: Usage store does not exist", path.display())
     );
     assert!(files_of(directory.path()).is_empty());
+}
+
+#[test]
+fn a_path_that_leads_through_a_file_is_no_missing_store() {
+    let store = Store::new();
+    let error = StoreSnapshot::open(&store.path().join("usage-store.sqlite")).unwrap_err();
+    assert_eq!(error.reason(), StoreErrorReason::StorageFailure, "{error}");
 }
 
 #[test]
@@ -152,6 +216,31 @@ fn a_schema_that_a_reader_could_misread_is_corrupt() {
         let store = Store::new();
         store.change(change);
         assert_eq!(store.reason(), Some(StoreErrorReason::Corrupt), "{change}");
+    }
+}
+
+/// SQLite tells apart what Unicode calls the same letter or a space, and a query would not find such a column.
+#[test]
+fn a_column_that_only_looks_like_the_expected_one_is_corrupt() {
+    for (table, name, lookalike) in [
+        ("served_session_model_filter_keys", "model_key", "model_\u{212a}ey"),
+        ("served_session_model_filter_keys", "model_key", "model_key\u{a0}"),
+        ("served_session_model_filter_keys", "model_key", "model_key\u{85}"),
+        ("usage_local_machine", "updated_at", "updated_at\u{85}"),
+    ] {
+        let store = Store::new();
+        let connection = Connection::open(store.path()).unwrap();
+        let sql: String = connection
+            .query_row("SELECT sql FROM sqlite_schema WHERE name = ?", [table], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        connection
+            .execute_batch(&format!("DROP TABLE {table}; {}", sql.replace(name, lookalike)))
+            .unwrap();
+        assert!(!connection.column_exists(None, table, name).unwrap());
+        drop(connection);
+        assert_eq!(store.reason(), Some(StoreErrorReason::Corrupt), "{lookalike:?}");
     }
 }
 
@@ -257,6 +346,13 @@ fn a_snapshot_cannot_write_and_names_the_operation_that_failed() {
         })
         .unwrap_err();
     assert_eq!(stated.reason(), StoreErrorReason::Corrupt);
+
+    let damaged = snapshot
+        .read("readSomething", |connection| {
+            Ok(connection.query_row("SELECT json('{')", [], |row| row.get::<_, String>(0))?)
+        })
+        .unwrap_err();
+    assert_eq!(damaged.reason(), StoreErrorReason::Corrupt, "{damaged}");
 
     let mistyped = snapshot
         .read("readSomething", |connection| {
