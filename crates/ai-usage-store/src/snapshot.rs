@@ -1,0 +1,90 @@
+//! One request, one connection, one state of the database.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use rusqlite::{Connection, OpenFlags};
+
+use crate::error::{StoreError, StoreErrorReason, StoreFailure};
+use crate::private_files::{self, PrivateFileError};
+use crate::schema;
+
+const BUSY_TIMEOUT: Duration = Duration::from_secs(1);
+const OPEN: &str = "openUsageStoreReader";
+
+/// Reports sort tens of megabytes. With this cache and temporary tables in memory, no sort spills to the disk.
+const PAGE_CACHE_KIB: i64 = 65_536;
+
+/// A read-only connection to a store, inside one transaction: every read of the snapshot sees the same state, whatever
+/// a writer commits meanwhile. Dropping it ends the transaction and closes the connection.
+///
+/// Opening one creates, migrates, repairs and checkpoints nothing. It calls SQLite directly, so an async caller opens
+/// and uses it on a blocking thread. It holds back the writer's checkpoints, so keep it for one bounded request.
+#[derive(Debug)]
+pub struct StoreSnapshot {
+    connection: Connection,
+    path: PathBuf,
+}
+
+impl StoreSnapshot {
+    pub fn open(path: &Path) -> Result<Self, StoreError> {
+        Self::open_validated(path)
+            .map(|connection| Self {
+                connection,
+                path: path.to_path_buf(),
+            })
+            .map_err(|failure| StoreError::reading(OPEN, path, failure))
+    }
+
+    /// Runs one read. A failure of SQLite inside it, or one the read states itself, comes out with the operation and
+    /// the store named and its reason told.
+    pub fn read<T>(
+        &self,
+        operation: &'static str,
+        read: impl FnOnce(&Connection) -> Result<T, StoreFailure>,
+    ) -> Result<T, StoreError> {
+        read(&self.connection).map_err(|failure| StoreError::reading(operation, &self.path, failure))
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn open_validated(path: &Path) -> Result<Connection, StoreFailure> {
+        if private_files::metadata_of(path)?.is_none() {
+            return Err(StoreFailure::stated(
+                StoreErrorReason::StoreMissing,
+                "Usage store does not exist",
+            ));
+        }
+        let identity = private_files::inspect(path)?;
+        let connection = Connection::open_with_flags(
+            canonical_path(path)?,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        connection.busy_timeout(BUSY_TIMEOUT)?;
+        use_memory_for_sorts(&connection)?;
+        connection.pragma_update(None, "query_only", true)?;
+        connection.pragma_update(None, "foreign_keys", true)?;
+        private_files::require_unchanged(path, identity)?;
+        connection.execute_batch("BEGIN")?;
+        schema::require_readable(&connection)?;
+        Ok(connection)
+    }
+}
+
+pub fn use_memory_for_sorts(connection: &Connection) -> Result<(), rusqlite::Error> {
+    connection.pragma_update(None, "cache_size", -PAGE_CACHE_KIB)?;
+    connection.pragma_update(None, "temp_store", "MEMORY")
+}
+
+/// SQLite refuses a link anywhere in the path it is given. The directory may be reached through one, the file not.
+fn canonical_path(path: &Path) -> Result<PathBuf, PrivateFileError> {
+    let (Some(directory), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(PrivateFileError::DatabaseUnavailable);
+    };
+    let directory = directory
+        .canonicalize()
+        .map_err(|error| PrivateFileError::io(directory, error))?;
+    Ok(directory.join(name))
+}

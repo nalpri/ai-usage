@@ -3,3 +3,20 @@
 //!
 //! A reader creates, migrates, repairs and checkpoints nothing. Whatever changes the database belongs to
 //! `ai-usage-store-writer`.
+//!
+//! A request opens one [`StoreSnapshot`] and passes it to every read it makes.
+
+mod error;
+pub mod private_files;
+pub mod schema;
+mod snapshot;
+
+use std::path::{Path, PathBuf};
+
+pub use error::{StoreError, StoreErrorReason, StoreFailure};
+pub use snapshot::{StoreSnapshot, use_memory_for_sorts};
+
+/// Where the store of a user is, unless the configuration names another place.
+pub fn usage_store_path(home: &Path) -> PathBuf {
+    home.join(".config/ai-usage/usage-store.sqlite")
+}
