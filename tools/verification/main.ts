@@ -4,6 +4,7 @@ import path from 'node:path';
 import { emptyBaseline, loadBaseline } from './measure/baseline';
 import { measureWorkload, withWorkload, writeBaseline } from './measure/campaign';
 import { judgeBaseline, loadBudgets } from './measure/judge';
+import { endure } from './measure/small-machine';
 import { WORKLOADS } from './measure/workloads';
 import { PACKETS } from './packets/registry';
 import { collectInventory } from './reference/inventory';
@@ -33,6 +34,7 @@ const USAGE = `Usage: bun run verification <operation>
 
   reference             materialize the pinned reference in the cache, or verify the copy already there
   inventory [--write]   compare the reference with the registered inventory; --write records it for review
+  endure <minutes>      leave the reference alone at its own cadence and hold its quota polls to it
   measure [<workload>]  run the performance workloads on the reference, one by one, and record its numbers
   status                state of every packet, derived from its receipts and the current inputs
   verify [H<n>...]      run packets in dependency order, every one by default; --record files the receipts
@@ -135,6 +137,41 @@ const runMeasure = async (requested: readonly string[]): Promise<Outcome> => {
   return 'pass';
 };
 
+const HIGHEST_MINUTES = 7 * 24 * 60;
+
+const runEndurance = async (option: string | undefined): Promise<Outcome> => {
+  const minutes = Number(option);
+  if (!(Number.isInteger(minutes) && minutes > 0 && minutes <= HIGHEST_MINUTES)) {
+    throw new VerificationRefusal(
+      'measure.invalid-duration',
+      'An endurance run lasts a whole number of minutes, up to a week.',
+    );
+  }
+  const pin = await loadReferencePin();
+  const tree = await materializeWebReference(pin, { repository: REPOSITORY });
+  const { readings, rejections, schedule } = await withTemporaryDirectory((directory) =>
+    endure({ adapter: referenceAdapter, tree }, path.join(directory, 'run'), minutes),
+  );
+  const [start, ...minuteReadings] = readings;
+  const resident = minuteReadings.map(({ counters }) => counters.residentBytes ?? Number.NaN);
+  const publications = minuteReadings.reduce((total, { counters }) => total + (counters.publications ?? Number.NaN), 0);
+  const missing = [...new Set(readings.flatMap((reading) => reading.missing))];
+  const kept = rejections.length > 0 ? 'fail' : 'pass';
+  const outcome = missing.length > 0 ? 'invalid' : kept;
+  print({
+    minutes,
+    missing,
+    publications,
+    reference: pin.commit,
+    rejections,
+    residentBytes: { first: resident[0], highest: Math.max(...resident), last: resident.at(-1) },
+    schedule,
+    start: start?.counters,
+    verdict: outcome,
+  });
+  return outcome;
+};
+
 const dispatch = (args: readonly string[]): Promise<Outcome> => {
   const [operation, ...options] = args;
   if (operation === 'reference' && options.length === 0) {
@@ -142,6 +179,9 @@ const dispatch = (args: readonly string[]): Promise<Outcome> => {
   }
   if (operation === 'inventory' && options.every((option) => option === '--write')) {
     return runInventory(options.includes('--write'));
+  }
+  if (operation === 'endure' && options.length === 1) {
+    return runEndurance(options[0]);
   }
   if (operation === 'measure') {
     return runMeasure(options);

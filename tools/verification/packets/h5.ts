@@ -5,18 +5,18 @@ import type { JsonValue } from '../digest';
 import { EXTRA_PUBLICATION, SHORT_CADENCE, SHORT_CADENCE_MS, SKIPPED_POLL } from '../faults/measure';
 import { type Baseline, loadBaseline, type Repetition, rejectBaseline } from '../measure/baseline';
 import type { Subject } from '../measure/campaign';
-import {
-  type EngineRun,
-  type EngineRunOptions,
-  type MeasuredEngine,
-  measureEngine,
-  measureProgram,
-} from '../measure/engine-run';
+import { measureProgram } from '../measure/engine-run';
 import { type Criterion, compareReadings, judge, judgeBaseline, loadBudgets } from '../measure/judge';
 import type { Counter, Reading } from '../measure/reading';
-import { assessSchedule, type Exemption, rejectSchedule, type Schedule } from '../measure/schedule';
-import { pollsOf } from '../measure/timeline';
-import { AT, type Machine, machineWith, requestTo, WORKLOADS } from '../measure/workloads';
+import { type Exemption, rejectSchedule } from '../measure/schedule';
+import {
+  assessPolls,
+  runSmall as runSmallAt,
+  type SmallResult,
+  type SmallRun as SmallRunAt,
+  summarizeSchedule,
+} from '../measure/small-machine';
+import { requestTo, WORKLOADS } from '../measure/workloads';
 import { VerificationRefusal } from '../refusal';
 import { referenceAdapter, relocatedAdapter } from '../replay/adapter';
 import { withAlteration } from '../replay/alterations';
@@ -31,45 +31,13 @@ const MEBIBYTE = 1024 * 1024;
 const PATIENCE_MS = 30_000;
 /** Machines at once. More would keep each other from what they are timed at. */
 const AT_ONCE = 3;
-const SMALL: Machine = { claude: 20, openCode: 0, quota: 'still' };
 const RESETS_AT = '2026-07-15T13:00:00.000Z';
-const QUOTA_SOURCE = 'codex.usage-limits';
-const QUOTA_METHOD = 'account/rateLimits/read';
 
-interface SmallRun {
-  readonly during: (engine: MeasuredEngine) => Promise<void>;
-  readonly memoryBytes?: number;
-  readonly name: string;
-  readonly subject: Subject;
-  readonly tool?: ToolBehaviour;
-}
+/** A run that a check names. It works in the directory of the check. */
+type SmallRun = Omit<SmallRunAt, 'root'> & { readonly name: string };
 
-interface SmallResult extends EngineRun {
-  /** When the provider was asked for a quota, by its own account. */
-  readonly asked: readonly { readonly atMs: number }[];
-}
-
-/** Runs an engine on a small machine that is made for it alone. */
-const runSmall = (
-  { temporaryDirectory }: CheckContext,
-  { during, memoryBytes, name, subject: { adapter, tree }, tool }: SmallRun,
-): Promise<SmallResult> => {
-  const options: EngineRunOptions = { adapter, clock: { at: AT, mode: 'advancing' }, patienceMs: PATIENCE_MS };
-  const machine = machineWith(SMALL, path.posix.relative(INNER.work, adapter.places.home));
-  return withSandbox(
-    {
-      fixture: tool === undefined ? machine : { ...machine, tools: { codex: tool } },
-      ...(memoryBytes === undefined ? {} : { limits: { memoryBytes } }),
-      layout: { home: adapter.places.home, product: adapter.places.product },
-      root: path.join(temporaryDirectory, name),
-      tree,
-    },
-    async (sandbox) => {
-      const run = await measureEngine(sandbox, options, during);
-      return { ...run, asked: sandbox.arrivals().filter(({ method }) => method === QUOTA_METHOD) };
-    },
-  );
-};
+const runSmall = ({ temporaryDirectory }: CheckContext, { name, ...run }: SmallRun): Promise<SmallResult> =>
+  runSmallAt({ ...run, root: path.join(temporaryDirectory, name) });
 
 const NOTHING_NEW = [
   requestTo(1, { command: 'run-source', sourceId: 'claude.sessions' }),
@@ -187,28 +155,6 @@ const watchSchedule = async (
   return { run, ...(asleep === undefined ? {} : { asleep }) };
 };
 
-const assess = ({ asked, timeline }: SmallResult, exemptions: readonly Exemption[]): Schedule => {
-  if (timeline === null || timeline.openedAtMs === null || timeline.closedAtMs === null) {
-    throw new VerificationRefusal('measure.incomplete', 'Nothing is known of what the engine did.');
-  }
-  return assessSchedule({
-    attempts: pollsOf(timeline, QUOTA_SOURCE, asked),
-    cadenceMs: SHORT_CADENCE_MS,
-    exemptions,
-    fromMs: timeline.openedAtMs,
-    toMs: timeline.closedAtMs,
-  });
-};
-
-const summarize = ({ absent, attempts, early, exempt, late, longestAwakeMs }: Schedule) => ({
-  absent: absent.length,
-  attempts,
-  early: early.length,
-  exempt: exempt.map(({ attempts: during, reason, recoveredAfterMs }) => ({ during, reason, recoveredAfterMs })),
-  late: late.length,
-  longestAwakeMs,
-});
-
 const scheduleHolds: Check = {
   id: 'H5.schedule-holds',
   kind: 'requirement',
@@ -218,12 +164,14 @@ const scheduleHolds: Check = {
       watchSchedule(context, 'awake', tree, false),
       watchSchedule(context, 'suspended', tree, true),
     ]);
-    const schedules = watched.map(({ asleep, run }) => assess(run, asleep === undefined ? [] : [asleep]));
+    const schedules = watched.map(({ asleep, run }) =>
+      assessPolls(run, SHORT_CADENCE_MS, asleep === undefined ? [] : [asleep]),
+    );
     const rejections = schedules.flatMap((schedule) => rejectSchedule(schedule, SHORT_CADENCE_MS));
     // A schedule without a poll would show no gap between two of them either.
     const hasPolls = schedules.every(({ attempts }) => attempts > 1);
     const hasRecovered = schedules[1]?.exempt.every(({ recoveredAfterMs }) => recoveredAfterMs !== null) === true;
-    const evidence = { cadenceMs: SHORT_CADENCE_MS, schedules: schedules.map(summarize) };
+    const evidence = { cadenceMs: SHORT_CADENCE_MS, schedules: schedules.map(summarizeSchedule) };
     return rejections.length === 0 && hasPolls && hasRecovered
       ? passed('schedule.holds', evidence)
       : failed('schedule.broken', { ...evidence, rejections: rejections.map((rejection) => ({ ...rejection })) });
@@ -251,7 +199,7 @@ const detectsScheduleFaults: Check = {
       ].map(({ expected, fault, watched }) => ({
         expected,
         fault,
-        observed: rejectSchedule(assess(watched.run, []), SHORT_CADENCE_MS),
+        observed: rejectSchedule(assessPolls(watched.run, SHORT_CADENCE_MS), SHORT_CADENCE_MS),
       })),
     );
   },

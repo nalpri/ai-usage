@@ -13,6 +13,7 @@ import { AT, machineWith, prepareMachine, type Workload } from './workloads';
 const PATIENCE_MS = 600_000;
 const LIFETIME_MS = 1_800_000;
 
+/** What is measured. */
 export interface Subject {
   readonly adapter: Adapter;
   readonly tree: ProductTree;

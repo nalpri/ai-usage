@@ -67,7 +67,7 @@ const placed = (home: string, files: Fixture['files']): Fixture['files'] =>
 const homeOf = ({ adapter }: Pick<EngineRunOptions, 'adapter'>): string =>
   adapter.places.home.slice(INNER.work.length + 1);
 
-/** A machine with these transcripts and a signed-in provider whose quota moves each time it is asked. */
+/** A machine with these transcripts and a provider that is signed in. */
 export const machineWith = ({ claude, quota }: Machine, home: string): Fixture => ({
   files: placed(
     home,

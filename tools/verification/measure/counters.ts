@@ -51,7 +51,8 @@ const numbersIn = (text: string): ReadonlyMap<string, number> =>
 
 /** Absent when they cannot be read at this moment. Whoever needs them then has none, and says so. */
 export const readCounters = (pid: number): ProcessCounters | undefined => {
-  const [status, io, stat] = ['status', 'io', 'stat'].map((name) => readIfReadable(`/proc/${pid}/${name}`));
+  // In this order: a process that runs its program when `stat` is read has its own memory when `status` is.
+  const [stat, status, io] = ['stat', 'status', 'io'].map((name) => readIfReadable(`/proc/${pid}/${name}`));
   if (status === undefined || io === undefined || stat === undefined) {
     return;
   }
