@@ -3,3 +3,9 @@
 //!
 //! Only `ai-usage-engine` and `ai-usage-seams` depend on this crate. Another crate may use it in its tests, to make the
 //! store they read.
+
+mod migration;
+mod private_store;
+mod writer;
+
+pub use writer::StoreWriter;

@@ -17,8 +17,8 @@ const [{ initializeUsageStore }, { runPromise }] = await Promise.all([
 const write = (name, value) => Bun.write(path.join(import.meta.dir, name), `${JSON.stringify(value, null, 2)}\n`);
 
 /** What a new store holds: every object in the order it was created, and the rows made with it. */
-const freshStore = async (directory) => {
-  const dbPath = path.join(directory, 'fresh', 'usage-store.sqlite');
+const freshStore = async (home) => {
+  const dbPath = path.join(home, 'fresh', 'usage-store.sqlite');
   await runPromise(initializeUsageStore({ dbPath }));
   const database = new Database(dbPath, { readonly: true });
   try {
