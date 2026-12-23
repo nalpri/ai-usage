@@ -239,8 +239,14 @@ compiles in `target/verification`, so neither build invalidates the other.
 
 `crates/parity.json` lists the scenarios of the harness the candidate claims to
 pass. CI compares the candidate with the reference on each of them, and refuses
-a change that withdraws one. A change limited to the Rust workspace runs only
-the Rust jobs.
+a change that withdraws one, judged by the checker of the reviewed revision. A
+change limited to the Rust workspace runs only the Rust jobs.
+
+Renaming a claimed scenario takes several pull requests, because the harness and
+the candidate may not change together. The one that adds the new name to the
+harness keeps the old one until the claim has moved. The pull request that moves
+the claim fails Rust Parity, since it withdraws the old name: whoever merges it
+decides that. The old name can leave the harness afterwards.
 
 ## Tests
 

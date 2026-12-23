@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { claimsAt, parseParityClaims, withdrawnClaims } from './check-rust-parity-claims';
+import { workflowScript, workflowShell } from './workflow-script.test-helper';
 
 const temporaryDirectories: string[] = [];
 
@@ -21,6 +22,39 @@ const git = async (repository: string, ...args: readonly string[]): Promise<void
   if (exitCode !== 0) {
     throw new Error(`git ${args.join(' ')} exited ${exitCode}.`);
   }
+};
+
+const CHECKER = 'tools/check-rust-parity-claims.ts';
+const claiming = (...scenarios: readonly string[]): string => JSON.stringify({ scenarios, version: 1 });
+
+/**
+ * Runs the step of the Rust Parity job as GitHub does, in a checkout of the last of these commits. Each names the files
+ * it changes; the checker is the one of this repository unless a commit brings its own.
+ */
+const runClaimsStep = async (...commits: readonly Readonly<Record<string, string>>[]) => {
+  const root = await mkdtemp(path.join(tmpdir(), 'ai-usage-claims-step-'));
+  temporaryDirectories.push(root);
+  const repository = path.join(root, 'repository');
+  await mkdir(path.join(repository, 'tools'), { recursive: true });
+  await mkdir(path.join(repository, 'crates'));
+  await git(repository, 'init', '--quiet');
+  for (const files of commits) {
+    for (const [file, text] of Object.entries(files)) {
+      await writeFile(path.join(repository, file), text);
+    }
+    await git(repository, 'add', '--all');
+    await git(repository, 'commit', '--quiet', '--no-gpg-sign', '--allow-empty', '-m', 'change');
+  }
+  const output = path.join(root, 'github-output');
+  await writeFile(output, '');
+  const child = Bun.spawn([...workflowShell(await workflowScript('rust-parity', 'claims'))], {
+    cwd: repository,
+    env: { ...process.env, GITHUB_OUTPUT: output, RUNNER_TEMP: root },
+    stderr: 'pipe',
+    stdout: 'ignore',
+  });
+  const [exitCode, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+  return { exitCode, output: await readFile(output, 'utf8'), stderr };
 };
 
 /** A repository whose commits hold these texts of the claims file, oldest first; `null` commits without the file. */
@@ -71,6 +105,29 @@ describe('the scenarios the Rust candidate claims', () => {
     );
     expect(await claimsAt(repository, 'HEAD~2')).toEqual([]);
     expect(await claimsAt(repository, 'HEAD^1')).toEqual(['store.missing']);
-    expect(claimsAt(repository, 'nowhere')).rejects.toThrow('nowhere is not a commit');
+    await expect(claimsAt(repository, 'nowhere')).rejects.toThrow('nowhere is not a commit');
+  });
+
+  test('are kept by the workflow for the comparison', async () => {
+    const checker = await readFile(path.join(import.meta.dir, '..', CHECKER), 'utf8');
+    const added = await runClaimsStep(
+      { [CHECKER]: checker, 'crates/parity.json': claiming('store.missing') },
+      { 'crates/parity.json': claiming('store.missing', 'quota.provider-poll') },
+    );
+    expect(added).toMatchObject({ exitCode: 0, output: 'scenarios=store.missing quota.provider-poll\n' });
+    // The change that brings the checker is judged by its own.
+    const first = await runClaimsStep({}, { [CHECKER]: checker, 'crates/parity.json': claiming() });
+    expect(first).toMatchObject({ exitCode: 0, output: 'scenarios=\n' });
+  });
+
+  test('are judged by the checker of the reviewed revision', async () => {
+    const checker = await readFile(path.join(import.meta.dir, '..', CHECKER), 'utf8');
+    const { exitCode, output, stderr } = await runClaimsStep(
+      { [CHECKER]: checker, 'crates/parity.json': claiming('store.missing') },
+      { [CHECKER]: 'process.exit(0);\n', 'crates/parity.json': claiming() },
+    );
+    expect(exitCode).not.toBe(0);
+    expect(stderr).toContain('store.missing is claimed by the reviewed revision and withdrawn by this one.');
+    expect(output).toBe('');
   });
 });

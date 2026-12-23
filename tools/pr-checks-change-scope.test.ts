@@ -2,6 +2,8 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { bundlePlot } from './build-candidate';
+import { workflowScript, workflowShell } from './workflow-script.test-helper';
 
 /**
  * The Change Scope job of the PR workflow decides from a pull request's changed files which jobs run. Its
@@ -19,21 +21,8 @@ afterEach(async () => {
   await Promise.all(temporaryDirectories.splice(0).map((directory) => rm(directory, { force: true, recursive: true })));
 });
 
-const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null;
-
-const scopeScript = async (): Promise<string> => {
-  const workflow: unknown = Bun.YAML.parse(
-    await readFile(path.join(repositoryRoot, '.github/workflows/pr-checks.yml'), 'utf8'),
-  );
-  const jobs = isRecord(workflow) ? workflow.jobs : undefined;
-  const changes = isRecord(jobs) ? jobs.changes : undefined;
-  const steps = isRecord(changes) && Array.isArray(changes.steps) ? (changes.steps as unknown[]) : [];
-  const scope = steps.find((step) => isRecord(step) && step.id === 'scope');
-  if (!(isRecord(scope) && typeof scope.run === 'string')) {
-    throw new Error('The Change Scope job has no scope step.');
-  }
-  return scope.run.replace(EVENT_NAME_EXPRESSION, 'pull_request');
-};
+const scopeScript = async (): Promise<string> =>
+  (await workflowScript('changes', 'scope')).replace(EVENT_NAME_EXPRESSION, 'pull_request');
 
 const run = async (command: readonly string[], cwd: string, env: Record<string, string> = {}): Promise<void> => {
   const child = Bun.spawn([...command], {
@@ -70,8 +59,7 @@ const scopeOf = async (changedFiles: readonly string[]): Promise<Record<string, 
   await commitFiles(repository, changedFiles, 'change');
   const output = path.join(root, 'github-output');
   await writeFile(output, '');
-  // GitHub's default `run` shell.
-  await run(['bash', '--noprofile', '--norc', '-eo', 'pipefail', '-c', await scopeScript()], repository, {
+  await run(workflowShell(await scopeScript()), repository, {
     GITHUB_OUTPUT: output,
     RUNNER_TEMP: root,
   });
@@ -110,9 +98,9 @@ describe('PR Checks change scope', () => {
       ['Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'rustfmt.toml', 'clippy.toml', 'docs/guide.md'],
       RUST,
     ],
+    ['the configuration of cargo', ['.cargo/config.toml'], RUST],
     // The text can be what a Rust test reads.
     ['a text of a crate', ['crates/ai-usage-skills/tests/fixtures/SKILL.md'], RUST],
-    ['a script of a crate', ['crates/ai-usage-domain/tests/golden/make.ts'], { ...RUST, code: 'true' }],
     ['a manifest of cargo outside the workspace', ['apps/web/Cargo.toml'], APPLICATION],
     ['what builds the candidate', ['tools/build-candidate.ts'], { ...APPLICATION, rust: 'true' }],
     ['what checks the crates', ['tools/check-rust-boundaries.ts'], { ...APPLICATION, rust: 'true' }],
@@ -123,5 +111,25 @@ describe('PR Checks change scope', () => {
     ],
   ] as const)('%s', async (_name, files, scope) => {
     expect(await scopeOf(files)).toEqual(scope);
+  });
+
+  test.each(['ts', 'tsx', 'js', 'jsx', 'mjs', 'cjs', 'svelte'])(
+    'a .%s file of a crate gets the static checks of its extension',
+    async (extension) => {
+      expect(await scopeOf([`crates/ai-usage-domain/tests/golden/make.${extension}`])).toEqual({
+        ...RUST,
+        code: 'true',
+      });
+    },
+  );
+
+  test('every file the candidate draws the Quotas chart with', async () => {
+    const outdir = await mkdtemp(path.join(tmpdir(), 'ai-usage-plot-'));
+    temporaryDirectories.push(outdir);
+    const files = await bundlePlot(repositoryRoot, outdir);
+    expect(files).toContain('apps/web/src/lib/features/quotas/plot.ts');
+    for (const file of files) {
+      expect({ file, scope: await scopeOf([file]) }).toEqual({ file, scope: { ...APPLICATION, rust: 'true' } });
+    }
   });
 });

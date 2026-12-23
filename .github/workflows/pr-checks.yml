@@ -71,8 +71,9 @@ jobs:
               tools/verification/*) code=true; rust=true; verification=complete ;;
               # Before the texts: a crate may be tested against one. A script kept
               # there is linted and type-checked with the others.
-              crates/*.ts) code=true; rust=true ;;
-              crates/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|rustfmt.toml|clippy.toml) rust=true ;;
+              crates/*.ts|crates/*.tsx|crates/*.js|crates/*.jsx|crates/*.mjs|crates/*.cjs|crates/*.svelte)
+                code=true; rust=true ;;
+              crates/*|.cargo/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|rustfmt.toml|clippy.toml) rust=true ;;
               # A tools test runs the hook command this file declares.
               .claude/settings.json) code=true ;;
               *.md|docs/*|plans/*|.claude/*|.agent-memory/*|LICENSE) ;;
@@ -81,6 +82,9 @@ jobs:
                 code=true; browser=true; rust=true
                 [ "$verification" = complete ] || verification=fast ;;
               tools/build-candidate.ts|tools/check-rust-*.ts) code=true; browser=true; rust=true ;;
+              # The verification candidate draws the Quotas chart with these.
+              apps/web/src/lib/features/quotas/plot.ts|apps/web/src/lib/features/quotas/analysis.ts)
+                code=true; browser=true; rust=true ;;
               *) code=true; browser=true ;;
             esac
           done < "$RUNNER_TEMP/changed"
@@ -177,8 +181,20 @@ jobs:
           # The reference is exported from the Git objects of its pinned commit.
           fetch-depth: 0
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-      - name: Read the claimed scenarios
-        run: bun tools/check-rust-parity-claims.ts --base "HEAD^1" > "$RUNNER_TEMP/claims"
+      - id: claims
+        name: Read the claimed scenarios
+        run: |
+          # By the rule of the reviewed revision, from Git objects, and before
+          # anything of the change is installed or built. An output of a finished
+          # step is out of reach of the steps after it.
+          reviewed="$(git rev-parse HEAD^1)"
+          revision="$(git rev-parse HEAD)"
+          if git cat-file -e "$reviewed:tools/check-rust-parity-claims.ts" 2>/dev/null; then
+            git worktree add --detach "$RUNNER_TEMP/reviewed" "$reviewed"
+            cd "$RUNNER_TEMP/reviewed"
+          fi
+          scenarios="$(bun --no-env-file tools/check-rust-parity-claims.ts "$reviewed" "$revision")"
+          echo "scenarios=$scenarios" >> "$GITHUB_OUTPUT"
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -190,8 +206,10 @@ jobs:
       - name: Allow the sandbox its user namespaces
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Compare the candidate with the reference
+        env:
+          SCENARIOS: ${{ steps.claims.outputs.scenarios }}
         run: |
-          mapfile -t scenarios < "$RUNNER_TEMP/claims"
+          read -r -a scenarios <<< "$SCENARIOS"
           if [ "${#scenarios[@]}" -eq 0 ]; then
             echo "No scenario is claimed yet: the candidate was only built."
             exit 0

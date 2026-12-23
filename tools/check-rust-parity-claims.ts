@@ -1,8 +1,11 @@
 import path from 'node:path';
 
 /**
- * The scenarios of the verification harness that the Rust candidate claims to pass, from `crates/parity.json`. Prints
- * them one per line. With `--base <revision>` it refuses a change that withdraws one claimed there.
+ * The scenarios of the verification harness that the Rust candidate claims to pass, from `crates/parity.json`:
+ * `bun tools/check-rust-parity-claims.ts <reviewed revision> <revision>`.
+ *
+ * Prints the claims of the second revision on one line, and refuses them when one claimed by the first is missing. Both
+ * are read as Git objects, so that this can run from a checkout of the reviewed revision, whose rule it then applies.
  */
 
 const CLAIMS_FILE = 'crates/parity.json';
@@ -55,18 +58,18 @@ export const claimsAt = async (root: string, revision: string): Promise<readonly
 
 if (import.meta.main) {
   const root = path.resolve(import.meta.dir, '..');
-  const [option, base, ...rest] = process.argv.slice(2);
-  if (!(option === undefined || (option === '--base' && base !== undefined && rest.length === 0))) {
-    throw new Error('Usage: bun tools/check-rust-parity-claims.ts [--base <revision>]');
+  const [reviewed, revision, ...rest] = process.argv.slice(2);
+  if (reviewed === undefined || revision === undefined || rest.length > 0) {
+    throw new Error('Usage: bun tools/check-rust-parity-claims.ts <reviewed revision> <revision>');
   }
-  const current = parseParityClaims(await Bun.file(path.join(root, CLAIMS_FILE)).text());
-  const withdrawn = base === undefined ? [] : withdrawnClaims(await claimsAt(root, base), current);
+  const current = await claimsAt(root, revision);
+  const withdrawn = withdrawnClaims(await claimsAt(root, reviewed), current);
   for (const id of withdrawn) {
-    console.error(`${id} is claimed by ${base} and withdrawn here.`);
+    console.error(`${id} is claimed by the reviewed revision and withdrawn by this one.`);
   }
   if (withdrawn.length > 0) {
     process.exitCode = 1;
   } else {
-    process.stdout.write(current.map((id) => `${id}\n`).join(''));
+    console.log(current.join(' '));
   }
 }
