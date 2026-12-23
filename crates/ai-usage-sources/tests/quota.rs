@@ -271,13 +271,14 @@ async fn codex_fails_with_the_reasons_of_the_reference() {
             ),
             Protocol,
         ),
+        // `tr` writes both lines at once.
         (
             "an answer before the question",
             Client::new(
                 LiveQuota::Codex,
                 &format!(
                     "ask; say '{{\"id\":1}}'; ask; ask
-                    printf '%s\\n%s\\n' '{{\"id\":2,\"result\":{CODEX_ACCOUNT}}}' '{{\"id\":3,\"result\":{CODEX_LIMITS}}}'
+                    printf '%s~%s~' '{{\"id\":2,\"result\":{CODEX_ACCOUNT}}}' '{{\"id\":3,\"result\":{CODEX_LIMITS}}}' | tr '~' '\\n'
                     ask"
                 ),
             ),

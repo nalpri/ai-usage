@@ -275,9 +275,10 @@ async fn a_question_that_is_not_taken_ends_with_the_wait_for_its_answer() {
     process.stop(Duration::ZERO, Duration::from_secs(5)).await;
 }
 
+/// `tr` writes all of it at once, where the `printf` of a shell may write each line for itself.
 #[tokio::test]
 async fn a_line_that_was_received_with_another_one_needs_no_wait() {
-    let mut process = InteractiveProcess::start(&shell("printf 'a\nb\nc'; sleep 60"), 1024).unwrap();
+    let mut process = InteractiveProcess::start(&shell("printf 'a,b,c' | tr , '\n'; sleep 60"), 1024).unwrap();
     assert_eq!(process.received_line(), None);
     assert_eq!(process.next_line().await, Ok(Some(b"a".to_vec())));
     assert_eq!(process.received_line(), Some(b"b".to_vec()));
@@ -287,7 +288,7 @@ async fn a_line_that_was_received_with_another_one_needs_no_wait() {
 /// The limit is on what arrived, not on what was read of it.
 #[tokio::test]
 async fn a_line_that_comes_with_too_much_is_not_read() {
-    let mut process = InteractiveProcess::start(&shell("printf 'fine\n0123456789'; sleep 60"), 10).unwrap();
+    let mut process = InteractiveProcess::start(&shell("printf 'fine,0123456789' | tr , '\n'; sleep 60"), 10).unwrap();
     assert_eq!(process.next_line().await, Err(ProcessError::OutputLimit));
 }
 
