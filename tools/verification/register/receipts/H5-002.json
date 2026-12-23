@@ -1,0 +1,389 @@
+{
+  "attempt": 2,
+  "decision": {
+    "approvedDifferences": [],
+    "nextAction": "Continue with H6 once every prerequisite holds.",
+    "reason": "all-checks-passed",
+    "verdict": "pass"
+  },
+  "execution": {
+    "checks": [
+      {
+        "evidence": {
+          "more": {
+            "anonymousPeakBytes": 71225344,
+            "childResidentPeakBytes": 76451840,
+            "childrenSeen": 1,
+            "cpuMs": 240,
+            "descendantsResidentPeakBytes": 76451840,
+            "groupResidentPeakBytes": 152199168,
+            "readBytes": 33582785,
+            "residentPeakBytes": 76472320,
+            "writtenBytes": 33561167
+          }
+        },
+        "reason": "measure.counts",
+        "verdict": "pass",
+        "durationMs": 1257,
+        "id": "H5.measures-known-work",
+        "kind": "requirement"
+      },
+      {
+        "evidence": {
+          "work": {
+            "start": {
+              "publications": 1,
+              "sourceRuns": 3
+            },
+            "nothing new": {
+              "publications": 0,
+              "sourceRuns": 1
+            }
+          }
+        },
+        "reason": "measure.agrees",
+        "verdict": "pass",
+        "durationMs": 1661,
+        "id": "H5.measures-engine",
+        "kind": "requirement"
+      },
+      {
+        "evidence": {
+          "cadenceMs": 2500,
+          "schedules": [
+            {
+              "absent": 0,
+              "attempts": 5,
+              "early": 0,
+              "exempt": [],
+              "failed": 0,
+              "late": 0,
+              "longestAwakeMs": 2610,
+              "requests": {
+                "expected": 6,
+                "received": 6
+              }
+            },
+            {
+              "absent": 0,
+              "attempts": 6,
+              "early": 0,
+              "exempt": [
+                {
+                  "attempts": 1,
+                  "reason": "asleep",
+                  "recoveredAfterMs": 170
+                }
+              ],
+              "failed": 0,
+              "late": 0,
+              "longestAwakeMs": 2610,
+              "requests": {
+                "expected": 7,
+                "received": 7
+              }
+            }
+          ]
+        },
+        "reason": "schedule.holds",
+        "verdict": "pass",
+        "durationMs": 20223,
+        "id": "H5.schedule-holds",
+        "kind": "requirement"
+      },
+      {
+        "evidence": {
+          "faults": [
+            {
+              "detectedAs": {
+                "code": "schedule.poll-absent"
+              },
+              "fault": "one poll in a row is skipped"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "schedule.poll-absent"
+                },
+                {
+                  "code": "schedule.gap-too-long"
+                }
+              ],
+              "fault": "nobody says that the machine slept"
+            },
+            {
+              "detectedAs": {
+                "code": "schedule.poll-failed"
+              },
+              "fault": "the provider refuses every poll and nobody says so"
+            }
+          ]
+        },
+        "reason": "challenge.detected",
+        "verdict": "pass",
+        "durationMs": 20286,
+        "id": "H5.detects-schedule-faults",
+        "kind": "challenge"
+      },
+      {
+        "evidence": {
+          "faults": [
+            {
+              "detectedAs": {
+                "code": "measure.heavier-children",
+                "identity": "start"
+              },
+              "fault": "memory held by a child that the engine starts"
+            },
+            {
+              "detectedAs": {
+                "code": "measure.heavier-children",
+                "identity": "start"
+              },
+              "fault": "memory held by a process that outlives the one that started it"
+            },
+            {
+              "detectedAs": {
+                "code": "measure.request-refused"
+              },
+              "fault": "work that is refused instead of done"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "measure.less-work",
+                  "identity": "start"
+                },
+                {
+                  "code": "measure.less-work",
+                  "identity": "nothing new"
+                }
+              ],
+              "fault": "work that is accepted and never done"
+            },
+            {
+              "detectedAs": {
+                "code": "measure.more-publications",
+                "identity": "nothing new"
+              },
+              "fault": "report written again for nothing"
+            }
+          ]
+        },
+        "reason": "challenge.detected",
+        "verdict": "pass",
+        "durationMs": 4008,
+        "id": "H5.detects-hidden-work",
+        "kind": "challenge"
+      },
+      {
+        "evidence": {
+          "faults": [
+            {
+              "detectedAs": {
+                "code": "measure.incomplete",
+                "identity": "start"
+              },
+              "fault": "engine whose events nobody hears"
+            },
+            {
+              "detectedAs": {
+                "code": "measure.incomplete",
+                "identity": "start"
+              },
+              "fault": "meter that did not look for a while"
+            },
+            {
+              "detectedAs": {
+                "code": "measure.incomplete",
+                "identity": "start"
+              },
+              "fault": "reference that was not seen whole itself"
+            },
+            {
+              "detectedAs": {
+                "code": "measure.run-failed"
+              },
+              "fault": "engine killed for its memory"
+            },
+            {
+              "detectedAs": {
+                "code": "measure.incomplete",
+                "identity": "a run failed: measure.run-failed"
+              },
+              "fault": "budget kept by a run that was killed"
+            },
+            {
+              "detectedAs": {
+                "code": "measure.incomplete",
+                "identity": "4 runs of 5"
+              },
+              "fault": "budget judged by too few runs"
+            },
+            {
+              "detectedAs": {
+                "code": "measure.incomplete",
+                "identity": "residentPeakBytes is missing in a run"
+              },
+              "fault": "budget judged without its counter"
+            }
+          ]
+        },
+        "reason": "challenge.detected",
+        "verdict": "pass",
+        "durationMs": 8847,
+        "id": "H5.detects-instrument-failures",
+        "kind": "challenge"
+      },
+      {
+        "evidence": {
+          "budgets": "provisional",
+          "failedBefore": 0,
+          "verdicts": {
+            "command-line-report-memory": "exceeded",
+            "engine-answers-while-publishing": "exceeded",
+            "first-answer-of-a-reopened-engine": "exceeded",
+            "page-answers-while-publishing": "met",
+            "page-server-memory": "met",
+            "publication-16000-group-memory": "exceeded",
+            "publication-16000-memory": "exceeded",
+            "publication-16000-processor": "met",
+            "publication-160000-memory": "incomplete",
+            "quota-only-publications": "exceeded",
+            "quota-only-publications-under-load": "exceeded",
+            "quota-only-unexplained-publications-under-load": "met",
+            "quota-tick-group-memory": "exceeded",
+            "quota-tick-memory": "exceeded",
+            "quota-tick-processor": "exceeded",
+            "quota-tick-written": "exceeded",
+            "resident-after-1-s": "exceeded",
+            "resident-after-15-s": "exceeded",
+            "resident-after-300-s": "exceeded",
+            "resident-after-60-s": "exceeded",
+            "resident-last-minute": "exceeded",
+            "rewritten-history-memory": "exceeded",
+            "small-append-memory": "exceeded",
+            "small-append-write-ahead-log": "met",
+            "small-append-written": "met",
+            "unchanged-pass-memory": "exceeded",
+            "unchanged-pass-processor": "met"
+          }
+        },
+        "reason": "measure.baseline-holds",
+        "verdict": "pass",
+        "durationMs": 235,
+        "id": "H5.baseline-holds",
+        "kind": "requirement"
+      },
+      {
+        "evidence": {
+          "faults": [
+            {
+              "detectedAs": {
+                "code": "measure.baseline-stale",
+                "identity": "referenceCommit"
+              },
+              "fault": "measured on another commit"
+            },
+            {
+              "detectedAs": {
+                "code": "measure.baseline-stale",
+                "identity": "instrumentsSha256"
+              },
+              "fault": "measured with other instruments"
+            },
+            {
+              "detectedAs": {
+                "code": "measure.baseline-stale",
+                "identity": "incremental"
+              },
+              "fault": "measured on another history"
+            },
+            {
+              "detectedAs": {
+                "code": "measure.baseline-incomplete",
+                "identity": "incremental"
+              },
+              "fault": "workload nobody measured"
+            },
+            {
+              "detectedAs": {
+                "code": "measure.baseline-incomplete",
+                "identity": "incremental"
+              },
+              "fault": "run left out"
+            },
+            {
+              "detectedAs": {
+                "code": "measure.baseline-failed",
+                "identity": "incremental"
+              },
+              "fault": "run that failed"
+            },
+            {
+              "detectedAs": {
+                "code": "measure.baseline-incomplete",
+                "identity": "incremental"
+              },
+              "fault": "instrument that failed"
+            },
+            {
+              "detectedAs": {
+                "code": "measure.baseline-incomplete",
+                "identity": "incremental"
+              },
+              "fault": "phase left out"
+            },
+            {
+              "detectedAs": {
+                "code": "measure.baseline-incomplete",
+                "identity": "incremental"
+              },
+              "fault": "counter left out"
+            },
+            {
+              "detectedAs": {
+                "code": "measure.baseline-failed",
+                "identity": "publication-160000"
+              },
+              "fault": "failure for another reason than the known one"
+            }
+          ]
+        },
+        "reason": "challenge.detected",
+        "verdict": "pass",
+        "durationMs": 5,
+        "id": "H5.rejects-unsound-baseline",
+        "kind": "challenge"
+      }
+    ],
+    "command": "bun run verification verify --record",
+    "endedAt": "2026-12-23T13:56:01.294Z",
+    "resumedChecks": [],
+    "startedAt": "2026-12-23T13:55:04.723Z"
+  },
+  "identity": {
+    "candidateCommit": null,
+    "clock": "fixture clocks are declared per scenario; durations are real",
+    "locks": {
+      "bun.lock": "da23dd027556514b49310e068d63716df78b84cb6a547394aeddc095c99ffe9d",
+      "flake.lock": "a52bdf3a3b9a069175d3af298234c3cf7adeba54540833eed6ad902e9ccc0a64",
+      "verifier bun.lock": "da23dd027556514b49310e068d63716df78b84cb6a547394aeddc095c99ffe9d"
+    },
+    "packetSha256": "c0784ba3135b13e93ca9b9d1d31148b368ae5a0310a5e24375888985356d90c2",
+    "platform": "linux-x64",
+    "referenceCommit": "422c15c5c201c2aa6e19e08578ab3046aaf4649e",
+    "referenceSourceSha256": "9884a42dc4d77bddddee6fa2af13eb31b7b2148b646978f569a85ce38eb33124",
+    "seed": 163,
+    "toolchain": {
+      "bun": "1.4.4"
+    },
+    "verifierSha256": "5f42049285b06851cb160c82fc3aabc29bd8e98f4b906b89c774f9db3eb4cc3f"
+  },
+  "packet": "H5",
+  "prerequisites": {
+    "H3": "e595f2b4f49920fea64ff01d81dc9859ac4555ae1b598c8d321b0426cd5458a0"
+  },
+  "version": 1,
+  "sha256": "e85fd2a15a2c7774c6dc91ebe7bb0ed9754ad62466e8412ac979c22a1d3d1d07"
+}

@@ -115,6 +115,12 @@
       "source": "packages/usage-store/src/served-report-store.ts",
       "statement": "Collecting the same facts again extends a revision and writes no other"
     },
+    "report.limit-of-sessions-is-decided": {
+      "evidence": [],
+      "packet": "P",
+      "source": "packages/usage-store/src/served-report-store.ts",
+      "statement": "More than 50,000 Sessions are published, or refused once and said so, instead of being tried again for ever"
+    },
     "report.read-during-a-write-is-consistent": {
       "evidence": [],
       "packet": "P",
@@ -333,7 +339,7 @@
     "web.server-load": { "covered": 0, "pending": 18 },
     "web.shell": { "covered": 0, "pending": 4 },
     "web.universal-load": { "covered": 0, "pending": 16 },
-    "behaviours": { "covered": 13, "pending": 33 }
+    "behaviours": { "covered": 13, "pending": 34 }
   },
   "referenceCommit": "422c15c5c201c2aa6e19e08578ab3046aaf4649e",
   "surfaces": {

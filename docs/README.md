@@ -16,6 +16,8 @@ explains how the pieces fit together and why the design works this way.
   contributors.
 - [`verification-harness.md`](verification-harness.md) — the pinned reference
   and the checks that judge a migration against it.
+- [`verification-handoff.md`](verification-handoff.md) — what that harness
+  proves, what it measured, what is missing and what to decide before a port.
 - [`architecture.md`](architecture.md) — data flow, process/package ownership,
   the data-plane/control-plane split.
 - [`delegation.md`](delegation.md) — delegating read-only reviews from any MCP

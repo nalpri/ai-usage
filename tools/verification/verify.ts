@@ -1,15 +1,25 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import type { Check } from './checks';
+import type { Check, Rejection } from './checks';
 import { digestJson, sha256 } from './digest';
+import { withLease } from './lease';
 import { materializeReference } from './reference/materialize';
 import { hostPlatform, type ReferencePin } from './reference/pin';
 import { materializeWebReference } from './reference/web-build';
 import { VerificationRefusal } from './refusal';
 import { digestVerifier } from './register/closure';
-import type { CheckResult, PacketRecord, ReceiptIdentity } from './register/records';
+import {
+  assertOwnNotes,
+  endJournal,
+  isLatest,
+  resumeJournal,
+  saveJournal,
+  withFinished,
+  withProgress,
+} from './register/journal';
+import type { CheckResult, PacketRecord, ReceiptIdentity, ReceiptRecord } from './register/records';
 import { type CurrentIdentities, loadRegister, type Register, writeReceipt } from './register/register';
-import { runPacket } from './run-packet';
+import { assertChecksMatch, runPacket } from './run-packet';
 
 export type Outcome = 'fail' | 'invalid' | 'pass';
 
@@ -28,16 +38,24 @@ export interface VerifierLocation {
 }
 
 export interface VerifyRequest {
+  /** Leaves out the checks that take long or depend on real time. What it finds is no receipt. */
+  readonly isFast: boolean;
   readonly onCheck: (result: CheckResult) => void;
   readonly onDiagnostic: (detail: string) => void;
+  /** What an interrupted run left and why it is not taken over. */
+  readonly onRejected: (rejection: Rejection) => void;
   readonly record: boolean;
   /** Packet ids, or none for all of them. */
   readonly requested: readonly string[];
 }
 
 export interface VerifySummary {
+  /** Checks that a fast run did not do. */
+  readonly leftOut: readonly string[];
   readonly outcome: Outcome;
   readonly packets: Readonly<Record<string, string>>;
+  /** Checks that an interrupted run had done. */
+  readonly resumed: readonly string[];
 }
 
 const RUNNER_MODULE = 'verify.ts';
@@ -114,45 +132,118 @@ const once = <Value>(produce: () => Promise<Value>): (() => Promise<Value>) => {
   };
 };
 
-/** Run the selected packets in dependency order and stop at the first one that does not pass. */
-export const verifyPackets = async (
+/** The checks of a packet that this run does. The code must have them all, whichever they are. */
+const selectChecks = (location: VerifierLocation, packet: PacketRecord, isFast: boolean) => {
+  const { checks } = implementationOf(location, packet);
+  assertChecksMatch(packet, checks);
+  const selected = checks.filter(({ isLeftOutOfFastRun }) => !(isFast && isLeftOutOfFastRun === true));
+  if (selected.length === 0) {
+    throw new VerificationRefusal('register.nothing-fast', `A fast run would say nothing of packet ${packet.id}.`);
+  }
+  return { leftOut: checks.filter((check) => !selected.includes(check)).map(({ id }) => id), selected };
+};
+
+const commandOf = ({ isFast, record, requested }: VerifyRequest): string =>
+  ['bun run verification verify', ...(isFast ? ['--fast'] : []), ...(record ? ['--record'] : []), ...requested].join(
+    ' ',
+  );
+
+const withReceipt = (register: Register, receipt: ReceiptRecord): Register => {
+  const filed = register.receipts.get(receipt.packet) ?? [];
+  const receipts = new Map(register.receipts).set(receipt.packet, [...filed.slice(0, receipt.attempt - 1), receipt]);
+  return { ...register, receipts };
+};
+
+/**
+ * Files a receipt unless the run that produced it had done so before it was interrupted. Another one in its place was
+ * filed by somebody else in the meantime, and then this one is not recorded.
+ */
+const fileReceipt = async (directory: string, packet: PacketRecord, receipt: ReceiptRecord): Promise<void> => {
+  const isFiled = isLatest(receipt, await loadRegister(directory));
+  if (isFiled === undefined) {
+    await writeReceipt(directory, packet, receipt);
+  } else if (!isFiled) {
+    throw new VerificationRefusal(
+      'register.receipt-superseded',
+      `Another receipt of ${packet.id} was filed meanwhile.`,
+    );
+  }
+};
+
+/**
+ * Run the selected packets in dependency order and stop at the first one that does not pass. A run that was
+ * interrupted goes on where it was, as long as nothing moved that its evidence rests on.
+ */
+const verifyHeldRegister = async (
   location: VerifierLocation,
   pin: ReferencePin,
-  { onCheck, onDiagnostic, record, requested }: VerifyRequest,
+  request: VerifyRequest,
 ): Promise<VerifySummary> => {
-  let register = await loadRegister(location.register);
+  const { isFast, onCheck, onDiagnostic, onRejected, record, requested } = request;
+  const { register: directory, repository } = location;
+  const command = commandOf(request);
+  await assertOwnNotes(directory, repository);
+  let register = await loadRegister(directory);
   const identities = await identifyPackets(location, register, pin);
-  const { repository } = location;
+  const resumption = await resumeJournal(directory, command, { identities, register });
+  resumption.rejections.forEach(onRejected);
+  let { journal } = resumption;
   const tree = once(() => materializeReference(pin, { repository }));
   const webTree = once(() => materializeWebReference(pin, { repository }));
   const verdicts: Record<string, string> = {};
-  const command = ['bun run verification verify', ...requested].join(' ');
+  const summary = { leftOut: [] as string[], resumed: [] as string[] };
   for (const packet of selectPackets(register, requested)) {
-    const receipt = await runPacket({
-      checks: implementationOf(location, packet).checks,
-      command,
-      identities,
-      onCheck,
-      onDiagnostic,
-      packet,
-      pin,
-      register,
-      repository: location.repository,
-      tree,
-      webTree,
-    });
-    if (record) {
-      await writeReceipt(location.register, packet, receipt);
-      register = await loadRegister(location.register);
-    } else {
-      const receipts = new Map(register.receipts);
-      receipts.set(packet.id, [...(receipts.get(packet.id) ?? []), receipt]);
-      register = { ...register, receipts };
+    const { leftOut, selected } = selectChecks(location, packet, isFast);
+    summary.leftOut.push(...leftOut);
+    const finished = journal.finished.find(({ packet: id }) => id === packet.id);
+    const interrupted = journal.unfinished.find(({ packet: id }) => id === packet.id) ?? null;
+    summary.resumed.push(...(finished?.execution.checks ?? interrupted?.checks ?? []).map(({ id }) => id));
+    const receipt =
+      finished ??
+      (await runPacket({
+        checks: selected,
+        command,
+        identities,
+        interrupted,
+        onCheck,
+        onDiagnostic,
+        onProgress: async (progress) => {
+          journal = withProgress(journal, progress);
+          await saveJournal(directory, journal);
+        },
+        packet,
+        pin,
+        register,
+        repository,
+        tree,
+        webTree,
+      }));
+    if (finished === undefined) {
+      journal = withFinished(journal, receipt);
+      await saveJournal(directory, journal);
     }
+    if (record) {
+      await fileReceipt(directory, packet, receipt);
+    }
+    register = withReceipt(register, receipt);
     verdicts[packet.id] = receipt.decision.verdict;
     if (receipt.decision.verdict !== 'pass') {
       break;
     }
   }
-  return { outcome: worstOutcome(Object.values(verdicts)), packets: verdicts };
+  const failed = Object.keys(verdicts).find((id) => verdicts[id] !== 'pass');
+  await endJournal(directory, journal, failed);
+  return { ...summary, outcome: worstOutcome(Object.values(verdicts)), packets: verdicts };
+};
+
+/** One run at a time for one register: two would each take the other for an interrupted one. */
+export const verifyPackets = async (
+  location: VerifierLocation,
+  pin: ReferencePin,
+  request: VerifyRequest,
+): Promise<VerifySummary> => {
+  if (request.isFast && request.record) {
+    throw new VerificationRefusal('register.partial-run', 'A fast run leaves checks out, so it is no receipt.');
+  }
+  return await withLease(location.register, 'register.busy', () => verifyHeldRegister(location, pin, request));
 };

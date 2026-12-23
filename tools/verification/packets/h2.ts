@@ -161,6 +161,7 @@ const ALTERED_WEB_OUTPUT = 'apps/web/.output-build/sveltekit/server/index.js';
 
 const rejectsAlteredWebBuild: Check = {
   id: 'H2.rejects-altered-web-build',
+  isLeftOutOfFastRun: true,
   kind: 'challenge',
   run: async ({ pin, temporaryDirectory, webTree }) => {
     const { directory } = await webTree();

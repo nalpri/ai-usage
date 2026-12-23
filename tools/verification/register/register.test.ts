@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { link, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { digestJson } from '../digest';
@@ -131,6 +131,13 @@ describe('a receipt', () => {
     await declare(first);
     await writeReceipt(directory, first, receiptFor(first));
     expect(writeReceipt(directory, first, receiptFor(first))).rejects.toMatchObject({ code: 'EEXIST' });
+    // As a run leaves it that is killed once the receipt is there: another name of the same file.
+    const filed = path.join(directory, 'receipts', receiptFileName(first.id, 1));
+    const content = await readFile(filed, 'utf8');
+    await link(filed, path.join(directory, 'receipt.next'));
+    await writeReceipt(directory, first, receiptFor(first, { attempt: 2 }));
+    expect(await readFile(filed, 'utf8')).toBe(content);
+    expect(await readdir(directory)).not.toContain('receipt.next');
   });
 
   test.each([

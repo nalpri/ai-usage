@@ -73,6 +73,7 @@ const scopeOf = async (changedFiles: readonly string[]): Promise<Record<string, 
   // GitHub's default `run` shell.
   await run(['bash', '--noprofile', '--norc', '-eo', 'pipefail', '-c', await scopeScript()], repository, {
     GITHUB_OUTPUT: output,
+    RUNNER_TEMP: root,
   });
   return Object.fromEntries(
     (await readFile(output, 'utf8')).split('\n').flatMap((line) => {
@@ -84,14 +85,17 @@ const scopeOf = async (changedFiles: readonly string[]): Promise<Record<string, 
 
 describe('PR Checks change scope', () => {
   test.each([
-    ['documentation only', ['README.md', 'docs/guide.md', 'plans/999-example.md'], 'false', 'false', 'false'],
-    ['agent notes and instructions', ['.claude/CLAUDE.md', '.agent-memory/note.md'], 'false', 'false', 'false'],
+    ['documentation only', ['README.md', 'docs/guide.md', 'plans/999-example.md'], 'false', 'false', 'none'],
+    ['agent notes and instructions', ['.claude/CLAUDE.md', '.agent-memory/note.md'], 'false', 'false', 'none'],
     // A tools test runs the hook command this file declares.
-    ['the Claude Code hook configuration', ['.claude/settings.json'], 'true', 'false', 'false'],
-    ['CLI code', ['apps/cli/src/main.ts'], 'true', 'false', 'false'],
-    ['workspace code', ['packages/usage-store/src/backup.ts'], 'true', 'true', 'false'],
-    ['the verification harness', ['tools/verification/checks.ts'], 'true', 'false', 'true'],
-    ['the toolchain', ['bun.lock'], 'true', 'true', 'true'],
+    ['the Claude Code hook configuration', ['.claude/settings.json'], 'true', 'false', 'none'],
+    ['CLI code', ['apps/cli/src/main.ts'], 'true', 'false', 'none'],
+    ['workspace code', ['packages/usage-store/src/backup.ts'], 'true', 'true', 'none'],
+    ['the verification harness', ['tools/verification/checks.ts'], 'true', 'false', 'complete'],
+    ['a text of the verification harness', ['tools/verification/notes.md'], 'true', 'false', 'complete'],
+    ['a name that Git would quote', ['tools/verification/né "x".json'], 'true', 'false', 'complete'],
+    ['the toolchain', ['bun.lock'], 'true', 'true', 'fast'],
+    ['the harness and its toolchain', ['bun.lock', 'tools/verification/checks.ts'], 'true', 'true', 'complete'],
   ] as const)('%s', async (_name, files, code, browser, verification) => {
     expect(await scopeOf(files)).toEqual({ browser, code, verification });
   });

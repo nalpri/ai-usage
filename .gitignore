@@ -17,3 +17,5 @@ logs/
 .stryker-tmp/
 **/reports/mutation/
 .claude/worktrees/
+tools/verification/register/interrupted-run.json*
+tools/verification/register/receipt.next

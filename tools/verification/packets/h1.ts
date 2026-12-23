@@ -515,7 +515,10 @@ const checkGivenUp = async (context: CheckContext, tree: ReferenceTree): Promise
     },
     timeoutMs: 1000,
   };
-  const { reason } = await executeCheck(endless, context);
+  const { reason } = await executeCheck(endless, {
+    ...context,
+    temporaryDirectory: path.join(context.temporaryDirectory, 'given-up'),
+  });
   if (reason !== 'harness.check-timeout' || abandoned === undefined) {
     throw new Error(`The endless check ended with ${reason}.`);
   }

@@ -19,7 +19,7 @@ export interface Implementation {
 }
 
 /** Runs scenarios for one check, each in a directory of its own. */
-const runnerOf = ({ temporaryDirectory }: CheckContext) => {
+const runnerOf = ({ temporaryDirectory }: Pick<CheckContext, 'temporaryDirectory'>) => {
   let runs = 0;
   return (scenario: Scenario, implementation: Implementation): Promise<Observation> => {
     runs += 1;
@@ -36,7 +36,7 @@ export interface Pair {
 
 /** Runs each scenario on the reference, once for all the others that share it, and on another implementation. */
 export const runBesideReference = async (
-  context: CheckContext,
+  context: Pick<CheckContext, 'temporaryDirectory'>,
   tree: ReferenceTree,
   others: readonly { readonly implementation: Implementation; readonly scenario: Scenario }[],
 ): Promise<Pair[]> => {
@@ -74,8 +74,13 @@ export const faulty = async (
     })),
   );
 
-/** Every fault is rejected by exactly what it breaks. */
-export const detectsMutations = (id: string, mutations: readonly Mutation[]): Check => ({
+/** Every fault is rejected by exactly what it breaks. One family of them shows a fast run that the detectors work. */
+export const detectsMutations = (
+  id: string,
+  mutations: readonly Mutation[],
+  options: Pick<Check, 'isLeftOutOfFastRun'> = {},
+): Check => ({
+  ...options,
   id,
   kind: 'challenge',
   run: async (context) => {

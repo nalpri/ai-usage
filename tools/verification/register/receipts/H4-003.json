@@ -1,0 +1,812 @@
+{
+  "attempt": 3,
+  "decision": {
+    "approvedDifferences": [],
+    "nextAction": "Continue with H6 once every prerequisite holds.",
+    "reason": "all-checks-passed",
+    "verdict": "pass"
+  },
+  "execution": {
+    "checks": [
+      {
+        "evidence": {
+          "actions": 8,
+          "cases": [
+            "store.interrupted-write/endings",
+            "store.interrupted-write/left-running",
+            "store.interrupted-write/public-files",
+            "store.interrupted-write/unsound-stores",
+            "store.interrupted-write/killed-while-writing",
+            "store.interrupted-write/nothing-half-imported",
+            "store.interrupted-write/nothing-pretended-after-restart",
+            "store.interrupted-write/imported-after-restart",
+            "store.interrupted-write/imported-once",
+            "store.interrupted-write/previous-revision-stays",
+            "store.interrupted-write/published-after-restart"
+          ],
+          "fixtureSha256": "bac1e22f321fce61b8ecf8352637a9f62e107b0603bd18cddab8135dbf3ace01"
+        },
+        "reason": "replay.agrees",
+        "verdict": "pass",
+        "durationMs": 4940,
+        "id": "H4.store-interrupted-write",
+        "kind": "requirement"
+      },
+      {
+        "evidence": {
+          "actions": 4,
+          "cases": [
+            "store.missing/endings",
+            "store.missing/left-running",
+            "store.missing/public-files",
+            "store.missing/unsound-stores",
+            "store.missing/commands",
+            "store.missing/pages",
+            "store.missing/effects",
+            "store.missing/no-store-made"
+          ],
+          "fixtureSha256": "e1fafedcdc8ef8605e7292cf9e693b86de96b614bbd76ab1eed5dbb2b3759cff"
+        },
+        "reason": "replay.agrees",
+        "verdict": "pass",
+        "durationMs": 1086,
+        "id": "H4.store-missing",
+        "kind": "requirement"
+      },
+      {
+        "evidence": {
+          "faults": [
+            {
+              "detectedAs": [
+                {
+                  "code": "invariant",
+                  "identity": "store.interrupted-write/nothing-half-imported"
+                },
+                {
+                  "code": "invariant",
+                  "identity": "store.interrupted-write/nothing-pretended-after-restart"
+                },
+                {
+                  "code": "invariant",
+                  "identity": "store.interrupted-write/imported-after-restart"
+                },
+                {
+                  "code": "invariant",
+                  "identity": "store.interrupted-write/imported-once"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "store.interrupted-write/parity/import-interrupted"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "store.interrupted-write/parity/restart"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "store.interrupted-write/parity/import"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "store.interrupted-write/parity/import-again"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "store.interrupted-write/parity/publish-interrupted"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "store.interrupted-write/parity/publish-again"
+                }
+              ],
+              "fault": "cursor-advances-before-its-events-are-stored"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "invariant",
+                  "identity": "store.interrupted-write/previous-revision-stays"
+                },
+                {
+                  "code": "parity.result",
+                  "identity": "store.interrupted-write/parity/publish-again"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "store.interrupted-write/parity/publish-interrupted"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "store.interrupted-write/parity/publish-again"
+                }
+              ],
+              "fault": "publication-is-visible-before-it-ends"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "invariant",
+                  "identity": "store.interrupted-write/killed-while-writing"
+                },
+                {
+                  "code": "invariant",
+                  "identity": "store.interrupted-write/previous-revision-stays"
+                },
+                {
+                  "code": "parity.result",
+                  "identity": "store.interrupted-write/parity/publish-again"
+                },
+                {
+                  "code": "parity.result",
+                  "identity": "store.interrupted-write/parity/publish-interrupted"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "store.interrupted-write/parity/publish-interrupted"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "store.interrupted-write/parity/publish-again"
+                }
+              ],
+              "fault": "publication-is-over-when-it-is-killed"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "invariant",
+                  "identity": "store.interrupted-write/previous-revision-stays"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "store.interrupted-write/parity/publish-interrupted"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "store.interrupted-write/parity/publish-again"
+                }
+              ],
+              "fault": "publication-names-a-revision-before-its-rows"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "invariant",
+                  "identity": "store.missing/commands"
+                },
+                {
+                  "code": "invariant",
+                  "identity": "store.missing/effects"
+                },
+                {
+                  "code": "invariant",
+                  "identity": "store.missing/endings"
+                },
+                {
+                  "code": "invariant",
+                  "identity": "store.missing/no-store-made"
+                },
+                {
+                  "code": "invariant",
+                  "identity": "store.missing/pages"
+                },
+                {
+                  "code": "invariant",
+                  "identity": "store.missing/unsound-stores"
+                },
+                {
+                  "code": "parity.result",
+                  "identity": "store.missing/parity/feed"
+                },
+                {
+                  "code": "parity.result",
+                  "identity": "store.missing/parity/pages"
+                },
+                {
+                  "code": "parity.result",
+                  "identity": "store.missing/parity/report"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "store.missing/parity/delegations"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "store.missing/parity/feed"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "store.missing/parity/pages"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "store.missing/parity/report"
+                }
+              ],
+              "fault": "reader-makes-the-store-it-does-not-find"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "invariant",
+                  "identity": "store.missing/effects"
+                },
+                {
+                  "code": "invariant",
+                  "identity": "store.missing/public-files"
+                },
+                {
+                  "code": "parity.files",
+                  "identity": "store.missing/parity/delegations"
+                }
+              ],
+              "fault": "reader-leaves-a-file-behind"
+            }
+          ]
+        },
+        "reason": "challenge.detected",
+        "verdict": "pass",
+        "durationMs": 9367,
+        "id": "H4.detects-store-mutations",
+        "kind": "challenge"
+      },
+      {
+        "evidence": {
+          "counts": {
+            "cases": {
+              "covered": 41,
+              "pending": 0
+            },
+            "cli.command": {
+              "covered": 5,
+              "pending": 40
+            },
+            "collection.source": {
+              "covered": 2,
+              "pending": 63
+            },
+            "engine.command": {
+              "covered": 9,
+              "pending": 66
+            },
+            "engine.endpoint": {
+              "covered": 3,
+              "pending": 9
+            },
+            "engine.mode": {
+              "covered": 6,
+              "pending": 6
+            },
+            "mcp.tool": {
+              "covered": 0,
+              "pending": 21
+            },
+            "store.migration-marker": {
+              "covered": 0,
+              "pending": 4
+            },
+            "store.object": {
+              "covered": 135,
+              "pending": 26
+            },
+            "store.query": {
+              "covered": 0,
+              "pending": 16
+            },
+            "store.version-gate": {
+              "covered": 0,
+              "pending": 4
+            },
+            "web.handler": {
+              "covered": 0,
+              "pending": 4
+            },
+            "web.http": {
+              "covered": 4,
+              "pending": 29
+            },
+            "web.intercepted": {
+              "covered": 0,
+              "pending": 2
+            },
+            "web.page": {
+              "covered": 0,
+              "pending": 28
+            },
+            "web.path-reading": {
+              "covered": 0,
+              "pending": 9
+            },
+            "web.redirect": {
+              "covered": 0,
+              "pending": 3
+            },
+            "web.rpc": {
+              "covered": 11,
+              "pending": 139
+            },
+            "web.server-load": {
+              "covered": 0,
+              "pending": 18
+            },
+            "web.shell": {
+              "covered": 0,
+              "pending": 4
+            },
+            "web.universal-load": {
+              "covered": 0,
+              "pending": 16
+            },
+            "behaviours": {
+              "covered": 13,
+              "pending": 34
+            }
+          },
+          "covered": 229,
+          "pending": 541,
+          "proofs": {
+            "quota.window-coverage": {
+              "cases": 21,
+              "sha256": "f829ea73591b8f0fdd827692a0c5e190a07503356d0157db41def207ead41f50"
+            },
+            "quota.two-accounts": {
+              "cases": 12,
+              "sha256": "f38f74b0138c16fda38cb37066bd4abd0d8fda424c4738d7d816e585aa16fbbb"
+            },
+            "quota.provider-poll": {
+              "cases": 12,
+              "sha256": "3cbf6c3898a9e25d7f41b073f09a5838e8090fd9236139a2ff553fa469986814"
+            },
+            "report.pinned-revision": {
+              "cases": 21,
+              "sha256": "b8a144bae168fdf81c20e72944150ad73fecb15b8ee17fb1a85935737c8661ee"
+            },
+            "engine.command-refusal": {
+              "cases": 36,
+              "sha256": "72b8a9326c8a338f5be016a8d4d0ff30a55a1e6d13594faef13292a38d13216e"
+            },
+            "store.interrupted-write": {
+              "cases": 19,
+              "sha256": "65d2e435817edf3297ee4cc629722cf3c1242b3be10bde20e65795e097780cdf"
+            },
+            "store.missing": {
+              "cases": 12,
+              "sha256": "8bc8962a47db89e070b3d7ea3718eb9a5baf3d6c772afb213d2f7b3a534ea984"
+            }
+          }
+        },
+        "reason": "coverage.closed",
+        "verdict": "pass",
+        "durationMs": 15950,
+        "id": "H4.closed-coverage",
+        "kind": "requirement"
+      },
+      {
+        "evidence": {
+          "faults": [
+            {
+              "detectedAs": [
+                {
+                  "code": "coverage.operation-missing",
+                  "identity": "web.rpc/session.page"
+                },
+                {
+                  "code": "coverage.case-unclaimed",
+                  "identity": "report.pinned-revision/next-page"
+                },
+                {
+                  "code": "coverage.count-changed",
+                  "identity": "web.rpc"
+                }
+              ],
+              "fault": "procedure omitted from the register"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "coverage.operation-unknown",
+                  "identity": "web.rpc/quota.history"
+                }
+              ],
+              "fault": "procedure removed from the application"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "coverage.surface-without-rule",
+                  "identity": "web.unheard-of"
+                }
+              ],
+              "fault": "operation of a kind that nobody says how to show"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "coverage.aspect-unknown",
+                  "identity": "web.rpc/quota.history#praise"
+                }
+              ],
+              "fault": "aspect that nobody asks for"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "coverage.aspect-missing",
+                  "identity": "web.rpc/quota.history#refusal"
+                }
+              ],
+              "fault": "missing refusal left out instead of pending"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "coverage.count-changed",
+                  "identity": "web.rpc"
+                }
+              ],
+              "fault": "covered aspect that turned pending without a word"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "coverage.case-unknown",
+                  "identity": "report.pinned-revision/unknown-revision"
+                },
+                {
+                  "code": "coverage.count-changed",
+                  "identity": "cases"
+                }
+              ],
+              "fault": "refusal case removed from its scenario"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "coverage.case-unclaimed",
+                  "identity": "quota.provider-poll/new"
+                },
+                {
+                  "code": "coverage.count-changed",
+                  "identity": "cases"
+                }
+              ],
+              "fault": "case that supports nothing"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "coverage.shared-case-missing",
+                  "identity": "quota.provider-poll/left-running"
+                }
+              ],
+              "fault": "scenario that no longer looks for processes left running"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "coverage.case-repeated",
+                  "identity": "quota.provider-poll/feed"
+                },
+                {
+                  "code": "coverage.count-changed",
+                  "identity": "cases"
+                }
+              ],
+              "fault": "two cases under one name"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "coverage.case-misnamed",
+                  "identity": "elsewhere/feed"
+                },
+                {
+                  "code": "coverage.case-unclaimed",
+                  "identity": "elsewhere/feed"
+                },
+                {
+                  "code": "coverage.case-unproven",
+                  "identity": "elsewhere/feed"
+                },
+                {
+                  "code": "coverage.count-changed",
+                  "identity": "cases"
+                }
+              ],
+              "fault": "case named after no scenario"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "coverage.case-unproven",
+                  "identity": "report.pinned-revision/unknown-revision"
+                }
+              ],
+              "fault": "refusal case that did not run"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "coverage.not-exercised",
+                  "identity": "web.rpc/quota.announcements#answer"
+                }
+              ],
+              "fault": "operation said to be shown by a scenario that never asks for it"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "coverage.proof-missing",
+                  "identity": "quota.provider-poll"
+                }
+              ],
+              "fault": "proof of one scenario left out"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "coverage.proof-unknown",
+                  "identity": "quota.unheard-of"
+                }
+              ],
+              "fault": "proof of a scenario that is gone"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "coverage.proof-repeated",
+                  "identity": "quota.provider-poll"
+                }
+              ],
+              "fault": "two proofs of one scenario"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "coverage.proof-altered",
+                  "identity": "quota.provider-poll"
+                },
+                {
+                  "code": "coverage.difference-unapproved",
+                  "identity": "parity.result quota.provider-poll/parity/feed"
+                }
+              ],
+              "fault": "proof edited after it was made"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "coverage.proof-stale",
+                  "identity": "quota.provider-poll: candidateCommit"
+                }
+              ],
+              "fault": "proof made before a change of candidateCommit"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "coverage.proof-stale",
+                  "identity": "quota.provider-poll: locks"
+                }
+              ],
+              "fault": "proof made before a change of locks"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "coverage.proof-stale",
+                  "identity": "quota.provider-poll: referenceSourceSha256"
+                }
+              ],
+              "fault": "proof made before a change of referenceSourceSha256"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "coverage.proof-stale",
+                  "identity": "quota.provider-poll: verifierSha256"
+                }
+              ],
+              "fault": "proof made before a change of verifierSha256"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "coverage.proof-stale",
+                  "identity": "quota.provider-poll: fixtureSha256"
+                }
+              ],
+              "fault": "proof made from another fixture"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "coverage.difference-unapproved",
+                  "identity": "parity.result quota.provider-poll/parity/feed"
+                }
+              ],
+              "fault": "difference that nobody decided"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "coverage.difference-unapproved",
+                  "identity": "parity.result quota.provider-poll/parity/feed"
+                },
+                {
+                  "code": "coverage.approval-unused",
+                  "identity": "second-feed-schema"
+                }
+              ],
+              "fault": "difference beside the one that was decided"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "coverage.approval-unused",
+                  "identity": "second-feed-schema"
+                }
+              ],
+              "fault": "decision that describes no difference any more"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "coverage.approval-without-a-case",
+                  "identity": "second-feed-schema"
+                }
+              ],
+              "fault": "decision with a case nobody has"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "coverage.approval-without-a-case",
+                  "identity": "second-feed-schema"
+                }
+              ],
+              "fault": "decision with a case that every scenario shares"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "coverage.approval-without-a-case",
+                  "identity": "second-feed-schema"
+                }
+              ],
+              "fault": "decision with a case of another scenario"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "coverage.approval-repeated",
+                  "identity": "second-feed-schema"
+                }
+              ],
+              "fault": "two decisions under one name"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "coverage.case-failed",
+                  "identity": "quota.provider-poll/feed"
+                }
+              ],
+              "fault": "failed fact beside an approved difference"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "coverage.other-reference",
+                  "identity": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+                }
+              ],
+              "fault": "register written for another reference"
+            }
+          ]
+        },
+        "reason": "challenge.detected",
+        "verdict": "pass",
+        "durationMs": 32,
+        "id": "H4.detects-coverage-gaps",
+        "kind": "challenge"
+      },
+      {
+        "evidence": {
+          "faults": [
+            {
+              "detectedAs": {
+                "code": "coverage.source-missing",
+                "identity": "decided"
+              },
+              "fault": "behaviour decided in a file that is gone"
+            },
+            {
+              "detectedAs": {
+                "code": "coverage.source-missing",
+                "identity": "decided"
+              },
+              "fault": "behaviour decided outside the reference"
+            },
+            {
+              "detectedAs": {
+                "code": "coverage.source-missing",
+                "identity": "decided"
+              },
+              "fault": "behaviour decided nowhere"
+            },
+            {
+              "detectedAs": {
+                "code": "coverage.invalid-approvals"
+              },
+              "fault": "decision nobody can look up"
+            },
+            {
+              "detectedAs": {
+                "code": "coverage.invalid-obligations"
+              },
+              "fault": "operation registered twice"
+            },
+            {
+              "detectedAs": {
+                "code": "coverage.invalid-obligations"
+              },
+              "fault": "owner that is no packet of the port"
+            },
+            {
+              "detectedAs": {
+                "code": "coverage.invalid-obligations"
+              },
+              "fault": "property nobody reads"
+            },
+            {
+              "detectedAs": {
+                "code": "coverage.invalid-approvals"
+              },
+              "fault": "fact of a scenario approved away"
+            },
+            {
+              "detectedAs": {
+                "code": "coverage.invalid-approvals"
+              },
+              "fault": "approval of whatever is found"
+            }
+          ]
+        },
+        "reason": "challenge.detected",
+        "verdict": "pass",
+        "durationMs": 18,
+        "id": "H4.rejects-invalid-records",
+        "kind": "challenge"
+      }
+    ],
+    "command": "bun run verification verify --record",
+    "endedAt": "2026-12-23T13:55:04.716Z",
+    "resumedChecks": [],
+    "startedAt": "2026-12-23T13:54:33.282Z"
+  },
+  "identity": {
+    "candidateCommit": null,
+    "clock": "fixture clocks are declared per scenario; durations are real",
+    "locks": {
+      "bun.lock": "da23dd027556514b49310e068d63716df78b84cb6a547394aeddc095c99ffe9d",
+      "flake.lock": "a52bdf3a3b9a069175d3af298234c3cf7adeba54540833eed6ad902e9ccc0a64",
+      "verifier bun.lock": "da23dd027556514b49310e068d63716df78b84cb6a547394aeddc095c99ffe9d"
+    },
+    "packetSha256": "5102951b6ac7f348b7f686ad1dbb28b64565a4ae09cb071e241ffff3f8e7e9f1",
+    "platform": "linux-x64",
+    "referenceCommit": "422c15c5c201c2aa6e19e08578ab3046aaf4649e",
+    "referenceSourceSha256": "9884a42dc4d77bddddee6fa2af13eb31b7b2148b646978f569a85ce38eb33124",
+    "seed": 163,
+    "toolchain": {
+      "bun": "1.4.4"
+    },
+    "verifierSha256": "a8a6cf4b657732f9f47ed3359ff4fcf0c8f9fa4758d8299087b7eee4575e451b"
+  },
+  "packet": "H4",
+  "prerequisites": {
+    "H3": "e595f2b4f49920fea64ff01d81dc9859ac4555ae1b598c8d321b0426cd5458a0"
+  },
+  "version": 1,
+  "sha256": "271a031f33ec047a76504f4403b170e242e61e20c5e883db5714481cdccd3470"
+}

@@ -1,4 +1,4 @@
-import { readdir, readFile, writeFile } from 'node:fs/promises';
+import { link, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { decodeRecord, parseJsonText } from '../decode';
 import { byCodeUnit, canonicalJson, digestJson } from '../digest';
@@ -174,7 +174,10 @@ export const loadRegister = async (directory: string): Promise<Register> => {
 export const receiptFileName = (packet: string, attempt: number): string =>
   `${packet}-${String(attempt).padStart(3, '0')}.json`;
 
-/** Write one attempt. The exclusive open makes a receipt immutable for this tool: it is never replaced. */
+/**
+ * Write one attempt. It appears whole or not at all, and under a name that is not taken: a receipt is immutable for this
+ * tool and never replaced.
+ */
 export const writeReceipt = async (
   directory: string,
   packet: PacketRecord,
@@ -186,7 +189,15 @@ export const writeReceipt = async (
   assertReceipt(packet, receipt);
   const name = receiptFileName(packet.id, receipt.attempt);
   const text = `${JSON.stringify({ ...receipt, sha256: digestJson(receipt) }, null, 2)}\n`;
-  await writeFile(path.join(directory, 'receipts', name), text, { flag: 'wx' });
+  const unfinished = path.join(directory, 'receipt.next');
+  // A run killed after the link left another name of a filed receipt, and writing to it would alter that receipt.
+  await rm(unfinished, { force: true });
+  await writeFile(unfinished, text);
+  try {
+    await link(unfinished, path.join(directory, 'receipts', name));
+  } finally {
+    await rm(unfinished, { force: true });
+  }
   return name;
 };
 

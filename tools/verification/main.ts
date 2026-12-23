@@ -2,12 +2,16 @@ import { existsSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { rejectionsExpectedOf } from './faults/mutation';
+import { MUTATIONS } from './faults/mutations';
 import { BASELINE_PATH, emptyBaseline, loadBaseline } from './measure/baseline';
 import { measureWorkload, withWorkload, writeBaseline } from './measure/campaign';
 import { judgeBaseline, loadBudgets } from './measure/judge';
 import { endure } from './measure/small-machine';
 import { WORKLOADS } from './measure/workloads';
+import { compareWithReference, faulty } from './packets/comparisons';
 import { PACKETS } from './packets/registry';
+import { protectFrom } from './protection';
 import { collectInventory } from './reference/inventory';
 import {
   assertInventoryRegistered,
@@ -21,6 +25,7 @@ import { errorMessage, VerificationRefusal } from './refusal';
 import type { CheckResult } from './register/records';
 import { deriveStatuses, loadRegister } from './register/register';
 import { referenceAdapter } from './replay/adapter';
+import { describeDiscrepancies, rejectionsOf } from './replay/comparison';
 import { identifyPackets, type Outcome, type VerifierLocation, verifyPackets } from './verify';
 
 const REPOSITORY = path.resolve(import.meta.dir, '../..');
@@ -35,14 +40,20 @@ const USAGE = `Usage: bun run verification <operation>
 
   reference             materialize the pinned reference in the cache, or verify the copy already there
   inventory [--write]   compare the reference with the registered inventory; --write records it for review
+  control [<fault>]     show how one deliberate fault is rejected, or list the faults; fails when it is, as a port would
   endure <minutes>      leave the reference alone at its own cadence and hold its quota polls to it
+  guard <commit>        from a checkout of the reviewed revision, refuse a commit that changes the product and what
+                        the product is held to
   measure [<workload>]  run the performance workloads on the reference, one by one, and record its numbers
   status                state of every packet, derived from its receipts and the current inputs
-  verify [H<n>...]      run packets in dependency order, every one by default; --record files the receipts
+  verify [H<n>...]      run packets in dependency order, every one by default, and go on where a run was interrupted;
+                        --record files the receipts, --fast leaves out what takes long or depends on real time
 `;
 
 /** Zero means every requirement of the invoked scope passed. A refusal is not a product failure. */
 const EXIT_CODES: Readonly<Record<Outcome, number>> = { fail: 1, invalid: 2, pass: 0 };
+
+const VERIFY_OPTIONS: ReadonlySet<string> = new Set(['--fast', '--record']);
 
 const print = (value: unknown): void => {
   process.stdout.write(`${JSON.stringify(value, null, 2)}\n`);
@@ -105,15 +116,18 @@ const reportCheck = ({ durationMs, evidence, id, reason, verdict }: CheckResult)
   }
 };
 
-const runVerify = async (requested: readonly string[], record: boolean): Promise<Outcome> => {
+const runVerify = async (options: readonly string[]): Promise<Outcome> => {
   const pin = await loadReferencePin();
-  const { outcome, packets } = await verifyPackets(LOCATION, pin, {
+  const record = options.includes('--record');
+  const { outcome, ...summary } = await verifyPackets(LOCATION, pin, {
+    isFast: options.includes('--fast'),
     onCheck: reportCheck,
     onDiagnostic: report,
+    onRejected: ({ code, identity }) => report(`not resumed (${[code, identity].filter(Boolean).join(', ')})`),
     record,
-    requested,
+    requested: options.filter((option) => !VERIFY_OPTIONS.has(option)),
   });
-  print({ packets, recorded: record, reference: pin.commit, verdict: outcome });
+  print({ ...summary, recorded: record, reference: pin.commit, verdict: outcome });
   return outcome;
 };
 
@@ -139,9 +153,41 @@ const runMeasure = async (requested: readonly string[]): Promise<Outcome> => {
   return 'pass';
 };
 
+/** A fault put into the reference and judged like a port, so that anybody can see what a rejection looks like. */
+const runControl = async (id: string | undefined): Promise<Outcome> => {
+  if (id === undefined) {
+    print({ controls: MUTATIONS.map(({ id: fault, scenario }) => ({ id: fault, scenario: scenario.id })) });
+    return 'pass';
+  }
+  const mutation = MUTATIONS.find((candidate) => candidate.id === id);
+  if (mutation === undefined) {
+    throw new VerificationRefusal('control.unknown-fault', `There is no deliberate fault ${id}.`);
+  }
+  const tree = await materializeWebReference(await loadReferencePin(), { repository: REPOSITORY });
+  const [discrepancies = []] = await withTemporaryDirectory(async (temporaryDirectory) =>
+    compareWithReference({ temporaryDirectory }, tree, await faulty(tree, [mutation])),
+  );
+  const outcome = discrepancies.length === 0 ? 'pass' : 'fail';
+  print({
+    control: id,
+    expected: rejectionsExpectedOf(mutation),
+    observed: rejectionsOf(discrepancies),
+    differences: describeDiscrepancies(discrepancies),
+    verdict: outcome,
+  });
+  return outcome;
+};
+
+const runGuard = async (candidate: string): Promise<Outcome> => {
+  const { protectedCommit, verdict } = await protectFrom(REPOSITORY, candidate);
+  const outcome = 'code' in verdict ? 'fail' : 'pass';
+  print({ candidate, protected: protectedCommit, ...verdict, verdict: outcome });
+  return outcome;
+};
+
 const HIGHEST_MINUTES = 24 * 60;
 
-const runEndurance = async (option: string | undefined): Promise<Outcome> => {
+const runEndurance = async (option: string): Promise<Outcome> => {
   const minutes = Number(option);
   if (!(Number.isInteger(minutes) && minutes > 0 && minutes <= HIGHEST_MINUTES)) {
     throw new VerificationRefusal(
@@ -174,29 +220,38 @@ const runEndurance = async (option: string | undefined): Promise<Outcome> => {
   return outcome;
 };
 
-const dispatch = (args: readonly string[]): Promise<Outcome> => {
-  const [operation, ...options] = args;
-  if (operation === 'reference' && options.length === 0) {
-    return runReference();
+/** Undefined when the options are not those of the operation. */
+type Operation = (options: readonly string[]) => Promise<Outcome> | undefined;
+
+const withoutOptions =
+  (operation: () => Promise<Outcome>): Operation =>
+  (options) =>
+    options.length === 0 ? operation() : undefined;
+
+const withOption =
+  (operation: (option: string) => Promise<Outcome>): Operation =>
+  ([option, ...others]) =>
+    option === undefined || others.length > 0 ? undefined : operation(option);
+
+const OPERATIONS: Readonly<Record<string, Operation>> = {
+  control: ([fault, ...others]) => (others.length === 0 ? runControl(fault) : undefined),
+  endure: withOption(runEndurance),
+  guard: withOption(runGuard),
+  inventory: (options) =>
+    options.every((option) => option === '--write') ? runInventory(options.length > 0) : undefined,
+  measure: runMeasure,
+  reference: withoutOptions(runReference),
+  status: withoutOptions(runStatus),
+  verify: runVerify,
+};
+
+const dispatch = ([name = '', ...options]: readonly string[]): Promise<Outcome> => {
+  const outcome = Object.hasOwn(OPERATIONS, name) ? OPERATIONS[name]?.(options) : undefined;
+  if (outcome === undefined) {
+    process.stderr.write(USAGE);
+    return Promise.resolve('invalid');
   }
-  if (operation === 'inventory' && options.every((option) => option === '--write')) {
-    return runInventory(options.includes('--write'));
-  }
-  if (operation === 'endure' && options.length === 1) {
-    return runEndurance(options[0]);
-  }
-  if (operation === 'measure') {
-    return runMeasure(options);
-  }
-  if (operation === 'status' && options.length === 0) {
-    return runStatus();
-  }
-  if (operation === 'verify') {
-    const requested = options.filter((option) => option !== '--record');
-    return runVerify(requested, options.includes('--record'));
-  }
-  process.stderr.write(USAGE);
-  return Promise.resolve('invalid');
+  return outcome;
 };
 
 const run = async (args: readonly string[]): Promise<Outcome> => {
