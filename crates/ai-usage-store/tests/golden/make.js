@@ -209,6 +209,6 @@ await write('text-order.json', textOrder());
 await Bun.write(
   path.join(import.meta.dir, 'quota-observations.json'),
   `[\n${quotaObservations()
-    .map((observation) => JSON.stringify(observation))
+    .map((line) => JSON.stringify(line))
     .join(',\n')}\n]\n`,
 );
