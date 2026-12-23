@@ -25,7 +25,7 @@ import { storeMissing } from '../scenarios/store-missing';
 import { buildStandIn } from '../stand-in/build';
 import { loadApprovals } from '../traceability/approvals';
 import { APPROVED_BEHAVIOURS, heldToByPort } from '../traceability/approved-behaviours';
-import { runBeside, runnerOf } from './comparisons';
+import { comparingCheck, runBeside, runnerOf } from './comparisons';
 import { definePacket } from './define';
 
 const STAND_IN_TIMEOUT_MS = 240_000;
@@ -65,10 +65,11 @@ const standInPasses: Check = {
   timeoutMs: STAND_IN_TIMEOUT_MS,
 };
 
-const detectsCandidateMutations: Check = {
+const detectsCandidateMutations = comparingCheck({
   id: 'H8.detects-candidate-mutations',
   isLeftOutOfFastRun: true,
   kind: 'challenge',
+  replays: 2 * CANDIDATE_MUTATIONS.length,
   run: async (context) => {
     const tree = await context.webTree();
     const { implementation } = await openStandIn(context, tree);
@@ -91,8 +92,7 @@ const detectsCandidateMutations: Check = {
       }),
     );
   },
-  timeoutMs: STAND_IN_TIMEOUT_MS,
-};
+});
 
 const holdsToDecisions: Check = {
   id: 'H8.holds-to-decisions',

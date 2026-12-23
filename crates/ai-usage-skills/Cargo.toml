@@ -1,0 +1,26 @@
+[package]
+name = "ai-usage-skills"
+description = "Discovery, projection and edition of Skills on the local file system."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ai-usage-domain.workspace = true
+ai-usage-platform.workspace = true
+hex.workspace = true
+regex.workspace = true
+rustix.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

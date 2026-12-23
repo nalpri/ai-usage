@@ -174,7 +174,7 @@ const runControl = async (id: string | undefined): Promise<Outcome> => {
   }
   const tree = await materializeWebReference(await loadReferencePin(), { repository: REPOSITORY });
   const [discrepancies = []] = await withTemporaryDirectory(async (temporaryDirectory) =>
-    compareWithReference({ temporaryDirectory }, tree, await faulty(tree, [mutation])),
+    compareWithReference({ replays: 2, temporaryDirectory }, tree, await faulty(tree, [mutation])),
   );
   const outcome = discrepancies.length === 0 ? 'pass' : 'fail';
   print({

@@ -1,0 +1,4 @@
+//! Work: the threads, attention facts, reviews and delegation jobs as the operator reads them, the admission rules, and
+//! the commands sent to the engine.
+//!
+//! The engine alone starts, stops and records a worker.
