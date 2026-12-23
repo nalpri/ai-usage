@@ -206,4 +206,9 @@ const quotaObservations = () =>
 
 await write('json-texts.json', jsonTexts());
 await write('text-order.json', textOrder());
-await write('quota-observations.json', quotaObservations());
+await Bun.write(
+  path.join(import.meta.dir, 'quota-observations.json'),
+  `[\n${quotaObservations()
+    .map((observation) => JSON.stringify(observation))
+    .join(',\n')}\n]\n`,
+);
