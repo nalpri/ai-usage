@@ -9,7 +9,7 @@ import { compareObservations, type Discrepancy, rejectionsOf } from '../replay/c
 import { type Fault, withFault } from '../replay/faults';
 import { replay, type Scenario } from '../replay/replay';
 import type { ProductTree } from '../sandbox/namespace';
-import { observedOnce, REPLAY_TIMEOUT_MS } from './observed-once';
+import { inTime, REPLAY_TIMEOUT_MS } from './replay-deadline';
 
 /** Sandboxes at once. Each one starts servers that a crowded machine would slow down past their time limits. */
 export const AT_ONCE = 4;
@@ -25,14 +25,14 @@ export interface Implementation {
  */
 export const timeoutFor = (replays: number): number => (1 + Math.ceil(replays / AT_ONCE)) * REPLAY_TIMEOUT_MS;
 
-const observe = observedOnce(replay);
+const replayInTime = inTime(replay);
 
-/** Runs scenarios for one check, each in a directory of its own. What an earlier check observed is not run again. */
+/** Runs scenarios for one check, each in a directory of its own. */
 const runnerOf = ({ temporaryDirectory }: Pick<CheckContext, 'temporaryDirectory'>) => {
   let runs = 0;
   return (scenario: Scenario, implementation: Implementation): Promise<Observation> => {
     runs += 1;
-    return observe(scenario, { ...implementation, root: path.join(temporaryDirectory, `run-${runs}`) });
+    return replayInTime(scenario, { ...implementation, root: path.join(temporaryDirectory, `run-${runs}`) });
   };
 };
 

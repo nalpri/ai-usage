@@ -101,9 +101,6 @@ than forbidden.
   one that hangs is given up by the name of its scenario. The deadline of a
   check follows the number of its replays, so a new scenario never uses up the
   time of the others.
-- Checks of one run that ask the same scenario of the same implementation, with
-  the same adapter and the same verified tree, share one replay. The two clean
-  runs of a scenario are never shared: they show that it repeats.
 
 Two things are not hidden. The product can read the host path of each mount in
 `/proc/self/mountinfo`. It can also fill the disk of the temporary directory
