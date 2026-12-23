@@ -46,6 +46,7 @@ describe('a description', () => {
     ['a pattern that is none', { pattern: '(', type: 'string' }, `${SCHEMA}/pattern`],
     ['two types', { type: ['string', 'boolean'] }, `${SCHEMA}/type`],
     ['a value of another type', { enum: ['one', 2], type: 'string' }, `${SCHEMA}/enum/1`],
+    ['listed values or null', { enum: ['one'], type: ['string', 'null'] }, `${SCHEMA}/type`],
     ['no value', { enum: [], type: 'string' }, `${SCHEMA}/enum`],
     ['a bound beside values', { enum: ['one'], minLength: 1, type: 'string' }, `${SCHEMA}/minLength`],
     ['an open object', { properties: {}, type: 'object' }, SCHEMA],

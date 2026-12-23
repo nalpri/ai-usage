@@ -74,6 +74,8 @@ jobs:
               # that no TypeScript project includes.
               crates/*.ts|crates/*.tsx|crates/*.js|crates/*.jsx|crates/*.mjs|crates/*.cjs|crates/*.svelte)
                 code=true; rust=true ;;
+              # The TypeScript client is tested against these answers too.
+              crates/ai-usage-web/tests/golden/quota-history.json) code=true; rust=true ;;
               crates/*|.cargo/config.toml|.cargo/config) rust=true ;;
               Cargo.toml|Cargo.lock|rust-toolchain.toml|rustfmt.toml|clippy.toml) rust=true ;;
               # A tools test runs the hook command this file declares.

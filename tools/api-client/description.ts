@@ -300,7 +300,9 @@ const readType = (place: Place, type: Place): Shape => {
   if (second !== 'null' || first === 'null' || others.length > 0) {
     return type.refuse('Expected one type, or one type and null.');
   }
-  return { kind: 'nullable', shape: readTyped(place, first) };
+  const shape = readTyped(place, first);
+  // The listed values are all there is, and null would be one of them.
+  return shape.kind === 'literals' ? type.refuse('Expected one type for listed values.') : { kind: 'nullable', shape };
 };
 
 const readUnion = (discriminator: Place, choices: readonly Place[]): Shape => {
