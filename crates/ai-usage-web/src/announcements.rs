@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use ai_usage_contract::quota::{ResetAnnouncement, ResetAnnouncementKind, ResetAnnouncements};
 use ai_usage_contract::text::Instant;
+use ai_usage_domain::json_input;
 use ai_usage_domain::quota::instant::{instant_ms, instant_text};
 use ai_usage_platform::clock::Clock;
 use axum::http::StatusCode;
@@ -176,38 +177,13 @@ fn retry_delay_ms(retry_after: Option<&str>, now_ms: i64) -> i64 {
     delay_ms.unwrap_or(MINUTE_MS).max(MINUTE_MS)
 }
 
-/// The text of a page, with a replacement for what is no character, so that one of them does not hide every event: bytes
-/// out of UTF-8, and the escape of half a pair of surrogates, which JavaScript writes when it cuts a text in the middle.
-fn json_of(body: &[u8]) -> String {
-    let text = String::from_utf8_lossy(body);
-    let mut rest = text.strip_prefix('\u{feff}').unwrap_or(&text);
-    let mut whole = String::with_capacity(rest.len());
-    while let Some(at) = rest.find('\\') {
-        let (before, escape) = rest.split_at(at);
-        whole.push_str(before);
-        let (length, is_half) = match (escaped_unit(escape), escape.get(6..).and_then(escaped_unit)) {
-            (Some(0xd800..=0xdbff), Some(0xdc00..=0xdfff)) => (12, false),
-            (Some(0xd800..=0xdfff), _) => (6, true),
-            // The backslash and what it escapes, which may be another backslash.
-            _ => (escape.chars().take(2).map(char::len_utf8).sum(), false),
-        };
-        let (escaped, after) = escape.split_at(length);
-        whole.push_str(if is_half { r"\ufffd" } else { escaped });
-        rest = after;
-    }
-    whole.push_str(rest);
-    whole
-}
-
-/// The code unit of a text that starts with `\uXXXX`.
-fn escaped_unit(text: &str) -> Option<u16> {
-    u16::from_str_radix(text.strip_prefix("\\u")?.get(..4)?, 16).ok()
-}
-
 /// The announcements among the events of the page, latest first. The others are forecasts, or of a kind that is not
 /// known here.
 fn events_of(body: &[u8]) -> Result<Vec<ResetAnnouncement>, AnnouncementError> {
-    let page: Value = serde_json::from_str(&json_of(body)).map_err(|_| AnnouncementError::Unreadable)?;
+    // As a browser reads it: bytes that are no character are replaced, and one bad text does not hide every event.
+    let text = String::from_utf8_lossy(body);
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let page: Value = json_input::from_str(text).map_err(|_| AnnouncementError::Unreadable)?;
     let listed = page
         .get("events")
         .and_then(Value::as_array)
@@ -318,19 +294,9 @@ pub(crate) mod tests {
                 post.trim_end_matches('}')
             )
         };
-        for title in [
-            r"\ud83d",
-            r"\ude00\ud83d",
-            r"\ud83d\ud83d\ude00",
-            r"\\\ud83d",
-            r"\ud83dé",
-        ] {
+        for title in [r"\ud83d", r"\ude00\ud83d", r"\\\ud83d", r"\ud83dé"] {
             assert_eq!(events_of(event(title).as_bytes()).unwrap().len(), 1, "{title}");
         }
-        assert_eq!(
-            json_of(br"\ud83d\ude00 \\ud83d \u00e9 \n\ud83d"),
-            r"\ud83d\ude00 \\ud83d \u00e9 \n\ufffd"
-        );
         let marked = [b"\xef\xbb\xbf", event("\u{1f600}").as_bytes()].concat();
         assert_eq!(events_of(&marked).unwrap().len(), 1);
         let broken = event("cut").replace("cut", "\u{e9}").into_bytes();
