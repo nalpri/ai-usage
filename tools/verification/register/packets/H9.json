@@ -1,0 +1,23 @@
+{
+  "allowedPaths": ["tools/verification", "docs/verification-harness.md"],
+  "attemptBudget": 3,
+  "behaviours": [
+    "What a collection keeps of the histories of a coding tool: each call once, whoever copied it, and nothing it could not read without saying so"
+  ],
+  "checks": [
+    "H9.collection-claude-histories",
+    "H9.detects-collection-mutations"
+  ],
+  "data": [],
+  "forbiddenEffects": [
+    "reading operator data",
+    "contacting a provider",
+    "changing the pinned reference"
+  ],
+  "id": "H9",
+  "owner": "histories",
+  "prerequisites": ["H4"],
+  "stopCondition": "What the reference stores of a history cannot be told from what it stores by chance.",
+  "title": "Hold what is collected from histories and shown of it to observable facts",
+  "version": 1
+}

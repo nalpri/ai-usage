@@ -70,8 +70,8 @@ export const claudeAnswer = (
   ...more,
 });
 
-/** A request that hands work to a sub-agent, and the result that names it. */
-export const claudeLaunch = (session: string, call: ClaudeCall, agent: string): Fields[] => {
+/** A request that hands work to a sub-agent, and its result, which names the sub-agent unless `isNamed` is false. */
+export const claudeLaunch = (session: string, call: ClaudeCall, agent: string, isNamed = true): Fields[] => {
   const answer = claudeAnswer(session, call);
   return [
     {
@@ -90,11 +90,21 @@ export const claudeLaunch = (session: string, call: ClaudeCall, agent: string): 
     },
     claudeRequest(session, call.at, '', {
       message: { content: [{ content: 'Done', tool_use_id: `toolu_${agent}`, type: 'tool_result' }], role: 'user' },
-      toolUseResult: { agentId: agent, status: 'completed' },
+      toolUseResult: { ...(isNamed ? { agentId: agent } : {}), status: 'completed' },
       uuid: `${session}-${agent}-result`,
     }),
   ];
 };
+
+/** The record with a field that nobody reads, so long that its line has exactly `bytes` bytes without its end. */
+export const paddedTo = (record: Fields, bytes: number): Fields => {
+  const { length } = JSON.stringify({ ...record, image: '' });
+  return { ...record, image: 'A'.repeat(bytes - length) };
+};
+
+/** What Claude Code keeps beside the transcript of a sub-agent: which request started it. */
+export const claudeSidecar = (agent: string): string =>
+  JSON.stringify({ agentType: 'reviewer', toolUseId: `toolu_${agent}` });
 
 const PROJECT = '.claude/projects/-work-repository';
 

@@ -219,7 +219,7 @@
       "statement": "Files, depth, decompression, records and time have limits, and links lead nowhere else"
     },
     "history.sources-are-never-edited": {
-      "evidence": ["collection.claude-histories/public-files"],
+      "evidence": [],
       "packet": "C1",
       "source": "packages/local-machine/src/claude-session-facts.ts",
       "statement": "The files of the coding tools keep their content, owner and permissions"
@@ -326,7 +326,7 @@
     }
   },
   "counts": {
-    "cases": { "covered": 74, "pending": 0 },
+    "cases": { "covered": 75, "pending": 0 },
     "cli.command": { "covered": 34, "pending": 11 },
     "collection.source": { "covered": 7, "pending": 58 },
     "engine.command": { "covered": 11, "pending": 64 },
@@ -347,7 +347,7 @@
     "web.server-load": { "covered": 0, "pending": 18 },
     "web.shell": { "covered": 0, "pending": 4 },
     "web.universal-load": { "covered": 0, "pending": 16 },
-    "behaviours": { "covered": 16, "pending": 31 }
+    "behaviours": { "covered": 15, "pending": 32 }
   },
   "referenceCommit": "422c15c5c201c2aa6e19e08578ab3046aaf4649e",
   "surfaces": {
@@ -560,7 +560,8 @@
           "absent": ["collection.claude-histories/source-states"],
           "degraded": [
             "collection.claude-histories/what-was-left-out-is-said",
-            "collection.claude-histories/each-call-counts-once"
+            "collection.claude-histories/each-call-counts-once",
+            "collection.claude-histories/unreadable-remains-retire-nothing"
           ],
           "disabled": [
             "collection.claude-histories/source-states",
@@ -570,11 +571,12 @@
             "report.pinned-revision/first-revision",
             "report.pinned-revision/after-a-newer-revision",
             "cli.reports/rows",
-            "collection.claude-histories/report"
+            "collection.claude-histories/source-states"
           ],
           "resumed": [
             "collection.claude-histories/growing-transcript",
-            "collection.claude-histories/retired-session"
+            "collection.claude-histories/retired-session",
+            "collection.claude-histories/report"
           ]
         },
         "packet": "P"

@@ -1,10 +1,20 @@
 import type { JsonValue } from '../digest';
-import { type Observation, recordOf, valueAt } from '../replay/action';
+import { valueAt } from '../replay/action';
 import type { Scenario } from '../replay/replay';
 import type { Fixture } from '../sandbox/fixture';
+import {
+  allowing,
+  changedBetween,
+  collecting,
+  reportedSessions,
+  servedIn,
+  sourceStateIn,
+  storedSessions,
+  warningsIn,
+} from './collections';
 import { pick, type Row, rowsOf } from './projections';
 import { sharedCases } from './shared-cases';
-import { engineRequest, machineFiles, UNPRICED_MODEL } from './synthetic';
+import { machineFiles, UNPRICED_MODEL } from './synthetic';
 import {
   type ClaudeUsage,
   claudeAnswer,
@@ -12,8 +22,10 @@ import {
   claudeLaunch,
   claudeLines,
   claudeRequest,
+  claudeSidecar,
   claudeSkill,
   openedAndClosed,
+  paddedTo,
 } from './synthetic-claude';
 
 const SOURCE = 'claude.sessions';
@@ -27,14 +39,16 @@ const GROWING = 6;
 const EMPTIED = 7;
 const FORGOTTEN = 8;
 const EMPTY = 9;
-const OVERSIZED = 10;
+const LONGEST = 10;
+const CUT_SHORT = 11;
 
 const CHILD = 'agent-child';
 /** Named by the result of its launch, and by no transcript. */
 const LOST_CHILD = 'agent-lost';
+/** Named by the file beside its transcript alone: the result of its launch does not say who did the work. */
+const LISTED_CHILD = 'agent-listed';
 
-/** One byte more than the longest record that is read. */
-const TOO_LONG = 32 * 1024 * 1024 + 1;
+const LONGEST_RECORD_BYTES = 32 * 1024 * 1024;
 
 const sessionId = (number: number): string => `60000000-0000-4000-8000-${String(number).padStart(12, '0')}`;
 
@@ -90,10 +104,47 @@ const GROWING_START = `${claudeLines([request(GROWING, 'Still going on'), answer
 
 const COUNTED = claudeLines([request(EMPTIED, 'Counted'), answer(EMPTIED, 1, 900)]);
 
+/** What is left of a transcript whose only answer can no longer be read. Nobody can say that it held none. */
+const unreadable = (session: number): string =>
+  `${claudeLines(openedAndClosed(sessionId(session), at(session, 35)))}${claudeLines([answer(session, 1, 700)]).slice(0, HALF)}\n`;
+
+/** A record as long as one can be, and one that is longer by a byte. The second one is left out. */
+const LONGEST_RECORDS = claudeLines([
+  request(LONGEST, 'Two long records'),
+  paddedTo(answer(LONGEST, 1, 40), LONGEST_RECORD_BYTES),
+  paddedTo(answer(LONGEST, 2, 50), LONGEST_RECORD_BYTES + 1),
+  answer(LONGEST, 3, 80),
+]);
+const SHORTER_RECORDS = claudeLines([
+  request(LONGEST, 'Two long records'),
+  ...[40, 50].map((input, index) => answer(LONGEST, index + 1, input)),
+  answer(LONGEST, 3, 80),
+]);
+
 const transcript = (session: number, content: string, minute = 30): Fixture['files'] =>
   claudeFile(`${sessionId(session)}.jsonl`, content, at(session, minute));
 
-const child = { agentId: CHILD, isSidechain: true };
+/** A transcript that grows where it is, as Claude Code writes it. */
+const appendedTo = (session: number, content: string, minute: number): Fixture['files'] =>
+  Object.fromEntries(
+    Object.entries(transcript(session, content, minute)).map(([file, written]) => [
+      file,
+      { ...written, appended: true as const },
+    ]),
+  );
+
+/** The transcript of a sub-agent, below its parent's. */
+const subAgent = (agent: string, minute: number, input: number): Fixture['files'] => {
+  const own = { agentId: agent, isSidechain: true };
+  return claudeFile(
+    `${sessionId(PARENT)}/subagents/${agent}.jsonl`,
+    claudeLines([
+      { ...request(PARENT, 'Synthetic errand', minute - 1), ...own },
+      { ...answer(PARENT, minute, input), ...own },
+    ]),
+    at(PARENT, 30),
+  );
+};
 
 const remembered = (session: number, text: string) => ({
   display: text,
@@ -102,11 +153,8 @@ const remembered = (session: number, text: string) => ({
   timestamp: Date.parse(at(session, 0)),
 });
 
-const HISTORIES: Fixture['files'] = {
-  // What was typed. It tells of Sessions whose transcript is gone, and nothing new of the others.
-  '.claude/history.jsonl': {
-    content: claudeLines([remembered(FORGOTTEN, 'Asked long ago'), remembered(ORIGIN, 'Two calls')]),
-  },
+/** Histories of which everything can be read. */
+const SOUND: Fixture['files'] = {
   '.claude/settings.json': { content: JSON.stringify({ cleanupPeriodDays: 365 }) },
   ...transcript(ORIGIN, claudeLines(originRecords(sessionId(ORIGIN)))),
   // Continues the first one, whose records it repeats and marks as such.
@@ -122,49 +170,36 @@ const HISTORIES: Fixture['files'] = {
   ),
   // Continues it as well, and repeats its records under their own name.
   ...transcript(RESUMED, claudeLines([...originRecords(sessionId(ORIGIN)), ...ownWork(RESUMED, 400)])),
+  ...transcript(EMPTIED, COUNTED),
+  ...transcript(CUT_SHORT, claudeLines([request(CUT_SHORT, 'Read once'), answer(CUT_SHORT, 1, 700)])),
+};
+
+const DAMAGED_AND_MORE: Fixture['files'] = {
+  // What was typed. It tells of Sessions whose transcript is gone, and nothing new of the others.
+  '.claude/history.jsonl': {
+    content: claudeLines([remembered(FORGOTTEN, 'Asked long ago'), remembered(ORIGIN, 'Two calls')]),
+  },
   ...transcript(
     PARENT,
     claudeLines([
       request(PARENT, 'Hands work over'),
       ...claudeLaunch(sessionId(PARENT), call(PARENT, 1, { input: 10, output: 1 }), CHILD),
       ...claudeLaunch(sessionId(PARENT), call(PARENT, 2, { input: 20, output: 2 }), LOST_CHILD),
+      ...claudeLaunch(sessionId(PARENT), call(PARENT, 4, { input: 30, output: 3 }), LISTED_CHILD, false),
     ]),
   ),
+  ...subAgent(CHILD, 3, 600),
+  ...subAgent(LISTED_CHILD, 5, 650),
   ...claudeFile(
-    `${sessionId(PARENT)}/subagents/${CHILD}.jsonl`,
-    claudeLines([
-      { ...request(PARENT, 'Synthetic errand', 1), ...child },
-      { ...answer(PARENT, 3, 600), ...child },
-    ]),
-    at(PARENT, 30),
-  ),
-  ...claudeFile(
-    `${sessionId(PARENT)}/subagents/${CHILD}.meta.json`,
-    JSON.stringify({ agentType: 'reviewer', toolUseId: `toolu_${CHILD}` }),
+    `${sessionId(PARENT)}/subagents/${LISTED_CHILD}.meta.json`,
+    claudeSidecar(LISTED_CHILD),
     at(PARENT, 30),
   ),
   ...transcript(DAMAGED, damaged()),
   ...transcript(GROWING, GROWING_START),
-  ...transcript(EMPTIED, COUNTED),
   ...transcript(EMPTY, ''),
-  ...transcript(
-    OVERSIZED,
-    claudeLines([
-      request(OVERSIZED, 'One record is too long'),
-      { ...answer(OVERSIZED, 1, 5), image: 'A'.repeat(TOO_LONG) },
-      answer(OVERSIZED, 2, 80),
-    ]),
-  ),
+  ...transcript(LONGEST, LONGEST_RECORDS),
 };
-
-const asking = (sequence: number, command: Parameters<typeof engineRequest>[1]) =>
-  ({ kind: 'engine-once', request: engineRequest(sequence, command) }) as const;
-
-const collecting = (sequence: number) =>
-  asking(sequence, { command: 'collect-fresh-report', harness: 'claude', includeCursor: false });
-
-const allowing = (sequence: number, enabled: boolean) =>
-  asking(sequence, { command: 'set-source-enabled', enabled, sourceId: SOURCE });
 
 const NAMES: ReadonlyMap<JsonValue, string> = new Map([
   [sessionId(ORIGIN), 'origin'],
@@ -173,23 +208,18 @@ const NAMES: ReadonlyMap<JsonValue, string> = new Map([
   [sessionId(PARENT), 'parent'],
   [CHILD, 'child'],
   [LOST_CHILD, 'lost child'],
+  [LISTED_CHILD, 'listed child'],
   [sessionId(DAMAGED), 'damaged'],
   [sessionId(GROWING), 'growing'],
   [sessionId(EMPTIED), 'emptied'],
   [sessionId(FORGOTTEN), 'forgotten'],
   [sessionId(EMPTY), 'empty'],
-  [sessionId(OVERSIZED), 'oversized'],
+  [sessionId(LONGEST), 'longest'],
+  [sessionId(CUT_SHORT), 'cut short'],
 ]);
 
 /** A Session no transcript told of keeps the identity it was given. */
 const nameOf = (session: JsonValue | undefined): JsonValue => NAMES.get(session ?? null) ?? session ?? null;
-
-/** Every Session as the store holds it. */
-const storedSessions = (observation: Observation, action: string): Row[] =>
-  rowsOf(observation, action, 'usage_rows').map((row) => {
-    const session = (valueAt(row.row_json ?? null, ['json']) ?? {}) as Row;
-    return { ...session, session: nameOf(row.source_session_id), status: row.status ?? null };
-  });
 
 const MEASURES = ['calls', 'tokIn', 'tokOut', 'tokCr', 'tokCw', 'tools', 'costKnown', 'usageUnavailable'];
 
@@ -211,45 +241,34 @@ const SESSIONS = [
   measured('origin', [3, 1205, 121], { costKnown: false, tokCr: 50, tokCw: 20, tools: 1 }),
   measured('fork', [1, 300, 30]),
   measured('resumed', [1, 400, 40]),
-  measured('parent', [2, 30, 3], { tools: 2 }),
   measured('child', [1, 600, 60]),
+  measured('parent', [3, 60, 6], { tools: 3 }),
+  measured('listed child', [1, 650, 65]),
   measured('damaged', [1, 500, 50]),
   measured('growing', [1, 30, 3]),
   measured('emptied', [1, 900, 90]),
   // What it used is unknown, and so is its price: neither is nothing.
   measured('forgotten', [0, 0, 0], { costKnown: false, usageUnavailable: true }),
-  measured('oversized', [1, 80, 8]),
+  // The one that is a byte too long is left out.
+  measured('longest', [2, 120, 12]),
+  measured('cut short', [1, 700, 70]),
 ];
 
-const sourceIn = (observation: Observation, action: string): JsonValue => {
-  const sources = valueAt(recordOf(observation, action).result, ['stdout', 'completion', 'output', 'sources']);
-  return (Array.isArray(sources) ? sources : []).find((source) => valueAt(source, ['id']) === SOURCE) ?? null;
-};
+const read = (sessions: number, outcome = 'warning'): Row => ({
+  availability: 'detected',
+  outcome,
+  reason: 'none',
+  sessions,
+});
 
-/** What a collection says of the source: whether it was read, how, and how many Sessions it held. */
-const stateIn = (observation: Observation, action: string): Row => {
-  const source = sourceIn(observation, action);
-  const told = (...keys: string[]): JsonValue => valueAt(source, keys) ?? null;
-  return {
-    availability: told('availability'),
-    outcome: told('lastOutcome'),
-    reason: told('reason', 'code'),
-    sessions: told('outputCount'),
-  };
-};
+/** The input of the Sessions that were counted again later, once all of their calls could be read. */
+const LATER: ReadonlyMap<JsonValue, number> = new Map([
+  ['growing', 100],
+  ['longest', 170],
+  ['cut short', 750],
+]);
 
-const read = (sessions: number): Row => ({ availability: 'detected', outcome: 'warning', reason: 'none', sessions });
-
-const COLLECTIONS = ['first', 'unchanged', 'changed', 'disabled', 'resumed'];
-
-const servedRevision = (observation: Observation, action: string): JsonValue =>
-  rowsOf(observation, action, 'served_report_current')[0]?.revision ?? null;
-
-/** The revision people read: how many Sessions it holds, and the term it is kept for. */
-const servedIn = (observation: Observation, action: string): Row | undefined =>
-  rowsOf(observation, action, 'served_report_revisions').find(
-    ({ revision }) => revision === servedRevision(observation, action),
-  );
+const COLLECTIONS = ['sound', 'first', 'unchanged', 'changed', 'disabled', 'resumed'];
 
 export const collectionClaudeHistories: Scenario = {
   cases: [
@@ -277,15 +296,19 @@ export const collectionClaudeHistories: Scenario = {
       expected: SESSIONS,
       id: 'collection.claude-histories/each-call-counts-once',
       project: (observation) =>
-        storedSessions(observation, 'first').map((session) => pick(session, ['session', ...MEASURES])),
+        storedSessions(observation, 'first', nameOf).map((session) => pick(session, ['session', ...MEASURES])),
     },
     {
       expected: {
         launches: [
           { from: 'parent', to: 'child' },
+          { from: 'parent', to: 'listed child' },
           { from: 'parent', to: 'lost child' },
         ],
-        subAgents: [{ from: 'parent', session: 'child' }],
+        subAgents: [
+          { from: 'parent', session: 'child' },
+          { from: 'parent', session: 'listed child' },
+        ],
       },
       id: 'collection.claude-histories/lineage',
       project: (observation) => ({
@@ -293,7 +316,7 @@ export const collectionClaudeHistories: Scenario = {
           from: nameOf(edge.parent_source_session_id),
           to: nameOf(edge.child_source_session_id),
         })),
-        subAgents: storedSessions(observation, 'first')
+        subAgents: storedSessions(observation, 'first', nameOf)
           .filter(({ subagent }) => subagent === true)
           .map(({ session = null, source = null }) => ({
             from: nameOf(valueAt(source, ['parentSourceSessionId'])),
@@ -312,48 +335,51 @@ export const collectionClaudeHistories: Scenario = {
     },
     {
       expected: {
-        absent: { availability: 'not-detected', outcome: 'not-run', reason: 'input-missing', sessions: null },
-        changed: read(9),
-        disabled: { availability: 'detected', outcome: 'not-run', reason: 'policy-disabled', sessions: null },
-        first: read(10),
-        resumed: read(10),
-        unchanged: read(10),
+        absent: { availability: 'not-detected', outcome: 'not-run', reason: 'input-missing', sessions: '<absent>' },
+        changed: read(10),
+        disabled: { availability: 'detected', outcome: 'not-run', reason: 'policy-disabled', sessions: '<absent>' },
+        first: read(12),
+        resumed: read(12),
+        sound: read(5, 'success'),
+        unchanged: read(12),
       },
       id: 'collection.claude-histories/source-states',
       project: (observation) =>
-        Object.fromEntries(['absent', ...COLLECTIONS].map((action) => [action, stateIn(observation, action)])),
+        Object.fromEntries(
+          ['absent', ...COLLECTIONS].map((action) => [action, sourceStateIn(observation, action, SOURCE)]),
+        ),
     },
     {
-      expected: [
-        'claude.lineage-unresolved',
-        'metricValidation',
-        'oversizedHistoryLine',
-        'skillObservationValidation',
-        'unrecognizedRecordType',
-      ],
-      id: 'collection.claude-histories/what-was-left-out-is-said',
-      project: (observation) => {
-        const warnings = valueAt(sourceIn(observation, 'first'), ['warnings']);
-        return (Array.isArray(warnings) ? warnings : []).map((warning) => valueAt(warning, ['code']) ?? null).sort();
+      // The negative counter, the two lines that are no JSON, the record that is too long, the sub-agent without a
+      // transcript, and the record of a type nobody knows. An answer without any counter is left out without a word.
+      expected: {
+        first: [
+          'metricValidation: 1',
+          'skillObservationValidation: 2',
+          'oversizedHistoryLine: 1',
+          'claude.lineage-unresolved: 1',
+          'unrecognizedRecordType: 1',
+        ],
+        sound: [],
       },
+      id: 'collection.claude-histories/what-was-left-out-is-said',
+      project: (observation) => ({
+        first: warningsIn(observation, 'first', SOURCE),
+        sound: warningsIn(observation, 'sound', SOURCE),
+      }),
     },
     {
       // The same facts extend the term of the revision that tells them, and write no other.
-      expected: { published: 1, revision: 'the same', sessions: 'the same', term: 'later' },
-      id: 'collection.claude-histories/unchanged-histories-write-nothing',
-      project: (observation) => {
-        const [first, unchanged] = ['first', 'unchanged'].map((action) => ({
-          revision: servedRevision(observation, action),
-          sessions: JSON.stringify(rowsOf(observation, action, 'usage_rows')),
-          term: Number(servedIn(observation, action)?.expires_at),
-        }));
-        return {
-          published: rowsOf(observation, 'unchanged', 'served_report_revisions').length,
-          revision: first?.revision === unchanged?.revision ? 'the same' : 'another',
-          sessions: first?.sessions === unchanged?.sessions ? 'the same' : 'others',
-          term: Number(first?.term) < Number(unchanged?.term) ? 'later' : 'the same',
-        };
+      expected: {
+        files: [],
+        published: 1,
+        report: 'the same',
+        revision: 'the same',
+        sessions: 'the same',
+        term: 'later',
       },
+      id: 'collection.claude-histories/unchanged-histories-write-nothing',
+      project: (observation) => changedBetween(observation, ['first', 'unchanged']),
     },
     {
       // Half a line is no call. Once whole it is read, and what was read before it does not count again.
@@ -367,7 +393,7 @@ export const collectionClaudeHistories: Scenario = {
       id: 'collection.claude-histories/growing-transcript',
       project: (observation) =>
         COLLECTIONS.flatMap((action) =>
-          storedSessions(observation, action)
+          storedSessions(observation, action, nameOf)
             .filter(({ session }) => session === 'growing')
             .map((session) => pick(session, ['calls', 'tokIn'])),
         ),
@@ -375,54 +401,66 @@ export const collectionClaudeHistories: Scenario = {
     {
       // Retired when its transcript is seen without a call, left alone while nobody looks, and back with its calls.
       expected: [
-        { sessions: 10, status: 'active' },
-        { sessions: 10, status: 'active' },
-        { sessions: 9, status: 'deleted' },
-        { sessions: 9, status: 'deleted' },
-        { sessions: 10, status: 'active' },
+        { sessions: 5, status: 'active' },
+        { sessions: 12, status: 'active' },
+        { sessions: 12, status: 'active' },
+        { sessions: 11, status: 'deleted' },
+        { sessions: 11, status: 'deleted' },
+        { sessions: 12, status: 'active' },
       ],
       id: 'collection.claude-histories/retired-session',
       project: (observation) =>
         COLLECTIONS.map((action) => ({
           sessions: servedIn(observation, action)?.row_count ?? null,
-          status: storedSessions(observation, action).find(({ session }) => session === 'emptied')?.status ?? null,
+          status:
+            storedSessions(observation, action, nameOf).find(({ session }) => session === 'emptied')?.status ?? null,
         })),
     },
     {
-      expected: SESSIONS.map(({ session, tokIn }) => ({
-        session: session ?? null,
-        tokIn: session === 'growing' ? 100 : (tokIn ?? null),
+      // A transcript that no longer shows a call, with a line that cannot be read, proves nothing. What was counted stays.
+      expected: [700, 700, 700, 700, 700, 750].map((tokIn) => ({ status: 'active', tokIn })),
+      id: 'collection.claude-histories/unreadable-remains-retire-nothing',
+      project: (observation) =>
+        COLLECTIONS.flatMap((action) =>
+          storedSessions(observation, action, nameOf)
+            .filter(({ session }) => session === 'cut short')
+            .map((session) => pick(session, ['status', 'tokIn'])),
+        ),
+    },
+    {
+      expected: SESSIONS.map(({ session = null, tokIn = null }) => ({
+        session,
+        tokIn: LATER.get(session) ?? tokIn,
       })),
       id: 'collection.claude-histories/report',
-      project: (observation) => {
-        const { stdout } = recordOf(observation, 'report').result as { readonly stdout?: JsonValue };
-        return ((Array.isArray(stdout) ? stdout : []) as Row[])
-          .map(({ source = null, tokIn = null }) => ({
-            session: nameOf(valueAt(source, ['sourceSessionId'])),
-            tokIn,
-          }))
-          .reverse();
-      },
+      project: (observation) => reportedSessions(observation, 'report', ['tokIn'], nameOf),
     },
   ],
   collects: [`collection.source/${SOURCE}`],
   fixture: { files: machineFiles, id: 'collection.claude-histories', tools: {}, version: 1 },
   id: 'collection.claude-histories',
   perform: async ({ play, write }) => {
-    await play('absent', collecting(1), pass(0));
-    await write(HISTORIES);
-    await play('first', collecting(2), pass(1));
-    await play('unchanged', collecting(3), pass(2));
+    await play('absent', collecting(1, 'claude'), pass(0));
+    await write(SOUND);
+    await play('sound', collecting(2, 'claude'), pass(1));
+    await write(DAMAGED_AND_MORE);
+    await play('first', collecting(3, 'claude'), pass(2));
+    await play('unchanged', collecting(4, 'claude'), pass(3));
     await write({
-      ...transcript(GROWING, `${GROWING_START}${LAST_LINE.slice(HALF)}`, 40),
+      ...appendedTo(GROWING, LAST_LINE.slice(HALF), 40),
       ...transcript(EMPTIED, claudeLines(openedAndClosed(sessionId(EMPTIED), at(EMPTIED, 35))), 40),
+      ...transcript(CUT_SHORT, unreadable(CUT_SHORT), 40),
+      ...transcript(LONGEST, SHORTER_RECORDS, 40),
     });
-    await play('changed', collecting(4), pass(3));
-    await write(transcript(EMPTIED, COUNTED, 50));
-    await play('disable', allowing(5, false), pass(4));
-    await play('disabled', collecting(6), pass(5));
-    await play('enable', allowing(7, true), pass(6));
-    await play('resumed', collecting(8), pass(7));
-    await play('report', { arguments: ['report', '--stored', '--json'], kind: 'cli' }, pass(7));
+    await play('changed', collecting(5, 'claude'), pass(4));
+    await write({
+      ...transcript(EMPTIED, COUNTED, 50),
+      ...transcript(CUT_SHORT, claudeLines([request(CUT_SHORT, 'Read again'), answer(CUT_SHORT, 1, 750)]), 50),
+    });
+    await play('disable', allowing(6, SOURCE, false), pass(5));
+    await play('disabled', collecting(7, 'claude'), pass(6));
+    await play('enable', allowing(8, SOURCE, true), pass(7));
+    await play('resumed', collecting(9, 'claude'), pass(8));
+    await play('report', { arguments: ['report', '--stored', '--json'], kind: 'cli' }, pass(8));
   },
 };

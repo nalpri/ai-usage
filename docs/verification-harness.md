@@ -145,15 +145,22 @@ an argument or in a file it brings: an implementation may have it anywhere.
 | `cli.reports` | One history as a table, as rows, as CSV and as a payload, sorted and filtered, collected by the command, by an engine beside it, or read from the store |
 | `cli.portable-files` | An export only its owner can read. Files merged twice or in another order make one report, and what they disagree on is said |
 | `cli.stored-lookups` | The identity and the name of the machine, a quota and its history, the context of some work and delegated jobs, with an engine and without one |
+| `collection.claude-histories` | Forked, resumed, damaged, growing and emptied transcripts, and sub-agents that only a file beside them names. Each call counts once, and what cannot be read is said, retires no Session and is read again later. The same histories collected again write nothing |
 
 Every scenario runs twice at once and the two observations must be equal. Each
 scenario then has facts of its own to meet, so that two runs that fail alike do
-not pass. Four facts hold for every action of every scenario: each process
+not pass. Five facts hold for every action of every scenario: each process
 ends as expected, none is left running, only the expected public files change,
-and the store is sound: once created it stays, SQLite finds it intact, it has the
-reference's version, and only its owner can open it. A probe of the harness that
-fails gives no verdict. A server that closes on a request, or a command that
+an action that starts no engine and changes no row leaves the bytes of the store
+and of its write-ahead log as they were, and the store is sound: once created it
+stays, SQLite finds it intact, it has the reference's version, and only its owner
+can open it. An answer in a shape that a fact cannot read misses that fact. A
+probe of the harness that fails gives no verdict. A server that closes on a request, or a command that
 hangs, fails the application.
+
+A scenario brings files as text, or as base64 for bytes that are no text. It may
+also add to the end of a file that is there, which stays the same file, as a
+coding tool does with the transcript it keeps open.
 
 A scenario may kill the application at a named *interruption point*: once a
 quota import has written its events and cursors, or once a publication has
@@ -225,8 +232,8 @@ the harness. An implementation is never excused from a whole endpoint or table.
 The comparison is itself held to three things. The reference at other
 directories and ports must not differ from the reference. Neither must one
 whose store is rewritten or whose JSON keys change order, printed or stored.
-Each of twenty-eight deliberate faults must be rejected by exactly the cases it
-breaks. A fault alters one place of the source, one answer, one question, or adds one side
+Each deliberate fault that `verification control` lists must be rejected by
+exactly the cases it breaks. A fault alters one place of the source, one answer, one question, or adds one side
 effect. The pinned reference is never edited: an altered file is mounted over
 the original in one sandbox.
 
