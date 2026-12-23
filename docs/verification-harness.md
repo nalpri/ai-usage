@@ -66,9 +66,9 @@ own files, process table, host name and loopback interface. There is no other
 network interface and no route. The reference, the harness probes and the fake
 tools are mounted read-only. The product can write to its working directory
 and its temporary directory. From the host's own files it sees four system
-tools and the libraries that they and Bun load. Everything else, the
-operator's home and the installed providers included, is absent rather than
-forbidden.
+tools, the libraries that they and Bun load, and the time zone files. Everything
+else, the operator's home and the installed providers included, is absent rather
+than forbidden.
 
 - The environment is built from an allowlist. A credential variable, or a
   provider executable outside the fakes, is refused.
@@ -81,12 +81,14 @@ forbidden.
   are recorded. The product can add a false call but cannot erase one.
 - Dates come from the clock the scenario declares, frozen or advancing. Every
   process of a step reads the same clock. Timers and measured durations stay
-  real. SQLite's own `now` stays real as well.
+  real. SQLite's own `now` stays real as well. Its local time and JavaScript's
+  agree in the time zone the scenario sets.
 - A step has a time and an output limit. The sandbox has a memory limit and a
   lifetime, for all its processes together. Resident memory is sampled ten
   times a second, so a shorter peak is not seen.
 - Closing the sandbox ends every process in it. It fails if one survives or a
-  file remains. The sandbox also ends when its runner dies.
+  file remains. The sandbox also ends when its runner dies. A check given up at
+  its deadline loses its sandboxes before its files are touched.
 
 Two things are not hidden. The product can read the host path of each mount in
 `/proc/self/mountinfo`. It can also fill the disk of the temporary directory

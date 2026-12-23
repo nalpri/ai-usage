@@ -5,6 +5,7 @@
 import { openSandbox } from './sandbox';
 
 const HOLD_MS = 60_000;
+const START_TIMEOUT_MS = 10_000;
 
 const [bun = '', directory = '', root = ''] = process.argv.slice(2);
 const fixture = {
@@ -14,9 +15,13 @@ const fixture = {
   version: 1,
 };
 const sandbox = await openSandbox({ fixture, root, tree: { bun, directory } });
-await sandbox.run({ command: ['daemon'], timeoutMs: HOLD_MS });
+const { ending, exitCode } = await sandbox.run({ command: ['daemon'], timeoutMs: START_TIMEOUT_MS });
 sandbox.start({ command: ['hang'], timeoutMs: HOLD_MS });
+const deadline = performance.now() + START_TIMEOUT_MS;
 while (sandbox.calls().length < 2) {
+  if (ending !== 'exited' || exitCode !== 0 || performance.now() > deadline) {
+    throw new Error('The processes to abandon did not start.');
+  }
   await Bun.sleep(10);
 }
 process.stdout.write(`${JSON.stringify(sandbox.members())}\n`);

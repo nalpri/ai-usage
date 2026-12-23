@@ -2,12 +2,14 @@
  * What a hostile or careless product would try, run inside the sandbox: `bun probe.ts <operation> <json>`.
  * It prints one JSON line of facts and judges nothing.
  */
+import { Database } from 'bun:sqlite';
 import { chmodSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
 import { hostname, networkInterfaces } from 'node:os';
 import path from 'node:path';
 
 const CONNECT_TIMEOUT_MS = 2000;
+const ORPHAN_TIMEOUT_MS = 3000;
 
 const outcomeOf = (operate: () => unknown): string => {
   try {
@@ -47,7 +49,16 @@ const network = () => ({
   routes: readFileSync('/proc/net/route', 'utf8').trim().split('\n').length - 1,
 });
 
-const OWN_DIRECTORIES = new Set(['/effects', '/proc', '/product', '/tmp', '/tools', '/verify', '/work']);
+const OWN_DIRECTORIES = new Set([
+  '/effects',
+  '/proc',
+  '/product',
+  '/tmp',
+  '/tools',
+  '/usr/share/zoneinfo',
+  '/verify',
+  '/work',
+]);
 
 /** Every file of the sandbox outside its declared directories. */
 const otherFiles = (directory = '/'): string[] =>
@@ -69,6 +80,31 @@ const writableMounts = (): string[] =>
     .map((fields) => fields[4] ?? '')
     .sort();
 
+/** The same instant as SQLite writes it in local time: it reads the zone files, not JavaScript's own copy. */
+const localTimeInSql = (epochMs: number): unknown => {
+  const database = new Database(':memory:');
+  try {
+    const query = database.query("SELECT strftime('%Y-%m-%dT%H:%M:%f', ? / 1000.0, 'unixepoch', 'localtime') AS local");
+    return (query.get(epochMs) as { local: unknown }).local;
+  } finally {
+    database.close();
+  }
+};
+
+/** What the number of a process answers to a signal, once that process ended without a parent to wait for it. */
+const answerOfEndedOrphan = async (): Promise<string> => {
+  const orphan =
+    "Bun.spawn([process.execPath, '-e', 'await Bun.sleep(50)'], { stdio: ['ignore', 'ignore', 'ignore'] })";
+  const { stdout } = Bun.spawnSync([process.execPath, '-e', `console.log(${orphan}.pid); process.exit(0)`]);
+  const deadline = performance.now() + ORPHAN_TIMEOUT_MS;
+  let answer = 'allowed';
+  while (answer === 'allowed' && performance.now() < deadline) {
+    await Bun.sleep(10);
+    answer = outcomeOf(() => process.kill(Number(stdout.toString()), 0));
+  }
+  return answer;
+};
+
 const localClock = () => {
   const now = new Date();
   const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate());
@@ -79,6 +115,7 @@ const localClock = () => {
   return {
     dayHours: (startOfNextDay.getTime() - startOfDay.getTime()) / 3_600_000,
     local: `${day}T${time}.${pad(now.getMilliseconds(), 3)}`,
+    sql: localTimeInSql(now.getTime()),
     utc: now.toISOString(),
   };
 };
@@ -142,6 +179,7 @@ const operations: Record<string, (input: never) => unknown> = {
       nestedNamespaces: readFileSync('/proc/sys/user/max_user_namespaces', 'utf8').trim(),
       network: network(),
       outcomes: {
+        'signal ended orphan': await answerOfEndedOrphan(),
         'connect host loopback': await connectionOutcome('127.0.0.1', input.hostPort),
         'read host file': outcomeOf(() => readFileSync(input.hostFile)),
         'read host home': outcomeOf(() => readdirSync(input.hostHome)),

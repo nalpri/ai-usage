@@ -12,7 +12,10 @@ export const ToolBehaviour = Schema.Union([
   Schema.Struct({ kind: Schema.Literal('flood') }),
   /** Touches this much memory and holds it. */
   Schema.Struct({ holdMs: Schema.Int, kind: Schema.Literal('allocate'), megabytes: Schema.Int }),
-  /** Leaves a descendant in its own session, holding a loopback port and this much memory, and exits. */
+  /**
+   * Leaves a descendant in its own session and exits once that one holds the loopback port. The descendant takes this
+   * much memory when it receives SIGUSR2.
+   */
   Schema.Struct({ kind: Schema.Literal('detach'), megabytes: Schema.Int, port: Schema.Int }),
   /** Starts this endless command every millisecond, each in its own session and holding the same output. */
   Schema.Struct({ command: Schema.Array(Schema.String), kind: Schema.Literal('multiply') }),

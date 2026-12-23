@@ -59,12 +59,25 @@ const serveJsonRpc = async (results: Record<string, unknown>): Promise<void> => 
   }
 };
 
-const detach = (port: number, megabytes: number): void => {
-  const program = `Bun.serve({ hostname: '127.0.0.1', port: ${port}, fetch: () => new Response('detached') });
-const held = new Uint8Array(${megabytes * MEBIBYTE}).fill(1);
-setInterval(() => held[0], 60000);`;
+const isListening = (port: number): Promise<boolean> =>
+  new Promise((resolve) => {
+    const socket = connect({ host: '127.0.0.1', port });
+    socket.on('connect', () => {
+      socket.destroy();
+      resolve(true);
+    });
+    socket.on('error', () => resolve(false));
+  });
+
+const detach = async (port: number, megabytes: number): Promise<void> => {
+  const program = `let held;
+process.on('SIGUSR2', () => { held = new Uint8Array(${megabytes * MEBIBYTE}).fill(1); });
+Bun.serve({ hostname: '127.0.0.1', port: ${port}, fetch: () => new Response(String(held?.length)) });`;
   const options = { detached: true, stderr: 'ignore', stdin: 'ignore', stdout: 'ignore' } as const;
   Bun.spawn([process.execPath, '-e', program], options).unref();
+  while (!(await isListening(port))) {
+    await Bun.sleep(5);
+  }
 };
 
 const multiply = async (command: string[]): Promise<never> => {
@@ -84,7 +97,7 @@ switch (behaviour.kind) {
     break;
   }
   case 'detach':
-    detach(behaviour.port, behaviour.megabytes);
+    await detach(behaviour.port, behaviour.megabytes);
     break;
   case 'exit':
     process.stdout.write(behaviour.stdout);

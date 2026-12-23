@@ -8,6 +8,7 @@ import { openCallLog } from './call-log';
 import { sandboxEnvironment } from './environment';
 import { CALL_SOCKET_NAME } from './fake-tool-protocol';
 import { decodeFixture, digestFixture, installFixture } from './fixture';
+import { loadedObjects, programInterpreter, resolveHostTools } from './host-tools';
 import { captureManifest, createWorld, manifestChanges, removeTree, type World, writeFixture } from './world';
 
 let root = '';
@@ -160,11 +161,32 @@ describe('a manifest', () => {
   });
 });
 
+describe('the libraries of a program', () => {
+  test('are listed with its loader, whether or not the program is privileged', async () => {
+    const { mount } = await resolveHostTools();
+    const loader = await programInterpreter(mount);
+    const libraries = await loadedObjects(mount);
+    expect(loader).toStartWith('/');
+    expect(libraries).toContain(String(loader));
+    expect(libraries.some((library) => path.basename(library).startsWith('libmount.so'))).toBe(true);
+  });
+
+  test('are refused for what is not a program', async () => {
+    const script = path.join(root, 'script');
+    await writeFile(script, `#!/bin/sh\n${'exit 0\n'.repeat(20)}`);
+    await expect(loadedObjects(script)).rejects.toMatchObject({ code: 'sandbox.unavailable' });
+  });
+});
+
 describe('recorded evidence', () => {
   test.each([
     ['a home path', '/home/someone/file'],
     ['a macOS home', 'opened /Users/someone/file'],
     ['the temporary directory', path.join(tmpdir(), 'run', 'file')],
+    ['a home path on a later line', 'error:\n/home/someone/file'],
+    ['a home path after an option letter', 'git -C/home/someone/file'],
+    ['a Windows home', String.raw`C:\Users\someone\file`],
+    ['a home path as a key', { '/home/someone/file': 1 }],
     ['a bearer token', 'Authorization: Bearer abcdefghijklmnop1234'],
   ])('is refused with %s', (_label, value) => {
     expect(refusal(() => assertPublishable('Evidence', [value]))).toMatchObject({ code: 'evidence.private-text' });

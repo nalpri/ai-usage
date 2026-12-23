@@ -1,12 +1,12 @@
-import { mkdir, readlink, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { withDeadline } from '../deadline';
 import type { ReferenceTree } from '../reference/materialize';
 import { VerificationRefusal } from '../refusal';
 import { INNER } from './environment';
-import { type HostTools, runtimeFiles } from './host-tools';
-import { childrenOf, killIfRunning, namespaceMembers } from './processes';
+import { type HostTools, runtimeFiles, zoneDirectory } from './host-tools';
+import { childrenOf, killIfRunning, namespaceMembers, pidNamespaceOf } from './processes';
 import type { World } from './world';
 
 const SETUP_SCRIPT = path.join(import.meta.dir, 'setup.sh');
@@ -15,6 +15,9 @@ const EXIT_TIMEOUT_MS = 5000;
 const POLL_MS = 10;
 
 export type ProductTree = Pick<ReferenceTree, 'bun' | 'directory'>;
+
+/** Every namespace not yet known to be empty, whoever opened it. */
+const openNamespaces = new Set<Namespace>();
 
 /** One isolated file system, process table, network and host name. */
 export interface Namespace {
@@ -46,6 +49,7 @@ const mountSpec = async (tools: HostTools, world: World, tree: ProductTree): Pro
     ['ro', import.meta.dir, INNER.verifier],
     ['ro', world.tools, INNER.tools],
     ['ro', world.effects, INNER.effects],
+    ['ro', await zoneDirectory(), INNER.zones],
     ['rw', world.work, INNER.work],
     ['rw', path.join(world.work, 'tmp'), '/tmp'],
   ];
@@ -110,19 +114,31 @@ export const openNamespace = async (tools: HostTools, world: World, tree: Produc
     false,
   );
   const [init] = ready ? childrenOf(holder.pid) : [];
-  const namespaceId = init === undefined ? undefined : await readlink(`/proc/${init}/ns/pid`).catch(() => undefined);
+  const namespaceId = init === undefined ? undefined : pidNamespaceOf(init);
   if (init === undefined || namespaceId === undefined) {
     return abandon();
   }
   // A sandbox nobody closed must not keep the runner alive; the closed pipe then ends the sandbox.
   holder.unref();
   const everyone = (): number[] => namespaceMembers(namespaceId, init);
-  // The kernel ends every other process of a PID namespace with its first one.
-  const kill = (): void => killIfRunning(init);
-  return {
+  // The kernel ends every other process of a PID namespace with its first one. Its number may belong to another
+  // process by now, which its namespace tells.
+  const kill = (): void => {
+    if (pidNamespaceOf(init) === namespaceId) {
+      killIfRunning(init);
+    }
+  };
+  const namespace: Namespace = {
     destroy: async () => {
       kill();
       await waitUntil(() => everyone().length === 0, 'sandbox.survivors', 'A sandboxed process outlived its sandbox.');
+      // Held until here: the sandbox lives as long as the pipe to this process does.
+      await waitUntil(
+        () => holder.exitCode !== null || holder.signalCode !== null,
+        'sandbox.survivors',
+        'A sandbox helper is left.',
+      );
+      openNamespaces.delete(namespace);
     },
     enter: (command, cwd) => [
       tools.nsenter,
@@ -139,4 +155,14 @@ export const openNamespace = async (tools: HostTools, world: World, tree: Produc
     kill,
     members: () => everyone().filter((pid) => pid !== init),
   };
+  openNamespaces.add(namespace);
+  return namespace;
+};
+
+/**
+ * Ends what a check given up at its deadline left running. Refuses while a process is left: the files of a sandbox
+ * may not be touched from the host as long as the product can still move them.
+ */
+export const destroyOpenNamespaces = async (): Promise<void> => {
+  await Promise.all([...openNamespaces].map((namespace) => namespace.destroy()));
 };

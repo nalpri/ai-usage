@@ -8,6 +8,7 @@ import type { ReferencePin } from './reference/pin';
 import { errorMessage, VerificationRefusal } from './refusal';
 import type { CheckResult, PacketRecord, ReceiptIdentity, ReceiptRecord } from './register/records';
 import { type CurrentIdentities, deriveStatuses, type Register, verdictOf } from './register/register';
+import { destroyOpenNamespaces } from './sandbox/namespace';
 import { removeTree } from './sandbox/world';
 
 export interface PacketRun {
@@ -49,6 +50,7 @@ export const executeCheck = async (
   const durationMs = Math.round(performance.now() - startedAt);
   const result: CheckResult = { ...report, durationMs, id: check.id, kind: check.kind };
   try {
+    await destroyOpenNamespaces();
     await removeTree(temporaryDirectory);
   } catch (error) {
     onDiagnostic?.(errorMessage(error));

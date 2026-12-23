@@ -1,4 +1,4 @@
-import { access, constants, readlink, realpath } from 'node:fs/promises';
+import { access, constants, open, readlink, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { VerificationRefusal } from '../refusal';
 import { runCommand } from '../run-command';
@@ -63,31 +63,79 @@ export const resolveHostTools = async (): Promise<HostTools> => {
   return Object.fromEntries(entries) as Record<ToolName, string>;
 };
 
+const ZONE_DIRECTORIES = ['/usr/share/zoneinfo', '/etc/zoneinfo'] as const;
+
+/** The time zone files of this host. SQLite's `localtime` reads them, where JavaScript has a copy of its own. */
+export const zoneDirectory = async (): Promise<string> => {
+  for (const candidate of ZONE_DIRECTORIES) {
+    if (await executable(path.join(candidate, 'Europe'))) {
+      return realpath(candidate);
+    }
+  }
+  throw new VerificationRefusal('sandbox.unavailable', 'This host has no time zone files.');
+};
+
 /** What still runs once the host's own files are out of reach. */
 const INNER_TOOLS = ['cat', 'mount', 'setpriv', 'umount'] as const satisfies readonly ToolName[];
+
+const ELF_HEADER_BYTES = 64;
+const ELF_64_LITTLE_ENDIAN = '7f454c460201';
+const PROGRAM_INTERPRETER = 3;
+
+/** The dynamic loader a 64-bit ELF program names, or nothing when it is linked statically. */
+export const programInterpreter = async (binary: string): Promise<string | undefined> => {
+  const file = await open(binary);
+  try {
+    const header = Buffer.alloc(ELF_HEADER_BYTES);
+    await file.read(header, 0, ELF_HEADER_BYTES, 0);
+    if (header.toString('hex', 0, 6) !== ELF_64_LITTLE_ENDIAN) {
+      throw new VerificationRefusal('sandbox.unavailable', `${path.basename(binary)} is not a 64-bit ELF program.`);
+    }
+    const entryBytes = header.readUInt16LE(54);
+    const table = Buffer.alloc(entryBytes * header.readUInt16LE(56));
+    await file.read(table, 0, table.length, Number(header.readBigUInt64LE(32)));
+    for (let entry = 0; entry < table.length; entry += entryBytes) {
+      if (table.readUInt32LE(entry) === PROGRAM_INTERPRETER) {
+        const name = Buffer.alloc(Number(table.readBigUInt64LE(entry + 32)));
+        await file.read(name, 0, name.length, Number(table.readBigUInt64LE(entry + 8)));
+        return name.toString('utf8', 0, name.indexOf(0));
+      }
+    }
+  } finally {
+    await file.close();
+  }
+};
 
 /** A line of the loader's trace: `name => path (address)` or `path (address)`. */
 const LOADED_OBJECT = /^\s*(?:(\S+) => )?(\S+) \(0x[0-9a-f]+\)$/;
 const TRACE_TIMEOUT_MS = 10_000;
 
-const loadedObjects = async (binary: string): Promise<string[]> => {
-  // The dynamic loader lists what it would load and stops before the program itself.
-  const { stdout } = await runCommand([binary], {
+/**
+ * The loader and every library `binary` would load. The loader is asked by name: asked through the environment, it
+ * ignores the request for a setuid program, as `mount` is on most distributions, and runs that program instead.
+ */
+export const loadedObjects = async (binary: string): Promise<string[]> => {
+  const interpreter = await programInterpreter(binary);
+  if (interpreter === undefined) {
+    return [];
+  }
+  const { exitCode, stdout } = await runCommand([interpreter, '--list', binary], {
     cwd: '/',
-    env: { LD_TRACE_LOADED_OBJECTS: '1' },
+    env: {},
     timeoutMs: TRACE_TIMEOUT_MS,
   });
-  if (stdout.includes('not found')) {
-    throw new VerificationRefusal('sandbox.unavailable', `${path.basename(binary)} misses a library on this host.`);
-  }
-  return stdout.split('\n').flatMap((line) => {
+  const libraries = stdout.split('\n').flatMap((line) => {
     const [, name, file] = LOADED_OBJECT.exec(line) ?? [];
     return [name, file].filter((candidate) => candidate !== undefined && path.isAbsolute(candidate)) as string[];
   });
+  if (exitCode !== 0 || stdout.includes('not found') || libraries.length === 0) {
+    throw new VerificationRefusal('sandbox.unavailable', `The libraries of ${path.basename(binary)} are unknown.`);
+  }
+  return [interpreter, ...libraries];
 };
 
 /**
- * The only host files a sandbox sees beside its own directories: four system tools and the libraries they and Bun
+ * The only host programs a sandbox sees beside its own directories: four system tools and the libraries they and Bun
  * load, file by file. An installed provider is therefore absent, not merely off the search path.
  */
 export const runtimeFiles = async (tools: HostTools, bun: string): Promise<string[]> => {

@@ -73,6 +73,8 @@ export interface Sandbox {
 }
 
 interface LiveStep {
+  /** Nothing the step started holds its output any more. */
+  drained: boolean;
   /** Why the harness ended this step. Absent while the product decides. */
   ending?: StepEnding;
   finished?: Promise<StepResult>;
@@ -129,23 +131,30 @@ const openParts = async ({ fixture, hostTools, root, tree }: SandboxOptions) => 
 
 /**
  * End what a step started. Its descendants can multiply while they are being ended, and one whose parent died
- * belongs to nobody: every process no other step accounts for goes, until none is left.
+ * belongs to nobody: every process no other live step accounts for goes, until none is left. One scan proves little,
+ * since a process can fork and end behind it: two in a row must be empty, with nobody holding the output of the step.
+ * False when some process kept escaping.
  */
-const endStep = async (step: LiveStep, others: readonly LiveStep[], namespace: Namespace): Promise<void> => {
+const endStep = async (step: LiveStep, live: ReadonlySet<LiveStep>, namespace: Namespace): Promise<boolean> => {
   const deadline = performance.now() + STOP_TIMEOUT_MS;
   // First, so that it can start nothing more inside.
   step.helper.kill('SIGKILL');
   await step.helper.exited;
+  let emptyScans = 0;
   while (performance.now() < deadline) {
+    // In this order: what another step starts between the two readings is in the second one only, and spared.
+    const members = namespace.members();
+    const others = [...live].filter((other) => other !== step);
     const spared = new Set(processTree(others.map(({ helper }) => helper.pid)));
-    const targets = namespace.members().filter((pid) => !spared.has(pid));
-    if (targets.length === 0) {
-      return;
+    const targets = members.filter((pid) => !spared.has(pid));
+    emptyScans = targets.length === 0 && step.drained ? emptyScans + 1 : 0;
+    if (emptyScans === 2) {
+      return true;
     }
     targets.forEach(killIfRunning);
     await Bun.sleep(POLL_MS);
   }
-  namespace.kill();
+  return false;
 };
 
 /**
@@ -184,6 +193,7 @@ export const openSandbox = async (options: SandboxOptions): Promise<Sandbox> => 
   const start = (request: StepRequest): RunningStep => {
     const env = sandboxEnvironment(request.env ?? {}, request.clock);
     if (limitReached !== undefined) {
+      isReported = true;
       throw new VerificationRefusal(`sandbox.${limitReached}`, 'This sandbox already ended at one of its limits.');
     }
     const startedAt = performance.now();
@@ -196,16 +206,18 @@ export const openSandbox = async (options: SandboxOptions): Promise<Sandbox> => 
       stdin: request.stdin === undefined ? 'ignore' : new Blob([request.stdin]),
       stdout: 'pipe',
     });
-    const step: LiveStep = { helper };
+    const step: LiveStep = { drained: false, helper };
     live.add(step);
     let stopping: Promise<void> | undefined;
+    const end = async (ending: StepEnding): Promise<void> => {
+      if (!(await endStep(step, live, namespace))) {
+        // Nothing can run beside a process that cannot be ended.
+        endAll(ending);
+      }
+    };
     const stop = (ending: StepEnding): void => {
       step.ending ??= ending;
-      stopping ??= endStep(
-        step,
-        [...live].filter((other) => other !== step),
-        namespace,
-      );
+      stopping ??= end(ending);
     };
     const timer = setTimeout(() => stop('timeout'), request.timeoutMs);
     const limit = request.outputLimitBytes ?? DEFAULT_OUTPUT_LIMIT_BYTES;
@@ -217,6 +229,7 @@ export const openSandbox = async (options: SandboxOptions): Promise<Sandbox> => 
           helper.exited,
         ]);
         const durationMs = Math.round(performance.now() - startedAt);
+        step.drained = true;
         await stopping;
         const isSignalled = helper.signalCode !== null;
         return {
@@ -272,7 +285,7 @@ export const openSandbox = async (options: SandboxOptions): Promise<Sandbox> => 
     calls: callLog.calls,
     close,
     members: namespace.members,
-    run: (request) => start(request).finished,
+    run: async (request) => start(request).finished,
     start,
     world,
     write,
@@ -292,8 +305,14 @@ export const withSandboxes = async <Value>(
   const openings = await Promise.allSettled(options.map(openSandbox));
   const sandboxes = openings.flatMap((opening) => (opening.status === 'fulfilled' ? [opening.value] : []));
   const refused = openings.find((opening) => opening.status === 'rejected');
-  const outcome = await (refused === undefined ? use(sandboxes) : Promise.reject(refused.reason)).then(
-    (value: Value) => ({ isDone: true, value }) as const,
+  const attempt = async (): Promise<Value> => {
+    if (refused !== undefined) {
+      throw refused.reason;
+    }
+    return await use(sandboxes);
+  };
+  const outcome = await attempt().then(
+    (value) => ({ isDone: true, value }) as const,
     (error: unknown) => ({ error, isDone: false }) as const,
   );
   const cleanupErrors = await closeAll(sandboxes);

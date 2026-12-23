@@ -3,7 +3,9 @@ import { canonicalJson, type JsonValue } from './digest';
 import { VerificationRefusal } from './refusal';
 
 const MAX_EVIDENCE_BYTES = 64 * 1024;
-const PERSONAL_PATH = /(?<![\w.-])(?:\/home\/|\/Users\/|\/root\/|[A-Z]:\\Users\\)[^/\\"\s]+/;
+/** Where a path starts: not inside a longer one, but right after an option letter such as `-C`. */
+const PATH_START = String.raw`(?:(?<![\w.-])|(?<=(?<![\w-])-[A-Za-z]))`;
+const PERSONAL_PATH = new RegExp(String.raw`${PATH_START}(?:/home/|/Users/|/root/|[A-Z]:\\Users\\)[^/\\"\s]+`);
 const CREDENTIAL =
   /\b(?:sk-[A-Za-z0-9_-]{16,}|gh[opsu]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|xox[abprs]-[\w-]{10,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]+)|Bearer\s+[\w.~+/-]{16,}/;
 const REGEXP_SYNTAX = /[.*+?^${}()|[\]\\]/g;
@@ -16,7 +18,7 @@ const wholeWord = (name: string): RegExp =>
 
 /** At the start of a path only: a sandbox has a `/work/tmp` of its own. */
 const isBelowDirectory = (directory: string): RegExp =>
-  new RegExp(`(?<![\\w.-])${directory.replace(REGEXP_SYNTAX, String.raw`\$&`)}/`);
+  new RegExp(`${PATH_START}${directory.replace(REGEXP_SYNTAX, String.raw`\$&`)}/`);
 
 const isDistinctive = (name: string): boolean =>
   name.length >= MIN_NAME_LENGTH && !COMMON_NAMES.has(name.toLowerCase());
@@ -33,16 +35,28 @@ const privateFragment = (text: string): string | undefined => {
     : undefined;
 };
 
+/** Every string of a value, object keys included, as it is and not as JSON escapes it. */
+const stringsIn = (value: JsonValue): string[] => {
+  if (typeof value === 'string') {
+    return [value];
+  }
+  if (typeof value !== 'object' || value === null) {
+    return [];
+  }
+  return Object.entries(value).flatMap(([key, entry]) => [key, ...stringsIn(entry as JsonValue)]);
+};
+
 /**
  * Evidence is published with the repository. It is refused, never silently redacted: a value that names the host
  * means a check recorded something it should not have read.
  */
 export const assertPublishable = (label: string, evidence: JsonValue): void => {
-  const text = canonicalJson(evidence);
-  if (Buffer.byteLength(text) > MAX_EVIDENCE_BYTES) {
+  if (Buffer.byteLength(canonicalJson(evidence)) > MAX_EVIDENCE_BYTES) {
     throw new VerificationRefusal('evidence.oversized', `${label} is larger than ${MAX_EVIDENCE_BYTES} bytes.`);
   }
-  const fragment = privateFragment(text);
+  const fragment = stringsIn(evidence)
+    .map(privateFragment)
+    .find((found) => found !== undefined);
   if (fragment !== undefined) {
     throw new VerificationRefusal('evidence.private-text', `${label} names ${fragment}.`);
   }

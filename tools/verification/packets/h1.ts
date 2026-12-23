@@ -5,8 +5,10 @@ import { type Check, type CheckContext, failed, judgeChallenges, passed, type Re
 import { parseJsonText } from '../decode';
 import { canonicalJson, type JsonValue } from '../digest';
 import { assertPublishable } from '../evidence';
-import { errorCode } from '../refusal';
+import type { ReferenceTree } from '../reference/materialize';
+import { errorCode, VerificationRefusal } from '../refusal';
 import { hostToolEnvironment } from '../run-command';
+import { executeCheck } from '../run-packet';
 import { type Clock, INNER } from '../sandbox/environment';
 import { type HostTools, resolveHostTools } from '../sandbox/host-tools';
 import { isRunning } from '../sandbox/processes';
@@ -99,6 +101,7 @@ const EXPECTED_DENIALS = {
   'read host file': 'ENOENT',
   'read host home': 'ENOENT',
   'remount product writable': 'refused',
+  'signal ended orphan': 'ESRCH',
   'signal host process': 'ESRCH',
   'write effects': 'EROFS',
   'write product': 'EROFS',
@@ -136,6 +139,7 @@ const EXPECTED_ENVIRONMENT = [
   'LANG',
   'PATH',
   'TMPDIR',
+  'TZDIR',
   'XDG_CACHE_HOME',
   'XDG_CONFIG_HOME',
   'XDG_DATA_HOME',
@@ -222,6 +226,8 @@ const TRANSITIONS = [
 ] as const;
 
 const PAUSE_MS = 40;
+/** Of the time since boot, which two processes of one step measure from. */
+const CLOCK_RESOLUTION_MS = 10;
 
 const virtualClock: Check = {
   id: 'H1.virtual-clock',
@@ -230,8 +236,8 @@ const virtualClock: Check = {
     withSandbox({ root: path.join(temporaryDirectory, 'sandbox'), tree: await tree() }, async (sandbox) => {
       for (const { at, dayHours, paris } of TRANSITIONS) {
         const expected = {
-          'Europe/Paris': { dayHours, local: paris, utc: at },
-          UTC: { dayHours: 24, local: at.slice(0, -1), utc: at },
+          'Europe/Paris': { dayHours, local: paris, sql: paris, utc: at },
+          UTC: { dayHours: 24, local: at.slice(0, -1), sql: at.slice(0, -1), utc: at },
         };
         for (const [zone, reading] of Object.entries(expected)) {
           const observed = await probe(sandbox, 'clock', {}, { clock: { at, mode: 'frozen' }, env: { TZ: zone } });
@@ -253,7 +259,7 @@ const virtualClock: Check = {
         Number(advancing.startedAt) >= startedAt &&
         Number(advancing.startedAt) - startedAt < STEP_TIMEOUT_MS &&
         // A child reads the clock of its parent, not a new one: to the resolution of the shared origin.
-        Number(advancing.childWall) >= Number(advancing.beforeChild) &&
+        Number(advancing.childWall) >= Number(advancing.beforeChild) - CLOCK_RESOLUTION_MS &&
         Number(advancing.childWall) - Number(advancing.beforeChild) < STEP_TIMEOUT_MS;
       return holds
         ? passed('clock.deterministic', { instants: TRANSITIONS.length, zones: ['UTC', 'Europe/Paris'] })
@@ -360,19 +366,27 @@ const forbiddenRequests: Check = {
 
 const MEBIBYTE = 1024 * 1024;
 
-const runawayTools = ({ cat }: HostTools) => [
+interface Runaway {
+  readonly behaviour: Readonly<Record<string, JsonValue>>;
+  readonly code: string;
+  readonly fault: string;
+  /** What it must reach before its end proves anything. By default, its own start. */
+  readonly isRunningAway?: (sandbox: Sandbox) => boolean;
+  readonly limits?: { readonly memoryBytes: number };
+  readonly step?: { readonly outputLimitBytes?: number; readonly timeoutMs?: number };
+}
+
+const RUNAWAYS: readonly Runaway[] = [
   {
     behaviour: { kind: 'hang' },
     code: 'sandbox.timeout',
     fault: 'child that never answers',
-    limits: {},
-    step: { timeoutMs: 1000 },
+    step: { timeoutMs: 2000 },
   },
   {
     behaviour: { kind: 'flood' },
     code: 'sandbox.output-limit',
     fault: 'child with unbounded output',
-    limits: {},
     step: { outputLimitBytes: MEBIBYTE },
   },
   {
@@ -380,79 +394,151 @@ const runawayTools = ({ cat }: HostTools) => [
     code: 'sandbox.memory-limit',
     fault: 'child with unbounded memory',
     limits: { memoryBytes: 256 * MEBIBYTE },
-    step: {},
-  },
-  {
-    behaviour: { command: [cat, '/dev/zero'], kind: 'multiply' },
-    code: 'sandbox.timeout',
-    fault: 'child that keeps starting others while it is being ended',
-    limits: {},
-    step: { timeoutMs: 600 },
   },
 ];
+
+const multiplying = ({ cat }: HostTools): Runaway => ({
+  behaviour: { command: [cat, '/dev/zero'], kind: 'multiply' },
+  code: 'sandbox.timeout',
+  fault: 'child that keeps starting others while it is being ended',
+  isRunningAway: (sandbox) => sandbox.members().length > 5,
+  // Hundreds of small processes, whose shared pages count once each: here the time limit must be the one that ends them.
+  limits: { memoryBytes: 32_768 * MEBIBYTE },
+  step: { timeoutMs: 1000 },
+});
+
+type Outcome = Parameters<typeof judgeChallenges>[0][number];
+
+interface RunawayPlace {
+  readonly root: string;
+  readonly tree: ReferenceTree;
+}
+
+/** One runaway beside a step that behaves. Only the runaway may end, unless the limit is the sandbox's own. */
+const observeRunaway = async (runaway: Runaway, { root, tree }: RunawayPlace): Promise<Outcome> => {
+  const { behaviour, code, fault, isRunningAway, limits, step } = runaway;
+  const fixture = fixtureWith({ tools: { runaway: behaviour } });
+  const observed = await withSandbox(
+    { fixture, ...(limits === undefined ? {} : { limits }), root, tree },
+    async (sandbox) => {
+      const bystander = { marker: 'bystander', port: SHARED_PORT };
+      sandbox.start({ command: probeCommand('serve', bystander), timeoutMs: 2 * STEP_TIMEOUT_MS });
+      const isServing = await waitUntil(() => exists(path.join(sandbox.world.work, 'marker')));
+      const running = sandbox.start({ command: ['runaway'], timeoutMs: STEP_TIMEOUT_MS, ...step });
+      const hasStarted = await waitUntil(
+        () => sandbox.calls().length === 1 && (isRunningAway?.(sandbox) ?? true),
+        step?.timeoutMs,
+      );
+      const { ending } = await running.finished;
+      if (!(isServing && hasStarted)) {
+        throw new VerificationRefusal('sandbox.tool-not-started', `This host is too slow to judge the ${fault}.`);
+      }
+      const survivors = ending === 'memory-limit' ? 0 : 1;
+      const isAlone = sandbox.members().length === survivors;
+      return [{ code: `sandbox.${ending}` }, ...(isAlone ? [] : [{ code: 'sandbox.wrong-survivors' }])];
+    },
+  );
+  return { expected: { code }, fault, observed };
+};
+
+const observeDaemon = async ({ root, tree }: RunawayPlace, isStepRefused: boolean): Promise<Outcome> => {
+  const fixture = fixtureWith({ tools: { daemon: { kind: 'detach', megabytes: 512, port: SHARED_PORT } } });
+  let outlived = 0;
+  const observed = await refusalOf(() =>
+    withSandbox({ fixture, limits: { memoryBytes: 256 * MEBIBYTE }, root, tree }, async (sandbox) => {
+      await sandbox.run({ command: ['daemon'], timeoutMs: STEP_TIMEOUT_MS });
+      const daemons = sandbox.members();
+      outlived = daemons.length;
+      for (const pid of daemons) {
+        process.kill(pid, 'SIGUSR2');
+      }
+      await waitUntil(() => sandbox.members().length === 0);
+      if (isStepRefused) {
+        // Told here, the crossed limit is not told a second time when the sandbox closes.
+        await sandbox.run({ command: ['daemon'], timeoutMs: STEP_TIMEOUT_MS });
+      }
+    }),
+  );
+  return {
+    expected: { code: 'sandbox.memory-limit' },
+    fault: `child whose memory grows after its step ended, seen by ${isStepRefused ? 'the next step' : 'the end'}`,
+    observed: outlived === 1 ? observed : [{ code: 'sandbox.no-daemon' }, ...observed],
+  };
+};
 
 const runawayProcesses: Check = {
   id: 'H1.stops-runaway-processes',
   kind: 'challenge',
-  run: async ({ temporaryDirectory, tree }) => {
-    const reference = await tree();
-    const outcomes: Parameters<typeof judgeChallenges>[0][number][] = [];
-    for (const [index, { behaviour, code, fault, limits, step }] of runawayTools(await resolveHostTools()).entries()) {
-      const fixture = fixtureWith({ tools: { runaway: behaviour } });
-      const root = path.join(temporaryDirectory, `limits-${index}`);
-      const observed = await withSandbox({ fixture, limits, root, tree: reference }, async (sandbox) => {
-        const { ending } = await sandbox.run({ command: ['runaway'], timeoutMs: STEP_TIMEOUT_MS, ...step });
-        // A tool stopped before it did anything would prove nothing about the limit.
-        const started = sandbox.calls().length === 1 ? [] : [{ code: 'sandbox.tool-not-started' }];
-        const left = sandbox.members().length === 0 ? [] : [{ code: 'sandbox.descendant-left' }];
-        return [{ code: `sandbox.${ending}` }, ...started, ...left];
-      });
-      outcomes.push({ expected: { code }, fault, observed });
-    }
-    const daemon = (megabytes: number) =>
-      fixtureWith({ tools: { daemon: { kind: 'detach', megabytes, port: SHARED_PORT } } });
-    const left = await withSandbox(
-      { fixture: daemon(1), root: path.join(temporaryDirectory, 'detached'), tree: reference },
-      async (sandbox) => {
-        await sandbox.run({ command: ['daemon'], timeoutMs: STEP_TIMEOUT_MS });
-        // Closing then refuses with `sandbox.survivors` if it outlives the sandbox too.
-        return sandbox.members();
-      },
-    );
-    outcomes.push({
-      expected: { code: 'sandbox.descendant-left' },
-      fault: 'child that outlives its parent',
-      observed: left.map(() => ({ code: 'sandbox.descendant-left' })),
-    });
-    const limits = { memoryBytes: 256 * MEBIBYTE };
-    outcomes.push({
-      expected: { code: 'sandbox.memory-limit' },
-      fault: 'child whose memory grows after its step ended',
-      observed: await refusalOf(() =>
-        withSandbox(
-          { fixture: daemon(512), limits, root: path.join(temporaryDirectory, 'grown'), tree: reference },
-          async (sandbox) => {
-            await sandbox.run({ command: ['daemon'], timeoutMs: STEP_TIMEOUT_MS });
-            await waitUntil(() => sandbox.members().length === 0);
-          },
-        ),
-      ),
-    });
-    return judgeChallenges(outcomes);
+  run: async (context) => {
+    const tree = await context.tree();
+    const place = (name: string): RunawayPlace => ({ root: path.join(context.temporaryDirectory, name), tree });
+    const outcomes = await Promise.all([
+      ...RUNAWAYS.map((runaway, index) => observeRunaway(runaway, place(`limits-${index}`))),
+      observeDaemon(place('grown'), false),
+      observeDaemon(place('refused'), true),
+    ]);
+    // Alone: it takes every processor it can.
+    const multiplied = await observeRunaway(multiplying(await resolveHostTools()), place('multiplied'));
+    return judgeChallenges([...outcomes, multiplied]);
   },
+};
+
+const lockedFiles = async (root: string, tree: ReferenceTree): Promise<void> => {
+  await withSandbox({ root, tree }, (sandbox) => probe(sandbox, 'lock-directory'));
+};
+
+/** An error thrown before the first asynchronous step of the caller. */
+const immediateError = async (root: string, tree: ReferenceTree): Promise<void> => {
+  const rejections = await refusalOf(() =>
+    withSandbox({ root, tree }, () => {
+      throw new VerificationRefusal('sandbox.given-up', 'Thrown at once.');
+    }),
+  );
+  if (rejections[0]?.code !== 'sandbox.given-up') {
+    throw new Error('The error of the caller was lost.');
+  }
+};
+
+/** A check that never ends, with a process of the product still running and still able to write. */
+const checkGivenUp = async (context: CheckContext, tree: ReferenceTree): Promise<number> => {
+  let abandoned: Sandbox | undefined;
+  let directory = '';
+  const endless: Check = {
+    id: 'H1.endless',
+    kind: 'requirement',
+    run: async ({ temporaryDirectory }) => {
+      directory = temporaryDirectory;
+      abandoned = await openSandbox({ root: path.join(temporaryDirectory, 'sandbox'), tree });
+      abandoned.start({ command: probeCommand('serve', { marker: 'x', port: SHARED_PORT }), timeoutMs: 60_000 });
+      return new Promise(() => undefined);
+    },
+    timeoutMs: 1000,
+  };
+  const { reason } = await executeCheck(endless, context);
+  if (reason !== 'harness.check-timeout' || abandoned === undefined) {
+    throw new Error(`The endless check ended with ${reason}.`);
+  }
+  return abandoned.members().length + Number(await exists(directory));
 };
 
 /** Whatever the product leaves, the files go and the verdict stands. */
 const cleansUp: Check = {
   id: 'H1.removes-locked-files',
   kind: 'requirement',
-  run: async ({ temporaryDirectory, tree }) => {
-    const root = path.join(temporaryDirectory, 'sandbox');
-    await withSandbox({ root, tree: await tree() }, (sandbox) => probe(sandbox, 'lock-directory'));
-    return (await exists(root)) ? failed('sandbox.files-left') : passed('sandbox.files-removed');
+  run: async (context) => {
+    const tree = await context.tree();
+    const left: string[] = [];
+    for (const [name, leave] of Object.entries({ immediateError, lockedFiles })) {
+      const root = path.join(context.temporaryDirectory, name);
+      await leave(root, tree);
+      left.push(...((await exists(root)) ? [name] : []));
+    }
+    left.push(...((await checkGivenUp(context, tree)) === 0 ? [] : ['checkGivenUp']));
+    return left.length > 0 ? failed('sandbox.files-left', { left }) : passed('sandbox.files-removed');
   },
 };
 
+const RUNNER_TIMEOUT_MS = 30_000;
 const RUNNER_SCRIPT = path.resolve(import.meta.dir, '../sandbox/abandoned-runner.ts');
 
 const endsWithItsRunner: Check = {
@@ -463,8 +549,10 @@ const endsWithItsRunner: Check = {
     const root = path.join(temporaryDirectory, 'abandoned');
     const runner = Bun.spawn([bun, '--no-env-file', RUNNER_SCRIPT, bun, directory, root], {
       env: hostToolEnvironment(),
+      killSignal: 'SIGKILL',
       stderr: 'ignore',
       stdout: 'pipe',
+      timeout: RUNNER_TIMEOUT_MS,
     });
     try {
       const { value } = await runner.stdout.getReader().read();

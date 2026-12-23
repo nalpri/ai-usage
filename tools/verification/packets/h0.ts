@@ -11,6 +11,9 @@ const UNPINNED = ['main', '422c15c5', 'v1.0.0', 'HEAD'] as const;
 const REMOVED_SURFACE = 'web.rpc';
 const REMOVED_OPERATION = 'quota.announcements';
 
+/** The first use of the reference on a new machine downloads and installs its dependencies. */
+const FIRST_BUILD_TIMEOUT_MS = 600_000;
+
 const reconstruction: Check = {
   id: 'H0.clean-reconstruction',
   kind: 'requirement',
@@ -28,6 +31,7 @@ const reconstruction: Check = {
       tree: pin.tree,
     });
   },
+  timeoutMs: FIRST_BUILD_TIMEOUT_MS,
 };
 
 const closedInventory: Check = {

@@ -18,6 +18,7 @@ export const INNER = {
   tools: '/tools',
   verifier: '/verify',
   work: '/work',
+  zones: '/usr/share/zoneinfo',
 } as const;
 
 /** The names a scenario may set. Anything else, a credential above all, is refused rather than forwarded. */
@@ -85,6 +86,7 @@ export const sandboxEnvironment = (
     LANG: 'C.UTF-8',
     PATH: `${INNER.tools}:/runtime`,
     TMPDIR: INNER.temporary,
+    TZDIR: INNER.zones,
     XDG_CACHE_HOME: `${INNER.home}/.cache`,
     XDG_CONFIG_HOME: `${INNER.home}/.config`,
     XDG_DATA_HOME: `${INNER.home}/.local/share`,

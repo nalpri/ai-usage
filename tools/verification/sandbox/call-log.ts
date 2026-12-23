@@ -31,7 +31,13 @@ export interface CallLog {
  */
 export const openCallLog = async (world: World): Promise<CallLog> => {
   const lines: string[] = [];
+  let isOverflowing = false;
   const receive = (socket: Socket): void => {
+    if (lines.length === MAX_CALLS) {
+      isOverflowing = true;
+      socket.destroy();
+      return;
+    }
     let text = '';
     socket.setEncoding('utf8');
     socket.on('error', () => socket.destroy());
@@ -51,7 +57,7 @@ export const openCallLog = async (world: World): Promise<CallLog> => {
   server.unref();
   return {
     calls: () => {
-      if (lines.length > MAX_CALLS) {
+      if (isOverflowing) {
         throw new VerificationRefusal('evidence.invalid-call', `More than ${MAX_CALLS} calls were reported.`);
       }
       return lines.map((line) => {

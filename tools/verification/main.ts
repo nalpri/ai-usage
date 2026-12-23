@@ -144,6 +144,7 @@ const run = async (args: readonly string[]): Promise<Outcome> => {
 
 if (import.meta.main) {
   const outcome = await run(process.argv.slice(2));
+  process.exitCode = EXIT_CODES[outcome];
   // Explicit, once the output is written: a check given up at its deadline may still hold the process.
   process.stdout.write('', () => process.exit(EXIT_CODES[outcome]));
 }

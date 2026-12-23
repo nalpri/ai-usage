@@ -44,6 +44,10 @@ pivot_root . mnt
 umount -l /mnt
 mount -o remount,bind,ro /
 
+# The first process inherits every orphan and never waits for one. Ignoring their signal makes the kernel reap them:
+# a process that ended is then gone, as on any host, instead of answering to its number for ever.
+trap '' CHLD
+
 # The empty bounding set makes the mounts above final: no process started here can change them.
 echo ready
 exec setpriv --bounding-set=-all --inh-caps=-all --no-new-privs cat

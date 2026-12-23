@@ -51,6 +51,9 @@ const treeOf = (roots: readonly number[], parents: ReadonlyMap<number, number>):
   return tree;
 };
 
+/** The PID namespace of a running process. Never reused while a process of it runs. */
+export const pidNamespaceOf = (pid: number): string | undefined => ifPresent(() => readlinkSync(`/proc/${pid}/ns/pid`));
+
 export const isRunning = (pid: number): boolean => parentsByPid().has(pid);
 
 export const childrenOf = (pid: number): number[] =>
@@ -67,7 +70,7 @@ export const namespaceMembers = (namespaceId: string, init: number): number[] =>
   const parents = parentsByPid();
   const members = treeOf([init], parents);
   for (const pid of parents.keys()) {
-    if (ifPresent(() => readlinkSync(`/proc/${pid}/ns/pid`)) === namespaceId) {
+    if (pidNamespaceOf(pid) === namespaceId) {
       members.add(pid);
     }
   }
