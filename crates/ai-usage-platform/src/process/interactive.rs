@@ -1,5 +1,6 @@
 //! A program that is talked with, one line at a time.
 
+use std::mem::take;
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -16,6 +17,8 @@ pub struct InteractiveProcess {
     output: BufReader<ChildStdout>,
     /// How many bytes it may still write.
     output_left: usize,
+    /// What was read of a line whose end did not come yet.
+    line: Vec<u8>,
 }
 
 impl InteractiveProcess {
@@ -29,6 +32,7 @@ impl InteractiveProcess {
             input,
             output: BufReader::new(output),
             output_left: maximum_output_bytes,
+            line: Vec::new(),
         })
     }
 
@@ -41,15 +45,13 @@ impl InteractiveProcess {
             .map_err(|_| ProcessError::Closed)
     }
 
-    /// The next line, without its end. `None` when the program closed its output.
-    ///
-    /// A wait that is dropped may have read a part of the line, which is lost: then the conversation is over.
+    /// The next line, without its end. `None` when the program closed its output. A wait that is dropped loses nothing.
     pub async fn next_line(&mut self) -> Result<Option<Vec<u8>>, ProcessError> {
-        let mut line = Vec::new();
         loop {
             let bytes = self.output.fill_buf().await.map_err(|_| ProcessError::Closed)?;
             if bytes.is_empty() {
-                return Ok((!line.is_empty()).then_some(line));
+                let rest = take(&mut self.line);
+                return Ok((!rest.is_empty()).then_some(rest));
             }
             let end = bytes.iter().position(|byte| *byte == b'\n');
             let (part, read) = match end {
@@ -57,10 +59,10 @@ impl InteractiveProcess {
                 None => (bytes, bytes.len()),
             };
             self.output_left = self.output_left.checked_sub(read).ok_or(ProcessError::OutputLimit)?;
-            line.extend_from_slice(part);
+            self.line.extend_from_slice(part);
             self.output.consume(read);
             if end.is_some() {
-                return Ok(Some(line));
+                return Ok(Some(take(&mut self.line)));
             }
         }
     }

@@ -213,6 +213,16 @@ async fn a_conversation_goes_line_by_line() {
 }
 
 #[tokio::test]
+async fn a_wait_that_is_given_up_loses_no_part_of_a_line() {
+    let script = "printf 'one '; read -r line; echo \"$line\"";
+    let mut process = InteractiveProcess::start(&shell(script), 1024).unwrap();
+    let patience = Duration::from_millis(300);
+    assert!(tokio::time::timeout(patience, process.next_line()).await.is_err());
+    process.send("two").await.unwrap();
+    assert_eq!(process.next_line().await, Ok(Some(b"one two".to_vec())));
+}
+
+#[tokio::test]
 async fn a_program_that_ends_ends_the_conversation() {
     let mut process = InteractiveProcess::start(&shell("printf 'a\\nb'"), 1024).unwrap();
     assert_eq!(process.next_line().await, Ok(Some(b"a".to_vec())));
