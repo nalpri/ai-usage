@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { loadRegisteredInventory } from '../reference/inventory-check';
+import { envelopeOf } from '../stand-in/question';
 import { procedureRequest, READ_WITH_GET } from './procedures';
 import { restRequest, rpcResponse, withoutDeclaration } from './rest';
 
@@ -43,6 +44,49 @@ describe('a question for a candidate', () => {
     expect(restRequest({ method: 'GET', path: long }).path.length).toBeGreaterThan(17_000);
   });
 
+  test('carries the very text of the input, in as many bytes, however the envelope is spelled', () => {
+    const path = '/rpc/sync/setMachineLabel';
+    const inputs = [
+      '{"a":1,"a":2}',
+      '9007199254740993',
+      '{"id":9007199254740993,"label":"\u00e9\u{1f600}"}',
+      '"a } , \\" { b"',
+      '[1.0,1e2,{"json":{"json":null}}]',
+      'null',
+      '{ "a" : [ ] }',
+    ];
+    for (const input of inputs) {
+      for (const [before, after] of [
+        ['{"json":', '}'],
+        ['{ "json" : ', ' }'],
+        ['\n{"\\u006ason":', '}\r\n'],
+      ]) {
+        const body = `${before}${input}${after}`;
+        const sent = restRequest({ body, method: 'POST', path }).body ?? '';
+        expect(sent.trimEnd()).toBe(input);
+        expect(Buffer.byteLength(sent)).toBe(Buffer.byteLength(body));
+        const read = `/rpc/report/revisionManifest?data=${encodeURIComponent(body)}`;
+        expect(restRequest({ method: 'GET', path: read }).body).toBe(sent);
+        // The stand-in puts it back, so that its reference meets a limit at the same byte.
+        expect(Buffer.byteLength(envelopeOf(sent))).toBe(Buffer.byteLength(body));
+        expect(envelopeOf(sent).trimEnd()).toBe(`{"json":${input}}`);
+      }
+    }
+    for (const malformed of ['{"json":', 'abc', '']) {
+      expect(envelopeOf(restRequest({ body: malformed, method: 'POST', path }).body ?? '')).toBe(malformed);
+    }
+  });
+
+  test('reads the last of several inputs, as the reference does, and keeps what else is asked', () => {
+    const asked = (query: string) => {
+      const { body, path } = restRequest({ method: 'GET', path: `/rpc/sync/fleet?${query}` });
+      return { body: body?.trimEnd(), path };
+    };
+    expect(asked('data={"json":1}&data={"json":2}')).toEqual({ body: '2', path: '/api/v1/sync/fleet' });
+    expect(asked('data=')).toEqual({ body: '{}', path: '/api/v1/sync/fleet' });
+    expect(asked('a=1&data={"json":2}&b=%20')).toEqual({ body: '2', path: '/api/v1/sync/fleet?a=1&b=%20' });
+  });
+
   test('is not translated outside the procedures', () => {
     for (const path of ['/quotas', '/api/source-control', '/rpcs/report']) {
       expect(restRequest({ method: 'GET', path })).toEqual({ method: 'GET', path });
@@ -50,7 +94,14 @@ describe('a question for a candidate', () => {
   });
 
   test('is refused when the reference is asked something that a candidate cannot be', () => {
-    for (const body of ['{"label":"one"}', '{"json":{"label":"one"},"meta":[]}']) {
+    for (const body of [
+      '{"label":"one"}',
+      '{"json":{"label":"one"},"meta":[]}',
+      '{"json":1,"json":2}',
+      '[{"json":1}]',
+      '{}',
+      '7',
+    ]) {
       const request = { body, method: 'POST', path: '/rpc/sync/setMachineLabel' } as const;
       expect(() => restRequest(request)).toThrow('another envelope');
     }
@@ -78,11 +129,17 @@ describe('an answer of a candidate', () => {
   });
 
   test('tells the refusal of a request from that of a procedure that is unavailable', () => {
-    const refused = (data: unknown) =>
-      rpcResponse(asked, answer(500, JSON.stringify({ error: { code: 'Unavailable', data, message: 'Later.' } })));
-    expect(refused(null)).toMatchObject({ body: '{"error":{"message":"Later.","tag":"Unavailable"},"ok":false}' });
-    expect(refused({ reason: 'busy' })).toMatchObject({
+    const refused = (status: number, data: unknown) =>
+      rpcResponse(asked, answer(status, JSON.stringify({ error: { code: 'Unavailable', data, message: 'Later.' } })));
+    expect(refused(500, null)).toMatchObject({
+      body: '{"error":{"message":"Later.","tag":"Unavailable"},"ok":false}',
+    });
+    expect(refused(500, { reason: 'busy' })).toMatchObject({
       body: '{"json":{"code":"Unavailable","data":{"reason":"busy"},"message":"Later.","status":500}}',
+    });
+    // A task command that could not be recorded: the procedure ran, and gives no data.
+    expect(refused(503, null)).toMatchObject({
+      body: '{"json":{"code":"Unavailable","message":"Later.","status":503}}',
     });
   });
 
@@ -92,12 +149,15 @@ describe('an answer of a candidate', () => {
   });
 
   test('loses only what the contract library of the reference says of its own contract', () => {
-    const refused = { json: { code: 'Conflict', defined: true, message: 'No.', status: 409 } };
-    expect(withoutDeclaration(answer(409, JSON.stringify(refused)))).toEqual(
-      answer(409, '{"json":{"code":"Conflict","message":"No.","status":409}}'),
+    const refused = { json: { code: 'Conflict', defined: true, message: 'No.', status: 409 }, meta: [[1, 'at']] };
+    expect(withoutDeclaration(asked, answer(409, JSON.stringify(refused)))).toEqual(
+      answer(409, '{"json":{"code":"Conflict","message":"No.","status":409},"meta":[[1,"at"]]}'),
     );
-    expect(withoutDeclaration(answer(200, '{"json":{"defined":true}}'))).toEqual(
-      answer(200, '{"json":{"defined":true}}'),
+    const kept = answer(200, '{"json":{"defined":true}}');
+    expect(withoutDeclaration(asked, kept)).toEqual(kept);
+    const elsewhere = { method: 'GET', path: '/api/source-control' } as const;
+    expect(withoutDeclaration(elsewhere, answer(409, JSON.stringify(refused)))).toEqual(
+      answer(409, JSON.stringify(refused)),
     );
   });
 });

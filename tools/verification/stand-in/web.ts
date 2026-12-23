@@ -3,6 +3,7 @@
  * description of that transport and shares nothing with the translation of the harness, which it is there to prove.
  */
 import path from 'node:path';
+import { envelopeOf } from './question';
 
 const APPLICATION = path.join(import.meta.dir, '..', 'application');
 const API = '/api/v1';
@@ -29,10 +30,10 @@ const questionFor = async (request: Request, url: URL): Promise<Request> => {
   const isRead = rpcGetPaths.includes(name.slice(1));
   const headers = new Headers(request.headers);
   const target = new URL(`/rpc${name}${url.search}`, url);
-  const text = (await request.text()).trimEnd();
+  const text = await request.text();
   const isAsked = isRead && request.method === 'POST';
   if (isAsked) {
-    target.searchParams.set('data', `{"json":${text}}`);
+    target.searchParams.set('data', envelopeOf(text));
   }
   if (isRead && (isAsked || request.method === 'GET')) {
     headers.delete('content-length');
@@ -41,7 +42,7 @@ const questionFor = async (request: Request, url: URL): Promise<Request> => {
   if (text === '') {
     return new Request(target, { headers, method: request.method });
   }
-  const body = `{"json":${text}}`;
+  const body = envelopeOf(text);
   headers.set('content-length', String(Buffer.byteLength(body)));
   return new Request(target, { body, headers, method: request.method });
 };

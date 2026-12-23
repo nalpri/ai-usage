@@ -7,7 +7,7 @@ import type { JsonValue } from '../digest';
 import { VerificationRefusal } from '../refusal';
 import { type HttpRequest, valueAt } from './action';
 import { READ_WITH_GET } from './procedures';
-import { wireFaultsOf } from './wire';
+import { membersOf, wireFaultsOf } from './wire';
 
 /** One response as `sandbox/http-client.ts` prints it, or why there is none. */
 export type Response =
@@ -43,33 +43,34 @@ const isReadWithGet = (path: string): boolean => {
 };
 
 /**
- * The input as plain JSON. It keeps the text it was sent as, so that a key sent twice stays twice, and the size of the
- * envelope, so that a limit is met by the same byte.
+ * The input as plain JSON: the very text it was sent as, so that a key sent twice stays twice and no number is rounded,
+ * in as many bytes as the whole envelope, so that a limit is met by the same one.
  */
 const plainInput = (body: string): string => {
-  const sent = parsed(body);
-  if (sent === undefined) {
+  if (parsed(body) === undefined) {
     return body;
   }
-  const input = valueAt(sent, ['json']);
-  if (input === undefined || Object.keys(sent as Record<string, JsonValue>).length > 1) {
+  const [input, ...more] = membersOf(body);
+  if (input?.key !== 'json' || more.length > 0) {
     throw new VerificationRefusal(
       'replay.untranslatable-request',
       'A candidate takes the input itself, so nothing can stand for another envelope than {"json": <input>}.',
     );
   }
-  const text = body.startsWith(ENVELOPE_START) ? body.slice(ENVELOPE_START.length, -ENVELOPE_END.length) : '';
-  return (parsed(text) === undefined ? JSON.stringify(input) : text).padEnd(body.length);
+  return input.text + ' '.repeat(Buffer.byteLength(body) - Buffer.byteLength(input.text));
 };
 
 const readByPost = (request: HttpRequest, location: string, query: string | null): HttpRequest => {
-  const input = new URLSearchParams(query ?? '').get('data');
+  // Of several inputs the reference reads the last one, and an empty one is none.
+  const input = new URLSearchParams(query ?? '').getAll('data').at(-1) ?? '';
+  const others = (query ?? '').split('&').filter((part) => part !== '' && !new URLSearchParams(part).has('data'));
+  // An address nobody reads to its end stays that long.
+  const kept = request.path.length > LONGEST_PATH ? (query ?? '') : others.join('&');
   return {
-    body: input === null ? '{}' : plainInput(input),
+    body: input === '' ? '{}' : plainInput(input),
     headers: { 'content-type': JSON_TYPE, ...request.headers },
     method: 'POST',
-    // An address nobody reads to its end stays that long.
-    path: request.path.length > LONGEST_PATH ? `${location}?${query}` : location,
+    path: kept === '' ? location : `${location}?${kept}`,
   };
 };
 
@@ -105,8 +106,12 @@ const REFUSED_BEFORE: ReadonlySet<string> = new Set([
   'UntrustedForwardedProtocol',
   'UntrustedHost',
 ]);
-/** The one name that both shapes use. A procedure always gives its reason along with it. */
+/**
+ * The one name that both shapes use. Before a procedure it comes with this status and without data. A procedure gives
+ * its data along with it, or another status.
+ */
 const UNAVAILABLE = 'Unavailable';
+const UNAVAILABLE_BEFORE = 500;
 
 interface Refusal {
   readonly code: string;
@@ -130,7 +135,7 @@ const refusalIn = (body: string): Refusal | undefined => {
 };
 
 const envelopeOf = (status: number, { code, data, message }: Refusal): JsonValue => {
-  const isBefore = REFUSED_BEFORE.has(code) || (code === UNAVAILABLE && data === null);
+  const isBefore = REFUSED_BEFORE.has(code) || (code === UNAVAILABLE && data === null && status === UNAVAILABLE_BEFORE);
   const said = data === null ? {} : { data };
   return isBefore
     ? { error: { ...said, message, tag: code }, ok: false }
@@ -153,14 +158,14 @@ const restoredBody = (status: number, body: string): string => {
  * The refusal of a procedure without the word of the contract library on whether the contract declares it. A client of
  * the reference is told that, and the contract itself is no part of an answer: a candidate has no such library.
  */
-export const withoutDeclaration = (response: Response): Response => {
-  if ('failure' in response || response.status === 200) {
+export const withoutDeclaration = (asked: HttpRequest, response: Response): Response => {
+  if ('failure' in response || response.status === 200 || !BELOW_RPC.test(asked.path)) {
     return response;
   }
-  const refusal = valueAt(parsed(response.body) ?? null, ['json']);
-  const { defined, ...said } = (refusal ?? {}) as Record<string, JsonValue>;
+  const sent = parsed(response.body) ?? null;
+  const { defined, ...said } = (valueAt(sent, ['json']) ?? {}) as Record<string, JsonValue>;
   return typeof defined === 'boolean' && typeof said.code === 'string' && wireFaultsOf(response.body).length === 0
-    ? { ...response, body: JSON.stringify({ json: said }) }
+    ? { ...response, body: JSON.stringify({ ...(sent as Record<string, JsonValue>), json: said }) }
     : response;
 };
 

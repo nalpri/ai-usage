@@ -164,7 +164,9 @@ interface Answered {
 /** One answer as the comparison sees it, whoever gave it. */
 const comparedAnswer = ({ asked = '/rpc/sync/setMachineLabel', by, response }: Answered): JsonValue => {
   const translated =
-    by === 'candidate' ? rpcResponse({ method: 'POST', path: asked }, response) : withoutDeclaration(response);
+    by === 'candidate'
+      ? rpcResponse({ method: 'POST', path: asked }, response)
+      : withoutDeclaration({ method: 'POST', path: asked }, response);
   return 'failure' in translated
     ? translated
     : { body: readWire(translated.body), headers: comparedHeaders(translated.headers), status: translated.status };
@@ -349,24 +351,37 @@ export const NORMALIZATIONS: readonly Normalization[] = [
   })),
   normalization('procedure-question', 'replay/rest.ts', () => {
     const PROCEDURE = '/rpc/sync/setMachineLabel';
-    const sent = (body: string, more: Partial<HttpRequest> = {}) => ({ body, path: PROCEDURE, ...more });
+    const ASKED = '{"json":{"label":"on\u00e9","of":9007199254740992}}';
+    const BYTES = 64;
+    /** Every question is as long as the others, unless its length is what is wrong with it. */
+    const sent = (body: string, more: Partial<HttpRequest> = {}, bytes = BYTES) => ({
+      body: body + ' '.repeat(bytes - Buffer.byteLength(body)),
+      path: PROCEDURE,
+      ...more,
+    });
     return {
-      from: sent('{"json": {"label":"one"}}'),
+      from: sent(ASKED),
       near: {
-        'a header added': sent('{"json": {"label":"one"}}', { headers: { origin: 'http://127.0.0.1' } }),
-        'a key twice': sent('{"json":{"label":"","label":"one"}}'),
-        'another input': sent('{"json": {"label":"two"}}'),
-        'another method': sent('{"json": {"label":"one"}}', { method: 'DELETE' }),
-        'another procedure': sent('{"json": {"label":"one"}}', { path: '/rpc/sync/setMachineLabels' }),
-        'one byte more': sent('{"json":  {"label":"one"}}'),
-        'outside the procedures': sent('{"json": {"label":"one"}}', { path: '/rpcs/sync/setMachineLabel' }),
+        'a header added': sent(ASKED, { headers: { origin: 'http://127.0.0.1' } }),
+        'a key twice': sent('{"json":{"label":"","label":"on\u00e9","of":9007199254740992}}'),
+        'another input': sent('{"json":{"label":"two","of":9007199254740992}}'),
+        'another method': sent(ASKED, { method: 'DELETE' }),
+        'another procedure': sent(ASKED, { path: '/rpc/sync/setMachineLabels' }),
+        'as many characters and one byte less': sent('{"json":{"label":"one","of":9007199254740992}}', {}, BYTES - 1),
+        'one byte more': sent(ASKED, {}, BYTES + 1),
+        'outside the procedures': sent(ASKED, { path: '/rpcs/sync/setMachineLabel' }),
+        'the next integer, which a parser rounds to the first': sent(
+          '{"json":{"label":"on\u00e9","of":9007199254740993}}',
+        ),
       },
       normalize: ({ body, headers = {}, method = 'POST', path: asked }) => {
         const request = restRequest({ body, headers, method, path: asked });
         const input = request.body ?? '';
-        return { ...request, body: { bytes: input.length, value: readWire(input) }, headers };
+        return { ...request, body: { bytes: Buffer.byteLength(input), value: readWire(input) }, headers };
       },
-      permitted: { 'the same input, as long, spelled otherwise': sent('{"json":{"label" :"one"}}') },
+      permitted: {
+        'the same input, as long, spelled otherwise': sent('{ "json": {"of":9007199254740992 ,"label":"on\u00e9"} }'),
+      },
     };
   }),
   normalization('procedure-answer', 'replay/rest.ts', () => {
@@ -411,6 +426,23 @@ export const NORMALIZATIONS: readonly Normalization[] = [
       },
       normalize: comparedAnswer,
       permitted: { 'one shape of refusal, without a word on the contract': refused('candidate', { error }) },
+    };
+  }),
+  normalization('unavailable-procedure', 'replay/rest.ts', () => {
+    const refused = (by: string, body: JsonValue, status = 503) => ({
+      by,
+      response: { body: JSON.stringify(body), headers: {}, status },
+    });
+    const said = { code: 'Unavailable', message: 'It could not be recorded.' };
+    return {
+      from: refused('reference', { json: { ...said, defined: false, status: 503 } }),
+      near: {
+        'before the procedure': refused('candidate', { error: { ...said, data: null } }, 500),
+        'with a reason': refused('candidate', { error: { ...said, data: { reason: 'busy' } } }),
+        'without the word that there is no data': refused('candidate', { error: said }),
+      },
+      normalize: comparedAnswer,
+      permitted: { 'one shape of refusal, with no data': refused('candidate', { error: { ...said, data: null } }) },
     };
   }),
   normalization('request-refusal', 'replay/rest.ts', () => {

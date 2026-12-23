@@ -41,5 +41,5 @@ export const candidateAdapter = nativeAdapter('candidate', {
 /** The reference as a candidate is compared with it: with nothing in its answers that only its own library can say. */
 export const comparedAdapter = typeScriptAdapter('reference', referenceAdapter.places, {
   request: (request) => request,
-  response: (_asked, response) => withoutDeclaration(response),
+  response: withoutDeclaration,
 });

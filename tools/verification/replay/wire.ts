@@ -59,6 +59,38 @@ export const wireFaultsOf = (text: string): WireFault[] => {
   return faults.sort((one, other) => (one.path < other.path ? -1 : Number(one.path > other.path)));
 };
 
+export interface Member {
+  readonly key: string;
+  /** The value as it was sent, without the space around it. */
+  readonly text: string;
+}
+
+/** The members of an object in their order, repeated ones included. None of any other value. The text must parse. */
+export const membersOf = (text: string): Member[] => {
+  const members: Member[] = [];
+  let depth = 0;
+  let previous = '';
+  let member: { readonly key: string; readonly start: number } | undefined;
+  for (const { 0: token, index } of text.matchAll(TOKEN)) {
+    if (depth === 0 && token !== '{') {
+      return [];
+    }
+    if (depth === 1 && token === ':') {
+      member = { key: JSON.parse(previous) as string, start: index + 1 };
+    } else if (depth === 1 && member !== undefined && (token === ',' || token === '}')) {
+      members.push({ key: member.key, text: text.slice(member.start, index).trim() });
+      member = undefined;
+    }
+    if (token === '{' || token === '[') {
+      depth += 1;
+    } else if (token === '}' || token === ']') {
+      depth -= 1;
+    }
+    previous = token;
+  }
+  return members;
+};
+
 /**
  * JSON as it was sent, or the text itself when it is not JSON. `1.0` and `1` are one number, and spacing and the order
  * of keys mean nothing. What a parser would drop without a word is kept beside the value.
