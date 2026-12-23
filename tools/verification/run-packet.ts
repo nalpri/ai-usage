@@ -1,4 +1,5 @@
-import { mkdtemp } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { type Check, type CheckContext, runCheck } from './checks';
@@ -6,6 +7,7 @@ import { byCodeUnit, canonicalJson, digestJson } from './digest';
 import type { ReferenceTree } from './reference/materialize';
 import type { ReferencePin } from './reference/pin';
 import { errorMessage, VerificationRefusal } from './refusal';
+import { CHECK_DIRECTORY_PREFIX, type Current } from './register/journal';
 import type { CheckResult, PacketRecord, ReceiptIdentity, ReceiptRecord } from './register/records';
 import { type CurrentIdentities, deriveStatuses, type Register, verdictOf } from './register/register';
 import { destroyOpenNamespaces } from './sandbox/namespace';
@@ -15,9 +17,13 @@ export interface PacketRun {
   readonly checks: readonly Check[];
   readonly command: string;
   readonly identities: CurrentIdentities;
+  /** What a run that was interrupted found out before. It holds for the same identity and prerequisites. */
+  readonly interrupted: Current | null;
   readonly onCheck?: (result: CheckResult) => void;
   /** Receives diagnostics for the terminal. They never enter the receipt. */
   readonly onDiagnostic?: (detail: string) => void;
+  /** Called before and after each check, so that a run that is killed can go on from there. */
+  readonly onProgress?: (progress: Current) => Promise<void>;
   readonly packet: PacketRecord;
   readonly pin: ReferencePin;
   readonly register: Register;
@@ -40,14 +46,15 @@ export const assertChecksMatch = (packet: PacketRecord, checks: readonly Check[]
   }
 };
 
-export const executeCheck = async (
-  check: Check,
-  context: Omit<CheckContext, 'temporaryDirectory'>,
-  onDiagnostic?: (detail: string) => void,
-) => {
-  const temporaryDirectory = await mkdtemp(path.join(tmpdir(), 'ai-usage-verification-'));
+/** Named before it is made, so that a run can say where it is about to work and never leaves what nobody knows of. */
+export const nameCheckDirectory = (): string => path.join(tmpdir(), `${CHECK_DIRECTORY_PREFIX}${randomUUID()}`);
+
+/** Runs one check in a directory that is made for it and removed with everything the check left. */
+export const executeCheck = async (check: Check, context: CheckContext, onDiagnostic?: (detail: string) => void) => {
+  const { temporaryDirectory } = context;
+  await mkdir(temporaryDirectory, { mode: 0o700 });
   const startedAt = performance.now();
-  const report = await runCheck(check, { ...context, temporaryDirectory }, onDiagnostic);
+  const report = await runCheck(check, context, onDiagnostic);
   const durationMs = Math.round(performance.now() - startedAt);
   const result: CheckResult = { ...report, durationMs, id: check.id, kind: check.kind };
   try {
@@ -82,8 +89,7 @@ const nextActionFor = (verdict: CheckResult['verdict'], register: Register, pack
 
 /** Run one packet whose prerequisites hold and return its receipt. The caller decides whether to file it. */
 export const runPacket = async (run: PacketRun): Promise<ReceiptRecord> => {
-  const { checks, identities, packet, register } = run;
-  assertChecksMatch(packet, checks);
+  const { checks, identities, interrupted, packet, register } = run;
   const identity: ReceiptIdentity | undefined = identities.get(packet.id);
   if (identity === undefined) {
     throw new VerificationRefusal('register.no-identity', `Packet ${packet.id} has no current identity.`);
@@ -98,15 +104,25 @@ export const runPacket = async (run: PacketRun): Promise<ReceiptRecord> => {
       `Packet ${packet.id} is blocked: its attempts are spent.`,
     );
   }
-  const startedAt = new Date().toISOString();
-  const results: CheckResult[] = [];
-  for (const check of checks) {
-    const result = await executeCheck(check, { ...run, identity }, run.onDiagnostic);
+  const startedAt = interrupted?.startedAt ?? new Date().toISOString();
+  const prerequisites = Object.fromEntries(
+    packet.prerequisites.map((id) => [id, digestJson(register.receipts.get(id)?.at(-1))]),
+  );
+  // All of them, a failure included: what was found out before an interruption is not asked again.
+  const results: CheckResult[] = [...(interrupted?.checks ?? [])];
+  const resumedChecks = results.map(({ id }) => id);
+  const progress = (temporaryDirectory: string | null) =>
+    run.onProgress?.({ checks: results, identity, packet: packet.id, prerequisites, startedAt, temporaryDirectory });
+  for (const check of checks.filter(({ id }) => !resumedChecks.includes(id))) {
+    const temporaryDirectory = nameCheckDirectory();
+    await progress(temporaryDirectory);
+    const result = await executeCheck(check, { ...run, identity, temporaryDirectory }, run.onDiagnostic);
     results.push(result);
+    // Kept before it is told, so that nothing anybody saw is lost.
+    await progress(null);
     run.onCheck?.(result);
   }
   const verdict = verdictOf(results);
-  const prerequisites = packet.prerequisites.map((id) => [id, digestJson(register.receipts.get(id)?.at(-1))]);
   return {
     attempt: (register.receipts.get(packet.id)?.length ?? 0) + 1,
     decision: {
@@ -119,12 +135,12 @@ export const runPacket = async (run: PacketRun): Promise<ReceiptRecord> => {
       checks: results,
       command: run.command,
       endedAt: new Date().toISOString(),
-      resumedChecks: [],
+      resumedChecks,
       startedAt,
     },
     identity,
     packet: packet.id,
-    prerequisites: Object.fromEntries(prerequisites) as Record<string, string>,
+    prerequisites,
     version: 1,
   };
 };

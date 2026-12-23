@@ -27,7 +27,7 @@ export const PacketRecord = Schema.Struct({
 
 export type PacketRecord = typeof PacketRecord.Type;
 
-const CheckResult = Schema.Struct({
+export const CheckResult = Schema.Struct({
   durationMs: Schema.Int,
   evidence: Schema.optionalKey(Schema.Unknown),
   id: Schema.String,

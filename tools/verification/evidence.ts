@@ -1,4 +1,5 @@
 import { homedir, hostname, tmpdir, userInfo } from 'node:os';
+import path from 'node:path';
 import { canonicalJson, type JsonValue } from './digest';
 import { VerificationRefusal } from './refusal';
 
@@ -11,7 +12,7 @@ const CREDENTIAL =
 const REGEXP_SYNTAX = /[.*+?^${}()|[\]\\]/g;
 /** A login or machine name this short, or this common, cannot be told apart from ordinary words and sandbox paths. */
 const MIN_NAME_LENGTH = 4;
-const COMMON_NAMES = new Set(['home', 'localhost', 'product', 'root', 'runner', 'tools', 'user', 'work']);
+const COMMON_NAMES = new Set(['home', 'localhost', 'product', 'root', 'runner', 'tools', 'unknown', 'user', 'work']);
 
 const wholeWord = (name: string): RegExp =>
   new RegExp(`(?<![A-Za-z0-9])${name.replace(REGEXP_SYNTAX, String.raw`\$&`)}(?![A-Za-z0-9])`, 'i');
@@ -23,6 +24,9 @@ const isBelowDirectory = (directory: string): RegExp =>
 const isDistinctive = (name: string): boolean =>
   name.length >= MIN_NAME_LENGTH && !COMMON_NAMES.has(name.toLowerCase());
 
+/** Bun calls a login `unknown` when the environment does not name it. The home directory still does. */
+const privateNames = (): string[] => [userInfo().username, path.basename(homedir()), hostname()].filter(isDistinctive);
+
 const privateFragment = (text: string): string | undefined => {
   if (CREDENTIAL.test(text)) {
     return 'a credential';
@@ -30,9 +34,7 @@ const privateFragment = (text: string): string | undefined => {
   if (PERSONAL_PATH.test(text) || [homedir(), tmpdir()].some((directory) => isBelowDirectory(directory).test(text))) {
     return 'a host path';
   }
-  return [userInfo().username, hostname()].filter(isDistinctive).some((name) => wholeWord(name).test(text))
-    ? 'the operator or the machine'
-    : undefined;
+  return privateNames().some((name) => wholeWord(name).test(text)) ? 'the operator or the machine' : undefined;
 };
 
 /** Every string of a value, object keys included, as it is and not as JSON escapes it. */

@@ -1,0 +1,44 @@
+{
+  "allowedPaths": [
+    ".github/workflows/pr-checks.yml",
+    "docs",
+    "tools/pr-checks-change-scope.test.ts",
+    "tools/verification"
+  ],
+  "attemptBudget": 3,
+  "behaviours": [
+    "An interrupted run goes on where it was, and nothing it had found out is asked again or forgotten",
+    "Evidence is refused once anything it rests on has moved, before it is used",
+    "What the product is held to is changed apart from the product, and the reviewed revision judges",
+    "A fast run leaves checks out by name and is no receipt"
+  ],
+  "checks": [
+    "H6.resumes-interrupted-run",
+    "H6.rejects-stale-evidence",
+    "H6.protects-expectations"
+  ],
+  "data": [
+    "faults",
+    "main.ts",
+    "measure",
+    "packets",
+    "reference",
+    "register/packets",
+    "replay",
+    "sandbox",
+    "scenarios",
+    "traceability"
+  ],
+  "forbiddenEffects": [
+    "reading operator data",
+    "contacting a provider",
+    "running a candidate product",
+    "changing the checkout that is judged"
+  ],
+  "id": "H6",
+  "owner": "integration",
+  "prerequisites": ["H4", "H5"],
+  "stopCondition": "An expectation can be weakened by the change that it judges.",
+  "title": "Hand over a harness that can be resumed and cannot be weakened unseen",
+  "version": 1
+}

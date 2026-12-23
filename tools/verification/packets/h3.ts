@@ -137,7 +137,7 @@ export const h3 = definePacket(import.meta.path, [
   referenceAgainstReference,
   permittedVariations,
   detectsMutations('H3.detects-quota-mutations', QUOTA_MUTATIONS),
-  detectsMutations('H3.detects-report-mutations', REPORT_MUTATIONS),
-  detectsMutations('H3.detects-refusal-mutations', REFUSAL_MUTATIONS),
+  detectsMutations('H3.detects-report-mutations', REPORT_MUTATIONS, { isLeftOutOfFastRun: true }),
+  detectsMutations('H3.detects-refusal-mutations', REFUSAL_MUTATIONS, { isLeftOutOfFastRun: true }),
   rejectsUnlikeInputs,
 ]);

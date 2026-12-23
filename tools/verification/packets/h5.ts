@@ -180,6 +180,7 @@ const REFUSING_PROVIDER: ToolBehaviour = { ...codexTool(25, RESETS_AT), results:
 
 const scheduleHolds: Check = {
   id: 'H5.schedule-holds',
+  isLeftOutOfFastRun: true,
   kind: 'requirement',
   run: async (context) => {
     const tree = await withAlteration(await context.webTree(), SHORT_CADENCE);
@@ -203,6 +204,7 @@ const scheduleHolds: Check = {
 
 const detectsScheduleFaults: Check = {
   id: 'H5.detects-schedule-faults',
+  isLeftOutOfFastRun: true,
   kind: 'challenge',
   run: async (context) => {
     const short = await withAlteration(await context.webTree(), SHORT_CADENCE);
@@ -316,6 +318,7 @@ const TOO_LITTLE_MEMORY = 96 * MEBIBYTE;
 
 const detectsInstrumentFailures: Check = {
   id: 'H5.detects-instrument-failures',
+  isLeftOutOfFastRun: true,
   kind: 'challenge',
   run: async (context) => {
     const tree = await context.webTree();

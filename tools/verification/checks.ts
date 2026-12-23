@@ -36,6 +36,8 @@ export interface CheckContext {
 
 export interface Check {
   readonly id: string;
+  /** It repeats at length what other checks sample, or it depends on real time. A fast run leaves it out. */
+  readonly isLeftOutOfFastRun?: true;
   /** A challenge injects one fault and passes only when the named detector rejects it. */
   readonly kind: 'challenge' | 'requirement';
   readonly run: (context: CheckContext) => Promise<CheckReport>;

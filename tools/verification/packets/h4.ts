@@ -217,7 +217,7 @@ const rejectsInvalidRecords: Check = {
 export const h4 = definePacket(import.meta.path, [
   scenarioCheck('H4', storeInterruptedWrite),
   scenarioCheck('H4', storeMissing),
-  detectsMutations('H4.detects-store-mutations', STORE_MUTATIONS),
+  detectsMutations('H4.detects-store-mutations', STORE_MUTATIONS, { isLeftOutOfFastRun: true }),
   closedCoverage,
   detectsCoverageGaps,
   rejectsInvalidRecords,
