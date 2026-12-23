@@ -1,0 +1,316 @@
+{
+  "attempt": 5,
+  "decision": {
+    "approvedDifferences": [],
+    "nextAction": "Continue with H3 once every prerequisite holds.",
+    "reason": "all-checks-passed",
+    "verdict": "pass"
+  },
+  "execution": {
+    "checks": [
+      {
+        "evidence": {
+          "webBuildSha256": "109bcf35b25e8fbbbeadf38a9c63286546fffaf0f816ca90a82aec204a3a9298"
+        },
+        "reason": "reference.web-built",
+        "verdict": "pass",
+        "durationMs": 4091,
+        "id": "H2.web-reference",
+        "kind": "requirement"
+      },
+      {
+        "evidence": {
+          "actions": 8,
+          "cases": [
+            "quota.window-coverage/endings",
+            "quota.window-coverage/left-running",
+            "quota.window-coverage/public-files",
+            "quota.window-coverage/unsound-stores",
+            "quota.window-coverage/import",
+            "quota.window-coverage/stored-rows",
+            "quota.window-coverage/replayed-keys",
+            "quota.window-coverage/history",
+            "quota.window-coverage/complete-history",
+            "quota.window-coverage/graph",
+            "quota.window-coverage/feed-at-fifteen-minutes",
+            "quota.window-coverage/feed-one-millisecond-later",
+            "quota.window-coverage/stored-read-effects"
+          ],
+          "fixtureSha256": "b775c8d44a0e559ba4f4adfde9ac52fea261b37a1538bad14a14ef74c740583b"
+        },
+        "reason": "replay.agrees",
+        "verdict": "pass",
+        "durationMs": 2042,
+        "id": "H2.quota-window-coverage",
+        "kind": "requirement"
+      },
+      {
+        "evidence": {
+          "actions": 5,
+          "cases": [
+            "quota.two-accounts/endings",
+            "quota.two-accounts/left-running",
+            "quota.two-accounts/public-files",
+            "quota.two-accounts/unsound-stores",
+            "quota.two-accounts/stored-rows",
+            "quota.two-accounts/history",
+            "quota.two-accounts/feed"
+          ],
+          "fixtureSha256": "e69aecc2d2656343b1bfa78c56fe1c189eed613193b233dc02cb03a58c3f1471"
+        },
+        "reason": "replay.agrees",
+        "verdict": "pass",
+        "durationMs": 1455,
+        "id": "H2.quota-two-accounts",
+        "kind": "requirement"
+      },
+      {
+        "evidence": {
+          "actions": 4,
+          "cases": [
+            "quota.provider-poll/endings",
+            "quota.provider-poll/left-running",
+            "quota.provider-poll/public-files",
+            "quota.provider-poll/unsound-stores",
+            "quota.provider-poll/conversation",
+            "quota.provider-poll/stored-observation",
+            "quota.provider-poll/feed",
+            "quota.provider-poll/stored-read-effects"
+          ],
+          "fixtureSha256": "a38941295a125454c393d3930371dd8e6a1fe5c5e00caa4e6701387282568161"
+        },
+        "reason": "replay.agrees",
+        "verdict": "pass",
+        "durationMs": 1953,
+        "id": "H2.quota-provider-poll",
+        "kind": "requirement"
+      },
+      {
+        "evidence": {
+          "actions": 10,
+          "cases": [
+            "report.pinned-revision/endings",
+            "report.pinned-revision/left-running",
+            "report.pinned-revision/public-files",
+            "report.pinned-revision/unsound-stores",
+            "report.pinned-revision/first-revision",
+            "report.pinned-revision/next-page",
+            "report.pinned-revision/after-a-newer-revision",
+            "report.pinned-revision/page-identity",
+            "report.pinned-revision/unknown-revision",
+            "report.pinned-revision/expired-revision",
+            "report.pinned-revision/read-effects"
+          ],
+          "fixtureSha256": "3247b3fb0c4a2cd66b9cf8fd59555bec6ddb2ac30f82da4c75e5ca2c8b591c1e"
+        },
+        "reason": "replay.agrees",
+        "verdict": "pass",
+        "durationMs": 3393,
+        "id": "H2.report-pinned-revision",
+        "kind": "requirement"
+      },
+      {
+        "evidence": {
+          "actions": 25,
+          "cases": [
+            "engine.command-refusal/endings",
+            "engine.command-refusal/left-running",
+            "engine.command-refusal/public-files",
+            "engine.command-refusal/unsound-stores",
+            "engine.command-refusal/engine-answers",
+            "engine.command-refusal/web-answers",
+            "engine.command-refusal/process-answers",
+            "engine.command-refusal/store-while-serving",
+            "engine.command-refusal/effects-while-serving",
+            "engine.command-refusal/process-effects",
+            "engine.command-refusal/accepted-controls"
+          ],
+          "fixtureSha256": "85666c40779ebef518885c20e59f6d37e45fda3291b4dfedcb84a65f9b1ad76b"
+        },
+        "reason": "replay.agrees",
+        "verdict": "pass",
+        "durationMs": 9310,
+        "id": "H2.engine-command-refusal",
+        "kind": "requirement"
+      },
+      {
+        "evidence": {
+          "faults": [
+            {
+              "detectedAs": [
+                {
+                  "code": "replay.runs-disagree",
+                  "identity": "quota.provider-poll/first"
+                },
+                {
+                  "code": "replay.runs-disagree",
+                  "identity": "quota.provider-poll/second"
+                },
+                {
+                  "code": "replay.runs-disagree",
+                  "identity": "quota.provider-poll/store"
+                },
+                {
+                  "code": "replay.runs-disagree",
+                  "identity": "quota.provider-poll/feed"
+                }
+              ],
+              "fault": "provider that reports one percent more in one run"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "replay.runs-disagree",
+                  "identity": "quota.provider-poll/first"
+                },
+                {
+                  "code": "replay.runs-disagree",
+                  "identity": "quota.provider-poll/second"
+                },
+                {
+                  "code": "replay.runs-disagree",
+                  "identity": "quota.provider-poll/store"
+                },
+                {
+                  "code": "replay.runs-disagree",
+                  "identity": "quota.provider-poll/feed"
+                }
+              ],
+              "fault": "provider that fails in one run"
+            }
+          ]
+        },
+        "reason": "challenge.detected",
+        "verdict": "pass",
+        "durationMs": 1888,
+        "id": "H2.detects-disagreement",
+        "kind": "challenge"
+      },
+      {
+        "evidence": {
+          "faults": [
+            {
+              "detectedAs": {
+                "code": "replay.unexpected-result",
+                "identity": "fixture.modified/public-files"
+              },
+              "fault": "one byte appended to a source"
+            },
+            {
+              "detectedAs": {
+                "code": "replay.unexpected-result",
+                "identity": "fixture.modified/public-files"
+              },
+              "fault": "source made readable by others"
+            },
+            {
+              "detectedAs": {
+                "code": "replay.unexpected-result",
+                "identity": "fixture.modified/public-files"
+              },
+              "fault": "source removed"
+            },
+            {
+              "detectedAs": {
+                "code": "replay.unexpected-result",
+                "identity": "fixture.modified/public-files"
+              },
+              "fault": "source written again with the same content"
+            },
+            {
+              "detectedAs": {
+                "code": "replay.unexpected-result",
+                "identity": "fixture.modified/public-files"
+              },
+              "fault": "file added beside a source"
+            },
+            {
+              "detectedAs": {
+                "code": "replay.unexpected-result",
+                "identity": "fixture.modified/unsound-stores"
+              },
+              "fault": "store removed"
+            },
+            {
+              "detectedAs": {
+                "code": "replay.unexpected-result",
+                "identity": "fixture.modified/unsound-stores"
+              },
+              "fault": "store readable by others"
+            },
+            {
+              "detectedAs": {
+                "code": "replay.unexpected-result",
+                "identity": "fixture.modified/unsound-stores"
+              },
+              "fault": "store marked with another version"
+            },
+            {
+              "detectedAs": {
+                "code": "replay.unexpected-result",
+                "identity": "fixture.modified/left-running"
+              },
+              "fault": "process left running"
+            }
+          ]
+        },
+        "reason": "challenge.detected",
+        "verdict": "pass",
+        "durationMs": 3253,
+        "id": "H2.detects-oversteps",
+        "kind": "challenge"
+      },
+      {
+        "evidence": {
+          "faults": [
+            {
+              "detectedAs": {
+                "code": "reference.web-build-mismatch"
+              },
+              "fault": "one byte appended to the built server"
+            },
+            {
+              "detectedAs": {
+                "code": "reference.dependencies-mismatch"
+              },
+              "fault": "file added to the installed dependencies of the build"
+            }
+          ]
+        },
+        "reason": "challenge.detected",
+        "verdict": "pass",
+        "durationMs": 6854,
+        "id": "H2.rejects-altered-web-build",
+        "kind": "challenge"
+      }
+    ],
+    "command": "bun run verification verify --record",
+    "endedAt": "2026-12-23T13:53:35.266Z",
+    "resumedChecks": [],
+    "startedAt": "2026-12-23T13:53:00.627Z"
+  },
+  "identity": {
+    "candidateCommit": null,
+    "clock": "fixture clocks are declared per scenario; durations are real",
+    "locks": {
+      "bun.lock": "da23dd027556514b49310e068d63716df78b84cb6a547394aeddc095c99ffe9d",
+      "flake.lock": "a52bdf3a3b9a069175d3af298234c3cf7adeba54540833eed6ad902e9ccc0a64",
+      "verifier bun.lock": "da23dd027556514b49310e068d63716df78b84cb6a547394aeddc095c99ffe9d"
+    },
+    "packetSha256": "afc6c72a5401de1ec6beaa0de153118b1c2d8d5ef85b68becc508d3baa29798a",
+    "platform": "linux-x64",
+    "referenceCommit": "422c15c5c201c2aa6e19e08578ab3046aaf4649e",
+    "referenceSourceSha256": "9884a42dc4d77bddddee6fa2af13eb31b7b2148b646978f569a85ce38eb33124",
+    "seed": 163,
+    "toolchain": {
+      "bun": "1.4.4"
+    },
+    "verifierSha256": "1290051a49b93074e9fe9cbb5d0d1754b5d353909b56ebf41b6f70cdcbd08ac5"
+  },
+  "packet": "H2",
+  "prerequisites": {
+    "H1": "b339509669cbd3f1e220c67ad197ab1833e1be1cee9da234dc009b5085cacda4"
+  },
+  "version": 1,
+  "sha256": "9ea96bb6dcc421d653f2628371fb81d491c9b231ee5eefea21991cca9e699183"
+}
