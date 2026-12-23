@@ -15,7 +15,7 @@ import { createLabeller } from './opaque';
 import { labelPlaces } from './places';
 import { framed, unframed } from './procedures';
 import { assertInterruptible, inputOf } from './replay';
-import { decidedOf, labelContent, readContent, type StoreDump } from './store-content';
+import { decidedOf, EARLIER_REVISIONS, labelContent, readContent, type StoreDump } from './store-content';
 import { readWire } from './wire';
 
 const A = 'aaaaaaaa-0000-4000-8000-000000000001';
@@ -296,6 +296,20 @@ describe('changed files', () => {
     expect(await isPrivate()).toBe(false);
   });
 
+  test.each(['codex-session-cache.sqlite', 'codex-session-cache.sqlite-wal'])(
+    'of %s may too, though what it holds is not compared',
+    async (name) => {
+      const cache = path.join(work, CONFIGURATION, name);
+      const isPrivate = async () => isStorePrivate(await captureManifest(work), PLACES);
+      expect(await observe(() => writeFile(cache, '', { mode: 0o600 }))).toMatchObject({
+        files: [{ change: 'added', kind: 'file', mode: '600' }],
+      });
+      expect(await isPrivate()).toBe(true);
+      await chmod(cache, 0o644);
+      expect(await isPrivate()).toBe(false);
+    },
+  );
+
   test('that lead elsewhere are never opened', async () => {
     const { files } = await observe(() => symlink('/etc/hostname', path.join(work, 'home/link')));
     expect(files).toEqual([{ change: 'added', kind: 'symlink', path: '<home>/link' }]);
@@ -351,6 +365,25 @@ describe('the content of the store', () => {
     expect(decidedOf(tables, ['jobs.digest', 'revisions'])).toEqual({
       jobs: [{ id: 'one' }],
       other: [{ digest: 'held' }],
+    });
+  });
+
+  test('keeps the revision that is served when the earlier ones are left to chance', () => {
+    const rows = [
+      { row_count: 1, revision: 'earlier' },
+      { row_count: 2, revision: 'served' },
+    ];
+    const tables = {
+      served_report_current: [{ revision: 'served', singleton: 1 }],
+      served_report_revisions: rows,
+      served_report_support: rows,
+      usage_rows: rows,
+    };
+    expect(decidedOf(tables, [EARLIER_REVISIONS])).toEqual({
+      served_report_current: [{ revision: 'served', singleton: 1 }],
+      served_report_revisions: [{ row_count: 2, revision: 'served' }],
+      served_report_support: [{ row_count: 2, revision: 'served' }],
+      usage_rows: rows,
     });
   });
 

@@ -17,9 +17,12 @@ const IDENTITY = '<id 1>';
 /** The name of the host the scenarios run on. */
 const HOST = 'fixture-host';
 
+const IDENTITY_DIGESTS = ['private_capture_fingerprint', 'capture_fingerprint'].map(
+  (column) => `served_report_revisions.${column}`,
+);
+
 const STALE = /observed .* stale$/m;
 const RANGE = /— (.*?) ═/;
-const HEADINGS = /^\S.*\(\d+\)$/gm;
 
 /** Questions that the store alone answers, and one that only a running engine can. */
 const QUESTIONS = {
@@ -32,9 +35,6 @@ const QUESTIONS = {
   machine: cli('machine'),
   quota: cli('quota', '--stored'),
   'quota as data': cli('quota', '--stored', '--json'),
-  'work of a checkout': cli('work', 'context', '--checkout', '/work/repository', '--branch', 'main', '--json'),
-  'work of a project': cli('work', 'context', '--project-label', 'repository', '--since-days', '7', '--json'),
-  'work to read': cli('work', 'context', '--checkout', '/work/repository'),
 };
 
 const said = (result: JsonValue | undefined): JsonValue => ({
@@ -43,9 +43,13 @@ const said = (result: JsonValue | undefined): JsonValue => ({
 });
 const card = (label: string): JsonValue => ({ stderr: '', stdout: `Machine: ${label}\nID: ${IDENTITY}\n` });
 
-/** The gauge and the figures of one window, wherever a line shows them, without the spaces that align them. */
+const RESET = / resets \S+ \S+$/;
+/**
+ * The gauge and the figures of one window, wherever a line shows them, without the spaces that align them and without
+ * the time it ends at, which is that of wherever the reader is. The data says at which instant.
+ */
 const windowIn = (text: string): string =>
-  (text.split('\n').find((line) => line.startsWith('  5h ')) ?? '').trim().replaceAll(/\s+/g, ' ');
+  (text.split('\n').find((line) => line.startsWith('  5h ')) ?? '').trim().replaceAll(/\s+/g, ' ').replace(RESET, '');
 
 const readingOf = (result: JsonValue | undefined): JsonValue => {
   const feed = valueAt(result ?? null, ['stdout']) ?? null;
@@ -54,27 +58,10 @@ const readingOf = (result: JsonValue | undefined): JsonValue => {
     machine: valueAt(provider, ['machineId']) ?? null,
     observedAt: valueAt(provider, ['generatedAt']) ?? null,
     plan: valueAt(provider, ['plan']) ?? null,
+    resetsAt: valueAt(provider, ['windows', 0, 'resetsAt']) ?? null,
     used: valueAt(provider, ['windows', 0, 'usedPercent']) ?? null,
   };
 };
-
-const workOf = (result: JsonValue | undefined): JsonValue => {
-  const context = valueAt(result ?? null, ['stdout']) ?? null;
-  const sizeOf = (...at: readonly string[]): JsonValue => {
-    const items = valueAt(context, at);
-    return Array.isArray(items) ? items.length : null;
-  };
-  return {
-    pullRequests: sizeOf('linked', 'pullRequests'),
-    scope: valueAt(context, ['scope']) ?? null,
-    sessions: sizeOf('sessions'),
-    sinceDays: valueAt(context, ['coverage', 'attention', 'window', 'sinceDays']) ?? null,
-    threads: sizeOf('threads', 'items'),
-    waiting: sizeOf('waiting'),
-  };
-};
-
-const NO_WORK = { pullRequests: 0, sessions: 0, threads: 0, waiting: 0 };
 
 const machineFile = (label: string, change: 'added' | 'modified'): Readonly<Record<string, JsonValue>> => ({
   change,
@@ -118,10 +105,10 @@ export const cliStoredLookups: Scenario = {
     },
     {
       expected: {
-        feed: { machine: IDENTITY, observedAt: instant(10, 2), plan: 'pro', used: USED },
-        fromEngine: { machine: IDENTITY, observedAt: instant(10, 21), plan: 'pro', used: USED },
-        read: `5h ████░░░░░░░░░░░░░░░░ ${USED}% resets 2026-07-15 13:00`,
-        stored: `5h ████░░░░░░░░░░░░░░░░ ${USED}% resets 2026-07-15 13:00`,
+        feed: { machine: IDENTITY, observedAt: instant(10, 2), plan: 'pro', resetsAt: RESETS_AT, used: USED },
+        fromEngine: { machine: IDENTITY, observedAt: instant(10, 21), plan: 'pro', resetsAt: RESETS_AT, used: USED },
+        read: `5h ████░░░░░░░░░░░░░░░░ ${USED}%`,
+        stored: `5h ████░░░░░░░░░░░░░░░░ ${USED}%`,
         // A person who asked for no reading sees that the one shown has aged.
         storedIsStale: [false, true],
       },
@@ -141,7 +128,7 @@ export const cliStoredLookups: Scenario = {
     {
       expected: ['last 7d', 'last 24h'].map((range) => ({
         range,
-        window: `5h ▂ ${USED}% → ${USED}% resets 2026-07-15 13:00`,
+        window: `5h ▂ ${USED}% → ${USED}%`,
       })),
       id: 'cli.stored-lookups/quota-history',
       project: (observation) =>
@@ -149,47 +136,6 @@ export const cliStoredLookups: Scenario = {
           const text = textOf(stepsOf(observation, 'questions')[step]);
           return { range: RANGE.exec(text)?.[1] ?? null, window: windowIn(text) };
         }),
-    },
-    {
-      expected: {
-        'work of a checkout': {
-          ...NO_WORK,
-          scope: {
-            branch: 'main',
-            checkoutPath: '/work/repository',
-            kind: 'checkout',
-            match: 'same-or-inside',
-          },
-          sinceDays: 30,
-        },
-        'work of a project': {
-          ...NO_WORK,
-          scope: { kind: 'project-label', match: 'exact', projectLabel: 'repository' },
-          sinceDays: 7,
-        },
-      },
-      id: 'cli.stored-lookups/work-context',
-      project: (observation) =>
-        Object.fromEntries(
-          ['work of a checkout', 'work of a project'].map((step) => [
-            step,
-            workOf(stepsOf(observation, 'questions')[step]),
-          ]),
-        ),
-    },
-    {
-      // Each part of the work is named, and an empty one says that it is.
-      expected: [
-        'Waiting',
-        'Work threads (candidates by branch evidence)',
-        'Sessions',
-        'Decided',
-        'Pull requests',
-        'Checkouts',
-        'Jira issues',
-      ].map((heading) => `${heading} (0)`),
-      id: 'cli.stored-lookups/work-context-table',
-      project: (observation) => textOf(stepsOf(observation, 'questions')['work to read']).match(HEADINGS) ?? [],
     },
     {
       expected: {
@@ -243,8 +189,8 @@ export const cliStoredLookups: Scenario = {
       instant(10, 21),
     );
   },
-  // Each fingerprint is computed from the identity, which is drawn at random here and nowhere else.
+  // These two digests are computed from the identity, which is drawn at random here and nowhere else.
   undecided: Object.fromEntries(
-    ['machine', 'rename', 'quota', 'beside-engine'].map((name) => [name, ['served_report_revisions']]),
+    ['machine', 'rename', 'quota', 'beside-engine'].map((name) => [name, IDENTITY_DIGESTS]),
   ),
 };

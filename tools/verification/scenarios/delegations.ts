@@ -1,5 +1,6 @@
 import type { JsonValue } from '../digest';
 import { type Observation, type Step, type StepsAction, valueAt } from '../replay/action';
+import { EARLIER_REVISIONS } from '../replay/store-content';
 import type { Fixture } from '../sandbox/fixture';
 import { checkoutFiles, gitTool, reviewingCodex, reviewSettings } from './reviews';
 import { cli, stepsOf } from './step-results';
@@ -16,12 +17,7 @@ const USED = 20;
  * The digest of a choice holds the identifier of the qualification it cites, which is drawn at random. The report is
  * published again for each quota that is read, several times in one instant: which of those are kept is not held here.
  */
-const LEFT_TO_CHANCE = [
-  'delegation_jobs.selection_digest',
-  'served_report_local_context',
-  'served_report_revisions',
-  'served_report_support',
-];
+const LEFT_TO_CHANCE = ['delegation_jobs.selection_digest', EARLIER_REVISIONS];
 
 /** The same for each of these actions, as a scenario declares it. */
 export const leftToChance = (...actions: readonly string[]): Readonly<Record<string, readonly string[]>> =>

@@ -1,7 +1,9 @@
 import type { JsonValue } from '../digest';
 import { type Observation, recordOf, valueAt } from '../replay/action';
 import type { Scenario } from '../replay/replay';
+import { EARLIER_REVISIONS } from '../replay/store-content';
 import { engineCommand } from './engine-requests';
+import { codexThread } from './histories';
 import { sharedCases } from './shared-cases';
 import { cli, textOf } from './step-results';
 import { claudeTranscript, MACHINE, machineFiles } from './synthetic';
@@ -27,6 +29,16 @@ const IN_GARDENS = {
   project: 'gardens',
 };
 
+/** A history whose source is paused in the home directory at first, and one that comes once the other is. */
+const THREAD = {
+  at: '2026-07-12T08:00:00.000Z',
+  cachedTokens: 0,
+  id: '40000000-0000-4000-8000-000000000001',
+  inputTokens: 700,
+  outputTokens: 300,
+};
+const WHILE_PAUSED = { ...IN_REPOSITORY, at: '2026-07-15T10:04:30.000Z', id: '30000000-0000-4000-8000-000000000003' };
+
 const EXPORT_COLUMNS =
   'Date,User,Cloud Agent ID,Automation ID,Kind,Model,Max Mode,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Total Tokens,Cost';
 const cursorExport = (usage: readonly { readonly at: string; readonly tokens: number; readonly user: string }[]) => {
@@ -38,6 +50,8 @@ const cursorExport = (usage: readonly { readonly at: string; readonly tokens: nu
   return { content: `${[EXPORT_COLUMNS, ...lines].join('\n')}\n` };
 };
 const FOUND = { at: '2026-07-13T11:00:30.000Z', tokens: 25, user: OWNER };
+/** Two minutes later: more than the home directory lets pass within one Session, and less than is usual. */
+const FOUND_LATER = { ...FOUND, at: '2026-07-13T11:02:30.000Z', tokens: 27 };
 const IMPORTED = { at: '2026-07-11T11:00:30.000Z', tokens: 31, user: OWNER };
 const importedExport = cursorExport([IMPORTED]);
 
@@ -47,7 +61,7 @@ const HOME = {
   cursor: { clusterGapMs: 60_000, user: COLLEAGUE },
   projectAliases: [{ match: ['gardens'], name: 'Allotment' }],
   projectGroups: [{ id: 'home', name: 'Of the home directory', sources: [{ project: 'repository' }] }],
-  sourcePolicies: { 'opencode.sessions': { enabled: false } },
+  sourcePolicies: { 'codex.sessions': { enabled: false } },
   // Written by a later version, or by hand.
   unheardOf: { stays: true },
 };
@@ -81,30 +95,24 @@ const PAUSED = /! (\w+): The source is paused by user policy\./;
 
 interface Expected {
   readonly gardens: string;
+  readonly imported?: readonly (typeof FOUND)[];
   readonly machine: string;
   readonly paused: readonly string[];
+  readonly resumed?: readonly (typeof THREAD)[];
 }
-const expectedReport = (cursor: readonly (typeof FOUND)[], { gardens, machine, paused }: Expected): JsonValue => ({
+const expectedReport = ({ gardens, imported = [], machine, paused, resumed = [] }: Expected): JsonValue => ({
   paused,
   sessions: [
     [IN_REPOSITORY.at, 'Of the installation', machine, IN_REPOSITORY.inputTokens],
     [IN_GARDENS.at, gardens, machine, IN_GARDENS.inputTokens],
-    ...cursor.map(({ at, tokens }) => [at, `(unknown) — ${machine}`, machine, tokens]),
+    ...[FOUND_LATER, FOUND].map(({ at, tokens }) => [at, `(unknown) — ${machine}`, machine, tokens]),
+    ...resumed.map(({ at, inputTokens }) => [at, 'Of the installation', machine, inputTokens]),
+    ...imported.map(({ at, tokens }) => [at, `(unknown) — ${machine}`, machine, tokens]),
   ],
 });
 
 const messagesOf = (observation: Observation, action: string): JsonValue =>
   textOf(recordOf(observation, action).result);
-
-/** An import publishes twice in one instant, and so do four changes at once: which revisions are kept is chance. */
-const REVISIONS = [
-  'served_report_local_context',
-  'served_report_revisions',
-  'served_report_rows',
-  'served_report_support',
-  'served_session_model_filter_keys',
-  'served_session_model_segments',
-];
 
 const STORED_EXPORT = '<installation>/.ai-usage/cursor-exports/0c13741a9d9e-more.csv';
 
@@ -136,7 +144,7 @@ export const configEffectiveValues: Scenario = {
             ...HOME,
             campaignLabelOverrides: [...HOME.campaignLabelOverrides, NAME],
             projectAliases: ALIASES,
-            sourcePolicies: { 'rtk.savings': { enabled: false } },
+            sourcePolicies: { 'claude.sessions': { enabled: false } },
           },
           kind: 'file',
           mode: '600',
@@ -153,7 +161,8 @@ export const configEffectiveValues: Scenario = {
       ],
     }),
     {
-      expected: expectedReport([FOUND], { gardens: 'Allotment', machine: MACHINE.label, paused: ['opencode'] }),
+      // What a paused source has is not in it.
+      expected: expectedReport({ gardens: 'Allotment', machine: MACHINE.label, paused: ['codex'] }),
       id: 'config.effective-values/both-files',
       project: (observation) => reportOf(recordOf(observation, 'fresh').result),
     },
@@ -164,25 +173,29 @@ export const configEffectiveValues: Scenario = {
       project: (observation) => ['import', 'import-again'].map((action) => messagesOf(observation, action)),
     },
     {
-      expected: expectedReport([FOUND, IMPORTED], {
+      expected: expectedReport({
         gardens: 'Allotment',
+        imported: [IMPORTED],
         machine: MACHINE.label,
-        paused: ['opencode'],
+        paused: ['codex'],
       }),
       id: 'config.effective-values/after-the-import',
       project: (observation) => reportOf(recordOf(observation, 'after-import').result),
     },
     {
-      expected: expectedReport([FOUND, IMPORTED], {
+      // The source that is paused now keeps what it had and adds nothing. The other one is read.
+      expected: expectedReport({
         gardens: 'Vegetable plot',
+        imported: [IMPORTED],
         machine: 'Study desk',
-        paused: ['rtk'],
+        paused: ['claude'],
+        resumed: [THREAD],
       }),
       id: 'config.effective-values/after-changes-at-once',
       project: (observation) => reportOf(recordOf(observation, 'after').result),
     },
   ],
-  collects: ['claude.sessions', 'cursor.sessions', 'opencode.sessions', 'rtk.savings'].map(
+  collects: ['claude.sessions', 'codex.sessions', 'cursor.sessions'].map(
     (source) => `collection.source/${source}` as const,
   ),
   configuration: INSTALLATION,
@@ -191,8 +204,9 @@ export const configEffectiveValues: Scenario = {
       ...machineFiles,
       ...claudeTranscript(IN_REPOSITORY),
       ...claudeTranscript(IN_GARDENS),
+      ...codexThread(THREAD),
       [HOME_FILE]: { content: JSON.stringify(HOME) },
-      '<installation>/exports/usage.csv': cursorExport([FOUND, { ...FOUND, tokens: 1, user: COLLEAGUE }]),
+      '<installation>/exports/usage.csv': cursorExport([FOUND, FOUND_LATER, { ...FOUND, tokens: 1, user: COLLEAGUE }]),
       'downloads/more.csv': importedExport,
     },
     id: 'config.effective-values',
@@ -200,7 +214,7 @@ export const configEffectiveValues: Scenario = {
     version: 1,
   },
   id: 'config.effective-values',
-  perform: async ({ play }) => {
+  perform: async ({ play, write }) => {
     const more = '<home>/downloads/more.csv';
     await play('fresh', cli('--json'), instant(0));
     await play('import', cli('cursor', 'import', more), instant(1));
@@ -225,15 +239,19 @@ export const configEffectiveValues: Scenario = {
           policy: {
             kind: 'engine-http',
             requests: [
-              engineCommand(3, { command: 'set-source-enabled', enabled: false, sourceId: 'rtk.savings' }),
-              engineCommand(4, { command: 'set-source-enabled', enabled: true, sourceId: 'opencode.sessions' }),
+              engineCommand(3, { command: 'set-source-enabled', enabled: false, sourceId: 'claude.sessions' }),
+              engineCommand(4, { command: 'set-source-enabled', enabled: true, sourceId: 'codex.sessions' }),
             ],
           },
         },
       },
       instant(4),
     );
+    await write(claudeTranscript(WHILE_PAUSED));
     await play('after', cli('--json'), instant(5));
   },
-  undecided: Object.fromEntries(['import', 'after-import', 'at-once', 'after'].map((action) => [action, REVISIONS])),
+  // An import publishes twice in one instant, and so do changes at once: which earlier revisions are kept is chance.
+  undecided: Object.fromEntries(
+    ['import', 'after-import', 'at-once', 'after'].map((action) => [action, [EARLIER_REVISIONS]]),
+  ),
 };

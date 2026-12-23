@@ -6,6 +6,7 @@ import { cliPortableFiles } from '../scenarios/cli-portable-files';
 import { cliRefusedLines } from '../scenarios/cli-refused-lines';
 import { cliReports } from '../scenarios/cli-reports';
 import { cliStoredLookups } from '../scenarios/cli-stored-lookups';
+import { cliWorkContext } from '../scenarios/cli-work-context';
 import { configEffectiveValues } from '../scenarios/config-effective-values';
 import { configInvalidValues } from '../scenarios/config-invalid-values';
 import { delegationInterruptions } from '../scenarios/delegation-interruptions';
@@ -22,6 +23,7 @@ const SCENARIOS_OF_COMMANDS = [
   cliReports,
   cliPortableFiles,
   cliStoredLookups,
+  cliWorkContext,
   configEffectiveValues,
   configInvalidValues,
   mcpConversation,

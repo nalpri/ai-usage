@@ -3,6 +3,7 @@ import { cliPortableFiles } from './cli-portable-files';
 import { cliRefusedLines } from './cli-refused-lines';
 import { cliReports } from './cli-reports';
 import { cliStoredLookups } from './cli-stored-lookups';
+import { cliWorkContext } from './cli-work-context';
 import { configEffectiveValues } from './config-effective-values';
 import { configInvalidValues } from './config-invalid-values';
 import { delegationInterruptions } from './delegation-interruptions';
@@ -31,6 +32,7 @@ export const SCENARIOS: readonly Scenario[] = [
   cliReports,
   cliPortableFiles,
   cliStoredLookups,
+  cliWorkContext,
   configEffectiveValues,
   configInvalidValues,
   mcpConversation,

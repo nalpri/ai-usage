@@ -5,7 +5,12 @@ import path from 'node:path';
 import { asData, asModule, configurationFiles } from './installation';
 import { atPlaces, fileBelowWork } from './places';
 
-const SETTINGS = { cursor: { user: 'it\'s "quoted"\u2028' }, projectAliases: [{ match: ['a'], name: '`b` \\ c' }] };
+const SETTINGS = JSON.parse(
+  JSON.stringify({
+    cursor: { user: 'it\'s "quoted"\u2028' },
+    projectAliases: [{ match: ['a'], name: '`b` \\ c' }],
+  }).replace('{', '{"__proto__":{"cursor":{"user":"inherited"}},'),
+);
 
 describe('a configured installation', () => {
   test('says the same to an implementation that runs its settings and to one that reads them', async () => {
@@ -19,11 +24,12 @@ describe('a configured installation', () => {
         `const { default: settings } = await import(${JSON.stringify(path.join(directory, file))});
         process.stdout.write(JSON.stringify(settings));`,
       ]);
-      expect(JSON.parse(run.stdout.toString())).toEqual(SETTINGS);
+      // As text: a key named `__proto__` is one of its own in both, or it changes what the others are.
+      expect(run.stdout.toString()).toBe(JSON.stringify(SETTINGS));
     } finally {
       await rm(directory, { force: true, recursive: true });
     }
-    expect(JSON.parse(asData(SETTINGS).content)).toEqual(SETTINGS);
+    expect(JSON.stringify(JSON.parse(asData(SETTINGS).content))).toBe(JSON.stringify(SETTINGS));
     expect(asData(SETTINGS).file).toBe('ai-usage.config.json');
   });
 

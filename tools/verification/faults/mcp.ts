@@ -62,7 +62,100 @@ export const MCP_MUTATIONS: readonly Mutation[] = [
   await dependencies.connect(server);`,
     },
     id: 'leaves-with-its-client',
-    invariants: ['client-gone'],
+    invariants: ['one-answer-to-each-question', 'client-gone'],
+    parity: { 'parity.result': ['questions'] },
+    scenario: mcpConversation,
+  },
+  {
+    fault: {
+      file: SERVER,
+      from: '  await dependencies.connect(server);',
+      kind: 'source',
+      to: `  if (!require('node:fs').existsSync(\`\${process.env.HOME}/.config/ai-usage/usage-store.sqlite\`)) {
+    for await (const _ of process.stdin) { /* It reads, and never answers. */ }
+    return;
+  }
+  await dependencies.connect(server);`,
+    },
+    id: 'says-nothing-until-there-is-a-store',
+    invariants: ['greeting', 'tools', 'without-a-store', 'one-answer-to-each-question'],
+    parity: { 'parity.result': ['discovery'] },
+    scenario: mcpConversation,
+  },
+  {
+    fault: {
+      file: SERVER,
+      from: '  await dependencies.connect(server);',
+      kind: 'source',
+      to: "  process.stderr.write('x'.repeat(4_000_000));\n  await dependencies.connect(server);",
+    },
+    id: 'says-more-than-anybody-reads',
+    invariants: [
+      'endings',
+      'greeting',
+      'tools',
+      'without-a-store',
+      'work-context',
+      'unusable-input',
+      'one-answer-to-each-question',
+      'misunderstood',
+      'client-gone',
+      'without-an-engine',
+      'refused-by-the-engine',
+      'worker',
+    ],
+    parity: {
+      'parity.calls': ['beside-engine'],
+      'parity.result': ['discovery', 'questions', 'beside-engine'],
+      'parity.stored': ['beside-engine'],
+    },
+    scenario: mcpConversation,
+  },
+  {
+    fault: {
+      file: SERVER,
+      from: '  await dependencies.connect(server);',
+      kind: 'source',
+      to: `  const answer = process.stdout.write.bind(process.stdout);
+  process.stdout.write = ((line: string) => answer(line) && answer(line)) as typeof process.stdout.write;
+  await dependencies.connect(server);`,
+    },
+    id: 'answers-everything-twice',
+    invariants: ['one-answer-to-each-question', 'client-gone'],
+    parity: { 'parity.result': ['discovery', 'questions', 'beside-engine'] },
+    scenario: mcpConversation,
+  },
+  {
+    fault: {
+      file: SERVER,
+      from: '  await dependencies.connect(server);',
+      kind: 'source',
+      // The library would refuse it, so it is changed on the way out.
+      to: `  const answer = process.stdout.write.bind(process.stdout);
+  process.stdout.write = ((line: string) => {
+    const message = JSON.parse(line);
+    const [part] = message.result?.content ?? [];
+    if (part !== undefined && part.text.startsWith('{')) {
+      part.text = JSON.parse(part.text);
+    }
+    return answer(\`\${JSON.stringify(message)}\n\`);
+  }) as typeof process.stdout.write;
+  await dependencies.connect(server);`,
+    },
+    id: 'answers-with-a-value-instead-of-its-text',
+    invariants: ['work-context', 'without-an-engine', 'refused-by-the-engine', 'worker'],
+    parity: { 'parity.result': ['questions', 'beside-engine'] },
+    scenario: mcpConversation,
+  },
+  {
+    fault: {
+      file: 'packages/report-data/src/work-context-read.ts',
+      from: 'threads: lists.threads.slice(0, limits.threads)',
+      kind: 'source',
+      to: 'threads: []',
+    },
+    id: 'assistant-is-not-told-of-the-task',
+    invariants: ['work-context'],
     parity: { 'parity.result': ['questions'] },
     scenario: mcpConversation,
   },

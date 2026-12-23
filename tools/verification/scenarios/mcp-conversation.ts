@@ -2,20 +2,19 @@ import type { JsonValue } from '../digest';
 import { NO_EFFECTS, type Observation, recordOf, valueAt } from '../replay/action';
 import type { Scenario } from '../replay/replay';
 import { allTold, answerTo, greeting, SPOKEN_VERSION, talk, toldBy, usesTool } from './conversations';
-import { effectsOfActions } from './projections';
+import { effectsOfActions, pick, type Row } from './projections';
 import { sharedCases } from './shared-cases';
 import { atOnce, cli, stepsOf } from './step-results';
-import { claudeTranscript, codexTool, machineFiles } from './synthetic';
+import { codexTool, machineFiles } from './synthetic';
+import { ALL_WORK, CHECKOUT_SCOPE, collectsWork, collectWork, WORK, workHistoryFiles, workIn } from './work-history';
 
 const instant = (minute: number): string => new Date(Date.UTC(2026, 6, 15, 10, minute)).toISOString();
 
 const UNKNOWN = '50000000-0000-4000-8000-000000000001';
-const SESSION = '40000000-0000-4000-8000-000000000001';
-const CHECKOUT = '/work/repository';
 
 const REQUEST = {
   action: 'read-only-review',
-  checkout: { path: CHECKOUT },
+  checkout: { path: WORK.checkout },
   constraints: [],
   criteria: [],
   objective: 'Check the synthetic change.',
@@ -40,33 +39,39 @@ const DELEGATIONS = [
 /** Inputs of `work.context` that name no scope, two of them, or something else. */
 const UNUSABLE = {
   'a branch without a checkout': { branches: ['main'], projectLabel: 'repository' },
-  'a field nobody knows': { checkout: CHECKOUT },
+  'a field nobody knows': { checkout: WORK.checkout },
   'a label too long': { projectLabel: 'x'.repeat(257) },
   'a relative checkout': { checkoutPath: 'repository' },
-  'more than it reads': Object.fromEntries(Array.from({ length: 65 }, (_, index) => [`field${index}`, index])),
+  'more than it reads': Object.fromEntries(Array.from({ length: 65 }, (_, index) => ['x'.repeat(index + 1), index])),
   'no scope': {},
-  'two scopes': { checkoutPath: CHECKOUT, projectLabel: 'repository' },
+  'two scopes': { checkoutPath: WORK.checkout, projectLabel: 'repository' },
 };
 
-const COULD_NOT = {
-  'a branch without a checkout': 'Work context retrieval failed (invalid-input).',
-  'a field nobody knows':
-    'Input validation error: Invalid arguments for tool work.context: checkout: Expected no excess property',
-  'a label too long':
-    'Input validation error: Invalid arguments for tool work.context: projectLabel: Expected a value with a length of at most 256',
-  'a relative checkout': 'Work context retrieval failed (invalid-input).',
-  'more than it reads':
-    'Invalid arguments for tool work.context: arguments contain more than the maximum of 64 elements',
-  'no scope': 'Work context retrieval failed (invalid-input).',
-  'two scopes': 'Work context retrieval failed (invalid-input).',
+/** What each refusal is about. How it is said belongs to the library that says it, and is only compared. */
+const REFUSED_FOR: Readonly<Record<keyof typeof UNUSABLE, string>> = {
+  'a branch without a checkout': 'invalid-input',
+  'a field nobody knows': 'checkout',
+  'a label too long': 'projectLabel',
+  'a relative checkout': 'invalid-input',
+  'more than it reads': '64',
+  'no scope': 'invalid-input',
+  'two scopes': 'invalid-input',
 };
 
 const QUESTIONS = {
   answers: talk(
-    usesTool('work.context', { branches: ['main'], checkoutPath: CHECKOUT }),
+    usesTool('work.context', { branches: [WORK.branch], checkoutPath: WORK.checkout }),
     usesTool('work.context', { projectLabel: 'repository', sinceDays: 7 }),
   ),
-  'checkout on the command line': cli('work', 'context', '--checkout', CHECKOUT, '--branch', 'main', '--json'),
+  'checkout on the command line': cli(
+    'work',
+    'context',
+    '--checkout',
+    WORK.checkout,
+    '--branch',
+    WORK.branch,
+    '--json',
+  ),
   // The client is gone before it is answered.
   'client gone': { ...talk(...DELEGATIONS.slice(0, 2)), hangsUp: true },
   'label on the command line': cli('work', 'context', '--project-label', 'repository', '--since-days', '7', '--json'),
@@ -89,6 +94,27 @@ const QUESTIONS = {
 
 const isRefusal = (conversation: JsonValue | undefined, id: number): JsonValue =>
   valueAt(answerTo(conversation, id), ['isError']) ?? false;
+
+const CONVERSATIONS = [
+  'discovery',
+  'answers',
+  'client gone',
+  'misunderstood',
+  'nothing said',
+  'unusable input',
+  'without an engine',
+  'client',
+  'worker',
+];
+/** Every conversation there was, by its name. */
+const conversationsOf = (observation: Observation): Readonly<Record<string, JsonValue>> => {
+  const all = {
+    discovery: recordOf(observation, 'discovery').result,
+    ...stepsOf(observation, 'questions'),
+    ...stepsOf(observation, 'beside-engine'),
+  };
+  return Object.fromEntries(Object.entries(all).filter(([name]) => CONVERSATIONS.includes(name)));
+};
 
 const refusalOf = (told: JsonValue): JsonValue => valueAt(told, ['refusal', 'reason']) ?? null;
 
@@ -172,18 +198,24 @@ export const mcpConversation: Scenario = {
         [2, 3, 4, 5].map((question) => toldBy(recordOf(observation, 'discovery').result, question)),
     },
     {
-      // An assistant is told what the command line prints, to the last note.
-      expected: { checkout: { isTheSame: true, kind: 'checkout' }, label: { isTheSame: true, kind: 'project-label' } },
+      // An assistant is told what there is to know, and what the command line prints of it to the last note.
+      expected: {
+        checkout: { ...ALL_WORK, isWhatIsPrinted: true, scope: CHECKOUT_SCOPE },
+        label: {
+          ...ALL_WORK,
+          isWhatIsPrinted: true,
+          scope: { kind: 'project-label', match: 'exact', projectLabel: 'repository' },
+          sinceDays: 7,
+          tasks: [],
+        },
+      },
       id: 'mcp.conversation/work-context',
       project: (observation) => {
         const steps = stepsOf(observation, 'questions');
         const compared = (question: number, line: keyof typeof QUESTIONS): JsonValue => {
           const told = valueAt(toldBy(steps.answers, question), ['workContext']) ?? null;
           const printed = valueAt(steps[line] ?? null, ['stdout']) ?? null;
-          return {
-            isTheSame: told !== null && Bun.deepEquals(told, printed, true),
-            kind: valueAt(told, ['scope', 'kind']) ?? null,
-          };
+          return { ...workIn(told), isWhatIsPrinted: Bun.deepEquals(told, printed, true) };
         };
         return {
           checkout: compared(1, 'checkout on the command line'),
@@ -192,15 +224,18 @@ export const mcpConversation: Scenario = {
       },
     },
     {
-      expected: Object.fromEntries(Object.entries(COULD_NOT).map(([input, text]) => [input, { isError: true, text }])),
+      expected: Object.fromEntries(
+        Object.entries(REFUSED_FOR).map(([input, about]) => [input, { about, isError: true }]),
+      ),
       id: 'mcp.conversation/unusable-input',
       project: (observation) => {
         const conversation = stepsOf(observation, 'questions')['unusable input'];
         return Object.fromEntries(
-          Object.keys(UNUSABLE).map((input, index) => [
-            input,
-            { isError: isRefusal(conversation, index + 1), text: toldBy(conversation, index + 1) },
-          ]),
+          Object.entries(REFUSED_FOR).map(([input, about], index) => {
+            const told = toldBy(conversation, index + 1);
+            const isAbout = typeof told === 'string' && told.includes(about);
+            return [input, { about: isAbout ? about : told, isError: isRefusal(conversation, index + 1) }];
+          }),
         );
       },
     },
@@ -209,29 +244,35 @@ export const mcpConversation: Scenario = {
       expected: [],
       id: 'mcp.conversation/nothing-but-messages',
       project: (observation) =>
-        [
-          recordOf(observation, 'discovery').result,
-          ...['questions', 'beside-engine'].flatMap((action) => Object.values(stepsOf(observation, action))),
-        ]
+        Object.values(conversationsOf(observation))
           .flatMap((conversation) => valueAt(conversation, ['messages']) ?? [])
           .filter((message) => valueAt(message, ['jsonrpc']) !== '2.0'),
     },
     {
-      // What it cannot read is passed over, and what comes after is answered all the same.
-      expected: {
-        codes: [-32_601, -32_601, -32_602, null],
-        messages: ['Method not found', 'Method not found', 'Tool work.unknown not found', null],
-        unanswered: [],
-      },
+      // Each question has one answer, once it is asked, and each line has its end.
+      expected: Object.fromEntries(
+        CONVERSATIONS.map((name) => [name, { isLastLineEnded: true, unanswered: [], unasked: [] }]),
+      ),
+      id: 'mcp.conversation/one-answer-to-each-question',
+      project: (observation) =>
+        Object.fromEntries(
+          Object.entries(conversationsOf(observation)).map(([name, conversation]) => [
+            name,
+            pick(conversation as Row, ['isLastLineEnded', 'unanswered', 'unasked']),
+          ]),
+        ),
+    },
+    {
+      // What it cannot read is passed over, and what comes after is answered all the same: a method nobody knows, one
+      // the server has not, a tool nobody knows, and a question that has an answer.
+      expected: [-32_601, -32_601, -32_602, 'answered'],
       id: 'mcp.conversation/misunderstood',
       project: (observation) => {
         const { misunderstood = null } = stepsOf(observation, 'questions');
-        const answers = [1, 2, 3, 4].map((question) => answerTo(misunderstood, question));
-        return {
-          codes: answers.map((answer) => valueAt(answer, ['code']) ?? null),
-          messages: answers.map((answer) => valueAt(answer, ['message']) ?? null),
-          unanswered: valueAt(misunderstood, ['unanswered']) ?? null,
-        };
+        return [1, 2, 3, 4].map((question) => {
+          const answer = answerTo(misunderstood, question);
+          return valueAt(answer, ['code']) ?? (answer === null ? null : 'answered');
+        });
       },
     },
     {
@@ -307,11 +348,11 @@ export const mcpConversation: Scenario = {
       },
     },
   ],
-  collects: ['collection.source/claude.sessions'],
+  collects: collectsWork,
   fixture: {
     files: {
       ...machineFiles,
-      ...claudeTranscript({ at: instant(-120), id: SESSION, inputTokens: 1000, outputTokens: 500 }),
+      ...workHistoryFiles,
     },
     id: 'mcp.conversation',
     tools: {
@@ -327,7 +368,7 @@ export const mcpConversation: Scenario = {
       talk(['tools/list', {}], usesTool('work.context', { projectLabel: 'repository' }), ...DELEGATIONS.slice(0, 3)),
       instant(0),
     );
-    await play('collect', cli('report', '--json'), instant(1));
+    await play('collect', collectWork, instant(1));
     await play('questions', atOnce(QUESTIONS), instant(2));
     await play(
       'beside-engine',
