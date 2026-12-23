@@ -70,11 +70,16 @@ describe('the steps of one action', () => {
   });
 
   test('are asked again until they are answered what was waited for', async () => {
-    const answers = [{ state: 'starting' }, { state: 'running' }, { state: 'finished' }];
+    const answers = [
+      { isReserved: true, state: 'starting' },
+      { isReserved: false, state: 'running' },
+      { isReserved: true, state: 'running' },
+      { isReserved: true, state: 'finished' },
+    ];
     let asked = 0;
     const { performer } = recording();
     const result = await performSteps(
-      { kind: 'steps', steps: { status: { ...cli('status'), until: { at: 'state', is: 'running' } } } },
+      { kind: 'steps', steps: { status: { ...cli('status'), until: { isReserved: true, state: 'running' } } } },
       {
         ...performer,
         perform: () => {
@@ -83,8 +88,8 @@ describe('the steps of one action', () => {
         },
       },
     );
-    expect(result).toEqual({ steps: { status: { state: 'running' } } });
-    expect(asked).toBe(2);
+    expect(result).toEqual({ steps: { status: { isReserved: true, state: 'running' } } });
+    expect(asked).toBe(3);
   });
 
   test('count each for what it asks, and the engine beside them too', () => {

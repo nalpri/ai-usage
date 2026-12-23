@@ -16,7 +16,7 @@ const JOB = told('started', 'job/jobId');
 
 const statusOnce = (at: string, is: JsonValue): Step => ({
   ...talk(usesTool('delegation.status', { jobId: JOB })),
-  until: { at: `messages/1/result/content/0/text/job/${at}`, is },
+  until: { [`messages/1/result/content/0/text/job/${at}`]: is },
 });
 
 const toldIn = (observation: Observation, step: string, question = 1): JsonValue =>

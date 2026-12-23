@@ -61,11 +61,11 @@ export type SingleAction =
 
 /**
  * One of several things done as one action. Whether an engine is there is said once, for all of them. `until` asks the
- * same again until the answer holds this value there, or time is up: for work that goes on behind an answer.
+ * same again until the answer holds these values at these places, or time is up: for work that goes on behind an answer.
  */
 export type Step = SingleAction & {
   readonly besideEngine?: never;
-  readonly until?: { readonly at: string; readonly is: JsonValue };
+  readonly until?: Readonly<Record<string, JsonValue>>;
 };
 
 /**

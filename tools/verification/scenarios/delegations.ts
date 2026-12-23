@@ -81,13 +81,16 @@ export const jobStatus = (started: string) => cli('delegation', 'status', jobOf(
 /** The same, once the reviewer is at work. */
 export const jobIsRunning = (started: string): Step => ({
   ...jobStatus(started),
-  until: { at: 'stdout/state', is: 'running' },
+  until: { 'stdout/state': 'running' },
 });
 
-/** The same, once it ended and the application looked at the form of what it said, which it does last. */
+/**
+ * The same, once it ended and the application looked at the form of what it said, which it does last. The reference
+ * reads the job before what was said of it, so that one answer may hold the check of a job that still runs.
+ */
 export const jobHasEnded = (started: string): Step => ({
   ...jobStatus(started),
-  until: { at: 'stdout/evaluations/automatedChecks/0/author', is: 'automated-check' },
+  until: { 'stdout/evaluations/automatedChecks/0/author': 'automated-check', 'stdout/reservation/held': false },
 });
 
 export const besideEngine = (

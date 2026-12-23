@@ -33,11 +33,12 @@ export const withAnswers = (step: Step, results: Results): Step =>
 
 /** The answer that was waited for, or the last one before time was up. */
 const performUntil = async (step: Step, performStep: StepPerformer['perform']): Promise<JsonValue> => {
-  const { until } = step;
+  const awaited = Object.entries(step.until ?? {});
   const deadline = performance.now() + ASK_AGAIN_FOR_MS;
   for (;;) {
     const answer = await performStep(step);
-    if (until === undefined || valueAt(answer, until.at.split('/')) === until.is || performance.now() > deadline) {
+    const isThere = awaited.every(([location, value]) => valueAt(answer, location.split('/')) === value);
+    if (isThere || performance.now() > deadline) {
       return answer;
     }
     await Bun.sleep(ASK_AGAIN_EVERY_MS);
