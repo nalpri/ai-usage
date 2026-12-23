@@ -248,7 +248,13 @@
       "evidence": ["mcp.conversation/worker"],
       "packet": "C3",
       "source": "docs/delegation.md",
-      "statement": "A delegated worker cannot delegate, and a crash leaves no job running or lost"
+      "statement": "A delegated worker cannot delegate"
+    },
+    "delegation.survives-a-crash": {
+      "evidence": [],
+      "packet": "C3",
+      "source": "docs/delegation.md",
+      "statement": "A crash leaves no delegated job running or lost"
     },
     "delegation.acceptance-is-the-operator's": {
       "evidence": [],
@@ -261,7 +267,8 @@
         "mcp.conversation/greeting",
         "mcp.conversation/nothing-but-messages",
         "mcp.conversation/misunderstood",
-        "mcp.conversation/client-gone"
+        "mcp.conversation/client-gone",
+        "mcp.conversation/one-answer-to-each-question"
       ],
       "packet": "C3",
       "source": "apps/mcp/src/main.ts",
@@ -269,12 +276,20 @@
     },
     "mcp.runs-without-an-engine": {
       "evidence": [
+        "mcp.conversation/tools",
+        "mcp.conversation/unusable-input",
         "mcp.conversation/work-context",
         "mcp.conversation/without-an-engine"
       ],
       "packet": "C3",
       "source": "docs/mcp.md",
-      "statement": "The tools are listed, bounded and answer as unavailable when there is no engine"
+      "statement": "The tools are listed, bound what they are asked, and answer as unavailable when there is no engine"
+    },
+    "mcp.answers-are-bounded": {
+      "evidence": [],
+      "packet": "C3",
+      "source": "docs/mcp.md",
+      "statement": "An answer over 192 KiB becomes a fixed error that holds none of it"
     },
     "skills.preview-changes-nothing": {
       "evidence": [],
@@ -332,13 +347,13 @@
     }
   },
   "counts": {
-    "cases": { "covered": 88, "pending": 0 },
+    "cases": { "covered": 89, "pending": 0 },
     "cli.command": { "covered": 35, "pending": 10 },
     "collection.source": { "covered": 6, "pending": 59 },
     "engine.command": { "covered": 12, "pending": 63 },
     "engine.endpoint": { "covered": 3, "pending": 9 },
     "engine.mode": { "covered": 6, "pending": 6 },
-    "mcp.tool": { "covered": 12, "pending": 9 },
+    "mcp.tool": { "covered": 11, "pending": 10 },
     "store.migration-marker": { "covered": 0, "pending": 4 },
     "store.object": { "covered": 135, "pending": 26 },
     "store.query": { "covered": 0, "pending": 16 },
@@ -353,7 +368,7 @@
     "web.server-load": { "covered": 0, "pending": 18 },
     "web.shell": { "covered": 0, "pending": 4 },
     "web.universal-load": { "covered": 0, "pending": 16 },
-    "behaviours": { "covered": 16, "pending": 32 }
+    "behaviours": { "covered": 16, "pending": 34 }
   },
   "referenceCommit": "422c15c5c201c2aa6e19e08578ab3046aaf4649e",
   "surfaces": {
@@ -933,10 +948,7 @@
       },
       "delegation.list": {
         "evidence": {
-          "answer": [
-            "mcp.conversation/without-an-engine",
-            "mcp.conversation/refused-by-the-engine"
-          ],
+          "answer": [],
           "effects": ["mcp.conversation/questions-change-nothing"],
           "refusal": ["mcp.conversation/without-a-store"]
         },
@@ -979,7 +991,7 @@
       },
       "work.context": {
         "evidence": {
-          "answer": ["mcp.conversation/work-context", "mcp.conversation/tools"],
+          "answer": ["mcp.conversation/work-context"],
           "effects": ["mcp.conversation/questions-change-nothing"],
           "refusal": [
             "mcp.conversation/unusable-input",

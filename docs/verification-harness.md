@@ -147,7 +147,7 @@ application may write to, and the scenario may change its settings on the way.
 | `cli.work-context` | The sessions, the task and the open question of a checkout, a branch, a project or a directory above them, and nothing of another checkout |
 | `config.effective-values` | What the home directory and the installation set, which of them wins, where a relative path starts, what is imported below the installation, what a paused source keeps, and several settings changed at once |
 | `config.invalid-values` | Four configurations that cannot be used: what would write is refused, what was stored is still read, and nothing in the file is repeated, in an answer, in telemetry or in a log |
-| `mcp.conversation` | A client over standard input and output: what the seven tools say of themselves, what they answer without a store, without an engine and beside one, what they refuse, and how the server ends |
+| `mcp.conversation` | A client over standard input and output: what the seven tools say of themselves, what they answer without a store, without an engine and beside one, what they refuse, that each question has one answer, and how the server ends |
 
 Every scenario runs twice and the two observations must be equal. The checks of
 one verification share the first of these runs: it is also the one that other
@@ -158,7 +158,10 @@ ends as expected, none is left running, only the expected public files change,
 and the store is sound: once created it stays, SQLite finds it intact, it has the
 reference's version, and only its owner can open it. A probe of the harness that
 fails gives no verdict. A server that closes on a request, or a command that
-hangs, fails the application.
+hangs, fails the application. So does a tool server that never answers, answers
+late or says more than anybody reads: its client asks nothing after the first
+question without an answer, and always ends in time. It also reports an answer
+that nobody waited for and a last line without an end.
 
 A scenario may kill the application at a named *interruption point*: once a
 quota import has written its events and cursors, or once a publication has
