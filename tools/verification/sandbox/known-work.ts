@@ -31,12 +31,21 @@ if (writtenMegabytes > 0) {
   }
   closeSync(descriptor);
 }
-const spinUntil = performance.now() + spinMs;
-while (performance.now() < spinUntil) {
-  // Nothing but processor time.
+const spinFrom = process.cpuUsage();
+const spentMs = (): number => {
+  const { system, user } = process.cpuUsage(spinFrom);
+  return (system + user) / 1000;
+};
+const ROUND = 1_000_000;
+let spun = 0;
+while (spentMs() < spinMs) {
+  // Nothing but processor time, however long a busy host makes it take. Asking for it leaves garbage, so not too often.
+  for (let turn = 0; turn < ROUND; turn += 1) {
+    spun = (spun + turn) % ROUND;
+  }
 }
 if (child !== undefined) {
   await Bun.spawn([...child], { stdio: ['ignore', 'ignore', 'inherit'] }).exited;
 }
 await Bun.sleep(HOLD_MS);
-process.exitCode = held[0] === 1 || allocatedMegabytes === 0 ? 0 : 1;
+process.exitCode = spun < ROUND && (held[0] === 1 || allocatedMegabytes === 0) ? 0 : 1;

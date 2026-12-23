@@ -8,6 +8,8 @@ export const ToolBehaviour = Schema.Union([
   Schema.Struct({
     /** Memory it touches and holds while it answers, for no reason a caller could see. */
     ballastMegabytes: Schema.optionalKey(Schema.Int),
+    /** The same, but held for this long by a process of its own that takes it once the tool is gone. */
+    ballastOutlivesMs: Schema.optionalKey(Schema.Int),
     kind: Schema.Literal('json-rpc'),
     results: Schema.Record(Schema.String, Schema.Unknown),
     /** Methods that answer the next one of these each time they are asked, in every process of the tool alike. */

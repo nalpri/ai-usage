@@ -5,8 +5,8 @@ const MINUTE = 60_000;
 const CADENCE = 5 * MINUTE;
 
 const minutes = (...values: readonly number[]): number[] => values.map((value) => value * MINUTE);
-const during = (toMinute: number, attempts: readonly number[]) => ({
-  attempts,
+const during = (toMinute: number, attempts: readonly number[], outcome = 'success') => ({
+  attempts: attempts.map((atMs) => ({ atMs, outcome })),
   cadenceMs: CADENCE,
   fromMs: 0,
   toMs: toMinute * MINUTE,
@@ -44,6 +44,34 @@ describe('a schedule of polls', () => {
     expect(rejectSchedule(assessSchedule(during(10, minutes(0, 1, 5, 10))), CADENCE)).toEqual([
       { code: 'schedule.poll-early' },
     ]);
+  });
+
+  test('lets a poll catch up after a gap, and after a time that is exempt', () => {
+    const afterGap = during(25, minutes(0, 5, 14, 14.2, 19.2, 24));
+    expect(rejectSchedule(assessSchedule(afterGap), CADENCE)).toEqual([{ code: 'schedule.poll-absent' }]);
+    const exemptions = [{ fromMs: 6 * MINUTE, reason: 'asleep', toMs: 14 * MINUTE }] as const;
+    expect(rejectSchedule(assessSchedule({ ...afterGap, exemptions }), CADENCE)).toEqual([]);
+  });
+
+  test('rejects polls that all come late, though none of them is absent', () => {
+    const everySevenMinutes = Array.from({ length: 200 }, (_, index) => index * 7.4);
+    const schedule = assessSchedule(during(24 * 60, minutes(...everySevenMinutes)));
+    expect(schedule.absent).toEqual([]);
+    expect(rejectSchedule(schedule, CADENCE)).toEqual([{ code: 'schedule.polls-too-rare' }]);
+  });
+
+  test('rejects polls that fail, unless it is known that they must', () => {
+    const failing = during(20, minutes(0, 5, 10, 15), 'failed');
+    const exemptions = [{ fromMs: 0, reason: 'provider failing', toMs: 20 * MINUTE }] as const;
+    expect(rejectSchedule(assessSchedule(failing), CADENCE)).toEqual([{ code: 'schedule.poll-failed' }]);
+    expect(rejectSchedule(assessSchedule({ ...failing, exemptions }), CADENCE)).toEqual([]);
+  });
+
+  test('counts a time that is exempt twice only once', () => {
+    const asleep = { fromMs: 0, reason: 'asleep', toMs: 10 * MINUTE } as const;
+    const disabled = { fromMs: 5 * MINUTE, reason: 'disabled', toMs: 12 * MINUTE } as const;
+    const { awakeMs } = assessSchedule({ ...during(20, minutes(13, 18)), exemptions: [disabled, asleep] });
+    expect(awakeMs).toBe(8 * MINUTE);
   });
 
   test('sets a time apart in which no poll could be expected, and says how long it took to recover', () => {

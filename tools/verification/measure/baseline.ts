@@ -5,8 +5,9 @@ import type { Rejection } from '../checks';
 import { readRecordFile } from '../decode';
 import { digestJson, sha256 } from '../digest';
 import type { ReferencePin } from '../reference/pin';
+import { referenceAdapter } from '../replay/adapter';
 import { digestFixture } from '../sandbox/fixture';
-import type { Reading } from './reading';
+import { isComplete, type Reading } from './reading';
 import { type Machine, machineWith, WORKLOADS, type Workload } from './workloads';
 
 export const BASELINE_PATH = path.join(import.meta.dir, 'baseline.json');
@@ -14,16 +15,23 @@ export const BASELINE_PATH = path.join(import.meta.dir, 'baseline.json');
 export const REPETITIONS = 5;
 const GIBIBYTE = 2 ** 30;
 
-/** The files that decide what a number means. After a change of one, the old numbers are of something else. */
+/**
+ * The files that decide what a number means. After a change of one, the old numbers are of something else. Of the
+ * adapter only the way it starts and asks a server counts, which is read from it.
+ */
 const INSTRUMENT_FILES = [
   'measure/answers.ts',
+  'measure/campaign.ts',
   'measure/counters.ts',
   'measure/engine-run.ts',
   'measure/meter.ts',
   'measure/reading.ts',
   'measure/timeline.ts',
   'measure/workloads.ts',
+  'sandbox/call-log.ts',
+  'sandbox/client-exit.ts',
   'sandbox/clock.ts',
+  'sandbox/event-stream.ts',
   'sandbox/fake-tool.ts',
   'sandbox/http-client.ts',
   'sandbox/probe-latency.ts',
@@ -59,6 +67,8 @@ const Baseline = Schema.Struct({
   workloads: Schema.Record(
     Schema.String,
     Schema.Struct({
+      /** Runs that failed in campaigns before this one, on the same ground. */
+      failedBefore: Schema.Int,
       fixtureSha256: Sha256,
       measuredOn: Schema.String,
       repetitions: Schema.Array(Repetition),
@@ -79,7 +89,8 @@ export const digestInstruments = async (): Promise<string> => {
       sha256(await Bun.file(path.join(import.meta.dir, '..', file)).bytes()),
     ]),
   );
-  return digestJson(Object.fromEntries(contents));
+  const { servers } = referenceAdapter;
+  return digestJson({ files: Object.fromEntries(contents), servers: JSON.stringify(servers) });
 };
 
 const fixtureDigests = new Map<string, string>();
@@ -110,30 +121,48 @@ export const emptyBaseline = async (pin: ReferencePin): Promise<Baseline> => ({
   workloads: {},
 });
 
-/** Whether two sets of numbers may stand beside each other in one file. */
+/** Whether two sets of numbers may stand beside each other in one file. The host counts too. */
 export const isSameGround = (left: Baseline, right: Baseline): boolean =>
   digestJson({ ...left, workloads: {} }) === digestJson({ ...right, workloads: {} });
 
 const STALE = 'measure.baseline-stale';
 const INCOMPLETE = 'measure.baseline-incomplete';
 
+/** The runs of a workload that did not end the way they end in the reference. */
+export const failuresOf = ({ failsWith }: Workload, { repetitions }: Baseline['workloads'][string]): number =>
+  repetitions.filter((repetition) => ('failure' in repetition ? repetition.failure : undefined) !== failsWith).length;
+
+/** Every phase in its order, each with all that its instruments give. */
+const isWhole = ({ phases }: Workload, repetition: Baseline['workloads'][string]['repetitions'][number]): boolean => {
+  if ('failure' in repetition) {
+    return true;
+  }
+  const { readings } = repetition;
+  const expected = Object.entries(phases);
+  return (
+    readings.length === expected.length &&
+    expected.every(([phase, instruments], index) => {
+      const reading = readings[index];
+      return reading?.phase === phase && isComplete(reading, instruments);
+    })
+  );
+};
+
 /** Why the runs of one workload cannot stand for what the reference does. */
-const rejectWorkload = (
-  { id, isBeyondReference, machine }: Workload,
-  measured: Baseline['workloads'][string] | undefined,
-): Rejection[] => {
+const rejectWorkload = (workload: Workload, measured: Baseline['workloads'][string] | undefined): Rejection[] => {
+  const { id, machine } = workload;
   if (measured === undefined || measured.repetitions.length < REPETITIONS) {
     return [{ code: INCOMPLETE, identity: id }];
   }
   if (measured.fixtureSha256 !== digestMachine(machine)) {
     return [{ code: STALE, identity: id }];
   }
-  const failures = measured.repetitions.filter((repetition) => 'failure' in repetition).length;
-  if (failures !== (isBeyondReference === true ? measured.repetitions.length : 0)) {
+  if (failuresOf(workload, measured) > 0) {
     return [{ code: 'measure.baseline-failed', identity: id }];
   }
-  const readings = measured.repetitions.flatMap((repetition) => ('readings' in repetition ? repetition.readings : []));
-  return readings.some(({ missing }) => missing.length > 0) ? [{ code: INCOMPLETE, identity: id }] : [];
+  return measured.repetitions.every((repetition) => isWhole(workload, repetition))
+    ? []
+    : [{ code: INCOMPLETE, identity: id }];
 };
 
 /** Refuses numbers of another reference, of other instruments or of other machines, and those that are not whole. */

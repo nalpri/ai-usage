@@ -1,26 +1,25 @@
 import path from 'node:path';
 import { type Check, type CheckContext, failed, judgeChallenges, passed, type Rejection, refusalOf } from '../checks';
 import { concurrently } from '../concurrently';
-import type { JsonValue } from '../digest';
+import { digestJson, type JsonValue } from '../digest';
 import { EXTRA_PUBLICATION, SHORT_CADENCE, SHORT_CADENCE_MS, SKIPPED_POLL } from '../faults/measure';
 import { type Baseline, loadBaseline, type Repetition, rejectBaseline } from '../measure/baseline';
 import type { Subject } from '../measure/campaign';
 import { measureProgram } from '../measure/engine-run';
 import { type Criterion, compareReadings, judge, judgeBaseline, loadBudgets } from '../measure/judge';
-import type { Counter, Reading } from '../measure/reading';
-import { type Exemption, rejectSchedule } from '../measure/schedule';
+import { type Counter, type Instrument, isComplete, type Reading } from '../measure/reading';
+import type { Exemption } from '../measure/schedule';
 import {
   assessPolls,
   runSmall as runSmallAt,
   type SmallResult,
   type SmallRun as SmallRunAt,
-  summarizeSchedule,
+  summarizePolls,
 } from '../measure/small-machine';
 import { requestTo, WORKLOADS } from '../measure/workloads';
 import { VerificationRefusal } from '../refusal';
 import { referenceAdapter, relocatedAdapter } from '../replay/adapter';
 import { withAlteration } from '../replay/alterations';
-import { uptimeMs } from '../sandbox/clock';
 import { INNER } from '../sandbox/environment';
 import type { ToolBehaviour } from '../sandbox/fake-tools';
 import { withSandbox } from '../sandbox/sandbox';
@@ -49,6 +48,14 @@ const startThenNothingNew: SmallRun['during'] = async ({ phase, send }) => {
   await phase('nothing new', () => send(NOTHING_NEW));
 };
 
+/** What an instrument missed says nothing of the product, so the check has no verdict. */
+const assertSeen = (readings: readonly Reading[], instruments: readonly Instrument[]): void => {
+  const blind = readings.find((reading) => !isComplete(reading, instruments));
+  if (blind !== undefined) {
+    throw new VerificationRefusal('measure.incomplete', `Not every instrument saw all of "${blind.phase}".`);
+  }
+};
+
 const KNOWN = { allocatedMegabytes: 64, childMegabytes: 48, spinMs: 200, writtenMegabytes: 32 } as const;
 
 /** How much more each counter must show, and how much more it may: what is known, and room for how it is done. */
@@ -57,6 +64,7 @@ const EXPECTED_MORE = {
   childResidentPeakBytes: [KNOWN.childMegabytes * MEBIBYTE, 96 * MEBIBYTE],
   childrenSeen: [1, 1],
   cpuMs: [KNOWN.spinMs, 1000],
+  descendantsResidentPeakBytes: [KNOWN.childMegabytes * MEBIBYTE, 96 * MEBIBYTE],
   groupResidentPeakBytes: [(KNOWN.allocatedMegabytes + KNOWN.childMegabytes) * MEBIBYTE, 192 * MEBIBYTE],
   readBytes: [KNOWN.writtenMegabytes * MEBIBYTE, 34 * MEBIBYTE],
   residentPeakBytes: [KNOWN.allocatedMegabytes * MEBIBYTE, 96 * MEBIBYTE],
@@ -77,16 +85,16 @@ const measuresKnownWork: Check = {
     };
     const measure = (name: string, work: JsonValue): Promise<Reading> =>
       withSandbox({ fixture, root: path.join(temporaryDirectory, name), tree }, async (sandbox) => {
-        const startedAtMs = uptimeMs();
         const program = sandbox.start({
           command: [INNER.bun, '--no-env-file', `${INNER.verifier}/known-work.ts`],
           stdin: JSON.stringify(work),
           timeoutMs: PATIENCE_MS,
         });
-        return (await measureProgram(name, startedAtMs, program)).reading;
+        return await measureProgram(sandbox, name, program);
       });
     const nothing = await measure('nothing', { allocatedMegabytes: 0, spinMs: 0, writtenMegabytes: 0 });
     const known = await measure('known', { ...amounts, child: [`${INNER.tools}/hold`] });
+    assertSeen([nothing, known], ['kernel', 'samples']);
     const more = Object.fromEntries(
       Object.keys(EXPECTED_MORE).map((name) => {
         const counter = name as Counter;
@@ -102,7 +110,11 @@ const measuresKnownWork: Check = {
   },
 };
 
-const PUBLICATIONS = { 'nothing new': 0, start: 1 } as const;
+/** What the reference does on a small machine. A command that is not carried out would leave its run out. */
+const EXPECTED_WORK = {
+  'nothing new': { publications: 0, sourceRuns: 1 },
+  start: { publications: 1, sourceRuns: 3 },
+} as const;
 
 const measuresEngine: Check = {
   id: 'H5.measures-engine',
@@ -113,14 +125,17 @@ const measuresEngine: Check = {
       runSmall(context, { during: startThenNothingNew, name: 'one', subject: { adapter: referenceAdapter, tree } }),
       runSmall(context, { during: startThenNothingNew, name: 'other', subject: { adapter: relocatedAdapter, tree } }),
     ]);
+    assertSeen([...reference.readings, ...relocated.readings], ['events', 'kernel', 'samples']);
     const rejections = compareReadings(reference.readings, relocated.readings);
-    const publications = Object.fromEntries(
-      reference.readings.map(({ counters, phase }) => [phase, counters.publications ?? null]),
+    const work = Object.fromEntries(
+      reference.readings.map(({ counters: { publications = null, sourceRuns = null }, phase }) => [
+        phase,
+        { publications, sourceRuns },
+      ]),
     );
-    const isExpected = Object.entries(PUBLICATIONS).every(([phase, count]) => publications[phase] === count);
-    return rejections.length === 0 && isExpected
-      ? passed('measure.agrees', { publications })
-      : failed('measure.disagrees', { publications, rejections: rejections.map((rejection) => ({ ...rejection })) });
+    return rejections.length === 0 && digestJson(work) === digestJson(EXPECTED_WORK)
+      ? passed('measure.agrees', { work })
+      : failed('measure.disagrees', { rejections: rejections.map((rejection) => ({ ...rejection })), work });
   },
 };
 
@@ -164,14 +179,14 @@ const scheduleHolds: Check = {
       watchSchedule(context, 'awake', tree, false),
       watchSchedule(context, 'suspended', tree, true),
     ]);
-    const schedules = watched.map(({ asleep, run }) =>
+    const polls = watched.map(({ asleep, run }) =>
       assessPolls(run, SHORT_CADENCE_MS, asleep === undefined ? [] : [asleep]),
     );
-    const rejections = schedules.flatMap((schedule) => rejectSchedule(schedule, SHORT_CADENCE_MS));
+    const rejections = polls.flatMap((each) => each.rejections);
     // A schedule without a poll would show no gap between two of them either.
-    const hasPolls = schedules.every(({ attempts }) => attempts > 1);
-    const hasRecovered = schedules[1]?.exempt.every(({ recoveredAfterMs }) => recoveredAfterMs !== null) === true;
-    const evidence = { cadenceMs: SHORT_CADENCE_MS, schedules: schedules.map(summarizeSchedule) };
+    const hasPolls = polls.every(({ schedule }) => schedule.attempts > 1);
+    const hasRecovered = polls[1]?.schedule.exempt.every(({ recoveredAfterMs }) => recoveredAfterMs !== null) === true;
+    const evidence = { cadenceMs: SHORT_CADENCE_MS, schedules: polls.map(summarizePolls) };
     return rejections.length === 0 && hasPolls && hasRecovered
       ? passed('schedule.holds', evidence)
       : failed('schedule.broken', { ...evidence, rejections: rejections.map((rejection) => ({ ...rejection })) });
@@ -199,13 +214,20 @@ const detectsScheduleFaults: Check = {
       ].map(({ expected, fault, watched }) => ({
         expected,
         fault,
-        observed: rejectSchedule(assessPolls(watched.run, SHORT_CADENCE_MS), SHORT_CADENCE_MS),
+        observed: assessPolls(watched.run, SHORT_CADENCE_MS).rejections,
       })),
     );
   },
 };
 
 const HEAVY_CHILD: ToolBehaviour = { ...codexTool(25, RESETS_AT), ballastMegabytes: 96 };
+/** Long enough to be seen before the phase in which it began is over. */
+const HEAVY_ORPHAN: ToolBehaviour = { ...HEAVY_CHILD, ballastOutlivesMs: 1000 };
+
+const startThenWait: SmallRun['during'] = ({ phase }) => phase('start', () => Bun.sleep(1500));
+
+/** A command that the engine refuses, because it knows no such source. */
+const REFUSED = [requestTo(1, { command: 'run-source', sourceId: 'no.such-source' })];
 
 const detectsHiddenWork: Check = {
   id: 'H5.detects-hidden-work',
@@ -214,10 +236,11 @@ const detectsHiddenWork: Check = {
     const tree = await context.webTree();
     const subject = { adapter: referenceAdapter, tree };
     const during = startThenNothingNew;
-    const [reference, heavy, eager] = await concurrently<SmallRun, SmallResult>(
+    const [reference, heavy, orphan, eager] = await concurrently<SmallRun, SmallResult>(
       [
         { during, name: 'reference', subject },
         { during, name: 'heavy-child', subject, tool: HEAVY_CHILD },
+        { during: startThenWait, name: 'heavy-orphan', subject, tool: HEAVY_ORPHAN },
         {
           during,
           name: 'extra-publication',
@@ -227,13 +250,33 @@ const detectsHiddenWork: Check = {
       AT_ONCE,
       (run) => runSmall(context, run),
     );
-    const against = (candidate: SmallResult | undefined): Rejection[] =>
-      compareReadings(reference?.readings ?? [], candidate?.readings ?? []);
+    const phases = reference?.readings ?? [];
+    const against = (candidate: SmallResult | undefined, expected: readonly Reading[] = phases): Rejection[] =>
+      compareReadings(expected, candidate?.readings ?? []);
+    const refused = await refusalOf(() =>
+      runSmall(context, { during: ({ send }) => send(REFUSED), name: 'refused', subject }),
+    );
+    const idle = phases.map((reading) => ({ ...reading, counters: { ...reading.counters, sourceRuns: 0 } }));
     return judgeChallenges([
       {
         expected: { code: 'measure.heavier-children', identity: 'start' },
         fault: 'memory held by a child that the engine starts',
         observed: against(heavy),
+      },
+      {
+        expected: { code: 'measure.heavier-children', identity: 'start' },
+        fault: 'memory held by a process that outlives the one that started it',
+        observed: against(orphan, phases.slice(0, 1)),
+      },
+      {
+        expected: { code: 'measure.request-refused' },
+        fault: 'work that is refused instead of done',
+        observed: refused,
+      },
+      {
+        expected: phases.map(({ phase }) => ({ code: 'measure.less-work', identity: phase })),
+        fault: 'work that is accepted and never done',
+        observed: compareReadings(phases, idle),
       },
       {
         expected: { code: 'measure.more-publications', identity: 'nothing new' },
@@ -299,6 +342,11 @@ const detectsInstrumentFailures: Check = {
         fault: 'meter that did not look for a while',
         observed: compareReadings(whole.readings, blinded.readings),
       },
+      {
+        expected: incomplete,
+        fault: 'reference that was not seen whole itself',
+        observed: compareReadings(blinded.readings, whole.readings),
+      },
       { expected: { code: 'measure.run-failed' }, fault: 'engine killed for its memory', observed: killed },
       {
         expected: { code: 'measure.incomplete', identity: 'a run failed: measure.run-failed' },
@@ -327,15 +375,19 @@ const baselineHolds: Check = {
     const rejections = await rejectBaseline(baseline, pin);
     const budgets = await loadBudgets();
     const judgements = judgeBaseline(budgets, baseline);
-    const beyond = new Set(WORKLOADS.filter(({ isBeyondReference }) => isBeyondReference).map(({ id }) => id));
+    const beyond = new Set(WORKLOADS.filter(({ failsWith }) => failsWith !== undefined).map(({ id }) => id));
     const unjudged = budgets.criteria.filter(
       ({ id, workload }) =>
         !beyond.has(workload) &&
         judgements.some(({ criterion, verdict }) => criterion === id && verdict === 'incomplete'),
     );
+    const failedBefore = Object.values(baseline.workloads).reduce(
+      (total, measured) => total + measured.failedBefore,
+      0,
+    );
     const verdicts = Object.fromEntries(judgements.map(({ criterion, verdict }) => [criterion, verdict]));
     return rejections.length === 0 && unjudged.length === 0
-      ? passed('measure.baseline-holds', { budgets: budgets.status, verdicts })
+      ? passed('measure.baseline-holds', { budgets: budgets.status, failedBefore, verdicts })
       : failed('measure.baseline-unsound', {
           rejections: rejections.map((rejection) => ({ ...rejection })),
           unjudged: unjudged.map(({ id }) => id),
@@ -344,6 +396,9 @@ const baselineHolds: Check = {
 };
 
 type Measured = Baseline['workloads'][string];
+type Readings = Extract<Measured['repetitions'][number], { readonly readings: unknown }>['readings'];
+/** The workload that the reference cannot do. */
+const BEYOND = 'publication-160000';
 
 const rejectsUnsoundBaseline: Check = {
   id: 'H5.rejects-unsound-baseline',
@@ -355,10 +410,18 @@ const rejectsUnsoundBaseline: Check = {
       throw new VerificationRefusal('measure.baseline-unsound', `The baseline is unsound: ${found.code}.`);
     }
     const id = 'incremental';
-    const altered = (change: (measured: Measured) => Measured): Baseline => ({
+    const altered = (change: (measured: Measured) => Measured, workload: string = id): Baseline => ({
       ...sound,
-      workloads: { ...sound.workloads, [id]: change(sound.workloads[id] as Measured) },
+      workloads: { ...sound.workloads, [workload]: change(sound.workloads[workload] as Measured) },
     });
+    const withReadings =
+      (change: (readings: Readings) => Readings) =>
+      ({ repetitions, ...measured }: Measured): Measured => ({
+        ...measured,
+        repetitions: repetitions.map((repetition) =>
+          'readings' in repetition ? { readings: change(repetition.readings) } : repetition,
+        ),
+      });
     const { [id]: _, ...others } = sound.workloads;
     const stale = { code: 'measure.baseline-stale', identity: id };
     const incomplete = { code: 'measure.baseline-incomplete', identity: id };
@@ -393,16 +456,36 @@ const rejectsUnsoundBaseline: Check = {
         fault: 'run that failed',
       },
       {
-        baseline: altered(({ repetitions, ...measured }) => ({
-          ...measured,
-          repetitions: repetitions.map((repetition) =>
-            'readings' in repetition
-              ? { readings: repetition.readings.map((reading) => ({ ...reading, missing: ['samples'] })) }
-              : repetition,
-          ),
-        })),
+        baseline: altered(
+          withReadings((readings) => readings.map((reading) => ({ ...reading, missing: ['samples'] }))),
+        ),
         expected: incomplete,
         fault: 'instrument that failed',
+      },
+      {
+        baseline: altered(withReadings((readings) => readings.slice(1))),
+        expected: incomplete,
+        fault: 'phase left out',
+      },
+      {
+        baseline: altered(
+          withReadings((readings) =>
+            readings.map(({ counters: { cpuMs: _cpuMs, ...counters }, ...reading }) => ({ ...reading, counters })),
+          ),
+        ),
+        expected: incomplete,
+        fault: 'counter left out',
+      },
+      {
+        baseline: altered(
+          (measured) => ({
+            ...measured,
+            repetitions: measured.repetitions.map(() => ({ failure: 'sandbox.unavailable' })),
+          }),
+          BEYOND,
+        ),
+        expected: { code: 'measure.baseline-failed', identity: BEYOND },
+        fault: 'failure for another reason than the known one',
       },
     ];
     return judgeChallenges(

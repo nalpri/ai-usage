@@ -7,8 +7,8 @@ import { type Baseline, REPETITIONS, type Repetition } from './baseline';
 import { type Counter, INSTRUMENTS, type Reading } from './reading';
 
 export const BUDGETS_PATH = path.join(import.meta.dir, 'budgets.json');
-/** What children may add to a group beyond what they add in the reference: about one more small process. */
-const CHILDREN_TOLERANCE_BYTES = 32 * 1024 * 1024;
+/** What it may hold in other processes beyond what the reference does: about one more small one. */
+const DESCENDANTS_TOLERANCE_BYTES = 32 * 1024 * 1024;
 
 const COUNTERS = [...Object.values(INSTRUMENTS).flat(), 'wallMs'] as const;
 
@@ -87,25 +87,43 @@ export const judgeBaseline = ({ criteria }: Budgets, { workloads }: Baseline): r
     judge(criterion, (workloads[criterion.workload]?.repetitions ?? []) as readonly Repetition[]),
   );
 
-const addedByChildren = ({ counters }: Reading): number =>
-  (counters.groupResidentPeakBytes ?? 0) - (counters.residentPeakBytes ?? 0);
+/** Whether what one counter shows beside the reference is to be rejected, and as what. */
+const COMPARED = [
+  {
+    code: 'measure.heavier-children',
+    counter: 'descendantsResidentPeakBytes',
+    isRejected: (more: number) => more > DESCENDANTS_TOLERANCE_BYTES,
+  },
+  { code: 'measure.more-publications', counter: 'publications', isRejected: (more: number) => more > 0 },
+  { code: 'measure.less-work', counter: 'sourceRuns', isRejected: (more: number) => more < 0 },
+] as const satisfies readonly {
+  readonly code: string;
+  readonly counter: Counter;
+  readonly isRejected: (more: number) => boolean;
+}[];
 
 /**
- * What a candidate does that no budget of its own process would show: memory it moved into children, and reports it
- * writes where the reference writes none. An instrument that failed is a rejection too, since it may hide either.
+ * What a candidate does that no budget of its own process would show: memory it moved into other processes, reports it
+ * writes where the reference writes none, and runs of a source that it leaves out, which would make all the rest look
+ * cheap. What an instrument missed on either side is a rejection too, since it may hide any of these. How much
+ * processor time, memory and bytes the process itself uses is for the budgets to judge.
  */
 export const compareReadings = (reference: readonly Reading[], candidate: readonly Reading[]): Rejection[] =>
   reference.flatMap((expected): Rejection[] => {
     const { phase } = expected;
     const observed = candidate.find((reading) => reading.phase === phase);
-    const missing = observed === undefined ? Object.keys(INSTRUMENTS) : observed.missing;
-    if (observed === undefined || missing.length > 0) {
+    if (observed === undefined || observed.missing.length > 0 || expected.missing.length > 0) {
       return [{ code: 'measure.incomplete', identity: phase }];
     }
-    const heavier = addedByChildren(observed) - addedByChildren(expected) > CHILDREN_TOLERANCE_BYTES;
-    const more = (observed.counters.publications ?? 0) > (expected.counters.publications ?? 0);
-    return [
-      ...(heavier ? [{ code: 'measure.heavier-children', identity: phase }] : []),
-      ...(more ? [{ code: 'measure.more-publications', identity: phase }] : []),
-    ];
+    return COMPARED.flatMap(({ code, counter, isRejected }): Rejection[] => {
+      const [here, there] = [observed.counters[counter], expected.counters[counter]];
+      if (here === undefined && there === undefined) {
+        // Only an engine has events, and no instrument failed.
+        return [];
+      }
+      if (here === undefined || there === undefined) {
+        return [{ code: 'measure.incomplete', identity: phase }];
+      }
+      return isRejected(here - there) ? [{ code, identity: phase }] : [];
+    });
   });

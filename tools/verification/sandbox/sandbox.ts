@@ -2,6 +2,7 @@ import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { errorMessage, VerificationRefusal } from '../refusal';
 import { type CallLog, openCallLog, type ReceivedCall, type ToolCall } from './call-log';
+import { uptimeMs } from './clock';
 import { type Clock, DEFAULT_LAYOUT, INNER, type Layout, sandboxEnvironment } from './environment';
 import { decodeFiles, decodeFixture, emptyFixture, type Fixture, installFixture } from './fixture';
 import { type HostTools, resolveHostTools } from './host-tools';
@@ -59,9 +60,13 @@ export interface RunningStep {
   /** The product process itself, by the host's numbers, not the helper that entered the namespaces. */
   readonly pid: () => Promise<number>;
   readonly signal: (signal: NodeJS.Signals) => Promise<void>;
+  /** By the clock that every process of the host shares, just before it was started. */
+  readonly startedAtMs: number;
 }
 
 export interface Sandbox {
+  /** The host PID of its first process, which becomes the parent of whatever outlives the one that started it. */
+  readonly adopter: number;
   /** When each of these calls came. */
   readonly arrivals: () => ReceivedCall[];
   /** Every call the fake tools received so far. */
@@ -228,6 +233,7 @@ export const openSandbox = async (options: SandboxOptions): Promise<Sandbox> => 
       throw new VerificationRefusal(`sandbox.${limitReached}`, 'This sandbox already ended at one of its limits.');
     }
     const startedAt = performance.now();
+    const startedAtMs = uptimeMs();
     const helper = Bun.spawn(namespace.enter(request.command, request.cwd ?? INNER.work), {
       cwd: world.root,
       // As for the first process: out of reach of the runner's process group.
@@ -285,7 +291,7 @@ export const openSandbox = async (options: SandboxOptions): Promise<Sandbox> => 
       }
       process.kill(await pid(), name);
     };
-    return { finished, pid, signal };
+    return { finished, pid, signal, startedAtMs };
   };
 
   const write = async (files: Fixture['files']): Promise<void> => {
@@ -317,6 +323,7 @@ export const openSandbox = async (options: SandboxOptions): Promise<Sandbox> => 
   };
 
   return {
+    adopter: namespace.pid,
     arrivals: callLog.arrivals,
     calls: callLog.calls,
     close,

@@ -1,7 +1,8 @@
+import { existsSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { emptyBaseline, loadBaseline } from './measure/baseline';
+import { BASELINE_PATH, emptyBaseline, loadBaseline } from './measure/baseline';
 import { measureWorkload, withWorkload, writeBaseline } from './measure/campaign';
 import { judgeBaseline, loadBudgets } from './measure/judge';
 import { endure } from './measure/small-machine';
@@ -129,22 +130,23 @@ const runMeasure = async (requested: readonly string[]): Promise<Outcome> => {
     const measured = await withTemporaryDirectory((temporaryDirectory) =>
       measureWorkload(workload, { onRun: report, subject: { adapter: referenceAdapter, tree }, temporaryDirectory }),
     );
-    const previous = await loadBaseline().catch(() => undefined);
-    await writeBaseline(withWorkload(previous, ground, workload.id, measured));
+    // One that cannot be read is not overwritten: what it holds took half an hour.
+    const previous = existsSync(BASELINE_PATH) ? await loadBaseline() : undefined;
+    await writeBaseline(withWorkload(previous, ground, workload, measured));
   }
   const judgements = judgeBaseline(await loadBudgets(), await loadBaseline());
   print({ judgements, reference: pin.commit, verdict: 'recorded' });
   return 'pass';
 };
 
-const HIGHEST_MINUTES = 7 * 24 * 60;
+const HIGHEST_MINUTES = 24 * 60;
 
 const runEndurance = async (option: string | undefined): Promise<Outcome> => {
   const minutes = Number(option);
   if (!(Number.isInteger(minutes) && minutes > 0 && minutes <= HIGHEST_MINUTES)) {
     throw new VerificationRefusal(
       'measure.invalid-duration',
-      'An endurance run lasts a whole number of minutes, up to a week.',
+      'An endurance run lasts a whole number of minutes, up to a day.',
     );
   }
   const pin = await loadReferencePin();

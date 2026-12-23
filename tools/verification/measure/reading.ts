@@ -8,8 +8,9 @@ export const INSTRUMENTS = {
     'publications',
     'queueDepthPeak',
     'quotaPublications',
+    'settledAfterMs',
     'sourceRuns',
-    'workMs',
+    'unexplainedPublications',
   ],
   /** What the kernel counts of one process. */
   kernel: [
@@ -32,12 +33,32 @@ export const INSTRUMENTS = {
     'pageAnswers',
   ],
   /** What was seen by looking every few milliseconds. */
-  samples: ['anonymousPeakBytes', 'childResidentPeakBytes', 'childrenSeen', 'groupResidentPeakBytes', 'walPeakBytes'],
+  samples: [
+    'anonymousPeakBytes',
+    'childResidentPeakBytes',
+    'childrenSeen',
+    'descendantsResidentPeakBytes',
+    'groupResidentPeakBytes',
+    'walPeakBytes',
+  ],
 } as const;
 
 export type Instrument = keyof typeof INSTRUMENTS;
 export type Counter = (typeof INSTRUMENTS)[Instrument][number] | 'wallMs';
 export type Counters = Readonly<Partial<Record<Counter, number>>>;
+
+/** Counters that an instrument has only sometimes: at the start of an engine, or where there is such a file. */
+const OCCASIONAL: ReadonlySet<string> = new Set<Counter>(['firstAnswerMs', 'walPeakBytes']);
+
+/** Whether each of these instruments gave everything that it always gives. */
+export const isComplete = (
+  { counters, missing }: { readonly counters: Readonly<Record<string, number>>; readonly missing: readonly string[] },
+  instruments: readonly Instrument[],
+): boolean =>
+  missing.length === 0 &&
+  instruments
+    .flatMap((instrument): readonly string[] => INSTRUMENTS[instrument])
+    .every((counter) => OCCASIONAL.has(counter) || counters[counter] !== undefined);
 
 /** One stretch of the life of an implementation, measured. */
 export interface Reading {

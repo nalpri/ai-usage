@@ -74,7 +74,7 @@
     },
     {
       "atMost": 0,
-      "counter": "quotaPublications",
+      "counter": "publications",
       "id": "quota-only-publications",
       "phase": "50 quota writes and reads",
       "source": "plan 163",
@@ -86,6 +86,14 @@
       "id": "quota-only-publications-under-load",
       "phase": "50 more while Sessions change",
       "source": "plan 163",
+      "workload": "quota-only"
+    },
+    {
+      "atMost": 0,
+      "counter": "unexplainedPublications",
+      "id": "quota-only-unexplained-publications-under-load",
+      "phase": "50 more while Sessions change",
+      "source": "measured",
       "workload": "quota-only"
     },
     {

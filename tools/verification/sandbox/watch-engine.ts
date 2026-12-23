@@ -6,6 +6,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { uptimeMs } from './clock';
+import { eventReader } from './event-stream';
 
 const RETRY_MS = 5;
 const GIVE_UP_MS = 60_000;
@@ -49,17 +50,11 @@ if (!stream.ok) {
 }
 print({ kind: 'open' });
 const decoder = new TextDecoder();
-let pending = '';
+const read = eventReader();
 try {
   for await (const chunk of stream.body ?? []) {
-    pending += decoder.decode(chunk as Uint8Array, { stream: true });
-    const frames = pending.split('\n\n');
-    pending = frames.pop() ?? '';
-    for (const frame of frames) {
-      const data = frame.split('\n').find((line) => line.startsWith('data: '));
-      if (data !== undefined) {
-        print({ event: JSON.parse(data.slice('data: '.length)), kind: 'event' });
-      }
+    for (const data of read(decoder.decode(chunk as Uint8Array, { stream: true }))) {
+      print({ event: JSON.parse(data), kind: 'event' });
     }
   }
 } catch {

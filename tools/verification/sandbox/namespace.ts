@@ -32,6 +32,8 @@ export interface Namespace {
   readonly kill: () => void;
   /** Host PIDs of every running process inside, the idle first one excluded. */
   readonly members: () => number[];
+  /** The host PID of the first process, which becomes the parent of whatever outlives its own. */
+  readonly pid: number;
 }
 
 const isBelow = (candidate: string, directory: string): boolean =>
@@ -179,6 +181,7 @@ export const openNamespace = async (
     ],
     kill,
     members: () => everyone().filter((pid) => pid !== init),
+    pid: init,
   };
   openNamespaces.add(namespace);
   return namespace;

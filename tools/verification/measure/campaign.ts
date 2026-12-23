@@ -6,7 +6,15 @@ import type { Adapter } from '../replay/adapter';
 import { INNER } from '../sandbox/environment';
 import type { ProductTree } from '../sandbox/namespace';
 import { withSandbox } from '../sandbox/sandbox';
-import { BASELINE_PATH, type Baseline, digestMachine, isSameGround, REPETITIONS, type Repetition } from './baseline';
+import {
+  BASELINE_PATH,
+  type Baseline,
+  digestMachine,
+  failuresOf,
+  isSameGround,
+  REPETITIONS,
+  type Repetition,
+} from './baseline';
 import type { Reading } from './reading';
 import { AT, machineWith, prepareMachine, type Workload } from './workloads';
 
@@ -33,7 +41,7 @@ export const runWorkload = async (
     memoryBytes,
     patienceMs = PATIENCE_MS,
     run,
-  }: Omit<Workload, 'id' | 'isBeyondReference' | 'isWaiting' | 'statement'>,
+  }: Pick<Workload, 'machine' | 'memoryBytes' | 'patienceMs' | 'run'>,
   { adapter, tree }: Subject,
   temporaryDirectory: string,
 ): Promise<readonly Reading[]> => {
@@ -59,6 +67,7 @@ export const runWorkload = async (
 const attempt = async (workload: Workload, options: CampaignOptions): Promise<Repetition> => {
   const startedAt = performance.now();
   let repetition: Repetition;
+  let reason = 'measured';
   try {
     repetition = { readings: await runWorkload(workload, options.subject, options.temporaryDirectory) };
   } catch (error) {
@@ -66,9 +75,10 @@ const attempt = async (workload: Workload, options: CampaignOptions): Promise<Re
       throw error;
     }
     repetition = { failure: error.code };
+    reason = `${error.code}: ${error.message}`;
   }
   const seconds = Math.round((performance.now() - startedAt) / 1000);
-  options.onRun(`${workload.id}: ${'failure' in repetition ? repetition.failure : 'measured'} in ${seconds} s`);
+  options.onRun(`${workload.id}: ${reason} in ${seconds} s`);
   return repetition;
 };
 
@@ -76,7 +86,7 @@ const attempt = async (workload: Workload, options: CampaignOptions): Promise<Re
 export const measureWorkload = async (
   workload: Workload,
   options: CampaignOptions,
-): Promise<Baseline['workloads'][string]> => {
+): Promise<Omit<Baseline['workloads'][string], 'failedBefore'>> => {
   const runs = Array.from({ length: REPETITIONS }, () => workload);
   const repetitions = await concurrently(runs, workload.isWaiting === true ? REPETITIONS : 1, (each) =>
     attempt(each, options),
@@ -88,19 +98,21 @@ export const measureWorkload = async (
   };
 };
 
-/** Adds one workload to the file. Numbers taken on other ground cannot stand beside the new ones and are dropped. */
+/**
+ * Adds one workload to the file. Numbers taken on other ground cannot stand beside the new ones and are dropped. On the
+ * same ground, new runs take the place of the ones before, and the file goes on saying how many of those had failed.
+ */
 export const withWorkload = (
   previous: Baseline | undefined,
   ground: Baseline,
-  id: string,
-  measured: Baseline['workloads'][string],
-): Baseline => ({
-  ...ground,
-  workloads: {
-    ...(previous !== undefined && isSameGround(previous, ground) ? previous.workloads : {}),
-    [id]: measured,
-  },
-});
+  workload: Workload,
+  measured: Omit<Baseline['workloads'][string], 'failedBefore'>,
+): Baseline => {
+  const kept = previous !== undefined && isSameGround(previous, ground) ? previous.workloads : {};
+  const replaced = kept[workload.id];
+  const failedBefore = replaced === undefined ? 0 : replaced.failedBefore + failuresOf(workload, replaced);
+  return { ...ground, workloads: { ...kept, [workload.id]: { ...measured, failedBefore } } };
+};
 
 export const writeBaseline = (baseline: Baseline, file: string = BASELINE_PATH): Promise<void> =>
-  writeFile(file, `${JSON.stringify(baseline, null, 1)}\n`);
+  writeFile(file, `${JSON.stringify(baseline, null, 2)}\n`);

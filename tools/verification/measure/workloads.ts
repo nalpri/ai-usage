@@ -1,6 +1,5 @@
 import type { HttpRequest } from '../replay/action';
 import { procedureRequest } from '../replay/procedures';
-import { uptimeMs } from '../sandbox/clock';
 import { INNER } from '../sandbox/environment';
 import type { Fixture } from '../sandbox/fixture';
 import type { Sandbox } from '../sandbox/sandbox';
@@ -13,7 +12,7 @@ import {
   type SyntheticSession,
 } from '../scenarios/synthetic';
 import { type EngineRunOptions, measureEngine, measureProgram, runProgram, sendTo, startServer } from './engine-run';
-import type { Reading } from './reading';
+import type { Instrument, Reading } from './reading';
 
 export const AT = '2026-07-15T10:00:00.000Z';
 /** An engine that is started again is started later, or what it learns would be older than what it knows. */
@@ -26,6 +25,10 @@ const QUOTA_WRITES = 50;
 const REWRITTEN = 100;
 const SECOND_MS = 1000;
 const BUN = [INNER.bun, '--no-env-file'];
+const ENGINE: readonly Instrument[] = ['events', 'kernel', 'samples'];
+const PROBED: readonly Instrument[] = [...ENGINE, 'probes'];
+/** A program that has no events of its own. */
+const PROGRAM: readonly Instrument[] = ['kernel', 'samples'];
 
 /** What is on a machine: how many Sessions, by the tool that wrote them, and a provider that is signed in. */
 export interface Machine {
@@ -38,15 +41,17 @@ export interface Machine {
 }
 
 export interface Workload {
+  /** The reference cannot do it: every run of it is refused with this code, and only a port may do better. */
+  readonly failsWith?: string;
   readonly id: string;
-  /** The reference cannot do it: every run of it fails, and only a port may do better. */
-  readonly isBeyondReference?: true;
   /** Mostly waiting, so its repetitions may run side by side. Every other workload has the machine for itself. */
   readonly isWaiting?: true;
   readonly machine: Machine;
   readonly memoryBytes: number;
   /** How long it may keep the runner waiting for one answer. */
   readonly patienceMs?: number;
+  /** What a run consists of, in order, and the instruments that each part of it needs. */
+  readonly phases: Readonly<Record<string, readonly Instrument[]>>;
   readonly run: (sandbox: Sandbox, options: EngineRunOptions) => Promise<readonly Reading[]>;
   /** What it measures, for whoever reads the results. */
   readonly statement: string;
@@ -164,6 +169,14 @@ const resident: Workload = {
   id: 'resident',
   isWaiting: true,
   memoryBytes: 4 * 2 ** 30,
+  phases: {
+    reopened: ENGINE,
+    'idle for 1 s': ENGINE,
+    'idle for 15 s': ENGINE,
+    'idle for 60 s': ENGINE,
+    'idle for 300 s': ENGINE,
+    'the minute after': ENGINE,
+  },
   run: async (sandbox, options) => {
     await prepareReport(sandbox, options);
     const { readings } = await measureEngine(sandbox, reopening(options), async ({ phase }) => {
@@ -185,6 +198,13 @@ const incremental: Workload = {
   machine: { claude: 16_000, openCode: 0, quota: 'moving' },
   id: 'incremental',
   memoryBytes: 4 * 2 ** 30,
+  phases: {
+    'cold start': ENGINE,
+    'unchanged pass': ENGINE,
+    'small append': ENGINE,
+    'rewritten history': ENGINE,
+    'quota tick': ENGINE,
+  },
   run: async (sandbox, options) => {
     const { readings } = await measureEngine(sandbox, options, async ({ phase, send }) => {
       await phase('cold start');
@@ -207,7 +227,8 @@ const publicationOf = (sessions: number, memoryBytes: number): Workload => ({
   machine: { claude: 0, openCode: sessions, quota: 'still' },
   id: `publication-${sessions}`,
   memoryBytes,
-  ...(sessions > MOST_SESSIONS ? { isBeyondReference: true, patienceMs: 60_000 } : {}),
+  ...(sessions > MOST_SESSIONS ? { failsWith: 'measure.never-finished', patienceMs: 60_000 } : {}),
+  phases: { 'cold start': ENGINE, 'quiet for 5 s': ENGINE, 'unchanged reopen': ENGINE },
   run: async (sandbox, options) => {
     const cold = await measureEngine(sandbox, options, async ({ phase }) => {
       await phase('cold start');
@@ -223,6 +244,11 @@ const quotaOnly: Workload = {
   machine: { claude: 1000, openCode: 0, quota: 'moving' },
   id: 'quota-only',
   memoryBytes: 2 * 2 ** 30,
+  phases: {
+    start: ENGINE,
+    [`${QUOTA_WRITES} quota writes and reads`]: ENGINE,
+    [`${QUOTA_WRITES} more while Sessions change`]: ENGINE,
+  },
   run: async (sandbox, options) => {
     const { readings } = await measureEngine(sandbox, options, async ({ phase, send }) => {
       const web = startServer(sandbox, options.adapter.servers.web, options);
@@ -255,6 +281,7 @@ const responsiveness: Workload = {
   machine: { claude: 16_000, openCode: 0, quota: 'moving' },
   id: 'responsiveness',
   memoryBytes: 4 * 2 ** 30,
+  phases: { start: ENGINE, 'nothing to do': PROBED, 'while it publishes': PROBED },
   run: async (sandbox, options) => {
     const { readings } = await measureEngine(sandbox, options, async ({ phase, probing, send }) => {
       const web = startServer(sandbox, options.adapter.servers.web, options);
@@ -282,18 +309,21 @@ const surfaces: Workload = {
   machine: { claude: 16_000, openCode: 0, quota: 'moving' },
   id: 'surfaces',
   memoryBytes: 4 * 2 ** 30,
+  phases: { 'page server until its first answer': PROGRAM, 'command line report': PROGRAM },
   run: async (sandbox, options) => {
     await prepareReport(sandbox, options);
     const { web } = options.adapter.servers;
     const readings: Reading[] = [];
     await measureEngine(sandbox, reopening(options), async ({ phase }) => {
       await phase('reopened');
-      const startedAtMs = uptimeMs();
       const server = startServer(sandbox, web, reopening(options));
-      const served = measureProgram('page server until its first answer', startedAtMs, server);
-      await sendTo(sandbox, web, [MANIFEST], options.patienceMs);
+      readings.push(
+        await measureProgram(sandbox, 'page server until its first answer', server, () =>
+          sendTo(sandbox, web, [MANIFEST], options.patienceMs),
+        ),
+      );
       await server.signal('SIGTERM');
-      readings.push((await served).reading);
+      await server.finished;
       const command = [
         ...BUN,
         `${options.adapter.places.product}/apps/cli/src/main.ts`,
@@ -301,8 +331,8 @@ const surfaces: Workload = {
         '--stored',
         '--json',
       ];
-      const cli = startServer(sandbox, { ...web, command }, reopening(options));
-      readings.push((await measureProgram('command line report', uptimeMs(), cli)).reading);
+      const report = startServer(sandbox, { ...web, command }, reopening(options));
+      readings.push(await measureProgram(sandbox, 'command line report', report));
     });
     return readings;
   },

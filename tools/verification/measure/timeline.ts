@@ -21,16 +21,19 @@ const View = Schema.Struct({
 });
 type View = typeof View.Type;
 
+/** Events are numbered without a gap, apart from the first one, which tells the state they start from. */
+const numbered = { sequence: Schema.Int };
+
 /** The part of an engine's events that tells its work apart. Whatever else an event says is not looked at. */
 const Line = Schema.Union([
   Schema.Struct({ atMs: Schema.Number, kind: Schema.Literals(['closed', 'open']) }),
   Schema.Struct({
     atMs: Schema.Number,
     event: Schema.Union([
-      Schema.Struct({ event: Schema.Literal('source-control'), snapshot: View }),
-      Schema.Struct({ event: Schema.Literal('status'), status: Schema.Struct({ sourceControl: View }) }),
-      Schema.Struct({ event: Schema.Literal('report-published') }),
-      Schema.Struct({ event: Schema.Literal('command-completed') }),
+      Schema.Struct({ ...numbered, event: Schema.Literal('source-control'), snapshot: View }),
+      Schema.Struct({ ...numbered, event: Schema.Literal('status'), status: Schema.Struct({ sourceControl: View }) }),
+      Schema.Struct({ ...numbered, event: Schema.Literal('report-published') }),
+      Schema.Struct({ ...numbered, event: Schema.Literal('command-completed') }),
     ]),
     kind: Schema.Literal('event'),
   }),
@@ -38,7 +41,10 @@ const Line = Schema.Union([
 
 export interface Publication {
   readonly atMs: number;
-  /** The sources whose run made the report out of date since the one before. None when it was only asked for. */
+  /**
+   * The sources whose run made the report out of date since the start of the one before, or `UNKNOWN` where no run ended
+   * as it became so. None when it was only asked for.
+   */
   readonly causes: readonly string[];
 }
 
@@ -54,6 +60,8 @@ export interface Timeline {
   /** Times it set out to publish. It may then find nothing new to write. */
   readonly attempts: readonly number[];
   readonly closedAtMs: number | null;
+  /** It begins with the state of the engine, and no event is missing after it. */
+  readonly isWhole: boolean;
   readonly openedAtMs: number | null;
   /** Reports written whole. */
   readonly publications: readonly Publication[];
@@ -68,12 +76,6 @@ const decodeLines = (output: string) =>
     .map((line) =>
       decodePart(Line, parseJsonText(line, 'measure.invalid-event', 'An event'), 'measure.invalid-event', 'An event'),
     );
-
-const finishedBetween = (before: View, after: View): View['sources'] =>
-  after.sources.filter(({ id, lastFinishedAt }) => {
-    const earlier = before.sources.find((source) => source.id === id);
-    return lastFinishedAt !== undefined && lastFinishedAt !== earlier?.lastFinishedAt;
-  });
 
 type Line = typeof Line.Type;
 
@@ -92,16 +94,9 @@ interface Change {
   readonly after: View;
   readonly atMs: number;
   readonly before: View;
+  /** The runs that ended since the view before. */
+  readonly runs: readonly SourceRun[];
 }
-
-/** The runs that ended in one change, and whether they made the report out of date. */
-const runsIn = ({ after, atMs, before }: Change): readonly SourceRun[] =>
-  finishedBetween(before, after).map(({ id, lastOutcome, queueDelayMs = 0 }) => ({
-    atMs,
-    id,
-    outcome: lastOutcome,
-    queueDelayMs,
-  }));
 
 const isPublishingFrom = ({ after, before }: Change): boolean =>
   after.publication.running && !before.publication.running;
@@ -116,6 +111,33 @@ const AT_REST: View = {
   sources: [],
 };
 
+const readChanges = (seen: readonly { readonly atMs: number; readonly view: View }[]): readonly Change[] => {
+  /** When each source ended its latest run so far. A view that is older than the one before it tells nothing new. */
+  const latest = new Map<string, string>();
+  return seen.map(({ atMs, view }, index) => {
+    const finished = view.sources.filter(({ id, lastFinishedAt = '' }) => lastFinishedAt > (latest.get(id) ?? ''));
+    for (const { id, lastFinishedAt = '' } of finished) {
+      latest.set(id, lastFinishedAt);
+    }
+    return {
+      after: view,
+      atMs,
+      before: seen[index - 1]?.view ?? AT_REST,
+      runs: finished.map(({ id, lastOutcome, queueDelayMs = 0 }) => ({ atMs, id, outcome: lastOutcome, queueDelayMs })),
+    };
+  });
+};
+
+const isWholeStream = (lines: readonly Line[]): boolean => {
+  const [first, ...events] = lines.flatMap((line) => (line.kind === 'event' ? [line.event] : []));
+  return (
+    first?.event === 'status' &&
+    events.every(({ sequence }, index) => index === 0 || sequence === (events[index - 1]?.sequence ?? 0) + 1)
+  );
+};
+
+const UNKNOWN = 'unknown';
+
 /** Reads what `watch-engine.ts` printed from the start of an engine to its end. */
 export const readTimeline = (output: string): Timeline => {
   const lines = decodeLines(output);
@@ -123,36 +145,35 @@ export const readTimeline = (output: string): Timeline => {
     const view = viewIn(line);
     return view === undefined ? [] : [{ atMs: line.atMs, view }];
   });
-  const changes = seen.map(
-    ({ atMs, view }, index): Change => ({
-      after: view,
-      atMs,
-      before: seen[index - 1]?.view ?? AT_REST,
-    }),
-  );
+  const changes = readChanges(seen);
   const attempts = changes.filter(isPublishingFrom);
-  // A source that finishes while a report is written makes the next one necessary, not this one.
-  const causesOf = (attempt: Change | undefined): string[] => {
-    const start = attempt === undefined ? changes.length : changes.indexOf(attempt);
-    const earlier = changes.slice(0, start).findLastIndex(isPublishingFrom);
-    const outdating = changes.slice(earlier + 1, start).filter(isOutdatedBy);
-    return [...new Set(outdating.flatMap(runsIn).map(({ id }) => id))].sort();
+  // A source that finishes while a report is written makes the next one necessary, not this one. What made an attempt
+  // necessary that wrote nothing still makes the next one so.
+  const causesBetween = (previousStart: number, start: number): string[] => {
+    const outdating = changes.slice(previousStart + 1, start + 1).filter(isOutdatedBy);
+    const causes = outdating.flatMap(({ runs }) => (runs.length === 0 ? [UNKNOWN] : runs.map(({ id }) => id)));
+    return [...new Set(causes)].sort();
   };
-  const publications = lines.flatMap((line, position) => {
+  const published = lines.flatMap((line, position) => {
     if (line.kind !== 'event' || line.event.event !== 'report-published') {
       return [];
     }
     const views = lines.slice(0, position).filter((earlier) => viewIn(earlier) !== undefined).length;
-    return [{ atMs: line.atMs, causes: causesOf(changes.slice(0, views).findLast(isPublishingFrom)) }];
+    return [{ atMs: line.atMs, startedBy: changes.slice(0, views).findLastIndex(isPublishingFrom) }];
   });
+  const publications = published.map(({ atMs, startedBy }, index) => ({
+    atMs,
+    causes: causesBetween(published[index - 1]?.startedBy ?? -1, startedBy),
+  }));
   const dateOf = (kind: 'closed' | 'open'): number | null => lines.findLast((line) => line.kind === kind)?.atMs ?? null;
   return {
     attempts: attempts.map(({ atMs }) => atMs),
     closedAtMs: dateOf('closed'),
+    isWhole: isWholeStream(lines),
     openedAtMs: dateOf('open'),
     publications,
     queueDepths: seen.map(({ atMs, view }) => ({ atMs, depth: view.queueDepth })),
-    runs: changes.flatMap(runsIn),
+    runs: changes.flatMap(({ runs }) => runs),
   };
 };
 
@@ -168,8 +189,8 @@ const isForQuotaOnly = ({ causes }: Publication): boolean =>
 
 /** What it did between two moments. The stream must have been open all that time, or from the start of the engine. */
 export const countersOf = (timeline: Timeline, fromMs: number, toMs: number): Counters | 'failed' => {
-  const { closedAtMs, openedAtMs } = timeline;
-  if (openedAtMs === null || openedAtMs > toMs || closedAtMs === null || closedAtMs < toMs) {
+  const { closedAtMs, isWhole, openedAtMs } = timeline;
+  if (!isWhole || openedAtMs === null || openedAtMs > toMs || closedAtMs === null || closedAtMs < toMs) {
     return 'failed';
   }
   const isWithin = ({ atMs }: { readonly atMs: number }): boolean => atMs >= fromMs && atMs <= toMs;
@@ -184,19 +205,25 @@ export const countersOf = (timeline: Timeline, fromMs: number, toMs: number): Co
     queueDepthPeak: Math.max(0, ...timeline.queueDepths.filter(isWithin).map(({ depth }) => depth)),
     quotaPublications: publications.filter(isForQuotaOnly).length,
     sourceRuns: runs.length,
-    workMs: Math.max(0, ...ends),
+    unexplainedPublications: publications.filter(({ causes }) => causes.length === 0 || causes.includes(UNKNOWN))
+      .length,
+    /** From the start of the stretch until the last thing it did was done, the time it waited for it included. */
+    settledAfterMs: Math.max(0, ...ends),
   };
 };
 
-/** Longer than a provider takes to be asked, shorter than any cadence. */
-const POLL_MS = 1000;
-
-/** When a source ended a run that the provider can confirm: the engine alone could claim a poll it never made. */
+/**
+ * The runs of a source that the provider can confirm: the engine alone could claim a poll it never made. A request
+ * confirms the first run that ended after it.
+ */
 export const pollsOf = (
   { runs }: Timeline,
   id: string,
   arrivals: readonly { readonly atMs: number }[],
-): readonly number[] =>
+): readonly SourceRun[] =>
   runs
-    .filter((run) => run.id === id && arrivals.some(({ atMs }) => atMs <= run.atMs && atMs > run.atMs - POLL_MS))
-    .map(({ atMs }) => atMs);
+    .filter((run) => run.id === id)
+    .filter((run, index, all) => {
+      const sinceMs = all[index - 1]?.atMs ?? Number.NEGATIVE_INFINITY;
+      return arrivals.some(({ atMs }) => atMs <= run.atMs && atMs > sinceMs);
+    });

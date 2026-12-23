@@ -42,33 +42,37 @@ describe('a budget', () => {
 });
 
 describe('a candidate beside the reference', () => {
-  const reference = [
-    reading({ groupResidentPeakBytes: 130 * MEBIBYTE, publications: 1, residentPeakBytes: 100 * MEBIBYTE }),
-  ];
+  const reference = [reading({ descendantsResidentPeakBytes: 30 * MEBIBYTE, publications: 1, sourceRuns: 3 })];
   const against = (counters: Counters, missing: Reading['missing'] = []) =>
     compareReadings(reference, [reading(counters, missing)]).map(({ code }) => code);
 
   test('may use less', () => {
-    expect(
-      against({ groupResidentPeakBytes: 50 * MEBIBYTE, publications: 0, residentPeakBytes: 20 * MEBIBYTE }),
-    ).toEqual([]);
+    expect(against({ descendantsResidentPeakBytes: 0, publications: 0, sourceRuns: 3 })).toEqual([]);
   });
 
   test('may not hide in its children what it saves itself', () => {
-    expect(
-      against({ groupResidentPeakBytes: 90 * MEBIBYTE, publications: 1, residentPeakBytes: 20 * MEBIBYTE }),
-    ).toEqual(['measure.heavier-children']);
+    expect(against({ descendantsResidentPeakBytes: 70 * MEBIBYTE, publications: 1, sourceRuns: 3 })).toEqual([
+      'measure.heavier-children',
+    ]);
   });
 
   test('may not write more reports', () => {
-    expect(
-      against({ groupResidentPeakBytes: 30 * MEBIBYTE, publications: 2, residentPeakBytes: 20 * MEBIBYTE }),
-    ).toEqual(['measure.more-publications']);
+    expect(against({ descendantsResidentPeakBytes: 0, publications: 2, sourceRuns: 3 })).toEqual([
+      'measure.more-publications',
+    ]);
+  });
+
+  test('may not look cheap by leaving work out', () => {
+    expect(against({ descendantsResidentPeakBytes: 0, publications: 0, sourceRuns: 0 })).toEqual(['measure.less-work']);
   });
 
   test('is not judged by what an instrument missed', () => {
     expect(against({ publications: 1 }, ['samples'])).toEqual(['measure.incomplete']);
     expect(compareReadings(reference, [])).toEqual([{ code: 'measure.incomplete', identity: 'start' }]);
+    expect(against({ descendantsResidentPeakBytes: 0, publications: 1 })).toEqual(['measure.incomplete']);
+    expect(compareReadings([reading({}, ['samples'])], reference)).toEqual([
+      { code: 'measure.incomplete', identity: 'start' },
+    ]);
   });
 });
 

@@ -102,6 +102,17 @@ Bun.serve({ hostname: '127.0.0.1', port: ${port}, fetch: () => new Response(Stri
   }
 };
 
+/** Leaves a process behind that waits until this one is gone, then takes the memory and holds it for a while. */
+const leaveBehind = (megabytes: number, holdMs: number): void => {
+  const program = `const parent = process.ppid;
+while (process.ppid === parent) { await Bun.sleep(1); }
+const held = new Uint8Array(${megabytes * MEBIBYTE}).fill(1);
+await Bun.sleep(${holdMs});
+process.exitCode = held.at(-1) === 1 ? 0 : 1;`;
+  const options = { detached: true, stderr: 'ignore', stdin: 'ignore', stdout: 'ignore' } as const;
+  Bun.spawn([process.execPath, '-e', program], options).unref();
+};
+
 const multiply = async (command: string[]): Promise<never> => {
   for (;;) {
     Bun.spawn(command, { detached: true, stderr: 'inherit', stdin: 'ignore', stdout: 'ignore' });
@@ -136,7 +147,11 @@ switch (behaviour.kind) {
     holdForever();
     break;
   case 'json-rpc': {
-    const held = new Uint8Array((behaviour.ballastMegabytes ?? 0) * MEBIBYTE).fill(1);
+    const isLeftBehind = behaviour.ballastOutlivesMs !== undefined;
+    const held = new Uint8Array(isLeftBehind ? 0 : (behaviour.ballastMegabytes ?? 0) * MEBIBYTE).fill(1);
+    if (isLeftBehind) {
+      leaveBehind(behaviour.ballastMegabytes ?? 0, behaviour.ballastOutlivesMs);
+    }
     await serveJsonRpc(behaviour.results, behaviour.turns ?? {});
     // Read once more, so that nothing frees it before the end.
     process.exitCode = held.at(-1) === 0 ? 1 : 0;

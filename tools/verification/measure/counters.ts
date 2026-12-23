@@ -27,6 +27,8 @@ export interface ProcessCounters {
   readonly residentBytes: number;
   /** The highest since it started, or since `resetPeak`. No sample can miss it. */
   readonly residentPeakBytes: number;
+  /** By the clock that every process of the host shares. */
+  readonly startedAtMs: number;
   readonly storageReadBytes: number;
   readonly storageWrittenBytes: number;
   readonly writtenBytes: number;
@@ -66,16 +68,18 @@ export const readCounters = (pid: number): ProcessCounters | undefined => {
   }
   const ticks = (...indexes: readonly number[]): number =>
     indexes.reduce((total, index) => total + Number(fields[index]), 0) * TICK_MS;
+  const startedAtMs = Number(fields[STAT.startedAt]) * TICK_MS;
   return {
     anonymousBytes: (memory.get('RssAnon') ?? 0) * KIBIBYTE,
     childCpuMs: ticks(STAT.childUser, STAT.childSystem),
     cpuMs: ticks(STAT.user, STAT.system),
     isBecoming:
       Math.floor(Number(fields[STAT.flags]) / FORKED_WITHOUT_PROGRAM) % 2 === 1 &&
-      uptimeMs() - Number(fields[STAT.startedAt]) * TICK_MS < BECOMING_MS,
+      uptimeMs() - startedAtMs < BECOMING_MS,
     readBytes: bytes.get('rchar') ?? 0,
     residentBytes: residentKib * KIBIBYTE,
     residentPeakBytes: (memory.get('VmHWM') ?? 0) * KIBIBYTE,
+    startedAtMs,
     storageReadBytes: bytes.get('read_bytes') ?? 0,
     storageWrittenBytes: bytes.get('write_bytes') ?? 0,
     writtenBytes: bytes.get('wchar') ?? 0,

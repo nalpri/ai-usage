@@ -1,6 +1,7 @@
 import path from 'node:path';
 import type { Rejection } from '../checks';
 import { VerificationRefusal } from '../refusal';
+import { uptimeMs } from '../sandbox/clock';
 import { INNER } from '../sandbox/environment';
 import type { ToolBehaviour } from '../sandbox/fake-tools';
 import { withSandbox } from '../sandbox/sandbox';
@@ -15,12 +16,14 @@ const MINUTE_MS = 60_000;
 const MACHINE: Machine = { claude: 20, openCode: 0, quota: 'still' };
 const QUOTA_SOURCE = 'codex.usage-limits';
 const QUOTA_METHOD = 'account/rateLimits/read';
+/** It asks for the quota too, to learn whether the tool can be used. */
+const TOOL_SOURCE = 'executors.capabilities';
 /** How often the reference asks for a quota. */
 const CADENCE_MS = 5 * MINUTE_MS;
 
 export interface SmallRun {
   readonly during: (engine: MeasuredEngine) => Promise<void>;
-  /** When it takes longer than sandboxes usually live. */
+  /** For the engine and its sandbox, when it takes longer than they usually live. */
   readonly lifetimeMs?: number;
   readonly memoryBytes?: number;
   readonly root: string;
@@ -37,7 +40,12 @@ export interface SmallResult extends EngineRun {
 export const runSmall = ({ during, lifetimeMs, memoryBytes, root, subject, tool }: SmallRun): Promise<SmallResult> => {
   const { adapter, tree } = subject;
   const { home, product } = adapter.places;
-  const options: EngineRunOptions = { adapter, clock: { at: AT, mode: 'advancing' }, patienceMs: PATIENCE_MS };
+  const options: EngineRunOptions = {
+    adapter,
+    clock: { at: AT, mode: 'advancing' },
+    ...(lifetimeMs === undefined ? {} : { lifetimeMs }),
+    patienceMs: PATIENCE_MS,
+  };
   const machine = machineWith(MACHINE, path.posix.relative(INNER.work, home));
   return withSandbox(
     {
@@ -57,55 +65,72 @@ export const runSmall = ({ during, lifetimeMs, memoryBytes, root, subject, tool 
   );
 };
 
-/** How a run kept to its cadence of quota polls, as the provider saw it. */
+export interface Polls {
+  readonly rejections: readonly Rejection[];
+  readonly schedule: Schedule;
+  /** Requests for a quota that no run accounts for. */
+  readonly unreported: number;
+}
+
+/** How a run kept to its cadence of quota polls, by its own account and by that of the provider. */
 export const assessPolls = (
-  { asked, timeline }: SmallResult,
+  { asked, stoppedAtMs, timeline }: SmallResult,
   cadenceMs: number,
   exemptions: readonly Exemption[] = [],
-): Schedule => {
-  if (timeline === null || timeline.openedAtMs === null || timeline.closedAtMs === null) {
-    throw new VerificationRefusal('measure.incomplete', 'Nothing is known of what the engine did.');
+): Polls => {
+  if (timeline === null || !timeline.isWhole || timeline.openedAtMs === null || timeline.closedAtMs === null) {
+    throw new VerificationRefusal('measure.incomplete', 'Not all is known of what the engine did.');
   }
-  return assessSchedule({
+  const schedule = assessSchedule({
     attempts: pollsOf(timeline, QUOTA_SOURCE, asked),
     cadenceMs,
     exemptions,
     fromMs: timeline.openedAtMs,
-    toMs: timeline.closedAtMs,
+    toMs: stoppedAtMs,
   });
+  const reported = timeline.runs.filter(({ id }) => id === QUOTA_SOURCE || id === TOOL_SOURCE).length;
+  // One more may be under way when the engine is told to stop.
+  const unreported = Math.max(0, asked.length - reported - 1);
+  return {
+    rejections: [
+      ...rejectSchedule(schedule, cadenceMs),
+      ...(unreported > 0 ? [{ code: 'schedule.unreported-requests' }] : []),
+    ],
+    schedule,
+    unreported,
+  };
 };
 
-export const summarizeSchedule = ({ absent, attempts, early, exempt, late, longestAwakeMs }: Schedule) => ({
-  absent: absent.length,
-  attempts,
-  early: early.length,
-  exempt: exempt.map(({ attempts: during, reason, recoveredAfterMs }) => ({ during, reason, recoveredAfterMs })),
-  late: late.length,
-  longestAwakeMs,
+export const summarizePolls = ({ schedule, unreported }: Polls) => ({
+  absent: schedule.absent.length,
+  attempts: schedule.attempts,
+  early: schedule.early.length,
+  exempt: schedule.exempt.map(({ attempts, reason, recoveredAfterMs }) => ({ attempts, reason, recoveredAfterMs })),
+  failed: schedule.failed.length,
+  late: schedule.late.length,
+  longestAwakeMs: schedule.longestAwakeMs,
+  unreported,
 });
 
 export interface Endurance extends Pick<EngineRun, 'readings'> {
   readonly rejections: readonly Rejection[];
-  readonly schedule: ReturnType<typeof summarizeSchedule>;
+  readonly schedule: ReturnType<typeof summarizePolls>;
 }
 
-/** Leaves an engine alone at its own cadence for a long time, a minute per reading at most. */
+/** Leaves an engine alone at its own cadence for a long time, on a host that stays awake. One reading a minute. */
 export const endure = async (subject: Subject, root: string, minutes: number): Promise<Endurance> => {
   const run = await runSmall({
     during: async ({ phase }) => {
       await phase('start');
+      const fromMs = uptimeMs();
       for (let minute = 1; minute <= minutes; minute += 1) {
-        await phase(`minute ${minute}`, () => Bun.sleep(MINUTE_MS));
+        await phase(`minute ${minute}`, () => Bun.sleep(Math.max(0, fromMs + minute * MINUTE_MS - uptimeMs())));
       }
     },
     lifetimeMs: (minutes + 5) * MINUTE_MS,
     root,
     subject,
   });
-  const schedule = assessPolls(run, CADENCE_MS);
-  return {
-    readings: run.readings,
-    rejections: rejectSchedule(schedule, CADENCE_MS),
-    schedule: summarizeSchedule(schedule),
-  };
+  const polls = assessPolls(run, CADENCE_MS);
+  return { readings: run.readings, rejections: polls.rejections, schedule: summarizePolls(polls) };
 };

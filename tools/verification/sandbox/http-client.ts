@@ -6,6 +6,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { connect } from 'node:net';
+import { NEVER_FINISHED } from './client-exit';
 
 const MAX_BODY_BYTES = 8 * 1024 * 1024;
 /** Replaced by the token the server published, which stays inside the sandbox. */
@@ -100,7 +101,15 @@ await until(async () => {
   token = published ?? '';
   return published !== undefined;
 }, 'The server does not listen.');
-await until(isIdle, 'The server never finished its own work.', idleEveryMs);
+const untilIdle = async (failure: string): Promise<void> => {
+  try {
+    await until(isIdle, failure, idleEveryMs);
+  } catch (error) {
+    process.stderr.write(`${String(error)}\n`);
+    process.exit(NEVER_FINISHED);
+  }
+};
+await untilIdle('The server never finished its own work.');
 const answersBy = performance.now() + readyTimeoutMs;
 const responses: unknown[] = [];
 const send = async ({ body, headers = {}, method, path }: Plan['requests'][number]) => {
@@ -129,5 +138,5 @@ for (const request of requests) {
     responses.push({ failure: typeof code === 'string' ? code : (name ?? 'no response') });
   }
 }
-await until(isIdle, 'The server never finished the work it was given.', idleEveryMs);
+await untilIdle('The server never finished the work it was given.');
 process.stdout.write(`${JSON.stringify(responses)}\n`);

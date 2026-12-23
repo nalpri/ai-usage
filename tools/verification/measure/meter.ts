@@ -25,6 +25,8 @@ export interface Meter {
 }
 
 export interface MeterOptions {
+  /** The first process of the sandbox. It becomes the parent of whatever outlives the one that started it. */
+  readonly adopter: number;
   /** The process ends by itself, so the last look at it stands for its end. It may have been 10 ms before. */
   readonly mayEnd?: boolean;
   readonly startedAtMs: number;
@@ -40,6 +42,7 @@ const NOTHING_YET: ProcessCounters = {
   readBytes: 0,
   residentBytes: 0,
   residentPeakBytes: 0,
+  startedAtMs: 0,
   storageReadBytes: 0,
   storageWrittenBytes: 0,
   writtenBytes: 0,
@@ -60,8 +63,8 @@ const childrenOf = (pid: number): number[] => {
 
 const descendantsOf = (pid: number): number[] => childrenOf(pid).flatMap((child) => [child, ...descendantsOf(child)]);
 
-const sizeOf = (file: string | undefined): number =>
-  file === undefined ? 0 : (statSync(file, { throwIfNoEntry: false })?.size ?? 0);
+const sizeOf = (file: string | undefined): number | undefined =>
+  file === undefined ? undefined : statSync(file, { throwIfNoEntry: false })?.size;
 
 /** Makes the high-water mark of a process start again from what it holds now. */
 const resetPeak = (pid: number): void => writeFileSync(`/proc/${pid}/clear_refs`, '5');
@@ -77,39 +80,63 @@ const spent = (after: ProcessCounters, before: ProcessCounters): Counters => ({
   writtenBytes: after.writtenBytes - before.writtenBytes,
 });
 
-/** Looks at one process, at everything below it and at its write-ahead log until it is stopped. */
-export const startMeter = (pid: number, { mayEnd = false, startedAtMs: startMs, wal }: MeterOptions): Meter => {
+interface Peaks {
+  readonly anonymous: number;
+  readonly descendants: number;
+  readonly group: number;
+  readonly samples: number;
+  /** Absent as long as there is no such file. */
+  readonly wal?: number;
+}
+
+const NO_PEAKS: Peaks = { anonymous: 0, descendants: 0, group: 0, samples: 0 };
+
+/**
+ * Looks at one process, at everything it started and at its write-ahead log until it is stopped. The programs of the
+ * harness leave no process behind, so whatever was adopted counts as started by the measured one.
+ */
+export const startMeter = (
+  pid: number,
+  { adopter, mayEnd = false, startedAtMs: startMs, wal }: MeterOptions,
+): Meter => {
   let startedAtMs = startMs;
   let before: ProcessCounters | undefined = NOTHING_YET;
   let last: ProcessCounters | undefined;
-  let peaks = { anonymous: 0, group: 0, samples: 0, wal: 0 };
+  let peaks = NO_PEAKS;
   /** The high-water mark the kernel kept of every descendant that was seen. */
   let children = new Map<number, number>();
-  let lookedAtMs = uptimeMs();
+  /** The first look comes after the process began, and what it did until then went unseen. */
+  let lookedAtMs: number | undefined;
+  let goneAtMs: number | undefined;
   let longestGapMs = 0;
   let hasFailed = false;
   const look = (): void => {
     const own = readCounters(pid);
+    const now = uptimeMs();
     if (own === undefined) {
+      goneAtMs ??= now;
       return;
     }
-    const now = uptimeMs();
+    goneAtMs = undefined;
+    lookedAtMs ??= own.startedAtMs;
     longestGapMs = Math.max(longestGapMs, now - lookedAtMs);
     lookedAtMs = now;
     last = own;
-    let group = own.residentBytes;
-    for (const child of descendantsOf(pid)) {
+    let descendants = 0;
+    for (const child of [...descendantsOf(pid), ...descendantsOf(adopter)]) {
       const counters = readCounters(child);
       if (counters !== undefined && !counters.isBecoming) {
-        group += counters.residentBytes;
+        descendants += counters.residentBytes;
         children.set(child, Math.max(children.get(child) ?? 0, counters.residentPeakBytes));
       }
     }
+    const walBytes = sizeOf(wal) ?? peaks.wal;
     peaks = {
       anonymous: Math.max(peaks.anonymous, own.anonymousBytes),
-      group: Math.max(peaks.group, group),
+      descendants: Math.max(peaks.descendants, descendants),
+      group: Math.max(peaks.group, own.residentBytes + descendants),
       samples: peaks.samples + 1,
-      wal: Math.max(peaks.wal, sizeOf(wal)),
+      ...(walBytes === undefined ? {} : { wal: Math.max(peaks.wal ?? 0, walBytes) }),
     };
   };
   const timer = setInterval(() => {
@@ -126,18 +153,19 @@ export const startMeter = (pid: number, { mayEnd = false, startedAtMs: startMs, 
       startedAtMs = uptimeMs();
       resetPeak(pid);
       before = readCounters(pid);
-      peaks = { anonymous: 0, group: 0, samples: 0, wal: 0 };
+      peaks = NO_PEAKS;
       children = new Map();
       lookedAtMs = startedAtMs;
       longestGapMs = 0;
     },
     end: () => {
-      const endedAtMs = uptimeMs();
-      const after = readCounters(pid) ?? (mayEnd ? last : undefined);
-      const isBlind =
-        hasFailed ||
-        peaks.samples === 0 ||
-        Math.max(longestGapMs, mayEnd ? 0 : endedAtMs - lookedAtMs) > LONGEST_GAP_MS;
+      const now = uptimeMs();
+      const endedAtMs = mayEnd ? (goneAtMs ?? now) : now;
+      const unseenMs = endedAtMs - (lookedAtMs ?? startedAtMs);
+      const isBlind = hasFailed || peaks.samples === 0 || Math.max(longestGapMs, unseenMs) > LONGEST_GAP_MS;
+      // What it did last is not in a look that came too long before its end.
+      const after = readCounters(pid) ?? (mayEnd && unseenMs <= LONGEST_GAP_MS ? last : undefined);
+      const largestChild = Math.max(0, ...children.values());
       return {
         endedAtMs,
         kernel: after === undefined || before === undefined ? 'failed' : spent(after, before),
@@ -145,11 +173,12 @@ export const startMeter = (pid: number, { mayEnd = false, startedAtMs: startMs, 
           ? 'failed'
           : {
               anonymousPeakBytes: peaks.anonymous,
-              childResidentPeakBytes: Math.max(0, ...children.values()),
+              childResidentPeakBytes: largestChild,
               childrenSeen: children.size,
+              descendantsResidentPeakBytes: Math.max(peaks.descendants, largestChild),
               // The kernel misses no peak of the process itself, and the group is never smaller than that.
               groupResidentPeakBytes: Math.max(peaks.group, after?.residentPeakBytes ?? 0),
-              walPeakBytes: peaks.wal,
+              ...(peaks.wal === undefined ? {} : { walPeakBytes: peaks.wal }),
             },
         startedAtMs,
       };
