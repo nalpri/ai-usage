@@ -22,6 +22,14 @@ const labelsOf = ({ enginePort, home, logs, product, webPort }: Places): (readon
   [new RegExp(`${LOOPBACK}${webPort}\\b`, 'g'), '<web-port>'],
 ];
 
+/**
+ * A place in what a scenario says, written as it is named in what is observed. Only the home directory can be: the
+ * files a scenario brings lie below it, wherever that is.
+ */
+export const atPlaces = <Value>(said: Value, { home }: Pick<Places, 'home'>): Value =>
+  // Read back from text and not rebuilt, which keeps what stands in it in its order.
+  JSON.parse(JSON.stringify(said).replaceAll('<home>', () => JSON.stringify(home).slice(1, -1))) as Value;
+
 export const labelPlaces = (value: JsonValue, places: Places): JsonValue => {
   const labels = labelsOf(places);
   return mapStrings(value, (text) => labels.reduce((labelled, [place, label]) => labelled.replace(place, label), text));
