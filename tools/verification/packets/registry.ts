@@ -6,7 +6,7 @@ import { h3 } from './h3';
 import { h4 } from './h4';
 import { h5 } from './h5';
 import { h6 } from './h6';
-import { h7 } from './h7';
+import { h8 } from './h8';
 
 /** Every packet with code behind it. A declared packet absent from here is refused, not skipped. */
 export const PACKETS: Readonly<Record<string, PacketImplementation>> = {
@@ -17,5 +17,5 @@ export const PACKETS: Readonly<Record<string, PacketImplementation>> = {
   H4: h4,
   H5: h5,
   H6: h6,
-  H7: h7,
+  H8: h8,
 };

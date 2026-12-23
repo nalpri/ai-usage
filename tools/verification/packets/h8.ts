@@ -34,7 +34,7 @@ const standInFor = async ({ temporaryDirectory }: CheckContext, tree: ReferenceT
 };
 
 const standInPasses: Check = {
-  id: 'H7.stand-in-passes',
+  id: 'H8.stand-in-passes',
   kind: 'requirement',
   run: async (context) => {
     const tree = await context.webTree();
@@ -53,7 +53,7 @@ const standInPasses: Check = {
 };
 
 const detectsCandidateMutations: Check = {
-  id: 'H7.detects-candidate-mutations',
+  id: 'H8.detects-candidate-mutations',
   isLeftOutOfFastRun: true,
   kind: 'challenge',
   run: async (context) => {
@@ -82,7 +82,7 @@ const detectsCandidateMutations: Check = {
 };
 
 const holdsToDecisions: Check = {
-  id: 'H7.holds-to-decisions',
+  id: 'H8.holds-to-decisions',
   kind: 'challenge',
   run: async (context) => {
     const tree = await context.webTree();
@@ -108,7 +108,7 @@ const holdsToDecisions: Check = {
 };
 
 const rejectsAbsentProgram: Check = {
-  id: 'H7.rejects-absent-program',
+  id: 'H8.rejects-absent-program',
   kind: 'challenge',
   run: async (context) => {
     const tree = await context.webTree();
@@ -135,7 +135,7 @@ const rejectsAbsentProgram: Check = {
 };
 
 const loadsNativePrograms: Check = {
-  id: 'H7.loads-native-programs',
+  id: 'H8.loads-native-programs',
   kind: 'requirement',
   run: async (context) => {
     const { bun } = await context.webTree();
@@ -171,7 +171,7 @@ const loadsNativePrograms: Check = {
 };
 
 const refusesInvalidRequests: Check = {
-  id: 'H7.refuses-invalid-requests',
+  id: 'H8.refuses-invalid-requests',
   kind: 'challenge',
   run: async ({ repository, temporaryDirectory }) => {
     const candidateWith = async (name: string, content: string): Promise<string> => {
@@ -218,7 +218,7 @@ const refusesInvalidRequests: Check = {
   },
 };
 
-export const h7 = definePacket(import.meta.path, [
+export const h8 = definePacket(import.meta.path, [
   standInPasses,
   holdsToDecisions,
   loadsNativePrograms,

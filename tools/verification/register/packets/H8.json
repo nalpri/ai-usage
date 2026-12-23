@@ -13,12 +13,12 @@
     "Native programs find the libraries of the system, and nothing of a candidate runs outside a sandbox"
   ],
   "checks": [
-    "H7.stand-in-passes",
-    "H7.holds-to-decisions",
-    "H7.loads-native-programs",
-    "H7.rejects-absent-program",
-    "H7.refuses-invalid-requests",
-    "H7.detects-candidate-mutations"
+    "H8.stand-in-passes",
+    "H8.holds-to-decisions",
+    "H8.loads-native-programs",
+    "H8.rejects-absent-program",
+    "H8.refuses-invalid-requests",
+    "H8.detects-candidate-mutations"
   ],
   "data": [
     "sandbox/engine-decoy.ts",
@@ -35,7 +35,7 @@
     "changing the pinned reference",
     "running a candidate outside a sandbox"
   ],
-  "id": "H7",
+  "id": "H8",
   "owner": "candidate",
   "prerequisites": ["H4"],
   "stopCondition": "The stand-in differs from the reference and no rule of the transport explains it.",

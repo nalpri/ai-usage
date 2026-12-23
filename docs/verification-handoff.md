@@ -1,7 +1,7 @@
 # Handoff of the verification harness
 
 Plan 163 builds a harness before it ports anything. This is the state in which
-packets H0 to H7 leave it: what is proven, what was measured, what is missing
+packets H0 to H6 and H8 leave it: what is proven, what was measured, what is missing
 and what has to be decided before the first line of the port. How the harness
 works is in [Verification harness](verification-harness.md).
 
@@ -51,7 +51,7 @@ A measurement needs a quiet machine and about half an hour:
 | H4 | The join of every operation to the cases that show it, and two store scenarios | 6 |
 | H5 | Measurements, the quota schedule and provisional budgets | 8 |
 | H6 | Resuming, refusal of stale evidence and protected expectations | 3 |
-| H7 | A candidate made of native programs, judged by the same scenarios | 6 |
+| H8 | A candidate made of native programs, judged by the same scenarios | 6 |
 
 The receipts are in
 [`register/receipts`](../tools/verification/register/receipts).
