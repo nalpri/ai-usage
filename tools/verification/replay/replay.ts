@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { withDeadline } from '../deadline';
 import { byCodeUnit, canonicalJson, digestJson, type JsonValue } from '../digest';
 import { VerificationRefusal } from '../refusal';
 import { type Clock, INNER, INTERRUPTED_LOG, TRANSPILER_CACHE } from '../sandbox/environment';
@@ -23,7 +24,7 @@ import { type FileIdentities, nameFileIdentities } from './file-identity';
 import { fileRecords, isStorePrivate, isStoreRewritten } from './files';
 import { createLabeller, identifiersIn } from './opaque';
 import { atPlaces, labelPlaces } from './places';
-import { labelContent, readContent, type StoreDump } from './store-content';
+import { decidedOf, labelContent, readContent, type StoreDump } from './store-content';
 
 export interface Player {
   /**
@@ -53,7 +54,10 @@ export interface Scenario {
   /** The points at which it kills the application. */
   readonly interruptions?: readonly InterruptionPoint[];
   readonly perform: (player: Player) => Promise<void>;
-  /** Tables that an action leaves to chance, by design of the reference. Their rows are then not compared. */
+  /**
+   * What an action leaves to chance, by design of the reference, and is then not compared: a `table`, one
+   * `table.column`, such as the digest of what is drawn at random, or `EARLIER_REVISIONS`.
+   */
   readonly undecided?: Readonly<Record<string, readonly string[]>>;
 }
 
@@ -61,12 +65,19 @@ export interface ReplayOptions {
   readonly adapter: Adapter;
   /** Host directory created for this replay alone. */
   readonly root: string;
+  readonly timeoutMs?: number;
   readonly timeZone?: string;
   readonly tree: ProductTree;
 }
 
+/** What a file that nobody restricts lets others do. It is inherited, so the host would decide it. */
+const UMASK = 0o022;
 const STORE_TIMEOUT_MS = 30_000;
 const STORE_LIMIT_BYTES = 256 * 1024 * 1024;
+
+/** Past this, one replay is given up. It does not depend on how many others a check makes. */
+export const REPLAY_TIMEOUT_MS = 120_000;
+const EXPIRED = Symbol('expired');
 
 /** The harness's own files below the working directory. */
 const isHarnessFile = (relativePath: string): boolean =>
@@ -129,11 +140,11 @@ export const inputOf = (action: Action): JsonValue => {
       return { kind: action.kind, window: action.window };
     case 'procedures':
       return { calls: action.calls.map(askedByScenario), kind: action.kind };
-    case 'steps':
-      return {
-        ...action,
-        steps: Object.fromEntries(Object.entries(action.steps).map(([name, step]) => [name, inputOf(step)])),
-      };
+    case 'steps': {
+      const steps = Object.entries(action.steps).map(([name, step]) => [name, inputOf(step)] as const);
+      // One after the other, their order is part of what is asked. The keys of an object have none in a digest.
+      return { ...action, steps: action.atOnce === true ? Object.fromEntries(steps) : steps };
+    }
     default:
       return action as unknown as JsonValue;
   }
@@ -263,13 +274,16 @@ const labelled = ({ actions, declared }: Recording, scenario: Scenario, places: 
     }
     const undecided = scenario.undecided?.[rest.name] ?? [];
     const { tables = {}, ...described } = labelPlaces(content as unknown as JsonValue, places) as unknown as StoreDump;
-    const decided = Object.fromEntries(Object.entries(tables).filter(([table]) => !undecided.includes(table)));
-    return { ...observation, written: labelContent({ ...described, tables: decided }, labeller) };
+    return { ...observation, written: labelContent({ ...described, tables: decidedOf(tables, undecided) }, labeller) };
   });
 };
 
-/** Runs one scenario against one implementation in a sandbox of its own. */
+/**
+ * Runs one scenario against one implementation in a sandbox of its own. One that does not end is given up by its name,
+ * and whoever asked for it hears so once its sandbox is closed, with every process and file of it gone.
+ */
 export const replay = async (scenario: Scenario, options: ReplayOptions): Promise<Observation> => {
+  process.umask(UMASK);
   const declared = decodeFixture(scenario.fixture);
   const fixtureSha256 = digestJson(declared as unknown as JsonValue);
   const { places } = options.adapter;
@@ -283,9 +297,14 @@ export const replay = async (scenario: Scenario, options: ReplayOptions): Promis
   for (const point of scenario.interruptions ?? []) {
     tree = await withInterruption(tree, options.adapter.interruptions[point]);
   }
-  const recording = await withSandbox({ fixture, layout: places, root: options.root, tree }, (sandbox) =>
-    record(sandbox, scenario, options, homeBelowWork),
-  );
+  const { timeoutMs = REPLAY_TIMEOUT_MS } = options;
+  const recording = await withSandbox({ fixture, layout: places, root: options.root, tree }, async (sandbox) => {
+    const recorded = await withDeadline(record(sandbox, scenario, options, homeBelowWork), timeoutMs, EXPIRED);
+    if (recorded === EXPIRED) {
+      throw new VerificationRefusal('harness.replay-timeout', `${scenario.id} did not end in ${timeoutMs / 1000} s.`);
+    }
+    return recorded;
+  });
   const performed = new Set(recording.actions.map(({ record: { name } }) => name));
   const unknown = Object.keys(scenario.undecided ?? {}).find((name) => !performed.has(name));
   if (unknown !== undefined) {

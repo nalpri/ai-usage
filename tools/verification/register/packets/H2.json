@@ -8,7 +8,8 @@
     "A report read answers from the revision it names after a newer one is served",
     "A refused command and a stored read change nothing",
     "No action changes a file the application does not own, leaves a process behind, or leaves a store that is damaged, of another version, gone or open to others",
-    "A probe of the harness that fails gives no verdict about the application"
+    "A probe of the harness that fails gives no verdict about the application",
+    "A replay that hangs is given up, with nothing of it left when that is said"
   ],
   "checks": [
     "H2.web-reference",
@@ -19,6 +20,7 @@
     "H2.engine-command-refusal",
     "H2.detects-disagreement",
     "H2.detects-oversteps",
+    "H2.ends-hanging-replay",
     "H2.rejects-altered-web-build"
   ],
   "data": [

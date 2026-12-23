@@ -87,7 +87,7 @@ export interface StoreState {
   readonly exists: boolean;
   /** What SQLite says of its pages, or `null` without a store. */
   readonly integrity: string | null;
-  /** Whether its files are plain ones that only their owner can open. */
+  /** Whether its files, and those of the caches beside it, are plain ones that only their owner can open. */
   readonly isPrivate: boolean;
   readonly userVersion: number | null;
 }

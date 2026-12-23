@@ -15,6 +15,8 @@
       "!.worktrees",
       "!**/dist",
       "!**/node_modules",
+      "!crates/**/*.json",
+      "!target",
       "!**/reports/mutation",
       "!**/styled-system",
       "!tools/verification/register/receipts"

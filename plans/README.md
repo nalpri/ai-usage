@@ -101,12 +101,19 @@ plan then went through two review rounds; see the section below.
 
 ### December 15 Rust backend migration
 
-[Plan 163](163-rust-backend-and-static-web.md) is planned. The first
-campaign starts from main with [#250](https://github.com/nalpri/ai-usage/pull/250)
-integrated and ends with an independently verified
-[comparison harness](163/verification.md). The [coverage map](163/coverage.md)
-tracks the behaviors to preserve. The native port and the installed switch
-are separate decisions.
+[Plan 163](163-rust-backend-and-static-web.md) is in progress. The first
+campaign ended with the [comparison harness](163/verification.md), merged as
+#275 to #281. The port started on 23 December 2026 with packet A, the Rust
+workspace beside the application. The [coverage map](163/coverage.md) tracks
+the behaviors to preserve. The installed switch remains a separate decision.
+
+Two decisions of that day replace what the plan says:
+
+- The performance budgets are targets. A missed one is measured and reported.
+  It does not block a packet.
+- The candidate may differ from the reference in two behaviors. A quota reading
+  alone publishes no report. A report over the limit of 50,000 Sessions fails
+  once with a clear error and is not retried for ever.
 
 ### December 14 report maintenance
 
