@@ -1,0 +1,96 @@
+# The Rust workspace of plan 163. It stands beside the TypeScript application, and nothing starts it yet.
+# tools/check-rust-boundaries.ts holds the layers of the crates.
+
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+publish = false
+
+# A crate enables what only it needs on top of these: `rusqlite = { workspace = true, features = ["functions"] }`.
+[workspace.dependencies]
+ai-usage-config = { path = "crates/ai-usage-config" }
+ai-usage-contract = { path = "crates/ai-usage-contract" }
+ai-usage-control = { path = "crates/ai-usage-control" }
+ai-usage-domain = { path = "crates/ai-usage-domain" }
+ai-usage-platform = { path = "crates/ai-usage-platform" }
+ai-usage-reports = { path = "crates/ai-usage-reports" }
+ai-usage-skills = { path = "crates/ai-usage-skills" }
+ai-usage-sources = { path = "crates/ai-usage-sources" }
+ai-usage-store = { path = "crates/ai-usage-store" }
+ai-usage-store-writer = { path = "crates/ai-usage-store-writer" }
+ai-usage-work = { path = "crates/ai-usage-work" }
+
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "matched-path", "query", "tokio"] }
+base64 = "0.23.1"
+csv = "1.4.0"
+futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
+hex = "0.4.3"
+# The order of `localeCompare`, and NFKC from the same Unicode data.
+icu_collator = "2.4.1"
+icu_normalizer = "2.4.0"
+indexmap = { version = "2.15.0", features = ["serde"] }
+# The time zones of the host first, the bundled ones where a host has none.
+jiff = { version = "1.1.1", default-features = false, features = ["std", "serde", "tz-fat", "tz-system", "tzdb-bundle-always", "tzdb-zoneinfo"] }
+regex = "1.13.2"
+# Loopback only: without a TLS backend no product process can reach a remote service by itself.
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "stream"] }
+rusqlite = { version = "0.44.0", default-features = false, features = ["backup", "bundled", "cache", "hooks"] }
+rustix = { version = "1.1.7", features = ["fs", "process"] }
+ryu-js = "1.0.4"
+serde = { version = "1.0.230", features = ["derive"] }
+# As JSON.parse and JSON.stringify do: every number to its nearest double, keys in the order they were written.
+serde_json = { version = "1.0.157", features = ["float_roundtrip", "preserve_order"] }
+sha2 = "0.11.3"
+tempfile = "3.27.0"
+thiserror = "2.0.24"
+tokio = { version = "1.55.0", features = ["fs", "io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-util = { version = "0.7.20", features = ["io", "rt"] }
+tower = { version = "0.5.3", features = ["limit", "timeout", "util"] }
+tower-http = { version = "0.7.1", features = ["compression-deflate", "compression-gzip", "fs", "limit", "set-header"] }
+url = "2.5.9"
+utoipa = { version = "6.0.0", features = ["preserve_order", "preserve_path_order"] }
+uuid = { version = "1.30.0", features = ["serde", "v4"] }
+zstd = { version = "0.14.6", default-features = false }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+rust_2018_idioms = { level = "warn", priority = -1 }
+unreachable_pub = "warn"
+
+# Warnings fail `bun run check:rust`. clippy.toml lets tests unwrap, panic and print.
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+allow_attributes_without_reason = "warn"
+cast_possible_truncation = "warn"
+cast_possible_wrap = "warn"
+cast_precision_loss = "warn"
+cast_sign_loss = "warn"
+dbg_macro = "warn"
+exit = "warn"
+expect_used = "warn"
+large_futures = "warn"
+needless_pass_by_value = "warn"
+panic = "warn"
+print_stderr = "warn"
+print_stdout = "warn"
+redundant_closure_for_method_calls = "warn"
+semicolon_if_nothing_returned = "warn"
+string_slice = "warn"
+todo = "warn"
+unimplemented = "warn"
+uninlined_format_args = "warn"
+unwrap_used = "warn"
+wildcard_enum_match_arm = "warn"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.release]
+lto = "thin"
+strip = "debuginfo"

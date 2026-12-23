@@ -4,10 +4,13 @@ dist
 .svelte-kit
 styled-system
 .turbo
+/target/
+# Committed: a personal ignore file often excludes it.
+!/Cargo.lock
 .worktrees/
 .direnv/
 .env
-ai-usage-reports/
+/ai-usage-reports/
 .ai-usage/
 .agent-memory/
 .agent-bin/
