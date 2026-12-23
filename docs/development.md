@@ -207,6 +207,50 @@ automatic fixes or diagnostic baseline are applied. The integration tests in
 distinction between warnings and failures. Recheck them and the rule policy
 when upgrading either pinned version.
 
+## Rust candidate
+
+The [Rust workspace](architecture.md#rust-candidate) needs Rust 1.99.0 and a C
+compiler for SQLite and zstd. `nix develop` provides both. Elsewhere rustup reads
+`rust-toolchain.toml`. `bun run verify` needs neither: a machine without cargo can
+still work on the application.
+
+```sh
+bun run verify:rust   # the two below
+bun run check:rust    # crate boundaries, rustfmt, Clippy with warnings denied
+bun run test:rust
+```
+
+Tests may unwrap (`clippy.toml`). A function shared by the tests of a file in
+`tests/` is not a test to Clippy, so such a file allows `unwrap_used` itself.
+Format with `cargo fmt --all`. The pre-commit hook leaves Rust alone, because
+`rustfmt` also rewrites the unstaged modules of a staged file.
+
+Build the candidate into a directory of its own, always in release mode:
+
+```sh
+bun run build:rust --out /absolute/directory
+bun run build:rust --out /absolute/directory --verification
+```
+
+`candidate.json` says what was built. Its `commit` is null when the checkout had
+uncommitted changes. The output directory must be new or empty: an earlier
+candidate is not replaced. `--verification` adds the stated clock, the
+interruption points and the seams of the
+[verification harness](verification-harness.md). It compiles in
+`target/verification`, so neither build invalidates the other.
+
+`crates/parity.json` lists the scenarios of the harness the candidate claims to
+pass. CI will compare the candidate with the reference on each of them once the
+harness has its `candidate` operation; until then a claim fails the job. CI also
+refuses a change that withdraws a claim, judged by the checker of the reviewed
+revision. A change limited to the Rust workspace runs only the Rust jobs.
+
+Renaming a claimed scenario takes several pull requests, because the harness and
+the candidate may not change together. The one that adds the new name to the
+harness keeps the old one until the claim has moved. The pull request that moves
+the claim fails Rust Parity, since it withdraws the old name: whoever merges it
+decides that. The old name can leave the harness afterwards.
+
 ## Tests
 
 Run unit/integration tests:

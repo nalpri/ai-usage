@@ -1,0 +1,29 @@
+[package]
+name = "ai-usage-seams"
+description = "Direct calls the verification harness needs. Absent from a production build."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "ai-usage-seams"
+path = "src/main.rs"
+required-features = ["verification"]
+
+[features]
+verification = ["ai-usage-platform/verification"]
+
+[dependencies]
+ai-usage-domain.workspace = true
+ai-usage-platform.workspace = true
+ai-usage-store.workspace = true
+ai-usage-store-writer.workspace = true
+jiff.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

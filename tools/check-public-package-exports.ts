@@ -17,6 +17,8 @@ const ignoredDirectories = new Set([
   'node_modules',
   'styled-system',
 ]);
+// The builds of the Rust workspace.
+const ignoredAtRoot = new Set(['target']);
 const checkedExtensions = new Set(['.cjs', '.js', '.jsx', '.mjs', '.svelte', '.ts', '.tsx']);
 const workspacePackageParents = ['apps', 'packages'];
 
@@ -120,7 +122,8 @@ async function collectSourceFiles(directory: string): Promise<string[]> {
 
   for (const entry of entries) {
     if (entry.isDirectory()) {
-      if (!ignoredDirectories.has(entry.name)) {
+      const isIgnored = ignoredDirectories.has(entry.name) || (directory === root && ignoredAtRoot.has(entry.name));
+      if (!isIgnored) {
         files.push(...(await collectSourceFiles(path.join(directory, entry.name))));
       }
       continue;
