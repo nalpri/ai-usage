@@ -17,7 +17,8 @@ while IFS="$tab" read -r access source target; do
     mkdir -p "$root$target"
   else
     mkdir -p "$root${target%/*}"
-    : > "$root$target"
+    # A file that replaces another one of a read-only mount finds its place taken.
+    [ -e "$root$target" ] || : > "$root$target"
   fi
   # Not recursive: a mount below the source would keep its own, possibly writable, access.
   mount --bind "$source" "$root$target"

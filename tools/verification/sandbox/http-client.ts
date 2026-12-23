@@ -8,7 +8,6 @@ import { readFileSync } from 'node:fs';
 import { connect } from 'node:net';
 
 const MAX_BODY_BYTES = 8 * 1024 * 1024;
-const OBSERVED_HEADERS = ['allow', 'cache-control', 'content-type', 'location'];
 /** Replaced by the token the server published, which stays inside the sandbox. */
 const TOKEN = '{token}';
 
@@ -105,7 +104,7 @@ const send = async ({ body, headers = {}, method, path }: Plan['requests'][numbe
   const text = await response.text();
   return {
     body: text.slice(0, MAX_BODY_BYTES),
-    headers: Object.fromEntries(OBSERVED_HEADERS.map((name) => [name, response.headers.get(name)])),
+    headers: Object.fromEntries(response.headers),
     status: response.status,
   };
 };

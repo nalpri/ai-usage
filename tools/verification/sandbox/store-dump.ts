@@ -5,6 +5,7 @@
  */
 import { Database } from 'bun:sqlite';
 import { copyFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 interface SchemaObject {
@@ -48,7 +49,7 @@ const dump = () => {
   if (!existsSync(source)) {
     return { exists: false };
   }
-  const directory = mkdtempSync('/work/tmp/store-dump-');
+  const directory = mkdtempSync(path.join(tmpdir(), 'store-dump-'));
   try {
     const copy = path.join(directory, 'store.sqlite');
     copyFileSync(source, copy);
