@@ -18,7 +18,7 @@ pub(crate) fn prepare(database: &Path) -> Result<(), PrivateFileError> {
             return Err(PrivateFileError::UnsafeDirectory(directory.to_path_buf()));
         }
         Some(_) => {}
-        None => create_directories(directory)?,
+        None => create_directories(directory, sync_parent_unless_closed)?,
     }
     set_mode(directory, PRIVATE_DIRECTORY_MODE)?;
 
@@ -39,7 +39,10 @@ pub(crate) fn prepare(database: &Path) -> Result<(), PrivateFileError> {
 }
 
 /// Creates each missing directory and makes its entry durable: a power loss must not drop the one that holds a store.
-fn create_directories(directory: &Path) -> Result<(), PrivateFileError> {
+pub(crate) fn create_directories(
+    directory: &Path,
+    sync_parent_of: impl Fn(&Path) -> Result<(), PrivateFileError>,
+) -> Result<(), PrivateFileError> {
     let mut missing: Vec<PathBuf> = Vec::new();
     for ancestor in directory.ancestors() {
         if ancestor.as_os_str().is_empty() || metadata_of(ancestor)?.is_some() {
@@ -49,7 +52,7 @@ fn create_directories(directory: &Path) -> Result<(), PrivateFileError> {
     }
     for created in missing.iter().rev() {
         match DirBuilder::new().mode(PRIVATE_DIRECTORY_MODE).create(created) {
-            Ok(()) => sync_parent_unless_closed(created)?,
+            Ok(()) => sync_parent_of(created)?,
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(PrivateFileError::io(created, error)),
         }
@@ -85,6 +88,6 @@ fn create_file(path: &Path) -> Result<(), PrivateFileError> {
         .map_err(|error| PrivateFileError::io(path, error))
 }
 
-fn set_mode(path: &Path, mode: u32) -> Result<(), PrivateFileError> {
+pub(crate) fn set_mode(path: &Path, mode: u32) -> Result<(), PrivateFileError> {
     std::fs::set_permissions(path, Permissions::from_mode(mode)).map_err(|error| PrivateFileError::io(path, error))
 }
