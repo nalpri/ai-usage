@@ -23,9 +23,9 @@ const operations: Record<string, () => Promise<unknown>> = {
   plot: async () => {
     const { buildPlot } = (await load('apps/web/src/lib/features/quotas/plot.ts')) as Record<
       string,
-      (points: unknown, window: unknown) => unknown
+      (points: unknown, window: unknown, partial: unknown) => unknown
     >;
-    return buildPlot?.(input.points, input.window);
+    return buildPlot?.(input.points, input.window, input.partial);
   },
 };
 

@@ -66,6 +66,8 @@ export interface Sandbox {
   readonly calls: () => ToolCall[];
   /** Ends every process, checks none survived, and removes the files. A survivor is an error. */
   readonly close: () => Promise<void>;
+  /** Ends whatever finished steps left running. Answers how many processes there were. */
+  readonly endLeftovers: () => Promise<number>;
   readonly layout: Layout;
   /** Host PIDs of every running process inside, the idle first one excluded. */
   readonly members: () => number[];
@@ -160,6 +162,28 @@ const endStep = async (step: LiveStep, live: ReadonlySet<LiveStep>, namespace: N
     await Bun.sleep(POLL_MS);
   }
   return false;
+};
+
+/** A process that is ending when its step finishes is given the time to. */
+const LEFTOVER_GRACE_MS = 1000;
+
+const endLeftovers = async (live: ReadonlySet<LiveStep>, namespace: Namespace): Promise<number> => {
+  if (live.size > 0) {
+    throw new Error('A step is still running: what it started is not left over.');
+  }
+  const startedAt = performance.now();
+  while (namespace.members().length > 0 && performance.now() - startedAt < LEFTOVER_GRACE_MS) {
+    await Bun.sleep(POLL_MS);
+  }
+  const found = namespace.members().length;
+  while (namespace.members().length > 0) {
+    if (performance.now() - startedAt > LEFTOVER_GRACE_MS + STOP_TIMEOUT_MS) {
+      throw new VerificationRefusal('sandbox.survivors', 'A process left by a finished step cannot be ended.');
+    }
+    namespace.members().forEach(killIfRunning);
+    await Bun.sleep(POLL_MS);
+  }
+  return found;
 };
 
 /**
@@ -289,6 +313,7 @@ export const openSandbox = async (options: SandboxOptions): Promise<Sandbox> => 
   return {
     calls: callLog.calls,
     close,
+    endLeftovers: () => endLeftovers(live, namespace),
     layout: options.layout ?? DEFAULT_LAYOUT,
     members: namespace.members,
     run: async (request) => start(request).finished,

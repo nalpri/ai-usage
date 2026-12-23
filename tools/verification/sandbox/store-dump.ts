@@ -58,7 +58,8 @@ const dump = () => {
     const database = new Database(copy, { safeIntegers: true });
     try {
       const { integrity_check: integrity } = database.query('PRAGMA integrity_check').get() as Record<string, string>;
-      return { exists: true, integrity, ...readTables(database) };
+      const { user_version: userVersion } = database.query('PRAGMA user_version').get() as Record<string, bigint>;
+      return { exists: true, integrity, userVersion: Number(userVersion), ...readTables(database) };
     } finally {
       database.close();
     }

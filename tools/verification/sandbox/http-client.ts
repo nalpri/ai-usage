@@ -7,7 +7,6 @@
 import { readFileSync } from 'node:fs';
 import { connect } from 'node:net';
 
-const READY_TIMEOUT_MS = 10_000;
 const MAX_BODY_BYTES = 8 * 1024 * 1024;
 const OBSERVED_HEADERS = ['allow', 'cache-control', 'content-type', 'location'];
 /** Replaced by the token the server published, which stays inside the sandbox. */
@@ -21,6 +20,8 @@ interface Plan {
     readonly when: Readonly<Record<string, unknown>>;
   };
   readonly port: number;
+  /** For each wait: until the server listens, and until it has nothing left to do. */
+  readonly readyTimeoutMs: number;
   /** The file a server publishes its token in, if it does. */
   readonly rendezvous?: string;
   readonly requests: readonly {
@@ -31,7 +32,7 @@ interface Plan {
   }[];
 }
 
-const { idle, port, rendezvous, requests } = JSON.parse(await Bun.stdin.text()) as Plan;
+const { idle, port, readyTimeoutMs, rendezvous, requests } = JSON.parse(await Bun.stdin.text()) as Plan;
 
 const isListening = (): Promise<boolean> =>
   new Promise((resolve) => {
@@ -55,7 +56,7 @@ const readToken = (): string | undefined => {
 };
 
 const until = async (condition: () => Promise<boolean>, failure: string): Promise<void> => {
-  const deadline = performance.now() + READY_TIMEOUT_MS;
+  const deadline = performance.now() + readyTimeoutMs;
   while (!(await condition())) {
     if (performance.now() > deadline) {
       throw new Error(failure);

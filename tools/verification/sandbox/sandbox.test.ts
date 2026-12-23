@@ -130,6 +130,7 @@ describe('the call log', () => {
     const calls = ['initialize', null].map((method) => ({
       arguments: ['app-server'],
       method,
+      parameters: { refreshToken: false },
       process: 7,
       tool: 'codex',
     }));
