@@ -125,19 +125,22 @@ describe('the call log', () => {
       socket.write(lines);
     });
 
-  test('acknowledges each call once it holds it, in order', async () => {
+  test('acknowledges each call once it holds it, in order, and says how often it came before', async () => {
     const log = await openCallLog(world);
-    const calls = ['initialize', null].map((method) => ({
+    const calls = ['initialize', null, 'initialize'].map((method) => ({
       arguments: ['app-server'],
       method,
       parameters: { refreshToken: false },
       process: 7,
       tool: 'codex',
     }));
+    const answers: string[] = [];
     for (const call of calls) {
-      expect(await report(`${JSON.stringify(call)}\n`)).toBe('recorded\n');
+      answers.push(await report(`${JSON.stringify(call)}\n`));
     }
+    expect(answers).toEqual(['recorded 0\n', 'recorded 0\n', 'recorded 1\n']);
     expect(log.calls()).toEqual(calls);
+    expect(log.arrivals().map(({ method }) => method)).toEqual(calls.map(({ method }) => method));
     await log.close();
   });
 

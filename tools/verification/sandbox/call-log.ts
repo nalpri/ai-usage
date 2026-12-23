@@ -49,7 +49,8 @@ const askedBy = (line: string): string => {
 
 /**
  * The runner keeps the calls itself: a fake tool reports each one over a socket and waits for the answer before it
- * goes on. The answer says how often the same was asked before, which a tool without a memory cannot know. The product could add a call that never happened, but it has no file to erase one from.
+ * goes on. The answer says how often the same was asked before, which a tool without a memory cannot know. The
+ * product could add a call that never happened, but it has no file to erase one from.
  */
 export const openCallLog = async (world: World): Promise<CallLog> => {
   const lines: string[] = [];
