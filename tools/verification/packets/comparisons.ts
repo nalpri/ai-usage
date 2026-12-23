@@ -8,6 +8,7 @@ import { type Adapter, referenceAdapter } from '../replay/adapter';
 import { compareObservations, type Discrepancy, rejectionsOf } from '../replay/comparison';
 import { type Fault, withFault } from '../replay/faults';
 import { replay, type Scenario } from '../replay/replay';
+import type { HostTools } from '../sandbox/host-tools';
 import type { ProductTree } from '../sandbox/namespace';
 
 /** Sandboxes at once. Each one starts servers that a crowded machine would slow down past their time limits. */
@@ -15,11 +16,12 @@ export const AT_ONCE = 4;
 
 export interface Implementation {
   readonly adapter: Adapter;
+  readonly hostTools?: HostTools;
   readonly tree: ProductTree;
 }
 
 /** Runs scenarios for one check, each in a directory of its own. */
-const runnerOf = ({ temporaryDirectory }: Pick<CheckContext, 'temporaryDirectory'>) => {
+export const runnerOf = ({ temporaryDirectory }: Pick<CheckContext, 'temporaryDirectory'>) => {
   let runs = 0;
   return (scenario: Scenario, implementation: Implementation): Promise<Observation> => {
     runs += 1;
@@ -34,16 +36,16 @@ export interface Pair {
   readonly scenario: Scenario;
 }
 
-/** Runs each scenario on the reference, once for all the others that share it, and on another implementation. */
-export const runBesideReference = async (
+/** Runs each scenario on what is right, once for all the others that share it, and on another implementation. */
+export const runBeside = async (
   context: Pick<CheckContext, 'temporaryDirectory'>,
-  tree: ReferenceTree,
+  reference: Implementation,
   others: readonly { readonly implementation: Implementation; readonly scenario: Scenario }[],
 ): Promise<Pair[]> => {
   const run = runnerOf(context);
   const scenarios = [...new Set(others.map(({ scenario }) => scenario))];
   const observations = await concurrently(
-    [...scenarios.map((scenario) => ({ implementation: { adapter: referenceAdapter, tree }, scenario })), ...others],
+    [...scenarios.map((scenario) => ({ implementation: reference, scenario })), ...others],
     AT_ONCE,
     ({ implementation, scenario }) => run(scenario, implementation),
   );
@@ -54,6 +56,12 @@ export const runBesideReference = async (
     scenario,
   }));
 };
+
+export const runBesideReference = (
+  context: Pick<CheckContext, 'temporaryDirectory'>,
+  tree: ReferenceTree,
+  others: Parameters<typeof runBeside>[2],
+): Promise<Pair[]> => runBeside(context, { adapter: referenceAdapter, tree }, others);
 
 /** What each implementation does otherwise than the reference, in the order given. */
 export const compareWithReference = async (

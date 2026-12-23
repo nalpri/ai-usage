@@ -24,6 +24,7 @@ bun run verification reference   # rebuild the reference, or verify the cached c
 bun run verification verify      # run every packet in dependency order
 bun run verification status      # what the committed receipts still prove
 bun run verification control     # list the deliberate faults, or show how one is rejected
+bun run verification candidate <directory> [<scenario>...] [--keep <directory>]   # judge a port
 ```
 
 A complete run takes a few minutes. `verify --fast` leaves out the checks that
@@ -38,7 +39,7 @@ that plan 163 was written from, because the harness checks that descent.
 | Exit code | Meaning |
 | ---: | --- |
 | 0 | Every requirement of the invoked scope passed |
-| 1 | A requirement failed, or a deliberate fault went undetected. For `control <fault>`, the fault was rejected, as a faulty port would be |
+| 1 | A requirement failed, a candidate failed a scenario, or a deliberate fault went undetected. For `control <fault>`, the fault was rejected, as a faulty port would be |
 | 2 | The harness reached no verdict: bad input, missing capability or crash |
 
 ## Reference and inventory
@@ -199,11 +200,17 @@ name:
 | `private-files` | Another log, other caches and other files in `engine/` | Any other file, with its kind, mode and content, and whether `engine/rendezvous.json` or the writer's lock is left behind. Two runs of one implementation must also change the same private files |
 | `telemetry` | Lines of telemetry on standard error, and on the standard output of a server | Every other line |
 | `transfer-headers` | `date`, what frames one transfer (`content-length`, `content-encoding`, `transfer-encoding`, `connection`, `keep-alive`) and a marker of the web framework | Every other response header |
+| `procedure-question` | A procedure asked at the address of a candidate, with the input alone | The input as it was written, the headers and the size, so that a limit is met by the same byte |
+| `procedure-answer` | A result without its envelope | The result, the status and the headers |
+| `procedure-refusal` | A refusal of a procedure in the shape of a candidate, without the word of the contract library on whether the contract declares it | Code, message, data and status |
+| `request-refusal` | A refusal made before a request reaches its procedure, in the same shape as any other | Code, message and status. Which of the two kinds of refusal it is |
+| `procedure-method` | `POST` where the reference reads with `GET` | That the other method is refused, with the header and the message that name the right one |
 | `json-spelling` | Spaces, key order and `1.0` for `1` | Absent, null, empty and zero values. A duplicate key or an integer a JavaScript number would round is kept beside the value |
 
 Each rule lives in one module and comes with inputs that show a variation it
 permits and a real difference just beside it. A rule that hides too much fails
-the harness. An implementation is never excused from a whole endpoint or table.
+the harness. The five `procedure-*` and `request-*` rules apply to a candidate
+alone, and only to the procedures under `/rpc`. An implementation is never excused from a whole endpoint or table.
 
 The comparison is itself held to three things. The reference at other
 directories and ports must not differ from the reference. Neither must one
@@ -246,9 +253,9 @@ directions:
   old one leaves an approval that describes nothing. Both are rejected.
 
 Approvals apply to a port alone. The reference is always compared with itself
-without them. A fact that a scenario states cannot be approved away. Where the
-reference itself is wrong, the scenario needs a case that only a port is held
-to. No case is of that kind yet.
+without them. A fact that a scenario states cannot be approved away. Where a
+port must do otherwise than the reference, the scenario has a case that only a
+port is held to. See [Decided differences](#decided-differences).
 
 The join knows that a scenario asked for an operation. That a case looks at the
 right part of the answer is for a reviewer to say. For collection sources, a
@@ -258,6 +265,75 @@ the reference: an operation that only a port exposes is not seen here.
 The register covers what the harness plans to hold a port to, not what it holds
 it to today. Its pending rows belong to the packets that port the operation.
 Code of the reference is retired only once none is left for it.
+
+## Candidate
+
+A *candidate* is a directory of native programs, built with the seams of the
+harness:
+
+| Path | What it is |
+| --- | --- |
+| `candidate.json` | `version` 1, `commit`, `profile`, `verification` and the names of its `binaries` |
+| `bin/ai-usage` | The command line |
+| `bin/ai-usage-engine` | `serve --port <port>` and `once <request>`, with both interruption points built in |
+| `bin/ai-usage-web` | The page server, on the `PORT` it is given |
+| `bin/ai-usage-seams` | `import-quota`, which reads and prints what `sandbox/reference-seams.ts` does |
+| `seams/plot.js` | The drawing of the Quotas chart, run by Bun |
+
+`bun run verification candidate <directory>` replays every scenario, or those
+named, on the reference and on the candidate. It prints one verdict per
+scenario, the first differences and every case they belong to. `--keep` leaves
+all that was observed on both sides in another directory, which may not be in the
+repository. A program that is absent fails the scenarios that start it. A
+scenario that could not be judged is `invalid` and hides nothing the others found.
+`commit` is what the build says of itself: the digest printed beside it is what
+was judged. A candidate that changes on the way gets no verdict.
+
+Nothing of a candidate runs outside a sandbox. It gets the same one as the
+reference, and in addition the shared libraries its programs name. They are found
+by reading the headers of the programs, because the usual tools run the loader
+that a program chooses. Only a library installed by the system is mounted, from
+`/nix/store`, `/lib` or `/usr/lib`. A program that needs another one does not
+start, and says which one it misses.
+
+A candidate answers a procedure at `POST /api/v1/<namespace>/<procedure>`, with
+plain JSON in both directions and one shape of refusal:
+`{"error":{"code","message","data"}}`. The adapter writes each question in those
+words and each answer in the words of the reference, by the rules of the table
+above. A refusal in any other shape is reported as it is. Requests outside the
+procedures are sent unchanged.
+
+### Decided differences
+
+A decision may show at more places than anyone could list: a report that is not
+published moves every later revision of a scenario. Such a decision is written
+in [`approved-behaviours.ts`](../tools/verification/traceability/approved-behaviours.ts)
+as the least change of the reference that makes it. A candidate is compared
+with the reference so changed. Everything stays compared exactly, and nothing is
+set aside for the decision. A case that only a port is held to states it. The
+pinned reference misses that case, and so does a port that ignores the decision.
+
+| Decision | Where it is held |
+| --- | --- |
+| A quota reading alone publishes no report. The next publication carries it, and an engine that starts publishes once | `quota.provider-poll/reading-publishes-no-report`, and the comparison of every scenario |
+| Above 50,000 Sessions a publication fails once with a clear error and is not tried again for ever | Not held yet. 50,001 Sessions are too heavy for a scenario: the packet that ports the publication owes it, beside the workload `publication-160000` |
+
+A scenario must state facts that hold with and without these decisions. One whose
+facts are untrue of the reference so changed is `invalid` for a candidate, with
+the code `candidate.unfounded-case`. After a quota reading, let an engine publish
+before the action that is looked at, and give each publication an instant of its
+own.
+
+### The stand-in
+
+No port is needed to show that this works. The *stand-in* is a candidate made of
+the reference: small programs start its entry points, and a server written apart
+from the adapter puts the transport of a candidate in front of its pages. Every
+scenario must pass on it. Six faults that only a candidate can have, a missing
+program and invalid requests must each be rejected as expected.
+
+The performance workloads do not run on a candidate yet. Two of them ask the
+reference in its own words, and the baseline rests on the text of all of them.
 
 ## Measurement
 

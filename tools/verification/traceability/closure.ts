@@ -3,10 +3,9 @@ import { canonicalJson, digestJson, type JsonValue } from '../digest';
 import type { Inventory } from '../reference/inventory';
 import type { ReceiptIdentity } from '../register/records';
 import { movedFields } from '../register/register';
-import type { Discrepancy } from '../replay/comparison';
 import type { Scenario } from '../replay/replay';
 import { SHARED_CASES } from '../scenarios/shared-cases';
-import type { ApprovedChange } from './approvals';
+import { type ApprovedChange, judgeByApprovals } from './approvals';
 import { aspectsOf, type Count, type Obligations } from './obligations';
 import { isParityCase, isSealed, type ScenarioProof } from './proof';
 
@@ -195,30 +194,19 @@ const unfoundedClaims = (claims: readonly Claim[], { proofs, scenarios }: Covera
   ];
 };
 
-const isApprovedBy = (discrepancy: Discrepancy, change: ApprovedChange): boolean => {
-  const [found, decided] = [discrepancy, change].map(({ caseId, expected, observed, path, reason }) => ({
-    caseId,
-    expected,
-    observed,
-    path,
-    reason,
-  }));
-  return canonicalJson(found) === canonicalJson(decided);
-};
-
 /** Every difference that nobody decided, and every decision that no longer describes a difference. */
 const undecided = ({ approvals, proofs, scenarios }: CoverageInput): Rejection[] => {
-  const found = proofs.flatMap(({ discrepancies }) => discrepancies);
+  const { open, unused } = judgeByApprovals(
+    proofs.flatMap(({ discrepancies }) => discrepancies),
+    approvals,
+  );
   const cases = new Set(casesOwed(scenarios));
-  const open = found.filter((discrepancy) => !approvals.some((change) => isApprovedBy(discrepancy, change)));
   const failed = open.map(({ caseId, reason }) =>
     reason === 'invariant' ? reject('case-failed', caseId) : reject('difference-unapproved', `${reason} ${caseId}`),
   );
   return [
     ...failed,
-    ...approvals
-      .filter((change) => !found.some((discrepancy) => isApprovedBy(discrepancy, change)))
-      .map(({ id }) => reject('approval-unused', id)),
+    ...unused.map(({ id }) => reject('approval-unused', id)),
     ...approvals
       .filter(
         ({ caseId, regressionCase }) => !cases.has(regressionCase) || scenarioOf(regressionCase) !== scenarioOf(caseId),

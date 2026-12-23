@@ -1,0 +1,101 @@
+import { describe, expect, test } from 'bun:test';
+import { loadRegisteredInventory } from '../reference/inventory-check';
+import { procedureRequest, READ_WITH_GET } from './procedures';
+import { restRequest, rpcResponse, withoutDeclaration } from './rest';
+
+const JSON_TYPE = { 'content-type': 'application/json' };
+
+describe('a question for a candidate', () => {
+  test('asks the same operation with the input alone, as long as the reference is sent', () => {
+    const asked = procedureRequest('POST', { input: { label: 'one' }, procedure: 'sync.setMachineLabel' });
+    const request = restRequest(asked);
+    expect(request).toMatchObject({ method: 'POST', path: '/api/v1/sync/setMachineLabel' });
+    expect(JSON.parse(request.body ?? '')).toEqual({ label: 'one' });
+    expect(request.body).toHaveLength(asked.body?.length ?? 0);
+  });
+
+  test('reads with POST what the reference reads with GET, and the other way round', () => {
+    const read = { input: { limit: 1 }, procedure: 'report.revisionManifest' };
+    expect(restRequest(procedureRequest('GET', read))).toMatchObject({
+      headers: JSON_TYPE,
+      method: 'POST',
+      path: '/api/v1/report/revisionManifest',
+    });
+    expect(JSON.parse(restRequest(procedureRequest('GET', read)).body ?? '')).toEqual({ limit: 1 });
+    expect(restRequest(procedureRequest('POST', read)).method).toBe('GET');
+  });
+
+  test('sends an empty input where the reference is sent none', () => {
+    expect(restRequest({ method: 'GET', path: '/rpc/sync/fleet' })).toMatchObject({ body: '{}', method: 'POST' });
+  });
+
+  test('keeps headers, a key sent twice, a body that is no JSON and an address nobody reads to its end', () => {
+    const path = '/rpc/sync/setMachineLabel';
+    const headers = { origin: 'http://elsewhere.test' };
+    expect(restRequest({ body: '{"json":{"a":1,"a":2}}', headers, method: 'POST', path })).toEqual({
+      body: '{"a":1,"a":2}'.padEnd(22),
+      headers,
+      method: 'POST',
+      path: '/api/v1/sync/setMachineLabel',
+    });
+    expect(restRequest({ body: '{"json":', method: 'POST', path }).body).toBe('{"json":');
+    const long = `/rpc/report/revisionManifest?data=${'x'.repeat(17_000)}`;
+    expect(restRequest({ method: 'GET', path: long }).path.length).toBeGreaterThan(17_000);
+  });
+
+  test('is not translated outside the procedures', () => {
+    for (const path of ['/quotas', '/api/source-control', '/rpcs/report']) {
+      expect(restRequest({ method: 'GET', path })).toEqual({ method: 'GET', path });
+    }
+  });
+
+  test('is refused when the reference is asked something that a candidate cannot be', () => {
+    const request = { body: '{"label":"one"}', method: 'POST', path: '/rpc/sync/setMachineLabel' } as const;
+    expect(() => restRequest(request)).toThrow('without the envelope');
+  });
+
+  test('knows every procedure that the reference reads with GET', async () => {
+    const { surfaces } = await loadRegisteredInventory();
+    const read = surfaces['web.rpc']?.items.filter(({ attributes }) => attributes?.method === 'GET') ?? [];
+    expect([...READ_WITH_GET].sort()).toEqual(read.map(({ id }) => id).sort());
+  });
+});
+
+describe('an answer of a candidate', () => {
+  const asked = { method: 'POST', path: '/rpc/sync/setMachineLabel' } as const;
+  const answer = (status: number, body: string, headers = {}) => ({ body, headers, status });
+
+  test('keeps the text of the result, so that its faults are seen', () => {
+    expect(rpcResponse(asked, answer(200, '{"a":1,"a":2}'))).toEqual(answer(200, '{"json":{"a":1,"a":2}}'));
+  });
+
+  test('that is no answer at all stays as it is', () => {
+    expect(rpcResponse(asked, { failure: 'ECONNRESET' })).toEqual({ failure: 'ECONNRESET' });
+    expect(rpcResponse(asked, answer(502, 'Bad gateway'))).toEqual(answer(502, 'Bad gateway'));
+    expect(rpcResponse({ method: 'GET', path: '/quotas' }, answer(200, '{}'))).toEqual(answer(200, '{}'));
+  });
+
+  test('tells the refusal of a request from that of a procedure that is unavailable', () => {
+    const refused = (data: unknown) =>
+      rpcResponse(asked, answer(500, JSON.stringify({ error: { code: 'Unavailable', data, message: 'Later.' } })));
+    expect(refused(null)).toMatchObject({ body: '{"error":{"message":"Later.","tag":"Unavailable"},"ok":false}' });
+    expect(refused({ reason: 'busy' })).toMatchObject({
+      body: '{"json":{"code":"Unavailable","data":{"reason":"busy"},"message":"Later.","status":500}}',
+    });
+  });
+
+  test('in the shape of the reference is seen as another one', () => {
+    const own = '{"error":{"message":"No.","tag":"CsrfRejected"},"ok":false}';
+    expect(rpcResponse(asked, answer(403, own))).toEqual(answer(403, JSON.stringify({ untranslated: own })));
+  });
+
+  test('loses only what the contract library of the reference says of its own contract', () => {
+    const refused = { json: { code: 'Conflict', defined: true, message: 'No.', status: 409 } };
+    expect(withoutDeclaration(answer(409, JSON.stringify(refused)))).toEqual(
+      answer(409, '{"json":{"code":"Conflict","message":"No.","status":409}}'),
+    );
+    expect(withoutDeclaration(answer(200, '{"json":{"defined":true}}'))).toEqual(
+      answer(200, '{"json":{"defined":true}}'),
+    );
+  });
+});

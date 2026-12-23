@@ -2,11 +2,12 @@ import path from 'node:path';
 import type { JsonValue } from '../digest';
 import { VerificationRefusal } from '../refusal';
 import { type Clock, DEFAULT_LAYOUT, INNER, INTERRUPTED_LOG, type Layout } from '../sandbox/environment';
-import type { Sandbox, StepResult } from '../sandbox/sandbox';
+import type { RunningStep, Sandbox, StepResult } from '../sandbox/sandbox';
 import type { HttpRequest, InterruptionPoint, ProductAction } from './action';
 import type { Alteration, Interruption } from './alterations';
 import { comparedHeaders } from './headers';
 import { framed, unframed } from './procedures';
+import type { Response } from './rest';
 import { withoutTelemetry } from './telemetry';
 import { readWire } from './wire';
 
@@ -18,6 +19,8 @@ const PROBE_TIMEOUT_MS = 5 * READY_TIMEOUT_MS;
 const SERVER_TIMEOUT_MS = 2 * ACTION_TIMEOUT_MS;
 /** What a probe that starts the application itself needs beyond the time it gives it. */
 const PROBE_MARGIN_MS = 10_000;
+/** What a probe is given to notice that the server it asks is gone. It would otherwise wait for it to the end. */
+const NOTICE_MS = 1000;
 const DETAIL_LENGTH = 2000;
 
 const ENGINE_HEADERS = { authorization: 'Bearer {token}', 'x-ai-usage-protocol-version': '5' };
@@ -79,11 +82,6 @@ const probeFailed = (what: string, { ending, exitCode, stderr }: StepResult): Ve
     detail: `${ending} ${exitCode}\n${stderr.slice(-DETAIL_LENGTH)}`,
   });
 
-/** One response as `http-client.ts` prints it, or why there is none. */
-type Response =
-  | { readonly failure: string }
-  | { readonly body: string; readonly headers: Readonly<Record<string, JsonValue>>; readonly status: number };
-
 /** One server of an implementation: how it is started, where it answers and what says that it has nothing left to do. */
 export interface ServerPlan {
   readonly command: readonly string[];
@@ -96,7 +94,26 @@ export interface ServerPlan {
   readonly rendezvous?: string;
 }
 
-const BUN = [INNER.bun, '--no-env-file'];
+/** How requests written in the words of the reference reach an implementation, and how its answers come back. */
+export interface Transport {
+  readonly request: (request: HttpRequest) => HttpRequest;
+  readonly response: (asked: HttpRequest, response: Response) => Response;
+}
+
+/** What sets one implementation apart from another: the programs it is made of and how its pages are asked. */
+export interface Programs {
+  readonly commandLine: readonly string[];
+  readonly engine: readonly string[];
+  readonly importQuota: readonly string[];
+  readonly interruptions: Adapter['interruptions'];
+  /** Whose fault it is when one of the two seams gives no answer. */
+  readonly ownerOfSeams: 'harness' | 'implementation';
+  readonly plot: readonly string[];
+  readonly transport: Transport;
+  readonly web: readonly string[];
+}
+
+export const BUN = [INNER.bun, '--no-env-file'];
 
 /**
  * What the production launcher sets: where the log goes, as the checkout is read-only here, and the installation both
@@ -104,13 +121,11 @@ const BUN = [INNER.bun, '--no-env-file'];
  */
 const environmentOf = ({ logs, product }: Places) => ({ AI_USAGE_LOG_DIR: logs, AI_USAGE_ROOT_DIR: product });
 
-const engineCommand = ({ product }: Places): string[] => [...BUN, `${product}/apps/usage-engine/src/main.ts`];
-
 const databaseIn = ({ home }: Places): string => path.posix.join(home, '.config', 'ai-usage', 'usage-store.sqlite');
 
-const serversOf = (places: Places): Adapter['servers'] => ({
+const serversOf = (places: Places, { engine, web }: Pick<Programs, 'engine' | 'web'>): Adapter['servers'] => ({
   engine: {
-    command: [...engineCommand(places), 'serve', '--port', String(places.enginePort)],
+    command: [...engine, 'serve', '--port', String(places.enginePort)],
     env: environmentOf(places),
     events: { headers: { ...ENGINE_HEADERS, accept: 'text/event-stream' }, path: '/v1/events' },
     idle: ENGINE_IDLE,
@@ -118,7 +133,7 @@ const serversOf = (places: Places): Adapter['servers'] => ({
     rendezvous: path.posix.join(path.posix.dirname(databaseIn(places)), 'engine', 'rendezvous.json'),
   },
   web: {
-    command: [...BUN, `${places.product}/apps/web/start.mjs`],
+    command: web,
     cwd: places.product,
     env: { ...environmentOf(places), NODE_ENV: 'production', PORT: String(places.webPort) },
     port: places.webPort,
@@ -171,12 +186,37 @@ const INTERRUPTIONS: Adapter['interruptions'] = {
   }),
 };
 
-/** The TypeScript application, invoked the way its own scripts invoke it, at the places it is given. */
-export const typeScriptAdapter = (id: string, places: Places): Adapter => ({
+/** What a seam printed, or how it failed to. Its own failures it prints itself. */
+const describeSeam = (result: StepResult): JsonValue => {
+  const { ending, exitCode, stderr, stdout } = result;
+  const printed = readWire(stdout);
+  return ending === 'exited' && exitCode === 0 && typeof printed !== 'string'
+    ? printed
+    : {
+        failure: `The process ended with ${ending} ${exitCode}.`,
+        stderr: withoutTelemetry(stderr).trim(),
+        stdout: printed,
+      };
+};
+
+const isOverBefore = (step: RunningStep, moment: Promise<unknown>): Promise<boolean> =>
+  Promise.race([step.finished.then(() => true), moment.then(() => false)]);
+
+/** How a probe ended. One whose server is gone has the time to tell what it was answered before, and no more. */
+const endOf = async (probe: RunningStep, server: Promise<unknown>): Promise<StepResult> => {
+  if (!((await isOverBefore(probe, server)) || (await isOverBefore(probe, Bun.sleep(NOTICE_MS))))) {
+    await probe.signal('SIGTERM').catch(() => undefined);
+  }
+  return await probe.finished;
+};
+
+/** One implementation at the places it is given. Whatever it is made of, it is started, asked and described alike. */
+export const adapterOf = (id: string, places: Places, programs: Programs): Adapter => ({
   id,
-  interruptions: INTERRUPTIONS,
+  interruptions: programs.interruptions,
   perform: async (sandbox, action, { clock, timeZone }) => {
     const { enginePort, product } = places;
+    const { ownerOfSeams, transport } = programs;
     const environment = { ...environmentOf(places), TZ: timeZone };
     const run = (
       command: readonly string[],
@@ -216,23 +256,29 @@ export const typeScriptAdapter = (id: string, places: Places): Adapter => ({
         hasEnded = true;
       });
       const ask = async (requests: readonly HttpRequest[]): Promise<JsonValue> => {
-        const plan = { ...reached, readyTimeoutMs: READY_TIMEOUT_MS, requests } as unknown as JsonValue;
-        const probe = await run([...BUN, `${INNER.verifier}/http-client.ts`], {
-          input: plan,
+        const plan = { ...reached, readyTimeoutMs: READY_TIMEOUT_MS, requests: requests.map(transport.request) };
+        const probe = sandbox.start({
+          clock,
+          command: [...BUN, `${INNER.verifier}/http-client.ts`],
+          env: environment,
+          stdin: JSON.stringify(plan),
           timeoutMs: PROBE_TIMEOUT_MS,
         });
-        if (!isDone(probe)) {
-          throw probeFailed('The HTTP client', probe);
+        const answered = await endOf(probe, finished);
+        if (!isDone(answered)) {
+          throw probeFailed('The HTTP client', answered);
         }
-        return (JSON.parse(probe.stdout) as Response[]).map((response) =>
-          'failure' in response
+        const responses = JSON.parse(answered.stdout) as readonly Response[];
+        return requests.map((asked, index) => {
+          const response = transport.response(asked, responses[index] as Response);
+          return 'failure' in response
             ? response
             : {
                 body: readWire(response.body),
                 headers: comparedHeaders(response.headers),
                 status: response.status,
-              },
-        );
+              };
+        });
       };
       let result: Result | null = null;
       try {
@@ -250,19 +296,18 @@ export const typeScriptAdapter = (id: string, places: Places): Adapter => ({
     };
 
     const database = databaseIn(places);
-    const { engine: engineServer, web: webServer } = serversOf(places);
-    const seam = async (operation: string, input: JsonValue): Promise<JsonValue> => {
-      const seams = [...BUN, `${INNER.verifier}/reference-seams.ts`, product, operation];
-      const result = await run(seams, { input });
-      if (!isDone(result)) {
+    const { engine: engineServer, web: webServer } = serversOf(places, programs);
+    const seam = async (command: readonly string[], input: JsonValue): Promise<JsonValue> => {
+      const result = await run(command, { input });
+      if (ownerOfSeams === 'harness' && !isDone(result)) {
         throw probeFailed('The caller of the reference', result);
       }
-      return JSON.parse(result.stdout) as JsonValue;
+      return describeSeam(result);
     };
 
     switch (action.kind) {
       case 'cli': {
-        const command = [...BUN, `${product}/apps/cli/src/main.ts`, ...action.arguments];
+        const command = [...programs.commandLine, ...action.arguments];
         if (action.besideEngine === undefined) {
           return describeProcess(await run(command));
         }
@@ -282,7 +327,7 @@ export const typeScriptAdapter = (id: string, places: Places): Adapter => ({
           [INTERRUPTION_VARIABLE]: interruptedAt ?? '',
           AI_USAGE_LOG_DIR: path.posix.join(INNER.work, INTERRUPTED_LOG),
         };
-        const command = [...engineCommand(places), 'once', request];
+        const command = [...programs.engine, 'once', request];
         return interruptedAt === undefined
           ? describeProcess(await run(command))
           : describeInterrupted(await run(command, { env }));
@@ -311,14 +356,42 @@ export const typeScriptAdapter = (id: string, places: Places): Adapter => ({
         return { engine: outer.server, responses: outer.result?.result ?? null, server: outer.result?.server ?? null };
       }
       case 'import-quota':
-        return seam('import-quota', { dbPath: database, importedAt: action.importedAt, items: action.events });
+        return seam(programs.importQuota, {
+          dbPath: database,
+          importedAt: action.importedAt,
+          items: action.events,
+        });
       default:
-        return seam('plot', { partial: action.partial, points: action.points, window: action.window });
+        return seam(programs.plot, { partial: action.partial, points: action.points, window: action.window });
     }
   },
   places,
-  servers: serversOf(places),
+  servers: serversOf(places, programs),
 });
+
+const referenceSeam = (product: string, operation: string): string[] => [
+  ...BUN,
+  `${INNER.verifier}/reference-seams.ts`,
+  product,
+  operation,
+];
+
+const AS_IT_IS: Transport = { request: (request) => request, response: (_asked, response) => response };
+
+/** The TypeScript application, invoked the way its own scripts invoke it. */
+export const typeScriptAdapter = (id: string, places: Places, transport = AS_IT_IS): Adapter => {
+  const { product } = places;
+  return adapterOf(id, places, {
+    commandLine: [...BUN, `${product}/apps/cli/src/main.ts`],
+    engine: [...BUN, `${product}/apps/usage-engine/src/main.ts`],
+    importQuota: referenceSeam(product, 'import-quota'),
+    interruptions: INTERRUPTIONS,
+    ownerOfSeams: 'harness',
+    plot: referenceSeam(product, 'plot'),
+    transport,
+    web: [...BUN, `${product}/apps/web/start.mjs`],
+  });
+};
 
 export const referenceAdapter = typeScriptAdapter('reference', {
   ...DEFAULT_LAYOUT,

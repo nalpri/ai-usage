@@ -2,6 +2,9 @@ import { existsSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { judgeCandidate, outcomeOf } from './candidate/judge';
+import { requestedOf } from './candidate/request';
+import { assertUnchanged, openCandidate } from './candidate/tree';
 import { rejectionsExpectedOf } from './faults/mutation';
 import { MUTATIONS } from './faults/mutations';
 import { BASELINE_PATH, emptyBaseline, loadBaseline } from './measure/baseline';
@@ -26,6 +29,7 @@ import type { CheckResult } from './register/records';
 import { deriveStatuses, loadRegister } from './register/register';
 import { referenceAdapter } from './replay/adapter';
 import { describeDiscrepancies, rejectionsOf } from './replay/comparison';
+import { loadApprovals } from './traceability/approvals';
 import { identifyPackets, type Outcome, type VerifierLocation, verifyPackets } from './verify';
 
 const REPOSITORY = path.resolve(import.meta.dir, '../..');
@@ -40,6 +44,9 @@ const USAGE = `Usage: bun run verification <operation>
 
   reference             materialize the pinned reference in the cache, or verify the copy already there
   inventory [--write]   compare the reference with the registered inventory; --write records it for review
+  candidate <directory> [<scenario>...] [--keep <directory>]
+                        judge a candidate made of native programs by the scenarios named, every one by default;
+                        --keep leaves all that was observed on both sides in a directory outside the repository
   control [<fault>]     show how one deliberate fault is rejected, or list the faults; fails when it is, as a port would
   endure <minutes>      leave the reference alone at its own cadence and hold its quota polls to it
   guard <commit>        from a checkout of the reviewed revision, refuse a commit that changes the product and what
@@ -178,6 +185,31 @@ const runControl = async (id: string | undefined): Promise<Outcome> => {
   return outcome;
 };
 
+/** Seconds per scenario. Nothing of the candidate runs outside a sandbox. */
+const runCandidate = async (options: readonly string[]): Promise<Outcome> => {
+  const { directory, keep, scenarios } = await requestedOf(options, REPOSITORY);
+  const pin = await loadReferencePin();
+  const tree = await materializeWebReference(pin, { repository: REPOSITORY });
+  const candidate = await openCandidate(directory, tree.bun);
+  const approvals = await loadApprovals();
+  const judgements = await withTemporaryDirectory((temporaryDirectory) =>
+    judgeCandidate(tree, candidate.implementation, scenarios, {
+      approvals,
+      temporaryDirectory,
+      ...(keep === undefined ? {} : { keep }),
+    }),
+  );
+  await assertUnchanged(candidate);
+  const outcome = outcomeOf(judgements);
+  print({
+    candidate: { commit: candidate.commit, sha256: candidate.sha256 },
+    reference: pin.commit,
+    scenarios: judgements,
+    verdict: outcome,
+  });
+  return outcome;
+};
+
 const runGuard = async (candidate: string): Promise<Outcome> => {
   const { protectedCommit, verdict } = await protectFrom(REPOSITORY, candidate);
   const outcome = 'code' in verdict ? 'fail' : 'pass';
@@ -234,6 +266,7 @@ const withOption =
     option === undefined || others.length > 0 ? undefined : operation(option);
 
 const OPERATIONS: Readonly<Record<string, Operation>> = {
+  candidate: runCandidate,
   control: ([fault, ...others]) => (others.length === 0 ? runControl(fault) : undefined),
   endure: withOption(runEndurance),
   guard: withOption(runGuard),

@@ -1,12 +1,13 @@
 # Handoff of the verification harness
 
 Plan 163 builds a harness before it ports anything. This is the state in which
-packets H0 to H6 leave it: what is proven, what was measured, what is missing
+packets H0 to H7 leave it: what is proven, what was measured, what is missing
 and what has to be decided before the first line of the port. How the harness
 works is in [Verification harness](verification-harness.md).
 
-No product code was changed and no candidate exists. Every run so far compares
-the reference with itself, or with the reference made wrong on purpose.
+No product code was changed. Every run so far compares the reference with itself,
+with the reference made wrong on purpose, or with a stand-in for a candidate that
+is made of the reference.
 
 ## Reference and verifier
 
@@ -26,7 +27,7 @@ From a fresh clone with its full history, in the `nix develop` shell or with
 ```sh
 bun install --frozen-lockfile
 bun run verification verify                        # every packet; exits 0
-bun run verification status                        # all seven packets passed
+bun run verification status                        # all eight packets passed
 bun run verification control                       # the deliberate faults
 bun run verification control writer-loses-last-confirmation   # one of them; exits 1
 ```
@@ -50,20 +51,21 @@ A measurement needs a quiet machine and about half an hour:
 | H4 | The join of every operation to the cases that show it, and two store scenarios | 6 |
 | H5 | Measurements, the quota schedule and provisional budgets | 8 |
 | H6 | Resuming, refusal of stale evidence and protected expectations | 3 |
+| H7 | A candidate made of native programs, judged by the same scenarios | 6 |
 
 The receipts are in
 [`register/receipts`](../tools/verification/register/receipts).
 
 ### Cases
 
-7 scenarios hold 69 cases. Four of them are the same in every scenario: each process
+7 scenarios hold 69 cases, and one more that only a port is held to. Four of them are the same in every scenario: each process
 ends as expected, none is left running, only the expected files change and the store stays sound.
 
 | Scenario | Its own cases |
 | --- | --- |
 | `quota.window-coverage` | `import`, `stored-rows`, `replayed-keys`, `history`, `complete-history`, `graph`, `feed-at-fifteen-minutes`, `feed-one-millisecond-later`, `stored-read-effects` |
 | `quota.two-accounts` | `stored-rows`, `history`, `feed` |
-| `quota.provider-poll` | `conversation`, `stored-observation`, `feed`, `stored-read-effects` |
+| `quota.provider-poll` | `conversation`, `stored-observation`, `feed`, `stored-read-effects`, and for a port `reading-publishes-no-report` |
 | `report.pinned-revision` | `first-revision`, `next-page`, `after-a-newer-revision`, `page-identity`, `unknown-revision`, `expired-revision`, `read-effects` |
 | `engine.command-refusal` | `engine-answers`, `web-answers`, `process-answers`, `store-while-serving`, `effects-while-serving`, `process-effects`, `accepted-controls` |
 | `store.interrupted-write` | `killed-while-writing`, `nothing-half-imported`, `nothing-pretended-after-restart`, `imported-after-restart`, `imported-once`, `previous-revision-stays`, `published-after-restart` |
@@ -89,6 +91,11 @@ other.
 | `engine.command-refusal` | `unknown-property-is-ignored`, `engine-lets-its-answers-be-kept`, `refused-command-leaves-a-process`, `refusal-reports-success`, `refused-request-leaves-a-file`, `refused-command-is-stored` |
 | `store.interrupted-write` | `cursor-advances-before-its-events-are-stored`, `publication-is-visible-before-it-ends`, `publication-is-over-when-it-is-killed`, `publication-names-a-revision-before-its-rows` |
 | `store.missing` | `reader-makes-the-store-it-does-not-find`, `reader-leaves-a-file-behind` |
+
+Six faults that only a candidate can have are put into the stand-in:
+`answers-without-a-security-header`, `refuses-under-another-name`,
+`keeps-the-envelope-of-the-reference`, `publishes-a-report-for-each-quota-reading`,
+`is-built-without-an-interruption-point` and `draws-one-reading-less`.
 
 Beside these, challenges cover an altered source, an altered web build, a
 dependency out of place, forbidden paths, tools and network requests, processes
@@ -237,7 +244,12 @@ Not covered by any scenario yet:
 - 24 hours of endurance. Two hours are the longest run so far;
 - a second time zone in the comparison of whole reports, exports and imports,
   older stores and their migration, the MCP server, delegation and Skills;
-- the cost of a page in the browser, and a control group for exact group peaks.
+- the cost of a page in the browser, and a control group for exact group peaks;
+- the workloads on a candidate. `measure` runs them on the reference alone. Two of
+  them ask the reference in its own words, and any change of the instruments makes
+  the baseline stale: it has to be measured again on a quiet machine;
+- a publication of 50,001 Sessions on a candidate, which must fail once, with a
+  clear error, and not be tried again for ever.
 
 One defect of the harness is known and left: a run killed while it suspends an
 engine leaves three stopped processes behind. No verdict depends on it. The code
@@ -249,8 +261,9 @@ at the right part of the answer remains a matter of review.
 
 ## What a port must provide
 
-The harness runs a port as processes. Packet A has to agree on these seams,
-because the reference offers them only through its source:
+The harness runs a port as processes. The directory it expects is described in
+[Candidate](verification-harness.md#candidate). A port needs these seams, because
+the reference offers them only through its source:
 
 - a clock for tests, frozen or advancing, that every process reads. The `now` of
   SQLite stays real;
@@ -264,11 +277,11 @@ because the reference offers them only through its source:
 ## Decisions before the port
 
 1. **Budgets.** Freeze, change or reject the proposed values.
-2. **The limit of 50,000 Sessions.** Keep it and say so to the reader, or lift
-   it. The budget at 160,000 only makes sense if it is lifted.
-3. **Quota ticks.** Confirm that a port publishes nothing for a quota, which is a
-   deliberate difference from the reference. It then needs an entry in
-   `approved-changes.json`.
+2. **The limit of 50,000 Sessions.** Decided: a port keeps it, says so with a clear
+   error and does not try again for ever. No scenario holds a port to it yet.
+3. **Quota ticks.** Decided: a port publishes nothing for a quota reading alone. It
+   is written in `traceability/approved-behaviours.ts`, because it shows at more
+   places than `approved-changes.json` could list.
 4. **The guard.** The workflow that runs it can be changed by the pull request it
    judges, and the root `package.json` and lockfile decide what CI installs
    before it verifies. A rule of the repository closes that gap: a required review

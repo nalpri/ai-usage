@@ -1,7 +1,8 @@
-import { access, constants, open, readlink, realpath } from 'node:fs/promises';
+import { access, constants, readlink, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { VerificationRefusal } from '../refusal';
 import { runCommand } from '../run-command';
+import { readElf } from './elf';
 
 const TOOL_NAMES = [
   'cat',
@@ -20,7 +21,16 @@ const TOOL_NAMES = [
 
 type ToolName = (typeof TOOL_NAMES)[number];
 
-export type HostTools = Readonly<Record<ToolName, string>>;
+/** Under a key that no listing of the tools shows: none of these files is a tool, and none is ever run on the host. */
+const LIBRARIES = Symbol('libraries of the product');
+
+export type HostTools = Readonly<Record<ToolName, string>> & { readonly [LIBRARIES]?: readonly string[] };
+
+/** The same tools, for sandboxes that also hold these shared libraries, each at its own path. */
+export const withLibraries = (tools: HostTools, libraries: readonly string[]): HostTools => ({
+  ...tools,
+  [LIBRARIES]: libraries,
+});
 
 /** NixOS keeps setuid wrappers here; a wrapper refuses to run inside a user namespace. */
 const SETUID_WRAPPERS = '/run/wrappers/';
@@ -79,32 +89,13 @@ export const zoneDirectory = async (): Promise<string> => {
 /** What still runs once the host's own files are out of reach. */
 const INNER_TOOLS = ['cat', 'env', 'mount', 'setpriv', 'umount'] as const satisfies readonly ToolName[];
 
-const ELF_HEADER_BYTES = 64;
-const ELF_64_LITTLE_ENDIAN = '7f454c460201';
-const PROGRAM_INTERPRETER = 3;
-
 /** The dynamic loader a 64-bit ELF program names, or nothing when it is linked statically. */
 export const programInterpreter = async (binary: string): Promise<string | undefined> => {
-  const file = await open(binary);
-  try {
-    const header = Buffer.alloc(ELF_HEADER_BYTES);
-    await file.read(header, 0, ELF_HEADER_BYTES, 0);
-    if (header.toString('hex', 0, 6) !== ELF_64_LITTLE_ENDIAN) {
-      throw new VerificationRefusal('sandbox.unavailable', `${path.basename(binary)} is not a 64-bit ELF program.`);
-    }
-    const entryBytes = header.readUInt16LE(54);
-    const table = Buffer.alloc(entryBytes * header.readUInt16LE(56));
-    await file.read(table, 0, table.length, Number(header.readBigUInt64LE(32)));
-    for (let entry = 0; entry < table.length; entry += entryBytes) {
-      if (table.readUInt32LE(entry) === PROGRAM_INTERPRETER) {
-        const name = Buffer.alloc(Number(table.readBigUInt64LE(entry + 32)));
-        await file.read(name, 0, name.length, Number(table.readBigUInt64LE(entry + 8)));
-        return name.toString('utf8', 0, name.indexOf(0));
-      }
-    }
-  } finally {
-    await file.close();
+  const elf = await readElf(binary);
+  if (elf === undefined) {
+    throw new VerificationRefusal('sandbox.unavailable', `${path.basename(binary)} is not a 64-bit ELF program.`);
   }
+  return elf.interpreter;
 };
 
 /** A line of the loader's trace: `name => path (address)` or `path (address)`. */
@@ -137,10 +128,11 @@ export const loadedObjects = async (binary: string): Promise<string[]> => {
 
 /**
  * The only host programs a sandbox sees beside its own directories: five system tools and the libraries they and Bun
- * load, file by file. An installed provider is therefore absent, not merely off the search path.
+ * load, file by file, and the libraries of a product that is made of native programs. An installed provider is
+ * therefore absent, not merely off the search path.
  */
 export const runtimeFiles = async (tools: HostTools, bun: string): Promise<string[]> => {
   const programs = INNER_TOOLS.map((name) => tools[name]);
   const libraries = await Promise.all([bun, ...programs].map(loadedObjects));
-  return [...new Set([...programs, ...libraries.flat()])].sort();
+  return [...new Set([...programs, ...libraries.flat(), ...(tools[LIBRARIES] ?? [])])].sort();
 };

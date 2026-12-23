@@ -1,0 +1,44 @@
+{
+  "allowedPaths": [
+    "docs/verification-handoff.md",
+    "docs/verification-harness.md",
+    "tools/verification"
+  ],
+  "attemptBudget": 3,
+  "behaviours": [
+    "The reference behind the programs and the transport of a candidate observes the same thing as the reference",
+    "Each fault that only a candidate can have is rejected by exactly the cases it breaks",
+    "What was decided for a port is a case that the reference misses, and everything else stays compared exactly",
+    "A program that is not there fails the scenarios that start it and no other",
+    "Native programs find the libraries of the system, and nothing of a candidate runs outside a sandbox"
+  ],
+  "checks": [
+    "H7.stand-in-passes",
+    "H7.holds-to-decisions",
+    "H7.loads-native-programs",
+    "H7.rejects-absent-program",
+    "H7.refuses-invalid-requests",
+    "H7.detects-candidate-mutations"
+  ],
+  "data": [
+    "sandbox/engine-decoy.ts",
+    "sandbox/http-client.ts",
+    "sandbox/reference-seams.ts",
+    "sandbox/store-dump.ts",
+    "stand-in/plot.js",
+    "stand-in/web.ts",
+    "traceability/approved-changes.json"
+  ],
+  "forbiddenEffects": [
+    "reading operator data",
+    "contacting a provider",
+    "changing the pinned reference",
+    "running a candidate outside a sandbox"
+  ],
+  "id": "H7",
+  "owner": "candidate",
+  "prerequisites": ["H4"],
+  "stopCondition": "The stand-in differs from the reference and no rule of the transport explains it.",
+  "title": "Judge a candidate made of native programs",
+  "version": 1
+}

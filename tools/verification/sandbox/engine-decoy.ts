@@ -1,22 +1,18 @@
 /**
- * Runs one command beside an engine that is not one: `bun engine-decoy.ts <product directory> <port> <database>
- * <milliseconds> <command…>`. It publishes the address a client of the reference looks for, accepts connections and
- * answers none. Prints how the command ended, at the latest after the time given, and how many connections came.
+ * Runs one command beside an engine that is not one: `bun engine-decoy.ts <installation> <port> <database>
+ * <milliseconds> <command…>`. It publishes the address a client of the engine looks for, as the private protocol
+ * writes it, accepts connections and answers none. Prints how the command ended, at the latest after the time given,
+ * and how many connections came. It runs none of the product's own code, which an implementation may not have.
  */
+import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { rmdir } from 'node:fs/promises';
+import { mkdir, rm, rmdir, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import path from 'node:path';
 
-const [product = '', port = '', databasePath = '', timeoutMs = '', ...command] = process.argv.slice(2);
-const load = (file: string): Promise<Record<string, unknown>> => import(path.join(product, file));
+const PROTOCOL_VERSION = 5;
 
-const [{ publishUsageEngineRendezvous }, { createUsageEngineBearerToken, usageEngineTargetIdFor }] = (await Promise.all(
-  [load('apps/usage-engine/src/rendezvous-file.ts'), load('packages/usage-engine-control/src/rendezvous.ts')],
-)) as [
-  Record<string, (publication: unknown) => Promise<{ remove: () => Promise<void> }>>,
-  Record<string, (input: unknown) => unknown>,
-];
+const [installation = '', port = '', databasePath = '', timeoutMs = '', ...command] = process.argv.slice(2);
 
 let connections = 0;
 const server = createServer((socket) => {
@@ -29,33 +25,49 @@ await new Promise<void>((resolve) => {
 });
 const stateDirectory = path.join(path.dirname(databasePath), 'engine');
 const hadStateDirectory = existsSync(stateDirectory);
-const published = await publishUsageEngineRendezvous?.({
+const rendezvous = path.join(stateDirectory, 'rendezvous.json');
+const published = {
   instanceId: crypto.randomUUID(),
   port: Number(port),
-  stateDirectory,
+  protocolVersion: PROTOCOL_VERSION,
   // A client looks no further when the engine serves another installation or another store.
-  targetId: usageEngineTargetIdFor?.({ configCwd: product, databasePath }),
-  token: createUsageEngineBearerToken?.('A'.repeat(43)),
-});
-const child = Bun.spawn(command, { stderr: 'pipe', stdin: 'ignore', stdout: 'pipe' });
-let ending = 'exited';
-const deadline = setTimeout(() => {
-  ending = 'timeout';
-  child.kill('SIGKILL');
-}, Number(timeoutMs));
-const [stdout, stderr] = await Promise.all([
-  new Response(child.stdout).text(),
-  new Response(child.stderr).text(),
-  child.exited,
-]);
-clearTimeout(deadline);
-if (ending === 'exited' && child.exitCode === null) {
-  ending = 'signalled';
-}
-await published?.remove();
+  targetId: createHash('sha256')
+    .update(JSON.stringify([databasePath, installation]))
+    .digest('hex'),
+  token: 'A'.repeat(43),
+};
+await mkdir(stateDirectory, { mode: 0o700, recursive: true });
+await writeFile(rendezvous, `${JSON.stringify(published)}\n`, { flag: 'wx', mode: 0o600 });
+
+/** How the command ended. One that cannot be started ends as it does under a shell. */
+const run = async () => {
+  let child: Bun.Subprocess<'ignore', 'pipe', 'pipe'>;
+  try {
+    child = Bun.spawn(command, { stderr: 'pipe', stdin: 'ignore', stdout: 'pipe' });
+  } catch {
+    return { ending: 'exited', exitCode: 127, stderr: `${command[0]} cannot be started.\n`, stdout: '' };
+  }
+  let isOver = false;
+  const deadline = setTimeout(() => {
+    isOver = true;
+    child.kill('SIGKILL');
+  }, Number(timeoutMs));
+  const [stdout, stderr] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ]);
+  clearTimeout(deadline);
+  const { exitCode } = child;
+  const ended = exitCode === null ? 'signalled' : 'exited';
+  return { ending: isOver ? 'timeout' : ended, exitCode, stderr, stdout };
+};
+
+const result = await run();
+await rm(rendezvous);
 if (!hadStateDirectory) {
   // Made for this decoy alone. With anything of the command in it, it stays, and shows.
   await rmdir(stateDirectory).catch(() => undefined);
 }
-process.stdout.write(`${JSON.stringify({ connections, ending, exitCode: child.exitCode, stderr, stdout })}\n`);
+process.stdout.write(`${JSON.stringify({ connections, ...result })}\n`);
 process.exit(0);

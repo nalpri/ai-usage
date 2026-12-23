@@ -3,6 +3,7 @@ import { byCodeUnit, canonicalJson, digestJson, type JsonValue } from '../digest
 import { VerificationRefusal } from '../refusal';
 import { type Clock, INNER, INTERRUPTED_LOG, TRANSPILER_CACHE } from '../sandbox/environment';
 import { decodeFixture, type Fixture } from '../sandbox/fixture';
+import type { HostTools } from '../sandbox/host-tools';
 import type { ProductTree } from '../sandbox/namespace';
 import { type Sandbox, withSandbox } from '../sandbox/sandbox';
 import { captureTree } from '../sandbox/world';
@@ -42,12 +43,16 @@ export interface Scenario {
   /** The points at which it kills the application. */
   readonly interruptions?: readonly InterruptionPoint[];
   readonly perform: (player: Player) => Promise<void>;
+  /** Facts that only a port is held to: what was decided to differ. The reference itself misses each of them. */
+  readonly portCases?: readonly Case[];
   /** Tables that an action leaves to chance, by design of the reference. Their rows are then not compared. */
   readonly undecided?: Readonly<Record<string, readonly string[]>>;
 }
 
 export interface ReplayOptions {
   readonly adapter: Adapter;
+  /** Those of the host, unless the implementation needs a sandbox that holds more. */
+  readonly hostTools?: HostTools;
   /** Host directory created for this replay alone. */
   readonly root: string;
   readonly timeZone?: string;
@@ -250,8 +255,10 @@ export const replay = async (scenario: Scenario, options: ReplayOptions): Promis
   for (const point of scenario.interruptions ?? []) {
     tree = await withInterruption(tree, options.adapter.interruptions[point]);
   }
-  const recording = await withSandbox({ fixture, layout: places, root: options.root, tree }, (sandbox) =>
-    record(sandbox, scenario, options, homeBelowWork),
+  const { hostTools, root } = options;
+  const recording = await withSandbox(
+    { fixture, layout: places, root, tree, ...(hostTools === undefined ? {} : { hostTools }) },
+    (sandbox) => record(sandbox, scenario, options, homeBelowWork),
   );
   const performed = new Set(recording.actions.map(({ record: { name } }) => name));
   const unknown = Object.keys(scenario.undecided ?? {}).find((name) => !performed.has(name));
