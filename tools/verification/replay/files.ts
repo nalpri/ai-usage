@@ -15,7 +15,7 @@ const STORE_FILES = /^<home>\/\.config\/ai-usage\/usage-store\.sqlite(?:-wal|-sh
  * implementations need not agree on it.
  */
 const PRIVATE_FILES =
-  /^(?:<logs>|<home>\/\.cache\/(?:ai-usage|bun)|<home>\/\.config\/ai-usage\/(?:engine|[a-z-]+-cache\.json))(?:\/|$)/;
+  /^(?:<logs>|<home>\/\.cache\/(?:ai-usage|bun)|<home>\/\.config\/ai-usage\/(?:engine|[a-z-]+-cache\.(?:json|sqlite(?:-wal|-shm)?)))(?:\/|$)/;
 const CACHES = '<home>/.cache';
 /** How other programs find a serving engine and what lets them in: gone with it, its owner's alone, never published. */
 const RENDEZVOUS = '<home>/.config/ai-usage/engine/rendezvous.json';
