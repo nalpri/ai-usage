@@ -1,0 +1,346 @@
+//! The Rust store beside the TypeScript application: one lease and one database for both.
+//!
+//! These tests start the TypeScript code with `bun`, and need its dependencies: `bun install --frozen-lockfile`, then
+//! `cargo test --package ai-usage-store-writer --test typescript -- --include-ignored`.
+#![allow(
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "the helpers of these tests fail with the test"
+)]
+
+use std::io::{BufRead as _, BufReader, Write as _};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdout, Command, Stdio};
+
+use ai_usage_platform::clock::Clock;
+use ai_usage_store::StoreSnapshot;
+use ai_usage_store_writer::quota::{QuotaBatch, QuotaItem, import_batch};
+use ai_usage_store_writer::{LeaseError, LeaseRequest, LeaseState, StoreWriter, WriterLease, inspect_lease};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+/// Tells this test program to be a Rust engine that takes the lease the variable describes.
+const HOLD: &str = "STORE_WRITER_TEST_HOLD";
+
+/// A process that takes the lease of a store, in one language or the other. It says what it did on its output.
+struct Peer {
+    process: Child,
+    answers: BufReader<ChildStdout>,
+}
+
+impl Drop for Peer {
+    fn drop(&mut self) {
+        // One that has ended already is no failure.
+        let _is_killed = self.process.kill();
+        let _status = self.process.wait();
+    }
+}
+
+impl Peer {
+    fn start(command: &mut Command) -> Self {
+        let mut process = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let answers = BufReader::new(process.stdout.take().unwrap());
+        let mut peer = Self { process, answers };
+        assert_eq!(peer.answer()["outcome"], "ready");
+        peer
+    }
+
+    /// The next answer. The lines of the test harness around it are passed over.
+    fn answer(&mut self) -> Value {
+        loop {
+            let mut line = String::new();
+            assert_ne!(
+                self.answers.read_line(&mut line).unwrap(),
+                0,
+                "the peer ended without an answer"
+            );
+            if line.starts_with('{') {
+                return serde_json::from_str(&line).unwrap();
+            }
+        }
+    }
+
+    /// Lets the peer make its next step: take the lease, then give it back.
+    fn go_on(&mut self) {
+        self.process.stdin.as_mut().unwrap().write_all(b"\n").unwrap();
+    }
+
+    fn id(&self) -> u64 {
+        u64::from(self.process.id())
+    }
+}
+
+struct Store {
+    directory: TempDir,
+}
+
+impl Store {
+    fn new() -> Self {
+        Self {
+            directory: TempDir::new().unwrap(),
+        }
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.directory.path().canonicalize().unwrap().join(name)
+    }
+
+    fn database(&self) -> PathBuf {
+        self.path("store/usage-store.sqlite")
+    }
+
+    fn lock(&self) -> PathBuf {
+        self.path("store/usage-store.sqlite.engine.lock")
+    }
+
+    fn typescript(&self, instance_id: &str) -> Peer {
+        Peer::start(bun(self.directory.path()).arg("hold").arg(self.hold(instance_id)))
+    }
+
+    fn rust(&self, instance_id: &str) -> Peer {
+        Peer::start(
+            Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "rust_engine", "--nocapture"])
+                .env(HOLD, self.hold(instance_id)),
+        )
+    }
+
+    /// Each engine has a state directory of its own.
+    fn hold(&self, instance_id: &str) -> String {
+        json!({
+            "databasePath": self.database(),
+            "instanceId": instance_id,
+            "stateDirectory": self.path(instance_id),
+        })
+        .to_string()
+    }
+}
+
+/// The TypeScript side, with the directories of the user out of its reach.
+fn bun(home: &Path) -> Command {
+    let mut command = Command::new("bun");
+    command
+        .arg("--no-env-file")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/typescript/peer.js"))
+        .env("HOME", home)
+        .env("AI_USAGE_HOME", home)
+        .env_remove("AI_USAGE_DATABASE_PATH")
+        .env_remove("AI_USAGE_ENGINE_STATE_DIR");
+    command
+}
+
+fn ask_typescript(operation: &str, input: &Value) -> Value {
+    let home = TempDir::new().unwrap();
+    let output = bun(home.path()).arg(operation).arg(input.to_string()).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+/// Does its work only in the processes that [`Store::rust`] starts.
+#[test]
+fn rust_engine() {
+    let Ok(hold) = std::env::var(HOLD) else {
+        return;
+    };
+    let hold: Value = serde_json::from_str(&hold).unwrap();
+    let path = |key: &str| PathBuf::from(hold[key].as_str().unwrap());
+    let wait = || std::io::stdin().read_line(&mut String::new()).unwrap();
+    println!("\n{}", json!({ "outcome": "ready" }));
+    wait();
+    let taken = WriterLease::acquire(
+        LeaseRequest {
+            database: &path("databasePath"),
+            instance_id: hold["instanceId"].as_str().unwrap(),
+            state_directory: &path("stateDirectory"),
+        },
+        &Clock::from_environment().unwrap(),
+    );
+    match taken {
+        Ok(lease) => {
+            println!("{}", json!({ "outcome": "acquired" }));
+            wait();
+            lease.release().unwrap();
+            println!("{}", json!({ "outcome": "released" }));
+        }
+        Err(error) => {
+            let outcome = if matches!(error, LeaseError::Contended(_)) {
+                "contended"
+            } else {
+                "failed"
+            };
+            println!("{}", json!({ "message": error.to_string(), "outcome": outcome }));
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs the dependencies of the TypeScript application"]
+fn one_engine_holds_the_lease_whatever_its_language() {
+    let languages: [fn(&Store, &str) -> Peer; 2] = [Store::typescript, Store::rust];
+    for [first, second] in [languages, [Store::rust, Store::typescript]] {
+        let store = Store::new();
+        let mut holder = first(&store, "engine-1");
+        holder.go_on();
+        assert_eq!(holder.answer()["outcome"], "acquired");
+
+        let mut refused = second(&store, "engine-2");
+        refused.go_on();
+        assert_eq!(
+            refused.answer(),
+            json!({
+                "message":
+                    format!("Usage engine lock {} is owned by live PID {}.", store.lock().display(), holder.id()),
+                "outcome": "contended",
+            })
+        );
+        let held = LeaseState::Held {
+            instance_id: "engine-1".to_owned(),
+            pid: holder.id(),
+            is_live: true,
+        };
+        assert_eq!(inspect_lease(&store.database()).unwrap().state, held);
+        assert_eq!(
+            ask_typescript("inspect", &json!({ "databasePath": store.database() })),
+            json!({ "instanceId": "engine-1", "path": store.lock(), "pid": holder.id(), "state": "live" })
+        );
+
+        holder.go_on();
+        assert_eq!(holder.answer()["outcome"], "released");
+        let mut next = second(&store, "engine-3");
+        next.go_on();
+        assert_eq!(next.answer()["outcome"], "acquired");
+    }
+}
+
+#[test]
+#[ignore = "needs the dependencies of the TypeScript application"]
+fn either_engine_recovers_the_lease_of_a_killed_one() {
+    let languages: [fn(&Store, &str) -> Peer; 2] = [Store::typescript, Store::rust];
+    for [first, second] in [languages, [Store::rust, Store::typescript]] {
+        let store = Store::new();
+        let mut killed = first(&store, "engine-1");
+        killed.go_on();
+        assert_eq!(killed.answer()["outcome"], "acquired");
+        drop(killed);
+        assert!(store.lock().exists());
+
+        let mut next = second(&store, "engine-2");
+        next.go_on();
+        let answer = next.answer();
+        assert_eq!(answer["outcome"], "acquired", "{answer}");
+        next.go_on();
+        assert_eq!(next.answer()["outcome"], "released");
+        assert_eq!(std::fs::read_dir(store.path("store")).unwrap().count(), 0);
+    }
+}
+
+#[test]
+#[ignore = "needs the dependencies of the TypeScript application"]
+fn one_start_of_both_languages_recovers_a_dead_lease() {
+    for round in 0..8 {
+        let store = Store::new();
+        let mut killed = if round % 2 == 0 {
+            store.typescript("engine-dead")
+        } else {
+            store.rust("engine-dead")
+        };
+        killed.go_on();
+        assert_eq!(killed.answer()["outcome"], "acquired");
+        drop(killed);
+
+        let mut starts: Vec<Peer> = (0..3)
+            .flat_map(|index| {
+                [
+                    store.typescript(&format!("typescript-{index}")),
+                    store.rust(&format!("rust-{index}")),
+                ]
+            })
+            .collect();
+        for start in &mut starts {
+            start.go_on();
+        }
+        let answers: Vec<Value> = starts.iter_mut().map(Peer::answer).collect();
+        let count = |outcome: &str| answers.iter().filter(|answer| answer["outcome"] == outcome).count();
+        assert_eq!((count("acquired"), count("contended")), (1, 5), "{answers:#?}");
+        assert_eq!(std::fs::read_dir(store.path("store")).unwrap().count(), 1);
+    }
+}
+
+fn reading(minute: u32, used_percent: u32) -> Value {
+    json!({
+        "observation": {
+            "accountScope": "account-a", "machineId": "machine-one", "machineLabel": "Machine one",
+            "observedAt": format!("2026-07-15T10:{minute}:00.000Z"), "plan": "pro", "providerGeneratedAt": null,
+            "providerKey": "codex", "providerLabel": "Codex",
+            "resetCreditSummary": { "availableCount": 0, "credits": [] },
+            "source": { "confidence": "authoritative", "key": "codex-app-server", "mode": "poll" },
+            "state": "ok",
+            "windows": [
+                {
+                    "blocked": false, "group": null, "id": "codex:weekly", "label": "7d", "limitSeconds": 604_800,
+                    "remainingPercent": 100 - used_percent, "resetsAt": "2026-07-20T13:00:00.000Z", "scope": "global",
+                    "usedPercent": used_percent,
+                },
+                {
+                    "blocked": false, "group": null, "id": "Codex-primary", "label": "5h", "limitSeconds": 18_000,
+                    "remainingPercent": 99.5, "resetsAt": null, "scope": "global", "usedPercent": 0.5,
+                },
+            ],
+        },
+        "sourceEventKey": format!("event-{minute}"),
+    })
+}
+
+/// Imports the same readings in one language or the other, and gives the count of each answer.
+fn import(store: &Path, is_rust: bool, readings: &[Value]) -> [u64; 3] {
+    if is_rust {
+        let batch = QuotaBatch {
+            items: readings
+                .iter()
+                .map(|reading| QuotaItem {
+                    observation: reading["observation"].clone(),
+                    source_event_key: reading["sourceEventKey"].as_str().map(str::to_owned),
+                })
+                .collect(),
+            cursors: Vec::new(),
+            imported_at: "2026-07-15T12:00:00Z".parse().unwrap(),
+        };
+        let result = import_batch(&mut StoreWriter::open(store).unwrap(), &batch).unwrap();
+        return [result.inserted, result.coalesced, result.unchanged].map(|count| u64::try_from(count).unwrap());
+    }
+    let batch = json!({ "checkpointUpdates": [], "importedAt": "2026-07-15T12:00:00.000Z", "items": readings });
+    let result = ask_typescript("import", &json!({ "batch": batch, "dbPath": store }));
+    ["inserted", "coalesced", "unchanged"].map(|key| result[key].as_u64().unwrap())
+}
+
+#[test]
+#[ignore = "needs the dependencies of the TypeScript application"]
+fn either_application_goes_on_with_the_store_of_the_other() {
+    for is_rust_first in [true, false] {
+        let store = Store::new();
+        std::fs::create_dir(store.path("store")).unwrap();
+        let database = store.database();
+        assert_eq!(import(&database, is_rust_first, &[reading(10, 20)]), [1, 0, 0]);
+        // Known, unchanged since, and changed: each depends on what the other one stored.
+        let readings = [reading(10, 20), reading(15, 20), reading(16, 30)];
+        assert_eq!(import(&database, !is_rust_first, &readings), [1, 1, 1]);
+        assert_eq!(import(&database, is_rust_first, &readings), [0, 0, 3]);
+        assert_eq!(import(&database, is_rust_first, &[reading(17, 30)]), [0, 1, 0]);
+        let heads: Vec<(i64, String)> = StoreSnapshot::open(&database)
+            .unwrap()
+            .read("heads", |connection| {
+                Ok(connection
+                    .prepare("SELECT id, last_observed_at FROM provider_quota_observations ORDER BY id")?
+                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                    .collect::<Result<_, _>>()?)
+            })
+            .unwrap();
+        assert_eq!(
+            heads,
+            [
+                (1, "2026-07-15T10:15:00.000Z".to_owned()),
+                (2, "2026-07-15T10:17:00.000Z".to_owned())
+            ]
+        );
+    }
+}
