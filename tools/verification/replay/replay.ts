@@ -56,12 +56,12 @@ export interface ReplayOptions {
   readonly tree: ProductTree;
 }
 
+const STORE_TIMEOUT_MS = 30_000;
+const STORE_LIMIT_BYTES = 256 * 1024 * 1024;
+
 /** Past this, one replay is given up. It does not depend on how many others a check makes. */
 export const REPLAY_TIMEOUT_MS = 120_000;
 const EXPIRED = Symbol('expired');
-
-const STORE_TIMEOUT_MS = 30_000;
-const STORE_LIMIT_BYTES = 256 * 1024 * 1024;
 
 /** The harness's own files below the working directory. */
 const isHarnessFile = (relativePath: string): boolean =>
