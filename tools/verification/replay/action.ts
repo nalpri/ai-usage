@@ -62,6 +62,13 @@ export type ProductAction = SingleAction | StepsAction;
 export const partsOf = (action: Action): readonly Action[] =>
   action.kind === 'steps' ? Object.values(action.steps) : [action];
 
+const WITHOUT_ENGINE: ReadonlySet<Action['kind']> = new Set(['cli', 'plot', 'procedures', 'web']);
+
+/** Whether an action starts no engine. The one that a command line finds beside it is no real one. */
+export const isWithoutEngine = (action: Action): boolean =>
+  (action.kind === 'cli' || !('besideEngine' in action && action.besideEngine === true)) &&
+  partsOf(action).every(({ kind }) => WITHOUT_ENGINE.has(kind));
+
 /** The harness itself reads the logical content of the store. */
 export type Action = ProductAction | { readonly kind: 'store' };
 
@@ -95,6 +102,11 @@ export interface ActionRecord {
   readonly leftRunning: number;
   readonly name: string;
   readonly result: JsonValue;
+  /**
+   * Whether an action that starts no engine and changes no row left other bytes in the store or its log. An engine may
+   * tidy both. A command that collects or renames writes rows, which `stored` tells.
+   */
+  readonly rewrittenByReader: boolean;
   readonly store: StoreState;
   /** Whether the rows or the schema of the store differ from before. Its pages and its write-ahead log may. */
   readonly stored: 'changed' | 'unchanged';

@@ -2,7 +2,7 @@ import type { Rejection } from '../checks';
 import { canonicalJson, type JsonValue, sha256 } from '../digest';
 import type { Observation } from './action';
 import { type Difference, differences } from './difference';
-import type { Scenario } from './replay';
+import type { Case, Scenario } from './replay';
 
 /** Differences shown for one case or one pair of runs. The first ones tell what went wrong. */
 const SHOWN = 5;
@@ -34,10 +34,30 @@ export interface MissedCase {
   readonly id: string;
 }
 
+/** What reading an answer of another shape than the expected one throws. */
+const isUnreadable = (error: unknown): error is Error =>
+  error instanceof TypeError || error instanceof SyntaxError || error instanceof RangeError;
+
+/**
+ * What a case finds. An application may answer in a shape the case cannot read. That is a difference to report under
+ * the case. A case that asks for an action the scenario does not have is still an error of the harness.
+ */
+const projectionOf = ({ project }: Case, observation: Observation): JsonValue => {
+  try {
+    return project(observation);
+  } catch (error) {
+    if (!isUnreadable(error)) {
+      throw error;
+    }
+    return { unreadable: error.name };
+  }
+};
+
 /** The cases whose projection is not what the harness holds the scenario to. */
 export const missedCases = (scenario: Scenario, observation: Observation): MissedCase[] =>
-  scenario.cases.flatMap(({ expected, id, project }) => {
-    const found = differences(expected, project(observation));
+  scenario.cases.flatMap((held) => {
+    const { expected, id } = held;
+    const found = differences(expected, projectionOf(held, observation));
     return found.length === 0 ? [] : [{ differences: found, id }];
   });
 

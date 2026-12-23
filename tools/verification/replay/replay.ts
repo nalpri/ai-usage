@@ -10,6 +10,7 @@ import {
   type Action,
   type ActionRecord,
   type InterruptionPoint,
+  isWithoutEngine,
   type Observation,
   type ProcedureCall,
   partsOf,
@@ -19,7 +20,7 @@ import { withInterruption } from './alterations';
 import { conversationsOf } from './conversations';
 import { operationsAskedFor, storeObjectsRead } from './exercised';
 import { type FileIdentities, nameFileIdentities } from './file-identity';
-import { fileRecords, isStorePrivate } from './files';
+import { fileRecords, isStorePrivate, isStoreRewritten } from './files';
 import { createLabeller, identifiersIn } from './opaque';
 import { atPlaces, labelPlaces } from './places';
 import { labelContent, readContent, type StoreDump } from './store-content';
@@ -207,6 +208,7 @@ const record = async (
           leftRunning,
           name,
           result: outcome,
+          rewrittenByReader: !hasStored && isWithoutEngine(action) && isStoreRewritten(states, places),
           store: { exists, integrity, isPrivate: isStorePrivate(after.manifest, places), userVersion },
           stored: hasStored ? 'changed' : 'unchanged',
         },
