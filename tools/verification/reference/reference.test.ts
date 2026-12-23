@@ -5,6 +5,7 @@ import path from 'node:path';
 import { digestTree, sha256 } from '../digest';
 import { VerificationRefusal } from '../refusal';
 import { hostToolEnvironment, requireCommand } from '../run-command';
+import { PINNED_BUN_VARIABLE } from '../toolchain';
 import { compareInventories, loadRegisteredInventory } from './inventory-check';
 import { digestReferenceSource, exportReferenceSource, materializeReference, verifyReferenceTree } from './materialize';
 import { assertSupportedPlatform, hostPlatform, loadReferencePin, type ReferencePin } from './pin';
@@ -20,6 +21,8 @@ const git = (...args: string[]): Promise<string> =>
     { cwd: repository, env: hostToolEnvironment() },
     'test.git-failed',
   );
+
+const configuredBun = process.env[PINNED_BUN_VARIABLE];
 
 const commitSource = async (): Promise<ReferencePin> => {
   await writeFile(path.join(repository, 'bun.lock'), 'locked\n');
@@ -44,12 +47,21 @@ const commitSource = async (): Promise<ReferencePin> => {
 };
 
 beforeEach(async () => {
+  // These references are pinned to the Bun that runs the tests, whatever the operator named for the real one.
+  process.env[PINNED_BUN_VARIABLE] = process.execPath;
   root = await mkdtemp(path.join(tmpdir(), 'verification-reference-'));
   repository = path.join(root, 'repository');
   await mkdir(repository);
 });
 
-afterEach(() => rm(root, { force: true, recursive: true }));
+afterEach(async () => {
+  if (configuredBun === undefined) {
+    delete process.env[PINNED_BUN_VARIABLE];
+  } else {
+    process.env[PINNED_BUN_VARIABLE] = configuredBun;
+  }
+  await rm(root, { force: true, recursive: true });
+});
 
 describe('the committed pin', () => {
   test('is a full commit that carries pull request 250 and matches the registered inventory', async () => {

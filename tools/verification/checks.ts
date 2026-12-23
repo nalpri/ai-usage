@@ -1,4 +1,6 @@
-import type { JsonValue } from './digest';
+import { withDeadline } from './deadline';
+import { canonicalJson, type JsonValue } from './digest';
+import { assertPublishable } from './evidence';
 import type { ReferenceTree } from './reference/materialize';
 import type { ReferencePin } from './reference/pin';
 import { errorCode, errorMessage, VerificationRefusal } from './refusal';
@@ -32,7 +34,11 @@ export interface Check {
   /** A challenge injects one fault and passes only when the named detector rejects it. */
   readonly kind: 'challenge' | 'requirement';
   readonly run: (context: CheckContext) => Promise<CheckReport>;
+  /** Past this, the check is given up without a verdict. */
+  readonly timeoutMs?: number;
 }
+
+const DEFAULT_CHECK_TIMEOUT_MS = 120_000;
 
 export const passed = (reason: string, evidence?: JsonValue): CheckReport =>
   evidence === undefined ? { reason, verdict: 'pass' } : { evidence, reason, verdict: 'pass' };
@@ -100,6 +106,17 @@ const describeError = (error: unknown): { readonly detail: string; readonly repo
   };
 };
 
+/** The message of a refusal may quote its input. One that may not be published is said to be missing. */
+const withheldIfPrivate = (report: CheckReport, onDiagnostic: (detail: string) => void): CheckReport => {
+  try {
+    assertPublishable('The refusal', report.evidence ?? null);
+    return report;
+  } catch {
+    onDiagnostic(canonicalJson(report.evidence ?? null));
+    return { ...report, evidence: { message: 'Withheld: it names something private. The terminal shows it.' } };
+  }
+};
+
 /** `onDiagnostic` receives what a person needs to diagnose the check and a receipt must not hold. */
 export const runCheck = async (
   check: Check,
@@ -107,13 +124,16 @@ export const runCheck = async (
   onDiagnostic: (detail: string) => void = () => undefined,
 ): Promise<CheckReport> => {
   try {
-    return await check.run(context);
+    const expired: CheckReport = { reason: 'harness.check-timeout', verdict: 'invalid' };
+    const report = await withDeadline(check.run(context), check.timeoutMs ?? DEFAULT_CHECK_TIMEOUT_MS, expired);
+    assertPublishable(`The evidence of ${check.id}`, report.evidence ?? null);
+    return report;
   } catch (error) {
     const { detail, report } = describeError(error);
     if (detail !== '') {
       onDiagnostic(detail);
     }
-    return report;
+    return withheldIfPrivate(report, onDiagnostic);
   }
 };
 

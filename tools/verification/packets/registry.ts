@@ -1,5 +1,6 @@
 import type { PacketImplementation } from '../verify';
 import { h0 } from './h0';
+import { h1 } from './h1';
 
 /** Every packet with code behind it. A declared packet absent from here is refused, not skipped. */
-export const PACKETS: Readonly<Record<string, PacketImplementation>> = { H0: h0 };
+export const PACKETS: Readonly<Record<string, PacketImplementation>> = { H0: h0, H1: h1 };

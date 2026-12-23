@@ -88,8 +88,12 @@ const runStatus = async (): Promise<Outcome> => {
   return statuses.every(({ state }) => state === 'passed') ? 'pass' : 'invalid';
 };
 
-const reportCheck = ({ durationMs, id, reason, verdict }: CheckResult): void =>
+const reportCheck = ({ durationMs, evidence, id, reason, verdict }: CheckResult): void => {
   report(`${verdict.padEnd(7)} ${id} (${reason}, ${durationMs} ms)`);
+  if (verdict !== 'pass' && evidence !== undefined) {
+    report(JSON.stringify(evidence, null, 2));
+  }
+};
 
 const runVerify = async (requested: readonly string[], record: boolean): Promise<Outcome> => {
   const pin = await loadReferencePin();
@@ -122,9 +126,9 @@ const dispatch = (args: readonly string[]): Promise<Outcome> => {
   return Promise.resolve('invalid');
 };
 
-if (import.meta.main) {
+const run = async (args: readonly string[]): Promise<Outcome> => {
   try {
-    process.exitCode = EXIT_CODES[await dispatch(process.argv.slice(2))];
+    return await dispatch(args);
   } catch (error) {
     const { code, detail, message } =
       error instanceof VerificationRefusal
@@ -134,6 +138,13 @@ if (import.meta.main) {
       report(detail);
     }
     print({ code, message, verdict: 'invalid' });
-    process.exitCode = EXIT_CODES.invalid;
+    return 'invalid';
   }
+};
+
+if (import.meta.main) {
+  const outcome = await run(process.argv.slice(2));
+  process.exitCode = EXIT_CODES[outcome];
+  // Explicit, once the output is written: a check given up at its deadline may still hold the process.
+  process.stdout.write('', () => process.exit(EXIT_CODES[outcome]));
 }
