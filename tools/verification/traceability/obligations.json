@@ -318,7 +318,7 @@
     }
   },
   "counts": {
-    "cases": { "covered": 75, "pending": 0 },
+    "cases": { "covered": 76, "pending": 0 },
     "cli.command": { "covered": 35, "pending": 10 },
     "collection.source": { "covered": 6, "pending": 59 },
     "engine.command": { "covered": 12, "pending": 63 },
@@ -519,7 +519,8 @@
             "cli.refused-lines/reasons",
             "cli.refused-lines/effects",
             "config.invalid-values/refused",
-            "config.invalid-values/effects"
+            "config.invalid-values/effects",
+            "config.invalid-values/nothing-is-repeated"
           ]
         },
         "packet": "P"
@@ -569,7 +570,7 @@
         "evidence": {
           "absent": [],
           "degraded": [],
-          "disabled": [],
+          "disabled": ["config.effective-values/after-changes-at-once"],
           "healthy": [
             "report.pinned-revision/first-revision",
             "report.pinned-revision/after-a-newer-revision",
@@ -593,7 +594,7 @@
         "evidence": {
           "absent": [],
           "degraded": [],
-          "disabled": [],
+          "disabled": ["config.effective-values/both-files"],
           "healthy": ["cli.reports/rows"],
           "resumed": []
         },
@@ -659,7 +660,7 @@
         "evidence": {
           "absent": [],
           "degraded": [],
-          "disabled": ["config.effective-values/both-files"],
+          "disabled": [],
           "healthy": [],
           "resumed": []
         },
@@ -679,7 +680,7 @@
         "evidence": {
           "absent": [],
           "degraded": [],
-          "disabled": ["config.effective-values/after-changes-at-once"],
+          "disabled": [],
           "healthy": [],
           "resumed": []
         },

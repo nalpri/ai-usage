@@ -145,8 +145,8 @@ application may write to, and the scenario may change its settings on the way.
 | `cli.portable-files` | An export only its owner can read. Files merged twice or in another order make one report, and what they disagree on is said. Only what this machine did itself is stored |
 | `cli.stored-lookups` | The identity and the name of the machine, a quota and its history, and delegated jobs that nobody knows, with an engine and without one |
 | `cli.work-context` | The sessions, the task and the open question of a checkout, a branch, a project or a directory above them, and nothing of another checkout |
-| `config.effective-values` | What the home directory and the installation set, which of them wins, where a relative path starts, what is imported below the installation, and four settings changed at once |
-| `config.invalid-values` | Four configurations that cannot be used: what would write is refused, what was stored is still read, and nothing in the file is repeated |
+| `config.effective-values` | What the home directory and the installation set, which of them wins, where a relative path starts, what is imported below the installation, what a paused source keeps, and several settings changed at once |
+| `config.invalid-values` | Four configurations that cannot be used: what would write is refused, what was stored is still read, and nothing in the file is repeated, in an answer, in telemetry or in a log |
 
 Every scenario runs twice and the two observations must be equal. The checks of
 one verification share the first of these runs: it is also the one that other
@@ -167,6 +167,11 @@ port must have the same two built in. Before it dies, the process prints which
 point it reached and whether its transaction is open. The scenario fails unless
 both were. A killed process logs in a directory of its own: the lock it leaves
 on its log is waited for by the wall clock, which a frozen clock never moves.
+
+A scenario may declare values that nobody may be told. Each action is searched
+for them, in all that a program says and in every file it changed, before
+telemetry and logs are set aside. The observation says where one was found and
+never repeats it.
 
 Private files are `engine/`, `*-cache.json` and `*-cache.sqlite` in `~/.config/ai-usage`, and
 `ai-usage` and `bun` in `~/.cache`. A changed file anywhere else, a source

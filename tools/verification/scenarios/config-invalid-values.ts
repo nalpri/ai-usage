@@ -54,12 +54,16 @@ export const configInvalidValues: Scenario = {
       project: (observation) => byName(({ stored }) => projectsIn(stored), observation),
     },
     {
-      expected: { effects: NAMES.map(() => NO_EFFECTS), told: false },
+      expected: NAMES.map(() => NO_EFFECTS),
       id: 'config.invalid-values/effects',
-      project: (observation) => ({
-        effects: effectsOfActions(observation, NAMES),
-        told: NAMES.some((name) => JSON.stringify(stepsOf(observation, name)).includes(PRIVATE)),
-      }),
+      project: (observation) => effectsOfActions(observation, NAMES),
+    },
+    {
+      // Neither to whoever runs it, nor in telemetry, a log or any other file.
+      expected: [],
+      id: 'config.invalid-values/nothing-is-repeated',
+      project: ({ actions }) =>
+        actions.flatMap(({ betrays = [], name }) => betrays.map((where) => ({ action: name, where }))),
     },
     {
       // Nothing was changed on its way to being repaired.
@@ -68,6 +72,7 @@ export const configInvalidValues: Scenario = {
       project: (observation) => projectsIn(stepsOf(observation, 'repaired').collect),
     },
   ],
+  confidential: [PRIVATE],
   configuration: NAMED,
   fixture: {
     files: { ...machineFiles, ...claudeTranscript(SESSION) },
