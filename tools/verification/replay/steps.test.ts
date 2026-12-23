@@ -1,0 +1,103 @@
+import { describe, expect, test } from 'bun:test';
+import type { JsonValue } from '../digest';
+import type { StepsAction } from './action';
+import { operationsAskedFor } from './exercised';
+import { atPlaces } from './places';
+import { assertInterruptible, inputOf } from './replay';
+import { type Ask, performSteps, type StepPerformer } from './steps';
+
+const cli = (word: string) => ({ arguments: [word], kind: 'cli' }) as const;
+const status = { kind: 'engine-http', requests: [{ method: 'GET', path: '/v1/status' }] } as const;
+
+/** Tells in which order things begin and end. */
+const recording = ({ engineEnds = false } = {}) => {
+  const told: string[] = [];
+  const performer: StepPerformer = {
+    beside: async (during) => {
+      const ask: Ask = async (requests) => {
+        await Promise.resolve();
+        told.push(requests.length === 0 ? 'idle' : 'asked');
+        return requests.map(({ path }) => path);
+      };
+      return engineEnds ? { result: null, server: 'ended' } : { result: await during(ask), server: 'served' };
+    },
+    perform: async (step) => {
+      const [word = ''] = step.kind === 'cli' ? step.arguments : [];
+      told.push(`${word} begins`);
+      await Promise.resolve();
+      told.push(`${word} ends`);
+      return word;
+    },
+  };
+  return { performer, told };
+};
+
+const perform = async (action: Omit<StepsAction, 'kind'>, options?: { readonly engineEnds: boolean }) => {
+  const { performer, told } = recording(options);
+  return { result: await performSteps({ kind: 'steps', ...action }, performer), told };
+};
+
+describe('the steps of one action', () => {
+  test('follow each other in the order they are written, whatever their names', async () => {
+    const { result, told } = await perform({ steps: { b: cli('first'), a: cli('second') } });
+    expect(result).toEqual({ steps: { a: 'second', b: 'first' } });
+    expect(told).toEqual(['first begins', 'first ends', 'second begins', 'second ends']);
+  });
+
+  test('begin together when they are asked for at once', async () => {
+    const { told } = await perform({ atOnce: true, steps: { a: cli('first'), b: cli('second') } });
+    expect(told.slice(0, 2)).toEqual(['first begins', 'second begins']);
+  });
+
+  test('share one engine, which has nothing left to do between them', async () => {
+    const { result, told } = await perform({ besideEngine: true, steps: { a: cli('first'), b: status } });
+    expect(result).toEqual({ engine: 'served', steps: { a: 'first', b: { responses: ['/v1/status'] } } });
+    expect(told).toEqual(['idle', 'first begins', 'first ends', 'idle', 'asked', 'idle']);
+  });
+
+  test('leave no answer when the engine ended before them', async () => {
+    const { result } = await perform({ besideEngine: true, steps: { a: cli('first') } }, { engineEnds: true });
+    expect(result).toEqual({ engine: 'ended', steps: null });
+  });
+
+  test('count each for what it asks, and the engine beside them too', () => {
+    const steps = { a: cli('machine'), b: status };
+    expect(operationsAskedFor({ kind: 'steps', steps })).toEqual([
+      'cli.command/Machine',
+      'engine.mode/serve',
+      'engine.endpoint/GET /v1/status',
+    ]);
+    expect(operationsAskedFor({ besideEngine: true, kind: 'steps', steps: { a: cli('machine') } })).toEqual([
+      'engine.mode/serve',
+      'cli.command/Machine',
+    ]);
+  });
+
+  test('are each an input, without what they repeat of an answer', () => {
+    const asking = (word: string, cursor: JsonValue): JsonValue =>
+      inputOf({
+        kind: 'steps',
+        steps: {
+          a: cli(word),
+          b: { calls: [{ answered: ['cursor'], input: { cursor }, procedure: 'quota.history' }], kind: 'procedures' },
+        },
+      });
+    expect(asking('one', 'x')).toEqual(asking('one', 'y'));
+    expect(asking('one', 'x')).not.toEqual(asking('two', 'x'));
+  });
+
+  test('cannot hide a point to be killed at', () => {
+    const killed = { interruptedAt: 'publication', kind: 'engine-once', request: '' } as const;
+    expect(() => assertInterruptible({ id: 'one' }, { kind: 'steps', steps: { a: killed } })).toThrow(
+      expect.objectContaining({ code: 'replay.undeclared-interruption' }),
+    );
+  });
+});
+
+test('the home directory a scenario names is where the implementation has its own', () => {
+  const said = { b: ['<home>/a', 'x <home>'], a: 1 };
+  const placed = atPlaces(said, { home: '/work/home' });
+  expect(placed).toEqual({ a: 1, b: ['/work/home/a', 'x /work/home'] });
+  // Steps are performed in the order they are written.
+  expect(Object.keys(placed)).toEqual(['b', 'a']);
+});

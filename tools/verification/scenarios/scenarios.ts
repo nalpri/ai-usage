@@ -1,4 +1,8 @@
 import type { Scenario } from '../replay/replay';
+import { cliPortableFiles } from './cli-portable-files';
+import { cliRefusedLines } from './cli-refused-lines';
+import { cliReports } from './cli-reports';
+import { cliStoredLookups } from './cli-stored-lookups';
 import { collectionClaudeHistories } from './collection-claude-histories';
 import { engineCommandRefusal } from './engine-command-refusal';
 import { quotaProviderPoll } from './quota-provider-poll';
@@ -17,5 +21,9 @@ export const SCENARIOS: readonly Scenario[] = [
   engineCommandRefusal,
   storeInterruptedWrite,
   storeMissing,
+  cliRefusedLines,
+  cliReports,
+  cliPortableFiles,
+  cliStoredLookups,
   collectionClaudeHistories,
 ];

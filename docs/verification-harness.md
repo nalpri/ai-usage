@@ -119,6 +119,12 @@ engine, requests to the production web server, or a reading of the store. An
 sandbox, the fixture and everything observed: responses, exit codes, files
 changed, rows stored and what each fake tool was asked.
 
+One action may have several *steps*, one after the other or all at once, with a
+real engine beside them or without one. Each step has its own result, and what
+changed is told of the whole action. Many questions that change nothing cost
+about as much as one this way. A scenario names the home directory `<home>`, in
+an argument or in a file it brings: an implementation may have it anywhere.
+
 | Scenario | What it holds the application to |
 | --- | --- |
 | `quota.window-coverage` | Six confirmations of one value make four intervals, two segments and one gap. A replay adds nothing. The stored feed turns stale after fifteen minutes |
@@ -128,6 +134,10 @@ changed, rows stored and what each fake tool was asked.
 | `engine.command-refusal` | A refused command changes nothing, whichever way it is refused. The same command, allowed, is seen |
 | `store.interrupted-write` | An application killed while it imports quotas or publishes a report leaves nothing half written. Doing it again makes up for all of it, once |
 | `store.missing` | Readers that find no store answer that nothing is known, or say why. They make none and ask no provider, and the commands ask no engine either |
+| `cli.refused-lines` | Fifty-six command lines that cannot be carried out, those of retired commands included, each say why on standard error and exit with 1. No store is made |
+| `cli.reports` | One history as a table, as rows, as CSV and as a payload, sorted and filtered, collected by the command, by an engine beside it, or read from the store |
+| `cli.portable-files` | An export only its owner can read. Files merged twice or in another order make one report, and what they disagree on is said |
+| `cli.stored-lookups` | The identity and the name of the machine, a quota and its history, the context of some work and delegated jobs, with an engine and without one |
 
 Every scenario runs twice at once and the two observations must be equal. Each
 scenario then has facts of its own to meet, so that two runs that fail alike do
@@ -147,7 +157,7 @@ point it reached and whether its transaction is open. The scenario fails unless
 both were. A killed process logs in a directory of its own: the lock it leaves
 on its log is waited for by the wall clock, which a frozen clock never moves.
 
-Private files are `engine/` and `*-cache.json` in `~/.config/ai-usage`, and
+Private files are `engine/`, `*-cache.json` and `*-cache.sqlite` in `~/.config/ai-usage`, and
 `ai-usage` and `bun` in `~/.cache`. A changed file anywhere else, a source
 written again with the same content included, is a difference.
 
