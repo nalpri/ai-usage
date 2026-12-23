@@ -154,7 +154,6 @@ pub fn refuse_newer(version: i64) -> Result<(), StoreFailure> {
 
 /// Whether the table that names this machine is the one of this version.
 pub fn has_exact_local_machine_schema(connection: &Connection) -> Result<bool, rusqlite::Error> {
-    let single_spaced = |sql: &str| sql.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
     let stored = definition_of(connection, "usage_local_machine")?;
     Ok(stored.is_some_and(|sql| single_spaced(&sql) == single_spaced(LOCAL_MACHINE_SCHEMA)))
 }
@@ -229,10 +228,16 @@ fn definition_of(connection: &Connection, name: &str) -> Result<Option<String>, 
     Ok(sql.flatten())
 }
 
+/// A definition with the spaces and the case that mean nothing to SQLite made alike. To SQLite only ASCII has any: a
+/// Kelvin sign is no `k`, and a no-break space is part of a name.
+fn single_spaced(sql: &str) -> String {
+    let words: Vec<&str> = sql.split_ascii_whitespace().collect();
+    words.join(" ").to_ascii_lowercase()
+}
+
 /// A definition without `IF NOT EXISTS`, which SQLite does not keep, and without the spaces that change nothing.
 fn tightened(sql: &str) -> String {
-    let words: Vec<&str> = sql.split_whitespace().collect();
-    let mut text = words.join(" ").to_lowercase().replace("if not exists ", "");
+    let mut text = single_spaced(sql).replace("if not exists ", "");
     for (spaced, tight) in [(" (", "("), (" )", ")"), (" ,", ","), (", ", ","), ("( ", "(")] {
         text = text.replace(spaced, tight);
     }

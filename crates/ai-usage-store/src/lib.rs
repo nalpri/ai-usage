@@ -1,8 +1,8 @@
 //! Reading the usage database: query-only connections, decoders of every supported stored format, exact revisions and
 //! bounded pages. The Rust counterpart of the `reader` entry of `packages/usage-store`.
 //!
-//! A reader creates, migrates, repairs and checkpoints nothing. Whatever changes the database belongs to
-//! `ai-usage-store-writer`.
+//! A reader creates, migrates, repairs and checkpoints no database. Whatever changes one belongs to
+//! `ai-usage-store-writer`. [`StoreSnapshot`] says which files SQLite may add beside it.
 //!
 //! A request opens one [`StoreSnapshot`] and passes it to every read it makes.
 

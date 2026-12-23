@@ -11,6 +11,10 @@ use crate::{StoreErrorReason, StoreFailure};
 ///
 /// It takes the order of no language in particular, which is the one of English. The TypeScript application took the
 /// language of its process, and a few others sort some letters elsewhere.
+///
+/// The order is the one of Unicode 18, where Bun has Unicode 17. A character that is new or moved between the two sorts
+/// elsewhere: U+20C2 comes before `z` here, and after it in Bun. Two quota windows with such ids then have another
+/// fingerprint than in the TypeScript application, and one unchanged reading begins an interval.
 pub struct TextOrder(CollatorBorrowed<'static>);
 
 impl TextOrder {

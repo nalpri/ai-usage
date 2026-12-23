@@ -1,8 +1,8 @@
 //! JSON as the stored rows hold it: the bytes `JSON.stringify` writes for what `JSON.parse` read.
 //!
 //! The store keeps digests of such texts and compares them for ever, so a single other byte makes a known row look new.
-//! Two texts JavaScript accepts are refused when they are read: a number out of the range of a double, and an escaped
-//! half of a surrogate pair.
+//! What comes from outside is read with `ai_usage_domain::json_input`, which says how a text that JavaScript cut inside a
+//! character differs.
 
 use std::cmp::Ordering;
 
@@ -19,10 +19,12 @@ pub fn stringify(value: &Value) -> String {
     text
 }
 
-/// The text that is hashed: as [`stringify`], but the other members are in the order of their UTF-16 units.
+/// The text that is hashed: as [`stringify`], but the other members are in the order of their UTF-16 units. A member
+/// named `__proto__` is left out, as `canonicalJson` always lost it.
 pub fn canonical(value: &Value) -> String {
     let mut text = String::new();
     write_value(&mut text, value, &|entries| {
+        entries.retain(|(key, _)| *key != "__proto__");
         entries.sort_by(|(left, _), (right, _)| {
             index_order(left, right).then_with(|| {
                 if index_of(left).is_some() {

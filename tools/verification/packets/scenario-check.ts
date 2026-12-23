@@ -4,6 +4,7 @@ import { referenceAdapter } from '../replay/adapter';
 import { describeDifferences, missedCases, observationDifferences } from '../replay/judge';
 import { type ReplayOptions, replay, type Scenario } from '../replay/replay';
 import type { ProductTree } from '../sandbox/namespace';
+import { shareCleanRun } from './clean-runs';
 
 /** The reference in a directory of its own. */
 export const referenceRun = ({ temporaryDirectory }: CheckContext, name: string, tree: ProductTree): ReplayOptions => ({
@@ -12,14 +13,19 @@ export const referenceRun = ({ temporaryDirectory }: CheckContext, name: string,
   tree,
 });
 
-/** Two clean runs at once: they must agree with each other, then with what the scenario expects. */
+/**
+ * Two clean runs: they must agree with each other, then with what the scenario expects. The first one is the run that
+ * the other checks of this verification compare with. The second is this check's own.
+ */
 export const scenarioCheck = (packet: string, scenario: Scenario): Check => ({
   id: `${packet}.${scenario.id.replaceAll('.', '-')}`,
   kind: 'requirement',
   run: async (context) => {
     const tree = await context.webTree();
     const [first, second] = await Promise.all([
-      replay(scenario, referenceRun(context, 'first', tree)),
+      shareCleanRun({ adapter: referenceAdapter, tree }, scenario, () =>
+        replay(scenario, referenceRun(context, 'first', tree)),
+      ),
       replay(scenario, referenceRun(context, 'second', tree)),
     ]);
     const disagreements = observationDifferences(first, second);

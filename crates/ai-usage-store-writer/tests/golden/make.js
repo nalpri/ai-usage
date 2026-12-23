@@ -17,7 +17,7 @@ const [
     recordProviderQuotaSourceAttempt,
     retainProviderQuotaObservations,
   },
-  { runPromise },
+  { runPromise, sync },
 ] = await Promise.all([
   load('packages/usage-store/src/testing.ts'),
   load('packages/usage-store/src/provider-quota-store.ts'),
@@ -82,6 +82,15 @@ const cursor = (cursorKey, value) => ({ ...cursorOwner, cursor: value, cursorKey
 const importing = (items, checkpointUpdates = []) => ({
   input: { checkpointUpdates, importedAt: at('15T12:00'), items },
   operation: 'import',
+});
+
+/** Changes one instant of the latest observation of an account behind the back of the store. */
+const respelled = (column, text) => ({
+  input: {
+    sql: `UPDATE provider_quota_observations SET ${column} = '${text}'
+      WHERE id = (SELECT MAX(id) FROM provider_quota_observations WHERE account_scope = 'account-d')`,
+  },
+  operation: 'change',
 });
 
 const QUOTA_STEPS = [
@@ -162,6 +171,25 @@ const QUOTA_STEPS = [
   { input: { now: '2026-08-01T00:00:00.000Z' }, operation: 'retain' },
   { input: { now: '2026-08-01T00:00:00.000Z' }, operation: 'retain' },
   { input: { now: '2026-08-14T10:32:00.000Z' }, operation: 'retain' },
+  { input: { now: '1969-12-31T23:59:59.999Z' }, operation: 'retain' },
+  // Instants in a spelling no version writes are read as `Date.parse` reads them, and one that is none stays.
+  importing([reading('16T10:00', 40, { accountScope: 'account-d' })]),
+  respelled('last_observed_at', '2026-07-16T10:26:00Z'),
+  importing([reading('16T10:05', 40, { accountScope: 'account-d' })]),
+  respelled('last_observed_at', '2026-07-16T12:26:00.5+02:00'),
+  importing([
+    reading('16T10:26', 40, { accountScope: 'account-d' }),
+    reading('16T10:27', 40, { accountScope: 'account-d' }),
+  ]),
+  respelled('last_observed_at', 'never'),
+  importing([reading('16T10:28', 40, { accountScope: 'account-d' })]),
+  respelled('first_observed_at', '2026-07-16T10:00:00Z'),
+  importing([
+    reading('16T10:29', 40, { accountScope: 'account-d' }),
+    reading('16T10:30', 40, { accountScope: 'account-d' }),
+  ]),
+  respelled('first_observed_at', 'never'),
+  importing([reading('16T10:31', 40, { accountScope: 'account-d' })]),
 ];
 
 const QUOTA_TABLES = {
@@ -180,6 +208,12 @@ const quotaSteps = async (home) => {
   const operations = {
     attempt: (input) =>
       recordProviderQuotaSourceAttempt({ ...input, attemptedAt: new Date(input.attemptedAt), dbPath }),
+    change: ({ sql }) =>
+      sync(() => {
+        const database = new Database(dbPath);
+        database.exec(sql);
+        database.close(true);
+      }),
     clear: (input) => clearProviderQuotaCursors({ ...input, clearedAt: new Date(input.clearedAt), dbPath }),
     import: (input) => importProviderQuotaBatch({ ...input, dbPath, importedAt: new Date(input.importedAt) }),
     retain: (input) => retainProviderQuotaObservations({ dbPath, now: Date.parse(input.now) }),

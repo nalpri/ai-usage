@@ -6,10 +6,11 @@
 //!
 //! An operation takes no writer lease, as in the reference: the harness runs it while nothing else writes.
 
-use std::io::{self, Write as _};
+use std::io::{self, Read as _, Write as _};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use ai_usage_domain::json_input;
 use ai_usage_store::StoreError;
 use ai_usage_store_writer::StoreWriter;
 use ai_usage_store_writer::quota::{QuotaBatch, QuotaItem, import_batch};
@@ -24,8 +25,8 @@ const USAGE: u8 = 64;
 enum SeamError {
     #[error("the input cannot be read: {0}")]
     Input(#[from] serde_json::Error),
-    #[error("the answer cannot be written: {0}")]
-    Output(#[from] io::Error),
+    #[error("the input cannot be read or the answer written: {0}")]
+    Stream(#[from] io::Error),
 }
 
 #[expect(
@@ -64,7 +65,9 @@ struct ImportedItem {
 
 /// Imports readings with the keys that a replay is recognised by. No source takes such a key from outside.
 fn import_quota() -> Result<(), SeamError> {
-    let input: ImportQuota = serde_json::from_reader(io::stdin().lock())?;
+    let mut text = String::new();
+    io::stdin().lock().read_to_string(&mut text)?;
+    let input: ImportQuota = json_input::from_str(&text)?;
     let batch = QuotaBatch {
         items: input
             .items

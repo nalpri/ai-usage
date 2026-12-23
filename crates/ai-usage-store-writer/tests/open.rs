@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use ai_usage_store::{StoreErrorReason, StoreFailure, StoreSnapshot};
 use ai_usage_store_writer::StoreWriter;
-use rusqlite::Connection;
 use rusqlite::types::ValueRef;
+use rusqlite::{Connection, ErrorCode};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -93,6 +93,25 @@ fn a_new_store_is_private_to_its_owner() {
         assert_eq!(mode_of(&PathBuf::from(format!("{}{suffix}", path.display()))), 0o600);
     }
     drop(writer);
+}
+
+#[test]
+fn a_writer_locks_at_once_and_syncs_its_checkpoints() {
+    let directory = TempDir::new().unwrap();
+    let path = store_in(&directory);
+    let mut writer = StoreWriter::open(&path).unwrap();
+    let other = Connection::open(&path).unwrap();
+    other.busy_timeout(Duration::ZERO).unwrap();
+    let synchronous: i64 = writer
+        .transaction("test", |transaction| {
+            // Nothing is written yet.
+            let refused = other.execute_batch("BEGIN IMMEDIATE").unwrap_err();
+            assert_eq!(refused.sqlite_error_code(), Some(ErrorCode::DatabaseBusy));
+            Ok(transaction.query_row("PRAGMA synchronous", [], |row| row.get(0))?)
+        })
+        .unwrap();
+    // NORMAL. With 0, OFF, a power loss may damage the file.
+    assert_eq!(synchronous, 1);
 }
 
 #[test]

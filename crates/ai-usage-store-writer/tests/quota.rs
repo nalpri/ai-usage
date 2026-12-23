@@ -103,6 +103,9 @@ fn perform(writer: &mut StoreWriter, operation: &str, input: &Value) -> Result<V
             instant_of(&input["attemptedAt"]),
         )
         .map(|()| Value::Null),
+        "change" => writer
+            .transaction("change", |transaction| Ok(transaction.execute(input["sql"].as_str().unwrap(), [])?))
+            .map(|_| Value::Null),
         "clear" => {
             let keys: Vec<String> = input["cursorKeys"].as_array().unwrap().iter().map(text_of).collect();
             clear_cursors(writer, &source_of(input), &keys, instant_of(&input["clearedAt"])).map(|()| Value::Null)
@@ -149,13 +152,16 @@ fn readings_become_the_rows_the_typescript_store_makes() {
     let mut expected: BTreeMap<&str, String> = BTreeMap::new();
     for (index, step) in steps.as_array().unwrap().iter().enumerate() {
         let operation = step["operation"].as_str().unwrap();
-        match perform(&mut writer, operation, &step["input"]) {
-            Ok(result) => assert_eq!(stringify(&result), stringify(&step["result"]), "step {index}"),
+        // A step has a result or a failure. Asking for the one it has not gives nothing, and not a null.
+        let (result, failure) = match perform(&mut writer, operation, &step["input"]) {
+            Ok(result) => (Some(stringify(&result)), None),
             Err(error) => {
                 let failure = format!("UsageStoreError: {error}").replace(path.to_str().unwrap(), "<store>");
-                assert_eq!(step["failure"], failure, "step {index}");
+                (None, Some(Value::from(failure)))
             }
-        }
+        };
+        assert_eq!(result, step.get("result").map(stringify), "step {index}");
+        assert_eq!(failure.as_ref(), step.get("failure"), "step {index}");
         for (table, rows) in step["tables"].as_object().unwrap() {
             expected.insert(table, stringify(rows));
         }
@@ -200,6 +206,22 @@ fn observations_in(path: &std::path::Path) -> i64 {
             Ok(connection.query_row("SELECT COUNT(*) FROM provider_quota_observations", [], |row| row.get(0))?)
         })
         .unwrap()
+}
+
+/// The readers take such an observation for one without windows. A source that hands it over has lost them.
+#[test]
+fn an_observation_without_a_list_of_windows_is_refused_before_anything_is_stored() {
+    let directory = TempDir::new().unwrap();
+    let (mut writer, path) = new_store(&directory);
+    let mut absent = reading(1);
+    absent.as_object_mut().unwrap().remove("windows");
+    let mut null = reading(2);
+    null["windows"] = Value::Null;
+    for refused in [absent, null, json!({}), Value::Null, json!([]), json!("windows")] {
+        let error = import_batch(&mut writer, &batch([reading(0), refused.clone()])).unwrap_err();
+        assert_eq!(error.reason(), StoreErrorReason::InvalidInput, "{refused}");
+    }
+    assert_eq!(observations_in(&path), 0);
 }
 
 #[test]

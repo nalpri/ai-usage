@@ -66,11 +66,12 @@ impl FileIdentity {
     }
 }
 
-/// The metadata of the path itself, never of what a link points at. `None` when nothing is there.
+/// The metadata of the path itself, never of what a link points at. `None` when nothing is there. A path that leads
+/// through a file is wrong, and fails.
 pub fn metadata_of(path: &Path) -> Result<Option<Metadata>, PrivateFileError> {
     match std::fs::symlink_metadata(path) {
         Ok(metadata) => Ok(Some(metadata)),
-        Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(PrivateFileError::io(path, error)),
     }
 }
