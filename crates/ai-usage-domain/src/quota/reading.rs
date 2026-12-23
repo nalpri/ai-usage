@@ -1,0 +1,46 @@
+//! What a source knows of a reading, and the provider does not say.
+
+use jiff::Timestamp;
+
+use super::instant::instant_text;
+use super::observation::{QuotaConfidence, QuotaObservation, QuotaSource, QuotaSourceMode, QuotaState};
+
+/// Who read, when, and for which account.
+#[derive(Clone, Debug)]
+pub struct Reading {
+    /// A digest that stands for the account. `None` when the client does not say which one it is.
+    pub account_scope: Option<String>,
+    pub machine_id: String,
+    pub machine_label: Option<String>,
+    pub observed_at: Timestamp,
+}
+
+pub(super) struct Provider {
+    pub(super) key: &'static str,
+    pub(super) label: &'static str,
+    pub(super) source_key: &'static str,
+}
+
+impl Provider {
+    /// An observation without a measure yet: a live reading of the provider's own client.
+    pub(super) fn observation(&self, reading: Reading) -> QuotaObservation {
+        QuotaObservation {
+            account_scope: reading.account_scope,
+            machine_id: reading.machine_id,
+            machine_label: reading.machine_label,
+            observed_at: instant_text(reading.observed_at.as_millisecond()).unwrap_or_default(),
+            plan: None,
+            provider_generated_at: None,
+            provider_key: self.key.to_owned(),
+            provider_label: self.label.to_owned(),
+            reset_credits: None,
+            source: QuotaSource {
+                confidence: QuotaConfidence::Authoritative,
+                key: self.source_key.to_owned(),
+                mode: QuotaSourceMode::Poll,
+            },
+            state: QuotaState::Unsupported,
+            windows: Vec::new(),
+        }
+    }
+}

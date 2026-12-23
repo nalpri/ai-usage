@@ -1,0 +1,144 @@
+//! The quota observations, held to what the TypeScript application reads in the same answers.
+//! `tests/golden/make-quota.js` writes the expected values.
+
+use ai_usage_domain::quota::codex::{is_availability_window, window_model};
+use ai_usage_domain::quota::observation::QuotaObservation;
+use ai_usage_domain::quota::reading::Reading;
+use ai_usage_domain::quota::status::{ProviderStatus, QuotaHead, without_superseded_heads};
+use ai_usage_domain::quota::{claude, codex, opencode};
+use serde::Deserialize;
+use serde_json::Value;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Golden {
+    observed_at: jiff::Timestamp,
+    observations: Vec<Observed>,
+    statuses: Vec<Confirmed>,
+    window_ids: Vec<WindowId>,
+    heads: Vec<Heads>,
+}
+
+#[derive(Deserialize)]
+struct Observed {
+    provider: String,
+    name: String,
+    answer: Value,
+    account: Option<Value>,
+    expected: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Confirmed {
+    provider: String,
+    name: String,
+    last_observed_at: String,
+    expected: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WindowId {
+    id: String,
+    is_availability: bool,
+    model: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Heads {
+    heads: Vec<Head>,
+    kept: Vec<usize>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct Head {
+    account_scope: Option<String>,
+    last_observed_at: String,
+    machine_id: String,
+    provider_key: String,
+}
+
+#[expect(clippy::unwrap_used, reason = "a fixture of this repository")]
+fn golden() -> Golden {
+    serde_json::from_str(include_str!("golden/quota.json")).unwrap()
+}
+
+fn observe(golden: &Golden, observed: &Observed) -> Option<QuotaObservation> {
+    let reading = |account: Option<&str>| Reading {
+        account_scope: account.map(str::to_owned),
+        machine_id: "machine-one".to_owned(),
+        machine_label: Some("Machine one".to_owned()),
+        observed_at: golden.observed_at,
+    };
+    match observed.provider.as_str() {
+        "codex" => codex::observe(reading(Some("account")), &observed.answer),
+        "claude" => Some(claude::observe(
+            reading(None),
+            &observed.answer,
+            observed.account.as_ref(),
+        )),
+        _ => opencode::observe(reading(None), &observed.answer),
+    }
+}
+
+/// Compared as text: the names, their order and the spelling of the numbers count.
+#[expect(clippy::unwrap_used, reason = "a value that was just made or read")]
+fn json(value: &impl serde::Serialize) -> String {
+    serde_json::to_string(value).unwrap()
+}
+
+#[test]
+fn every_answer_reads_as_the_reference_reads_it() {
+    let golden = golden();
+    for observed in &golden.observations {
+        assert_eq!(
+            json(&observe(&golden, observed)),
+            json(&observed.expected),
+            "{}: {}",
+            observed.provider,
+            observed.name
+        );
+    }
+}
+
+#[test]
+fn the_latest_observation_is_dated_by_its_last_confirmation() {
+    let golden = golden();
+    for confirmed in &golden.statuses {
+        let is_shown =
+            |observed: &&Observed| observed.provider == confirmed.provider && observed.name == confirmed.name;
+        let observed = golden.observations.iter().find(is_shown).unwrap();
+        let observation = observe(&golden, observed).unwrap();
+        let status = ProviderStatus::of_latest(observation, &confirmed.last_observed_at);
+        assert_eq!(json(&status), json(&confirmed.expected), "{}", confirmed.name);
+    }
+}
+
+#[test]
+fn the_name_of_a_window_says_its_model() {
+    for window in golden().window_ids {
+        assert_eq!(
+            is_availability_window(&window.id),
+            window.is_availability,
+            "{}",
+            window.id
+        );
+        assert_eq!(window_model(&window.id), window.model, "{}", window.id);
+    }
+}
+
+#[test]
+fn an_observation_without_an_account_gives_way_to_one_with_it() {
+    for Heads { heads, kept } in golden().heads {
+        let expected: Vec<Head> = kept.iter().map(|index| heads[*index].clone()).collect();
+        let left = without_superseded_heads(heads, |head| QuotaHead {
+            account_scope: head.account_scope.as_deref(),
+            last_observed_at: &head.last_observed_at,
+            machine_id: &head.machine_id,
+            provider_key: &head.provider_key,
+        });
+        assert_eq!(left, expected);
+    }
+}
