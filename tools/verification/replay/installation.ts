@@ -10,9 +10,12 @@ export interface ConfigurationFile {
   readonly file: string;
 }
 
-/** The reference runs its configuration: it is a module that exports it. */
+/**
+ * The reference runs its configuration: it is a module that exports it. The module parses it, because an object that
+ * is written out as code has no key of its own named `__proto__`, and one that is parsed has.
+ */
 export const asModule = (configuration: JsonValue): ConfigurationFile => ({
-  content: `export default ${JSON.stringify(configuration, null, 2)};\n`,
+  content: `export default JSON.parse(${JSON.stringify(JSON.stringify(configuration))});\n`,
   file: 'ai-usage.config.ts',
 });
 

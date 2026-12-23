@@ -4,6 +4,11 @@ import type { Mutation } from './mutation';
 
 const CONFIGURATION = 'packages/local-machine/src/machine-config.ts';
 
+/** A line that is no part of what a command answers. */
+const HOME_FILE_AS_TELEMETRY =
+  "JSON.stringify({ event: 'wide-event', read: require('node:fs').readFileSync(process.env.HOME + '/.config/ai-usage/config.json', 'utf8') })";
+const UNUSABLE = 'throw new Error(invalidAiUsageConfigMessage(filePath));';
+
 /** Settings that are read, combined or written otherwise than their owner wrote them. */
 export const CONFIG_MUTATIONS: readonly Mutation[] = [
   {
@@ -45,8 +50,48 @@ export const CONFIG_MUTATIONS: readonly Mutation[] = [
     },
     id: 'unknown-setting-is-dropped',
     invariants: ['public-files'],
-    parity: { 'parity.files': ['at-once'] },
+    parity: { 'parity.files': ['at-once'], 'parity.stored': ['at-once', 'after'] },
     scenario: configEffectiveValues,
+  },
+  {
+    fault: {
+      file: CONFIGURATION,
+      from: 'await update(current)',
+      kind: 'source',
+      to: 'await update(((globalThis as any).firstRead ??= current))',
+    },
+    id: 'change-is-made-to-what-was-read-first',
+    invariants: ['public-files', 'after-changes-at-once'],
+    parity: {
+      'parity.files': ['at-once'],
+      'parity.result': ['after'],
+      'parity.stored': ['at-once', 'after'],
+    },
+    scenario: configEffectiveValues,
+  },
+  {
+    fault: {
+      file: 'apps/cli/src/usage-engine.ts',
+      from: "diagnostic === undefined\n      ? 'Usage engine foreground process failed.'",
+      kind: 'source',
+      to: `(console.error(${HOME_FILE_AS_TELEMETRY}), diagnostic === undefined)\n      ? 'Usage engine foreground process failed.'`,
+    },
+    id: 'telemetry-repeats-a-private-value',
+    invariants: ['nothing-is-repeated'],
+    parity: {},
+    scenario: configInvalidValues,
+  },
+  {
+    fault: {
+      file: CONFIGURATION,
+      from: UNUSABLE,
+      kind: 'source',
+      to: `fs.appendFileSync(path.join(process.env.AI_USAGE_LOG_DIR ?? '.', 'refused.ndjson'), JSON.stringify(value)); ${UNUSABLE}`,
+    },
+    id: 'log-repeats-a-private-value',
+    invariants: ['nothing-is-repeated'],
+    parity: {},
+    scenario: configInvalidValues,
   },
   {
     fault: { file: CONFIGURATION, from: 'if (homeOnlyField) {', kind: 'source', to: 'if (false) {' },
@@ -58,7 +103,7 @@ export const CONFIG_MUTATIONS: readonly Mutation[] = [
   {
     fault: {
       file: CONFIGURATION,
-      from: 'throw new Error(invalidAiUsageConfigMessage(filePath));',
+      from: UNUSABLE,
       kind: 'source',
       to: 'return {};',
     },

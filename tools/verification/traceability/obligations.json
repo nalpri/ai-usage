@@ -187,10 +187,7 @@
       "statement": "A backup is whole, verified and restores the store it was made from"
     },
     "merge.is-idempotent": {
-      "evidence": [
-        "cli.portable-files/merged",
-        "cli.portable-files/conflicts-are-said"
-      ],
+      "evidence": [],
       "packet": "C2",
       "source": "packages/usage-merge/src/index.ts",
       "statement": "Importing a snapshot twice, or in another order, gives the same report"
@@ -335,8 +332,8 @@
     }
   },
   "counts": {
-    "cases": { "covered": 85, "pending": 0 },
-    "cli.command": { "covered": 36, "pending": 9 },
+    "cases": { "covered": 88, "pending": 0 },
+    "cli.command": { "covered": 35, "pending": 10 },
     "collection.source": { "covered": 6, "pending": 59 },
     "engine.command": { "covered": 12, "pending": 63 },
     "engine.endpoint": { "covered": 3, "pending": 9 },
@@ -356,7 +353,7 @@
     "web.server-load": { "covered": 0, "pending": 18 },
     "web.shell": { "covered": 0, "pending": 4 },
     "web.universal-load": { "covered": 0, "pending": 16 },
-    "behaviours": { "covered": 17, "pending": 31 }
+    "behaviours": { "covered": 16, "pending": 32 }
   },
   "referenceCommit": "422c15c5c201c2aa6e19e08578ab3046aaf4649e",
   "surfaces": {
@@ -389,7 +386,7 @@
       },
       "DelegationList": {
         "evidence": {
-          "answer": ["cli.stored-lookups/delegation"],
+          "answer": [],
           "effects": ["cli.stored-lookups/questions-change-nothing"],
           "refusal": [
             "store.missing/commands",
@@ -466,7 +463,10 @@
             "cli.portable-files/conflicts-are-said",
             "cli.portable-files/with-this-machine"
           ],
-          "effects": ["cli.portable-files/files-alone-change-nothing"],
+          "effects": [
+            "cli.portable-files/files-alone-change-nothing",
+            "cli.portable-files/stores-its-own-alone"
+          ],
           "refusal": [
             "cli.refused-lines/reasons",
             "cli.refused-lines/effects",
@@ -478,7 +478,10 @@
       "ProjectsList": {
         "evidence": {
           "answer": ["cli.portable-files/projects"],
-          "effects": ["cli.portable-files/files-alone-change-nothing"],
+          "effects": [
+            "cli.portable-files/files-alone-change-nothing",
+            "cli.portable-files/stores-its-own-alone"
+          ],
           "refusal": ["cli.refused-lines/reasons", "cli.refused-lines/effects"]
         },
         "packet": "C2"
@@ -530,7 +533,8 @@
             "cli.refused-lines/reasons",
             "cli.refused-lines/effects",
             "config.invalid-values/refused",
-            "config.invalid-values/effects"
+            "config.invalid-values/effects",
+            "config.invalid-values/nothing-is-repeated"
           ]
         },
         "packet": "P"
@@ -548,11 +552,8 @@
       },
       "WorkContext": {
         "evidence": {
-          "answer": [
-            "cli.stored-lookups/work-context",
-            "cli.stored-lookups/work-context-table"
-          ],
-          "effects": ["cli.stored-lookups/questions-change-nothing"],
+          "answer": ["cli.work-context/found", "cli.work-context/table"],
+          "effects": ["cli.work-context/questions-change-nothing"],
           "refusal": ["cli.refused-lines/reasons", "cli.refused-lines/effects"]
         },
         "packet": "C3"
@@ -583,7 +584,7 @@
         "evidence": {
           "absent": [],
           "degraded": [],
-          "disabled": [],
+          "disabled": ["config.effective-values/after-changes-at-once"],
           "healthy": [
             "report.pinned-revision/first-revision",
             "report.pinned-revision/after-a-newer-revision",
@@ -607,7 +608,7 @@
         "evidence": {
           "absent": [],
           "degraded": [],
-          "disabled": [],
+          "disabled": ["config.effective-values/both-files"],
           "healthy": ["cli.reports/rows"],
           "resumed": []
         },
@@ -673,7 +674,7 @@
         "evidence": {
           "absent": [],
           "degraded": [],
-          "disabled": ["config.effective-values/both-files"],
+          "disabled": [],
           "healthy": [],
           "resumed": []
         },
@@ -693,7 +694,7 @@
         "evidence": {
           "absent": [],
           "degraded": [],
-          "disabled": ["config.effective-values/after-changes-at-once"],
+          "disabled": [],
           "healthy": [],
           "resumed": []
         },

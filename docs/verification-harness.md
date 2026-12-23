@@ -140,15 +140,18 @@ application may write to, and the scenario may change its settings on the way.
 | `engine.command-refusal` | A refused command changes nothing, whichever way it is refused. The same command, allowed, is seen |
 | `store.interrupted-write` | An application killed while it imports quotas or publishes a report leaves nothing half written. Doing it again makes up for all of it, once |
 | `store.missing` | Readers that find no store answer that nothing is known, or say why. They make none and ask no provider, and the commands ask no engine either |
-| `cli.refused-lines` | Fifty-six command lines that cannot be carried out, those of retired commands included, each say why on standard error and exit with 1. No store is made |
+| `cli.refused-lines` | Command lines that cannot be carried out, one for each rule that refuses one and those of retired commands included, each say why on standard error and exit with 1. No store is made |
 | `cli.reports` | One history as a table, as rows, as CSV and as a payload, sorted and filtered, collected by the command, by an engine beside it, or read from the store |
-| `cli.portable-files` | An export only its owner can read. Files merged twice or in another order make one report, and what they disagree on is said |
-| `cli.stored-lookups` | The identity and the name of the machine, a quota and its history, the context of some work and delegated jobs, with an engine and without one |
-| `config.effective-values` | What the home directory and the installation set, which of them wins, where a relative path starts, what is imported below the installation, and four settings changed at once |
-| `config.invalid-values` | Four configurations that cannot be used: what would write is refused, what was stored is still read, and nothing in the file is repeated |
+| `cli.portable-files` | An export only its owner can read. Files merged twice or in another order make one report, and what they disagree on is said. Only what this machine did itself is stored |
+| `cli.stored-lookups` | The identity and the name of the machine, a quota and its history, and delegated jobs that nobody knows, with an engine and without one |
+| `cli.work-context` | The sessions, the task and the open question of a checkout, a branch, a project or a directory above them, and nothing of another checkout |
+| `config.effective-values` | What the home directory and the installation set, which of them wins, where a relative path starts, what is imported below the installation, what a paused source keeps, and several settings changed at once |
+| `config.invalid-values` | Four configurations that cannot be used: what would write is refused, what was stored is still read, and nothing in the file is repeated, in an answer, in telemetry or in a log |
 | `mcp.conversation` | A client over standard input and output: what the seven tools say of themselves, what they answer without a store, without an engine and beside one, what they refuse, and how the server ends |
 
-Every scenario runs twice at once and the two observations must be equal. Each
+Every scenario runs twice and the two observations must be equal. The checks of
+one verification share the first of these runs: it is also the one that other
+implementations are compared with. Each
 scenario then has facts of its own to meet, so that two runs that fail alike do
 not pass. Four facts hold for every action of every scenario: each process
 ends as expected, none is left running, only the expected public files change,
@@ -166,6 +169,11 @@ point it reached and whether its transaction is open. The scenario fails unless
 both were. A killed process logs in a directory of its own: the lock it leaves
 on its log is waited for by the wall clock, which a frozen clock never moves.
 
+A scenario may declare values that nobody may be told. Each action is searched
+for them, in all that a program says and in every file it changed, before
+telemetry and logs are set aside. The observation says where one was found and
+never repeats it.
+
 Private files are `engine/`, `*-cache.json` and `*-cache.sqlite` in `~/.config/ai-usage`, and
 `ai-usage` and `bun` in `~/.cache`. A changed file anywhere else, a source
 written again with the same content included, is a difference.
@@ -179,8 +187,10 @@ chart. `sandbox/reference-seams.ts` calls them directly.
 Time is frozen during an action. The reference orders revisions of one instant
 by their random identifiers and keeps three, so a scenario must not let two
 publications of one instant compete for the last place. Where an action does,
-the tables of revisions are declared undecided after it: their rows are then
-not compared, and those of every other table are.
+the *earlier revisions* are declared undecided after it: they are then not
+compared. The one that is served still is, with all that belongs to it. A
+scenario may also declare one column undecided, such as the digest of an
+identity that is drawn at random.
 
 The web server is the production build. It is built once per cache at a fixed
 path, without network access, the operator's home or a process that outlives
@@ -215,7 +225,7 @@ name:
 | `store-layout` | Other pages, another write-ahead log, other spaces and comments in the statement of a table | Schema, version and rows, read by SQL after each action that touched the store. The words of a statement, in their order |
 | `stored-json` | The same spellings of JSON in a column named `*_json` as in an answer | Any other column to the letter, and a stored size, which counts the bytes of that spelling |
 | `file-identities` | Another device and inode for a file whose identity the store keeps | Which file it is. A pair of numbers that no file has stays as it is |
-| `private-files` | Another log, other caches and other files in `engine/` | Any other file, with its kind, mode and content, and whether `engine/rendezvous.json` or the writer's lock is left behind. Two runs of one implementation must also change the same private files |
+| `private-files` | Another log, other caches and other files in `engine/` | Any other file, with its kind, mode and content, and whether `engine/rendezvous.json` or the writer's lock is left behind, and whether only their owner can open the caches. Two runs of one implementation must also change the same private files |
 | `telemetry` | Lines of telemetry on standard error, and on the standard output of a server | Every other line |
 | `transfer-headers` | `date`, what frames one transfer (`content-length`, `content-encoding`, `transfer-encoding`, `connection`, `keep-alive`) and a marker of the web framework | Every other response header |
 | `json-spelling` | Spaces, key order and `1.0` for `1` | Absent, null, empty and zero values. A duplicate key or an integer a JavaScript number would round is kept beside the value |
@@ -227,8 +237,7 @@ the harness. An implementation is never excused from a whole endpoint or table.
 The comparison is itself held to three things. The reference at other
 directories and ports must not differ from the reference. Neither must one
 whose store is rewritten or whose JSON keys change order, printed or stored.
-Each of twenty-eight deliberate faults must be rejected by exactly the cases it
-breaks. A fault alters one place of the source, one answer, one question, or adds one side
+Each deliberate fault must be rejected by exactly the cases it breaks. A fault alters one place of the source, one answer, one question, or adds one side
 effect. The pinned reference is never edited: an altered file is mounted over
 the original in one sandbox.
 

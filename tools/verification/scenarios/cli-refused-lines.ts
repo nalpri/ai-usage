@@ -31,6 +31,7 @@ const REFUSED: Readonly<Record<string, string>> = {
   'report --min-tokens 1e3': '--min-tokens expects a positive integer',
   'report --sort name': '--sort expects one of: date, tokens, cost',
   'report --json --csv': '--json, --csv, and --payload-json are mutually exclusive',
+  'quota --live': 'Unknown option for quota: --live',
   'quota --history 1y': 'Unknown quota history range: 1y (expected 24h, 7d, or 30d)',
   'quota --history --json': 'quota --history cannot be combined with --json; the JSON feed is quota [--stored] --json',
   'quota --history --stored':

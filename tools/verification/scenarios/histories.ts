@@ -6,14 +6,29 @@ type Files = Fixture['files'];
 
 export interface SyntheticThread {
   readonly at: string;
+  /** The branch it began on and where its repository comes from, as Codex notes both of somebody's own session. */
+  readonly branch?: { readonly name: string; readonly repository: string };
   readonly cachedTokens: number;
   readonly id: string;
   readonly inputTokens: number;
   readonly outputTokens: number;
 }
 
+/** One line as Codex writes it: when and what come first, so that a reader need not parse all of a long one. */
+const rolloutLine = (at: string, type: string, payload: JsonValue): string =>
+  `{"timestamp":${JSON.stringify(at)},"type":${JSON.stringify(type)},"payload":${JSON.stringify(payload)}}\n`;
+
 /** One Codex transcript with one request, and what Codex counted for all of it a minute later. */
-export const codexThread = ({ at, cachedTokens, id, inputTokens, outputTokens }: SyntheticThread): Files => {
+export const codexThread = (thread: SyntheticThread): Files => {
+  const { at, branch, cachedTokens, id, inputTokens, outputTokens } = thread;
+  const begunOn =
+    branch === undefined
+      ? {}
+      : {
+          git: { branch: branch.name, repository_url: branch.repository },
+          source: 'cli',
+          thread_source: 'user',
+        };
   const endedAt = new Date(Date.parse(at) + 60_000).toISOString();
   const usage = {
     cached_input_tokens: cachedTokens,
@@ -22,15 +37,15 @@ export const codexThread = ({ at, cachedTokens, id, inputTokens, outputTokens }:
     total_tokens: inputTokens + outputTokens,
   };
   const lines = [
-    { payload: { cwd: '/work/repository', id, timestamp: at }, timestamp: at, type: 'session_meta' },
-    { payload: { message: 'Synthetic request', type: 'user_message' }, timestamp: at, type: 'event_msg' },
-    { payload: { info: { total_token_usage: usage }, type: 'token_count' }, timestamp: endedAt, type: 'event_msg' },
+    rolloutLine(at, 'session_meta', { cwd: '/work/repository', id, timestamp: at, ...begunOn }),
+    rolloutLine(at, 'event_msg', { message: 'Synthetic request', type: 'user_message' }),
+    rolloutLine(endedAt, 'event_msg', { info: { total_token_usage: usage }, type: 'token_count' }),
   ];
   const [day = '', time = ''] = at.split('T');
   const name = `rollout-${day}T${time.slice(0, 8).replaceAll(':', '-')}-${id}.jsonl`;
   return {
     [`.codex/sessions/${day.replaceAll('-', '/')}/${name}`]: {
-      content: lines.map((line) => `${JSON.stringify(line)}\n`).join(''),
+      content: lines.join(''),
       modifiedAt: endedAt,
     },
   };
