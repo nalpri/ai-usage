@@ -14,6 +14,9 @@ const WRITE_AHEAD_LOG = `${DATABASE}-wal`;
 const SHARED_MEMORY = `${DATABASE}-shm`;
 const STORE_FILES: ReadonlySet<string> = new Set([DATABASE, WRITE_AHEAD_LOG, SHARED_MEMORY]);
 const EMPTY = sha256('');
+/** The store, and what an implementation keeps in the same way of the histories it read. */
+const HISTORY_FILES =
+  /^<home>\/\.config\/ai-usage\/(?:usage-store\.sqlite|[a-z-]+-cache\.(?:json|sqlite))(?:-wal|-shm)?$/;
 
 /**
  * Files whose content and layout are the implementation's own affair: its log, the caches of its runtime and its
@@ -21,7 +24,7 @@ const EMPTY = sha256('');
  * implementations need not agree on it.
  */
 const PRIVATE_FILES =
-  /^(?:<logs>|<home>\/\.cache\/(?:ai-usage|bun)|<home>\/\.config\/ai-usage\/(?:engine|[a-z-]+-cache\.json))(?:\/|$)/;
+  /^(?:<logs>|<home>\/\.cache\/(?:ai-usage|bun)|<home>\/\.config\/ai-usage\/(?:engine|[a-z-]+-cache\.(?:json|sqlite(?:-wal|-shm)?)))(?:\/|$)/;
 const CACHES = '<home>/.cache';
 /** How other programs find a serving engine and what lets them in: gone with it, its owner's alone, never published. */
 const RENDEZVOUS = '<home>/.config/ai-usage/engine/rendezvous.json';
@@ -79,10 +82,13 @@ const entryOf = (tree: Manifest, relativePath: string): readonly (string | undef
   return [kind, mode, content === UNREAD ? size : undefined];
 };
 
-/** Whether the store and what SQLite keeps beside it are plain files that only their owner can open. */
+/**
+ * Whether the store, the caches beside it and what SQLite keeps beside each are plain files that only their owner can
+ * open. Which caches there are is the implementation's own affair. Who may read them is not.
+ */
 export const isStorePrivate = (tree: Manifest, places: Places): boolean =>
   [...tree.keys()]
-    .filter((relativePath) => STORE_FILES.has(placeOf(relativePath, places)))
+    .filter((relativePath) => HISTORY_FILES.test(placeOf(relativePath, places)))
     .map((relativePath) => entryOf(tree, relativePath))
     .every(([kind, mode = '777']) => kind === 'file' && !isOpenToOthers(mode));
 

@@ -8,6 +8,7 @@ import type { Alteration, Interruption } from './alterations';
 import { comparedHeaders } from './headers';
 import { framed, unframed } from './procedures';
 import type { Response } from './rest';
+import { performSteps } from './steps';
 import { withoutTelemetry } from './telemetry';
 import { readWire } from './wire';
 
@@ -214,7 +215,7 @@ const endOf = async (probe: RunningStep, server: Promise<unknown>): Promise<Step
 export const adapterOf = (id: string, places: Places, programs: Programs): Adapter => ({
   id,
   interruptions: programs.interruptions,
-  perform: async (sandbox, action, { clock, timeZone }) => {
+  perform: async (sandbox, action, { action: name, clock, timeZone }) => {
     const { enginePort, product } = places;
     const { ownerOfSeams, transport } = programs;
     const environment = { ...environmentOf(places), TZ: timeZone };
@@ -383,6 +384,11 @@ export const adapterOf = (id: string, places: Places, programs: Programs): Adapt
         });
         return { engine: outer.server, responses: outer.result?.result ?? null, server: outer.result?.server ?? null };
       }
+      case 'steps':
+        return performSteps(action, {
+          beside: (during) => serve(engineServer, during),
+          perform: (step) => adapterOf(id, places, programs).perform(sandbox, step, { action: name, clock, timeZone }),
+        });
       case 'import-quota':
         return seam(programs.importQuota, {
           dbPath: database,

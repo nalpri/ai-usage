@@ -126,6 +126,12 @@ engine, requests to the production web server, or a reading of the store. An
 sandbox, the fixture and everything observed: responses, exit codes, files
 changed, rows stored and what each fake tool was asked.
 
+One action may have several *steps*, one after the other or all at once, with a
+real engine beside them or without one. Each step has its own result, and what
+changed is told of the whole action. Many questions that change nothing cost
+about as much as one this way. A scenario names the home directory `<home>`, in
+an argument or in a file it brings: an implementation may have it anywhere.
+
 | Scenario | What it holds the application to |
 | --- | --- |
 | `quota.window-coverage` | Six confirmations of one value make four intervals, two segments and one gap. A replay adds nothing. The stored feed turns stale after fifteen minutes |
@@ -135,8 +141,15 @@ changed, rows stored and what each fake tool was asked.
 | `engine.command-refusal` | A refused command changes nothing, whichever way it is refused. The same command, allowed, is seen |
 | `store.interrupted-write` | An application killed while it imports quotas or publishes a report leaves nothing half written. Doing it again makes up for all of it, once |
 | `store.missing` | Readers that find no store answer that nothing is known, or say why. They make none and ask no provider, and the commands ask no engine either |
+| `cli.refused-lines` | Command lines that cannot be carried out, one for each rule that refuses one and those of retired commands included, each say why on standard error and exit with 1. No store is made |
+| `cli.reports` | One history as a table, as rows, as CSV and as a payload, sorted and filtered, collected by the command, by an engine beside it, or read from the store |
+| `cli.portable-files` | An export only its owner can read. Files merged twice or in another order make one report, and what they disagree on is said. Only what this machine did itself is stored |
+| `cli.stored-lookups` | The identity and the name of the machine, a quota and its history, and delegated jobs that nobody knows, with an engine and without one |
+| `cli.work-context` | The sessions, the task and the open question of a checkout, a branch, a project or a directory above them, and nothing of another checkout |
 
-Every scenario runs twice at once and the two observations must be equal. Each
+Every scenario runs twice and the two observations must be equal. The checks of
+one verification share the first of these runs: it is also the one that other
+implementations are compared with. Each
 scenario then has facts of its own to meet, so that two runs that fail alike do
 not pass. Four facts hold for every action of every scenario: each process
 ends as expected, none is left running, only the expected public files change,
@@ -154,7 +167,7 @@ point it reached and whether its transaction is open. The scenario fails unless
 both were. A killed process logs in a directory of its own: the lock it leaves
 on its log is waited for by the wall clock, which a frozen clock never moves.
 
-Private files are `engine/` and `*-cache.json` in `~/.config/ai-usage`, and
+Private files are `engine/`, `*-cache.json` and `*-cache.sqlite` in `~/.config/ai-usage`, and
 `ai-usage` and `bun` in `~/.cache`. A changed file anywhere else, a source
 written again with the same content included, is a difference.
 
@@ -167,8 +180,11 @@ chart. `sandbox/reference-seams.ts` calls them directly.
 Time is frozen during an action. The reference orders revisions of one instant
 by their random identifiers and keeps three, so a scenario must not let two
 publications of one instant compete for the last place. Where an action does,
-the tables of revisions are declared undecided after it: their rows are then
-not compared, and those of every other table are.
+the *earlier revisions* are declared undecided after it. Only which of them
+stands in that last place is then left out: how many are kept, their instants
+and whether each has all its rows stay compared, and so does everything in the
+others. A scenario may also declare one column undecided, such as the digest of
+an identity that is drawn at random.
 
 The web server is the production build. It is built once per cache at a fixed
 path, without network access, the operator's home or a process that outlives
@@ -203,7 +219,7 @@ name:
 | `store-layout` | Other pages, another write-ahead log, other spaces and comments in the statement of a table | Schema, version and rows, read by SQL after each action that touched the store. The words of a statement, in their order. What a reader does to the files, see [Readers](#readers) |
 | `stored-json` | The same spellings of JSON in a column named `*_json` as in an answer | Any other column to the letter, and a stored size, which counts the bytes of that spelling |
 | `file-identities` | Another device and inode for a file whose identity the store keeps | Which file it is. A pair of numbers that no file has stays as it is |
-| `private-files` | Another log, other caches and other files in `engine/` | Any other file, with its kind, mode and content, whether `engine/rendezvous.json` or the writer's lock is left behind, and an `engine/` that others can open. Two runs of one implementation must also change the same private files |
+| `private-files` | Another log, other caches and other files in `engine/` | Any other file, with its kind, mode and content, whether `engine/rendezvous.json` or the writer's lock is left behind, an `engine/` that others can open, and whether only their owner can open the caches. Two runs of one implementation must also change the same private files |
 | `telemetry` | Lines of telemetry on standard error, and on the standard output of a server | Every other line |
 | `transfer-headers` | `date`, what frames one transfer (`content-length`, `content-encoding`, `transfer-encoding`, `connection`, `keep-alive`) and a marker of the web framework | Every other response header |
 | `procedure-question` | A procedure asked at the address of a candidate, with the input alone | The input to the letter, a key sent twice and an integer no JavaScript number holds included, the headers and the size in bytes, so that a limit is met by the same one |
@@ -222,9 +238,10 @@ alone, and only to the procedures under `/rpc`. An implementation is never excus
 ### Readers
 
 Only an engine writes the store. The seam that imports quota events does too, and
-so may a command that starts an engine because it is not told to read what is
-stored. Anything else reads: the page server alone, a command with `--stored` and
-a command beside an engine. After a reader that changed nothing the store says,
+so may a command that starts an engine of its own. Anything else reads: the page
+server alone, a command beside an engine, one with `--stored` or `--history`, and
+`work`, `machine` and `delegation`. Several steps are held to it if each of them
+reads and no engine is beside them. After a reader that changed nothing the store says,
 the files of the store are looked at:
 
 - a reader may leave `usage-store.sqlite-shm` and an *empty* `usage-store.sqlite-wal`
@@ -240,8 +257,7 @@ a change of files. All of these fail the comparison of files, the shared case
 The comparison is itself held to three things. The reference at other
 directories and ports must not differ from the reference. Neither must one
 whose store is rewritten or whose JSON keys change order, printed or stored.
-Each of thirty-two deliberate faults must be rejected by exactly the cases it
-breaks. A fault alters one place of the source, one answer, one question, or adds one side
+Each deliberate fault must be rejected by exactly the cases it breaks. A fault alters one place of the source, one answer, one question, or adds one side
 effect. The pinned reference is never edited: an altered file is mounted over
 the original in one sandbox.
 
