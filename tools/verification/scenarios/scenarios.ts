@@ -1,4 +1,5 @@
 import type { Scenario } from '../replay/replay';
+import { collectionClaudeHistories } from './collection-claude-histories';
 import { engineCommandRefusal } from './engine-command-refusal';
 import { quotaProviderPoll } from './quota-provider-poll';
 import { quotaTwoAccounts } from './quota-two-accounts';
@@ -16,4 +17,5 @@ export const SCENARIOS: readonly Scenario[] = [
   engineCommandRefusal,
   storeInterruptedWrite,
   storeMissing,
+  collectionClaudeHistories,
 ];
