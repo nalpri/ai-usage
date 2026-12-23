@@ -1,0 +1,5 @@
+//! Writing the usage database: the writer lease, migrations, transactions, publication, retention and backup. The Rust
+//! counterpart of the `writer` entry of `packages/usage-store`.
+//!
+//! Only `ai-usage-engine` and `ai-usage-seams` depend on this crate. Another crate may use it in its tests, to make the
+//! store they read.

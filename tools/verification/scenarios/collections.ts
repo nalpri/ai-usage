@@ -1,5 +1,6 @@
 import type { JsonValue } from '../digest';
 import { type Observation, recordOf, valueAt } from '../replay/action';
+import { isPrivateFile } from '../replay/files';
 import { pick, type Row, rowsOf } from './projections';
 import { engineRequest } from './synthetic';
 
@@ -22,7 +23,7 @@ const sourceIn = (observation: Observation, action: string, sourceId: string): J
 /** What a collection says of a source: whether it was read, how, and how many Sessions it held. */
 export const sourceStateIn = (observation: Observation, action: string, sourceId: string): Row => {
   const source = sourceIn(observation, action, sourceId);
-  const told = (...keys: string[]): JsonValue => valueAt(source, keys) ?? null;
+  const told = (...keys: string[]): JsonValue => valueAt(source, keys) ?? '<absent>';
   return {
     availability: told('availability'),
     outcome: told('lastOutcome'),
@@ -31,10 +32,15 @@ export const sourceStateIn = (observation: Observation, action: string, sourceId
   };
 };
 
-/** The codes of what a collection says it left out of a source. */
-export const warningsIn = (observation: Observation, action: string, sourceId: string): JsonValue[] => {
+const FIRST_NUMBER = /\d+/;
+
+/** What a collection says it left out of a source, in the order it says it, and how many times. */
+export const warningsIn = (observation: Observation, action: string, sourceId: string): string[] => {
   const warnings = valueAt(sourceIn(observation, action, sourceId), ['warnings']);
-  return (Array.isArray(warnings) ? warnings : []).map((warning) => valueAt(warning, ['code']) ?? null).sort();
+  return (Array.isArray(warnings) ? warnings : []).map((warning) => {
+    const [count = 'no number'] = FIRST_NUMBER.exec(String(valueAt(warning, ['message']))) ?? [];
+    return `${valueAt(warning, ['code'])}: ${count}`;
+  });
 };
 
 /** Every Session as the store holds it, under the name a scenario gives it. */
@@ -57,15 +63,36 @@ export const servedIn = (observation: Observation, action: string): Row | undefi
     ({ revision }) => revision === servedRevision(observation, action),
   );
 
-/** What a second collection of the same histories changed of what people read and of the stored Sessions. */
+/** All that is stored of the revision people read, but for the two instants that extending its term moves. */
+const reportServedIn = (observation: Observation, action: string): string => {
+  const tables = Object.keys(valueAt(recordOf(observation, action).written ?? null, ['tables']) ?? {});
+  const revision = servedRevision(observation, action);
+  return JSON.stringify(
+    tables
+      .filter((table) => table.startsWith('served_report_'))
+      .map((table) =>
+        rowsOf(observation, action, table)
+          .filter((row) => row.revision === revision)
+          .map(({ expires_at: _, published_at: __, ...row }) => [table, row]),
+      ),
+  );
+};
+
+/** What a second collection of the same histories changed of what people read, of the stored Sessions and of files. */
 export const changedBetween = (observation: Observation, [before, after]: readonly [string, string]): Row => {
   const [first, second] = [before, after].map((action) => ({
+    report: reportServedIn(observation, action),
     revision: servedRevision(observation, action),
     sessions: JSON.stringify(rowsOf(observation, action, 'usage_rows')),
     term: Number(servedIn(observation, action)?.expires_at),
   }));
   return {
+    // Whether an implementation keeps a cache or a log, and writes there, is its own affair.
+    files: recordOf(observation, after)
+      .files.filter((file) => !isPrivateFile(file))
+      .map(({ path }) => path),
     published: rowsOf(observation, after, 'served_report_revisions').length,
+    report: first?.report === second?.report ? 'the same' : 'another',
     revision: first?.revision === second?.revision ? 'the same' : 'another',
     sessions: first?.sessions === second?.sessions ? 'the same' : 'others',
     term: Number(first?.term) < Number(second?.term) ? 'later' : 'the same',

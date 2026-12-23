@@ -1,6 +1,8 @@
+import { zstdCompressSync } from 'node:zlib';
 import type { JsonValue } from '../digest';
-import { recordOf } from '../replay/action';
+import type { Observation } from '../replay/action';
 import type { Scenario } from '../replay/replay';
+import type { Fixture } from '../sandbox/fixture';
 import {
   allowing,
   changedBetween,
@@ -15,6 +17,7 @@ import { pick, type Row } from './projections';
 import { sharedCases } from './shared-cases';
 import { machineFiles } from './synthetic';
 import {
+  type CodexUsage,
   compaction,
   linesOf,
   rolloutEnd,
@@ -34,7 +37,7 @@ const PLAIN = 1;
 const DOUBLED = 2;
 const RESUMED = 3;
 const SPLIT = 4;
-const OVERSIZED = 5;
+const LONGEST = 5;
 const SUMMED_UP = 6;
 const UNCOUNTED = 7;
 const CUT_SHORT = 8;
@@ -42,52 +45,98 @@ const DAMAGED = 9;
 const GROWING = 10;
 const ARCHIVED = 11;
 const EMPTY = 12;
+const COMPRESSED = 13;
+const RIVAL = 14;
+const FULLER = 15;
+const EQUAL = 16;
+const NEWCOMER = 17;
 
 const sessionId = (number: number): string => `50000000-0000-4000-8000-${String(number).padStart(12, '0')}`;
 const startOf = (minute: number): string => `2026-07-14T09:${String(minute).padStart(2, '0')}:00.000Z`;
 
+const PLAIN_USE: CodexUsage = { cached: 400, input: 1000, output: 100 };
+
 /** One Session of one answer, each in a minute of its own. */
-const plain = (number: number, prompt: string, usage = { cached: 400, input: 1000, output: 100 }): string[] => {
-  const [id, at] = [sessionId(number), startOf(number)];
+const plain = (number: number, prompt: string, usage = PLAIN_USE, at = startOf(number)): string[] => {
+  const id = sessionId(number);
   return [...rolloutStart({ at, id, prompt }), tokenCount(secondOf(at, 10), usage), rolloutEnd(id, secondOf(at, 20))];
 };
 
-/** The rollout of a Session, last written in `minute`. `suffix` tells that it is an archive. */
-const fileOf = (number: number, content: string, suffix = '', minute = number + 1) =>
-  rolloutFile(`${rolloutPath(startOf(number), sessionId(number))}${suffix}`, content, startOf(minute));
+/** The rollout of a Session, last written in the minute after. */
+const fileOf = (number: number, content: string): Fixture['files'] =>
+  rolloutFile(rolloutPath(startOf(number), sessionId(number)), content, startOf(number + 1));
 
-const READ_CHUNK_BYTES = 64 * 1024;
+/** What Codex makes of a rollout that is finished, beside it at first. */
+const archiveOf = (number: number, bytes: Uint8Array): Fixture['files'] => ({
+  [`${rolloutPath(startOf(number), sessionId(number))}.zst`]: {
+    content: Buffer.from(bytes).toString('base64'),
+    encoding: 'base64',
+    modifiedAt: startOf(number + 1),
+  },
+});
+const compressed = (lines: readonly string[]): Uint8Array => zstdCompressSync(linesOf(lines));
+
+/** The same Session in another rollout, begun ten hours later. */
+const laterCopy = (number: number, prompt: string, usage: CodexUsage): Fixture['files'] => {
+  const at = startOf(number).replace('T09', 'T19');
+  return rolloutFile(rolloutPath(at, sessionId(number)), linesOf(plain(number, prompt, usage, at)), secondOf(at, 30));
+};
+
+/** Where every reader that takes 2, 4, 8 KiB and so on at a time, up to this, starts to read again. */
+const READ_BOUNDARY_BYTES = 1024 * 1024;
 const LONGEST_RECORD_BYTES = 32 * 1024 * 1024;
 
-/** A record that a reader of 64 KiB at a time meets in two parts, cut inside a letter of two bytes. */
+const sizeOf = (text: string): number => Buffer.byteLength(text, 'utf8');
+
+/** A record that says nothing of use, which makes `before` end at `end`. */
+const filledUpTo = (before: string, end: number, at: string): string => {
+  const filler = (text: string) => linesOf([rolloutLine(at, 'response_item', { text, type: 'reasoning' })]);
+  return `${before}${filler('x'.repeat(end - sizeOf(`${before}${filler('')}`)))}`;
+};
+
+/** A record that a reader meets in two parts, cut inside a letter of two bytes. */
 const split = (): string => {
   const [id, at] = [sessionId(SPLIT), startOf(SPLIT)];
   const [meta = '', task = '', context = '', prompt = ''] = rolloutStart({ at, id, prompt: 'Café cut in two' });
-  const before = linesOf([meta, task, context]);
-  const cut = Buffer.byteLength(prompt.slice(0, prompt.indexOf('é')), 'utf8') + 1;
-  const filler = (text: string) => rolloutLine(secondOf(at, 2), 'response_item', { text, type: 'reasoning' });
-  const missing = READ_CHUNK_BYTES - Buffer.byteLength(`${before}${filler('')}\n`, 'utf8') - cut;
-  return `${before}${filler('x'.repeat(missing))}\n${prompt}\r\n${linesOf([
-    tokenCount(secondOf(at, 10), { cached: 0, input: 4000, output: 40 }),
-    rolloutEnd(id, secondOf(at, 20)),
-  ])}`;
+  const cut = sizeOf(prompt.slice(0, prompt.indexOf('é'))) + 1;
+  return [
+    filledUpTo(linesOf([meta, task, context]), READ_BOUNDARY_BYTES - cut, secondOf(at, 2)),
+    `${prompt}\r\n`,
+    linesOf([tokenCount(secondOf(at, 10), { cached: 0, input: 4000, output: 40 }), rolloutEnd(id, secondOf(at, 20))]),
+  ].join('');
 };
 
-const oversized = (): string => {
-  const [start = '', ...rest] = plain(OVERSIZED, 'Pasted a large picture');
-  return linesOf([
-    start,
-    rolloutLine(startOf(OVERSIZED), 'response_item', { image: 'A'.repeat(LONGEST_RECORD_BYTES) }),
-    ...rest,
-  ]);
+const LONGEST_USE: CodexUsage = { cached: 0, input: 4000, output: 40 };
+
+/**
+ * A record as long as one can be, whose two line endings a reader meets apart. The first of them is none of the record.
+ * Then one that is longer by a byte, which is left out with the use it tells of.
+ */
+const longest = (): string => {
+  const [id, at] = [sessionId(LONGEST), startOf(LONGEST)];
+  const start = linesOf(rolloutStart({ at, id, prompt: 'Two long records' }));
+  return [
+    filledUpTo(start, READ_BOUNDARY_BYTES - 1, secondOf(at, 4)),
+    `${tokenCount(secondOf(at, 10), LONGEST_USE, LONGEST_RECORD_BYTES)}\r\n`,
+    `${tokenCount(secondOf(at, 12), { cached: 0, input: 9000, output: 90 }, LONGEST_RECORD_BYTES + 1)}\r\n`,
+    linesOf([rolloutEnd(id, secondOf(at, 20))]),
+  ].join('');
 };
 
+/** Codex tells the use of a summary apart. It counts once, and when a line says that it was the summary. */
 const compacted = (): string => {
   const [id, at] = [sessionId(SUMMED_UP), startOf(SUMMED_UP)];
+  const told = (second: number) =>
+    compaction(id, 'summary', secondOf(at, second), { cached: 100, input: 700, output: 7 });
+  const [other = ''] = compaction(id, 'no summary', secondOf(at, 13), { cached: 0, input: 5000, output: 50 });
+  const [, confirmation = ''] = compaction(id, 'another one', secondOf(at, 13), PLAIN_USE);
   return linesOf([
     ...rolloutStart({ at, id, prompt: 'Summed up on the way' }),
     tokenCount(secondOf(at, 10), { cached: 0, input: 6000, output: 60 }),
-    ...compaction(id, [secondOf(at, 11), secondOf(at, 12)], { cached: 100, input: 700, output: 7 }),
+    ...told(11),
+    ...told(12),
+    other,
+    confirmation,
     tokenCount(secondOf(at, 15), { cached: 0, input: 6500, output: 65 }),
     rolloutEnd(id, secondOf(at, 20)),
   ]);
@@ -123,54 +172,74 @@ const malformed = (): string => {
   ]);
 };
 
-/** The same Session taken up again in another file, which goes on counting. */
-const resumed = () => {
-  const [id, at] = [sessionId(RESUMED), '2026-07-14T19:00:00.000Z'];
-  const content = linesOf([
-    ...rolloutStart({ at, id, prompt: 'Taken up again' }),
-    tokenCount(secondOf(at, 10), { cached: 400, input: 3000, output: 300 }),
-    rolloutEnd(id, secondOf(at, 20)),
-  ]);
-  return rolloutFile(rolloutPath(at, id), content, secondOf(at, 30));
-};
-
-/** Written until the middle of its last line, as when Codex is still at work. */
-const [GROWING_START, GROWING_TAIL, GROWING_LINE] = ((): readonly [string, string, string] => {
+/** What Codex writes from one moment to the next. The file grows, and its time does not always tell. */
+const [GROWING_START, GROWING_MIDDLE, GROWING_END] = ((): readonly [string, string, string] => {
   const [id, at] = [sessionId(GROWING), startOf(GROWING)];
-  const start = linesOf([
-    ...rolloutStart({ at, id, prompt: 'Still going on' }),
-    tokenCount(secondOf(at, 10), { cached: 0, input: 100, output: 1 }),
-  ]);
-  const line = tokenCount(secondOf(at, 15), { cached: 0, input: 300, output: 3 });
+  const counted = (second: number, input: number) => tokenCount(secondOf(at, second), { cached: 0, input, output: 1 });
+  const last = counted(15, 400);
+  const written = last.length - 2;
   return [
-    start,
-    `${line.slice(line.length / 2)}\n${rolloutEnd(id, secondOf(at, 20))}\n`,
-    line.slice(0, line.length / 2),
+    // The last line is whole, and nothing ends it yet.
+    `${linesOf([...rolloutStart({ at, id, prompt: 'Still going on' }), counted(10, 100)])}${counted(12, 200)}`,
+    `\n${linesOf([counted(14, 300)])}${last.slice(0, written)}`,
+    `${last.slice(written)}\n${linesOf([rolloutEnd(id, secondOf(at, 20))])}`,
   ];
 })();
 
-const NOT_AN_ARCHIVE = 'half an archive';
+const grownBy = (content: string): Fixture['files'] =>
+  Object.fromEntries(
+    Object.entries(fileOf(GROWING, content)).map(([file, written]) => [file, { ...written, appended: true as const }]),
+  );
+
+const HALF_AN_ARCHIVE = compressed(plain(ARCHIVED, 'Whole at last')).slice(0, 100);
 
 /** What Codex has put away is a directory. A file in its place cannot be listed. */
 const ARCHIVE_DIRECTORY = '.codex/archived_sessions';
 
-const HISTORIES = {
+/** Histories of which everything can be read. */
+const SOUND: Fixture['files'] = {
   ...fileOf(PLAIN, linesOf(plain(PLAIN, 'Plain'))),
+  ...archiveOf(COMPRESSED, compressed(plain(COMPRESSED, 'Compressed', { cached: 0, input: 1300, output: 13 }))),
+  // Codex goes on in the rollout when a Session is taken up again. What is left of the archive is older.
+  ...fileOf(RIVAL, linesOf(plain(RIVAL, 'Beside its archive'))),
+  ...archiveOf(RIVAL, compressed(plain(RIVAL, 'Beside its rollout', { cached: 0, input: 9000, output: 90 }))),
+  // The copy that counted more tells of the whole Session, be it the later one or the earlier one.
+  ...fileOf(RESUMED, linesOf(plain(RESUMED, 'Taken up again'))),
+  ...laterCopy(RESUMED, 'Taken up again', { cached: 400, input: 3000, output: 300 }),
+  ...fileOf(FULLER, linesOf(plain(FULLER, 'Full from the start', { cached: 0, input: 5000, output: 50 }))),
+  ...laterCopy(FULLER, 'Full from the start', { cached: 0, input: 2000, output: 20 }),
+  // Two that counted as much: the later one.
+  ...fileOf(EQUAL, linesOf(plain(EQUAL, 'Counted alike', { cached: 0, input: 1000, output: 100 }))),
+  ...laterCopy(EQUAL, 'Counted alike', { cached: 0, input: 900, output: 200 }),
+  ...fileOf(SPLIT, split()),
+  ...fileOf(SUMMED_UP, compacted()),
+};
+
+const DAMAGED_AND_MORE: Fixture['files'] = {
   // Codex writes the archive beside the rollout and removes the rollout last.
   ...fileOf(DOUBLED, linesOf(plain(DOUBLED, 'Being compressed'))),
-  ...fileOf(DOUBLED, NOT_AN_ARCHIVE, '.zst'),
-  ...fileOf(RESUMED, linesOf(plain(RESUMED, 'Taken up again'))),
-  ...resumed(),
-  ...fileOf(SPLIT, split()),
-  ...fileOf(OVERSIZED, oversized()),
-  ...fileOf(SUMMED_UP, compacted()),
+  ...archiveOf(DOUBLED, HALF_AN_ARCHIVE),
+  ...fileOf(LONGEST, longest()),
   ...fileOf(UNCOUNTED, unknownCounts()),
   ...fileOf(CUT_SHORT, partlyCounted()),
   ...fileOf(DAMAGED, malformed()),
-  ...fileOf(GROWING, `${GROWING_START}${GROWING_LINE}`),
-  ...fileOf(ARCHIVED, NOT_AN_ARCHIVE, '.zst'),
+  ...fileOf(GROWING, GROWING_START),
+  ...archiveOf(ARCHIVED, HALF_AN_ARCHIVE),
   ...fileOf(EMPTY, ''),
   [ARCHIVE_DIRECTORY]: { content: 'not a directory' },
+};
+
+const GROWN: Fixture['files'] = {
+  ...grownBy(GROWING_MIDDLE),
+  ...archiveOf(ARCHIVED, compressed(plain(ARCHIVED, 'Whole at last'))),
+  // Without what was left out of it. It tells the same.
+  ...fileOf(LONGEST, linesOf(plain(LONGEST, 'Two long records', LONGEST_USE))),
+};
+
+/** Written while nobody was allowed to look. */
+const WHILE_DISABLED: Fixture['files'] = {
+  ...grownBy(GROWING_END),
+  ...fileOf(NEWCOMER, linesOf(plain(NEWCOMER, 'New meanwhile'))),
 };
 
 const NAMES: ReadonlyMap<JsonValue, string> = new Map([
@@ -178,7 +247,7 @@ const NAMES: ReadonlyMap<JsonValue, string> = new Map([
   [sessionId(DOUBLED), 'doubled'],
   [sessionId(RESUMED), 'resumed'],
   [sessionId(SPLIT), 'split'],
-  [sessionId(OVERSIZED), 'oversized'],
+  [sessionId(LONGEST), 'longest'],
   [sessionId(SUMMED_UP), 'summed up'],
   [sessionId(UNCOUNTED), 'uncounted'],
   [sessionId(CUT_SHORT), 'cut short'],
@@ -186,6 +255,11 @@ const NAMES: ReadonlyMap<JsonValue, string> = new Map([
   [sessionId(GROWING), 'growing'],
   [sessionId(ARCHIVED), 'archived'],
   [sessionId(EMPTY), 'empty'],
+  [sessionId(COMPRESSED), 'compressed'],
+  [sessionId(RIVAL), 'rival'],
+  [sessionId(FULLER), 'fuller'],
+  [sessionId(EQUAL), 'equal'],
+  [sessionId(NEWCOMER), 'newcomer'],
 ]);
 const nameOf = (session: JsonValue): JsonValue => NAMES.get(session) ?? session;
 
@@ -206,20 +280,38 @@ const SESSIONS = [
   measured('plain', [600, 400, 100]),
   measured('doubled', [600, 400, 100]),
   measured('split', [4000, 0, 40]),
-  measured('oversized', [600, 400, 100]),
-  // All that was counted, and the summary, which Codex counts apart.
+  measured('longest', [4000, 0, 40]),
+  // All that was counted, and the summary once, which Codex counts apart.
   measured('summed up', [7100, 100, 72]),
   measured('uncounted', [0, 0, 0], { usageUnavailable: true }),
   measured('cut short', [800, 0, 8]),
   measured('damaged', [600, 400, 100]),
-  measured('growing', [100, 0, 1], { partial: true }),
+  measured('growing', [200, 0, 1], { partial: true }),
+  measured('compressed', [1300, 0, 13]),
+  measured('rival', [600, 400, 100]),
+  measured('fuller', [5000, 0, 50]),
   // The second rollout goes on from the count of the first.
   measured('resumed', [2600, 400, 300]),
+  measured('equal', [900, 0, 200]),
 ];
 
-const read = (sessions: number): Row => ({ availability: 'detected', outcome: 'warning', reason: 'none', sessions });
-const COLLECTIONS = ['first', 'unchanged', 'grown', 'disabled', 'enabled-again'];
+const read = (sessions: number, outcome = 'warning'): Row => ({
+  availability: 'detected',
+  outcome,
+  reason: 'none',
+  sessions,
+});
+const COLLECTIONS = ['sound', 'first', 'unchanged', 'grown', 'disabled', 'enabled-again'];
 const POLICY = '<home>/.config/ai-usage/config.json';
+
+/** What each collection stored of one Session, where it stored it. */
+const measuredIn = (observation: Observation, name: string, measures: readonly string[]): Row =>
+  Object.fromEntries(
+    COLLECTIONS.flatMap((action) => {
+      const session = storedSessions(observation, action, nameOf).find((stored) => stored.session === name);
+      return session === undefined ? [] : [[action, pick(session, measures)]];
+    }),
+  );
 
 export const collectionCodexHistories: Scenario = {
   cases: [
@@ -247,16 +339,17 @@ export const collectionCodexHistories: Scenario = {
       expected: 'Café cut in two',
       id: 'collection.codex-histories/record-across-two-reads',
       project: (observation) =>
-        storedSessions(observation, 'first', nameOf).find(({ session }) => session === 'split')?.name ?? null,
+        storedSessions(observation, 'sound', nameOf).find(({ session }) => session === 'split')?.name ?? null,
     },
     {
       expected: {
-        absent: { availability: 'not-detected', outcome: 'not-run', reason: 'input-missing', sessions: null },
-        disabled: { availability: 'detected', outcome: 'not-run', reason: 'policy-disabled', sessions: null },
-        'enabled-again': read(11),
-        first: read(10),
-        grown: read(11),
-        unchanged: read(10),
+        absent: { availability: 'not-detected', outcome: 'not-run', reason: 'input-missing', sessions: '<absent>' },
+        disabled: { availability: 'detected', outcome: 'not-run', reason: 'policy-disabled', sessions: '<absent>' },
+        'enabled-again': read(16),
+        first: read(14),
+        grown: read(15),
+        sound: read(8, 'success'),
+        unchanged: read(14),
       },
       id: 'collection.codex-histories/source-states',
       project: (observation) =>
@@ -265,61 +358,79 @@ export const collectionCodexHistories: Scenario = {
         ),
     },
     {
-      // An archive nobody can read is said once, and no longer when it can be read.
+      // Each with how many it stands for. The two damaged lines, and for a while the one that is being written.
       expected: {
+        'enabled-again': [
+          'unlistedHistoryDirectory: no number',
+          'malformedHistoryLine: 2',
+          'metricValidation: 1',
+          'unrecognizedRecordType: 1',
+        ],
         first: [
-          'malformedHistoryLine',
-          'metricValidation',
-          'oversizedHistoryLine',
-          'unlistedHistoryDirectory',
-          'unreadableHistoryFile',
-          'unrecognizedRecordType',
+          'unreadableHistoryFile: 1',
+          'unlistedHistoryDirectory: no number',
+          'malformedHistoryLine: 2',
+          'oversizedHistoryLine: 1',
+          'metricValidation: 1',
+          'unrecognizedRecordType: 1',
         ],
         grown: [
-          'malformedHistoryLine',
-          'metricValidation',
-          'oversizedHistoryLine',
-          'unlistedHistoryDirectory',
-          'unrecognizedRecordType',
+          'unlistedHistoryDirectory: no number',
+          'malformedHistoryLine: 3',
+          'metricValidation: 1',
+          'unrecognizedRecordType: 1',
         ],
+        sound: [],
       },
       id: 'collection.codex-histories/what-was-left-out-is-said',
-      project: (observation) => ({
-        first: warningsIn(observation, 'first', SOURCE),
-        grown: warningsIn(observation, 'grown', SOURCE),
-      }),
-    },
-    {
-      // The same facts extend the term of the revision that tells them, and write no other and no file.
-      expected: { files: [], published: 1, revision: 'the same', sessions: 'the same', term: 'later' },
-      id: 'collection.codex-histories/unchanged-histories-write-nothing',
-      project: (observation) => ({
-        ...changedBetween(observation, ['first', 'unchanged']),
-        files: recordOf(observation, 'unchanged')
-          .files.map(({ path }) => path)
-          .filter((path) => !path.startsWith('<logs>')),
-      }),
-    },
-    {
-      // Half a line is no count. Once whole it is read, and the Session is no longer going on.
-      expected: [
-        { partial: true, tokIn: 100 },
-        { partial: true, tokIn: 100 },
-        { partial: false, tokIn: 300 },
-        { partial: false, tokIn: 300 },
-        { partial: false, tokIn: 300 },
-      ],
-      id: 'collection.codex-histories/growing-rollout',
       project: (observation) =>
-        COLLECTIONS.flatMap((action) =>
-          storedSessions(observation, action, nameOf)
-            .filter(({ session }) => session === 'growing')
-            .map((session) => pick(session, ['partial', 'tokIn'])),
+        Object.fromEntries(
+          ['sound', 'first', 'grown', 'enabled-again'].map((action) => [
+            action,
+            warningsIn(observation, action, SOURCE),
+          ]),
         ),
     },
     {
+      // The same facts extend the term of the revision that tells them, and write no other and no public file.
+      expected: {
+        files: [],
+        published: 1,
+        report: 'the same',
+        revision: 'the same',
+        sessions: 'the same',
+        term: 'later',
+      },
+      id: 'collection.codex-histories/unchanged-histories-write-nothing',
+      project: (observation) => changedBetween(observation, ['first', 'unchanged']),
+    },
+    {
+      // A whole line counts before anything ends it, and half a line does not. What was written while the source was
+      // disabled is read once it is enabled again.
+      expected: {
+        disabled: { partial: true, tokIn: 300 },
+        'enabled-again': { partial: false, tokIn: 400 },
+        first: { partial: true, tokIn: 200 },
+        grown: { partial: true, tokIn: 300 },
+        unchanged: { partial: true, tokIn: 200 },
+      },
+      id: 'collection.codex-histories/growing-rollout',
+      project: (observation) => measuredIn(observation, 'growing', ['partial', 'tokIn']),
+    },
+    {
+      expected: { 'enabled-again': { tokIn: 600 } },
+      id: 'collection.codex-histories/new-while-disabled',
+      project: (observation) => measuredIn(observation, 'newcomer', ['tokIn']),
+    },
+    {
+      // Nobody could read the archive at first. Whole, it is read as the rollout was.
+      expected: { disabled: { tokIn: 600 }, 'enabled-again': { tokIn: 600 }, grown: { tokIn: 600 } },
+      id: 'collection.codex-histories/archive-that-becomes-whole',
+      project: (observation) => measuredIn(observation, 'archived', ['tokIn']),
+    },
+    {
       // A disabled source keeps what was read of it.
-      expected: { disabled: 11, 'enabled-again': 11, first: 10, grown: 11, unchanged: 10 },
+      expected: { disabled: 15, 'enabled-again': 16, first: 14, grown: 15, sound: 8, unchanged: 14 },
       id: 'collection.codex-histories/served-sessions',
       project: (observation) =>
         Object.fromEntries(COLLECTIONS.map((action) => [action, servedIn(observation, action)?.row_count ?? null])),
@@ -329,14 +440,19 @@ export const collectionCodexHistories: Scenario = {
         { session: 'plain', tokIn: 600 },
         { session: 'doubled', tokIn: 600 },
         { session: 'split', tokIn: 4000 },
-        { session: 'oversized', tokIn: 600 },
+        { session: 'longest', tokIn: 4000 },
         { session: 'summed up', tokIn: 7100 },
         { session: 'uncounted', tokIn: 0 },
         { session: 'cut short', tokIn: 800 },
         { session: 'damaged', tokIn: 600 },
-        { session: 'growing', tokIn: 300 },
+        { session: 'growing', tokIn: 400 },
         { session: 'archived', tokIn: 600 },
+        { session: 'compressed', tokIn: 1300 },
+        { session: 'rival', tokIn: 600 },
+        { session: 'fuller', tokIn: 5000 },
+        { session: 'newcomer', tokIn: 600 },
         { session: 'resumed', tokIn: 2600 },
+        { session: 'equal', tokIn: 900 },
       ],
       id: 'collection.codex-histories/report',
       project: (observation) => reportedSessions(observation, 'report', ['tokIn'], nameOf),
@@ -347,18 +463,18 @@ export const collectionCodexHistories: Scenario = {
   id: 'collection.codex-histories',
   perform: async ({ play, write }) => {
     await play('absent', collecting(1, 'codex'), pass(0));
-    await write(HISTORIES);
-    await play('first', collecting(2, 'codex'), pass(1));
-    await play('unchanged', collecting(3, 'codex'), pass(2));
-    await write({
-      ...fileOf(GROWING, `${GROWING_START}${GROWING_LINE}${GROWING_TAIL}`, '', 40),
-      ...fileOf(ARCHIVED, linesOf(plain(ARCHIVED, 'Whole at last'))),
-    });
-    await play('grown', collecting(4, 'codex'), pass(3));
-    await play('disable', allowing(5, SOURCE, false), pass(4));
-    await play('disabled', collecting(6, 'codex'), pass(5));
-    await play('enable', allowing(7, SOURCE, true), pass(6));
-    await play('enabled-again', collecting(8, 'codex'), pass(7));
-    await play('report', { arguments: ['report', '--stored', '--json'], kind: 'cli' }, pass(7));
+    await write(SOUND);
+    await play('sound', collecting(2, 'codex'), pass(1));
+    await write(DAMAGED_AND_MORE);
+    await play('first', collecting(3, 'codex'), pass(2));
+    await play('unchanged', collecting(4, 'codex'), pass(3));
+    await write(GROWN);
+    await play('grown', collecting(5, 'codex'), pass(4));
+    await play('disable', allowing(6, SOURCE, false), pass(5));
+    await write(WHILE_DISABLED);
+    await play('disabled', collecting(7, 'codex'), pass(6));
+    await play('enable', allowing(8, SOURCE, true), pass(7));
+    await play('enabled-again', collecting(9, 'codex'), pass(8));
+    await play('report', { arguments: ['report', '--stored', '--json'], kind: 'cli' }, pass(8));
   },
 };

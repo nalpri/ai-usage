@@ -39,7 +39,13 @@ const isSound = ({ exists, integrity, isPrivate, userVersion }: StoreState): boo
   exists && integrity === 'ok' && isPrivate && userVersion === STORE_VERSION;
 
 /** Their names, after the scenario's. */
-export const SHARED_CASES: ReadonlySet<string> = new Set(['endings', 'left-running', 'public-files', 'unsound-stores']);
+export const SHARED_CASES: ReadonlySet<string> = new Set([
+  'endings',
+  'left-running',
+  'public-files',
+  'stores-rewritten-by-readers',
+  'unsound-stores',
+]);
 
 export interface SharedExpectations {
   /** Processes that must not end well, by action. Every other one exits with 0. */
@@ -80,6 +86,12 @@ export const sharedCases = (
           .filter((file) => !isPrivateFile(file))
           .map((file) => ({ ...(file as unknown as { readonly [key: string]: JsonValue }) })),
       ),
+  },
+  {
+    // Whoever only reads leaves the store to its engine: no page of it is moved, and nothing of its write-ahead log.
+    expected: [],
+    id: `${scenario}/stores-rewritten-by-readers`,
+    project: (observation) => listed(observation, ({ rewrittenByReader }) => (rewrittenByReader ? [{}] : [])),
   },
   {
     // Once there is a store there always is one, and it can be read, opened by the reference and seen by its owner alone.

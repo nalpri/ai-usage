@@ -47,19 +47,25 @@ export const rolloutStart = ({ at, id, prompt }: RolloutStart): string[] => [
   rolloutLine(secondOf(at, 3), 'event_msg', { message: prompt, type: 'user_message' }),
 ];
 
-/** What Codex notes after an answer: all that the Session used so far. */
-export const tokenCount = (at: string, total: CodexUsage): string =>
-  rolloutLine(at, 'event_msg', { info: { total_token_usage: codexCounters(total) }, type: 'token_count' });
+/** What Codex notes after an answer: all that the Session used so far. `bytes` makes the line that long. */
+export const tokenCount = (at: string, total: CodexUsage, bytes?: number): string => {
+  const counted = { info: { total_token_usage: codexCounters(total) }, type: 'token_count' };
+  if (bytes === undefined) {
+    return rolloutLine(at, 'event_msg', counted);
+  }
+  const padded = (padding: string) => rolloutLine(at, 'event_msg', { ...counted, padding });
+  return padded('x'.repeat(bytes - Buffer.byteLength(padded(''), 'utf8')));
+};
 
-/** The answer that summed up a long Session, then the line that confirms which answer it was. */
-export const compaction = (id: string, [at, confirmedAt]: readonly [string, string], usage: CodexUsage): string[] => [
+/** The answer that summed up a long Session, then the line that says which answer it was. */
+export const compaction = (id: string, response: string, at: string, usage: CodexUsage): string[] => [
   rolloutLine(at, 'token_usage_record', {
-    response_id: 'summary',
+    response_id: response,
     thread_id: id,
     turn_id: turnOf(id),
     usage: codexCounters(usage),
   }),
-  rolloutLine(confirmedAt, 'compacted', { compaction_response_id: 'summary' }),
+  rolloutLine(at, 'compacted', { compaction_response_id: response }),
 ];
 
 export const rolloutEnd = (id: string, at: string): string =>

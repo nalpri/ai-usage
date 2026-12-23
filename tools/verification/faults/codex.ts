@@ -1,16 +1,20 @@
 import { collectionCodexHistories } from '../scenarios/collection-codex-histories';
+import { commanding } from './commanding';
 import type { Mutation } from './mutation';
 
-const HISTORY = 'packages/local-machine/src/internal/codex-history.ts';
-const LINES = 'packages/local-machine/src/internal/history-line-decoder.ts';
 const CACHE = 'packages/local-collectors/src/codex-history.ts';
 const COLLECTOR = 'packages/local-collectors/src/collectors/codex.ts';
+const COPIES = 'packages/local-machine/src/codex-session-reading.ts';
+const HISTORY = 'packages/local-machine/src/internal/codex-history.ts';
+const LIMITS = 'packages/local-machine/src/history-budgets.ts';
+const LINES = 'packages/local-machine/src/internal/history-line-decoder.ts';
+const READER = 'packages/local-machine/src/local-history.ts';
+const ROWS = 'packages/usage-store/src/local-rows.ts';
 
-/** What is stored wrong stays wrong in every state of the store after it. */
-const FROM_THE_GROWN = ['grown', 'disable', 'disabled', 'enable', 'enabled-again'];
-const FROM_THE_FIRST = ['first', 'unchanged', ...FROM_THE_GROWN];
-/** Where the source says what it read. */
-const EVERY_ANSWER = ['first', 'unchanged', 'grown', 'enable', 'enabled-again'];
+/** Every action that reads the store once the damaged histories are in it too. What is stored wrong stays wrong. */
+const STORED = ['first', 'unchanged', 'grown', 'disable', 'disabled', 'enable', 'enabled-again'];
+/** Where the source says what it read, once some of it is damaged. */
+const ANSWERED = ['first', 'unchanged', 'grown', 'enable', 'enabled-again'];
 
 export const CODEX_MUTATIONS: readonly Mutation[] = [
   {
@@ -22,7 +26,45 @@ export const CODEX_MUTATIONS: readonly Mutation[] = [
     },
     id: 'unfinished-archive-hides-its-rollout',
     invariants: ['each-answer-counts-once', 'report', 'served-sessions', 'source-states', 'what-was-left-out-is-said'],
-    parity: { 'parity.result': [...EVERY_ANSWER, 'report'], 'parity.stored': FROM_THE_FIRST },
+    parity: { 'parity.result': [...ANSWERED, 'report'], 'parity.stored': ['sound', ...STORED] },
+    scenario: collectionCodexHistories,
+  },
+  {
+    fault: {
+      file: READER,
+      from: 'if (archive.length < 5 || archive.readUInt32LE(0) !== ZSTD_FRAME_MAGIC) {',
+      kind: 'source',
+      to: 'if (archive.length >= 0) {',
+    },
+    id: 'archive-is-never-read',
+    invariants: [
+      'archive-that-becomes-whole',
+      'each-answer-counts-once',
+      'report',
+      'served-sessions',
+      'source-states',
+      'what-was-left-out-is-said',
+    ],
+    parity: { 'parity.result': ['sound', ...ANSWERED, 'report'], 'parity.stored': ['sound', ...STORED] },
+    scenario: collectionCodexHistories,
+  },
+  {
+    fault: {
+      file: COPIES,
+      from: 'if (candidate.session.maxTotal !== current.session.maxTotal) {',
+      kind: 'source',
+      to: 'if (candidate.session.id !== current.session.id) {',
+    },
+    id: 'fuller-copy-loses-to-the-later-one',
+    invariants: ['each-answer-counts-once', 'report'],
+    parity: { 'parity.result': ['report'], 'parity.stored': ['sound', ...STORED] },
+    scenario: collectionCodexHistories,
+  },
+  {
+    fault: { file: COPIES, from: 'candidateStem > currentStem;', kind: 'source', to: 'candidateStem < currentStem;' },
+    id: 'first-of-two-equal-copies-wins',
+    invariants: ['each-answer-counts-once', 'report'],
+    parity: { 'parity.result': ['report'], 'parity.stored': ['sound', ...STORED] },
     scenario: collectionCodexHistories,
   },
   {
@@ -34,7 +76,26 @@ export const CODEX_MUTATIONS: readonly Mutation[] = [
     },
     id: 'summary-is-not-counted',
     invariants: ['each-answer-counts-once', 'report'],
-    parity: { 'parity.result': ['report'], 'parity.stored': FROM_THE_FIRST },
+    parity: { 'parity.result': ['report'], 'parity.stored': ['sound', ...STORED] },
+    scenario: collectionCodexHistories,
+  },
+  {
+    fault: {
+      file: HISTORY,
+      from: '!responseId || compactionResponses.has(responseId)) {',
+      kind: 'source',
+      to: '!responseId) {',
+    },
+    id: 'summary-told-twice-counts-twice',
+    invariants: ['each-answer-counts-once', 'report'],
+    parity: { 'parity.result': ['report'], 'parity.stored': ['sound', ...STORED] },
+    scenario: collectionCodexHistories,
+  },
+  {
+    fault: { file: HISTORY, from: 'response.response_id !== responseId ||\n', kind: 'source', to: '' },
+    id: 'any-answer-counts-as-the-summary',
+    invariants: ['each-answer-counts-once', 'report'],
+    parity: { 'parity.result': ['report'], 'parity.stored': ['sound', ...STORED] },
     scenario: collectionCodexHistories,
   },
   {
@@ -47,7 +108,7 @@ export const CODEX_MUTATIONS: readonly Mutation[] = [
     },
     id: 'unknown-use-reads-as-none',
     invariants: ['each-answer-counts-once', 'report', 'served-sessions'],
-    parity: { 'parity.result': ['report'], 'parity.stored': FROM_THE_FIRST },
+    parity: { 'parity.result': ['report'], 'parity.stored': STORED },
     scenario: collectionCodexHistories,
   },
   {
@@ -61,7 +122,38 @@ export const CODEX_MUTATIONS: readonly Mutation[] = [
       'source-states',
       'what-was-left-out-is-said',
     ],
-    parity: { 'parity.result': [...EVERY_ANSWER, 'report'], 'parity.stored': FROM_THE_FIRST },
+    parity: { 'parity.result': ['sound', ...ANSWERED, 'report'], 'parity.stored': ['sound', ...STORED] },
+    scenario: collectionCodexHistories,
+  },
+  {
+    fault: { file: READER, from: "pendingBytes - Number(rest.endsWith('\\r'));", kind: 'source', to: 'pendingBytes;' },
+    id: 'line-ending-in-two-reads-makes-its-record-too-long',
+    invariants: ['each-answer-counts-once', 'what-was-left-out-is-said'],
+    parity: { 'parity.result': ['first', 'unchanged'], 'parity.stored': STORED },
+    scenario: collectionCodexHistories,
+  },
+  {
+    fault: {
+      file: LIMITS,
+      from: 'HISTORY_LINE_MAX_BYTES = 32 * 1024 * 1024;',
+      kind: 'source',
+      to: 'HISTORY_LINE_MAX_BYTES = 32 * 1024 * 1024 + 1;',
+    },
+    id: 'record-that-is-too-long-is-read',
+    invariants: ['each-answer-counts-once', 'what-was-left-out-is-said'],
+    parity: { 'parity.result': ['first', 'unchanged'], 'parity.stored': STORED },
+    scenario: collectionCodexHistories,
+  },
+  {
+    fault: {
+      file: READER,
+      from: '} else if (pendingPieces.length > 0) {',
+      kind: 'source',
+      to: '} else if (pendingPieces.length < 0) {',
+    },
+    id: 'last-line-waits-for-its-end',
+    invariants: ['each-answer-counts-once', 'growing-rollout', 'what-was-left-out-is-said'],
+    parity: { 'parity.result': ['grown'], 'parity.stored': ['first', 'unchanged', 'grown'] },
     scenario: collectionCodexHistories,
   },
   {
@@ -69,11 +161,14 @@ export const CODEX_MUTATIONS: readonly Mutation[] = [
       file: CACHE,
       from: 'if (cached && cached.size === stat?.size && cached.mtimeMs === stat.mtimeMs) {',
       kind: 'source',
-      to: 'if (cached && stat) {',
+      to: 'if (cached && stat && cached.mtimeMs === stat.mtimeMs) {',
     },
-    id: 'grown-rollout-is-not-read-again',
-    invariants: ['growing-rollout', 'report'],
-    parity: { 'parity.result': ['report'], 'parity.stored': FROM_THE_GROWN },
+    id: 'rollout-of-the-same-time-is-not-read-again',
+    invariants: ['growing-rollout', 'report', 'what-was-left-out-is-said'],
+    parity: {
+      'parity.result': ['grown', 'enable', 'enabled-again', 'report'],
+      'parity.stored': ['grown', 'disable', 'disabled', 'enable', 'enabled-again'],
+    },
     scenario: collectionCodexHistories,
   },
   {
@@ -85,7 +180,30 @@ export const CODEX_MUTATIONS: readonly Mutation[] = [
     },
     id: 'directory-that-cannot-be-listed-is-not-said',
     invariants: ['what-was-left-out-is-said'],
-    parity: { 'parity.result': EVERY_ANSWER },
+    parity: { 'parity.result': ANSWERED },
+    scenario: collectionCodexHistories,
+  },
+  {
+    fault: {
+      file: ROWS,
+      from: "(classification !== 'unchanged' && existing.last_seen_at !== observedAt) ||",
+      kind: 'source',
+      to: 'existing.last_seen_at !== observedAt ||',
+    },
+    id: 'unchanged-session-is-written-again',
+    invariants: ['unchanged-histories-write-nothing'],
+    parity: { 'parity.result': ['unchanged', 'enabled-again'], 'parity.stored': STORED },
+    scenario: collectionCodexHistories,
+  },
+  {
+    fault: { action: 'disable', change: (action) => commanding(action, { enabled: true }), kind: 'confusion' },
+    id: 'disabled-source-is-read',
+    invariants: ['growing-rollout', 'new-while-disabled', 'public-files', 'served-sessions', 'source-states'],
+    parity: {
+      'parity.files': ['disable', 'enable'],
+      'parity.result': ['disable', 'disabled', 'enable'],
+      'parity.stored': ['disabled', 'enable', 'enabled-again'],
+    },
     scenario: collectionCodexHistories,
   },
 ];

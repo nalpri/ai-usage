@@ -1,0 +1,149 @@
+import type { JsonValue } from '../digest';
+import type { Fixture } from '../sandbox/fixture';
+import { PRICED_MODEL } from './synthetic';
+
+type Files = Fixture['files'];
+type Fields = Readonly<Record<string, JsonValue>>;
+
+export interface ClaudeUsage {
+  readonly cacheRead?: number;
+  readonly cacheWrite?: number;
+  readonly input: number;
+  readonly output: number;
+}
+
+export interface ClaudeCall {
+  readonly at: string;
+  /** Names the call: Claude Code repeats it on every line that tells of the same answer. */
+  readonly id: string;
+  readonly model?: string;
+  readonly usage: ClaudeUsage;
+}
+
+/** The counters as the provider spells them. */
+export const claudeUsage = ({ cacheRead = 0, cacheWrite = 0, input, output }: ClaudeUsage): Fields => ({
+  cache_creation_input_tokens: cacheWrite,
+  cache_read_input_tokens: cacheRead,
+  input_tokens: input,
+  output_tokens: output,
+});
+
+/** What every record of one Session says of where it was written. */
+const placed = (session: string): Fields => ({
+  cwd: '/work/repository',
+  gitBranch: 'main',
+  isSidechain: false,
+  sessionId: session,
+  userType: 'external',
+  version: '2.1.0',
+});
+
+export const claudeRequest = (session: string, at: string, text: string, more: Fields = {}): Fields => ({
+  ...placed(session),
+  message: { content: text, role: 'user' },
+  parentUuid: null,
+  timestamp: at,
+  type: 'user',
+  uuid: `${session}-${at}`,
+  ...more,
+});
+
+/** One line of an answer. `content` is a text unless it is given. */
+export const claudeAnswer = (
+  session: string,
+  { at, id, model = PRICED_MODEL, usage }: ClaudeCall,
+  more: Fields = {},
+): Fields => ({
+  ...placed(session),
+  message: {
+    content: [{ text: 'Synthetic answer', type: 'text' }],
+    id: `msg_${id}`,
+    model,
+    role: 'assistant',
+    type: 'message',
+    usage: claudeUsage(usage),
+  },
+  requestId: `req_${id}`,
+  timestamp: at,
+  type: 'assistant',
+  uuid: `${session}-${id}`,
+  ...more,
+});
+
+/** A request that hands work to a sub-agent, and its result, which names the sub-agent unless `isNamed` is false. */
+export const claudeLaunch = (session: string, call: ClaudeCall, agent: string, isNamed = true): Fields[] => {
+  const answer = claudeAnswer(session, call);
+  return [
+    {
+      ...answer,
+      message: {
+        ...(answer.message as Fields),
+        content: [
+          {
+            id: `toolu_${agent}`,
+            input: { description: 'Synthetic errand', prompt: 'Synthetic request', subagent_type: 'reviewer' },
+            name: 'Agent',
+            type: 'tool_use',
+          },
+        ],
+      },
+    },
+    claudeRequest(session, call.at, '', {
+      message: { content: [{ content: 'Done', tool_use_id: `toolu_${agent}`, type: 'tool_result' }], role: 'user' },
+      toolUseResult: { ...(isNamed ? { agentId: agent } : {}), status: 'completed' },
+      uuid: `${session}-${agent}-result`,
+    }),
+  ];
+};
+
+/** The record with a field that nobody reads, so long that its line has exactly `bytes` bytes without its end. */
+export const paddedTo = (record: Fields, bytes: number): Fields => {
+  const { length } = JSON.stringify({ ...record, image: '' });
+  return { ...record, image: 'A'.repeat(bytes - length) };
+};
+
+/** What Claude Code keeps beside the transcript of a sub-agent: which request started it. */
+export const claudeSidecar = (agent: string): string =>
+  JSON.stringify({ agentType: 'reviewer', toolUseId: `toolu_${agent}` });
+
+const PROJECT = '.claude/projects/-work-repository';
+
+export const claudeFile = (name: string, content: string, modifiedAt: string): Files => ({
+  [`${PROJECT}/${name}`]: { content, modifiedAt },
+});
+
+export const claudeLines = (records: readonly Fields[]): string =>
+  records.map((record) => `${JSON.stringify(record)}\n`).join('');
+
+/** An answer that uses a skill, and what the use returned. */
+export const claudeSkill = (session: string, call: ClaudeCall, skill: string): Fields[] => {
+  const answer = claudeAnswer(session, call);
+  return [
+    {
+      ...answer,
+      message: {
+        ...(answer.message as Fields),
+        content: [{ id: `toolu_${skill}`, input: { skill }, name: 'Skill', type: 'tool_use' }],
+      },
+    },
+    claudeRequest(session, call.at, '', {
+      message: { content: [{ content: 'Done', tool_use_id: `toolu_${skill}`, type: 'tool_result' }], role: 'user' },
+      toolUseResult: { commandName: skill, success: true },
+      uuid: `${session}-${skill}-result`,
+    }),
+  ];
+};
+
+/** What stays of a Session that was opened and closed without a request. */
+export const openedAndClosed = (session: string, closedAt: string): Fields[] => [
+  { mode: 'normal', sessionId: session, type: 'mode' },
+  {
+    content: '<command-name>/resume</command-name>',
+    isSidechain: false,
+    parentUuid: null,
+    subtype: 'local_command',
+    timestamp: closedAt,
+    type: 'system',
+    uuid: `${session}-closed`,
+  },
+];
