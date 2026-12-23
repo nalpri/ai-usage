@@ -2,7 +2,7 @@ import { access, constants, readlink, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { VerificationRefusal } from '../refusal';
 import { runCommand } from '../run-command';
-import { readElf } from './elf';
+import { isSystemLibrary, readElf } from './elf';
 
 const TOOL_NAMES = [
   'cat',
@@ -133,6 +133,16 @@ export const loadedObjects = async (binary: string): Promise<string[]> => {
  */
 export const runtimeFiles = async (tools: HostTools, bun: string): Promise<string[]> => {
   const programs = INNER_TOOLS.map((name) => tools[name]);
+  const ofProduct = tools[LIBRARIES] ?? [];
+  // Looked at again where they are given away: whoever found them read files that nobody trusts.
+  for (const library of ofProduct) {
+    if (!(await isSystemLibrary(library))) {
+      throw new VerificationRefusal(
+        'sandbox.mount-forbidden',
+        'What the product is given is not a library of this system.',
+      );
+    }
+  }
   const libraries = await Promise.all([bun, ...programs].map(loadedObjects));
-  return [...new Set([...programs, ...libraries.flat(), ...(tools[LIBRARIES] ?? [])])].sort();
+  return [...new Set([...programs, ...libraries.flat(), ...ofProduct])].sort();
 };

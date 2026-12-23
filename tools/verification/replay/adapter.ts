@@ -22,6 +22,8 @@ const PROBE_MARGIN_MS = 10_000;
 /** What a probe is given to notice that the server it asks is gone. It would otherwise wait for it to the end. */
 const NOTICE_MS = 1000;
 const DETAIL_LENGTH = 2000;
+/** What the decoy prints holds both outputs of a command, each up to the limit of a step, as JSON spells them. */
+const DECOY_LIMIT_BYTES = 64 * 1024 * 1024;
 
 const ENGINE_HEADERS = { authorization: 'Bearer {token}', 'x-ai-usage-protocol-version': '5' };
 
@@ -186,17 +188,15 @@ const INTERRUPTIONS: Adapter['interruptions'] = {
   }),
 };
 
-/** What a seam printed, or how it failed to. Its own failures it prints itself. */
+/** What a seam printed, or how it failed to. Its own failures it prints itself. What it says beside them is seen. */
 const describeSeam = (result: StepResult): JsonValue => {
-  const { ending, exitCode, stderr, stdout } = result;
-  const printed = readWire(stdout);
-  return ending === 'exited' && exitCode === 0 && typeof printed !== 'string'
-    ? printed
-    : {
-        failure: `The process ended with ${ending} ${exitCode}.`,
-        stderr: withoutTelemetry(stderr).trim(),
-        stdout: printed,
-      };
+  const { ending, exitCode } = result;
+  const printed = readWire(result.stdout);
+  const stderr = withoutTelemetry(result.stderr).trim();
+  if (ending !== 'exited' || exitCode !== 0 || typeof printed === 'string') {
+    return { failure: `The process ended with ${ending} ${exitCode}.`, stderr, stdout: printed };
+  }
+  return stderr === '' ? printed : { printed, stderr };
 };
 
 const isOverBefore = (step: RunningStep, moment: Promise<unknown>): Promise<boolean> =>
@@ -223,10 +223,12 @@ export const adapterOf = (id: string, places: Places, programs: Programs): Adapt
       {
         env = {},
         input,
+        outputLimitBytes,
         timeoutMs = ACTION_TIMEOUT_MS,
       }: {
         readonly env?: Readonly<Record<string, string>>;
         readonly input?: JsonValue;
+        readonly outputLimitBytes?: number;
         readonly timeoutMs?: number;
       } = {},
     ): Promise<StepResult> =>
@@ -234,6 +236,7 @@ export const adapterOf = (id: string, places: Places, programs: Programs): Adapt
         clock,
         command,
         env: { ...environment, ...env },
+        ...(outputLimitBytes === undefined ? {} : { outputLimitBytes }),
         ...(input === undefined ? {} : { stdin: JSON.stringify(input) }),
         timeoutMs,
       });
@@ -313,13 +316,16 @@ export const adapterOf = (id: string, places: Places, programs: Programs): Adapt
         }
         const decoy = [`${INNER.verifier}/engine-decoy.ts`, product, String(enginePort), database];
         // It ends the command itself, so that one which hangs is the application's failure and not its own.
-        const limits = { timeoutMs: ACTION_TIMEOUT_MS + PROBE_MARGIN_MS };
+        const limits = { outputLimitBytes: DECOY_LIMIT_BYTES, timeoutMs: ACTION_TIMEOUT_MS + PROBE_MARGIN_MS };
         const probe = await run([...BUN, ...decoy, String(ACTION_TIMEOUT_MS), ...command], limits);
         if (!isDone(probe)) {
           throw probeFailed('The stand-in for the engine', probe);
         }
-        const { connections, ...result } = JSON.parse(probe.stdout) as Ended & { readonly connections: number };
-        return { ...describeProcess(result), engineConnections: connections };
+        const { connections, engineAddress, ...result } = JSON.parse(probe.stdout) as Ended & {
+          readonly connections: number;
+          readonly engineAddress: string;
+        };
+        return { ...describeProcess(result), engineAddress, engineConnections: connections };
       }
       case 'engine-once': {
         const { interruptedAt, request } = action;

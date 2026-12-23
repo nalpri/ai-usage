@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { readElf, systemLibrariesOf } from './elf';
-import { loadedObjects, resolveHostTools } from './host-tools';
+import { isCanonicalPath, readElf, systemLibrariesOf } from './elf';
+import { loadedObjects, programInterpreter, resolveHostTools, runtimeFiles, withLibraries } from './host-tools';
 
 let directory: string;
 beforeEach(async () => {
@@ -87,6 +87,8 @@ describe('the headers of a program', () => {
   });
 });
 
+const INSTALLED_LIBRARY = /^\/(?:nix\/store|lib|lib64|usr\/lib|usr\/lib64)\/.+\.so[.\d]*$/;
+
 describe('a program nobody trusts', () => {
   test('gets no file outside the libraries of the system', async () => {
     await writeFile(path.join(directory, 'libown.so'), '');
@@ -96,5 +98,86 @@ describe('a program nobody trusts', () => {
     );
     expect(await systemLibrariesOf([await programNaming('/lib/../etc/passwd', ['/etc/passwd'], '/etc')])).toEqual([]);
     expect(await systemLibrariesOf([await programNaming('/etc/passwd', ['passwd', 'shadow'], '/etc')])).toEqual([]);
+  });
+
+  test('gets its loader and its libraries by their one true spelling and by no other', async () => {
+    const loader = (await programInterpreter((await resolveHostTools()).cat)) ?? '';
+    const [directoryOf, name] = [path.dirname(loader), path.basename(loader)];
+    expect(await systemLibrariesOf([await programNaming(loader, [])])).toEqual([loader]);
+    const spellings = [
+      `/..${loader}`,
+      `/../../../..${loader}`,
+      `/${loader}`,
+      `${directoryOf}/./${name}`,
+      `${directoryOf}//${name}`,
+      `${directoryOf}/../${path.basename(directoryOf)}/${name}`,
+      `${loader}/`,
+      `${loader}\n`,
+      `${loader}\trw`,
+      `${loader}\nrw\t/\t/mnt.so`,
+      `/lib/\u0085/../${name}`,
+      loader.slice(1),
+    ];
+    for (const spelling of spellings) {
+      expect(await systemLibrariesOf([await programNaming(spelling, [])])).toEqual([]);
+      // As a library, one that is looked for has a name and no path.
+      expect(await systemLibrariesOf([await programNaming('/nowhere', [spelling], directoryOf)])).toEqual([]);
+    }
+    // A directory may be spelled as it likes: what is mounted is not.
+    const libraries = await systemLibrariesOf([await programNaming('/nowhere', [name], `${directoryOf}/../lib/.`)]);
+    expect(libraries.every((library) => isCanonicalPath(library))).toBeTrue();
+  });
+
+  test('gets no directory that is named like a library', async () => {
+    const tools = await resolveHostTools();
+    const store = path.dirname(path.dirname((await programInterpreter(tools.cat)) ?? ''));
+    expect(await systemLibrariesOf([await programNaming(store, [path.basename(store)], path.dirname(store))])).toEqual(
+      [],
+    );
+  });
+
+  test('is read to the end whatever its headers say, and gains nothing by it', async () => {
+    const loader = (await programInterpreter((await resolveHostTools()).cat)) ?? '';
+    const whole = await readFile(await programNaming(loader, ['libc.so.6', 'libm.so.6'], path.dirname(loader)));
+    const file = path.join(directory, 'damaged');
+    // The same faults in every run.
+    let seed = 1;
+    const next = (below: number): number => {
+      seed = (seed * 48_271) % 2_147_483_647;
+      return seed % below;
+    };
+    const extremes = [0, 1, 0x7f, 0x80, 0xff];
+    for (let round = 0; round < 1500; round += 1) {
+      const bytes = Buffer.from(whole);
+      for (let fault = 0; fault <= next(6); fault += 1) {
+        // Behind the six bytes that say what kind of file it is.
+        bytes[6 + next(bytes.length - 6)] = extremes[next(extremes.length)] ?? 0;
+      }
+      await writeFile(file, bytes.subarray(0, next(4) === 0 ? next(bytes.length) : bytes.length));
+      for (const library of await systemLibrariesOf([file])) {
+        expect(isCanonicalPath(library)).toBeTrue();
+        expect(library).toMatch(INSTALLED_LIBRARY);
+      }
+    }
+  });
+
+  test('that names more than any program does is read as far as one would', async () => {
+    const many = Array.from({ length: 2000 }, (_, index) => `lib${index}.so`);
+    const paths = Array.from({ length: 500 }, () => '/lib').join(':');
+    const elf = await readElf(await programNaming('/nowhere', many, paths));
+    expect(elf?.needed.length).toBeLessThan(many.length);
+    expect(elf?.searchPaths.length).toBeLessThan(500);
+  });
+});
+
+describe('the files a sandbox is given', () => {
+  test('are refused when one of them is no library of the system or is spelled otherwise', async () => {
+    const tools = await resolveHostTools();
+    const loader = (await programInterpreter(tools.cat)) ?? '';
+    const given = (library: string) => runtimeFiles(withLibraries(tools, [library]), process.execPath);
+    expect(await given(loader)).toContain(loader);
+    for (const library of ['/etc/passwd', `/..${loader}`, `${loader}\nrw\t/\t/x.so`, path.join(directory, 'own.so')]) {
+      await expect(given(library)).rejects.toThrow('not a library of this system');
+    }
   });
 });

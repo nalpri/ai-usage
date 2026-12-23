@@ -2,15 +2,17 @@
  * Runs one command beside an engine that is not one: `bun engine-decoy.ts <installation> <port> <database>
  * <milliseconds> <command…>`. It publishes the address a client of the engine looks for, as the private protocol
  * writes it, accepts connections and answers none. Prints how the command ended, at the latest after the time given,
- * and how many connections came. It runs none of the product's own code, which an implementation may not have.
+ * how many connections came and what became of the address, which only its engine may touch. It runs none of the product's own code, which an implementation may not have.
  */
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, rm, rmdir, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readFile, rm, rmdir, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import path from 'node:path';
 
 const PROTOCOL_VERSION = 5;
+/** As much as a command may print that runs without a decoy. */
+const OUTPUT_LIMIT_BYTES = 4 * 1024 * 1024;
 
 const [installation = '', port = '', databasePath = '', timeoutMs = '', ...command] = process.argv.slice(2);
 
@@ -37,7 +39,33 @@ const published = {
   token: 'A'.repeat(43),
 };
 await mkdir(stateDirectory, { mode: 0o700, recursive: true });
-await writeFile(rendezvous, `${JSON.stringify(published)}\n`, { flag: 'wx', mode: 0o600 });
+const address = `${JSON.stringify(published)}\n`;
+await writeFile(rendezvous, address, { flag: 'wx', mode: 0o600 });
+
+/** Which file is there, what it holds and when it was last touched. Reading it leaves all of that as it is. */
+const describeAddress = async (): Promise<string | undefined> => {
+  const stats = await lstat(rendezvous, { bigint: true }).catch(() => undefined);
+  if (stats === undefined) {
+    return;
+  }
+  const isReadable = stats.isFile() && stats.size === BigInt(Buffer.byteLength(address));
+  const content = isReadable ? await readFile(rendezvous, 'utf8').catch(() => null) : null;
+  return JSON.stringify([stats.dev, stats.ino, stats.mode, stats.size, stats.ctimeNs, content].map(String));
+};
+const untouched = await describeAddress();
+
+const readLimited = async (stream: ReadableStream<Uint8Array>, onOverflow: () => void): Promise<string> => {
+  const chunks: Uint8Array[] = [];
+  let room = OUTPUT_LIMIT_BYTES;
+  for await (const chunk of stream) {
+    if (chunk.byteLength > room) {
+      onOverflow();
+    }
+    chunks.push(chunk.subarray(0, room));
+    room = Math.max(0, room - chunk.byteLength);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+};
 
 /** How the command ended. One that cannot be started ends as it does under a shell. */
 const run = async () => {
@@ -47,27 +75,32 @@ const run = async () => {
   } catch {
     return { ending: 'exited', exitCode: 127, stderr: `${command[0]} cannot be started.\n`, stdout: '' };
   }
-  let isOver = false;
-  const deadline = setTimeout(() => {
-    isOver = true;
+  let stoppedFor: 'output-limit' | 'timeout' | undefined;
+  const stop = (reason: 'output-limit' | 'timeout') => (): void => {
+    stoppedFor ??= reason;
     child.kill('SIGKILL');
-  }, Number(timeoutMs));
+  };
+  const deadline = setTimeout(stop('timeout'), Number(timeoutMs));
   const [stdout, stderr] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
+    readLimited(child.stdout, stop('output-limit')),
+    readLimited(child.stderr, stop('output-limit')),
     child.exited,
   ]);
   clearTimeout(deadline);
   const { exitCode } = child;
   const ended = exitCode === null ? 'signalled' : 'exited';
-  return { ending: isOver ? 'timeout' : ended, exitCode, stderr, stdout };
+  return { ending: stoppedFor ?? ended, exitCode: stoppedFor === undefined ? exitCode : null, stderr, stdout };
 };
 
 const result = await run();
-await rm(rendezvous);
+const found = await describeAddress();
+const changed = found === undefined ? 'removed' : 'replaced';
+const engineAddress = found === untouched ? 'untouched' : changed;
+// Whatever is there now, so that the next decoy finds none. What became of the address is told instead of shown.
+await rm(rendezvous, { force: true, recursive: true }).catch(() => undefined);
 if (!hadStateDirectory) {
   // Made for this decoy alone. With anything of the command in it, it stays, and shows.
   await rmdir(stateDirectory).catch(() => undefined);
 }
-process.stdout.write(`${JSON.stringify({ connections, ...result })}\n`);
-process.exit(0);
+// Once all of it is written: what a command prints may be more than a pipe takes at once.
+process.stdout.write(`${JSON.stringify({ connections, engineAddress, ...result })}\n`, () => process.exit(0));

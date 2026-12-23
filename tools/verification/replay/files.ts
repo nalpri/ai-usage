@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { byCodeUnit, type JsonValue, sha256 } from '../digest';
 import { INNER } from '../sandbox/environment';
-import { type FileChange, type Manifest, manifestChanges } from '../sandbox/world';
+import { type FileChange, type Manifest, manifestChanges, UNREAD } from '../sandbox/world';
 import type { Places } from './adapter';
 import { labelPlaces } from './places';
 import { readWire } from './wire';
@@ -52,10 +52,13 @@ export const isLog = (file: FileRecord): boolean => file.path === '<logs>' || fi
 const placeOf = (relativePath: string, places: Places): string =>
   String(labelPlaces(path.posix.join(INNER.work, relativePath), places));
 
-/** The kind of an entry and its mode. A link has none of its own. */
+/** The kind of an entry, its mode and, of a file too large to be read, its size. A link has none of its own. */
 const entryOf = (tree: Manifest, relativePath: string): readonly (string | undefined)[] => {
-  const [kind, mode] = tree.get(relativePath)?.split(' ') ?? [];
-  return [kind, kind === 'symlink' ? undefined : mode];
+  const [kind, mode, content, size] = tree.get(relativePath)?.split(' ') ?? [];
+  if (kind === 'symlink') {
+    return [kind];
+  }
+  return [kind, mode, content === UNREAD ? size : undefined];
 };
 
 /** Mode bits that let the group or anybody else in. */
@@ -69,11 +72,14 @@ export const isStorePrivate = (tree: Manifest, places: Places): boolean =>
     .every(([kind, mode = '777']) => kind === 'file' && Number.parseInt(mode, 8) % (OTHERS + 1) === 0);
 
 const describe = async (work: string, change: FileChange, placed: string, after: Manifest): Promise<FileRecord> => {
-  const [kind, mode] = entryOf(after, change.path);
+  const [kind, mode, unread] = entryOf(after, change.path);
   if (kind === undefined) {
     return { change: change.change, path: placed };
   }
   const file = { change: change.change, kind, ...(mode === undefined ? {} : { mode }), path: placed };
+  if (unread !== undefined) {
+    return { ...file, content: { unread: Number(unread) } };
+  }
   // Only what the walk found to be a regular file is opened: a link could lead out of the sandbox.
   return kind !== 'file' || TOLD_WITHOUT_CONTENT.has(placed) || isPrivateFile(file)
     ? file

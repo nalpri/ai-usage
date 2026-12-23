@@ -1,4 +1,4 @@
-import { type FileHandle, open, realpath } from 'node:fs/promises';
+import { type FileHandle, open, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 
 const HEADER_BYTES = 64;
@@ -15,6 +15,8 @@ const SEARCH_PATHS: ReadonlySet<number> = new Set([15, 29]);
 /** The file may be anybody's: what it declares is read up to these sizes and no further. */
 const MOST_DYNAMIC_BYTES = 64 * 1024;
 const LONGEST_TEXT_BYTES = 4096;
+/** Libraries, and directories to look for them in, that one file may name. */
+const MOST_NAMES = 256;
 
 /** What an ELF program says of the files it is loaded with. */
 export interface Elf {
@@ -32,7 +34,11 @@ interface Segment {
   readonly type: number;
 }
 
+/** Nothing at a place that no file has, which a header can name all the same. */
 const readAt = async (file: FileHandle, offset: number, bytes: number): Promise<Buffer> => {
+  if (!(Number.isSafeInteger(offset) && offset >= 0)) {
+    return Buffer.alloc(0);
+  }
   const buffer = Buffer.alloc(bytes);
   const { bytesRead } = await file.read(buffer, 0, bytes, offset);
   return buffer.subarray(0, bytesRead);
@@ -95,12 +101,15 @@ export const readElf = async (binary: string): Promise<Elf | undefined> => {
         : await Promise.all(
             entries
               .filter(([tag]) => isWanted(tag))
+              .slice(0, MOST_NAMES)
               .map(([, at]) => readText(file, strings - holder.address + holder.offset + at)),
           );
     return {
       ...(interpreter === '' ? {} : { interpreter }),
       needed: await textsOf((tag) => tag === NEEDED_LIBRARY),
-      searchPaths: (await textsOf((tag) => SEARCH_PATHS.has(tag))).flatMap((list) => list.split(':')),
+      searchPaths: (await textsOf((tag) => SEARCH_PATHS.has(tag)))
+        .flatMap((list) => list.split(':'))
+        .slice(0, MOST_NAMES),
     };
   } finally {
     await file.close();
@@ -119,16 +128,25 @@ const USUAL_DIRECTORIES = [
   '/usr/lib',
 ] as const;
 const LIBRARY_NAME = /^[\w.+-]+\.so(?:\.\d+)*$/;
+const CONTROL_CHARACTER = /\p{Cc}/u;
 
-const isInstalled = (file: string): boolean => LIBRARY_ROOTS.some((root) => file.startsWith(root));
+/**
+ * Whether a path is absolute, written the one way that says where it leads, and on one line. A sandbox puts a file of
+ * the host at the same path below a directory of its own: any other spelling could lead out of that directory.
+ */
+export const isCanonicalPath = (file: string): boolean =>
+  path.isAbsolute(file) && path.resolve(file) === file && !CONTROL_CHARACTER.test(file);
+
+const isInstalled = (file: string): boolean =>
+  isCanonicalPath(file) && LIBRARY_ROOTS.some((root) => file.startsWith(root));
 
 /** Whether a file is a library this system installed: by its own path, and by the one its links lead to. */
-const isSystemLibrary = async (file: string): Promise<boolean> => {
-  if (!(LIBRARY_NAME.test(path.basename(file)) && isInstalled(path.normalize(file)))) {
+export const isSystemLibrary = async (file: string): Promise<boolean> => {
+  if (!(isInstalled(file) && LIBRARY_NAME.test(path.basename(file)))) {
     return false;
   }
   const located = await realpath(file).catch(() => undefined);
-  return located !== undefined && isInstalled(located);
+  return located !== undefined && isInstalled(located) && (await stat(located)).isFile();
 };
 
 /**
@@ -139,7 +157,8 @@ const isSystemLibrary = async (file: string): Promise<boolean> => {
 export const systemLibrariesOf = async (programs: readonly string[]): Promise<string[]> => {
   const found = new Set<string>();
   const locate = async (name: string, directories: readonly string[]): Promise<string | undefined> => {
-    for (const directory of directories) {
+    // One that is named by a path is not looked for. It is then missing, and the program says so.
+    for (const directory of LIBRARY_NAME.test(name) ? directories : []) {
       const candidate = path.join(directory, name);
       if (path.isAbsolute(directory) && (await isSystemLibrary(candidate))) {
         return candidate;
