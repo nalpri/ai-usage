@@ -1,4 +1,5 @@
 import { type Alteration, withAlteration } from '../replay/alterations';
+import type { Scenario } from '../replay/replay';
 import type { ProductTree } from '../sandbox/namespace';
 
 /**
@@ -31,6 +32,20 @@ export const APPROVED_BEHAVIOURS: readonly ApprovedBehaviour[] = [
       'A reading stores a few rows. Publishing every Session again for it costs memory and disk, and the next report carries it anyhow.',
   },
 ];
+
+/** Decisions that a port must follow and that no scenario holds it to yet. Whoever judges a port is told so. */
+export const UNHELD_DECISIONS: readonly Pick<ApprovedBehaviour, 'decision' | 'id'>[] = [
+  {
+    decision: 'docs/verification-handoff.md, Decisions before the port, 2',
+    id: 'a-publication-above-50000-sessions-fails-once',
+  },
+];
+
+/** The scenario with the facts that only a port is held to among its own. */
+export const heldToByPort = (scenario: Scenario): Scenario => ({
+  ...scenario,
+  cases: [...scenario.cases, ...(scenario.portCases ?? [])],
+});
 
 /** What a port is held to: the reference with every decision made in it. */
 export const withApprovedBehaviours = async (reference: ProductTree): Promise<ProductTree> => {

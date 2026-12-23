@@ -3,8 +3,9 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { judgeCandidate, outcomeOf } from './candidate/judge';
-import { requestedOf } from './candidate/request';
-import { assertUnchanged, openCandidate } from './candidate/tree';
+import { makeKept, requestedOf } from './candidate/request';
+import { openCandidate } from './candidate/tree';
+import { withheldIfPrivate } from './checks';
 import { rejectionsExpectedOf } from './faults/mutation';
 import { MUTATIONS } from './faults/mutations';
 import { BASELINE_PATH, emptyBaseline, loadBaseline } from './measure/baseline';
@@ -30,6 +31,7 @@ import { deriveStatuses, loadRegister } from './register/register';
 import { referenceAdapter } from './replay/adapter';
 import { describeDiscrepancies, rejectionsOf } from './replay/comparison';
 import { loadApprovals } from './traceability/approvals';
+import { UNHELD_DECISIONS } from './traceability/approved-behaviours';
 import { identifyPackets, type Outcome, type VerifierLocation, verifyPackets } from './verify';
 
 const REPOSITORY = path.resolve(import.meta.dir, '../..');
@@ -46,7 +48,7 @@ const USAGE = `Usage: bun run verification <operation>
   inventory [--write]   compare the reference with the registered inventory; --write records it for review
   candidate <directory> [<scenario>...] [--keep <directory>]
                         judge a candidate made of native programs by the scenarios named, every one by default;
-                        --keep leaves all that was observed on both sides in a directory outside the repository
+                        --keep leaves all that was observed on both sides in a new directory outside the repository
   control [<fault>]     show how one deliberate fault is rejected, or list the faults; fails when it is, as a port would
   endure <minutes>      leave the reference alone at its own cadence and hold its quota polls to it
   guard <commit>        from a checkout of the reviewed revision, refuse a commit that changes the product and what
@@ -190,24 +192,28 @@ const runCandidate = async (options: readonly string[]): Promise<Outcome> => {
   const { directory, keep, scenarios } = await requestedOf(options, REPOSITORY);
   const pin = await loadReferencePin();
   const tree = await materializeWebReference(pin, { repository: REPOSITORY });
-  const candidate = await openCandidate(directory, tree.bun);
   const approvals = await loadApprovals();
-  const judgements = await withTemporaryDirectory((temporaryDirectory) =>
-    judgeCandidate(tree, candidate.implementation, scenarios, {
+  return await withTemporaryDirectory(async (temporaryDirectory) => {
+    const candidate = await openCandidate(directory, tree.bun, path.join(temporaryDirectory, 'candidate'));
+    if (keep !== undefined) {
+      await makeKept(keep, tree.directory);
+    }
+    const judgements = await judgeCandidate(tree, candidate.implementation, scenarios, {
       approvals,
       temporaryDirectory,
       ...(keep === undefined ? {} : { keep }),
-    }),
-  );
-  await assertUnchanged(candidate);
-  const outcome = outcomeOf(judgements);
-  print({
-    candidate: { commit: candidate.commit, sha256: candidate.sha256 },
-    reference: pin.commit,
-    scenarios: judgements,
-    verdict: outcome,
+    });
+    const outcome = outcomeOf(judgements, scenarios);
+    print({
+      candidate: { commit: candidate.commit, interpreted: candidate.interpreted, sha256: candidate.sha256 },
+      notJudged: { absent: candidate.absent, decisions: UNHELD_DECISIONS },
+      reference: pin.commit,
+      // The rejections are in the evidence, beside what they reject.
+      scenarios: judgements.map(({ rejections: _, ...judgement }) => withheldIfPrivate(judgement, report)),
+      verdict: outcome,
+    });
+    return outcome;
   });
-  return outcome;
 };
 
 const runGuard = async (candidate: string): Promise<Outcome> => {

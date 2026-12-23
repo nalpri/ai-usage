@@ -4,7 +4,8 @@ import { sealInventory } from '../reference/inventory';
 import type { ReceiptIdentity } from '../register/records';
 import type { Scenario } from '../replay/replay';
 import { SHARED_CASES } from '../scenarios/shared-cases';
-import { type CoverageInput, closeCoverage } from './closure';
+import type { ApprovedChange } from './approvals';
+import { type CoverageInput, closeCoverage, unsoundExpectations } from './closure';
 import { aspectsOf, type Obligations } from './obligations';
 import { sealProof } from './proof';
 
@@ -93,6 +94,41 @@ describe('the coverage of a port', () => {
     expect(showing('web.redirect//a#other', 'web.redirect//b')).toEqual([
       { code: 'coverage.not-exercised', identity: 'web.redirect//a#behaviour' },
     ]);
+  });
+
+  test('rests on nothing when what a port is held to is unsound', () => {
+    const decided = [{ cases: ['one/decided'] }];
+    const port: Scenario = { ...scenario, portCases: [{ expected: 1, id: 'one/decided', project: () => 1 }] };
+    const approval: ApprovedChange = {
+      caseId: 'one/parity/read',
+      decision: 'A decision record',
+      id: 'a',
+      path: '',
+      rationale: 'It is better.',
+      reason: 'parity.result',
+      regressionCase: 'one/shown',
+    };
+    const codes = (input: { approvals?: readonly ApprovedChange[]; scenarios?: readonly Scenario[] }, by = decided) =>
+      unsoundExpectations({ approvals: [approval], scenarios: [port], ...input }, by).map(
+        (rejection) => `${rejection.code} ${rejection.identity}`,
+      );
+    expect(codes({})).toEqual([]);
+    expect(codes({ approvals: [approval, approval] })).toEqual(['coverage.approval-repeated a']);
+    // A case that only a port is held to is itself about what was decided, so it stands beside no approval.
+    for (const regressionCase of ['one/none', 'one/decided', 'other/shown']) {
+      expect(codes({ approvals: [{ ...approval, regressionCase }] })).toEqual(['coverage.approval-without-a-case a']);
+    }
+    expect(codes({ scenarios: [scenario] })).toEqual(['coverage.decision-without-a-case one/decided']);
+    expect(codes({}, [])).toEqual(['coverage.case-undecided one/decided']);
+    const misnamed = { expected: 1, id: 'other/decided', project: () => 1 };
+    expect(codes({ scenarios: [{ ...port, portCases: [misnamed] }] })).toContain(
+      'coverage.case-misnamed other/decided',
+    );
+    const [first] = scenario.cases;
+    expect(
+      codes({ scenarios: [{ ...port, portCases: [...(port.portCases ?? []), ...(first ? [first] : [])] }] }),
+    ).toContain('coverage.case-repeated one/shown');
+    expect(codes({ approvals: [], scenarios: [{ ...port, cases: [] }] })).toHaveLength(4);
   });
 
   test('has no rule for a surface nobody knows', () => {

@@ -200,16 +200,17 @@ name:
 | `private-files` | Another log, other caches and other files in `engine/` | Any other file, with its kind, mode and content, and whether `engine/rendezvous.json` or the writer's lock is left behind. Two runs of one implementation must also change the same private files |
 | `telemetry` | Lines of telemetry on standard error, and on the standard output of a server | Every other line |
 | `transfer-headers` | `date`, what frames one transfer (`content-length`, `content-encoding`, `transfer-encoding`, `connection`, `keep-alive`) and a marker of the web framework | Every other response header |
-| `procedure-question` | A procedure asked at the address of a candidate, with the input alone | The input as it was written, the headers and the size, so that a limit is met by the same byte |
+| `procedure-question` | A procedure asked at the address of a candidate, with the input alone | The input to the letter, a key sent twice and an integer no JavaScript number holds included, the headers and the size in bytes, so that a limit is met by the same one |
 | `procedure-answer` | A result without its envelope | The result, the status and the headers |
 | `procedure-refusal` | A refusal of a procedure in the shape of a candidate, without the word of the contract library on whether the contract declares it | Code, message, data and status |
+| `unavailable-procedure` | The same for a procedure that is unavailable and gives no data | That the procedure was reached. `Unavailable` without data and with status 500 is a refusal made before one |
 | `request-refusal` | A refusal made before a request reaches its procedure, in the same shape as any other | Code, message and status. Which of the two kinds of refusal it is |
 | `procedure-method` | `POST` where the reference reads with `GET` | That the other method is refused, with the header and the message that name the right one |
 | `json-spelling` | Spaces, key order and `1.0` for `1` | Absent, null, empty and zero values. A duplicate key or an integer a JavaScript number would round is kept beside the value |
 
 Each rule lives in one module and comes with inputs that show a variation it
 permits and a real difference just beside it. A rule that hides too much fails
-the harness. The five `procedure-*` and `request-*` rules apply to a candidate
+the harness. The six rules about a `procedure` or a `request` apply to a candidate
 alone, and only to the procedures under `/rpc`. An implementation is never excused from a whole endpoint or table.
 
 The comparison is itself held to three things. The reference at other
@@ -279,26 +280,49 @@ harness:
 | `bin/ai-usage-web` | The page server, on the `PORT` it is given |
 | `bin/ai-usage-seams` | `import-quota`, which reads and prints what `sandbox/reference-seams.ts` does |
 | `seams/plot.js` | The drawing of the Quotas chart, run by Bun |
+| `bin/ai-usage-mcp`, `web` | The MCP server and the static pages. No scenario looks at them yet |
+
+It holds plain files and directories alone, at most 1 GiB in 50,000 entries and
+256 MiB in one file. A link, a pipe or a socket is refused, wherever it leads.
+The harness copies the candidate once into a private directory, and digests,
+reads and runs that copy. What becomes of the original meanwhile does not matter.
 
 `bun run verification candidate <directory>` replays every scenario, or those
-named, on the reference and on the candidate. It prints one verdict per
-scenario, the first differences and every case they belong to. `--keep` leaves
-all that was observed on both sides in another directory, which may not be in the
-repository. A program that is absent fails the scenarios that start it. A
-scenario that could not be judged is `invalid` and hides nothing the others found.
-`commit` is what the build says of itself: the digest printed beside it is what
-was judged. A candidate that changes on the way gets no verdict.
+named, once on the reference and twice on the candidate. It prints one verdict per
+scenario, the first differences and every case they belong to. A candidate whose
+two runs differ fails: there is nothing to compare in what it does once.
+
+- An answer that a scenario cannot read fails that scenario. One that could not
+  be judged for another reason is `invalid`. Neither hides what the others found.
+- A candidate passes when every scenario asked for passes, once and with all its
+  cases. What it is held to is checked first: an approval that names no case, or a
+  decision that no case states, gives no verdict at all.
+- `--keep` leaves all that was observed on both sides in a new directory that only
+  its owner can open. It may not exist yet, nor be in the repository, the candidate
+  or the reference.
+- A program that is absent fails the scenarios that start it. `notJudged` names
+  the agreed parts that are absent, whether or not a scenario starts them, and the
+  decisions that no scenario holds yet. A verdict says nothing of either.
+- `commit` is what the build says of itself: the digest printed beside it is what
+  was judged. `interpreted` names the programs that are scripts. The harness does
+  not refuse them, because the stand-in is made of some.
+- Evidence that names a private path is withheld from the report and shown on the
+  terminal alone.
 
 Nothing of a candidate runs outside a sandbox. It gets the same one as the
 reference, and in addition the shared libraries its programs name. They are found
 by reading the headers of the programs, because the usual tools run the loader
 that a program chooses. Only a library installed by the system is mounted, from
-`/nix/store`, `/lib` or `/usr/lib`. A program that needs another one does not
-start, and says which one it misses.
+`/nix/store`, `/lib` or `/usr/lib`, and only under the plain spelling of its path. A
+program that needs another one does not start, and says which one it misses.
+
+A command that runs beside an engine finds the address of one that answers
+nothing. The harness counts the connections and looks at the file of the address
+before and after: a command that replaces, edits or removes it has had an effect.
 
 A candidate answers a procedure at `POST /api/v1/<namespace>/<procedure>`, with
 plain JSON in both directions and one shape of refusal:
-`{"error":{"code","message","data"}}`. The adapter writes each question in those
+`{"error":{"code","message","data"}}`, with `null` for `data` where there is none. The adapter writes each question in those
 words and each answer in the words of the reference, by the rules of the table
 above. A refusal in any other shape is reported as it is. A body that is no JSON
 is sent as it is. One with another envelope than `{"json": <input>}` has no
@@ -330,9 +354,11 @@ own.
 
 No port is needed to show that this works. The *stand-in* is a candidate made of
 the reference: small programs start its entry points, and a server written apart
-from the adapter puts the transport of a candidate in front of its pages. Every
-scenario must pass on it. Six faults that only a candidate can have, a missing
-program and invalid requests must each be rejected as expected.
+from the adapter puts the transport of a candidate in front of its pages. Its
+packages are files, where an installation of the reference has links. Every
+scenario must pass on it. Seven faults that only a candidate can have, a missing
+program, answers that no scenario can read, a command that never does the same
+twice and invalid requests must each be rejected as expected.
 
 The performance workloads do not run on a candidate yet. Two of them ask the
 reference in its own words, and the baseline rests on the text of all of them.

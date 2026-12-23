@@ -51,7 +51,7 @@ A measurement needs a quiet machine and about half an hour:
 | H4 | The join of every operation to the cases that show it, and two store scenarios | 6 |
 | H5 | Measurements, the quota schedule and provisional budgets | 8 |
 | H6 | Resuming, refusal of stale evidence and protected expectations | 3 |
-| H8 | A candidate made of native programs, judged by the same scenarios | 6 |
+| H8 | A candidate made of native programs, judged by the same scenarios | 7 |
 
 The receipts are in
 [`register/receipts`](../tools/verification/register/receipts).
@@ -92,10 +92,12 @@ other.
 | `store.interrupted-write` | `cursor-advances-before-its-events-are-stored`, `publication-is-visible-before-it-ends`, `publication-is-over-when-it-is-killed`, `publication-names-a-revision-before-its-rows` |
 | `store.missing` | `reader-makes-the-store-it-does-not-find`, `reader-leaves-a-file-behind` |
 
-Six faults that only a candidate can have are put into the stand-in:
+Seven faults that only a candidate can have are put into the stand-in:
 `answers-without-a-security-header`, `refuses-under-another-name`,
-`keeps-the-envelope-of-the-reference`, `publishes-a-report-for-each-quota-reading`,
-`is-built-without-an-interruption-point` and `draws-one-reading-less`.
+`keeps-the-envelope-of-the-reference`, `replaces-the-address-of-an-engine`,
+`publishes-a-report-for-each-quota-reading`, `is-built-without-an-interruption-point`
+and `draws-one-reading-less`. Two more make it unfit to compare: answers that no
+scenario can read, and a command that never does the same twice.
 
 Beside these, challenges cover an altered source, an altered web build, a
 dependency out of place, forbidden paths, tools and network requests, processes

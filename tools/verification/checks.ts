@@ -132,9 +132,12 @@ const describeError = (error: unknown): { readonly detail: string; readonly repo
 };
 
 /** The message of a refusal may quote its input. One that may not be published is said to be missing. */
-const withheldIfPrivate = (report: CheckReport, onDiagnostic: (detail: string) => void): CheckReport => {
+export const withheldIfPrivate = <Report extends { readonly evidence?: JsonValue }>(
+  report: Report,
+  onDiagnostic: (detail: string) => void,
+): Report => {
   try {
-    assertPublishable('The refusal', report.evidence ?? null);
+    assertPublishable('The report', report.evidence ?? null);
     return report;
   } catch {
     onDiagnostic(canonicalJson(report.evidence ?? null));

@@ -60,6 +60,9 @@ export const readRecordFile = async <S extends Schema.Top & { readonly DecodingS
     if (errorCode(error) === 'ENOENT') {
       throw new VerificationRefusal(code, `${label} is missing.`);
     }
+    if (errorCode(error) === 'EISDIR') {
+      throw new VerificationRefusal(code, `${label} is a directory.`);
+    }
     throw error;
   }
   const value = parseJsonText(text, code, label);

@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { readdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { Schema } from 'effect';
@@ -5,9 +6,10 @@ import { readRecordFile } from '../decode';
 import { digestTree } from '../digest';
 import type { Implementation } from '../packets/comparisons';
 import { errorCode, VerificationRefusal } from '../refusal';
-import { candidateAdapter } from '../replay/native-adapter';
-import { systemLibrariesOf } from '../sandbox/elf';
+import { CANDIDATE_PROGRAMS, candidateAdapter } from '../replay/native-adapter';
+import { readElf, systemLibrariesOf } from '../sandbox/elf';
 import { resolveHostTools, withLibraries } from '../sandbox/host-tools';
+import { copySnapshot } from './snapshot';
 
 /** What a build says of itself. The names of its programs are not believed: what counts is what the directory holds. */
 const CandidateRecord = Schema.Struct({
@@ -19,14 +21,22 @@ const CandidateRecord = Schema.Struct({
   version: Schema.Literal(1),
 });
 
+/** What a whole candidate is made of, whether or not a scenario starts it yet. */
+const AGREED = [...Object.values(CANDIDATE_PROGRAMS), 'bin/ai-usage-mcp', 'seams/plot.js', 'web'].sort();
+
 export interface Candidate {
+  /** The agreed parts it lacks. Nothing was judged of them, whatever the verdict. */
+  readonly absent: readonly string[];
   readonly commit: string | null;
+  /** The private copy that is digested, read and run. */
   readonly directory: string;
   readonly implementation: Implementation;
+  /** Its programs that are no native ones: a script needs what interprets it. */
+  readonly interpreted: readonly string[];
   readonly sha256: string;
 }
 
-/** Programs of a product, and none of the links to a file of somebody else. Without any, each is found missing. */
+/** Its programs. Without any, each is found missing by the scenarios that start it. */
 const programsOf = async (directory: string): Promise<string[]> => {
   const programs = path.join(directory, 'bin');
   const entries = await readdir(programs, { withFileTypes: true }).catch((error: unknown) => {
@@ -38,11 +48,17 @@ const programsOf = async (directory: string): Promise<string[]> => {
   return entries.filter((entry) => entry.isFile()).map(({ name }) => path.join(programs, name));
 };
 
-/** Opens a candidate without running any of it: its record, its digest and the headers of its programs are read. */
-export const openCandidate = async (requested: string, bun: string): Promise<Candidate> => {
-  const directory = await realpath(requested).catch(() => {
+const isInterpreted = async (program: string): Promise<boolean> => (await readElf(program)) === undefined;
+
+/**
+ * Copies a candidate into `directory`, which must not exist, and opens the copy without running any of it: its record,
+ * its digest and the headers of its programs are read. The original is not looked at again.
+ */
+export const openCandidate = async (requested: string, bun: string, directory: string): Promise<Candidate> => {
+  const original = await realpath(requested).catch(() => {
     throw new VerificationRefusal('candidate.not-found', 'There is no candidate at this place.');
   });
+  await copySnapshot(original, directory);
   const record = await readRecordFile(
     CandidateRecord,
     path.join(directory, 'candidate.json'),
@@ -56,7 +72,9 @@ export const openCandidate = async (requested: string, bun: string): Promise<Can
     );
   }
   const programs = await programsOf(directory);
+  const areInterpreted = await Promise.all(programs.map(isInterpreted));
   return {
+    absent: AGREED.filter((part) => !existsSync(path.join(directory, part))),
     commit: record.commit,
     directory,
     implementation: {
@@ -64,13 +82,9 @@ export const openCandidate = async (requested: string, bun: string): Promise<Can
       hostTools: withLibraries(await resolveHostTools(), await systemLibrariesOf(programs)),
       tree: { bun, directory },
     },
+    interpreted: programs
+      .filter((_, index) => areInterpreted[index])
+      .map((program) => path.relative(directory, program)),
     sha256: (await digestTree(directory)).sha256,
   };
-};
-
-/** A build that goes on while it is judged leaves a verdict about no candidate at all. */
-export const assertUnchanged = async ({ directory, sha256 }: Candidate): Promise<void> => {
-  if ((await digestTree(directory)).sha256 !== sha256) {
-    throw new VerificationRefusal('candidate.changed', 'The candidate changed while it was judged.');
-  }
 };

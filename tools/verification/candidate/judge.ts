@@ -1,38 +1,45 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import type { Rejection } from '../checks';
 import { concurrently } from '../concurrently';
 import type { JsonValue } from '../digest';
 import { AT_ONCE, type Implementation, runnerOf } from '../packets/comparisons';
-import { errorMessage, VerificationRefusal } from '../refusal';
+import { errorCode, errorMessage, VerificationRefusal } from '../refusal';
 import type { Observation } from '../replay/action';
 import { compareObservations, describeDiscrepancies, rejectionsOf } from '../replay/comparison';
-import { describeDifferences, missedCases } from '../replay/judge';
+import {
+  describeDifferences,
+  isMisreading,
+  missedCases,
+  observationDifferences,
+  rejectDisagreement,
+} from '../replay/judge';
 import { comparedAdapter } from '../replay/native-adapter';
 import type { Scenario } from '../replay/replay';
 import type { ProductTree } from '../sandbox/namespace';
+import { SCENARIOS } from '../scenarios/scenarios';
 import { type ApprovedChange, judgeByApprovals } from '../traceability/approvals';
-import { withApprovedBehaviours } from '../traceability/approved-behaviours';
+import { heldToByPort, withApprovedBehaviours } from '../traceability/approved-behaviours';
+import { unsoundExpectations } from '../traceability/closure';
+import { parityCaseOf } from '../traceability/proof';
 import type { Outcome } from '../verify';
 
 export interface Judgement {
+  /** What was looked at. A verdict that leaves out a case the scenario states is none. */
+  readonly cases: readonly string[];
   /** The first differences and the facts missed, or why there is no verdict. Nothing when the scenario passes. */
   readonly evidence?: JsonValue;
+  readonly rejections: readonly Rejection[];
   readonly scenario: string;
   readonly verdict: Outcome;
 }
 
 export interface JudgeOptions {
   readonly approvals: readonly ApprovedChange[];
-  /** Where the whole of what was observed on both sides is left for whoever looks for a cause. */
+  /** An empty directory, where all that was observed on both sides is left for whoever looks for a cause. */
   readonly keep?: string;
   readonly temporaryDirectory: string;
 }
-
-/** The scenario with the facts that only a port is held to among its own. */
-export const heldToByPort = (scenario: Scenario): Scenario => ({
-  ...scenario,
-  cases: [...scenario.cases, ...(scenario.portCases ?? [])],
-});
 
 /** What a port is compared with: the reference with every decision made in it. */
 export const comparedReference = async (reference: ProductTree): Promise<Implementation> => ({
@@ -40,16 +47,50 @@ export const comparedReference = async (reference: ProductTree): Promise<Impleme
   tree: await withApprovedBehaviours(reference),
 });
 
-interface Observed {
-  readonly candidate: Observation;
-  readonly reference: Observation;
+/** One clean run, or what kept it from giving an observation. */
+type Seen = { readonly error: unknown } | { readonly observation: Observation };
+
+interface Runs {
+  /** Twice, side by side: what one run shows and the other does not is no behaviour to compare. */
+  readonly candidate: readonly [Seen, Seen];
+  readonly reference: Seen;
 }
 
-const judgeScenario = (
+type Verdict = Omit<Judgement, 'scenario'>;
+
+const invalid = (evidence: JsonValue): Verdict => ({ cases: [], evidence, rejections: [], verdict: 'invalid' });
+
+const UNREADABLE = 'candidate.unreadable-answer';
+
+const describeError = (error: unknown): JsonValue => {
+  if (error instanceof VerificationRefusal) {
+    return { code: error.code, message: error.message };
+  }
+  // The message of any other error may hold a path of the host.
+  return { code: 'harness.unexpected-error', errorCode: errorCode(error) ?? null };
+};
+
+/**
+ * What follows from a candidate that could not be observed or compared. Its answers may be such that the scenario
+ * cannot go on from them, where it goes on from those of the reference: that is its failure. Anything else says
+ * nothing of it.
+ */
+const withoutComparison = (error: unknown): Verdict =>
+  isMisreading(error)
+    ? {
+        cases: [],
+        evidence: { code: UNREADABLE, message: errorMessage(error) },
+        rejections: [{ code: UNREADABLE }],
+        verdict: 'fail',
+      }
+    : invalid(describeError(error));
+
+const compare = (
   scenario: Scenario,
-  { candidate, reference }: Observed,
+  reference: Observation,
+  [candidate, again]: readonly [Observation, Observation],
   approvals: JudgeOptions['approvals'],
-) => {
+): Verdict => {
   const unfounded = missedCases(scenario, reference);
   if (unfounded.length > 0) {
     // A fact that is untrue of what a port must be is no reason to reject the port.
@@ -57,20 +98,87 @@ const judgeScenario = (
       caseId: id,
       differences: describeDifferences(differences),
     }));
-    return { evidence: { code: 'candidate.unfounded-case', missed }, verdict: 'invalid' as const };
+    return invalid({ code: 'candidate.unfounded-case', missed });
+  }
+  const cases = [
+    ...scenario.cases.map(({ id }) => id),
+    ...candidate.actions.map(({ name }) => parityCaseOf(scenario.id, name)),
+  ];
+  const disagreement = rejectDisagreement(candidate, again);
+  if (disagreement.length > 0) {
+    const evidence = {
+      differences: describeDifferences(observationDifferences(candidate, again)),
+      rejections: disagreement.map((rejection) => ({ ...rejection })),
+    };
+    return { cases, evidence, rejections: disagreement, verdict: 'fail' };
   }
   const ofScenario = approvals.filter(({ caseId }) => caseId.startsWith(`${scenario.id}/`));
   const { open, unused } = judgeByApprovals(compareObservations(scenario, reference, candidate), ofScenario);
-  if (open.length === 0 && unused.length === 0) {
-    return { verdict: 'pass' as const };
+  const rejections = [
+    ...rejectionsOf(open),
+    ...unused.map(({ id }) => ({ code: 'coverage.approval-unused', identity: id })),
+  ];
+  if (rejections.length === 0) {
+    return { cases, rejections, verdict: 'pass' };
   }
   const evidence = {
     differences: describeDiscrepancies(open),
     found: open.length,
-    rejections: rejectionsOf(open).map((rejection) => ({ ...rejection })),
-    unusedApprovals: unused.map(({ id }) => id),
+    rejections: rejections.map((rejection) => ({ ...rejection })),
   };
-  return { evidence, verdict: 'fail' as const };
+  return { cases, evidence, rejections, verdict: 'fail' };
+};
+
+/** Whatever goes wrong in one scenario is said of that one. */
+const judgeRuns = (
+  scenario: Scenario,
+  { candidate: [first, second], reference }: Runs,
+  approvals: JudgeOptions['approvals'],
+): Verdict => {
+  if ('error' in reference) {
+    return invalid({ ofTheReference: describeError(reference.error) });
+  }
+  if ('error' in first) {
+    return withoutComparison(first.error);
+  }
+  if ('error' in second) {
+    return withoutComparison(second.error);
+  }
+  try {
+    return compare(scenario, reference.observation, [first.observation, second.observation], approvals);
+  } catch (error) {
+    return withoutComparison(error);
+  }
+};
+
+const OWNER_ONLY_DIRECTORY = 0o700;
+const OWNER_ONLY_FILE = 0o600;
+
+/** Every file is new, in a directory that is new: nothing that somebody put there is written through. */
+const keepRuns = async (keep: string, scenario: Scenario, { candidate, reference }: Runs): Promise<void> => {
+  const directory = path.join(keep, scenario.id);
+  await mkdir(directory, { mode: OWNER_ONLY_DIRECTORY });
+  const [first, second] = candidate;
+  for (const [name, seen] of Object.entries({ candidate: first, 'candidate-again': second, reference })) {
+    const shown = 'error' in seen ? { error: errorMessage(seen.error) } : seen.observation;
+    await writeFile(path.join(directory, `${name}.json`), `${JSON.stringify(shown, null, 2)}\n`, {
+      flag: 'wx',
+      mode: OWNER_ONLY_FILE,
+    });
+  }
+};
+
+/** What every scenario holds a port to, those that were not asked for included: an approval may name any of them. */
+const assertSound = (scenarios: readonly Scenario[], approvals: JudgeOptions['approvals']): void => {
+  const asked = new Set(scenarios.map(({ id }) => id));
+  const others = SCENARIOS.filter(({ id }) => !asked.has(id));
+  const [unsound] = unsoundExpectations({ approvals, scenarios: [...scenarios, ...others] });
+  if (unsound !== undefined) {
+    throw new VerificationRefusal(
+      'candidate.unsound-expectations',
+      `No verdict could rest on what a port is held to: ${unsound.code} ${unsound.identity}.`,
+    );
+  }
 };
 
 /** Judges each scenario on its own: one that cannot be judged says so and does not hide what the others found. */
@@ -80,52 +188,44 @@ export const judgeCandidate = async (
   scenarios: readonly Scenario[],
   { approvals, keep, temporaryDirectory }: JudgeOptions,
 ): Promise<Judgement[]> => {
+  assertSound(scenarios, approvals);
   const run = runnerOf({ temporaryDirectory });
-  const compared = await comparedReference(reference);
+  const right = await comparedReference(reference);
   const held = scenarios.map(heldToByPort);
+  // The packets show that the reference repeats itself. If it did not here, that would show as a difference.
   const runs = held.flatMap((scenario) =>
-    [compared, candidate].map((implementation) => ({ implementation, scenario })),
+    [right, candidate, candidate].map((implementation) => ({ implementation, scenario })),
   );
-  const observed = await concurrently(runs, AT_ONCE, async ({ implementation, scenario }) => {
+  const seen = await concurrently(runs, AT_ONCE, async ({ implementation, scenario }): Promise<Seen> => {
     try {
-      return await run(scenario, implementation);
+      return { observation: await run(scenario, implementation) };
     } catch (error) {
-      if (error instanceof VerificationRefusal) {
-        return error;
-      }
-      throw error;
+      return { error };
     }
   });
-  return await Promise.all(
-    held.map(async (scenario, index): Promise<Judgement> => {
-      const [reference_, candidate_] = observed.slice(2 * index, 2 * index + 2);
-      const sides = { candidate: candidate_, reference: reference_ };
-      const refusal = [reference_, candidate_].find((side) => side instanceof VerificationRefusal);
-      if (keep !== undefined) {
-        const directory = path.join(keep, scenario.id);
-        await mkdir(directory, { recursive: true });
-        for (const [side, content] of Object.entries(sides)) {
-          const shown =
-            content instanceof VerificationRefusal ? { code: content.code, message: content.message } : content;
-          await writeFile(path.join(directory, `${side}.json`), `${JSON.stringify(shown, null, 2)}\n`);
-        }
-      }
-      return refusal instanceof VerificationRefusal
-        ? {
-            evidence: { code: refusal.code, message: errorMessage(refusal) },
-            scenario: scenario.id,
-            verdict: 'invalid',
-          }
-        : { scenario: scenario.id, ...judgeScenario(scenario, sides as Observed, approvals) };
-    }),
-  );
+  const judgements: Judgement[] = [];
+  for (const [index, scenario] of held.entries()) {
+    const [ofReference, first, second] = seen.slice(3 * index, 3 * index + 3) as [Seen, Seen, Seen];
+    const ofScenario: Runs = { candidate: [first, second], reference: ofReference };
+    if (keep !== undefined) {
+      await keepRuns(keep, scenario, ofScenario);
+    }
+    judgements.push({ scenario: scenario.id, ...judgeRuns(scenario, ofScenario, approvals) });
+  }
+  return judgements;
 };
 
-/** One scenario that fails fails the candidate, whatever could not be judged beside it. */
-export const outcomeOf = (judgements: readonly Judgement[]): Outcome => {
-  const verdicts = new Set(judgements.map(({ verdict }) => verdict));
-  if (verdicts.has('fail')) {
+/**
+ * One scenario that fails fails the candidate, whatever could not be judged beside it. A candidate passes when every
+ * scenario that was asked for passes, each once and with every case it states.
+ */
+export const outcomeOf = (judgements: readonly Judgement[], requested: readonly Scenario[]): Outcome => {
+  if (judgements.some(({ verdict }) => verdict === 'fail')) {
     return 'fail';
   }
-  return verdicts.has('invalid') || verdicts.size === 0 ? 'invalid' : 'pass';
+  const isWhole = requested.map(heldToByPort).every(({ cases, id }) => {
+    const [own, ...others] = judgements.filter(({ scenario }) => scenario === id);
+    return others.length === 0 && own?.verdict === 'pass' && cases.every((stated) => own.cases.includes(stated.id));
+  });
+  return isWhole && requested.length > 0 && judgements.length === requested.length ? 'pass' : 'invalid';
 };

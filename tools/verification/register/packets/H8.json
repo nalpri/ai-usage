@@ -10,7 +10,9 @@
     "Each fault that only a candidate can have is rejected by exactly the cases it breaks",
     "What was decided for a port is a case that the reference misses, and everything else stays compared exactly",
     "A program that is not there fails the scenarios that start it and no other",
-    "Native programs find the libraries of the system, and nothing of a candidate runs outside a sandbox"
+    "Native programs find the libraries of the system, and nothing of a candidate runs outside a sandbox",
+    "What is judged is a private copy that holds plain files and directories alone",
+    "A candidate that does not repeat itself fails, and an answer nobody can read fails its own scenario alone"
   ],
   "checks": [
     "H8.stand-in-passes",
@@ -18,7 +20,8 @@
     "H8.loads-native-programs",
     "H8.rejects-absent-program",
     "H8.refuses-invalid-requests",
-    "H8.detects-candidate-mutations"
+    "H8.detects-candidate-mutations",
+    "H8.judges-each-scenario-alone"
   ],
   "data": [
     "sandbox/engine-decoy.ts",
@@ -26,6 +29,7 @@
     "sandbox/reference-seams.ts",
     "sandbox/store-dump.ts",
     "stand-in/plot.js",
+    "stand-in/question.ts",
     "stand-in/web.ts",
     "traceability/approved-changes.json"
   ],

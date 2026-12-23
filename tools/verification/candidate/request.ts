@@ -1,6 +1,6 @@
-import { realpath } from 'node:fs/promises';
+import { mkdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
-import { VerificationRefusal } from '../refusal';
+import { errorCode, VerificationRefusal } from '../refusal';
 import type { Scenario } from '../replay/replay';
 import { SCENARIOS } from '../scenarios/scenarios';
 
@@ -8,7 +8,7 @@ const KEEP = '--keep';
 
 export interface Requested {
   readonly directory: string;
-  /** Where the whole of both observations is left. */
+  /** Where all that was observed is left: a directory that does not exist yet. */
   readonly keep?: string;
   readonly scenarios: readonly Scenario[];
 }
@@ -59,4 +59,23 @@ export const requestedOf = async (options: readonly string[], repository: string
     throw new VerificationRefusal('candidate.keeps-in-candidate', 'What is observed is not kept in the candidate.');
   }
   return { directory, keep, scenarios };
+};
+
+/**
+ * Makes the directory that observations are left in, outside the reference, which every later run rests on. One that is
+ * there already holds something of somebody else.
+ */
+export const makeKept = async (keep: string, reference: string): Promise<void> => {
+  if (isWithin(await leadsTo(reference), keep)) {
+    throw new VerificationRefusal('candidate.keeps-in-reference', 'What is observed is not kept in the reference.');
+  }
+  await mkdir(path.dirname(keep), { recursive: true });
+  try {
+    await mkdir(keep, { mode: 0o700 });
+  } catch (error) {
+    if (errorCode(error) === 'EEXIST') {
+      throw new VerificationRefusal('candidate.keep-not-fresh', 'What is observed is kept in a new directory only.');
+    }
+    throw error;
+  }
 };
