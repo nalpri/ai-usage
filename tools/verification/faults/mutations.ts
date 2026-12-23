@@ -4,6 +4,7 @@ import type { Mutation } from './mutation';
 import { QUOTA_MUTATIONS } from './quota';
 import { REFUSAL_MUTATIONS } from './refusal';
 import { REPORT_MUTATIONS } from './report';
+import { SESSION_MUTATIONS } from './report-sessions';
 import { STORE_MUTATIONS } from './store';
 
 /** Every way in which an implementation is made to do otherwise than the reference. */
@@ -14,4 +15,5 @@ export const MUTATIONS: readonly Mutation[] = [
   ...STORE_MUTATIONS,
   ...CLI_MUTATIONS,
   ...COLLECTION_MUTATIONS,
+  ...SESSION_MUTATIONS,
 ];

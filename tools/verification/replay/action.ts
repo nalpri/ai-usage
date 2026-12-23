@@ -19,7 +19,10 @@ export interface HttpRequest {
 export type InterruptionPoint = 'publication' | 'quota-import';
 
 export interface ProcedureCall {
-  /** The fields of the input that repeat what an earlier answer said. The scenario decides all the others. */
+  /**
+   * The fields of the input that repeat what an earlier answer said, those of a nested one as `query.cursor`. The
+   * scenario decides all the others.
+   */
   readonly answered?: readonly string[];
   readonly input: { readonly [key: string]: JsonValue };
   readonly procedure: string;

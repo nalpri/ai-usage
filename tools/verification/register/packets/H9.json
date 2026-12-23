@@ -2,11 +2,14 @@
   "allowedPaths": ["tools/verification", "docs/verification-harness.md"],
   "attemptBudget": 3,
   "behaviours": [
-    "What a collection keeps of the histories of a coding tool: each call once, whoever copied it, and nothing it could not read without saying so"
+    "What a collection keeps of the histories of a coding tool: each call once, whoever copied it, and nothing it could not read without saying so",
+    "What pages, searches, filters, cursors, campaigns and activity tell of a few hundred Sessions, and what they refuse"
   ],
   "checks": [
     "H9.collection-claude-histories",
-    "H9.detects-collection-mutations"
+    "H9.report-sessions-at-scale-small",
+    "H9.detects-collection-mutations",
+    "H9.detects-session-mutations"
   ],
   "data": [],
   "forbiddenEffects": [

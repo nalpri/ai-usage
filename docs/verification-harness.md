@@ -145,6 +145,7 @@ an argument or in a file it brings: an implementation may have it anywhere.
 | `cli.reports` | One history as a table, as rows, as CSV and as a payload, sorted and filtered, collected by the command, by an engine beside it, or read from the store |
 | `cli.portable-files` | An export only its owner can read. Files merged twice or in another order make one report, and what they disagree on is said |
 | `cli.stored-lookups` | The identity and the name of the machine, a quota and its history, the context of some work and delegated jobs, with an engine and without one |
+| `report.sessions-at-scale-small` | Three hundred Sessions, one of them with five sub-agents. Searches, filters, orders with ties, every next page, neighbours, campaigns, their names, activity by the hour, and the questions that are refused |
 | `collection.claude-histories` | Forked, resumed, damaged, growing and emptied transcripts, and sub-agents that only a file beside them names. Each call counts once, and what cannot be read is said, retires no Session and is read again later. The same histories collected again write nothing |
 
 Every scenario runs twice at once and the two observations must be equal. Each

@@ -1,57 +1,61 @@
 import type { JsonValue } from '../digest';
-import { type HttpRequest, type ProcedureCall, type ProductAction, valueAt } from '../replay/action';
-import { procedureRequest } from '../replay/procedures';
+import { type ProcedureCall, type ProductAction, valueAt } from '../replay/action';
+import { listIn, type Row } from '../scenarios/projections';
 import { reportSessionsAtScaleSmall } from '../scenarios/report-sessions-at-scale-small';
 import type { Mutation } from './mutation';
 
 const PRESENTATION = 'packages/report-core/src/session-presentation.ts';
 const PUBLISHED = 'packages/usage-store/src/served-revision.ts';
 
-const currentRevision = (answers: ReadonlyMap<string, JsonValue>): JsonValue =>
-  valueAt(answers.get('current') ?? null, ['responses', 0, 'body', 'json', 'manifest', 'revision']) ?? null;
+/** What ties a cursor to its question and its revision. */
+const DIGEST = /[0-9a-f]{16}/;
+const reversed = (digest: string): string => digest.split('').reverse().join('');
 
-/** The action with something else in the input of every call of one procedure. */
+type Input = ProcedureCall['input'];
+
+const currentRevision = (answers: ReadonlyMap<string, JsonValue>): JsonValue =>
+  valueAt(answers.get('current') ?? null, ['answers', 0, 'value', 'manifest', 'revision']) ?? null;
+
+/** The action with another input for the calls of one procedure that are meant. One that means none is no fault. */
 const asking = (
   action: ProductAction,
   procedure: string,
-  change: (input: ProcedureCall['input']) => ProcedureCall['input'],
+  change: (input: Input) => Input,
+  isMeant: (input: Input) => boolean = () => true,
 ): ProductAction => {
   if (action.kind !== 'procedures') {
     throw new Error('Only a procedure call has an input.');
   }
-  const calls = action.calls.map(
-    (call): ProcedureCall => (call.procedure === procedure ? { ...call, input: change(call.input) } : call),
-  );
-  return { ...action, calls };
+  const isChanged = (call: ProcedureCall) => call.procedure === procedure && isMeant(call.input);
+  if (!action.calls.some(isChanged)) {
+    throw new Error(`No call of ${procedure} is meant.`);
+  }
+  return {
+    ...action,
+    calls: action.calls.map((call) => (isChanged(call) ? { ...call, input: change(call.input) } : call)),
+  };
 };
 
 /** The input with other fields in its query. */
-const withQuery = (input: ProcedureCall['input'], fields: { readonly [key: string]: JsonValue }) => ({
+const withQuery = (input: Input, fields: Input): Input => ({
   ...input,
-  query: { ...(input.query as { readonly [key: string]: JsonValue }), ...fields },
+  query: { ...(input.query as Input), ...fields },
 });
 
-/** The action with another request in the place of the one that has some text in it. */
-const requesting = (
-  action: ProductAction,
-  text: string,
-  change: (request: HttpRequest) => HttpRequest,
-): ProductAction => {
-  if (action.kind !== 'web') {
-    throw new Error('Only a web action has requests.');
-  }
-  const isMeant = ({ body = '', path }: HttpRequest) => `${path} ${body}`.includes(text);
-  if (action.requests.filter(isMeant).length !== 1) {
-    throw new Error(`One request with ${text} was expected.`);
-  }
-  return { ...action, requests: action.requests.map((request) => (isMeant(request) ? change(request) : request)) };
-};
+const withRange =
+  (range: string) =>
+  (input: Input): Input => ({ ...input, range });
 
-const activityOf = (range: string): HttpRequest =>
-  procedureRequest('GET', {
-    input: { harness: [], machine: [], origin: [], range },
-    procedure: 'report.activityRange',
-  });
+/** The answers of an action, each changed where it stands. */
+const answering =
+  (change: (answer: Row, index: number) => JsonValue) =>
+  (result: JsonValue): JsonValue => ({ ...(result as Row), answers: listIn(result, ['answers']).map(change) });
+
+/** The answer with other fields in the page it holds. */
+const withData = (answer: Row, change: (data: Row) => Row): Row => {
+  const value = valueAt(answer, ['value']) as Row;
+  return { ...answer, value: { ...value, data: change(value.data as Row) } };
+};
 
 export const SESSION_MUTATIONS: readonly Mutation[] = [
   {
@@ -63,8 +67,8 @@ export const SESSION_MUTATIONS: readonly Mutation[] = [
       to: "}`.normalize('NFC').toLowerCase()",
     },
     id: 'search-takes-two-names-for-one',
-    invariants: ['pages'],
-    parity: { 'parity.result': ['pages'], 'parity.stored': ['collect'] },
+    invariants: ['pages', 'next-pages'],
+    parity: { 'parity.result': ['pages', 'next-pages'], 'parity.stored': ['collect'] },
     scenario: reportSessionsAtScaleSmall,
   },
   {
@@ -75,15 +79,59 @@ export const SESSION_MUTATIONS: readonly Mutation[] = [
       to: "localTimeCellForTimestamp(row.activeTime, 'Europe/Paris')",
     },
     id: 'hours-are-those-of-another-place',
+    invariants: ['pages', 'next-pages'],
+    parity: { 'parity.result': ['pages', 'next-pages'], 'parity.stored': ['collect'] },
+    scenario: reportSessionsAtScaleSmall,
+  },
+  {
+    // The newest first, whatever the order that was asked for. The cursor of such a page belongs to another question.
+    fault: {
+      action: 'pages',
+      change: (action) => asking(action, 'session.page', (input) => ({ ...input, sort: [{ desc: true, id: 'date' }] })),
+      kind: 'confusion',
+    },
+    id: 'pages-are-always-by-date',
+    invariants: ['pages', 'next-pages'],
+    parity: { 'parity.result': ['pages', 'next-pages'] },
+    scenario: reportSessionsAtScaleSmall,
+  },
+  {
+    // The last page says that it is the last. One that says nothing leaves its reader waiting.
+    fault: {
+      action: 'pages',
+      change: answering((answer) =>
+        withData(answer, ({ nextCursor = null, ...data }) => (nextCursor === null ? data : { ...data, nextCursor })),
+      ),
+      kind: 'answer',
+    },
+    id: 'last-page-does-not-say-so',
     invariants: ['pages'],
-    parity: { 'parity.result': ['pages'], 'parity.stored': ['collect'] },
+    parity: { 'parity.result': ['pages'] },
+    scenario: reportSessionsAtScaleSmall,
+  },
+  {
+    // The digest in a cursor is no part of the comparison. Only going on with it shows that it is that of its question.
+    fault: {
+      action: 'pages',
+      change: answering((answer) =>
+        withData(answer, ({ nextCursor = null, ...data }) => ({
+          ...data,
+          nextCursor: typeof nextCursor === 'string' ? nextCursor.replace(DIGEST, reversed) : nextCursor,
+        })),
+      ),
+      kind: 'answer',
+    },
+    id: 'cursor-leads-nowhere',
+    invariants: ['next-pages'],
+    parity: { 'parity.result': ['next-pages'] },
     scenario: reportSessionsAtScaleSmall,
   },
   {
     // The last seven days begin with the day of the instant seven times 24 hours ago.
     fault: {
       action: 'current',
-      change: (action) => requesting(action, '7d', () => activityOf('2026-07-06..2026-07-12')),
+      change: (action) =>
+        asking(action, 'report.activityRange', withRange('2026-07-06..2026-07-12'), ({ range }) => range === '7d'),
       kind: 'confusion',
     },
     id: 'seven-days-lose-the-first',
@@ -92,25 +140,61 @@ export const SESSION_MUTATIONS: readonly Mutation[] = [
     scenario: reportSessionsAtScaleSmall,
   },
   {
+    // As many Sessions, on days that the period does not have.
     fault: {
       action: 'current',
-      change: (action) => requesting(action, 'last', () => activityOf('all')),
-      kind: 'confusion',
+      change: answering((answer) => {
+        const range = valueAt(answer, ['value', 'range']) as Row | undefined;
+        if (range === undefined) {
+          return answer;
+        }
+        const cells = (range.cells as readonly number[][]).map(([day = 0, ...cell]) => [day + 100, ...cell]);
+        return { ...answer, value: { ...(answer.value as Row), range: { ...range, cells } } };
+      }),
+      kind: 'answer',
     },
-    id: 'period-that-is-none-covers-everything',
-    invariants: ['current-revision'],
+    id: 'days-are-numbered-from-elsewhere',
+    invariants: ['activity'],
     parity: { 'parity.result': ['current'] },
     scenario: reportSessionsAtScaleSmall,
   },
   {
     fault: {
-      action: 'followed',
+      action: 'refused',
+      change: (action) => asking(action, 'report.activityRange', withRange('all')),
+      kind: 'confusion',
+    },
+    id: 'period-that-is-none-covers-everything',
+    invariants: ['refusals'],
+    parity: { 'parity.result': ['refused'] },
+    scenario: reportSessionsAtScaleSmall,
+  },
+  {
+    fault: {
+      action: 'next-pages',
       change: (action) => asking(action, 'session.page', (input) => ({ ...input, cursor: null })),
       kind: 'confusion',
     },
     id: 'next-page-is-the-first-again',
-    invariants: ['followed'],
-    parity: { 'parity.result': ['followed'] },
+    invariants: ['next-pages'],
+    parity: { 'parity.result': ['next-pages'] },
+    scenario: reportSessionsAtScaleSmall,
+  },
+  {
+    fault: {
+      action: 'refused',
+      change: (action) =>
+        asking(
+          action,
+          'session.page',
+          (input) => ({ ...input, cursor: null }),
+          ({ cursor }) => cursor === 'nonsense',
+        ),
+      kind: 'confusion',
+    },
+    id: 'cursor-that-is-none-starts-again',
+    invariants: ['refusals'],
+    parity: { 'parity.result': ['refused'] },
     scenario: reportSessionsAtScaleSmall,
   },
   {
@@ -130,29 +214,55 @@ export const SESSION_MUTATIONS: readonly Mutation[] = [
   {
     // One that never was is no other name for the current one.
     fault: {
-      action: 'aggregates',
+      action: 'refused',
       change: (action, answers) =>
         asking(action, 'report.focusedSupport', () => ({ revision: currentRevision(answers) })),
       kind: 'confusion',
     },
     id: 'support-of-no-revision-is-that-of-the-current-one',
-    invariants: ['refused-aggregates'],
-    parity: { 'parity.result': ['aggregates'] },
+    invariants: ['refusals'],
+    parity: { 'parity.result': ['refused'] },
     scenario: reportSessionsAtScaleSmall,
   },
   {
     fault: {
       action: 'named',
-      change: (action) =>
-        requesting(action, 'Night shift', (request) => ({
-          ...request,
-          body: request.body?.replace('Night shift', 'night shift') ?? '',
-        })),
+      change: (action) => {
+        const step = action.kind === 'steps' ? action.steps.name : undefined;
+        if (action.kind !== 'steps' || step?.kind !== 'procedures') {
+          throw new Error('A name is given by a procedure beside an engine.');
+        }
+        const name = asking(
+          step,
+          'campaign.setLabelOverride',
+          (input) => ({ ...input, label: 'night shift' }),
+          ({ label }) => label !== '',
+        ) as typeof step;
+        return { ...action, steps: { ...action.steps, name } };
+      },
       kind: 'confusion',
     },
     id: 'name-of-a-campaign-loses-its-capital',
     invariants: ['campaign-name', 'public-files'],
     parity: { 'parity.files': ['named'], 'parity.result': ['named', 'names'] },
+    scenario: reportSessionsAtScaleSmall,
+  },
+  {
+    // The name is kept, and whoever gave it is told that it is not.
+    fault: {
+      action: 'named',
+      change: (result) => {
+        const steps = valueAt(result, ['steps']) as Row;
+        const name = answering((answer, index) => (index === 0 ? { ...answer, status: 500 } : answer))(
+          steps.name ?? null,
+        );
+        return { ...(result as Row), steps: { ...steps, name } };
+      },
+      kind: 'answer',
+    },
+    id: 'name-is-kept-behind-an-error',
+    invariants: ['campaign-name'],
+    parity: { 'parity.result': ['named'] },
     scenario: reportSessionsAtScaleSmall,
   },
   {

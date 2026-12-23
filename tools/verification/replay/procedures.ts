@@ -19,7 +19,24 @@ export const procedureRequest = (method: 'GET' | 'POST', { input, procedure }: P
 };
 
 /** The procedures the browser client of the reference reads with GET. It sends every other one with POST. */
-const READ_WITH_GET: ReadonlySet<string> = new Set(['report.revisionManifest']);
+export const READ_WITH_GET: ReadonlySet<string> = new Set([
+  'campaign.labelOverrides',
+  'delegation.jobs',
+  'delegation.settings',
+  'quota.announcements',
+  'report.activityRange',
+  'report.revisionBootstrap',
+  'report.revisionManifest',
+  'runtime.reportPerfEnabled',
+  'skills.knownProjectPaths',
+  'skills.observations',
+  'skills.previewReconcileAll',
+  'skills.projectInventories',
+  'skills.projectMarkdown',
+  'skills.snapshot',
+  'sync.fleet',
+  'workRouting.context',
+]);
 
 export const framed = (call: ProcedureCall): HttpRequest =>
   procedureRequest(READ_WITH_GET.has(call.procedure) ? 'GET' : 'POST', call);
