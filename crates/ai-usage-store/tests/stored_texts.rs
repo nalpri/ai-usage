@@ -1,0 +1,76 @@
+//! The texts whose digests the store keeps, against what the TypeScript code wrote in `golden/`.
+#![allow(clippy::unwrap_used, reason = "the helpers of these tests fail with the test")]
+
+use std::cmp::Ordering;
+
+use ai_usage_store::json::{canonical, sha256_hex, stringify};
+use ai_usage_store::quota_observation::{QuotaObservation, ResetCredits, instant_ms};
+use ai_usage_store::text_order::TextOrder;
+use serde_json::{Value, json};
+
+fn golden(text: &str) -> Value {
+    serde_json::from_str(text).unwrap()
+}
+
+#[test]
+fn json_is_written_as_javascript_writes_it() {
+    for case in golden(include_str!("golden/json-texts.json")).as_array().unwrap() {
+        let text = case["text"].as_str().unwrap();
+        let value: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(stringify(&value), case["stringified"], "{text}");
+        assert_eq!(canonical(&value), case["canonical"], "{text}");
+        assert_eq!(sha256_hex(&canonical(&value)), case["digest"], "{text}");
+    }
+}
+
+#[test]
+fn texts_are_ordered_as_locale_compare_orders_them() {
+    let golden = golden(include_str!("golden/text-order.json"));
+    let names: Vec<&str> = golden["names"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|name| name.as_str().unwrap())
+        .collect();
+    let order = TextOrder::new().unwrap();
+    let mut differences = Vec::new();
+    for (left, row) in names.iter().zip(golden["order"].as_array().unwrap()) {
+        for (right, expected) in names.iter().zip(row.as_str().unwrap().chars()) {
+            let compared = match order.compare(left, right) {
+                Ordering::Less => '-',
+                Ordering::Equal => '0',
+                Ordering::Greater => '+',
+            };
+            if compared != expected {
+                differences.push(format!("{left:?} {compared} {right:?}, expected {expected}"));
+            }
+        }
+    }
+    assert!(differences.is_empty(), "{differences:#?}");
+}
+
+#[test]
+fn a_quota_observation_is_accepted_and_hashed_as_before() {
+    for case in golden(include_str!("golden/quota-observations.json"))
+        .as_array()
+        .unwrap()
+    {
+        let value = &case["value"];
+        let Some(observation) = QuotaObservation::parse(value) else {
+            assert_eq!(case["fingerprint"], Value::Null, "refused: {value}");
+            continue;
+        };
+        assert_eq!(case["fingerprint"], observation.fingerprint().unwrap(), "{value}");
+        assert_eq!(case["windows"], observation.windows.len(), "{value}");
+        let credits = observation.reset_credits.as_ref().map(ResetCredits::json);
+        assert_eq!(case["resetCredits"], json!(credits), "{value}");
+    }
+}
+
+#[test]
+fn an_instant_counts_from_1970() {
+    assert_eq!(instant_ms("1970-01-01T00:00:00.000Z"), Some(0));
+    assert_eq!(instant_ms("1969-12-31T23:59:59.999Z"), Some(-1));
+    assert_eq!(instant_ms("2026-07-15T10:00:00.250Z"), Some(1_784_109_600_250));
+    assert_eq!(instant_ms("+010000-01-01T00:00:00.000Z"), None);
+}

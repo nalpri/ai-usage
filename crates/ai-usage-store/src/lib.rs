@@ -7,9 +7,12 @@
 //! A request opens one [`StoreSnapshot`] and passes it to every read it makes.
 
 mod error;
+pub mod json;
 pub mod private_files;
+pub mod quota_observation;
 pub mod schema;
 mod snapshot;
+pub mod text_order;
 
 use std::path::{Path, PathBuf};
 
