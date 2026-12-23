@@ -9,6 +9,7 @@ import { compareObservations, type Discrepancy, rejectionsOf } from '../replay/c
 import { type Fault, withFault } from '../replay/faults';
 import { replay, type Scenario } from '../replay/replay';
 import type { ProductTree } from '../sandbox/namespace';
+import { shareCleanRun } from './clean-runs';
 
 /** Sandboxes at once. Each one starts servers that a crowded machine would slow down past their time limits. */
 export const AT_ONCE = 4;
@@ -23,7 +24,8 @@ const runnerOf = ({ temporaryDirectory }: Pick<CheckContext, 'temporaryDirectory
   let runs = 0;
   return (scenario: Scenario, implementation: Implementation): Promise<Observation> => {
     runs += 1;
-    return replay(scenario, { ...implementation, root: path.join(temporaryDirectory, `run-${runs}`) });
+    const root = path.join(temporaryDirectory, `run-${runs}`);
+    return shareCleanRun(implementation, scenario, () => replay(scenario, { ...implementation, root }));
   };
 };
 

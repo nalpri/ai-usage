@@ -8,6 +8,8 @@ import { labelPlaces } from './places';
 import { readWire } from './wire';
 
 const STORE_FILES = /^<home>\/\.config\/ai-usage\/usage-store\.sqlite(?:-wal|-shm)?$/;
+/** The store, and what an implementation keeps in the same way of the histories it read. */
+const HISTORY_FILES = /^<home>\/\.config\/ai-usage\/(?:usage-store|[a-z-]+-cache)\.sqlite(?:-wal|-shm)?$/;
 
 /**
  * Files whose content and layout are the implementation's own affair: its log, the caches of its runtime and its
@@ -61,10 +63,13 @@ const entryOf = (tree: Manifest, relativePath: string): readonly (string | undef
 /** Mode bits that let the group or anybody else in. */
 const OTHERS = 0o77;
 
-/** Whether the store and what SQLite keeps beside it are plain files that only their owner can open. */
+/**
+ * Whether the store, the caches beside it and what SQLite keeps beside each are plain files that only their owner can
+ * open. Which caches there are is the implementation's own affair. Who may read them is not.
+ */
 export const isStorePrivate = (tree: Manifest, places: Places): boolean =>
   [...tree.keys()]
-    .filter((relativePath) => STORE_FILES.test(placeOf(relativePath, places)))
+    .filter((relativePath) => HISTORY_FILES.test(placeOf(relativePath, places)))
     .map((relativePath) => entryOf(tree, relativePath))
     .every(([kind, mode = '777']) => kind === 'file' && Number.parseInt(mode, 8) % (OTHERS + 1) === 0);
 
