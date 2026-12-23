@@ -166,6 +166,10 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: bun run check:rust
       - run: bun run test:rust
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - name: Share a store with the TypeScript application
+        # Left out of test:rust, which needs no dependency of that application.
+        run: cargo test --locked --package ai-usage-store-writer --test typescript -- --include-ignored
       - name: Build the production candidate
         run: bun run build:rust --out "$RUNNER_TEMP/candidate"
 

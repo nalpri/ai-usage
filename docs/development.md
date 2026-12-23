@@ -220,6 +220,14 @@ bun run check:rust    # crate boundaries, rustfmt, Clippy with warnings denied
 bun run test:rust
 ```
 
+Four tests share the engine lease and one store with the TypeScript application, so
+they need its dependencies. `bun run test:rust` leaves them out and CI runs them:
+
+```sh
+bun install --frozen-lockfile --ignore-scripts
+cargo test --package ai-usage-store-writer --test typescript -- --include-ignored
+```
+
 Tests may unwrap (`clippy.toml`). A function shared by the tests of a file in
 `tests/` is not a test to Clippy, so such a file allows `unwrap_used` itself.
 Format with `cargo fmt --all`. The pre-commit hook leaves Rust alone, because
