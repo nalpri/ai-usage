@@ -74,7 +74,13 @@ impl Places {
                     .to_string()
                     .replace(&*self.home.path().to_string_lossy(), "<home>")
                     .replace(&*self.installation.path().to_string_lossy(), "<installation>");
-                assert_eq!(Some(told), expected.refusal, "{input}");
+                // The place of the value follows, which the TypeScript code does not tell.
+                let expected = expected.refusal.as_deref().unwrap_or("accepted");
+                let rest = told.strip_prefix(expected);
+                assert!(
+                    rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(" at ")),
+                    "{input}: {told} instead of {expected}"
+                );
             }
         }
     }

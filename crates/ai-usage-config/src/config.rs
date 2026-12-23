@@ -47,7 +47,7 @@ impl Config {
             skills: raw("skills")
                 .map(skills::parse)
                 .transpose()
-                .map_err(|_| InvalidField("skills".to_owned()))?,
+                .map_err(|refused| InvalidField(refused.place_below("skills")))?,
             source_policies: read(members.optional("sourcePolicies"), source_policies::parse)?.unwrap_or_default(),
             routing: read(members.optional("routing"), routing::parse)?,
             delegation: members

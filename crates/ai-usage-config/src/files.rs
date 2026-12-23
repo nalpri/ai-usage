@@ -5,13 +5,14 @@ mod installation;
 
 use std::path::{Path, PathBuf};
 
+use ai_usage_domain::json_input;
 use serde_json::{Map, Value};
 
 use crate::config::Config;
 use crate::error::{ConfigError, ConfigFault, Operation};
-use crate::field::InvalidField;
+use crate::field::{InvalidField, Parsed};
 use crate::machine::Machine;
-use crate::paths::{PRIVATE_DIRECTORY, RuntimePaths, resolve_from};
+use crate::paths::{PRIVATE_DIRECTORY, RuntimePaths, resolve_from, without_dots};
 use crate::private_files;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -23,8 +24,8 @@ pub struct ConfigFiles {
 impl ConfigFiles {
     pub fn new(home: &Path, installation: &Path) -> Self {
         Self {
-            home: home.to_path_buf(),
-            installation: installation.to_path_buf(),
+            home: without_dots(home),
+            installation: without_dots(installation),
         }
     }
 
@@ -44,13 +45,18 @@ impl ConfigFiles {
         self.installation.join("ai-usage.config.json")
     }
 
+    /// The module that configures an installation of the TypeScript application.
+    fn installation_module(&self) -> PathBuf {
+        self.installation.join("ai-usage.config.ts")
+    }
+
     fn private_file(&self, name: &str) -> PathBuf {
         let mut path = self.home.clone();
         path.extend(PRIVATE_DIRECTORY);
         path.join(name)
     }
 
-    /// The path a setting names. A relative one starts at the installation, wherever the program was started.
+    /// The path a setting of `cursor` names. A relative one starts at the installation, wherever the program was started.
     pub fn resolve(&self, setting: &str) -> PathBuf {
         let path = Path::new(setting);
         if path.is_absolute() {
@@ -72,13 +78,20 @@ impl ConfigFiles {
         }
     }
 
-    /// What the installation is configured to do. Without a file, nothing is.
+    /// What the installation is configured to do. Without a file, nothing is. An installation that only has the module of
+    /// the TypeScript application is refused: its settings would otherwise be lost without a word.
     pub fn read_installation(&self) -> Result<Config, ConfigError> {
         let path = self.installation_config();
         let refused = |fault| ConfigError::new(Operation::ReadInstallation, &path, fault);
         match private_files::read_shared_text(&path).map_err(refused)? {
             Some(text) => installation::parse(&text, &path).map_err(refused),
-            None => Ok(Config::default()),
+            None => {
+                let module = self.installation_module();
+                match private_files::metadata_of(&module).map_err(refused)? {
+                    Some(_) => Err(refused(ConfigFault::NotExported(module))),
+                    None => Ok(Config::default()),
+                }
+            }
         }
     }
 
@@ -100,11 +113,14 @@ impl ConfigFiles {
         let Some(text) = private_files::read_text(&path).map_err(refused)? else {
             return Ok(None);
         };
-        let document = serde_json::from_str(&text).map_err(|_| refused(ConfigFault::MachineNotJson))?;
-        object(document)
-            .and_then(|document| Machine::parse(document).ok())
-            .map(Some)
-            .ok_or_else(|| refused(ConfigFault::InvalidMachine(path.clone())))
+        let document = json_input::from_str(&text).map_err(|_| refused(ConfigFault::MachineNotJson))?;
+        let parsed = object(document).and_then(Machine::parse);
+        parsed.map(Some).map_err(|InvalidField(field)| {
+            refused(ConfigFault::InvalidMachine {
+                path: path.clone(),
+                field,
+            })
+        })
     }
 }
 
@@ -114,15 +130,15 @@ fn parse_config(document: Map<String, Value>, path: &Path) -> Result<Config, Con
 
 fn parse_document(text: &str, path: &Path) -> Result<Map<String, Value>, ConfigFault> {
     // The error of the parser quotes the text, so it goes no further.
-    let document = serde_json::from_str(text).map_err(|_| ConfigFault::NotJson)?;
-    object(document).ok_or_else(|| invalid(path, InvalidField(String::new())))
+    let document = json_input::from_str(text).map_err(|_| ConfigFault::NotJson)?;
+    object(document).map_err(|field| invalid(path, field))
 }
 
-fn object(value: Value) -> Option<Map<String, Value>> {
+fn object(value: Value) -> Parsed<Map<String, Value>> {
     if let Value::Object(members) = value {
-        Some(members)
+        Ok(members)
     } else {
-        None
+        Err(InvalidField(String::new()))
     }
 }
 

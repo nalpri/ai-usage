@@ -14,19 +14,39 @@ const ADDED_UP: [&str; 2] = ["targets", "connectors"];
 
 /// The first setting that cannot be used, in the words the API answers with.
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
-#[error("{0}")]
-pub struct InvalidSkillSettings(String);
+#[error("{message}")]
+pub struct InvalidSkillSettings {
+    message: String,
+    path: String,
+}
 
-/// Fails with the end of a sentence, whose subject is added on the way out.
-enum Refusal {
-    Of { path: String, predicate: &'static str },
+impl InvalidSkillSettings {
+    /// Where the setting stands in the document whose member `name` holds the settings.
+    pub(crate) fn place_below(&self, name: &str) -> String {
+        if self.path.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{name}.{}", self.path)
+        }
+    }
+}
+
+/// What is wrong, and where. The place grows on the way out.
+struct Refusal {
+    path: String,
+    reason: Reason,
+}
+
+enum Reason {
+    /// The end of a sentence, whose subject is the place.
+    Must(&'static str),
     Sentence(&'static str),
 }
 
 type Checked = Result<Value, Refusal>;
 type Check = fn(&Value) -> Checked;
 
-const TARGET_ID: Refusal = Refusal::Sentence("target id must be lowercase kebab-case");
+const TARGET_ID: &str = "target id must be lowercase kebab-case";
 
 /// The settings with the members this version knows, in the order they are written.
 pub fn parse(value: &Value) -> Result<Map<String, Value>, InvalidSkillSettings> {
@@ -46,12 +66,13 @@ pub fn parse(value: &Value) -> Result<Map<String, Value>, InvalidSkillSettings> 
                 ],
             )
         })
-        .map_err(|refusal| {
-            InvalidSkillSettings(match refusal {
-                Refusal::Sentence(sentence) => sentence.to_owned(),
-                Refusal::Of { path, predicate } if path.is_empty() => format!("skills config must {predicate}"),
-                Refusal::Of { path, predicate } => format!("{path} must {predicate}"),
-            })
+        .map_err(|Refusal { path, reason }| InvalidSkillSettings {
+            message: match reason {
+                Reason::Sentence(sentence) => sentence.to_owned(),
+                Reason::Must(predicate) if path.is_empty() => format!("skills config must {predicate}"),
+                Reason::Must(predicate) => format!("{path} must {predicate}"),
+            },
+            path,
         })
 }
 
@@ -71,25 +92,24 @@ pub(crate) fn merge(home: Map<String, Value>, installation: Map<String, Value>) 
     merged
 }
 
-fn must(predicate: &'static str) -> Refusal {
-    Refusal::Of {
+fn here(reason: Reason) -> Refusal {
+    Refusal {
         path: String::new(),
-        predicate,
+        reason,
     }
 }
 
-fn below(name: &str, refusal: Refusal) -> Refusal {
-    match refusal {
-        Refusal::Of { path, predicate } if path.is_empty() => Refusal::Of {
-            path: name.to_owned(),
-            predicate,
-        },
-        Refusal::Of { path, predicate } => Refusal::Of {
-            path: format!("{name}.{path}"),
-            predicate,
-        },
-        Refusal::Sentence(sentence) => Refusal::Sentence(sentence),
-    }
+fn must(predicate: &'static str) -> Refusal {
+    here(Reason::Must(predicate))
+}
+
+fn below(name: &str, Refusal { path, reason }: Refusal) -> Refusal {
+    let path = if path.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{name}.{path}")
+    };
+    Refusal { path, reason }
 }
 
 fn known_members(members: &Map<String, Value>, checks: &[(&str, Check)]) -> Result<Map<String, Value>, Refusal> {
@@ -120,7 +140,7 @@ fn by_target_id(value: &Value, check: Check) -> Checked {
     let mut checked = Map::new();
     for (id, entry) in entries {
         if !is_kebab_case(id) {
-            return Err(TARGET_ID);
+            return Err(below(id, here(Reason::Sentence(TARGET_ID))));
         }
         checked.insert(id.clone(), check(entry).map_err(|refusal| below(id, refusal))?);
     }
@@ -155,7 +175,7 @@ fn connector(value: &Value) -> Checked {
         .flatten()
         .any(|id| !id.as_str().is_some_and(is_kebab_case))
     {
-        return Err(TARGET_ID);
+        return Err(below("consumesTargets", here(Reason::Sentence(TARGET_ID))));
     }
     Ok(Value::Object(connector))
 }

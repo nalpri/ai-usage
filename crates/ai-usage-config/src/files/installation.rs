@@ -6,9 +6,10 @@ use std::path::Path;
 
 use serde_json::{Map, Value};
 
-use super::{parse_config, parse_document};
+use super::{invalid, parse_config, parse_document};
 use crate::config::Config;
 use crate::error::ConfigFault;
+use crate::field::InvalidField;
 
 /// What says how a project, an account or a machine is used belongs to the operator, never to an installation.
 const HOME_ONLY: [&str; 6] = [
@@ -107,7 +108,9 @@ pub(super) fn parse(text: &str, path: &Path) -> Result<Config, ConfigFault> {
     if let Some(section) = HOME_ONLY.into_iter().find(|name| document.contains_key(*name)) {
         return Err(ConfigFault::HomeOnly(section));
     }
-    document.shift_remove(SCHEMA);
+    if document.shift_remove(SCHEMA).is_some_and(|schema| !schema.is_string()) {
+        return Err(invalid(path, InvalidField(SCHEMA.to_owned())));
+    }
     let config = parse_config(document, path)?;
     match unknown_member(&INSTALLATION, config.document()) {
         Some(place) => Err(ConfigFault::UnknownField(place)),

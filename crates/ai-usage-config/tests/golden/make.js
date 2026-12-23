@@ -389,6 +389,9 @@ const runtimePaths = (env) => {
 
 const asText = (document) => (typeof document === 'string' ? document : JSON.stringify(document));
 
+if (process.platform !== 'linux') {
+  throw new Error(`host.json holds the paths of Linux, and this is ${process.platform}`);
+}
 await write(
   'home.json',
   await Promise.all(

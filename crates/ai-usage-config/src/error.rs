@@ -3,7 +3,8 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// A configuration file that cannot be read, used or replaced. Its text is the one the TypeScript application writes.
+/// A configuration file that cannot be read, used or replaced. Its text is the one the TypeScript application writes, and
+/// says also which member is wrong.
 #[derive(Debug, thiserror::Error)]
 #[error("{operation} {}: {fault}", path.display())]
 pub struct ConfigError {
@@ -37,11 +38,14 @@ pub enum ConfigFault {
     NotJson,
     #[error("machine config is not valid JSON")]
     MachineNotJson,
-    /// `field` is where the value stands, for whoever repairs the file.
-    #[error("Invalid ai-usage config: {}", path.display())]
+    /// `field` is where the value stands, for whoever repairs the file. It is empty for the document itself.
+    #[error("Invalid ai-usage config: {}{}", path.display(), place(field))]
     Invalid { path: PathBuf, field: String },
-    #[error("Invalid machine config: {}", .0.display())]
-    InvalidMachine(PathBuf),
+    #[error("Invalid machine config: {}{}", path.display(), place(field))]
+    InvalidMachine { path: PathBuf, field: String },
+    /// The installation is configured by a module, which this program never runs.
+    #[error("{} is not read. Write it as ai-usage.config.json with: bun tools/export-config.ts", .0.display())]
+    NotExported(PathBuf),
     /// Only the installation refuses it. The home file may hold settings of a later version.
     #[error("unknown field: {0}")]
     UnknownField(String),
@@ -49,12 +53,24 @@ pub enum ConfigFault {
     HomeOnly(&'static str),
     #[error("ai-usage private authoritative file is unsafe: {}", .0.display())]
     UnsafeFile(PathBuf),
+    #[error("ai-usage config is not a regular file: {}", .0.display())]
+    NotRegular(PathBuf),
+    #[error("ai-usage private authoritative file changed while it was read: {}", .0.display())]
+    Changed(PathBuf),
     #[error("the file exceeds {0} bytes")]
     TooLarge(u64),
     #[error("the file is not UTF-8 text")]
     NotText,
     #[error(transparent)]
     Io(io::Error),
+}
+
+fn place(field: &str) -> String {
+    if field.is_empty() {
+        String::new()
+    } else {
+        format!(" at {field}")
+    }
 }
 
 impl ConfigError {

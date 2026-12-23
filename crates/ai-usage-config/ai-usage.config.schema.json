@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "ai-usage.config.json",
-  "description": "What an installation of ai-usage is configured to do. A setting here wins over the same one in ~/.config/ai-usage/config.json. Relative paths start at the directory of this file.",
+  "description": "What an installation of ai-usage is configured to do. A setting here wins over the same one in ~/.config/ai-usage/config.json. A relative path in cursor starts at the directory of this file. No path expands ~.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
@@ -78,7 +78,7 @@
       }
     },
     "skills": {
-      "description": "Where Skills are kept and linked. Targets and connectors are added to those of the home settings.",
+      "description": "Where Skills are kept and linked, as absolute paths. Targets and connectors are added to those of the home settings.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -186,7 +186,7 @@
         "projectsRootPath": "/work",
         "sourceRepoPath": "/work/skills",
         "targets": {
-          "codex": { "enabled": true, "kind": "native", "path": "~/.codex/skills", "scope": "system" }
+          "codex": { "enabled": true, "kind": "native", "path": "/home/example/.codex/skills", "scope": "system" }
         },
         "tokenThresholds": {
           "referenceFile": { "high": 2000, "warn": 1000 },
