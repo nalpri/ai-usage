@@ -123,7 +123,7 @@ const EXPECTED_FILES = new Set([
   '/etc/passwd',
   INNER.bun,
 ]);
-const EXPECTED_PROGRAMS = new Set(['cat', 'mount', 'setpriv', 'umount']);
+const EXPECTED_PROGRAMS = new Set(['cat', 'env', 'mount', 'setpriv', 'umount']);
 const SHARED_LIBRARY = /\.so(?:\.\d+)*$/;
 
 const unexpectedFiles = (files: JsonValue | undefined): string[] =>

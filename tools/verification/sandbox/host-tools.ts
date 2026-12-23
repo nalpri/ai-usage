@@ -5,6 +5,7 @@ import { runCommand } from '../run-command';
 
 const TOOL_NAMES = [
   'cat',
+  'env',
   'hostname',
   'ip',
   'mkdir',
@@ -76,7 +77,7 @@ export const zoneDirectory = async (): Promise<string> => {
 };
 
 /** What still runs once the host's own files are out of reach. */
-const INNER_TOOLS = ['cat', 'mount', 'setpriv', 'umount'] as const satisfies readonly ToolName[];
+const INNER_TOOLS = ['cat', 'env', 'mount', 'setpriv', 'umount'] as const satisfies readonly ToolName[];
 
 const ELF_HEADER_BYTES = 64;
 const ELF_64_LITTLE_ENDIAN = '7f454c460201';
@@ -135,7 +136,7 @@ export const loadedObjects = async (binary: string): Promise<string[]> => {
 };
 
 /**
- * The only host programs a sandbox sees beside its own directories: four system tools and the libraries they and Bun
+ * The only host programs a sandbox sees beside its own directories: five system tools and the libraries they and Bun
  * load, file by file. An installed provider is therefore absent, not merely off the search path.
  */
 export const runtimeFiles = async (tools: HostTools, bun: string): Promise<string[]> => {

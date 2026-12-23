@@ -65,7 +65,7 @@ Every product process runs in a sandbox made of Linux namespaces. It has its
 own files, process table, host name and loopback interface. There is no other
 network interface and no route. The reference, the harness probes and the fake
 tools are mounted read-only. The product can write to its working directory
-and its temporary directory. From the host's own files it sees four system
+and its temporary directory. From the host's own files it sees five system
 tools, the libraries that they and Bun load, and the time zone files. Everything
 else, the operator's home and the installed providers included, is absent rather
 than forbidden.
