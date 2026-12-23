@@ -1,0 +1,41 @@
+{
+  "allowedPaths": ["tools/verification", "docs/verification-harness.md"],
+  "attemptBudget": 3,
+  "behaviours": [
+    "Each run of a scenario starts the reference at its real boundaries: command line, engine process, engine endpoint and production web server",
+    "Two clean runs of a scenario observe the same responses, files, stored rows and tool calls, refusals and failures included",
+    "A quota confirmation extends its own interval only, and a replayed event changes nothing",
+    "A report read answers from the revision it names after a newer one is served",
+    "A refused command and a stored read change nothing",
+    "No run changes a file of its fixture that the application does not own"
+  ],
+  "checks": [
+    "H2.web-reference",
+    "H2.quota-window-coverage",
+    "H2.quota-two-accounts",
+    "H2.quota-provider-poll",
+    "H2.report-pinned-revision",
+    "H2.engine-command-refusal",
+    "H2.detects-disagreement",
+    "H2.detects-modified-fixture",
+    "H2.rejects-altered-web-build"
+  ],
+  "data": [
+    "reference/build-web.sh",
+    "reference/reference.json",
+    "sandbox/http-client.ts",
+    "sandbox/reference-seams.ts",
+    "sandbox/store-dump.ts"
+  ],
+  "forbiddenEffects": [
+    "reading operator data",
+    "contacting a provider",
+    "changing a fixture"
+  ],
+  "id": "H2",
+  "owner": "replay",
+  "prerequisites": ["H1"],
+  "stopCondition": "The reference gives two results for one fixture and the cause is unknown.",
+  "title": "Replay the reference at its real boundaries",
+  "version": 1
+}

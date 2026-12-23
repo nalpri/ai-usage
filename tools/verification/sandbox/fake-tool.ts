@@ -29,7 +29,7 @@ const record = (method: string | null): Promise<void> =>
     });
     socket.on('error', reject);
     socket.on('close', () => (isRecorded ? resolve() : reject(new Error('The call was not recorded.'))));
-    socket.write(`${JSON.stringify({ arguments: recordedArguments, method, tool })}\n`);
+    socket.write(`${JSON.stringify({ arguments: recordedArguments, method, process: process.pid, tool })}\n`);
   });
 
 const holdForever = (): void => {

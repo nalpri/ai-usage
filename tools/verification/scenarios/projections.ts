@@ -1,0 +1,25 @@
+import type { JsonValue } from '../digest';
+import { effectsOf, type Observation, recordOf, valueAt } from '../replay/action';
+
+export type Row = Readonly<Record<string, JsonValue>>;
+
+/** The rows a `store` action read from one table. */
+export const rowsOf = (observation: Observation, action: string, table: string): Row[] =>
+  (valueAt(recordOf(observation, action).result, ['tables', table]) ?? []) as unknown as Row[];
+
+/** Chosen fields only. An absent one reads as absent, never as null. */
+export const pick = (row: Row, keys: readonly string[]): Row =>
+  Object.fromEntries(keys.map((key) => [key, row[key] === undefined ? '<absent>' : row[key]]));
+
+export const effectsOfActions = (observation: Observation, names: readonly string[]): JsonValue =>
+  names.map((name) => effectsOf(recordOf(observation, name)));
+
+/** The status and body of every response of an HTTP action. */
+export const responsesOf = (
+  observation: Observation,
+  action: string,
+): { readonly body: JsonValue; readonly status: number }[] => {
+  const responses = valueAt(recordOf(observation, action).result, ['responses']);
+  // Without a server there is no list: the case then differs, and says so with what it found.
+  return (Array.isArray(responses) ? responses : []) as { body: JsonValue; status: number }[];
+};

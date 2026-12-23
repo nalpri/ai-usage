@@ -14,6 +14,8 @@ const ToolCall = Schema.Struct({
   arguments: Schema.Array(Schema.String),
   /** JSON-RPC method, or `null` for the start of the process. */
   method: Schema.NullOr(Schema.String),
+  /** Which start of the tool this is a call of, by its process number inside the sandbox. */
+  process: Schema.Int,
   tool: Schema.String,
 });
 

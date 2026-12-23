@@ -21,6 +21,17 @@ export const INNER = {
   zones: '/usr/share/zoneinfo',
 } as const;
 
+/** Where one sandbox puts the product and its home. Two implementations run at different places on purpose. */
+export interface Layout {
+  readonly home: string;
+  readonly product: string;
+}
+
+export const DEFAULT_LAYOUT: Layout = { home: INNER.home, product: INNER.product };
+
+/** Bun's own cache of transpiled sources: neither product state nor evidence. */
+export const TRANSPILER_CACHE = 'tmp/transpiler';
+
 /** The names a scenario may set. Anything else, a credential above all, is refused rather than forwarded. */
 const ALLOWED_NAMES = new Set([
   'AI_USAGE_CLAUDE_EXECUTABLE',
@@ -75,22 +86,24 @@ const assertEntry = (name: string, value: string): void => {
 export const sandboxEnvironment = (
   scenario: Readonly<Record<string, string>>,
   clock: Clock | undefined,
+  home: string = INNER.home,
 ): Record<string, string> => {
   for (const [name, value] of Object.entries(scenario)) {
     assertEntry(name, value);
   }
   return {
+    BUN_RUNTIME_TRANSPILER_CACHE_PATH: `${INNER.work}/${TRANSPILER_CACHE}`,
     GIT_CONFIG_GLOBAL: '/dev/null',
     GIT_CONFIG_NOSYSTEM: '1',
-    HOME: INNER.home,
+    HOME: home,
     LANG: 'C.UTF-8',
     PATH: `${INNER.tools}:/runtime`,
     TMPDIR: INNER.temporary,
     TZDIR: INNER.zones,
-    XDG_CACHE_HOME: `${INNER.home}/.cache`,
-    XDG_CONFIG_HOME: `${INNER.home}/.config`,
-    XDG_DATA_HOME: `${INNER.home}/.local/share`,
-    XDG_STATE_HOME: `${INNER.home}/.local/state`,
+    XDG_CACHE_HOME: `${home}/.cache`,
+    XDG_CONFIG_HOME: `${home}/.config`,
+    XDG_DATA_HOME: `${home}/.local/share`,
+    XDG_STATE_HOME: `${home}/.local/state`,
     ...(clock === undefined
       ? {}
       : { BUN_OPTIONS: `--preload=${INNER.verifier}/clock.ts`, [CLOCK_VARIABLE]: clockSpec(clock) }),

@@ -74,9 +74,12 @@ const describeEntry = async (directory: string, { kind, mode, path: relativePath
     : `${kind} ${mode.toString(8)}`;
 };
 
-export const captureManifest = async (directory: string): Promise<Manifest> => {
+export const captureManifest = async (
+  directory: string,
+  skip?: (relativePath: string) => boolean,
+): Promise<Manifest> => {
   const manifest = new Map<string, string>();
-  for (const entry of await walkTree(directory)) {
+  for (const entry of await walkTree(directory, skip)) {
     manifest.set(entry.path, await describeEntry(directory, entry));
   }
   return manifest;

@@ -23,6 +23,7 @@ export interface PacketRun {
   readonly register: Register;
   readonly repository: string;
   readonly tree: () => Promise<ReferenceTree>;
+  readonly webTree: () => Promise<ReferenceTree>;
 }
 
 /** The code must implement exactly what the packet declares: an omitted check is a hole, not a pass. */

@@ -102,6 +102,39 @@ that restriction on its disposable runner.
 Evidence is published with the repository. A check whose evidence names a home
 directory, the operator, the machine or a credential is invalid.
 
+## Scenarios
+
+A *scenario* starts from one fixture and performs named actions, each at a
+declared instant: a command line, one engine command, requests to a serving
+engine, requests to the production web server, or a reading of the store. An
+*adapter* knows how one implementation performs them. The runner owns the
+sandbox, the fixture and everything observed: responses, exit codes, files
+changed, rows stored and what each fake tool was asked.
+
+| Scenario | What it holds the application to |
+| --- | --- |
+| `quota.window-coverage` | Six confirmations of one value make four intervals, two segments and one gap. A replay adds nothing. The stored feed turns stale after fifteen minutes |
+| `quota.two-accounts` | Two accounts read in turn keep separate histories |
+| `quota.provider-poll` | One poll asks the provider its four questions once. Credits the provider does not mention are unknown, not zero |
+| `report.pinned-revision` | A page answers from the revision it names after a newer one is served. A repeated call counts once. Tokens without a price stay counted |
+| `engine.command-refusal` | A refused command changes nothing, whichever way it is refused. The same command, allowed, is seen |
+
+Every scenario runs twice at once and the two observations must be equal. Four
+things are set aside, and nothing else: identifiers drawn at random, which are
+numbered by first appearance so that every reference between them stays
+visible; the order of stored rows; the order in which separate starts of a
+fake tool were heard; and the content of the application's own log. An identifier the fixture
+declares is data and is compared as it is.
+
+An application may keep state of its own in `~/.config/ai-usage`. A run that
+changes any other file of its fixture is refused.
+
+Two functions of the reference have no process, protocol or page of their own:
+the writer that recognises a replayed quota event by its key, and the drawing
+of the Quotas chart. `sandbox/reference-seams.ts` calls them directly. The web
+server is the production build. It is built once per cache at a fixed path
+without network access, and its digest is pinned like the others.
+
 ## Packets, receipts and status
 
 A packet is a unit of harness work with declared checks, prerequisites and a

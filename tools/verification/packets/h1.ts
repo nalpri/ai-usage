@@ -133,6 +133,7 @@ const unexpectedFiles = (files: JsonValue | undefined): string[] =>
   );
 
 const EXPECTED_ENVIRONMENT = [
+  'BUN_RUNTIME_TRANSPILER_CACHE_PATH',
   'GIT_CONFIG_GLOBAL',
   'GIT_CONFIG_NOSYSTEM',
   'HOME',
@@ -595,7 +596,7 @@ const fakeTools: Check = {
       const absent = await sandbox.run({ command: ['claude', '--version'], timeoutMs: STEP_TIMEOUT_MS });
       const observed = {
         absentExit: absent.exitCode,
-        calls: sandbox.calls().map((call) => ({ ...call, arguments: [...call.arguments] })),
+        calls: sandbox.calls().map(({ arguments: given, method, tool }) => ({ arguments: [...given], method, tool })),
         codex: { answers: codex.stdout.trim().split('\n'), ending: codex.ending, exitCode: codex.exitCode },
         git: { exitCode: git.exitCode, stderr: git.stderr },
       };

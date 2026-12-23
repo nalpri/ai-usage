@@ -4,7 +4,7 @@ import path from 'node:path';
 import { withDeadline } from '../deadline';
 import type { ReferenceTree } from '../reference/materialize';
 import { VerificationRefusal } from '../refusal';
-import { INNER } from './environment';
+import { INNER, type Layout } from './environment';
 import { type HostTools, runtimeFiles, zoneDirectory } from './host-tools';
 import { childrenOf, killIfRunning, namespaceMembers, pidNamespaceOf } from './processes';
 import type { World } from './world';
@@ -41,11 +41,11 @@ const assertMountable = (source: string, allowed: readonly string[]): void => {
   }
 };
 
-const mountSpec = async (tools: HostTools, world: World, tree: ProductTree): Promise<string> => {
+const mountSpec = async (tools: HostTools, world: World, tree: ProductTree, layout: Layout): Promise<string> => {
   const mounts: (readonly [access: 'ro' | 'rw', source: string, target: string])[] = [
     ...(await runtimeFiles(tools, tree.bun)).map((file) => ['ro', file, file] as const),
     ['ro', tree.bun, INNER.bun],
-    ['ro', tree.directory, INNER.product],
+    ['ro', tree.directory, layout.product],
     ['ro', import.meta.dir, INNER.verifier],
     ['ro', world.tools, INNER.tools],
     ['ro', world.effects, INNER.effects],
@@ -72,11 +72,16 @@ const waitUntil = async (holds: () => boolean, code: string, message: string): P
 const toolPath = (tools: HostTools): string =>
   [...new Set(Object.values(tools).map((tool) => path.dirname(tool)))].join(':');
 
-export const openNamespace = async (tools: HostTools, world: World, tree: ProductTree): Promise<Namespace> => {
+export const openNamespace = async (
+  tools: HostTools,
+  world: World,
+  tree: ProductTree,
+  layout: Layout,
+): Promise<Namespace> => {
   const mountPoint = path.join(world.root, 'mount');
   const specPath = path.join(world.root, 'mounts');
   await mkdir(mountPoint, { mode: 0o700 });
-  await writeFile(specPath, await mountSpec(tools, world, tree), { mode: 0o600 });
+  await writeFile(specPath, await mountSpec(tools, world, tree, layout), { mode: 0o600 });
   const isolation = ['--user', '--mount', '--pid', '--net', '--uts', '--ipc'];
   const holder = Bun.spawn(
     [

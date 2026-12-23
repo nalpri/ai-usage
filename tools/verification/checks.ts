@@ -27,6 +27,8 @@ export interface CheckContext {
   readonly temporaryDirectory: string;
   /** The materialized reference, verified once per run before its first use. */
   readonly tree: () => Promise<ReferenceTree>;
+  /** The same reference with its production web build, under the same rule. */
+  readonly webTree: () => Promise<ReferenceTree>;
 }
 
 export interface Check {
