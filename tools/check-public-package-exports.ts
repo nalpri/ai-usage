@@ -16,6 +16,7 @@ const ignoredDirectories = new Set([
   'dist',
   'node_modules',
   'styled-system',
+  'target',
 ]);
 const checkedExtensions = new Set(['.cjs', '.js', '.jsx', '.mjs', '.svelte', '.ts', '.tsx']);
 const workspacePackageParents = ['apps', 'packages'];

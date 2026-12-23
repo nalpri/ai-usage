@@ -10,9 +10,12 @@ const ignoredDirectories = new Set([
   '.svelte-kit',
   '.turbo',
   '.worktrees',
+  // Rust: it imports no workspace package, and its fixtures quote paths of recorded Sessions.
+  'crates',
   'dist',
   'node_modules',
   'styled-system',
+  'target',
 ]);
 const ignoredFiles = new Set(['biome.json']);
 const checkedExtensions = new Set(['.cjs', '.js', '.jsx', '.json', '.mjs', '.svelte', '.ts', '.tsx', '.yaml', '.yml']);
