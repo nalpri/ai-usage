@@ -28,6 +28,7 @@ jobs:
     outputs:
       code: ${{ steps.scope.outputs.code }}
       browser: ${{ steps.scope.outputs.browser }}
+      rust: ${{ steps.scope.outputs.rust }}
       verification: ${{ steps.scope.outputs.verification }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -42,6 +43,7 @@ jobs:
           if [ "${{ github.event_name }}" != "pull_request" ]; then
             echo "code=true" >> "$GITHUB_OUTPUT"
             echo "browser=true" >> "$GITHUB_OUTPUT"
+            echo "rust=true" >> "$GITHUB_OUTPUT"
             echo "verification=complete" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -55,26 +57,42 @@ jobs:
           # The verification harness judges a pinned reference, not the change,
           # so it runs only when the harness or the toolchain it runs on moves:
           # completely when the harness does, its fast part otherwise.
+          # The Rust candidate stands beside the application and nothing starts it,
+          # so a change limited to it runs the Rust jobs alone. They also run when
+          # what builds or judges the candidate moves.
           code=false
           browser=false
+          rust=false
           verification=none
           git diff --no-renames --name-only -z HEAD^1 HEAD > "$RUNNER_TEMP/changed"
           while IFS= read -r -d '' file; do
             case "$file" in
               # First: a text under it still has to pass the guard below.
-              tools/verification/*) code=true; verification=complete ;;
+              tools/verification/*) code=true; rust=true; verification=complete ;;
+              # Before the texts: a crate may be tested against one. A script kept
+              # there gets the checks of the application. They refuse a .ts file
+              # that no TypeScript project includes.
+              crates/*.ts|crates/*.tsx|crates/*.js|crates/*.jsx|crates/*.mjs|crates/*.cjs|crates/*.svelte)
+                code=true; rust=true ;;
+              crates/*|.cargo/config.toml|.cargo/config) rust=true ;;
+              Cargo.toml|Cargo.lock|rust-toolchain.toml|rustfmt.toml|clippy.toml) rust=true ;;
               # A tools test runs the hook command this file declares.
               .claude/settings.json) code=true ;;
               *.md|docs/*|plans/*|.claude/*|.agent-memory/*|LICENSE) ;;
               apps/cli/*) code=true ;;
               package.json|bun.lock|bunfig.toml|.github/workflows/pr-checks.yml)
-                code=true; browser=true
+                code=true; browser=true; rust=true
                 [ "$verification" = complete ] || verification=fast ;;
+              tools/build-candidate.ts|tools/check-rust-*.ts) code=true; browser=true; rust=true ;;
+              # The verification candidate draws the Quotas chart with these.
+              apps/web/src/lib/features/quotas/plot.ts|apps/web/src/lib/features/quotas/analysis.ts)
+                code=true; browser=true; rust=true ;;
               *) code=true; browser=true ;;
             esac
           done < "$RUNNER_TEMP/changed"
           echo "code=$code" >> "$GITHUB_OUTPUT"
           echo "browser=$browser" >> "$GITHUB_OUTPUT"
+          echo "rust=$rust" >> "$GITHUB_OUTPUT"
           echo "verification=$verification" >> "$GITHUB_OUTPUT"
 
   static-types:
@@ -130,6 +148,75 @@ jobs:
       - name: Verify the harness against its reference
         # Not by the script of package.json, which the change could replace.
         run: bun --no-env-file tools/verification/main.ts verify ${{ needs.changes.outputs.verification == 'fast' && '--fast' || '' }}
+
+  rust:
+    name: Rust
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      # The release and the components of rust-toolchain.toml.
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Pull requests read the cache of main: one each would evict it.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: bun run check:rust
+      - run: bun run test:rust
+      - name: Build the production candidate
+        run: bun run build:rust --out "$RUNNER_TEMP/candidate"
+
+  # Holds the candidate to every scenario crates/parity.json claims, compared
+  # with the pinned reference. A claim can be added and never withdrawn.
+  rust-parity:
+    name: Rust Parity
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The reference is exported from the Git objects of its pinned commit.
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - id: claims
+        name: Read the claimed scenarios
+        run: |
+          # By the rule of the reviewed revision, from Git objects, and before
+          # anything of the change is installed or built. An output of a finished
+          # step is out of reach of the steps after it.
+          reviewed="$(git rev-parse HEAD^1)"
+          revision="$(git rev-parse HEAD)"
+          if git cat-file -e "$reviewed:tools/check-rust-parity-claims.ts" 2>/dev/null; then
+            git worktree add --detach "$RUNNER_TEMP/reviewed" "$reviewed"
+            cd "$RUNNER_TEMP/reviewed"
+          fi
+          scenarios="$(bun --no-env-file tools/check-rust-parity-claims.ts "$reviewed" "$revision")"
+          echo "scenarios=$scenarios" >> "$GITHUB_OUTPUT"
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          workspaces: . -> target/verification
+      - run: bun install --frozen-lockfile
+      - name: Build the verification candidate
+        run: bun run build:rust --verification --out "$RUNNER_TEMP/candidate"
+      - name: Allow the sandbox its user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Compare the candidate with the reference
+        env:
+          SCENARIOS: ${{ steps.claims.outputs.scenarios }}
+        run: |
+          read -r -a scenarios <<< "$SCENARIOS"
+          if [ "${#scenarios[@]}" -eq 0 ]; then
+            echo "No scenario is claimed yet: the candidate was only built."
+            exit 0
+          fi
+          bun --no-env-file tools/verification/main.ts candidate "$RUNNER_TEMP/candidate" "${scenarios[@]}"
 
   unit-build:
     name: Unit, Build, Client Boundary
