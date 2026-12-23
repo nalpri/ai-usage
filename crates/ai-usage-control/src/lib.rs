@@ -5,3 +5,17 @@
 //! Report data never travels here: it stays in SQLite. The client sends the engine's token, so it accepts a numeric
 //! loopback address only, uses no proxy (`ClientBuilder::no_proxy`) and refuses redirects (`redirect::Policy::none`).
 //! `reqwest` does none of the three by itself.
+
+pub mod bounds;
+pub mod command;
+pub mod document;
+pub mod error;
+pub mod identity;
+mod javascript;
+mod reading;
+pub mod source_control;
+mod vocabulary;
+pub mod work_thread;
+
+/// The version both sides have to speak. A version is never used twice.
+pub const PROTOCOL_VERSION: u64 = 5;
