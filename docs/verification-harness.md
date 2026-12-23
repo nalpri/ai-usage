@@ -24,7 +24,8 @@ bun run verification status      # what the committed receipts still prove
 
 The reference lives in `~/.cache/ai-usage-verification`, or in the absolute
 path `AI_USAGE_VERIFICATION_CACHE` names. It comes from the Git objects of the
-pinned commit, so a shallow clone must fetch that commit first.
+pinned commit. The clone also needs the history down to the older `main` commit
+that plan 163 was written from, because the harness checks that descent.
 
 | Exit code | Meaning |
 | ---: | --- |
@@ -44,9 +45,9 @@ replaced by the next run.
 
 [`inventory.json`](../tools/verification/reference/inventory.json) lists what
 the reference exposes: web procedures, HTTP routes, pages, server loads,
-request handlers and the paths they answer themselves, CLI commands, engine
-endpoints and commands, MCP tools, collection sources, stored queries and
-store objects. It is computed from the declarations and one disposable store.
+request handlers, the paths they answer or read themselves, what a demo
+answers for each route, CLI commands, engine endpoints and commands, MCP
+tools, collection sources, stored queries and store objects. It is computed from the declarations and one disposable store.
 A declaration the inventory cannot read stops it, so a new way of routing is
 never mistaken for an absent route. An operation missing from either side also
 stops the run. After an approved change of reference,

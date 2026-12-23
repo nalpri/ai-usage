@@ -10,7 +10,7 @@ import {
 } from './reference/inventory-check';
 import { materializeReference } from './reference/materialize';
 import { loadReferencePin } from './reference/pin';
-import { VerificationRefusal } from './refusal';
+import { errorMessage, VerificationRefusal } from './refusal';
 import type { CheckResult } from './register/records';
 import { deriveStatuses, loadRegister } from './register/register';
 import { identifyPackets, type Outcome, type VerifierLocation, verifyPackets } from './verify';
@@ -130,13 +130,14 @@ if (import.meta.main) {
   try {
     process.exitCode = EXIT_CODES[await dispatch(process.argv.slice(2))];
   } catch (error) {
-    if (!(error instanceof VerificationRefusal)) {
-      throw error;
+    const { code, detail, message } =
+      error instanceof VerificationRefusal
+        ? error
+        : { code: 'harness.unexpected-error', detail: errorMessage(error), message: 'The harness itself failed.' };
+    if (detail !== undefined) {
+      report(detail);
     }
-    if (error.detail !== undefined) {
-      report(error.detail);
-    }
-    print({ code: error.code, message: error.message, verdict: 'invalid' });
+    print({ code, message, verdict: 'invalid' });
     process.exitCode = EXIT_CODES.invalid;
   }
 }

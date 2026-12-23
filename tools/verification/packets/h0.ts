@@ -5,6 +5,7 @@ import { collectInventory, type Inventory } from '../reference/inventory';
 import { compareInventories, loadRegisteredInventory } from '../reference/inventory-check';
 import { digestReferenceSource, exportReferenceSource } from '../reference/materialize';
 import { assertPinnedCommit } from '../reference/pin';
+import { definePacket } from './define';
 
 const UNPINNED = ['main', '422c15c5', 'v1.0.0', 'HEAD'] as const;
 const REMOVED_SURFACE = 'web.rpc';
@@ -72,7 +73,9 @@ const unpinnedReference: Check = {
 const alteredSource: Check = {
   id: 'H0.rejects-altered-source',
   kind: 'challenge',
-  run: async ({ pin, repository, temporaryDirectory }) => {
+  run: async ({ pin, repository, temporaryDirectory, tree }) => {
+    // Without the pinned history every export below is refused for that reason: no verdict, rather than a failure.
+    await tree();
     const wrongTree = path.join(temporaryDirectory, 'wrong-tree');
     const wrongDigest = path.join(temporaryDirectory, 'wrong-digest');
     const altered = path.join(temporaryDirectory, 'altered');
@@ -163,10 +166,10 @@ const inventoryDrift: Check = {
   },
 };
 
-export const h0Checks: readonly Check[] = [
+export const h0 = definePacket(import.meta.path, [
   reconstruction,
   closedInventory,
   unpinnedReference,
   alteredSource,
   inventoryDrift,
-];
+]);

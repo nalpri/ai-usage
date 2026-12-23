@@ -7,7 +7,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-const [referenceDirectory] = process.argv.slice(2);
+const [referenceDirectory, askedPaths = '[]'] = process.argv.slice(2);
 if (referenceDirectory === undefined || !path.isAbsolute(referenceDirectory)) {
   throw new Error('Pass the absolute reference directory.');
 }
@@ -33,7 +33,7 @@ const keysOf = (module: Record<string, unknown>, name: string): string[] => {
   return Object.keys(value);
 };
 
-const [contract, procedureTable, sourceControl, sessionQueries, focusedQueries, store, database, effect] =
+const [contract, procedureTable, sourceControl, sessionQueries, focusedQueries, store, database, demoPolicy, effect] =
   await Promise.all([
     load('packages/web-contract/src/contract.ts'),
     load('packages/web-contract/src/rpc-procedure-table.ts'),
@@ -42,6 +42,7 @@ const [contract, procedureTable, sourceControl, sessionQueries, focusedQueries, 
     load('packages/usage-store/src/focused-report-query-sqlite.ts'),
     load('packages/usage-store/src/testing.ts'),
     load('packages/usage-store/src/reader.ts'),
+    load('apps/web/src/lib/features/shell/demo-policy.server.ts'),
     import(Bun.resolveSync('effect', referenceDirectory)) as Promise<Record<string, unknown>>,
   ]);
 
@@ -117,7 +118,11 @@ const probeStore = async () => {
   }
 };
 
+const demoRouteDecision = callable(demoPolicy, 'demoRouteDecision');
 const inventory = {
+  demo: Object.fromEntries(
+    (JSON.parse(askedPaths) as string[]).map((asked) => [asked, demoRouteDecision(asked, 'demo')]),
+  ),
   procedures: callable(procedureTable, 'rpcProcedureTable')(contract.webContract),
   queries: [...keysOf(sessionQueries, 'sessionQueryReaders'), ...keysOf(focusedQueries, 'focusedReportQueryReaders')],
   sources: sourceControl.collectionSourceDefinitions,

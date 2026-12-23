@@ -1,41 +1,37 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { describe, expect, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { withLease } from './lease';
 
-let root = '';
-let leasePath = '';
-
-beforeEach(async () => {
-  root = await mkdtemp(path.join(tmpdir(), 'verification-lease-'));
-  leasePath = path.join(root, 'work.lock');
-});
-
-afterEach(() => rm(root, { force: true, recursive: true }));
+const enter = (resource: string): Promise<unknown> =>
+  withLease(resource, 'busy', () => Promise.resolve('entered')).catch((error: unknown) => error);
 
 describe('a lease', () => {
-  test('excludes a second owner while the first lives, and leaves nothing behind', async () => {
-    await withLease(leasePath, 'busy', async () => {
-      const second = withLease(leasePath, 'busy', async () => 'entered').catch((error: unknown) => error);
-      expect(await second).toMatchObject({ code: 'busy' });
+  test('excludes a second holder of the same resource only, until it ends', async () => {
+    const resource = randomUUID();
+    await withLease(resource, 'busy', async () => {
+      expect(await enter(resource)).toMatchObject({ code: 'busy' });
+      expect(await enter(`${resource}-other`)).toBe('entered');
     });
-    expect(await readdir(root)).toEqual([]);
+    expect(await enter(resource)).toBe('entered');
   });
 
-  test('is taken over from a process that was killed', async () => {
+  test('is free again when its work fails', async () => {
+    const resource = randomUUID();
+    const failing = withLease(resource, 'busy', () => Promise.reject(new Error('boom')));
+    expect(await failing.catch((error: unknown) => error)).toMatchObject({ message: 'boom' });
+    expect(await enter(resource)).toBe('entered');
+  });
+
+  test('is held against another process, and free once that process is killed', async () => {
+    const resource = randomUUID();
     const script = `import { withLease } from ${JSON.stringify(path.join(import.meta.dir, 'lease.ts'))};
-await withLease(${JSON.stringify(leasePath)}, 'busy', async () => { console.log('held'); await Bun.sleep(60_000); });`;
+await withLease(${JSON.stringify(resource)}, 'busy', async () => { console.log('held'); await Bun.sleep(60_000); });`;
     const holder = Bun.spawn([process.execPath, '-e', script], { stderr: 'inherit', stdout: 'pipe' });
     await holder.stdout.getReader().read();
+    expect(await enter(resource)).toMatchObject({ code: 'busy' });
     holder.kill('SIGKILL');
     await holder.exited;
-    expect(await readFile(leasePath, 'utf8')).toStartWith(`${holder.pid} `);
-    expect(await withLease(leasePath, 'busy', async () => 'entered')).toBe('entered');
-  });
-
-  test('is not held by an unrelated process that reuses the PID', async () => {
-    await writeFile(leasePath, `${process.pid} 1`);
-    expect(await withLease(leasePath, 'busy', async () => 'entered')).toBe('entered');
+    expect(await enter(resource)).toBe('entered');
   });
 });

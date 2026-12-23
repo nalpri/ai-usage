@@ -77,22 +77,22 @@ export const registeredTools = (source: ts.SourceFile): string[] => {
 
 const EQUALITY = new Set([ts.SyntaxKind.EqualsEqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsEqualsToken]);
 
+const INEQUALITY = new Set([ts.SyntaxKind.ExclamationEqualsEqualsToken]);
+
 const topLevelInitializer = (source: ts.SourceFile, name: string): ts.Expression | undefined =>
   source.statements
     .filter(ts.isVariableStatement)
     .flatMap(({ declarationList }) => [...declarationList.declarations])
     .find((declaration) => ts.isIdentifier(declaration.name) && declaration.name.text === name)?.initializer;
 
-/** The HTTP methods `scope` compares `request.method` with. */
-const comparedMethods = (scope: ts.Node): string[] => {
+/** The HTTP methods `scope` compares `request.method` with, under one of `operators`. */
+const comparedMethods = (scope: ts.Node, operators: ReadonlySet<ts.SyntaxKind> = EQUALITY): string[] => {
   const methods = new Set<string>();
   visitNodes(scope, (node) => {
-    if (
-      ts.isBinaryExpression(node) &&
-      EQUALITY.has(node.operatorToken.kind) &&
-      node.left.getText() === 'request.method' &&
-      ts.isStringLiteral(node.right)
-    ) {
+    if (ts.isBinaryExpression(node) && node.left.getText() === 'request.method' && ts.isStringLiteral(node.right)) {
+      if (!operators.has(node.operatorToken.kind)) {
+        throw unreadable(node.getSourceFile().fileName, `tells methods apart with ${node.getText()}`);
+      }
       methods.add(node.right.text);
     }
   });
@@ -176,7 +176,8 @@ export const listenerEndpoints = (source: ts.SourceFile): string[] => {
       return;
     }
     const branch = dispatchBranch(source, node);
-    const methods = branch === undefined ? [] : comparedMethods(branch.statement.thenStatement);
+    // Every branch refuses all methods but one: `!== 'GET'` names an accepted method, `===` could name a refused one.
+    const methods = branch === undefined ? [] : comparedMethods(branch.statement.thenStatement, INEQUALITY);
     if (branch === undefined || methods.length === 0) {
       throw unreadable(source.fileName, 'dispatches on `pathname` in a way the inventory cannot read');
     }
@@ -250,3 +251,35 @@ export const exportedNames = (source: ts.SourceFile): string[] =>
     }
     return ts.isFunctionDeclaration(statement) && statement.name !== undefined ? [statement.name.text] : [];
   });
+
+/** The name of the top-level declaration `node` sits in. */
+const declarationAround = (node: ts.Node): string => {
+  let statement = node;
+  while (!ts.isSourceFile(statement.parent)) {
+    statement = statement.parent;
+  }
+  const [declaration] = ts.isVariableStatement(statement) ? statement.declarationList.declarations : [];
+  const name = ts.isFunctionDeclaration(statement) ? statement.name : declaration?.name;
+  return name !== undefined && ts.isIdentifier(name) ? name.text : 'module';
+};
+
+const BLANKS = /\s+/g;
+
+/**
+ * Every place a server module takes the path out of a URL, by the top-level declaration it sits in, with how often it
+ * does. The readers above understand some of them; this one misses none, so code that starts looking at paths shows up
+ * as drift even when no other rule can tell what it does with them.
+ */
+export const pathReadings = (source: ts.SourceFile): ReadonlyMap<string, number> => {
+  const readings = new Map<string, number>();
+  visitNodes(source, (node) => {
+    const isAccess = ts.isPropertyAccessExpression(node) && node.name.text === 'pathname';
+    const isBinding = ts.isBindingElement(node) && (node.propertyName ?? node.name).getText() === 'pathname';
+    if (isAccess || isBinding) {
+      const text = (isBinding ? node.parent.parent : node).getText().replaceAll(BLANKS, ' ');
+      const reading = `${declarationAround(node)}: ${text}`;
+      readings.set(reading, (readings.get(reading) ?? 0) + 1);
+    }
+  });
+  return readings;
+};

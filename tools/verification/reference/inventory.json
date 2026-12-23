@@ -1,6 +1,6 @@
 {
   "commit": "422c15c5c201c2aa6e19e08578ab3046aaf4649e",
-  "sha256": "f6c2b93f827db40d9bf930eb8347ebbbc54736ec8005d14888477d4c3b288775",
+  "sha256": "131de10d376d312cbf095813eb06b232ec1652114f13abf30bc914831b71a12d",
   "surfaces": {
     "cli.command": {
       "count": 15,
@@ -963,51 +963,73 @@
       "count": 11,
       "items": [
         {
-          "attributes": {},
+          "attributes": {
+            "demo": "not-found"
+          },
           "id": "DELETE /rpc/[...rest]"
         },
         {
-          "attributes": {},
+          "attributes": {
+            "demo": "not-found"
+          },
           "id": "GET /api/source-control"
         },
         {
-          "attributes": {},
+          "attributes": {
+            "demo": "not-found"
+          },
           "id": "GET /rpc/[...rest]"
         },
         {
-          "attributes": {},
+          "attributes": {
+            "demo": "not-found"
+          },
           "id": "HEAD /rpc/[...rest]"
         },
         {
-          "attributes": {},
+          "attributes": {
+            "demo": "not-found"
+          },
           "id": "OPTIONS /rpc/[...rest]"
         },
         {
-          "attributes": {},
+          "attributes": {
+            "demo": "not-found"
+          },
           "id": "PATCH /rpc/[...rest]"
         },
         {
-          "attributes": {},
+          "attributes": {
+            "demo": "not-found"
+          },
           "id": "POST /api/manual-merge/download"
         },
         {
-          "attributes": {},
+          "attributes": {
+            "demo": "not-found"
+          },
           "id": "POST /api/manual-merge/upload"
         },
         {
-          "attributes": {},
+          "attributes": {
+            "demo": "not-found"
+          },
           "id": "POST /api/source-control/command"
         },
         {
-          "attributes": {},
+          "attributes": {
+            "demo": "not-found"
+          },
           "id": "POST /rpc/[...rest]"
         },
         {
-          "attributes": {},
+          "attributes": {
+            "demo": "not-found"
+          },
           "id": "PUT /rpc/[...rest]"
         }
       ],
-      "sha256": "b7b071e6961745d7d76ff58c2d6f1ea244ab4c46b8e368e1c4c9fe0fa817084a"
+      "sha256": "1b1feedff6345894932a9d7963e35611e2c0697ec9fc246a2b917190b292a93a"
     },
     "web.intercepted": {
       "count": 2,
@@ -1031,81 +1053,175 @@
       "count": 14,
       "items": [
         {
-          "attributes": {},
+          "attributes": {
+            "demo": "allow"
+          },
           "id": "/"
         },
         {
-          "attributes": {},
+          "attributes": {
+            "demo": "allow"
+          },
           "id": "/campaigns"
         },
         {
-          "attributes": {},
+          "attributes": {
+            "demo": "allow"
+          },
           "id": "/campaigns/[campaignKey]"
         },
         {
-          "attributes": {},
+          "attributes": {
+            "demo": "redirect-report"
+          },
           "id": "/delegation"
         },
         {
-          "attributes": {},
+          "attributes": {
+            "demo": "allow"
+          },
           "id": "/observatory"
         },
         {
-          "attributes": {},
+          "attributes": {
+            "demo": "redirect-report"
+          },
           "id": "/quotas"
         },
         {
-          "attributes": {},
+          "attributes": {
+            "demo": "allow"
+          },
           "id": "/sessions/[rowId]"
         },
         {
-          "attributes": {},
+          "attributes": {
+            "demo": "redirect-report"
+          },
           "id": "/skills"
         },
         {
-          "attributes": {},
+          "attributes": {
+            "demo": "redirect-report"
+          },
           "id": "/skills/global/[skillName]"
         },
         {
-          "attributes": {},
+          "attributes": {
+            "demo": "redirect-report"
+          },
           "id": "/skills/projects/[projectKey]/[skillName]"
         },
         {
-          "attributes": {},
+          "attributes": {
+            "demo": "redirect-report"
+          },
           "id": "/sources"
         },
         {
-          "attributes": {},
+          "attributes": {
+            "demo": "redirect-report"
+          },
           "id": "/sync"
         },
         {
-          "attributes": {},
+          "attributes": {
+            "demo": "allow"
+          },
           "id": "/work"
         },
         {
-          "attributes": {},
+          "attributes": {
+            "demo": "allow"
+          },
           "id": "/work/sessions"
         }
       ],
-      "sha256": "b35a6a5bae08518bf5a68541e3b2f95d5425b403b3a846aeb72dcb83cbd42913"
+      "sha256": "d8ff072dd9e9613845d3d8e115e9997f1a1f3d11dff5ed803112effa28b1e87b"
+    },
+    "web.path-reading": {
+      "count": 9,
+      "items": [
+        {
+          "attributes": {
+            "uses": 3
+          },
+          "id": "hooks.server.ts handleApplicationRequest: event.url.pathname"
+        },
+        {
+          "attributes": {
+            "uses": 1
+          },
+          "id": "lib/features/sources/endpoint.server.ts handleSourceControlEndpoint: { loadHandler, pathname, request, runtimeMode, }: SourceControlEndpointOptions"
+        },
+        {
+          "attributes": {
+            "uses": 1
+          },
+          "id": "lib/server/perf/session-query-perf-route.server.ts handleSessionQueryPerfSnapshot: { pathname } = new URL(request.url)"
+        },
+        {
+          "attributes": {
+            "uses": 1
+          },
+          "id": "lib/server/rpc/handler.server.ts createWebRpcHttpHandler: new URL(request.url).pathname"
+        },
+        {
+          "attributes": {
+            "uses": 1
+          },
+          "id": "lib/server/rpc/request-policy-handler.ts enforceRpcRequestPolicy: new URL(request.url).pathname"
+        },
+        {
+          "attributes": {
+            "uses": 1
+          },
+          "id": "routes/skills/+layout.server.ts load: url.pathname"
+        },
+        {
+          "attributes": {
+            "uses": 1
+          },
+          "id": "server/local-request-trust.server.ts parseTrustedHost: parsedHost.pathname"
+        },
+        {
+          "attributes": {
+            "uses": 1
+          },
+          "id": "server/session-vcs.server.ts providerPullRequests: new URL(repository.webUrl).pathname"
+        },
+        {
+          "attributes": {
+            "uses": 1
+          },
+          "id": "server/session-vcs.server.ts providerPullRequests: url.pathname"
+        }
+      ],
+      "sha256": "6352d7d188a28d84fbf51f2c966180e447fed8b6fc4ddad7e7ab356e52a5dac0"
     },
     "web.redirect": {
       "count": 3,
       "items": [
         {
-          "attributes": {},
+          "attributes": {
+            "demo": "redirect-report"
+          },
           "id": "/skills/global"
         },
         {
-          "attributes": {},
+          "attributes": {
+            "demo": "redirect-report"
+          },
           "id": "/skills/matrix"
         },
         {
-          "attributes": {},
+          "attributes": {
+            "demo": "redirect-report"
+          },
           "id": "/skills/projects/[projectKey]"
         }
       ],
-      "sha256": "672012355d945e60d55c7d425295a42c7e4def29fd403f8f4d75b0184bb59ff5"
+      "sha256": "631614aa06782335f7e6abaa512d6837711b91dbe870812aff8f435f331d2a07"
     },
     "web.rpc": {
       "count": 50,

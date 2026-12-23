@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { digestTree, sha256 } from '../digest';
@@ -102,10 +102,10 @@ const assertCommit = async (pin: ReferencePin, repository: string): Promise<void
   if (kind.trim() !== 'commit') {
     throw new VerificationRefusal('reference.not-a-commit', `${pin.commit} names a ${kind.trim()}.`);
   }
-  for (const { commit: contained, pullRequest } of pin.contains) {
+  for (const contained of [pin.planning.main, ...pin.contains.map(({ commit }) => commit)]) {
     const base = await git('merge-base', contained, pin.commit);
     if (base.trim() !== contained) {
-      throw new VerificationRefusal('reference.not-contained', `${pin.commit} does not contain #${pullRequest}.`);
+      throw new VerificationRefusal('reference.not-contained', `${pin.commit} does not contain ${contained}.`);
     }
   }
   if (tree.trim() !== pin.tree) {
@@ -150,6 +150,10 @@ const installReference = async (
 };
 
 const assertDependencies = async (directory: string, pin: ReferencePin): Promise<void> => {
+  // A link would pass the digest of its target while workspace packages resolve beside that target.
+  if (!(await lstat(path.join(directory, DEPENDENCIES))).isDirectory()) {
+    throw new VerificationRefusal('reference.dependencies-mismatch', 'The installed dependencies are not a directory.');
+  }
   const { sha256: actual } = await digestDependencies(directory);
   if (actual !== pin.dependencySha256) {
     throw new VerificationRefusal(
@@ -193,8 +197,13 @@ export const materializeReference = async (
   assertSupportedPlatform(pin);
   const bun = await resolvePinnedBun(pin.toolchain.bun);
   const directory = referenceDirectory(cacheRoot, pin.commit);
+  await assertCommit(pin, repository);
+  // A finished copy appears by rename and never changes, so any number of runs may verify it at once.
+  if (await directoryExists(directory)) {
+    return verifyReferenceTree(pin, cacheRoot);
+  }
   await mkdir(path.dirname(directory), { mode: 0o700, recursive: true });
-  return withLease(`${directory}.lock`, 'reference.busy', async () => {
+  return withLease(directory, 'reference.busy', async () => {
     if (await directoryExists(directory)) {
       return verifyReferenceTree(pin, cacheRoot);
     }

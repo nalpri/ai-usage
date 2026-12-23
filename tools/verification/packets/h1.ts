@@ -11,6 +11,7 @@ import { callLogPath, decodeFixture } from '../sandbox/fixture';
 import { resolveHostTools } from '../sandbox/host-tools';
 import { openSandbox, type Sandbox, type StepResult, withSandbox } from '../sandbox/sandbox';
 import { writeFixture } from '../sandbox/world';
+import { definePacket } from './define';
 
 const STEP_TIMEOUT_MS = 15_000;
 const SHARED_PORT = 4173;
@@ -459,7 +460,7 @@ const failsClosed: Check = {
     ]),
 };
 
-export const h1Checks: readonly Check[] = [
+export const h1 = definePacket(import.meta.path, [
   parallelIsolation,
   hostBoundary,
   virtualClock,
@@ -468,4 +469,4 @@ export const h1Checks: readonly Check[] = [
   fakeTools,
   privateEvidence,
   failsClosed,
-];
+]);
