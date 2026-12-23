@@ -12,12 +12,13 @@ import { alterOnce } from '../replay/alterations';
 import { compareObservations, describeDiscrepancies } from '../replay/comparison';
 import { NORMALIZATIONS } from '../replay/normalizations';
 import { SCENARIOS } from '../scenarios/scenarios';
-import { AT_ONCE, compareWithReference, detectsMutations, faulty, timeoutFor } from './comparisons';
+import { AT_ONCE, compareWithReference, comparingCheck, detectsMutations, faulty } from './comparisons';
 import { definePacket } from './define';
 
-const referenceAgainstReference: Check = {
+const referenceAgainstReference = comparingCheck({
   id: 'H3.reference-against-reference',
   kind: 'requirement',
+  replays: 2 * SCENARIOS.length,
   run: async (context) => {
     const tree = await context.webTree();
     const others = SCENARIOS.map((scenario) => ({ implementation: { adapter: relocatedAdapter, tree }, scenario }));
@@ -26,8 +27,7 @@ const referenceAgainstReference: Check = {
       ? passed('comparison.agrees', { scenarios: SCENARIOS.map(({ id }) => id) })
       : failed('comparison.false-difference', { differences: describeDiscrepancies(discrepancies) });
   },
-  timeoutMs: timeoutFor(2 * SCENARIOS.length),
-};
+});
 
 const normalizations: Check = {
   id: 'H3.normalizations',
@@ -48,9 +48,10 @@ const normalizations: Check = {
   },
 };
 
-const permittedVariations: Check = {
+const permittedVariations = comparingCheck({
   id: 'H3.permitted-variations',
   kind: 'requirement',
+  replays: 2 * VARIATIONS.length,
   run: async (context) => {
     const tree = await context.webTree();
     const others = await faulty(
@@ -62,8 +63,7 @@ const permittedVariations: Check = {
       ? passed('comparison.agrees', { variations: VARIATIONS.map(({ id }) => id) })
       : failed('comparison.false-difference', { differences: describeDiscrepancies(discrepancies) });
   },
-  timeoutMs: timeoutFor(2 * VARIATIONS.length),
-};
+});
 
 const rejectsUnlikeInputs: Check = {
   id: 'H3.rejects-unlike-inputs',
