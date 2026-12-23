@@ -204,11 +204,15 @@
     }
     return percent > 93 ? 'end' : 'middle';
   };
+  // A fixed height: the readout names the lane under the pointer, so growing with its text would move the lanes
+  // under that pointer, name another one, and never settle.
   const readout = css({
     display: 'grid',
     alignContent: 'start',
-    gap: '2px',
-    minH: { base: '112px', lg: '58px' },
+    gridTemplateColumns: { base: 'minmax(0, 1fr)', lg: 'fit-content(40%) minmax(0, 1fr)' },
+    gap: '2px 8px',
+    h: { base: '112px', lg: '58px' },
+    overflow: 'hidden',
     p: '8px 12px',
     borderRadius: 'sm',
     bg: 'surfaceMuted',
@@ -216,8 +220,9 @@
     fontSize: '12px',
     lineHeight: 1.55,
   });
-  const readoutLine = css({ overflowWrap: 'anywhere' });
-  const readoutTitle = css({ color: 'ink', fontWeight: 550 });
+  const readoutEvidence = css({ lineClamp: { base: 2, lg: 1 }, overflowWrap: 'anywhere' });
+  const readoutLine = css({ gridColumn: '1 / -1', lineClamp: { base: 2, lg: 1 }, overflowWrap: 'anywhere' });
+  const readoutTitle = css({ color: 'ink', fontWeight: 550, lineClamp: 1, overflowWrap: 'anywhere' });
 </script>
 
 <section aria-label="Agent Map" class={outer} data-campaign-map data-testid="campaign-agent-map">
@@ -298,16 +303,19 @@
   <div class={readout} data-campaign-readout>
     {#if activeLane?.kind === 'session'}
       {@const evidence = laneEvidence(activeLane, parentTitleOf(activeLane))}
-      <span class={readoutLine}><strong class={readoutTitle}>{laneTitle(activeLane.node)}</strong> {evidence}</span>
-      <span>{laneFacts(activeLane).join(' · ')}</span>
+      <strong class={readoutTitle}>{laneTitle(activeLane.node)}</strong>
+      <span class={readoutEvidence}>{evidence}</span>
+      <span class={readoutLine}>{laneFacts(activeLane).join(' · ')}</span>
     {:else if activeLane?.kind === 'reviews'}
-      <span class={readoutTitle}>{activeLane.nodes.length} automated reviews</span>
-      <span>
+      <strong class={readoutTitle}>{activeLane.nodes.length} automated reviews</strong>
+      <span class={readoutLine}>
         {fmtCompact(activeLane.nodes.reduce((sum, node) => sum + node.row.tokenTotal, 0))}
         tokens in loaded reviews · counted in the campaign totals above
       </span>
     {:else}
-      <span>Point at a session, or move to it with the arrow keys, to read its launch and its times.</span>
+      <span class={readoutLine}
+        >Point at a session, or move to it with the arrow keys, to read its launch and its times.</span
+      >
     {/if}
   </div>
   <div>
@@ -325,6 +333,7 @@
       estimate={44}
       {footer}
       label="Campaign sessions"
+      loaded={map.loadedCount}
       minimumHeight={0.62}
       onNearEnd={() => !collapsed.has(map.rootRowId) && onNearEnd()}
       onVisible={follow}

@@ -207,6 +207,18 @@ describe('rounds view', () => {
         [],
       ).interactionEvidence,
     ).toBe('unavailable');
+    expect(
+      buildRoundsView(
+        {
+          ...detail,
+          coverage: {
+            ...detail.coverage,
+            interactionAttribution: { omittedCount: 1, reasons: ['launch-not-recorded'], status: 'partial' },
+          },
+        },
+        [],
+      ).interactionEvidence,
+    ).toBe('partial');
     expect(view.coverageNotes).toEqual([
       {
         key: 'grouping',

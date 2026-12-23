@@ -45,6 +45,7 @@ const activityGap = (launchMs: number, startMs: number | null): string => {
 };
 
 const TIER_SENTENCES: Record<Exclude<CampaignLinkTier, 'launch-recorded' | 'root' | 'unresolved'>, string> = {
+  'launch-maybe-missed': 'Parent declared · no launch time found, and its history was only partly read',
   'launch-not-captured': 'Parent declared · its launch times were not captured',
   'launch-unread': 'Parent declared · its launch times are not read yet',
   'lineage-unsupported': 'Lineage is not recorded by this harness',
@@ -55,8 +56,8 @@ const TIER_SENTENCES: Record<Exclude<CampaignLinkTier, 'launch-recorded' | 'root
 /** How the lane is known to hang where it does, with the launch it was read from. */
 export const laneEvidence = (lane: CampaignSessionLane, parentTitle: string | null): string => {
   if (lane.launchMs !== null) {
-    const parent = parentTitle === null ? '' : ` by ${displayTitle(parentTitle)}`;
-    return `Launch recorded ${laneInstant(lane.launchMs, '')} UTC${parent}${activityGap(lane.launchMs, lane.node.startMs)}`;
+    const parent = parentTitle === null ? '' : `, by ${displayTitle(parentTitle)}`;
+    return `Launch recorded ${laneInstant(lane.launchMs, '')} UTC${activityGap(lane.launchMs, lane.node.startMs)}${parent}`;
   }
   if (lane.tier === 'unresolved') {
     return `Lineage: ${(lane.node.lineageIssue ?? 'parent-unavailable').replaceAll('-', ' ')}`;
@@ -85,6 +86,11 @@ export const laneFacts = ({ depth, followUps, launchesWithoutSession, node }: Ca
 const TIER_COUNTS: readonly (readonly [CampaignLinkTier, string, string])[] = [
   ['launch-recorded', 'recorded launch', 'recorded launches'],
   ['parent-declared', 'child without a launch time', 'children without a launch time'],
+  [
+    'launch-maybe-missed',
+    'child without a launch time in a partly read history',
+    'children without a launch time in a partly read history',
+  ],
   ['launch-not-captured', 'child whose launch was not captured', 'children whose launch was not captured'],
   ['launch-unread', 'child with an unread launch', 'children with an unread launch'],
   ['review', 'automated review', 'automated reviews'],

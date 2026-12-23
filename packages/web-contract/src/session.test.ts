@@ -63,10 +63,11 @@ describe('Session contract', () => {
     ).toMatchObject({ ok: true, value: { query: { filters: { query: text } } } });
   });
 
-  test('defines five POST query procedures with their exact closed public error families', () => {
+  test('defines its POST query procedures with their exact closed public error families', () => {
     expect(Object.keys(sessionContract).sort()).toEqual([
       'campaignChildren',
       'detail',
+      'launches',
       'lookup',
       'neighbors',
       'page',
@@ -79,6 +80,7 @@ describe('Session contract', () => {
     });
     expect(sessionContract.neighbors['~orpc'].route).toEqual({ method: 'POST', path: '/session/neighbors' });
     expect(sessionContract.detail['~orpc'].route).toEqual({ method: 'POST', path: '/session/detail' });
+    expect(sessionContract.launches['~orpc'].route).toEqual({ method: 'POST', path: '/session/launches' });
     expect(sessionContract.vcs['~orpc'].route).toEqual({ method: 'POST', path: '/session/vcs' });
 
     const exactErrors = ['ForbiddenDemo', 'IncompatibleStore', 'InvalidInput', 'RevisionExpired'];
@@ -87,6 +89,7 @@ describe('Session contract', () => {
     expect(Object.keys(sessionContract.campaignChildren['~orpc'].errorMap).sort()).toEqual(exactErrors);
     expect(Object.keys(sessionContract.neighbors['~orpc'].errorMap).sort()).toEqual(exactErrors);
     expect(Object.keys(sessionContract.detail['~orpc'].errorMap).sort()).toEqual(localErrors);
+    expect(Object.keys(sessionContract.launches['~orpc'].errorMap).sort()).toEqual(localErrors);
     expect(Object.keys(sessionContract.vcs['~orpc'].errorMap).sort()).toEqual(localErrors);
   });
 

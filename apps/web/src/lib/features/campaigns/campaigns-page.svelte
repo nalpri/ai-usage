@@ -244,7 +244,7 @@
   );
   const launchQueries = createQueries(() => ({
     queries: launchRequests.map((launchRequest) =>
-      sessionLaunchesQueryOptions(clients.launches, mapRevision ?? 'pending-campaigns', launchRequest, { browser }),
+      sessionLaunchesQueryOptions(clients.launches, launchRequest, { browser }),
     ),
   }));
   const launches = $derived({

@@ -18,6 +18,7 @@ export interface CampaignLaunchAnswer {
  * How the map knows where a lane hangs. The tiers are counted side by side, never summed (ADR 0017):
  * - `launch-recorded`: the parent's own history dates the launch and names this session;
  * - `parent-declared`: the session declares its parent, whose captured history dates no launch of it;
+ * - `launch-maybe-missed`: the same, but the capture of the parent's history was partial, so a launch may exist;
  * - `launch-not-captured`: the session declares its parent, whose launches were never captured (another
  *   machine, an expired transcript, a harness without launch evidence);
  * - `launch-unread`: the launches of its parent are not read yet, or could not be read;
@@ -26,6 +27,7 @@ export interface CampaignLaunchAnswer {
  * - `unresolved`: no loaded parent could be named.
  */
 export type CampaignLinkTier =
+  | 'launch-maybe-missed'
   | 'launch-not-captured'
   | 'launch-recorded'
   | 'launch-unread'
@@ -117,12 +119,18 @@ export const campaignLaunchRequests = (rows: readonly SessionPresentationRow[]):
   );
 };
 
+interface RecordedLaunch {
+  readonly atMs: number;
+  readonly parent: string;
+}
+
 interface LaunchIndex {
-  readonly captured: ReadonlySet<string>;
+  /** Each captured parent, with whether its whole history was read. */
+  readonly captured: ReadonlyMap<string, boolean>;
   readonly followUps: ReadonlyMap<string, number>;
   readonly read: ReadonlySet<string>;
-  /** The first recorded launch of each session. */
-  readonly spawns: ReadonlyMap<string, { readonly atMs: number; readonly parent: string }>;
+  /** The recorded launches of each session, earliest first. */
+  readonly spawns: ReadonlyMap<string, readonly RecordedLaunch[]>;
   readonly withoutSession: ReadonlyMap<string, number>;
 }
 
@@ -131,10 +139,10 @@ const addOne = (counts: Map<string, number>, key: string): void => {
 };
 
 const indexLaunches = (answers: readonly CampaignLaunchAnswer[]): LaunchIndex => {
-  const captured = new Set<string>();
+  const captured = new Map<string, boolean>();
   const followUps = new Map<string, number>();
   const read = new Set<string>();
-  const spawns = new Map<string, { atMs: number; parent: string }>();
+  const spawns = new Map<string, RecordedLaunch[]>();
   const withoutSession = new Map<string, number>();
   const add = (launch: SessionLaunch, parent: string, child: string | null): void => {
     if (launch.kind === 'message') {
@@ -147,19 +155,17 @@ const indexLaunches = (answers: readonly CampaignLaunchAnswer[]): LaunchIndex =>
       addOne(withoutSession, parent);
       return;
     }
-    const atMs = Date.parse(launch.occurredAt);
-    const known = spawns.get(child);
-    if (!known || atMs < known.atMs) {
-      spawns.set(child, { atMs, parent });
-    }
+    const known = spawns.get(child) ?? [];
+    known.push({ atMs: Date.parse(launch.occurredAt), parent });
+    spawns.set(child, known);
   };
   for (const { request, result } of answers) {
     const named = (sourceSessionId: string) => identity(request.machineId, request.harnessKey, sourceSessionId);
     for (const id of request.parentSourceSessionIds) {
       read.add(named(id));
     }
-    for (const { sourceSessionId } of result.parents) {
-      captured.add(named(sourceSessionId));
+    for (const { complete, sourceSessionId } of result.parents) {
+      captured.set(named(sourceSessionId), complete);
     }
     for (const launch of result.launches) {
       add(
@@ -169,13 +175,16 @@ const indexLaunches = (answers: readonly CampaignLaunchAnswer[]): LaunchIndex =>
       );
     }
   }
+  for (const known of spawns.values()) {
+    known.sort((left, right) => left.atMs - right.atMs);
+  }
   return { captured, followUps, read, spawns, withoutSession };
 };
 
 /**
  * The parent of each session as its launch names it, else as its row declares it. Claude rows declare the
  * enclosing session for a nested agent, and only the launch names the agent that started it. A launch that
- * would close a loop is not followed.
+ * would close a loop is not followed, and when several sessions claim one launch the declared parent settles it.
  */
 const lanesParents = (
   nodes: readonly CampaignMapNode[],
@@ -195,9 +204,13 @@ const lanesParents = (
   };
   for (const node of nodes) {
     const own = rowIdentity(node.row);
-    const spawn = own === null ? undefined : launches.spawns.get(own);
-    const parent = spawn && byIdentity.get(spawn.parent);
-    if (node.relationship !== 'root' && parent && !reaches(parent, node.row.rowId)) {
+    const claims = (own === null ? undefined : launches.spawns.get(own)) ?? [];
+    const claimants = claims.map((claim) => byIdentity.get(claim.parent));
+    if (node.relationship === 'root' || (node.parentRowId !== null && claimants.includes(node.parentRowId))) {
+      continue;
+    }
+    const parent = claimants.find((claimant) => claimant !== undefined);
+    if (parent && !reaches(parent, node.row.rowId)) {
       parents.set(node.row.rowId, parent);
     }
   }
@@ -232,7 +245,11 @@ const linkTier = (
   if (!launches.read.has(parentIdentity)) {
     return 'launch-unread';
   }
-  return launches.captured.has(parentIdentity) ? 'parent-declared' : 'launch-not-captured';
+  const complete = launches.captured.get(parentIdentity);
+  if (complete === undefined) {
+    return 'launch-not-captured';
+  }
+  return complete ? 'parent-declared' : 'launch-maybe-missed';
 };
 
 export const campaignReviewsKey = (map: Pick<CampaignMap, 'rootRowId'>): string => `reviews:${map.rootRowId}`;
@@ -291,6 +308,7 @@ export const buildCampaignLanes = (
   const folded = new Set(reviews.length > 1 ? reviews.map((node) => node.row.rowId) : []);
   const reviewsKey = campaignReviewsKey(map);
   const tiers: Record<CampaignLinkTier, number> = {
+    'launch-maybe-missed': 0,
     'launch-not-captured': 0,
     'launch-recorded': 0,
     'launch-unread': 0,
@@ -304,8 +322,9 @@ export const buildCampaignLanes = (
     map.nodes.map((node) => {
       const own = rowIdentity(node.row);
       const parentId = parents.get(node.row.rowId) ?? null;
-      const spawn = own === null ? undefined : launches.spawns.get(own);
-      const launchMs = spawn && parentId !== null && byIdentity.get(spawn.parent) === parentId ? spawn.atMs : null;
+      const claims = (own === null ? undefined : launches.spawns.get(own)) ?? [];
+      const launchMs =
+        parentId === null ? null : (claims.find(({ parent }) => byIdentity.get(parent) === parentId)?.atMs ?? null);
       const tier = linkTier(
         node,
         parentId === null ? null : (byId.get(parentId)?.row ?? null),

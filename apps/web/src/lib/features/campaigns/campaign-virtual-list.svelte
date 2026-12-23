@@ -22,6 +22,7 @@
     surface,
     estimate = 100,
     navigation = $bindable({}),
+    loaded,
     minimumHeight,
     onRange,
     onNearEnd,
@@ -35,6 +36,8 @@
     surface: 'list' | 'map' | 'timeline' | 'search';
     estimate?: number;
     navigation?: CampaignScrollState;
+    /** The items acquired so far, when some of them add no row: a page of folded items is still progress. */
+    loaded?: number;
     /** The least share of the window's height the list keeps when much stands above it. */
     minimumHeight?: number;
     onRange?: (start: number, end: number) => boolean;
@@ -281,7 +284,7 @@
     if (!active || viewport <= 0 || !element || !visible(element)) {
       return;
     }
-    const geometry = { viewport: availableHeight, total };
+    const geometry = { loaded, viewport: availableHeight, total };
     if (onRange) {
       acquisition.run(() => onRange?.(renderWindow.start, renderWindow.end), geometry);
     }

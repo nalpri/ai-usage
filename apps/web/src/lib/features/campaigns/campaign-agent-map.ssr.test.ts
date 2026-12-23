@@ -137,7 +137,9 @@ describe('campaign agent map', () => {
       })),
     });
     expect(html).toContain('3 recorded launches · 1 child without a launch time');
-    expect(html).toContain('Launch recorded 06-11 08:07:00 UTC by Build forecast model');
+    expect(html).toContain(
+      'Launch recorded 06-11 08:07:00 UTC, first recorded activity 3m later, by Build forecast model',
+    );
     expect(html).toContain('Parent declared · no launch time recorded for this session');
     expect(html.match(/data-campaign-connector="land"/g)).toHaveLength(3);
 

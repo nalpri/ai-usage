@@ -90,7 +90,7 @@ test('dates each launch on its parent and names the evidence of the lane in focu
   const readout = page.locator('[data-campaign-readout]');
   await openSessionButton(page, 'Implement market ingestion').focus();
   await expect(readout).toContainText(
-    'Launch recorded 06-11 08:07:00 UTC by Build forecast model, first recorded activity 3m later',
+    'Launch recorded 06-11 08:07:00 UTC, first recorded activity 3m later, by Build forecast model',
   );
   await expect(readout).toContainText('1 follow-up message');
 

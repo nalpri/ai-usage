@@ -96,7 +96,7 @@ describe('campaign lanes', () => {
     expect(ingestion).toMatchObject({ followUps: 1, launchMs: Date.parse('2026-06-11T08:07:00.000Z') });
     // The launch and the start stay two facts: the gap between them is shown, never closed.
     expect(ingestion?.kind === 'session' && laneEvidence(ingestion, 'Build forecast model')).toBe(
-      'Launch recorded 06-11 08:07:00 UTC by Build forecast model, first recorded activity 3m later',
+      'Launch recorded 06-11 08:07:00 UTC, first recorded activity 3m later, by Build forecast model',
     );
   });
 
@@ -109,6 +109,40 @@ describe('campaign lanes', () => {
     for (const lane of [...unread.lanes, ...uncaptured.lanes]) {
       expect(lane.kind === 'session' && lane.launchMs).toBeNull();
     }
+  });
+
+  test('says when the missing launch may only be missing from a partial capture', () => {
+    const complete = answer(campaignMapFixtureLaunches, ['forecast-root', 'forecast-ingestion']);
+    const partial = {
+      ...complete,
+      result: { ...complete.result, parents: complete.result.parents.map((entry) => ({ ...entry, complete: false })) },
+    };
+    const { lanes, tiers } = buildCampaignLanes(mapOf(mainRows), [partial], new Set());
+    expect(outline(lanes)).toContain('1 forecast-review launch-maybe-missed');
+    expect(tiers).toMatchObject({ 'launch-maybe-missed': 1, 'launch-recorded': 3, 'parent-declared': 0 });
+  });
+
+  test('lets the declared parent settle a launch two sessions claim', () => {
+    const claim = (parentSourceSessionId: string, occurredAt: string): SessionLaunch => ({
+      childSourceSessionId: 'forecast-ingestion',
+      evidence: 'codex-spawn-output',
+      kind: 'spawn',
+      occurredAt,
+      parentSourceSessionId,
+    });
+    const { lanes } = buildCampaignLanes(
+      mapOf(mainRows),
+      [
+        answer(
+          [claim('forecast-model', '2026-06-11T08:06:00.000Z'), claim('forecast-root', '2026-06-11T08:07:00.000Z')],
+          ['forecast-root'],
+        ),
+      ],
+      new Set(),
+    );
+    expect(
+      lanes.find((lane) => lane.kind === 'session' && lane.node.row.source?.sourceSessionId === 'forecast-ingestion'),
+    ).toMatchObject({ depth: 1, launchMs: Date.parse('2026-06-11T08:07:00.000Z') });
   });
 
   test('puts a nested agent under the session that launched it when its row only names the enclosing one', () => {

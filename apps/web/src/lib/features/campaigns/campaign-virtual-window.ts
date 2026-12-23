@@ -120,23 +120,23 @@ export const createCampaignAcquisitionBudget = () => {
   let remaining = 2;
   let fillLimit: number | undefined;
   let filled = 0;
-  let previousFillHeight = -1;
+  let previousFill = -1;
   return {
     advance: (): void => {
       remaining = 2;
       fillLimit = undefined;
       filled = 0;
-      previousFillHeight = -1;
+      previousFill = -1;
     },
     run: (
       acquire: (() => boolean | undefined) | undefined,
-      geometry?: { viewport: number; total: number },
+      geometry?: { viewport: number; total: number; loaded?: number | undefined },
     ): boolean => {
       const limit = fillLimit ?? Math.ceil((geometry?.viewport ?? 0) / 44);
       const fill =
         geometry !== undefined &&
         geometry.total < geometry.viewport &&
-        geometry.total > previousFillHeight &&
+        (geometry.loaded ?? geometry.total) > previousFill &&
         filled < limit;
       if (!acquire || (!fill && remaining === 0)) {
         return false;
@@ -149,7 +149,7 @@ export const createCampaignAcquisitionBudget = () => {
         // projections cannot renew this allowance, and the usual two-page lookahead stays separate.
         fillLimit = limit;
         filled += 1;
-        previousFillHeight = geometry.total;
+        previousFill = geometry.loaded ?? geometry.total;
       } else {
         remaining -= 1;
       }
