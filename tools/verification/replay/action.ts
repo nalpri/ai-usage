@@ -39,7 +39,13 @@ export interface ConversationAction {
 export type SingleAction =
   | ConversationAction
   /** One command-line invocation. `besideEngine` gives it an engine to find and counts its attempts to reach it. */
-  | { readonly arguments: readonly string[]; readonly besideEngine?: true; readonly kind: 'cli' }
+  | {
+      readonly arguments: readonly string[];
+      readonly besideEngine?: true;
+      /** What it finds on its standard input, as JSON. */
+      readonly input?: JsonValue;
+      readonly kind: 'cli';
+    }
   /** One engine command in a process of its own, given as the raw text it receives. It may be killed on the way. */
   | { readonly interruptedAt?: InterruptionPoint; readonly kind: 'engine-once'; readonly request: string }
   /** Requests to a serving engine's private endpoint. */
@@ -53,16 +59,26 @@ export type SingleAction =
   /** The drawing the Quotas page computes from a history answer, which may be a sampled or an incomplete one. */
   | { readonly kind: 'plot'; readonly partial: boolean; readonly points: JsonValue; readonly window: JsonValue };
 
-/** One of several things done as one action. Whether an engine is there is said once, for all of them. */
-export type Step = SingleAction & { readonly besideEngine?: never };
+/**
+ * One of several things done as one action. Whether an engine is there is said once, for all of them. `until` asks the
+ * same again until the answer holds this value there, or time is up: for work that goes on behind an answer.
+ */
+export type Step = SingleAction & {
+  readonly besideEngine?: never;
+  readonly until?: { readonly at: string; readonly is: JsonValue };
+};
 
 /**
  * Several things done as one action, by name: one after the other, or all at once. `besideEngine` gives them one real
  * engine to find, which has nothing left to do before each of them. Their effects are those of the whole action.
+ *
+ * A step after another may repeat what that one was answered: `<from name: path/to/value>` stands for it.
  */
 export interface StepsAction {
   readonly atOnce?: true;
   readonly besideEngine?: true;
+  /** The engine is killed after the last step, instead of being told to end. */
+  readonly engineIsKilled?: true;
   readonly kind: 'steps';
   readonly steps: Readonly<Record<string, Step>>;
 }

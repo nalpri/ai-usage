@@ -15,7 +15,7 @@ import { createLabeller } from './opaque';
 import { labelPlaces } from './places';
 import { framed, unframed } from './procedures';
 import { assertInterruptible, inputOf } from './replay';
-import { labelContent, readContent, type StoreDump } from './store-content';
+import { decidedOf, labelContent, readContent, type StoreDump } from './store-content';
 import { readWire } from './wire';
 
 const A = 'aaaaaaaa-0000-4000-8000-000000000001';
@@ -344,6 +344,14 @@ describe('the content of the store', () => {
     const labelledContent = (first: string, second: string) =>
       labelContent(stored(first, second) as unknown as StoreDump, createLabeller(new Set()));
     expect(labelledContent(A, B)).toEqual(labelledContent(B, A));
+  });
+
+  test('leaves out what a scenario leaves to chance, a table or one column of it', () => {
+    const tables = { jobs: [{ digest: 'drawn', id: 'one' }], other: [{ digest: 'held' }], revisions: [{ id: 'two' }] };
+    expect(decidedOf(tables, ['jobs.digest', 'revisions'])).toEqual({
+      jobs: [{ id: 'one' }],
+      other: [{ digest: 'held' }],
+    });
   });
 
   test('describes a table whatever the layout of its statement', () => {

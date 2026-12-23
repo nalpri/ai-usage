@@ -23,7 +23,8 @@ import { fileRecords, isStorePrivate } from './files';
 import { configurationFiles, INSTALLATION } from './installation';
 import { createLabeller, identifiersIn } from './opaque';
 import { atPlaces, fileBelowWork, labelPlaces } from './places';
-import { labelContent, readContent, type StoreDump } from './store-content';
+import { nameStartedTools, type StartedTools, startedTools } from './process-numbers';
+import { decidedOf, labelContent, readContent, type StoreDump } from './store-content';
 
 export interface Player {
   /** Gives the installation another configuration, as its owner would between two actions. */
@@ -60,7 +61,10 @@ export interface Scenario {
   /** The points at which it kills the application. */
   readonly interruptions?: readonly InterruptionPoint[];
   readonly perform: (player: Player) => Promise<void>;
-  /** Tables that an action leaves to chance, by design of the reference. Their rows are then not compared. */
+  /**
+   * What an action leaves to chance, by design of the reference: a `table`, whose rows are then not compared, or one
+   * `table.column`, such as the digest of a text that holds an identifier drawn at random.
+   */
   readonly undecided?: Readonly<Record<string, readonly string[]>>;
 }
 
@@ -153,6 +157,7 @@ interface Recording {
   readonly declared: ReadonlySet<string>;
   readonly exercised: ReadonlySet<string>;
   readonly inputs: readonly JsonValue[];
+  readonly tools: StartedTools;
 }
 
 const record = async (
@@ -259,23 +264,23 @@ const record = async (
       before = await look();
     },
   });
-  return { actions, declared, exercised, inputs };
+  return { actions, declared, exercised, inputs, tools: startedTools(sandbox.calls()) };
 };
 
 /** The records in order, with everything the harness assigned or the application drew at random named. */
-const labelled = ({ actions, declared }: Recording, scenario: Scenario, places: Places): ActionRecord[] => {
+const labelled = ({ actions, declared, tools }: Recording, scenario: Scenario, places: Places): ActionRecord[] => {
   const labeller = createLabeller(declared);
+  const named = (value: JsonValue): JsonValue => labelPlaces(nameStartedTools(value, tools), places);
   const label = <Value>(value: Value): Value =>
-    labeller.label(labelPlaces(value as unknown as JsonValue, places)) as unknown as Value;
+    labeller.label(named(value as unknown as JsonValue)) as unknown as Value;
   return actions.map(({ content, record: { result, ...rest } }) => {
     const observation = { ...label(rest), result: label(result) };
     if (content === undefined) {
       return observation;
     }
     const undecided = scenario.undecided?.[rest.name] ?? [];
-    const { tables = {}, ...described } = labelPlaces(content as unknown as JsonValue, places) as unknown as StoreDump;
-    const decided = Object.fromEntries(Object.entries(tables).filter(([table]) => !undecided.includes(table)));
-    return { ...observation, written: labelContent({ ...described, tables: decided }, labeller) };
+    const { tables = {}, ...described } = named(content as unknown as JsonValue) as unknown as StoreDump;
+    return { ...observation, written: labelContent({ ...described, tables: decidedOf(tables, undecided) }, labeller) };
   });
 };
 

@@ -1,6 +1,7 @@
 import { concurrently } from '../concurrently';
 import type { JsonValue } from '../digest';
-import type { HttpRequest, Step, StepsAction } from './action';
+import { type HttpRequest, type Step, type StepsAction, valueAt } from './action';
+import { mapStrings } from './opaque';
 
 /** Processes of one sandbox at once. More would only wait for each other. */
 const AT_ONCE = 8;
@@ -16,6 +17,33 @@ export interface StepPerformer {
   readonly perform: (step: Step) => Promise<JsonValue>;
 }
 
+const ASK_AGAIN_EVERY_MS = 50;
+const ASK_AGAIN_FOR_MS = 10_000;
+
+const ANSWERED = /<from ([^:<>]+): ([^<>]+)>/g;
+
+/** What it repeats of the answers before it. One that is not there is said, and the application is asked all the same. */
+export const withAnswers = (step: Step, results: Results): Step =>
+  mapStrings(step as unknown as JsonValue, (text) =>
+    text.replaceAll(ANSWERED, (_, name: string, location: string) => {
+      const value = valueAt(results[name] ?? null, location.split('/'));
+      return typeof value === 'string' ? value : 'nothing-was-answered';
+    }),
+  ) as unknown as Step;
+
+/** The answer that was waited for, or the last one before time was up. */
+const performUntil = async (step: Step, performStep: StepPerformer['perform']): Promise<JsonValue> => {
+  const { until } = step;
+  const deadline = performance.now() + ASK_AGAIN_FOR_MS;
+  for (;;) {
+    const answer = await performStep(step);
+    if (until === undefined || valueAt(answer, until.at.split('/')) === until.is || performance.now() > deadline) {
+      return answer;
+    }
+    await Bun.sleep(ASK_AGAIN_EVERY_MS);
+  }
+};
+
 /** Performs several things as one action, whatever the implementation, and answers what came of each by its name. */
 export const performSteps = async (
   { atOnce, besideEngine, steps }: StepsAction,
@@ -23,8 +51,11 @@ export const performSteps = async (
 ): Promise<JsonValue> => {
   const performAll = async (performStep: StepPerformer['perform']): Promise<Results> => {
     const names = Object.keys(steps);
-    const results = await concurrently(Object.values(steps), atOnce === undefined ? 1 : AT_ONCE, performStep);
-    return Object.fromEntries(names.map((name, index) => [name, results[index] as JsonValue]));
+    const results: Record<string, JsonValue> = {};
+    await concurrently(Object.entries(steps), atOnce === undefined ? 1 : AT_ONCE, async ([name, step]) => {
+      results[name] = await performUntil(withAnswers(step, results), performStep);
+    });
+    return Object.fromEntries(names.map((name) => [name, results[name] as JsonValue]));
   };
   if (besideEngine === undefined) {
     return { steps: await performAll(perform) };

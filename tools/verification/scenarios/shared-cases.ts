@@ -46,12 +46,14 @@ export interface SharedExpectations {
   readonly endings?: readonly { readonly action: string; readonly ending: string; readonly process: string }[];
   /** Files people or other programs read that an action must change. No other one may change. */
   readonly files?: readonly { readonly [key: string]: JsonValue }[];
+  /** Processes that outlive an action because the application was killed in it. No other one may leave any. */
+  readonly leftRunning?: readonly { readonly action: string; readonly processes: number }[];
 }
 
 /** What every scenario holds each of its actions to, whether or not another case looks at that action. */
 export const sharedCases = (
   scenario: string,
-  { endings = [], files = [] }: SharedExpectations = {},
+  { endings = [], files = [], leftRunning: outliving = [] }: SharedExpectations = {},
 ): readonly Case[] => [
   {
     expected: endings,
@@ -65,7 +67,7 @@ export const sharedCases = (
       ]),
   },
   {
-    expected: [],
+    expected: outliving,
     id: `${scenario}/left-running`,
     project: (observation) =>
       listed(observation, ({ leftRunning }) => (leftRunning === 0 ? [] : [{ processes: leftRunning }])),

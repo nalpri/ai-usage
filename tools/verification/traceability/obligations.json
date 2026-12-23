@@ -248,13 +248,20 @@
       "statement": "A repeated start, stop or release acts once"
     },
     "delegation.never-recurses": {
-      "evidence": ["mcp.conversation/worker"],
+      "evidence": [
+        "mcp.conversation/worker",
+        "delegation.jobs/one-read-only-review",
+        "delegation.interruptions/lost-with-its-engine"
+      ],
       "packet": "C3",
       "source": "docs/delegation.md",
       "statement": "A delegated worker cannot delegate, and a crash leaves no job running or lost"
     },
     "delegation.acceptance-is-the-operator's": {
-      "evidence": [],
+      "evidence": [
+        "delegation.jobs/three-separate-facts",
+        "mcp.delegated-review/not-for-an-assistant"
+      ],
       "packet": "C3",
       "source": "docs/delegation.md",
       "statement": "Execution, verification by the caller and acceptance stay three facts"
@@ -335,15 +342,15 @@
     }
   },
   "counts": {
-    "cases": { "covered": 85, "pending": 0 },
-    "cli.command": { "covered": 36, "pending": 9 },
+    "cases": { "covered": 101, "pending": 0 },
+    "cli.command": { "covered": 42, "pending": 3 },
     "collection.source": { "covered": 6, "pending": 59 },
     "engine.command": { "covered": 12, "pending": 63 },
     "engine.endpoint": { "covered": 3, "pending": 9 },
     "engine.mode": { "covered": 6, "pending": 6 },
-    "mcp.tool": { "covered": 12, "pending": 9 },
+    "mcp.tool": { "covered": 21, "pending": 0 },
     "store.migration-marker": { "covered": 0, "pending": 4 },
-    "store.object": { "covered": 135, "pending": 26 },
+    "store.object": { "covered": 138, "pending": 23 },
     "store.query": { "covered": 0, "pending": 16 },
     "store.version-gate": { "covered": 0, "pending": 4 },
     "web.handler": { "covered": 0, "pending": 4 },
@@ -352,11 +359,11 @@
     "web.page": { "covered": 0, "pending": 28 },
     "web.path-reading": { "covered": 0, "pending": 9 },
     "web.redirect": { "covered": 0, "pending": 3 },
-    "web.rpc": { "covered": 11, "pending": 139 },
+    "web.rpc": { "covered": 24, "pending": 126 },
     "web.server-load": { "covered": 0, "pending": 18 },
     "web.shell": { "covered": 0, "pending": 4 },
     "web.universal-load": { "covered": 0, "pending": 16 },
-    "behaviours": { "covered": 17, "pending": 31 }
+    "behaviours": { "covered": 18, "pending": 30 }
   },
   "referenceCommit": "422c15c5c201c2aa6e19e08578ab3046aaf4649e",
   "surfaces": {
@@ -389,8 +396,15 @@
       },
       "DelegationList": {
         "evidence": {
-          "answer": ["cli.stored-lookups/delegation"],
-          "effects": ["cli.stored-lookups/questions-change-nothing"],
+          "answer": [
+            "cli.stored-lookups/delegation",
+            "delegation.interruptions/lost-with-its-engine",
+            "delegation.interruptions/ended-with-its-engine"
+          ],
+          "effects": [
+            "cli.stored-lookups/questions-change-nothing",
+            "delegation.interruptions/questions-change-nothing"
+          ],
           "refusal": [
             "store.missing/commands",
             "store.missing/effects",
@@ -402,24 +416,44 @@
       },
       "DelegationQualify": {
         "evidence": {
-          "answer": [],
-          "effects": [],
-          "refusal": ["cli.refused-lines/reasons", "cli.refused-lines/effects"]
+          "answer": [
+            "delegation.rules/who-may-review",
+            "delegation.jobs/simulation-starts-nothing"
+          ],
+          "effects": ["delegation.jobs/simulation-starts-nothing"],
+          "refusal": [
+            "cli.refused-lines/reasons",
+            "cli.refused-lines/effects",
+            "delegation.rules/refused-requests"
+          ]
         },
         "packet": "C3"
       },
       "DelegationStart": {
         "evidence": {
-          "answer": [],
-          "effects": [],
-          "refusal": ["cli.refused-lines/reasons", "cli.refused-lines/effects"]
+          "answer": [
+            "delegation.jobs/one-key-one-job",
+            "delegation.interruptions/reserved-while-running"
+          ],
+          "effects": ["delegation.jobs/one-read-only-review"],
+          "refusal": [
+            "cli.refused-lines/reasons",
+            "cli.refused-lines/effects",
+            "delegation.jobs/one-key-one-job",
+            "delegation.interruptions/reserved-while-running",
+            "delegation.rules/nothing-starts-on-old-rules"
+          ]
         },
         "packet": "C3"
       },
       "DelegationStatus": {
         "evidence": {
-          "answer": [],
-          "effects": [],
+          "answer": [
+            "delegation.jobs/result",
+            "delegation.jobs/three-separate-facts",
+            "delegation.interruptions/ended-with-its-engine"
+          ],
+          "effects": ["delegation.interruptions/questions-change-nothing"],
           "refusal": [
             "cli.refused-lines/reasons",
             "cli.refused-lines/effects",
@@ -910,8 +944,8 @@
     "mcp.tool": {
       "delegation.cancel": {
         "evidence": {
-          "answer": [],
-          "effects": [],
+          "answer": ["mcp.delegated-review/from-start-to-end"],
+          "effects": ["mcp.delegated-review/from-start-to-end"],
           "refusal": [
             "mcp.conversation/without-an-engine",
             "mcp.conversation/refused-by-the-engine"
@@ -921,11 +955,12 @@
       },
       "delegation.evaluate": {
         "evidence": {
-          "answer": [],
-          "effects": [],
+          "answer": ["delegation.jobs/three-separate-facts"],
+          "effects": ["delegation.jobs/three-separate-facts"],
           "refusal": [
             "mcp.conversation/without-an-engine",
-            "mcp.conversation/refused-by-the-engine"
+            "mcp.conversation/refused-by-the-engine",
+            "mcp.delegated-review/not-for-an-assistant"
           ]
         },
         "packet": "C3"
@@ -934,7 +969,8 @@
         "evidence": {
           "answer": [
             "mcp.conversation/without-an-engine",
-            "mcp.conversation/refused-by-the-engine"
+            "mcp.conversation/refused-by-the-engine",
+            "mcp.delegated-review/not-for-an-assistant"
           ],
           "effects": ["mcp.conversation/questions-change-nothing"],
           "refusal": ["mcp.conversation/without-a-store"]
@@ -943,8 +979,8 @@
       },
       "delegation.qualify": {
         "evidence": {
-          "answer": [],
-          "effects": [],
+          "answer": ["mcp.delegated-review/from-start-to-end"],
+          "effects": ["mcp.delegated-review/parity/delegated"],
           "refusal": [
             "mcp.conversation/without-an-engine",
             "mcp.conversation/refused-by-the-engine",
@@ -955,8 +991,8 @@
       },
       "delegation.start": {
         "evidence": {
-          "answer": [],
-          "effects": [],
+          "answer": ["mcp.delegated-review/from-start-to-end"],
+          "effects": ["mcp.delegated-review/from-start-to-end"],
           "refusal": [
             "mcp.conversation/without-an-engine",
             "mcp.conversation/refused-by-the-engine",
@@ -967,7 +1003,7 @@
       },
       "delegation.status": {
         "evidence": {
-          "answer": [],
+          "answer": ["mcp.delegated-review/from-start-to-end"],
           "effects": ["mcp.conversation/questions-change-nothing"],
           "refusal": [
             "mcp.conversation/without-an-engine",
@@ -1303,21 +1339,21 @@
       "table delegation_evaluations": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": []
+          "rows": ["delegation.jobs/parity/reviewed"]
         },
         "packet": "B3"
       },
       "table delegation_jobs": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": []
+          "rows": ["delegation.jobs/parity/reviewed"]
         },
         "packet": "B3"
       },
       "table delegation_qualifications": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": []
+          "rows": ["delegation.jobs/parity/reviewed"]
         },
         "packet": "B3"
       },
@@ -1857,27 +1893,60 @@
         "packet": "C2"
       },
       "delegation.cancel": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": ["delegation.interruptions/cancelled"],
+          "effects": ["delegation.interruptions/cancelled"],
+          "refusal": ["delegation.interruptions/cancelled"]
+        },
         "packet": "C3"
       },
       "delegation.jobs": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [
+            "delegation.interruptions/ended-with-its-engine",
+            "delegation.jobs/simulation-starts-nothing"
+          ],
+          "effects": ["delegation.interruptions/questions-change-nothing"],
+          "refusal": []
+        },
         "packet": "C3"
       },
       "delegation.recordAcceptance": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": ["delegation.jobs/three-separate-facts"],
+          "effects": ["delegation.jobs/three-separate-facts"],
+          "refusal": []
+        },
         "packet": "C3"
       },
       "delegation.saveSettings": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": ["delegation.rules/saved-over-what-was-read"],
+          "effects": [
+            "delegation.rules/public-files",
+            "delegation.rules/who-may-review"
+          ],
+          "refusal": ["delegation.rules/saved-over-what-was-read"]
+        },
         "packet": "C3"
       },
       "delegation.settings": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [
+            "delegation.rules/saved-over-what-was-read",
+            "delegation.jobs/parity/simulated"
+          ],
+          "effects": [],
+          "refusal": []
+        },
         "packet": "C3"
       },
       "delegation.simulate": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": ["delegation.jobs/simulation-starts-nothing"],
+          "effects": ["delegation.jobs/simulation-starts-nothing"],
+          "refusal": []
+        },
         "packet": "C3"
       },
       "projectGroup.save": {

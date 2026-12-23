@@ -61,6 +61,22 @@ export const readContent = (dump: StoreDump): StoreDump => {
   };
 };
 
+/** The tables without what is left to chance: a whole `table`, or one `table.column` of it. */
+export const decidedOf = (
+  tables: Readonly<Record<string, readonly Row[]>>,
+  undecided: readonly string[],
+): Readonly<Record<string, readonly Row[]>> =>
+  Object.fromEntries(
+    Object.entries(tables)
+      .filter(([table]) => !undecided.includes(table))
+      .map(([table, rows]) => [
+        table,
+        rows.map((row) =>
+          Object.fromEntries(Object.entries(row).filter(([column]) => !undecided.includes(`${table}.${column}`))),
+        ),
+      ]),
+  );
+
 /** The content with its random identifiers named, a table at a time in the order of the table names. */
 export const labelContent = ({ tables, ...rest }: StoreDump, labeller: Labeller): JsonValue => {
   const described = labeller.label(rest as unknown as JsonValue) as { readonly [key: string]: JsonValue };

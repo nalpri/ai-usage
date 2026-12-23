@@ -1,5 +1,6 @@
 import { CLI_MUTATIONS } from './cli';
 import { CONFIG_MUTATIONS } from './config';
+import { DELEGATION_MUTATIONS } from './delegation';
 import { MCP_MUTATIONS } from './mcp';
 import type { Mutation } from './mutation';
 import { QUOTA_MUTATIONS } from './quota';
@@ -16,4 +17,5 @@ export const MUTATIONS: readonly Mutation[] = [
   ...CLI_MUTATIONS,
   ...CONFIG_MUTATIONS,
   ...MCP_MUTATIONS,
+  ...DELEGATION_MUTATIONS,
 ];

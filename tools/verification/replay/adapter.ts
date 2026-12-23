@@ -137,6 +137,18 @@ const serversOf = (places: Places): Adapter['servers'] => ({
 
 const INTERRUPTION_VARIABLE = 'VERIFICATION_INTERRUPTION';
 
+interface ServerEnding {
+  readonly env: Readonly<Record<string, string>>;
+  readonly signal: 'SIGKILL' | 'SIGTERM';
+}
+
+const TOLD_TO_END: ServerEnding = { env: {}, signal: 'SIGTERM' };
+/** The lock it leaves on its log is waited for by the wall clock, which a frozen clock never moves. */
+const KILLED: ServerEnding = {
+  env: { AI_USAGE_LOG_DIR: path.posix.join(INNER.work, INTERRUPTED_LOG) },
+  signal: 'SIGKILL',
+};
+
 interface Point {
   readonly before: string;
   /** What the source calls its connection there. */
@@ -198,7 +210,7 @@ export const typeScriptAdapter = (id: string, places: Places): Adapter => ({
         timeoutMs = ACTION_TIMEOUT_MS,
       }: {
         readonly env?: Readonly<Record<string, string>>;
-        readonly input?: JsonValue;
+        readonly input?: JsonValue | undefined;
         readonly timeoutMs?: number;
       } = {},
     ): Promise<StepResult> =>
@@ -215,12 +227,13 @@ export const typeScriptAdapter = (id: string, places: Places): Adapter => ({
     const serve = async <Result>(
       { command, cwd, env, ...reached }: ServerPlan,
       during: (ask: (requests: readonly HttpRequest[]) => Promise<JsonValue>) => Promise<Result>,
+      ending = TOLD_TO_END,
     ): Promise<{ readonly result: Result | null; readonly server: JsonValue }> => {
       const running = sandbox.start({
         clock,
         command,
         ...(cwd === undefined ? {} : { cwd }),
-        env: { ...env, ...environment },
+        env: { ...env, ...environment, ...ending.env },
         timeoutMs: SERVER_TIMEOUT_MS,
       });
       let hasEnded = false;
@@ -255,7 +268,7 @@ export const typeScriptAdapter = (id: string, places: Places): Adapter => ({
           throw error;
         }
       } finally {
-        await running.signal('SIGTERM').catch(() => undefined);
+        await running.signal(ending.signal).catch(() => undefined);
         await finished;
       }
       return { result, server: describeServer(await finished) };
@@ -276,7 +289,7 @@ export const typeScriptAdapter = (id: string, places: Places): Adapter => ({
       case 'cli': {
         const command = [...BUN, `${product}/apps/cli/src/main.ts`, ...action.arguments];
         if (action.besideEngine === undefined) {
-          return describeProcess(await run(command));
+          return describeProcess(await run(command, { input: action.input }));
         }
         const decoy = [`${INNER.verifier}/engine-decoy.ts`, product, String(enginePort), database];
         // It ends the command itself, so that one which hangs is the application's failure and not its own.
@@ -292,7 +305,7 @@ export const typeScriptAdapter = (id: string, places: Places): Adapter => ({
         const { interruptedAt, request } = action;
         const env = {
           [INTERRUPTION_VARIABLE]: interruptedAt ?? '',
-          AI_USAGE_LOG_DIR: path.posix.join(INNER.work, INTERRUPTED_LOG),
+          ...KILLED.env,
         };
         const command = [...engineCommand(places), 'once', request];
         return interruptedAt === undefined
@@ -324,7 +337,7 @@ export const typeScriptAdapter = (id: string, places: Places): Adapter => ({
       }
       case 'steps':
         return performSteps(action, {
-          beside: (during) => serve(engineServer, during),
+          beside: (during) => serve(engineServer, during, action.engineIsKilled === true ? KILLED : TOLD_TO_END),
           perform: (step) => typeScriptAdapter(id, places).perform(sandbox, step, moment),
         });
       case 'mcp':

@@ -4,7 +4,7 @@ import type { StepsAction } from './action';
 import { operationsAskedFor } from './exercised';
 import { atPlaces } from './places';
 import { assertInterruptible, inputOf } from './replay';
-import { type Ask, performSteps, type StepPerformer } from './steps';
+import { type Ask, performSteps, type StepPerformer, withAnswers } from './steps';
 
 const cli = (word: string) => ({ arguments: [word], kind: 'cli' }) as const;
 const status = { kind: 'engine-http', requests: [{ method: 'GET', path: '/v1/status' }] } as const;
@@ -58,6 +58,33 @@ describe('the steps of one action', () => {
   test('leave no answer when the engine ended before them', async () => {
     const { result } = await perform({ besideEngine: true, steps: { a: cli('first') } }, { engineEnds: true });
     expect(result).toEqual({ engine: 'ended', steps: null });
+  });
+
+  test('repeat what an earlier one was answered, wherever they need it', () => {
+    const earlier = { start: { stdout: { job: { jobId: 'one' }, routes: ['first', 'second'] } } };
+    const repeating = (word: string) => withAnswers(cli(word), earlier);
+    expect(repeating('<from start: stdout/job/jobId>/<from start: stdout/routes/1>')).toEqual(cli('one/second'));
+    // Nobody is asked for less than was meant without its being seen.
+    expect(repeating('<from start: stdout/job/state>')).toEqual(cli('nothing-was-answered'));
+    expect(repeating('<from stop: stdout/job>')).toEqual(cli('nothing-was-answered'));
+  });
+
+  test('are asked again until they are answered what was waited for', async () => {
+    const answers = [{ state: 'starting' }, { state: 'running' }, { state: 'finished' }];
+    let asked = 0;
+    const { performer } = recording();
+    const result = await performSteps(
+      { kind: 'steps', steps: { status: { ...cli('status'), until: { at: 'state', is: 'running' } } } },
+      {
+        ...performer,
+        perform: () => {
+          asked += 1;
+          return Promise.resolve(answers[asked - 1] ?? null);
+        },
+      },
+    );
+    expect(result).toEqual({ steps: { status: { state: 'running' } } });
+    expect(asked).toBe(2);
   });
 
   test('count each for what it asks, and the engine beside them too', () => {

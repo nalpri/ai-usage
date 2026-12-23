@@ -15,6 +15,7 @@ import { fileRecords } from './files';
 import { comparedHeaders } from './headers';
 import { createLabeller } from './opaque';
 import { labelPlaces } from './places';
+import { nameStartedTools, startedTools } from './process-numbers';
 import { readContent, type StoreDump } from './store-content';
 import { withoutTelemetry } from './telemetry';
 import { readWire } from './wire';
@@ -308,6 +309,25 @@ export const NORMALIZATIONS: readonly Normalization[] = [
       },
       normalize: (value: JsonValue) => nameFileIdentities(value, names, HERE),
       permitted: { 'the same file under another number': stored(11, 894, 65_025) },
+    };
+  }),
+  normalization('process-numbers', 'replay/process-numbers.ts', () => {
+    const recorded = (number: number, others: Readonly<Record<string, JsonValue>> = {}): JsonValue => ({
+      line: `started pid=${number}`,
+      pid: number,
+      ...others,
+    });
+    const calls = [toolCall(7, null), { ...toolCall(8, null), arguments: ['exec'] }, toolCall(9, null)];
+    return {
+      from: recorded(7),
+      near: {
+        'a number of something else': recorded(7, { count: 7 }),
+        'a number that no tool had': recorded(10),
+        'the number of another start': recorded(8),
+        'the number as a text': recorded(7, { pid: '7' }),
+      },
+      normalize: (value: JsonValue) => nameStartedTools(value, startedTools(calls)),
+      permitted: { 'the same start under another number': recorded(9) },
     };
   }),
   normalization('json-spelling', 'replay/wire.ts', () => ({

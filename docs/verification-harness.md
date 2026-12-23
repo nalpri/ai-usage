@@ -131,6 +131,17 @@ runs `ai-usage.config.ts`, a port reads `ai-usage.config.json`. The
 installation then has a directory of its own, `<installation>`, that the
 application may write to, and the scenario may change its settings on the way.
 
+A step may repeat what an earlier one was answered,
+`<from start: stdout/job/jobId>`, and may be asked again until it is answered
+what it waits for. An action may also kill its engine at the end, in place of
+telling it to stop.
+
+A fake `git`, or a fake reviewer, is a *script*: what it prints for the words
+it is asked with, and whether it then ends or stays until it is stopped. It
+reports where it was started and what it was given to read, and refuses a
+question that nobody scripted. A checkout is a file below `<work>`, which every
+implementation has at the same place, because digests of its path are stored.
+
 | Scenario | What it holds the application to |
 | --- | --- |
 | `quota.window-coverage` | Six confirmations of one value make four intervals, two segments and one gap. A replay adds nothing. The stored feed turns stale after fifteen minutes |
@@ -147,6 +158,10 @@ application may write to, and the scenario may change its settings on the way.
 | `config.effective-values` | What the home directory and the installation set, which of them wins, where a relative path starts, what is imported below the installation, and four settings changed at once |
 | `config.invalid-values` | Four configurations that cannot be used: what would write is refused, what was stored is still read, and nothing in the file is repeated |
 | `mcp.conversation` | A client over standard input and output: what the seven tools say of themselves, what they answer without a store, without an engine and beside one, what they refuse, and how the server ends |
+| `mcp.delegated-review` | An assistant hands a review to another harness, watches it and stops it, and may judge neither what never finished nor what its owner wants |
+| `delegation.jobs` | A simulation starts nothing. One key starts one read-only review, which is told that it is one. That it ran, that it holds and that its owner wants it stay three facts |
+| `delegation.interruptions` | A review that runs keeps others from starting. It is cancelled, lost with an engine that was killed, or ended with one that was told to stop, and its place is free again |
+| `delegation.rules` | Who may review is what the owner of the machine wrote down: rules saved over what was read, a reserve, a fact nobody knows, and nothing started on rules that changed |
 
 Every scenario runs twice at once and the two observations must be equal. Each
 scenario then has facts of its own to meet, so that two runs that fail alike do
@@ -180,7 +195,8 @@ Time is frozen during an action. The reference orders revisions of one instant
 by their random identifiers and keeps three, so a scenario must not let two
 publications of one instant compete for the last place. Where an action does,
 the tables of revisions are declared undecided after it: their rows are then
-not compared, and those of every other table are.
+not compared, and those of every other table are. One column may be left out
+the same way, such as the digest of a text that holds a random identifier.
 
 The web server is the production build. It is built once per cache at a fixed
 path, without network access, the operator's home or a process that outlives
@@ -218,6 +234,7 @@ name:
 | `private-files` | Another log, other caches and other files in `engine/` | Any other file, with its kind, mode and content, and whether `engine/rendezvous.json` or the writer's lock is left behind. Two runs of one implementation must also change the same private files |
 | `telemetry` | Lines of telemetry on standard error, and on the standard output of a server | Every other line |
 | `transfer-headers` | `date`, what frames one transfer (`content-length`, `content-encoding`, `transfer-encoding`, `connection`, `keep-alive`) and a marker of the web framework | Every other response header |
+| `process-numbers` | Another process number for a tool the application started, under `pid` and after `pid=` in a text | Which tool it was, by its name and first argument. A number that no tool had stays as it is |
 | `json-spelling` | Spaces, key order and `1.0` for `1` | Absent, null, empty and zero values. A duplicate key or an integer a JavaScript number would round is kept beside the value |
 
 Each rule lives in one module and comes with inputs that show a variation it

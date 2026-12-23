@@ -26,10 +26,15 @@ const labelsOf = ({ enginePort, home, logs, product, webPort }: Places): (readon
   [new RegExp(`${LOOPBACK}${webPort}\\b`, 'g'), '<web-port>'],
 ];
 
-/** Where a file a scenario names goes, relative to the working directory: below the home directory unless it says so. */
+/**
+ * Where a file a scenario names goes, relative to the working directory: below the home directory unless it says so.
+ * What every implementation finds at the same place, such as a checkout, is below `<work>`.
+ */
 export const fileBelowWork = (file: string, { home }: Pick<Places, 'home'>): string => {
   const [root = '', ...rest] = file.split('/');
-  const placed = root === '<installation>' ? path.posix.join(INSTALLATION, ...rest) : path.posix.join(home, file);
+  const directories: Readonly<Record<string, string>> = { '<installation>': INSTALLATION, '<work>': INNER.work };
+  const place = directories[root];
+  const placed = place === undefined ? path.posix.join(home, file) : path.posix.join(place, ...rest);
   return path.posix.relative(INNER.work, placed);
 };
 

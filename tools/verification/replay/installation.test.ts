@@ -35,6 +35,7 @@ describe('a configured installation', () => {
     ]);
     for (const place of places) {
       expect(fileBelowWork('<installation>/exports/x.csv', place)).toBe('installation/exports/x.csv');
+      expect(fileBelowWork('<work>/repository/.git/HEAD', place)).toBe('repository/.git/HEAD');
       expect(atPlaces('<installation>/a', place)).toBe('/work/installation/a');
     }
     expect(Object.keys(configurationFiles(asData({})))).toEqual(['installation/ai-usage.config.json']);
