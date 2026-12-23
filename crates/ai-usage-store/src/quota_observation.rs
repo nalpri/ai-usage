@@ -1,11 +1,16 @@
 //! What a quota source read at one instant, as the store accepts it.
 //!
-//! An observation enters the store and leaves it through [`QuotaObservation::parse`], so nothing that an older or newer
-//! version wrote passes for a reading it is not. The digest of [`QuotaObservation::fingerprint`] tells a reading that
-//! confirms the previous one from a reading that changes it. Its text may never change.
+//! An observation enters the store and leaves it through [`parse`], so nothing that an older or newer version wrote passes
+//! for a reading it is not. The digest of [`fingerprint`] tells a reading that confirms the previous one from a reading
+//! that changes it. Its text may never change.
 
 use std::collections::HashSet;
 
+use ai_usage_domain::quota::observation::{
+    MAX_RESET_CREDIT_DETAILS, QuotaConfidence, QuotaObservation, QuotaSource, QuotaSourceMode, QuotaState, ResetCredit,
+    ResetCreditStatus, ResetCredits,
+};
+use ai_usage_domain::quota::window::{QuotaWindow, QuotaWindowScope};
 use jiff::civil::DateTime;
 use serde_json::{Map, Value, json};
 
@@ -13,224 +18,117 @@ use crate::StoreFailure;
 use crate::json::{canonical, sha256_hex, stringify};
 use crate::text_order::TextOrder;
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct QuotaObservation {
-    /// The account that was read. `None` when the source does not say.
-    pub account_scope: Option<String>,
-    pub machine_id: String,
-    pub machine_label: Option<String>,
-    /// An instant spelled as `Date.toISOString` does. See [`instant_ms`].
-    pub observed_at: String,
-    pub plan: Option<String>,
-    /// When the provider says it computed the figures, spelled as `observed_at`.
-    pub provider_generated_at: Option<String>,
-    pub provider_key: String,
-    pub provider_label: String,
-    /// `None` when the source says nothing of reset credits, which is not the same as none left.
-    pub reset_credits: Option<ResetCredits>,
-    pub source: QuotaSource,
-    pub state: QuotaState,
-    pub windows: Vec<QuotaWindow>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct QuotaSource {
-    pub confidence: QuotaConfidence,
-    pub key: String,
-    pub mode: QuotaSourceMode,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct QuotaWindow {
-    pub blocked: bool,
-    pub group: Option<String>,
-    pub id: String,
-    pub label: String,
-    pub limit_seconds: Option<f64>,
-    pub remaining_percent: Option<f64>,
-    /// An RFC 3339 instant, in the spelling of the provider.
-    pub resets_at: Option<String>,
-    pub scope: QuotaWindowScope,
-    pub used_percent: Option<f64>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct ResetCredits {
-    pub available_count: u64,
-    /// `None` when the source gives the count alone.
-    pub credits: Option<Vec<ResetCredit>>,
-    json: String,
-}
-
-impl ResetCredits {
-    /// The text that is stored, with its members in the order they were read in.
-    pub fn json(&self) -> &str {
-        &self.json
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct ResetCredit {
-    pub expires_at: Option<String>,
-    pub granted_at: Option<String>,
-    pub status: ResetCreditStatus,
-}
-
-/// Declares a closed vocabulary that the store and the protocols spell alike.
-macro_rules! vocabulary {
-    ($(#[$documentation:meta])* $name:ident { $($variant:ident = $text:literal),+ $(,)? }) => {
-        $(#[$documentation])*
-        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-        pub enum $name {
-            $($variant),+
-        }
-
-        impl $name {
-            pub const fn as_str(self) -> &'static str {
-                match self {
-                    $(Self::$variant => $text),+
-                }
-            }
-
-            pub fn parse(text: &str) -> Option<Self> {
-                match text {
-                    $($text => Some(Self::$variant),)+
-                    _ => None,
-                }
-            }
-        }
-    };
-}
-
-vocabulary!(
-    /// How far a source is to be believed when two of them speak of one account, best first.
-    QuotaConfidence { Authoritative = "authoritative", Derived = "derived", Historical = "historical" }
-);
-vocabulary!(QuotaSourceMode { Poll = "poll", Push = "push", Backfill = "backfill" });
-vocabulary!(QuotaState {
-    Ok = "ok",
-    Partial = "partial",
-    AuthRequired = "auth-required",
-    Unsupported = "unsupported",
-    Stale = "stale",
-    Error = "error",
-});
-vocabulary!(QuotaWindowScope { Global = "global", Model = "model", Provider = "provider", Unknown = "unknown" });
-vocabulary!(ResetCreditStatus {
-    Available = "available",
-    Redeeming = "redeeming",
-    Redeemed = "redeemed",
-    Unknown = "unknown",
-});
-
-/// More credits than this are stored as their count alone, by the sources.
-const MAX_RESET_CREDITS: usize = 64;
+const RESET_CREDITS: &str = "resetCreditSummary";
 const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 
-impl QuotaObservation {
-    /// Reads an observation, or refuses it whole: a member that is unknown, missing or out of its range makes the rest
-    /// doubtful too. A list of windows that is absent, or is no list, reads as no window.
-    pub fn parse(value: &Value) -> Option<Self> {
-        let members = Members::of(
-            value,
-            &[
-                "accountScope",
-                "machineId",
-                "machineLabel",
-                "observedAt",
-                "plan",
-                "providerGeneratedAt",
-                "providerKey",
-                "providerLabel",
-                "resetCreditSummary",
-                "source",
-                "state",
-                "windows",
-            ],
-        )?;
-        let source = Members::of(members.get("source")?, &["confidence", "key", "mode"])?;
-        Some(Self {
-            account_scope: members.text_or_null("accountScope")?,
-            machine_id: members.name("machineId")?,
-            machine_label: members.text_or_null("machineLabel")?,
-            observed_at: members.instant_or_null("observedAt")??,
-            plan: members.text_or_null("plan")?,
-            provider_generated_at: members.instant_or_null("providerGeneratedAt")?,
-            provider_key: members.name("providerKey")?,
-            provider_label: members.name("providerLabel")?,
-            reset_credits: match members.get("resetCreditSummary") {
-                Some(summary) => Some(reset_credits_of(summary)?),
-                None => None,
-            },
-            source: QuotaSource {
-                confidence: QuotaConfidence::parse(source.get("confidence")?.as_str()?)?,
-                key: source.name("key")?,
-                mode: QuotaSourceMode::parse(source.get("mode")?.as_str()?)?,
-            },
-            state: QuotaState::parse(members.get("state")?.as_str()?)?,
-            windows: match members.get("windows").and_then(Value::as_array) {
-                Some(windows) => windows_of(windows)?,
-                None => Vec::new(),
-            },
-        })
-    }
+/// Reads an observation, or refuses it whole: a member that is unknown, missing or out of its range makes the rest
+/// doubtful too. A list of windows that is absent, or is no list, reads as no window.
+pub fn parse(value: &Value) -> Option<QuotaObservation> {
+    let members = Members::of(
+        value,
+        &[
+            "accountScope",
+            "machineId",
+            "machineLabel",
+            "observedAt",
+            "plan",
+            "providerGeneratedAt",
+            "providerKey",
+            "providerLabel",
+            RESET_CREDITS,
+            "source",
+            "state",
+            "windows",
+        ],
+    )?;
+    let source = Members::of(members.get("source")?, &["confidence", "key", "mode"])?;
+    Some(QuotaObservation {
+        account_scope: members.text_or_null("accountScope")?,
+        machine_id: members.name("machineId")?,
+        machine_label: members.text_or_null("machineLabel")?,
+        observed_at: members.instant_or_null("observedAt")??,
+        plan: members.text_or_null("plan")?,
+        provider_generated_at: members.instant_or_null("providerGeneratedAt")?,
+        provider_key: members.name("providerKey")?,
+        provider_label: members.name("providerLabel")?,
+        reset_credits: match members.get(RESET_CREDITS) {
+            Some(summary) => Some(reset_credits_of(summary)?),
+            None => None,
+        },
+        source: QuotaSource {
+            confidence: QuotaConfidence::parse(source.get("confidence")?.as_str()?)?,
+            key: source.name("key")?,
+            mode: QuotaSourceMode::parse(source.get("mode")?.as_str()?)?,
+        },
+        state: QuotaState::parse(members.get("state")?.as_str()?)?,
+        windows: match members.get("windows").and_then(Value::as_array) {
+            Some(windows) => windows_of(windows)?,
+            None => Vec::new(),
+        },
+    })
+}
 
-    /// The digest of what was read, without who read it and when.
-    pub fn fingerprint(&self) -> Result<String, StoreFailure> {
-        Ok(sha256_hex(&self.fingerprint_input()?))
-    }
+/// The digest of what was read, without who read it and when.
+pub fn fingerprint(observation: &QuotaObservation) -> Result<String, StoreFailure> {
+    Ok(sha256_hex(&fingerprint_input(observation)?))
+}
 
-    fn fingerprint_input(&self) -> Result<String, StoreFailure> {
-        let order = TextOrder::new()?;
-        let mut windows: Vec<&QuotaWindow> = self.windows.iter().collect();
-        windows.sort_by(|left, right| order.compare(&left.id, &right.id));
-        let windows: Vec<Value> = windows
-            .into_iter()
-            .map(|window| {
-                json!({
-                    "blocked": window.blocked,
-                    "group": window.group,
-                    "id": window.id,
-                    "label": window.label,
-                    "limitSeconds": window.limit_seconds,
-                    "remainingPercent": window.remaining_percent,
-                    "resetsAt": window.resets_at,
-                    "scope": window.scope.as_str(),
-                    "usedPercent": window.used_percent,
-                })
+/// The text of the reset credits that is stored, with its members in the order they were read in. `None` when the source
+/// says nothing of them. The observation is one that [`parse`] accepts.
+pub fn reset_credits_text(value: &Value) -> Option<String> {
+    value.get(RESET_CREDITS).map(stringify)
+}
+
+fn fingerprint_input(observation: &QuotaObservation) -> Result<String, StoreFailure> {
+    let order = TextOrder::new()?;
+    let mut windows: Vec<&QuotaWindow> = observation.windows.iter().collect();
+    windows.sort_by(|left, right| order.compare(&left.id, &right.id));
+    let windows: Vec<Value> = windows
+        .into_iter()
+        .map(|window| {
+            json!({
+                "blocked": window.blocked,
+                "group": window.group,
+                "id": window.id,
+                "label": window.label,
+                "limitSeconds": window.limit_seconds,
+                "remainingPercent": window.remaining_percent,
+                "resetsAt": window.resets_at,
+                "scope": window.scope.as_str(),
+                "usedPercent": window.used_percent,
             })
-            .collect();
-        let mut content = json!({
-            "plan": self.plan,
-            "providerKey": self.provider_key,
-            "source": {
-                "confidence": self.source.confidence.as_str(),
-                "key": self.source.key,
-                "mode": self.source.mode.as_str(),
-            },
-            "state": self.state.as_str(),
-            "windows": windows,
-        });
-        if let (Some(summary), Some(members)) = (&self.reset_credits, content.as_object_mut()) {
-            let credits = summary.credits.as_ref().map(|credits| {
-                credits
-                    .iter()
-                    .map(|credit| {
-                        json!({
-                            "expiresAt": credit.expires_at,
-                            "grantedAt": credit.granted_at,
-                            "status": credit.status.as_str(),
-                        })
+        })
+        .collect();
+    let mut content = json!({
+        "plan": observation.plan,
+        "providerKey": observation.provider_key,
+        "source": {
+            "confidence": observation.source.confidence.as_str(),
+            "key": observation.source.key,
+            "mode": observation.source.mode.as_str(),
+        },
+        "state": observation.state.as_str(),
+        "windows": windows,
+    });
+    if let (Some(summary), Some(members)) = (&observation.reset_credits, content.as_object_mut()) {
+        let credits = summary.credits.as_ref().map(|credits| {
+            credits
+                .iter()
+                .map(|credit| {
+                    json!({
+                        "expiresAt": credit.expires_at,
+                        "grantedAt": credit.granted_at,
+                        "status": credit.status.as_str(),
                     })
-                    .collect::<Vec<Value>>()
-            });
-            members.insert(
-                "resetCreditSummary".to_owned(),
-                json!({ "availableCount": summary.available_count, "credits": credits }),
-            );
-        }
-        Ok(canonical(&content))
+                })
+                .collect::<Vec<Value>>()
+        });
+        members.insert(
+            RESET_CREDITS.to_owned(),
+            json!({ "availableCount": summary.available_count, "credits": credits }),
+        );
     }
+    Ok(canonical(&content))
 }
 
 /// Milliseconds since 1970 of an instant written as JavaScript writes one: `2026-07-15T10:00:00.000Z`. `None` for any
@@ -360,7 +258,7 @@ fn reset_credits_of(value: &Value) -> Option<ResetCredits> {
     } else {
         let credits = credits
             .as_array()
-            .filter(|credits| credits.len() <= MAX_RESET_CREDITS)?;
+            .filter(|credits| credits.len() <= MAX_RESET_CREDIT_DETAILS)?;
         Some(credits.iter().map(reset_credit_of).collect::<Option<_>>()?)
     };
     Some(ResetCredits {
@@ -371,7 +269,6 @@ fn reset_credits_of(value: &Value) -> Option<ResetCredits> {
         )]
         available_count: count as u64,
         credits,
-        json: stringify(value),
     })
 }
 
