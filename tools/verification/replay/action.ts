@@ -83,6 +83,8 @@ export interface StoreState {
 }
 
 export interface ActionRecord {
+  /** Where it repeated what the scenario says nobody may be told: `output`, or a file. Never the value. */
+  readonly betrays?: readonly string[];
   /**
    * What the fake tools received while it ran. A set: an application may talk to several at once, and which one is
    * faster is not a fact about it.

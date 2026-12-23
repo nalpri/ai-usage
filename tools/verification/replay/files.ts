@@ -51,7 +51,7 @@ const contentOf = (text: string): JsonValue =>
 /** The application's own log of what it did. Written on every invocation, whatever was asked. */
 export const isLog = (file: FileRecord): boolean => file.path === '<logs>' || file.path.startsWith('<logs>/');
 
-const placeOf = (relativePath: string, places: Places): string =>
+export const placeOf = (relativePath: string, places: Places): string =>
   String(labelPlaces(path.posix.join(INNER.work, relativePath), places));
 
 /** The kind of an entry and its mode. A link has none of its own. */

@@ -16,6 +16,7 @@ import {
 } from './action';
 import type { Adapter, Places } from './adapter';
 import { withInterruption } from './alterations';
+import { listenFor } from './confidential';
 import { conversationsOf } from './conversations';
 import { operationsAskedFor, storeObjectsRead } from './exercised';
 import { type FileIdentities, nameFileIdentities } from './file-identity';
@@ -49,6 +50,8 @@ export interface Scenario {
   readonly cases: readonly Case[];
   /** Sources that a command makes the application collect. Nothing the command says names them. */
   readonly collects?: readonly `collection.source/${string}`[];
+  /** Values that nobody may be told: each action is searched for them, in what it says, logs and writes. */
+  readonly confidential?: readonly string[];
   /**
    * What the installation is configured to do, whichever way an implementation reads it. The installation then has a
    * directory of its own, which the application may write to. Without one it is the product's, with what that says.
@@ -220,7 +223,8 @@ const record = async (
       const isStore = action.kind === 'store';
       const installation = configuration === undefined ? {} : { installation: INSTALLATION };
       const moment = { action: name, clock, ...installation, timeZone };
-      const outcome = isStore ? null : await adapter.perform(sandbox, atPlaces(action, places), moment);
+      const listening = listenFor(sandbox, scenario.confidential);
+      const outcome = isStore ? null : await adapter.perform(listening.sandbox, atPlaces(action, places), moment);
       // Before anything is read from the host: nothing may move the files meanwhile.
       const leftRunning = await sandbox.endLeftovers();
       const after = await look();
@@ -233,6 +237,7 @@ const record = async (
       actions.push({
         ...(isStore || hasStored ? { content: latest } : {}),
         record: {
+          ...(await listening.betrayed(work, states, places)),
           calls: conversationsOf(sandbox.calls().slice(callsBefore)),
           clock,
           files,
