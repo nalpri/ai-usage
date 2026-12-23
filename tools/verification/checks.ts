@@ -1,0 +1,120 @@
+import type { JsonValue } from './digest';
+import type { ReferenceTree } from './reference/materialize';
+import type { ReferencePin } from './reference/pin';
+import { errorMessage, VerificationRefusal } from './refusal';
+
+/**
+ * `fail` is a statement about the product or about a control that did not fire. `invalid` is a statement
+ * about the harness: it reached no verdict. The two are never merged.
+ */
+export type CheckVerdict = 'fail' | 'invalid' | 'pass';
+
+export interface CheckReport {
+  /** Compact and synthetic: counts, identities, digests. Never a host path or a raw log. */
+  readonly evidence?: JsonValue;
+  /** Stable and machine-readable. */
+  readonly reason: string;
+  readonly verdict: CheckVerdict;
+}
+
+export interface CheckContext {
+  readonly pin: ReferencePin;
+  /** A clone that holds the pinned commit. Only its Git objects are read. */
+  readonly repository: string;
+  /** Owned by one check, removed after it. */
+  readonly temporaryDirectory: string;
+  /** The materialized reference, verified once per run before its first use. */
+  readonly tree: () => Promise<ReferenceTree>;
+}
+
+export interface Check {
+  readonly id: string;
+  /** A challenge injects one fault and passes only when the named detector rejects it. */
+  readonly kind: 'challenge' | 'requirement';
+  readonly run: (context: CheckContext) => Promise<CheckReport>;
+}
+
+export const passed = (reason: string, evidence?: JsonValue): CheckReport =>
+  evidence === undefined ? { reason, verdict: 'pass' } : { evidence, reason, verdict: 'pass' };
+
+export const failed = (reason: string, evidence?: JsonValue): CheckReport =>
+  evidence === undefined ? { reason, verdict: 'fail' } : { evidence, reason, verdict: 'fail' };
+
+/** A rejection as a detector reports it: a stable code and, when it names one, the exact thing rejected. */
+export interface Rejection {
+  readonly code: string;
+  readonly identity?: string;
+}
+
+const asRecord = (value: JsonValue | undefined): Record<string, JsonValue> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? { ...(value as Record<string, JsonValue>) }
+    : {};
+
+const sameRejection = (expected: Rejection, observed: Rejection): boolean =>
+  expected.code === observed.code && (expected.identity === undefined || expected.identity === observed.identity);
+
+/**
+ * The rule of every negative control: silence fails, and so does a rejection for another reason. An
+ * unrelated crash therefore cannot stand in for the detector under test.
+ */
+export const judgeChallenge = (expected: Rejection, observed: readonly Rejection[]): CheckReport => {
+  const evidence = {
+    expected: { ...expected },
+    observed: observed.slice(0, 10).map((rejection) => ({ ...rejection })),
+  };
+  if (observed.length === 0) {
+    return failed('challenge.not-detected', evidence);
+  }
+  return observed.every((rejection) => sameRejection(expected, rejection))
+    ? passed('challenge.detected', evidence)
+    : failed('challenge.wrong-reason', evidence);
+};
+
+/** The refusal `run` throws, as a rejection. Any other error is a crash and is left to propagate. */
+export const refusalOf = async (run: () => Promise<unknown>): Promise<Rejection[]> => {
+  try {
+    await run();
+    return [];
+  } catch (error) {
+    if (error instanceof VerificationRefusal) {
+      return [{ code: error.code }];
+    }
+    throw error;
+  }
+};
+
+export const runCheck = async (check: Check, context: CheckContext): Promise<CheckReport> => {
+  try {
+    return await check.run(context);
+  } catch (error) {
+    if (error instanceof VerificationRefusal) {
+      return { evidence: { message: error.message }, reason: error.code, verdict: 'invalid' };
+    }
+    return { evidence: { message: errorMessage(error) }, reason: 'harness.unexpected-error', verdict: 'invalid' };
+  }
+};
+
+/** Several faults under one check: each must be detected for its own reason. The first miss is reported. */
+export const judgeChallenges = (
+  outcomes: readonly {
+    readonly expected: Rejection;
+    readonly fault: string;
+    readonly observed: readonly Rejection[];
+  }[],
+): CheckReport => {
+  const reports = outcomes.map(({ expected, fault, observed }) => ({
+    fault,
+    report: judgeChallenge(expected, observed),
+  }));
+  const missed = reports.find(({ report }) => report.verdict !== 'pass');
+  if (missed !== undefined) {
+    return failed(missed.report.reason, { fault: missed.fault, ...asRecord(missed.report.evidence) });
+  }
+  if (reports.length === 0) {
+    return failed('challenge.no-fault-injected');
+  }
+  return passed('challenge.detected', {
+    faults: outcomes.map(({ expected, fault }) => ({ detectedAs: { ...expected }, fault })),
+  });
+};

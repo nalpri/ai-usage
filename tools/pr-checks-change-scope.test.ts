@@ -84,13 +84,15 @@ const scopeOf = async (changedFiles: readonly string[]): Promise<Record<string, 
 
 describe('PR Checks change scope', () => {
   test.each([
-    ['documentation only', ['README.md', 'docs/guide.md', 'plans/999-example.md'], 'false', 'false'],
-    ['agent notes and instructions', ['.claude/CLAUDE.md', '.agent-memory/note.md'], 'false', 'false'],
+    ['documentation only', ['README.md', 'docs/guide.md', 'plans/999-example.md'], 'false', 'false', 'false'],
+    ['agent notes and instructions', ['.claude/CLAUDE.md', '.agent-memory/note.md'], 'false', 'false', 'false'],
     // A tools test runs the hook command this file declares.
-    ['the Claude Code hook configuration', ['.claude/settings.json'], 'true', 'false'],
-    ['CLI code', ['apps/cli/src/main.ts'], 'true', 'false'],
-    ['workspace code', ['packages/usage-store/src/backup.ts'], 'true', 'true'],
-  ] as const)('%s', async (_name, files, code, browser) => {
-    expect(await scopeOf(files)).toEqual({ browser, code });
+    ['the Claude Code hook configuration', ['.claude/settings.json'], 'true', 'false', 'false'],
+    ['CLI code', ['apps/cli/src/main.ts'], 'true', 'false', 'false'],
+    ['workspace code', ['packages/usage-store/src/backup.ts'], 'true', 'true', 'false'],
+    ['the verification harness', ['tools/verification/checks.ts'], 'true', 'false', 'true'],
+    ['the toolchain', ['bun.lock'], 'true', 'true', 'true'],
+  ] as const)('%s', async (_name, files, code, browser, verification) => {
+    expect(await scopeOf(files)).toEqual({ browser, code, verification });
   });
 });

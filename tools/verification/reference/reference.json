@@ -1,0 +1,25 @@
+{
+  "commit": "422c15c5c201c2aa6e19e08578ab3046aaf4649e",
+  "contains": [
+    {
+      "commit": "422c15c5c201c2aa6e19e08578ab3046aaf4649e",
+      "pullRequest": 250
+    }
+  ],
+  "locks": {
+    "bun.lock": "da23dd027556514b49310e068d63716df78b84cb6a547394aeddc095c99ffe9d",
+    "flake.lock": "a52bdf3a3b9a069175d3af298234c3cf7adeba54540833eed6ad902e9ccc0a64"
+  },
+  "planning": {
+    "main": "2bd48924a8ba4b3d1c09603ae114dffc4c469704",
+    "quotas": "bb1fe28aa0703dba5076eb1eeaafcfc130725600"
+  },
+  "platforms": ["linux-x64"],
+  "repository": "https://github.com/nalpri/ai-usage",
+  "sourceSha256": "9884a42dc4d77bddddee6fa2af13eb31b7b2148b646978f569a85ce38eb33124",
+  "toolchain": {
+    "bun": "1.4.4"
+  },
+  "tree": "b2871b18484391b039a8d80230c8469d3ab792e5",
+  "version": 1
+}

@@ -1,0 +1,35 @@
+{
+  "allowedPaths": [
+    "tools/verification",
+    "package.json",
+    "docs/verification-harness.md"
+  ],
+  "attemptBudget": 3,
+  "behaviours": [
+    "The reference is one full commit SHA, rebuilt from Git objects and checked by content digest",
+    "Every declared operation of the reference has a register entry, and every entry an operation"
+  ],
+  "checks": [
+    "H0.clean-reconstruction",
+    "H0.closed-inventory",
+    "H0.rejects-unpinned-reference",
+    "H0.rejects-altered-source",
+    "H0.rejects-inventory-drift"
+  ],
+  "data": [
+    "reference/reference.json",
+    "reference/inventory.json",
+    "reference/inventory-probe.ts"
+  ],
+  "forbiddenEffects": [
+    "reading operator data",
+    "running the reference against a non-disposable store",
+    "writing outside the cache and the temporary directory"
+  ],
+  "id": "H0",
+  "owner": "reference",
+  "prerequisites": [],
+  "stopCondition": "The pinned commit cannot be rebuilt byte for byte, or an operation cannot be named.",
+  "title": "Pin the reference and its inventory",
+  "version": 1
+}

@@ -14,6 +14,8 @@ explains how the pieces fit together and why the design works this way.
   executors and checkouts, Jira, branch evidence) and the Work context read.
 - [`development.md`](development.md) — run modes, checks and test suites for
   contributors.
+- [`verification-harness.md`](verification-harness.md) — the pinned reference
+  and the checks that judge a migration against it.
 - [`architecture.md`](architecture.md) — data flow, process/package ownership,
   the data-plane/control-plane split.
 - [`delegation.md`](delegation.md) — delegating read-only reviews from any MCP

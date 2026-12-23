@@ -1,0 +1,112 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { type Check, type CheckContext, runCheck } from './checks';
+import { byCodeUnit, canonicalJson, digestJson } from './digest';
+import type { ReferenceTree } from './reference/materialize';
+import type { ReferencePin } from './reference/pin';
+import { VerificationRefusal } from './refusal';
+import type { CheckResult, PacketRecord, ReceiptIdentity, ReceiptRecord } from './register/records';
+import { type CurrentIdentities, deriveStatuses, type Register, verdictOf } from './register/register';
+
+export interface PacketRun {
+  readonly checks: readonly Check[];
+  readonly command: string;
+  readonly identities: CurrentIdentities;
+  readonly onCheck?: (result: CheckResult) => void;
+  readonly packet: PacketRecord;
+  readonly pin: ReferencePin;
+  readonly register: Register;
+  readonly repository: string;
+  readonly tree: () => Promise<ReferenceTree>;
+}
+
+/** The code must implement exactly what the packet declares: an omitted check is a hole, not a pass. */
+export const assertChecksMatch = (packet: PacketRecord, checks: readonly Check[]): void => {
+  const implemented = checks.map(({ id }) => id).sort(byCodeUnit);
+  const declared = [...packet.checks].sort(byCodeUnit);
+  if (canonicalJson(implemented) !== canonicalJson(declared)) {
+    const omitted = declared.find((id) => !implemented.includes(id));
+    const undeclared = implemented.find((id) => !declared.includes(id));
+    throw new VerificationRefusal(
+      'register.checks-mismatch',
+      `Packet ${packet.id}: ${omitted === undefined ? `check ${undeclared} is undeclared` : `check ${omitted} is not implemented`}.`,
+    );
+  }
+};
+
+export const executeCheck = async (check: Check, context: Omit<CheckContext, 'temporaryDirectory'>) => {
+  const temporaryDirectory = await mkdtemp(path.join(tmpdir(), 'ai-usage-verification-'));
+  const startedAt = performance.now();
+  try {
+    const report = await runCheck(check, { ...context, temporaryDirectory });
+    const result: CheckResult = {
+      ...report,
+      durationMs: Math.round(performance.now() - startedAt),
+      id: check.id,
+      kind: check.kind,
+    };
+    return result;
+  } finally {
+    await rm(temporaryDirectory, { force: true, recursive: true });
+  }
+};
+
+const nextActionFor = (verdict: CheckResult['verdict'], register: Register, packet: PacketRecord): string => {
+  if (verdict !== 'pass') {
+    return `Diagnose ${packet.id}: ${packet.stopCondition}`;
+  }
+  const following = register.packets.filter(({ prerequisites }) => prerequisites.includes(packet.id));
+  return following.length === 0
+    ? 'Stop for the handoff. No port packet starts without its own mandate.'
+    : `Continue with ${following.map(({ id }) => id).join(', ')} once every prerequisite holds.`;
+};
+
+/** Run one packet whose prerequisites hold and return its receipt. The caller decides whether to file it. */
+export const runPacket = async (run: PacketRun): Promise<ReceiptRecord> => {
+  const { checks, identities, packet, register } = run;
+  assertChecksMatch(packet, checks);
+  const identity: ReceiptIdentity | undefined = identities.get(packet.id);
+  if (identity === undefined) {
+    throw new VerificationRefusal('register.no-identity', `Packet ${packet.id} has no current identity.`);
+  }
+  const state = deriveStatuses(register, identities).find(({ id }) => id === packet.id)?.state;
+  if (state === 'pending') {
+    throw new VerificationRefusal('register.prerequisite-not-passed', `A prerequisite of ${packet.id} does not hold.`);
+  }
+  if (state === 'blocked') {
+    throw new VerificationRefusal(
+      'register.attempts-exhausted',
+      `Packet ${packet.id} is blocked: its attempts are spent.`,
+    );
+  }
+  const startedAt = new Date().toISOString();
+  const results: CheckResult[] = [];
+  for (const check of checks) {
+    const result = await executeCheck(check, run);
+    results.push(result);
+    run.onCheck?.(result);
+  }
+  const verdict = verdictOf(results);
+  const prerequisites = packet.prerequisites.map((id) => [id, digestJson(identities.get(id))]);
+  return {
+    attempt: (register.receipts.get(packet.id)?.length ?? 0) + 1,
+    decision: {
+      approvedDifferences: [],
+      nextAction: nextActionFor(verdict, register, packet),
+      reason: results.find(({ verdict: outcome }) => outcome !== 'pass')?.reason ?? 'all-checks-passed',
+      verdict,
+    },
+    execution: {
+      checks: results,
+      command: run.command,
+      endedAt: new Date().toISOString(),
+      resumedChecks: [],
+      startedAt,
+    },
+    identity,
+    packet: packet.id,
+    prerequisites: Object.fromEntries(prerequisites) as Record<string, string>,
+    version: 1,
+  };
+};
