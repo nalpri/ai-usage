@@ -157,7 +157,9 @@ without moving the cumulative baseline. An unpaired response or a marker
 without matching evidence adds nothing. Replayed parent turns stay excluded.
 A compaction that opens a turn is recorded before that turn's `turn_context`:
 the reader holds it until the context names the model. A manual compaction
-turn that records no context is a turn of its own. Both need the turn's
+turn that records no context is a turn of its own. It shows the model its
+response names, or the one in effect, and no recorded effort. Before any named
+model, it takes the next one the session names. Both need the turn's
 recorded `started_at`, which is what tells a live turn from a copied one.
 Without it, a compaction before the context stays excluded.
 
@@ -238,8 +240,8 @@ exclusion of usage owned by Claude Agent SDK. They can contribute to the
 preceding prompt's turn without adding a user prompt or tool invocation.
 OpenCode records no completion time for them: duration coverage is partial,
 while the session's counters stay complete. A failed call can also lack its
-model and provider. It follows Claude Agent SDK when that provider made every
-other call of the session. Anywhere else it is a call of an unrecorded model,
+model and provider. It is excluded when every identified call of the session
+belongs to Claude Agent SDK. Anywhere else it is a call of an unrecorded model,
 with no known price.
 
 Reasoning-token counters are usage metrics, not an effort level. When an

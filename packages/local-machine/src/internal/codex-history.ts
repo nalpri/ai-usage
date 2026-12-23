@@ -847,6 +847,9 @@ const shouldParseCodexPrefix = (prefix: string) =>
   prefix.includes('"role":"user"') ||
   prefix.includes('"role": "user"');
 
+/** What tokens are attributed to until a context or a response names a model. */
+const UNNAMED_CODEX_MODEL = 'codex';
+
 /** A confirmed compaction recorded before the context that attributes its task. */
 interface EarlyCodexCompaction {
   at: Date;
@@ -877,6 +880,12 @@ interface MutableCodexTask {
   tokens: SessionDetailTokenCounts;
   tools: number;
   turnId: string;
+}
+
+/** A turn that recorded compactions and no context. */
+interface CodexCompactionTurn {
+  end: Date;
+  task: MutableCodexTask;
 }
 
 interface CodexTokenSnapshot {
@@ -1053,7 +1062,7 @@ export const createCodexSessionParser = (captureDetail = false, evidenceOnly = f
   let parsedLines = 0;
   let skippedLines = 0;
   let currentEffort: string | null = null;
-  let currentModel = 'codex';
+  let currentModel = UNNAMED_CODEX_MODEL;
   let hasContextualTokenSnapshot = false;
   let childRollout = false;
   let inheritedHistory = false;
@@ -1071,6 +1080,8 @@ export const createCodexSessionParser = (captureDetail = false, evidenceOnly = f
   let compactionPhase: CodexSessionPhase | null = null;
   let pendingResponseLine: string | typeof OVERSIZED_RESPONSE | null = null;
   const compactionResponses = new Set<string>();
+  /** Compaction turns recorded before any model was named, held until the session names one. */
+  const unnamedCompactionTurns: CodexCompactionTurn[] = [];
   let promptBytes = 0;
   let promptIdentitiesOmitted = 0;
   let promptBodiesOmitted = 0;
@@ -1353,12 +1364,40 @@ export const createCodexSessionParser = (captureDetail = false, evidenceOnly = f
     }
   };
 
-  /** A manual compaction can be a whole turn that never records a context. */
-  const anchorCompactionTask = (task: MutableCodexTask): void => {
-    if (task.earlyCompactions.length > 0) {
-      anchorTask(task);
-      countEarlyCompactions(task);
+  const countCompactionTurn = ({ end, task }: CodexCompactionTurn, model: string): void => {
+    const shown = task.earlyCompactions.at(-1)?.model ?? model;
+    task.model = model;
+    countEarlyCompactions(task);
+    // As for a context, the round shows the model it ended with.
+    task.model = shown;
+    endCompactionPhase(end);
+  };
+
+  const nameCompactionTurns = (model: string): void => {
+    for (const turn of unnamedCompactionTurns.splice(0)) {
+      countCompactionTurn(turn, model);
     }
+  };
+
+  /**
+   * A manual compaction can be a whole turn that never records a context. The effort in effect is another
+   * turn's, so it has none. Without its own model it takes the one in effect, or the next one named.
+   */
+  const anchorCompactionTurn = (task: MutableCodexTask, end: Date): void => {
+    if (task.earlyCompactions.length === 0) {
+      return;
+    }
+    anchorTask(task);
+    task.effort = null;
+    const model = [task.model, currentModel, ...task.earlyCompactions.map((compaction) => compaction.model)].find(
+      (name) => name !== UNNAMED_CODEX_MODEL && name !== null,
+    );
+    if (!model) {
+      unnamedCompactionTurns.push({ end, task });
+      return;
+    }
+    nameCompactionTurns(model);
+    countCompactionTurn({ end, task }, model);
   };
 
   /**
@@ -1773,6 +1812,7 @@ export const createCodexSessionParser = (captureDetail = false, evidenceOnly = f
       }
       currentModel = model;
       currentEffort = nonEmpty(payload.effort) ?? nonEmpty(payload.reasoning_effort);
+      nameCompactionTurns(currentModel);
     }
   };
 
@@ -1785,6 +1825,7 @@ export const createCodexSessionParser = (captureDetail = false, evidenceOnly = f
     if (task && !task.replayed) {
       currentModel = model;
       currentEffort = nonEmpty(payload.effort) ?? nonEmpty(payload.reasoning_effort);
+      nameCompactionTurns(currentModel);
       addModel(currentModel);
       if (!task.hasContext) {
         anchorTask(task);
@@ -1939,7 +1980,8 @@ export const createCodexSessionParser = (captureDetail = false, evidenceOnly = f
     }
     anchoredTaskCount += 1;
     if (captureDetail && completedTasks.length < CODEX_DETAIL_MAX_TURNS) {
-      completedTasks.push({ ...task, durationMs, end: turnEnd });
+      // The same task, not a copy: a later model can still name a compaction turn.
+      completedTasks.push(Object.assign(task, { durationMs, end: turnEnd }));
     }
     taskObservedEnd = !taskObservedEnd || taskEnd > taskObservedEnd ? taskEnd : taskObservedEnd;
   };
@@ -1965,7 +2007,7 @@ export const createCodexSessionParser = (captureDetail = false, evidenceOnly = f
     }
     const contextual = task.hasContext;
     if (!contextual) {
-      anchorCompactionTask(task);
+      anchorCompactionTurn(task, taskEnd);
     }
     openTasks.delete(task.turnId);
     if (!task.hasContext) {
@@ -1974,8 +2016,6 @@ export const createCodexSessionParser = (captureDetail = false, evidenceOnly = f
     closeAnchoredTask(task, taskEnd, payload);
     if (contextual) {
       ensurePhase(taskEnd);
-    } else {
-      endCompactionPhase(taskEnd);
     }
   };
 
@@ -2229,9 +2269,11 @@ export const createCodexSessionParser = (captureDetail = false, evidenceOnly = f
     finishUnanchoredTokens(null, null);
     for (const task of openTasks.values()) {
       if (!task.hasContext) {
-        anchorCompactionTask(task);
+        anchorCompactionTurn(task, task.observedEnd);
       }
     }
+    // No model follows: the last one a compaction named is all the session says.
+    nameCompactionTurns(session.models.findLast((model) => model !== UNNAMED_CODEX_MODEL) ?? UNNAMED_CODEX_MODEL);
     if (childRollout && session.hasTokenUsage && session.phases.length === 0) {
       session.reportPartial = true;
     }

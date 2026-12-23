@@ -257,6 +257,160 @@ describe('Codex context compaction', () => {
     expect(detail?.endedAt).toBe(endedAt);
   });
 
+  /** A closed turn that records no context: only its compaction says which model it used, when it says so. */
+  const manualTurn = (turnId: string, second: number, model?: string, end = [completed(second + 3, turnId)]) => [
+    started(second, turnId),
+    event(second + 1, 'token_usage_record', {
+      ...response,
+      turn_id: turnId,
+      response_id: `${turnId}-summary`,
+      ...(model === undefined ? {} : { model }),
+    }),
+    event(second + 2, 'compacted', { compaction_response_id: `${turnId}-summary` }),
+    ...end,
+  ];
+  const contextTurn = (turnId: string, second: number, model: string, tokens: ReturnType<typeof usage>) => [
+    started(second, turnId),
+    event(second + 1, 'turn_context', { turn_id: turnId, model, effort: 'high' }),
+    count(second + 2, tokens, usage(100, 60, 20)),
+    completed(second + 3, turnId),
+  ];
+  /** What the report row and the drawer say of each model and each round. */
+  const attribution = ({ detail, projection }: ReturnType<typeof read>) => ({
+    segments: projection?.modelSegments?.map(({ model, tokens }) => [model, tokens.total]),
+    turns: detail?.turns.map(({ effort, effortKind, model, tokens }) => [model, effort, effortKind, tokens.total]),
+  });
+  const costOf = (parts: readonly { readonly cost: number | null }[] | undefined): number =>
+    parts?.reduce((sum, { cost }) => sum + (cost ?? Number.NaN), 0) ?? Number.NaN;
+
+  test.each([
+    { name: 'its response names', named: 'gpt-5.4', shown: 'gpt-5.4', open: false },
+    { name: 'its response names, still open', named: 'gpt-5.4', shown: 'gpt-5.4', open: true },
+    { name: 'in effect when its response names none', named: undefined, shown: 'gpt-5.2', open: false },
+  ])('a manual compaction turn shows the model $name, and no recorded effort', ({ named, shown, open }) => {
+    const result = read(
+      sessionMeta,
+      ...contextTurn('own', 1, 'gpt-5.2', usage(100, 60, 20)),
+      ...manualTurn('manual', 6, named, open ? [] : undefined),
+    );
+    expect(attribution(result).turns).toEqual([
+      ['gpt-5.2', 'high', 'recorded', 120],
+      [shown, null, 'default', 18],
+    ]);
+    expect(result.detail?.phases.map(({ effort, model, tokens }) => [model, effort, tokens.total])).toEqual([
+      ['gpt-5.2', 'high', 120],
+      [shown, null, 18],
+    ]);
+    expect(costOf(result.detail?.turns)).toBeCloseTo(costOf(result.detail?.phases), 10);
+  });
+
+  const beforeAnyModel = manualTurn('manual', 1);
+  test.each<{ lines: string[]; models: string[]; name: string; segments: (number | string)[][]; shown: string }>([
+    {
+      name: 'the context of a later turn',
+      lines: [
+        ...beforeAnyModel,
+        ...contextTurn('small', 6, 'gpt-5.2', usage(100, 60, 20)),
+        ...contextTurn('large', 11, 'gpt-5.4', usage(200, 120, 40)),
+        ...contextTurn('larger', 16, 'gpt-5.4', usage(300, 180, 60)),
+      ],
+      models: ['gpt-5.2', 'gpt-5.4'],
+      segments: [
+        ['gpt-5.2', 138],
+        ['gpt-5.4', 240],
+      ],
+      shown: 'gpt-5.2',
+    },
+    {
+      name: 'a later compaction',
+      lines: [...beforeAnyModel, ...manualTurn('next', 6, 'gpt-5.4')],
+      models: ['gpt-5.4'],
+      segments: [['gpt-5.4', 36]],
+      shown: 'gpt-5.4',
+    },
+    {
+      name: 'the context of a turn opened while it was still running',
+      lines: [
+        ...manualTurn('manual', 1, undefined, []),
+        ...contextTurn('own', 4, 'gpt-5.2', usage(100, 60, 20)),
+        completed(9, 'manual'),
+      ],
+      models: ['gpt-5.2'],
+      segments: [['gpt-5.2', 138]],
+      shown: 'gpt-5.2',
+    },
+    {
+      name: 'nothing, so the session stays unnamed',
+      lines: beforeAnyModel,
+      models: ['codex'],
+      segments: [['codex', 18]],
+      shown: 'codex',
+    },
+  ])('a compaction recorded before any model takes the one named next: $name', ({ lines, models, segments, shown }) => {
+    const result = read(sessionMeta, ...lines);
+    expect(result.session.models).toEqual(models);
+    expect(attribution(result).segments).toEqual(segments);
+    expect(attribution(result).turns?.[0]).toEqual([shown, null, 'default', 18]);
+    expect(result.session.hasTokenUsage).toBe(true);
+    if (shown !== 'codex') {
+      expect(costOf(result.detail?.turns)).toBeCloseTo(costOf(result.detail?.phases), 10);
+    }
+  });
+
+  test('a compaction named only by an earlier one takes that model, and a fork ignores the models it copied', () => {
+    const named = read(sessionMeta, ...manualTurn('first', 1, 'gpt-5.4'), ...manualTurn('second', 6));
+    expect(attribution(named)).toEqual({
+      segments: [['gpt-5.4', 36]],
+      turns: [
+        ['gpt-5.4', null, 'default', 18],
+        ['gpt-5.4', null, 'default', 18],
+      ],
+    });
+
+    const forked = read(
+      event(0, 'session_meta', { id: response.thread_id, forked_from_id: 'root', timestamp: at(0) }),
+      started(0, 'copied', -50),
+      event(0, 'turn_context', { turn_id: 'copied', model: 'gpt-5.4', effort: 'low' }),
+      completed(0, 'copied'),
+      ...beforeAnyModel,
+      ...contextTurn('own', 6, 'gpt-5.2', usage(100, 60, 20)),
+    );
+    expect(attribution(forked)).toEqual({
+      segments: [['gpt-5.2', 138]],
+      turns: [
+        ['gpt-5.2', null, 'default', 18],
+        ['gpt-5.2', 'high', 'recorded', 120],
+      ],
+    });
+  });
+
+  test('a context whose turn lost its start still names the compaction recorded before it', () => {
+    const second = (value: number) => Date.parse(at(value)) / 1000;
+    const child = read(
+      event(0, 'session_meta', { id: response.thread_id, forked_from_id: 'root', timestamp: at(0) }),
+      ...beforeAnyModel,
+      event(6, 'turn_context', { turn_id: 'paged', model: 'gpt-5.2', effort: 'high' }),
+      count(7, usage(100, 60, 20)),
+      event(8, 'event_msg', {
+        type: 'task_complete',
+        turn_id: 'paged',
+        started_at: second(5),
+        completed_at: second(8),
+      }),
+      ...contextTurn('own', 10, 'gpt-5.4', usage(200, 120, 40)),
+    );
+    expect(attribution(child)).toEqual({
+      segments: [
+        ['gpt-5.2', 138],
+        ['gpt-5.4', 120],
+      ],
+      turns: [
+        ['gpt-5.2', null, 'default', 18],
+        ['gpt-5.4', 'high', 'recorded', 120],
+      ],
+    });
+  });
+
   test('a manual compaction leaves no phase for a model it did not use and keeps the counters outside tasks', () => {
     const { session, detail } = read(
       sessionMeta,

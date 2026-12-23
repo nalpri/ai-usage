@@ -91,9 +91,9 @@ export interface OpenCodeUsageFactPartition {
  * ones another harness owns. Both the report collector and the on-demand
  * session analysis build their usage projection from `owned` only, so the two
  * stay identical; a session with no owned fact is not an OpenCode usage row.
- * A failed compaction can keep its tokens and name no provider. When every other
- * call of the session is foreign, that call is too. Anywhere else it stays an
- * OpenCode call of an unrecorded model.
+ * A failed compaction can keep its tokens and name no provider. When every
+ * identified call of the session is foreign, that call is too. Anywhere else it
+ * stays an OpenCode call of an unrecorded model.
  */
 export const partitionOpenCodeUsageFacts = (facts: readonly OpenCodeMessageFact[]): OpenCodeUsageFactPartition => {
   const foreignSession =
