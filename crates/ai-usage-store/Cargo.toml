@@ -1,0 +1,27 @@
+[package]
+name = "ai-usage-store"
+description = "Read-only access to the usage database."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ai-usage-domain.workspace = true
+ai-usage-platform.workspace = true
+base64.workspace = true
+hex.workspace = true
+jiff.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+ai-usage-store-writer.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true
