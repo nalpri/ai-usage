@@ -1,4 +1,4 @@
-import { appendFile, writeFile } from 'node:fs/promises';
+import { appendFile, exists, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { type Check, failed, judgeChallenges, passed, refusalOf } from '../checks';
 import { assertBuilt, copyTree } from '../reference/web-build';
@@ -7,6 +7,7 @@ import { type Adapter, referenceAdapter } from '../replay/adapter';
 import { rejectDisagreement, rejectMissedCases } from '../replay/judge';
 import { replay, type Scenario } from '../replay/replay';
 import { INNER } from '../sandbox/environment';
+import type { Sandbox } from '../sandbox/sandbox';
 import { engineCommandRefusal } from '../scenarios/engine-command-refusal';
 import { quotaProviderPoll } from '../scenarios/quota-provider-poll';
 import { quotaTwoAccounts } from '../scenarios/quota-two-accounts';
@@ -157,6 +158,46 @@ const detectsOversteps: Check = {
   },
 };
 
+const HANGING_TIMEOUT_MS = 5000;
+
+/** A replay that hangs is given up by the name of its scenario, and nothing of it is left once that is said. */
+const endsHangingReplay: Check = {
+  id: 'H2.ends-hanging-replay',
+  kind: 'challenge',
+  run: async (context) => {
+    let hanging: Sandbox | undefined;
+    const adapter: Adapter = {
+      ...referenceAdapter,
+      perform: async (sandbox) => {
+        hanging = sandbox;
+        const command = [INNER.bun, '-e', 'setInterval(() => undefined, 1000)'];
+        await sandbox.run({ command, timeoutMs: 2 * HANGING_TIMEOUT_MS });
+        return null;
+      },
+    };
+    const options = {
+      ...referenceRun(context, 'hanging', await context.tree()),
+      adapter,
+      timeoutMs: HANGING_TIMEOUT_MS,
+    };
+    const observed = await refusalOf(() => replay(quotaTwoAccounts, options));
+    // At once, and not after a while: whoever asked removes the files next.
+    const left = { isStarted: hanging !== undefined, processes: hanging?.members().length ?? 0 };
+    if (hanging === undefined || left.processes > 0 || (await exists(options.root))) {
+      return failed('replay.left-behind', left);
+    }
+    const { run } = hanging;
+    return judgeChallenges([
+      { expected: { code: 'harness.replay-timeout' }, fault: 'action that never ends', observed },
+      {
+        expected: { code: 'sandbox.closed' },
+        fault: 'next step of a replay that was given up',
+        observed: await refusalOf(() => run({ command: [INNER.bun, '--version'], timeoutMs: HANGING_TIMEOUT_MS })),
+      },
+    ]);
+  },
+};
+
 const ALTERED_WEB_OUTPUT = 'apps/web/.output-build/sveltekit/server/index.js';
 
 const rejectsAlteredWebBuild: Check = {
@@ -196,5 +237,6 @@ export const h2 = definePacket(import.meta.path, [
   ...REPLAYED.map((scenario) => scenarioCheck('H2', scenario)),
   detectsDisagreement,
   detectsOversteps,
+  endsHangingReplay,
   rejectsAlteredWebBuild,
 ]);

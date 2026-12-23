@@ -15,7 +15,7 @@ import { loadApprovals } from '../traceability/approvals';
 import { type Coverage, type CoverageInput, closeCoverage } from '../traceability/closure';
 import { loadObligations, type Obligations } from '../traceability/obligations';
 import { proveScenario, sealProof } from '../traceability/proof';
-import { detectsMutations, runBesideReference, timeoutFor } from './comparisons';
+import { comparingCheck, detectsMutations, runBesideReference } from './comparisons';
 import { definePacket } from './define';
 import { scenarioCheck } from './scenario-check';
 
@@ -51,9 +51,10 @@ const loadCoverage = async ({ identity }: CheckContext): Promise<Omit<CoverageIn
   scenarios: SCENARIOS,
 });
 
-const closedCoverage: Check = {
+const closedCoverage = comparingCheck({
   id: 'H4.closed-coverage',
   kind: 'requirement',
+  replays: 2 * SCENARIOS.length,
   run: async (context) => {
     const tree = await context.webTree();
     const input = await loadCoverage(context);
@@ -77,8 +78,7 @@ const closedCoverage: Check = {
           rejections: rejections.slice(0, SHOWN).map((rejection) => ({ ...rejection })),
         });
   },
-  timeoutMs: timeoutFor(2 * SCENARIOS.length),
-};
+});
 
 /** The register as if every scenario had just run and agreed: what a gap is then opened in. */
 const assumeProofs = (input: Omit<CoverageInput, 'proofs'>): CoverageInput => {

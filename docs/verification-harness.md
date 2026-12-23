@@ -97,10 +97,12 @@ than forbidden.
 - Closing the sandbox ends every process in it. It fails if one survives or a
   file remains. The sandbox also ends when its runner dies. A check given up at
   its deadline loses its sandboxes before its files are touched.
-- One replay of a scenario has two minutes, however many the check makes. The
-  one that hangs is given up by the name of its scenario. The deadline of a
-  check follows the number of its replays, so a new scenario never uses up the
-  time of the others.
+- One replay of a scenario has two minutes. One that hangs is given up by the
+  name of its scenario, once its sandbox is closed. A check that compares
+  implementations declares how many replays it makes, and its deadline follows
+  that number, so a new scenario never uses up the time of the others. The check
+  of one scenario and those of H2 have two minutes for all they do, as any other
+  check: there the check is given up, by its own name.
 
 Two things are not hidden. The product can read the host path of each mount in
 `/proc/self/mountinfo`. It can also fill the disk of the temporary directory
