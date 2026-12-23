@@ -30,11 +30,15 @@ export const NO_CODEX_LAUNCH_CALLS: CodexLaunchCalls = { calls: [], lost: 0 };
 /** The interaction budget of the session detail contract. */
 const MAX_CODEX_LAUNCH_CALLS = 2048;
 const MAX_IDENTIFIER_LENGTH = 512;
+/** What the session detail contract accepts for a label or an agent type. */
+const MAX_LABEL_LENGTH = 256;
 const OUTPUT_TYPE = /"type"\s*:\s*"function_call_output"/u;
 const CALL_ID = /"call_id"\s*:\s*"([^"\\]+)"/u;
 
 const text = (value: unknown): string | null =>
   typeof value === 'string' && value.trim().length > 0 && value.length <= MAX_IDENTIFIER_LENGTH ? value : null;
+
+const labelText = (value: unknown): string | null => text(value)?.slice(0, MAX_LABEL_LENGTH) ?? null;
 
 const decodedRecord = (value: unknown): Record<string, unknown> => {
   if (typeof value !== 'string') {
@@ -72,12 +76,12 @@ const callFrom = (
   const input = decodedRecord(payload.arguments);
   return {
     agentPath: kind === 'message' ? text(input.target) : null,
-    agentType: text(input.agent_type),
+    agentType: labelText(input.agent_type),
     at: canonicalInstantFromDate(date),
     callId,
     childSessionId: null,
     kind,
-    label: text(input.task_name),
+    label: labelText(input.task_name),
     turnId: turnIdOf(payload),
   };
 };
@@ -127,6 +131,7 @@ export const createCodexLaunchObserver = () => {
 };
 
 const nullableText = (value: unknown): value is string | null => value === null || text(value) !== null;
+const nullableLabel = (value: unknown): value is string | null => value === null || labelText(value) === value;
 
 const parseCodexLaunchCall = (value: unknown): CodexLaunchCall | null => {
   if (!isRecord(value)) {
@@ -136,9 +141,9 @@ const parseCodexLaunchCall = (value: unknown): CodexLaunchCall | null => {
   if (
     !(
       nullableText(agentPath) &&
-      nullableText(agentType) &&
+      nullableLabel(agentType) &&
       nullableText(childSessionId) &&
-      nullableText(label) &&
+      nullableLabel(label) &&
       nullableText(turnId) &&
       typeof at === 'string' &&
       isCanonicalInstant(at)

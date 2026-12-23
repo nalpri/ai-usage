@@ -97,19 +97,22 @@ export const linkNativeLaunches = (input: {
 }): NativeLaunchLinks => {
   const children = createChildLinks(input.children, input.evidence);
   let { childrenOmitted } = input;
-  const interactions = input.launches.map(({ turnIndex, ...launch }): SessionDetailInteraction => {
-    const childId = launch.childSourceSessionId;
-    const linked = childId !== null && children.record(childId, launch, turnIndex);
-    childrenOmitted ||= childId !== null && !linked;
-    return {
-      at: launch.at,
-      childSourceSessionId: linked ? childId : null,
-      kind: launch.kind,
-      label: launch.label,
-      toolUseId: launch.callId,
-      turnIndex,
-    };
-  });
+  // A child takes its round only from an interaction the detail keeps, so it never points at one that was cut.
+  const interactions = input.launches
+    .slice(0, MAX_NATIVE_LAUNCH_INTERACTIONS)
+    .map(({ turnIndex, ...launch }): SessionDetailInteraction => {
+      const childId = launch.childSourceSessionId;
+      const linked = childId !== null && children.record(childId, launch, turnIndex);
+      childrenOmitted ||= childId !== null && !linked;
+      return {
+        at: launch.at,
+        childSourceSessionId: linked ? childId : null,
+        kind: launch.kind,
+        label: launch.label,
+        toolUseId: launch.callId,
+        turnIndex,
+      };
+    });
   const unnamed = input.launches.filter((launch) => launch.childSourceSessionId === null);
   const unanswered = unnamed.filter((launch) => launch.kind === 'spawn').length;
   return {
@@ -125,9 +128,9 @@ export const linkNativeLaunches = (input: {
     interactionAttribution: coverageOf([
       ['launch-not-recorded', children.withoutLaunch()],
       ['unattributed-activity', input.launches.filter((launch) => launch.turnIndex === null).length],
-      ['interaction-budget', Math.max(0, interactions.length - MAX_NATIVE_LAUNCH_INTERACTIONS)],
+      ['interaction-budget', input.launches.length - interactions.length],
       ['interaction-target-unknown', unnamed.length - unanswered],
     ]),
-    interactions: interactions.slice(0, MAX_NATIVE_LAUNCH_INTERACTIONS),
+    interactions,
   };
 };

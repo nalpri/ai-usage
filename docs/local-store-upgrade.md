@@ -840,8 +840,9 @@ two things:
 1. **One re-read of the Claude, Codex and OpenCode histories.** Their collector
    cache versions rise to 32, 35 and 23, because a cached entry now carries the
    session's launches. Cursor is not re-read.
-2. **Launch edges appear for Codex and OpenCode, and Claude gains the immediate
-   agent parent** in the session detail when a sidecar names one. A launch made
+2. **Launch edges appear for Codex and OpenCode.** The Claude session detail also
+   says when a sidecar declares that another agent, not the session itself,
+   launched a child. A launch made
    by a transcript that is no longer on disk cannot be recovered.
 
 No row, token, cost, round or tool count changes: the edges are not report data.

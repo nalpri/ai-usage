@@ -1534,7 +1534,9 @@ const codexLaunchEvidence = (
       return [];
     }
     const launches = codexLaunchesFromCalls(id, calls, children);
-    const launched = new Set(launches.map(({ childSourceSessionId }) => childSourceSessionId));
+    const launched = new Set(
+      launches.flatMap(({ childSourceSessionId, kind }) => (kind === 'spawn' ? [childSourceSessionId] : [])),
+    );
     const evidence = nativeLaunchEvidence({
       complete:
         everythingRead &&

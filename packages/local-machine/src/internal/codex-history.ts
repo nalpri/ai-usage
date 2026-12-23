@@ -2276,7 +2276,18 @@ export const createCodexSessionParser = (captureDetail = false, evidenceOnly = f
       })),
       rejectedLaunches: lost + recorded.length - launches.length,
     });
-    return { ...linked, childDiscovery: links.childDiscovery ?? linked.childDiscovery };
+    if (links.childDiscovery === null || linked.children.length === 0) {
+      return { ...linked, childDiscovery: links.childDiscovery ?? linked.childDiscovery };
+    }
+    // Without the state database only the launches name children, and how many they miss is unknown.
+    return {
+      ...linked,
+      childDiscovery: {
+        omittedCount: null,
+        reasons: [...new Set([...linked.childDiscovery.reasons, 'thread-metadata-unreadable' as const])],
+        status: 'partial' as const,
+      },
+    };
   };
 
   const detailTurns = (finished: CodexSession): SessionDetailTurn[] => {

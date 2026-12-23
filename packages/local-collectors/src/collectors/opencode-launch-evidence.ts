@@ -64,7 +64,9 @@ export const readOpenCodeLaunchEvidence = (
     const { rowsByParent, truncated } = yield* readLaunchRows(db, tables);
     return [...childrenByParent].flatMap(([parentId, children]) => {
       const { launches, rejected } = openCodeLaunchesFromRows(parentId, rowsByParent.get(parentId) ?? []);
-      const launched = new Set(launches.map((launch) => launch.childSourceSessionId));
+      const launched = new Set(
+        launches.flatMap(({ childSourceSessionId, kind }) => (kind === 'spawn' ? [childSourceSessionId] : [])),
+      );
       const evidence = nativeLaunchEvidence({
         complete: !truncated && rejected === 0 && children.every((child) => launched.has(child)),
         evidence: 'opencode-task-part',

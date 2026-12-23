@@ -187,6 +187,17 @@ describe('Codex launch evidence', () => {
     });
   });
 
+  test('without the state database, a child a launch names stays listed and the list is partial', async () => {
+    const home = await writeHome();
+    await rm(path.join(home, '.codex', 'state_5.sqlite'));
+
+    const detail = (await run(home, readCodexSessionAnalysis('root')))?.detail;
+
+    expect(detail?.children.map((child) => child.sourceSessionId)).toEqual(['legacy']);
+    expect(detail?.coverage.childDiscovery).toMatchObject({ omittedCount: null, status: 'partial' });
+    expect(detail?.coverage.childDiscovery.reasons).not.toContain('harness-no-child-evidence');
+  });
+
   test('refuses cached launch calls of another shape', () => {
     const stored = {
       agentPath: '/root/review',

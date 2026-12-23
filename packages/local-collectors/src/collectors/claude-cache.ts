@@ -142,7 +142,8 @@ export interface ClaudeFileResult {
 // Reprice cached rows for the December 13 catalog update.
 // 31: re-read transcripts that could have lost an exact-limit record at a split CRLF.
 // 32: a message to a name (`main`, a teammate) keeps its launch edge without a child; version 31 entries
-// name a child session that never existed.
+// name a child session that never existed. The store keeps the child an edge was first given, so an edge stored
+// from such an entry still names it: no session carries that id, and nothing is drawn from it.
 const CLAUDE_CACHE_VERSION = 32;
 const MAX_DECLARED_CLAUDE_CHILDREN = 512;
 const UNRECOGNIZED_TYPE_NAME = /^[a-zA-Z0-9._-]{1,64}$/;

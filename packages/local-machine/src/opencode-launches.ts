@@ -13,9 +13,12 @@ import {
  * The tool item sits in a legacy `part` row, in the assistant message's content, or, since OpenCode moved parts
  * out of the message again, in a `session_part` row.
  */
+const childColumn = (item: string): string =>
+  `COALESCE(json_extract(${item}, '$.state.metadata.sessionID'), json_extract(${item}, '$.state.metadata.sessionId'))`;
+
 const launchColumns = (item: string, fallbackAt: string): string => `
   COALESCE(json_extract(${item}, '$.callID'), json_extract(${item}, '$.id')) AS call_id,
-  COALESCE(json_extract(${item}, '$.state.metadata.sessionID'), json_extract(${item}, '$.state.metadata.sessionId')) AS child_id,
+  ${childColumn(item)} AS child_id,
   COALESCE(json_extract(${item}, '$.state.input.sessionID'), json_extract(${item}, '$.state.input.task_id')) AS resumed_id,
   COALESCE(json_extract(${item}, '$.state.input.agent'), json_extract(${item}, '$.state.input.subagent_type')) AS agent_type,
   substr(json_extract(${item}, '$.state.input.description'), 1, 256) AS label,
@@ -23,6 +26,10 @@ const launchColumns = (item: string, fallbackAt: string): string => `
 
 const launchTool = (item: string): string =>
   `COALESCE(json_extract(${item}, '$.tool'), json_extract(${item}, '$.name')) IN ('task', 'subagent')`;
+
+/** A fork copies its origin's calls: one that names the child of another session is not a launch of this one. */
+const ownLaunch = (item: string, table: 'session' | 'session_v2', sessionId: string): string =>
+  `NOT EXISTS (SELECT 1 FROM ${table} child WHERE child.id = ${childColumn(item)} AND child.parent_id <> ${sessionId})`;
 
 /** The parents worth scanning in a whole-database read: a content scan of every message is far dearer. */
 const parentsOf = (table: 'session' | 'session_v2'): string =>
@@ -32,13 +39,16 @@ const legacyLaunches = (sessions: string): string => `
 SELECT session_id, message_id, ${launchColumns('data', 'time_created')}
 FROM part
 WHERE session_id ${sessions} AND ${OPENCODE_TOOL_PART_PREDICATE} AND ${launchTool('data')}
+  AND ${ownLaunch('part.data', 'session', 'part.session_id')}
 ORDER BY session_id, at, call_id
 LIMIT ?`;
 
+/** The message's own creation is not the call's: a call its item does not date is counted, never placed. */
 const contentLaunches = (sessions: string): string => `
-SELECT sm.session_id, sm.id AS message_id, ${launchColumns('c.value', 'sm.time_created')}
+SELECT sm.session_id, sm.id AS message_id, ${launchColumns('c.value', 'NULL')}
 FROM session_message sm, json_each(sm.data, '$.content') c
 WHERE sm.session_id ${sessions} AND ${OPENCODE_V2_TOOL_CONTENT_PREDICATE} AND ${launchTool('c.value')}
+  AND ${ownLaunch('c.value', 'session_v2', 'sm.session_id')}
 ORDER BY sm.session_id, at, call_id
 LIMIT ?`;
 
@@ -46,6 +56,7 @@ const partLaunches = (sessions: string): string => `
 SELECT session_id, message_id, ${launchColumns('data', 'time_created')}
 FROM session_part
 WHERE session_id ${sessions} AND type = 'tool' AND json_valid(data) AND ${launchTool('data')}
+  AND ${ownLaunch('session_part.data', 'session_v2', 'session_part.session_id')}
 ORDER BY session_id, at, call_id
 LIMIT ?`;
 
@@ -88,7 +99,7 @@ const boundedText = (value: unknown, maximumLength: number): string | null => {
 
 /**
  * The launches of one session, oldest first. A call that resumes a session, or names one an earlier call already
- * started, is a message to it. `rejected` counts the calls without a usable id or date, which are never placed.
+ * started, is a message to it. A call that asked to resume a session and answered with another one started it. `rejected` counts the calls without a usable id or date, which are never placed.
  */
 export const openCodeLaunchesFromRows = (
   sourceSessionId: string,
@@ -104,6 +115,7 @@ export const openCodeLaunchesFromRows = (
       continue;
     }
     const childId = boundedText(row.child_id, 512);
+    const resumedId = boundedText(row.resumed_id, 512);
     calls.set(callId, {
       agentType: boundedText(row.agent_type, 256),
       at: at.value.toISOString(),
@@ -111,7 +123,7 @@ export const openCodeLaunchesFromRows = (
       childSourceSessionId: childId === sourceSessionId ? null : childId,
       label: boundedText(row.label, 256),
       messageId: boundedText(row.message_id, 512),
-      resumes: boundedText(row.resumed_id, 512) !== null,
+      resumes: resumedId !== null && (childId === null || childId === resumedId),
     });
   }
   const started = new Set<string>();
