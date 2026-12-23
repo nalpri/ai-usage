@@ -1,14 +1,14 @@
 import { describe, expect, test } from 'bun:test';
-import type { FocusedCalendarHeatmap, FocusedTimelineData } from '@ai-usage/report-core/focused-report-query';
+import type { FocusedTimelineData } from '@ai-usage/report-core/focused-report-query';
 import { apiPriceMeasurement } from '@ai-usage/report-core/provenance';
 import {
+  missingCounterMention,
   presentTimelineSeries,
   presentTimelineValue,
   resolveTimelineMetric,
   retainTimelineTickLabels,
   timelineGapValue,
   timelineMetricLabel,
-  timelineMissingCounterMentions,
   timelineOtherDisclosure,
   timelineReadoutFor,
   timelineSeriesIsFilterable,
@@ -51,59 +51,15 @@ const timeline = (grandTotal: number): FocusedTimelineData => ({
   unclassified: null,
 });
 
-describe('timeline buckets without any token counter (ADR 0118)', () => {
-  const day = (offset: number): string => new Date(2026, 5, 1 + offset).toISOString();
-  /** Consecutive days of [sessions, sessions without counters]. */
-  const calendar = (...counts: [number, number][]): FocusedCalendarHeatmap => ({
-    monthLabels: [''],
-    todayKey: '2026-06-30',
-    weeks: [
-      {
-        days: [
-          null,
-          ...counts.map(([sessions, unmeasuredSessions], index) => ({
-            cost: 0,
-            date: day(index),
-            level: 0,
-            priceMeasurement: measured,
-            sessions,
-            ...(sessions > 0 ? { unmeasuredSessions } : {}),
-          })),
-        ],
-      },
-    ],
-  });
-  const buckets = (...entries: [offset: number, sessions: number][]): Pick<FocusedTimelineData, 'buckets'> => ({
-    buckets: entries.map(([offset, sessions]) => ({
-      byKey: {},
-      date: day(offset),
-      priceMeasurement: measured,
-      sessions,
-      tokens: 0,
-      total: 0,
-      unclassified: null,
-    })),
-  });
-
-  test('names a day only when none of its sessions was measured', () => {
-    const mentions = timelineMissingCounterMentions(
-      buckets([0, 1], [1, 2], [2, 0], [3, 3]),
-      calendar([1, 1], [2, 1], [0, 0], [3, 3]),
-    );
-    expect([...mentions]).toEqual([
-      [0, '1 of 1 sessions without token counters'],
-      [3, '3 of 3 sessions without token counters'],
-    ]);
-  });
-
-  test('names a longer bucket when every day in it is unmeasured, and never from days the calendar left out', () => {
-    const counts = calendar([2, 2], [0, 0], [1, 1], [1, 1], [1, 0]);
-    expect([...timelineMissingCounterMentions(buckets([0, 3], [3, 2]), counts)]).toEqual([
-      [0, '3 of 3 sessions without token counters'],
-    ]);
-    // The first bucket holds four sessions, and the calendar shows three of them.
-    expect([...timelineMissingCounterMentions(buckets([-7, 4], [3, 2]), counts)]).toEqual([]);
-    expect([...timelineMissingCounterMentions(buckets([0, 3]), null)]).toEqual([]);
+describe('timeline totals without any token counter (ADR 0118)', () => {
+  test.each([
+    { minTokens: 1, sessions: 3, tokens: 0, mention: '3 of 3 sessions without token counters' },
+    { minTokens: 1, sessions: 3, tokens: 1, mention: null },
+    { minTokens: 1, sessions: 0, tokens: 0, mention: null },
+    // This report keeps measured sessions without any token: nothing tells them from the others.
+    { minTokens: 0, sessions: 3, tokens: 0, mention: null },
+  ])('names them only when the report keeps no measured session without tokens (%j)', ({ mention, ...totals }) => {
+    expect(missingCounterMention(totals, totals.minTokens)).toBe(mention);
   });
 });
 

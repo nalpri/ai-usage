@@ -135,11 +135,7 @@
     ProvenanceMarker,
     timelineHoverLayer,
   } from '@ai-usage/design-system/svelte';
-  import type {
-    FocusedCalendarHeatmap,
-    FocusedTimelineData,
-    FocusedTimelineSeries,
-  } from '@ai-usage/report-core/focused-report-query';
+  import type { FocusedTimelineData, FocusedTimelineSeries } from '@ai-usage/report-core/focused-report-query';
   import { type ApiPriceMeasurement, apiPriceMeasurement } from '@ai-usage/report-core/provenance';
   import { tick as afterDomUpdate, onMount } from 'svelte';
   import type { ResolvedTimelineMetric, TimelineValue } from '../../../foundation/overview-model';
@@ -148,6 +144,7 @@
   import {
     type CampaignSeriesPresenter,
     type MachineSeriesPresenter,
+    missingCounterMention,
     presentTimelineSeries,
     presentTimelineValue,
     resolveTimelineMetric,
@@ -155,7 +152,6 @@
     type TimelineValuePresentation,
     timelineGapValue,
     timelineMetricLabel,
-    timelineMissingCounterMentions,
     timelineOtherDisclosure,
     timelineReadoutFor,
     timelineSeriesIsFilterable,
@@ -164,6 +160,7 @@
   } from './timeline-model';
   import {
     classifiedBucketPriceMeasurement,
+    classifiedBucketValue,
     lowerBoundWindowLabel,
     type SelectedWindowSummary,
     timelineBucketCenterPercent,
@@ -180,11 +177,11 @@
 
   interface Props {
     activeSeriesKeys?: readonly string[];
-    /** The calendar of the same filtered history: the only one of the two that counts sessions without counters. */
-    calendar?: FocusedCalendarHeatmap | null;
     /** What the legend lists and divides shares by; the last exact summary while `summary` is a lower bound. */
     legendSummary?: VisibleTimelineSummary | null;
     machineFreshnessStatus?: string | null;
+    /** The report leaves out measured sessions with fewer tokens; 0 when it leaves none out. */
+    minTokens?: number;
     onDimensionFilter?: (dimension: FocusedTimelineData['dimension'], key: string) => void;
     onInspect?: (index: number) => void;
     presentCampaignSeries?: CampaignSeriesPresenter;
@@ -203,8 +200,8 @@
 
   let {
     activeSeriesKeys = [],
-    calendar = null,
     machineFreshnessStatus = null,
+    minTokens = 0,
     onDimensionFilter = () => undefined,
     onInspect = () => undefined,
     presentCampaignSeries: campaignPresenter = unchangedCampaignSeries,
@@ -279,21 +276,18 @@
   };
   const presentedAmount = (amount: number, total: number, priceMeasurement: ApiPriceMeasurement) =>
     presentTimelineValue(amount, total, value, metric, priceMeasurement);
-  const missingCounterMentions = $derived(
-    timeline && value === 'cost' ? timelineMissingCounterMentions(timeline, calendar) : new Map<number, string>(),
-  );
-  /** The value of a whole bucket, or the part of it the origin gap leaves out. */
+  const missingCounters = (totals: { readonly sessions: number; readonly tokens: number }): string | null =>
+    value === 'cost' ? missingCounterMention(totals, minTokens) : null;
+  /** The value of a bucket, or of the part its origin gap leaves out, unless none of its sessions was measured. */
   const presentedBucketAmount = (
-    index: number,
+    mention: string | null,
     amount: number,
     total: number,
     priceMeasurement: ApiPriceMeasurement,
-  ): TimelineValuePresentation & { readonly mention: string | null } => {
-    const mention = missingCounterMentions.get(index) ?? null;
-    return mention
+  ): TimelineValuePresentation & { readonly mention: string | null } =>
+    mention
       ? { label: '—', mention, provenance: null, title: mention }
       : { ...presentedAmount(amount, total, priceMeasurement), mention };
-  };
   const accessibleAmount = (presentation: ReturnType<typeof presentedBucketAmount>): string => {
     const label = presentation.mention ? `${presentation.label} · ${presentation.mention}` : presentation.label;
     return presentation.provenance ? `${label}. ${presentation.provenance.label}.` : label;
@@ -579,7 +573,11 @@
       >
         {#each bars as bar (bar.bucket.date)}
           {@const barValue = presentedBucketAmount(
-            bar.index,
+            missingCounters(bar.bucket) ??
+              missingCounters({
+                sessions: classifiedBucketValue(bar.bucket, 'sessions'),
+                tokens: classifiedBucketValue(bar.bucket, 'tokens'),
+              }),
             bar.total,
             bar.total,
             classifiedBucketPriceMeasurement(bar.bucket),
@@ -674,9 +672,9 @@
     {#if timeline.dimension === 'machine' && machineFreshnessStatus}
       <p class={percentage} data-machine-freshness-status>{machineFreshnessStatus}</p>
     {/if}
-    {#if readoutData && inspectedIndex !== null}
+    {#if readoutData}
       {@const readoutValue = presentedBucketAmount(
-        inspectedIndex,
+        missingCounters(readoutData.bucket),
         readoutData.total,
         readoutData.total,
         readoutData.bucket.priceMeasurement,
@@ -714,7 +712,7 @@
         {/each}
         {#if readoutData.bucket.unclassified}
           {@const gapValue = presentedBucketAmount(
-            inspectedIndex,
+            missingCounters(readoutData.bucket.unclassified),
             timelineGapValue(readoutData.bucket.unclassified, readoutData.metric),
             readoutData.total,
             readoutData.bucket.unclassified.priceMeasurement,
@@ -722,7 +720,7 @@
           <div class={readoutRow} title={originGapDescription(readoutData.bucket.unclassified)}>
             <span>Not classified</span>
             <span class={valueWithMarker}
-              >{gapValue.label}
+              >{gapValue.label}{gapValue.mention ? ` · ${gapValue.mention}` : ''}
               {#if gapValue.provenance}
                 <ProvenanceMarker facts={[gapValue.provenance]} />
               {/if}</span
