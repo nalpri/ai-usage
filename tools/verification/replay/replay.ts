@@ -20,17 +20,20 @@ import { conversationsOf } from './conversations';
 import { operationsAskedFor, storeObjectsRead } from './exercised';
 import { type FileIdentities, nameFileIdentities } from './file-identity';
 import { fileRecords, isStorePrivate } from './files';
+import { configurationFiles, INSTALLATION } from './installation';
 import { createLabeller, identifiersIn } from './opaque';
-import { atPlaces, labelPlaces } from './places';
+import { atPlaces, fileBelowWork, labelPlaces } from './places';
 import { labelContent, readContent, type StoreDump } from './store-content';
 
 export interface Player {
+  /** Gives the installation another configuration, as its owner would between two actions. */
+  readonly configure: (configuration: JsonValue) => Promise<void>;
   /**
-   * Performs one action at one instant and records what came of it under a name unique in the scenario. `<home>` in it
-   * is the home directory of the implementation.
+   * Performs one action at one instant and records what came of it under a name unique in the scenario. `<home>` and
+   * `<installation>` in it are those of the implementation.
    */
   readonly play: (name: string, action: Action, at: string) => Promise<JsonValue>;
-  /** Adds synthetic history below the home directory, as a coding tool would between two actions. */
+  /** Adds files as a fixture has them, as a coding tool would between two actions. */
   readonly write: (files: Fixture['files']) => Promise<void>;
 }
 
@@ -46,7 +49,12 @@ export interface Scenario {
   readonly cases: readonly Case[];
   /** Sources that a command makes the application collect. Nothing the command says names them. */
   readonly collects?: readonly `collection.source/${string}`[];
-  /** File paths are relative to the home directory, which their content may name as `<home>`. */
+  /**
+   * What the installation is configured to do, whichever way an implementation reads it. The installation then has a
+   * directory of its own, which the application may write to. Without one it is the product's, with what that says.
+   */
+  readonly configuration?: JsonValue;
+  /** File paths are relative to the home directory, or start with `<installation>`. Their content may name both. */
   readonly fixture: Fixture;
   readonly id: string;
   /** The points at which it kills the application. */
@@ -151,12 +159,11 @@ const record = async (
   sandbox: Sandbox,
   scenario: Scenario,
   { adapter, timeZone = 'UTC' }: ReplayOptions,
-  homeBelowWork: string,
 ): Promise<Recording> => {
   const { places } = adapter;
   const { work } = sandbox.world;
-  const belowHome = (file: string): string => path.posix.join(homeBelowWork, file);
-  const sources = new Set(Object.keys(scenario.fixture.files).map(belowHome));
+  const { configuration } = scenario;
+  const sources = new Set(Object.keys(scenario.fixture.files).map((file) => fileBelowWork(file, places)));
   const look = () => captureTree(work, isHarnessFile);
   const actions: Seen[] = [];
   const inputs: JsonValue[] = [{ timeZone }];
@@ -171,9 +178,28 @@ const record = async (
       }
     }
   };
+  const configure = async (configured: JsonValue): Promise<void> => {
+    declare(configured);
+    inputs.push({ configuration: configured });
+    const files = configurationFiles(adapter.configuration(atPlaces(configured, places)));
+    await sandbox.write(files);
+    for (const file of Object.keys(files)) {
+      sources.add(file);
+    }
+  };
+  if (configuration !== undefined) {
+    await configure(configuration);
+  }
   let before = await look();
   let stored = await readStore(sandbox, places, before.identities);
   await scenario.perform({
+    configure: async (configured) => {
+      if (configuration === undefined) {
+        throw new VerificationRefusal('replay.no-installation', `${scenario.id} declares no configuration to change.`);
+      }
+      await configure(configured);
+      before = await look();
+    },
     play: async (name, action, at) => {
       if (actions.some((earlier) => earlier.record.name === name)) {
         throw new VerificationRefusal('replay.duplicate-action', `${scenario.id} performs ${name} twice.`);
@@ -187,7 +213,8 @@ const record = async (
       const clock: Clock = { at, mode: 'frozen' };
       const callsBefore = sandbox.calls().length;
       const isStore = action.kind === 'store';
-      const moment = { action: name, clock, timeZone };
+      const installation = configuration === undefined ? {} : { installation: INSTALLATION };
+      const moment = { action: name, clock, ...installation, timeZone };
       const outcome = isStore ? null : await adapter.perform(sandbox, atPlaces(action, places), moment);
       // Before anything is read from the host: nothing may move the files meanwhile.
       const leftRunning = await sandbox.endLeftovers();
@@ -224,7 +251,7 @@ const record = async (
     write: async (files) => {
       declare(files as unknown as JsonValue);
       inputs.push(files as unknown as JsonValue);
-      const placed = Object.entries(files).map(([file, content]) => [belowHome(file), content] as const);
+      const placed = Object.entries(files).map(([file, content]) => [fileBelowWork(file, places), content] as const);
       await sandbox.write(atPlaces(Object.fromEntries(placed), places));
       for (const [file] of placed) {
         sources.add(file);
@@ -257,18 +284,14 @@ export const replay = async (scenario: Scenario, options: ReplayOptions): Promis
   const declared = decodeFixture(scenario.fixture);
   const fixtureSha256 = digestJson(declared as unknown as JsonValue);
   const { places } = options.adapter;
-  const homeBelowWork = path.posix.relative(INNER.work, places.home);
-  const files = Object.entries(declared.files).map(([file, content]) => [
-    path.posix.join(homeBelowWork, file),
-    content,
-  ]);
+  const files = Object.entries(declared.files).map(([file, content]) => [fileBelowWork(file, places), content]);
   const fixture = { ...declared, files: atPlaces(Object.fromEntries(files), places) };
   let { tree } = options;
   for (const point of scenario.interruptions ?? []) {
     tree = await withInterruption(tree, options.adapter.interruptions[point]);
   }
   const recording = await withSandbox({ fixture, layout: places, root: options.root, tree }, (sandbox) =>
-    record(sandbox, scenario, options, homeBelowWork),
+    record(sandbox, scenario, options),
   );
   const performed = new Set(recording.actions.map(({ record: { name } }) => name));
   const unknown = Object.keys(scenario.undecided ?? {}).find((name) => !performed.has(name));

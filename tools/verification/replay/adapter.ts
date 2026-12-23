@@ -6,6 +6,7 @@ import type { Sandbox, StepResult } from '../sandbox/sandbox';
 import type { HttpRequest, InterruptionPoint, ProductAction } from './action';
 import type { Alteration, Interruption } from './alterations';
 import { comparedHeaders } from './headers';
+import { asModule, type ConfigurationFile } from './installation';
 import { framed, unframed } from './procedures';
 import { performSteps } from './steps';
 import { withoutTelemetry } from './telemetry';
@@ -41,6 +42,8 @@ export interface Moment {
   /** The scenario's name for the action. An implementation is not told it. */
   readonly action: string;
   readonly clock: Clock;
+  /** The directory of its installation when the scenario configures one. Otherwise it is the product's own. */
+  readonly installation?: string;
   readonly timeZone: string;
 }
 
@@ -53,6 +56,8 @@ export interface Places extends Layout {
 
 /** How one implementation is invoked. The runner owns the sandbox, the inputs and every observation. */
 export interface Adapter {
+  /** The file it reads the configuration of its installation from. */
+  readonly configuration: (configuration: JsonValue) => ConfigurationFile;
   readonly id: string;
   /** What lets it be killed at each point. Applied to the scenarios that ask for it, and to no other. */
   readonly interruptions: Readonly<Record<InterruptionPoint, Interruption>>;
@@ -103,7 +108,10 @@ const BUN = [INNER.bun, '--no-env-file'];
  * What the production launcher sets: where the log goes, as the checkout is read-only here, and the installation both
  * servers belong to. A web server finds only the engine of its own.
  */
-const environmentOf = ({ logs, product }: Places) => ({ AI_USAGE_LOG_DIR: logs, AI_USAGE_ROOT_DIR: product });
+const environmentOf = ({ logs, product }: Places, installation = product) => ({
+  AI_USAGE_LOG_DIR: logs,
+  AI_USAGE_ROOT_DIR: installation,
+});
 
 const engineCommand = ({ product }: Places): string[] => [...BUN, `${product}/apps/usage-engine/src/main.ts`];
 
@@ -174,11 +182,13 @@ const INTERRUPTIONS: Adapter['interruptions'] = {
 
 /** The TypeScript application, invoked the way its own scripts invoke it, at the places it is given. */
 export const typeScriptAdapter = (id: string, places: Places): Adapter => ({
+  configuration: asModule,
   id,
   interruptions: INTERRUPTIONS,
-  perform: async (sandbox, action, { action: name, clock, timeZone }) => {
+  perform: async (sandbox, action, moment) => {
+    const { clock, installation, timeZone } = moment;
     const { enginePort, product } = places;
-    const environment = { ...environmentOf(places), TZ: timeZone };
+    const environment = { ...environmentOf(places, installation), TZ: timeZone };
     const run = (
       command: readonly string[],
       {
@@ -209,7 +219,7 @@ export const typeScriptAdapter = (id: string, places: Places): Adapter => ({
         clock,
         command,
         ...(cwd === undefined ? {} : { cwd }),
-        env: { ...environment, ...env },
+        env: { ...env, ...environment },
         timeoutMs: SERVER_TIMEOUT_MS,
       });
       let hasEnded = false;
@@ -314,7 +324,7 @@ export const typeScriptAdapter = (id: string, places: Places): Adapter => ({
       case 'steps':
         return performSteps(action, {
           beside: (during) => serve(engineServer, during),
-          perform: (step) => typeScriptAdapter(id, places).perform(sandbox, step, { action: name, clock, timeZone }),
+          perform: (step) => typeScriptAdapter(id, places).perform(sandbox, step, moment),
         });
       case 'import-quota':
         return seam('import-quota', { dbPath: database, importedAt: action.importedAt, items: action.events });

@@ -321,10 +321,10 @@
     }
   },
   "counts": {
-    "cases": { "covered": 65, "pending": 0 },
-    "cli.command": { "covered": 34, "pending": 11 },
-    "collection.source": { "covered": 3, "pending": 62 },
-    "engine.command": { "covered": 9, "pending": 66 },
+    "cases": { "covered": 73, "pending": 0 },
+    "cli.command": { "covered": 36, "pending": 9 },
+    "collection.source": { "covered": 6, "pending": 59 },
+    "engine.command": { "covered": 12, "pending": 63 },
     "engine.endpoint": { "covered": 3, "pending": 9 },
     "engine.mode": { "covered": 6, "pending": 6 },
     "mcp.tool": { "covered": 0, "pending": 21 },
@@ -349,8 +349,14 @@
     "cli.command": {
       "CursorImport": {
         "evidence": {
-          "answer": [],
-          "effects": [],
+          "answer": [
+            "config.effective-values/import",
+            "config.effective-values/after-the-import"
+          ],
+          "effects": [
+            "config.effective-values/public-files",
+            "config.effective-values/import"
+          ],
           "refusal": ["cli.refused-lines/reasons", "cli.refused-lines/effects"]
         },
         "packet": "C1"
@@ -430,7 +436,11 @@
       "MachineSetLabel": {
         "evidence": {
           "answer": ["cli.stored-lookups/machine"],
-          "effects": ["cli.stored-lookups/public-files"],
+          "effects": [
+            "cli.stored-lookups/public-files",
+            "config.effective-values/public-files",
+            "config.effective-values/after-changes-at-once"
+          ],
           "refusal": ["cli.refused-lines/reasons", "cli.refused-lines/effects"]
         },
         "packet": "C2"
@@ -494,14 +504,19 @@
             "cli.reports/colour",
             "cli.reports/csv",
             "cli.reports/payload",
-            "cli.reports/fresh"
+            "cli.reports/fresh",
+            "config.effective-values/both-files",
+            "config.invalid-values/stored-report-stays",
+            "config.invalid-values/repaired"
           ],
           "effects": ["cli.reports/stored-read-effects"],
           "refusal": [
             "store.missing/commands",
             "store.missing/effects",
             "cli.refused-lines/reasons",
-            "cli.refused-lines/effects"
+            "cli.refused-lines/effects",
+            "config.invalid-values/refused",
+            "config.invalid-values/effects"
           ]
         },
         "packet": "P"
@@ -602,7 +617,10 @@
           "absent": [],
           "degraded": [],
           "disabled": [],
-          "healthy": [],
+          "healthy": [
+            "config.effective-values/both-files",
+            "config.effective-values/after-the-import"
+          ],
           "resumed": []
         },
         "packet": "C1"
@@ -641,7 +659,7 @@
         "evidence": {
           "absent": [],
           "degraded": [],
-          "disabled": [],
+          "disabled": ["config.effective-values/both-files"],
           "healthy": [],
           "resumed": []
         },
@@ -661,7 +679,7 @@
         "evidence": {
           "absent": [],
           "degraded": [],
-          "disabled": [],
+          "disabled": ["config.effective-values/after-changes-at-once"],
           "healthy": [],
           "resumed": []
         },
@@ -738,7 +756,14 @@
         "packet": "C3"
       },
       "replace-project-aliases": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [
+            "config.effective-values/public-files",
+            "config.effective-values/after-changes-at-once"
+          ],
+          "refusal": []
+        },
         "packet": "C2"
       },
       "replace-project-groups": {
@@ -758,7 +783,11 @@
         "packet": "C1"
       },
       "set-campaign-label-override": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": ["config.effective-values/public-files"],
+          "refusal": []
+        },
         "packet": "C2"
       },
       "set-machine-label": {
@@ -778,7 +807,14 @@
         "packet": "C2"
       },
       "set-source-enabled": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [
+            "config.effective-values/public-files",
+            "config.effective-values/after-changes-at-once"
+          ],
+          "refusal": []
+        },
         "packet": "C1"
       },
       "start-delegation": {

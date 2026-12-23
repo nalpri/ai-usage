@@ -1,4 +1,5 @@
 import { CLI_MUTATIONS } from './cli';
+import { CONFIG_MUTATIONS } from './config';
 import type { Mutation } from './mutation';
 import { QUOTA_MUTATIONS } from './quota';
 import { REFUSAL_MUTATIONS } from './refusal';
@@ -12,4 +13,5 @@ export const MUTATIONS: readonly Mutation[] = [
   ...REFUSAL_MUTATIONS,
   ...STORE_MUTATIONS,
   ...CLI_MUTATIONS,
+  ...CONFIG_MUTATIONS,
 ];

@@ -125,6 +125,12 @@ changed is told of the whole action. Many questions that change nothing cost
 about as much as one this way. A scenario names the home directory `<home>`, in
 an argument or in a file it brings: an implementation may have it anywhere.
 
+A scenario may also configure the installation. It says what the settings are,
+and each adapter writes them where its implementation reads them: the reference
+runs `ai-usage.config.ts`, a port reads `ai-usage.config.json`. The
+installation then has a directory of its own, `<installation>`, that the
+application may write to, and the scenario may change its settings on the way.
+
 | Scenario | What it holds the application to |
 | --- | --- |
 | `quota.window-coverage` | Six confirmations of one value make four intervals, two segments and one gap. A replay adds nothing. The stored feed turns stale after fifteen minutes |
@@ -138,6 +144,8 @@ an argument or in a file it brings: an implementation may have it anywhere.
 | `cli.reports` | One history as a table, as rows, as CSV and as a payload, sorted and filtered, collected by the command, by an engine beside it, or read from the store |
 | `cli.portable-files` | An export only its owner can read. Files merged twice or in another order make one report, and what they disagree on is said |
 | `cli.stored-lookups` | The identity and the name of the machine, a quota and its history, the context of some work and delegated jobs, with an engine and without one |
+| `config.effective-values` | What the home directory and the installation set, which of them wins, where a relative path starts, what is imported below the installation, and four settings changed at once |
+| `config.invalid-values` | Four configurations that cannot be used: what would write is refused, what was stored is still read, and nothing in the file is repeated |
 
 Every scenario runs twice at once and the two observations must be equal. Each
 scenario then has facts of its own to meet, so that two runs that fail alike do
