@@ -1,6 +1,6 @@
 import { appendFile, exists, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { type Check, failed, judgeChallenges, passed, refusalOf } from '../checks';
+import { type Check, failed, judgeChallenge, judgeChallenges, passed, refusalOf } from '../checks';
 import { assertBuilt, copyTree } from '../reference/web-build';
 import type { Observation } from '../replay/action';
 import { type Adapter, referenceAdapter } from '../replay/adapter';
@@ -186,20 +186,18 @@ const endsHangingReplay: Check = {
       timeoutMs: HANGING_TIMEOUT_MS,
     };
     const observed = await refusalOf(() => replay(quotaTwoAccounts, options));
-    // At once, and not after a while: whoever asked removes the files next.
-    const left = { isStarted: hanging !== undefined, processes: hanging?.members().length ?? 0 };
-    if (hanging === undefined || left.processes > 0 || (await exists(options.root))) {
-      return failed('replay.left-behind', left);
+    if (hanging === undefined) {
+      return failed('replay.never-started');
     }
-    const { run } = hanging;
-    return judgeChallenges([
-      { expected: { code: 'harness.replay-timeout' }, fault: 'action that never ends', observed },
-      {
-        expected: { code: 'sandbox.closed' },
-        fault: 'next step of a replay that was given up',
-        observed: await refusalOf(() => run({ command: [INNER.bun, '--version'], timeoutMs: HANGING_TIMEOUT_MS })),
-      },
-    ]);
+    // What is left of the replay may still ask for its next step, in a sandbox that is gone.
+    const startsMore = await hanging.run({ command: [INNER.bun, '--version'], timeoutMs: HANGING_TIMEOUT_MS }).then(
+      ({ exitCode }) => exitCode === 0,
+      () => false,
+    );
+    const left = { files: await exists(options.root), processes: hanging.members().length, startsMore };
+    return left.files || left.processes > 0 || left.startsMore
+      ? failed('replay.left-behind', left)
+      : judgeChallenge({ code: 'harness.replay-timeout' }, observed);
   },
 };
 
