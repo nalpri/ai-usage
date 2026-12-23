@@ -11,7 +11,7 @@ use super::payload::{instant, percent, remaining_percent, text};
 use super::reading::{Provider, Reading};
 use super::window::{QuotaWindow, QuotaWindowScope};
 
-const PROVIDER: Provider = Provider {
+pub const PROVIDER: Provider = Provider {
     key: "claude",
     label: "Claude",
     source_key: "claude-agent-sdk",

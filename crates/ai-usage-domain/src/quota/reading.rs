@@ -1,4 +1,4 @@
-//! What a source knows of a reading, and the provider does not say.
+//! What a source knows of a reading, and the provider does not say in it.
 
 use jiff::Timestamp;
 
@@ -15,10 +15,13 @@ pub struct Reading {
     pub observed_at: Timestamp,
 }
 
-pub(super) struct Provider {
-    pub(super) key: &'static str,
-    pub(super) label: &'static str,
-    pub(super) source_key: &'static str,
+/// A provider whose client is asked, as the store and the operator know it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Provider {
+    pub key: &'static str,
+    pub label: &'static str,
+    /// The source of what its client answers, which is not the only one: a provider can have a history besides.
+    pub source_key: &'static str,
 }
 
 impl Provider {

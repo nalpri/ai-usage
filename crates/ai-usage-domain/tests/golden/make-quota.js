@@ -21,11 +21,44 @@ const reader = { machineId: 'machine-one', machineLabel: 'Machine one', observed
 
 const window = (change) => ({ resetsAt: RESETS_AT, usedPercent: 20, windowDurationMins: 300, ...change });
 /** A snapshot of an older client, which says nothing of models and spending. */
-const older = (change) => ({ limitId: 'codex', limitName: null, planType: 'pro', primary: window(), secondary: null, ...change });
+const older = (change) => ({
+  limitId: 'codex',
+  limitName: null,
+  planType: 'pro',
+  primary: window(),
+  secondary: null,
+  ...change,
+});
 const current = (change) =>
-  older({ individualLimit: null, normalModelSlug: null, rateLimitReachedType: null, spendControlReached: false, ...change });
+  older({
+    individualLimit: null,
+    normalModelSlug: null,
+    rateLimitReachedType: null,
+    spendControlReached: false,
+    ...change,
+  });
 const durations = [1, 90, 60, 300, 1439, 1440, 2880, 10_080, 40_320, 43_200, 44_640, 44_641, 1e308, 0, -5, 0.5, 1e25];
-const values = [null, true, '', '  ', ' 42 ', '1e1', '0x10', '1_0', 'Infinity', '1e999', -5, 100, 150, 0, 33.333, 1e-9, {}, [], [5]];
+const values = [
+  null,
+  true,
+  '',
+  '  ',
+  ' 42 ',
+  '1e1',
+  '0x10',
+  '1_0',
+  'Infinity',
+  '1e999',
+  -5,
+  100,
+  150,
+  0,
+  33.333,
+  1e-9,
+  {},
+  [],
+  [5],
+];
 const credit = (change) => ({ expiresAt: RESETS_AT, grantedAt: null, status: 'available', title: 'Reset', ...change });
 const credits = (rateLimitResetCredits) => ({ rateLimitResetCredits, rateLimits: older() });
 
@@ -45,8 +78,12 @@ const codex = {
   'a current client with a window that started again': { rateLimits: current({ primary: window({ resetsAt: 1 }) }) },
   'a current client that says no duration': { rateLimits: current({ primary: window({ windowDurationMins: null }) }) },
   'a current client that is used up': { rateLimits: current({ secondary: window({ usedPercent: 120 }) }) },
-  'an individual limit with room': { rateLimits: current({ individualLimit: { remainingPercent: 40, resetsAt: RESETS_AT } }) },
-  'an individual limit without room': { rateLimits: current({ individualLimit: { remainingPercent: 0, resetsAt: RESETS_AT } }) },
+  'an individual limit with room': {
+    rateLimits: current({ individualLimit: { remainingPercent: 40, resetsAt: RESETS_AT } }),
+  },
+  'an individual limit without room': {
+    rateLimits: current({ individualLimit: { remainingPercent: 0, resetsAt: RESETS_AT } }),
+  },
   'an individual limit of another type': { rateLimits: current({ individualLimit: 'none' }) },
   'a scope that is not known': { rateLimits: current({ limitId: 'other', limitName: ' Other ' }) },
   'a model that is not trimmed': { rateLimits: current({ normalModelSlug: ' gpt ' }) },
@@ -73,7 +110,12 @@ const codex = {
   ...Object.fromEntries(
     durations.map((windowDurationMins) => [
       `a window of ${windowDurationMins} minutes`,
-      { rateLimits: older({ primary: window({ windowDurationMins }), secondary: window({ windowDurationMins: String(windowDurationMins) }) }) },
+      {
+        rateLimits: older({
+          primary: window({ windowDurationMins }),
+          secondary: window({ windowDurationMins: String(windowDurationMins) }),
+        }),
+      },
     ]),
   ),
   ...Object.fromEntries(
@@ -88,12 +130,17 @@ const codex = {
     ]),
   ),
   'instants as texts': {
-    rateLimits: older({ primary: window({ resetsAt: '2026-07-15T13:00:00+02:00' }), secondary: window({ resetsAt: String(RESETS_AT) }) }),
+    rateLimits: older({
+      primary: window({ resetsAt: '2026-07-15T13:00:00+02:00' }),
+      secondary: window({ resetsAt: String(RESETS_AT) }),
+    }),
   },
   'instants past every date': {
     rateLimits: older({ primary: window({ resetsAt: 1e15 }), secondary: window({ resetsAt: 253_402_300_800 }) }),
   },
-  'a fraction of a second': { rateLimits: older({ primary: window({ resetsAt: 1.9999 }), secondary: window({ resetsAt: -1.9999 }) }) },
+  'a fraction of a second': {
+    rateLimits: older({ primary: window({ resetsAt: 1.9999 }), secondary: window({ resetsAt: -1.9999 }) }),
+  },
   'a blank plan and names': { rateLimits: older({ limitId: ' ', limitName: ' ', planType: ' ' }) },
   'no saved reset': credits({ availableCount: 0, credits: [] }),
   'the count of the saved resets alone': credits({ availableCount: 3 }),
@@ -109,7 +156,10 @@ const codex = {
     ],
   }),
   'too many saved resets': credits({ availableCount: 65, credits: Array.from({ length: 65 }, () => credit()) }),
-  'as many saved resets as are kept': credits({ availableCount: 64, credits: Array.from({ length: 64 }, () => credit()) }),
+  'as many saved resets as are kept': credits({
+    availableCount: 64,
+    credits: Array.from({ length: 64 }, () => credit()),
+  }),
   ...Object.fromEntries(
     [-1, 1.5, '2', null, 9_007_199_254_740_992, 9_007_199_254_740_991].map((availableCount) => [
       `${JSON.stringify(availableCount)} saved resets`,
@@ -118,8 +168,19 @@ const codex = {
   ),
 };
 
-const limit = (change) => ({ group: 'session', kind: 'session', percent: 12, resets_at: '2026-07-15T13:00:00Z', ...change });
-const usage = (rate_limits, change) => ({ rate_limits, rate_limits_available: true, subscription_type: 'max', ...change });
+const limit = (change) => ({
+  group: 'session',
+  kind: 'session',
+  percent: 12,
+  resets_at: '2026-07-15T13:00:00Z',
+  ...change,
+});
+const usage = (rate_limits, change) => ({
+  rate_limits,
+  rate_limits_available: true,
+  subscription_type: 'max',
+  ...change,
+});
 const signedOut = { apiProvider: 'firstParty', tokenSource: 'none' };
 const nothing = { rate_limits: null, rate_limits_available: false, subscription_type: null };
 
@@ -152,9 +213,15 @@ const claude = {
     }),
   ],
   'the named members alone': [
-    usage({ five_hour: { resets_at: 1_784_120_400_000, utilization: 100 }, limits: [], seven_day: { resets_at: '2026-07-20', utilization: 5 } }),
+    usage({
+      five_hour: { resets_at: 1_784_120_400_000, utilization: 100 },
+      limits: [],
+      seven_day: { resets_at: '2026-07-20', utilization: 5 },
+    }),
   ],
-  'the named members beside an unreadable list': [usage({ five_hour: { utilization: 1 }, limits: [{}], seven_day: 'none' })],
+  'the named members beside an unreadable list': [
+    usage({ five_hour: { utilization: 1 }, limits: [{}], seven_day: 'none' }),
+  ],
   'windows that are not available': [usage({ limits: [limit()] }, { rate_limits_available: false })],
   'windows of somebody signed out': [usage({ limits: [limit()] }), signedOut],
   'no window and nobody known': [nothing],
@@ -193,9 +260,14 @@ const opencode = {
   'three meters': { go: { monthly: meter({ percent: 2.25 }), rolling: meter(), weekly: meter({ percent: 90 }) } },
   'a meter that refuses': { go: { rolling: meter({ limited: true }), weekly: meter({ limited: 'yes' }) } },
   'a meter that is used up': { go: { rolling: meter({ percent: 100 }) } },
-  'a meter that starts again at a text': { go: { rolling: meter({ resetsAt: '2026-07-15T13:00:00Z' }), weekly: { resetsAt: '1' } } },
+  'a meter that starts again at a text': {
+    go: { rolling: meter({ resetsAt: '2026-07-15T13:00:00Z' }), weekly: { resetsAt: '1' } },
+  },
   ...Object.fromEntries(
-    values.map((value) => [`${JSON.stringify(value)} everywhere`, { go: { rolling: meter({ percent: value }), weekly: { percent: value, resetsAt: value } } }]),
+    values.map((value) => [
+      `${JSON.stringify(value)} everywhere`,
+      { go: { rolling: meter({ percent: value }), weekly: { percent: value, resetsAt: value } } },
+    ]),
   ),
 };
 
@@ -204,21 +276,44 @@ const sent = (value) => JSON.parse(JSON.stringify(value));
 const observations = [
   ...Object.entries(codex).map(([name, given]) => {
     const result = sent(given);
-    return { provider: 'codex', name, answer: result, expected: normalizeCodexAppServerQuotaObservation({ ...reader, accountScope: 'account', result }) };
+    return {
+      provider: 'codex',
+      name,
+      answer: result,
+      expected: normalizeCodexAppServerQuotaObservation({ ...reader, accountScope: 'account', result }),
+    };
   }),
   ...Object.entries(claude).map(([name, given]) => {
     const [result, account] = sent(given);
-    return { provider: 'claude', name, answer: result, account, expected: normalizeClaudeAgentSdkQuotaObservation({ ...reader, account, result }) };
+    return {
+      provider: 'claude',
+      name,
+      answer: result,
+      account,
+      expected: normalizeClaudeAgentSdkQuotaObservation({ ...reader, account, result }),
+    };
   }),
   ...Object.entries(opencode).map(([name, given]) => {
     const result = sent(given);
-    return { provider: 'opencode', name, answer: result, expected: normalizeOpenCodeUsageLimitsObservation({ ...reader, result }) };
+    return {
+      provider: 'opencode',
+      name,
+      answer: result,
+      expected: normalizeOpenCodeUsageLimitsObservation({ ...reader, result }),
+    };
   }),
 ];
 
 /** The status of some of the observations above, confirmed at another instant. */
 const CONFIRMATIONS = ['2026-07-15T10:20:00.000Z', '2026-07-15T09:00:00.000Z', 'never'];
-const SHOWN = ['two windows', 'a limit that was reached', 'saved resets', 'the count of the saved resets alone', 'no window and nobody signed in', 'three meters'];
+const SHOWN = [
+  'two windows',
+  'a limit that was reached',
+  'saved resets',
+  'the count of the saved resets alone',
+  'no window and nobody signed in',
+  'three meters',
+];
 const statuses = SHOWN.flatMap((name) => {
   const { expected: observation, provider } = observations.find((observed) => observed.name === name);
   return CONFIRMATIONS.map((lastObservedAt) => ({
@@ -242,7 +337,13 @@ const windowIds = [
   '',
 ];
 
-const head = (accountScope, lastObservedAt, change) => ({ accountScope, lastObservedAt, machineId: 'one', providerKey: 'codex', ...change });
+const head = (accountScope, lastObservedAt, change) => ({
+  accountScope,
+  lastObservedAt,
+  machineId: 'one',
+  providerKey: 'codex',
+  ...change,
+});
 const at = (minute) => `2026-07-15T10:${minute}:00.000Z`;
 const headLists = [
   [],
@@ -259,12 +360,17 @@ const golden = {
   observedAt: OBSERVED_AT,
   observations,
   statuses,
-  windowIds: windowIds.map((id) => ({ id, isAvailability: isCodexQuotaAvailabilityWindow(id), model: codexQuotaWindowModel(id) })),
+  windowIds: windowIds.map((id) => ({
+    id,
+    isAvailability: isCodexQuotaAvailabilityWindow(id),
+    model: codexQuotaWindowModel(id),
+  })),
   heads: headLists.map((heads) => ({
     heads,
     kept: withoutSupersededUnscopedQuotaHeads(heads, (one) => one).map((one) => heads.indexOf(one)),
   })),
 };
-const lines = (value) => (Array.isArray(value) ? `[\n${value.map((item) => JSON.stringify(item)).join(',\n')}\n]` : JSON.stringify(value));
+const lines = (value) =>
+  Array.isArray(value) ? `[\n${value.map((item) => JSON.stringify(item)).join(',\n')}\n]` : JSON.stringify(value);
 const members = Object.entries(golden).map(([key, value]) => `${JSON.stringify(key)}: ${lines(value)}`);
 await Bun.write(path.join(import.meta.dir, 'quota.json'), `{\n${members.join(',\n')}\n}\n`);

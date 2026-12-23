@@ -1,0 +1,562 @@
+//! Live quota readings, against programs that stand for the installed clients: `tests/clients/client`, which does what
+//! each test writes. No real client is started, and none can be found: the `PATH` leads to the stand-in first, and its
+//! home is a directory of the test.
+#![allow(clippy::unwrap_used, reason = "helpers of the tests below")]
+
+use std::collections::BTreeMap;
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use ai_usage_domain::quota::observation::QuotaState;
+use ai_usage_domain::quota::reading::Reading;
+use ai_usage_platform::process::environment::Environment;
+use ai_usage_sources::quota::QuotaErrorReason::{
+    Aborted, AuthRequired, EmptyLimits, MalformedResult, Protocol, StartupFailure, Timeout, Unsupported,
+};
+use ai_usage_sources::quota::{LiveQuota, QuotaError, QuotaErrorReason, QuotaHost, QuotaReading};
+use rustix::process::{Pid, test_kill_process};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tokio_util::sync::CancellationToken;
+
+/// The digest of the account of [`CODEX_ACCOUNT`], as the reference computes it.
+const CODEX_SCOPE: &str = "8aa9c092ca26a272";
+const CODEX_ACCOUNT: &str = r#"{"account":{"type":"chatgpt","email":"person@example.test","planType":"pro"}}"#;
+const CODEX_LIMITS: &str = r#"{"accountId":"account-one","rateLimits":{"limitId":"codex","planType":"pro","primary":{"resetsAt":1784120400,"usedPercent":20,"windowDurationMins":300}}}"#;
+
+struct Client {
+    source: LiveQuota,
+    home: TempDir,
+    host: QuotaHost,
+}
+
+impl Client {
+    /// Installs the stand-in under the name of a client. The behaviour is the rest of its script.
+    fn new(source: LiveQuota, behaviour: &str) -> Self {
+        let home = tempfile::tempdir().unwrap();
+        let path = |name: &str| home.path().join(name);
+        for directory in ["bin", "empty"] {
+            std::fs::create_dir(path(directory)).unwrap();
+        }
+        let program = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/clients/client");
+        for name in ["codex", "claude", "opencode"] {
+            symlink(&program, path("bin").join(name)).unwrap();
+        }
+        std::fs::write(path("behaviour"), behaviour).unwrap();
+        let tools = std::env::var_os("PATH").unwrap();
+        let programs = std::env::join_paths([path("bin")].into_iter().chain(std::env::split_paths(&tools))).unwrap();
+        let environment = Environment::default()
+            .with("PATH", programs)
+            .with("HOME", home.path())
+            .with("CODEX_HOME", path("codex-home"))
+            .with("PROVIDER_API_KEY", "secret")
+            .with("DEBUG", "1");
+        let host = QuotaHost {
+            environment,
+            empty_directory: path("empty"),
+        };
+        Self { source, home, host }
+    }
+
+    async fn read_as(&self, reading: Reading) -> Result<QuotaReading, QuotaError> {
+        let read = self.source.read(&self.host, reading, &CancellationToken::new()).await;
+        self.is_gone().await;
+        read
+    }
+
+    async fn read(&self) -> Result<QuotaReading, QuotaError> {
+        self.read_as(reading()).await
+    }
+
+    fn noted(&self, name: &str) -> Vec<String> {
+        let text = std::fs::read_to_string(self.home.path().join(name)).unwrap_or_default();
+        text.lines().map(str::to_owned).collect()
+    }
+
+    /// The variables that the shell of the stand-in did not add.
+    fn environment(&self) -> BTreeMap<String, String> {
+        self.noted("environment")
+            .iter()
+            .filter_map(|line| line.split_once('='))
+            .filter(|(name, _)| !["PWD", "OLDPWD", "SHLVL", "_"].contains(name))
+            .map(|(name, value)| (name.to_owned(), value.to_owned()))
+            .collect()
+    }
+
+    /// Fails when the client or one of its descendants is still there. The system reaps an orphan, and the runtime a client
+    /// that nobody waits for, a moment later.
+    async fn is_gone(&self) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        for process in self.noted("processes") {
+            let pid = Pid::from_raw(process.parse().unwrap()).unwrap();
+            while test_kill_process(pid).is_ok() {
+                assert!(Instant::now() < deadline, "the client left a process behind");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+    }
+}
+
+fn reading() -> Reading {
+    Reading {
+        account_scope: None,
+        machine_id: "machine-one".to_owned(),
+        machine_label: Some("Machine one".to_owned()),
+        observed_at: "2026-07-15T10:00:00Z".parse().unwrap(),
+    }
+}
+
+fn reason_of(read: Result<QuotaReading, QuotaError>) -> Option<QuotaErrorReason> {
+    read.err().map(|error| error.reason)
+}
+
+/// A Codex client that shakes hands, then answers as told.
+fn codex(account: &str, limits: &str) -> Client {
+    let behaviour = format!(
+        "ask; say '{{\"id\":1,\"result\":{{}}}}'; ask
+        ask; say '{{\"id\":2,{account}}}'
+        ask; say '{{\"id\":3,{limits}}}'
+        ask"
+    );
+    Client::new(LiveQuota::Codex, &behaviour)
+}
+
+fn codex_answering(limits: &str) -> Client {
+    codex(&format!("\"result\":{CODEX_ACCOUNT}"), &format!("\"result\":{limits}"))
+}
+
+#[tokio::test]
+async fn codex_is_asked_what_the_reference_asks() {
+    let client = codex_answering(CODEX_LIMITS);
+    let read = client.read().await.unwrap();
+    assert_eq!(client.noted("arguments"), ["app-server", "--stdio"]);
+    // What the scenario `quota.provider-poll` of the verification harness records.
+    assert_eq!(
+        client.noted("requests"),
+        [
+            r#"{"id":1,"method":"initialize","params":{"clientInfo":{"name":"ai-usage","version":"0.1.0"},"capabilities":null}}"#,
+            r#"{"method":"initialized"}"#,
+            r#"{"id":2,"method":"account/read","params":{"refreshToken":false}}"#,
+            r#"{"id":3,"method":"account/rateLimits/read","params":{}}"#,
+        ]
+    );
+    let environment = client.environment();
+    assert_eq!(environment.keys().collect::<Vec<_>>(), ["CODEX_HOME", "HOME", "PATH"]);
+    // What `normalizeCodexAppServerQuotaObservation` makes of the same answer.
+    assert_eq!(
+        serde_json::to_value(&read.observation).unwrap(),
+        json!({
+            "accountScope": CODEX_SCOPE,
+            "machineId": "machine-one",
+            "machineLabel": "Machine one",
+            "observedAt": "2026-07-15T10:00:00.000Z",
+            "plan": "pro",
+            "providerGeneratedAt": null,
+            "providerKey": "codex",
+            "providerLabel": "Codex",
+            "source": { "confidence": "authoritative", "key": "codex-app-server", "mode": "poll" },
+            "state": "ok",
+            "windows": [{
+                "blocked": false,
+                "group": "5h",
+                "id": "codex:primary",
+                "label": "5h",
+                "limitSeconds": 18000,
+                "remainingPercent": 80,
+                "resetsAt": "2026-07-15T13:00:00.000Z",
+                "scope": "provider",
+                "usedPercent": 20,
+            }],
+        })
+    );
+}
+
+#[tokio::test]
+async fn codex_answers_for_the_account_that_was_asked_for() {
+    let asked_for = |scope: &str| Reading {
+        account_scope: Some(scope.to_owned()),
+        ..reading()
+    };
+    let client = codex_answering(CODEX_LIMITS);
+    let same = client.read_as(asked_for(CODEX_SCOPE)).await.unwrap();
+    assert_eq!(same.observation.account_scope.as_deref(), Some(CODEX_SCOPE));
+    let changed = client.read_as(asked_for("another-account")).await;
+    assert_eq!(reason_of(changed), Some(AuthRequired));
+}
+
+#[tokio::test]
+async fn codex_cannot_make_this_program_do_anything() {
+    let client = Client::new(
+        LiveQuota::Codex,
+        &format!(
+            "say '{{\"method\":\"notice\"}}'; say '{{\"id\":9,\"result\":\"of nobody\"}}'; say '{{}}'
+            say '{{\"id\":\"a\",\"method\":\"item/commandExecution/requestApproval\",\"params\":{{}}}}'
+            ask; ask; say '{{\"id\":1,\"result\":{{}}}}'; ask
+            ask; say '{{\"id\":2,\"result\":{CODEX_ACCOUNT}}}'
+            ask; say '{{\"id\":3,\"result\":{CODEX_LIMITS}}}'"
+        ),
+    );
+    assert_eq!(client.read().await.unwrap().observation.state, QuotaState::Ok);
+    assert_eq!(
+        client.noted("requests")[1],
+        r#"{"id":"a","error":{"code":-32000,"message":"AI Usage does not authorize runtime requests"}}"#
+    );
+}
+
+#[tokio::test]
+async fn codex_fails_with_the_reasons_of_the_reference() {
+    let account = format!("\"result\":{CODEX_ACCOUNT}");
+    let refused = r#""error":{"code":-32600,"message":"a detail that is personal"}"#;
+    for (name, client, reason) in [
+        ("signed out", codex(r#""result":{"account":null}"#, ""), AuthRequired),
+        (
+            "a key",
+            codex(r#""result":{"account":{"type":"apiKey"}}"#, ""),
+            AuthRequired,
+        ),
+        ("no account", codex(r#""result":{}"#, ""), Protocol),
+        ("another account", codex(r#""result":{"account":[]}"#, ""), Protocol),
+        ("a refusal", codex(refused, ""), Protocol),
+        ("a refusal of the limits", codex(&account, refused), Protocol),
+        ("no identity", codex_answering(r#"{"rateLimits":{}}"#), AuthRequired),
+        (
+            "no limits",
+            codex_answering(r#"{"accountId":"account-one"}"#),
+            MalformedResult,
+        ),
+        (
+            "empty limits",
+            codex_answering(r#"{"accountId":"account-one","rateLimits":{}}"#),
+            EmptyLimits,
+        ),
+        (
+            "a part",
+            Client::new(LiveQuota::Codex, "printf '{\"id\":1,\"resu'"),
+            Protocol,
+        ),
+        (
+            "no JSON",
+            Client::new(LiveQuota::Codex, "say 'Welcome to Codex'; ask"),
+            Protocol,
+        ),
+        ("no object", Client::new(LiveQuota::Codex, "say '[1]'; ask"), Protocol),
+        ("an end", Client::new(LiveQuota::Codex, "exit 0"), Protocol),
+        ("a crash", Client::new(LiveQuota::Codex, "ask; kill -KILL $$"), Protocol),
+        ("a flood", Client::new(LiveQuota::Codex, "yes '{}'"), Protocol),
+        (
+            "a flood in one line",
+            Client::new(LiveQuota::Codex, "yes | tr -d '\\n'"),
+            Protocol,
+        ),
+    ] {
+        let error = client.read().await.unwrap_err();
+        assert_eq!(error.reason, reason, "{name}: {error}");
+        assert!(!error.message.contains("personal"), "{error}");
+    }
+}
+
+#[tokio::test]
+async fn a_client_that_is_not_installed_is_unsupported() {
+    for source in LiveQuota::ALL {
+        let mut client = Client::new(source, "exit 0");
+        client.host.environment = client.host.environment.with("PATH", client.home.path().join("empty"));
+        assert_eq!(source.find_client(&client.host.environment), None);
+        assert_eq!(reason_of(client.read().await), Some(Unsupported), "{source:?}");
+    }
+}
+
+/// A relative path would be a file of whatever directory the engine was started in.
+#[tokio::test]
+async fn a_client_can_be_named_but_not_by_a_relative_path() {
+    for (source, variable) in [
+        (LiveQuota::Codex, "AI_USAGE_CODEX_EXECUTABLE"),
+        (LiveQuota::Claude, "AI_USAGE_CLAUDE_EXECUTABLE"),
+    ] {
+        let client = Client::new(source, "exit 0");
+        let bin = client.home.path().join("bin");
+        let found = |name: PathBuf| source.find_client(&client.host.environment.clone().with(variable, name));
+        assert_eq!(found(bin.join("opencode")), Some(bin.join("opencode")));
+        assert_eq!(found("opencode".into()), Some(bin.join("opencode")));
+        assert_eq!(found("./opencode".into()), None);
+        assert_eq!(found("bin/opencode".into()), None);
+        assert_eq!(found(PathBuf::new()), None);
+    }
+}
+
+/// The clock leaps to the next deadline as soon as nothing else happens, so nobody waits here.
+#[tokio::test(start_paused = true)]
+async fn a_client_that_says_nothing_is_given_up() {
+    for (source, seconds) in [
+        (LiveQuota::Codex, 15..18),
+        (LiveQuota::Claude, 8..12),
+        (LiveQuota::OpenCode, 25..27),
+    ] {
+        let client = Client::new(source, "trap '' TERM; leave_behind; while :; do sleep 1; done");
+        let started = tokio::time::Instant::now();
+        assert_eq!(reason_of(client.read().await), Some(Timeout), "{source:?}");
+        let elapsed = started.elapsed();
+        assert!(seconds.contains(&elapsed.as_secs()), "{source:?}: {elapsed:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_cancelled_reading_ends_its_client() {
+    for source in LiveQuota::ALL {
+        let client = Client::new(source, "trap '' TERM; leave_behind; while :; do sleep 1; done");
+        let cancellation = CancellationToken::new();
+        let (read, ()) = tokio::join!(source.read(&client.host, reading(), &cancellation), async {
+            while client.noted("processes").len() < 2 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            cancellation.cancel();
+        });
+        assert_eq!(reason_of(read), Some(Aborted), "{source:?}");
+        client.is_gone().await;
+
+        let read = source.read(&client.host, reading(), &cancellation).await;
+        assert_eq!(reason_of(read), Some(Aborted), "{source:?}");
+        assert_eq!(client.noted("processes").len(), 2, "{source:?} was started again");
+    }
+}
+
+/// A reading that nobody waits for any more is dropped where it is.
+#[tokio::test]
+async fn a_dropped_reading_ends_its_client() {
+    for source in LiveQuota::ALL {
+        let client = Client::new(source, "trap '' TERM; leave_behind; while :; do sleep 1; done");
+        let cancellation = CancellationToken::new();
+        tokio::select! {
+            read = source.read(&client.host, reading(), &cancellation) => panic!("{read:?}"),
+            () = async {
+                while client.noted("processes").len() < 2 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            } => {}
+        }
+        client.is_gone().await;
+    }
+}
+
+fn claude_line(id: u32, subtype: &str, response: &str) -> String {
+    format!(
+        "say '{{\"type\":\"control_response\",\"response\":{{\"subtype\":\"{subtype}\",\"request_id\":\"{id}\",\"response\":{response}}}}}'"
+    )
+}
+
+/// A Claude client that shakes hands and answers with these limits, then waits for its input to be closed.
+fn claude(handshake: &str, usage: &str) -> Client {
+    let behaviour = format!(
+        "ask; {}
+        ask; {}
+        ask; {}
+        ask",
+        claude_line(1, "success", handshake),
+        claude_line(2, "success", usage),
+        claude_line(3, "success", "{}"),
+    );
+    Client::new(LiveQuota::Claude, &behaviour)
+}
+
+const CLAUDE_LIMITS: &str = r#"{"subscription_type":"max","rate_limits_available":true,"rate_limits":{"limits":[{"kind":"session","group":"session","percent":42,"severity":"normal","resets_at":"2026-07-15T13:00:00Z","scope":null,"is_active":true}]}}"#;
+
+#[tokio::test]
+async fn claude_is_asked_what_the_reference_asks() {
+    let client = claude(r#"{"account":{},"claude_code_version":"9.9.9"}"#, CLAUDE_LIMITS);
+    let read = client.read().await.unwrap();
+    // Taken from the library of the vendor, version 0.3.308, with the options of the reference and a stand-in like this
+    // one. Only the numbers of the requests differ: there they are random.
+    assert_eq!(
+        client.noted("arguments"),
+        [
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--input-format",
+            "stream-json",
+            "--tools=",
+            "--setting-sources=",
+            "--strict-mcp-config",
+            "--permission-mode=dontAsk",
+            "--no-session-persistence",
+            "--settings",
+            r#"{"disableAllHooks":true}"#,
+        ]
+    );
+    assert_eq!(
+        client.noted("requests"),
+        [
+            r#"{"request_id":"1","type":"control_request","request":{"subtype":"initialize","hooks":{},"systemPrompt":[""],"agents":{},"skills":[]}}"#,
+            r#"{"request_id":"2","type":"control_request","request":{"subtype":"get_usage","skip_behaviors":true}}"#,
+            r#"{"request_id":"3","type":"control_request","request":{"subtype":"interrupt"}}"#,
+        ]
+    );
+    let environment = client.environment();
+    assert_eq!(
+        environment.keys().collect::<Vec<_>>(),
+        [
+            "CLAUDE_CODE_STARTUP_FAILURE_RESULTS",
+            "CODEX_HOME",
+            "HOME",
+            "PATH",
+            "PROVIDER_API_KEY"
+        ]
+    );
+    let empty = client.host.empty_directory.canonicalize().unwrap();
+    assert_eq!(client.noted("directory"), [empty.to_str().unwrap()]);
+
+    assert_eq!(read.client_version.as_deref(), Some("9.9.9"));
+    let observation = read.observation;
+    assert_eq!(observation.state, QuotaState::Ok);
+    assert_eq!(observation.plan.as_deref(), Some("max"));
+    let windows: Vec<_> = observation
+        .windows
+        .iter()
+        .map(|window| (window.label.as_str(), window.used_percent))
+        .collect();
+    assert_eq!(windows, [("5h", Some(42.0))]);
+}
+
+/// An interface that the vendor may change at any time: what cannot be read is a reading without a window.
+#[tokio::test]
+async fn claude_may_answer_without_limits() {
+    let signed_out = r#"{"account":{"tokenSource":"none","apiProvider":"firstParty"}}"#;
+    let none = r#"{"subscription_type":null,"rate_limits_available":false,"rate_limits":null}"#;
+    for (handshake, usage, state) in [
+        (signed_out, none, QuotaState::AuthRequired),
+        ("{}", none, QuotaState::Unsupported),
+        ("null", "\"another shape\"", QuotaState::Unsupported),
+        (
+            "{}",
+            r#"{"rate_limits":{"limits":[{"renamed":1}]}}"#,
+            QuotaState::Unsupported,
+        ),
+    ] {
+        let read = claude(handshake, usage).read().await.unwrap();
+        assert_eq!(read.observation.state, state, "{usage}");
+        assert_eq!(read.observation.windows, []);
+        assert_eq!(read.client_version, None);
+    }
+}
+
+#[tokio::test]
+async fn claude_can_be_slow_and_talkative_and_gets_nothing_else() {
+    let behaviour = format!(
+        "say 'a diagnostic'; say ''; say '[1]'; say '{{\"type\":\"system\"}}'; say '{{\"type\":\"result\"}}'
+        say '{{\"type\":\"control_request\",\"request_id\":\"theirs\",\"request\":{{\"subtype\":\"can_use_tool\"}}}}'
+        ask; ask; sleep 0.2; {}; {}
+        ask; printf '{{\"type\":\"control_response\",\"response\":'; sleep 0.2
+        say '{{\"subtype\":\"success\",\"request_id\":\"2\",\"response\":{CLAUDE_LIMITS}}}}}'
+        leave_behind; exit 0",
+        claude_line(7, "success", "{}"),
+        claude_line(1, "success", "{}"),
+    );
+    let client = Client::new(LiveQuota::Claude, &behaviour);
+    assert_eq!(client.read().await.unwrap().observation.state, QuotaState::Ok);
+    assert_eq!(
+        client.noted("requests")[1],
+        r#"{"type":"control_response","response":{"subtype":"error","request_id":"theirs","error":"AI Usage answers no request."}}"#
+    );
+}
+
+#[tokio::test]
+async fn claude_fails_with_the_reasons_of_the_reference() {
+    let refusal = |reason: &str| {
+        format!("say '{{\"type\":\"result\",\"is_error\":true,\"startup_failure_reason\":{reason}}}'; exit 1")
+    };
+    let handshake = format!("ask; {}; ask;", claude_line(1, "success", "{}"));
+    for (behaviour, reason, startup_refusal) in [
+        (
+            refusal("\"cli_version_too_old\""),
+            Unsupported,
+            Some("cli_version_too_old"),
+        ),
+        (refusal("\"org_pin_mismatch\""), AuthRequired, Some("org_pin_mismatch")),
+        (refusal("\"proxy_invalid\""), StartupFailure, Some("proxy_invalid")),
+        (refusal("\"of a later version\""), StartupFailure, None),
+        (refusal("null"), StartupFailure, None),
+        ("echo personal >&2; exit 1".to_owned(), StartupFailure, None),
+        ("exit 0".to_owned(), StartupFailure, None),
+        (format!("{handshake} exit 0"), StartupFailure, None),
+        (format!("{handshake} kill -KILL $$"), StartupFailure, None),
+        (
+            format!("{handshake} printf '{{\"type\":\"control_resp'"),
+            StartupFailure,
+            None,
+        ),
+        (format!("ask; {}", claude_line(1, "error", "null")), Protocol, None),
+        (
+            format!("{handshake} {}", claude_line(2, "error", "null")),
+            Protocol,
+            None,
+        ),
+        ("yes".to_owned(), Protocol, None),
+        ("yes | tr -d '\\n'".to_owned(), Protocol, None),
+    ] {
+        let error = Client::new(LiveQuota::Claude, &behaviour).read().await.unwrap_err();
+        assert_eq!(
+            (error.reason, error.startup_refusal),
+            (reason, startup_refusal),
+            "{behaviour}"
+        );
+        assert!(!error.message.contains("personal"), "{error}");
+    }
+}
+
+const OPENCODE_ANSWER: &str = r#"{"location":{},"data":{"workspace":{"id":"workspace-one","name":"One"},"go":{"rolling":{"percent":12.5,"limited":false,"resetsAt":1784120400000}},"budgets":[]}}"#;
+
+#[tokio::test]
+async fn opencode_is_asked_what_the_reference_asks() {
+    let client = Client::new(LiveQuota::OpenCode, &format!("say '{OPENCODE_ANSWER}'"));
+    let observation = client.read().await.unwrap().observation;
+    assert_eq!(
+        client.noted("arguments"),
+        ["api", "--standalone", "experimental.usage.limits"]
+    );
+    let mut environment = client.environment();
+    environment.retain(|name, _| name != "PATH" && name != "HOME");
+    let expected = [
+        "NO_COLOR",
+        "OPENCODE_DISABLE_AUTOUPDATE",
+        "OPENCODE_DISABLE_FILEWATCHER",
+        "OPENCODE_DISABLE_MODELS_FETCH",
+    ];
+    assert_eq!(
+        environment,
+        expected.map(|name| (name.to_owned(), "1".to_owned())).into()
+    );
+    let empty = client.host.empty_directory.canonicalize().unwrap();
+    assert_eq!(client.noted("directory"), [empty.to_str().unwrap()]);
+
+    // The digest that the reference computes for this workspace.
+    assert_eq!(observation.account_scope.as_deref(), Some("393023447a6d0e18"));
+    assert_eq!(observation.state, QuotaState::Ok);
+    assert_eq!(observation.windows[0].used_percent, Some(12.5));
+    let stored: Value = serde_json::to_value(&observation).unwrap();
+    assert!(!stored.to_string().contains("workspace-one"));
+}
+
+#[tokio::test]
+async fn opencode_fails_with_the_reasons_of_the_reference() {
+    for (behaviour, reason) in [
+        (
+            "echo 'Operation not found: experimental.usage.limits' >&2; exit 1",
+            Unsupported,
+        ),
+        ("echo 'something personal' >&2; exit 7", Protocol),
+        ("kill -KILL $$", Protocol),
+        ("yes", Protocol),
+        ("printf '\\377'", Protocol),
+        ("say '{\"data\":null}'; leave_behind", Protocol),
+        ("say '{\"data\":nu'", MalformedResult),
+        ("exit 0", MalformedResult),
+        ("say '{}'", MalformedResult),
+        ("say '[]'", MalformedResult),
+        ("say '{\"data\":[]}'", MalformedResult),
+        ("say '{\"data\":null}'", AuthRequired),
+    ] {
+        let error = Client::new(LiveQuota::OpenCode, behaviour).read().await.unwrap_err();
+        assert_eq!(error.reason, reason, "{behaviour}: {error}");
+        assert!(!error.message.contains("personal"), "{error}");
+    }
+}

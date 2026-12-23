@@ -3,11 +3,11 @@
 use serde_json::Value;
 
 use super::observation::{QuotaObservation, QuotaState};
-use super::payload::{instant_of_ms, percent, remaining_percent};
+use super::payload::{identifier, instant_of_ms, percent, remaining_percent};
 use super::reading::{Provider, Reading};
 use super::window::{QuotaWindow, QuotaWindowScope};
 
-const PROVIDER: Provider = Provider {
+pub const PROVIDER: Provider = Provider {
     key: "opencode",
     label: "OpenCode",
     source_key: "opencode-usage-limits",
@@ -44,6 +44,12 @@ pub fn observe(reading: Reading, data: &Value) -> Option<QuotaObservation> {
         windows,
         ..PROVIDER.observation(reading)
     })
+}
+
+/// The text that names the workspace a reading is about, which is the account here. Only a digest of it may be kept.
+pub fn account_identity(data: &Value) -> Option<String> {
+    let id = identifier(data.get("workspace")?.get("id"))?;
+    Some(format!("ai-usage opencode workspace v1\n{id}"))
 }
 
 fn window_of(meter: &Value, member: &str, group: &str, label: &str) -> Option<QuotaWindow> {

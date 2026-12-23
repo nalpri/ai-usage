@@ -7,12 +7,12 @@ use super::observation::{
     MAX_RESET_CREDIT_DETAILS, QuotaObservation, QuotaState, ResetCredit, ResetCreditStatus, ResetCredits,
 };
 use super::payload::{
-    instant_of_seconds, is_given, number, percent, remaining_percent, safe_integer, text, values_in_order,
+    identifier, instant_of_seconds, is_given, number, percent, remaining_percent, safe_integer, text, values_in_order,
 };
 use super::reading::{Provider, Reading};
 use super::window::{QuotaWindow, QuotaWindowScope, WindowDuration};
 
-const PROVIDER: Provider = Provider {
+pub const PROVIDER: Provider = Provider {
     key: "codex",
     label: "Codex",
     source_key: "codex-app-server",
@@ -49,6 +49,17 @@ pub fn observe(reading: Reading, result: &Value) -> Option<QuotaObservation> {
         windows,
         ..PROVIDER.observation(reading)
     })
+}
+
+/// The text that names the account of a subscription: the answer of `account/read` and the one of the limits together.
+/// It is personal, so only a digest of it may leave the process. `None` when either answer does not say who it is about.
+pub fn account_identity(account: &Value, result: &Value) -> Option<String> {
+    if account.get("type")? != "chatgpt" {
+        return None;
+    }
+    let account_id = identifier(result.get("accountId"))?;
+    let email = identifier(account.get("email"))?.to_lowercase();
+    Some(format!("ai-usage codex account v1\n{account_id}\n{email}"))
 }
 
 /// Whether a window only says that a limit refuses requests or cannot be judged, without a figure.

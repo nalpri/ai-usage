@@ -13,6 +13,13 @@ pub(super) fn text(value: Option<&Value>) -> Option<String> {
     (!text.is_empty()).then(|| text.to_owned())
 }
 
+const MAXIMUM_IDENTIFIER_UNITS: usize = 512;
+
+/// What names an account at a provider. A text longer than any real one names nothing.
+pub(super) fn identifier(value: Option<&Value>) -> Option<String> {
+    text(value).filter(|text| text.encode_utf16().count() <= MAXIMUM_IDENTIFIER_UNITS)
+}
+
 /// What `String.trim` removes: the spaces of Unicode, less the "next line" control and with the byte order mark.
 fn is_space(character: char) -> bool {
     character == '\u{feff}' || (character.is_whitespace() && character != '\u{85}')
