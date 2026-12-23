@@ -8,7 +8,7 @@ import { SHARED_CASES } from '../scenarios/shared-cases';
 import { type ApprovedChange, judgeByApprovals } from './approvals';
 import { APPROVED_BEHAVIOURS, type ApprovedBehaviour, heldToByPort } from './approved-behaviours';
 import { aspectsOf, type Count, type Obligations } from './obligations';
-import { isParityCase, isSealed, type ScenarioProof } from './proof';
+import { isParityCase, isSealed, parityCaseOf, type ScenarioProof } from './proof';
 
 export interface CoverageInput {
   readonly approvals: readonly ApprovedChange[];
@@ -93,6 +93,17 @@ const unlikeInventory = ({ surfaces }: Obligations, inventory: Inventory): Rejec
 
 const scenarioOf = (caseId: string): string => caseId.slice(0, caseId.indexOf('/'));
 
+/** The comparisons a scenario leads to, by performing it on nothing at all. What needs an answer to go on is not known. */
+const parityCasesOf = async ({ id, perform }: Scenario): Promise<string[]> => {
+  const cases: string[] = [];
+  const play = (name: string): Promise<JsonValue> => {
+    cases.push(parityCaseOf(id, name));
+    return Promise.resolve(null);
+  };
+  await perform({ play, write: () => Promise.resolve() }).catch(() => undefined);
+  return cases;
+};
+
 /** The cases a claim must rest on. What every scenario is held to alike supports a claim without needing one. */
 const casesOwed = (scenarios: readonly Scenario[]): string[] =>
   scenarios
@@ -131,8 +142,7 @@ const unsoundDecisions = (
   behaviours: readonly Pick<ApprovedBehaviour, 'cases'>[],
   scenarios: readonly Scenario[],
 ): Rejection[] => {
-  const known = new Set(scenarios.map(({ id }) => id));
-  const decided = behaviours.flatMap(({ cases }) => cases).filter((caseId) => known.has(scenarioOf(caseId)));
+  const decided = behaviours.flatMap(({ cases }) => cases);
   const held = scenarios.flatMap(({ portCases = [] }) => portCases.map(({ id }) => id));
   return [
     ...without(held, new Set(decided)).map((caseId) => reject('case-undecided', caseId)),
@@ -140,17 +150,30 @@ const unsoundDecisions = (
   ];
 };
 
+/** An approval excuses a difference in an action. One that no scenario performs would never be missed. */
+const approvalsOfNothing = async (
+  approvals: readonly ApprovedChange[],
+  scenarios: readonly Scenario[],
+): Promise<Rejection[]> => {
+  const approved = new Set(approvals.map(({ caseId }) => scenarioOf(caseId)));
+  const named = await Promise.all(scenarios.filter(({ id }) => approved.has(id)).map(parityCasesOf));
+  const compared = new Set(named.flat());
+  return approvals.filter(({ caseId }) => !compared.has(caseId)).map(({ id }) => reject('approval-of-nothing', id));
+};
+
 /**
  * Why a verdict about a port would rest on nothing, whatever was observed of it: a scenario that states too little, a
- * decision that no case holds, an approval that excuses a difference without anything beside it.
+ * decision that no case holds, an approval that excuses a difference without anything beside it. Every scenario there
+ * is must be given, whichever of them are judged.
  */
-export const unsoundExpectations = (
+export const unsoundExpectations = async (
   { approvals, scenarios }: Pick<CoverageInput, 'approvals' | 'scenarios'>,
   behaviours: readonly Pick<ApprovedBehaviour, 'cases'>[] = APPROVED_BEHAVIOURS,
-): Rejection[] => [
+): Promise<Rejection[]> => [
   ...unsoundCases(scenarios.map(heldToByPort)),
   ...unsoundDecisions(behaviours, scenarios),
   ...unsoundApprovals(approvals, scenarios),
+  ...(await approvalsOfNothing(approvals, scenarios)),
 ];
 
 const countsOf = (claims: readonly Claim[], scenarios: readonly Scenario[]): Record<string, Count> => {

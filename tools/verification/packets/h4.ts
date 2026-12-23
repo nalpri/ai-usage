@@ -67,7 +67,7 @@ const closedCoverage = comparingCheck({
       ...(await rejectSourceless(input.obligations, context)),
       ...coverage.rejections,
       // What was decided for a port must be sound all the same.
-      ...unsoundExpectations(input),
+      ...(await unsoundExpectations(input)),
     ];
     return rejections.length === 0
       ? passed('coverage.closed', {

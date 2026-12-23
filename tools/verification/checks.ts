@@ -131,17 +131,20 @@ const describeError = (error: unknown): { readonly detail: string; readonly repo
   };
 };
 
+/** Where a person reads what a report leaves out. What is private is for a terminal alone: a log would keep it. */
+export type Diagnose = (detail: string, isPrivate?: boolean) => void;
+
 /** The message of a refusal may quote its input. One that may not be published is said to be missing. */
 export const withheldIfPrivate = <Report extends { readonly evidence?: JsonValue }>(
   report: Report,
-  onDiagnostic: (detail: string) => void,
+  onDiagnostic: Diagnose,
 ): Report => {
   try {
     assertPublishable('The report', report.evidence ?? null);
     return report;
   } catch {
-    onDiagnostic(canonicalJson(report.evidence ?? null));
-    return { ...report, evidence: { message: 'Withheld: it names something private. The terminal shows it.' } };
+    onDiagnostic(canonicalJson(report.evidence ?? null), true);
+    return { ...report, evidence: { message: 'Withheld: it names something private. Only a terminal shows it.' } };
   }
 };
 
@@ -149,7 +152,7 @@ export const withheldIfPrivate = <Report extends { readonly evidence?: JsonValue
 export const runCheck = async (
   check: Check,
   context: CheckContext,
-  onDiagnostic: (detail: string) => void = () => undefined,
+  onDiagnostic: Diagnose = () => undefined,
 ): Promise<CheckReport> => {
   try {
     const expired: CheckReport = { reason: 'harness.check-timeout', verdict: 'invalid' };

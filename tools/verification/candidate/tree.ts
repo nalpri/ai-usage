@@ -48,8 +48,6 @@ const programsOf = async (directory: string): Promise<string[]> => {
   return entries.filter((entry) => entry.isFile()).map(({ name }) => path.join(programs, name));
 };
 
-const isInterpreted = async (program: string): Promise<boolean> => (await readElf(program)) === undefined;
-
 /**
  * Copies a candidate into `directory`, which must not exist, and opens the copy without running any of it: its record,
  * its digest and the headers of its programs are read. The original is not looked at again.
@@ -72,7 +70,13 @@ export const openCandidate = async (requested: string, bun: string, directory: s
     );
   }
   const programs = await programsOf(directory);
-  const areInterpreted = await Promise.all(programs.map(isInterpreted));
+  const interpreted: string[] = [];
+  // One after the other: what a program makes its reader hold is then held once.
+  for (const program of programs) {
+    if ((await readElf(program)) === undefined) {
+      interpreted.push(path.relative(directory, program));
+    }
+  }
   return {
     absent: AGREED.filter((part) => !existsSync(path.join(directory, part))),
     commit: record.commit,
@@ -82,9 +86,7 @@ export const openCandidate = async (requested: string, bun: string, directory: s
       hostTools: withLibraries(await resolveHostTools(), await systemLibrariesOf(programs)),
       tree: { bun, directory },
     },
-    interpreted: programs
-      .filter((_, index) => areInterpreted[index])
-      .map((program) => path.relative(directory, program)),
+    interpreted,
     sha256: (await digestTree(directory)).sha256,
   };
 };

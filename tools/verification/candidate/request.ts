@@ -47,6 +47,10 @@ export const requestedOf = async (options: readonly string[], repository: string
   if (unknown !== undefined) {
     throw new VerificationRefusal('candidate.unknown-scenario', `There is no scenario ${unknown}.`);
   }
+  const repeated = names.find((name, index) => names.indexOf(name) !== index);
+  if (repeated !== undefined) {
+    throw new VerificationRefusal('candidate.repeated-scenario', `The scenario ${repeated} is asked for twice.`);
+  }
   const scenarios = SCENARIOS.filter(({ id }) => names.length === 0 || names.includes(id));
   if (kept === undefined) {
     return { directory, scenarios };
@@ -62,14 +66,18 @@ export const requestedOf = async (options: readonly string[], repository: string
 };
 
 /**
- * Makes the directory that observations are left in, outside the reference, which every later run rests on. One that is
- * there already holds something of somebody else.
+ * Makes the directory that observations are left in, outside `references`, where the harness keeps the reference and its
+ * build for every later run. One that is there already holds something of somebody else.
  */
-export const makeKept = async (keep: string, reference: string): Promise<void> => {
-  if (isWithin(await leadsTo(reference), keep)) {
+export const makeKept = async (keep: string, references: string): Promise<void> => {
+  if (isWithin(await leadsTo(references), await leadsTo(keep))) {
     throw new VerificationRefusal('candidate.keeps-in-reference', 'What is observed is not kept in the reference.');
   }
-  await mkdir(path.dirname(keep), { recursive: true });
+  const parent = path.dirname(keep);
+  await mkdir(parent, { recursive: true });
+  if ((await realpath(parent)) !== parent) {
+    throw new VerificationRefusal('candidate.keep-moved', 'The place to keep what is observed leads elsewhere now.');
+  }
   try {
     await mkdir(keep, { mode: 0o700 });
   } catch (error) {

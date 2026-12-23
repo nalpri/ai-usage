@@ -5,7 +5,13 @@ import { makeKept, requestedOf } from '../candidate/request';
 import { type Candidate, openCandidate } from '../candidate/tree';
 import { type Check, type CheckContext, failed, judgeChallenges, passed, refusalOf } from '../checks';
 import type { JsonValue } from '../digest';
-import { CANDIDATE_MUTATIONS, UNREADABLE_ANSWERS, UNREPEATABLE_LOG } from '../faults/candidate';
+import {
+  CANDIDATE_MUTATIONS,
+  SILENT_SERVER,
+  STORE_DESTROYED,
+  UNREADABLE_ANSWERS,
+  UNREPEATABLE_LOG,
+} from '../faults/candidate';
 import { type Mutation, rejectionsExpectedOf } from '../faults/mutation';
 import type { ReferenceTree } from '../reference/materialize';
 import { VerificationRefusal } from '../refusal';
@@ -25,10 +31,11 @@ import { storeMissing } from '../scenarios/store-missing';
 import { buildStandIn } from '../stand-in/build';
 import { loadApprovals } from '../traceability/approvals';
 import { APPROVED_BEHAVIOURS, heldToByPort } from '../traceability/approved-behaviours';
-import { comparingCheck, runBeside, runnerOf } from './comparisons';
+import { comparingCheck, runBeside, runnerOf, timeoutFor } from './comparisons';
 import { definePacket } from './define';
 
-const STAND_IN_TIMEOUT_MS = 240_000;
+/** A judgement runs the reference once and the candidate twice. */
+const RUNS_PER_JUDGEMENT = 3;
 const PROGRAM_TIMEOUT_MS = 10_000;
 /** How a program ends that starts another one and does not find it. */
 const NOT_FOUND = 127;
@@ -62,7 +69,7 @@ const standInPasses: Check = {
         })
       : failed('candidate.false-difference', wrong as unknown as JsonValue);
   },
-  timeoutMs: STAND_IN_TIMEOUT_MS,
+  timeoutMs: timeoutFor(RUNS_PER_JUDGEMENT * SCENARIOS.length),
 };
 
 const detectsCandidateMutations = comparingCheck({
@@ -213,9 +220,24 @@ const judgesEachScenarioAlone: Check = {
         fault: 'command that never does the same twice',
         observed: await rejectionsWith('unrepeatable', [UNREPEATABLE_LOG], [quotaTwoAccounts]),
       },
+      {
+        expected: [
+          { code: 'fail', identity: storeMissing.id },
+          { code: 'replay.probe-failed' },
+          // It asks no page.
+          { code: 'pass', identity: quotaProviderPoll.id },
+        ],
+        fault: 'page server that never listens',
+        observed: await rejectionsWith('silent', [SILENT_SERVER], [storeMissing, quotaProviderPoll]),
+      },
+      {
+        expected: [{ code: 'fail', identity: quotaTwoAccounts.id }, { code: 'replay.store-unreadable' }],
+        fault: 'command that destroys the store',
+        observed: await rejectionsWith('destroyed', [STORE_DESTROYED], [quotaTwoAccounts]),
+      },
     ]);
   },
-  timeoutMs: STAND_IN_TIMEOUT_MS,
+  timeoutMs: timeoutFor(7 * RUNS_PER_JUDGEMENT),
 };
 
 const loadsNativePrograms: Check = {

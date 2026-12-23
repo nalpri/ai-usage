@@ -46,7 +46,7 @@ A measurement needs a quiet machine and about half an hour:
 | --- | --- | ---: |
 | H0 | The pinned reference, rebuilt from Git, and the closed list of what it exposes | 5 |
 | H1 | A sandbox without network, operator data or installed providers | 10 |
-| H2 | Replays of the real processes, in seven scenarios, two of them from H4 | 9 |
+| H2 | Replays of the real processes, in seven scenarios, two of them from H4 | 10 |
 | H3 | A comparison with named tolerances | 7 |
 | H4 | The join of every operation to the cases that show it, and two store scenarios | 6 |
 | H5 | Measurements, the quota schedule and provisional budgets | 8 |
@@ -85,19 +85,20 @@ other.
 | Scenario | Faults |
 | --- | --- |
 | `quota.window-coverage` | `answer-loses-last-confirmation`, `writer-loses-last-confirmation`, `writer-keeps-a-row-for-an-hour`, `replayed-key-counts-as-new`, `feed-stale-one-millisecond-early`, `stored-read-writes-a-row`, `stored-read-contacts-the-engine` |
-| `quota.two-accounts` | `writer-merges-two-accounts` |
+| `quota.two-accounts` | `writer-merges-two-accounts`, `reader-folds-the-log-into-the-store` |
 | `quota.provider-poll` | `poll-stores-another-instant-until-the-next`, `unknown-credits-become-zero` |
 | `report.pinned-revision` | `repeated-call-counts-twice`, `tokens-without-a-price-are-dropped`, `unknown-price-reads-as-free`, `pages-read-from-the-newest-revision`, `pages-named-after-another-revision`, `filter-is-ignored`, `unknown-revision-gets-the-current-one` |
-| `engine.command-refusal` | `unknown-property-is-ignored`, `engine-lets-its-answers-be-kept`, `refused-command-leaves-a-process`, `refusal-reports-success`, `refused-request-leaves-a-file`, `refused-command-is-stored` |
+| `engine.command-refusal` | `unknown-property-is-ignored`, `engine-lets-its-answers-be-kept`, `engine-is-found-under-another-name`, `refused-command-leaves-a-process`, `refusal-reports-success`, `refused-request-leaves-a-file`, `refused-command-is-stored` |
 | `store.interrupted-write` | `cursor-advances-before-its-events-are-stored`, `publication-is-visible-before-it-ends`, `publication-is-over-when-it-is-killed`, `publication-names-a-revision-before-its-rows` |
-| `store.missing` | `reader-makes-the-store-it-does-not-find`, `reader-leaves-a-file-behind` |
+| `store.missing` | `reader-makes-the-store-it-does-not-find`, `reader-leaves-a-file-behind`, `reader-leaves-a-log-beside-no-store` |
 
 Seven faults that only a candidate can have are put into the stand-in:
 `answers-without-a-security-header`, `refuses-under-another-name`,
 `keeps-the-envelope-of-the-reference`, `replaces-the-address-of-an-engine`,
 `publishes-a-report-for-each-quota-reading`, `is-built-without-an-interruption-point`
-and `draws-one-reading-less`. Two more make it unfit to compare: answers that no
-scenario can read, and a command that never does the same twice.
+and `draws-one-reading-less`. Four more make it unfit to compare: answers that no
+scenario can read, a command that never does the same twice, a page server that
+never listens and a command that destroys the store.
 
 Beside these, challenges cover an altered source, an altered web build, a
 dependency out of place, forbidden paths, tools and network requests, processes

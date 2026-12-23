@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { type Check, type CheckContext, runCheck } from './checks';
+import { type Check, type CheckContext, type Diagnose, runCheck } from './checks';
 import { byCodeUnit, canonicalJson, digestJson } from './digest';
 import type { ReferenceTree } from './reference/materialize';
 import type { ReferencePin } from './reference/pin';
@@ -21,7 +21,7 @@ export interface PacketRun {
   readonly interrupted: Current | null;
   readonly onCheck?: (result: CheckResult) => void;
   /** Receives diagnostics for the terminal. They never enter the receipt. */
-  readonly onDiagnostic?: (detail: string) => void;
+  readonly onDiagnostic?: Diagnose;
   /** Called before and after each check, so that a run that is killed can go on from there. */
   readonly onProgress?: (progress: Current) => Promise<void>;
   readonly packet: PacketRecord;
@@ -50,7 +50,7 @@ export const assertChecksMatch = (packet: PacketRecord, checks: readonly Check[]
 export const nameCheckDirectory = (): string => path.join(tmpdir(), `${CHECK_DIRECTORY_PREFIX}${randomUUID()}`);
 
 /** Runs one check in a directory that is made for it and removed with everything the check left. */
-export const executeCheck = async (check: Check, context: CheckContext, onDiagnostic?: (detail: string) => void) => {
+export const executeCheck = async (check: Check, context: CheckContext, onDiagnostic?: Diagnose) => {
   const { temporaryDirectory } = context;
   await mkdir(temporaryDirectory, { mode: 0o700 });
   const startedAt = performance.now();

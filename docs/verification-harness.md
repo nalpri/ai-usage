@@ -200,10 +200,10 @@ name:
 | `assigned-places` | Other directories and ports given by the harness | Which of them a value points to |
 | `row-order` | Another order of stored rows | Every row, repeated ones included |
 | `tool-start-order` | Another order between two started tools | The requests to each one, their order and their parameters |
-| `store-layout` | Other pages, another write-ahead log, other spaces and comments in the statement of a table | Schema, version and rows, read by SQL after each action that touched the store. The words of a statement, in their order |
+| `store-layout` | Other pages, another write-ahead log, other spaces and comments in the statement of a table | Schema, version and rows, read by SQL after each action that touched the store. The words of a statement, in their order. What a reader does to the files, see [Readers](#readers) |
 | `stored-json` | The same spellings of JSON in a column named `*_json` as in an answer | Any other column to the letter, and a stored size, which counts the bytes of that spelling |
 | `file-identities` | Another device and inode for a file whose identity the store keeps | Which file it is. A pair of numbers that no file has stays as it is |
-| `private-files` | Another log, other caches and other files in `engine/` | Any other file, with its kind, mode and content, and whether `engine/rendezvous.json` or the writer's lock is left behind. Two runs of one implementation must also change the same private files |
+| `private-files` | Another log, other caches and other files in `engine/` | Any other file, with its kind, mode and content, whether `engine/rendezvous.json` or the writer's lock is left behind, and an `engine/` that others can open. Two runs of one implementation must also change the same private files |
 | `telemetry` | Lines of telemetry on standard error, and on the standard output of a server | Every other line |
 | `transfer-headers` | `date`, what frames one transfer (`content-length`, `content-encoding`, `transfer-encoding`, `connection`, `keep-alive`) and a marker of the web framework | Every other response header |
 | `procedure-question` | A procedure asked at the address of a candidate, with the input alone | The input to the letter, a key sent twice and an integer no JavaScript number holds included, the headers and the size in bytes, so that a limit is met by the same one |
@@ -212,17 +212,35 @@ name:
 | `unavailable-procedure` | The same for a procedure that is unavailable and gives no data | That the procedure was reached. `Unavailable` without data and with status 500 is a refusal made before one |
 | `request-refusal` | A refusal made before a request reaches its procedure, in the same shape as any other | Code, message and status. Which of the two kinds of refusal it is |
 | `procedure-method` | `POST` where the reference reads with `GET` | That the other method is refused, with the header and the message that name the right one |
-| `json-spelling` | Spaces, key order and `1.0` for `1` | Absent, null, empty and zero values. A duplicate key or an integer a JavaScript number would round is kept beside the value |
+| `json-spelling` | Spaces, key order and `1.0` for `1` | Absent, null, empty and zero values. An empty text in JSON, `""`, from no output at all. A duplicate key or an integer a JavaScript number would round is kept beside the value |
 
 Each rule lives in one module and comes with inputs that show a variation it
 permits and a real difference just beside it. A rule that hides too much fails
 the harness. The six rules about a `procedure` or a `request` apply to a candidate
 alone, and only to the procedures under `/rpc`. An implementation is never excused from a whole endpoint or table.
 
+### Readers
+
+Only an engine writes the store. The seam that imports quota events does too, and
+so may a command that starts an engine because it is not told to read what is
+stored. Anything else reads: the page server alone, a command with `--stored` and
+a command beside an engine. After a reader that changed nothing the store says,
+the files of the store are looked at:
+
+- a reader may leave `usage-store.sqlite-shm` and an *empty* `usage-store.sqlite-wal`
+  beside the database. The readers of the reference do, because SQLite makes them
+  for whoever opens such a database. A reader that leaves neither is as good;
+- it may not change one byte of the database, nor of a log that holds writes, nor
+  fold that log into the database.
+
+After any action at all, a log or an index beside a database that is not there is
+a change of files. All of these fail the comparison of files, the shared case
+`public-files` and the cases about effects.
+
 The comparison is itself held to three things. The reference at other
 directories and ports must not differ from the reference. Neither must one
 whose store is rewritten or whose JSON keys change order, printed or stored.
-Each of twenty-eight deliberate faults must be rejected by exactly the cases it
+Each of thirty-two deliberate faults must be rejected by exactly the cases it
 breaks. A fault alters one place of the source, one answer, one question, or adds one side
 effect. The pinned reference is never edited: an altered file is mounted over
 the original in one sandbox.
@@ -298,22 +316,25 @@ named, once on the reference and twice on the candidate. It prints one verdict p
 scenario, the first differences and every case they belong to. A candidate whose
 two runs differ fails: there is nothing to compare in what it does once.
 
-- An answer that a scenario cannot read fails that scenario. One that could not
+- An answer that a scenario cannot read fails that scenario. So does a server that
+  never listens, a store that is none afterwards, and a run without an end: the
+  reference was observed by the same means just before. A scenario that could not
   be judged for another reason is `invalid`. Neither hides what the others found.
 - A candidate passes when every scenario asked for passes, once and with all its
-  cases. What it is held to is checked first: an approval that names no case, or a
-  decision that no case states, gives no verdict at all.
+  cases. A scenario that is asked for twice is refused. What it is held to is
+  checked first, over every scenario there is: an approval of an action that no
+  scenario performs, or a decision that no case states, gives no verdict at all.
 - `--keep` leaves all that was observed on both sides in a new directory that only
   its owner can open. It may not exist yet, nor be in the repository, the candidate
-  or the reference.
+  or the cache where the harness keeps the reference.
 - A program that is absent fails the scenarios that start it. `notJudged` names
   the agreed parts that are absent, whether or not a scenario starts them, and the
   decisions that no scenario holds yet. A verdict says nothing of either.
 - `commit` is what the build says of itself: the digest printed beside it is what
   was judged. `interpreted` names the programs that are scripts. The harness does
   not refuse them, because the stand-in is made of some.
-- Evidence that names a private path is withheld from the report and shown on the
-  terminal alone.
+- Evidence that names a private path is withheld from the report. It is shown where
+  standard error is a terminal, and never sent to a log. `--keep` has all of it.
 
 Nothing of a candidate runs outside a sandbox. It gets the same one as the
 reference, and in addition the shared libraries its programs name. They are found
@@ -324,16 +345,31 @@ program that needs another one does not start, and says which one it misses.
 
 A command that runs beside an engine finds the address of one that answers
 nothing. The harness counts the connections and looks at the file of the address
-before and after: a command that replaces, edits or removes it has had an effect.
+before and after: a command that replaces, edits or removes it, or that opens its
+directory to others, has had an effect.
+
+An engine that serves is found by the document it publishes. The harness reads
+`engine/rendezvous.json` while the engine runs, as a client of the reference does:
+its five fields, the target, the port, the version of the protocol, and that only
+its owner can open the file and its directory. What a client would refuse it for
+is told as `discovery` beside the server.
 
 A candidate answers a procedure at `POST /api/v1/<namespace>/<procedure>`, with
 plain JSON in both directions and one shape of refusal:
 `{"error":{"code","message","data"}}`, with `null` for `data` where there is none. The adapter writes each question in those
 words and each answer in the words of the reference, by the rules of the table
 above. A refusal in any other shape is reported as it is. A body that is no JSON
-is sent as it is. One with another envelope than `{"json": <input>}` has no
-counterpart, so a scenario that sends one is `invalid` for a candidate. Requests
-outside the procedures are sent unchanged.
+is sent as it is. Requests outside the procedures are sent unchanged.
+
+Some questions and answers have no counterpart. A scenario with one of them is
+`invalid` for every candidate:
+
+- a body with another envelope than `{"json": <input>}`;
+- a read without `data`. The reference refuses it, and an empty input is another
+  question. A candidate has no way yet to be asked for nothing;
+- an address within three bytes of the limit of 16 KiB: that of a candidate is
+  that much longer, and would be refused where the other one is not;
+- an answer of the reference with `meta`, which spells values that JSON has not.
 
 ### Decided differences
 
@@ -364,7 +400,8 @@ from the adapter puts the transport of a candidate in front of its pages. Its
 packages are files, where an installation of the reference has links. Every
 scenario must pass on it. Seven faults that only a candidate can have, a missing
 program, answers that no scenario can read, a command that never does the same
-twice and invalid requests must each be rejected as expected.
+twice, a page server that never listens, a store that is destroyed and invalid
+requests must each be rejected as expected.
 
 The performance workloads do not run on a candidate yet. Two of them ask the
 reference in its own words, and the baseline rests on the text of all of them.

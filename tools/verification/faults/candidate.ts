@@ -41,6 +41,18 @@ export const UNREADABLE_ANSWERS: readonly Alteration[] = [
   },
 ];
 
+/** A page server that starts, and says nothing to anybody. */
+export const SILENT_SERVER: Alteration = {
+  file: SERVER,
+  from: "await import(path.join(APPLICATION, 'apps/web/start.mjs'));",
+  to: 'setInterval(() => undefined, 1000);',
+};
+
+/** A command that leaves something else where the store was. */
+export const STORE_DESTROYED = commandThatFirst(
+  "require('node:fs').writeFileSync(process.env.HOME + '/.config/ai-usage/usage-store.sqlite', 'none');",
+);
+
 /** A command that notes something else in its own log at every run. A number in a name is no identifier, which may vary. */
 export const UNREPEATABLE_LOG = commandThatFirst(`const { mkdirSync, writeFileSync } = require('node:fs');
   mkdirSync(process.env.AI_USAGE_LOG_DIR, { recursive: true });

@@ -62,6 +62,16 @@ const invalid = (evidence: JsonValue): Verdict => ({ cases: [], evidence, reject
 
 const UNREADABLE = 'candidate.unreadable-answer';
 
+/**
+ * How an application can keep the harness from observing it: a store that is none, a server that never listens or
+ * never ends its work, a replay without an end. The reference was observed with the same means just before.
+ */
+const KEEPS_FROM_OBSERVING: ReadonlySet<string> = new Set([
+  'harness.replay-timeout',
+  'replay.probe-failed',
+  'replay.store-unreadable',
+]);
+
 const describeError = (error: unknown): JsonValue => {
   if (error instanceof VerificationRefusal) {
     return { code: error.code, message: error.message };
@@ -75,15 +85,15 @@ const describeError = (error: unknown): JsonValue => {
  * cannot go on from them, where it goes on from those of the reference: that is its failure. Anything else says
  * nothing of it.
  */
-const withoutComparison = (error: unknown): Verdict =>
-  isMisreading(error)
-    ? {
-        cases: [],
-        evidence: { code: UNREADABLE, message: errorMessage(error) },
-        rejections: [{ code: UNREADABLE }],
-        verdict: 'fail',
-      }
+const withoutComparison = (error: unknown): Verdict => {
+  if (isMisreading(error)) {
+    const evidence = { code: UNREADABLE, message: errorMessage(error) };
+    return { cases: [], evidence, rejections: [{ code: UNREADABLE }], verdict: 'fail' };
+  }
+  return error instanceof VerificationRefusal && KEEPS_FROM_OBSERVING.has(error.code)
+    ? { cases: [], evidence: describeError(error), rejections: [{ code: error.code }], verdict: 'fail' }
     : invalid(describeError(error));
+};
 
 const compare = (
   scenario: Scenario,
@@ -154,13 +164,19 @@ const judgeRuns = (
 const OWNER_ONLY_DIRECTORY = 0o700;
 const OWNER_ONLY_FILE = 0o600;
 
+/** For whoever looks for a cause, in a file of their own: what a report may not hold is in it. */
+const describeFully = (error: unknown): JsonValue => ({
+  detail: error instanceof VerificationRefusal ? (error.detail ?? '') : '',
+  error: errorMessage(error),
+});
+
 /** Every file is new, in a directory that is new: nothing that somebody put there is written through. */
 const keepRuns = async (keep: string, scenario: Scenario, { candidate, reference }: Runs): Promise<void> => {
   const directory = path.join(keep, scenario.id);
   await mkdir(directory, { mode: OWNER_ONLY_DIRECTORY });
   const [first, second] = candidate;
   for (const [name, seen] of Object.entries({ candidate: first, 'candidate-again': second, reference })) {
-    const shown = 'error' in seen ? { error: errorMessage(seen.error) } : seen.observation;
+    const shown = 'error' in seen ? describeFully(seen.error) : seen.observation;
     await writeFile(path.join(directory, `${name}.json`), `${JSON.stringify(shown, null, 2)}\n`, {
       flag: 'wx',
       mode: OWNER_ONLY_FILE,
@@ -169,10 +185,10 @@ const keepRuns = async (keep: string, scenario: Scenario, { candidate, reference
 };
 
 /** What every scenario holds a port to, those that were not asked for included: an approval may name any of them. */
-const assertSound = (scenarios: readonly Scenario[], approvals: JudgeOptions['approvals']): void => {
+const assertSound = async (scenarios: readonly Scenario[], approvals: JudgeOptions['approvals']): Promise<void> => {
   const asked = new Set(scenarios.map(({ id }) => id));
   const others = SCENARIOS.filter(({ id }) => !asked.has(id));
-  const [unsound] = unsoundExpectations({ approvals, scenarios: [...scenarios, ...others] });
+  const [unsound] = await unsoundExpectations({ approvals, scenarios: [...scenarios, ...others] });
   if (unsound !== undefined) {
     throw new VerificationRefusal(
       'candidate.unsound-expectations',
@@ -188,7 +204,7 @@ export const judgeCandidate = async (
   scenarios: readonly Scenario[],
   { approvals, keep, temporaryDirectory }: JudgeOptions,
 ): Promise<Judgement[]> => {
-  assertSound(scenarios, approvals);
+  await assertSound(scenarios, approvals);
   const run = runnerOf({ temporaryDirectory });
   const right = await comparedReference(reference);
   const held = scenarios.map(heldToByPort);

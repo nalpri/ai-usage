@@ -90,6 +90,17 @@ describe('the headers of a program', () => {
 const INSTALLED_LIBRARY = /^\/(?:nix\/store|lib|lib64|usr\/lib|usr\/lib64)\/.+\.so[.\d]*$/;
 
 describe('a program nobody trusts', () => {
+  test('that names more of itself than it holds is read no further', async () => {
+    const header = Buffer.alloc(64);
+    header.write('7f454c460201', 'hex');
+    header.writeBigUInt64LE(64n, 32);
+    header.writeUInt16LE(56, 54);
+    header.writeUInt16LE(65_535, 56);
+    const file = path.join(directory, 'claims-a-table');
+    await writeFile(file, header);
+    expect(await readElf(file)).toEqual({ needed: [], searchPaths: [] });
+  });
+
   test('gets no file outside the libraries of the system', async () => {
     await writeFile(path.join(directory, 'libown.so'), '');
     const own = path.join(directory, 'libown.so');

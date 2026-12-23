@@ -22,7 +22,7 @@ import {
   loadRegisteredInventory,
   REGISTERED_INVENTORY_PATH,
 } from './reference/inventory-check';
-import { materializeReference } from './reference/materialize';
+import { materializeReference, verificationCacheRoot } from './reference/materialize';
 import { loadReferencePin } from './reference/pin';
 import { materializeWebReference } from './reference/web-build';
 import { errorMessage, VerificationRefusal } from './refusal';
@@ -68,8 +68,10 @@ const print = (value: unknown): void => {
   process.stdout.write(`${JSON.stringify(value, null, 2)}\n`);
 };
 
-const report = (line: string): void => {
-  process.stderr.write(`${line}\n`);
+const report = (line: string, isPrivate = false): void => {
+  if (!isPrivate || process.stderr.isTTY) {
+    process.stderr.write(`${line}\n`);
+  }
 };
 
 const withTemporaryDirectory = async <Value>(operate: (directory: string) => Promise<Value>): Promise<Value> => {
@@ -196,7 +198,7 @@ const runCandidate = async (options: readonly string[]): Promise<Outcome> => {
   return await withTemporaryDirectory(async (temporaryDirectory) => {
     const candidate = await openCandidate(directory, tree.bun, path.join(temporaryDirectory, 'candidate'));
     if (keep !== undefined) {
-      await makeKept(keep, tree.directory);
+      await makeKept(keep, verificationCacheRoot());
     }
     const judgements = await judgeCandidate(tree, candidate.implementation, scenarios, {
       approvals,

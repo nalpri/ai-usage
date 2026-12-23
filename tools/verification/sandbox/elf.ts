@@ -34,11 +34,13 @@ interface Segment {
   readonly type: number;
 }
 
-/** Nothing at a place that no file has, which a header can name all the same. */
-const readAt = async (file: FileHandle, offset: number, bytes: number): Promise<Buffer> => {
-  if (!(Number.isSafeInteger(offset) && offset >= 0)) {
+/** What is there of what a header names: nothing at a place the file does not have, and no more than it holds. */
+const readAt = async (file: FileHandle, offset: number, wanted: number): Promise<Buffer> => {
+  const { size } = await file.stat();
+  if (!(Number.isSafeInteger(offset) && offset >= 0 && offset < size)) {
     return Buffer.alloc(0);
   }
+  const bytes = Math.min(wanted, size - offset);
   const buffer = Buffer.alloc(bytes);
   const { bytesRead } = await file.read(buffer, 0, bytes, offset);
   return buffer.subarray(0, bytesRead);
@@ -54,7 +56,12 @@ const readSegments = async (file: FileHandle, header: Buffer): Promise<Segment[]
   if (header.readUInt16LE(54) !== PROGRAM_ENTRY_BYTES) {
     return [];
   }
-  const table = await readAt(file, Number(header.readBigUInt64LE(32)), PROGRAM_ENTRY_BYTES * header.readUInt16LE(56));
+  const tableBytes = PROGRAM_ENTRY_BYTES * header.readUInt16LE(56);
+  const table = await readAt(file, Number(header.readBigUInt64LE(32)), tableBytes);
+  if (table.length < tableBytes) {
+    // No system starts a program whose table is not all there.
+    return [];
+  }
   return Array.from({ length: Math.floor(table.length / PROGRAM_ENTRY_BYTES) }, (_, index) => {
     const at = index * PROGRAM_ENTRY_BYTES;
     return {

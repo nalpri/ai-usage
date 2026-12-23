@@ -65,6 +65,9 @@ describe('what is asked of the command', () => {
   });
 
   test('is refused when it is not understood', async () => {
+    await expect(requestedOf(['/product', storeMissing.id, storeMissing.id], repository)).rejects.toThrow(
+      'asked for twice',
+    );
     for (const options of [[], ['/product', '--keep'], ['--keep', '/kept'], ['/product', '--all']]) {
       await expect(requestedOf(options, repository)).rejects.toThrow('Give the directory');
     }
