@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
 import path from 'node:path';
+import { fixtureEnvironment } from './git-fixture.test-helper';
 
 const repositoryRoot = path.resolve(import.meta.dir, '..');
 
@@ -7,6 +8,7 @@ const repositoryRoot = path.resolve(import.meta.dir, '..');
 const isIgnored = (file: string): boolean =>
   Bun.spawnSync(['git', '-c', 'core.excludesFile=/dev/null', 'check-ignore', '--no-index', '--quiet', file], {
     cwd: repositoryRoot,
+    env: fixtureEnvironment(),
   }).exitCode === 0;
 
 test.each([

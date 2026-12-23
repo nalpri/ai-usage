@@ -38,7 +38,7 @@ const git = async (root: string, ...args: readonly string[]): Promise<string | u
 };
 
 /** What `revision` claims: nothing when it predates the file. */
-export const claimsAt = async (root: string, revision: string): Promise<readonly string[]> => {
+const claimsAt = async (root: string, revision: string): Promise<readonly string[]> => {
   if ((await git(root, 'rev-parse', '--verify', '--quiet', `${revision}^{commit}`)) === undefined) {
     throw new Error(`${revision} is not a commit of this repository.`);
   }

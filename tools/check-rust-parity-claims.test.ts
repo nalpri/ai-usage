@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { claimsAt, parseParityClaims, withdrawnClaims } from './check-rust-parity-claims';
+import { parseParityClaims, withdrawnClaims } from './check-rust-parity-claims';
+import { fixtureEnvironment, fixtureGit } from './git-fixture.test-helper';
 import { workflowScript, workflowShell } from './workflow-script.test-helper';
 
 const temporaryDirectories: string[] = [];
@@ -10,19 +11,6 @@ const temporaryDirectories: string[] = [];
 afterEach(async () => {
   await Promise.all(temporaryDirectories.splice(0).map((directory) => rm(directory, { force: true, recursive: true })));
 });
-
-const git = async (repository: string, ...args: readonly string[]): Promise<void> => {
-  const child = Bun.spawn(['git', '-c', 'user.name=Claims', '-c', 'user.email=claims@example.invalid', ...args], {
-    cwd: repository,
-    env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
-    stderr: 'inherit',
-    stdout: 'ignore',
-  });
-  const exitCode = await child.exited;
-  if (exitCode !== 0) {
-    throw new Error(`git ${args.join(' ')} exited ${exitCode}.`);
-  }
-};
 
 const CHECKER = 'tools/check-rust-parity-claims.ts';
 const claiming = (...scenarios: readonly string[]): string => JSON.stringify({ scenarios, version: 1 });
@@ -37,19 +25,19 @@ const runClaimsStep = async (...commits: readonly Readonly<Record<string, string
   const repository = path.join(root, 'repository');
   await mkdir(path.join(repository, 'tools'), { recursive: true });
   await mkdir(path.join(repository, 'crates'));
-  await git(repository, 'init', '--quiet');
+  await fixtureGit(repository, 'init', '--quiet');
   for (const files of commits) {
     for (const [file, text] of Object.entries(files)) {
       await writeFile(path.join(repository, file), text);
     }
-    await git(repository, 'add', '--all');
-    await git(repository, 'commit', '--quiet', '--no-gpg-sign', '--allow-empty', '-m', 'change');
+    await fixtureGit(repository, 'add', '--all');
+    await fixtureGit(repository, 'commit', '--quiet', '--no-gpg-sign', '--allow-empty', '-m', 'change');
   }
   const output = path.join(root, 'github-output');
   await writeFile(output, '');
   const child = Bun.spawn([...workflowShell(await workflowScript('rust-parity', 'claims'))], {
     cwd: repository,
-    env: { ...process.env, GITHUB_OUTPUT: output, RUNNER_TEMP: root },
+    env: fixtureEnvironment({ GITHUB_OUTPUT: output, RUNNER_TEMP: root }),
     stderr: 'pipe',
     stdout: 'ignore',
   });
@@ -61,16 +49,34 @@ const runClaimsStep = async (...commits: readonly Readonly<Record<string, string
 const repositoryOf = async (...claims: readonly (string | null)[]): Promise<string> => {
   const repository = await mkdtemp(path.join(tmpdir(), 'ai-usage-claims-'));
   temporaryDirectories.push(repository);
-  await git(repository, 'init', '--quiet');
+  await fixtureGit(repository, 'init', '--quiet');
   await mkdir(path.join(repository, 'crates'));
   for (const text of claims) {
     if (text !== null) {
       await writeFile(path.join(repository, 'crates/parity.json'), text);
-      await git(repository, 'add', '--', 'crates/parity.json');
+      await fixtureGit(repository, 'add', '--', 'crates/parity.json');
     }
-    await git(repository, 'commit', '--quiet', '--no-gpg-sign', '--allow-empty', '-m', 'claims');
+    await fixtureGit(repository, 'commit', '--quiet', '--no-gpg-sign', '--allow-empty', '-m', 'claims');
   }
   return repository;
+};
+
+/** Runs the checker of this repository on two revisions of another. */
+const check = async (repository: string, reviewed: string, revision: string) => {
+  await mkdir(path.join(repository, 'tools'), { recursive: true });
+  await copyFile(path.join(import.meta.dir, '..', CHECKER), path.join(repository, CHECKER));
+  const child = Bun.spawn([process.execPath, CHECKER, reviewed, revision], {
+    cwd: repository,
+    env: fixtureEnvironment(),
+    stderr: 'pipe',
+    stdout: 'pipe',
+  });
+  const [exitCode, stdout, stderr] = await Promise.all([
+    child.exited,
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+  ]);
+  return { exitCode, stderr, stdout };
 };
 
 describe('the scenarios the Rust candidate claims', () => {
@@ -103,9 +109,9 @@ describe('the scenarios the Rust candidate claims', () => {
       '{ "version": 1, "scenarios": ["store.missing"] }',
       '{ "version": 1, "scenarios": [] }',
     );
-    expect(await claimsAt(repository, 'HEAD~2')).toEqual([]);
-    expect(await claimsAt(repository, 'HEAD^1')).toEqual(['store.missing']);
-    await expect(claimsAt(repository, 'nowhere')).rejects.toThrow('nowhere is not a commit');
+    expect(await check(repository, 'HEAD~2', 'HEAD~2')).toMatchObject({ exitCode: 0, stdout: '\n' });
+    expect(await check(repository, 'HEAD~2', 'HEAD^1')).toMatchObject({ exitCode: 0, stdout: 'store.missing\n' });
+    expect((await check(repository, 'nowhere', 'HEAD')).stderr).toContain('nowhere is not a commit');
   });
 
   test('are kept by the workflow for the comparison', async () => {
