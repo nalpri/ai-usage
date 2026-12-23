@@ -2,7 +2,7 @@
   "allowedPaths": ["tools/verification", "docs/verification-harness.md"],
   "attemptBudget": 3,
   "behaviours": [
-    "An application killed while it imports or publishes leaves nothing half written and makes up for it at the next start",
+    "An application killed while it imports or publishes leaves nothing half written, and doing it again makes up for it once",
     "A reader that finds no store says so and makes none",
     "Every operation of the inventory is registered with its owner and with what must be shown of it",
     "Every case supports a claim, every claim has a case that ran, and what has none is counted as pending",

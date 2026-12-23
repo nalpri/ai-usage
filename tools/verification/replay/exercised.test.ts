@@ -6,11 +6,17 @@ const command = JSON.stringify({ command: { command: 'publish' }, commandId: 'a'
 describe('the operations an action asks for', () => {
   const cli = (...words: readonly string[]) => operationsAskedFor({ arguments: words, kind: 'cli' });
 
-  test('are those of its command line, words and not beginnings of words', () => {
+  test('are those of its command line, as the application reads it', () => {
     expect(cli('quota', '--json')).toEqual(['cli.command/Quota']);
     expect(cli('machine')).toEqual(['cli.command/Machine']);
     expect(cli('machine', 'set-label', 'x')).toEqual(['cli.command/MachineSetLabel']);
-    expect(cli('quotas')).toEqual([]);
+    // Help is asked for wherever the word stands, and the report where no command is.
+    expect(cli('quota', '--help')).toEqual(['cli.command/Help']);
+    expect(cli('-h')).toEqual(['cli.command/Help']);
+    expect(cli('--stored', '--json')).toEqual(['cli.command/Report']);
+    expect(cli()).toEqual(['cli.command/Report']);
+    expect(cli('quotas')).toEqual(['cli.command/Report']);
+    expect(cli('delegation', 'unheard-of')).toEqual([]);
   });
 
   test('are those of the engine, by its mode, its endpoint and the command it reads', () => {

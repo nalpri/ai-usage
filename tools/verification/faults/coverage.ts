@@ -59,17 +59,26 @@ const proof = (
   ),
 });
 
+const withCase = (input: CoverageInput, caseId: string): CoverageInput => ({
+  ...input,
+  scenarios: input.scenarios.map((scenario) =>
+    scenario.id === POLL
+      ? { ...scenario, cases: [...scenario.cases, { expected: 0, id: caseId, project: () => 0 }] }
+      : scenario,
+  ),
+});
+
 const difference: Discrepancy = {
   caseId: `${POLL}/parity/feed`,
-  expected: 80,
-  observed: 79,
-  path: '/stdout/providers/0/windows/0/remainingPercent',
+  expected: 1,
+  observed: 2,
+  path: '/stdout/schemaVersion',
   reason: 'parity.result',
 };
 const approval: ApprovedChange = {
   ...(difference as unknown as Pick<ApprovedChange, 'caseId' | 'expected' | 'observed' | 'path' | 'reason'>),
   decision: 'docs/adr/0000',
-  id: 'rounds-down',
+  id: 'second-feed-schema',
   rationale: 'An example that nobody decided',
   regressionCase: `${POLL}/feed`,
 };
@@ -98,6 +107,35 @@ export const COVERAGE_GAPS: readonly CoverageGap[] = [
       const surfaces = { ...inventory.surfaces, 'web.rpc': { count: items.length, items, sha256: ELSEWHERE } };
       return { ...closed, inventory: { ...inventory, surfaces } };
     },
+  },
+  {
+    expected: one('surface-without-rule', 'web.unheard-of'),
+    id: 'operation of a kind that nobody says how to show',
+    open: (closed) => {
+      const { inventory, obligations } = closed;
+      const items = [{ attributes: {}, id: 'a' }];
+      const surfaces = { ...inventory.surfaces, 'web.unheard-of': { count: 1, items, sha256: ELSEWHERE } };
+      const registered = { ...obligations.surfaces, 'web.unheard-of': { a: { evidence: {}, packet: 'Q' as const } } };
+      return {
+        ...closed,
+        inventory: { ...inventory, surfaces },
+        obligations: { ...obligations, surfaces: registered },
+      };
+    },
+  },
+  {
+    expected: one('aspect-unknown', `${HISTORY}#praise`),
+    id: 'aspect that nobody asks for',
+    open: (closed) =>
+      counting(
+        procedure(closed, 'quota.history', ({ evidence, ...rest }) => ({
+          ...rest,
+          evidence: { ...evidence, praise: [] },
+        })),
+        'web.rpc',
+        0,
+        1,
+      ),
   },
   {
     expected: one('aspect-missing', `${HISTORY}#refusal`),
@@ -137,13 +175,35 @@ export const COVERAGE_GAPS: readonly CoverageGap[] = [
     expected: [...one('case-unclaimed', `${POLL}/new`), ...one('count-changed', 'cases')],
     id: 'case that supports nothing',
     open: (closed) => ({
-      ...proof(closed, POLL, ({ cases }) => ({ cases: [...cases, `${POLL}/new`] })),
-      scenarios: closed.scenarios.map((scenario) =>
-        scenario.id === POLL
-          ? { ...scenario, cases: [...scenario.cases, { expected: 0, id: `${POLL}/new`, project: () => 0 }] }
-          : scenario,
-      ),
+      ...withCase(closed, `${POLL}/new`),
+      proofs: proof(closed, POLL, ({ cases }) => ({ cases: [...cases, `${POLL}/new`] })).proofs,
     }),
+  },
+  {
+    expected: one('shared-case-missing', `${POLL}/left-running`),
+    id: 'scenario that no longer looks for processes left running',
+    open: (closed) => ({
+      ...closed,
+      scenarios: closed.scenarios.map((scenario) => ({
+        ...scenario,
+        cases: scenario.cases.filter(({ id }) => id !== `${POLL}/left-running`),
+      })),
+    }),
+  },
+  {
+    expected: [...one('case-repeated', `${POLL}/feed`), ...one('count-changed', 'cases')],
+    id: 'two cases under one name',
+    open: (closed) => withCase(closed, `${POLL}/feed`),
+  },
+  {
+    expected: [
+      ...one('case-misnamed', 'elsewhere/feed'),
+      ...one('case-unclaimed', 'elsewhere/feed'),
+      ...one('case-unproven', 'elsewhere/feed'),
+      ...one('count-changed', 'cases'),
+    ],
+    id: 'case named after no scenario',
+    open: (closed) => withCase(closed, 'elsewhere/feed'),
   },
   {
     expected: one('case-unproven', EXPIRED),
@@ -169,6 +229,17 @@ export const COVERAGE_GAPS: readonly CoverageGap[] = [
     expected: one('proof-missing', POLL),
     id: 'proof of one scenario left out',
     open: (closed) => ({ ...closed, proofs: closed.proofs.filter(({ scenario }) => scenario !== POLL) }),
+  },
+  {
+    expected: one('proof-unknown', 'quota.unheard-of'),
+    id: 'proof of a scenario that is gone',
+    open: (closed) => ({
+      ...closed,
+      proofs: closed.proofs.flatMap((made) => {
+        const { sha256: _, ...content } = made;
+        return made.scenario === POLL ? [made, sealProof({ ...content, scenario: 'quota.unheard-of' })] : [made];
+      }),
+    }),
   },
   {
     expected: one('proof-repeated', POLL),
@@ -214,20 +285,31 @@ export const COVERAGE_GAPS: readonly CoverageGap[] = [
       ...one('approval-unused', approval.id),
     ],
     id: 'difference beside the one that was decided',
-    open: (closed) => ({ ...differing(closed, { ...difference, observed: 78 }), approvals: [approval] }),
+    open: (closed) => ({ ...differing(closed, { ...difference, observed: 3 }), approvals: [approval] }),
   },
   {
     expected: one('approval-unused', approval.id),
     id: 'decision that describes no difference any more',
     open: (closed) => ({ ...closed, approvals: [approval] }),
   },
-  {
+  ...(
+    [
+      ['with a case nobody has', `${POLL}/none`],
+      ['with a case that every scenario shares', `${POLL}/left-running`],
+      ['with a case of another scenario', EXPIRED],
+    ] as const
+  ).map(([named, regressionCase]) => ({
     expected: one('approval-without-a-case', approval.id),
-    id: 'decision without a case for the new behaviour',
-    open: (closed) => ({
+    id: `decision ${named}`,
+    open: (closed: CoverageInput) => ({
       ...differing(closed, difference),
-      approvals: [{ ...approval, regressionCase: `${POLL}/none` }],
+      approvals: [{ ...approval, regressionCase }],
     }),
+  })),
+  {
+    expected: one('approval-repeated', approval.id),
+    id: 'two decisions under one name',
+    open: (closed) => ({ ...differing(closed, difference), approvals: [approval, approval] }),
   },
   {
     expected: one('case-failed', `${POLL}/feed`),

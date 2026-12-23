@@ -13,8 +13,6 @@ import type { ReceiptIdentity } from './register/records';
 export type CheckVerdict = 'fail' | 'invalid' | 'pass';
 
 export interface CheckReport {
-  /** The decided differences it relied on, by the name of their approval. */
-  readonly approvedDifferences?: readonly string[];
   /** Compact and synthetic: counts, identities, digests. Never a host path or a raw log. */
   readonly evidence?: JsonValue;
   /** Stable and machine-readable. */

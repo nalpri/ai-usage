@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { sealInventory } from '../reference/inventory';
 import type { ReceiptIdentity } from '../register/records';
 import type { Scenario } from '../replay/replay';
+import { SHARED_CASES } from '../scenarios/shared-cases';
 import { type CoverageInput, closeCoverage } from './closure';
 import { aspectsOf, type Obligations } from './obligations';
 import { sealProof } from './proof';
@@ -26,7 +27,7 @@ const identity: ReceiptIdentity = {
 const scenario: Scenario = {
   cases: [
     { expected: 0, id: 'one/shown', project: () => 0 },
-    { expected: [], id: 'one/endings', project: () => [] },
+    ...[...SHARED_CASES].map((name) => ({ expected: [], id: `one/${name}`, project: () => [] })),
   ],
   fixture: { files: {}, id: 'one', tools: {}, version: 1 },
   id: 'one',
@@ -59,7 +60,7 @@ const closed: CoverageInput = {
   obligations,
   proofs: [
     sealProof({
-      cases: ['one/endings', 'one/parity/read', 'one/shown'],
+      cases: ['one/parity/read', ...scenario.cases.map(({ id }) => id)],
       discrepancies: [],
       exercised: ['web.redirect//a'],
       fixtureSha256: digestJson(scenario.fixture),
@@ -75,10 +76,11 @@ describe('the coverage of a port', () => {
     expect(closeCoverage(closed)).toEqual({ counts: obligations.counts, rejections: [] });
   });
 
-  test('owes nothing to the cases that every scenario shares', () => {
-    const shared = { ...scenario, cases: scenario.cases.filter(({ id }) => id === 'one/endings') };
-    const found = closeCoverage({ ...closed, scenarios: [shared] }).rejections;
-    expect(found).not.toContainEqual({ code: 'coverage.case-unclaimed', identity: 'one/endings' });
+  test('owes no claim to the cases that every scenario shares, and misses the one left out', () => {
+    const cases = scenario.cases.filter(({ id }) => id !== 'one/endings');
+    expect(closeCoverage({ ...closed, scenarios: [{ ...scenario, cases }] }).rejections).toEqual([
+      { code: 'coverage.shared-case-missing', identity: 'one/endings' },
+    ]);
   });
 
   test('is not granted by the same operation shown for another aspect alone', () => {

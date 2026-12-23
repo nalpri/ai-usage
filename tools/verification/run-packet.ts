@@ -47,11 +47,7 @@ export const executeCheck = async (
 ) => {
   const temporaryDirectory = await mkdtemp(path.join(tmpdir(), 'ai-usage-verification-'));
   const startedAt = performance.now();
-  const { approvedDifferences = [], ...report } = await runCheck(
-    check,
-    { ...context, temporaryDirectory },
-    onDiagnostic,
-  );
+  const report = await runCheck(check, { ...context, temporaryDirectory }, onDiagnostic);
   const durationMs = Math.round(performance.now() - startedAt);
   const result: CheckResult = { ...report, durationMs, id: check.id, kind: check.kind };
   try {
@@ -68,10 +64,10 @@ export const executeCheck = async (
         reason: 'harness.files-left',
         verdict: 'invalid',
       };
-      return { approvedDifferences, result: unclean };
+      return unclean;
     }
   }
-  return { approvedDifferences, result };
+  return result;
 };
 
 const nextActionFor = (verdict: CheckResult['verdict'], register: Register, packet: PacketRecord): string => {
@@ -104,13 +100,9 @@ export const runPacket = async (run: PacketRun): Promise<ReceiptRecord> => {
   }
   const startedAt = new Date().toISOString();
   const results: CheckResult[] = [];
-  const approvals = new Set<string>();
   for (const check of checks) {
-    const { approvedDifferences, result } = await executeCheck(check, { ...run, identity }, run.onDiagnostic);
+    const result = await executeCheck(check, { ...run, identity }, run.onDiagnostic);
     results.push(result);
-    for (const approved of approvedDifferences) {
-      approvals.add(approved);
-    }
     run.onCheck?.(result);
   }
   const verdict = verdictOf(results);
@@ -118,7 +110,7 @@ export const runPacket = async (run: PacketRun): Promise<ReceiptRecord> => {
   return {
     attempt: (register.receipts.get(packet.id)?.length ?? 0) + 1,
     decision: {
-      approvedDifferences: [...approvals].sort(byCodeUnit),
+      approvedDifferences: [],
       nextAction: nextActionFor(verdict, register, packet),
       reason: results.find(({ verdict: outcome }) => outcome !== 'pass')?.reason ?? 'all-checks-passed',
       verdict,

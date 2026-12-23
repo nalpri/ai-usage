@@ -13,6 +13,8 @@ export interface HttpRequest {
  * A moment at which an implementation can be killed. Its writer then holds an open transaction:
  * - `quota-import`: the observations, the events and the cursors of the first batch that has cursors are written;
  * - `publication`: the new revision is written and named current.
+ *
+ * It says so first, in one line of standard error: `interrupted at <point>, transaction open: <true or false>`.
  */
 export type InterruptionPoint = 'publication' | 'quota-import';
 

@@ -72,7 +72,11 @@ const unlikeInventory = ({ surfaces }: Obligations, inventory: Inventory): Rejec
   );
   const aspects = Object.entries(surfaces).flatMap(([surface, operations]) =>
     Object.entries(operations).flatMap(([id, { evidence }]) => {
-      const required = new Set(aspectsOf(surface, id));
+      const owed = aspectsOf(surface, id);
+      if (owed === undefined) {
+        return [reject('surface-without-rule', surface)];
+      }
+      const required = new Set(owed);
       const named = new Set(Object.keys(evidence));
       return [
         ...without(required, named).map((aspect) => reject('aspect-missing', `${surface}/${id}#${aspect}`)),
@@ -87,11 +91,27 @@ const unlikeInventory = ({ surfaces }: Obligations, inventory: Inventory): Rejec
   ];
 };
 
+const scenarioOf = (caseId: string): string => caseId.slice(0, caseId.indexOf('/'));
+
 /** The cases a claim must rest on. What every scenario is held to alike supports a claim without needing one. */
 const casesOwed = (scenarios: readonly Scenario[]): string[] =>
   scenarios
     .flatMap(({ cases }) => cases.map(({ id }) => id))
     .filter((id) => !SHARED_CASES.has(id.slice(id.indexOf('/') + 1)));
+
+/** A scenario names its cases after itself, once each, and leaves out none that every scenario is held to. */
+const unsoundCases = (scenarios: readonly Scenario[]): Rejection[] => {
+  const declared = scenarios.flatMap(({ cases, id }) => cases.map((entry) => ({ caseId: entry.id, scenario: id })));
+  const shared = scenarios.flatMap(({ id }) => [...SHARED_CASES].map((name) => `${id}/${name}`));
+  const names = declared.map(({ caseId }) => caseId);
+  return [
+    ...repeatedIn(names).map((caseId) => reject('case-repeated', caseId)),
+    ...declared
+      .filter(({ caseId, scenario }) => scenarioOf(caseId) !== scenario)
+      .map(({ caseId }) => reject('case-misnamed', caseId)),
+    ...without(shared, new Set(names)).map((caseId) => reject('shared-case-missing', caseId)),
+  ];
+};
 
 const countsOf = (claims: readonly Claim[], scenarios: readonly Scenario[]): Record<string, Count> => {
   const counts: Record<string, { covered: number; pending: number }> = {
@@ -148,11 +168,9 @@ const unfoundedClaims = (claims: readonly Claim[], { proofs, scenarios }: Covera
   const compared = proofs.flatMap(({ cases }) => cases.filter(isParityCase));
   const known = new Set([...declared, ...compared]);
   const exercised = new Map(proofs.map((proof) => [proof.scenario, new Set(proof.exercised)]));
-  const scenarioOf = (caseId: string): string => caseId.slice(0, caseId.indexOf('/'));
   const unproven = new Set(without(scenarios.map(({ id }) => id), new Set(exercised.keys())));
   const claimed = new Set(claims.flatMap(({ evidence }) => evidence));
   return [
-    ...repeatedIn(declared).map((caseId) => reject('case-repeated', caseId)),
     ...without(casesOwed(scenarios), claimed).map((caseId) => reject('case-unclaimed', caseId)),
     ...claims.flatMap(({ evidence, identity, operation }) => {
       // Without its proof nothing is known of a comparison, and the missing proof is a rejection of its own.
@@ -186,7 +204,7 @@ const isApprovedBy = (discrepancy: Discrepancy, change: ApprovedChange): boolean
 /** Every difference that nobody decided, and every decision that no longer describes a difference. */
 const undecided = ({ approvals, proofs, scenarios }: CoverageInput): Rejection[] => {
   const found = proofs.flatMap(({ discrepancies }) => discrepancies);
-  const cases = new Set(scenarios.flatMap((scenario) => scenario.cases.map(({ id }) => id)));
+  const cases = new Set(casesOwed(scenarios));
   const open = found.filter((discrepancy) => !approvals.some((change) => isApprovedBy(discrepancy, change)));
   const failed = open.map(({ caseId, reason }) =>
     reason === 'invariant' ? reject('case-failed', caseId) : reject('difference-unapproved', `${reason} ${caseId}`),
@@ -197,7 +215,10 @@ const undecided = ({ approvals, proofs, scenarios }: CoverageInput): Rejection[]
       .filter((change) => !found.some((discrepancy) => isApprovedBy(discrepancy, change)))
       .map(({ id }) => reject('approval-unused', id)),
     ...approvals
-      .filter(({ regressionCase }) => !cases.has(regressionCase))
+      .filter(
+        ({ caseId, regressionCase }) =>
+          !cases.has(regressionCase) || scenarioOf(regressionCase) !== scenarioOf(caseId),
+      )
       .map(({ id }) => reject('approval-without-a-case', id)),
     ...repeatedIn(approvals.map(({ id }) => id)).map((id) => reject('approval-repeated', id)),
   ];
@@ -216,6 +237,7 @@ export const closeCoverage = (input: CoverageInput): Coverage => {
         : [reject('other-reference', input.obligations.referenceCommit)]),
       ...unlikeInventory(input.obligations, input.inventory),
       ...miscounted(input.obligations.counts, counts),
+      ...unsoundCases(input.scenarios),
       ...unsoundProofs(input),
       ...unfoundedClaims(claims, input),
       ...undecided(input),

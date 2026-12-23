@@ -12,8 +12,8 @@ const isObject = (value: JsonValue): value is { readonly [key: string]: JsonValu
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
 /**
- * `value` with the file that a `dev` and an `ino` side by side point to, instead of the two numbers. An application
- * keeps them to recognise a file it read. A pair that points to no file of the sandbox stays as it is.
+ * `value` with the file that a `dev` and an `ino` side by side point to, instead of the two numbers. The host gives
+ * them, so they differ in every run. A pair that points to no file of the sandbox stays as it is, and so do two texts.
  */
 export const nameFileIdentities = (value: JsonValue, identities: FileIdentities, places: Places): JsonValue => {
   if (Array.isArray(value)) {
@@ -23,7 +23,8 @@ export const nameFileIdentities = (value: JsonValue, identities: FileIdentities,
     return value;
   }
   const entries = Object.entries(value).map(([key, entry]) => [key, nameFileIdentities(entry, identities, places)]);
-  const file = identities.get(`${value.dev}:${value.ino}`);
+  const areNumbers = typeof value.dev === 'number' && typeof value.ino === 'number';
+  const file = areNumbers ? identities.get(`${value.dev}:${value.ino}`) : undefined;
   const named =
     file === undefined
       ? {}

@@ -1,12 +1,14 @@
 import type { JsonValue } from '../digest';
 import { NO_EFFECTS, type Observation, recordOf, valueAt } from '../replay/action';
 import type { Scenario } from '../replay/replay';
-import { answersOf, effectsOfActions, type Row } from './projections';
+import { answersOf, effectsOfActions, type Row, rowsOf } from './projections';
 import { sharedCases } from './shared-cases';
 import { claudeTranscript, engineRequest, machineFiles, UNPRICED_MODEL } from './synthetic';
 
 const FIRST_COLLECTION = '2026-07-15T10:00:00.000Z';
 const SECOND_COLLECTION = '2026-07-15T12:00:00.000Z';
+/** Past the term that the second collection left the first revision. Nobody has removed it yet. */
+const FIRST_IS_OVER = '2026-07-15T13:00:00.000Z';
 const NEVER_PUBLISHED = '40000000-0000-4000-8000-000000000001';
 
 const REPEATED = {
@@ -133,7 +135,25 @@ const ROWS = {
 };
 const FIRST_PAGE = { hasMore: false, items: 2, sessions: [ROWS.unpriced, ROWS.repeated], total: 2 };
 
-const READS = ['first-manifest', 'pages', 'next-page', 'second-manifest', 'pages-again', 'unknown-revision'];
+const READS = [
+  'first-manifest',
+  'pages',
+  'next-page',
+  'second-manifest',
+  'pages-again',
+  'unknown-revision',
+  'expired-revision',
+];
+
+const refusalIn = (observation: Observation, action: string): JsonValue => {
+  const [answer = {}] = answersOf(observation, action);
+  return {
+    ok: valueAt(answer, ['value', 'ok']) ?? null,
+    status: answer.status ?? null,
+    tag: valueAt(answer, ['value', 'error', 'tag']) ?? null,
+  };
+};
+const REFUSED = { ok: false, status: 200, tag: 'RevisionExpired' };
 
 /** A report read names a served revision. It answers from that revision after a newer one, or not at all. */
 export const reportPinnedRevision: Scenario = {
@@ -181,16 +201,18 @@ export const reportPinnedRevision: Scenario = {
       },
     },
     {
-      expected: { ok: false, status: 200, tag: 'RevisionExpired' },
+      expected: REFUSED,
       id: 'report.pinned-revision/unknown-revision',
-      project: (observation) => {
-        const [answer = {}] = answersOf(observation, 'unknown-revision');
-        return {
-          ok: valueAt(answer, ['value', 'ok']) ?? null,
-          status: answer.status ?? null,
-          tag: valueAt(answer, ['value', 'error', 'tag']) ?? null,
-        };
-      },
+      project: (observation) => refusalIn(observation, 'unknown-revision'),
+    },
+    {
+      // The store still holds it, whole. Its term alone is over.
+      expected: { refusal: REFUSED, stored: 2 },
+      id: 'report.pinned-revision/expired-revision',
+      project: (observation) => ({
+        refusal: refusalIn(observation, 'expired-revision'),
+        stored: rowsOf(observation, 'store', 'served_report_revisions').length,
+      }),
     },
     {
       expected: READS.map(() => NO_EFFECTS),
@@ -223,6 +245,7 @@ export const reportPinnedRevision: Scenario = {
       SECOND_COLLECTION,
     );
     await play('unknown-revision', { calls: [sessionPage(NEVER_PUBLISHED)], kind: 'procedures' }, SECOND_COLLECTION);
-    await play('store', { kind: 'store' }, SECOND_COLLECTION);
+    await play('expired-revision', { calls: [sessionPage(first)], kind: 'procedures' }, FIRST_IS_OVER);
+    await play('store', { kind: 'store' }, FIRST_IS_OVER);
   },
 };

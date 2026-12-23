@@ -515,9 +515,9 @@ const checkGivenUp = async (context: CheckContext, tree: ReferenceTree): Promise
     },
     timeoutMs: 1000,
   };
-  const { result } = await executeCheck(endless, context);
-  if (result.reason !== 'harness.check-timeout' || abandoned === undefined) {
-    throw new Error(`The endless check ended with ${result.reason}.`);
+  const { reason } = await executeCheck(endless, context);
+  if (reason !== 'harness.check-timeout' || abandoned === undefined) {
+    throw new Error(`The endless check ended with ${reason}.`);
   }
   return abandoned.members().length + Number(await exists(directory));
 };

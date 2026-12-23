@@ -7,7 +7,7 @@ const PUBLISHER = 'packages/usage-store/src/served-report-store.ts';
 
 const CONNECTIONS = 'packages/usage-store/src/connections.ts';
 
-/** Two show only once the application was killed at the wrong moment, and one where there is nothing to read. */
+/** Some show only once the application was killed at the wrong moment, the others where there is nothing to read. */
 export const STORE_MUTATIONS: readonly Mutation[] = [
   {
     fault: {
@@ -49,6 +49,23 @@ export const STORE_MUTATIONS: readonly Mutation[] = [
       'parity.result': ['publish-again'],
       'parity.stored': ['publish-interrupted', 'publish-again'],
     },
+    scenario: storeInterruptedWrite,
+  },
+  {
+    fault: {
+      file: PUBLISHER,
+      from: "visitPublicationPhase('after-pointer');",
+      kind: 'source',
+      // A run that ends has written them all, so only the killed one stops between the two.
+      to: `if (process.env.VERIFICATION_INTERRUPTION === 'publication') {
+  database.query('DELETE FROM served_report_rows WHERE revision = ?').run(input.revision);
+  database.exec('COMMIT'); database.exec('BEGIN IMMEDIATE');
+}
+visitPublicationPhase('after-pointer');`,
+    },
+    id: 'publication-names-a-revision-before-its-rows',
+    invariants: ['previous-revision-stays'],
+    parity: { 'parity.stored': ['publish-interrupted', 'publish-again'] },
     scenario: storeInterruptedWrite,
   },
   {

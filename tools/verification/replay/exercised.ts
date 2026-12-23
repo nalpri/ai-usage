@@ -40,14 +40,28 @@ const byWeb = ({ method, path }: HttpRequest): string[] => {
     : [`web.http/${method} /rpc/[...rest]`, `web.rpc/${namespace}.${name}`];
 };
 
+const HELP: ReadonlySet<string> = new Set(['--help', '-h']);
+
+/** As the reference reads a line: help wins over everything, and one that starts with no command asks for the report. */
+const byCommandLine = (words: readonly string[]): string[] => {
+  if (words.some((word) => HELP.has(word))) {
+    return ['cli.command/Help'];
+  }
+  const line = words.join(' ');
+  const [, command] = COMMAND_LINES.find(([name]) => line === name || line.startsWith(`${name} `)) ?? [];
+  if (command !== undefined) {
+    return [`cli.command/${command}`];
+  }
+  // A group of commands without one of them is refused before it is any command.
+  const isGroup = COMMAND_LINES.some(([name]) => name.startsWith(`${words[0]} `));
+  return isGroup ? [] : ['cli.command/Report'];
+};
+
 /** Operations of the inventory that an action asks for, as `<surface>/<id>`. One it asks for wrongly counts. */
 export const operationsAskedFor = (action: Action): string[] => {
   switch (action.kind) {
-    case 'cli': {
-      const line = action.arguments.join(' ');
-      const [, command] = COMMAND_LINES.find(([words]) => line === words || line.startsWith(`${words} `)) ?? [];
-      return command === undefined ? [] : [`cli.command/${command}`];
-    }
+    case 'cli':
+      return byCommandLine(action.arguments);
     case 'engine-once':
       return ['engine.mode/once', ...commandIn(action.request)];
     case 'engine-http':

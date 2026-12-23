@@ -8,7 +8,7 @@ import { type Sandbox, withSandbox } from '../sandbox/sandbox';
 import { captureTree } from '../sandbox/world';
 import type { Action, ActionRecord, InterruptionPoint, Observation, ProcedureCall } from './action';
 import type { Adapter, Places } from './adapter';
-import { withAlteration } from './alterations';
+import { withInterruption } from './alterations';
 import { conversationsOf } from './conversations';
 import { operationsAskedFor, storeObjectsRead } from './exercised';
 import { type FileIdentities, nameFileIdentities } from './file-identity';
@@ -110,8 +110,12 @@ export const inputOf = (action: Action): JsonValue => {
 };
 
 /** A point nobody prepared would leave the application running to its end, and the scenario testing nothing. */
-const assertInterruptible = ({ id, interruptions = [] }: Scenario, point: InterruptionPoint): void => {
-  if (!interruptions.includes(point)) {
+export const assertInterruptible = (
+  { id, interruptions = [] }: Pick<Scenario, 'id' | 'interruptions'>,
+  action: Action,
+): void => {
+  const point = action.kind === 'engine-once' ? action.interruptedAt : undefined;
+  if (point !== undefined && !interruptions.includes(point)) {
     throw new VerificationRefusal(
       'replay.undeclared-interruption',
       `${id} does not declare that it kills at ${point}.`,
@@ -157,9 +161,7 @@ const record = async (
       if (actions.some((earlier) => earlier.record.name === name)) {
         throw new VerificationRefusal('replay.duplicate-action', `${scenario.id} performs ${name} twice.`);
       }
-      if (action.kind === 'engine-once' && action.interruptedAt !== undefined) {
-        assertInterruptible(scenario, action.interruptedAt);
-      }
+      assertInterruptible(scenario, action);
       declare(action as unknown as JsonValue);
       inputs.push(inputOf(action));
       for (const operation of operationsAskedFor(action)) {
@@ -246,7 +248,7 @@ export const replay = async (scenario: Scenario, options: ReplayOptions): Promis
   const fixture = { ...declared, files: Object.fromEntries(files) };
   let { tree } = options;
   for (const point of scenario.interruptions ?? []) {
-    tree = await withAlteration(tree, options.adapter.interruptions[point]);
+    tree = await withInterruption(tree, options.adapter.interruptions[point]);
   }
   const recording = await withSandbox({ fixture, layout: places, root: options.root, tree }, (sandbox) =>
     record(sandbox, scenario, options, homeBelowWork),

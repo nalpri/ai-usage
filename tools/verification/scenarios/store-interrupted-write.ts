@@ -1,5 +1,5 @@
 import type { JsonValue } from '../digest';
-import { type Observation, valueAt } from '../replay/action';
+import { type Observation, recordOf, valueAt } from '../replay/action';
 import type { Scenario } from '../replay/replay';
 import { pick, rowsOf } from './projections';
 import { sharedCases } from './shared-cases';
@@ -13,16 +13,19 @@ const READINGS = [
   { at: '2026-07-15T08:30:00.000Z', resetsAt: RESETS_AT, usedPercent: 30 },
 ];
 const ROLLOUT = codexRollout(ROLLOUT_ID, '2026-07-15T08:00:00.000Z', READINGS);
-const SESSION = {
+const FIRST = {
   at: '2026-07-15T09:00:00.000Z',
   id: '30000000-0000-4000-8000-000000000001',
   inputTokens: 100,
   outputTokens: 10,
 };
+const SECOND = { ...FIRST, at: '2026-07-15T09:30:00.000Z', id: '30000000-0000-4000-8000-000000000002' };
 
 const once = (sequence: number, command: Parameters<typeof engineRequest>[1]) =>
   ({ kind: 'engine-once', request: engineRequest(sequence, command) }) as const;
 const importing = (sequence: number) => once(sequence, { command: 'collect-fresh-quota' });
+const collecting = (sequence: number) =>
+  once(sequence, { command: 'collect-fresh-report', harness: 'claude', includeCursor: false });
 const instant = (minute: number): string => new Date(Date.UTC(2026, 6, 15, 10, minute)).toISOString();
 
 const ofRollout = (rows: readonly Readonly<Record<string, JsonValue>>[]) =>
@@ -63,7 +66,10 @@ const LOCK = {
   path: '<home>/.config/ai-usage/usage-store.sqlite.engine.lock',
 };
 
-/** The application is killed while it writes. Nothing is then half written, and the next start makes up for all of it. */
+const interruptionOf = (observation: Observation, action: string): JsonValue =>
+  valueAt(recordOf(observation, action).result, ['interruption']) ?? null;
+
+/** The application is killed while it writes. Nothing is then half written, and doing it again makes up for all of it. */
 export const storeInterruptedWrite: Scenario = {
   cases: [
     ...sharedCases('store.interrupted-write', {
@@ -79,6 +85,13 @@ export const storeInterruptedWrite: Scenario = {
         { action: 'publish-again', change: 'removed', path: LOCK.path },
       ],
     }),
+    {
+      // Killed anywhere else, the application would have nothing to undo.
+      expected: ['quota-import', 'publication'].map((at) => ({ at, isTransactionOpen: true })),
+      id: 'store.interrupted-write/killed-while-writing',
+      project: (observation) =>
+        ['import-interrupted', 'publish-interrupted'].map((action) => interruptionOf(observation, action)),
+    },
     {
       expected: NOTHING,
       id: 'store.interrupted-write/nothing-half-imported',
@@ -100,19 +113,20 @@ export const storeInterruptedWrite: Scenario = {
       project: (observation) => importedFromRollout(observation, 'import-again'),
     },
     {
-      expected: { collected: 1, served: 0, stored: true },
+      // One Session was served before. None would be an unfinished revision, and two the new one.
+      expected: { collected: 2, served: 1, stored: true },
       id: 'store.interrupted-write/previous-revision-stays',
       project: (observation) => servedAndCollected(observation, 'publish-interrupted'),
     },
     {
-      expected: { collected: 1, served: 1, stored: true },
+      expected: { collected: 2, served: 2, stored: true },
       id: 'store.interrupted-write/published-after-restart',
       project: (observation) => servedAndCollected(observation, 'publish-again'),
     },
   ],
   collects: ['collection.source/claude.sessions', 'collection.source/codex.usage-limits'],
   fixture: {
-    files: { ...machineFiles, ...ROLLOUT },
+    files: { ...machineFiles, ...claudeTranscript(FIRST), ...ROLLOUT },
     id: 'store.interrupted-write',
     tools: { codex: codexTool(40, RESETS_AT) },
     version: 1,
@@ -121,15 +135,15 @@ export const storeInterruptedWrite: Scenario = {
   interruptions: ['publication', 'quota-import'],
   perform: async ({ play, write }) => {
     await play('publish', once(1, { command: 'publish' }), instant(0));
-    await play('import-interrupted', { ...importing(2), interruptedAt: 'quota-import' }, instant(1));
+    await play('collect', collecting(2), instant(1));
+    await play('import-interrupted', { ...importing(3), interruptedAt: 'quota-import' }, instant(2));
     // What the killed import had stored before is published now. The next one then publishes once, and no two revisions
     // of one instant compete for a place.
-    await play('restart', once(3, { command: 'publish' }), instant(2));
-    await play('import', importing(4), instant(3));
-    await play('import-again', importing(5), instant(4));
-    await write(claudeTranscript(SESSION));
-    const collection = once(6, { command: 'collect-fresh-report', harness: null, includeCursor: false });
-    await play('publish-interrupted', { ...collection, interruptedAt: 'publication' }, instant(5));
-    await play('publish-again', once(7, { command: 'publish' }), instant(6));
+    await play('restart', once(4, { command: 'publish' }), instant(3));
+    await play('import', importing(5), instant(4));
+    await play('import-again', importing(6), instant(5));
+    await write(claudeTranscript(SECOND));
+    await play('publish-interrupted', { ...collecting(7), interruptedAt: 'publication' }, instant(6));
+    await play('publish-again', once(8, { command: 'publish' }), instant(7));
   },
 };

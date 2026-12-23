@@ -4,23 +4,26 @@ import { readRecordFile } from '../decode';
 
 export const APPROVALS_PATH = path.join(import.meta.dir, 'approved-changes.json');
 
+/** A decision nobody can look up, or that gives no reason, is none. */
+const Written = Schema.String.check(Schema.isPattern(/\S/));
+
 /**
- * One difference from the reference that was decided. It covers the value named and no other, at one place of one case.
- * A fact a scenario states cannot be approved away: the scenario is then wrong, and changes.
+ * One difference from the reference that was decided. It covers the value named and no other, at one place of one case,
+ * so it holds the implementation to the new value from then on. A fact a scenario states cannot be approved away.
  */
 const ApprovedChange = Schema.Struct({
   caseId: Schema.String,
   /** Where it was decided: a decision record or a pull request. */
-  decision: Schema.String,
+  decision: Written,
   /** What the reference does. Absent when it has nothing at that place. */
   expected: Schema.optionalKey(Schema.Json),
-  id: Schema.String,
+  id: Written,
   /** What replaces it. Absent when nothing does. */
   observed: Schema.optionalKey(Schema.Json),
   path: Schema.String,
-  rationale: Schema.String,
+  rationale: Written,
   reason: Schema.Literals(['parity.calls', 'parity.files', 'parity.left-running', 'parity.result', 'parity.stored']),
-  /** The case that holds the implementation to the new behaviour. */
+  /** The case of the same scenario that holds the implementation to what must not change along with it. */
   regressionCase: Schema.String,
 });
 

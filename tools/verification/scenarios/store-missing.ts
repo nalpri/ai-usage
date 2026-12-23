@@ -25,8 +25,13 @@ const READERS = {
 } as const;
 const NAMES = Object.keys(READERS);
 
-const wordsOf = (observation: Observation, name: string): JsonValue =>
-  pick((recordOf(observation, name).result ?? {}) as Record<string, JsonValue>, ['stderr', 'stdout']);
+/** What a command said, and how often it tried the engine that it has at hand. */
+const readingOf = (observation: Observation, name: string): JsonValue =>
+  pick((recordOf(observation, name).result ?? {}) as Record<string, JsonValue>, [
+    'engineConnections',
+    'stderr',
+    'stdout',
+  ]);
 
 /** Readers of a machine where nothing was ever collected. Each says so, and none makes the store it does not find. */
 export const storeMissing: Scenario = {
@@ -37,20 +42,29 @@ export const storeMissing: Scenario = {
     {
       expected: {
         // Nothing is known of any account, which is an answer: another program reads this feed.
-        feed: { stderr: '', stdout: { generatedAt: AT, providers: [], schemaVersion: 1 } },
+        feed: {
+          engineConnections: 0,
+          stderr: '',
+          stdout: { generatedAt: AT, providers: [], schemaVersion: 1 },
+        },
         // The two others say why there is nothing to show, each in its own words.
         refused: {
           delegations: {
+            engineConnections: 0,
             stderr: 'Error: No usage store exists yet; the usage engine creates it on its first run.',
             stdout: '',
           },
-          report: { stderr: `Error: openUsageStoreReader ${DATABASE}: Usage store does not exist`, stdout: '' },
+          report: {
+            engineConnections: 0,
+            stderr: `Error: openUsageStoreReader ${DATABASE}: Usage store does not exist`,
+            stdout: '',
+          },
         },
       },
       id: 'store.missing/commands',
       project: (observation) => ({
-        feed: wordsOf(observation, 'feed'),
-        refused: { delegations: wordsOf(observation, 'delegations'), report: wordsOf(observation, 'report') },
+        feed: readingOf(observation, 'feed'),
+        refused: { delegations: readingOf(observation, 'delegations'), report: readingOf(observation, 'report') },
       }),
     },
     {
@@ -66,7 +80,7 @@ export const storeMissing: Scenario = {
         })),
     },
     {
-      // The provider's tool is installed and an engine is reachable: neither is asked.
+      // The provider's tool is installed. Nobody asks it.
       expected: NAMES.map(() => NO_EFFECTS),
       id: 'store.missing/effects',
       project: (observation) => effectsOfActions(observation, NAMES),

@@ -1,6 +1,6 @@
-import { lstat, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { type Check, type CheckContext, failed, judgeChallenges, passed, refusalOf } from '../checks';
+import { type Check, type CheckContext, failed, judgeChallenges, passed, type Rejection, refusalOf } from '../checks';
 import { loadApprovals } from '../coverage/approvals';
 import { type Coverage, type CoverageInput, closeCoverage } from '../coverage/closure';
 import { loadObligations, type Obligations } from '../coverage/obligations';
@@ -11,6 +11,7 @@ import { STORE_MUTATIONS } from '../faults/store';
 import { loadRegisteredInventory } from '../reference/inventory-check';
 import { VerificationRefusal } from '../refusal';
 import { relocatedAdapter } from '../replay/adapter';
+import { hostToolEnvironment, requireCommand } from '../run-command';
 import { SCENARIOS } from '../scenarios/scenarios';
 import { storeInterruptedWrite } from '../scenarios/store-interrupted-write';
 import { storeMissing } from '../scenarios/store-missing';
@@ -24,15 +25,20 @@ const SHOWN = 10;
 const totalOf = ({ counts }: Coverage, of: 'covered' | 'pending'): number =>
   Object.values(counts).reduce((total, count) => total + count[of], 0);
 
-/** The behaviours whose deciding file the reference does not have. */
-const withoutSource = async ({ behaviours }: Obligations, tree: string): Promise<string[]> => {
-  const found = await Promise.all(
-    Object.entries(behaviours).map(async ([id, { source }]) => {
-      const stats = await lstat(path.join(tree, source)).catch(() => undefined);
-      return stats?.isFile() === true ? [] : [id];
-    }),
+/** The behaviours whose deciding file is none of the pinned commit's own. */
+const rejectSourceless = async (
+  { behaviours }: Obligations,
+  { pin, repository }: CheckContext,
+): Promise<Rejection[]> => {
+  const listing = await requireCommand(
+    ['git', '-C', repository, 'ls-tree', '-r', '-z', '--name-only', pin.commit],
+    { cwd: repository, env: hostToolEnvironment() },
+    'reference.commit-unavailable',
   );
-  return found.flat();
+  const files = new Set(listing.split('\0'));
+  return Object.entries(behaviours)
+    .filter(([, { source }]) => !files.has(source))
+    .map(([id]) => ({ code: 'coverage.source-missing', identity: id }));
 };
 
 /** What the register, the scenarios and the inventory say today, without a proof. */
@@ -50,29 +56,24 @@ const closedCoverage: Check = {
   run: async (context) => {
     const tree = await context.webTree();
     const input = await loadCoverage(context);
-    const missing = await withoutSource(input.obligations, tree.directory);
-    if (missing.length > 0) {
-      return failed('coverage.source-missing', { behaviours: missing });
-    }
     const others = SCENARIOS.map((scenario) => ({ implementation: { adapter: relocatedAdapter, tree }, scenario }));
     const pairs = await runBesideReference(context, tree, others);
     const proofs = pairs.map(({ scenario, ...pair }) => proveScenario(scenario, context.identity, pair));
-    const coverage = closeCoverage({ ...input, proofs });
-    return coverage.rejections.length === 0
-      ? {
-          ...passed('coverage.closed', {
-            counts: coverage.counts as unknown as JsonValue,
-            covered: totalOf(coverage, 'covered'),
-            pending: totalOf(coverage, 'pending'),
-            proofs: Object.fromEntries(
-              proofs.map(({ cases, scenario, sha256 }) => [scenario, { cases: cases.length, sha256 }]),
-            ),
-          }),
-          approvedDifferences: input.approvals.map(({ id }) => id),
-        }
+    // The reference is compared with itself, so nothing that was decided for a port may excuse a difference here.
+    const coverage = closeCoverage({ ...input, approvals: [], proofs });
+    const rejections = [...(await rejectSourceless(input.obligations, context)), ...coverage.rejections];
+    return rejections.length === 0
+      ? passed('coverage.closed', {
+          counts: coverage.counts as unknown as JsonValue,
+          covered: totalOf(coverage, 'covered'),
+          pending: totalOf(coverage, 'pending'),
+          proofs: Object.fromEntries(
+            proofs.map(({ cases, scenario, sha256 }) => [scenario, { cases: cases.length, sha256 }]),
+          ),
+        })
       : failed('coverage.open', {
-          found: coverage.rejections.length,
-          rejections: coverage.rejections.slice(0, SHOWN).map((rejection) => ({ ...rejection })),
+          found: rejections.length,
+          rejections: rejections.slice(0, SHOWN).map((rejection) => ({ ...rejection })),
         });
   },
 };
@@ -123,13 +124,18 @@ const detectsCoverageGaps: Check = {
 const rejectsInvalidRecords: Check = {
   id: 'H4.rejects-invalid-records',
   kind: 'challenge',
-  run: async ({ temporaryDirectory }) => {
+  run: async (context) => {
+    const { temporaryDirectory } = context;
     const written = async (name: string, text: string): Promise<string> => {
       const file = path.join(temporaryDirectory, `${name}.json`);
       await writeFile(file, text);
       return file;
     };
     const register = await loadObligations();
+    const decidedIn = (source: string): Obligations => ({
+      ...register,
+      behaviours: { decided: { evidence: [], packet: 'Q', source, statement: 'It is decided' } },
+    });
     const change = {
       caseId: 'quota.provider-poll/feed',
       decision: 'docs/adr/0000',
@@ -150,7 +156,23 @@ const rejectsInvalidRecords: Check = {
       const file = await written(name, text);
       return refusalOf(() => loadApprovals(file));
     };
+    const sourceless = { code: 'coverage.source-missing', identity: 'decided' };
     return judgeChallenges([
+      {
+        expected: sourceless,
+        fault: 'behaviour decided in a file that is gone',
+        observed: await rejectSourceless(decidedIn('packages/gone.ts'), context),
+      },
+      {
+        expected: sourceless,
+        fault: 'behaviour decided outside the reference',
+        observed: await rejectSourceless(decidedIn('packages/../bun.lock'), context),
+      },
+      {
+        expected: invalidApprovals,
+        fault: 'decision nobody can look up',
+        observed: await approvalsOf('unsaid', approving({ decision: ' ', reason: 'parity.result' })),
+      },
       {
         expected: invalidRegister,
         fault: 'operation registered twice',

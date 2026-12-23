@@ -304,6 +304,7 @@ export const NORMALIZATIONS: readonly Normalization[] = [
         'another file': stored(20, 894),
         'no file there is': stored(11, 894),
         'the same file read less far': stored(10, 893),
+        'the same file under two texts': { dev: '65024', ino: '10', offset: 894 },
       },
       normalize: (value: JsonValue) => nameFileIdentities(value, names, HERE),
       permitted: { 'the same file under another number': stored(11, 894, 65_025) },

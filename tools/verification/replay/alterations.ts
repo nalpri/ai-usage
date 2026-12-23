@@ -18,6 +18,12 @@ export const alterOnce = (text: string, from: string, to: string): string => {
   return text.replace(from, () => to);
 };
 
+/** Where an implementation can be killed: a line put into its source, or a point it was built with. */
+export type Interruption = Alteration | 'built-in';
+
+export const withInterruption = async (tree: ProductTree, interruption: Interruption): Promise<ProductTree> =>
+  interruption === 'built-in' ? tree : withAlteration(tree, interruption);
+
 /** The product with one more place altered, whatever was altered before. The shared tree stays as it is. */
 export const withAlteration = async (tree: ProductTree, { file, from, to }: Alteration): Promise<ProductTree> => {
   const text = tree.replacements?.[file] ?? (await Bun.file(path.join(tree.directory, file)).text());
