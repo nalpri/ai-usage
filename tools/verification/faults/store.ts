@@ -1,13 +1,17 @@
 import { storeInterruptedWrite } from '../scenarios/store-interrupted-write';
 import { storeMissing } from '../scenarios/store-missing';
 import type { Mutation } from './mutation';
+import { SESSION_MUTATIONS } from './report-sessions';
 
 const QUOTA_WRITER = 'packages/usage-store/src/provider-quota-store.ts';
 const PUBLISHER = 'packages/usage-store/src/served-report-store.ts';
 
 const CONNECTIONS = 'packages/usage-store/src/connections.ts';
 
-/** Some show only once the application was killed at the wrong moment, the others where there is nothing to read. */
+/**
+ * Some show only once the application was killed at the wrong moment, some where there is nothing to read, and the
+ * others in what is read from one publication.
+ */
 export const STORE_MUTATIONS: readonly Mutation[] = [
   {
     fault: {
@@ -117,4 +121,5 @@ visitPublicationPhase('after-pointer');`,
     parity: { 'parity.files': ['delegations'] },
     scenario: storeMissing,
   },
+  ...SESSION_MUTATIONS,
 ];

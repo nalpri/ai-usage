@@ -5,6 +5,7 @@ import { quotaProviderPoll } from './quota-provider-poll';
 import { quotaTwoAccounts } from './quota-two-accounts';
 import { quotaWindowCoverage } from './quota-window-coverage';
 import { reportPinnedRevision } from './report-pinned-revision';
+import { reportSessionsAtScaleSmall } from './report-sessions-at-scale-small';
 import { storeInterruptedWrite } from './store-interrupted-write';
 import { storeMissing } from './store-missing';
 
@@ -18,4 +19,5 @@ export const SCENARIOS: readonly Scenario[] = [
   storeInterruptedWrite,
   storeMissing,
   collectionClaudeHistories,
+  reportSessionsAtScaleSmall,
 ];
