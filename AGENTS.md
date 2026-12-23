@@ -36,8 +36,9 @@ They stand beside the application, and nothing starts them.
 - Each crate says in its `lib.rs` or `main.rs` what it owns and who may depend on it.
   `tools/check-rust-boundaries.ts` holds the layers. Only `ai-usage-engine` and
   `ai-usage-seams` use `ai-usage-store-writer`.
-- `ai-usage-domain` takes host facts as arguments. Only its dependencies are checked, so
-  review what it calls. Dates come from `ai_usage_platform::clock`, never from SQL.
+- `ai-usage-domain` takes host facts as arguments. The check refuses known database and
+  network crates only, so review what it calls. Dates come from
+  `ai_usage_platform::clock`, never from SQL.
 - Declare a dependency once, in the root `Cargo.toml`, with the features every crate needs.
 - `bun run verify:rust` checks the workspace. It needs cargo, which `nix develop` provides.
   See [Rust candidate](docs/development.md#rust-candidate).

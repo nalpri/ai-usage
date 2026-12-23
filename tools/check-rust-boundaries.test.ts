@@ -8,6 +8,8 @@ import {
 
 interface Dependency {
   readonly features?: readonly string[];
+  /** The package cargo resolves it to, when it is not the one its name suggests. */
+  readonly id?: string;
   readonly kind?: 'build' | 'dev' | null;
   readonly name: string;
 }
@@ -15,6 +17,8 @@ interface Dependency {
 interface Crate {
   readonly dependencies?: readonly (Dependency | string)[];
   readonly features?: Readonly<Record<string, readonly string[]>>;
+  /** Its name, unless another crate has that name too. */
+  readonly id?: string;
   /** The features cargo turns on in a verification build. */
   readonly inVerification?: readonly string[];
   readonly manifest?: Readonly<Record<string, unknown>>;
@@ -24,21 +28,22 @@ interface Crate {
   readonly targets?: CargoPackage['targets'];
 }
 
+const idOf = ({ id, name }: { readonly id?: string; readonly name: string }): string => id ?? name;
+
 const dependenciesOf = ({ dependencies = [] }: Crate): Required<Dependency>[] =>
-  dependencies.map((dependency) => ({
-    features: [],
-    kind: null,
-    ...(typeof dependency === 'string' ? { name: dependency } : dependency),
-  }));
+  dependencies.map((dependency) => {
+    const declared: Dependency = typeof dependency === 'string' ? { name: dependency } : dependency;
+    return { features: [], kind: null, ...declared, id: idOf(declared) };
+  });
 
 const isMember = ({ origin }: Crate): boolean => origin === undefined;
 
-/** The part of `cargo metadata` the rules read, for these crates. A crate is its own id. */
+/** The part of `cargo metadata` the rules read, for these crates. */
 const metadataOf = (crates: readonly Crate[], turnedOn: (crate: Crate) => readonly string[]): CargoMetadata => ({
   packages: crates.map((crate) => ({
     dependencies: dependenciesOf(crate),
     features: crate.features ?? {},
-    id: crate.name,
+    id: idOf(crate),
     manifest_path: `/workspace/crates/${crate.name}/Cargo.toml`,
     name: crate.name,
     source: crate.origin === 'registry' ? 'registry+https://github.com/rust-lang/crates.io-index' : null,
@@ -46,12 +51,12 @@ const metadataOf = (crates: readonly Crate[], turnedOn: (crate: Crate) => readon
   })),
   resolve: {
     nodes: crates.map((crate) => ({
-      deps: dependenciesOf(crate).map(({ kind, name }) => ({ dep_kinds: [{ kind }], pkg: name })),
+      deps: dependenciesOf(crate).map(({ id, kind }) => ({ dep_kinds: [{ kind }], pkg: id })),
       features: turnedOn(crate),
-      id: crate.name,
+      id: idOf(crate),
     })),
   },
-  workspace_members: crates.filter(isMember).map(({ name }) => name),
+  workspace_members: crates.filter(isMember).map(idOf),
 });
 
 const PLATFORM: Crate = { features: { verification: [] }, inVerification: ['verification'], name: 'ai-usage-platform' };
@@ -69,14 +74,14 @@ const PROGRAMS: readonly Crate[] = [
 
 const workspaceOf = (crates: readonly Crate[]): RustWorkspace => ({
   complete: metadataOf(crates, ({ features = {} }) => Object.keys(features)),
-  manifests: new Map(crates.map(({ manifest, name }) => [name, { lints: { workspace: true }, ...manifest }])),
+  manifests: new Map(crates.map((crate) => [idOf(crate), { lints: { workspace: true }, ...crate.manifest }])),
   ordinary: metadataOf(crates, () => []),
   verification: metadataOf(crates, ({ inVerification = [] }) => inVerification),
 });
 
 /** The problems of a sound workspace once these crates are added to it or take the place of their namesake. */
 const problemsOf = (...crates: readonly Crate[]): readonly string[] => {
-  const given = new Set(crates.map(({ name }) => name));
+  const given = new Set(crates.map(idOf));
   return findRustBoundaryProblems(
     workspaceOf([...[PLATFORM, ...PROGRAMS].filter(({ name }) => !given.has(name)), ...crates]),
   );
@@ -158,6 +163,35 @@ describe('the boundaries of the Rust workspace', () => {
     expect(problemsOf(RUSQLITE, { dependencies: ['rusqlite'], name: 'ai-usage-sources' })).toEqual([]);
   });
 
+  test('give a crate from elsewhere nothing of its namesake in the workspace', () => {
+    const elsewhere = { id: 'elsewhere/ai-usage-store', name: 'ai-usage-store' };
+    expect(
+      problemsOf(
+        RUSQLITE,
+        STORE,
+        { ...elsewhere, dependencies: ['rusqlite'], origin: 'registry' },
+        { dependencies: ['ai-usage-platform', elsewhere], name: 'ai-usage-web' },
+      ),
+    ).toEqual([
+      'ai-usage-web may not reach SQLite except through ai-usage-sources, ai-usage-store, ai-usage-store-writer.',
+    ]);
+
+    const platform = { id: 'elsewhere/ai-usage-platform', name: 'ai-usage-platform' };
+    expect(
+      problemsOf(
+        { ...platform, features: { verification: [] }, inVerification: ['verification'], origin: 'registry' },
+        { dependencies: [platform], name: 'ai-usage-web' },
+      ),
+    ).toEqual(['ai-usage-web is not linked with ai-usage-platform, so its verification build has no stated clock.']);
+    // The feature of the namesake is not the one of the workspace either.
+    expect(
+      problemsOf(
+        { ...platform, features: { verification: [] }, inVerification: ['verification'], origin: 'registry' },
+        { ...PLATFORM, inVerification: [] },
+      ),
+    ).toEqual(['ai-usage-seams/verification does not turn on verification of ai-usage-platform.']);
+  });
+
   test('find an input or output crate below the domain through another crate', () => {
     expect(
       problemsOf(
@@ -220,11 +254,18 @@ describe('the boundaries of the Rust workspace', () => {
     ]);
   });
 
-  test.each(PROGRAMS.map(({ name }) => name))('refuse a verification build of %s without the platform', (name) => {
-    expect(problemsOf({ ...PROGRAMS.find((program) => program.name === name), dependencies: [], name })).toEqual([
-      `${name} does not reach ai-usage-platform, so its verification build has no stated clock.`,
-    ]);
-  });
+  test.each(PROGRAMS.map(({ name }) => name))(
+    'refuse a verification build of %s not linked with the platform',
+    (name) => {
+      const program = PROGRAMS.find((candidate) => candidate.name === name);
+      const problem = `${name} is not linked with ai-usage-platform, so its verification build has no stated clock.`;
+      expect(problemsOf({ ...program, dependencies: [], name })).toEqual([problem]);
+      // A build script is another program.
+      expect(problemsOf({ ...program, dependencies: [{ kind: 'build', name: 'ai-usage-platform' }], name })).toEqual([
+        problem,
+      ]);
+    },
+  );
 
   test('take every version and lint from the workspace', () => {
     expect(
