@@ -107,14 +107,19 @@ struct ObservationRow {
 
 impl ObservationRow {
     fn of(row: &Row<'_>) -> Result<Self, rusqlite::Error> {
+        // What is no text is blank here. The members keep it as it is, for the decoder to refuse this reading alone.
+        let text = |column: &str| {
+            row.get_ref(column)
+                .map(|value| text_of(value).unwrap_or_default().to_owned())
+        };
         Ok(Self {
             id: row.get("id")?,
-            account_scope: row.get("account_scope")?,
-            first_observed_at: row.get("first_observed_at")?,
-            last_observed_at: row.get("last_observed_at")?,
-            machine_id: row.get("machine_id")?,
-            provider_key: row.get("provider_key")?,
-            source_confidence: row.get("source_confidence")?,
+            account_scope: text_of(row.get_ref("account_scope")?).map(str::to_owned),
+            first_observed_at: text("first_observed_at")?,
+            last_observed_at: text("last_observed_at")?,
+            machine_id: text("machine_id")?,
+            provider_key: text("provider_key")?,
+            source_confidence: text("source_confidence")?,
             members: members_of(row)?,
         })
     }
@@ -142,10 +147,11 @@ fn members_of(row: &Row<'_>) -> Result<Option<Value>, rusqlite::Error> {
     if row.as_ref().column_index("reset_credits_json").is_err() {
         return Ok(Some(members));
     }
-    let Some(text) = row.get::<_, Option<String>>("reset_credits_json")? else {
+    let stored = row.get_ref("reset_credits_json")?;
+    if stored == ValueRef::Null {
         return Ok(Some(members));
-    };
-    let Ok(summary) = serde_json::from_str::<Value>(&text) else {
+    }
+    let Some(summary) = text_of(stored).and_then(|text| serde_json::from_str::<Value>(text).ok()) else {
         return Ok(None);
     };
     if let Some(members) = members.as_object_mut() {
@@ -169,16 +175,20 @@ fn window_of(row: &Row<'_>) -> Result<Value, rusqlite::Error> {
     }))
 }
 
-/// A stored value as the strict decoder judges it. No member of a reading is a list, which is what a value that is no
-/// text and no number becomes: the decoder refuses it.
+/// A stored value as the strict decoder judges it. No member of a reading is a list, which is what a value that JSON
+/// cannot hold becomes: the decoder refuses it.
 fn json_of(value: ValueRef<'_>) -> Value {
     match value {
         ValueRef::Null => Value::Null,
         ValueRef::Integer(number) => json!(number),
-        ValueRef::Real(number) => json!(number),
-        ValueRef::Text(text) => std::str::from_utf8(text).map_or_else(|_| json!([]), |text| json!(text)),
-        ValueRef::Blob(_) => json!([]),
+        ValueRef::Real(number) if number.is_finite() => json!(number),
+        ValueRef::Text(_) => text_of(value).map_or_else(|| json!([]), |text| json!(text)),
+        ValueRef::Real(_) | ValueRef::Blob(_) => json!([]),
     }
+}
+
+fn text_of(value: ValueRef<'_>) -> Option<&str> {
+    value.as_str().ok()
 }
 
 fn sql_count(count: usize) -> i64 {

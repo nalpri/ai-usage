@@ -54,7 +54,13 @@ impl Request for EmptyRequest {
 
 /// Reads a request whose defects are not told apart.
 pub(crate) fn decode_whole<T: DeserializeOwned>(body: Value, refusal: &str) -> Result<T, Vec<Issue>> {
-    serde_json::from_value(body).map_err(|_| vec![Issue::of_whole(refusal)])
+    // A list of the values of its members would do as well for serde.
+    let request = if body.is_object() {
+        serde_json::from_value(body).ok()
+    } else {
+        None
+    };
+    request.ok_or_else(|| vec![Issue::of_whole(refusal)])
 }
 
 /// Reads a member that may be left out, but is not null when it is there. Goes with `#[serde(default)]`.

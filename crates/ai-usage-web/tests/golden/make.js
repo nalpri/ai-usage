@@ -148,6 +148,11 @@ const DAMAGES = {
     "UPDATE provider_quota_observations SET machine_label = '' WHERE machine_label IS NOT NULL",
   'a head that names another reading': 'UPDATE provider_quota_latest_heads SET observation_id = 1',
   'no head': 'DELETE FROM provider_quota_latest_heads',
+  'reset credits that are bytes':
+    "UPDATE provider_quota_observations SET reset_credits_json = X'7B7D' WHERE reset_credits_json IS NOT NULL",
+  'a machine that is bytes':
+    "UPDATE provider_quota_observations SET machine_id = CAST(machine_id AS BLOB) WHERE provider_key = 'claude' AND id < 14",
+  'a share without an end': 'UPDATE provider_quota_windows SET used_percent = 9e999 WHERE observation_id = 4',
 };
 
 const range = (from, to) => `"from":"${from}","to":"${to}"`;
@@ -176,6 +181,7 @@ const QUESTIONS = {
     `{${range('2026-07-15', at('09:00'))}}`,
     `{${range('2026-02-30T00:00:00.000Z', at('09:00'))}}`,
     `{"from":"${at('09:00')}"}`,
+    `["${at('09:00')}","machine-one",null,"codex","${at('11:00')}"]`,
     ...['{}', '[]', 'null', '"text"', '3', '{', "{'a':1}", '{"a":1,}', 'NaN'],
   ],
   dense: [2, 3, 4, 5, 6, 7, 9, 14, 25, 40, 77, 120, 153, 1000].flatMap((maximum) => [
