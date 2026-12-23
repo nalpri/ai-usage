@@ -7,6 +7,7 @@ allow-unwrap-in-tests = true
 # Dates come from one clock, so that a verification build can state them.
 disallowed-methods = [
   { path = "std::time::SystemTime::now", reason = "read the wall clock through ai_usage_platform::clock::Clock" },
+  { path = "std::time::SystemTime::elapsed", reason = "read the wall clock through ai_usage_platform::clock::Clock" },
   { path = "jiff::Timestamp::now", reason = "read the wall clock through ai_usage_platform::clock::Clock" },
   { path = "jiff::ZonedDateTime::now", reason = "read the wall clock through ai_usage_platform::clock::Clock" },
 ]

@@ -1,5 +1,8 @@
 //! The wall clock. Every date the product observes comes from one [`Clock`], made when the process starts and passed to
 //! what needs it. Durations and timers stay on [`std::time::Instant`] and the timers of the runtime.
+//!
+//! A date is a [`Timestamp`], which ends at 9999-12-30T22:00:00.999Z. JavaScript goes further, so a stated instant past
+//! that is refused, and a stored one has to stay an integer number of milliseconds.
 
 use jiff::Timestamp;
 
@@ -171,6 +174,13 @@ mod stated {
         }
 
         #[test]
+        fn an_instant_that_no_timestamp_holds_is_refused() {
+            assert!(read("frozen:253402207200999").is_some());
+            assert!(read("frozen:253402207201000").is_none());
+            assert!(read("advancing:253402207200999:60000").is_none());
+        }
+
+        #[test]
         fn anything_else_is_refused() {
             for value in [
                 "",
@@ -182,7 +192,6 @@ mod stated {
                 "frozen:1.5",
                 "frozen:1:2",
                 "frozen:1234567890123456",
-                "frozen:999999999999999",
                 "advancing:1",
                 "advancing:1:",
                 "advancing:1:2:3",
@@ -213,6 +222,22 @@ mod tests {
     fn a_frozen_clock_stays_where_it_was_put() {
         let at = Timestamp::from_millisecond(1_766_500_000_123).unwrap();
         assert_eq!(Clock::frozen(at).now(), at);
+    }
+
+    /// Clippy judges this one: an expectation that is not met is a warning, and `check:rust` denies warnings.
+    #[test]
+    fn every_other_way_to_read_the_wall_clock_is_refused() {
+        #[expect(clippy::disallowed_methods, reason = "refused by clippy.toml")]
+        let now = std::time::SystemTime::now();
+        #[expect(clippy::disallowed_methods, reason = "refused by clippy.toml")]
+        let age = std::time::UNIX_EPOCH.elapsed();
+        #[expect(clippy::disallowed_methods, reason = "refused by clippy.toml")]
+        let timestamp = Timestamp::now();
+        #[expect(clippy::disallowed_methods, reason = "refused by clippy.toml")]
+        let zoned = jiff::ZonedDateTime::now();
+
+        assert!(now > std::time::UNIX_EPOCH && age.is_ok());
+        assert!(zoned.timestamp() >= timestamp);
     }
 
     #[test]

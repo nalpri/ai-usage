@@ -38,13 +38,16 @@ indexmap = { version = "2.15.0", features = ["serde"] }
 # The time zones of the host first, the bundled ones where a host has none.
 jiff = { version = "1.1.1", default-features = false, features = ["std", "serde", "tz-fat", "tz-system", "tzdb-bundle-always", "tzdb-zoneinfo"] }
 regex = "1.13.2"
-# Loopback only: without a TLS backend no product process can reach a remote service by itself.
+# No TLS backend: the product makes no remote request itself. That does not keep a client on the loopback, which
+# ai-usage-control has to do: a numeric loopback address, no proxy, no redirect.
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "stream"] }
 rusqlite = { version = "0.44.0", default-features = false, features = ["backup", "bundled", "cache", "hooks"] }
 rustix = { version = "1.1.7", features = ["fs", "process"] }
 ryu-js = "1.0.4"
 serde = { version = "1.0.230", features = ["derive"] }
-# As JSON.parse and JSON.stringify do: every number to its nearest double, keys in the order they were written.
+# Doubles are read exactly and keys keep the order they were written in. It still is not JSON.parse and JSON.stringify:
+# integers above 2^53, keys that look like integers, `1.0` and `-0` come out differently. JSON whose bytes are hashed
+# or compared with the reference needs code of its own in ai-usage-domain.
 serde_json = { version = "1.0.157", features = ["float_roundtrip", "preserve_order"] }
 sha2 = "0.11.3"
 tempfile = "3.27.0"
