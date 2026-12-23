@@ -28,7 +28,8 @@ const open = async (): Promise<Response | undefined> => {
     const { token } = JSON.parse(readFileSync(rendezvous, 'utf8')) as { readonly token: string };
     const withToken = Object.entries(headers).map(([name, value]) => [name, value.replace('{token}', token)]);
     const response = await fetch(`http://127.0.0.1:${port}${path}`, { headers: Object.fromEntries(withToken) });
-    return response.ok ? response : undefined;
+    // The token may still be the one of the engine before.
+    return response.status === 401 ? undefined : response;
   } catch {
     // It does not listen yet.
   }
@@ -42,6 +43,9 @@ while (stream === undefined) {
   }
   await Bun.sleep(RETRY_MS);
   stream = await open();
+}
+if (!stream.ok) {
+  throw new Error(`The engine answered ${stream.status}.`);
 }
 print({ kind: 'open' });
 const decoder = new TextDecoder();

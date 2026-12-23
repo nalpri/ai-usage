@@ -1,6 +1,10 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { emptyBaseline, loadBaseline } from './measure/baseline';
+import { measureWorkload, withWorkload, writeBaseline } from './measure/campaign';
+import { judgeBaseline, loadBudgets } from './measure/judge';
+import { WORKLOADS } from './measure/workloads';
 import { PACKETS } from './packets/registry';
 import { collectInventory } from './reference/inventory';
 import {
@@ -10,9 +14,11 @@ import {
 } from './reference/inventory-check';
 import { materializeReference } from './reference/materialize';
 import { loadReferencePin } from './reference/pin';
+import { materializeWebReference } from './reference/web-build';
 import { errorMessage, VerificationRefusal } from './refusal';
 import type { CheckResult } from './register/records';
 import { deriveStatuses, loadRegister } from './register/register';
+import { referenceAdapter } from './replay/adapter';
 import { identifyPackets, type Outcome, type VerifierLocation, verifyPackets } from './verify';
 
 const REPOSITORY = path.resolve(import.meta.dir, '../..');
@@ -27,6 +33,7 @@ const USAGE = `Usage: bun run verification <operation>
 
   reference             materialize the pinned reference in the cache, or verify the copy already there
   inventory [--write]   compare the reference with the registered inventory; --write records it for review
+  measure [<workload>]  run the performance workloads on the reference, one by one, and record its numbers
   status                state of every packet, derived from its receipts and the current inputs
   verify [H<n>...]      run packets in dependency order, every one by default; --record files the receipts
 `;
@@ -107,6 +114,27 @@ const runVerify = async (requested: readonly string[], record: boolean): Promise
   return outcome;
 };
 
+/** Minutes of work on a machine that should do nothing else. What was measured is written after each workload. */
+const runMeasure = async (requested: readonly string[]): Promise<Outcome> => {
+  const unknown = requested.find((id) => !WORKLOADS.some((workload) => workload.id === id));
+  if (unknown !== undefined) {
+    throw new VerificationRefusal('measure.unknown-workload', `There is no workload ${unknown}.`);
+  }
+  const pin = await loadReferencePin();
+  const tree = await materializeWebReference(pin, { repository: REPOSITORY });
+  const ground = await emptyBaseline(pin);
+  for (const workload of WORKLOADS.filter(({ id }) => requested.length === 0 || requested.includes(id))) {
+    const measured = await withTemporaryDirectory((temporaryDirectory) =>
+      measureWorkload(workload, { onRun: report, subject: { adapter: referenceAdapter, tree }, temporaryDirectory }),
+    );
+    const previous = await loadBaseline().catch(() => undefined);
+    await writeBaseline(withWorkload(previous, ground, workload.id, measured));
+  }
+  const judgements = judgeBaseline(await loadBudgets(), await loadBaseline());
+  print({ judgements, reference: pin.commit, verdict: 'recorded' });
+  return 'pass';
+};
+
 const dispatch = (args: readonly string[]): Promise<Outcome> => {
   const [operation, ...options] = args;
   if (operation === 'reference' && options.length === 0) {
@@ -114,6 +142,9 @@ const dispatch = (args: readonly string[]): Promise<Outcome> => {
   }
   if (operation === 'inventory' && options.every((option) => option === '--write')) {
     return runInventory(options.includes('--write'));
+  }
+  if (operation === 'measure') {
+    return runMeasure(options);
   }
   if (operation === 'status' && options.length === 0) {
     return runStatus();

@@ -1,0 +1,34 @@
+{
+  "allowedPaths": ["tools/verification", "docs/verification-harness.md"],
+  "attemptBudget": 3,
+  "behaviours": [
+    "Memory, processor time, files and children of a process are counted, and known work shows by its known size",
+    "Publications are counted and attributed to what made them necessary",
+    "A quota is polled at its cadence, and a time in which it could not be is told apart from a gap",
+    "What an instrument did not see is missing, never zero, and a run that failed counts as failed",
+    "The numbers of the reference hold for its commit, for these instruments and for these histories only"
+  ],
+  "checks": [
+    "H5.measures-known-work",
+    "H5.measures-engine",
+    "H5.schedule-holds",
+    "H5.detects-schedule-faults",
+    "H5.detects-hidden-work",
+    "H5.detects-instrument-failures",
+    "H5.baseline-holds",
+    "H5.rejects-unsound-baseline"
+  ],
+  "data": ["measure/baseline.json", "measure/budgets.json"],
+  "forbiddenEffects": [
+    "reading operator data",
+    "contacting a provider",
+    "changing the pinned reference",
+    "freezing a budget"
+  ],
+  "id": "H5",
+  "owner": "measurement",
+  "prerequisites": ["H3"],
+  "stopCondition": "Two runs of the reference differ by more than the budgets are meant to tell apart.",
+  "title": "Measure what the application uses and when it works",
+  "version": 1
+}

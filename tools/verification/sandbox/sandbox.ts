@@ -279,6 +279,10 @@ export const openSandbox = async (options: SandboxOptions): Promise<Sandbox> => 
     step.finished = finished;
     const pid = (): Promise<number> => productPid(helper, request.command[0] ?? 'The step');
     const signal = async (name: NodeJS.Signals): Promise<void> => {
+      if (name === 'SIGCONT') {
+        // The helper stops along with the process it waits for, and does not see that one go on.
+        helper.kill(name);
+      }
       process.kill(await pid(), name);
     };
     return { finished, pid, signal };

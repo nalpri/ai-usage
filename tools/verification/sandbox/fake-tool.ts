@@ -135,9 +135,13 @@ switch (behaviour.kind) {
     process.on('SIGTERM', () => undefined);
     holdForever();
     break;
-  case 'json-rpc':
+  case 'json-rpc': {
+    const held = new Uint8Array((behaviour.ballastMegabytes ?? 0) * MEBIBYTE).fill(1);
     await serveJsonRpc(behaviour.results, behaviour.turns ?? {});
+    // Read once more, so that nothing frees it before the end.
+    process.exitCode = held.at(-1) === 0 ? 1 : 0;
     break;
+  }
   case 'multiply':
     await multiply(behaviour.command);
     break;

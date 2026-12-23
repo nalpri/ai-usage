@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { errorCode } from '../refusal';
+import { uptimeMs } from '../sandbox/clock';
 
 const KIBIBYTE = 1024;
 /** The kernel counts processor time in hundredths of a second, whatever the machine. */
@@ -7,7 +8,11 @@ const TICK_MS = 10;
 const WHITESPACE = /\s+/;
 const LINE = /^(\w+):\s+(\d+)/gm;
 /** Fields of `/proc/<pid>/stat` after the command, counted from its state. */
-const STAT = { childSystem: 14, childUser: 13, system: 12, user: 11 } as const;
+const STAT = { childSystem: 14, childUser: 13, flags: 6, startedAt: 19, system: 12, user: 11 } as const;
+/** The kernel's flag of a process that was forked and runs no program of its own yet. */
+const FORKED_WITHOUT_PROGRAM = 0x40;
+/** A process that starts a program is a copy of its parent for a moment, with all the memory of its parent. */
+const BECOMING_MS = 100;
 
 /** What the kernel says of one running process. The times and bytes only grow. */
 export interface ProcessCounters {
@@ -15,6 +20,8 @@ export interface ProcessCounters {
   /** Of the descendants it has waited for, however short they lived. */
   readonly childCpuMs: number;
   readonly cpuMs: number;
+  /** It is about to start a program and still shows the memory of its parent. */
+  readonly isBecoming: boolean;
   /** From files, sockets and pipes, or from the cache of the host. */
   readonly readBytes: number;
   readonly residentBytes: number;
@@ -62,6 +69,9 @@ export const readCounters = (pid: number): ProcessCounters | undefined => {
     anonymousBytes: (memory.get('RssAnon') ?? 0) * KIBIBYTE,
     childCpuMs: ticks(STAT.childUser, STAT.childSystem),
     cpuMs: ticks(STAT.user, STAT.system),
+    isBecoming:
+      Math.floor(Number(fields[STAT.flags]) / FORKED_WITHOUT_PROGRAM) % 2 === 1 &&
+      uptimeMs() - Number(fields[STAT.startedAt]) * TICK_MS < BECOMING_MS,
     readBytes: bytes.get('rchar') ?? 0,
     residentBytes: residentKib * KIBIBYTE,
     residentPeakBytes: (memory.get('VmHWM') ?? 0) * KIBIBYTE,

@@ -18,6 +18,8 @@ interface Plan {
     readonly path: string;
     readonly when: Readonly<Record<string, unknown>>;
   };
+  /** How long to wait before a server at work is asked again. */
+  readonly idleEveryMs?: number;
   readonly port: number;
   /** For each wait: until the server listens, until it has answered everything, and until it has nothing left to do. */
   readonly readyTimeoutMs: number;
@@ -31,7 +33,14 @@ interface Plan {
   }[];
 }
 
-const { idle, port, readyTimeoutMs, rendezvous, requests } = JSON.parse(await Bun.stdin.text()) as Plan;
+const {
+  idle,
+  idleEveryMs = 5,
+  port,
+  readyTimeoutMs,
+  rendezvous,
+  requests,
+} = JSON.parse(await Bun.stdin.text()) as Plan;
 
 const isListening = (): Promise<boolean> =>
   new Promise((resolve) => {
@@ -54,13 +63,13 @@ const readToken = (): string | undefined => {
   }
 };
 
-const until = async (condition: () => Promise<boolean>, failure: string): Promise<void> => {
+const until = async (condition: () => Promise<boolean>, failure: string, everyMs = 5): Promise<void> => {
   const deadline = performance.now() + readyTimeoutMs;
   while (!(await condition())) {
     if (performance.now() > deadline) {
       throw new Error(failure);
     }
-    await Bun.sleep(5);
+    await Bun.sleep(everyMs);
   }
 };
 
@@ -91,7 +100,7 @@ await until(async () => {
   token = published ?? '';
   return published !== undefined;
 }, 'The server does not listen.');
-await until(isIdle, 'The server never finished its own work.');
+await until(isIdle, 'The server never finished its own work.', idleEveryMs);
 const answersBy = performance.now() + readyTimeoutMs;
 const responses: unknown[] = [];
 const send = async ({ body, headers = {}, method, path }: Plan['requests'][number]) => {
@@ -120,5 +129,5 @@ for (const request of requests) {
     responses.push({ failure: typeof code === 'string' ? code : (name ?? 'no response') });
   }
 }
-await until(isIdle, 'The server never finished the work it was given.');
+await until(isIdle, 'The server never finished the work it was given.', idleEveryMs);
 process.stdout.write(`${JSON.stringify(responses)}\n`);

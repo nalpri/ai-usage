@@ -1,0 +1,110 @@
+{
+  "criteria": [
+    {
+      "atMost": 209715199,
+      "counter": "residentPeakBytes",
+      "id": "publication-16000-memory",
+      "phase": "cold start",
+      "source": "plan 163",
+      "workload": "publication-16000"
+    },
+    {
+      "atMost": 209715199,
+      "counter": "residentPeakBytes",
+      "id": "publication-160000-memory",
+      "phase": "cold start",
+      "source": "plan 163",
+      "workload": "publication-160000"
+    },
+    {
+      "atMost": 0,
+      "counter": "quotaPublications",
+      "id": "quota-only-publications",
+      "phase": "50 quota writes and reads",
+      "source": "plan 163",
+      "workload": "quota-only"
+    },
+    {
+      "atMost": 0,
+      "counter": "quotaPublications",
+      "id": "quota-only-publications-under-load",
+      "phase": "50 more while Sessions change",
+      "source": "plan 163",
+      "workload": "quota-only"
+    },
+    {
+      "atMost": 104857600,
+      "counter": "residentPeakBytes",
+      "id": "quota-tick-memory",
+      "phase": "quota tick",
+      "source": "plan 163",
+      "workload": "incremental"
+    },
+    {
+      "atMost": 31457280,
+      "counter": "residentBytes",
+      "id": "resident-after-1-s",
+      "phase": "idle for 1 s",
+      "source": "plan 163",
+      "workload": "resident"
+    },
+    {
+      "atMost": 31457280,
+      "counter": "residentBytes",
+      "id": "resident-after-15-s",
+      "phase": "idle for 15 s",
+      "source": "plan 163",
+      "workload": "resident"
+    },
+    {
+      "atMost": 31457280,
+      "counter": "residentBytes",
+      "id": "resident-after-300-s",
+      "phase": "idle for 300 s",
+      "source": "plan 163",
+      "workload": "resident"
+    },
+    {
+      "atMost": 31457280,
+      "counter": "residentBytes",
+      "id": "resident-after-60-s",
+      "phase": "idle for 60 s",
+      "source": "plan 163",
+      "workload": "resident"
+    },
+    {
+      "atMost": 31457280,
+      "counter": "residentPeakBytes",
+      "id": "resident-last-minute",
+      "phase": "the minute after",
+      "source": "plan 163",
+      "workload": "resident"
+    },
+    {
+      "atMost": 104857600,
+      "counter": "residentPeakBytes",
+      "id": "rewritten-history-memory",
+      "phase": "rewritten history",
+      "source": "plan 163",
+      "workload": "incremental"
+    },
+    {
+      "atMost": 104857600,
+      "counter": "residentPeakBytes",
+      "id": "small-append-memory",
+      "phase": "small append",
+      "source": "plan 163",
+      "workload": "incremental"
+    },
+    {
+      "atMost": 104857600,
+      "counter": "residentPeakBytes",
+      "id": "unchanged-pass-memory",
+      "phase": "unchanged pass",
+      "source": "plan 163",
+      "workload": "incremental"
+    }
+  ],
+  "status": "provisional",
+  "version": 1
+}
