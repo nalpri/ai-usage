@@ -2012,6 +2012,112 @@ describe('replayed prefix of a forked or resumed session', () => {
   });
 });
 
+describe('commands queued in the parent that open an agent transcript', () => {
+  const queued = (timestamp: string, uuid: string, parentUuid: string | null, isSidechain: boolean) =>
+    event({
+      attachment: { type: 'queued_command' },
+      gitBranch: 'parent-branch',
+      isSidechain,
+      parentUuid,
+      timestamp,
+      type: 'attachment',
+      uuid,
+    });
+  const conversation = (isSidechain: boolean) => [
+    event({
+      gitBranch: 'agent-branch',
+      isSidechain,
+      message: { content: 'Review the change' },
+      parentUuid: 'queued-1',
+      timestamp: '2026-07-11T22:54:54.000Z',
+      type: 'user',
+      uuid: 'user-0',
+    }),
+    event({
+      gitBranch: 'agent-branch',
+      isSidechain,
+      message: { content: [], id: 'message-0', model: 'claude-opus-5-6', usage: { input_tokens: 3, output_tokens: 2 } },
+      parentUuid: 'user-0',
+      requestId: 'request-0',
+      timestamp: '2026-07-11T22:55:54.000Z',
+      type: 'assistant',
+      uuid: 'assistant-0',
+    }),
+  ];
+  const inherited = (isSidechain: boolean) => [
+    queued('2026-07-01T11:27:42.000Z', 'queued-0', null, isSidechain),
+    queued('2026-07-11T22:51:27.000Z', 'queued-1', 'queued-0', isSidechain),
+  ];
+  const parse = (records: readonly unknown[], isAgentFile: boolean) =>
+    parseClaudeSessionFacts({ isAgentFile, records, repository: null, sourceSessionId: 'agent-a' });
+
+  test('do not date the agent, its elapsed time or its branches', () => {
+    const facts = parse([...inherited(true), ...conversation(true)], true);
+    expect(facts?.report.start.toISOString()).toBe('2026-07-11T22:54:54.000Z');
+    expect(facts?.detailFacts.startedAt).toBe('2026-07-11T22:54:54.000Z');
+    expect(facts?.detailFacts.elapsedDurationMs).toBe(60_000);
+    expect(facts?.source.vcs?.branches.map(({ name }) => name)).toEqual(['agent-branch']);
+    expect(facts?.detailFacts.turns).toEqual(parse(conversation(true), true)?.detailFacts.turns ?? []);
+  });
+
+  test('do not date the agent when a compaction writes them again further down', () => {
+    const [first, ...rest] = inherited(true);
+    const facts = parse([first, ...conversation(true), first, ...rest], true);
+    expect(facts?.detailFacts.startedAt).toBe('2026-07-11T22:54:54.000Z');
+    expect(facts?.detailFacts.endedAt).toBe('2026-07-11T22:55:54.000Z');
+  });
+
+  test('keep a message chained to one of them in its round', () => {
+    const facts = parse(
+      [
+        ...conversation(true),
+        queued('2026-07-01T11:27:42.000Z', 'queued-again', 'assistant-0', true),
+        event({
+          isSidechain: true,
+          message: {
+            content: [],
+            id: 'message-1',
+            model: 'claude-opus-5-6',
+            usage: { input_tokens: 5, output_tokens: 1 },
+          },
+          parentUuid: 'queued-again',
+          requestId: 'request-1',
+          timestamp: '2026-07-11T22:56:54.000Z',
+          type: 'assistant',
+          uuid: 'assistant-1',
+        }),
+      ],
+      true,
+    );
+    expect(facts?.detailFacts.startedAt).toBe('2026-07-11T22:54:54.000Z');
+    expect(facts?.detailFacts.turns).toHaveLength(1);
+    expect(facts?.detailFacts.coverage.grouping.status).toBe('complete');
+  });
+
+  test('still count once the agent has started', () => {
+    const facts = parse(
+      [...conversation(true), queued('2026-07-11T22:58:54.000Z', 'queued-2', 'assistant-0', true)],
+      true,
+    );
+    expect(facts?.detailFacts.endedAt).toBe('2026-07-11T22:58:54.000Z');
+  });
+
+  test('date a root session, whose own queue they are', () => {
+    const facts = parse([...inherited(false), ...conversation(false)], false);
+    expect(facts?.detailFacts.startedAt).toBe('2026-07-01T11:27:42.000Z');
+  });
+
+  test('leave an agent that recorded nothing else observed empty', () => {
+    const result = parseClaudeTranscript({
+      isAgentFile: true,
+      records: inherited(true),
+      repository: null,
+      sourceSessionId: 'agent-a',
+    });
+    expect(result.kind).toBe('empty');
+  });
+});
+
 describe('launch mode declared by the transcript entrypoint', () => {
   const SESSION = 'launch-1';
   const prompt = (timestamp: string | undefined, entrypoint?: unknown, extra: Record<string, unknown> = {}) =>

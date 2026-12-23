@@ -276,7 +276,7 @@ describe('Claude per-file collector cache', () => {
     }
     await writeCache(cachePath, cache);
     expect(await run()).toEqual(cold);
-    expect((await readCache(cachePath)).version).toBe(32);
+    expect((await readCache(cachePath)).version).toBe(33);
     expect(reads).toEqual(
       new Map([
         [alpha, 2],
@@ -350,7 +350,7 @@ describe('Claude per-file collector cache', () => {
         { harness: 'codex', sourceSessionId: delegatedId(0) },
       ]);
       const cache = await readCache(cachePath);
-      expect(cache.version).toBe(32);
+      expect(cache.version).toBe(33);
       cache.version = version;
       const cachedRows = record(cache.files[alpha]).rows;
       if (!Array.isArray(cachedRows)) {
@@ -367,7 +367,7 @@ describe('Claude per-file collector cache', () => {
           [beta, 2],
         ]),
       );
-      expect((await readCache(cachePath)).version).toBe(32);
+      expect((await readCache(cachePath)).version).toBe(33);
       expect(await run()).toEqual(cold);
       expect(await run()).toEqual(cold);
       expect(reads).toEqual(
@@ -438,7 +438,7 @@ describe('Claude per-file collector cache', () => {
     reads.clear();
     expect(await run()).toEqual(cold);
     expect([...reads.keys()].sort()).toEqual([alpha, beta, child].sort());
-    expect((await readCache(cachePath)).version).toBe(32);
+    expect((await readCache(cachePath)).version).toBe(33);
   });
 
   test('keeps competing declarations unresolved on cold and warm scans, then rechecks the remaining evidence', async () => {
@@ -626,7 +626,7 @@ describe('Claude per-file collector cache', () => {
     );
     expect(result.rows).toHaveLength(2);
     const cache = await readCache(cachePath);
-    expect(cache.version).toBe(32);
+    expect(cache.version).toBe(33);
     expect(cache.provider).toBe('Claude sub');
     expect(Object.keys(cache.files)).toEqual([...reads.keys()]);
     expect(result.rows.map((row) => row.source?.sourceSessionId)).toEqual(
@@ -784,13 +784,13 @@ describe('Claude per-file collector cache', () => {
       readClaudeSessionAnalysis('alpha').pipe(Effect.provideService(LocalHistoryStorage, storage)),
     );
     expect(exact?.projection.tokens?.total).toBe(56);
-    expect((await readCache(cachePath)).version).toBe(32);
+    expect((await readCache(cachePath)).version).toBe(33);
     reads.clear();
     expect(await run(bounded(65_536))).toEqual(corrected);
     expect(reads.size).toBe(0);
   });
 
-  test('ignores version 14 caches and rewrites them as version 32 after a full parse', async () => {
+  test('ignores version 14 caches and rewrites them as version 33 after a full parse', async () => {
     const { alpha, beta, cachePath, reads, run } = await fixture();
     const cold = await run();
     await writeFile(
@@ -806,7 +806,7 @@ describe('Claude per-file collector cache', () => {
       ]),
     );
     const cache = await readCache(cachePath);
-    expect(cache.version).toBe(32);
+    expect(cache.version).toBe(33);
     expect(Object.keys(cache.files)).toEqual([...reads.keys()]);
   });
 

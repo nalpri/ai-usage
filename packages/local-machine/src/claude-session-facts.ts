@@ -701,6 +701,24 @@ const parseClaudeEvents = (records: readonly unknown[]): ClaudeParsedEvents => {
   return { events, unreadableRecords, unrecognized };
 };
 
+const isQueuedCommand = ({ record }: ClaudeEvent): boolean =>
+  record.type === 'attachment' && isRecord(record.attachment) && record.attachment.type === 'queued_command';
+
+/**
+ * Claude Code writes the commands queued in the parent into an agent transcript, at its head and again after a
+ * compaction. They take the agent's identity but keep their dates, some days older than the agent. Those dated
+ * before the agent's first message are the parent's activity: they neither date the agent nor place its branch.
+ * A transcript without any message keeps them: they are then all that shows it recorded something.
+ */
+const withoutInheritedQueue = (events: readonly ClaudeEvent[], isAgentFile: boolean): readonly ClaudeEvent[] => {
+  if (!isAgentFile) {
+    return events;
+  }
+  // Events are in time order, so the ones before this index are the ones dated before the first message.
+  const firstMessage = events.findIndex(({ record }) => record.type === 'user' || record.type === 'assistant');
+  return events.filter((event, index) => index >= firstMessage || !isQueuedCommand(event));
+};
+
 const createClaudeGraphIndex = (events: readonly ClaudeEvent[]): ClaudeGraphIndex => {
   const parents = new Map<string, string | null>();
   const eventsByUuid = new Map<string, ClaudeEvent>();
@@ -2345,14 +2363,16 @@ const claudeGroupingCoverage = (
 
 // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
 const parseClaudeRecords = (input: ClaudeSessionInput, omittedRecords: number): ClaudeTranscriptParseResult => {
-  const { events, unreadableRecords, unrecognized } = parseClaudeEvents(input.records);
+  const { events: datedEvents, unreadableRecords, unrecognized } = parseClaudeEvents(input.records);
+  const events = withoutInheritedQueue(datedEvents, input.isAgentFile === true);
   const start = events[0]?.at;
   const end = events.at(-1)?.at;
   if (!(start && end)) {
     return rejectedTranscript('no-timestamped-record', unrecognized);
   }
 
-  const graph = createClaudeGraphIndex(events);
+  // The inherited queue stays in the graph: after a compaction the agent's own records hang below it.
+  const graph = createClaudeGraphIndex(datedEvents);
   const promptFacts = collectClaudePrompts(events, graph);
   const assistantFacts = collectClaudeAssistants(events, graph, promptFacts);
   const { assistants } = assistantFacts;

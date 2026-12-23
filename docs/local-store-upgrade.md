@@ -838,14 +838,18 @@ also holds the launches Codex and OpenCode sessions declare. The first start doe
 two things:
 
 1. **One re-read of the Claude, Codex and OpenCode histories.** Their collector
-   cache versions rise to 32, 35 and 23, because a cached entry now carries the
-   session's launches. Cursor is not re-read.
+   cache versions rise to 33, 35 and 23, because a cached entry now carries the
+   session's launches and, for Claude, the corrected agent start described
+   below. Cursor is not re-read.
 2. **Launch edges appear for Codex and OpenCode.** The Claude session detail also
    says when a sidecar declares that another agent, not the session itself,
    launched a child. A launch made
    by a transcript that is no longer on disk cannot be recovered.
 
-No row, token, cost, round or tool count changes: the edges are not report data.
+No token, cost, round or tool count changes: the edges are not report data. The
+start, elapsed time and branch span of a few Claude agents do change. Their
+transcripts repeat commands queued in the parent session, sometimes days
+earlier, and these no longer date the agent.
 
 Rollback: an older binary ignores the newer cache versions, re-reads the
 histories and leaves the added edges in place without reading them.

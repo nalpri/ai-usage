@@ -290,6 +290,10 @@ immutable revision. It derives:
   `sessionId` kept on a top-level copy) are not read, so that session's
   prompts, calls, rounds and window start at its first own record, and the
   replayed rounds belong to the origin session's analysis;
+- an agent's window from its own activity: `queued_command` attachments dated
+  before its first message are copies of its parent's queue, written at the head
+  of the transcript and again after a compaction, so they set neither its start
+  nor its branch span;
 - direct human prompts from eligible user events, excluding tool results,
   metadata, and synthetic messages;
 - usage-bearing assistant responses by stable message/request identity, so
