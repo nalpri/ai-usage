@@ -162,13 +162,23 @@
       "statement": "Each supported version is upgraded once, on a copy, and opens unchanged afterwards"
     },
     "store.newer-is-refused": {
-      "evidence": [],
+      "evidence": [
+        "store.refused-versions/commands",
+        "store.refused-versions/pages",
+        "store.refused-versions/readers-change-nothing",
+        "store.refused-versions/writers"
+      ],
       "packet": "B3",
       "source": "packages/usage-store/src/connections.ts",
       "statement": "A store of a later version is refused and left as it is"
     },
     "store.corrupt-is-refused": {
-      "evidence": [],
+      "evidence": [
+        "store.refused-versions/commands",
+        "store.refused-versions/pages",
+        "store.refused-versions/readers-change-nothing",
+        "store.refused-versions/writers"
+      ],
       "packet": "B3",
       "source": "packages/usage-store/src/connections.ts",
       "statement": "A damaged store is refused, neither repaired nor replaced"
@@ -323,7 +333,7 @@
     }
   },
   "counts": {
-    "cases": { "covered": 57, "pending": 0 },
+    "cases": { "covered": 61, "pending": 0 },
     "cli.command": { "covered": 5, "pending": 40 },
     "collection.source": { "covered": 6, "pending": 59 },
     "engine.command": { "covered": 11, "pending": 64 },
@@ -344,7 +354,7 @@
     "web.server-load": { "covered": 0, "pending": 18 },
     "web.shell": { "covered": 0, "pending": 4 },
     "web.universal-load": { "covered": 0, "pending": 16 },
-    "behaviours": { "covered": 16, "pending": 31 }
+    "behaviours": { "covered": 18, "pending": 29 }
   },
   "referenceCommit": "422c15c5c201c2aa6e19e08578ab3046aaf4649e",
   "surfaces": {
@@ -1752,7 +1762,7 @@
             "report.pinned-revision/read-effects",
             "store.missing/effects"
           ],
-          "refusal": ["store.missing/pages"]
+          "refusal": ["store.missing/pages", "store.refused-versions/pages"]
         },
         "packet": "P"
       },
