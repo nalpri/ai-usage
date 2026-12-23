@@ -1,0 +1,5 @@
+# rustup reads this file, in CI among others. `nix develop` provides the same release from the pinned nixpkgs.
+[toolchain]
+channel = "1.99.0"
+profile = "minimal"
+components = ["clippy", "rustfmt"]

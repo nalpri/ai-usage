@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { withDeadline } from '../deadline';
 import { byCodeUnit, canonicalJson, digestJson, type JsonValue } from '../digest';
 import { VerificationRefusal } from '../refusal';
 import { type Clock, INNER, INTERRUPTED_LOG, TRANSPILER_CACHE } from '../sandbox/environment';
@@ -74,14 +75,37 @@ export interface ReplayOptions {
   readonly adapter: Adapter;
   /** Host directory created for this replay alone. */
   readonly root: string;
+  readonly timeoutMs?: number;
   readonly timeZone?: string;
   readonly tree: ProductTree;
 }
 
-/** What a file that nobody restricts lets others do. It is inherited, so the host would decide it. */
+/** What a file that nobody restricts lets others do. Programs inherit it, so the host would decide it. */
 const UMASK = 0o022;
+/** The replays under way in this process, which has one mask for all of them, and the mask it had before. */
+const masked = { before: UMASK, replays: 0 };
+
+/** Runs `work` with the mask of a replay. The process has its own again once none is under way, however it ended. */
+const withReplayMask = async <Value>(work: () => Promise<Value>): Promise<Value> => {
+  if (masked.replays === 0) {
+    masked.before = process.umask(UMASK);
+  }
+  masked.replays += 1;
+  try {
+    return await work();
+  } finally {
+    masked.replays -= 1;
+    if (masked.replays === 0) {
+      process.umask(masked.before);
+    }
+  }
+};
 const STORE_TIMEOUT_MS = 30_000;
 const STORE_LIMIT_BYTES = 256 * 1024 * 1024;
+
+/** Past this, one replay is given up. It does not depend on how many others a check makes. */
+export const REPLAY_TIMEOUT_MS = 120_000;
+const EXPIRED = Symbol('expired');
 
 /** The harness's own files below the working directory. */
 const isHarnessFile = (relativePath: string): boolean =>
@@ -288,9 +312,7 @@ const labelled = ({ actions, declared }: Recording, scenario: Scenario, places: 
   });
 };
 
-/** Runs one scenario against one implementation in a sandbox of its own. */
-export const replay = async (scenario: Scenario, options: ReplayOptions): Promise<Observation> => {
-  process.umask(UMASK);
+const performReplay = async (scenario: Scenario, options: ReplayOptions): Promise<Observation> => {
   const declared = decodeFixture(scenario.fixture);
   const fixtureSha256 = digestJson(declared as unknown as JsonValue);
   const { places } = options.adapter;
@@ -300,9 +322,14 @@ export const replay = async (scenario: Scenario, options: ReplayOptions): Promis
   for (const point of scenario.interruptions ?? []) {
     tree = await withInterruption(tree, options.adapter.interruptions[point]);
   }
-  const recording = await withSandbox({ fixture, layout: places, root: options.root, tree }, (sandbox) =>
-    record(sandbox, scenario, options),
-  );
+  const { timeoutMs = REPLAY_TIMEOUT_MS } = options;
+  const recording = await withSandbox({ fixture, layout: places, root: options.root, tree }, async (sandbox) => {
+    const recorded = await withDeadline(record(sandbox, scenario, options), timeoutMs, EXPIRED);
+    if (recorded === EXPIRED) {
+      throw new VerificationRefusal('harness.replay-timeout', `${scenario.id} did not end in ${timeoutMs / 1000} s.`);
+    }
+    return recorded;
+  });
   const performed = new Set(recording.actions.map(({ record: { name } }) => name));
   const unknown = Object.keys(scenario.undecided ?? {}).find((name) => !performed.has(name));
   if (unknown !== undefined) {
@@ -322,3 +349,10 @@ export const replay = async (scenario: Scenario, options: ReplayOptions): Promis
     scenario: scenario.id,
   };
 };
+
+/**
+ * Runs one scenario against one implementation in a sandbox of its own. One that does not end is given up by its name,
+ * and whoever asked for it hears so once its sandbox is closed, with every process and file of it gone.
+ */
+export const replay = (scenario: Scenario, options: ReplayOptions): Promise<Observation> =>
+  withReplayMask(() => performReplay(scenario, options));

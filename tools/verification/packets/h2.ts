@@ -1,12 +1,13 @@
-import { appendFile, writeFile } from 'node:fs/promises';
+import { appendFile, exists, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { type Check, failed, judgeChallenges, passed, refusalOf } from '../checks';
+import { type Check, failed, judgeChallenge, judgeChallenges, passed, refusalOf } from '../checks';
 import { assertBuilt, copyTree } from '../reference/web-build';
 import type { Observation } from '../replay/action';
 import { type Adapter, referenceAdapter } from '../replay/adapter';
 import { rejectDisagreement, rejectMissedCases } from '../replay/judge';
 import { replay, type Scenario } from '../replay/replay';
 import { INNER } from '../sandbox/environment';
+import type { Sandbox } from '../sandbox/sandbox';
 import { engineCommandRefusal } from '../scenarios/engine-command-refusal';
 import { quotaProviderPoll } from '../scenarios/quota-provider-poll';
 import { quotaTwoAccounts } from '../scenarios/quota-two-accounts';
@@ -157,6 +158,44 @@ const detectsOversteps: Check = {
   },
 };
 
+const HANGING_TIMEOUT_MS = 5000;
+
+/** A replay that hangs is given up by the name of its scenario, and nothing of it is left once that is said. */
+const endsHangingReplay: Check = {
+  id: 'H2.ends-hanging-replay',
+  kind: 'challenge',
+  run: async (context) => {
+    let hanging: Sandbox | undefined;
+    const adapter: Adapter = {
+      ...referenceAdapter,
+      perform: async (sandbox) => {
+        hanging = sandbox;
+        const command = [INNER.bun, '-e', 'setInterval(() => undefined, 1000)'];
+        await sandbox.run({ command, timeoutMs: 2 * HANGING_TIMEOUT_MS });
+        return null;
+      },
+    };
+    const options = {
+      ...referenceRun(context, 'hanging', await context.tree()),
+      adapter,
+      timeoutMs: HANGING_TIMEOUT_MS,
+    };
+    const observed = await refusalOf(() => replay(quotaTwoAccounts, options));
+    if (hanging === undefined) {
+      return failed('replay.never-started');
+    }
+    // What is left of the replay may still ask for its next step, in a sandbox that is gone.
+    const startsMore = await hanging.run({ command: [INNER.bun, '--version'], timeoutMs: HANGING_TIMEOUT_MS }).then(
+      ({ exitCode }) => exitCode === 0,
+      () => false,
+    );
+    const left = { files: await exists(options.root), processes: hanging.members().length, startsMore };
+    return left.files || left.processes > 0 || left.startsMore
+      ? failed('replay.left-behind', left)
+      : judgeChallenge({ code: 'harness.replay-timeout' }, observed);
+  },
+};
+
 const ALTERED_WEB_OUTPUT = 'apps/web/.output-build/sveltekit/server/index.js';
 
 const rejectsAlteredWebBuild: Check = {
@@ -196,5 +235,6 @@ export const h2 = definePacket(import.meta.path, [
   ...REPLAYED.map((scenario) => scenarioCheck('H2', scenario)),
   detectsDisagreement,
   detectsOversteps,
+  endsHangingReplay,
   rejectsAlteredWebBuild,
 ]);
