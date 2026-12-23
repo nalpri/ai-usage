@@ -321,15 +321,15 @@
     }
   },
   "counts": {
-    "cases": { "covered": 65, "pending": 0 },
+    "cases": { "covered": 73, "pending": 0 },
     "cli.command": { "covered": 34, "pending": 11 },
-    "collection.source": { "covered": 3, "pending": 62 },
+    "collection.source": { "covered": 7, "pending": 58 },
     "engine.command": { "covered": 9, "pending": 66 },
     "engine.endpoint": { "covered": 3, "pending": 9 },
     "engine.mode": { "covered": 6, "pending": 6 },
     "mcp.tool": { "covered": 0, "pending": 21 },
     "store.migration-marker": { "covered": 0, "pending": 4 },
-    "store.object": { "covered": 135, "pending": 26 },
+    "store.object": { "covered": 137, "pending": 24 },
     "store.query": { "covered": 0, "pending": 16 },
     "store.version-gate": { "covered": 0, "pending": 4 },
     "web.handler": { "covered": 0, "pending": 4 },
@@ -576,11 +576,25 @@
       },
       "codex.sessions": {
         "evidence": {
-          "absent": [],
-          "degraded": [],
-          "disabled": [],
-          "healthy": ["cli.reports/rows"],
-          "resumed": []
+          "absent": ["collection.codex-histories/source-states"],
+          "degraded": [
+            "collection.codex-histories/what-was-left-out-is-said",
+            "collection.codex-histories/each-answer-counts-once"
+          ],
+          "disabled": [
+            "collection.codex-histories/source-states",
+            "collection.codex-histories/served-sessions"
+          ],
+          "healthy": [
+            "cli.reports/rows",
+            "collection.codex-histories/record-across-two-reads",
+            "collection.codex-histories/unchanged-histories-write-nothing",
+            "collection.codex-histories/report"
+          ],
+          "resumed": [
+            "collection.codex-histories/growing-rollout",
+            "collection.codex-histories/served-sessions"
+          ]
         },
         "packet": "C1"
       },
@@ -1181,14 +1195,14 @@
       "table codex_work_collection_coverage": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": []
+          "rows": ["collection.codex-histories/parity/first"]
         },
         "packet": "B3"
       },
       "table codex_work_observations": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": []
+          "rows": ["collection.codex-histories/parity/first"]
         },
         "packet": "B3"
       },

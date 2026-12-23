@@ -1,0 +1,79 @@
+import type { JsonValue } from '../digest';
+import type { Fixture } from '../sandbox/fixture';
+
+type Files = Fixture['files'];
+
+/** A model the reference has a price for. */
+export const CODEX_MODEL = 'gpt-5.3-codex';
+
+export interface CodexUsage {
+  readonly cached: number;
+  readonly input: number;
+  readonly output: number;
+}
+
+/** One line of a rollout. Codex writes the instant, then the type, then the rest, and readers rely on that order. */
+export const rolloutLine = (timestamp: string, type: string, payload: JsonValue): string =>
+  JSON.stringify({ timestamp, type, payload });
+
+/** The counters as Codex writes them: the cached tokens are among the input. */
+export const codexCounters = ({ cached, input, output }: CodexUsage): JsonValue => ({
+  cached_input_tokens: cached,
+  input_tokens: input,
+  output_tokens: output,
+  total_tokens: input + output,
+});
+
+export interface RolloutStart {
+  /** The first second of the Session. */
+  readonly at: string;
+  readonly id: string;
+  readonly prompt: string;
+}
+
+const LAST_SECONDS = /\d{2}\.\d{3}Z$/;
+
+/** An instant of the same minute. */
+export const secondOf = (at: string, second: number): string =>
+  at.replace(LAST_SECONDS, `${String(second).padStart(2, '0')}.000Z`);
+
+const turnOf = (id: string): string => `turn-${id.slice(-4)}`;
+
+/** The Session, its only turn, the model in use and what was asked, in the first four seconds. */
+export const rolloutStart = ({ at, id, prompt }: RolloutStart): string[] => [
+  rolloutLine(at, 'session_meta', { cwd: '/work/repository', id, source: 'cli', timestamp: at }),
+  rolloutLine(secondOf(at, 1), 'event_msg', { turn_id: turnOf(id), type: 'task_started' }),
+  rolloutLine(secondOf(at, 2), 'turn_context', { effort: 'high', model: CODEX_MODEL, turn_id: turnOf(id) }),
+  rolloutLine(secondOf(at, 3), 'event_msg', { message: prompt, type: 'user_message' }),
+];
+
+/** What Codex notes after an answer: all that the Session used so far. */
+export const tokenCount = (at: string, total: CodexUsage): string =>
+  rolloutLine(at, 'event_msg', { info: { total_token_usage: codexCounters(total) }, type: 'token_count' });
+
+/** The answer that summed up a long Session, then the line that confirms which answer it was. */
+export const compaction = (id: string, [at, confirmedAt]: readonly [string, string], usage: CodexUsage): string[] => [
+  rolloutLine(at, 'token_usage_record', {
+    response_id: 'summary',
+    thread_id: id,
+    turn_id: turnOf(id),
+    usage: codexCounters(usage),
+  }),
+  rolloutLine(confirmedAt, 'compacted', { compaction_response_id: 'summary' }),
+];
+
+export const rolloutEnd = (id: string, at: string): string =>
+  rolloutLine(at, 'event_msg', { turn_id: turnOf(id), type: 'task_complete' });
+
+/** Where Codex keeps a rollout, by the instant and the Session its name says. */
+export const rolloutPath = (at: string, id: string): string => {
+  const [day = '', time = ''] = at.split('T');
+  return `.codex/sessions/${day.replaceAll('-', '/')}/rollout-${day}T${time.slice(0, 8).replaceAll(':', '-')}-${id}.jsonl`;
+};
+
+export const linesOf = (lines: readonly string[]): string => lines.map((line) => `${line}\n`).join('');
+
+/** One rollout, last written at `modifiedAt`. */
+export const rolloutFile = (path: string, content: string, modifiedAt: string): Files => ({
+  [path]: { content, modifiedAt },
+});

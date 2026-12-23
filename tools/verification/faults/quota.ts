@@ -2,6 +2,7 @@ import type { JsonValue } from '../digest';
 import { quotaProviderPoll } from '../scenarios/quota-provider-poll';
 import { quotaTwoAccounts } from '../scenarios/quota-two-accounts';
 import { quotaWindowCoverage } from '../scenarios/quota-window-coverage';
+import { CODEX_MUTATIONS } from './codex';
 import type { Mutation } from './mutation';
 
 const WRITER = 'packages/usage-store/src/provider-quota-store.ts';
@@ -140,4 +141,6 @@ export const QUOTA_MUTATIONS: readonly Mutation[] = [
     parity: { 'parity.result': ['feed'], 'parity.stored': ['first', 'second', 'store'] },
     scenario: quotaProviderPoll,
   },
+  // The rollouts that Codex writes are read for its quotas as they are for its Sessions.
+  ...CODEX_MUTATIONS,
 ];
