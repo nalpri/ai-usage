@@ -9,6 +9,9 @@ use ai_usage_store::schema::{
 use ai_usage_store::{StoreErrorReason, StoreFailure};
 use rusqlite::{Connection, TransactionBehavior};
 
+/// More quota streams than this cannot be read back, so a store may not hold them.
+pub(crate) const MAX_QUOTA_STREAMS: u32 = 10_000;
+
 /// What makes a new store, in the order of the TypeScript store, so that both hold the same objects in the same order.
 const SCHEMA: [&str; 13] = [
     include_str!("schema/base.sql"),

@@ -67,6 +67,17 @@ impl StoreWriter {
         attempt().map_err(|failure: StoreFailure| StoreError::writing(operation, path, failure))
     }
 
+    /// Runs what SQLite refuses to do in a transaction.
+    pub(crate) fn outside_a_transaction<T>(
+        &mut self,
+        operation: &'static str,
+        work: impl FnOnce(&Connection) -> Result<T, StoreFailure>,
+    ) -> Result<T, StoreError> {
+        // A statement left open would stop it.
+        self.connection.flush_prepared_statement_cache();
+        work(&self.connection).map_err(|failure| StoreError::writing(operation, &self.path, failure))
+    }
+
     /// Closes the store as one file without a write-ahead log, which a copy or a backup of the host can take whole.
     pub fn quiesce(self) -> Result<(), StoreError> {
         let Self { connection, path } = self;

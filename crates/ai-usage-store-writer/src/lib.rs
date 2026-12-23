@@ -6,6 +6,7 @@
 
 mod migration;
 mod private_store;
+pub mod quota;
 mod writer;
 
 pub use writer::StoreWriter;
