@@ -128,23 +128,6 @@ reference's version, and only its owner can open it. A probe of the harness that
 fails gives no verdict. A server that closes on a request, or a command that
 hangs, fails the application.
 
-These are set aside, and nothing else:
-
-| Set aside | Why, and what is still compared |
-| --- | --- |
-| Identifiers drawn at random | Numbered by first appearance. Every reference between them is compared. An identifier the scenario chose is data |
-| Directories and ports the harness assigned | Named by what they stand for |
-| Order of stored rows | A table is a set. All of it is read after each action that touched the store |
-| Order between two started tools | The requests to each one, their order and their parameters are compared |
-| Pages and write-ahead log of the store | Its schema, version and rows are read by SQL, and its files must be its owner's alone |
-| Content of private files | The application's log, its caches, those of its runtime and `engine/`. That one changed is compared, with its kind and mode |
-| Content of `engine/rendezvous.json` | It holds a token. Whether it is there and its mode are compared |
-| Content of a long file | Past 8 KiB, its length, digest and first characters stand for it. The parameters of a tool call past that size are cut |
-| Telemetry on standard error | And on the standard output of a server, which is its log |
-| Response headers | Only `allow`, `cache-control`, `content-type` and `location` are kept, page procedures included |
-| Spelling of JSON | Spaces, key order and `1.0` for `1`, in an answer, a file or a stored column. A duplicate key or an integer a JavaScript number would round is kept beside the value, with its place |
-| Layout of a stored statement | Spaces and comments of the text SQLite keeps for each table |
-
 Private files are `engine/` and `*-cache.json` in `~/.config/ai-usage`, and
 `ai-usage` and `bun` in `~/.cache`. A changed file anywhere else, a source
 written again with the same content included, is a difference.
@@ -157,16 +140,58 @@ chart. `sandbox/reference-seams.ts` calls them directly.
 
 Time is frozen during an action. The reference orders revisions of one instant
 by their random identifiers and keeps three, so a scenario must not let two
-publications of one instant compete for the last place. An action that does is
-declared undecided, and the content it leaves is not compared. Nor may one
-action store two new revisions that nothing else tells apart: which one is
-named first would then be a matter of chance.
+publications of one instant compete for the last place. Where an action does,
+the tables of revisions are declared undecided after it: their rows are then
+not compared, and those of every other table are.
 
 The web server is the production build. It is built once per cache at a fixed
 path, without network access, the operator's home or a process that outlives
 it, and its digest is pinned like the others. That digest leaves out what the
 machine decides: how a precompressed file was compressed, and the order and
 times of the adapter's table of static files.
+
+## Comparison
+
+Two implementations are compared by what each did in one scenario: the
+result of each action, the public files it changed, all that the store holds
+once it is over, what it asked the fake tools and what it left running. A *discrepancy* names the case and the
+part that differs. Two kinds are reported side by side:
+
+- `parity.*`: the candidate does otherwise than the reference;
+- `invariant`: it misses a fact the scenario states on its own. A fault that
+  both implementations share is still found this way.
+
+Only observations of the same fixture, questions, instants and time zone are
+compared. A question that repeats part of an earlier answer, such as a cursor,
+declares it, and that part may differ as the answers did. Random identifiers
+are matched by what stands beside them, so that a row too many is reported
+once. Nothing else is set aside than what these rules
+name:
+
+| Rule | Permits | Still compared |
+| --- | --- | --- |
+| `opaque-identifiers` | Other identifiers drawn at random | Every reference between them. An identifier the scenario chose is data |
+| `assigned-places` | Other directories and ports given by the harness | Which of them a value points to |
+| `row-order` | Another order of stored rows | Every row, repeated ones included |
+| `tool-start-order` | Another order between two started tools | The requests to each one, their order and their parameters |
+| `store-layout` | Other pages, another write-ahead log, other spaces and comments in the statement of a table | Schema, version and rows, read by SQL after each action that touched the store. The words of a statement, in their order |
+| `stored-json` | The same spellings of JSON in a column named `*_json` as in an answer | Any other column to the letter, and a stored size, which counts the bytes of that spelling |
+| `private-files` | Another log, other caches and other files in `engine/` | Any other file, with its kind, mode and content, and whether `engine/rendezvous.json` is left behind. Two runs of one implementation must also change the same private files |
+| `telemetry` | Lines of telemetry on standard error, and on the standard output of a server | Every other line |
+| `transfer-headers` | `date`, what frames one transfer (`content-length`, `content-encoding`, `transfer-encoding`, `connection`, `keep-alive`) and a marker of the web framework | Every other response header |
+| `json-spelling` | Spaces, key order and `1.0` for `1` | Absent, null, empty and zero values. A duplicate key or an integer a JavaScript number would round is kept beside the value |
+
+Each rule lives in one module and comes with inputs that show a variation it
+permits and a real difference just beside it. A rule that hides too much fails
+the harness. An implementation is never excused from a whole endpoint or table.
+
+The comparison is itself held to three things. The reference at other
+directories and ports must not differ from the reference. Neither must one
+whose store is rewritten or whose JSON keys change order, printed or stored.
+Each of twenty-three deliberate faults must be rejected by exactly the cases it breaks. A fault
+alters one place of the source, one answer, one question, or adds one side
+effect. The pinned reference is never edited: an altered file is mounted over
+the original in one sandbox.
 
 ## Packets, receipts and status
 

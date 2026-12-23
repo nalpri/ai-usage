@@ -13,7 +13,8 @@ import { missedCases, rejectDisagreement } from './judge';
 import { createLabeller } from './opaque';
 import { labelPlaces } from './places';
 import { framed, unframed } from './procedures';
-import { readContent } from './store-content';
+import { inputOf } from './replay';
+import { labelContent, readContent, type StoreDump } from './store-content';
 import { readWire } from './wire';
 
 const A = 'aaaaaaaa-0000-4000-8000-000000000001';
@@ -310,21 +311,66 @@ describe('the content of the store', () => {
     readContent({ exists: true, integrity: 'ok', objects: [{ name: 't', sql, type: 'table' }], tables: { t: rows } });
 
   test('is the same however its JSON is spelled and in whatever order its rows come', () => {
-    const one = contentOf([{ a: '{"x":1,"y":[2]}' }, { a: 'text' }]);
-    expect(contentOf([{ a: 'text' }, { a: '{ "y": [2.0], "x": 1 }' }])).toEqual(one);
-    expect(contentOf([{ a: 'text' }, { a: '{"x":1,"y":[3]}' }])).not.toEqual(one);
+    const one = contentOf([{ a_json: '{"x":1,"y":[2]}' }, { a_json: 'text' }]);
+    expect(contentOf([{ a_json: 'text' }, { a_json: '{ "y": [2.0], "x": 1 }' }])).toEqual(one);
+    expect(contentOf([{ a_json: 'text' }, { a_json: '{"x":1,"y":[3]}' }])).not.toEqual(one);
   });
 
   test('keeps a text apart from the value it resembles', () => {
-    expect(contentOf([{ a: '1' }])).not.toEqual(contentOf([{ a: 1 }]));
-    expect(contentOf([{ a: '[1' }]).tables).toEqual({ t: [{ a: '[1' }] });
-    expect(contentOf([{ a: '{"a":1,"a":2}' }])).not.toEqual(contentOf([{ a: '{"a":2}' }]));
+    expect(contentOf([{ a_json: '1' }])).not.toEqual(contentOf([{ a_json: 1 }]));
+    expect(contentOf([{ a_json: '[1' }]).tables).toEqual({ t: [{ a_json: '[1' }] });
+    expect(contentOf([{ a_json: '{"a":1,"a":2}' }])).not.toEqual(contentOf([{ a_json: '{"a":2}' }]));
+  });
+
+  test('reads JSON in no column but those that are named after it', () => {
+    expect(contentOf([{ label: '[1.0]' }])).not.toEqual(contentOf([{ label: '[1]' }]));
+  });
+
+  test('names what an action introduces by all that is said of it, in whatever table', () => {
+    const stored = (first: string, second: string) => ({
+      exists: true,
+      objects: [],
+      tables: {
+        events: [first, second]
+          .map((thread) => ({ thread }))
+          .sort((one, other) => (one.thread < other.thread ? -1 : 1)),
+        threads: [
+          { id: first, title: 'one' },
+          { id: second, title: 'other' },
+        ],
+      },
+    });
+    const labelledContent = (first: string, second: string) =>
+      labelContent(stored(first, second) as unknown as StoreDump, createLabeller(new Set()));
+    expect(labelledContent(A, B)).toEqual(labelledContent(B, A));
   });
 
   test('describes a table whatever the layout of its statement', () => {
     const laidOut = "CREATE TABLE t(\n  a TEXT, -- a note\n  CHECK (a <> 'x  --y')\n)";
     expect(contentOf([], laidOut)).toEqual(contentOf([], "CREATE TABLE t (a TEXT, CHECK(a<>'x  --y'))"));
     expect(contentOf([], laidOut)).not.toEqual(contentOf([], "CREATE TABLE t (a TEXT, CHECK(a<>'x --y'))"));
+    for (const [open, close] of ['[]', '``', '""']) {
+      const named = (name: string) => contentOf([], `CREATE TABLE t (${open}${name}${close} TEXT)`);
+      expect(named('x--a')).not.toEqual(named('x--b'));
+      expect(named('x  a')).not.toEqual(named('x a'));
+    }
+  });
+});
+
+describe('the input of an action', () => {
+  const history = (input: Readonly<Record<string, JsonValue>>, answered: readonly string[] = []) =>
+    inputOf({ calls: [{ answered, input, procedure: 'quota.history' }], kind: 'procedures' });
+  const plot = (partial: boolean, to: string) =>
+    inputOf({ kind: 'plot', partial, points: [], window: { from: '2026-07-15T08:00:00.000Z', to } });
+
+  test('is all that the scenario decides', () => {
+    expect(history({ range: 1 })).not.toEqual(history({ range: 2 }));
+    expect(plot(false, '2026-07-15T10:00:00.000Z')).not.toEqual(plot(false, '2026-07-15T11:00:00.000Z'));
+  });
+
+  test('leaves out what it repeats of an answer, even one that was missing', () => {
+    expect(history({ cursor: 'a', range: 1 }, ['cursor'])).toEqual(history({ cursor: null, range: 1 }, ['cursor']));
+    expect(plot(false, '2026-07-15T10:00:00.000Z')).toEqual(plot(true, '2026-07-15T10:00:00.000Z'));
   });
 });
 
@@ -356,6 +402,7 @@ describe('a judged observation', () => {
   const observation = (result: JsonValue): Observation => ({
     actions: [actionRecord({ result }), actionRecord({ name: 'other' })],
     fixtureSha256: '0',
+    inputsSha256: '0',
     scenario: 'test',
   });
 

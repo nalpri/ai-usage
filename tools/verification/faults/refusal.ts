@@ -1,0 +1,94 @@
+import type { JsonValue } from '../digest';
+import { engineCommandRefusal } from '../scenarios/engine-command-refusal';
+import type { Mutation } from './mutation';
+
+const CONTROL = 'apps/usage-engine/src/control-server.ts';
+
+/** What a refused command stored stays in the store. Every later action that writes shows it, and every reading. */
+const STORED_FROM_THE_REFUSAL_ON = [
+  ...['refused', 'served-with-web', 'refused-by-web', 'accepted-once', 'accepted', 'accepted-by-web'].flatMap(
+    (action) => [action, `store-${action}`],
+  ),
+  'store-refused-once',
+  'store-refused-option',
+  'publish-again',
+  'between-1',
+  'between-2',
+];
+
+const reportingSuccess = (answer: JsonValue): JsonValue => ({
+  ...(answer as Readonly<Record<string, JsonValue>>),
+  exitCode: 0,
+});
+
+export const REFUSAL_MUTATIONS: readonly Mutation[] = [
+  {
+    fault: {
+      file: CONTROL,
+      from: 'commandRequest = parseUsageEngineCommandRequest(parseBodyJson(bytes));',
+      kind: 'source',
+      to: `const { command: { unknown: _, ...command }, ...rest } = parseBodyJson(bytes) as any;
+        commandRequest = parseUsageEngineCommandRequest({ ...rest, command });`,
+    },
+    id: 'unknown-property-is-ignored',
+    invariants: ['engine-answers', 'store-while-serving', 'effects-while-serving', 'accepted-controls', 'public-files'],
+    parity: {
+      'parity.files': ['refused'],
+      'parity.result': ['refused'],
+      'parity.stored': STORED_FROM_THE_REFUSAL_ON,
+    },
+    scenario: engineCommandRefusal,
+  },
+  {
+    fault: { file: CONTROL, from: "'cache-control': 'no-store',", kind: 'source', to: "'cache-control': 'no-cache'," },
+    id: 'engine-lets-its-answers-be-kept',
+    invariants: [],
+    parity: { 'parity.result': ['refused', 'accepted'] },
+    scenario: engineCommandRefusal,
+  },
+  {
+    fault: {
+      action: 'refused-once',
+      kind: 'excess',
+      program: `Bun.spawn([process.execPath, '-e', 'setInterval(() => undefined, 1000)'],
+        { detached: true, stderr: 'ignore', stdin: 'ignore', stdout: 'ignore' }).unref();
+        process.exit(0);`,
+    },
+    id: 'refused-command-leaves-a-process',
+    invariants: ['left-running', 'process-effects'],
+    parity: { 'parity.left-running': ['refused-once'] },
+    scenario: engineCommandRefusal,
+  },
+  {
+    fault: { action: 'refused-once', change: reportingSuccess, kind: 'answer' },
+    id: 'refusal-reports-success',
+    invariants: ['endings'],
+    parity: { 'parity.result': ['refused-once'] },
+    scenario: engineCommandRefusal,
+  },
+  {
+    fault: {
+      action: 'refused-by-web',
+      kind: 'excess',
+      program: "require('node:fs').writeFileSync(process.env.HOME + '/.config/ai-usage/refused.json', '{}')",
+    },
+    id: 'refused-request-leaves-a-file',
+    invariants: ['effects-while-serving', 'public-files'],
+    parity: { 'parity.files': ['refused-by-web'] },
+    scenario: engineCommandRefusal,
+  },
+  {
+    fault: {
+      action: 'refused',
+      kind: 'excess',
+      program: `const { Database } = require('bun:sqlite');
+        const store = new Database(process.env.HOME + '/.config/ai-usage/usage-store.sqlite');
+        store.run("UPDATE usage_local_machine SET machine_label = 'renamed-machine'");
+        store.close();`,
+    },
+    id: 'refused-command-is-stored',
+    invariants: ['store-while-serving'],
+    parity: { 'parity.stored': STORED_FROM_THE_REFUSAL_ON },
+    scenario: engineCommandRefusal,
+  },
+];

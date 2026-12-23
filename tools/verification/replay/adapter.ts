@@ -3,12 +3,16 @@ import type { JsonValue } from '../digest';
 import { VerificationRefusal } from '../refusal';
 import { type Clock, DEFAULT_LAYOUT, INNER, type Layout } from '../sandbox/environment';
 import type { Sandbox, StepResult } from '../sandbox/sandbox';
-import { type HttpRequest, type ProductAction, valueAt } from './action';
+import type { HttpRequest, ProductAction } from './action';
+import { comparedHeaders } from './headers';
 import { framed, unframed } from './procedures';
+import { withoutTelemetry } from './telemetry';
 import { readWire } from './wire';
 
 const ACTION_TIMEOUT_MS = 60_000;
 const READY_TIMEOUT_MS = 20_000;
+/** Longer than its waits: for the server to listen, to be idle, to answer and to be idle again. */
+const PROBE_TIMEOUT_MS = 5 * READY_TIMEOUT_MS;
 /** Longer than a probe waits: a slow host then ends the probe, which says so, and not the server. */
 const SERVER_TIMEOUT_MS = 2 * ACTION_TIMEOUT_MS;
 /** What a probe that starts the application itself needs beyond the time it gives it. */
@@ -50,15 +54,6 @@ export interface Adapter {
   readonly places: Places;
 }
 
-/** A line of structured telemetry, as opposed to what a person or a script is told. */
-const isTelemetry = (line: string): boolean => valueAt(readWire(line), ['event']) === 'wide-event';
-
-const withoutTelemetry = (text: string): string =>
-  text
-    .split('\n')
-    .filter((line) => !isTelemetry(line))
-    .join('\n');
-
 type Ended = Pick<StepResult, 'ending' | 'exitCode' | 'stderr' | 'stdout'>;
 
 /** What a person or a script is told. Standard output belongs to the answer: a line of telemetry there is a fault. */
@@ -77,6 +72,12 @@ const probeFailed = (what: string, { ending, exitCode, stderr }: StepResult): Ve
   new VerificationRefusal('replay.probe-failed', `${what} of the harness ended without a result.`, {
     detail: `${ending} ${exitCode}\n${stderr.slice(-DETAIL_LENGTH)}`,
   });
+
+/** One response as the client received it. */
+/** One response as `http-client.ts` prints it, or why there is none. */
+type Response =
+  | { readonly failure: string }
+  | { readonly body: string; readonly headers: Readonly<Record<string, JsonValue>>; readonly status: number };
 
 interface ServerPlan {
   readonly command: readonly string[];
@@ -127,12 +128,21 @@ export const typeScriptAdapter = (id: string, places: Places): Adapter => ({
       });
       const ask = async (requests: readonly HttpRequest[]): Promise<JsonValue> => {
         const plan = { ...reached, readyTimeoutMs: READY_TIMEOUT_MS, requests } as unknown as JsonValue;
-        const probe = await run([...bun, `${INNER.verifier}/http-client.ts`], { input: plan });
+        const probe = await run([...bun, `${INNER.verifier}/http-client.ts`], {
+          input: plan,
+          timeoutMs: PROBE_TIMEOUT_MS,
+        });
         if (!isDone(probe)) {
           throw probeFailed('The HTTP client', probe);
         }
-        return (JSON.parse(probe.stdout) as Record<string, JsonValue>[]).map(({ body, ...rest }) =>
-          body === undefined ? rest : { ...rest, body: readWire(String(body)) },
+        return (JSON.parse(probe.stdout) as Response[]).map((response) =>
+          'failure' in response
+            ? response
+            : {
+                body: readWire(response.body),
+                headers: comparedHeaders(response.headers),
+                status: response.status,
+              },
         );
       };
       let result: Result | null = null;
@@ -228,4 +238,13 @@ export const referenceAdapter = typeScriptAdapter('reference', {
   enginePort: 4180,
   logs: '/work/logs',
   webPort: 4181,
+});
+
+/** The same application at other places. Whatever the two of them do differently is a defect of the comparison. */
+export const relocatedAdapter = typeScriptAdapter('reference-relocated', {
+  enginePort: 5290,
+  home: '/work/elsewhere/operator',
+  logs: '/work/elsewhere/journal',
+  product: '/srv/application',
+  webPort: 5291,
 });

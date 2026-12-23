@@ -14,11 +14,8 @@ import {
 } from '../replay/judge';
 import { type ReplayOptions, replay, type Scenario } from '../replay/replay';
 import { INNER } from '../sandbox/environment';
-import { engineCommandRefusal } from '../scenarios/engine-command-refusal';
 import { quotaProviderPoll } from '../scenarios/quota-provider-poll';
-import { quotaTwoAccounts } from '../scenarios/quota-two-accounts';
-import { quotaWindowCoverage } from '../scenarios/quota-window-coverage';
-import { reportPinnedRevision } from '../scenarios/report-pinned-revision';
+import { SCENARIOS } from '../scenarios/scenarios';
 import { sharedCases } from '../scenarios/shared-cases';
 import { claudeTranscript, codexTool, engineRequest, machineFiles } from '../scenarios/synthetic';
 import { definePacket } from './define';
@@ -230,11 +227,7 @@ const rejectsAlteredWebBuild: Check = {
 
 export const h2 = definePacket(import.meta.path, [
   webReference,
-  scenarioCheck(quotaWindowCoverage),
-  scenarioCheck(quotaTwoAccounts),
-  scenarioCheck(quotaProviderPoll),
-  scenarioCheck(reportPinnedRevision),
-  scenarioCheck(engineCommandRefusal),
+  ...SCENARIOS.map(scenarioCheck),
   detectsDisagreement,
   detectsOversteps,
   rejectsAlteredWebBuild,

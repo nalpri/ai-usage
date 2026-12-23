@@ -14,7 +14,10 @@ const READY_TIMEOUT_MS = 10_000;
 const EXIT_TIMEOUT_MS = 5000;
 const POLL_MS = 10;
 
-export type ProductTree = Pick<ReferenceTree, 'bun' | 'directory'>;
+export interface ProductTree extends Pick<ReferenceTree, 'bun' | 'directory'> {
+  /** Files seen in place of the product's own, by their path in it. The tree itself is shared and never changes. */
+  readonly replacements?: Readonly<Record<string, string>>;
+}
 
 /** Every namespace not yet known to be empty, whoever opened it. */
 const openNamespaces = new Set<Namespace>();
@@ -41,11 +44,28 @@ const assertMountable = (source: string, allowed: readonly string[]): void => {
   }
 };
 
+/** Each replacement as a file of this sandbox, mounted over the one it replaces. */
+const placeReplacements = async (world: World, tree: ProductTree, layout: Layout) => {
+  const directory = path.join(world.root, 'replacements');
+  await mkdir(directory, { mode: 0o700 });
+  return Promise.all(
+    Object.entries(tree.replacements ?? {}).map(async ([file, content], index) => {
+      if (!(await Bun.file(path.join(tree.directory, file)).exists())) {
+        throw new VerificationRefusal('sandbox.replaces-nothing', `The product has no file ${file}.`);
+      }
+      const source = path.join(directory, String(index));
+      await writeFile(source, content, { mode: 0o600 });
+      return ['ro', source, path.posix.join(layout.product, file)] as const;
+    }),
+  );
+};
+
 const mountSpec = async (tools: HostTools, world: World, tree: ProductTree, layout: Layout): Promise<string> => {
   const mounts: (readonly [access: 'ro' | 'rw', source: string, target: string])[] = [
     ...(await runtimeFiles(tools, tree.bun)).map((file) => ['ro', file, file] as const),
     ['ro', tree.bun, INNER.bun],
     ['ro', tree.directory, layout.product],
+    ...(await placeReplacements(world, tree, layout)),
     ['ro', import.meta.dir, INNER.verifier],
     ['ro', world.tools, INNER.tools],
     ['ro', world.effects, INNER.effects],

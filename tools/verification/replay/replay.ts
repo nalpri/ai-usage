@@ -6,7 +6,7 @@ import { decodeFixture, type Fixture } from '../sandbox/fixture';
 import type { ProductTree } from '../sandbox/namespace';
 import { type Sandbox, withSandbox } from '../sandbox/sandbox';
 import { captureTree } from '../sandbox/world';
-import type { Action, ActionRecord, Observation } from './action';
+import type { Action, ActionRecord, Observation, ProcedureCall } from './action';
 import type { Adapter, Places } from './adapter';
 import { conversationsOf } from './conversations';
 import { fileRecords, isStorePrivate } from './files';
@@ -35,8 +35,8 @@ export interface Scenario {
   readonly fixture: Fixture;
   readonly id: string;
   readonly perform: (player: Player) => Promise<void>;
-  /** Actions that leave the store to chance, by design of the reference. What they wrote is then not compared. */
-  readonly undecided?: readonly string[];
+  /** Tables that an action leaves to chance, by design of the reference. Their rows are then not compared. */
+  readonly undecided?: Readonly<Record<string, readonly string[]>>;
 }
 
 export interface ReplayOptions {
@@ -82,9 +82,28 @@ interface Seen {
   readonly record: Omit<ActionRecord, 'written'>;
 }
 
+const askedByScenario = ({ answered = [], input, procedure }: ProcedureCall): JsonValue => ({
+  answered,
+  input: Object.fromEntries(Object.entries(input).filter(([field]) => !answered.includes(field))),
+  procedure,
+});
+
+/** The part of an action that the scenario alone decides. The rest may differ as the answers did. */
+export const inputOf = (action: Action): JsonValue => {
+  switch (action.kind) {
+    case 'plot':
+      return { kind: action.kind, window: action.window };
+    case 'procedures':
+      return { calls: action.calls.map(askedByScenario), kind: action.kind };
+    default:
+      return action as unknown as JsonValue;
+  }
+};
+
 interface Recording {
   readonly actions: readonly Seen[];
   readonly declared: ReadonlySet<string>;
+  readonly inputs: readonly JsonValue[];
 }
 
 const record = async (
@@ -99,6 +118,7 @@ const record = async (
   const sources = new Set(Object.keys(scenario.fixture.files).map(belowHome));
   const look = () => captureTree(work, isHarnessFile);
   const actions: Seen[] = [];
+  const inputs: JsonValue[] = [{ timeZone }];
   const declared = new Set(identifiersIn(scenario.fixture as unknown as JsonValue));
   const observed = new Set<string>();
   // An identifier the scenario brings in is data, unless it repeats one the application drew.
@@ -117,6 +137,7 @@ const record = async (
         throw new VerificationRefusal('replay.duplicate-action', `${scenario.id} performs ${name} twice.`);
       }
       declare(action as unknown as JsonValue);
+      inputs.push(inputOf(action));
       const clock: Clock = { at, mode: 'frozen' };
       const callsBefore = sandbox.calls().length;
       const isStore = action.kind === 'store';
@@ -153,6 +174,7 @@ const record = async (
     },
     write: async (files) => {
       declare(files as unknown as JsonValue);
+      inputs.push(files as unknown as JsonValue);
       const placed = Object.entries(files).map(([file, content]) => [belowHome(file), content] as const);
       await sandbox.write(Object.fromEntries(placed));
       for (const [file] of placed) {
@@ -161,7 +183,7 @@ const record = async (
       before = await look();
     },
   });
-  return { actions, declared };
+  return { actions, declared, inputs };
 };
 
 /** The records in order, with everything the harness assigned or the application drew at random named. */
@@ -174,12 +196,10 @@ const labelled = ({ actions, declared }: Recording, scenario: Scenario, places: 
     if (content === undefined) {
       return observation;
     }
-    return scenario.undecided?.includes(rest.name)
-      ? { ...observation, written: '<undecided>' }
-      : {
-          ...observation,
-          written: labelContent(labelPlaces(content as unknown as JsonValue, places) as unknown as StoreDump, labeller),
-        };
+    const undecided = scenario.undecided?.[rest.name] ?? [];
+    const { tables = {}, ...described } = labelPlaces(content as unknown as JsonValue, places) as unknown as StoreDump;
+    const decided = Object.fromEntries(Object.entries(tables).filter(([table]) => !undecided.includes(table)));
+    return { ...observation, written: labelContent({ ...described, tables: decided }, labeller) };
   });
 };
 
@@ -198,7 +218,7 @@ export const replay = async (scenario: Scenario, options: ReplayOptions): Promis
     record(sandbox, scenario, options, homeBelowWork),
   );
   const performed = new Set(recording.actions.map(({ record: { name } }) => name));
-  const unknown = scenario.undecided?.find((name) => !performed.has(name));
+  const unknown = Object.keys(scenario.undecided ?? {}).find((name) => !performed.has(name));
   if (unknown !== undefined) {
     throw new VerificationRefusal('replay.unknown-action', `${scenario.id} never performs ${unknown}.`);
   }
@@ -208,5 +228,10 @@ export const replay = async (scenario: Scenario, options: ReplayOptions): Promis
   if (digestJson(scenario.fixture as unknown as JsonValue) !== fixtureSha256) {
     throw new VerificationRefusal('replay.fixture-modified', `The declaration of ${scenario.id} changed.`);
   }
-  return { actions: labelled(recording, scenario, places), fixtureSha256, scenario: scenario.id };
+  return {
+    actions: labelled(recording, scenario, places),
+    fixtureSha256,
+    inputsSha256: digestJson(recording.inputs),
+    scenario: scenario.id,
+  };
 };

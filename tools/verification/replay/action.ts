@@ -10,7 +10,9 @@ export interface HttpRequest {
 }
 
 export interface ProcedureCall {
-  readonly input: JsonValue;
+  /** The fields of the input that repeat what an earlier answer said. The scenario decides all the others. */
+  readonly answered?: readonly string[];
+  readonly input: { readonly [key: string]: JsonValue };
   readonly procedure: string;
 }
 
@@ -75,6 +77,8 @@ export interface ActionRecord {
 export interface Observation {
   readonly actions: readonly ActionRecord[];
   readonly fixtureSha256: string;
+  /** Of what the scenario asked and added on the way, and of the time zone. What an answer decided is not in it. */
+  readonly inputsSha256: string;
   readonly scenario: string;
 }
 
