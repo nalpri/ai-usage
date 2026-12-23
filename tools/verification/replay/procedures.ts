@@ -24,14 +24,21 @@ const READ_WITH_GET: ReadonlySet<string> = new Set(['report.revisionManifest']);
 export const framed = (call: ProcedureCall): HttpRequest =>
   procedureRequest(READ_WITH_GET.has(call.procedure) ? 'GET' : 'POST', call);
 
-/** The answer without its envelope: `types` names the values JSON cannot spell, such as dates, where there are any. */
+/**
+ * The answer without its envelope: `types` names the values JSON cannot spell, such as dates, where there are any.
+ * Whatever else the envelope holds stays, and so do the headers: a page reads nothing without its content type.
+ */
 export const unframed = (response: JsonValue): JsonValue => {
-  const { body, headers, status } = response as Record<string, JsonValue>;
-  const cacheControl = valueAt(headers ?? null, ['cache-control']) ?? null;
-  const value = valueAt(body ?? null, ['json']);
+  const { body = null, ...rest } = response as Record<string, JsonValue>;
+  const value = valueAt(body, ['json']);
   if (value === undefined) {
-    return { body: body ?? null, cacheControl, status: status ?? null };
+    return { ...rest, body };
   }
-  const types = valueAt(body ?? null, ['meta']);
-  return { cacheControl, status: status ?? null, ...(types === undefined ? {} : { types }), value };
+  const { json: _, meta: types, ...envelope } = body as Record<string, JsonValue>;
+  return {
+    ...rest,
+    ...(Object.keys(envelope).length === 0 ? {} : { envelope }),
+    ...(types === undefined ? {} : { types }),
+    value,
+  };
 };

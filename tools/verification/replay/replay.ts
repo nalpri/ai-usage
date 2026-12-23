@@ -1,18 +1,18 @@
-import { lstat } from 'node:fs/promises';
 import path from 'node:path';
-import { byCodeUnit, canonicalJson, digestJson, type JsonValue } from '../digest';
+import { canonicalJson, digestJson, type JsonValue } from '../digest';
 import { VerificationRefusal } from '../refusal';
 import { type Clock, INNER, TRANSPILER_CACHE } from '../sandbox/environment';
 import { decodeFixture, type Fixture } from '../sandbox/fixture';
 import type { ProductTree } from '../sandbox/namespace';
 import { type Sandbox, withSandbox } from '../sandbox/sandbox';
-import { captureManifest } from '../sandbox/world';
+import { captureTree } from '../sandbox/world';
 import type { Action, ActionRecord, Observation } from './action';
 import type { Adapter, Places } from './adapter';
 import { conversationsOf } from './conversations';
-import { fileRecords } from './files';
+import { fileRecords, isStorePrivate } from './files';
 import { createLabeller, identifiersIn } from './opaque';
 import { labelPlaces } from './places';
+import { labelContent, readContent, type StoreDump } from './store-content';
 
 export interface Player {
   /** Performs one action at one instant and records what came of it under a name unique in the scenario. */
@@ -35,6 +35,8 @@ export interface Scenario {
   readonly fixture: Fixture;
   readonly id: string;
   readonly perform: (player: Player) => Promise<void>;
+  /** Actions that leave the store to chance, by design of the reference. What they wrote is then not compared. */
+  readonly undecided?: readonly string[];
 }
 
 export interface ReplayOptions {
@@ -51,26 +53,11 @@ const STORE_LIMIT_BYTES = 256 * 1024 * 1024;
 /** The harness's own files below the working directory. */
 const isHarnessFile = (relativePath: string): boolean => relativePath === TRANSPILER_CACHE;
 
-const isRecord = (value: JsonValue): value is { readonly [key: string]: JsonValue } =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
-
-/** Rows in the order of their text, so that two readings of one content are equal whatever its pages look like. */
-const withSortedTables = (dump: JsonValue): JsonValue => {
-  if (!(isRecord(dump) && isRecord(dump.tables ?? null))) {
-    return dump;
-  }
-  const tables = Object.entries(dump.tables as Record<string, readonly JsonValue[]>).map(([name, rows]) => {
-    const keyed = rows.map((row) => ({ key: canonicalJson(row), row }));
-    return [name, keyed.sort((left, right) => byCodeUnit(left.key, right.key)).map(({ row }) => row)];
-  });
-  return { ...dump, tables: Object.fromEntries(tables) };
-};
-
 /** Where the application keeps files of its own, relative to the home directory. A fixture may seed some of them. */
 const APPLICATION_STATE = '.config/ai-usage/';
 
 /** The store as SQL sees it. Nothing of the application runs meanwhile. */
-const readStore = async (sandbox: Sandbox, places: Places): Promise<JsonValue> => {
+const readStore = async (sandbox: Sandbox, places: Places): Promise<StoreDump> => {
   const { ending, exitCode, stderr, stdout } = await sandbox.run({
     command: [
       INNER.bun,
@@ -86,22 +73,17 @@ const readStore = async (sandbox: Sandbox, places: Places): Promise<JsonValue> =
       detail: stderr,
     });
   }
-  return withSortedTables(JSON.parse(stdout) as JsonValue);
+  return readContent(JSON.parse(stdout) as StoreDump);
 };
 
-/** When each of the scenario's own files was last written. An application may recognise a file by that time. */
-const modificationTimes = async (work: string, files: ReadonlySet<string>): Promise<ReadonlyMap<string, number>> =>
-  new Map(
-    await Promise.all(
-      [...files].map(async (file): Promise<[string, number]> => {
-        const stats = await lstat(path.join(work, file)).catch(() => undefined);
-        return [file, stats?.mtimeMs ?? 0];
-      }),
-    ),
-  );
+/** An action as it was seen. The content of the store stays apart until its identifiers are named. */
+interface Seen {
+  readonly content?: StoreDump;
+  readonly record: Omit<ActionRecord, 'written'>;
+}
 
 interface Recording {
-  readonly actions: readonly { readonly isStore: boolean; readonly record: ActionRecord }[];
+  readonly actions: readonly Seen[];
   readonly declared: ReadonlySet<string>;
 }
 
@@ -115,11 +97,8 @@ const record = async (
   const { work } = sandbox.world;
   const belowHome = (file: string): string => path.posix.join(homeBelowWork, file);
   const sources = new Set(Object.keys(scenario.fixture.files).map(belowHome));
-  const look = async () => ({
-    manifest: await captureManifest(work, isHarnessFile),
-    times: await modificationTimes(work, sources),
-  });
-  const actions: { isStore: boolean; record: ActionRecord }[] = [];
+  const look = () => captureTree(work, isHarnessFile);
+  const actions: Seen[] = [];
   const declared = new Set(identifiersIn(scenario.fixture as unknown as JsonValue));
   const observed = new Set<string>();
   // An identifier the scenario brings in is data, unless it repeats one the application drew.
@@ -141,16 +120,19 @@ const record = async (
       const clock: Clock = { at, mode: 'frozen' };
       const callsBefore = sandbox.calls().length;
       const isStore = action.kind === 'store';
-      const outcome = isStore ? stored : await adapter.perform(sandbox, action, { action: name, clock, timeZone });
+      const moment = { action: name, clock, timeZone };
+      const outcome = isStore ? null : await adapter.perform(sandbox, action, moment);
       // Before anything is read from the host: nothing may move the files meanwhile.
       const leftRunning = await sandbox.endLeftovers();
       const after = await look();
-      const touched = [...sources].filter((file) => before.times.get(file) !== after.times.get(file));
+      const touched = [...sources].filter((file) => before.modified.get(file) !== after.modified.get(file));
       const states = { after: after.manifest, before: before.manifest, touched };
       const { files, mayHaveStored } = await fileRecords(work, states, places);
       const latest = mayHaveStored ? await readStore(sandbox, places) : stored;
+      const hasStored = canonicalJson(latest) !== canonicalJson(stored);
+      const { exists, integrity = null, userVersion = null } = latest;
       actions.push({
-        isStore,
+        ...(isStore || hasStored ? { content: latest } : {}),
         record: {
           calls: conversationsOf(sandbox.calls().slice(callsBefore)),
           clock,
@@ -158,10 +140,11 @@ const record = async (
           leftRunning,
           name,
           result: outcome,
-          stored: canonicalJson(latest) === canonicalJson(stored) ? 'unchanged' : 'changed',
+          store: { exists, integrity, isPrivate: isStorePrivate(after.manifest, places), userVersion },
+          stored: hasStored ? 'changed' : 'unchanged',
         },
       });
-      for (const identifier of identifiersIn([outcome, latest])) {
+      for (const identifier of identifiersIn([outcome, latest as unknown as JsonValue])) {
         observed.add(identifier);
       }
       stored = latest;
@@ -181,25 +164,22 @@ const record = async (
   return { actions, declared };
 };
 
-const isTables = (value: JsonValue | undefined): value is { readonly [key: string]: readonly JsonValue[] } =>
-  isRecord(value ?? null);
-
 /** The records in order, with everything the harness assigned or the application drew at random named. */
-const labelled = ({ actions, declared }: Recording, places: Places): ActionRecord[] => {
+const labelled = ({ actions, declared }: Recording, scenario: Scenario, places: Places): ActionRecord[] => {
   const labeller = createLabeller(declared);
-  const labelStore = (dump: JsonValue): JsonValue => {
-    if (!(isRecord(dump) && isTables(dump.tables))) {
-      return labeller.label(dump);
+  const label = <Value>(value: Value): Value =>
+    labeller.label(labelPlaces(value as unknown as JsonValue, places)) as unknown as Value;
+  return actions.map(({ content, record: { result, ...rest } }) => {
+    const observation = { ...label(rest), result: label(result) };
+    if (content === undefined) {
+      return observation;
     }
-    const { tables, ...rest } = dump;
-    const names = Object.keys(tables).sort();
-    const sorted = names.map((name) => [name, labeller.labelRows(tables[name] ?? [])]);
-    return { ...(labeller.label(rest) as typeof rest), tables: Object.fromEntries(sorted) };
-  };
-  return actions.map(({ isStore, record: action }) => {
-    const { result, ...rest } = labelPlaces(action as unknown as JsonValue, places) as unknown as ActionRecord;
-    const observation = labeller.label(rest as unknown as JsonValue) as unknown as Omit<ActionRecord, 'result'>;
-    return { ...observation, result: isStore ? labelStore(result) : labeller.label(result) };
+    return scenario.undecided?.includes(rest.name)
+      ? { ...observation, written: '<undecided>' }
+      : {
+          ...observation,
+          written: labelContent(labelPlaces(content as unknown as JsonValue, places) as unknown as StoreDump, labeller),
+        };
   });
 };
 
@@ -217,11 +197,16 @@ export const replay = async (scenario: Scenario, options: ReplayOptions): Promis
   const recording = await withSandbox({ fixture, layout: places, root: options.root, tree: options.tree }, (sandbox) =>
     record(sandbox, scenario, options, homeBelowWork),
   );
+  const performed = new Set(recording.actions.map(({ record: { name } }) => name));
+  const unknown = scenario.undecided?.find((name) => !performed.has(name));
+  if (unknown !== undefined) {
+    throw new VerificationRefusal('replay.unknown-action', `${scenario.id} never performs ${unknown}.`);
+  }
   if (recording.actions.length === 0) {
     throw new VerificationRefusal('replay.no-action', `${scenario.id} performed nothing.`);
   }
   if (digestJson(scenario.fixture as unknown as JsonValue) !== fixtureSha256) {
     throw new VerificationRefusal('replay.fixture-modified', `The declaration of ${scenario.id} changed.`);
   }
-  return { actions: labelled(recording, places), fixtureSha256, scenario: scenario.id };
+  return { actions: labelled(recording, scenario, places), fixtureSha256, scenario: scenario.id };
 };

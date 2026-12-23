@@ -11,14 +11,20 @@ const SHOWN = 5;
 export const observationDifferences = (left: Observation, right: Observation): Difference[] =>
   differences(left as unknown as JsonValue, right as unknown as JsonValue);
 
-/** Two clean runs of one implementation must observe the same thing, failures included. One rejection per action. */
+const ACTION_PATH = /^\/actions\/(\d+)/;
+
+/**
+ * Two clean runs of one implementation must observe the same thing, failures included. One rejection per action that
+ * differs, under the name the first run gives it, and one per other part.
+ */
 export const rejectDisagreement = (left: Observation, right: Observation): Rejection[] => {
-  const names = [...new Set([...left.actions, ...right.actions].map(({ name }) => name))];
-  const recorded = ({ actions }: Observation, name: string): JsonValue | undefined =>
-    actions.find((action) => action.name === name) as unknown as JsonValue | undefined;
-  return names
-    .filter((name) => differences(recorded(left, name), recorded(right, name)).length > 0)
-    .map((name) => ({ code: 'replay.runs-disagree', identity: `${left.scenario}/${name}` }));
+  const nameOf = (path: string): string => {
+    const index = ACTION_PATH.exec(path)?.[1];
+    const action = index === undefined ? undefined : (left.actions[Number(index)] ?? right.actions[Number(index)]);
+    return action?.name ?? path.slice(1);
+  };
+  const names = new Set(observationDifferences(left, right).map(({ path }) => nameOf(path)));
+  return [...names].map((name) => ({ code: 'replay.runs-disagree', identity: `${left.scenario}/${name}` }));
 };
 
 export interface MissedCase {

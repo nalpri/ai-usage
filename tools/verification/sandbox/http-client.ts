@@ -20,7 +20,7 @@ interface Plan {
     readonly when: Readonly<Record<string, unknown>>;
   };
   readonly port: number;
-  /** For each wait: until the server listens, and until it has nothing left to do. */
+  /** For each wait: until the server listens, until it answers, and until it has nothing left to do. */
   readonly readyTimeoutMs: number;
   /** The file a server publishes its token in, if it does. */
   readonly rendezvous?: string;
@@ -77,9 +77,14 @@ const isIdle = async (): Promise<boolean> => {
   if (idle === undefined) {
     return true;
   }
-  const response = await fetch(`http://127.0.0.1:${port}${idle.path}`, { headers: withToken(idle.headers) });
-  const status: unknown = await response.json();
-  return Object.entries(idle.when).every(([dotted, expected]) => at(status, dotted) === expected);
+  try {
+    const response = await fetch(`http://127.0.0.1:${port}${idle.path}`, { headers: withToken(idle.headers) });
+    const status: unknown = await response.json();
+    return Object.entries(idle.when).every(([dotted, expected]) => at(status, dotted) === expected);
+  } catch {
+    // It does not say, so it is asked again until the time is up.
+    return false;
+  }
 };
 
 await until(async () => {
@@ -89,19 +94,29 @@ await until(async () => {
 }, 'The server does not listen.');
 await until(isIdle, 'The server never finished its own work.');
 const responses: unknown[] = [];
-for (const { body, headers = {}, method, path } of requests) {
+const send = async ({ body, headers = {}, method, path }: Plan['requests'][number]) => {
   const response = await fetch(`http://127.0.0.1:${port}${path}`, {
     ...(body === undefined ? {} : { body }),
     headers: withToken(headers),
     method,
     redirect: 'manual',
+    signal: AbortSignal.timeout(readyTimeoutMs),
   });
   const text = await response.text();
-  responses.push({
+  return {
     body: text.slice(0, MAX_BODY_BYTES),
     headers: Object.fromEntries(OBSERVED_HEADERS.map((name) => [name, response.headers.get(name)])),
     status: response.status,
-  });
+  };
+};
+for (const request of requests) {
+  try {
+    responses.push(await send(request));
+  } catch (error) {
+    // A server that listens, then closes on a request or never answers it, has treated it that way.
+    const { code, name } = error as { readonly code?: string; readonly name?: string };
+    responses.push({ failure: typeof code === 'string' ? code : (name ?? 'no response') });
+  }
 }
 await until(isIdle, 'The server never finished the work it was given.');
 process.stdout.write(`${JSON.stringify(responses)}\n`);

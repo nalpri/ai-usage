@@ -6,6 +6,11 @@ import { byCodeUnit, canonicalJson, type JsonValue } from '../digest';
  */
 const OPAQUE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b|(?<=\bsq1\.)[0-9a-f]{16}(?=\.)/g;
 
+const DIGITS = /\d+/;
+/** A text that looks like a label before anything was labelled is the application's own. */
+const LABEL = /<(id \d+)>/g;
+const LABEL_WIDTH = 9;
+
 /** `value` with every string, object keys included, rewritten. */
 export const mapStrings = (value: JsonValue, rewrite: (text: string) => string): JsonValue => {
   if (typeof value === 'string') {
@@ -52,9 +57,13 @@ export const createLabeller = (declared: ReadonlySet<string>): Labeller => {
     labels.set(identifier, label);
     return label;
   };
-  const label = (value: JsonValue): JsonValue => mapStrings(value, (text) => text.replaceAll(OPAQUE, nameOf));
-  const known = (identifier: string): string =>
-    declared.has(identifier) ? identifier : (labels.get(identifier) ?? '<id>');
+  const label = (value: JsonValue): JsonValue =>
+    mapStrings(value, (text) => text.replaceAll(LABEL, '<literal $1>').replaceAll(OPAQUE, nameOf));
+  // By number, as `<id 10>` comes after `<id 9>`, and one that never appeared after them all.
+  const known = (identifier: string): string => {
+    const [number] = labels.get(identifier)?.match(DIGITS) ?? ['~'];
+    return declared.has(identifier) ? identifier : `<id ${number.padStart(LABEL_WIDTH, number === '~' ? '~' : '0')}>`;
+  };
   return {
     label,
     labelRows: (rows) =>

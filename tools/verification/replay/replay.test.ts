@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { JsonValue } from '../digest';
@@ -8,11 +8,12 @@ import { type ActionRecord, effectsOf, type Observation, recordOf, valueAt } fro
 import type { Places } from './adapter';
 import { conversationsOf } from './conversations';
 import { differences } from './difference';
-import { fileRecords } from './files';
+import { fileRecords, isPrivateFile, isStorePrivate } from './files';
 import { missedCases, rejectDisagreement } from './judge';
 import { createLabeller } from './opaque';
 import { labelPlaces } from './places';
 import { framed, unframed } from './procedures';
+import { readContent } from './store-content';
 import { readWire } from './wire';
 
 const A = 'aaaaaaaa-0000-4000-8000-000000000001';
@@ -36,6 +37,10 @@ describe('opaque identifiers', () => {
 
   test('that the scenario chose stay as they are', () => {
     expect(label([A, B], [A])).toEqual([A, '<id 1>']);
+  });
+
+  test('are not mistaken for a text that resembles their labels', () => {
+    expect(label('<id 1>')).not.toEqual(label(A));
   });
 
   test('inside a page cursor leave its position readable', () => {
@@ -63,6 +68,16 @@ describe('opaque identifiers', () => {
     };
     expect(rowsAfterNaming(A, B, [0, 1])).toEqual([{ revision: '<id 1>' }, { revision: '<id 2>' }]);
     expect(rowsAfterNaming(B, A, [1, 0])).toEqual([{ revision: '<id 1>' }, { revision: '<id 2>' }]);
+  });
+
+  test('that were named before put rows in the order of their numbers, and new ones last', () => {
+    const drawn = Array.from(
+      { length: 12 },
+      (_, index) => `aaaaaaaa-0000-4000-8000-${String(index).padStart(12, '0')}`,
+    );
+    const labeller = createLabeller(new Set());
+    labeller.label(drawn.slice(0, 11));
+    expect(labeller.labelRows(drawn.toReversed())).toEqual(drawn.map((_, index) => `<id ${index + 1}>`));
   });
 });
 
@@ -103,11 +118,23 @@ describe('text read from the wire', () => {
 
   test('keeps what a parser would drop', () => {
     expect(readWire('{"a":1,"a":2}')).toEqual({
-      faults: { duplicateKeys: ['a'], inexactIntegers: [] },
+      faults: [{ fault: 'duplicate-key', path: '/a' }],
       value: { a: 2 },
     });
     expect(readWire(String.raw`{"a":1,"\u0061":1}`)).not.toEqual({ a: 1 });
     expect(readWire('[9007199254740993]')).not.toEqual(readWire('[9007199254740992]'));
+  });
+
+  test('says where, whatever the order of the keys', () => {
+    const sent = '{"b":[{"c/d":9007199254740993}],"a":-9007199254740995}';
+    expect(readWire(sent)).toMatchObject({
+      faults: [
+        { fault: 'inexact-integer', path: '/a', text: '-9007199254740995' },
+        { fault: 'inexact-integer', path: '/b/0/c~1d', text: '9007199254740993' },
+      ],
+    });
+    expect(readWire('{"a":-9007199254740995,"b":[{"c/d":9007199254740993}]}')).toEqual(readWire(sent));
+    expect(readWire('{"b":[{"c/d":9007199254740995}],"a":-9007199254740993}')).not.toEqual(readWire(sent));
   });
 
   test('lets one key stand in several objects', () => {
@@ -122,18 +149,19 @@ describe('text read from the wire', () => {
 
 describe('a procedure call', () => {
   test('loses its envelope and nothing else', () => {
-    const response = { headers: { 'cache-control': 'no-store' }, status: 200 };
+    const response = { headers: { 'content-type': 'application/json' }, status: 200 };
     expect(unframed({ ...response, body: { json: { at: 'x' }, meta: [[0, 'at']] } })).toEqual({
-      cacheControl: 'no-store',
-      status: 200,
+      ...response,
       types: [[0, 'at']],
       value: { at: 'x' },
     });
+    expect(unframed({ ...response, body: { json: 1, more: 2 } })).toMatchObject({ envelope: { more: 2 }, value: 1 });
     expect(unframed({ ...response, body: 'Bad gateway', status: 502 })).toEqual({
+      ...response,
       body: 'Bad gateway',
-      cacheControl: 'no-store',
       status: 502,
     });
+    expect(unframed({ failure: 'ECONNRESET' })).toEqual({ body: null, failure: 'ECONNRESET' });
   });
 
   test('travels as the browser client sends it', () => {
@@ -214,9 +242,39 @@ describe('changed files', () => {
       await writeFile(path.join(work, CONFIGURATION, 'claude-cache.json'), 'secret');
     });
     expect(files).toEqual([
-      { change: 'added', path: '<home>/.config/ai-usage/claude-cache.json' },
-      { change: 'added', content: { label: 'x' }, mode: '600', path: '<home>/.config/ai-usage/machine.json' },
+      { change: 'added', kind: 'file', mode: '644', path: '<home>/.config/ai-usage/claude-cache.json' },
+      {
+        change: 'added',
+        content: { label: 'x' },
+        kind: 'file',
+        mode: '600',
+        path: '<home>/.config/ai-usage/machine.json',
+      },
     ]);
+    expect(files.map(isPrivateFile)).toEqual([true, false]);
+  });
+
+  test('that let another program in are told without their content', async () => {
+    const rendezvous = path.join(work, CONFIGURATION, 'engine/rendezvous.json');
+    await mkdir(path.dirname(rendezvous));
+    const { files } = await observe(() => writeFile(rendezvous, '{"token":"x"}', { mode: 0o600 }));
+    expect(files).toEqual([
+      { change: 'added', kind: 'file', mode: '600', path: '<home>/.config/ai-usage/engine/rendezvous.json' },
+    ]);
+    expect(files.some(isPrivateFile)).toBe(false);
+  });
+
+  test('that are long are told by their digest', async () => {
+    const { files } = await observe(() => writeFile(path.join(work, 'home/long'), 'x'.repeat(100_000)));
+    expect(files[0]?.content).toMatchObject({ length: 100_000, start: 'x'.repeat(200) });
+  });
+
+  test('are private in the caches the application owns, and nowhere else below them', () => {
+    const isPrivate = (place: string) => isPrivateFile({ path: `<home>/${place}` });
+    expect(['.cache', '.cache/bun/x', '.cache/ai-usage/x', '.config/ai-usage/engine/inbox'].every(isPrivate)).toBe(
+      true,
+    );
+    expect(['.cache/other/x', '.config/ai-usage/machine.json', '.config/other'].some(isPrivate)).toBe(false);
   });
 
   test('of the store are left to its logical reading', async () => {
@@ -224,9 +282,21 @@ describe('changed files', () => {
     expect(await observe(() => writeFile(wal, ''))).toEqual({ files: [], mayHaveStored: true });
   });
 
+  test('of the store may be seen by their owner alone', async () => {
+    const store = path.join(work, CONFIGURATION, 'usage-store.sqlite');
+    const isPrivate = async () => isStorePrivate(await captureManifest(work), PLACES);
+    await writeFile(store, '', { mode: 0o600 });
+    expect(await isPrivate()).toBe(true);
+    await chmod(store, 0o640);
+    expect(await isPrivate()).toBe(false);
+    await rename(store, path.join(work, 'elsewhere'));
+    await symlink('/etc/hostname', store);
+    expect(await isPrivate()).toBe(false);
+  });
+
   test('that lead elsewhere are never opened', async () => {
     const { files } = await observe(() => symlink('/etc/hostname', path.join(work, 'home/link')));
-    expect(files).toEqual([{ change: 'added', path: '<home>/link' }]);
+    expect(files).toEqual([{ change: 'added', kind: 'symlink', path: '<home>/link' }]);
   });
 
   test('include a source that was only written again', async () => {
@@ -235,13 +305,37 @@ describe('changed files', () => {
   });
 });
 
-const actionRecord = (change: Partial<ActionRecord>): ActionRecord => ({
+describe('the content of the store', () => {
+  const contentOf = (rows: readonly Record<string, JsonValue>[], sql = 'CREATE TABLE t (a TEXT)') =>
+    readContent({ exists: true, integrity: 'ok', objects: [{ name: 't', sql, type: 'table' }], tables: { t: rows } });
+
+  test('is the same however its JSON is spelled and in whatever order its rows come', () => {
+    const one = contentOf([{ a: '{"x":1,"y":[2]}' }, { a: 'text' }]);
+    expect(contentOf([{ a: 'text' }, { a: '{ "y": [2.0], "x": 1 }' }])).toEqual(one);
+    expect(contentOf([{ a: 'text' }, { a: '{"x":1,"y":[3]}' }])).not.toEqual(one);
+  });
+
+  test('keeps a text apart from the value it resembles', () => {
+    expect(contentOf([{ a: '1' }])).not.toEqual(contentOf([{ a: 1 }]));
+    expect(contentOf([{ a: '[1' }]).tables).toEqual({ t: [{ a: '[1' }] });
+    expect(contentOf([{ a: '{"a":1,"a":2}' }])).not.toEqual(contentOf([{ a: '{"a":2}' }]));
+  });
+
+  test('describes a table whatever the layout of its statement', () => {
+    const laidOut = "CREATE TABLE t(\n  a TEXT, -- a note\n  CHECK (a <> 'x  --y')\n)";
+    expect(contentOf([], laidOut)).toEqual(contentOf([], "CREATE TABLE t (a TEXT, CHECK(a<>'x  --y'))"));
+    expect(contentOf([], laidOut)).not.toEqual(contentOf([], "CREATE TABLE t (a TEXT, CHECK(a<>'x --y'))"));
+  });
+});
+
+const actionRecord = (change: Partial<Omit<ActionRecord, 'written'>>): ActionRecord => ({
   calls: [],
   clock: { at: '2026-07-15T10:00:00.000Z', mode: 'frozen' },
   files: [],
   leftRunning: 0,
   name: 'read',
   result: null,
+  store: { exists: false, integrity: null, isPrivate: true, userVersion: null },
   stored: 'unchanged',
   ...change,
 });
@@ -284,6 +378,14 @@ describe('a judged observation', () => {
     expect(rejectDisagreement(observation({ exitCode: 1 }), observation({ exitCode: 2 }))).toEqual([
       { code: 'replay.runs-disagree', identity: 'test/read' },
     ]);
+  });
+
+  test('disagrees with another that did the same in another order, or on another fixture', () => {
+    const { actions, ...rest } = observation(1);
+    const identities = (other: Observation) =>
+      rejectDisagreement({ actions, ...rest }, other).map(({ identity }) => identity);
+    expect(identities({ ...rest, actions: actions.toReversed() })).toEqual(['test/read', 'test/other']);
+    expect(identities({ ...rest, actions, fixtureSha256: '1' })).toEqual(['test/fixtureSha256']);
   });
 
   test('disagrees with another that did less', () => {

@@ -3,9 +3,9 @@ import { effectsOf, type Observation, recordOf, valueAt } from '../replay/action
 
 export type Row = Readonly<Record<string, JsonValue>>;
 
-/** The rows a `store` action read from one table. */
+/** The rows of one table after an action that read or changed the store. */
 export const rowsOf = (observation: Observation, action: string, table: string): Row[] =>
-  (valueAt(recordOf(observation, action).result, ['tables', table]) ?? []) as unknown as Row[];
+  (valueAt(recordOf(observation, action).written ?? null, ['tables', table]) ?? []) as unknown as Row[];
 
 /** Chosen fields only. An absent one reads as absent, never as null. */
 export const pick = (row: Row, keys: readonly string[]): Row =>

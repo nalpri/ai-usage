@@ -7,7 +7,7 @@
     "A quota confirmation extends its own interval only, and a replayed event changes nothing",
     "A report read answers from the revision it names after a newer one is served",
     "A refused command and a stored read change nothing",
-    "No action changes a file the application does not own, leaves a process behind, or leaves an unsound store",
+    "No action changes a file the application does not own, leaves a process behind, or leaves a store that is damaged, of another version, gone or open to others",
     "A probe of the harness that fails gives no verdict about the application"
   ],
   "checks": [

@@ -8,8 +8,11 @@ import { framed, unframed } from './procedures';
 import { readWire } from './wire';
 
 const ACTION_TIMEOUT_MS = 60_000;
-/** Shorter than the servers are given to live: a slow host then ends the probe, which says so, and not the server. */
 const READY_TIMEOUT_MS = 20_000;
+/** Longer than a probe waits: a slow host then ends the probe, which says so, and not the server. */
+const SERVER_TIMEOUT_MS = 2 * ACTION_TIMEOUT_MS;
+/** What a probe that starts the application itself needs beyond the time it gives it. */
+const PROBE_MARGIN_MS = 10_000;
 const DETAIL_LENGTH = 2000;
 
 /** A serving engine collects at start. It is idle once its status counts no source and no publication under way. */
@@ -93,13 +96,16 @@ export const typeScriptAdapter = (id: string, places: Places): Adapter => ({
     // What the production launcher sets: where the log goes, as the checkout is read-only here, and the installation
     // both servers belong to. A web server finds only the engine of its own.
     const environment = { AI_USAGE_LOG_DIR: logs, AI_USAGE_ROOT_DIR: product, TZ: timeZone };
-    const run = (command: readonly string[], input?: JsonValue): Promise<StepResult> =>
+    const run = (
+      command: readonly string[],
+      { input, timeoutMs = ACTION_TIMEOUT_MS }: { readonly input?: JsonValue; readonly timeoutMs?: number } = {},
+    ): Promise<StepResult> =>
       sandbox.run({
         clock,
         command,
         env: environment,
         ...(input === undefined ? {} : { stdin: JSON.stringify(input) }),
-        timeoutMs: ACTION_TIMEOUT_MS,
+        timeoutMs,
       });
     const isDone = ({ ending, exitCode }: StepResult): boolean => ending === 'exited' && exitCode === 0;
 
@@ -113,7 +119,7 @@ export const typeScriptAdapter = (id: string, places: Places): Adapter => ({
         command,
         ...(cwd === undefined ? {} : { cwd }),
         env: { ...environment, ...env },
-        timeoutMs: ACTION_TIMEOUT_MS,
+        timeoutMs: SERVER_TIMEOUT_MS,
       });
       let hasEnded = false;
       const finished = running.finished.finally(() => {
@@ -121,14 +127,13 @@ export const typeScriptAdapter = (id: string, places: Places): Adapter => ({
       });
       const ask = async (requests: readonly HttpRequest[]): Promise<JsonValue> => {
         const plan = { ...reached, readyTimeoutMs: READY_TIMEOUT_MS, requests } as unknown as JsonValue;
-        const probe = await run([...bun, `${INNER.verifier}/http-client.ts`], plan);
+        const probe = await run([...bun, `${INNER.verifier}/http-client.ts`], { input: plan });
         if (!isDone(probe)) {
           throw probeFailed('The HTTP client', probe);
         }
-        return (JSON.parse(probe.stdout) as Record<string, JsonValue>[]).map(({ body, ...rest }) => ({
-          ...rest,
-          body: readWire(String(body)),
-        }));
+        return (JSON.parse(probe.stdout) as Record<string, JsonValue>[]).map(({ body, ...rest }) =>
+          body === undefined ? rest : { ...rest, body: readWire(String(body)) },
+        );
       };
       let result: Result | null = null;
       try {
@@ -160,8 +165,12 @@ export const typeScriptAdapter = (id: string, places: Places): Adapter => ({
       port: webPort,
     };
     const seam = async (operation: string, input: JsonValue): Promise<JsonValue> => {
-      const result = await run([...bun, `${INNER.verifier}/reference-seams.ts`, product, operation], input);
-      return isDone(result) ? (JSON.parse(result.stdout) as JsonValue) : { failed: describeProcess(result) };
+      const seams = [...bun, `${INNER.verifier}/reference-seams.ts`, product, operation];
+      const result = await run(seams, { input });
+      if (!isDone(result)) {
+        throw probeFailed('The caller of the reference', result);
+      }
+      return JSON.parse(result.stdout) as JsonValue;
     };
 
     switch (action.kind) {
@@ -171,15 +180,14 @@ export const typeScriptAdapter = (id: string, places: Places): Adapter => ({
           return describeProcess(await run(command));
         }
         const decoy = [`${INNER.verifier}/engine-decoy.ts`, product, String(enginePort), database];
-        const probe = await run([...bun, ...decoy, ...command]);
+        // It ends the command itself, so that one which hangs is the application's failure and not its own.
+        const limits = { timeoutMs: ACTION_TIMEOUT_MS + PROBE_MARGIN_MS };
+        const probe = await run([...bun, ...decoy, String(ACTION_TIMEOUT_MS), ...command], limits);
         if (!isDone(probe)) {
           throw probeFailed('The stand-in for the engine', probe);
         }
         const { connections, ...result } = JSON.parse(probe.stdout) as Ended & { readonly connections: number };
-        return {
-          ...describeProcess({ ...result, ending: result.exitCode === null ? 'signalled' : 'exited' }),
-          engineConnections: connections,
-        };
+        return { ...describeProcess(result), engineConnections: connections };
       }
       case 'engine-once':
         return describeProcess(await run([...engine, 'once', action.request]));

@@ -41,6 +41,16 @@ export interface Conversation {
   readonly tool: string;
 }
 
+/** The store once an action is over. */
+export interface StoreState {
+  readonly exists: boolean;
+  /** What SQLite says of its pages, or `null` without a store. */
+  readonly integrity: string | null;
+  /** Whether its files are plain ones that only their owner can open. */
+  readonly isPrivate: boolean;
+  readonly userVersion: number | null;
+}
+
 export interface ActionRecord {
   /**
    * What the fake tools received while it ran. A set: an application may talk to several at once, and which one is
@@ -48,14 +58,17 @@ export interface ActionRecord {
    */
   readonly calls: readonly Conversation[];
   readonly clock: Clock;
-  /** Files below the working directory that it left different, those of the SQLite store aside. */
+  /** Files below the working directory that it left different. The store has a description of its own. */
   readonly files: readonly FileRecord[];
   /** Processes it left running behind it. They are ended before the next one. */
   readonly leftRunning: number;
   readonly name: string;
   readonly result: JsonValue;
+  readonly store: StoreState;
   /** Whether the rows or the schema of the store differ from before. Its pages and its write-ahead log may. */
   readonly stored: 'changed' | 'unchanged';
+  /** All that the store holds, where the action changed it or reads it. */
+  readonly written?: JsonValue;
 }
 
 /** Everything observed of one implementation in one scenario. */

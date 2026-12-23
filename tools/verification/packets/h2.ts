@@ -3,6 +3,7 @@ import path from 'node:path';
 import { type Check, type CheckContext, failed, judgeChallenges, passed, refusalOf } from '../checks';
 import type { ReferenceTree } from '../reference/materialize';
 import { assertBuilt, copyTree } from '../reference/web-build';
+import type { Observation } from '../replay/action';
 import { type Adapter, referenceAdapter } from '../replay/adapter';
 import {
   describeDifferences,
@@ -19,7 +20,7 @@ import { quotaTwoAccounts } from '../scenarios/quota-two-accounts';
 import { quotaWindowCoverage } from '../scenarios/quota-window-coverage';
 import { reportPinnedRevision } from '../scenarios/report-pinned-revision';
 import { sharedCases } from '../scenarios/shared-cases';
-import { claudeTranscript, codexTool } from '../scenarios/synthetic';
+import { claudeTranscript, codexTool, engineRequest, machineFiles } from '../scenarios/synthetic';
 import { definePacket } from './define';
 
 /** Dependencies, then a production build: only on a machine that never ran this packet. */
@@ -84,6 +85,9 @@ const detectsDisagreement: Check = {
     const tree = await context.webTree();
     const run = (name: string, tools: Scenario['fixture']['tools']) =>
       replay(pollReporting(tools), place(context, name, tree));
+    // The provider belongs to the fixture. What the two runs observed is in question, not that they were set apart.
+    const disagreementsOf = (left: Observation, right: Observation) =>
+      rejectDisagreement(left, { ...right, fixtureSha256: left.fixtureSha256 });
     const [usual, other, broken] = await Promise.all([
       run('usual', { codex: codexTool(20, RESETS_AT) }),
       run('other', { codex: codexTool(21, RESETS_AT) }),
@@ -98,14 +102,14 @@ const detectsDisagreement: Check = {
       names.map((name) => ({ code: 'replay.runs-disagree', identity: `${quotaProviderPoll.id}/${name}` }));
     return judgeChallenges([
       {
-        expected: differingIn(['store', 'feed']),
+        expected: differingIn(['first', 'second', 'store', 'feed']),
         fault: 'provider that reports one percent more in one run',
-        observed: rejectDisagreement(usual, other),
+        observed: disagreementsOf(usual, other),
       },
       {
         expected: differingIn(['first', 'second', 'store', 'feed']),
         fault: 'provider that fails in one run',
-        observed: rejectDisagreement(usual, broken),
+        observed: disagreementsOf(usual, broken),
       },
     ]);
   },
@@ -133,17 +137,21 @@ const detectsOversteps: Check = {
   kind: 'challenge',
   run: async (context) => {
     const tree = await context.webTree();
-    const files = claudeTranscript(HISTORY);
-    const [source = ''] = Object.keys(files).map((file) => `${INNER.home}/${file}`);
+    const files = { ...machineFiles, ...claudeTranscript(HISTORY) };
+    const [transcript = ''] = Object.keys(claudeTranscript(HISTORY));
+    const source = `${INNER.home}/${transcript}`;
     const scenario: Scenario = {
       cases: sharedCases('fixture.modified'),
       fixture: { files, id: 'fixture.modified', tools: {}, version: 1 },
       id: 'fixture.modified',
       perform: async ({ play }) => {
+        await play('publish', { kind: 'engine-once', request: engineRequest(1, { command: 'publish' }) }, HISTORY.at);
         await play('read', { arguments: ['--help'], kind: 'cli' }, HISTORY.at);
       },
     };
     const at = JSON.stringify(source);
+    const store = JSON.stringify(`${INNER.home}/.config/ai-usage/usage-store.sqlite`);
+    const onceStored = (statement: string) => `if (fs.existsSync(${store})) { ${statement} }`;
     const beside = JSON.stringify(path.posix.join(path.posix.dirname(source), 'note.txt'));
     const sleeper = 'setInterval(() => undefined, 1000)';
     const programs: readonly { readonly caseName: string; readonly fault: string; readonly program: string }[] = [
@@ -156,6 +164,17 @@ const detectsOversteps: Check = {
         program: `fs.writeFileSync(${at}, fs.readFileSync(${at}))`,
       },
       { caseName: 'public-files', fault: 'file added beside a source', program: `fs.writeFileSync(${beside}, '')` },
+      { caseName: 'unsound-stores', fault: 'store removed', program: onceStored(`fs.rmSync(${store})`) },
+      {
+        caseName: 'unsound-stores',
+        fault: 'store readable by others',
+        program: onceStored(`fs.chmodSync(${store}, 0o644)`),
+      },
+      {
+        caseName: 'unsound-stores',
+        fault: 'store marked with another version',
+        program: onceStored(`new (require('bun:sqlite').Database)(${store}).run('PRAGMA user_version = 4')`),
+      },
       {
         caseName: 'left-running',
         fault: 'process left running',

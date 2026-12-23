@@ -1,12 +1,12 @@
 /**
  * Runs one command beside an engine that is not one: `bun engine-decoy.ts <product directory> <port> <database>
- * <command…>`. It publishes the address a client of the reference looks for, accepts connections and answers none.
- * Prints how the command ended and how many connections came meanwhile.
+ * <milliseconds> <command…>`. It publishes the address a client of the reference looks for, accepts connections and
+ * answers none. Prints how the command ended, at the latest after the time given, and how many connections came.
  */
 import { createServer } from 'node:net';
 import path from 'node:path';
 
-const [product = '', port = '', databasePath = '', ...command] = process.argv.slice(2);
+const [product = '', port = '', databasePath = '', timeoutMs = '', ...command] = process.argv.slice(2);
 const load = (file: string): Promise<Record<string, unknown>> => import(path.join(product, file));
 
 const [{ publishUsageEngineRendezvous }, { createUsageEngineBearerToken, usageEngineTargetIdFor }] = (await Promise.all(
@@ -34,11 +34,20 @@ const published = await publishUsageEngineRendezvous?.({
   token: createUsageEngineBearerToken?.('A'.repeat(43)),
 });
 const child = Bun.spawn(command, { stderr: 'pipe', stdin: 'ignore', stdout: 'pipe' });
+let ending = 'exited';
+const deadline = setTimeout(() => {
+  ending = 'timeout';
+  child.kill('SIGKILL');
+}, Number(timeoutMs));
 const [stdout, stderr] = await Promise.all([
   new Response(child.stdout).text(),
   new Response(child.stderr).text(),
   child.exited,
 ]);
+clearTimeout(deadline);
+if (ending === 'exited' && child.exitCode === null) {
+  ending = 'signalled';
+}
 await published?.remove();
-process.stdout.write(`${JSON.stringify({ connections, exitCode: child.exitCode, stderr, stdout })}\n`);
+process.stdout.write(`${JSON.stringify({ connections, ending, exitCode: child.exitCode, stderr, stdout })}\n`);
 process.exit(0);

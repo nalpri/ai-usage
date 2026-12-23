@@ -84,7 +84,7 @@ const STARTUP_LOG = 'executor_observations';
 /** What serving alone added to the store: the tools each start noted, and any other value it changed. */
 const growthBetween = (observation: Observation, before: string, after: string): JsonValue => {
   const [earlier, later] = [before, after].map((action) => {
-    const tables = valueAt(recordOf(observation, action).result, ['tables']) as Record<string, JsonValue[]>;
+    const tables = valueAt(recordOf(observation, action).written ?? null, ['tables']) as Record<string, JsonValue[]>;
     const { [STARTUP_LOG]: startups = [], usage_store_metadata: metadata = [], ...content } = tables;
     const counters = metadata.map((row) => [valueAt(row, ['key']), valueAt(row, ['value']) ?? null]);
     return { content: { ...content, metadata: Object.fromEntries(counters) }, startups };
@@ -119,6 +119,7 @@ const effectsBeyond = (observation: Observation, served: string, asked: string):
 const renamed = (label: string) => ({
   change: 'modified',
   content: { id: MACHINE.id, label },
+  kind: 'file',
   mode: '600',
   path: '<home>/.config/ai-usage/machine.json',
 });
@@ -226,7 +227,8 @@ export const engineCommandRefusal: Scenario = {
     await perform('served-with-web', web([]), 3);
     await perform('refused-by-web', web(WEB_REFUSED.map(({ request }) => request)), 3);
     // The store keeps the three latest revisions, and chooses between two of one instant by their random identifiers.
-    // A serving engine publishes twice at each of its instants. These publish once: the choice never comes up.
+    // A serving engine publishes twice at each of its instants. These publish once, so that only the action declared
+    // undecided meets that choice.
     await play('publish-again', once(engineRequest(11, { command: 'publish' })), instant(4));
     await play('between-1', once(rename(12, { label: BETWEEN[0] })), instant(5));
     await perform('accepted-once', once(rename(13, { label: LABELS.once })), 6);
@@ -234,4 +236,5 @@ export const engineCommandRefusal: Scenario = {
     await play('between-2', once(rename(15, { label: BETWEEN[1] })), instant(8));
     await perform('accepted-by-web', web([renameByPage('POST', LABELS.page)]), 9);
   },
+  undecided: ['between-1'],
 };

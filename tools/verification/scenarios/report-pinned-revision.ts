@@ -61,31 +61,33 @@ const publishedRevision = (result: JsonValue): JsonValue =>
 const PAGE_ACTIONS = ['pages', 'next-page', 'pages-again'];
 
 /**
- * Names for the two served revisions and for each distinct question, in the order they were asked. A reader drops a
- * page that names another revision or another question than its own.
+ * What the application calls each question. The page computes it from the filters, the order and the page size, and
+ * drops an answer that names another one, so another implementation spells it the same way.
  */
-const namesFor = (observation: Observation) => {
+const QUESTIONS = {
+  all: 'session-query-v1:cb9268fad4596be3',
+  oneAtATime: 'session-query-v1:22a44dc463adabcf',
+  search: 'session-query-v1:6a68c563e64e13a6',
+};
+
+type NameRevision = (value: JsonValue | undefined) => JsonValue;
+
+/** Names for the two served revisions. A reader drops a page that names another one than its own. */
+const revisionNames = (observation: Observation): NameRevision => {
   const revisions = ['first', 'second'].map((name) => {
     const { result } = recordOf(observation, `${name}-manifest`);
     return [publishedRevision(result), name] as const;
   });
-  const questions = PAGE_ACTIONS.flatMap((action) =>
-    answersOf(observation, action).map((answer) => valueAt(answer, ['value', 'requestFingerprint'])),
-  );
-  const distinct = [...new Set(questions)];
-  return {
-    question: (value: JsonValue | undefined): JsonValue => ['a', 'b', 'c', 'd'][distinct.indexOf(value)] ?? null,
-    revision: (value: JsonValue | undefined): JsonValue => revisions.find(([id]) => id === value)?.[1] ?? null,
-  };
+  return (value) => revisions.find(([id]) => id !== null && id === value)?.[1] ?? null;
 };
 
 /** Which question and which revision a page says it answers, in the answer and again in its data. */
-const identityOf = (answer: JsonValue, names: ReturnType<typeof namesFor>): JsonValue => ({
+const identityOf = (answer: JsonValue, nameRevision: NameRevision): JsonValue => ({
   ok: valueAt(answer, ['value', 'ok']) ?? null,
-  question: names.question(valueAt(answer, ['value', 'requestFingerprint'])),
-  questionOfData: names.question(valueAt(answer, ['value', 'data', 'requestFingerprint'])),
-  revision: names.revision(valueAt(answer, ['value', 'revision'])),
-  revisionOfData: names.revision(valueAt(answer, ['value', 'data', 'revision'])),
+  question: valueAt(answer, ['value', 'requestFingerprint']) ?? null,
+  questionOfData: valueAt(answer, ['value', 'data', 'requestFingerprint']) ?? null,
+  revision: nameRevision(valueAt(answer, ['value', 'revision'])),
+  revisionOfData: nameRevision(valueAt(answer, ['value', 'data', 'revision'])),
   status: valueAt(answer, ['status']) ?? null,
 });
 
@@ -161,14 +163,20 @@ export const reportPinnedRevision: Scenario = {
     {
       // One question stays the same whichever revision or page of its answer is asked for.
       expected: [
-        [answering('first', 'a'), answering('first', 'b'), answering('first', 'c')],
-        [answering('first', 'b')],
-        [answering('first', 'a'), answering('second', 'a')],
+        [
+          answering('first', QUESTIONS.all),
+          answering('first', QUESTIONS.oneAtATime),
+          answering('first', QUESTIONS.search),
+        ],
+        [answering('first', QUESTIONS.oneAtATime)],
+        [answering('first', QUESTIONS.all), answering('second', QUESTIONS.all)],
       ],
       id: 'report.pinned-revision/page-identity',
       project: (observation) => {
-        const names = namesFor(observation);
-        return PAGE_ACTIONS.map((action) => answersOf(observation, action).map((answer) => identityOf(answer, names)));
+        const nameRevision = revisionNames(observation);
+        return PAGE_ACTIONS.map((action) =>
+          answersOf(observation, action).map((answer) => identityOf(answer, nameRevision)),
+        );
       },
     },
     {

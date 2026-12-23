@@ -1,5 +1,5 @@
 import type { JsonValue } from '../digest';
-import { type ActionRecord, type Observation, valueAt } from '../replay/action';
+import { type ActionRecord, type Observation, type StoreState, valueAt } from '../replay/action';
 import { isPrivateFile } from '../replay/files';
 import type { Case } from '../replay/replay';
 
@@ -11,9 +11,13 @@ const endingOf = (process: JsonValue | undefined): string => {
   return `${ending} ${exitCode}`;
 };
 
+/** A function of the application called directly fails without ending any process. */
+const failureOf = ({ result }: ActionRecord): { readonly ending: string; readonly process: string }[] =>
+  valueAt(result, ['failure']) === undefined ? [] : [{ ending: 'failed', process: 'function' }];
+
 /** Every process of the application an action started, by the name its result gives it. */
 const processesOf = ({ result }: ActionRecord): (readonly [string, JsonValue])[] => {
-  const named = ['engine', 'failed', 'server'].flatMap((name) => {
+  const named = ['engine', 'server'].flatMap((name) => {
     const process = valueAt(result, [name]);
     return process === undefined ? [] : [[name, process] as const];
   });
@@ -25,6 +29,9 @@ const listed = (
   describe: (action: ActionRecord) => readonly { readonly [key: string]: JsonValue }[],
 ): JsonValue =>
   observation.actions.flatMap((action) => describe(action).map((entry) => ({ action: action.name, ...entry })));
+
+const isSound = ({ exists, integrity, isPrivate, userVersion }: StoreState): boolean =>
+  exists && integrity === 'ok' && isPrivate && userVersion === STORE_VERSION;
 
 export interface SharedExpectations {
   /** Processes that must not end well, by action. Every other one exits with 0. */
@@ -42,11 +49,12 @@ export const sharedCases = (
     expected: endings,
     id: `${scenario}/endings`,
     project: (observation) =>
-      listed(observation, (action) =>
-        processesOf(action)
+      listed(observation, (action) => [
+        ...failureOf(action),
+        ...processesOf(action)
           .map(([process, result]) => ({ ending: endingOf(result), process }))
           .filter(({ ending }) => ending !== 'exited 0'),
-      ),
+      ]),
   },
   {
     expected: [],
@@ -66,14 +74,15 @@ export const sharedCases = (
       ),
   },
   {
+    // Once there is a store there always is one, and it can be read, opened by the reference and seen by its owner alone.
     expected: [],
     id: `${scenario}/unsound-stores`,
-    project: (observation) =>
-      listed(observation, ({ result }) => {
-        const integrity = valueAt(result, ['integrity']);
-        const version = valueAt(result, ['userVersion']);
-        const isSound = integrity === 'ok' && version === STORE_VERSION;
-        return integrity === undefined || isSound ? [] : [{ integrity, version: version ?? null }];
-      }),
+    project: ({ actions }) => {
+      const first = actions.findIndex(({ store }) => store.exists);
+      return actions
+        .slice(first < 0 ? actions.length : first)
+        .filter(({ store }) => !isSound(store))
+        .map(({ name, store }) => ({ action: name, store: { ...store } }));
+    },
   },
 ];
