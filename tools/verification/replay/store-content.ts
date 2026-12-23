@@ -1,7 +1,7 @@
 import { byCodeUnit, canonicalJson, type JsonValue } from '../digest';
 import { valueAt } from './action';
 import type { Labeller } from './opaque';
-import { readWire } from './wire';
+import { parsedWire } from './wire';
 
 type Row = Readonly<Record<string, JsonValue>>;
 
@@ -32,8 +32,8 @@ const readCell = (column: string, cell: JsonValue): JsonValue => {
   if (typeof cell !== 'string' || !JSON_COLUMN.test(column)) {
     return cell;
   }
-  const value = readWire(cell);
-  return value === cell ? cell : { json: value };
+  const parsed = parsedWire(cell);
+  return parsed === undefined ? cell : { json: parsed.value };
 };
 
 /**

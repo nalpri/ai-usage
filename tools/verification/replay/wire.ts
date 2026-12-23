@@ -1,7 +1,7 @@
 import type { JsonValue } from '../digest';
 
-/** Strings, numbers and the punctuation that opens, closes or separates. White space and literals say nothing here. */
-const TOKEN = /"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|[{}[\],:]/g;
+/** The start of a string, a number or the punctuation that opens, closes or separates. The rest says nothing here. */
+const TOKEN = /"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|[{}[\],:]/g;
 const EXACT_INTEGER = /^-?\d+$/;
 
 /** What a parser would lose, and where: the JSON Pointer of the key or of the number. */
@@ -12,6 +12,38 @@ export interface WireFault {
   /** The integer with the digits it was sent with. */
   readonly text?: string;
 }
+
+const isEscaped = (text: string, at: number): boolean => {
+  let before = at;
+  while (text[before - 1] === '\\') {
+    before -= 1;
+  }
+  return (at - before) % 2 === 1;
+};
+
+/** Strings, numbers and punctuation in their order. A string is as long as it is: no pattern could hold every one. */
+function* tokensOf(text: string): Generator<{ readonly index: number; readonly token: string }> {
+  const pattern = new RegExp(TOKEN);
+  for (let found = pattern.exec(text); found !== null; found = pattern.exec(text)) {
+    const { 0: token, index } = found;
+    if (token === '"') {
+      let end = text.indexOf('"', index + 1);
+      while (isEscaped(text, end)) {
+        end = text.indexOf('"', end + 1);
+      }
+      if (end < 0) {
+        throw new Error('The tokens of a text that is no JSON were asked for.');
+      }
+      pattern.lastIndex = end + 1;
+      yield { index, token: text.slice(index, end + 1) };
+    } else {
+      yield { index, token };
+    }
+  }
+}
+
+/** Each fault holds its whole path, and a text may be nothing but faults. The first ones tell what is wrong with it. */
+const MOST_FAULTS = 100;
 
 interface Container {
   /** Absent in an array. */
@@ -25,8 +57,7 @@ const pointerTo = (containers: readonly Container[]): string =>
 
 const isInexact = (token: string): boolean => EXACT_INTEGER.test(token) && !Number.isSafeInteger(Number(token));
 
-/** What parsing the text of a JSON value would lose, in the order of the places. The text must already parse. */
-export const wireFaultsOf = (text: string): WireFault[] => {
+const faultsOf = (text: string, isEnough: (faults: readonly WireFault[]) => boolean): WireFault[] => {
   const faults: WireFault[] = [];
   const open: Container[] = [];
   let previous = '';
@@ -52,12 +83,22 @@ export const wireFaultsOf = (text: string): WireFault[] => {
       faults.push({ fault: 'inexact-integer', path: pointerTo(open), text: token });
     }
   };
-  for (const [token] of text.matchAll(TOKEN)) {
+  for (const { token } of tokensOf(text)) {
     read(token);
     previous = token;
+    if (isEnough(faults)) {
+      break;
+    }
   }
   return faults.sort((one, other) => (one.path < other.path ? -1 : Number(one.path > other.path)));
 };
+
+/** The first things that parsing a JSON value would lose, in the order of the places. The text must already parse. */
+export const wireFaultsOf = (text: string): WireFault[] => faultsOf(text, (faults) => faults.length >= MOST_FAULTS);
+
+/** The first key that an object holds twice. Nothing behind it is read. */
+export const firstKeyTwice = (text: string): WireFault | undefined =>
+  faultsOf(text, (faults) => faults.at(-1)?.fault === 'duplicate-key').find(({ fault }) => fault === 'duplicate-key');
 
 export interface Member {
   readonly key: string;
@@ -71,7 +112,7 @@ export const membersOf = (text: string): Member[] => {
   let depth = 0;
   let previous = '';
   let member: { readonly key: string; readonly start: number } | undefined;
-  for (const { 0: token, index } of text.matchAll(TOKEN)) {
+  for (const { index, token } of tokensOf(text)) {
     if (depth === 0 && token !== '{') {
       return [];
     }
@@ -91,17 +132,26 @@ export const membersOf = (text: string): Member[] => {
   return members;
 };
 
-/**
- * JSON as it was sent, or the text itself when it is not JSON. `1.0` and `1` are one number, and spacing and the order
- * of keys mean nothing. What a parser would drop without a word is kept beside the value.
- */
-export const readWire = (text: string): JsonValue => {
+/** The value a text spells in JSON, with what a parser would drop without a word beside it. None if it spells none. */
+export const parsedWire = (text: string): { readonly value: JsonValue } | undefined => {
   let value: JsonValue;
   try {
     value = JSON.parse(text) as JsonValue;
   } catch {
-    return text;
+    return;
   }
   const faults = wireFaultsOf(text) as unknown as JsonValue[];
-  return faults.length === 0 ? value : { faults, value };
+  return { value: faults.length === 0 ? value : { faults, value } };
+};
+
+/**
+ * JSON as it was sent, or the text itself when it is not JSON. `1.0` and `1` are one number, and spacing and the order
+ * of keys mean nothing. A text in JSON keeps its quotation marks: `""` is an answer, and no text at all is none.
+ */
+export const readWire = (text: string): JsonValue => {
+  const parsed = parsedWire(text);
+  if (parsed === undefined) {
+    return text;
+  }
+  return typeof parsed.value === 'string' ? JSON.stringify(parsed.value) : parsed.value;
 };

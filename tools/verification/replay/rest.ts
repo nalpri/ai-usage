@@ -19,8 +19,15 @@ const REST = '/api/v1';
 const ENVELOPE_START = '{"json":';
 const ENVELOPE_END = '}';
 const JSON_TYPE = 'application/json';
-/** The reference reads a URL up to 16 KiB, with the address of the server in it. */
-const LONGEST_PATH = 16 * 1024 - 'http://127.0.0.1:4181'.length;
+/** The reference reads a URL up to this size, with the address of the server in it and as it is sent. */
+const MOST_URL_BYTES = 16 * 1024;
+/** Every implementation answers at an address as long as this one. */
+const ORIGIN = 'http://127.0.0.1:4181';
+
+const isTooLong = (path: string): boolean => Buffer.byteLength(new URL(path, ORIGIN).href) > MOST_URL_BYTES;
+
+const untranslatable = (message: string): VerificationRefusal =>
+  new VerificationRefusal('replay.untranslatable-request', message);
 
 const parsed = (text: string): JsonValue | undefined => {
   try {
@@ -52,8 +59,7 @@ const plainInput = (body: string): string => {
   }
   const [input, ...more] = membersOf(body);
   if (input?.key !== 'json' || more.length > 0) {
-    throw new VerificationRefusal(
-      'replay.untranslatable-request',
+    throw untranslatable(
       'A candidate takes the input itself, so nothing can stand for another envelope than {"json": <input>}.',
     );
   }
@@ -61,11 +67,16 @@ const plainInput = (body: string): string => {
 };
 
 const readByPost = (request: HttpRequest, location: string, query: string | null): HttpRequest => {
+  const isRefusedUnread = isTooLong(request.path);
   // Of several inputs the reference reads the last one, and an empty one is none.
   const input = new URLSearchParams(query ?? '').getAll('data').at(-1) ?? '';
+  if (input === '' && !isRefusedUnread) {
+    // No input is another question than an empty one, and the reference answers it otherwise.
+    throw untranslatable('A candidate has no way to be asked a read without an input.');
+  }
   const others = (query ?? '').split('&').filter((part) => part !== '' && !new URLSearchParams(part).has('data'));
   // An address nobody reads to its end stays that long.
-  const kept = request.path.length > LONGEST_PATH ? (query ?? '') : others.join('&');
+  const kept = isRefusedUnread ? (query ?? '') : others.join('&');
   return {
     body: input === '' ? '{}' : plainInput(input),
     headers: { 'content-type': JSON_TYPE, ...request.headers },
@@ -74,11 +85,8 @@ const readByPost = (request: HttpRequest, location: string, query: string | null
   };
 };
 
-export const restRequest = (request: HttpRequest): HttpRequest => {
+const translated = (request: HttpRequest): HttpRequest => {
   const { body, headers, method, path } = request;
-  if (!BELOW_RPC.test(path)) {
-    return request;
-  }
   const [location, query] = splitPath(path.replace(BELOW_RPC, REST));
   if (isReadWithGet(path) && method === 'GET') {
     return readByPost(request, location, query);
@@ -91,6 +99,18 @@ export const restRequest = (request: HttpRequest): HttpRequest => {
     ...(body === undefined ? {} : { body: plainInput(body) }),
     path: query === null ? location : `${location}?${query}`,
   };
+};
+
+export const restRequest = (request: HttpRequest): HttpRequest => {
+  if (!BELOW_RPC.test(request.path)) {
+    return request;
+  }
+  const asked = translated(request);
+  if (isTooLong(asked.path) !== isTooLong(request.path)) {
+    // The address of a candidate is a little longer. Just below the limit there is no question that is the same.
+    throw untranslatable('One of the two addresses is within the limit of the reference and the other one is not.');
+  }
+  return asked;
 };
 
 /** What the reference refuses before a request reaches its procedure. It says so in another shape than a procedure. */
@@ -154,17 +174,31 @@ const restoredBody = (status: number, body: string): string => {
   return parsed(body) === undefined ? body : JSON.stringify({ untranslated: body });
 };
 
+/** An answer of the reference with a value that JSON cannot spell, and that a candidate has no way to give. */
+const assertPlain = (sent: JsonValue): void => {
+  if (valueAt(sent, ['meta']) !== undefined) {
+    throw new VerificationRefusal(
+      'replay.untranslatable-answer',
+      'The reference answers with a value that has no counterpart in plain JSON.',
+    );
+  }
+};
+
 /**
  * The refusal of a procedure without the word of the contract library on whether the contract declares it. A client of
  * the reference is told that, and the contract itself is no part of an answer: a candidate has no such library.
  */
 export const withoutDeclaration = (asked: HttpRequest, response: Response): Response => {
-  if ('failure' in response || response.status === 200 || !BELOW_RPC.test(asked.path)) {
+  if ('failure' in response || !BELOW_RPC.test(asked.path)) {
     return response;
   }
   const sent = parsed(response.body) ?? null;
+  assertPlain(sent);
   const { defined, ...said } = (valueAt(sent, ['json']) ?? {}) as Record<string, JsonValue>;
-  return typeof defined === 'boolean' && typeof said.code === 'string' && wireFaultsOf(response.body).length === 0
+  return response.status !== 200 &&
+    typeof defined === 'boolean' &&
+    typeof said.code === 'string' &&
+    wireFaultsOf(response.body).length === 0
     ? { ...response, body: JSON.stringify({ ...(sent as Record<string, JsonValue>), json: said }) }
     : response;
 };

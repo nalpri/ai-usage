@@ -3,6 +3,7 @@ import { loadRegisteredInventory } from '../reference/inventory-check';
 import { envelopeOf } from '../stand-in/question';
 import { procedureRequest, READ_WITH_GET } from './procedures';
 import { restRequest, rpcResponse, withoutDeclaration } from './rest';
+import { wireFaultsOf } from './wire';
 
 const JSON_TYPE = { 'content-type': 'application/json' };
 
@@ -26,8 +27,42 @@ describe('a question for a candidate', () => {
     expect(restRequest(procedureRequest('POST', read)).method).toBe('GET');
   });
 
-  test('sends an empty input where the reference is sent none', () => {
-    expect(restRequest({ method: 'GET', path: '/rpc/sync/fleet' })).toMatchObject({ body: '{}', method: 'POST' });
+  test('is refused when the reference is asked a read without an input, which is no empty input', () => {
+    for (const path of ['/rpc/sync/fleet', '/rpc/sync/fleet?data=', '/rpc/sync/fleet?data={"json":1}&data=']) {
+      expect(() => restRequest({ method: 'GET', path })).toThrow('without an input');
+    }
+  });
+
+  test('is on the same side of the limit of an address, in the bytes that are sent, or is refused', () => {
+    const LIMIT = 16 * 1024 - 'http://127.0.0.1:4181'.length;
+    const written = (start: string, bytes: number, letter = 'x') =>
+      start + letter.repeat((bytes - start.length) / encodeURI(letter).length);
+    const posted = (bytes: number) =>
+      restRequest({ body: '{"json":1}', method: 'POST', path: written('/rpc/sync/setMachineLabel?', bytes) }).path;
+    expect(posted(LIMIT - 3)).toHaveLength(LIMIT);
+    expect(posted(LIMIT + 1)).toHaveLength(LIMIT + 4);
+    for (const bytes of [LIMIT - 2, LIMIT]) {
+      expect(() => posted(bytes)).toThrow('within the limit');
+    }
+    // An address that is read to its end becomes the short one of a candidate. Any other one stays too long.
+    const START = '/rpc/sync/fleet?data=%7B%22json%22:1%7D&more=';
+    const read = (bytes: number, letter?: string) =>
+      restRequest({
+        method: 'GET',
+        path: `${written(START.slice(0, 16), bytes - START.length + 16, letter)}&${START.slice(16)}`,
+      });
+    expect(read(LIMIT).body?.trimEnd()).toBe('1');
+    expect(read(LIMIT + 1).path.length).toBeGreaterThan(LIMIT);
+    expect(read(LIMIT + 7, '\u{1f600}').path).not.toContain('%F0');
+  });
+
+  test('may hold a text as long as the reference takes', () => {
+    const path = '/rpc/sync/setMachineLabel';
+    const body = `{"json":{"a":1,"label":"${'\\"x'.repeat(4 * 1024 * 1024)}","a":2}}`;
+    const sent = restRequest({ body, method: 'POST', path }).body ?? '';
+    expect(Buffer.byteLength(sent)).toBe(Buffer.byteLength(body));
+    expect(sent.trimEnd() === body.slice('{"json":'.length, -1)).toBeTrue();
+    expect(wireFaultsOf(body)).toEqual([{ fault: 'duplicate-key', path: '/json/a' }]);
   });
 
   test('keeps headers, a key sent twice, a body that is no JSON and an address nobody reads to its end', () => {
@@ -83,7 +118,6 @@ describe('a question for a candidate', () => {
       return { body: body?.trimEnd(), path };
     };
     expect(asked('data={"json":1}&data={"json":2}')).toEqual({ body: '2', path: '/api/v1/sync/fleet' });
-    expect(asked('data=')).toEqual({ body: '{}', path: '/api/v1/sync/fleet' });
     expect(asked('a=1&data={"json":2}&b=%20')).toEqual({ body: '2', path: '/api/v1/sync/fleet?a=1&b=%20' });
   });
 
@@ -149,12 +183,19 @@ describe('an answer of a candidate', () => {
   });
 
   test('loses only what the contract library of the reference says of its own contract', () => {
-    const refused = { json: { code: 'Conflict', defined: true, message: 'No.', status: 409 }, meta: [[1, 'at']] };
+    const refused = { json: { code: 'Conflict', defined: true, message: 'No.', status: 409 }, more: 1 };
     expect(withoutDeclaration(asked, answer(409, JSON.stringify(refused)))).toEqual(
-      answer(409, '{"json":{"code":"Conflict","message":"No.","status":409},"meta":[[1,"at"]]}'),
+      answer(409, '{"json":{"code":"Conflict","message":"No.","status":409},"more":1}'),
     );
     const kept = answer(200, '{"json":{"defined":true}}');
     expect(withoutDeclaration(asked, kept)).toEqual(kept);
+    // Without a counterpart there is nothing to hold a candidate to.
+    for (const [status, body] of [
+      [200, '{"json":{"at":"2026-07-15"},"meta":[[1,"at"]]}'],
+      [409, '{"json":{"code":"Conflict","defined":true},"meta":[]}'],
+    ] as const) {
+      expect(() => withoutDeclaration(asked, answer(status, body))).toThrow('no counterpart');
+    }
     const elsewhere = { method: 'GET', path: '/api/source-control' } as const;
     expect(withoutDeclaration(elsewhere, answer(409, JSON.stringify(refused)))).toEqual(
       answer(409, JSON.stringify(refused)),
