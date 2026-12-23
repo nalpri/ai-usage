@@ -520,7 +520,8 @@ Two rules prevent that:
   guard <commit>` refuses a commit that changes both the harness and the
   product. It names the files. Documentation, repository tools and the JSON, lock
   and Markdown files at the root may go with either. The tools that start the
-  product belong to the product;
+  product belong to the product. So do `tools/build-candidate.ts`, which builds what
+  is judged, and `tools/check-rust-*.ts`, which checks what a port claims;
 - the reviewed revision judges. The guard reads the candidate as Git objects and
   runs none of its files. It must be started from a checkout of the revision the
   candidate is based on, and it refuses to run from altered files. CI does this
