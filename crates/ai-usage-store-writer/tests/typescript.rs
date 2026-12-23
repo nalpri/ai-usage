@@ -12,9 +12,10 @@ use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
 
+use ai_usage_domain::json_input;
 use ai_usage_platform::clock::Clock;
 use ai_usage_store::StoreSnapshot;
-use ai_usage_store_writer::quota::{QuotaBatch, QuotaItem, import_batch};
+use ai_usage_store_writer::quota::{QuotaBatch, QuotaCursorUpdate, QuotaItem, QuotaSourceKey, import_batch};
 use ai_usage_store_writer::{LeaseError, LeaseRequest, LeaseState, StoreWriter, WriterLease, inspect_lease};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -130,8 +131,12 @@ fn bun(home: &Path) -> Command {
 }
 
 fn ask_typescript(operation: &str, input: &Value) -> Value {
+    ask_typescript_as_written(operation, &input.to_string())
+}
+
+fn ask_typescript_as_written(operation: &str, input: &str) -> Value {
     let home = TempDir::new().unwrap();
-    let output = bun(home.path()).arg(operation).arg(input.to_string()).output().unwrap();
+    let output = bun(home.path()).arg(operation).arg(input).output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     serde_json::from_slice(&output.stdout).unwrap()
 }
@@ -311,6 +316,78 @@ fn import(store: &Path, is_rust: bool, readings: &[Value]) -> [u64; 3] {
     let batch = json!({ "checkpointUpdates": [], "importedAt": "2026-07-15T12:00:00.000Z", "items": readings });
     let result = ask_typescript("import", &json!({ "batch": batch, "dbPath": store }));
     ["inserted", "coalesced", "unchanged"].map(|key| result[key].as_u64().unwrap())
+}
+
+/// What a store holds of the observations, their windows and the cursors, but for the digest of what was read.
+fn quota_rows(store: &Path) -> Vec<Vec<rusqlite::types::Value>> {
+    StoreSnapshot::open(store)
+        .unwrap()
+        .read("rows", |connection| {
+            let mut rows = Vec::new();
+            for table in ["observations", "windows", "source_state"] {
+                let mut statement = connection.prepare(&format!("SELECT * FROM provider_quota_{table}"))?;
+                let kept: Vec<usize> = statement
+                    .column_names()
+                    .enumerate()
+                    .filter_map(|(index, name)| (name != "content_hash").then_some(index))
+                    .collect();
+                let read = statement.query_map([], |row| kept.iter().map(|index| row.get(*index)).collect())?;
+                for row in read {
+                    rows.push(row?);
+                }
+            }
+            Ok(rows)
+        })
+        .unwrap()
+}
+
+/// Escapes that `serde_json` refuses, in the text that both applications are given.
+#[test]
+#[ignore = "needs the dependencies of the TypeScript application"]
+fn a_text_cut_inside_a_character_is_stored_as_the_typescript_application_stores_it() {
+    let mut cut = reading(10, 20);
+    cut["observation"]["plan"] = "PLAN".into();
+    cut["observation"]["windows"][0]["id"] = "ID".into();
+    let batch = json!({
+        "checkpointUpdates": [{
+            "cursor": { "offset": "OFFSET" }, "cursorKey": "KEY", "machineId": "machine-one", "providerKey": "codex",
+            "sourceKey": "codex-app-server",
+        }],
+        "importedAt": "2026-07-15T12:00:00.000Z",
+        "items": [cut],
+    })
+    .to_string()
+    .replace("PLAN", r"pro \ud83d")
+    .replace("ID", r"\udc00 weekly")
+    .replace("KEY", r"file \ud800\u0041")
+    .replace("\"OFFSET\"", "-1e400");
+
+    let [typescript, rust] = [Store::new(), Store::new()];
+    std::fs::create_dir(typescript.path("store")).unwrap();
+    let input = format!(r#"{{"batch":{batch},"dbPath":{}}}"#, json!(typescript.database()));
+    assert_eq!(ask_typescript_as_written("import", &input)["inserted"], 1);
+
+    let batch: Value = json_input::from_str(&batch).unwrap();
+    let cursor = &batch["checkpointUpdates"][0];
+    let text = |key: &str| cursor[key].as_str().unwrap().to_owned();
+    let batch = QuotaBatch {
+        items: vec![QuotaItem {
+            observation: batch["items"][0]["observation"].clone(),
+            source_event_key: batch["items"][0]["sourceEventKey"].as_str().map(str::to_owned),
+        }],
+        cursors: vec![QuotaCursorUpdate {
+            source: QuotaSourceKey {
+                provider_key: text("providerKey"),
+                machine_id: text("machineId"),
+                source_key: text("sourceKey"),
+            },
+            cursor_key: text("cursorKey"),
+            cursor: cursor["cursor"].clone(),
+        }],
+        imported_at: "2026-07-15T12:00:00Z".parse().unwrap(),
+    };
+    import_batch(&mut StoreWriter::open(&rust.database()).unwrap(), &batch).unwrap();
+    assert_eq!(quota_rows(&rust.database()), quota_rows(&typescript.database()));
 }
 
 #[test]
