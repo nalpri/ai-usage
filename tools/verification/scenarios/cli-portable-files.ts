@@ -2,7 +2,7 @@ import type { JsonValue } from '../digest';
 import { NO_EFFECTS, recordOf, valueAt } from '../replay/action';
 import type { Scenario } from '../replay/replay';
 import { snapshotOf, snapshotRow } from './histories';
-import { effectsOfActions } from './projections';
+import { effectsOfActions, rowsOf } from './projections';
 import { sharedCases } from './shared-cases';
 import { atOnce, cli, stepsOf, textOf } from './step-results';
 import { claudeTranscript, MACHINE, machineFiles, PRICED_MODEL } from './synthetic';
@@ -42,6 +42,9 @@ const laterExport = {
 const file = (name: string): string => `<home>/exports/${name}.json`;
 const EXPORTED = file('new/mine');
 const UNREADABLE = ['directory', 'missing', 'of-a-later-version', 'text'];
+
+/** The two answers that need the history of this machine too. */
+const WITH_THIS_MACHINE = ['merge-with-this-machine', 'projects-with-this-machine'];
 
 const WARNING = /^ {2}! (.*)$/;
 const COLUMN_GAP = /\s{2,}/;
@@ -186,6 +189,18 @@ export const cliPortableFiles: Scenario = {
         refreshed: sessionsIn(recordOf(observation, 'merge-with-this-machine').result),
         said: textOf(recordOf(observation, 'export').result, 'stdout'),
       }),
+    },
+    {
+      // What this machine did is stored. The files of another one are read for this answer and no longer.
+      expected: WITH_THIS_MACHINE.map(() => [[OWN.id, MACHINE.id]]),
+      id: 'cli.portable-files/stores-its-own-alone',
+      project: (observation) =>
+        WITH_THIS_MACHINE.map((action) =>
+          rowsOf(observation, action, 'usage_rows').map(({ origin_machine_id: machine, source_session_id: id }) => [
+            id ?? null,
+            machine ?? null,
+          ]),
+        ),
     },
     {
       expected: { 'of-files': [LISTED_OTHER], 'with-this-machine': [LISTED_OWN, LISTED_OTHER] },

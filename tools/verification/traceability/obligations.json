@@ -192,10 +192,7 @@
       "statement": "A backup is whole, verified and restores the store it was made from"
     },
     "merge.is-idempotent": {
-      "evidence": [
-        "cli.portable-files/merged",
-        "cli.portable-files/conflicts-are-said"
-      ],
+      "evidence": [],
       "packet": "C2",
       "source": "packages/usage-merge/src/index.ts",
       "statement": "Importing a snapshot twice, or in another order, gives the same report"
@@ -326,8 +323,8 @@
     }
   },
   "counts": {
-    "cases": { "covered": 75, "pending": 0 },
-    "cli.command": { "covered": 34, "pending": 11 },
+    "cases": { "covered": 77, "pending": 0 },
+    "cli.command": { "covered": 33, "pending": 12 },
     "collection.source": { "covered": 7, "pending": 58 },
     "engine.command": { "covered": 11, "pending": 64 },
     "engine.endpoint": { "covered": 3, "pending": 9 },
@@ -347,7 +344,7 @@
     "web.server-load": { "covered": 0, "pending": 18 },
     "web.shell": { "covered": 0, "pending": 4 },
     "web.universal-load": { "covered": 0, "pending": 16 },
-    "behaviours": { "covered": 15, "pending": 32 }
+    "behaviours": { "covered": 14, "pending": 33 }
   },
   "referenceCommit": "422c15c5c201c2aa6e19e08578ab3046aaf4649e",
   "surfaces": {
@@ -374,7 +371,7 @@
       },
       "DelegationList": {
         "evidence": {
-          "answer": ["cli.stored-lookups/delegation"],
+          "answer": [],
           "effects": ["cli.stored-lookups/questions-change-nothing"],
           "refusal": [
             "store.missing/commands",
@@ -447,7 +444,10 @@
             "cli.portable-files/conflicts-are-said",
             "cli.portable-files/with-this-machine"
           ],
-          "effects": ["cli.portable-files/files-alone-change-nothing"],
+          "effects": [
+            "cli.portable-files/files-alone-change-nothing",
+            "cli.portable-files/stores-its-own-alone"
+          ],
           "refusal": [
             "cli.refused-lines/reasons",
             "cli.refused-lines/effects",
@@ -459,7 +459,10 @@
       "ProjectsList": {
         "evidence": {
           "answer": ["cli.portable-files/projects"],
-          "effects": ["cli.portable-files/files-alone-change-nothing"],
+          "effects": [
+            "cli.portable-files/files-alone-change-nothing",
+            "cli.portable-files/stores-its-own-alone"
+          ],
           "refusal": ["cli.refused-lines/reasons", "cli.refused-lines/effects"]
         },
         "packet": "C2"
@@ -524,11 +527,8 @@
       },
       "WorkContext": {
         "evidence": {
-          "answer": [
-            "cli.stored-lookups/work-context",
-            "cli.stored-lookups/work-context-table"
-          ],
-          "effects": ["cli.stored-lookups/questions-change-nothing"],
+          "answer": ["cli.work-context/found", "cli.work-context/table"],
+          "effects": ["cli.work-context/questions-change-nothing"],
           "refusal": ["cli.refused-lines/reasons", "cli.refused-lines/effects"]
         },
         "packet": "C3"

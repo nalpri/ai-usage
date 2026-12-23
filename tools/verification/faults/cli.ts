@@ -2,11 +2,13 @@ import { cliPortableFiles } from '../scenarios/cli-portable-files';
 import { cliRefusedLines } from '../scenarios/cli-refused-lines';
 import { cliReports } from '../scenarios/cli-reports';
 import { cliStoredLookups } from '../scenarios/cli-stored-lookups';
+import { cliWorkContext } from '../scenarios/cli-work-context';
 import type { Mutation } from './mutation';
 
 const APPLICATION = 'apps/cli/src/app.ts';
 const LINE = 'apps/cli/src/cli.ts';
 const REPORT = 'apps/cli/src/report.ts';
+const CONTEXT = 'packages/report-data/src/work-context-read.ts';
 const SNAPSHOT = 'packages/report-core/src/snapshot.ts';
 
 /** What a person or a script would notice of a command line that does otherwise. */
@@ -131,8 +133,45 @@ export const CLI_MUTATIONS: readonly Mutation[] = [
       to: '} };',
     },
     id: 'number-of-days-is-not-passed-on',
-    invariants: ['work-context'],
+    invariants: ['found'],
     parity: { 'parity.result': ['questions'] },
-    scenario: cliStoredLookups,
+    scenario: cliWorkContext,
+  },
+  {
+    fault: {
+      file: CONTEXT,
+      from: 'sessions: lists.sessions.slice(0, limits.sessions)',
+      kind: 'source',
+      to: 'sessions: []',
+    },
+    id: 'work-is-without-its-sessions',
+    invariants: ['found', 'table'],
+    parity: { 'parity.result': ['questions'] },
+    scenario: cliWorkContext,
+  },
+  {
+    fault: {
+      file: CONTEXT,
+      from: 'threads: lists.threads.slice(0, limits.threads)',
+      kind: 'source',
+      to: 'threads: []',
+    },
+    id: 'work-is-without-its-tasks',
+    invariants: ['found', 'table'],
+    parity: { 'parity.result': ['questions'] },
+    scenario: cliWorkContext,
+  },
+  {
+    fault: {
+      file: 'packages/local-collectors/src/private-storage.ts',
+      from: "fs.closeSync(fs.openSync(filePath, 'wx', privateFileMode));",
+      kind: 'source',
+      to: "fs.closeSync(fs.openSync(filePath, 'wx', 0o644));",
+    },
+    // What the cache holds is this implementation's own affair, and who may read it is not.
+    id: 'cache-is-readable-by-everybody',
+    invariants: ['unsound-stores'],
+    parity: { 'parity.stored': ['fresh', 'stored', 'selected'] },
+    scenario: cliReports,
   },
 ];
