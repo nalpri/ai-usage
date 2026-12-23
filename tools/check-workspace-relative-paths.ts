@@ -10,13 +10,12 @@ const ignoredDirectories = new Set([
   '.svelte-kit',
   '.turbo',
   '.worktrees',
-  // Rust: it imports no workspace package, and its fixtures quote paths of recorded Sessions.
-  'crates',
   'dist',
   'node_modules',
   'styled-system',
-  'target',
 ]);
+// The Rust workspace and its builds: no workspace package is imported there, and fixtures quote recorded paths.
+const ignoredAtRoot = new Set(['crates', 'target']);
 const ignoredFiles = new Set(['biome.json']);
 const checkedExtensions = new Set(['.cjs', '.js', '.jsx', '.json', '.mjs', '.svelte', '.ts', '.tsx', '.yaml', '.yml']);
 const relativeWorkspacePath = /\.\.\/(?:\.\.\/)*(?:apps|packages)\//g;
@@ -36,7 +35,8 @@ async function collectViolations(directory: string): Promise<Violation[]> {
 
   for (const entry of entries) {
     if (entry.isDirectory()) {
-      if (!ignoredDirectories.has(entry.name)) {
+      const isIgnored = ignoredDirectories.has(entry.name) || (directory === root && ignoredAtRoot.has(entry.name));
+      if (!isIgnored) {
         violations.push(...(await collectViolations(path.join(directory, entry.name))));
       }
       continue;

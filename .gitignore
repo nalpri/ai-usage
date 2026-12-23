@@ -10,7 +10,8 @@ styled-system
 .worktrees/
 .direnv/
 .env
-/ai-usage-reports/
+ai-usage-reports/
+!/crates/ai-usage-reports/
 .ai-usage/
 .agent-memory/
 .agent-bin/
