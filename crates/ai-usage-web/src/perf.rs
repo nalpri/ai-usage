@@ -1,5 +1,6 @@
 //! What a benchmark reads of the work of the server. It is there only when `AI_USAGE_PERF` asks for it.
 
+use ai_usage_contract::answer::to_json;
 use ai_usage_reports::sessions::SessionPerfReport;
 use axum::Json;
 use axum::extract::State;
@@ -51,11 +52,10 @@ pub(crate) async fn serve(State(application): State<Application>, method: Method
     let perf = application.services.sessions.perf();
     let mut response = match method {
         Method::GET => match perf.report() {
-            Some(sqlite) => Json(Report {
+            Some(sqlite) => told(&Report {
                 hydration: Hydration::default(),
                 sqlite,
-            })
-            .into_response(),
+            }),
             None => StatusCode::NOT_FOUND.into_response(),
         },
         Method::DELETE if trust::is_from_own_page(&headers, &application.origin) => {
@@ -71,14 +71,15 @@ pub(crate) async fn serve(State(application): State<Application>, method: Method
         }
         _ => StatusCode::METHOD_NOT_ALLOWED.into_response(),
     };
-    if response.status() == StatusCode::OK {
-        response.headers_mut().insert(
-            CONTENT_TYPE,
-            HeaderValue::from_static("application/json; charset=utf-8"),
-        );
-    }
     response
         .headers_mut()
         .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
+}
+
+fn told(report: &Report) -> Response {
+    match to_json(report) {
+        Ok(json) => ([(CONTENT_TYPE, "application/json; charset=utf-8")], json).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
 }

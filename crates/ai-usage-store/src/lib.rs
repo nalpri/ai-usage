@@ -5,6 +5,9 @@
 //! `ai-usage-store-writer`. [`StoreSnapshot`] says which files SQLite may add beside it.
 //!
 //! A request opens one [`StoreSnapshot`] and passes it to every read it makes.
+//!
+//! What a page shows comes from a published revision: `served` says which one can be read, and the reads of the Sessions
+//! and of the support are made through it.
 
 mod error;
 pub mod private_files;

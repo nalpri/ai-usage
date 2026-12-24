@@ -22,6 +22,9 @@
 //! - A date in an answer of the public page is one of ISO 8601 or of RFC 2822. The other server also reads the older form
 //!   of HTTP, `Wednesday, 15-Jul-26 13:00:00 GMT`, and refuses the names of zones that RFC 2822 does not know, which count
 //!   as UTC here.
+//! - The fingerprint of a question with half of a surrogate pair in it is another one: here the half is read as U+FFFD.
+//! - With `AI_USAGE_PERF` the size of what the pages carry of the answers is always zero, for they are files and carry none.
+//!   A demo measures nothing.
 //! - A connection is closed when nothing moves on it for 45 seconds, an unfinished head included. A client of this machine
 //!   that sends a byte now and then can keep one.
 //! - The pages are files, the same document for each, with a policy that names its inline scripts by their hash instead of
