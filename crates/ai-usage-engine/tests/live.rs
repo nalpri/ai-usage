@@ -82,6 +82,44 @@ async fn the_typescript_command_line_reads_a_store_that_only_this_engine_opened(
 }
 
 #[tokio::test]
+#[ignore = "runs the TypeScript engine, which needs bun and the installed packages"]
+async fn a_check_and_a_backup_say_what_the_typescript_engine_says() {
+    let machine = Machine::new(&answering());
+    let same = async |mode: &[&str]| {
+        let expected = run(&machine, "apps/usage-engine/src/main.ts", mode).await;
+        let found = machine.run(mode).await;
+        assert_eq!(found.status.code(), expected.status.code(), "{found:?} {expected:?}");
+        assert_eq!(text(&found.stderr), text(&expected.stderr));
+        let of = |output: &Output| -> Value { serde_json::from_slice(&output.stdout).unwrap() };
+        (of(&found), of(&expected))
+    };
+    let check = async || {
+        let (found, expected) = same(&["check"]).await;
+        assert_eq!(found, expected);
+    };
+    check().await;
+    let engine = machine.serve().await;
+    machine.ran(SourceId::CodexUsageLimits).await;
+    check().await;
+
+    let (mut found, mut expected) = same(&["backup", "--to", "copies"]).await;
+    for report in [&mut found, &mut expected] {
+        // Each copy has a name and a date of its own.
+        assert!(report["file"].take().is_string());
+        assert!(report["manifest"]["createdAt"].take().is_string(), "{report}");
+        report["manifest"]["file"].take();
+        report["manifest"]["sha256"].take();
+    }
+    assert_eq!(found, expected);
+
+    engine.signal(rustix::process::Signal::KILL);
+    engine.ended().await;
+    check().await;
+    std::fs::write(machine.path("state/rendezvous.json"), "{").unwrap();
+    check().await;
+}
+
+#[tokio::test]
 #[ignore = "runs the TypeScript engine and command line, which need bun and the installed packages"]
 async fn the_typescript_command_line_drives_the_engine() {
     let machine = Machine::new("exit 3");

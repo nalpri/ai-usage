@@ -113,8 +113,8 @@ impl Board {
         }
     }
 
-    /// Tells how a command ended. One whose output no client could read has failed.
-    pub(crate) fn completed(&self, completion: Completion) {
+    /// Tells how a command ended, and returns what it told. One whose output no client could read has failed.
+    pub(crate) fn completed(&self, completion: Completion) -> Completion {
         let completion = match completion.to_json() {
             Ok(_) => completion,
             Err(_) => Completion {
@@ -122,7 +122,11 @@ impl Board {
                 ..completion
             },
         };
-        self.tell(&mut self.told(), Payload::CommandCompleted(Box::new(completion)));
+        self.tell(
+            &mut self.told(),
+            Payload::CommandCompleted(Box::new(completion.clone())),
+        );
+        completion
     }
 
     pub(crate) fn is_now(&self, readiness: Readiness) {
