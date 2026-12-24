@@ -121,13 +121,12 @@ impl fmt::Display for Cleanup {
 }
 
 pub(crate) fn line(text: impl fmt::Display) {
-    // A line that is lost is no reason to say more.
-    let _has_room = JOURNAL.add(format!("{text}\n"));
+    JOURNAL.line(text);
 }
 
-/// Waits a moment for what was said to be written, before the process ends.
-pub(crate) fn finish() {
-    JOURNAL.finish();
+/// Where everything here is said.
+pub(crate) fn journal() -> &'static Arc<Journal> {
+    &JOURNAL
 }
 
 /// Writes the document that whoever started the engine asked for. They may take as long as they like to read it, until
@@ -180,11 +179,6 @@ pub(crate) fn source_missed(source: SourceId, miss: Miss, cadences: u64) {
     line(format_args!(
         "usage-engine sourceMissed={source} reason={miss} cadences={cadences}"
     ));
-}
-
-/// Copies what the log of events says. Answers with `false` when the lines find no room.
-pub(crate) fn copied(lines: &str) -> bool {
-    JOURNAL.add(format!("{lines}\n"))
 }
 
 /// `reason` is a closed word.

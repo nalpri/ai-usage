@@ -270,6 +270,10 @@ impl Engine {
         kill_process(pid, signal).unwrap();
     }
 
+    pub fn has_ended(&mut self) -> bool {
+        self.process.try_wait().unwrap().is_some()
+    }
+
     /// The code it ends with, and what it said after its start, without the copies of its events.
     pub async fn ended(mut self) -> (Option<i32>, String) {
         let deadline = Instant::now() + LONGEST;

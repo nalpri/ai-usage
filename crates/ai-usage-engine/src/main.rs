@@ -29,6 +29,7 @@ use std::ffi::OsString;
 use std::io::IsTerminal as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::Duration;
 
 use ai_usage_config::paths::{RuntimePaths, resolve_from};
@@ -54,12 +55,16 @@ const THREADS: usize = 2;
 const LAST_THREADS: Duration = Duration::from_secs(1);
 
 fn main() -> ExitCode {
-    let code = run().unwrap_or_else(|failure| {
-        report::line(failure);
-        ExitCode::FAILURE
-    });
-    report::finish();
-    code
+    run().unwrap_or_else(|failure| {
+        let code = failed(failure);
+        report::journal().finish();
+        code
+    })
+}
+
+fn failed(failure: StartupFailure) -> ExitCode {
+    report::line(failure);
+    ExitCode::FAILURE
 }
 
 fn run() -> Result<ExitCode, StartupFailure> {
@@ -144,13 +149,25 @@ fn until_stopped(
         let signals = Signals::listen().map_err(|_| StartupFailure::Unnamed)?;
         let stopping = CancellationToken::new();
         let stopped_by = Cell::new(None);
-        tokio::select! {
-            ended = Box::pin(work(stopping.clone(), &stopped_by)) => ended,
-            code = signals.watch(parent, stopping, &stopped_by) => Ok(ExitCode::from(code)),
-        }
+        let work = work(stopping.clone(), &stopped_by);
+        let to_its_last_word = async {
+            let code = work.await.unwrap_or_else(failed);
+            report::journal().finished().await;
+            code
+        };
+        Ok(tokio::select! {
+            code = Box::pin(to_its_last_word) => (code, false),
+            code = signals.watch(parent, stopping, &stopped_by) => (ExitCode::from(code), true),
+        })
     });
-    runtime.shutdown_timeout(LAST_THREADS);
-    ended
+    let (code, is_forced) = ended?;
+    if is_forced {
+        runtime.shutdown_background();
+    } else {
+        runtime.shutdown_timeout(LAST_THREADS);
+    }
+    report::journal().finish_at_once();
+    Ok(code)
 }
 
 fn check() -> Result<ExitCode, StartupFailure> {
@@ -217,7 +234,7 @@ fn settings(telling: Telling) -> Result<Settings, StartupFailure> {
 fn event_log(clock: Clock, Telling { copying, directory }: Telling, instance_id: &InstanceId) -> EventLog {
     let mode = std::env::var("NODE_ENV").ok();
     let origin = Origin::new("engine", instance_id.as_str(), mode.as_deref());
-    EventLog::start(directory, Some(copying), origin, clock, report::copied)
+    EventLog::start(directory, Some(copying), origin, clock, Arc::clone(report::journal()))
 }
 
 fn clock() -> Result<Clock, StartupFailure> {

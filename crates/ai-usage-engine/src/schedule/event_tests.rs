@@ -33,7 +33,7 @@ async fn each_run_says_why_it_was_made_and_how_it_ended() {
         None,
         Origin::new("engine", "engine-one", None),
         Clock::frozen("2026-07-15T10:00:00Z".parse().unwrap()),
-        |lines| panic!("{lines}"),
+        std::sync::Arc::clone(crate::report::journal()),
     );
     let warned = RunReport {
         has_changed: true,

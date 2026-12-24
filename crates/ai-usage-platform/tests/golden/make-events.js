@@ -55,6 +55,16 @@ const events = [
   // The only step says nothing new, or it does.
   event('publication', 'success', 100, { services: [step('publication.publish', 'success', 90)] }),
   event('publication', 'success', 100, { services: [step('publication.publish', 'success', 89)] }),
+  // The middle between two digits, and what only looks like it.
+  ...[
+    [1.6, 1.44],
+    [1.25, 0.75],
+    [1.35, 1.15],
+    [4.25, 0.25],
+    [1024.25, 1.05],
+  ].map(([all, part]) =>
+    event('publication', 'success', all, { services: [step('publication.publish', 'success', part)] }),
+  ),
   event('source.run', 'success', 8, {
     annotations: { sourceId: 'codex.usage-limits', changed: true, inputCount: 1, rowsBytesDelta: -5 },
     services: [
