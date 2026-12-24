@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 ai-usage-domain.workspace = true
 ai-usage-skills.workspace = true
+ryu-js.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
