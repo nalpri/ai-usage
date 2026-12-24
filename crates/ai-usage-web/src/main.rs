@@ -41,6 +41,7 @@ mod pages;
 mod quota;
 mod services;
 mod settings;
+mod source_control;
 #[cfg(test)]
 mod tests;
 mod trust;
@@ -50,11 +51,14 @@ use std::process::{ExitCode, exit};
 use std::thread;
 use std::time::Duration;
 
+use ai_usage_control::client::Client;
+use ai_usage_control::error::ControlError;
 use ai_usage_platform::clock::{Clock, ClockError};
 use jiff::tz::TimeZone;
 use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
 use tokio::signal::unix::{SignalKind, signal};
+use tokio_util::sync::CancellationToken;
 
 use crate::announcements::AnnouncementReader;
 use crate::idle::{IDLE, IdleListener};
@@ -74,6 +78,8 @@ enum StartError {
     Settings(#[from] SettingsError),
     #[error(transparent)]
     Pages(#[from] PagesError),
+    #[error(transparent)]
+    Engine(#[from] ControlError),
     #[error("The web server cannot listen on http://127.0.0.1:{port}/: {error}")]
     Listen { port: u16, error: std::io::Error },
     #[error(transparent)]
@@ -100,9 +106,9 @@ fn main() -> ExitCode {
 
 async fn run() -> Result<(), StartError> {
     let clock = Clock::from_environment()?;
-    let Settings { database, port } = Settings::from_environment()?;
+    let Settings { paths, port } = Settings::from_environment()?;
     // The application reads the store of the user. It has no synthetic form for a demo yet.
-    let pages = match database {
+    let pages = match paths {
         Some(_) => {
             let directory = Pages::directory()?;
             let pages = Pages::open(&directory)?;
@@ -113,14 +119,18 @@ async fn run() -> Result<(), StartError> {
         }
         None => None,
     };
-    let services = database.map(|database| {
-        Services::new(
-            database,
+    let stopping = CancellationToken::new();
+    let services = match paths {
+        Some(paths) => Some(Services::new(
+            paths.database.clone(),
+            Client::of(&paths)?,
+            stopping.clone(),
             clock,
             TimeZone::system(),
             AnnouncementReader::of_public_page(clock),
-        )
-    });
+        )),
+        None => None,
+    };
 
     let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port))
         .await
@@ -128,21 +138,16 @@ async fn run() -> Result<(), StartError> {
     let (mut interrupted, mut terminated) = (signal(SignalKind::interrupt())?, signal(SignalKind::terminate())?);
     tell_listening(port)?;
 
-    let (stop, stopped) = tokio::sync::watch::channel(false);
-    let mut until_stopped = stopped.clone();
     let listener = IdleListener { limit: IDLE, listener };
-    let server =
-        axum::serve(listener, listener::application(services, pages, port)).with_graceful_shutdown(async move {
-            // An error says that the sender is gone, which it is not before the server.
-            let _ = until_stopped.wait_for(|is_stopped| *is_stopped).await;
-        });
+    let server = axum::serve(listener, listener::application(services, pages, port))
+        .with_graceful_shutdown(stopping.clone().cancelled_owned());
     let mut server = std::pin::pin!(server.into_future());
     tokio::select! {
         ended = &mut server => return Ok(ended?),
         _ = interrupted.recv() => {}
         _ = terminated.recv() => {}
     }
-    stop.send_replace(true);
+    stopping.cancel();
     // It depends on nothing that a request may hold: the threads that answer them, or the output.
     thread::Builder::new().spawn(end_after_drain)?;
     Ok(server.await?)

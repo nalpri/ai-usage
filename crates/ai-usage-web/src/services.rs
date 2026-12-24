@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ai_usage_contract::refusal::Refusal;
+use ai_usage_control::client::Client;
 use ai_usage_platform::clock::Clock;
 use ai_usage_store::{StoreError, StoreSnapshot};
 use jiff::tz::TimeZone;
@@ -21,6 +22,9 @@ const MAX_STORE_READS: usize = 4;
 pub(crate) struct Services {
     pub(crate) announcements: AnnouncementReader,
     pub(crate) clock: Clock,
+    pub(crate) engine: Client,
+    /// Once the server has to stop. What has no end of its own ends then.
+    pub(crate) stopping: CancellationToken,
     /// How long one use of the store may last. Nobody waits longer for an answer.
     longest_read: Duration,
     /// The one of this machine, for a time that names no offset.
@@ -30,10 +34,19 @@ pub(crate) struct Services {
 }
 
 impl Services {
-    pub(crate) fn new(database: PathBuf, clock: Clock, zone: TimeZone, announcements: AnnouncementReader) -> Self {
+    pub(crate) fn new(
+        database: PathBuf,
+        engine: Client,
+        stopping: CancellationToken,
+        clock: Clock,
+        zone: TimeZone,
+        announcements: AnnouncementReader,
+    ) -> Self {
         Self {
             announcements,
             clock,
+            engine,
+            stopping,
             longest_read: IDLE,
             zone,
             database: Arc::new(database),
