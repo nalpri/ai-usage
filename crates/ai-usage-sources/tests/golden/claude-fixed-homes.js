@@ -466,6 +466,9 @@ const checkouts = () => {
       moving('from-nowhere', '/nowhere', '/one'),
       moving('nowhere', '/nowhere', '/nowhere/else'),
       moving('capitals', '/team', '/team-small'),
+      // Only the first 64 folders are looked at, so nobody knows that the next one is of another repository.
+      moving('one-too-many', ...many(64, (index) => `/one/${index}`), '/other', '/one/0'),
+      moving('many-nowhere', ...many(65, (index) => `/nowhere/${index}`)),
     ]),
     home([
       file('{home}/.git/config'.slice(7), config(ALPHA)),
