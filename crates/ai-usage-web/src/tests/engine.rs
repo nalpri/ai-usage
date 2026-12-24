@@ -1,0 +1,175 @@
+//! An engine that answers a command as a test wrote it down, beside a server of pages.
+
+use std::convert::Infallible;
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use ai_usage_control::client::Client;
+use ai_usage_control::identity::InstanceId;
+use ai_usage_control::rendezvous::Rendezvous;
+use ai_usage_control::token::Token;
+use axum::Router;
+use axum::body::{Body, Bytes, to_bytes};
+use axum::extract::{Request, State};
+use axum::http::Method;
+use axum::response::Response;
+use futures_util::{StreamExt as _, stream};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tokio::net::TcpListener;
+use tokio::sync::watch;
+use tokio::time::sleep;
+use tokio_util::sync::CancellationToken;
+
+use super::Server;
+use crate::source_control::tests::documents::{
+    INSTANCE, QUICK, accepted, completed_event, frame, private_directory, respond, status_at, status_event, target,
+    write_private,
+};
+
+/// How long a server of these tests keeps a connection that is idle.
+pub(super) const SHORT: Duration = Duration::from_millis(500);
+
+/// Where files wait for it, in the directory of [`Engine::server`].
+pub(super) const INBOX: &str = "inbox";
+
+/// An engine that follows a script for each command that it is sent.
+#[derive(Clone)]
+pub(super) struct Engine {
+    pub(super) status: Value,
+    /// How long it is at something else before it takes a command.
+    pub(super) busy: Duration,
+    pub(super) refusal: Option<&'static str>,
+    /// What the event says of the end of the command. A command without one stays under way.
+    pub(super) end: Option<Value>,
+    /// Whether it takes away the file of a command, as an engine does.
+    pub(super) takes_files: bool,
+    /// Each file that it was handed.
+    pub(super) files: watch::Sender<Vec<Vec<u8>>>,
+    pub(super) inbox: PathBuf,
+    pub(super) ended: watch::Sender<Option<Value>>,
+    /// The method and the path of each request that is none of a status or of events, with its command.
+    pub(super) asked: watch::Sender<Vec<(Method, String, Value)>>,
+    /// The command that is under way, and the one that was taken back.
+    pub(super) under_way: watch::Sender<Option<String>>,
+    pub(super) taken_back: watch::Sender<Option<String>>,
+}
+
+impl Engine {
+    pub(super) fn ending(end: Option<Value>) -> Self {
+        let mut status = status_at(INSTANCE, 0);
+        status["storeSchemaVersion"] = json!(5);
+        Self {
+            status,
+            busy: Duration::ZERO,
+            refusal: None,
+            end,
+            takes_files: true,
+            files: watch::Sender::default(),
+            inbox: PathBuf::new(),
+            ended: watch::Sender::default(),
+            asked: watch::Sender::default(),
+            under_way: watch::Sender::default(),
+            taken_back: watch::Sender::default(),
+        }
+    }
+
+    pub(super) fn with_status(mut self, member: &str, value: Value) -> Self {
+        self.status[member] = value;
+        self
+    }
+
+    /// A server of pages beside this engine.
+    pub(super) async fn server(&self) -> (Server, TempDir) {
+        let directory = private_directory();
+        let inbox = directory.path().canonicalize().unwrap().join(INBOX);
+        std::fs::create_dir(&inbox).unwrap();
+        std::fs::set_permissions(&inbox, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let rendezvous = Rendezvous {
+            instance_id: InstanceId::parse(INSTANCE).unwrap(),
+            port: listener.local_addr().unwrap().port(),
+            target: target(),
+            token: Token::random(),
+        };
+        let file = directory.path().join("rendezvous.json");
+        write_private(&file, &rendezvous.document());
+        let router = Router::new().fallback(play).with_state(Self {
+            inbox: inbox.clone(),
+            ..self.clone()
+        });
+        tokio::spawn(axum::serve(listener, router).into_future());
+        let client = Client::new(&file, target()).unwrap().with_timing(QUICK);
+        let server = Server::with_inbox(SHORT, inbox, client, CancellationToken::new()).await;
+        (server, directory)
+    }
+
+    pub(super) fn asked(&self) -> Vec<(Method, String, Value)> {
+        self.asked.borrow().clone()
+    }
+}
+
+async fn play(State(engine): State<Engine>, request: Request) -> Response {
+    let document = |document: &Value| respond(200, "application/json", document.to_string());
+    let (method, path) = (request.method().clone(), request.uri().path().to_owned());
+    let body = to_bytes(request.into_body(), usize::MAX).await.unwrap();
+    let body: Value = serde_json::from_slice(&body).unwrap_or_default();
+    match path.as_str() {
+        "/v1/status" => return document(&engine.status),
+        "/v1/events" => {
+            let mut ended = engine.ended.subscribe();
+            let end = async move { ended.wait_for(Option::is_some).await.unwrap().clone().unwrap() };
+            let told = stream::iter([status_event("status:0", 0, &engine.status)])
+                .chain(stream::once(end))
+                .chain(stream::pending())
+                .map(|event| Ok::<_, Infallible>(Bytes::from(frame(&event))));
+            return respond(200, "text/event-stream", Body::from_stream(told));
+        }
+        _ => {}
+    }
+    let command = body["command"].clone();
+    engine
+        .asked
+        .send_modify(|asked| asked.push((method.clone(), path.clone(), command)));
+    if method == Method::DELETE {
+        let command_id = path.trim_start_matches("/v1/commands/").to_owned();
+        let mut answer = accepted(&command_id);
+        let members = answer.as_object_mut().unwrap();
+        members.retain(|name, _| ["commandId", "instanceId", "protocolVersion"].contains(&name.as_str()));
+        members.insert("disposition".to_owned(), json!("cancelled"));
+        engine.taken_back.send_replace(Some(command_id));
+        return document(&answer);
+    }
+    let command_id = body["commandId"].as_str().unwrap();
+    engine.under_way.send_replace(Some(command_id.to_owned()));
+    sleep(engine.busy).await;
+    if let Some(id) = body["command"]["input"]["handoffId"].as_str() {
+        let path = engine.inbox.join(format!("{id}.upload"));
+        let file = std::fs::read(&path).unwrap();
+        engine.files.send_modify(|files| files.push(file));
+        if engine.takes_files {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+    let mut answer = accepted(command_id);
+    if let Some(code) = engine.refusal {
+        let members = answer.as_object_mut().unwrap();
+        members.remove("admission");
+        members.insert("ok".to_owned(), json!(false));
+        let error = json!({ "code": code, "message": "in /home/somebody" });
+        members.insert("error".to_owned(), error);
+    }
+    if let Some(end) = &engine.end {
+        let mut event = completed_event(body["command"]["command"].as_str().unwrap(), command_id, 1);
+        let completion = event["completion"].as_object_mut().unwrap();
+        completion.remove("output");
+        completion.extend(end.as_object().unwrap().clone());
+        engine.ended.send_replace(Some(event));
+    }
+    document(&answer)
+}
+
+pub(super) fn succeeded(output: &Value) -> Option<Value> {
+    Some(json!({ "output": output, "state": "succeeded" }))
+}

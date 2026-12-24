@@ -51,8 +51,10 @@
 
 mod announcements;
 mod campaign;
+mod file_import;
 mod file_transfer;
 mod idle;
+mod inbox;
 mod json_body;
 mod listener;
 mod operation;
@@ -92,7 +94,7 @@ use crate::announcements::AnnouncementReader;
 use crate::idle::{ClientConnection, IDLE, IdleListener};
 use crate::output::{tell_listening, tell_no_pages};
 use crate::pages::{Pages, PagesError};
-use crate::services::Services;
+use crate::services::{Places, Services};
 use crate::settings::{Settings, SettingsError};
 
 #[global_allocator]
@@ -158,7 +160,10 @@ async fn run() -> Result<(), StartError> {
     let services = match paths {
         Some(paths) => {
             let services = Services::new(
-                paths.database.clone(),
+                Places {
+                    database: paths.database.clone(),
+                    inbox: paths.inbox.clone(),
+                },
                 ConfigFiles::of(&paths),
                 Client::of(&paths)?,
                 stopping.clone(),

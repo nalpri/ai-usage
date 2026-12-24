@@ -302,6 +302,14 @@ through `/api/source-control/command`. A page learns that a command was taken,
 not how it ended. Both ends speak the private protocol of the engine, so either
 web server works with either engine.
 
+A file of another machine goes the same way as in the TypeScript server. The web
+server leaves it in the inbox of the engine, private to its owner, and sends the
+command with its name. The engine takes the file away once it has read it, and the
+web server does if the engine did not. A preview gives a proof that holds for this
+file and for the store as it is. The import with that proof is one transaction, or
+nothing, and the report is published after it. An export of Cursor is not taken in
+yet, and `/sync` says so beside its button.
+
 The command line has `quota`, `report`, `machine`, `projects`, `merge` and
 `snapshot`. Every other command exits with status 64 before it touches anything.
 `merge` reads the names and the groups that people gave their projects from the
