@@ -62,6 +62,10 @@ impl Report {
         // Every Session tells where another one comes from, also one that the report leaves out.
         let mut lineage = Vec::new();
         let mut kept = Vec::new();
+        // Reading so many takes seconds, and each change of the store would have them read again.
+        if capture::has_more_sessions_than(store, MAX_SESSIONS)? {
+            return Err(too_many_sessions());
+        }
         for rowid in capture::active_sessions(store)? {
             let Some(StoredSession { row, authority }) = capture::read_checked(store, rowid, &order)? else {
                 continue;
@@ -174,10 +178,14 @@ fn require_room(sessions: usize) -> Result<(), StoreFailure> {
     if u64::try_from(sessions).is_ok_and(|sessions| sessions < MAX_SESSIONS) {
         return Ok(());
     }
-    Err(StoreFailure::stated(
+    Err(too_many_sessions())
+}
+
+fn too_many_sessions() -> StoreFailure {
+    StoreFailure::stated(
         StoreErrorReason::InvalidInput,
         format!("The store has more than the {MAX_SESSIONS} Sessions a report can have"),
-    ))
+    )
 }
 
 /// The totals of a report that are costs, or come from one. The other ones are counts.
@@ -243,7 +251,93 @@ fn invalid_price(error: InvalidPrice) -> StoreFailure {
 mod tests {
     #![allow(clippy::unwrap_used, reason = "a test fails on what it did not expect")]
 
+    use ai_usage_config::config::Config;
+    use ai_usage_platform::clock::Clock;
+    use ai_usage_store::StoreError;
+    use rusqlite::params;
+    use tempfile::TempDir;
+
     use super::*;
+    use crate::StoreWriter;
+
+    /// Adds rows that cannot be read, so that only their columns can say anything of them.
+    fn add(writer: &mut StoreWriter, key: &str, number: u32, columns: (&str, i64, bool), json: &str) {
+        let (status, tokens, is_whole) = columns;
+        let added: Result<(), StoreError> = writer.transaction("test", |store| {
+            store.execute(
+                "WITH RECURSIVE numbers (number) AS (
+                   SELECT 1 UNION ALL SELECT number + 1 FROM numbers WHERE number < ?1
+                 )
+                 INSERT INTO usage_rows (
+                   origin_machine_id, harness_key, source_fingerprint, row_key, content_hash, row_json, status, project,
+                   model, token_total, first_seen_at, last_seen_at, updated_at
+                 )
+                 SELECT 'machine-one', 'codex', '', ?2 || number, '', ?3, ?4, '', '', ?5, '', '', '' FROM numbers",
+                params![number, key, json, status, tokens],
+            )?;
+            // The trigger of a new row takes it back.
+            let whole = "UPDATE usage_rows SET fleet_metadata_valid = ? WHERE row_key LIKE ? || '%'";
+            store.execute(whole, params![is_whole, key])?;
+            Ok(())
+        });
+        added.unwrap();
+    }
+
+    fn has_more_than(writer: &mut StoreWriter, most: u64) -> bool {
+        let counted = writer.transaction("test", |store| capture::has_more_sessions_than(store, most));
+        counted.unwrap()
+    }
+
+    #[test]
+    fn the_sessions_of_a_report_are_counted_without_their_rows() {
+        let directory = TempDir::new().unwrap();
+        let clock = Clock::from_environment().unwrap();
+        let mut writer = StoreWriter::open(&directory.path().join("usage.sqlite"), &clock).unwrap();
+        for (key, columns, json) in [
+            ("superseded", ("superseded", 1, true), "{}"),
+            ("deleted", ("deleted", 1, true), "{}"),
+            ("damaged", ("active", 1, false), "{}"),
+            ("empty", ("active", 0, true), "{}"),
+            ("empty-and-told", ("active", 0, true), r#"{"usageUnavailable":false}"#),
+            ("empty-and-damaged", ("active", 0, true), "{"),
+        ] {
+            add(&mut writer, key, 1, columns, json);
+            assert!(!has_more_than(&mut writer, 0), "{key}");
+        }
+        add(&mut writer, "used", 1, ("active", 1, true), "{");
+        assert!(has_more_than(&mut writer, 0));
+        assert!(!has_more_than(&mut writer, 1));
+        add(
+            &mut writer,
+            "unknown",
+            1,
+            ("active", 0, true),
+            r#"{"usageUnavailable":true}"#,
+        );
+        assert!(has_more_than(&mut writer, 1));
+        assert!(!has_more_than(&mut writer, 2));
+    }
+
+    #[test]
+    fn too_many_sessions_are_refused_before_one_is_read() {
+        let directory = TempDir::new().unwrap();
+        let clock = Clock::from_environment().unwrap();
+        let mut writer = StoreWriter::open(&directory.path().join("usage.sqlite"), &clock).unwrap();
+        let settings = ReportSettings::of(&Config::default());
+        let assemble = |writer: &mut StoreWriter| {
+            writer.transaction("test", |store| {
+                Report::assemble(store, "machine-one", &settings, Timestamp::UNIX_EPOCH)
+                    .map(|report| report.sessions.len())
+            })
+        };
+        add(&mut writer, "many", 50_000, ("active", 1, true), "{}");
+        assert_eq!(assemble(&mut writer).unwrap(), 0);
+        add(&mut writer, "one", 1, ("active", 1, true), "{}");
+        assert_eq!(
+            assemble(&mut writer).unwrap_err().reason(),
+            StoreErrorReason::InvalidInput
+        );
+    }
 
     #[test]
     fn a_report_has_no_more_than_so_many_sessions() {
