@@ -5,7 +5,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use serde_json::{Map, Value};
 
-use super::{has_exactly, is_amount, is_count, is_filled, is_list};
+use super::{has_exactly, has_some, is_amount, is_count, is_filled, is_list};
 
 /// What a selector may name a source by.
 pub(super) const SELECTOR_MEMBERS: [&str; 4] = ["gitRemote", "machineId", "project", "sourcePath"];
@@ -21,6 +21,18 @@ pub(super) fn are_configs(value: &Value) -> bool {
         .iter()
         .all(|group| is_config(group) && ids.insert(group.get("id").and_then(Value::as_str)))
         && !do_share_a_source(groups)
+}
+
+/// Whether the groups have the members that this version knows and no other.
+pub(super) fn are_known(configs: &Value) -> bool {
+    is_list(configs, |group| {
+        has_exactly(group, &["id", "name", "sources"], |name, value| {
+            name != "sources"
+                || is_list(value, |selector| {
+                    has_some(selector, &[], |name, _| SELECTOR_MEMBERS.contains(&name))
+                })
+        })
+    })
 }
 
 fn is_config(value: &Value) -> bool {

@@ -1,10 +1,12 @@
 /** The questions about `report.*`. */
 import { asking, refused, separately } from './questions.js';
+import { ALWAYS, filters } from './session.js';
 import { supportsOf, written } from './supports.js';
 
 const manifest = asking('report.revisionManifest');
 const bootstrap = asking('report.revisionBootstrap');
 const focused = asking('report.focusedSupport');
+const breakdown = asking('report.focusedBreakdown');
 /** Two operations answer with the support, each in a member of another name. */
 const CURRENT_SUPPORT = [
   { ask: (label) => bootstrap(label, {}), member: 'bootstrap' },
@@ -13,6 +15,8 @@ const CURRENT_SUPPORT = [
 
 /** The largest answer, in bytes. Lists are cut to stay below it. */
 const MAXIMUM_BYTES = 512 * 1024;
+/** More than is sent of any answer. The breakdown is the only one here that has no smaller limit of its own. */
+const TOO_LARGE_BYTES = 13 * 1024 * 1024;
 /** What the store holds from this question on. */
 const after = (support, question) => ({
   ...question,
@@ -162,6 +166,12 @@ function* supported({ store, count, random }) {
   for (const [label, support] of Object.entries(cases(supports, store.generatedAt))) {
     yield* both(label, support);
   }
+  yield after(
+    { ...supports.plain(), warnings: [{ message: 'a'.repeat(TOO_LARGE_BYTES) }] },
+    breakdown('more than is sent', {
+      query: { filters: filters(), range: ALWAYS, revision: 'revision-current' },
+    }),
+  );
   for (const [label, filler] of Object.entries(fillers(supports, store.generatedAt))) {
     for (const { ask, member } of CURRENT_SUPPORT) {
       yield* filledBefore((name, filling) => after(filling, ask(name)), label, filler, member);

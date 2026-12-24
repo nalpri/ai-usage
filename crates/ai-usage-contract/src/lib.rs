@@ -42,6 +42,7 @@ macro_rules! for_each_operation {
             quota::Announcements,
             quota::History,
             report::ActivityRange,
+            report::FocusedBreakdown,
             report::FocusedOverview,
             report::FocusedSupport,
             report::RevisionBootstrap,
