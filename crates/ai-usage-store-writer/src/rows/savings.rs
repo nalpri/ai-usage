@@ -2,8 +2,8 @@
 
 use std::collections::HashMap;
 
+use ai_usage_domain::json_output::sha256_hex;
 use ai_usage_domain::usage_row::{MAX_EXACT_INTEGER, RtkSavings};
-use ai_usage_store::json::sha256_hex;
 use ai_usage_store::{StoreError, StoreErrorReason, StoreFailure};
 use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension as _, params};
@@ -127,7 +127,9 @@ pub(super) fn keep(store: &Connection, row_key: &str, savings: &Savings, now: &s
         }
         Some(true) => {
             store
-                .prepare_cached("UPDATE usage_row_enrichments SET last_seen_at = ? WHERE row_key = ? AND source_id = ?")?
+                .prepare_cached(
+                    "UPDATE usage_row_enrichments SET last_seen_at = ? WHERE row_key = ? AND source_id = ?",
+                )?
                 .execute([now, row_key, SOURCE])?;
             Ok(Kept::Unchanged)
         }
