@@ -5,9 +5,12 @@
     reason = "the helpers of these tests fail with the test"
 )]
 
+use std::fs;
 use std::io::{BufRead as _, BufReader, ErrorKind, Read as _, Write as _};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::LazyLock;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -15,8 +18,34 @@ use ai_usage_store_writer::StoreWriter;
 use rusqlite::Connection;
 use tempfile::TempDir;
 
+/// The program and its pages, as a candidate has them.
+static CANDIDATE: LazyLock<PathBuf> = LazyLock::new(|| {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("candidate");
+    fs::create_dir_all(root.join("bin")).unwrap();
+    fs::create_dir_all(root.join("web/client")).unwrap();
+    for shell in ["shell.html", "shell.html.br", "shell.html.gz"] {
+        fs::write(root.join("web").join(shell), "the pages").unwrap();
+    }
+    fs::write(
+        root.join("web/shell.json"),
+        r#"{"contentSecurityPolicy":"script-src 'self'","documentRoutes":["/"]}"#,
+    )
+    .unwrap();
+    let program = root.join("bin/ai-usage-web");
+    // The one of the last run is another build.
+    if program.exists() {
+        fs::remove_file(&program).unwrap();
+    }
+    fs::hard_link(env!("CARGO_BIN_EXE_ai-usage-web"), &program).unwrap();
+    program
+});
+
 fn server(home: &TempDir, port: &str) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_ai-usage-web"));
+    server_of(&CANDIDATE, home, port)
+}
+
+fn server_of(program: &Path, home: &TempDir, port: &str) -> Command {
+    let mut command = Command::new(program);
     command
         .env_clear()
         .env("HOME", home.path())
@@ -102,6 +131,10 @@ fn it_answers_on_the_loopback_until_it_is_told_to_stop() {
     assert!(answer.starts_with("HTTP/1.1 400 Bad Request\r\n"), "{answer}");
     assert!(answer.contains(r#""code":"MissingHost""#), "{answer}");
 
+    let answer = ask("GET / HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n");
+    assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer}");
+    assert!(answer.ends_with("\r\n\r\nthe pages"), "{answer}");
+
     // A second server does not take the port of the first.
     let second = server(&home, &port.to_string()).output().unwrap();
     assert_eq!(second.status.code(), Some(1));
@@ -114,6 +147,29 @@ fn it_answers_on_the_loopback_until_it_is_told_to_stop() {
     running.terminate();
     assert_eq!(running.0.wait().unwrap().code(), Some(0));
     assert_eq!(home.path().read_dir().unwrap().count(), 0, "it wrote in the home");
+}
+
+#[test]
+fn it_says_that_it_has_no_pages_and_answers_the_api() {
+    let home = TempDir::new().unwrap();
+    let port = free_port();
+    let program = Path::new(env!("CARGO_BIN_EXE_ai-usage-web"));
+    let mut running = Running::spawn(server_of(program, &home, &port.to_string()), port);
+    let mut said = String::new();
+    BufReader::new(running.0.stderr.take().unwrap())
+        .read_line(&mut said)
+        .unwrap();
+    assert!(said.starts_with("There are no pages in "), "{said}");
+
+    for (path, status) in [("/", "404 Not Found"), ("/api/v1/openapi.json", "200 OK")] {
+        let mut connection = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        let request = format!("GET {path} HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n");
+        connection.write_all(request.as_bytes()).unwrap();
+        let mut answer = String::new();
+        connection.read_to_string(&mut answer).unwrap();
+        assert!(answer.starts_with(&format!("HTTP/1.1 {status}\r\n")), "{answer}");
+        assert!(answer.contains("content-type: application/json"), "{answer}");
+    }
 }
 
 #[test]

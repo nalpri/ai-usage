@@ -74,6 +74,7 @@
       "name": "@ai-usage/web",
       "version": "0.1.0",
       "dependencies": {
+        "@ai-usage/api-client": "workspace:*",
         "@ai-usage/design-system": "workspace:*",
         "@ai-usage/effect-runtime": "workspace:*",
         "@ai-usage/local-machine": "workspace:*",

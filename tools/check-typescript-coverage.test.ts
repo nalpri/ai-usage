@@ -127,6 +127,7 @@ describe('TypeScript project coverage guard', () => {
     expect(TYPECHECK_PROJECTS.filter((project) => project.startsWith('apps/web/'))).toEqual([
       'apps/web/tsconfig.json',
       'apps/web/tsconfig.e2e.json',
+      'apps/web/tsconfig.static.json',
     ]);
   });
 
@@ -197,6 +198,7 @@ describe('TypeScript project coverage guard', () => {
       'bun --filter @ai-usage/design-system build',
       'bun run dev:prepare',
       'bun run typecheck',
+      'bun run check:static',
       'bun ../../tools/check-theme-token-references.ts',
     ]);
   });
