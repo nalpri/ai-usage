@@ -1,5 +1,8 @@
 //! The answers of the reference to the same lines on the same stores. See `tests/golden/make.js`.
 
+#[path = "../tests/support/content.rs"]
+#[allow(unreachable_pub, reason = "the tests of the program share it")]
+mod content;
 mod files;
 mod published;
 mod report;

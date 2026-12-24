@@ -36,6 +36,12 @@ impl Reader {
         None
     }
 
+    /// Notes what is wrong with the value here, in words of its own.
+    pub(crate) fn reject<T>(&mut self, message: &str) -> Option<T> {
+        self.note(message.to_owned());
+        None
+    }
+
     /// A list can have a defect in each of its millions of entries. A refusal that names more than an answer may hold is
     /// withheld, so the rest of them is never told.
     fn note(&mut self, message: String) {

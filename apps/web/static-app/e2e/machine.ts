@@ -6,7 +6,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { UsageRowWithOptionalSource } from '@ai-usage/report-core/types';
-import { createStore, publishReport, storeSessions } from './report-fixture';
+import { createStore, publishReport, storeSessions, upgradeStore } from './report-fixture';
 import { candidateDirectory, REPOSITORY_DIRECTORY, webCommand } from './web-program';
 
 /**
@@ -133,7 +133,17 @@ export class Machine {
 
   /** From now on the Codex client tells this much of its weekly allowance. */
   async codexUses(usedPercent: number): Promise<void> {
-    await writeFile(path.join(this.#root, 'home/behaviour'), answering(usedPercent));
+    await this.#codexDoes(answering(usedPercent));
+  }
+
+  /** From now on the Codex client ends before it tells anything. */
+  async codexFails(): Promise<void> {
+    await this.#codexDoes('exit 3');
+  }
+
+  /** From now on the Codex client tells nothing, and does not end by itself. */
+  async codexHangs(): Promise<void> {
+    await this.#codexDoes('stay');
   }
 
   /** How often the Codex client was started. */
@@ -145,6 +155,11 @@ export class Machine {
   /** A store that has no report yet. */
   async createStore(): Promise<void> {
     await createStore(this.#storePath, new Date());
+  }
+
+  /** The store as a later version of the application leaves it. */
+  upgradeStore(): void {
+    upgradeStore(this.#storePath);
   }
 
   /** Sessions of now that the engine has not published yet. */
@@ -206,6 +221,10 @@ export class Machine {
     if (failed !== undefined) {
       throw failed.reason;
     }
+  }
+
+  async #codexDoes(behaviour: string): Promise<void> {
+    await writeFile(path.join(this.#root, 'home/behaviour'), behaviour);
   }
 
   #start(name: 'engine' | 'web', [program, ...args]: readonly string[]): void {

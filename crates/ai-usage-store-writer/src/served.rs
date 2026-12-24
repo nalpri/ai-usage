@@ -72,20 +72,41 @@ impl ReportSettings {
     }
 }
 
-/// The last revision that was seen to be whole and unaltered. Nothing changes one once it is published, so each is looked
-/// at once.
+/// What one publication found out and the next one need not look at again.
 #[derive(Debug, Default)]
-pub struct TrustedRevision(Option<String>);
+pub struct Findings {
+    /// The last revision that was seen to be whole and unaltered. Nothing changes one once it is published, so each is
+    /// looked at once.
+    whole: Option<String>,
+    too_large: Option<TooLarge>,
+}
 
-impl TrustedRevision {
-    fn has(&mut self, record: &Record, store: &Connection) -> bool {
-        let is_known = self.0.as_ref() == Some(&record.revision);
+/// The last report that would have had more than one can have. Another one of the same rows and settings would too.
+#[derive(Debug)]
+struct TooLarge {
+    generations: Generations,
+    config_fingerprint: String,
+    message: String,
+}
+
+impl Findings {
+    fn trust(&mut self, record: &Record, store: &Connection) -> bool {
+        let is_known = self.whole.as_ref() == Some(&record.revision);
         // One that fails is replaced by a revision made from the rows.
         if !is_known && record.require_reusable(store).is_ok() {
-            self.0 = Some(record.revision.clone());
+            self.whole = Some(record.revision.clone());
             return true;
         }
         is_known
+    }
+
+    fn require_other_report(&self, generations: Generations, settings: &ReportSettings) -> Result<(), StoreFailure> {
+        match &self.too_large {
+            Some(found) if found.generations == generations && found.config_fingerprint == settings.fingerprint => {
+                Err(StoreFailure::stated(StoreErrorReason::InvalidInput, &found.message))
+            }
+            _ => Ok(()),
+        }
     }
 }
 
@@ -125,7 +146,8 @@ pub enum PublishError<E> {
 /// Publishes what the store holds now, unless the current revision says the same.
 ///
 /// The rows are read, projected and written one by one, in one transaction. A report that would be too large fails with
-/// [`StoreErrorReason::InvalidInput`], and fails again until the rows or the configuration change.
+/// [`StoreErrorReason::InvalidInput`]. As long as neither the rows nor the configuration change, the next one fails with it
+/// at once.
 ///
 /// `read_settings` is asked before the report is made and once it is. A report of settings that are not those of the
 /// configuration any more is never served, and is made again.
@@ -133,7 +155,7 @@ pub fn publish<E>(
     writer: &mut StoreWriter,
     read_settings: impl Fn() -> Result<ReportSettings, E>,
     now: Timestamp,
-    trusted: &mut TrustedRevision,
+    findings: &mut Findings,
 ) -> Result<Publication, PublishError<E>> {
     let mut settings = read_settings().map_err(PublishError::Settings)?;
     let mut attempts_left = ATTEMPTS;
@@ -141,7 +163,7 @@ pub fn publish<E>(
         attempts_left -= 1;
         let mut changed = None;
         let published = writer.transaction(PUBLISH, |store| {
-            let publication = publish_in(store, &settings, now, trusted)?;
+            let publication = publish_in(store, &settings, now, findings)?;
             match read_settings() {
                 Ok(read) if read.fingerprint == settings.fingerprint => Ok(publication),
                 read => {
@@ -158,7 +180,7 @@ pub fn publish<E>(
             _ => {
                 let publication = published.map_err(PublishError::Store)?;
                 // It was looked at before it was completed.
-                trusted.0 = Some(publication.revision.clone());
+                findings.whole = Some(publication.revision.clone());
                 return Ok(publication);
             }
         }
@@ -169,25 +191,51 @@ fn publish_in(
     store: &Connection,
     settings: &ReportSettings,
     now: Timestamp,
-    trusted: &mut TrustedRevision,
+    findings: &mut Findings,
 ) -> Result<Publication, StoreFailure> {
     let generations = Generations::read(store)?;
     let current = Record::current(store)?;
     if let Some(current) = &current
         && current.generations == generations
         && current.config_fingerprint == settings.fingerprint
-        && trusted.has(current, store)
+        && findings.trust(current, store)
     {
         return renew(store, current, now, 0);
     }
+    findings.require_other_report(generations, settings)?;
+    let made = make(store, settings, now, findings, generations, current.as_ref());
+    if let Err(StoreFailure::Stated {
+        reason: StoreErrorReason::InvalidInput,
+        message,
+        ..
+    }) = &made
+    {
+        findings.too_large = Some(TooLarge {
+            generations,
+            config_fingerprint: settings.fingerprint.clone(),
+            message: message.clone(),
+        });
+    }
+    made
+}
+
+/// Makes the report. It is only stored when it says something else than the current one.
+fn make(
+    store: &Connection,
+    settings: &ReportSettings,
+    now: Timestamp,
+    findings: &mut Findings,
+    generations: Generations,
+    current: Option<&Record>,
+) -> Result<Publication, StoreFailure> {
     let context = local_context(store, settings)?;
     let report = Report::assemble(store, &context.machine_id, settings, now)?;
     let digested = digest(store, &report, &context.document)?;
     let support = stringify(&Value::Object(report.support().clone()));
     require_capacity(digested.rows_bytes, &support, &context.json)?;
-    if let Some(current) = &current
+    if let Some(current) = current
         && current.private_capture_fingerprint == digested.private_capture_fingerprint
-        && trusted.has(current, store)
+        && findings.trust(current, store)
     {
         return renew(store, current, now, report.desktop_titles_skipped());
     }
@@ -411,5 +459,68 @@ impl Staged {
         )?;
         interruption_point(InterruptionPoint::Publication, || !store.is_autocommit());
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "a test fails on what it did not expect")]
+
+    use ai_usage_domain::stored_row::RowMachine;
+    use ai_usage_platform::clock::Clock;
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::rows::relabel::update_machine_label;
+
+    /// A report that is too large takes seconds to be found so. The configuration can make one too large by itself.
+    #[test]
+    fn a_report_that_is_too_large_is_made_again_when_something_changed() {
+        let directory = TempDir::new().unwrap();
+        let clock = Clock::from_environment().unwrap();
+        let mut writer = StoreWriter::open(&directory.path().join("usage.sqlite"), &clock).unwrap();
+        let rename = |writer: &mut StoreWriter, label: &str| {
+            let machine = RowMachine {
+                id: "machine-one".to_owned(),
+                label: label.to_owned(),
+            };
+            update_machine_label(writer, &machine, Timestamp::UNIX_EPOCH).unwrap();
+        };
+        rename(&mut writer, "One");
+        let settings = |fingerprint: &str, bytes: usize, alias: &str| ReportSettings {
+            fingerprint: fingerprint.to_owned(),
+            project_aliases: vec![ProjectAlias {
+                matches: vec!["/work".to_owned()],
+                name: alias.to_owned(),
+            }],
+            group_configs: json!(["x".repeat(bytes)]),
+            project_groups: Vec::new(),
+        };
+        let too_many = usize::try_from(MAX_CAPTURE_BYTES).unwrap();
+        let mut findings = Findings::default();
+        let mut publish = |writer: &mut StoreWriter, settings: ReportSettings| {
+            let published = publish(
+                writer,
+                || Ok::<_, StoreError>(settings.clone()),
+                Timestamp::UNIX_EPOCH,
+                &mut findings,
+            );
+            match published {
+                Ok(publication) => Ok(publication.outcome),
+                Err(PublishError::Settings(error) | PublishError::Store(error)) => Err(error.reason()),
+            }
+        };
+        let (too_large, made) = (Err(StoreErrorReason::InvalidInput), Err(StoreErrorReason::Corrupt));
+        assert_eq!(publish(&mut writer, settings("large", too_many, "Work")), too_large);
+        // One that is made fails with these for another reason, so this one is not.
+        assert_eq!(publish(&mut writer, settings("large", 0, "")), too_large);
+        assert_eq!(publish(&mut writer, settings("other", 0, "")), made);
+        assert_eq!(publish(&mut writer, settings("large", 0, "")), too_large);
+        rename(&mut writer, "Two");
+        assert_eq!(publish(&mut writer, settings("large", 0, "")), made);
+        assert_eq!(
+            publish(&mut writer, settings("small", 0, "Work")),
+            Ok(PublicationOutcome::New)
+        );
     }
 }

@@ -3,20 +3,13 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use ai_usage_store_writer::StoreWriter;
 use jiff::Timestamp;
-use rusqlite::Connection;
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
+use super::content;
+use super::content::Content;
 use super::{Clock, private_directory, program_at, run};
-
-/// What a store holds beside its tables.
-#[derive(Deserialize)]
-pub(super) struct Content {
-    statements: Vec<String>,
-    version: i64,
-}
 
 #[derive(Deserialize)]
 pub(super) struct Answer {
@@ -31,16 +24,7 @@ pub(super) struct Answer {
 
 pub(super) fn make(database: &Path, content: &Content, now: Timestamp) {
     private_directory(database.parent().unwrap());
-    drop(StoreWriter::open(database, &Clock::frozen(now)).unwrap());
-    let mut store = Connection::open(database).unwrap();
-    // A damaged store may lack what its rows belong to.
-    store.pragma_update(None, "foreign_keys", false).unwrap();
-    let writing = store.transaction().unwrap();
-    for statement in &content.statements {
-        writing.execute_batch(statement).unwrap();
-    }
-    writing.pragma_update(None, "user_version", content.version).unwrap();
-    writing.commit().unwrap();
+    content::make(database, content, &Clock::frozen(now));
 }
 
 /// Gives every line to this program as well, and shows each answer that is another one.
