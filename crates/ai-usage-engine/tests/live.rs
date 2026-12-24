@@ -202,12 +202,10 @@ const ONLY_THERE: [&str; 10] = [
 
 /// What an engine told, one text for the start and the first command, one for each other command, and one for the stop.
 ///
-/// It leaves out what only the TypeScript engine does: the index of Work branches, and the publications that follow a quota
-/// reading, each with its retention. Such a publication may also be the one that
-/// a command waits for, and is not left out then. A publication and a run that a command asks for go on together, so
-/// their order is not compared.
+/// It leaves out what only the TypeScript engine does: the publications that follow a quota reading, each with its
+/// retention and its look at the branches of Work. Such a publication may also be the one that a command waits for, and is
+/// not left out then. A publication and a run that a command asks for go on together, so their order is not compared.
 fn told_by(mut events: Vec<Value>) -> Vec<String> {
-    events.retain(|event| event["boundary"] != "work.branches");
     let mut told = Vec::new();
     for events in events.split_inclusive_mut(|event| event["boundary"] == "engine.command") {
         let asks_for_one = events.last().is_some_and(|event| {
@@ -225,12 +223,19 @@ fn told_by(mut events: Vec<Value>) -> Vec<String> {
         let after_readings = events.iter().filter(|event| follows_a_reading(event)).count();
         let mut publications = after_readings.min(not_asked_for);
         let mut retentions = publications;
+        let left_out = events
+            .iter()
+            .filter(|event| follows_a_reading(event))
+            .take(publications);
+        let mut looks_at_branches = left_out.filter(|event| event["annotations"]["changed"] == true).count();
         let mut lines = Vec::new();
         for event in events {
             let left_out = if follows_a_reading(event) {
                 &mut publications
             } else if is_later(event, "retention") {
                 &mut retentions
+            } else if event["boundary"] == "work.branches" {
+                &mut looks_at_branches
             } else {
                 &mut 0
             };
@@ -623,8 +628,7 @@ fn shown_by(output: &Output, level: &str) -> Vec<String> {
     events.retain(|event| {
         let has = |text: &str| event.iter().any(|line| line.contains(text));
         // The report of the start has no request before it.
-        let is_after_a_reading = event[0].contains("  publication  ") && has("queueDelayMs=");
-        !is_after_a_reading && !has("  work.branches  ")
+        !(event[0].contains("  publication  ") && has("queueDelayMs="))
     });
     if level == "info" {
         for event in &mut events {
