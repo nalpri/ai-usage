@@ -232,7 +232,7 @@
       ],
       "packet": "C2",
       "source": "packages/usage-store/src/peer-merge.ts",
-      "statement": "A file of another machine is taken in with the proof of its preview alone, which holds once, for that file and for the store as it was"
+      "statement": "A file of another machine is taken in with the proof of its preview alone, which holds for that file and for the store as it was"
     },
     "merge.shares-nothing-private": {
       "evidence": [],
@@ -454,7 +454,7 @@
   },
   "counts": {
     "cases": {
-      "covered": 169,
+      "covered": 171,
       "pending": 0
     },
     "cli.command": {
@@ -2264,7 +2264,10 @@
       "POST /api/manual-merge/upload": {
         "evidence": {
           "answer": ["web.file-transfer/transfer"],
-          "effects": ["web.file-transfer/stored"],
+          "effects": [
+            "web.file-transfer/stored",
+            "web.file-transfer/nothing-left"
+          ],
           "refusal": ["web.file-transfer/refusals"]
         },
         "packet": "C5"
@@ -2698,7 +2701,8 @@
             "report.pinned-revision/page-identity",
             "report.sessions-at-scale-small/pages",
             "report.sessions-at-scale-small/next-pages",
-            "report.sessions-at-scale-small/whole-lists"
+            "report.sessions-at-scale-small/whole-lists",
+            "web.file-transfer/listed"
           ],
           "effects": [
             "report.pinned-revision/read-effects",
