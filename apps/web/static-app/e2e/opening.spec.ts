@@ -1,5 +1,7 @@
-import { test as base, expect, type Page } from '@playwright/test';
+import { test as base, expect, type Page, type Route } from '@playwright/test';
+import { quietMachineTest } from './machine-test';
 import { answersReader, test } from './quiet-page';
+import { staticSessions } from './report-fixture';
 
 /**
  * What a reader sees while an address of the static pages is opened. The application in use sends its page whole, so its
@@ -282,16 +284,42 @@ test('an opening asks once for each part of its page', async ({ page }) => {
   }
 });
 
-base('an Observatory that could not be read says so, and Retry reads it', async ({ page }) => {
-  for (const operation of [START, BREAKDOWN]) {
-    await page.route(operation, (route) => route.abort());
-    await page.goto('/observatory');
-    await expect(page.getByRole('main')).toContainText('Report unavailable');
-    await expect(navigation(page)).toBeVisible();
-    await page.unroute(operation);
-    await page.getByRole('main').getByRole('button', { name: 'Retry', exact: true }).click();
-    await expect(page.getByRole('region', { name: 'Token flow', exact: true })).toContainText('across 7 sessions.');
-  }
+for (const [address, operation, figures] of [
+  ['/observatory', START, 'across 7 sessions.'],
+  ['/observatory', BREAKDOWN, 'across 7 sessions.'],
+  ['/sync', MACHINES, 'Current machine'],
+] as const) {
+  base(`${address} tells what ${operation.source} fails with, and Retry reads it`, async ({ page }) => {
+    const main = page.getByRole('main');
+    const missing = { code: 'NotFound', data: null, message: 'The RPC operation does not exist.' };
+    for (const [answer, words] of [
+      [(route: Route) => route.abort(), 'The server cannot be reached.'],
+      [(route: Route) => route.fulfill({ json: { error: missing }, status: 404 }), missing.message],
+    ] as const) {
+      await page.route(operation, answer);
+      await page.goto(address);
+      await expect(main).toContainText('Report unavailable');
+      await expect(main).toContainText(words);
+      await expect(main).not.toContainText('failed in the browser');
+      await expect(navigation(page)).toBeVisible();
+      await page.unroute(operation);
+      await main.getByRole('button', { name: 'Retry', exact: true }).click();
+      await expect(main).toContainText(figures);
+    }
+  });
+}
+
+quietMachineTest('an Observatory whose report expires while it opens shows the next one', async ({ machine, page }) => {
+  const expiresAt = new Date(Date.now() + 3000);
+  await machine.publish('revision-one', (now) => staticSessions(now).slice(0, 1), expiresAt);
+  const answer = await hold(page, BREAKDOWN);
+  const asked = page.waitForRequest(BREAKDOWN);
+  await page.goto('/observatory');
+  await asked;
+  await machine.publish('revision-two', (now) => staticSessions(now).slice(0, 4));
+  await expect.poll(() => Date.now()).toBeGreaterThan(expiresAt.getTime());
+  answer();
+  await expect(page.getByRole('main')).toContainText('across 4 sessions.');
 });
 
 base('what fails at the opening is asked again by the page', async ({ page }) => {
