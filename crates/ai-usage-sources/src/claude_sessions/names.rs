@@ -5,29 +5,42 @@ use std::rc::Rc;
 
 /// Stands for a text of [`Names`]. Two of them are equal when their texts are.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub(super) struct Name(usize);
+pub(super) struct Name {
+    place: usize,
+    /// The text has half of a character, for which it holds U+FFFD. It is the name of nobody, and another one than the
+    /// same text that was whole.
+    pub(super) is_broken: bool,
+}
 
 #[derive(Default)]
 pub(super) struct Names {
-    known: HashMap<Rc<str>, Name>,
+    /// The places of the texts.
+    known: HashMap<Rc<str>, usize>,
     texts: Vec<Rc<str>>,
 }
 
 impl Names {
     pub(super) fn name(&mut self, text: &str) -> Name {
-        if let Some(name) = self.known.get(text) {
-            return *name;
+        self.name_of(text, false)
+    }
+
+    pub(super) fn name_of(&mut self, text: &str, is_broken: bool) -> Name {
+        if let Some(place) = self.known.get(text) {
+            return Name {
+                place: *place,
+                is_broken,
+            };
         }
-        let name = Name(self.texts.len());
+        let place = self.texts.len();
         let text: Rc<str> = text.into();
         self.texts.push(Rc::clone(&text));
-        self.known.insert(text, name);
-        name
+        self.known.insert(text, place);
+        Name { place, is_broken }
     }
 
     /// The text of a name that these gave.
     pub(super) fn text(&self, name: Name) -> &str {
-        self.texts.get(name.0).map(AsRef::as_ref).unwrap_or_default()
+        self.texts.get(name.place).map(AsRef::as_ref).unwrap_or_default()
     }
 
     pub(super) fn owned(&self, name: Name) -> String {
@@ -46,5 +59,8 @@ mod tests {
         assert_eq!(names.name("first"), first);
         assert_ne!(first, second);
         assert_eq!(names.text(second), "second");
+        let broken = names.name_of("first", true);
+        assert_ne!(broken, first);
+        assert_eq!(names.text(broken), "first");
     }
 }

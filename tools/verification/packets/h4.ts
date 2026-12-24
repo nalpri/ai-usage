@@ -8,6 +8,7 @@ import { loadRegisteredInventory } from '../reference/inventory-check';
 import { VerificationRefusal } from '../refusal';
 import { relocatedAdapter } from '../replay/adapter';
 import { hostToolEnvironment, requireCommand } from '../run-command';
+import { engineToldToEnd } from '../scenarios/engine-told-to-end';
 import { SCENARIOS } from '../scenarios/scenarios';
 import { storeInterruptedWrite } from '../scenarios/store-interrupted-write';
 import { storeMissing } from '../scenarios/store-missing';
@@ -223,6 +224,7 @@ const rejectsInvalidRecords: Check = {
 export const h4 = definePacket(import.meta.path, [
   scenarioCheck('H4', storeInterruptedWrite),
   scenarioCheck('H4', storeMissing),
+  scenarioCheck('H4', engineToldToEnd),
   detectsMutations('H4.detects-store-mutations', STORE_MUTATIONS, { isLeftOutOfFastRun: true }),
   closedCoverage,
   detectsCoverageGaps,

@@ -3,7 +3,7 @@ import type { JsonValue } from '../digest';
 import type { Found } from '../sandbox/discovery';
 import { DEFAULT_LAYOUT } from '../sandbox/environment';
 import type { RunningStep, Sandbox, StepRequest, StepResult } from '../sandbox/sandbox';
-import type { ProductAction } from './action';
+import { type ProductAction, valueAt } from './action';
 import { referenceAdapter } from './adapter';
 
 const ended = (stdout: string): StepResult => ({
@@ -14,8 +14,10 @@ const ended = (stdout: string): StepResult => ({
   stdout,
 });
 
+const ACCEPTED = { body: JSON.stringify({ commandId: 'first', ok: true }), headers: {}, status: 200 };
+
 /** A sandbox in which each start of an engine finds the next of these documents. It keeps what it was asked to start. */
-const sandboxFinding = (documents: readonly Found[]) => {
+const sandboxFinding = (documents: readonly Found[], ends: readonly JsonValue[] = []) => {
   const started: StepRequest[] = [];
   let found = 0;
   const outputOf = ({ command }: StepRequest): string | null => {
@@ -23,7 +25,10 @@ const sandboxFinding = (documents: readonly Found[]) => {
       found += 1;
       return JSON.stringify(documents[found - 1]);
     }
-    return command.some((part) => part.endsWith('/http-client.ts')) ? '[]' : null;
+    if (command.some((part) => part.endsWith('/command-ends.ts'))) {
+      return JSON.stringify(ends);
+    }
+    return command.some((part) => part.endsWith('/http-client.ts')) ? JSON.stringify([ACCEPTED]) : null;
   };
   const sandbox: Sandbox = {
     adopter: 1,
@@ -73,7 +78,8 @@ test('the starts of one replay share the time in which their documents may becom
   const right = { canBeAsked: true, refusal: null, thereMs: 9000 };
   const { sandbox, started } = sandboxFinding([right, refused(15_000), refused(4000), refused(4000), right]);
   for (let start = 0; start < 5; start += 1) {
-    await perform(sandbox);
+    // Each action is given the sandbox in another wrapping, which listens to what is said in it.
+    await perform({ ...sandbox });
   }
   expect(timesGiven(started)).toEqual([20_000, 20_000, 5000, 1000, 0]);
   const other = sandboxFinding([right]);
@@ -105,4 +111,36 @@ test('an engine whose document holds no token is not asked, and the action says 
     server: null,
   });
   expect(asked(beside.started)).toBe(false);
+});
+
+const COMMAND: ProductAction = {
+  kind: 'engine-http',
+  requests: [{ body: '{}', headers: {}, method: 'POST', path: '/v1/commands' }],
+};
+const FOUND: Found = { canBeAsked: true, refusal: null, thereMs: 0 };
+
+test('how a command ended is told with the answers, however often and whichever it was', async () => {
+  const end = { command: 'publish', commandId: 'first', state: 'succeeded' };
+  const other = { ...end, commandId: 'another' };
+  const third = { ...end, command: 'detect-all', commandId: 'a third' };
+  const endsAfter = async (ends: readonly JsonValue[]) => {
+    const result = await perform(sandboxFinding([FOUND], ends).sandbox, COMMAND);
+    return { ofCommands: valueAt(result, ['ends']), told: valueAt(result, ['server', 'ends']) };
+  };
+  expect(await endsAfter([end])).toEqual({ ofCommands: [[end]], told: [end] });
+  expect(await endsAfter([other, end, end])).toEqual({ ofCommands: [[end, end]], told: [end, end, other] });
+  // Two commands that others sent may end in any order.
+  expect(await endsAfter([other, third])).toEqual({ ofCommands: [[]], told: [third, other] });
+  expect(await endsAfter([])).toEqual({ ofCommands: [[]], told: [] });
+});
+
+test('one replay waits only once for a command that never ends', async () => {
+  const { sandbox, started } = sandboxFinding([FOUND, FOUND], []);
+  await perform({ ...sandbox }, COMMAND);
+  await perform({ ...sandbox }, COMMAND);
+  const given = started
+    .filter(({ command }) => command.some((part) => part.endsWith('/command-ends.ts')))
+    .map(({ stdin = '' }) => (JSON.parse(stdin) as { readonly timeoutMs: number }).timeoutMs);
+  // Each asks a second time once all is done, for every end there was.
+  expect(given).toEqual([20_000, 1000, 1000, 1000]);
 });

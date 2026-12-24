@@ -40,6 +40,11 @@ export interface VerifierLocation {
 export interface VerifyRequest {
   /** Leaves out the checks that take long or depend on real time. What it finds is no receipt. */
   readonly isFast: boolean;
+  /**
+   * Runs the packets asked for and none that they rest on. Somebody else verifies those at the same time, so that this
+   * run proves something only together with the others. What it finds is no receipt either.
+   */
+  readonly isPart: boolean;
   readonly onCheck: (result: CheckResult) => void;
   readonly onDiagnostic: Diagnose;
   /** What an interrupted run left and why it is not taken over. */
@@ -54,6 +59,8 @@ export interface VerifySummary {
   readonly leftOut: readonly string[];
   readonly outcome: Outcome;
   readonly packets: Readonly<Record<string, string>>;
+  /** Packets that those of a part rest on and that this run did not do. */
+  readonly restsOn: readonly string[];
   /** Checks that an interrupted run had done. */
   readonly resumed: readonly string[];
 }
@@ -99,6 +106,32 @@ export const identifyPackets = async (
   return identities;
 };
 
+const packetNamed = ({ packets }: Register, id: string): PacketRecord => {
+  const packet = packets.find((candidate) => candidate.id === id);
+  if (packet === undefined) {
+    throw new VerificationRefusal('register.unknown-packet', `No packet ${id} is declared.`);
+  }
+  return packet;
+};
+
+/** A register with the packets asked for only. They rest on each other as before, and on none that is not there. */
+const partOf = (register: Register, requested: readonly string[]): Register => {
+  const named = new Set(requested.map((id) => packetNamed(register, id).id));
+  const packets = register.packets
+    .filter(({ id }) => named.has(id))
+    .map((packet) => ({ ...packet, prerequisites: packet.prerequisites.filter((id) => named.has(id)) }));
+  return { ...register, packets };
+};
+
+/** What the packets of a part rest on and the part does not have. */
+const missingFrom = (whole: Register, { packets }: Register): string[] => {
+  const present = new Set(packets.map(({ id }) => id));
+  const needed = new Set(
+    whole.packets.filter(({ id }) => present.has(id)).flatMap(({ prerequisites }) => prerequisites),
+  );
+  return [...needed].filter((id) => !present.has(id));
+};
+
 /** The packets asked for and what they rest on, in register order. */
 const selectPackets = (register: Register, requested: readonly string[]): readonly PacketRecord[] => {
   if (requested.length === 0) {
@@ -106,12 +139,8 @@ const selectPackets = (register: Register, requested: readonly string[]): readon
   }
   const selected = new Set<string>();
   const include = (id: string): void => {
-    const packet = register.packets.find((candidate) => candidate.id === id);
-    if (packet === undefined) {
-      throw new VerificationRefusal('register.unknown-packet', `No packet ${id} is declared.`);
-    }
     selected.add(id);
-    packet.prerequisites.forEach(include);
+    packetNamed(register, id).prerequisites.forEach(include);
   };
   requested.forEach(include);
   return register.packets.filter(({ id }) => selected.has(id));
@@ -143,10 +172,14 @@ const selectChecks = (location: VerifierLocation, packet: PacketRecord, isFast: 
   return { leftOut: checks.filter((check) => !selected.includes(check)).map(({ id }) => id), selected };
 };
 
-const commandOf = ({ isFast, record, requested }: VerifyRequest): string =>
-  ['bun run verification verify', ...(isFast ? ['--fast'] : []), ...(record ? ['--record'] : []), ...requested].join(
-    ' ',
-  );
+const commandOf = ({ isFast, isPart, record, requested }: VerifyRequest): string =>
+  [
+    'bun run verification verify',
+    ...(isFast ? ['--fast'] : []),
+    ...(isPart ? ['--part'] : []),
+    ...(record ? ['--record'] : []),
+    ...requested,
+  ].join(' ');
 
 const withReceipt = (register: Register, receipt: ReceiptRecord): Register => {
   const filed = register.receipts.get(receipt.packet) ?? [];
@@ -179,11 +212,12 @@ const verifyHeldRegister = async (
   pin: ReferencePin,
   request: VerifyRequest,
 ): Promise<VerifySummary> => {
-  const { isFast, onCheck, onDiagnostic, onRejected, record, requested } = request;
+  const { isFast, isPart, onCheck, onDiagnostic, onRejected, record, requested } = request;
   const { register: directory, repository } = location;
   const command = commandOf(request);
   await assertOwnNotes(directory, repository);
-  let register = await loadRegister(directory);
+  const whole = await loadRegister(directory);
+  let register = isPart ? partOf(whole, requested) : whole;
   const identities = await identifyPackets(location, register, pin);
   const resumption = await resumeJournal(directory, command, { identities, register });
   resumption.rejections.forEach(onRejected);
@@ -191,7 +225,7 @@ const verifyHeldRegister = async (
   const tree = once(() => materializeReference(pin, { repository }));
   const webTree = once(() => materializeWebReference(pin, { repository }));
   const verdicts: Record<string, string> = {};
-  const summary = { leftOut: [] as string[], resumed: [] as string[] };
+  const summary = { leftOut: [] as string[], restsOn: missingFrom(whole, register), resumed: [] as string[] };
   for (const packet of selectPackets(register, requested)) {
     const { leftOut, selected } = selectChecks(location, packet, isFast);
     summary.leftOut.push(...leftOut);
@@ -244,6 +278,12 @@ export const verifyPackets = async (
 ): Promise<VerifySummary> => {
   if (request.isFast && request.record) {
     throw new VerificationRefusal('register.partial-run', 'A fast run leaves checks out, so it is no receipt.');
+  }
+  if (request.isPart && request.record) {
+    throw new VerificationRefusal('register.partial-run', 'A part does not run what it rests on, so it is no receipt.');
+  }
+  if (request.isPart && request.requested.length === 0) {
+    throw new VerificationRefusal('register.unnamed-part', 'Name the packets that the part is made of.');
   }
   return await withLease(location.register, 'register.busy', () => verifyHeldRegister(location, pin, request));
 };

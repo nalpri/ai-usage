@@ -161,6 +161,8 @@ pub(crate) type Publish = Box<dyn Fn(Execution) -> BoxFuture<'static, Result<Pub
 /// What a schedule starts with.
 pub(crate) struct Setup {
     pub(crate) clock: Clock,
+    /// From then on nothing is read that nobody waits for.
+    pub(crate) closing: CancellationToken,
     pub(crate) collecting: Collecting,
     pub(crate) log: EventLog,
     pub(crate) publish: Publish,
@@ -185,6 +187,7 @@ impl Schedule {
         let mut scheduler = Scheduler {
             awaiting: Vec::new(),
             clock: setup.clock,
+            closing: setup.closing,
             collecting: setup.collecting,
             failures: BTreeMap::new(),
             first: BTreeSet::new(),
@@ -357,6 +360,7 @@ struct AwaitsPublication {
 struct Scheduler {
     awaiting: Vec<AwaitsPublication>,
     clock: Clock,
+    closing: CancellationToken,
     collecting: Collecting,
     /// How many times in a row each source got no answer.
     failures: BTreeMap<SourceId, u32>,
@@ -400,6 +404,7 @@ impl Scheduler {
             tokio::select! {
                 biased;
                 () = self.stopping.cancelled() => break,
+                () = self.closing.cancelled(), if !self.timers.is_empty() => self.timers.clear(),
                 () = tokio::time::sleep_until(next_look.unwrap_or_else(Instant::now)), if next_look.is_some() => {
                     self.admit_due();
                 }
@@ -635,6 +640,11 @@ impl Scheduler {
 
     fn start_run(&mut self, &QueuedRun { job, at, due, trigger }: &QueuedRun, lane: Lane) {
         let now = self.clock.now();
+        if self.closing.is_cancelled() && !self.is_awaited(job.source) {
+            self.state.withdraw(job, now);
+            self.release(job.source, None);
+            return;
+        }
         match self.state.start(job, now) {
             Start::Run => {
                 // A history can still be read later. What a provider would have said is gone.
@@ -652,6 +662,12 @@ impl Scheduler {
             Start::Skip { again: Some(job) } => self.queue(job, trigger, None),
             Start::Skip { again: None } => self.release(job.source, None),
         }
+    }
+
+    /// Whether somebody still waits for the source to run.
+    fn is_awaited(&self, source: SourceId) -> bool {
+        let waiters = self.waiting.get(&source);
+        waiters.is_some_and(|waiters| waiters.iter().any(|waiter| !waiter.is_closed()))
     }
 
     /// Publishes, unless something else is about to change the report again and nobody asked for it now.
@@ -808,7 +824,7 @@ impl Scheduler {
     }
 
     fn schedule_next(&mut self, source: SourceId, lane: Lane, result: &RunResult, now: Timestamp) {
-        if self.collecting == Collecting::OnDemand {
+        if self.collecting == Collecting::OnDemand || self.closing.is_cancelled() {
             return;
         }
         let due_in = self.next_delay(source, lane, result);

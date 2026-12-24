@@ -48,6 +48,16 @@ pub fn from_str<T: DeserializeOwned>(text: &str) -> Result<T, serde_json::Error>
     })
 }
 
+/// Whether a text in the JSON holds half of a surrogate pair, which [`from_str`] gives as U+FFFD.
+pub fn has_half(json: &str) -> bool {
+    let has_half = Cell::new(false);
+    drop(replaced(json, &|_| {
+        has_half.set(true);
+        String::new()
+    }));
+    has_half.get()
+}
+
 /// Whether the value stands for a number out of the range of a double, which is an infinity to JavaScript.
 pub fn is_out_of_range(value: &Value) -> bool {
     value
@@ -238,6 +248,19 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{ExactJson, from_str, is_out_of_range};
+
+    #[test]
+    fn a_text_that_was_written_with_the_replacement_character_has_no_half() {
+        for (json, expected) in [
+            (r#"["\ud800"]"#, true),
+            (r#"{"\udfff":1}"#, true),
+            (r#""\ufffd \ud83d\ude00""#, false),
+            (r#""\\ud800""#, false),
+            (r"\ud800", false),
+        ] {
+            assert_eq!(super::has_half(json), expected, "{json}");
+        }
+    }
 
     #[test]
     fn half_of_a_surrogate_pair_reads_as_the_replacement_character() {

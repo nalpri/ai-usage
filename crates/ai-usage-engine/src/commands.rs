@@ -43,6 +43,8 @@ pub(crate) enum Queue {
 pub(crate) struct Commands {
     board: std::sync::Arc<Board>,
     clock: Clock,
+    /// Is only cancelled while `table` is locked.
+    closing: CancellationToken,
     table: Mutex<Table>,
     is_queued: [Notify; 2],
     has_ended: Notify,
@@ -50,7 +52,6 @@ pub(crate) struct Commands {
 
 #[derive(Default)]
 struct Table {
-    is_closed: bool,
     known: HashMap<CommandId, Known>,
     /// The identifiers of `known`, the oldest first.
     order: VecDeque<CommandId>,
@@ -148,10 +149,16 @@ impl Commands {
         Self {
             board,
             clock,
+            closing: CancellationToken::new(),
             table: Mutex::default(),
             is_queued: [Notify::new(), Notify::new()],
             has_ended: Notify::new(),
         }
+    }
+
+    /// Is cancelled when no more commands are taken.
+    pub(crate) fn closing(&self) -> CancellationToken {
+        self.closing.clone()
     }
 
     /// Takes a command, or says why not. How it ends comes with an event.
@@ -193,7 +200,7 @@ impl Commands {
             let message = "A command ID cannot be reused for another command.";
             return refused(ErrorCode::CommandRejected, message);
         }
-        if table.is_closed || !self.board.is_ready() || table.has_a_full_queue() {
+        if self.closing.is_cancelled() || !self.board.is_ready() || table.has_a_full_queue() {
             return refused(ErrorCode::EngineBusy, "The usage engine is not accepting commands.");
         }
         if !table.make_room() {
@@ -258,7 +265,7 @@ impl Commands {
             let is_queued = self.is_queued(queue).notified();
             {
                 let mut table = self.table();
-                if table.is_closed {
+                if self.closing.is_cancelled() {
                     return None;
                 }
                 let lane = table.lane(queue);
@@ -348,7 +355,7 @@ impl Commands {
     /// Takes no more commands. Those that wait have failed, and so has a running one that can be stopped.
     pub(crate) fn close(&self) {
         let mut table = self.table();
-        table.is_closed = true;
+        self.closing.cancel();
         self.empty(&mut table, &aborted(NOT_COMPLETED));
         for queue in [Queue::Ordinary, Queue::Overtaking] {
             if let Some(active) = &table.lane(queue).active
@@ -533,7 +540,7 @@ fn can_be_stopped(command: CommandName) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::Arc;
 
     use ai_usage_config::sections::source_policies::SourcePolicies;
@@ -548,8 +555,8 @@ mod tests {
         source_id: SourceId::ClaudeUsageLimits,
     };
 
-    fn commands() -> Commands {
-        let clock = Clock::frozen("2026-07-15T10:00:00Z".parse().unwrap());
+    pub(crate) fn board() -> Arc<Board> {
+        let clock = clock();
         let state = State::new(
             InstanceId::parse("engine-one").unwrap(),
             &SourcePolicies::default(),
@@ -558,7 +565,15 @@ mod tests {
         );
         let board = Arc::new(Board::new(clock, state.snapshot(), 5));
         board.is_now(Readiness::Ready);
-        Commands::new(board, clock)
+        board
+    }
+
+    pub(crate) fn clock() -> Clock {
+        Clock::frozen("2026-07-15T10:00:00Z".parse().unwrap())
+    }
+
+    fn commands() -> Commands {
+        Commands::new(board(), clock())
     }
 
     fn id(name: &str) -> CommandId {
