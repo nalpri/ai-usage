@@ -53,6 +53,15 @@ An installation that only has `ai-usage.config.ts` is refused, with the name of
 that file: its settings would otherwise be lost without a word. Once
 `ai-usage.config.json` is there, the candidate no longer looks at the module.
 
+`bun tools/export-config.ts` writes the JSON file of this checkout from its
+module, or of the installation that `AI_USAGE_ROOT_DIR` names. It runs the module
+once, so a setting that the module computes is written with the value it has at
+that moment. A setting that JSON cannot say, or that the candidate does not know,
+is refused with its place, and then nothing is written. A JSON file that is there
+and says something else is first copied beside itself, as
+`ai-usage.config.json.<time>.bak`. The module stays: the TypeScript application
+still reads it, and a later change of one file does not reach the other.
+
 This file is new, so nothing older has to stay readable: an unknown setting is
 refused with its place, such as `unknown field: cursor.usageExportsDir`. The
 rules of the home file, of `machine.json` and of the environment do not change.
