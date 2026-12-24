@@ -75,8 +75,8 @@ impl CodexPlaces {
 pub struct Budget {
     /// In each of the two directories. The files that changed last are read.
     pub files: usize,
-    /// The files and directories that it goes over, in each of the two directories, before it gives up.
-    pub visited_entries: usize,
+    /// The histories that it goes over, in each of the two directories, before it gives up.
+    pub visited_files: usize,
     pub depth: usize,
     pub file_bytes: u64,
     pub archive_content_bytes: u64,
@@ -87,7 +87,7 @@ impl Default for Budget {
     fn default() -> Self {
         Self {
             files: 50_000,
-            visited_entries: 1_000_000,
+            visited_files: 1_000_000,
             depth: 64,
             file_bytes: 1024 * 1024 * 1024,
             archive_content_bytes: 256 * 1024 * 1024,
