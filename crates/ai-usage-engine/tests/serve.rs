@@ -7,6 +7,8 @@
 
 mod support;
 
+use std::time::Instant;
+
 use ai_usage_config::catalogue::SourceId;
 use ai_usage_control::command::Command;
 use ai_usage_control::error::ErrorCode;
@@ -333,6 +335,27 @@ async fn a_command_that_a_stop_ends_is_told_so() {
     let (told, stopped) = tokio::join!(tokio::time::timeout(LONGEST, told), engine.stop());
     assert_eq!(told, Ok(Err(ErrorCode::Aborted)));
     assert_eq!(stopped, (Some(0), String::new()));
+}
+
+/// The engine waits for a command that changed something, and that one for a source. Neither waits for ever.
+#[tokio::test]
+async fn a_source_that_does_not_end_keeps_no_engine() {
+    let machine = Machine::new(STUBBORN);
+    let engine = machine.serve().await;
+    machine.has("home/arrived").await;
+    let enabling = Command::SetSourceEnabled {
+        enabled: true,
+        source_id: CODEX,
+    };
+    let admitted = machine.client().execute(&enabling, &CommandId::random()).await;
+    assert!(admitted.is_ok_and(|result| result.admission.is_ok()));
+    // It has changed the configuration, and waits for the source.
+    machine.has("home/.config/ai-usage/config.json").await;
+    let told = Instant::now();
+    let said = "usage-engine commandFailure=set-source-enabled reason=stopping\n";
+    assert_eq!(engine.stop().await, (Some(0), said.to_owned()));
+    assert!(told.elapsed() < LONGEST / 2, "{:?}", told.elapsed());
+    machine.has_no_client_left().await;
 }
 
 #[tokio::test]
