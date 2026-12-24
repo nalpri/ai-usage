@@ -734,6 +734,11 @@ const COMMANDS = [
   'codex exec resume THREAD a && sleep 1',
   'codex exec resume THREAD a; codex exec b',
   'codex exec resume THREAD a;',
+  'codex exec resume resume THREAD',
+  'env --ignore-environment codex exec a',
+  'cd /work && codex exec a;',
+  '"code\\x" exec a',
+  'codex exec "3"> log',
 ];
 
 const codex = () => {
@@ -750,6 +755,8 @@ const codex = () => {
     [(thread) => `session id: ${thread}`, { is_error: true }],
     [() => 'done', { is_error: true }],
     [() => 'done', {}],
+    // Another thread than the one that was asked for.
+    [(thread) => `session id: ${thread.replace('0000', '1111')}`, { is_error: true }],
   ];
   const everyCommand = parts(COMMANDS, 30).flatMap((commands) =>
     told.map(([output, more]) =>
