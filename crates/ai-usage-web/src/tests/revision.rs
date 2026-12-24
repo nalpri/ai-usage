@@ -1,6 +1,7 @@
 //! What a report says of one revision. The scripts in `tests/golden` that are called like the files say how the TypeScript
 //! application answered.
 
+use ai_usage_contract::operation::MAXIMUM_BODY_BYTES;
 use ai_usage_domain::json_output::{canonical, sha256_hex};
 use rusqlite::Connection;
 use serde_json::{Value, json};
@@ -18,6 +19,43 @@ async fn overviews_are_those_of_the_typescript_application() {
         include_str!("../../tests/golden/overview.json"),
     )
     .await;
+}
+
+#[tokio::test]
+async fn breakdowns_are_those_of_the_typescript_application() {
+    answers_are_those_of(
+        "/api/v1/report/focusedBreakdown",
+        include_str!("../../tests/golden/breakdown.json"),
+    )
+    .await;
+}
+
+/// The operation allows more than what is sent of any.
+#[tokio::test]
+async fn a_breakdown_past_the_limit_of_answers_is_withheld() {
+    let store = Store::new(&sessions(), "varied");
+    let connection = Connection::open(store.path()).unwrap();
+    let server = Server::of(store).await;
+    let question = json!({ "query": {
+        "filters": { "fields": {}, "harness": [], "machine": [], "query": "" },
+        "range": { "from": null, "to": null },
+        "revision": "revision-current",
+    } });
+    let answer_with_a_warning_of = async |bytes: usize| {
+        let statement = "UPDATE served_report_support
+            SET support_json = json_set(support_json, '$.warnings', json_array(json_object('message', ?)))";
+        connection.execute(statement, ["a".repeat(bytes)]).unwrap();
+        let request = server.post("/api/v1/report/focusedBreakdown", question.to_string());
+        let response = request.send().await.unwrap();
+        (response.status().as_u16(), response.text().await.unwrap())
+    };
+    let (_, short) = answer_with_a_warning_of(0).await;
+    let room = MAXIMUM_BODY_BYTES - short.len();
+    let (status, full) = answer_with_a_warning_of(room).await;
+    assert_eq!((status, full.len()), (200, MAXIMUM_BODY_BYTES));
+    let (status, refusal) = answer_with_a_warning_of(room + 1).await;
+    assert_eq!(status, 502, "{refusal}");
+    assert!(refusal.contains("ResponseTooLarge"), "{refusal}");
 }
 
 #[tokio::test]

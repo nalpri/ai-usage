@@ -62,10 +62,12 @@ impl Colours {
             let words = ["0", "false", "no", "off"];
             !words.iter().any(|word| value.eq_ignore_ascii_case(word))
         };
-        // A variable without a value only counts for the one that asks for colours.
-        let is_refused = no_color.is_some_and(|value| !value.is_empty() && is_on(value));
+        // The one that asks for colours is also a number, and counts without a value.
+        let is_zero = |value: &OsStr| value.to_str().and_then(|number| number.parse().ok()) == Some(0_i64);
+        let is_forced = force_color.is_some_and(|value| is_on(value) && !is_zero(value));
+        let is_refused = no_color.is_some_and(|value| is_on(value) && !value.is_empty());
         Self {
-            are_shown: force_color.is_some_and(is_on) || (is_terminal && !is_refused),
+            are_shown: is_forced || (is_terminal && !is_refused),
         }
     }
 
@@ -171,12 +173,14 @@ mod tests {
             (Some("1"), None, [true, true]),
             (Some("1"), Some("1"), [true, true]),
             (Some("0"), None, [false, true]),
+            (Some("-00"), None, [false, true]),
             (Some("False"), None, [false, true]),
             (Some("no"), Some("1"), [false, false]),
             (None, Some("1"), [false, false]),
             (None, Some("n"), [false, false]),
             (None, Some(""), [false, true]),
             (None, Some("0"), [false, true]),
+            (None, Some("00"), [false, false]),
             (None, Some("OFF"), [false, true]),
         ] {
             let shown = [false, true].map(|is_terminal| {
