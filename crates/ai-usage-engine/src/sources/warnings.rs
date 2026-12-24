@@ -136,3 +136,72 @@ fn dated(warning: &CollectionWarning, now: Timestamp) -> Option<Warning> {
         )),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use ai_usage_domain::instant::Instant;
+    use serde::Deserialize;
+
+    use super::*;
+
+    #[derive(Deserialize)]
+    struct Case {
+        told: Told,
+        warning: Collected,
+    }
+
+    #[derive(Debug, Deserialize, PartialEq)]
+    struct Told {
+        code: String,
+        message: Option<String>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Collected {
+        operation: String,
+        rejected_records: Option<u64>,
+        withheld_sessions: Option<u64>,
+        affected_sessions: Option<u64>,
+        last_observed_at: Option<Instant>,
+    }
+
+    #[test]
+    fn a_warning_is_told_as_the_typescript_engine_tells_it() {
+        let cases: Vec<Case> = serde_json::from_str(include_str!("../../tests/golden/source-warnings.json")).unwrap();
+        assert!(cases.len() > 50);
+        for Case {
+            told: expected,
+            warning,
+        } in cases
+        {
+            let warning = CollectionWarning {
+                operation: warning.operation.leak(),
+                rejected_records: warning.rejected_records,
+                withheld_sessions: warning.withheld_sessions,
+                affected_sessions: warning.affected_sessions,
+                last_observed_at: warning.last_observed_at,
+                detail: "/a/path/that/nobody/is/told".to_owned(),
+            };
+            let now = "2026-07-15T10:00:00Z".parse().unwrap();
+            let found = told("Codex sessions", [warning], now).pop().unwrap();
+            let found = Told {
+                code: found.code,
+                message: found.message,
+            };
+            assert_eq!(found, expected);
+        }
+    }
+
+    #[test]
+    fn only_the_first_warnings_are_told() {
+        let warning = |rejected| CollectionWarning {
+            operation: "malformedHistoryLine",
+            rejected_records: Some(rejected),
+            ..CollectionWarning::default()
+        };
+        let found = told("Codex sessions", (1..=9).map(warning), Timestamp::UNIX_EPOCH);
+        assert_eq!(found.len(), 8);
+        assert!(found[7].message.as_ref().unwrap().contains(" 8 unreadable"));
+    }
+}
