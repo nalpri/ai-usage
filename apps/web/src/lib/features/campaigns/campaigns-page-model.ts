@@ -34,6 +34,28 @@ export interface CampaignMemberPage {
   readonly items: readonly SessionPresentationRow[];
 }
 
+/** Only an answer to what was asked can say that there is nothing. */
+export type CampaignAnswerState = 'answered' | 'failed' | 'loading';
+
+/** A failed request stays failed while it is asked again, so its Retry stays in place. */
+export const campaignAnswerStateFor = (input: {
+  readonly answersRequest: boolean;
+  readonly isFetching: boolean;
+  readonly reportFailed: boolean;
+  readonly requestFailed: boolean;
+}): CampaignAnswerState => {
+  if (input.requestFailed) {
+    return 'failed';
+  }
+  if (input.isFetching) {
+    return 'loading';
+  }
+  if (input.answersRequest) {
+    return 'answered';
+  }
+  return input.reportFailed ? 'failed' : 'loading';
+};
+
 const isKey = (key: string | undefined): key is string => Boolean(key);
 
 /** The fixed revision of the synthetic campaign map; a fresh value per call. */

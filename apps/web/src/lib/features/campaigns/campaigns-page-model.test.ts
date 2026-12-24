@@ -9,6 +9,7 @@ import {
 import { dashboardSearchDefaultsFor } from '../../foundation/dashboard/dashboard-search';
 import {
   bootstrapCampaignRevision,
+  campaignAnswerStateFor,
   campaignMapFor,
   campaignRefreshFor,
   campaignTimelineContext,
@@ -29,6 +30,27 @@ const row = (rowId: string, label = rowId) => ({ rowId, label });
 const forecast = campaignMapFixtureRows
   .filter((entry) => entry.source?.rootSourceSessionId === 'forecast-root')
   .map(enrichSessionPresentationRow);
+
+describe('what is known of the campaigns that were asked for', () => {
+  const asked = { answersRequest: false, isFetching: false, reportFailed: false, requestFailed: false };
+
+  test('nothing is known while the report or the campaigns are loading', () => {
+    expect(campaignAnswerStateFor(asked)).toBe('loading');
+    expect(campaignAnswerStateFor({ ...asked, isFetching: true })).toBe('loading');
+    expect(campaignAnswerStateFor({ ...asked, answersRequest: true, isFetching: true })).toBe('loading');
+  });
+
+  test('a report or campaigns that cannot be read have failed, also while they are asked for again', () => {
+    expect(campaignAnswerStateFor({ ...asked, reportFailed: true })).toBe('failed');
+    expect(campaignAnswerStateFor({ ...asked, requestFailed: true })).toBe('failed');
+    expect(campaignAnswerStateFor({ ...asked, isFetching: true, requestFailed: true })).toBe('failed');
+  });
+
+  test('an answer stays one when a newer report cannot be read', () => {
+    expect(campaignAnswerStateFor({ ...asked, answersRequest: true })).toBe('answered');
+    expect(campaignAnswerStateFor({ ...asked, answersRequest: true, reportFailed: true })).toBe('answered');
+  });
+});
 
 describe('campaign revisions', () => {
   test('the synthetic revision is fixed but a fresh value per call', () => {

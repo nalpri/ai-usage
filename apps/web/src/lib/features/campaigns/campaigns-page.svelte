@@ -62,6 +62,7 @@
   import { campaignPageClientsFor } from './campaigns-page-clients';
   import {
     bootstrapCampaignRevision,
+    campaignAnswerStateFor,
     campaignMapFor,
     campaignRefreshFor,
     campaignTimelineContext,
@@ -319,6 +320,14 @@
   };
   const pendingRevision = $derived(latest && visibleRevision && latest.revision !== visibleRevision);
   const isRefreshing = $derived(exploration.isFetching);
+  const answerState = $derived(
+    campaignAnswerStateFor({
+      answersRequest: Boolean(listAnswersRequest),
+      isFetching: exploration.isFetching,
+      reportFailed: Boolean(bootstrapFailure),
+      requestFailed: Boolean(exploration.error),
+    }),
+  );
   // The shell observes this from its first render, before conditional Retry controls appear.
   const shellBusy = $derived(bootstrapQuery.isFetching || isRefreshing);
   const bootstrapNeedsRecovery = $derived(data.mode === 'live' && (!bootstrap || Boolean(bootstrapQuery.error)));
@@ -536,12 +545,12 @@
     {/if}
     {#snippet listFooter()}
       <div class={notice}>
-        {#if exploration.error}
+        {#if answerState === 'failed'}
           <span role="status">More campaigns are unavailable.</span>
           <button aria-busy={recoveryBusy} class={ghostButton} disabled={recoveryBusy} onclick={retry} type="button">
             Retry campaigns
           </button>
-        {:else if isRefreshing}
+        {:else if answerState === 'loading'}
           <span role="status">Loading campaigns…</span>
         {:else if hasMoreCampaigns}
           More campaigns appear as you scroll.
@@ -696,7 +705,9 @@
       </button>
       <div class={layout} data-mobile-map={explorationState.mobileMap ? 'true' : 'false'}>
         <section aria-label="Recent campaigns" class={campaignList} data-campaign-list>
-          <p class={muted}>{items.length} of {listPages[0]?.itemCount ?? 0} campaigns · most recent first</p>
+          {#if listPages[0]}
+            <p class={muted}>{items.length} of {listPages[0].itemCount} campaigns · most recent first</p>
+          {/if}
           <CampaignVirtualList
             estimate={150}
             footer={listFooter}
@@ -751,8 +762,10 @@
               bind:navigation={explorationState.mapNavigation}
               bind:virtualList={focusRestoration.mapVirtualList}
             />
-          {:else if isRefreshing}
+          {:else if answerState === 'loading'}
             <p role="status">Loading campaign hierarchy…</p>
+          {:else if answerState === 'failed'}
+            <p role="status">The campaign hierarchy could not be read.</p>
           {:else if selectedKey}
             <p role="status">This campaign is unavailable in the current served revision.</p>
           {:else}
@@ -761,7 +774,7 @@
         </div>
       </div>
     {/if}
-    {#if items.length === 0 && !isRefreshing}
+    {#if items.length === 0 && answerState === 'answered'}
       <div class={empty}>No campaigns match this period and search. Try a wider period or clear the search.</div>
     {/if}
     {#if timelineMap && mapRevision}
