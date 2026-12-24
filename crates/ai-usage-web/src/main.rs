@@ -50,6 +50,7 @@
 //!   here: the server does not start when it is asked for them.
 
 mod announcements;
+mod campaign;
 mod idle;
 mod json_body;
 mod listener;
@@ -74,6 +75,7 @@ use std::process::{ExitCode, exit};
 use std::thread;
 use std::time::Duration;
 
+use ai_usage_config::files::ConfigFiles;
 use ai_usage_control::client::Client;
 use ai_usage_control::error::ControlError;
 use ai_usage_platform::clock::{Clock, ClockError};
@@ -154,6 +156,7 @@ async fn run() -> Result<(), StartError> {
         Some(paths) => {
             let services = Services::new(
                 paths.database.clone(),
+                ConfigFiles::of(&paths),
                 // The engine is on this machine, and one without certificates has one too.
                 Client::of_builder(reqwest::Client::builder().tls_certs_only([]), &paths)?,
                 stopping.clone(),
