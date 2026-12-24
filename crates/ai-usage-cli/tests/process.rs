@@ -611,6 +611,99 @@ fn a_request_that_failed_is_no_source_that_is_missing() {
     serving.join().unwrap();
 }
 
+/// The command failed because of the source only if the engine lacks one, and says nothing but that it failed.
+#[test]
+fn a_running_engine_without_every_source_fails_as_a_report_that_is_not_ported() {
+    let machine = Machine::new();
+    let not_ported = "The Rust command line does not have the command `report` yet. Use the TypeScript application.\n";
+    let not_ported = Answer {
+        code: Some(64),
+        stdout: String::new(),
+        stderr: not_ported.to_owned(),
+    };
+    for (availability, code, expected) in [
+        ("unsupported", "command-failed", not_ported),
+        (
+            "detected",
+            "command-failed",
+            Answer::failed("Usage engine command failed."),
+        ),
+        (
+            "unsupported",
+            "aborted",
+            Answer::failed("Usage engine request was aborted."),
+        ),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        leave(&machine, &file_of(&machine, &listener));
+        let mut found = status();
+        for source in found["sourceControl"]["sources"].as_array_mut().unwrap() {
+            if source["id"] == "cursor.sessions" {
+                source["availability"] = json!(availability);
+            }
+        }
+        let serving = std::thread::spawn(move || fail_a_report(&listener, &found, code));
+        assert_eq!(machine.run("report"), expected, "{availability}, {code}");
+        serving.join().unwrap();
+    }
+}
+
+/// Takes the command of a report as an engine with this status, and tells later that it failed.
+fn fail_a_report(listener: &TcpListener, status: &Value, code: &str) {
+    let mut events = loop {
+        let mut asked = accepted(listener);
+        if request_of(&mut asked).starts_with("GET /v1/events ") {
+            break asked;
+        }
+        respond(&mut asked, 200, status);
+    };
+    events
+        .write_all(b"HTTP/1.1 200 X\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n")
+        .unwrap();
+    let mut tell = |event: Value| {
+        let event_id = event["eventId"].as_str().unwrap();
+        let frame = format!("id: {event_id}\nevent: usage-engine\ndata: {event}\n\n");
+        events.write_all(frame.as_bytes()).unwrap();
+    };
+    tell(json!({
+        "event": "status",
+        "eventId": "status-1",
+        "instanceId": INSTANCE,
+        "sequence": 1,
+        "status": status,
+    }));
+
+    let mut asked = accepted(listener);
+    let request = request_of(&mut asked);
+    assert!(request.starts_with("POST /v1/commands "), "{request}");
+    let length = request.lines().find_map(|line| line.strip_prefix("content-length: "));
+    let mut body = vec![0; length.unwrap().parse().unwrap()];
+    asked.read_exact(&mut body).unwrap();
+    let request: Value = serde_json::from_slice(&body).unwrap();
+    let command_id = &request["commandId"];
+    let taken = json!({
+        "admission": "accepted",
+        "commandId": command_id,
+        "instanceId": INSTANCE,
+        "ok": true,
+        "protocolVersion": 5,
+    });
+    respond(&mut asked, 200, &taken);
+    tell(json!({
+        "completion": {
+            "command": "collect-fresh-report",
+            "commandId": command_id,
+            "completedAt": support::GENERATED_AT,
+            "error": { "code": code, "message": "It broke." },
+            "state": "failed",
+        },
+        "event": "command-completed",
+        "eventId": "completion:2",
+        "instanceId": INSTANCE,
+        "sequence": 2,
+    }));
+}
+
 /// The one that takes its place was not asked whether it is ready, nor for which store it is.
 #[test]
 fn a_command_stays_with_the_engine_that_was_found() {
