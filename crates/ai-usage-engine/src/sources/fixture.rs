@@ -93,7 +93,6 @@ pub(super) fn run_of(source: SourceId) -> (Run, mpsc::Receiver<(SourceId, Progre
     let (told, progress) = mpsc::channel(16);
     let run = Run {
         cancellation: CancellationToken::new(),
-        follows_a_stop: false,
         progress: ProgressReport { source, told },
         within: Within::default(),
     };

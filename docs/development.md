@@ -385,20 +385,17 @@ nothing to collect.
 Why any other command, publication or run of a source failed is in the
 [log of events](architecture.md#reading-the-logs), as with the TypeScript engine.
 
-When the quota of a provider is old, the state of its source on `/sources` says whether the provider gave an
-answer that can be used. The journal of the engine says the rest:
+These lines on standard error are only of this engine:
 
 | Line on standard error | What happened |
 | --- | --- |
 | `usage-engine sourceFailure=<source> reason=<word>` | A defect of the engine ended a run of any source, or the look for its input: the word ends in `panicked`. |
 | `usage-engine commandFailure=<command> reason=panicked`, `usage-engine publicationFailure=panicked` | A defect of the engine ended a command, or a publication. |
 | `usage-engine publicationFailure=invalid-input detail=<text>` | The store has more Sessions than a report may. The text says how many. |
-| `usage-engine sourceMissed=<source> reason=engine-stopped cadences=<n>` | No engine ran when `n` readings were due, or the source was disabled then. |
-| `… reason=machine-asleep …` | The machine was suspended for most of the delay. |
-| `… reason=lane-busy …` | Another provider, or an installed client, was still being asked. |
-| `… reason=engine-held-up …` | The engine came late for another reason. |
 
-Missed readings are not repeated. One reading follows soon after.
+When the quota of a provider is old, the state of its source on `/sources` says whether the provider gave an
+answer that can be used. Readings that were due while the machine slept, or while no engine ran, are not repeated.
+One reading follows soon after.
 
 `crates/parity.json` lists the scenarios of the harness the candidate claims to
 pass. CI will compare the candidate with the reference on each of them once the

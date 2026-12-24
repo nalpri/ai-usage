@@ -20,7 +20,7 @@ pub(crate) mod state;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::time::Duration;
@@ -43,7 +43,7 @@ use tokio_util::sync::CancellationToken;
 use crate::events::{self, Trigger};
 use crate::publication::PublicationFailure;
 use crate::publication::demand::{Attempt, Next, Owed};
-use crate::report::{self, Miss};
+use crate::report;
 use crate::sources::{Detection, Lane, ProgressReport, Run, RunFailure, RunResult, Source};
 use state::{Job, Start, State};
 
@@ -53,7 +53,7 @@ const DEMANDS: usize = 16;
 const PROGRESS: usize = 32;
 /// A provider that keeps failing is asked at every second cadence. That is as slow as it gets: one that answers again is
 /// then never without a reading for three cadences.
-pub(crate) const LONGEST_BACK_OFF: u32 = 2;
+const LONGEST_BACK_OFF: u32 = 2;
 
 /// How many times a publication that follows a change lets the sources go first that are queued or due soon.
 const PATIENCE: u8 = 2;
@@ -195,7 +195,6 @@ impl Schedule {
             closing: setup.closing,
             collecting: setup.collecting,
             failures: BTreeMap::new(),
-            first: BTreeSet::new(),
             lanes: Lane::ALL.map(|_| LaneState::default()),
             log: setup.log,
             progress,
@@ -217,7 +216,6 @@ impl Schedule {
         scheduler.retry_publication_after(scheduler.state.publications().retry_after());
         if setup.collecting == Collecting::AtItsCadence {
             scheduler.detect_all(Trigger::Detection).await;
-            scheduler.first = scheduler.ids().filter(|id| scheduler.state.is_busy(*id)).collect();
         }
         scheduler.tell();
         let (requests, received) = mpsc::channel(DEMANDS);
@@ -290,48 +288,7 @@ enum Queued {
 
 struct QueuedRun {
     job: Job,
-    at: Instant,
-    /// Only of a job whose cadence came.
-    due: Option<Due>,
     trigger: Trigger,
-}
-
-/// When a source is to be read again.
-#[derive(Clone, Copy)]
-struct Due {
-    at: Instant,
-    /// How long the machine slept after that.
-    asleep: Duration,
-}
-
-impl Due {
-    /// The clock stood still for so long.
-    fn advance(&mut self, slept: Duration) {
-        self.at = self.at.checked_sub(slept).unwrap_or_else(Instant::now);
-        self.asleep += slept.min(self.at.elapsed());
-    }
-
-    /// Why nothing was read for a cadence or longer after it was due, and for how many. What was not read is unknown.
-    fn miss(self, cadence: Duration, queued_for: Duration) -> Option<(Miss, u64)> {
-        let late = self.at.elapsed();
-        let missed = late.as_secs() / cadence.as_secs().max(1);
-        // A nap does not explain a morning.
-        let miss = if self.asleep >= late / 2 {
-            Miss::MachineAsleep
-        } else if queued_for >= cadence {
-            Miss::LaneBusy
-        } else {
-            Miss::EngineHeldUp
-        };
-        (missed > 0).then_some((miss, missed))
-    }
-}
-
-/// What was not read of a provider before this reading, and why. A history can still be read later, and a client asked.
-/// What a provider would have said is gone.
-fn missed(source: SourceId, due: Option<Due>, queued_for: Duration) -> Option<(Miss, u64)> {
-    let due = due.filter(|_| is_quota(source))?;
-    due.miss(source.definition().cadence, queued_for)
 }
 
 struct EndedRun {
@@ -376,8 +333,6 @@ struct Scheduler {
     collecting: Collecting,
     /// How many times in a row each source got no answer.
     failures: BTreeMap<SourceId, u32>,
-    /// Those that were queued by the start and did not run yet.
-    first: BTreeSet<SourceId>,
     lanes: [LaneState; Lane::ALL.len()],
     log: EventLog,
     progress: mpsc::Sender<(SourceId, Progress)>,
@@ -395,7 +350,7 @@ struct Scheduler {
     stopping: CancellationToken,
     tell: Box<dyn Fn(Snapshot) + Send>,
     /// When each source that waits for its cadence is due.
-    timers: BTreeMap<SourceId, Due>,
+    timers: BTreeMap<SourceId, Instant>,
     told_generation: Option<u64>,
     waiting: BTreeMap<SourceId, Vec<Waiter>>,
 }
@@ -411,7 +366,7 @@ impl Scheduler {
             self.start_runs();
             self.tell();
             let publication_due = self.publication_due.map(|due| due.at);
-            let next_due = self.timers.values().map(|due| due.at).chain(publication_due).min();
+            let next_due = self.timers.values().copied().chain(publication_due).min();
             let next_look = next_due.map(|due| due.min(Instant::now() + LOOK));
             tokio::select! {
                 biased;
@@ -499,7 +454,7 @@ impl Scheduler {
 
     /// Joins the job of the source, or queues one.
     fn demand(&mut self, source: SourceId) -> oneshot::Receiver<Result<Ended, PublicationFailure>> {
-        if !self.state.is_busy(source) && !self.admit(source, Trigger::Manual, None) {
+        if !self.state.is_busy(source) && !self.admit(source, Trigger::Manual) {
             return self.refuse(source);
         }
         join(self.waiting.entry(source).or_default())
@@ -582,21 +537,19 @@ impl Scheduler {
         });
     }
 
-    fn admit(&mut self, source: SourceId, trigger: Trigger, due: Option<Due>) -> bool {
+    fn admit(&mut self, source: SourceId, trigger: Trigger) -> bool {
         let Some(job) = self.state.admit(source, self.clock.now()) else {
             return false;
         };
         self.tell();
         self.timers.remove(&source);
-        self.queue(job, trigger, due);
+        self.queue(job, trigger);
         true
     }
 
-    fn queue(&mut self, job: Job, trigger: Trigger, due: Option<Due>) {
+    fn queue(&mut self, job: Job, trigger: Trigger) {
         if let Some(lane) = self.source(job.source).map(|source| source.lane()) {
-            let at = Instant::now();
-            let run = QueuedRun { job, at, due, trigger };
-            self.lane(lane).queue.push_back(Queued::Run(run));
+            self.lane(lane).queue.push_back(Queued::Run(QueuedRun { job, trigger }));
         }
     }
 
@@ -608,23 +561,18 @@ impl Scheduler {
             return;
         }
         self.slept_before = slept;
-        let queued = self.lanes.iter_mut().flat_map(|lane| &mut lane.queue);
-        let queued = queued.filter_map(|queued| match queued {
-            Queued::Run(run) => run.due.as_mut(),
-            Queued::Publication { .. } => None,
-        });
-        for due in self.timers.values_mut().chain(queued) {
-            due.advance(slept_now);
+        for due in self.timers.values_mut() {
+            *due = due.checked_sub(slept_now).unwrap_or_else(Instant::now);
         }
     }
 
     fn admit_due(&mut self) {
         let now = Instant::now();
-        let is_due = |(source, due): (&SourceId, &Due)| (due.at <= now).then_some((*source, *due));
-        let due: Vec<(SourceId, Due)> = self.timers.iter().filter_map(is_due).collect();
-        for (source, due) in due {
+        let is_due = |(source, due): (&SourceId, &Instant)| (*due <= now).then_some(*source);
+        let due: Vec<SourceId> = self.timers.iter().filter_map(is_due).collect();
+        for source in due {
             self.timers.remove(&source);
-            self.admit(source, Trigger::Cadence, Some(due));
+            self.admit(source, Trigger::Cadence);
         }
         if let Some(PublicationDue { patience, .. }) = self.publication_due.take_if(|due| due.at <= now) {
             if self.state.publications().state().queued {
@@ -650,7 +598,7 @@ impl Scheduler {
         }
     }
 
-    fn start_run(&mut self, &QueuedRun { job, at, due, trigger }: &QueuedRun, lane: Lane) {
+    fn start_run(&mut self, &QueuedRun { job, trigger }: &QueuedRun, lane: Lane) {
         let now = self.clock.now();
         if self.closing.is_cancelled() && !self.is_awaited(job.source) {
             self.state.withdraw(job, now);
@@ -659,15 +607,12 @@ impl Scheduler {
         }
         match self.state.start(job, now) {
             Start::Run => {
-                if let Some((miss, cadences)) = missed(job.source, due, at.elapsed()) {
-                    report::source_missed(job.source, miss, cadences);
-                }
                 let event = self.log.begin(events::SOURCE_RUN);
                 let event = event.with("queueDelayMs", job.queue_delay(now));
                 let event = event.with("sourceId", job.source.as_str());
                 self.run(job.source, lane, event.with("trigger", trigger.as_str()));
             }
-            Start::Skip { again: Some(job) } => self.queue(job, trigger, None),
+            Start::Skip { again: Some(job) } => self.queue(job, trigger),
             Start::Skip { again: None } => self.release(job.source, None),
         }
     }
@@ -719,11 +664,7 @@ impl Scheduler {
             return Some(Duration::ZERO);
         }
         let is_heavy = |id| self.source(id).is_some_and(|source| source.lane() == Lane::Heavy);
-        let due = self
-            .timers
-            .iter()
-            .filter(|(id, _)| is_heavy(**id))
-            .map(|(_, due)| due.at);
+        let due = self.timers.iter().filter(|(id, _)| is_heavy(**id)).map(|(_, due)| *due);
         let next = due.min()?.saturating_duration_since(Instant::now());
         (next <= SOON).then_some(next.max(SHORTEST_WAIT))
     }
@@ -737,7 +678,6 @@ impl Scheduler {
         let execution = event.step(events::EXECUTE);
         let run = Run {
             cancellation: cancellation.clone(),
-            follows_a_stop: self.first.remove(&id),
             progress: ProgressReport {
                 source: id,
                 told: self.progress.clone(),
@@ -838,11 +778,7 @@ impl Scheduler {
         let due_in = self.next_delay(source, result);
         let due_at = now.checked_add(SignedDuration::try_from(due_in).unwrap_or(SignedDuration::MAX));
         if !self.stopping.is_cancelled() && self.state.schedule(source, due_at.unwrap_or(now), now) {
-            let due = Due {
-                at: Instant::now() + due_in,
-                asleep: Duration::ZERO,
-            };
-            self.timers.insert(source, due);
+            self.timers.insert(source, Instant::now() + due_in);
         }
     }
 
@@ -913,7 +849,7 @@ impl Scheduler {
         self.state.detect(id, &detection, self.clock.now());
         self.tell();
         if detection.is_detected() {
-            self.admit(id, trigger, None);
+            self.admit(id, trigger);
         } else {
             self.timers.remove(&id);
         }

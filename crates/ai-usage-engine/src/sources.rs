@@ -138,8 +138,6 @@ impl Lane {
 
 pub(crate) struct Run {
     pub(crate) cancellation: CancellationToken,
-    /// Whether it is the first run of an engine that reads the source at its cadence.
-    pub(crate) follows_a_stop: bool,
     pub(crate) progress: ProgressReport,
     /// Where the parts of the run belong that the log of events tells.
     pub(crate) within: Within,

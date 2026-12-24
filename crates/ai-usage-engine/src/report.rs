@@ -64,29 +64,6 @@ pub(crate) enum Cleanup {
     Runtime,
 }
 
-/// Why a provider was not asked when it was due.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Miss {
-    /// No engine ran.
-    EngineStopped,
-    /// The engine ran, and had no time for it: it was paused, or the machine had none to give.
-    EngineHeldUp,
-    /// The provider before it did not end.
-    LaneBusy,
-    MachineAsleep,
-}
-
-impl fmt::Display for Miss {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(match self {
-            Self::EngineStopped => "engine-stopped",
-            Self::EngineHeldUp => "engine-held-up",
-            Self::LaneBusy => "lane-busy",
-            Self::MachineAsleep => "machine-asleep",
-        })
-    }
-}
-
 impl fmt::Display for Phase {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
@@ -308,13 +285,6 @@ pub(crate) fn publication_too_large(reason: &str, detail: &str) {
 /// A defect of this engine ended a publication. One that failed for another reason says why in its event.
 pub(crate) fn publication_panicked() {
     line("usage-engine publicationFailure=panicked");
-}
-
-/// A source was not read at its cadence, so many times in a row.
-pub(crate) fn source_missed(source: SourceId, miss: Miss, cadences: u64) {
-    line(format_args!(
-        "usage-engine sourceMissed={source} reason={miss} cadences={cadences}"
-    ));
 }
 
 /// The command belongs to a part that this engine does not have yet, or a defect of this engine ended it. `reason` is a
