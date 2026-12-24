@@ -1,31 +1,27 @@
 //! What the environment tells the server.
 
-use std::ffi::OsString;
-use std::path::PathBuf;
-
-use ai_usage_store::usage_store_path;
+use ai_usage_config::paths::{Environment, PathsError, RuntimePaths};
 
 const DEFAULT_PORT: u16 = 3000;
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug)]
 pub(crate) struct Settings {
-    /// The usage database, which may not exist yet. None in a demo, which reads nothing of the user.
-    pub(crate) database: Option<PathBuf>,
+    /// Where the store and the engine are, which may both not be there yet. None in a demo, which reads nothing of the
+    /// user.
+    pub(crate) paths: Option<RuntimePaths>,
     pub(crate) port: u16,
     /// Whether a benchmark asks for what the work of the server takes.
     pub(crate) is_measured: bool,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+#[derive(Debug, thiserror::Error)]
 pub(crate) enum SettingsError {
     #[error("PORT must be a canonical integer between 1 and 65535.")]
     Port,
     #[error("AI_USAGE_PERF must be unset, empty, 0, false, 1 or true.")]
     Perf,
-    #[error("Usage home directory must be an absolute path.")]
-    Home,
-    #[error("Usage database path must be an absolute path.")]
-    Database,
+    #[error(transparent)]
+    Paths(#[from] PathsError),
     /// It would read the store of the user, which whoever asks for these answers does not expect.
     #[error("This server has no synthetic answers for end-to-end tests: unset VITE_AI_USAGE_E2E.")]
     EndToEnd,
@@ -33,10 +29,16 @@ pub(crate) enum SettingsError {
 
 impl Settings {
     pub(crate) fn from_environment() -> Result<Self, SettingsError> {
-        Self::of(|name| std::env::var_os(name))
+        let variable = |name: &str| std::env::var_os(name);
+        Self::of(&Environment {
+            variable: &variable,
+            system_home: std::env::home_dir(),
+            working_directory: std::env::current_dir().ok(),
+        })
     }
 
-    fn of(variable: impl Fn(&str) -> Option<OsString>) -> Result<Self, SettingsError> {
+    fn of(environment: &Environment<'_>) -> Result<Self, SettingsError> {
+        let variable = environment.variable;
         let is_set = |name: &str| variable(name).is_some_and(|value| value == "1");
         if is_set("VITE_AI_USAGE_E2E") {
             return Err(SettingsError::EndToEnd);
@@ -51,23 +53,15 @@ impl Settings {
         };
         if is_set("VITE_AI_USAGE_DEMO") {
             return Ok(Self {
-                database: None,
+                paths: None,
                 port,
                 is_measured,
             });
         }
-        let home = variable("AI_USAGE_HOME")
-            .or_else(|| variable("HOME"))
-            .map(PathBuf::from)
-            .filter(|home| home.is_absolute())
-            .ok_or(SettingsError::Home)?;
-        let database = match variable("AI_USAGE_DATABASE_PATH").map(PathBuf::from) {
-            Some(database) if !database.is_absolute() => return Err(SettingsError::Database),
-            Some(database) => database,
-            None => usage_store_path(&home),
-        };
+        // The engine is found under the same installation, so both are started with the same one.
+        let paths = RuntimePaths::resolve(environment, None)?;
         Ok(Self {
-            database: Some(database),
+            paths: Some(paths),
             port,
             is_measured,
         })
@@ -82,43 +76,62 @@ fn canonical_port(text: &str) -> Option<u16> {
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsString;
+    use std::path::Path;
+
     use super::*;
 
-    fn settings(variables: &[(&str, &str)]) -> Result<Settings, SettingsError> {
-        Settings::of(|name| {
-            variables
-                .iter()
-                .find(|(known, _)| *known == name)
-                .map(|(_, value)| OsString::from(value))
-        })
+    fn settings(variables: &[(&str, &str)]) -> Result<Settings, String> {
+        let variable = |name: &str| {
+            let found = variables.iter().find(|(known, _)| *known == name);
+            found.map(|(_, value)| OsString::from(value))
+        };
+        let environment = Environment {
+            variable: &variable,
+            system_home: None,
+            working_directory: Some("/work".into()),
+        };
+        Settings::of(&environment).map_err(|error| error.to_string())
     }
 
     #[test]
-    fn the_store_is_the_one_of_the_home_unless_it_is_named() {
+    fn the_store_and_the_engine_are_the_ones_of_the_home_unless_they_are_named() {
+        let of_home = settings(&[("HOME", "/home/a")]).unwrap();
+        assert_eq!(of_home.port, 3000);
+        let paths = of_home.paths.unwrap();
+        assert_eq!(paths.database, Path::new("/home/a/.config/ai-usage/usage-store.sqlite"));
         assert_eq!(
-            settings(&[("HOME", "/home/a")]),
-            Ok(Settings {
-                database: Some("/home/a/.config/ai-usage/usage-store.sqlite".into()),
-                port: 3000,
-                is_measured: false,
-            })
+            paths.rendezvous,
+            Path::new("/home/a/.config/ai-usage/engine/rendezvous.json")
         );
+        assert_eq!(paths.installation, Path::new("/work"));
+
         let named = settings(&[("HOME", "a"), ("AI_USAGE_HOME", "/b"), ("PORT", "4173")]).unwrap();
-        assert_eq!(named.database, Some("/b/.config/ai-usage/usage-store.sqlite".into()));
         assert_eq!(named.port, 4173);
-        let named = settings(&[("HOME", "/a"), ("AI_USAGE_DATABASE_PATH", "/data/store.sqlite")]).unwrap();
-        assert_eq!(named.database, Some("/data/store.sqlite".into()));
+        let paths = named.paths.unwrap();
+        assert_eq!(paths.database, Path::new("/b/.config/ai-usage/usage-store.sqlite"));
+
+        let named = settings(&[
+            ("HOME", "/a"),
+            ("AI_USAGE_DATABASE_PATH", "/data/store.sqlite"),
+            ("AI_USAGE_ENGINE_STATE_DIR", "/state"),
+            ("AI_USAGE_ROOT_DIR", "/installation"),
+        ]);
+        let paths = named.unwrap().paths.unwrap();
+        assert_eq!(paths.database, Path::new("/data/store.sqlite"));
+        assert_eq!(paths.rendezvous, Path::new("/state/rendezvous.json"));
+        assert_eq!(paths.installation, Path::new("/installation"));
     }
 
     #[test]
     fn a_demo_has_no_store() {
         let store = ("AI_USAGE_DATABASE_PATH", "/data/store.sqlite");
         let demo = |value| settings(&[("HOME", "/a"), store, ("VITE_AI_USAGE_DEMO", value)]).unwrap();
-        assert_eq!(demo("1").database, None);
-        assert_eq!(demo("0").database, Some("/data/store.sqlite".into()));
+        assert!(demo("1").paths.is_none());
+        assert_eq!(demo("0").paths.unwrap().database, Path::new("/data/store.sqlite"));
         for others in [&[store][..], &[store, ("VITE_AI_USAGE_DEMO", "1")]] {
             let variables = [others, &[("VITE_AI_USAGE_E2E", "1")]].concat();
-            assert_eq!(settings(&variables), Err(SettingsError::EndToEnd));
+            assert!(settings(&variables).unwrap_err().contains("unset VITE_AI_USAGE_E2E"));
         }
     }
 
@@ -129,28 +142,35 @@ mod tests {
             assert_eq!(perf(value).unwrap().is_measured, is_measured, "{value:?}");
         }
         for value in ["yes", "TRUE", " 1"] {
-            assert_eq!(perf(value), Err(SettingsError::Perf), "{value:?}");
+            assert_eq!(perf(value).unwrap_err(), SettingsError::Perf.to_string(), "{value:?}");
         }
     }
 
     #[test]
     fn a_setting_that_says_nothing_clear_stops_the_server() {
         for port in ["", "0", "03000", "+3000", " 3000", "65536", "3e3", "http"] {
+            let refused = settings(&[("HOME", "/a"), ("PORT", port)]).unwrap_err();
             assert_eq!(
-                settings(&[("HOME", "/a"), ("PORT", port)]),
-                Err(SettingsError::Port),
+                refused, "PORT must be a canonical integer between 1 and 65535.",
                 "{port:?}"
             );
         }
-        assert_eq!(settings(&[]), Err(SettingsError::Home));
-        assert_eq!(settings(&[("HOME", "a")]), Err(SettingsError::Home));
-        assert_eq!(
-            settings(&[("HOME", "/a"), ("AI_USAGE_HOME", "")]),
-            Err(SettingsError::Home)
-        );
-        assert_eq!(
-            settings(&[("HOME", "/a"), ("AI_USAGE_DATABASE_PATH", "store.sqlite")]),
-            Err(SettingsError::Database)
-        );
+        assert!(settings(&[]).is_err());
+        for (name, value, refused) in [
+            ("HOME", "a", "Usage home directory must be an absolute path."),
+            ("AI_USAGE_HOME", "", "Usage home directory must be an absolute path."),
+            (
+                "AI_USAGE_DATABASE_PATH",
+                "store.sqlite",
+                "Usage database path must be an absolute path.",
+            ),
+            (
+                "AI_USAGE_ENGINE_STATE_DIR",
+                "state",
+                "Usage engine state directory must be an absolute path.",
+            ),
+        ] {
+            assert_eq!(settings(&[(name, value), ("HOME", "/a")]).unwrap_err(), refused);
+        }
     }
 }

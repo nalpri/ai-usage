@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ai_usage_contract::refusal::Refusal;
+use ai_usage_control::client::Client;
 use ai_usage_platform::clock::Clock;
 use ai_usage_reports::sessions::{SessionLists, SessionPerf};
 use ai_usage_store::{StoreError, StoreSnapshot};
@@ -15,14 +16,21 @@ use tokio_util::sync::CancellationToken;
 use crate::announcements::AnnouncementReader;
 use crate::idle::IDLE;
 use crate::operation::Failure;
+use crate::source_control::following::Follower;
 
 /// Each connection to the store may keep 64 MiB of it in memory. More requests than this wait for their turn.
 const MAX_STORE_READS: usize = 4;
+/// How often the engine is asked whether it is there, for as long as a page wants to know.
+const PROBE: Duration = Duration::from_secs(5);
 
 pub(crate) struct Services {
     pub(crate) announcements: AnnouncementReader,
     pub(crate) clock: Clock,
     pub(crate) sessions: Arc<SessionLists>,
+    pub(crate) engine: Client,
+    pub(crate) follower: Arc<Follower>,
+    /// Once the server has to stop. What has no end of its own ends then.
+    pub(crate) stopping: CancellationToken,
     /// How long one use of the store may last. Nobody waits longer for an answer.
     longest_read: Duration,
     /// The one of this machine, for a time that names no offset.
@@ -32,11 +40,21 @@ pub(crate) struct Services {
 }
 
 impl Services {
-    pub(crate) fn new(database: PathBuf, clock: Clock, zone: TimeZone, announcements: AnnouncementReader) -> Self {
+    pub(crate) fn new(
+        database: PathBuf,
+        engine: Client,
+        stopping: CancellationToken,
+        clock: Clock,
+        zone: TimeZone,
+        announcements: AnnouncementReader,
+    ) -> Self {
         Self {
             announcements,
             clock,
             sessions: Arc::default(),
+            follower: Arc::new(Follower::new(engine.clone(), PROBE)),
+            engine,
+            stopping,
             longest_read: IDLE,
             zone,
             database: Arc::new(database),

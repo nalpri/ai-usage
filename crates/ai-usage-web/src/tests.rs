@@ -8,9 +8,11 @@
 
 use std::fs::{self, Permissions};
 use std::os::unix::fs::PermissionsExt as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use ai_usage_control::client::Client as Engine;
+use ai_usage_control::identity::TargetId;
 use ai_usage_domain::json_output::{canonical, sha256_hex};
 use ai_usage_platform::clock::Clock;
 use ai_usage_reports::quota::{QuotaHistoryQuestion, quota_history};
@@ -26,6 +28,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
+use tokio_util::sync::CancellationToken;
 
 use crate::announcements::AnnouncementReader;
 use crate::announcements::tests::{page, reader};
@@ -132,10 +135,16 @@ fn sql_value(value: &Value) -> SqlValue {
     }
 }
 
+/// The client of an engine that never ran.
+fn no_engine() -> Engine {
+    let target = TargetId::parse(&"0".repeat(64)).unwrap();
+    Engine::new(Path::new("/no-engine/rendezvous.json"), target).unwrap()
+}
+
 /// A server of its own on a port of its own. It ends with the runtime of the test.
-struct Server {
+pub(crate) struct Server {
     client: Client,
-    origin: String,
+    pub(crate) origin: String,
     /// Kept for as long as the server reads it.
     store: Option<Store>,
 }
@@ -151,7 +160,15 @@ impl Server {
         let port = listener.local_addr().unwrap().port();
         // The golden answers are made in this zone, which is not the one of the machine that runs the tests.
         let zone = TimeZone::get("America/New_York").unwrap();
-        let services = Services::new(database, clock, zone, announcements).with_longest_read(longest_read);
+        let services = Services::new(
+            database,
+            no_engine(),
+            CancellationToken::new(),
+            clock,
+            zone,
+            announcements,
+        )
+        .with_longest_read(longest_read);
         Self::serving(listener, application(Some(services), None, port), port)
     }
 
@@ -159,9 +176,15 @@ impl Server {
     async fn measured(store: Store) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let clock = Clock::frozen(golden()["now"].as_str().unwrap().parse().unwrap());
-        let announcements = reader("http://127.0.0.1:1/", || 0);
-        let services = Services::new(store.path(), clock, TimeZone::UTC, announcements).measured();
+        let services = Services::new(
+            store.path(),
+            no_engine(),
+            CancellationToken::new(),
+            Clock::frozen(golden()["now"].as_str().unwrap().parse().unwrap()),
+            TimeZone::UTC,
+            reader("http://127.0.0.1:1/", || 0),
+        )
+        .measured();
         let started = Self::serving(listener, application(Some(services), None, port), port);
         Self {
             store: Some(store),
@@ -169,7 +192,7 @@ impl Server {
         }
     }
 
-    async fn of_demo() -> Self {
+    pub(crate) async fn of_demo() -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         Self::serving(listener, application(None, None, port), port)
@@ -181,6 +204,8 @@ impl Server {
         let port = listener.local_addr().unwrap().port();
         let services = Services::new(
             directory.path().join("no-store.sqlite"),
+            no_engine(),
+            CancellationToken::new(),
             Clock::frozen(golden()["now"].as_str().unwrap().parse().unwrap()),
             TimeZone::UTC,
             reader("http://127.0.0.1:1/", || 0),
@@ -188,6 +213,21 @@ impl Server {
         let pages = Pages::open(directory.path()).unwrap();
         assert!(pages.is_some());
         Self::serving(listener, application(Some(services), pages, port), port)
+    }
+
+    /// The commands and events of this engine, over a store that does not exist.
+    pub(crate) async fn of_engine(engine: Engine, stopping: CancellationToken) -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let services = Services::new(
+            "/no-store.sqlite".into(),
+            engine,
+            stopping,
+            Clock::frozen(golden()["now"].as_str().unwrap().parse().unwrap()),
+            TimeZone::UTC,
+            reader("http://127.0.0.1:1/", || 0),
+        );
+        Self::serving(listener, application(Some(services), None, port), port)
     }
 
     fn serving(listener: tokio::net::TcpListener, application: axum::Router, port: u16) -> Self {
@@ -208,7 +248,7 @@ impl Server {
         }
     }
 
-    fn request(&self, method: Method, path: &str) -> RequestBuilder {
+    pub(crate) fn request(&self, method: Method, path: &str) -> RequestBuilder {
         self.client.request(method, format!("{}{path}", self.origin))
     }
 
@@ -219,7 +259,7 @@ impl Server {
     }
 }
 
-async fn answer_of(request: RequestBuilder) -> (StatusCode, HeaderMap, Value) {
+pub(crate) async fn answer_of(request: RequestBuilder) -> (StatusCode, HeaderMap, Value) {
     let response = request.send().await.unwrap();
     let (status, headers) = (response.status(), response.headers().clone());
     let text = response.text().await.unwrap();

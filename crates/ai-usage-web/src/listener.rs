@@ -24,7 +24,7 @@ use crate::operation::serve;
 use crate::pages::{Pages, is_of_api};
 use crate::perf;
 use crate::services::Services;
-use crate::trust;
+use crate::{source_control, trust};
 
 #[derive(Clone)]
 pub(crate) struct Application {
@@ -82,6 +82,7 @@ fn operations(application: Application) -> Router {
         routes = routes.route(perf::PATH, any(perf::serve));
     }
     routes
+        .merge(source_control::routes())
         .fallback(async || rejected(&Refusal::unknown_operation()))
         .with_state(application)
 }
@@ -93,7 +94,7 @@ async fn refuse_in_demo(uri: Uri) -> Response {
         .path()
         .strip_prefix(ROOT)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
-    if is_of_operations {
+    if is_of_operations || [source_control::EVENTS, source_control::COMMAND].contains(&uri.path()) {
         return (StatusCode::NOT_FOUND, [(CACHE_CONTROL, "no-store")]).into_response();
     }
     rejected(&Refusal::unknown_operation())
