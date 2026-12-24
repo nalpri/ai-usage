@@ -18,7 +18,6 @@ use std::sync::Barrier;
 use std::time::{Duration, Instant};
 
 use ai_usage_config::error::ConfigFault;
-use rustix::io::Errno;
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 use serde_json::{Value, json};
 use support::{Writers, clock, files, private_names, turn};
@@ -258,36 +257,22 @@ fn a_process_that_is_killed_stops_no_other_one() {
     );
 }
 
-/// It has the name before it can look at it, and would wait for itself.
+/// It reads its lock again once it has the name. When that failed, it would wait for itself.
 #[test]
-fn a_process_without_a_file_to_spare_gives_the_lock_back() {
-    let name = "a_process_without_a_file_to_spare_gives_the_lock_back";
+fn a_process_that_can_open_one_more_file_gets_the_lock() {
     if let Some((home, _)) = turn() {
-        let files = files(&home);
         let next = fs::File::open("/dev/null").unwrap().as_raw_fd();
-        let usual = getrlimit(Resource::Nofile);
-        // Enough to write the lock, and not to open it once more.
-        let few = Rlimit {
+        let limit = Rlimit {
             current: u64::try_from(next).ok().map(|next| next + 1),
-            ..usual
+            ..getrlimit(Resource::Nofile)
         };
-        setrlimit(Resource::Nofile, few).unwrap();
-        let refused = files.ensure_machine(&clock());
-        setrlimit(Resource::Nofile, usual).unwrap();
-        let refused = refused.unwrap_err();
-        let ConfigFault::Io(error) = refused.fault() else {
-            unreachable!("{refused}");
-        };
-        assert_eq!(error.raw_os_error(), Some(Errno::MFILE.raw_os_error()));
-        assert!(private_names(&home).is_empty());
-        let start = Instant::now();
-        files.ensure_machine(&clock()).unwrap();
-        assert!(start.elapsed() < Duration::from_secs(5));
+        setrlimit(Resource::Nofile, limit).unwrap();
+        files(&home).ensure_machine(&clock()).unwrap();
         return;
     }
     let home = TempDir::new().unwrap();
     let mut writers = Writers::new(home.path());
-    writers.start(name);
+    writers.start("a_process_that_can_open_one_more_file_gets_the_lock");
     writers.finish();
     assert_eq!(private_names(home.path()), ["machine.json"]);
 }

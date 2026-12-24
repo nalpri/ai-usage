@@ -11,7 +11,8 @@
 //!
 //! A lock is written whole under a name that nobody else makes, and gets its own by a hard link, which replaces nothing.
 //! So whoever sees it knows whose it is, and a writer that is killed while it takes the lock stops nobody. It may leave
-//! the first name, which the next writer removes by the rule for a stale lock. On a file system without hard links nothing
+//! the first name, which the next writer removes by the rule for a stale lock. A writer that waits keeps what it wrote: the
+//! lock is free for so short a time that it would come too late with writing it. On a file system without hard links nothing
 //! is written, and the error says so. The lease of the store needs them too.
 //!
 //! The TypeScript application creates the lock first and says then whose it is. When it is killed between the two, the
@@ -38,6 +39,8 @@ use crate::private_files::{create, ensure_private_directory, metadata_of, replac
 const LONGEST_WAIT: Duration = Duration::from_secs(15);
 const POLL: Duration = Duration::from_millis(10);
 const EXPIRATION_MS: i64 = 60_000;
+/// How old a lock may be when it gets its name, so that enough is left of the minute. No writer waits for so long.
+const OLDEST_NEW_MS: i64 = 30_000;
 const LARGEST: u64 = 1024;
 
 /// When a writer that starts to wait now gives up.
@@ -66,23 +69,7 @@ impl ConfigLock {
         let mut path = canonical.clone().into_os_string();
         path.push(".lock");
         let path = PathBuf::from(path);
-        let held = loop {
-            match metadata_of(&path)? {
-                None => {
-                    let prepared = Prepared::new(&path, clock).map_err(ConfigFault::Io)?;
-                    if let Some(held) = prepared.give_name(&path)? {
-                        break held;
-                    }
-                }
-                Some(metadata) if metadata.is_symlink() => return Err(ConfigFault::LockIsLink(path)),
-                Some(_) if remove_if_stale(&path, clock) => continue,
-                Some(_) => {}
-            }
-            if Instant::now() >= deadline {
-                return Err(ConfigFault::LockTimeout(canonical));
-            }
-            std::thread::sleep(POLL);
-        };
+        let held = wait_for(&path, clock, deadline)?.ok_or_else(|| ConfigFault::LockTimeout(canonical.clone()))?;
         remove_abandoned(&path, clock);
         Ok(Self {
             file: file.to_path_buf(),
@@ -119,10 +106,38 @@ impl Drop for ConfigLock {
     }
 }
 
+/// Takes the lock as soon as it is free. `None` when that takes too long.
+fn wait_for(lock: &Path, clock: &Clock, deadline: Instant) -> Result<Option<Seen>, ConfigFault> {
+    let mut prepared = Prepared::new(lock, clock).map_err(ConfigFault::Io)?;
+    loop {
+        match metadata_of(lock)? {
+            None => match prepared.give_name(lock)? {
+                Naming::Held(held) => return Ok(Some(held)),
+                Naming::Taken => {}
+                Naming::TooLate => prepared = Prepared::new(lock, clock).map_err(ConfigFault::Io)?,
+            },
+            Some(metadata) if metadata.is_symlink() => return Err(ConfigFault::LockIsLink(lock.to_path_buf())),
+            Some(_) if remove_if_stale(lock, clock) => continue,
+            Some(_) => {}
+        }
+        if Instant::now() >= deadline {
+            return Ok(None);
+        }
+        std::thread::sleep(POLL);
+    }
+}
+
+enum Naming {
+    Held(Seen),
+    /// By another writer.
+    Taken,
+    /// The writer was held up, and what it had prepared is of no use any more.
+    TooLate,
+}
+
 /// A lock that says whose it is, under a name that nobody else makes. The name goes when this does.
 struct Prepared {
     path: PathBuf,
-    file: File,
     owner: String,
 }
 
@@ -137,8 +152,8 @@ impl Prepared {
             .create_new(true)
             .mode(0o600)
             .open(&path)?;
-        let prepared = Self { path, file, owner };
-        sign(&prepared.file, &prepared.owner, clock)?;
+        let prepared = Self { path, owner };
+        sign(&file, &prepared.owner, clock)?;
         Ok(prepared)
     }
 
@@ -153,35 +168,49 @@ impl Prepared {
         })
     }
 
-    /// Gives it the name that all writers know. `None` when another lock has the name.
-    fn give_name(self, lock: &Path) -> Result<Option<Seen>, ConfigFault> {
-        if !is_named(rustix::fs::link(&self.path, lock), lock)? {
-            return Ok(None);
-        }
-        // As the others see it: not every file system gives one inode number to both names.
-        match Seen::read(lock) {
-            Ok(Some(seen)) if seen.is_of(&self.owner) => {
-                // To the others it was stale before it was there, so one of them may be about to replace it.
-                if seen.was_named_late() {
-                    seen.remove(lock);
-                    return Ok(None);
-                }
-                Ok(Some(seen))
-            }
-            Ok(_) => Ok(None),
+    /// Gives it the name that all writers know, unless another lock has it.
+    fn give_name(&self, lock: &Path) -> Result<Naming, ConfigFault> {
+        self.outcome(rustix::fs::link(&self.path, lock), lock)
+    }
+
+    /// The name tells more than the answer does: on a network file system the lock can have it although the answer is that
+    /// it was taken. It is also read again because not every file system gives one inode number to both names.
+    fn outcome(&self, answer: Result<(), Errno>, lock: &Path) -> Result<Naming, ConfigFault> {
+        let held = match Seen::read(lock) {
+            Ok(found) => found.filter(|found| found.is_of(&self.owner)),
             Err(error) => {
-                // This process would wait for itself.
-                if self.is_at(lock) {
+                let is_ours = self.is_at(lock);
+                if is_ours {
+                    // This process would wait for itself.
                     drop(std::fs::remove_file(lock));
                 }
-                Err(ConfigFault::Io(error))
+                if is_ours || answer.is_ok() {
+                    return Err(ConfigFault::Io(error));
+                }
+                None
             }
+        };
+        match (held, answer) {
+            // To the others it is stale soon, and one of them may be about to replace it.
+            (Some(held), _) if held.was_named_late() => {
+                held.remove(lock);
+                Ok(Naming::TooLate)
+            }
+            (Some(held), _) => Ok(Naming::Held(held)),
+            (None, Ok(()) | Err(Errno::EXIST)) => Ok(Naming::Taken),
+            // Another writer took it for one that was abandoned.
+            (None, Err(Errno::NOENT)) => Ok(Naming::TooLate),
+            // The file was created beside it, so it is not the directory that refuses.
+            (None, Err(Errno::PERM | Errno::NOTSUP | Errno::NOSYS)) => {
+                Err(ConfigFault::NoHardLinks(lock.to_path_buf()))
+            }
+            (None, Err(error)) => Err(ConfigFault::Io(error.into())),
         }
     }
 
-    /// Told without opening the other name, for it can be the last descriptor that is missing.
+    /// Told without opening either of them, for it can be a descriptor that is missing.
     fn is_at(&self, lock: &Path) -> bool {
-        let (Ok(ours), Ok(there)) = (self.file.metadata(), std::fs::symlink_metadata(lock)) else {
+        let (Ok(ours), Ok(there)) = (std::fs::symlink_metadata(&self.path), std::fs::symlink_metadata(lock)) else {
             return false;
         };
         (ours.dev(), ours.ino()) == (there.dev(), there.ino())
@@ -192,18 +221,6 @@ impl Drop for Prepared {
     fn drop(&mut self) {
         // The next writer removes one that stays behind.
         drop(std::fs::remove_file(&self.path));
-    }
-}
-
-/// Whether the lock got its name.
-fn is_named(linked: Result<(), Errno>, path: &Path) -> Result<bool, ConfigFault> {
-    match linked {
-        Ok(()) => Ok(true),
-        // The second is for a writer that was held up for so long that its first name was removed as abandoned.
-        Err(Errno::EXIST | Errno::NOENT) => Ok(false),
-        // The file was just created beside it, so it is not the directory that refuses.
-        Err(Errno::PERM | Errno::NOTSUP | Errno::NOSYS) => Err(ConfigFault::NoHardLinks(path.to_path_buf())),
-        Err(error) => Err(ConfigFault::Io(error.into())),
     }
 }
 
@@ -328,10 +345,10 @@ impl Seen {
         self.owner.as_ref().is_some_and(|owner| owner.id == owner_id)
     }
 
-    /// Whether its writer was held up for a minute before the lock had its name. The file system gave both dates, so the
-    /// clock of this process says nothing of it.
+    /// Whether its writer was held up before the lock had its name. The file system gave both dates, so the clock of this
+    /// process says nothing of it.
     fn was_named_late(&self) -> bool {
-        ms(self.changed).saturating_sub(ms(self.modified)) >= EXPIRATION_MS
+        ms(self.changed).saturating_sub(ms(self.modified)) >= OLDEST_NEW_MS
     }
 
     fn is_stale(&self, clock: &Clock) -> bool {
@@ -412,6 +429,10 @@ mod tests {
 
         fn acquire(&self) -> Result<ConfigLock, ConfigFault> {
             ConfigLock::acquire(&self.file(), &self.clock, Instant::now() + Duration::from_millis(50))
+        }
+
+        fn prepare(&self) -> Prepared {
+            Prepared::new(&self.lock(), &self.clock).unwrap()
         }
 
         fn names(&self) -> Vec<String> {
@@ -538,9 +559,14 @@ mod tests {
         let fixture = Fixture::new();
         fixture.write_lock("another writer", &host_name(), std::process::id());
         let written = fs::read_to_string(fixture.lock()).unwrap();
-        let prepared = Prepared::new(&fixture.lock(), &fixture.clock).unwrap();
-        assert!(!prepared.is_at(&fixture.lock()));
-        assert!(prepared.give_name(&fixture.lock()).unwrap().is_none());
+        let prepared = fixture.prepare();
+        assert!(matches!(prepared.give_name(&fixture.lock()).unwrap(), Naming::Taken));
+        // It was there, and another writer took it for a stale one at once.
+        assert!(matches!(
+            prepared.outcome(Ok(()), &fixture.lock()).unwrap(),
+            Naming::Taken
+        ));
+        drop(prepared);
         assert_eq!(fs::read_to_string(fixture.lock()).unwrap(), written);
         assert_eq!(fixture.names(), ["config.json.lock"]);
         // The other one can be done at any moment, and that is no error.
@@ -548,37 +574,112 @@ mod tests {
         assert!(Seen::read(&fixture.lock()).unwrap().is_none());
     }
 
-    /// The others would take it for a stale one, and two would write at once.
+    /// Some network file systems say that the name was taken when the answer to the first attempt was lost.
     #[test]
-    fn a_lock_that_gets_its_name_a_minute_late_is_let_go() {
+    fn a_lock_that_has_the_name_is_held_whatever_the_answer_was() {
         let fixture = Fixture::new();
-        for (age, is_held) in [(Duration::from_secs(50), true), (MINUTE, false)] {
-            let prepared = Prepared::new(&fixture.lock(), &fixture.clock).unwrap();
-            make_older(&prepared.file, age);
-            assert_eq!(
-                prepared.give_name(&fixture.lock()).unwrap().is_some(),
-                is_held,
-                "{age:?}"
-            );
+        let prepared = fixture.prepare();
+        fs::hard_link(&prepared.path, fixture.lock()).unwrap();
+        for answer in [Ok(()), Err(Errno::EXIST), Err(Errno::IO)] {
+            assert!(matches!(
+                prepared.outcome(answer, &fixture.lock()).unwrap(),
+                Naming::Held(_)
+            ));
+        }
+    }
+
+    /// The process would wait for itself.
+    #[test]
+    fn a_lock_that_cannot_be_read_is_given_back() {
+        let fixture = Fixture::new();
+        let prepared = fixture.prepare();
+        fs::set_permissions(&prepared.path, Permissions::from_mode(0o0)).unwrap();
+        for answer in [Ok(()), Err(Errno::EXIST)] {
+            fs::hard_link(&prepared.path, fixture.lock()).unwrap();
+            let refused = prepared.outcome(answer, &fixture.lock());
+            assert!(matches!(refused, Err(ConfigFault::Io(error)) if error.kind() == io::ErrorKind::PermissionDenied));
+            assert!(!fixture.lock().exists());
+        }
+
+        // The one of another writer stays.
+        fixture.write_lock("another writer", &host_name(), std::process::id());
+        fs::set_permissions(fixture.lock(), Permissions::from_mode(0o0)).unwrap();
+        assert!(matches!(
+            prepared.outcome(Err(Errno::EXIST), &fixture.lock()),
+            Ok(Naming::Taken)
+        ));
+        assert!(matches!(
+            prepared.outcome(Ok(()), &fixture.lock()),
+            Err(ConfigFault::Io(_))
+        ));
+        assert!(fixture.lock().exists());
+    }
+
+    /// The others would take it for a stale one soon, and two would write at once.
+    #[test]
+    fn a_lock_that_gets_its_name_too_late_is_let_go() {
+        let fixture = Fixture::new();
+        for (age, is_held) in [(LONGEST_WAIT, true), (Duration::from_secs(31), false)] {
+            let prepared = fixture.prepare();
+            make_older(&File::options().write(true).open(&prepared.path).unwrap(), age);
+            let named = prepared.give_name(&fixture.lock()).unwrap();
+            assert!(matches!(named, Naming::Held(_)) == is_held && matches!(named, Naming::TooLate) != is_held);
             assert_eq!(fixture.lock().exists(), is_held);
             drop(fs::remove_file(fixture.lock()));
         }
-        fixture.acquire().unwrap();
+        let prepared = fixture.prepare();
+        fs::remove_file(&prepared.path).unwrap();
+        assert!(matches!(prepared.give_name(&fixture.lock()).unwrap(), Naming::TooLate));
+    }
+
+    #[test]
+    fn a_writer_that_waits_writes_its_lock_once_and_again_when_it_is_gone() {
+        let fixture = Fixture::new();
+        let lock = fixture.acquire().unwrap();
+        let names = || {
+            let names = fixture.names().into_iter();
+            let mut names: Vec<String> = names.filter(|name| name.ends_with(".tmp")).collect();
+            names.sort();
+            names
+        };
+        let first_name = || {
+            while names().is_empty() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            names()
+        };
+        std::thread::scope(|scope| {
+            let waiting = scope.spawn(|| ConfigLock::acquire(&fixture.file(), &fixture.clock, deadline()).map(drop));
+            let first = first_name();
+            assert_eq!(first.len(), 1);
+            std::thread::sleep(5 * POLL);
+            assert_eq!(names(), first);
+            fs::remove_file(fixture.directory.path().join(&first[0])).unwrap();
+            drop(lock);
+            waiting.join().unwrap().unwrap();
+        });
         assert!(fixture.names().is_empty());
+
+        // Nor does one stay when a writer gives up.
+        let lock = fixture.acquire().unwrap();
+        fixture.acquire().unwrap_err();
+        assert!(names().is_empty());
+        drop(lock);
     }
 
     #[test]
     fn a_lock_that_gets_no_name_says_why() {
-        let named = |error| is_named(Err(error), Path::new("/home/config.json.lock"));
-        assert!(!named(Errno::EXIST).unwrap());
-        assert!(!named(Errno::NOENT).unwrap());
+        let fixture = Fixture::new();
+        let prepared = fixture.prepare();
+        let refused = |error| prepared.outcome(Err(error), &fixture.lock()).map(drop).unwrap_err();
         for without in [Errno::PERM, Errno::NOTSUP, Errno::NOSYS] {
+            let expected = "ai-usage config lock needs a file system with hard links: ";
             assert_eq!(
-                named(without).unwrap_err().to_string(),
-                "ai-usage config lock needs a file system with hard links: /home/config.json.lock"
+                refused(without).to_string(),
+                format!("{expected}{}", fixture.lock().display())
             );
         }
-        assert!(matches!(named(Errno::NOSPC), Err(ConfigFault::Io(_))));
+        assert!(matches!(refused(Errno::NOSPC), ConfigFault::Io(_)));
     }
 
     /// Of a writer that was killed before it removed the first one.
