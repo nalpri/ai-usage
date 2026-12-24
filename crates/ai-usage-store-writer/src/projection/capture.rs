@@ -50,8 +50,9 @@ pub(super) fn active_sessions(store: &Connection) -> Result<Vec<i64>, StoreFailu
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-/// Whether a report would have more than `most` Sessions, found without reading them. A row that nobody found whole since
-/// it was written does not count here: it may be one that a report hides.
+/// Whether a report would have more than `most` Sessions, found without reading them. A row that is not marked as whole
+/// does not count here: it may be one that a report hides. The import marks what it stores without a look at it, so at the
+/// very limit a row can count that a report hides all the same.
 pub(super) fn has_more_sessions_than(store: &Connection, most: u64) -> Result<bool, StoreFailure> {
     let enough = i64::try_from(most).unwrap_or(i64::MAX).saturating_add(1);
     let found: i64 = store.query_row(

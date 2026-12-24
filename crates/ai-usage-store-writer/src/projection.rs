@@ -62,11 +62,14 @@ impl Report {
         // Every Session tells where another one comes from, also one that the report leaves out.
         let mut lineage = Vec::new();
         let mut kept = Vec::new();
-        // Reading so many takes seconds, and each change of the store would have them read again.
-        if capture::has_more_sessions_than(store, MAX_SESSIONS)? {
+        let active = capture::active_sessions(store)?;
+        // Reading so many takes seconds, and each change of the store would have them read again. A store with no more rows
+        // than that has nothing to count.
+        let may_be_too_many = u64::try_from(active.len()).is_ok_and(|rows| rows > MAX_SESSIONS);
+        if may_be_too_many && capture::has_more_sessions_than(store, MAX_SESSIONS)? {
             return Err(too_many_sessions());
         }
-        for rowid in capture::active_sessions(store)? {
+        for rowid in active {
             let Some(StoredSession { row, authority }) = capture::read_checked(store, rowid, &order)? else {
                 continue;
             };
