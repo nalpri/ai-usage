@@ -160,15 +160,28 @@ const distinct = (length, largest) =>
       },
     };
   });
-for (const [name, sessions] of [
-  ['few-names', few],
-  ['99-names', distinct(99, 40)],
-  ['101-names', distinct(101, 40)],
-  ['long-names', distinct(130, 3000)],
-  ['longer-names', distinct(130, 9000)],
-  ['nine-long-names', distinct(9, 30_000)],
+/** What no bootstrap may leave out can be too long for one. The TypeScript application publishes no such report. */
+const TOO_LONG = 'The fixed focused bootstrap fields exceed the served bootstrap byte budget';
+const publishedWithNames = async (name, length, largest) => {
+  try {
+    await published(name, distinct(length, largest));
+  } catch (error) {
+    if (!String(error).includes(TOO_LONG)) {
+      throw error;
+    }
+    await publishedWithNames(name, length, Math.ceil(largest / 2));
+  }
+};
+await published('few-names', few);
+add('few-names', 'support');
+for (const [name, length, largest] of [
+  ['99-names', 99, 40],
+  ['101-names', 101, 40],
+  ['long-names', 130, 3000],
+  ['longer-names', 130, 9000],
+  ['nine-long-names', 9, 30_000],
 ]) {
-  await published(name, sessions);
+  await publishedWithNames(name, length, largest);
   add(name, 'support');
 }
 

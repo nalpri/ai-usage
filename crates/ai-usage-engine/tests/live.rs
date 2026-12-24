@@ -61,6 +61,13 @@ async fn the_typescript_client_drives_the_engine() {
     let understood: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(understood["status"]["readiness"], "ready");
     assert_eq!(understood["ran"]["state"], "succeeded");
+    // The report of the start does not have the reading that the run made.
+    let first = &understood["status"]["sourceControl"]["publication"]["revision"];
+    let second = &understood["published"]["output"]["publication"]["revision"];
+    assert!(
+        first.is_string() && second.is_string() && first != second,
+        "{first} {second}"
+    );
     assert_eq!(understood["refused"]["code"], "command-failed");
     assert_eq!(understood["again"]["admission"], "coalesced");
     assert_eq!(understood["reused"]["error"]["code"], "command-rejected");

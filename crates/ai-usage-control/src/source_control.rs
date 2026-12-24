@@ -337,6 +337,9 @@ pub struct PublicationState {
     pub dirty_generation: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_duration_ms: Option<u64>,
+    /// Why the last one failed, for a reason that does not pass by itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_failure: Option<String>,
     pub last_outcome: PublicationOutcome,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_published_at: Option<Instant>,
@@ -354,11 +357,12 @@ pub struct PublicationState {
 
 impl PublicationState {
     fn read(field: &Field<'_>) -> Read<Self> {
-        const MEMBERS: [&str; 14] = [
+        const MEMBERS: [&str; 15] = [
             "acknowledgedRequestGeneration",
             "dirty",
             "dirtyGeneration",
             "lastDurationMs",
+            "lastFailure",
             "lastOutcome",
             "lastPublishedAt",
             "pendingDemand",
@@ -377,6 +381,7 @@ impl PublicationState {
             dirty: members.required("dirty", flag)?,
             dirty_generation: members.required("dirtyGeneration", &generation)?,
             last_duration_ms: members.optional("lastDurationMs", count(0, MILLISECONDS_OF_A_DAY))?,
+            last_failure: members.optional("lastFailure", text(bounds::MESSAGE))?,
             last_outcome: members.required("lastOutcome", word)?,
             last_published_at: members.optional("lastPublishedAt", shaped)?,
             pending_demand: members.required("pendingDemand", flag)?,
@@ -415,6 +420,11 @@ impl PublicationState {
                 "queued",
                 !(state.queued && state.running),
                 "Expected a publication queued or running, not both",
+            ),
+            (
+                "lastFailure",
+                state.last_failure.is_none() || state.last_outcome == PublicationOutcome::Failed,
+                "Expected a reason only when the last publication failed",
             ),
             (
                 "dirty",

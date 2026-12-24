@@ -160,6 +160,12 @@ describe('collection source pill status', () => {
     ).toBe('failed');
   });
 
+  test('tells the reason of a publication that fails until something changes', () => {
+    const snapshot = snapshotOf([healthy]);
+    const publication = { ...snapshot.publication, lastFailure: 'It is too large.', lastOutcome: 'failed' } as const;
+    expect(summarizeSourceControlStatus(stateOf({ ...snapshot, publication })).detail).toBe('It is too large.');
+  });
+
   test('reads as ready when every enabled source is healthy', () => {
     const status = summarizeSourceControlStatus(stateOf(snapshotOf([healthy])));
 

@@ -353,7 +353,15 @@ export const DAMAGES = {
     "json_set(row_json, '$.modelSegments', json('[]'))",
     `(SELECT ordinal FROM (${CHILDREN}) JOIN served_report_rows USING (ordinal) WHERE json_extract(row_json, '$.costApprox') > 0 LIMIT 1)`,
   ),
-  'a child whose end is no instant': changedRow("json_set(row_json, '$.endDate', 'broken')", `(${CHILDREN} LIMIT 1)`),
+  // Each would be the first of its campaign to begin, if the end did not take the start with it.
+  'a child whose end is no instant': changedRow(
+    "json_set(row_json, '$.date', '2026-01-01T00:00:00.000Z', '$.endDate', 'broken')",
+    `(${CHILDREN} LIMIT 1)`,
+  ),
+  'a child whose end is a number': changedRow(
+    "json_set(row_json, '$.date', '2026-01-01T00:00:00.000Z', '$.endDate', 17)",
+    `(${CHILDREN} LIMIT 1)`,
+  ),
   'a second child that is no JSON': changedRow("'{'", `(${CHILDREN} LIMIT 1 OFFSET 1)`),
   'a Session that stands for a campaign under another name': changedRow(
     "json_set(row_json, '$.rowId', 'another', '$.campaignTotalCount', 2)",

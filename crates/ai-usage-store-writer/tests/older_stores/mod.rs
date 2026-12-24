@@ -112,6 +112,11 @@ impl OlderStores {
             .unwrap()
     }
 
+    /// The cases with the store of a released version as it made it.
+    pub fn released_ones(&self) -> impl Iterator<Item = &Case> {
+        self.cases.iter().filter(|case| case.change.is_none())
+    }
+
     /// Makes the store of a case, in a private directory of its own.
     pub fn build(&self, case: &Case, path: &Path) -> Contents {
         let directory = path.parent().unwrap();

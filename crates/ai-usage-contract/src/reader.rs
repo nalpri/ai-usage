@@ -42,7 +42,11 @@ impl Reader {
         if self.told_bytes > MAXIMUM_BODY_BYTES {
             return;
         }
-        self.told_bytes += r#"{"path":[],"message":""}"#.len() + message.len();
+        let steps = self.path.iter().map(|step| match step {
+            Step::Member(name) => r#""","#.len() + name.len(),
+            Step::Index(index) => ",".len() + index.checked_ilog10().map_or(1, |digits| digits as usize + 1),
+        });
+        self.told_bytes += r#"{"path":[],"message":""}"#.len() + steps.sum::<usize>() + message.len();
         let path = self.path.clone();
         self.issues.push(Issue { path, message });
     }
@@ -146,5 +150,25 @@ impl Reader {
         let value = read(self);
         self.path.pop();
         value
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refusal_tells_little_more_than_an_answer_holds() {
+        let mut reader = Reader::default();
+        let mut members = Map::from_iter([("harness".to_owned(), Value::from(vec![0; 300_000]))]);
+        let read = reader.member(&mut members, "harness", |reader, value| {
+            reader.list(value, 100, Reader::text)
+        });
+        let issues = reader.finish(read).unwrap_err();
+        let bytes = serde_json::to_vec(&issues).unwrap().len();
+        assert!(
+            (MAXIMUM_BODY_BYTES..MAXIMUM_BODY_BYTES + 100).contains(&bytes),
+            "{bytes}"
+        );
     }
 }

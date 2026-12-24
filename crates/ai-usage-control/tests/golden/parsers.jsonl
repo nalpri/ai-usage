@@ -394,6 +394,11 @@
 {"parser":"parseSourceControlSnapshot","value":[0,428,"\"false\"",2718],"refused":"invalid"}
 {"parser":"parseSourceControlSnapshot","value":[0,202,"not-run",2942]}
 {"parser":"parseSourceControlSnapshot","value":[0,202,"failed",2942]}
+{"parser":"parseSourceControlSnapshot","value":[0,192,"Failure\":\"<a*240>\",\"lastOutcome\":\"failed",2942]}
+{"parser":"parseSourceControlSnapshot","value":[0,192,"Failure\":\"<a*241>\",\"lastOutcome\":\"failed",2942],"refused":"invalid"}
+{"parser":"parseSourceControlSnapshot","value":[0,192,"Failure\":\"\",\"lastOutcome\":\"failed",2942],"refused":"invalid"}
+{"parser":"parseSourceControlSnapshot","value":[0,192,"Failure\":1,\"lastOutcome\":\"failed",2942],"refused":"invalid"}
+{"parser":"parseSourceControlSnapshot","value":[0,192,"Failure\":\"too large\",\"last",2959],"refused":"invalid"}
 {"parser":"parseSourceControlSnapshot","value":[0,202,"warning",2942],"refused":"invalid"}
 {"parser":"parseSourceControlSnapshot","value":[0,201,"1",2941],"refused":"invalid"}
 {"parser":"parseSourceControlSnapshot","value":[0,130,"9007199254740991,\"dirty\":false,\"dirtyGeneration\":9007199254740991,\"lastDurationMs\":250,\"lastOutcome\":\"success\",\"lastPublishedAt\":\"2026-07-16T10:00:00.000Z\",\"pendingDemand\":false,\"publishedGeneration\":9007199254740991,\"queued\":false,\"requestedGeneration\":9007199254740991,\"revision\":\"revision-1\",\"rtkCompletedGeneration\":9007199254740991,\"rtkRequiredGeneration\":900719925474099",2735]}
