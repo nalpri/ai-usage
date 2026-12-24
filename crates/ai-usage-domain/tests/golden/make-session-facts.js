@@ -32,8 +32,9 @@ const {
   withClaudeDesktopTitles,
   claudeDesktopTitleKey,
 } = await reference('report-core/src/usage-row.ts');
-const { deserializeMergeRow, isSerializedMergeRow, toSerializedMergeRow, usageContentHash } =
-  await reference('report-core/src/merge-bundle.ts');
+const { deserializeMergeRow, isSerializedMergeRow, toSerializedMergeRow, usageContentHash } = await reference(
+  'report-core/src/merge-bundle.ts',
+);
 const { modelGroupKey, parseModelIdentity } = await reference('report-core/src/model-identity.ts');
 const { priceFor } = await reference('report-core/src/pricing.ts');
 const {
@@ -346,7 +347,7 @@ const crossing = () => {
   const { costApprox: _costApprox, costKnown: _costKnown, modelSegments: _modelSegments, ...rest } = input;
   const [date, endDate] = [new Date('2026-07-29T23:00:00.000Z'), new Date('2026-07-30T01:00:00.000Z')];
   const counts = { in: 1_000_000, out: 1_000_000, cr: 0, cw: 0 };
-  const prices = (model) => [date, endDate].map((at) => JSON.stringify(priceFor(model, { at })));
+  const prices = (name) => [date, endDate].map((at) => JSON.stringify(priceFor(name, { at })));
   const model = TABLE_NAMES.find((name) => new Set(prices(name)).size === 2);
   if (!model) {
     throw new Error('No price changes on that day');
@@ -357,7 +358,17 @@ const crossing = () => {
     input: { ...rest, cost, date, endDate, model, pricingModel: model, provider: 'x (OC)\u{85}', tokens: counts },
   };
 };
-const FIRST = [variants, crowd, crossing];
+/** The Desktop application knows a Session by its id, so it has no title for one without. */
+const nameless = () => {
+  const { input, source, ...made } = caseOf();
+  return {
+    ...made,
+    desktopTitle: 'A title',
+    input: { ...input, titleSource: 'id' },
+    source: { ...source, harnessKey: 'claude', sourceSessionId: null },
+  };
+};
+const FIRST = [variants, crowd, crossing, nameless];
 const cases = [];
 while (cases.length < size) {
   const made = storedCase((FIRST[cases.length] ?? caseOf)());
@@ -464,7 +475,9 @@ const familyOf = () =>
 /** A Session of no length counts as one that is dated. */
 const instantFamily = () => {
   const at = '2026-09-10T04:00:00.000Z';
-  return familyOf().map((row) => ({ ...row, date: at, endDate: at }));
+  const [alone] = familyOf();
+  const source = { harnessKey: 'codex', sourceSessionId: 's0', rootSourceSessionId: 's0' };
+  return [{ ...alone, date: at, endDate: at, source }];
 };
 const families = [instantFamily(), ...Array.from({ length: isWide ? 3000 : 40 }, familyOf)].map((rows) => ({
   rows: rows.map(({ date, endDate, origin, rowId, source }) => ({
