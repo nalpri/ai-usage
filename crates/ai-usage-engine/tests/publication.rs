@@ -12,7 +12,9 @@ use ai_usage_control::error::ErrorCode;
 use ai_usage_control::execution::Execution;
 use ai_usage_control::output::Output;
 use ai_usage_control::source_control::PublicationOutcome;
+use ai_usage_platform::clock::Clock;
 use ai_usage_store::StoreSnapshot;
+use jiff::SignedDuration;
 use older_stores::OlderStores;
 use rusqlite::Connection;
 use serde_json::{Value, json};
@@ -41,6 +43,38 @@ async fn once(machine: &Machine, command: &Value) -> (Value, String) {
     let said = String::from_utf8(ran.stderr).unwrap();
     assert_eq!(ran.status.code(), Some(1), "{said}");
     (serde_json::from_slice(&ran.stdout).unwrap(), said)
+}
+
+/// Codex worked on a branch an hour ago.
+fn codex_worked(machine: &Machine) {
+    let began = Clock::from_environment().unwrap().now() - SignedDuration::from_hours(1);
+    let git = json!({ "branch": "feature/a", "repository_url": "git@github.com:garden/allotment.git" });
+    let used = json!({ "input_tokens": 100, "cached_input_tokens": 0, "output_tokens": 10, "total_tokens": 110 });
+    let of = json!({ "id": "branch", "cwd": "/work", "git": git, "originator": "codex_cli_rs", "source": "cli",
+                     "thread_source": "user" });
+    let records = [
+        ("session_meta", of),
+        (
+            "turn_context",
+            json!({ "turn_id": "turn-1", "model": "gpt-5", "cwd": "/work" }),
+        ),
+        ("event_msg", json!({ "type": "user_message", "message": "Begin" })),
+        (
+            "event_msg",
+            json!({ "type": "token_count",
+                              "info": { "total_token_usage": used, "last_token_usage": used } }),
+        ),
+    ];
+    let line = |(kind, payload)| {
+        format!(
+            "{}\n",
+            json!({ "timestamp": format!("{began:.3}"), "type": kind, "payload": payload })
+        )
+    };
+    let directory = machine.path("home/.codex/sessions/2026/05/01");
+    std::fs::create_dir_all(&directory).unwrap();
+    let history = directory.join("rollout-2026-05-01T10-00-00-branch.jsonl");
+    std::fs::write(history, records.map(line).concat()).unwrap();
 }
 
 /// What readers look for: the current revision when it is complete and of the version of the projection they know.
@@ -182,12 +216,17 @@ async fn a_store_with_more_sessions_than_a_report_can_have_is_told_and_left_unti
     );
     std::fs::remove_file(history).unwrap();
 
+    codex_worked(&machine);
     let engine = machine.serve().await;
     let publication = machine.status().await.source_control.publication;
     assert_eq!(publication.last_outcome, PublicationOutcome::Failed);
     assert!(publication.last_failure.unwrap().contains("50,000 Sessions"));
     assert!(publication.pending_demand);
     assert_eq!(publication.revision.unwrap().as_str(), before.0);
+    let tasks = || -> u64 {
+        let of_the_branch = "SELECT COUNT(*) FROM work_threads WHERE origin_key LIKE 'branch:%@feature/a'";
+        store.query_row(of_the_branch, [], |row| row.get(0)).unwrap()
+    };
     // An engine that tries again would have done it by now.
     tokio::time::sleep(std::time::Duration::from_secs(2)).await;
     assert_eq!(ask(&machine, FRESH_REPORT).await, Err(ErrorCode::CommandFailed));
@@ -198,12 +237,14 @@ async fn a_store_with_more_sessions_than_a_report_can_have_is_told_and_left_unti
     assert_eq!(ask(&machine, Command::RunAllEnabled).await, Ok(Output::None));
     let publication = machine.status().await.source_control.publication;
     assert!(publication.last_failure.unwrap().contains("50,000 Sessions"));
+    // The branch waits for a report that has its Session.
+    assert_eq!(active_rows(&machine), 50_002);
+    assert_eq!(tasks(), 0);
 
     store
         .execute("DELETE FROM usage_rows WHERE row_key LIKE 'copy-%'", [])
         .unwrap();
     assert_eq!(store.execute(changed, []).unwrap(), 1);
-    drop(store);
     let Ok(Output::Collection { publication: fresh, .. }) = ask(&machine, FRESH_REPORT).await else {
         panic!("no report");
     };
@@ -215,9 +256,11 @@ async fn a_store_with_more_sessions_than_a_report_can_have_is_told_and_left_unti
     let after = served(&machine).unwrap();
     assert_eq!(
         (publication.revision.unwrap().as_str(), after.1),
-        // With the one that the command read.
-        (after.0.as_str(), before.1 + 1)
+        // With those that the commands read.
+        (after.0.as_str(), before.1 + 2)
     );
+    assert_eq!(tasks(), 1);
+    drop(store);
 
     let (code, said) = engine.stop().await;
     assert_eq!(code, Some(0));

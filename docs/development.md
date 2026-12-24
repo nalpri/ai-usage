@@ -244,6 +244,14 @@ compares every table after each. A failure prints the `SEED` to set again, and
 bun crates/ai-usage-store-writer/tests/typescript/rows.js golden
 ```
 
+After a change to `work-thread-branches.ts` there, or to what it uses of the other
+`work-thread-*.ts`, write the cases of its rules again and compare random stores:
+
+```sh
+bun crates/ai-usage-store-writer/tests/typescript/branches.js golden
+cargo test --package ai-usage-store-writer --test branches -- --include-ignored
+```
+
 After a change to `session-launch-edge-store.ts` there:
 
 ```sh
@@ -251,9 +259,9 @@ bun crates/ai-usage-store-writer/tests/golden/make-launches.js
 cargo test --package ai-usage-store-writer --test launches -- --include-ignored
 ```
 
-The third one publishes synthetic stores, starts both web servers and asks each the
-same questions about reports and Sessions. `SEED` makes other stores and questions,
-`COUNT` more of them. The expected values that `test:rust` checks come from
+The one of `ai-usage-web` publishes synthetic stores, starts both web servers and asks
+each the same questions about reports and Sessions. `SEED` makes other stores and
+questions, `COUNT` more of them. The expected values that `test:rust` checks come from
 `crates/ai-usage-web/tests/golden/sessions.js` and `report.js` there.
 
 Tests may unwrap (`clippy.toml`). A function shared by the tests of a file in
