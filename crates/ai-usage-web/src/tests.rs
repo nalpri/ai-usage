@@ -240,7 +240,8 @@ impl Server {
             Clock::frozen(golden()["now"].as_str().unwrap().parse().unwrap()),
             TimeZone::UTC,
             reader("http://127.0.0.1:1/", || 0),
-        );
+        )
+        .unwrap();
         Self::serving(listener, application(Some(services), None, port), port)
     }
 
