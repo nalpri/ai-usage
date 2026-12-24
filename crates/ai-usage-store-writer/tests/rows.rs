@@ -1,0 +1,274 @@
+//! The rows of collectors in the store: the sequences that the TypeScript store answered, and the rules one by one.
+#![allow(clippy::unwrap_used, reason = "the helpers of these tests fail with the test")]
+
+#[path = "older_stores/mod.rs"]
+mod older_stores;
+mod rows_steps;
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use ai_usage_domain::stored_row::RowMachine;
+use ai_usage_domain::usage_row::{RtkSavings, UsageRow};
+use ai_usage_store::StoreErrorReason;
+use ai_usage_store_writer::StoreWriter;
+use ai_usage_store_writer::rows::import::{RowImport, import_batch};
+use ai_usage_store_writer::rows::retire::{Retired, retire_sessions};
+use jiff::Timestamp;
+use older_stores::{Contents, contents_of};
+use rows_steps::{Step, clock, collected};
+use rusqlite::Connection;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
+use tempfile::TempDir;
+
+const MORNING: &str = "2026-06-01T10:00:00.000Z";
+const SAME_HOUR: &str = "2026-06-01T10:59:59.999Z";
+const NEXT_HOUR: &str = "2026-06-01T11:00:00.000Z";
+
+struct Store {
+    _directory: TempDir,
+    path: PathBuf,
+    writer: StoreWriter,
+}
+
+impl Store {
+    fn new() -> Self {
+        let directory = TempDir::new().unwrap();
+        let path = directory.path().canonicalize().unwrap().join("usage-store.sqlite");
+        let writer = StoreWriter::open(&path, &clock()).unwrap();
+        Self {
+            _directory: directory,
+            path,
+            writer,
+        }
+    }
+
+    fn import(&mut self, rows: &[UsageRow], at: &str) -> RowImport {
+        import_batch(&mut self.writer, &desk(), rows.to_vec(), instant(at)).unwrap()
+    }
+
+    fn contents(&self) -> Contents {
+        contents_of(&self.path)
+    }
+
+    /// The rows of a table, or nothing when it is empty.
+    fn rows(&self, table: &str) -> Vec<String> {
+        self.contents().rows.remove(table).unwrap_or_default()
+    }
+
+    fn read<T: rusqlite::types::FromSql>(&self, query: &str) -> Vec<T> {
+        Connection::open(&self.path)
+            .unwrap()
+            .prepare(query)
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    fn generation(&self) -> i64 {
+        self.read("SELECT value FROM usage_store_metadata WHERE key = 'generation'")[0]
+    }
+}
+
+fn desk() -> RowMachine {
+    RowMachine {
+        id: "desk".to_owned(),
+        label: "Desk".to_owned(),
+    }
+}
+
+fn instant(text: &str) -> Timestamp {
+    text.parse().unwrap()
+}
+
+/// A Session as the Codex collector gives it.
+fn session(id: &str, calls: u64) -> UsageRow {
+    collected(&json!({
+        "calls": calls, "costActual": null, "costApprox": 0.5, "costKnown": true, "date": "2026-06-01T09:00:00.000Z",
+        "durationMs": 60_000, "endDate": "2026-06-01T09:01:00.000Z", "harness": "Codex", "linesAdded": null,
+        "linesDeleted": null, "model": "gpt-5", "name": "Fix the parser", "project": "ai-usage", "provider": "OpenAI",
+        "source": { "harnessKey": "codex", "sourceSessionId": id }, "tokCr": 0, "tokCw": 0, "tokIn": 100, "tokOut": 10,
+        "tools": 0, "turns": 1,
+    }))
+}
+
+/// The same Session where its source holds no counters any more.
+fn unmeasured(id: &str) -> UsageRow {
+    let mut row = session(id, 1);
+    row.usage_unavailable = Some(true);
+    row
+}
+
+const fn savings(saved_tokens: u64) -> RtkSavings {
+    RtkSavings {
+        command_count: 1,
+        input_tokens: 100,
+        output_tokens: 40,
+        saved_tokens,
+    }
+}
+
+#[derive(Deserialize)]
+struct Golden {
+    step: Step,
+    answer: Value,
+    /// The digest of each table after the operation, and the two counters.
+    tables: BTreeMap<String, Value>,
+}
+
+/// `typescript/rows.js` writes these sequences. To see which row differs, and not only that a table does, run
+/// `rows_typescript.rs`.
+#[test]
+fn sequences_leave_the_tables_that_the_typescript_store_left() {
+    for (sequence, line) in include_str!("golden/rows.jsonl").lines().enumerate() {
+        let store = Store::new();
+        let steps: Vec<Golden> = serde_json::from_str(line).unwrap();
+        for (place, golden) in steps.iter().enumerate() {
+            let at = format!("operation {place} of sequence {sequence}");
+            assert_eq!(golden.step.run(&store.path), golden.answer, "the answer to {at}");
+            let rows = store.contents().rows;
+            for (table, expected) in &golden.tables {
+                let found = match table.as_str() {
+                    "generation" | "machine_fleet_generation" => {
+                        let query = format!("SELECT value FROM usage_store_metadata WHERE key = '{table}'");
+                        json!(store.read::<i64>(&query)[0])
+                    }
+                    _ => {
+                        let rows = rows.get(table).cloned().unwrap_or_default().join("\n");
+                        json!(hex::encode(Sha256::digest(rows))[..16])
+                    }
+                };
+                assert_eq!(&found, expected, "{table} after {at}");
+            }
+        }
+    }
+}
+
+/// A pass that is cancelled, or that read a part of its files, gives fewer rows. It says nothing of the others.
+#[test]
+fn a_session_that_a_pass_does_not_give_stays_as_it_is() {
+    let mut store = Store::new();
+    store.import(&[session("one", 1), session("two", 1)], MORNING);
+    let before = store.rows("usage_rows");
+    assert_eq!(store.import(&[], NEXT_HOUR), RowImport::default());
+    assert_eq!(store.rows("usage_rows"), before);
+    store.import(&[session("two", 2)], NEXT_HOUR);
+    let after = store.rows("usage_rows");
+    assert_eq!(after[0], before[0]);
+    assert_ne!(after[1], before[1]);
+}
+
+#[test]
+fn a_batch_that_comes_again_writes_nothing_until_the_next_hour() {
+    let mut store = Store::new();
+    let rows = [session("one", 1), session("two", 1)];
+    store.import(&rows, MORNING);
+    let before = store.contents();
+    let unchanged = RowImport {
+        unchanged: 2,
+        ..RowImport::default()
+    };
+    assert_eq!(store.import(&rows, SAME_HOUR), unchanged);
+    assert_eq!(store.contents(), before);
+
+    let seen_again = RowImport {
+        is_fleet_changed: true,
+        ..unchanged
+    };
+    let generation = store.generation();
+    assert_eq!(store.import(&rows, NEXT_HOUR), seen_again);
+    assert_eq!(
+        store.read::<String>("SELECT DISTINCT last_seen_at FROM usage_rows"),
+        [NEXT_HOUR]
+    );
+    assert_eq!(
+        store.read::<String>("SELECT DISTINCT updated_at FROM usage_rows"),
+        [MORNING]
+    );
+    assert_eq!(store.generation(), generation, "a report made now is the same");
+}
+
+#[test]
+fn a_session_without_counters_never_takes_the_place_of_one_with_counters() {
+    let mut store = Store::new();
+    store.import(&[session("one", 7)], MORNING);
+    let before = store.contents();
+    let mut lost = unmeasured("one");
+    lost.rtk = Some(savings(60));
+    assert_eq!(store.import(&[lost], NEXT_HOUR).unchanged, 1);
+    assert_eq!(store.contents(), before, "neither the row nor its savings");
+
+    // The other way round, the counters are news.
+    store.import(&[unmeasured("two")], MORNING);
+    assert_eq!(store.import(&[session("two", 3)], SAME_HOUR).updated, 1);
+}
+
+#[test]
+fn a_batch_with_one_row_that_is_refused_stores_nothing() {
+    let mut store = Store::new();
+    let before = store.contents();
+    let mut refused = session("two", 1);
+    refused.rtk = Some(savings(0));
+    let error = import_batch(
+        &mut store.writer,
+        &desk(),
+        vec![session("one", 1), refused],
+        instant(MORNING),
+    )
+    .unwrap_err();
+    assert_eq!(error.reason(), StoreErrorReason::StorageFailure);
+    assert_eq!(error.operation(), "importMergeRows");
+    assert_eq!(store.contents(), before);
+}
+
+/// The readers of `generation` only ask whether it is the one they know. `rows_typescript.rs` publishes both stores.
+#[test]
+fn a_pass_stores_the_same_rows_in_one_batch_or_in_many() {
+    let rows: Vec<UsageRow> = (0..9).map(|place| session(&place.to_string(), place)).collect();
+    let (mut whole, mut parts) = (Store::new(), Store::new());
+    whole.import(&rows, MORNING);
+    for batch in rows.chunks(2) {
+        parts.import(batch, MORNING);
+    }
+    assert_eq!((whole.generation(), parts.generation()), (1, 5));
+    for table in ["usage_rows", "usage_machine_fleet_order"] {
+        assert_eq!(whole.rows(table), parts.rows(table));
+    }
+}
+
+#[test]
+fn only_the_sessions_that_are_named_are_retired() {
+    let mut store = Store::new();
+    let mut elsewhere = session("one", 1);
+    elsewhere.source.harness_key = "cursor".to_owned();
+    store.import(&[session("one", 1), session("two", 1), elsewhere], MORNING);
+    let ids = ["one", "one", "three"].map(str::to_owned);
+    let retire = |store: &mut Store| retire_sessions(&mut store.writer, &desk(), "codex", &ids, instant(SAME_HOUR));
+    let retired = Retired {
+        retired: 1,
+        unmatched: 1,
+        ..Retired::default()
+    };
+    assert_eq!(retire(&mut store).unwrap(), retired);
+    assert_eq!(
+        store.read::<String>("SELECT harness_key || ' ' || source_session_id FROM usage_rows WHERE status = 'deleted'"),
+        ["codex one"]
+    );
+    let retired_before = Retired {
+        already_retired: 1,
+        unmatched: 1,
+        ..Retired::default()
+    };
+    assert_eq!(retire(&mut store).unwrap(), retired_before);
+
+    // A Session that its collector gives again counts again.
+    assert_eq!(store.import(&[session("one", 1)], SAME_HOUR).updated, 1);
+    assert_eq!(
+        store.read::<i64>("SELECT count(*) FROM usage_rows WHERE status = 'active'"),
+        [3]
+    );
+}
