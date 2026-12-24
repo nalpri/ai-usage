@@ -221,13 +221,29 @@ bun run check:rust    # crate boundaries, rustfmt, Clippy with warnings denied
 bun run test:rust
 ```
 
-The tests below share the engine lease and one store with the TypeScript application, so
-they need its dependencies. `bun run test:rust` leaves them out and CI runs them:
+The tests below run the TypeScript application or share a store with it, so they need its
+dependencies. `bun run test:rust` leaves them out and CI runs them:
 
 ```sh
 bun install --frozen-lockfile --ignore-scripts
 cargo test --package ai-usage-store-writer --test typescript -- --include-ignored
+cargo test --package ai-usage-store-writer --test rows_typescript -- --include-ignored
+cargo test --package ai-usage-web --test compare -- --ignored
 ```
+
+The second one does random operations on random stores in both languages, and
+compares every table after each. A failure prints the `SEED` to set again, and
+`STORES` asks for more than 20 stores. After a change to
+`packages/usage-store/src/local-rows.ts`, also write the expected values again:
+
+```sh
+bun crates/ai-usage-store-writer/tests/typescript/rows.js golden
+```
+
+The third one publishes synthetic stores, starts both web servers and asks each the
+same questions about reports and Sessions. `SEED` makes other stores and questions,
+`COUNT` more of them. The expected values that `test:rust` checks come from
+`crates/ai-usage-web/tests/golden/sessions.js` and `report.js` there.
 
 Tests may unwrap (`clippy.toml`). A function shared by the tests of a file in
 `tests/` is not a test to Clippy, so such a file allows `unwrap_used` itself.
@@ -236,13 +252,14 @@ Format with `cargo fmt --all`. The pre-commit hook leaves Rust alone, because
 
 Neither command starts the TypeScript application, since its packages may not be
 installed. The tests that run both applications together run on request, in
-throwaway directories: the engine protocol with either engine and client, and the
-configuration files that both write at once. They need `bun` and the installed
-packages. Run them when the protocol, the lock or the text of these files changes
-on either side:
+throwaway directories: the engine protocol with either engine and client, the Rust
+engine with the TypeScript command line, and the configuration files that both write
+at once. They need `bun` and the installed packages. Run them when the protocol, the
+lock or the text of these files changes on either side:
 
 ```sh
 cargo test -p ai-usage-control --test live -- --ignored
+cargo test -p ai-usage-engine --test live -- --ignored
 cargo test -p ai-usage-config --test writing --test updating -- --ignored
 ```
 
@@ -254,6 +271,17 @@ compare thousands of generated Sessions. A failure prints the seed to set again:
 ```sh
 bun crates/ai-usage-domain/tests/golden/make-session-facts.js
 cargo test -p ai-usage-domain --test session_facts -- --include-ignored
+```
+
+So do the rules that read the histories of Codex. After a change to them in
+`packages/local-machine` or `packages/local-collectors`, collect generated
+histories with both applications. `SEED` and `HOMES` choose which ones and how
+many. A change to what `CodexSession` holds, or to how it is read, also needs
+another `CACHE_VERSION` in `crates/ai-usage-sources/src/codex_sessions.rs`:
+
+```sh
+bun crates/ai-usage-sources/tests/golden/make-codex-sessions.js
+cargo test -p ai-usage-sources --test codex_sessions -- --include-ignored
 ```
 
 Build the candidate into a directory of its own, always in release mode:

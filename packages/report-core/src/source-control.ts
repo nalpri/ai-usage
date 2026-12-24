@@ -418,6 +418,8 @@ export interface SourcePublicationView {
   readonly dirty: boolean;
   readonly dirtyGeneration: number;
   readonly lastDurationMs?: number;
+  /** Why the last publication failed, for a reason that does not pass by itself. */
+  readonly lastFailure?: string;
   readonly lastOutcome: 'not-run' | 'success' | 'failed';
   readonly lastPublishedAt?: string;
   readonly pendingDemand: boolean;
@@ -635,6 +637,7 @@ const SourcePublicationSchema = Schema.Struct({
   dirty: Schema.Boolean,
   dirtyGeneration: Generation,
   lastDurationMs: Schema.optional(BoundedCount(sourceControlBounds.maxDurationMs)),
+  lastFailure: Schema.optional(BoundedText()),
   lastOutcome: Schema.Literals(['not-run', 'success', 'failed']),
   lastPublishedAt: Schema.optional(IsoTimestamp),
   pendingDemand: Schema.Boolean,
@@ -662,6 +665,9 @@ const SourcePublicationSchema = Schema.Struct({
     ...(publication.queued && publication.running
       ? [{ issue: 'Expected a publication queued or running, not both', path: ['queued'] }]
       : []),
+    ...(publication.lastFailure === undefined || publication.lastOutcome === 'failed'
+      ? []
+      : [{ issue: 'Expected a reason only when the last publication failed', path: ['lastFailure'] }]),
     ...(publication.dirty === publication.dirtyGeneration > publication.publishedGeneration
       ? []
       : [{ issue: 'Expected dirty exactly when the dirty generation is unpublished', path: ['dirty'] }]),
@@ -788,6 +794,7 @@ const copyPublication = (publication: DecodedPublication): SourcePublicationView
   rtkRequiredGeneration: publication.rtkRequiredGeneration,
   running: publication.running,
   ...(publication.lastDurationMs === undefined ? {} : { lastDurationMs: publication.lastDurationMs }),
+  ...(publication.lastFailure === undefined ? {} : { lastFailure: publication.lastFailure }),
   ...(publication.lastPublishedAt === undefined ? {} : { lastPublishedAt: publication.lastPublishedAt }),
   ...(publication.revision === undefined ? {} : { revision: publication.revision }),
 });

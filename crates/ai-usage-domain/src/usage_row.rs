@@ -218,7 +218,8 @@ impl TokenCounts {
 }
 
 impl ModelSegment {
-    fn empty(model: String) -> Self {
+    /// No work of this model.
+    pub const fn empty(model: String) -> Self {
         Self {
             cost_approx: 0.0,
             cost_known: true,
@@ -244,7 +245,8 @@ impl ModelSegment {
         self.cost_known || self.tokens().total() == 0
     }
 
-    fn add(&mut self, other: &Self) {
+    /// Counts more work of the same model.
+    pub fn add(&mut self, other: &Self) {
         self.cost_approx += other.cost_approx;
         self.cost_known &= other.is_cost_known();
         self.tok_cr += other.tok_cr;

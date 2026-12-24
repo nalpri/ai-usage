@@ -428,7 +428,7 @@ pinned reference misses that case, and so does a port that ignores the decision.
 | Decision | Where it is held |
 | --- | --- |
 | A quota reading alone publishes no report. The next publication carries it, and an engine that starts publishes once | `quota.provider-poll/reading-publishes-no-report`, and the comparison of every scenario |
-| Above 50,000 Sessions a publication fails once with a clear error and is not tried again for ever | Not held yet. 50,001 Sessions are too heavy for a scenario: the packet that ports the publication owes it, beside the workload `publication-160000` |
+| Above 50,000 Sessions a publication fails once with a clear error and is not tried again for ever | [`crates/ai-usage-engine/tests/publication.rs`](../crates/ai-usage-engine/tests/publication.rs), `a_store_with_more_sessions_than_a_report_can_have_is_told_and_left_until_it_changes`: 50,001 Sessions are too heavy for a scenario. The workload `publication-160000` is above the limit, so there is still no measure of it |
 
 A scenario must state facts that hold with and without these decisions. One whose
 facts are untrue of the reference so changed is `invalid` for a candidate, with
