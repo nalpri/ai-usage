@@ -72,6 +72,7 @@ const scopeOf = async (changedFiles: readonly string[]): Promise<Record<string, 
 const NOTHING = { browser: 'false', code: 'false', rust: 'false', verification: 'none' };
 const APPLICATION = { ...NOTHING, browser: 'true', code: 'true' };
 const RUST = { ...NOTHING, rust: 'true' };
+const SPECIFICATION = { ...APPLICATION, rust: 'true' };
 const HARNESS = { ...NOTHING, code: 'true', rust: 'true', verification: 'complete' };
 const TOOLCHAIN = { browser: 'true', code: 'true', rust: 'true', verification: 'fast' };
 
@@ -82,7 +83,7 @@ describe('PR Checks change scope', () => {
     // A tools test runs the hook command this file declares.
     ['the Claude Code hook configuration', ['.claude/settings.json'], { ...NOTHING, code: 'true' }],
     ['CLI code', ['apps/cli/src/main.ts'], { ...NOTHING, code: 'true' }],
-    ['workspace code', ['packages/usage-store/src/backup.ts'], APPLICATION],
+    ['workspace code', ['packages/web-contract/src/contract.ts'], APPLICATION],
     ['the verification harness', ['tools/verification/checks.ts'], HARNESS],
     ['a text of the verification harness', ['tools/verification/notes.md'], HARNESS],
     ['a name that Git would quote', ['tools/verification/né "x".json'], HARNESS],
@@ -114,6 +115,16 @@ describe('PR Checks change scope', () => {
       ['packages/report-core/src/source-control.ts'],
       { ...APPLICATION, rust: 'true' },
     ],
+    ...[
+      'report-core/src/merge-bundle.ts',
+      'usage-store/src/local-rows.ts',
+      'report-data/src/project-projection.ts',
+    ].map((file) => [`${file}, which the crates are compared with`, [`packages/${file}`], SPECIFICATION] as const),
+    [
+      'the collectors, which the crates are compared with',
+      ['packages/local-collectors/src/collectors/codex.ts'],
+      SPECIFICATION,
+    ],
     [
       'the events that the engine tells',
       ['packages/usage-engine-runtime/src/runtime.ts'],
@@ -137,7 +148,7 @@ describe('PR Checks change scope', () => {
     ['what checks the crates', ['tools/check-rust-boundaries.ts'], { ...APPLICATION, rust: 'true' }],
     [
       'Rust and application code',
-      ['crates/ai-usage-domain/src/lib.rs', 'packages/usage-store/src/backup.ts'],
+      ['crates/ai-usage-domain/src/lib.rs', 'packages/web-contract/src/contract.ts'],
       { ...APPLICATION, rust: 'true' },
     ],
   ] as const)('%s', async (_name, files, scope) => {

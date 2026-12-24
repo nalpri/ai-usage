@@ -136,14 +136,28 @@ const recordOf = (row) => {
   const { contentHash: _contentHash, ...content } = JSON.parse(row.row_json);
   const hash = chance(0.8) ? usageContentHash({ ...content, status: 'active' }) : digest('another content');
   const text = pick([keys, keys, keys, keys, [...keys].reverse(), [...keys, ...keys], ['no key']]).join('\n');
-  const broken = pick(['none', 'none', 'none', 'none', 'count', 'digest', 'bytes', 'harness']);
+  const broken = pick([
+    'none',
+    'none',
+    'none',
+    'none',
+    'none',
+    'count',
+    'part',
+    'digest',
+    'digest bytes',
+    'bytes',
+    'harness',
+  ]);
   const values = [
     literal(row.row_key),
     literal(broken === 'harness' ? 'another' : row.harness_key),
     1 + below(2),
     literal(hash),
-    text.split('\n').length + (broken === 'count' ? 1 : 0),
-    literal(digest(broken === 'digest' ? 'other keys' : text)),
+    text.split('\n').length + ({ count: 1, part: 0.5 }[broken] ?? 0),
+    broken === 'digest bytes'
+      ? `CAST(${literal(digest(text))} AS BLOB)`
+      : literal(digest(broken === 'digest' ? 'other keys' : text)),
     broken === 'bytes' ? `CAST(${literal(text)} AS BLOB)` : literal(text),
     below(2),
     literal('2026-06-01T09:00:00.000Z'),
@@ -177,6 +191,8 @@ const damageOf = (row, other) => {
     () => set("row_json = json_set(row_json, '$.source.machineLabel', 'Another')"),
     () => set("row_json = json_set(row_json, '$.usageUnavailable', json('true'))"),
     () => set(`content_hash = ${literal(digest('another'))}`),
+    () => set('content_hash = CAST(content_hash AS BLOB)'),
+    () => set('last_seen_at = CAST(last_seen_at AS BLOB)'),
     () => set("last_seen_at = 'no instant'"),
     () => set("last_seen_at = '2026-06-01T08:59:59.999Z'"),
     () => set("status = 'deleted'"),

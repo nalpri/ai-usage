@@ -16,12 +16,18 @@ pub mod savings;
 
 use ai_usage_domain::stored_row::RowMachine;
 use ai_usage_store::{StoreErrorReason, StoreFailure};
-use rusqlite::{Connection, OptionalExtension as _};
+use rusqlite::{Connection, OptionalExtension as _, Row};
 
 use crate::fleet_order;
 
 /// Writes the name of the machine beside a row. A trigger takes it off with every change of the row, so this comes after.
 const NAME_MACHINE: &str = "UPDATE usage_rows SET machine_label = ?, fleet_metadata_valid = 1 WHERE row_key = ?";
+
+/// A text of a stored row. SQLite also keeps bytes in a column of texts: they are read as no text, and one such row stops
+/// nothing.
+fn text_of(row: &Row<'_>, column: usize) -> Result<Option<String>, rusqlite::Error> {
+    Ok(row.get_ref(column)?.as_str().ok().map(str::to_owned))
+}
 
 fn invalid_input(message: &str) -> StoreFailure {
     StoreFailure::stated(StoreErrorReason::InvalidInput, message)
@@ -55,7 +61,7 @@ fn advance(store: &Connection, counter: &str) -> Result<(), rusqlite::Error> {
 
 /// Writes the order of the machines again when this one has another name there than in its row that was seen last.
 fn keep_fleet_order(store: &Connection, machine_id: &str) -> Result<(), StoreFailure> {
-    let seen: Option<String> = store
+    let seen = store
         .prepare_cached(
             "SELECT COALESCE(NULLIF(machine_label, ''), origin_machine_id)
              FROM usage_rows
@@ -63,11 +69,11 @@ fn keep_fleet_order(store: &Connection, machine_id: &str) -> Result<(), StoreFai
              ORDER BY last_seen_at DESC, row_key ASC
              LIMIT 1",
         )?
-        .query_row([machine_id], |row| row.get(0))
+        .query_row([machine_id], |row| text_of(row, 0))
         .optional()?;
-    let ordered: Option<String> = store
+    let ordered = store
         .prepare_cached("SELECT machine_label FROM usage_machine_fleet_order WHERE origin_machine_id = ?")?
-        .query_row([machine_id], |row| row.get(0))
+        .query_row([machine_id], |row| text_of(row, 0))
         .optional()?;
     if seen != ordered {
         fleet_order::rebuild(store)?;

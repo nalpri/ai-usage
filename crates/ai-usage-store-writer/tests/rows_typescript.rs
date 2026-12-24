@@ -124,8 +124,8 @@ fn count(met: &mut BTreeMap<String, u64>, answer: &Value) {
     }
 }
 
-/// A pass that comes in many batches advances `generation` more often than one that comes whole. Nothing that is
-/// published says so, besides the two columns that hold the counters.
+/// A pass that comes in many batches advances `generation` and `machine_fleet_generation` more often than one that comes
+/// whole. Nothing that is published says so, besides the two columns that hold the counters.
 #[test]
 #[ignore = "needs the dependencies of the TypeScript application"]
 fn a_report_is_the_same_however_many_batches_a_pass_had() {
@@ -167,11 +167,11 @@ fn a_report_is_the_same_however_many_batches_a_pass_had() {
 
     let [whole, parts] = stores.map(|path| {
         let store = Connection::open(&path).unwrap();
-        let generation: i64 = store
+        let generations: (i64, i64) = store
             .query_row(
-                "SELECT usage_store_generation FROM served_report_revisions",
+                "SELECT usage_store_generation, machine_fleet_generation FROM served_report_revisions",
                 [],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .unwrap();
         store
@@ -181,9 +181,9 @@ fn a_report_is_the_same_however_many_batches_a_pass_had() {
                  DELETE FROM usage_store_metadata WHERE key LIKE 'migration.%'",
             )
             .unwrap();
-        (generation, contents_of(&path))
+        (generations, contents_of(&path))
     });
-    assert_eq!((whole.0, parts.0), (2, 15));
+    assert_eq!((whole.0, parts.0), ((2, 2), (15, 15)));
     assert!(whole.1.rows["served_report_rows"].len() == rows.len());
     assert_eq!(whole.1, parts.1);
 }

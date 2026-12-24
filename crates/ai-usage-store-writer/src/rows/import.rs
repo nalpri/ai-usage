@@ -10,6 +10,7 @@ use rusqlite::{Connection, OptionalExtension as _, params};
 use super::savings::{self, Kept, Savings};
 use super::{
     NAME_MACHINE, advance_fleet_generation, advance_generation, coverage, invalid_input, keep_fleet_order, name_of,
+    text_of,
 };
 use crate::StoreWriter;
 
@@ -32,7 +33,8 @@ pub struct RowImport {
 /// Stores a batch in one transaction: all of it, or nothing. A batch that is imported again changes nothing but when its
 /// rows and savings were last seen.
 ///
-/// Of two rows of one Session the later one stays. A row without counters never replaces one that has some.
+/// A batch is short, since nothing else writes the store until it ends. The collectors give at most 500 rows at once, each
+/// Session one time. Of two rows of one Session the later one stays. A row without counters never replaces one that has some.
 pub fn import_batch(
     writer: &mut StoreWriter,
     machine: &RowMachine,
@@ -64,14 +66,15 @@ impl Incoming {
 
 /// What the store has under the key of a row.
 struct Known {
-    content_hash: String,
+    /// Missing where the store holds no text. The row is then written again.
+    content_hash: Option<String>,
     /// It counts, and this machine read it.
     is_current: bool,
     is_measured: bool,
     is_named: bool,
     is_same_day: bool,
     is_same_machine: bool,
-    last_seen_at: String,
+    last_seen_at: Option<String>,
 }
 
 fn write_rows(
@@ -102,11 +105,14 @@ fn write_rows(
                 continue;
             }
             Some(known) => {
-                let is_same = known.is_current && known.content_hash == row.content_hash();
-                let is_due = instant_ms(&known.last_seen_at).is_none_or(|seen| hour > seen.div_euclid(HEARTBEAT_MS));
+                let is_same = known.is_current && known.content_hash.as_deref() == Some(row.content_hash());
+                let seen_at = known.last_seen_at.as_deref();
+                let is_due = seen_at
+                    .and_then(instant_ms)
+                    .is_none_or(|seen| hour > seen.div_euclid(HEARTBEAT_MS));
                 let is_fleet_changed = is_due
                     || !(known.is_current && known.is_named && known.is_same_day && known.is_same_machine)
-                    || !(is_same || known.last_seen_at == now);
+                    || !(is_same || seen_at == Some(&now));
                 if !(is_same && known.is_named) {
                     update(store, row, machine, &now)?;
                 } else if is_fleet_changed {
@@ -116,7 +122,9 @@ fn write_rows(
                     import.unchanged += 1;
                 } else {
                     import.updated += 1;
-                    coverage::keep(store, row, &known.content_hash, &now)?;
+                    if let Some(replaced) = &known.content_hash {
+                        coverage::keep(store, row, replaced, &now)?;
+                    }
                 }
                 import.is_fleet_changed |= is_fleet_changed;
                 is_report_changed |= !is_same;
@@ -149,13 +157,13 @@ fn find(store: &Connection, row: &StoredRow, machine: &RowMachine) -> Result<Opt
             params![row.row_key(), active_date(row), machine.id, name_of(machine)],
             |columns| {
                 Ok(Known {
-                    content_hash: columns.get(0)?,
+                    content_hash: text_of(columns, 0)?,
                     is_current: columns.get(1)?,
                     is_measured: columns.get(2)?,
                     is_named: columns.get(3)?,
                     is_same_day: columns.get(4)?,
                     is_same_machine: columns.get(5)?,
-                    last_seen_at: columns.get(6)?,
+                    last_seen_at: text_of(columns, 6)?,
                 })
             },
         )

@@ -7,15 +7,12 @@ use ai_usage_store::text_order::TextOrder;
 use ai_usage_store::usage_row::UsageRow;
 use ai_usage_store::{StoreError, StoreFailure};
 use jiff::Timestamp;
-use rusqlite::{Connection, OptionalExtension as _, params, params_from_iter};
+use rusqlite::{Connection, OptionalExtension as _, params};
 
-use super::{NAME_MACHINE, advance_fleet_generation, advance_generation, invalid_input, keep_fleet_order};
+use super::{NAME_MACHINE, advance_fleet_generation, advance_generation, invalid_input, keep_fleet_order, text_of};
 use crate::StoreWriter;
 
 const RETIRE: &str = "retireLocalRows";
-
-/// How many Sessions one statement looks for.
-const LOOKUP: usize = 400;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Retired {
@@ -46,31 +43,26 @@ pub fn retire_sessions(
     if session_ids.iter().any(String::is_empty) {
         return refused("Source session ids must be non-empty.");
     }
-    let mut named = HashSet::new();
-    let sessions: Vec<&str> = session_ids
-        .iter()
-        .map(String::as_str)
-        .filter(|session| named.insert(*session))
-        .collect();
+    let sessions: HashSet<&str> = session_ids.iter().map(String::as_str).collect();
     if sessions.is_empty() {
         return Ok(Retired::default());
     }
     let now = format!("{retired_at:.3}");
     writer.transaction(RETIRE, |transaction| {
         let order = TextOrder::new()?;
-        let mut result = Retired::default();
-        for sessions in sessions.chunks(LOOKUP) {
-            let rows = rows_of(transaction, machine, harness_key, sessions)?;
-            let matched: HashSet<&str> = rows.iter().map(|row| row.session.as_str()).collect();
-            result.unmatched += sessions.len() - matched.len();
-            for row in &rows {
-                if row.is_retired {
-                    result.already_retired += 1;
-                } else if retire(transaction, machine, harness_key, row.id, &order, &now)? {
-                    result.retired += 1;
-                } else {
-                    result.skipped += 1;
-                }
+        let rows = rows_of(transaction, machine, harness_key, &sessions)?;
+        let matched: HashSet<&str> = rows.iter().map(|row| row.session.as_str()).collect();
+        let mut result = Retired {
+            unmatched: sessions.len() - matched.len(),
+            ..Retired::default()
+        };
+        for row in &rows {
+            if row.is_retired {
+                result.already_retired += 1;
+            } else if retire(transaction, machine, harness_key, row.id, &order, &now)? {
+                result.retired += 1;
+            } else {
+                result.skipped += 1;
             }
         }
         if result.retired > 0 {
@@ -88,30 +80,32 @@ struct Candidate {
     is_retired: bool,
 }
 
+/// The rows of these Sessions. No index leads to a Session, so all rows of the machine are read, and only once.
 fn rows_of(
     store: &Connection,
     machine: &RowMachine,
     harness_key: &str,
-    sessions: &[&str],
+    sessions: &HashSet<&str>,
 ) -> Result<Vec<Candidate>, rusqlite::Error> {
-    let of_sessions = [machine.id.as_str(), harness_key]
-        .into_iter()
-        .chain(sessions.iter().copied());
-    store
-        .prepare(&format!(
-            "SELECT rowid, source_session_id, status = 'deleted' FROM usage_rows
-             WHERE origin_machine_id = ? AND harness_key = ? AND source_authority = 'local-observed'
-               AND status IN ('active', 'deleted') AND source_session_id IN ({})",
-            vec!["?"; sessions.len()].join(", ")
-        ))?
-        .query_map(params_from_iter(of_sessions), |row| {
-            Ok(Candidate {
+    let mut statement = store.prepare_cached(
+        "SELECT rowid, source_session_id, status = 'deleted' FROM usage_rows
+         WHERE origin_machine_id = ? AND harness_key = ? AND source_authority = 'local-observed'
+           AND status IN ('active', 'deleted')",
+    )?;
+    let mut rows = statement.query([&machine.id, harness_key])?;
+    let mut found = Vec::new();
+    while let Some(row) = rows.next()? {
+        if let Ok(session) = row.get_ref(1)?.as_str()
+            && sessions.contains(session)
+        {
+            found.push(Candidate {
                 id: row.get(0)?,
-                session: row.get(1)?,
+                session: session.to_owned(),
                 is_retired: row.get(2)?,
-            })
-        })?
-        .collect()
+            });
+        }
+    }
+    Ok(found)
 }
 
 /// Retires one row, unless it breaks a rule or is not what its columns say.
@@ -142,8 +136,7 @@ fn retire(
             let Some((checked, stored)) = checked.zip(StoredJson::read(json).ok()) else {
                 return Ok(None);
             };
-            let row_key: String = columns.get(0)?;
-            Ok(Some((row_key, checked.machine_name(), stored)))
+            Ok(text_of(columns, 0)?.map(|row_key| (row_key, checked.machine_name(), stored)))
         })
         .optional()?
         .flatten();
