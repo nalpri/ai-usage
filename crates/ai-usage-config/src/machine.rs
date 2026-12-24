@@ -1,6 +1,7 @@
 //! The identity of this machine, which every stored Session and quota observation carries.
 
 use serde_json::{Map, Value};
+use uuid::Uuid;
 
 use crate::field::{Members, Parsed};
 
@@ -13,6 +14,16 @@ pub struct Machine {
 }
 
 impl Machine {
+    /// A machine that is new to ai-usage, under the name of its host.
+    pub(crate) fn new(host: &str) -> Self {
+        let id = Uuid::new_v4().to_string();
+        let label = if host.is_empty() { "This machine" } else { host }.to_owned();
+        let mut document = Map::new();
+        document.insert("id".to_owned(), Value::from(id.as_str()));
+        document.insert("label".to_owned(), Value::from(label.as_str()));
+        Self { id, label, document }
+    }
+
     pub(crate) fn parse(document: Map<String, Value>) -> Parsed<Self> {
         let members = Members::of_document(&document);
         let id = members.required("id")?.text_that(|id| !id.is_empty())?;
