@@ -6,6 +6,7 @@ import { DELEGATION_MUTATIONS } from './delegation';
 import { FILE_TRANSFER_MUTATIONS } from './file-transfer';
 import { MCP_MUTATIONS } from './mcp';
 import type { Mutation } from './mutation';
+import { OPENCODE_MUTATIONS } from './opencode';
 import { QUOTA_MUTATIONS } from './quota';
 import { REFUSAL_MUTATIONS } from './refusal';
 import { REFUSED_STORE_MUTATIONS } from './refused-stores';
@@ -25,6 +26,7 @@ export const MUTATIONS: readonly Mutation[] = [
   ...DELEGATION_MUTATIONS,
   ...COLLECTION_MUTATIONS,
   ...CODEX_MUTATIONS,
+  ...OPENCODE_MUTATIONS,
   ...SESSION_MUTATIONS,
   ...REFUSED_STORE_MUTATIONS,
   ...FILE_TRANSFER_MUTATIONS,
