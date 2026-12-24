@@ -158,12 +158,12 @@ for (const kind of ENGINES) {
       await machine.startEngine(kind);
       await page.goto('/quotas');
       await openSources(page);
-      const kept = page.waitForResponse((response) => response.url().endsWith(COMMAND));
       await press(page, 'Enabled', 'Space');
-      // The box changes at once. The engine answers when it has written that down.
-      expect((await kept).status()).toBe(200);
       await expect(codexLimits(page).getByRole('checkbox')).not.toBeChecked();
-      await expect(codexLimits(page).getByRole('button', { name: 'Run now' })).toBeDisabled();
+      const run = codexLimits(page).getByRole('button', { name: 'Run now' });
+      await expect(run).toBeDisabled();
+      // The box changes at once. The reason changes when the engine tells that the source is off, which it writes down first.
+      await expect(run).toHaveAttribute('title', 'Enable this source before running it.');
 
       await machine.stopEngine();
       await machine.startEngine(kind);
