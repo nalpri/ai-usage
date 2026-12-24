@@ -66,6 +66,12 @@ impl FileIdentity {
     }
 }
 
+/// The path from the root. SQLite must get it so: it reads a name that begins with `file:` as a URI, which can lead to
+/// another file than the one that was checked here.
+pub fn absolute(path: &Path) -> Result<PathBuf, PrivateFileError> {
+    std::path::absolute(path).map_err(|error| PrivateFileError::io(path, error))
+}
+
 /// The metadata of the path itself, never of what a link points at. `None` when nothing is there. A path that leads
 /// through a file is wrong, and fails.
 pub fn metadata_of(path: &Path) -> Result<Option<Metadata>, PrivateFileError> {
@@ -109,7 +115,29 @@ pub fn inspect(database: &Path) -> Result<StoreIdentity, PrivateFileError> {
 /// Fails when the path no longer names the files that were inspected. It narrows an accidental replacement during the
 /// open, and is no protection from a process of the same user that swaps the file and puts it back.
 pub fn require_unchanged(database: &Path, inspected: StoreIdentity) -> Result<(), PrivateFileError> {
-    if inspect(database)? == inspected {
+    same(inspect(database)?, inspected)
+}
+
+/// Which files the path names now. [`inspect`] also checks that they are private.
+pub fn identity_of(database: &Path) -> Result<StoreIdentity, PrivateFileError> {
+    let of = |path: &Path| {
+        let metadata = metadata_of(path)?.ok_or(PrivateFileError::DatabaseUnavailable)?;
+        Ok(FileIdentity::of(&metadata))
+    };
+    Ok(StoreIdentity {
+        database: of(database)?,
+        directory: of(database.parent().unwrap_or(Path::new(".")))?,
+    })
+}
+
+/// Fails when the path no longer names the files that a connection has open. SQLite goes on with those wherever they
+/// are, while another connection opens what is at the path now.
+pub fn require_held(database: &Path, held: StoreIdentity) -> Result<(), PrivateFileError> {
+    same(identity_of(database)?, held)
+}
+
+fn same(found: StoreIdentity, expected: StoreIdentity) -> Result<(), PrivateFileError> {
+    if found == expected {
         Ok(())
     } else {
         Err(PrivateFileError::IdentityChanged)

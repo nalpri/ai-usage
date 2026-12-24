@@ -8,6 +8,8 @@
     reason = "the helpers of these tests fail with the test"
 )]
 
+mod older_stores;
+
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
@@ -17,6 +19,7 @@ use ai_usage_platform::clock::Clock;
 use ai_usage_store::StoreSnapshot;
 use ai_usage_store_writer::quota::{QuotaBatch, QuotaCursorUpdate, QuotaItem, QuotaSourceKey, import_batch};
 use ai_usage_store_writer::{LeaseError, LeaseRequest, LeaseState, StoreWriter, WriterLease, inspect_lease};
+use older_stores::{Contents, OlderStores, contents_of};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -310,7 +313,11 @@ fn import(store: &Path, is_rust: bool, readings: &[Value]) -> [u64; 3] {
             cursors: Vec::new(),
             imported_at: "2026-07-15T12:00:00Z".parse().unwrap(),
         };
-        let result = import_batch(&mut StoreWriter::open(store).unwrap(), &batch).unwrap();
+        let result = import_batch(
+            &mut StoreWriter::open(store, &Clock::from_environment().unwrap()).unwrap(),
+            &batch,
+        )
+        .unwrap();
         return [result.inserted, result.coalesced, result.unchanged].map(|count| u64::try_from(count).unwrap());
     }
     let batch = json!({ "checkpointUpdates": [], "importedAt": "2026-07-15T12:00:00.000Z", "items": readings });
@@ -386,8 +393,75 @@ fn a_text_cut_inside_a_character_is_stored_as_the_typescript_application_stores_
         }],
         imported_at: "2026-07-15T12:00:00Z".parse().unwrap(),
     };
-    import_batch(&mut StoreWriter::open(&rust.database()).unwrap(), &batch).unwrap();
+    import_batch(
+        &mut StoreWriter::open(&rust.database(), &Clock::from_environment().unwrap()).unwrap(),
+        &batch,
+    )
+    .unwrap();
     assert_eq!(quota_rows(&rust.database()), quota_rows(&typescript.database()));
+}
+
+#[test]
+#[ignore = "needs the dependencies of the TypeScript application"]
+fn both_applications_bring_an_older_store_to_the_same_one() {
+    let root = TempDir::new().unwrap();
+    let stores = OlderStores::load();
+    let cases: Vec<_> = stores.cases.iter().filter(|case| case.failure.is_none()).collect();
+    let path_of = |language: &str, index: usize| root.path().join(format!("{language}-{index}/usage-store.sqlite"));
+    let clock = Clock::frozen(stores.now.parse().unwrap());
+    let migrate_all = |language: &str, is_rust: bool| {
+        let paths: Vec<PathBuf> = (0..cases.len()).map(|index| path_of(language, index)).collect();
+        if is_rust {
+            for path in &paths {
+                drop(StoreWriter::open(path, &clock).unwrap());
+            }
+        } else {
+            ask_typescript("migrate", &json!({ "dbPaths": paths, "now": stores.now }));
+        }
+    };
+    let contents = |language: &str| -> Vec<Contents> {
+        (0..cases.len())
+            .map(|index| contents_of(&path_of(language, index)))
+            .collect()
+    };
+    let copies = |language: &str| -> Vec<Option<Value>> {
+        (0..cases.len())
+            .map(|index| {
+                let directory = path_of(language, index).with_file_name("backups").join("pre-migration");
+                let files = std::fs::read_dir(directory).ok()?;
+                let mut manifests = files
+                    .map(|file| file.unwrap().path())
+                    .filter(|path| path.extension().is_some_and(|extension| extension == "json"));
+                let manifest = std::fs::read(manifests.next().unwrap()).unwrap();
+                assert_eq!(manifests.next(), None);
+                let mut manifest: Value = serde_json::from_slice(&manifest).unwrap();
+                // Two SQLite versions write the same copy with other bytes.
+                manifest
+                    .as_object_mut()
+                    .unwrap()
+                    .retain(|name, _| name != "bytes" && name != "sha256");
+                Some(manifest)
+            })
+            .collect()
+    };
+    for (index, case) in cases.iter().enumerate() {
+        for language in ["rust", "typescript"] {
+            stores.build(case, &path_of(language, index));
+        }
+    }
+    migrate_all("rust", true);
+    migrate_all("typescript", false);
+    let migrated = contents("rust");
+    assert_eq!(migrated, contents("typescript"));
+    assert_eq!(copies("rust"), copies("typescript"));
+
+    // Each finds nothing left to do in the stores of the other.
+    let before = (copies("rust"), copies("typescript"));
+    migrate_all("typescript", true);
+    migrate_all("rust", false);
+    assert_eq!(migrated, contents("rust"));
+    assert_eq!(migrated, contents("typescript"));
+    assert_eq!((copies("rust"), copies("typescript")), before);
 }
 
 #[test]

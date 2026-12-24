@@ -11,6 +11,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
+use ai_usage_platform::clock::Clock;
 use ai_usage_store_writer::StoreWriter;
 use rusqlite::Connection;
 use tempfile::TempDir;
@@ -120,7 +121,10 @@ fn it_answers_on_the_loopback_until_it_is_told_to_stop() {
 fn it_stops_in_the_middle_of_a_read_that_does_not_end() {
     let home = TempDir::new().unwrap();
     let database = home.path().join(".config/ai-usage/usage-store.sqlite");
-    StoreWriter::open(&database).unwrap().quiesce().unwrap();
+    StoreWriter::open(&database, &Clock::from_environment().unwrap())
+        .unwrap()
+        .quiesce()
+        .unwrap();
     Connection::open(&database)
         .unwrap()
         .execute_batch(
