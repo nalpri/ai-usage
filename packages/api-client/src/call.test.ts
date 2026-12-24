@@ -91,6 +91,32 @@ describe('a call', () => {
     expect<unknown>(await history(range, { origin })).toEqual(unreachable);
   });
 
+  test('keeps the status of an answer that breaks off', async () => {
+    for (const status of [200, 500]) {
+      const broken = new ReadableStream<Uint8Array>({
+        start: (body) => body.enqueue(new TextEncoder().encode('{"coverage":')),
+      });
+      const asked = Promise.withResolvers<void>();
+      const origin = serverOf(() => {
+        asked.resolve();
+        return new Response(broken, { status });
+      });
+      const called = history(range, { origin });
+      await asked.promise;
+      // The head and the first bytes are there, and then the connection is gone.
+      await Bun.sleep(100);
+      await servers.at(-1)?.stop(true);
+      expect<unknown>(await called).toEqual({
+        error: expect.objectContaining({
+          code: 'IncompatibleAnswer',
+          data: { mismatch: { expected: 'an answer that is whole', path: '' }, status },
+        }),
+        ok: false,
+        status,
+      });
+    }
+  });
+
   test('rejects with the reason of a caller who gave up', async () => {
     const asked = Promise.withResolvers<void>();
     const never = Promise.withResolvers<Response>();
