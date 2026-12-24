@@ -1,4 +1,5 @@
 import type { WebContractClient } from '@ai-usage/web-contract';
+import { ORPCError } from '@orpc/client';
 import { error } from '@sveltejs/kit';
 import { createLimitedWebRpcClient } from './rpc-client.ts';
 
@@ -18,7 +19,10 @@ export const openingRpcClient = (...limits: readonly AbortSignal[]): WebContract
     OPTIONAL.has(operation) ? [...limits, AbortSignal.timeout(OPTIONAL_LIMIT_MS)] : limits,
   );
 
-/** What a page opens with. When the server does not give it in time, the page of the address says so, with a Retry. */
+/**
+ * What a page opens with. When the server refuses it or does not give it in time, the page of the address says so, with a
+ * Retry. Whatever else is thrown is a failure of this page.
+ */
 export const openedWith = async <Answer>(read: (rpc: WebContractClient) => Promise<Answer>): Promise<Answer> => {
   const limit = new AbortController();
   const timer = setTimeout(() => limit.abort(), PAGE_LIMIT_MS);
@@ -29,6 +33,9 @@ export const openedWith = async <Answer>(read: (rpc: WebContractClient) => Promi
     }
   } catch (cause) {
     if (!limit.signal.aborted) {
+      if (cause instanceof ORPCError) {
+        error(cause.status, cause.message);
+      }
       throw cause;
     }
   } finally {
