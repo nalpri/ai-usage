@@ -25,6 +25,25 @@ const filesHolding = async (
   return holding;
 };
 
+/** The same sandbox, with all that any program says handed to `hear` before anything of it is set aside. */
+export const overheard = <Listened extends Pick<Sandbox, 'run' | 'start'>>(
+  sandbox: Listened,
+  hear: (said: StepResult, asked: StepRequest) => void,
+): Listened => {
+  const listen = (request: StepRequest, result: StepResult): StepResult => {
+    hear(result, request);
+    return result;
+  };
+  return {
+    ...sandbox,
+    run: async (request: StepRequest): Promise<StepResult> => listen(request, await sandbox.run(request)),
+    start: (request: StepRequest): RunningStep => {
+      const running = sandbox.start(request);
+      return { ...running, finished: running.finished.then((result) => listen(request, result)) };
+    },
+  };
+};
+
 /**
  * Listens to all that a program says for values nobody may be told, before anything of it is set aside as telemetry,
  * and then looks for them in what it wrote. It tells where one was repeated and never which: observations are published.
@@ -34,10 +53,6 @@ export const listenFor = <Listened extends Pick<Sandbox, 'run' | 'start'>>(
   values: readonly string[] = [],
 ) => {
   let isSaid = false;
-  const listen = (result: StepResult): StepResult => {
-    isSaid ||= values.some((value) => result.stderr.includes(value) || result.stdout.includes(value));
-    return result;
-  };
   return {
     betrayed: async (
       work: string,
@@ -48,13 +63,8 @@ export const listenFor = <Listened extends Pick<Sandbox, 'run' | 'start'>>(
       const betrays = [...(isSaid ? ['output'] : []), ...files.map((file) => placeOf(file, places))];
       return betrays.length === 0 ? {} : { betrays };
     },
-    sandbox: {
-      ...sandbox,
-      run: async (request: StepRequest): Promise<StepResult> => listen(await sandbox.run(request)),
-      start: (request: StepRequest): RunningStep => {
-        const running = sandbox.start(request);
-        return { ...running, finished: running.finished.then(listen) };
-      },
-    },
+    sandbox: overheard(sandbox, ({ stderr, stdout }) => {
+      isSaid ||= values.some((value) => stderr.includes(value) || stdout.includes(value));
+    }),
   };
 };

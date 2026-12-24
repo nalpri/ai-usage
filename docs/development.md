@@ -244,6 +244,13 @@ compares every table after each. A failure prints the `SEED` to set again, and
 bun crates/ai-usage-store-writer/tests/typescript/rows.js golden
 ```
 
+After a change to `session-launch-edge-store.ts` there:
+
+```sh
+bun crates/ai-usage-store-writer/tests/golden/make-launches.js
+cargo test --package ai-usage-store-writer --test launches -- --include-ignored
+```
+
 The third one publishes synthetic stores, starts both web servers and asks each the
 same questions about reports and Sessions. `SEED` makes other stores and questions,
 `COUNT` more of them. The expected values that `test:rust` checks come from
@@ -411,13 +418,13 @@ checkout, with a script in the place of the Codex client:
 AI_USAGE_STATIC_E2E_CANDIDATE=/absolute/directory bun run --cwd apps/web test:e2e-static
 ```
 
-The scenarios about campaigns hold for the application in use too. After
-`bun run build`, this opens them there. It tells whether an expectation is the
+The scenarios about the Overview, the Observatory and campaigns hold for the
+application in use too. After `bun run build`, this opens them there. It tells whether an expectation is the
 application's or only that of its port:
 
 ```sh
 AI_USAGE_STATIC_E2E_APPLICATION=TypeScript AI_USAGE_STATIC_E2E_CANDIDATE=/absolute/directory \
-  bun run --cwd apps/web test:e2e-static campaigns
+  bun run --cwd apps/web test:e2e-static campaigns observatory overview
 ```
 
 After the build, verify that server-only capabilities stay out of the emitted

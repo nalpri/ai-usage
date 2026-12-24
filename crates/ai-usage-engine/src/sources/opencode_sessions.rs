@@ -43,6 +43,7 @@ impl OpencodeSessions {
             row_count: collection.row_count(),
             harness_key: "opencode",
             retired_session_ids: std::mem::take(&mut collection.retired_session_ids),
+            launches: Vec::new(),
             warnings: std::mem::take(&mut collection.warnings),
             batches: collection,
         }))

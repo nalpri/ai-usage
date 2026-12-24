@@ -8,8 +8,6 @@
 mod analytics;
 mod capture;
 mod desktop_titles;
-mod git_files;
-mod projects;
 mod ranks;
 mod rows;
 
@@ -19,6 +17,7 @@ use ai_usage_domain::provenance::InvalidPrice;
 use ai_usage_domain::served_row::{ProjectAssignment, ServedRow};
 use ai_usage_domain::time_zone::ReportTimeZone;
 use ai_usage_platform::time_zone;
+use ai_usage_store::projects::{Projects, Sources};
 use ai_usage_store::text_order::TextOrder;
 use ai_usage_store::{StoreErrorReason, StoreFailure};
 use jiff::Timestamp;
@@ -30,7 +29,6 @@ use crate::served::{MAX_SESSIONS, ReportSettings};
 use analytics::{Analytics, Names, SessionNumbers};
 use capture::{Authority, StoredSession};
 use desktop_titles::DesktopTitles;
-use projects::{Projects, Sources};
 
 /// A report whose rows are still in the store. It is only good for the transaction it was assembled in.
 pub(crate) struct Report {

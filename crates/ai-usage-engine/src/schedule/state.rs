@@ -218,7 +218,7 @@ impl State {
         Start::Run
     }
 
-    /// Takes a job back that will never have its turn, because the engine stops.
+    /// Takes a job back that will never have its turn, because the engine ends.
     pub(crate) fn withdraw(&mut self, job: Job, now: Timestamp) {
         self.queue_depth = self.queue_depth.saturating_sub(1);
         self.source_mut(job.source).phase = JobPhase::None;

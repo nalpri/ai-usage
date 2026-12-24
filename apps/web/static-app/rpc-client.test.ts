@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { isDefinedError, ORPCError } from '@orpc/client';
 import { isExpectedPrefetchFailure } from '../src/lib/features/shell/prefetch-errors';
-import { createBrowserWebRpcClient } from './rpc-client';
+import { createBrowserWebRpcClient, createLimitedWebRpcClient } from './rpc-client';
 
 const RANGE = { from: '2026-07-15T09:00:00.000Z', to: '2026-07-15T11:00:00.000Z' };
 const HISTORY = {
@@ -33,6 +33,12 @@ beforeEach(() => {
 afterEach(() => {
   globalThis.fetch = realFetch;
 });
+
+/** A server that never answers: the request ends when who made it gives it up. */
+const neverAnswers = (signal: AbortSignal | null): Promise<Response> =>
+  new Promise((_, reject) => {
+    signal?.addEventListener('abort', () => reject(signal.reason));
+  });
 
 const refusalOf = async (call: Promise<unknown>): Promise<ORPCError<string, unknown>> => {
   const refusal: unknown = await call.then(
@@ -164,15 +170,35 @@ describe('the client of the static pages', () => {
     const rpc = createBrowserWebRpcClient();
     const abort = new AbortController();
     const reason = new Error('left');
-    answer = (signal) =>
-      new Promise((_resolve, reject) => {
-        signal?.addEventListener('abort', () => reject(signal.reason));
-      });
+    answer = neverAnswers;
     const call = rpc.quota.history(RANGE, { signal: abort.signal });
     abort.abort(reason);
     expect(await call.catch((error: unknown) => error)).toBe(reason);
 
     expect(await rpc.quota.history(RANGE, { signal: abort.signal }).catch((error: unknown) => error)).toBe(reason);
     expect(requests).toHaveLength(1);
+  });
+
+  test('waits for an answer as long as its limit, and tells that it did not come', async () => {
+    answer = neverAnswers;
+    const limit = new AbortController();
+    const rpc = createLimitedWebRpcClient((operation) => (operation === 'quota/history' ? [limit.signal] : []));
+    const call = refusalOf(rpc.quota.history(RANGE));
+    limit.abort();
+    const refusal = await call;
+    expect(refusal).toMatchObject({ code: 'TIMEOUT', message: 'The web server did not answer in time.' });
+    expect(isExpectedPrefetchFailure(refusal)).toBe(true);
+
+    answer = () => Promise.resolve(Response.json({}));
+    expect(await refusalOf(rpc.quota.announcements({}))).toMatchObject({ code: 'IncompatibleAnswer' });
+  });
+
+  test('gives up with the caller before its limit', async () => {
+    answer = neverAnswers;
+    const [caller, limit] = [new AbortController(), new AbortController()];
+    const reason = new Error('left');
+    const call = createLimitedWebRpcClient(() => [limit.signal]).quota.history(RANGE, { signal: caller.signal });
+    caller.abort(reason);
+    expect(await call.catch((error: unknown) => error)).toBe(reason);
   });
 });

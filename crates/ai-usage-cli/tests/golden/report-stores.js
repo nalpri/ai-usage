@@ -18,7 +18,7 @@ const [{ publishServedReportRevision, updateUsageMachineLabel }, { normalizeUsag
 
 export const NOW = '2026-07-15T12:00:00.000Z';
 export const MACHINE = { id: 'machine-1', label: 'Desk' };
-const LAPTOP = { id: 'machine-2', label: 'Portable 🦀' };
+export const LAPTOP = { id: 'machine-2', label: 'Portable 🦀' };
 const MINUTE = 60_000;
 const PRIVATE = 0o700;
 export const DATABASE = '.config/ai-usage/usage-store.sqlite';
@@ -123,7 +123,7 @@ export const withoutSource = (rows) =>
   `UPDATE served_report_rows SET source_row_json = json_remove(source_row_json, '$.source') WHERE ${rows}; ${MEASURED}`;
 
 /** Publishes the rows as the one revision of a new store. */
-export const publish = async (dbPath, { damage, rows, support = supportOf() }) => {
+export const publish = async (dbPath, { aliases = [], damage, rows, support = supportOf() }) => {
   await mkdir(path.dirname(dbPath), { mode: PRIVATE, recursive: true });
   await effect.runPromise(updateUsageMachineLabel({ dbPath, machine: MACHINE, updatedAt: new Date(NOW) }));
   if (rows !== undefined) {
@@ -132,7 +132,7 @@ export const publish = async (dbPath, { damage, rows, support = supportOf() }) =
         assemble: () => ({
           configFingerprint: 'c'.repeat(64),
           generatedAt: support.generatedAt,
-          projectAliases: [],
+          projectAliases: aliases,
           projectGroupConfigs: support.projectGroupConfigs ?? [],
           rows,
           sourceAuthorities: rows.map(() => 'local-observed'),
@@ -148,6 +148,26 @@ export const publish = async (dbPath, { damage, rows, support = supportOf() }) =
   if (damage !== undefined) {
     const database = new Database(dbPath);
     database.run(damage);
+    database.close();
+  }
+};
+
+/** What the reference left in the tables of its reports, as statements for a store of the same version. */
+export const contentOf = (file) => {
+  const database = new Database(file, { readonly: true });
+  try {
+    const [{ user_version: version }] = database.query('PRAGMA user_version').all();
+    const tables = database
+      .query("SELECT name FROM sqlite_schema WHERE type = 'table' AND name GLOB 'served_*' ORDER BY name")
+      .all();
+    const statements = tables.flatMap(({ name }) => {
+      const columns = database.query('SELECT name FROM pragma_table_info(?) ORDER BY cid').all(name);
+      const values = columns.map((column) => `quote("${column.name}")`).join(" || ',' || ");
+      const rows = database.query(`SELECT ${values} AS row FROM "${name}"`).all();
+      return rows.map(({ row }) => `INSERT INTO "${name}" VALUES (${row})`);
+    });
+    return { statements, version };
+  } finally {
     database.close();
   }
 };
@@ -188,6 +208,23 @@ export const run = async (program, home, options, zone) => {
   return { code, stderr: stderr.replaceAll(home, '<home>'), stdout };
 };
 
+const EXCERPT = 160;
+
+/** Where two answers begin to differ, or nothing. */
+export const differenceOf = (expected, actual) => {
+  for (const name of ['code', 'stderr', 'stdout']) {
+    const [left, right] = [String(expected[name]), String(actual[name])];
+    if (left !== right) {
+      let at = 0;
+      while (left[at] === right[at]) {
+        at += 1;
+      }
+      const excerpt = (text) => JSON.stringify(text.slice(Math.max(0, at - EXCERPT / 2), at + EXCERPT));
+      return `${name} at ${at}\n  expected ${excerpt(left)}\n  actual   ${excerpt(right)}`;
+    }
+  }
+};
+
 /** Numbers that are the same for the same seed, as Park and Miller make them. */
 export const randomOf = (seed) => {
   const modulus = 2_147_483_647;
@@ -205,7 +242,7 @@ export const randomOf = (seed) => {
 };
 
 /** What a cut in the middle of a character leaves. */
-const HALF = '🦀'.slice(0, 1);
+export const HALF = '🦀'.slice(0, 1);
 
 const NAMES = [
   'Fix the parser',
@@ -305,7 +342,7 @@ const savingsOf = (random) => {
   return random.chance(0.8) ? { rtkCommandCount: random.below(9), rtkOutputTokens: input - saved, ...shown } : shown;
 };
 
-const rowOf = (random, index, count) => {
+export const randomRow = (random, index, count) => {
   // Few moments, so that many Sessions have the same.
   const minutes = random.pick([random.below(8), random.below(3000), random.below(60) * 1440, 500]);
   const isDated = random.chance(0.95);
@@ -348,6 +385,27 @@ const rowOf = (random, index, count) => {
   });
 };
 
+/** Options that say which Sessions are shown, and how. */
+export const randomView = (random) => {
+  const line = [];
+  const maybe = (share, ...options) => {
+    if (random.chance(share)) {
+      line.push(...options);
+    }
+  };
+  maybe(0.6, random.pick(['--json', '--csv', '--payload-json']));
+  maybe(0.3, '--sort', random.pick(['date', 'tokens', 'cost']));
+  maybe(0.25, '--limit', String(1 + random.below(40)));
+  maybe(0.2, '--min-tokens', String(random.pick([1, 500, 100_000, 5_000_000])));
+  maybe(0.2, '--since', random.pick(['5h', '30d', '3w', '1d', '0h', '900w']));
+  maybe(0.2, '--project', random.pick(['atlas', 'ATLAS', 'étude', '=', '🦀', 'nothing']));
+  maybe(0.2, '--harness', random.pick(['claude', 'codex', 'opencode', 'CURSOR']));
+  maybe(0.15, '--no-cursor');
+  maybe(0.4, random.pick(['--color', '--no-color']));
+  maybe(0.3, '--wide');
+  return line;
+};
+
 const WARNINGS = [
   { message: 'Something about nobody.' },
   { harness: 'codex', message: 'Codex said so.', operation: 'codex.sessions' },
@@ -359,7 +417,7 @@ const WARNINGS = [
 /** A store of any shape that the reference accepts. */
 export const randomStore = (random) => {
   const count = random.pick([0, 1, 2, 8, 30, 90]);
-  const rows = Array.from({ length: count }, (_, index) => rowOf(random, index, count));
+  const rows = Array.from({ length: count }, (_, index) => randomRow(random, index, count));
   return {
     rows,
     support: supportOf({

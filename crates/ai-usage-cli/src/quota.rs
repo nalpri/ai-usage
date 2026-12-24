@@ -54,7 +54,7 @@ impl Program<'_> {
                 self.show(providers, is_json, colours, output).await?;
                 // The stored readings are still an answer, but nobody may take them for what the providers just said. When
                 // this cannot be written, the exit code has to say it.
-                let warnings = warnings::render(&warnings::of_sources(&sources), colours);
+                let warnings = warnings::render(warnings::of_sources(&sources), colours);
                 errors.deliver(warnings).await.map_err(OutputError::from)?;
             }
         }

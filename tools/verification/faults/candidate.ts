@@ -64,6 +64,13 @@ export const UNREPEATABLE_LOG = commandThatFirst(`const { mkdirSync, writeFileSy
   mkdirSync(process.env.AI_USAGE_LOG_DIR, { recursive: true });
   writeFileSync(process.env.AI_USAGE_LOG_DIR + '/run-' + Math.random(), '');`);
 
+/** A log that never writes a record, and says of each run that a write was slow. */
+export const LOG_THAT_LOSES_ALL: Alteration = {
+  file: runFile('packages/effect-runtime/src/node/file-sink.ts'),
+  from: 'const metadata = await handle.stat();',
+  to: "await Bun.sleep(1500);\n  throw new Error('lost');\n  const metadata = await handle.stat();",
+};
+
 /** Faults that only a candidate can have: in how it is asked and built, and in what was decided for it. */
 export const CANDIDATE_MUTATIONS: readonly Mutation[] = [
   {

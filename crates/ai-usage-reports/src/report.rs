@@ -13,6 +13,7 @@ mod groups;
 mod ids;
 mod number;
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::io;
 use std::sync::Arc;
@@ -20,6 +21,7 @@ use std::sync::Arc;
 use ai_usage_domain::campaigns::{CampaignFact, OrphanReview};
 use ai_usage_domain::instant::Instant;
 use ai_usage_domain::json_input::{ExactJson, from_str};
+use ai_usage_domain::json_output::stringify;
 use ai_usage_domain::lineage::{LineageFact, root_session_ids};
 use ai_usage_domain::provenance::InvalidPrice;
 use ai_usage_domain::usage_row::{RtkSavings, UsageRow};
@@ -31,6 +33,7 @@ use ai_usage_store::text_order::TextOrder;
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::portable::rows::{FileRow, FileRows};
 use crate::support::stored::StoredSupport;
 use analytics::{Analytics, Calculation};
 use gaps::Gaps;
@@ -95,14 +98,34 @@ pub enum ReportError {
 pub struct Report<'a> {
     query: ReportQuery,
     rows: Vec<Entry>,
-    /// The Sessions of the harness that are in a project group, whatever else was asked for.
-    grouped: Vec<Membership>,
-    source: SourceRows<'a>,
-    support: StoredSupport,
-    /// The same with its texts as they were published, for a document.
-    exact: ExactJson,
-    /// Parts of the exact support, or written like them.
-    warnings: Vec<Value>,
+    origin: Origin<'a>,
+    /// What there is beside the Sessions, with its texts as they were published.
+    support: ExactJson,
+    warnings: Vec<WrittenWarning>,
+}
+
+/// Where the Sessions are read again.
+enum Origin<'a> {
+    Published {
+        rows: SourceRows<'a>,
+        /// The Sessions of the harness that are in a project group, whatever else was asked for.
+        grouped: Vec<Membership>,
+    },
+    /// The support says what their project groups come to.
+    Files {
+        rows: FileRows,
+        /// The object with what the files say beside their Sessions, as `JSON.stringify` writes it.
+        datasets: Option<String>,
+    },
+}
+
+/// A report of Sessions that are in no store.
+pub(crate) struct FileReport {
+    pub(crate) rows: FileRows,
+    /// JSON of what a revision has beside its rows, except for what is here and for what is calculated again.
+    pub(crate) support: String,
+    pub(crate) warnings: Vec<WrittenWarning>,
+    pub(crate) datasets: Option<String>,
 }
 
 /// What a source or the publication said against a report.
@@ -111,6 +134,44 @@ pub struct Warning {
     /// Empty when it is about none.
     pub harness: String,
     pub message: String,
+}
+
+impl Warning {
+    /// Of one that was judged, and is a part of this JSON.
+    pub(crate) fn of(json: &ExactJson, warning: &Value) -> Self {
+        let text = |name: &str| {
+            let text = warning.get(name).and_then(Value::as_str).unwrap_or_default();
+            json.stored(text).into_owned()
+        };
+        Self {
+            harness: text("harness"),
+            message: text("message"),
+        }
+    }
+}
+
+/// A warning, and how a payload spells it.
+#[derive(Debug)]
+pub(crate) struct WrittenWarning {
+    pub(crate) said: Warning,
+    /// As `JSON.stringify` writes it.
+    json: String,
+}
+
+impl WrittenWarning {
+    /// Of one that was judged, and is a part of this JSON.
+    pub(crate) fn of(json: &ExactJson, warning: &Value) -> Self {
+        Self {
+            said: Warning::of(json, warning),
+            json: json.spelled(&stringify(warning)).into_owned(),
+        }
+    }
+
+    /// Of one that was judged.
+    pub(crate) fn read(json: &str) -> Result<Self, serde_json::Error> {
+        let json = ExactJson::read(json)?;
+        Ok(Self::of(&json, json.value()))
+    }
 }
 
 /// What is kept of a row.
@@ -149,6 +210,8 @@ struct Candidate {
     tokens: f64,
     cost: f64,
     is_kept: bool,
+    /// The name of its root among all the Sessions, once that is known.
+    first_root: Option<String>,
     identity: Identity,
     /// With the short names of [`Ids`].
     lineage: LineageFact,
@@ -156,8 +219,14 @@ struct Candidate {
 
 /// One Session of a report.
 pub struct ReportRow<'a> {
-    json: &'a str,
+    text: RowText<'a>,
     entry: &'a Entry,
+}
+
+enum RowText<'a> {
+    /// The row as it was published.
+    Published(String),
+    File(FileRow<'a>),
 }
 
 /// What a table says below its rows.
@@ -173,10 +242,10 @@ impl<'a> Report<'a> {
     pub fn read(
         revision: &'a ServedRevision<'_>,
         query: ReportQuery,
-        warnings: Vec<Value>,
+        warnings: &[Value],
     ) -> Result<Self, StoreFailure> {
-        let exact = whole_support(revision)?;
-        let support = StoredSupport::of_report(&exact)?;
+        let support = whole_support(revision)?;
+        StoredSupport::of_report(&support)?;
         let mut candidates = Vec::new();
         let mut ids = Ids::default();
         let mut grouped = Vec::new();
@@ -188,24 +257,52 @@ impl<'a> Report<'a> {
                     group,
                     source: named("projectSourceId"),
                 }));
-                candidates.push(Candidate::of(&row, &query, &mut ids));
+                let is_in_project = query.has_project(&row.text("project").unwrap_or_default());
+                candidates.push(Candidate::of(&row, &query, is_in_project, &mut ids));
             }
         })?;
-        let published = exact.value().get("warnings").and_then(Value::as_array);
-        let warnings = published
-            .into_iter()
-            .flatten()
-            .cloned()
-            .chain(warnings.into_iter().map(|warning| exact.adopted(warning)))
-            .filter(|warning| query.has_warning(warning))
-            .collect();
+        let published = support.value().get("warnings").and_then(Value::as_array);
+        let published = published.into_iter().flatten();
+        let mut all: Vec<WrittenWarning> = published.map(|warning| WrittenWarning::of(&support, warning)).collect();
+        for warning in warnings {
+            let warning = WrittenWarning::read(&stringify(warning));
+            all.push(warning.map_err(|error| StoreFailure::corrupt(error.to_string()))?);
+        }
+        all.retain(|warning| query.has_warning(&warning.said));
         Ok(Self {
-            rows: entries_of(candidates, &ids, query.sort),
+            rows: entries_of(candidates, &ids, query.sort, Lineage::OfThoseLeft),
             query,
-            grouped,
-            source: SourceRows::of(revision)?,
+            origin: Origin::Published {
+                rows: SourceRows::of(revision)?,
+                grouped,
+            },
             support,
-            exact,
+            warnings: all,
+        })
+    }
+
+    /// All of these are in the report, whatever harness the query names.
+    pub(crate) fn of_files(query: ReportQuery, files: FileReport, order: &TextOrder) -> Result<Self, StoreFailure> {
+        let FileReport {
+            rows,
+            support,
+            warnings,
+            datasets,
+        } = files;
+        let support = ExactJson::read(&support).map_err(|error| StoreFailure::corrupt(error.to_string()))?;
+        let mut ids = Ids::default();
+        let mut candidates = Vec::with_capacity(rows.len());
+        let beside = rows.beside(|project| query.has_project(project));
+        for (ordinal, (exported, is_in_project)) in (0..).zip(beside) {
+            // An exported row says of the Session what its row here says, except for the project.
+            let row = SourceRow::parse(ordinal, String::new(), exported, order)?;
+            candidates.push(Candidate::of(&row, &query, is_in_project, &mut ids));
+        }
+        Ok(Self {
+            rows: entries_of(candidates, &ids, query.sort, Lineage::OfAll),
+            query,
+            origin: Origin::Files { rows, datasets },
+            support,
             warnings,
         })
     }
@@ -229,23 +326,15 @@ impl<'a> Report<'a> {
         limit.unwrap_or(usize::MAX).min(self.len())
     }
 
-    pub fn warnings(&self) -> Vec<Warning> {
-        let text = |warning: &Value, name: &str| {
-            let text = warning.get(name).and_then(Value::as_str).unwrap_or_default();
-            self.exact.stored(text).into_owned()
-        };
-        let warnings = self.warnings.iter().map(|warning| Warning {
-            harness: text(warning, "harness"),
-            message: text(warning, "message"),
-        });
-        warnings.collect()
+    pub fn warnings(&self) -> impl Iterator<Item = &Warning> {
+        self.warnings.iter().map(|warning| &warning.said)
     }
 
     /// Shows the rows of a table, and calculates what stands below it from all the Sessions.
     pub fn summarize(&mut self, now: Instant, mut show: impl FnMut(&UsageRow)) -> Result<Summary, ReportError> {
         let shown = self.shown();
         let mut calculation = Calculation::at(now);
-        let mut gaps = gaps::Tally::of(self.rows.iter().map(Entry::campaign_fact))?;
+        let mut gaps = self.gaps()?;
         let mut position = 0;
         self.visit(usize::MAX, |row| {
             let usage = row.usage()?;
@@ -263,6 +352,28 @@ impl<'a> Report<'a> {
         })
     }
 
+    /// Knows the campaigns, and no Session yet. Each fact has a copy of the id of a root, which many Sessions can share, so
+    /// they are never there together.
+    fn gaps(&self) -> Result<gaps::Tally, ReportError> {
+        let mut unread = Ok(());
+        let facts = self.rows.iter().map(|entry| {
+            let mut fact = entry.campaign_fact();
+            // A store gives each Session a name, which only matters for one without an id of its harness.
+            if let Origin::Files { rows, .. } = &self.origin
+                && fact.source_session_id.is_none()
+            {
+                match rows.get(entry.ordinal).and_then(|row| row.row_id()) {
+                    Ok(row_id) => fact.row_id = row_id,
+                    Err(error) => unread = Err(error),
+                }
+            }
+            fact
+        });
+        let gaps = gaps::Tally::of(facts);
+        unread?;
+        Ok(gaps?)
+    }
+
     /// Reads the first rows again, in the order of the report.
     fn visit(
         &mut self,
@@ -270,21 +381,40 @@ impl<'a> Report<'a> {
         mut visit: impl FnMut(&ReportRow<'_>) -> Result<(), ReportError>,
     ) -> Result<(), ReportError> {
         for entry in self.rows.iter().take(count) {
-            let json = self.source.read(entry.ordinal)?;
-            visit(&ReportRow { json: &json, entry })?;
+            let text = self.origin.read(entry.ordinal)?;
+            visit(&ReportRow { text, entry })?;
         }
         Ok(())
     }
 }
 
+impl Origin<'_> {
+    fn read(&mut self, ordinal: i64) -> Result<RowText<'_>, StoreFailure> {
+        match self {
+            Self::Published { rows, .. } => rows.read(ordinal).map(RowText::Published),
+            Self::Files { rows, .. } => rows.get(ordinal).map(RowText::File),
+        }
+    }
+}
+
 impl ReportRow<'_> {
+    fn json(&self) -> Result<Cow<'_, str>, StoreFailure> {
+        match &self.text {
+            RowText::Published(json) => Ok(Cow::Borrowed(json)),
+            RowText::File(row) => row.json().map(Cow::Owned),
+        }
+    }
+
     pub fn usage(&self) -> Result<UsageRow, StoreFailure> {
-        usage_of(self.json)
+        match &self.text {
+            RowText::Published(json) => usage_of(json),
+            RowText::File(row) => row.usage(),
+        }
     }
 }
 
 /// The row was judged when the report was read.
-fn usage_of(json: &str) -> Result<UsageRow, StoreFailure> {
+pub(crate) fn usage_of(json: &str) -> Result<UsageRow, StoreFailure> {
     let corrupt = |error: serde_json::Error| StoreFailure::corrupt(error.to_string());
     let read = UsageRow::from_stored(json).or_else(|error| {
         // A row with two sources is none, so a row that has its own fails as before.
@@ -336,10 +466,15 @@ impl ReportQuery {
     }
 
     /// A warning that names no harness is for everybody.
-    fn has_warning(&self, warning: &Value) -> bool {
-        let named = warning.get("harness").and_then(Value::as_str).unwrap_or_default();
-        let named = named.to_lowercase();
+    fn has_warning(&self, warning: &Warning) -> bool {
+        let named = warning.harness.to_lowercase();
         !HARNESSES.contains(&named.as_str()) || self.has_harness(&named)
+    }
+
+    fn has_project(&self, name: &str) -> bool {
+        self.project
+            .as_ref()
+            .is_none_or(|part| name.to_lowercase().contains(part))
     }
 }
 
@@ -358,16 +493,12 @@ impl Entry {
 }
 
 impl Candidate {
-    fn of(row: &SourceRow, query: &ReportQuery, ids: &mut Ids) -> Self {
+    fn of(row: &SourceRow, query: &ReportQuery, is_in_project: bool, ids: &mut Ids) -> Self {
         // Adding zero takes the sign from a negative one, which is no less than the other.
         let number = |name: &str| row.member(name).and_then(Value::as_f64).unwrap_or_default() + 0.0;
         let active_at = row.text("activeDate").as_deref().and_then(Instant::parse);
         let tokens = number("tokenTotal");
         let is_measured = row.member("usageUnavailable") != Some(&Value::Bool(true));
-        let is_in_project = |part: &String| {
-            let project = row.text("project").unwrap_or_default();
-            project.to_lowercase().contains(part)
-        };
         let harness_key = row.source_text("harnessKey");
         let identity = Identity {
             row_id: row.row_id.clone(),
@@ -391,7 +522,8 @@ impl Candidate {
             cost: number("costApprox"),
             is_kept: !(tokens < query.min_tokens && is_measured)
                 && query.since.is_none_or(|since| active_at.is_some_and(|at| at >= since))
-                && query.project.as_ref().is_none_or(is_in_project),
+                && is_in_project,
+            first_root: None,
             identity,
             lineage,
         }
@@ -408,27 +540,39 @@ impl Candidate {
     }
 }
 
+/// Among which Sessions the campaigns are resolved again.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Lineage {
+    OfAll,
+    /// A Session whose parent is gone is a root of its own.
+    OfThoseLeft,
+}
+
 /// The Sessions of the report, in its order.
 ///
 /// Their campaigns are resolved twice, as the reference does. The first time a Session finds its root among all the ones of
-/// the harness, which is what a payload says. The second time it is asked again among the ones that are left, where a
-/// Session whose parent is gone is a root of its own.
-fn entries_of(mut candidates: Vec<Candidate>, ids: &Ids, sort: ReportSort) -> Vec<Entry> {
+/// the harness, which is what a payload says.
+fn entries_of(mut candidates: Vec<Candidate>, ids: &Ids, sort: ReportSort, again: Lineage) -> Vec<Entry> {
     resolve_roots(&mut candidates);
+    for candidate in &mut candidates {
+        candidate.first_root.clone_from(&candidate.lineage.declared_root);
+    }
+    if again == Lineage::OfAll {
+        resolve_roots(&mut candidates);
+    }
     candidates.retain(|candidate| candidate.is_kept);
     candidates.sort_by(|left, right| left.compare(right, sort));
-    let root_of = |candidate: &Candidate| ids.id(candidate.lineage.declared_root.as_deref()?);
-    let of_harness: Vec<_> = candidates.iter().map(root_of).collect();
-    resolve_roots(&mut candidates);
-    let entries = candidates.into_iter().zip(of_harness);
-    entries
-        .map(|(candidate, root_of_harness)| Entry {
-            ordinal: candidate.ordinal,
-            root_of_harness,
-            root: root_of(&candidate),
-            identity: candidate.identity,
-        })
-        .collect()
+    if again == Lineage::OfThoseLeft {
+        resolve_roots(&mut candidates);
+    }
+    let id_of = |name: &Option<String>| ids.id(name.as_deref()?);
+    let entries = candidates.into_iter().map(|candidate| Entry {
+        ordinal: candidate.ordinal,
+        root_of_harness: id_of(&candidate.first_root),
+        root: id_of(&candidate.lineage.declared_root),
+        identity: candidate.identity,
+    });
+    entries.collect()
 }
 
 /// Puts the root that each Session has among these in the place of the one that it names.
