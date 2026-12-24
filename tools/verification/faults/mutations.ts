@@ -3,6 +3,7 @@ import { CODEX_MUTATIONS } from './codex';
 import { COLLECTION_MUTATIONS } from './collection';
 import { CONFIG_MUTATIONS } from './config';
 import { DELEGATION_MUTATIONS } from './delegation';
+import { DESKTOP_MUTATIONS } from './desktop';
 import { FILE_TRANSFER_MUTATIONS } from './file-transfer';
 import { MCP_MUTATIONS } from './mcp';
 import type { Mutation } from './mutation';
@@ -27,6 +28,7 @@ export const MUTATIONS: readonly Mutation[] = [
   ...COLLECTION_MUTATIONS,
   ...CODEX_MUTATIONS,
   ...OPENCODE_MUTATIONS,
+  ...DESKTOP_MUTATIONS,
   ...SESSION_MUTATIONS,
   ...REFUSED_STORE_MUTATIONS,
   ...FILE_TRANSFER_MUTATIONS,

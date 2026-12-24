@@ -1,0 +1,415 @@
+//! The stored tasks of Work, which the schema calls threads: what is read of one, and what is added to it.
+//!
+//! A task is judged whole, as every reader judges it. One that breaks a rule stops the write it is needed for: the
+//! operator wrote it, so it is neither guessed nor passed over.
+
+use ai_usage_domain::instant::Instant;
+use ai_usage_domain::json_input;
+use ai_usage_domain::quota::instant::instant_ms_in;
+use ai_usage_domain::text::{is_longer, trimmed};
+use ai_usage_domain::work_link::{self, BranchKey, jira_issues_in};
+use ai_usage_platform::time_zone;
+use ai_usage_store::{StoreErrorReason, StoreFailure};
+use jiff::tz::TimeZone;
+use rusqlite::types::ValueRef;
+use rusqlite::{Connection, OptionalExtension as _, Row, params};
+use serde::Serialize;
+use serde_json::Value;
+use uuid::Uuid;
+
+/// The links a task can have.
+pub(super) const MAX_LINKS: u64 = 64;
+/// What the application calls the operation that breaks a rule of a task, whatever it was part of.
+const OPERATION: &str = "work-thread";
+/// The UTF-16 units of the title of a task, and of its project.
+pub(super) const MAX_TITLE: usize = 200;
+
+const MAX_NOTE: usize = 2000;
+const MAX_OBJECTIVE: usize = 512;
+const MAX_REASON: usize = 512;
+const MAX_WAITING_FOR: usize = 256;
+/// The largest whole number that JavaScript tells from the next one.
+const LARGEST_INTEGER: i64 = 9_007_199_254_740_991;
+
+/// A task that is stored.
+#[derive(Clone, Debug)]
+pub(super) struct Thread {
+    pub(super) id: String,
+    pub(super) is_done: bool,
+}
+
+impl Thread {
+    fn read(store: &Connection, id: &str) -> Result<Option<Self>, StoreFailure> {
+        store
+            .prepare_cached("SELECT * FROM work_threads WHERE thread_id = ?")?
+            .query_row([id], |row| Ok(Self::of_row(row)))
+            .optional()?
+            .transpose()
+    }
+
+    /// The task that answers for the one with this id: itself, or the one it is combined into.
+    pub(super) fn answering_for(store: &Connection, id: &str) -> Result<Self, StoreFailure> {
+        let thread = Self::read(store, id)?.ok_or_else(|| refused("PR task"))?;
+        thread.or_kept(store)
+    }
+
+    fn or_kept(self, store: &Connection) -> Result<Self, StoreFailure> {
+        let Some(kept) = kept_id(store, &self.id)? else {
+            return Ok(self);
+        };
+        Ok(Self::read(store, &kept)?.unwrap_or(self))
+    }
+
+    fn of_row(row: &Row<'_>) -> Result<Self, StoreFailure> {
+        let columns = Columns {
+            row,
+            zone: time_zone::of_host(),
+        };
+        let (id, state) = (columns.text("thread_id", 36)?, columns.text("follow_state", 9)?);
+        let is_judged = is_id(&id)
+            && columns.is_instant("created_at")?
+            && columns.is_instant("updated_at")?
+            && columns.is_named("machine_id", work_link::MAX_KEY)?
+            && columns.is_named("title", MAX_TITLE)?
+            && ["following", "waiting", "done"].contains(&state.as_str())
+            && matches!(columns.get("follow_revision")?, ValueRef::Integer(1..=LARGEST_INTEGER))
+            && (columns.is_null("done_at")? || columns.is_instant("done_at")?)
+            && columns.is_named_or_null("done_reason", MAX_REASON)?
+            && columns.is_named_or_null("note", MAX_NOTE)?
+            && columns.is_named_or_null("objective", MAX_OBJECTIVE)?
+            && columns.is_named_or_null("origin_key", work_link::MAX_KEY)?
+            && columns.is_named_or_null("project_label", MAX_TITLE)?
+            && columns.is_named_or_null("waiting_for", MAX_WAITING_FOR)?
+            && (columns.is_null("waiting_on_json")? || columns.is_expectation("waiting_on_json")?);
+        // The schema checks the rest: the words of the intent and of the origin, and which column needs which.
+        if !is_judged {
+            return Err(refused("row"));
+        }
+        Ok(Self {
+            id,
+            is_done: state == "done",
+        })
+    }
+}
+
+/// The stored columns of one task.
+struct Columns<'row, 'statement> {
+    row: &'row Row<'statement>,
+    zone: TimeZone,
+}
+
+impl<'row> Columns<'row, '_> {
+    fn get(&self, column: &str) -> Result<ValueRef<'row>, StoreFailure> {
+        Ok(self.row.get_ref(column)?)
+    }
+
+    fn is_null(&self, column: &str) -> Result<bool, StoreFailure> {
+        Ok(self.get(column)? == ValueRef::Null)
+    }
+
+    /// The text of a column, or none that a rule takes.
+    fn text(&self, column: &str, most: usize) -> Result<String, StoreFailure> {
+        let ValueRef::Text(text) = self.get(column)? else {
+            return Ok(String::new());
+        };
+        let text = String::from_utf8_lossy(text);
+        Ok(if is_named(&text, most) {
+            text.into_owned()
+        } else {
+            String::new()
+        })
+    }
+
+    fn is_named(&self, column: &str, most: usize) -> Result<bool, StoreFailure> {
+        Ok(!self.text(column, most)?.is_empty())
+    }
+
+    fn is_named_or_null(&self, column: &str, most: usize) -> Result<bool, StoreFailure> {
+        Ok(self.is_null(column)? || self.is_named(column, most)?)
+    }
+
+    fn is_instant(&self, column: &str) -> Result<bool, StoreFailure> {
+        let ValueRef::Text(text) = self.get(column)? else {
+            return Ok(false);
+        };
+        Ok(instant_ms_in(&String::from_utf8_lossy(text), &self.zone).is_some())
+    }
+
+    /// What a task waits for: an update of something it is linked to.
+    fn is_expectation(&self, column: &str) -> Result<bool, StoreFailure> {
+        let ValueRef::Text(text) = self.get(column)? else {
+            return Err(refused(column));
+        };
+        let value = json_input::from_str::<Value>(&String::from_utf8_lossy(text)).ok();
+        let value = value.filter(|value| !value.is_null()).ok_or_else(|| refused(column))?;
+        let Some(members) = value.as_object() else {
+            return Ok(false);
+        };
+        let of = |name: &str| members.get(name).and_then(Value::as_str);
+        let is_key = |key: &str| is_named(key, work_link::MAX_KEY);
+        Ok(members.len() == 3
+            && of("kind").is_some_and(|kind| ["pull-request-review", "jira-update"].contains(&kind))
+            && of("linkKey").is_some_and(is_key)
+            && of("since").is_some_and(|since| instant_ms_in(since, &self.zone).is_some()))
+    }
+}
+
+fn refused(what: &str) -> StoreFailure {
+    broken(StoreErrorReason::Corrupt, format!("Invalid stored work thread {what}"))
+}
+
+fn broken(reason: StoreErrorReason, message: String) -> StoreFailure {
+    StoreFailure::Stated {
+        reason,
+        message,
+        operation: Some(OPERATION),
+    }
+}
+
+/// Whether a text says something, and is not too long.
+fn is_named(text: &str, most: usize) -> bool {
+    !trimmed(text).is_empty() && !is_longer(text, most)
+}
+
+fn is_id(text: &str) -> bool {
+    text.len() == 36
+        && text.bytes().enumerate().all(|(at, byte)| match at {
+            8 | 13 | 18 | 23 => byte == b'-',
+            _ => matches!(byte, b'0'..=b'9' | b'a'..=b'f'),
+        })
+}
+
+/// The task that another one is combined into, while it is.
+fn kept_id(store: &Connection, id: &str) -> Result<Option<String>, StoreFailure> {
+    let mut kept = store.prepare_cached(
+        "SELECT kept_thread_id FROM work_thread_combinations WHERE member_thread_id = ? AND separated_at IS NULL",
+    )?;
+    Ok(kept.query_row([id], |row| row.get(0)).optional()?)
+}
+
+/// Whether a task was made from the branch, or holds it, or held it until somebody detached it.
+pub(super) fn is_known(store: &Connection, branch: &str) -> Result<bool, StoreFailure> {
+    let mut known = store.prepare_cached(
+        "SELECT EXISTS (SELECT 1 FROM work_threads WHERE origin_key = ?1) OR EXISTS (
+           SELECT 1 FROM work_thread_links WHERE kind = 'branch'
+             AND lower(substr(link_key, 1, instr(link_key, '@') - 1)) || substr(link_key, instr(link_key, '@')) = ?1
+         )",
+    )?;
+    Ok(known.query_row([branch], |row| row.get(0))?)
+}
+
+/// Whether the task can have another link.
+pub(super) fn has_room(store: &Connection, id: &str) -> Result<bool, StoreFailure> {
+    let mut links =
+        store.prepare_cached("SELECT COUNT(*) FROM work_thread_links WHERE thread_id = ? AND detached_at IS NULL")?;
+    let count: u64 = links.query_row([id], |row| row.get(0))?;
+    Ok(count < MAX_LINKS)
+}
+
+/// Why a task has a link.
+#[derive(Clone, Copy)]
+pub(super) enum Provenance {
+    /// The task was made from it.
+    Origin,
+    /// A source names it.
+    Declared,
+}
+
+/// What is linked to a task, by its key.
+#[derive(Clone, Copy)]
+pub(super) enum Linked<'key> {
+    Branch(&'key str),
+    JiraIssue(&'key str),
+}
+
+pub(super) fn link(
+    store: &Connection,
+    thread: &str,
+    linked: Linked<'_>,
+    provenance: Provenance,
+    at: Instant,
+) -> Result<(), StoreFailure> {
+    let (kind, key) = match linked {
+        Linked::Branch(key) => ("branch", key),
+        Linked::JiraIssue(key) => ("jira-issue", key),
+    };
+    let provenance = match provenance {
+        Provenance::Origin => "origin",
+        Provenance::Declared => "declared",
+    };
+    store
+        .prepare_cached(
+            "INSERT INTO work_thread_links (link_id, thread_id, kind, link_key, provenance, created_at)
+             VALUES (?, ?, ?, ?, ?, ?)",
+        )?
+        .execute(params![new_id(), thread, kind, key, provenance, at.to_string()])?;
+    Ok(())
+}
+
+/// What happened to a task, for its history.
+#[derive(Clone, Copy)]
+pub(super) enum Happened<'text> {
+    Created { reason: &'text str },
+    Linked { key: &'text str, reason: &'text str },
+}
+
+pub(super) fn note(store: &Connection, thread: &str, happened: Happened<'_>, at: Instant) -> Result<(), StoreFailure> {
+    /// As every version reads it. The members are in the order of their names.
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Event<'text> {
+        acknowledged_remainders: [&'text str; 0],
+        at: Instant,
+        event_id: &'text str,
+        from_state: Option<&'text str>,
+        kind: &'text str,
+        link_key: Option<&'text str>,
+        reason: &'text str,
+        thread_id: &'text str,
+        to_state: Option<&'text str>,
+    }
+    let id = new_id();
+    let (kind, link_key, to_state, reason) = match happened {
+        Happened::Created { reason } => ("created", None, Some("following"), reason),
+        Happened::Linked { key, reason } => ("link-added", Some(key), None, reason),
+    };
+    let event = serde_json::to_string(&Event {
+        acknowledged_remainders: [],
+        at,
+        event_id: &id,
+        from_state: None,
+        kind,
+        link_key,
+        reason,
+        thread_id: thread,
+        to_state,
+    })
+    .map_err(|error| StoreFailure::corrupt(format!("An event of a work thread cannot be written: {error}")))?;
+    store
+        .prepare_cached("INSERT INTO work_thread_events (event_id, thread_id, at, event_json) VALUES (?, ?, ?, ?)")?
+        .execute(params![id, thread, at.to_string(), event])?;
+    Ok(())
+}
+
+/// A task that is made from a branch.
+pub(super) struct NewThread<'text> {
+    pub(super) machine_id: &'text str,
+    pub(super) title: &'text str,
+    pub(super) project: &'text str,
+    pub(super) branch: BranchKey<'text>,
+    /// When the work began.
+    pub(super) began_at: Instant,
+}
+
+impl NewThread<'_> {
+    /// Stores the task, and gives its id. One that no reader would take is refused.
+    pub(super) fn store(&self, store: &Connection, now: Instant) -> Result<String, StoreFailure> {
+        let (id, key) = (new_id(), self.branch.to_string());
+        let is_sound = is_named(self.machine_id, work_link::MAX_KEY)
+            && is_named(self.title, MAX_TITLE)
+            && is_named(self.project, MAX_TITLE)
+            && is_named(&key, work_link::MAX_KEY);
+        if !is_sound {
+            let message = "Invalid new work thread".to_owned();
+            return Err(broken(StoreErrorReason::InvalidInput, message));
+        }
+        store
+            .prepare_cached(
+                "INSERT INTO work_threads (
+                   thread_id, machine_id, title, project_label, intent, origin, origin_key, follow_state,
+                   follow_revision, created_at, updated_at, last_activity_at
+                 ) VALUES (?1, ?2, ?3, ?4, 'change', 'session', ?5, 'following', 1, ?6, ?7, ?7)",
+            )?
+            .execute(params![
+                id,
+                self.machine_id,
+                self.title,
+                self.project,
+                key,
+                self.began_at.to_string(),
+                now.to_string()
+            ])?;
+        Ok(id)
+    }
+}
+
+/// The tasks that follow an issue of Jira.
+#[derive(Default)]
+pub(super) struct Followers {
+    /// Those that are followed or wait.
+    pub(super) open: Vec<Thread>,
+    /// Whether one was ended. What comes later neither opens it again nor joins it.
+    pub(super) has_done: bool,
+}
+
+impl Followers {
+    /// Those made from the issue, those with a link to it, and those of a change whose pull request comes from a branch
+    /// with its key. A review counts by its link only: what others work on is its context. A combination answers with the
+    /// task it is kept in, and a link that was detached from one of its tasks holds for all of them.
+    pub(super) fn of_issue(store: &Connection, machine_id: &str, issue: &str, key: &str) -> Result<Self, StoreFailure> {
+        let mut found: Vec<Thread> = Vec::new();
+        let mut add = |thread: Thread| {
+            if !found.iter().any(|known| known.id == thread.id) {
+                found.push(thread);
+            }
+        };
+        let mut linked = store.prepare_cached(
+            "SELECT * FROM work_threads thread WHERE machine_id = ?1 AND (origin_key = ?2 OR EXISTS (
+               SELECT 1 FROM work_thread_links link WHERE link.thread_id = thread.thread_id
+                 AND link.kind = 'jira-issue' AND link.link_key = ?2 AND link.detached_at IS NULL
+             ))",
+        )?;
+        let mut rows = linked.query([machine_id, key])?;
+        while let Some(row) = rows.next()? {
+            add(Thread::of_row(row)?);
+        }
+        let mut proposed = store.prepare_cached(
+            "WITH latest AS (
+               SELECT lower(host) || '/' || lower(repository) || '#' || number AS link_key, head_ref,
+                 ROW_NUMBER() OVER (
+                   PARTITION BY lower(host), lower(repository), number ORDER BY observed_at DESC, id DESC
+                 ) AS rank
+               FROM pull_request_observations WHERE machine_id = ?1 AND outcome = 'observed'
+             )
+             SELECT thread.*, latest.head_ref AS routed_head_ref FROM work_threads thread
+             JOIN work_thread_links link
+               ON link.thread_id = thread.thread_id AND link.kind = 'pull-request' AND link.detached_at IS NULL
+             JOIN latest ON latest.link_key = lower(link.link_key) AND latest.rank = 1
+             WHERE thread.machine_id = ?1 AND (thread.intent IS NULL OR thread.intent != 'review')
+               AND latest.head_ref LIKE '%' || ?2 || '%'",
+        )?;
+        let mut rows = proposed.query([machine_id, issue])?;
+        while let Some(row) = rows.next()? {
+            let head: Option<String> = row.get("routed_head_ref")?;
+            if head.is_some_and(|head| jira_issues_in(&head).contains(&issue)) {
+                add(Thread::of_row(row)?);
+            }
+        }
+        let mut refusals = store.prepare_cached(
+            "SELECT DISTINCT thread_id FROM work_thread_links
+             WHERE kind = 'jira-issue' AND link_key = ? AND detached_at IS NOT NULL",
+        )?;
+        let mut refused = Vec::new();
+        for id in refusals.query_map([key], |row| row.get::<_, String>(0))? {
+            let id = id?;
+            refused.push(kept_id(store, &id)?.unwrap_or(id));
+        }
+        let mut followers = Self::default();
+        for thread in found {
+            let thread = thread.or_kept(store)?;
+            if refused.contains(&thread.id) {
+                continue;
+            }
+            if thread.is_done {
+                followers.has_done = true;
+            } else if !followers.open.iter().any(|known| known.id == thread.id) {
+                followers.open.push(thread);
+            }
+        }
+        Ok(followers)
+    }
+}
+
+fn new_id() -> String {
+    Uuid::new_v4().to_string()
+}
