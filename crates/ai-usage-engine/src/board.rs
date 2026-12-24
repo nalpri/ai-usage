@@ -255,7 +255,7 @@ mod tests {
     use serde_json::Value;
 
     use super::*;
-    use crate::publication;
+    use crate::publication::demand::Publications;
     use crate::schedule::state::State;
 
     fn board() -> Board {
@@ -264,7 +264,7 @@ mod tests {
             InstanceId::parse("engine-one").unwrap(),
             &[],
             &SourcePolicies::default(),
-            publication::initial_state(None),
+            Publications::after_a_start(),
             clock.now(),
         );
         Board::new(clock, state.snapshot(), 5)

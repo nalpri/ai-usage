@@ -10,6 +10,7 @@ use std::{fmt, thread};
 
 use ai_usage_config::catalogue::SourceId;
 use ai_usage_control::command::CommandName;
+use ai_usage_store::StoreErrorReason;
 use tokio_util::sync::CancellationToken;
 
 /// The lines that may wait for whoever reads standard error.
@@ -222,6 +223,21 @@ pub(crate) fn events_failed() {
 /// `failure` is a closed word: the reason of a provider or of the store.
 pub(crate) fn source_failed(source: SourceId, failure: &str) {
     line(format_args!("usage-engine sourceFailure={source} reason={failure}"));
+}
+
+/// `reason` is a closed word. `detail` says it to the operator, and holds nothing that was stored.
+pub(crate) fn publication_failed(reason: &str, detail: Option<&str>) {
+    match detail {
+        Some(detail) => line(format_args!(
+            "usage-engine publicationFailure={reason} detail={detail:?}"
+        )),
+        None => line(format_args!("usage-engine publicationFailure={reason}")),
+    }
+}
+
+/// The revisions that no reader can use any more were not deleted. The next publication deletes them.
+pub(crate) fn revisions_kept(reason: StoreErrorReason) {
+    line(format_args!("usage-engine retentionFailure={}", reason.as_str()));
 }
 
 /// A source was not read at its cadence, so many times in a row.

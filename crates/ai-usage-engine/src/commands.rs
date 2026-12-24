@@ -20,6 +20,7 @@ use tokio::sync::{Notify, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use crate::board::Board;
+use crate::publication::PublicationFailure;
 use crate::report;
 
 const KNOWN: usize = 256;
@@ -93,6 +94,8 @@ pub(crate) enum CommandFailure {
     ConfigurationRefused,
     /// The sources were read, and there is no published report to answer with.
     NoPublication,
+    /// The report could not be published. Readers still get the one before.
+    NotPublished(PublicationFailure),
     /// A source did not run, or its run failed.
     SourceNotCollected,
     Stopping,
@@ -107,9 +110,27 @@ impl CommandFailure {
             Self::ConfigurationNotWritable => "configuration-not-writable",
             Self::ConfigurationRefused => "configuration-refused",
             Self::NoPublication => "no-publication",
+            Self::NotPublished(_) => "not-published",
             Self::SourceNotCollected => "source-not-collected",
             Self::Stopping => "stopping",
             Self::Panicked => "panicked",
+        }
+    }
+
+    /// For whoever asked.
+    fn message(self) -> &'static str {
+        match self {
+            Self::NotPublished(PublicationFailure::TooLarge) => {
+                "The usage report would be larger than a report can be. The one before is still served."
+            }
+            Self::NotPublished(PublicationFailure::Failed) => "The usage engine publication failed.",
+            Self::NotPorted
+            | Self::ConfigurationNotWritable
+            | Self::ConfigurationRefused
+            | Self::NoPublication
+            | Self::SourceNotCollected
+            | Self::Stopping
+            | Self::Panicked => NOT_COMPLETED,
         }
     }
 }
@@ -259,7 +280,7 @@ impl Commands {
                 report::command_failed(turn.command.name(), failure.as_str());
                 Err(ErrorPayload {
                     code: ErrorCode::CommandFailed,
-                    message: NOT_COMPLETED.to_owned(),
+                    message: failure.message().to_owned(),
                 })
             }
         };
@@ -473,7 +494,7 @@ mod tests {
     use ai_usage_control::status::Readiness;
 
     use super::*;
-    use crate::publication;
+    use crate::publication::demand::Publications;
     use crate::schedule::state::State;
 
     const RUN: Command = Command::RunSource {
@@ -486,7 +507,7 @@ mod tests {
             InstanceId::parse("engine-one").unwrap(),
             &[],
             &SourcePolicies::default(),
-            publication::initial_state(None),
+            Publications::after_a_start(),
             clock.now(),
         );
         let board = Arc::new(Board::new(clock, state.snapshot(), 5));
