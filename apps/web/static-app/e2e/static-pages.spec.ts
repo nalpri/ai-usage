@@ -110,16 +110,24 @@ for (const [address, message] of NOT_ANSWERED) {
   });
 }
 
-test('Sync says that this server moves no files yet', async ({ page }) => {
-  const seen = troubles(page);
-  await page.goto('/sync');
-  await expect(page.getByRole('region', { name: 'Machine fleet' })).toBeVisible();
-  await expect(page.getByText('This server does not export or import files yet.')).toBeVisible();
-  for (const name of ['Export current machine', IMPORT_OF_A_FILE, 'Import a Cursor usage CSV']) {
-    await expect(page.getByRole('button', { name })).toBeDisabled();
-  }
-  expect(seen).toEqual([]);
-});
+for (const way of ['by its address', 'by a link'] as const) {
+  test(`Sync, reached ${way}, says that this server moves no files yet`, async ({ page }) => {
+    const seen = troubles(page);
+    if (way === 'by a link') {
+      await page.goto('/quotas');
+      await page.getByRole('link', { exact: true, name: 'Sync' }).first().click();
+    } else {
+      await page.goto('/sync');
+    }
+    await expect(page.getByRole('region', { name: 'Machine fleet' })).toBeVisible();
+    await expect(page.getByText('This server does not export or import files yet.')).toBeVisible();
+    for (const name of ['Export current machine', IMPORT_OF_A_FILE, 'Import a Cursor usage CSV']) {
+      await expect(page.getByRole('button', { name })).toBeDisabled();
+    }
+    await expect(page.locator('[data-sync-engine-notice]')).not.toContainText('exports');
+    expect(seen).toEqual([]);
+  });
+}
 
 test('the panel of a campaign says in its place what the server does not answer', async ({ page }) => {
   const seen = troubles(page);
