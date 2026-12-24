@@ -174,17 +174,35 @@ fn draft_of(text: &str, path: &Path) -> Result<HomeDraft, ConfigFault> {
 
 fn rename_machine_at(path: &Path, machine: &Machine, label: &str, clock: &Clock) -> Result<Machine, ConfigFault> {
     let lock = ConfigLock::acquire(path, clock, deadline())?;
+    let there = private_files::read_text(path)?;
+    write_label(path, &lock, there.as_deref(), machine, label)
+}
+
+fn write_label(
+    path: &Path,
+    lock: &ConfigLock,
+    there: Option<&str>,
+    machine: &Machine,
+    label: &str,
+) -> Result<Machine, ConfigFault> {
     // Without a file, the identity in use is still the one of this machine.
-    let there = private_files::read_text(path)?.unwrap_or_else(|| text_of(machine.document()));
-    if machine_of(&there, path)?.id != machine.id {
+    let in_use = text_of(machine.document());
+    let current = there.unwrap_or(&in_use);
+    if machine_of(current, path)?.id != machine.id {
         return Err(ConfigFault::OtherMachine(path.to_path_buf()));
     }
-    let exact = ExactJson::read(&there).map_err(|_| ConfigFault::MachineNotJson)?;
+    let exact = ExactJson::read(current).map_err(|_| ConfigFault::MachineNotJson)?;
     let mut document = members_of(&exact);
-    document.insert("label".to_owned(), Value::from(label));
+    document.insert("label".to_owned(), exact.adopted(Value::from(label)));
     let text = exact.spelled(&text_of(&document)).into_owned();
     let renamed = machine_of(&text, path)?;
-    lock.replace(&text)?;
+    if there.is_some() {
+        lock.replace(&text)?;
+    } else if !lock.create(&text)? {
+        // Somebody published an identity since: it is the one of this machine now.
+        let published = private_files::read_text(path)?;
+        return write_label(path, lock, published.as_deref(), machine, label);
+    }
     Ok(renamed)
 }
 
@@ -285,6 +303,17 @@ mod tests {
         let text = r#"{"id":"machine-1","label":"Desk"}"#;
         std::fs::write(&path, text).unwrap();
         assert_eq!(first_identity(&path, &lock).unwrap().id, "machine-1");
+        // The engine that renames has lost its file, and another writer made one.
+        let in_use = Machine::new("Engine");
+        let refused = write_label(&path, &lock, None, &in_use, "Desk").unwrap_err();
+        assert!(matches!(refused, ConfigFault::OtherMachine(_)), "{refused}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        // The same identity takes the name.
+        let same = machine_at(&path).unwrap().unwrap();
+        assert_eq!(
+            write_label(&path, &lock, None, &same, "Office").unwrap().label,
+            "Office"
+        );
+        assert_eq!(machine_at(&path).unwrap().unwrap().label, "Office");
     }
 }

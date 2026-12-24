@@ -83,6 +83,8 @@ fn another_name_leaves_the_rest_of_the_file_as_it_is_now() {
         r#"{"later":"\udc00","id":"machine-1 \ud800","label":""}"#,
     )
     .unwrap();
+    let renamed = files.rename_machine(&machine, "Desk \u{fdd0}", &clock()).unwrap();
+    assert_eq!(renamed.label, "Desk \u{fdd0}");
     let renamed = files.rename_machine(&machine, "Desk", &clock()).unwrap();
     assert_eq!((renamed.id, renamed.label.as_str()), (machine.id, "Desk"));
     // What `JSON.stringify({ ...JSON.parse(text), label: 'Desk' }, null, 2)` makes of it.

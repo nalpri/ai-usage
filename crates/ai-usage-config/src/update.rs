@@ -82,6 +82,7 @@ impl HomeDraft {
             Section::Skills => skills::parse(&value).map_or(value, Value::Object),
             Section::Delegation | Section::ProjectAliases | Section::ProjectGroups | Section::Routing => value,
         };
+        let value = self.exact.adopted(value);
         self.document.insert(section.name().to_owned(), value);
     }
 
@@ -100,11 +101,14 @@ impl HomeDraft {
         match label {
             None => entries.retain(|entry| !is_of_campaign(entry)),
             Some(label) => {
-                let label = trimmed(label);
+                let label = exact.adopted(Value::from(trimmed(label)));
                 match entries.iter_mut().find(|entry| is_of_campaign(entry)) {
                     // The key stays as it was written.
                     Some(entry) => *entry = json!({ "campaignKey": entry["campaignKey"], "label": label }),
-                    None => entries.push(json!({ "campaignKey": campaign_key, "label": label })),
+                    None => {
+                        let campaign_key = exact.adopted(Value::from(campaign_key));
+                        entries.push(json!({ "campaignKey": campaign_key, "label": label }));
+                    }
                 }
             }
         }

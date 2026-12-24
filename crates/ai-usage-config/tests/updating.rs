@@ -192,6 +192,39 @@ fn a_cut_text_that_a_change_leaves_alone_is_written_as_it_was() {
 }
 
 #[test]
+fn what_is_new_beside_a_cut_text_is_written_as_it_is() {
+    let home = home_with(r#"{"cursor":{"user":"cut \ud83d"}}"#);
+    // The characters that tell a cut text apart, with and without what follows one there.
+    let marks: String = ('\u{fdd0}'..='\u{fdef}').collect();
+    let (key, label) = (format!("{marks}d83d"), format!("New \u{fdd0}d83d {marks}"));
+    let aliases = json!([{ "match": [label.clone()], "name": key.clone(), label.clone(): 1 }]);
+    update(home.path(), |draft| {
+        draft.set_campaign_label(&key, Some("Old")).unwrap();
+        // The same campaign, found again in what this change wrote.
+        draft.set_campaign_label(&key, Some(&label)).unwrap();
+        draft.replace(Section::ProjectAliases, aliases.clone());
+    })
+    .unwrap();
+    assert!(text(home.path()).contains(r#""cut \ud83d""#));
+    let without_the_cut = text(home.path()).replace("\\ud83d", "");
+    let written: Value = serde_json::from_str(&without_the_cut).unwrap();
+    assert_eq!(
+        written["campaignLabelOverrides"],
+        json!([{ "campaignKey": key, "label": label }])
+    );
+    assert_eq!(written["projectAliases"], aliases);
+}
+
+#[test]
+fn a_cut_text_that_cannot_be_kept_refuses_the_change() {
+    let marks: String = ('\u{fdd0}'..='\u{fdef}').collect();
+    let config = format!(r#"{{"{marks}":1,"later":"cut \ud83d"}}"#);
+    let home = home_with(&config);
+    assert!(update(home.path(), |draft| draft.set_source_enabled(SourceId::ALL[0], false)).is_err());
+    assert_eq!(text(home.path()), config);
+}
+
+#[test]
 fn skills_are_written_without_what_this_version_does_not_know() {
     let home = home_with(r#"{"skills":{"later":1}}"#);
     let given = json!({ "later": 1, "projectPaths": ["/work"], "projectsRootPath": "/work" });
