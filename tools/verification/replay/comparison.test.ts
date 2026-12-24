@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { concurrently } from '../concurrently';
 import { canonicalJson, type JsonValue } from '../digest';
+import { assertPublishable } from '../evidence';
 import { type ActionRecord, type Observation, recordOf } from './action';
 import { alterOnce } from './alterations';
 import { compareObservations, placesOf, rejectionsOf } from './comparison';
@@ -63,6 +64,19 @@ describe('a comparison', () => {
     expect(placesOf(compareObservations(scenario, reference, candidate))).toEqual({
       'parity.result test/parity/write': '/a',
     });
+  });
+
+  test('does not publish a private path that a place is made of', () => {
+    const at = (key: string) =>
+      placesOf(
+        compareObservations(
+          scenario,
+          observation(action('read', { result: 1 }), action('write', { result: { [key]: 1 } })),
+          observation(action('read', { result: 1 }), action('write', { result: { [key]: 2 } })),
+        ),
+      );
+    expect(() => assertPublishable('Places', at('/home/someone/file'))).toThrow('names a host path');
+    expect(() => assertPublishable('Places', at('/work/home/file'))).not.toThrow();
   });
 
   test('holds the candidate to the facts of the scenario even where the reference shares its fault', () => {
