@@ -40,7 +40,7 @@ const LONGEST_WAIT: Duration = Duration::from_secs(15);
 const POLL: Duration = Duration::from_millis(10);
 const EXPIRATION_MS: i64 = 60_000;
 /// How old a lock may be when it gets its name, so that enough is left of the minute. No writer waits for so long.
-const OLDEST_NEW_MS: i64 = 30_000;
+const OLDEST_NEW: Duration = Duration::from_secs(30);
 const LARGEST: u64 = 1024;
 
 /// When a writer that starts to wait now gives up.
@@ -111,11 +111,11 @@ fn wait_for(lock: &Path, clock: &Clock, deadline: Instant) -> Result<Option<Seen
     let mut prepared = Prepared::new(lock, clock).map_err(ConfigFault::Io)?;
     loop {
         match metadata_of(lock)? {
-            None => match prepared.give_name(lock)? {
-                Naming::Held(held) => return Ok(Some(held)),
-                Naming::Taken => {}
-                Naming::TooLate => prepared = Prepared::new(lock, clock).map_err(ConfigFault::Io)?,
-            },
+            None => {
+                if let Some(held) = prepared.take(lock, clock)? {
+                    return Ok(Some(held));
+                }
+            }
             Some(metadata) if metadata.is_symlink() => return Err(ConfigFault::LockIsLink(lock.to_path_buf())),
             Some(_) if remove_if_stale(lock, clock) => continue,
             Some(_) => {}
@@ -139,10 +139,12 @@ enum Naming {
 struct Prepared {
     path: PathBuf,
     owner: String,
+    made: Instant,
 }
 
 impl Prepared {
     fn new(lock: &Path, clock: &Clock) -> io::Result<Self> {
+        let made = Instant::now();
         let owner = Uuid::new_v4().to_string();
         let mut path = lock.as_os_str().to_owned();
         path.push(format!(".{}.{owner}.tmp", std::process::id()));
@@ -152,7 +154,7 @@ impl Prepared {
             .create_new(true)
             .mode(0o600)
             .open(&path)?;
-        let prepared = Self { path, owner };
+        let prepared = Self { path, owner, made };
         sign(&file, &prepared.owner, clock)?;
         Ok(prepared)
     }
@@ -166,6 +168,20 @@ impl Prepared {
             process.parse::<u32>().is_ok_and(|number| number.to_string() == process)
                 && Uuid::try_parse(owner).is_ok_and(|id| id.to_string() == owner)
         })
+    }
+
+    /// Takes a lock that was free a moment ago. A writer that was held up may be past the end of its wait, so it tries with
+    /// a new one at once.
+    fn take(&mut self, lock: &Path, clock: &Clock) -> Result<Option<Seen>, ConfigFault> {
+        let mut naming = self.give_name(lock)?;
+        if matches!(naming, Naming::TooLate) {
+            *self = Self::new(lock, clock).map_err(ConfigFault::Io)?;
+            naming = self.give_name(lock)?;
+        }
+        match naming {
+            Naming::Held(held) => Ok(Some(held)),
+            Naming::Taken | Naming::TooLate => Ok(None),
+        }
     }
 
     /// Gives it the name that all writers know, unless another lock has it.
@@ -191,8 +207,9 @@ impl Prepared {
             }
         };
         match (held, answer) {
-            // To the others it is stale soon, and one of them may be about to replace it.
-            (Some(held), _) if held.was_named_late() => {
+            // To the others it is stale soon, and one of them may be about to replace it. The dates do not tell when the
+            // answer of a network file system came late.
+            (Some(held), _) if held.was_named_late() || self.made.elapsed() >= OLDEST_NEW => {
                 held.remove(lock);
                 Ok(Naming::TooLate)
             }
@@ -348,7 +365,8 @@ impl Seen {
     /// Whether its writer was held up before the lock had its name. The file system gave both dates, so the clock of this
     /// process says nothing of it.
     fn was_named_late(&self) -> bool {
-        ms(self.changed).saturating_sub(ms(self.modified)) >= OLDEST_NEW_MS
+        let age = ms(self.changed).saturating_sub(ms(self.modified));
+        u64::try_from(age).is_ok_and(|age| Duration::from_millis(age) >= OLDEST_NEW)
     }
 
     fn is_stale(&self, clock: &Clock) -> bool {
@@ -591,6 +609,10 @@ mod tests {
     /// The process would wait for itself.
     #[test]
     fn a_lock_that_cannot_be_read_is_given_back() {
+        // The administrator can read all of them.
+        if rustix::process::geteuid().is_root() {
+            return;
+        }
         let fixture = Fixture::new();
         let prepared = fixture.prepare();
         fs::set_permissions(&prepared.path, Permissions::from_mode(0o0)).unwrap();
@@ -630,6 +652,27 @@ mod tests {
         let prepared = fixture.prepare();
         fs::remove_file(&prepared.path).unwrap();
         assert!(matches!(prepared.give_name(&fixture.lock()).unwrap(), Naming::TooLate));
+
+        // The name was given in time, and the answer came late.
+        let mut prepared = fixture.prepare();
+        prepared.made -= OLDEST_NEW;
+        assert!(matches!(prepared.give_name(&fixture.lock()).unwrap(), Naming::TooLate));
+        assert!(!fixture.lock().exists());
+    }
+
+    #[test]
+    fn a_writer_that_was_held_up_tries_a_new_lock_at_once() {
+        let fixture = Fixture::new();
+        let mut prepared = fixture.prepare();
+        let first = prepared.path.clone();
+        prepared.made -= OLDEST_NEW;
+        let held = prepared.take(&fixture.lock(), &fixture.clock).unwrap().unwrap();
+        assert!(held.is_still(&fixture.lock()) && !first.exists());
+
+        let mut slower = fixture.prepare();
+        slower.made -= OLDEST_NEW;
+        assert!(slower.take(&fixture.lock(), &fixture.clock).unwrap().is_none());
+        assert!(held.is_still(&fixture.lock()));
     }
 
     #[test]
@@ -643,7 +686,9 @@ mod tests {
             names
         };
         let first_name = || {
+            let end = deadline();
             while names().is_empty() {
+                assert!(Instant::now() < end, "no writer waits");
                 std::thread::sleep(Duration::from_millis(1));
             }
             names()
