@@ -307,7 +307,13 @@ impl RolloutReader<'_> {
         }
     }
 
-    fn record_tokens(&mut self, used: Tokens, at: Instant, start: Option<Instant>, compaction: Option<&Effort>) -> bool {
+    fn record_tokens(
+        &mut self,
+        used: Tokens,
+        at: Instant,
+        start: Option<Instant>,
+        compaction: Option<&Effort>,
+    ) -> bool {
         let is_counted = self.add_tokens(used, at);
         if is_counted && let Some(phase) = self.phase_at(at, start, compaction) {
             // No more than the Session, which holds them all.
@@ -346,7 +352,7 @@ impl RolloutReader<'_> {
                 return self.session.phases.last_mut();
             }
             // Coming back from the model of a compaction, the task began long before.
-            after_compaction = Some(last.end).filter(|_| self.compactions.phase == Some(count - 1));
+            after_compaction = (self.compactions.phase == Some(count - 1)).then_some(last.end);
         }
         let start = start
             .or(after_compaction)

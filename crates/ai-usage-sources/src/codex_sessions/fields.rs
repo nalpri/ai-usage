@@ -50,9 +50,10 @@ pub(super) fn count(value: Option<&Value>) -> Option<u64> {
 
 /// An ISO 8601 text, or milliseconds since 1970.
 pub(super) fn instant(value: Option<&Value>, zone: &TimeZone) -> Option<Instant> {
-    match value? {
-        Value::String(text) => Instant::from_ms(instant_ms_in(text, zone)?),
-        value => instant_of_ms(value.as_f64()?),
+    let value = value?;
+    match value.as_str() {
+        Some(text) => Instant::from_ms(instant_ms_in(text, zone)?),
+        None => instant_of_ms(value.as_f64()?),
     }
 }
 

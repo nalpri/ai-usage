@@ -1,0 +1,134 @@
+//! Which files hold the Sessions. Codex writes a history as `rollout-….jsonl`, compresses it later to the same name with
+//! `.zst`, and moves it to another directory when the person archives the Session. It does all this while others read.
+
+use std::collections::HashMap;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+
+use ai_usage_domain::text::utf16_order;
+
+use super::{Budget, CodexPlaces};
+use crate::input::{HistoryError, NewestFiles, WalkLimits, newest_files};
+
+const PLAIN: &str = ".jsonl";
+const ARCHIVE: &str = ".zst";
+
+pub(super) struct ListedFiles {
+    /// One file for each history, in the order of their paths.
+    pub(super) paths: Vec<PathBuf>,
+    /// The names of the files that were too many.
+    pub(super) omitted: Vec<String>,
+    /// Why the archived ones are not among them.
+    pub(super) archive_failure: Option<HistoryError>,
+}
+
+impl ListedFiles {
+    /// Whether there may be a history that is neither among the paths nor among what could not be read.
+    pub(super) const fn is_incomplete(&self) -> bool {
+        self.archive_failure.is_some() || !self.omitted.is_empty()
+    }
+}
+
+/// Fails when the active histories cannot be listed. The archived ones are only missing then.
+pub(super) fn list(places: &CodexPlaces, budget: &Budget) -> Result<ListedFiles, HistoryError> {
+    let limits = WalkLimits {
+        depth: budget.depth,
+        files: budget.files,
+        visited_files: budget.visited_files,
+    };
+    let newest = |root: &Path| newest_files(root, limits, |name| stem_of(name).is_some());
+    let active = newest(&places.sessions)?;
+    let (archived, archive_failure) = match newest(&places.archived_sessions) {
+        Ok(archived) => (archived, None),
+        Err(failure) => (NewestFiles::default(), Some(failure)),
+    };
+    Ok(ListedFiles {
+        paths: one_of_each(active.paths.into_iter().chain(archived.paths), &places.sessions),
+        omitted: active.omitted.into_iter().chain(archived.omitted).collect(),
+        archive_failure,
+    })
+}
+
+/// A plain file is the one that Codex writes to, and the archive beside it may be half written. An active file is newer
+/// than an archived one.
+fn one_of_each(paths: impl Iterator<Item = PathBuf>, active: &Path) -> Vec<PathBuf> {
+    let rank = |path: &Path| (is_archive(path), !path.starts_with(active));
+    let mut kept: HashMap<String, PathBuf> = HashMap::new();
+    for path in in_order(paths.collect()) {
+        let Some(stem) = path.file_name().and_then(OsStr::to_str).and_then(stem_of) else {
+            continue;
+        };
+        if kept.get(stem).is_none_or(|other| rank(&path) < rank(other)) {
+            kept.insert(stem.to_owned(), path);
+        }
+    }
+    in_order(kept.into_values().collect())
+}
+
+fn in_order(mut paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    paths.sort_by(|left, right| match (left.to_str(), right.to_str()) {
+        (Some(left), Some(right)) => utf16_order(left, right),
+        _ => left.cmp(right),
+    });
+    paths
+}
+
+fn is_archive(path: &Path) -> bool {
+    path.as_os_str().as_encoded_bytes().ends_with(ARCHIVE.as_bytes())
+}
+
+/// The name of a history, without what tells how it is written. `None` for the name of anything else.
+pub(super) fn stem_of(name: &str) -> Option<&str> {
+    name.strip_suffix(ARCHIVE).unwrap_or(name).strip_suffix(PLAIN)
+}
+
+pub(super) fn stem_of_path(path: &Path) -> &str {
+    path.file_name()
+        .and_then(OsStr::to_str)
+        .and_then(stem_of)
+        .unwrap_or_default()
+}
+
+/// The ids that the Session of a file may have. The name ends with the id, which holds dashes itself.
+pub(super) fn session_ids_in(name: &str) -> impl Iterator<Item = &str> {
+    let stem = stem_of(name).unwrap_or(name);
+    let ends = stem.match_indices('-').filter_map(|(at, _)| stem.get(at + 1..));
+    std::iter::once(stem).chain(ends)
+}
+
+/// Reads a file, or what Codex made of it since it was listed: compressed, archived, or both. The answer tells where it
+/// was. `read` begins anew each time.
+pub(super) fn read_where_it_went<Read>(
+    listed: &Path,
+    archived_sessions: &Path,
+    mut read: impl FnMut(&Path) -> Result<Read, HistoryError>,
+) -> Result<(PathBuf, Read), HistoryError> {
+    let missing = match read(listed) {
+        Ok(read) => return Ok((listed.to_path_buf(), read)),
+        Err(error) if error.is_missing() => error,
+        Err(error) => return Err(error),
+    };
+    for path in where_it_may_be(listed, archived_sessions) {
+        match read(&path) {
+            Ok(read) => return Ok((path, read)),
+            Err(error) if error.is_missing() => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Err(missing)
+}
+
+fn where_it_may_be(listed: &Path, archived_sessions: &Path) -> Vec<PathBuf> {
+    let mut places = Vec::new();
+    if !is_archive(listed) {
+        let mut compressed = listed.as_os_str().to_owned();
+        compressed.push(ARCHIVE);
+        places.push(PathBuf::from(compressed));
+    }
+    if listed.parent() != Some(archived_sessions) {
+        let plain = format!("{}{PLAIN}", stem_of_path(listed));
+        places.push(archived_sessions.join(&plain));
+        places.push(archived_sessions.join(plain + ARCHIVE));
+    }
+    places
+}

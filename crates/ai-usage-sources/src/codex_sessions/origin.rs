@@ -19,9 +19,10 @@ pub(super) struct Subagent {
 
 impl Subagent {
     pub(super) fn read(source: Option<&Value>) -> Option<Self> {
-        let source = match source? {
-            Value::String(written) => Cow::Owned(object_in(written)?),
-            source => Cow::Borrowed(source),
+        let source = source?;
+        let source = match source.as_str() {
+            Some(written) => Cow::Owned(object_in(written)?),
+            None => Cow::Borrowed(source),
         };
         let bare = |kind| Self {
             kind,

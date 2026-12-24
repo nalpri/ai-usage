@@ -89,9 +89,7 @@ pub(super) struct Tokens {
 
 impl Tokens {
     pub(super) const fn total(self) -> u64 {
-        self.input
-            .saturating_add(self.cache_read)
-            .saturating_add(self.output)
+        self.input.saturating_add(self.cache_read).saturating_add(self.output)
     }
 
     /// `None` when the total is one that JavaScript does not hold exactly.

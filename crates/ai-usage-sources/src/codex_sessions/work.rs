@@ -158,7 +158,9 @@ fn observe_outcome(observation: &mut WorkObservation, payload: &Value, at: Insta
     if let Some(answers) = answers {
         for question in &mut request.questions {
             let answer = question.id.as_ref().and_then(|id| answers.get(id));
-            let texts = answer.and_then(|answer| answer.get("answers")).and_then(Value::as_array);
+            let texts = answer
+                .and_then(|answer| answer.get("answers"))
+                .and_then(Value::as_array);
             let is_answered = texts.is_some_and(|texts| !texts.is_empty() && texts.iter().all(has_text));
             if is_answered {
                 question.answered_at = Some(at);
@@ -233,9 +235,9 @@ fn questions_of(arguments: &Value, tool: WorkTool) -> Option<Vec<WorkQuestion>> 
 
 /// A value, or the one that its text holds.
 fn decoded(value: &Value) -> Option<Cow<'_, Value>> {
-    match value {
-        Value::String(text) => json_input::from_str(text).ok().map(Cow::Owned),
-        value => Some(Cow::Borrowed(value)),
+    match value.as_str() {
+        Some(text) => json_input::from_str(text).ok().map(Cow::Owned),
+        None => Some(Cow::Borrowed(value)),
     }
 }
 

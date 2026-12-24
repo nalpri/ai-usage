@@ -11,14 +11,13 @@ mod tokens;
 
 use ai_usage_domain::instant::Instant;
 use ai_usage_domain::json_input;
-use ai_usage_domain::text::is_longer;
 use jiff::tz::TimeZone;
 use serde_json::Value;
 
 use self::gate::{Beginning, Record};
 use self::tasks::{Interval, OpenTasks, Task};
 use self::tokens::{Counter, Pending, PendingResponse};
-use super::fields::{instant, is, object, some_text, text};
+use super::fields::{instant, is, object, text};
 use super::origin::{Subagent, reviewed_session};
 use super::session::{CodexSession, Phase, SubagentKind, UNNAMED_MODEL};
 use super::work::WorkObserver;
@@ -276,7 +275,10 @@ impl<'zone> RolloutReader<'zone> {
                 self.current = Effort::read(model, context);
             }
         }
-        let Some(task) = task.and_then(|task| self.tasks.get_mut(task)).filter(|task| !task.is_replayed) else {
+        let Some(task) = task
+            .and_then(|task| self.tasks.get_mut(task))
+            .filter(|task| !task.is_replayed)
+        else {
             return;
         };
         self.current = Effort::read(model, context);
@@ -323,7 +325,11 @@ impl<'zone> RolloutReader<'zone> {
             return;
         };
         task.seen = task.seen.max(at);
-        let title = || Some(written).filter(|written| !has_title && is_usable(written)).and_then(derived_label);
+        let title = || {
+            Some(written)
+                .filter(|written| !has_title && is_usable(written))
+                .and_then(derived_label)
+        };
         if is_event {
             task.has_request_event = true;
             task.title = None;
