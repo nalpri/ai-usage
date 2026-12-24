@@ -1,4 +1,4 @@
-import { type Observation, valueAt } from '../replay/action';
+import { type Observation, recordOf, valueAt } from '../replay/action';
 import type { Scenario } from '../replay/replay';
 import { engineCommand } from './engine-requests';
 import { responsesOf, rowsOf } from './projections';
@@ -43,17 +43,22 @@ export const engineToldToEnd: Scenario = {
       ],
     }),
     {
-      // It took both, before it was told.
-      expected: [
-        { admission: 'accepted', status: 200 },
-        { admission: 'accepted', status: 200 },
-      ],
+      // It took both, and was at the first one when it was told.
+      expected: {
+        answers: [
+          { admission: 'accepted', status: 200 },
+          { admission: 'accepted', status: 200 },
+        ],
+        isWaitingForFile: true,
+      },
       id: 'engine.told-to-end/taken',
-      project: (observation) =>
-        responsesOf(observation, 'told-to-end').map(({ body, status }) => ({
+      project: (observation) => ({
+        answers: responsesOf(observation, 'told-to-end').map(({ body, status }) => ({
           admission: valueAt(body, ['admission']) ?? null,
           status,
         })),
+        isWaitingForFile: valueAt(recordOf(observation, 'told-to-end').result, ['isWaitingForFile']) ?? null,
+      }),
     },
     {
       expected: {

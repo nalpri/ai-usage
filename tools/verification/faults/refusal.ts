@@ -22,7 +22,42 @@ const reportingSuccess = (answer: JsonValue): JsonValue => ({
   exitCode: 0,
 });
 
+/** An engine that carries a command out as it should, and says something else of its end to whoever listens. */
+const tellingOtherwise = (
+  id: string,
+  tell: string,
+  { invariants = [], results = ['accepted'] }: { readonly invariants?: string[]; readonly results?: string[] } = {},
+): Mutation => ({
+  fault: {
+    file: 'packages/usage-engine-runtime/src/runtime-command-coordinator.ts',
+    from: '    dependencies.onCompletion(completion);',
+    kind: 'source',
+    to: tell,
+  },
+  id,
+  invariants,
+  parity: { 'parity.result': results },
+  scenario: engineCommandRefusal,
+});
+
+/** The page server waits for the end of a command as well, and answers with it. */
+const HEARD_BY_PAGES = { invariants: ['accepted-controls'], results: ['accepted', 'accepted-by-web'] };
+
 export const REFUSAL_MUTATIONS: readonly Mutation[] = [
+  tellingOtherwise(
+    'command-that-is-carried-out-ends-as-failed',
+    `    const { command, commandId, completedAt } = completion;
+    const error = { code: 'command-failed' as const, message: 'It failed.' };
+    dependencies.onCompletion({ command, commandId, completedAt, error, state: 'failed' });`,
+    HEARD_BY_PAGES,
+  ),
+  tellingOtherwise(
+    'command-ends-twice',
+    `    dependencies.onCompletion(completion);
+    dependencies.onCompletion(completion);`,
+  ),
+  // All that was seen before it, and all that comes after, is still compared.
+  tellingOtherwise('command-that-is-carried-out-never-ends', '', HEARD_BY_PAGES),
   {
     fault: {
       file: CONTROL,

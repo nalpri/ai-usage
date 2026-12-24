@@ -1,6 +1,7 @@
 import type { Fault } from '../replay/faults';
 import type { Scenario } from '../replay/replay';
 import { engineCommandRefusal } from '../scenarios/engine-command-refusal';
+import { engineToldToEnd } from '../scenarios/engine-told-to-end';
 import { quotaTwoAccounts } from '../scenarios/quota-two-accounts';
 import { quotaWindowCoverage } from '../scenarios/quota-window-coverage';
 import { reportPinnedRevision } from '../scenarios/report-pinned-revision';
@@ -64,6 +65,17 @@ export const VARIATIONS: readonly Variation[] = [
     change: GIVES_UP_ITS_COMMAND,
     id: 'commands-given-up-by-an-engine-that-is-told-to-end',
     scenario: engineCommandRefusal,
+  },
+  {
+    // What a command does is compared and not when it begins: the engine is told to end only once it has.
+    change: {
+      file: 'packages/usage-engine-runtime/src/runtime-command-coordinator.ts',
+      from: 'const job = commandDrain.queue.shift();',
+      kind: 'source',
+      to: 'await Bun.sleep(2000);\n        const job = commandDrain.queue.shift();',
+    },
+    id: 'commands-that-wait-before-they-begin',
+    scenario: engineToldToEnd,
   },
   {
     // As on a disk that a busy machine keeps waiting: the log gives the write up and says so.
