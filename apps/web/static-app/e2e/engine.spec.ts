@@ -8,6 +8,7 @@ const SOON_ENOUGH = { timeout: 45_000 };
 const OUT_OF_REACH = /^Collection status: (?:Reconnecting|Unavailable)$/;
 const FAILED_READING = 'Codex quota refresh failed; the last successful history remains available.';
 const STATUS = /^Collection status: /;
+const COMMAND = '/api/source-control/command';
 
 test.setTimeout(120_000);
 
@@ -33,6 +34,9 @@ const readsWeekly = async (page: Page, usedPercent: number): Promise<void> => {
 const codexLimits = (page: Page) =>
   page.locator('[data-healthy-source-row], [data-source-card]').filter({ hasText: 'codex.usage-limits' });
 
+/** The one word that the page has for the state of the source. */
+const codexHealth = (page: Page) => codexLimits(page).locator('[data-source-health]');
+
 /** With the keyboard alone. */
 const press = async (page: Page, name: string, key: 'Enter' | 'Space'): Promise<void> => {
   const role = key === 'Space' ? 'checkbox' : 'button';
@@ -57,7 +61,7 @@ const readsWhenAsked = async (machine: Machine, page: Page, usedPercent: number)
   await openSources(page);
   const starts = await machine.codexStarts();
   await machine.codexUses(usedPercent);
-  const answered = page.waitForResponse((response) => response.url().endsWith('/api/source-control/command'));
+  const answered = page.waitForResponse((response) => response.url().endsWith(COMMAND));
   await press(page, 'Run now', 'Enter');
   expect((await answered).status()).toBe(200);
   await expect.poll(() => machine.codexStarts()).toBe(starts + 1);
@@ -140,7 +144,9 @@ for (const kind of ENGINES) {
 
       await machine.codexUses(61);
       await press(page, 'Run now', 'Enter');
-      await expect(page.getByRole('main')).not.toContainText(FAILED_READING, SOON_ENOUGH);
+      // The failure is gone from the page as soon as the next run begins.
+      await expect(codexHealth(page)).toHaveText('Ready', SOON_ENOUGH);
+      await expect(page.getByRole('main')).not.toContainText(FAILED_READING);
 
       await machine.codexHangs();
       await press(page, 'Run now', 'Enter');
@@ -152,7 +158,10 @@ for (const kind of ENGINES) {
       await machine.startEngine(kind);
       await page.goto('/quotas');
       await openSources(page);
+      const kept = page.waitForResponse((response) => response.url().endsWith(COMMAND));
       await press(page, 'Enabled', 'Space');
+      // The box changes at once. The engine answers when it has written that down.
+      expect((await kept).status()).toBe(200);
       await expect(codexLimits(page).getByRole('checkbox')).not.toBeChecked();
       await expect(codexLimits(page).getByRole('button', { name: 'Run now' })).toBeDisabled();
 
