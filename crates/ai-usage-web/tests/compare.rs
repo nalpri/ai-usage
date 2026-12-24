@@ -17,7 +17,7 @@ use std::fs::{self, DirBuilder, File};
 use std::io::{BufRead as _, BufReader};
 use std::iter::from_fn;
 use std::net::{Ipv4Addr, TcpListener};
-use std::os::unix::fs::DirBuilderExt as _;
+use std::os::unix::fs::{DirBuilderExt as _, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
@@ -232,6 +232,61 @@ fn free_port() -> u16 {
 
 fn read<T: DeserializeOwned>(file: &Path) -> T {
     serde_json::from_str(&fs::read_to_string(file).unwrap()).unwrap()
+}
+
+/// The script replaces the configuration of its home. So it takes only one that it makes, whatever another one holds: this
+/// one has the name and the mark by which it once knew its own.
+#[test]
+#[ignore = "runs a script of the TypeScript application, which needs bun and the installed packages"]
+fn the_labels_are_not_made_in_a_home_that_was_there() {
+    let run = Run::new();
+    let mut script = run.command(&run.bun, "labels");
+    let home = run
+        .root
+        .path()
+        .join("homes/labels/temporary/ai-usage-web-golden-before");
+    fs::create_dir(&home).unwrap();
+    for name in ["made-for-campaign-labels", "notes"] {
+        fs::write(home.join(name), "mark").unwrap();
+    }
+    let is_made = make_labels_in(&mut script, &home);
+    assert!(!is_made, "the script took a home that it did not make");
+    let mut left: Vec<_> = fs::read_dir(&home)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    left.sort();
+    assert_eq!(left, ["made-for-campaign-labels", "notes"]);
+}
+
+/// The directory that `mkdir` makes for such a home is not the one that a path joined to it names.
+#[test]
+#[ignore = "runs a script of the TypeScript application, which needs bun and the installed packages"]
+fn the_labels_are_not_made_in_a_home_behind_a_link() {
+    let run = Run::new();
+    let mut script = run.command(&run.bun, "labels");
+    let temporary = run.root.path().join("homes/labels/temporary");
+    let configuration = temporary.join("home/.config/ai-usage/config.json");
+    fs::create_dir_all(configuration.parent().unwrap()).unwrap();
+    fs::write(&configuration, "kept").unwrap();
+    fs::create_dir_all(temporary.join("elsewhere/inside")).unwrap();
+    symlink(temporary.join("elsewhere/inside"), temporary.join("link")).unwrap();
+    let is_made = make_labels_in(&mut script, &temporary.join("link/../home"));
+    assert!(!is_made, "the script took a home that it cannot name");
+    assert_eq!(fs::read_to_string(configuration).unwrap(), "kept");
+    assert!(!temporary.join("elsewhere/home").exists());
+}
+
+/// Runs the part of the script that replaces the configuration of its home. Whether it went to its end.
+fn make_labels_in(script: &mut Command, home: &Path) -> bool {
+    script
+        .env("HOME", home)
+        .arg("--no-env-file")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/campaign-labels.js"))
+        .args(["--in", "mark"])
+        .status()
+        .unwrap()
+        .success()
 }
 
 #[test]

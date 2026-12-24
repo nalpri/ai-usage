@@ -1,4 +1,4 @@
-//! The days, weeks and months of an overview, on the clocks of the machine.
+//! The days, weeks and months of a report, on the clocks of the machine.
 //!
 //! A day begins at midnight, or at the first moment after it where the clocks skip midnight. It is what `new Date(year,
 //! month, day)` gives, which the page counts with too.
@@ -7,23 +7,23 @@ use ai_usage_domain::instant::Instant;
 use ai_usage_store::StoreFailure;
 use jiff::civil::{Date, DateTime, Time};
 use jiff::tz::TimeZone;
-use jiff::{Span, Timestamp, ToSpan as _};
+use jiff::{SignedDuration, Span, Timestamp, ToSpan as _};
 
-use super::Granularity;
+use crate::overview::Granularity;
 
-pub(super) struct Calendar(TimeZone);
+pub(crate) struct Calendar(TimeZone);
 
-const DAY_MS: i64 = 86_400_000;
+pub(crate) const DAY_MS: i64 = 86_400_000;
 
 /// The beginning of a day.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) struct Day {
+pub(crate) struct Day {
     start: i64,
     date: Date,
 }
 
 impl Calendar {
-    pub(super) const fn new(zone: TimeZone) -> Self {
+    pub(crate) const fn new(zone: TimeZone) -> Self {
         Self(zone)
     }
 
@@ -33,22 +33,22 @@ impl Calendar {
     }
 
     /// The day that a moment is in.
-    pub(super) fn day_of(&self, ms: i64) -> Result<Day, StoreFailure> {
+    pub(crate) fn day_of(&self, ms: i64) -> Result<Day, StoreFailure> {
         self.start_of(self.at(ms)?.date())
     }
 
     /// The day that is written `YYYY-MM-DD`, as a moment.
-    pub(super) fn moment_of(&self, day: &str) -> Result<i64, StoreFailure> {
+    pub(crate) fn moment_of(&self, day: &str) -> Result<i64, StoreFailure> {
         let date: Date = day.parse().map_err(|_| no_day())?;
         self.midnight(date)
     }
 
-    pub(super) fn shifted(&self, day: Day, days: i64) -> Result<Day, StoreFailure> {
+    pub(crate) fn shifted(&self, day: Day, days: i64) -> Result<Day, StoreFailure> {
         self.start_of(day.date.checked_add(days.days()).map_err(|_| no_day())?)
     }
 
     /// `None` after `last`. Where that is nothing is looked for: the calendar can end there.
-    pub(super) fn shifted_until(&self, day: Day, days: i64, last: Day) -> Result<Option<Day>, StoreFailure> {
+    pub(crate) fn shifted_until(&self, day: Day, days: i64, last: Day) -> Result<Option<Day>, StoreFailure> {
         match day.date.checked_add(days.days()) {
             Ok(date) if date <= last.date => self.start_of(date).map(Some),
             Ok(_) | Err(_) => Ok(None),
@@ -74,12 +74,12 @@ impl Calendar {
     }
 
     /// The first day of the week.
-    pub(super) fn monday_of(&self, day: Day) -> Result<Day, StoreFailure> {
+    pub(crate) fn monday_of(&self, day: Day) -> Result<Day, StoreFailure> {
         self.shifted(day, -i64::from(day.date.weekday().to_monday_zero_offset()))
     }
 
     /// The first day of the part of a timeline that a moment is in.
-    pub(super) fn bucket_of(&self, ms: i64, granularity: Granularity) -> Result<Day, StoreFailure> {
+    pub(crate) fn bucket_of(&self, ms: i64, granularity: Granularity) -> Result<Day, StoreFailure> {
         let day = self.day_of(ms)?;
         match granularity {
             Granularity::Day => Ok(day),
@@ -88,7 +88,7 @@ impl Calendar {
         }
     }
 
-    pub(super) fn next_bucket(&self, bucket: Day, granularity: Granularity) -> Result<Day, StoreFailure> {
+    pub(crate) fn next_bucket(&self, bucket: Day, granularity: Granularity) -> Result<Day, StoreFailure> {
         match granularity {
             Granularity::Day => self.shifted(bucket, 1),
             Granularity::Week => self.shifted(bucket, 7),
@@ -100,52 +100,73 @@ impl Calendar {
     }
 
     /// The day of a moment that is the first of its day, counted from the beginning of 1970.
-    pub(super) fn number_beginning_at(&self, ms: i64) -> Option<i64> {
+    pub(crate) fn number_beginning_at(&self, ms: i64) -> Option<i64> {
         let on_the_clock = self.on_the_clock(ms);
         (on_the_clock.rem_euclid(DAY_MS) == 0).then(|| on_the_clock.div_euclid(DAY_MS))
     }
 
     /// The day of a moment that is the last millisecond of its day, counted from the beginning of 1970.
-    pub(super) fn number_ending_at(&self, ms: i64) -> Option<i64> {
+    pub(crate) fn number_ending_at(&self, ms: i64) -> Option<i64> {
         let next = self.on_the_clock(ms) + 1;
         (next.rem_euclid(DAY_MS) == 0).then(|| next.div_euclid(DAY_MS) - 1)
     }
 
-    /// What the clocks show, in milliseconds since they showed the beginning of 1970. A page can ask for a period that ends
-    /// after the last moment that `jiff` knows, which is a day before the year 10000.
+    /// What the clocks show, in milliseconds since they showed the beginning of 1970.
     fn on_the_clock(&self, ms: i64) -> i64 {
-        let known = ms.clamp(Timestamp::MIN.as_millisecond(), Timestamp::MAX.as_millisecond());
-        let offset = Timestamp::from_millisecond(known).map_or(0, |at| self.0.to_offset(at).seconds());
-        ms + i64::from(offset) * 1000
+        ms + self.offset_ms(ms)
     }
 
-    pub(super) fn date_of(&self, ms: i64) -> Result<Date, StoreFailure> {
+    /// A page can ask for a period that ends after the last moment that `jiff` knows, which is a day before the year 10000.
+    /// The offset is the one of that moment then.
+    fn offset_ms(&self, ms: i64) -> i64 {
+        let known = ms.clamp(Timestamp::MIN.as_millisecond(), Timestamp::MAX.as_millisecond());
+        let offset = Timestamp::from_millisecond(known).map_or(0, |at| self.0.to_offset(at).seconds());
+        i64::from(offset) * 1000
+    }
+
+    /// How many days the date of a moment is after the first one of 1970.
+    pub(crate) fn day_number_of(&self, ms: i64) -> i64 {
+        self.on_the_clock(ms).div_euclid(DAY_MS)
+    }
+
+    /// When the clocks show this, in milliseconds since they showed the beginning of 1970. It is the first time where they
+    /// show it twice, and as much later where they skip it.
+    pub(crate) fn moment_at(&self, on_the_clock: i64) -> i64 {
+        let shown = DateTime::constant(1970, 1, 1, 0, 0, 0, 0).checked_add(SignedDuration::from_millis(on_the_clock));
+        let moment = shown.and_then(|shown| self.0.to_ambiguous_timestamp(shown).compatible());
+        moment.map_or_else(
+            |_| on_the_clock - self.offset_ms(on_the_clock),
+            Timestamp::as_millisecond,
+        )
+    }
+
+    pub(crate) fn date_of(&self, ms: i64) -> Result<Date, StoreFailure> {
         Ok(self.at(ms)?.date())
     }
 }
 
 impl Day {
-    pub(super) const fn date(self) -> Date {
+    pub(crate) const fn date(self) -> Date {
         self.date
     }
 
     /// Milliseconds since 1970.
-    pub(super) const fn start(self) -> i64 {
+    pub(crate) const fn start(self) -> i64 {
         self.start
     }
 
-    pub(super) fn instant(self) -> Result<Instant, StoreFailure> {
+    pub(crate) fn instant(self) -> Result<Instant, StoreFailure> {
         Instant::from_ms(self.start).ok_or_else(no_day)
     }
 }
 
 /// The text of a date, which a page takes for the name of the day.
-pub(super) fn key_of(date: Date) -> String {
+pub(crate) fn key_of(date: Date) -> String {
     format!("{}-{:02}-{:02}", date.year(), date.month(), date.day())
 }
 
 /// The date of a day that is counted from the beginning of 1970. A page can ask for one that no calendar has.
-pub(super) fn date_numbered(number: i64) -> Result<Date, StoreFailure> {
+pub(crate) fn date_numbered(number: i64) -> Result<Date, StoreFailure> {
     let since = Span::new().try_days(number).map_err(|_| no_day())?;
     Date::constant(1970, 1, 1).checked_add(since).map_err(|_| no_day())
 }

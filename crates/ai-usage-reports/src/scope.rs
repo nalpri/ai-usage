@@ -37,21 +37,11 @@ pub struct ReportScope {
 
 impl ReportScope {
     /// The values of the filter may be in any order, repeated and with spaces around them.
-    pub fn new(revision: String, mut filter: SessionFilter) -> Self {
-        for values in [
-            &mut filter.campaign_keys,
-            &mut filter.harnesses,
-            &mut filter.machine_ids,
-            &mut filter.model_keys,
-            &mut filter.project_keys,
-            &mut filter.providers,
-        ] {
-            normalize(values);
+    pub fn new(revision: String, filter: SessionFilter) -> Self {
+        Self {
+            revision,
+            filter: normalized(filter),
         }
-        filter.origins.sort_by_key(|origin| origin_name(*origin));
-        filter.origins.dedup();
-        filter.text = trimmed(&filter.text).to_lowercase();
-        Self { revision, filter }
     }
 
     pub fn revision(&self) -> &str {
@@ -103,6 +93,24 @@ impl ReportScope {
     pub(crate) fn identity(&self) -> Value {
         json!({ "filters": self.filters(), "range": self.range(), "revision": self.revision })
     }
+}
+
+/// The filter in the one form that everything that asks for the same has.
+pub(crate) fn normalized(mut filter: SessionFilter) -> SessionFilter {
+    for values in [
+        &mut filter.campaign_keys,
+        &mut filter.harnesses,
+        &mut filter.machine_ids,
+        &mut filter.model_keys,
+        &mut filter.project_keys,
+        &mut filter.providers,
+    ] {
+        normalize(values);
+    }
+    filter.origins.sort_by_key(|origin| origin_name(*origin));
+    filter.origins.dedup();
+    filter.text = trimmed(&filter.text).to_lowercase();
+    filter
 }
 
 /// Without the spaces around them, each once, in the order that JavaScript compares texts in.

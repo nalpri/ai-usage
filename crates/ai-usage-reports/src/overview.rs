@@ -5,7 +5,6 @@
 //! less, which is made from the sums of SQLite ([`counted`]). Both give costs that are summed in the order of the
 //! TypeScript application, so that they are the same to the last digit.
 
-mod calendar;
 mod counted;
 pub(crate) mod coverage;
 mod days;
@@ -30,9 +29,9 @@ use ai_usage_store::{StoreFailure, StoreSnapshot};
 use jiff::tz::TimeZone;
 use serde_json::{Value, json};
 
+use crate::calendar::Calendar;
 use crate::scope::{ReadError, ReportScope};
 use crate::support::stored::StoredSupport;
-use calendar::Calendar;
 
 pub use executive::{ExecutiveGroup, ExecutiveOverview};
 pub use heatmap::{CalendarDay, CalendarHeatmap};

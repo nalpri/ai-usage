@@ -1,5 +1,9 @@
+import { labelOverrides } from '@ai-usage/api-client/campaign';
 import { announcements, history } from '@ai-usage/api-client/quota';
+import { revisionBootstrap, revisionManifest } from '@ai-usage/api-client/report';
+import { campaignChildren, lookup, neighbors, page } from '@ai-usage/api-client/session';
 import { decodeOwned } from '@ai-usage/report-core/schema-boundary';
+import type { SessionOrigin } from '@ai-usage/report-core/session-query';
 import type { WebContractClient } from '@ai-usage/web-contract';
 import { PublicErrorData } from '@ai-usage/web-contract/errors';
 import { rpcErrorFamilies } from '@ai-usage/web-contract/rpc-error-families';
@@ -29,16 +33,25 @@ interface CallOptions {
   readonly signal?: AbortSignal;
 }
 
-type DeepReadonly<Value> = { readonly [Key in keyof Value]: DeepReadonly<Value[Key]> };
+/** The API names the origins of a Session. The contract writes any text there, and refuses what is none of them. */
+type Asked<Value> = {
+  readonly [Key in keyof Value]: Key extends 'origin' ? readonly SessionOrigin[] : Asked<Value[Key]>;
+};
+
+/** The API bounds a version to the one there is. A type cannot tell that, so it is a number here. */
+type Told<Value> = { readonly [Key in keyof Value]: Key extends 'schemaVersion' ? number : Told<Value[Key]> };
 
 /** Each procedure of the contract that is there takes the same input and gives the same answer. */
 type Served<Procedure> = Procedure extends (input: infer Input, ...rest: never[]) => Promise<infer Answer>
-  ? (input: Input, options: CallOptions) => Promise<Called<DeepReadonly<Answer>>>
+  ? (input: Asked<Input>, options: CallOptions) => Promise<Called<Told<Answer>>>
   : { readonly [Name in keyof Procedure]?: Served<Procedure[Name]> };
 
 /** The operations of the server, at the place each has in the contract. An operation is moved by adding its line. */
 const served = {
+  campaign: { labelOverrides },
   quota: { announcements, history },
+  report: { revisionBootstrap, revisionManifest },
+  session: { campaignChildren, lookup, neighbors, page },
 } satisfies Served<WebContractClient>;
 
 const decodePublicErrorData = decodeOwned(PublicErrorData);
