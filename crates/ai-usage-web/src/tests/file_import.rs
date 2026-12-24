@@ -101,6 +101,21 @@ async fn a_file_is_answered_as_by_the_typescript_application() {
 }
 
 #[tokio::test]
+async fn a_file_is_brought_with_one_method() {
+    let engine = Engine::ending(None);
+    let (server, _directory) = engine.server().await;
+    for method in [Method::GET, Method::PUT] {
+        let request = server.request(method.clone(), UPLOAD).header("origin", &server.origin);
+        let (status, headers, body) = answer_of(request).await;
+        assert_eq!(
+            (status, headers["allow"].as_bytes()),
+            (StatusCode::METHOD_NOT_ALLOWED, &b"POST"[..])
+        );
+        assert_eq!(body, json!(format!("{method} method not allowed")));
+    }
+}
+
+#[tokio::test]
 async fn a_file_that_the_engine_left_is_taken_back() {
     for end in [
         succeeded(&json!({ "kind": "none" })),

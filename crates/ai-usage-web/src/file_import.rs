@@ -27,7 +27,7 @@ use crate::inbox::{Inbox, InboxError};
 use crate::listener::Application;
 use crate::operation::{Failure, Unread, content_type, is_not_a_form, is_url_too_long, read_body};
 use crate::trust;
-use crate::withheld::{Withheld, json_answer, withheld};
+use crate::withheld::{Withheld, failed, json_answer, withheld};
 
 pub(crate) const UPLOAD: &str = "/api/manual-merge/upload";
 
@@ -102,7 +102,7 @@ async fn take(
 ) -> Response {
     let headers = request.headers().clone();
     if request.method() != Method::POST {
-        return withheld(&Withheld::Method("POST"));
+        return withheld(&Withheld::Method(request.method().clone(), "POST"));
     }
     if !(is_not_a_form(&headers) && trust::is_from_own_page(&headers, &application.origin)) {
         return withheld(&Withheld::Origin);
@@ -174,11 +174,8 @@ async fn import(
 impl Unimported {
     fn response(self, words: &Words) -> Response {
         match self {
-            Self::ByEngine(error) => {
-                let code = error.code();
-                Failure::new(Refusal::not_run(), error).tell(UPLOAD);
-                refused_by_engine(code, words)
-            }
+            // The answer has the reason, and the engine keeps an event of what it did not do.
+            Self::ByEngine(error) => refused_by_engine(error.code(), words),
             Self::NotLeft(error) => {
                 Failure::new(Refusal::not_run(), error).tell(UPLOAD);
                 failed(
@@ -320,10 +317,5 @@ fn refused_by_engine(code: ErrorCode, words: &Words) -> Response {
         ),
     };
     let error = json!({ "message": message, "reason": code.as_str(), "tag": "UsageEngineCommandError" });
-    json_answer(status, json!({ "error": error, "ok": false }).to_string())
-}
-
-fn failed(status: StatusCode, tag: &str, message: &str) -> Response {
-    let error = json!({ "message": message, "tag": tag });
     json_answer(status, json!({ "error": error, "ok": false }).to_string())
 }

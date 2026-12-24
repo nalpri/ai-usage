@@ -35,7 +35,7 @@ pub(crate) fn routes() -> Router<Application> {
 async fn give(State(application): State<Application>, request: Request) -> Response {
     let headers = request.headers();
     if request.method() != Method::POST {
-        return withheld(&Withheld::Method("POST"));
+        return withheld(&Withheld::Method(request.method().clone(), "POST"));
     }
     if !(is_not_a_form(headers) && trust::is_from_own_page(headers, &application.origin)) {
         return withheld(&Withheld::Origin);

@@ -45,7 +45,7 @@ pub(crate) fn routes() -> Router<Application> {
 
 async fn tell(State(application): State<Application>, request: Request) -> Response {
     if request.method() != Method::GET {
-        return withheld(&Withheld::Method("GET"));
+        return withheld(&Withheld::Method(request.method().clone(), "GET"));
     }
     if is_url_too_long(&application, request.uri()) {
         return withheld(&Withheld::Url);
@@ -136,7 +136,7 @@ enum Refused {
 
 async fn read_command(application: &Application, request: Request) -> Result<Command, Refused> {
     if request.method() != Method::POST {
-        return Err(Refused::Withheld(Withheld::Method("POST")));
+        return Err(Refused::Withheld(Withheld::Method(request.method().clone(), "POST")));
     }
     if !trust::is_from_own_page(request.headers(), &application.origin) {
         return Err(Refused::Withheld(Withheld::Origin));
