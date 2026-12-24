@@ -90,6 +90,9 @@ jobs:
               tools/build-candidate.ts|tools/check-rust-*.ts) code=true; browser=true; rust=true ;;
               # The Rust types make it, and a test there holds it to them.
               packages/api-client/openapi.json) code=true; browser=true; rust=true ;;
+              # The Rust programs share the protocol and the machine with these.
+              packages/usage-engine-control/*|packages/local-machine/*|apps/usage-engine/*)
+                code=true; browser=true; rust=true ;;
               # The verification candidate draws the Quotas chart with these.
               apps/web/src/lib/features/quotas/plot.ts|apps/web/src/lib/features/quotas/analysis.ts)
                 code=true; browser=true; rust=true ;;
@@ -180,7 +183,7 @@ jobs:
         # Left out of test:rust, which needs no dependency of that application.
         run: cargo test --locked --package ai-usage-store-writer --test typescript -- --include-ignored
       - name: Share a configuration with the TypeScript application
-        run: cargo test --locked --package ai-usage-config --test writing -- --ignored
+        run: cargo test --locked --package ai-usage-config --test writing --test updating -- --ignored
       - name: Speak the engine protocol with the TypeScript application
         run: cargo test --locked --package ai-usage-control --test live -- --ignored
 
