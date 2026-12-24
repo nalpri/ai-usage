@@ -139,7 +139,8 @@ fn dates_of(times: [Option<f64>; 2]) -> Result<Option<[Instant; 2]>, StoreFailur
     Ok(Some([instant(first)?, instant(last)?]))
 }
 
-fn stored_support(revision: &ServedRevision<'_>) -> Result<Value, StoreFailure> {
+/// What was published beside the rows, as it is stored. Whoever reads it has to judge it.
+pub fn stored_support(revision: &ServedRevision<'_>) -> Result<Value, StoreFailure> {
     let supports = revision.query(
         "SELECT support_json FROM served_report_support WHERE revision = ?1",
         Vec::new(),

@@ -318,12 +318,7 @@ fn query(reader: &mut Reader, value: Value) -> Option<SessionQuery> {
         whole_number(reader, &value, 1..=MAX_PAGE_SIZE, "an integer from 1 to 200")
     });
     let range = reader.member(&mut members, "range", range);
-    let revision = reader.member(&mut members, "revision", |reader, value| {
-        match value.as_str().and_then(Revision::parse) {
-            Some(revision) => Some(revision),
-            None => reader.refuse("a canonical opaque identifier"),
-        }
-    });
+    let revision = reader.member(&mut members, "revision", |reader, value| revision(reader, &value));
     let sort = reader.member(&mut members, "sort", |reader, value| match sort_of(value) {
         Some(sort) => Some(sort),
         None => reader.refuse("a non-empty bounded sort with each field once"),
@@ -338,7 +333,14 @@ fn query(reader: &mut Reader, value: Value) -> Option<SessionQuery> {
     })
 }
 
-fn filters(reader: &mut Reader, value: Value) -> Option<SessionFilters> {
+pub(crate) fn revision(reader: &mut Reader, value: &Value) -> Option<Revision> {
+    match value.as_str().and_then(Revision::parse) {
+        Some(revision) => Some(revision),
+        None => reader.refuse("a canonical opaque identifier"),
+    }
+}
+
+pub(crate) fn filters(reader: &mut Reader, value: Value) -> Option<SessionFilters> {
     let names = ["fields", "harness", "localTimeCell", "machine", "origin", "query"];
     let mut members = reader.object(value, &names)?;
     let fields = reader.member(&mut members, "fields", |reader, value| {
@@ -420,7 +422,7 @@ fn filter_values(reader: &mut Reader, value: Value) -> Option<Vec<String>> {
     })
 }
 
-fn range(reader: &mut Reader, value: Value) -> Option<SessionRange> {
+pub(crate) fn range(reader: &mut Reader, value: Value) -> Option<SessionRange> {
     let mut members = reader.object(value, &["from", "to"])?;
     let is_exact = members.keys().all(|name| name == "from" || name == "to");
     let mut end = |name: &str| {

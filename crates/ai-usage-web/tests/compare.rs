@@ -96,7 +96,7 @@ impl Run {
             .env("SEED", self.seed.to_string())
             .env("COUNT", self.count.to_string())
             .env("PATH", directory("programs"))
-            // Dates without an offset are in this zone, and so are the hours that a filter asks for.
+            // Dates without an offset are in this zone, and so are the days and hours of a report.
             .env("TZ", "America/New_York")
             .current_dir(directory("work"))
             .stderr(File::create(home.join("errors")).unwrap());
@@ -117,6 +117,10 @@ impl Run {
             ("XDG_STATE_HOME", ".local/state"),
         ] {
             command.env(variable, directory(name));
+        }
+        // Where a system keeps its zones, if not in the usual place. SQLite of the reference finds none without it.
+        if let Some(zones) = std::env::var_os("TZDIR") {
+            command.env("TZDIR", zones);
         }
         command
     }

@@ -9,9 +9,11 @@ use std::cell::Cell;
 use std::fmt::Display;
 
 use ai_usage_domain::quota::instant::instant_ms;
+use jiff::tz::TimeZone;
 use rusqlite::types::{Value as Binding, ValueRef};
 use rusqlite::{Connection, ErrorCode, OptionalExtension as _, Row, RowIndex, params_from_iter};
 
+use crate::local_time::tell_time_in;
 use crate::{StoreError, StoreErrorReason, StoreFailure, StoreSnapshot};
 
 const READ: &str = "readServedReportRevision";
@@ -84,6 +86,11 @@ impl ServedRevision<'_> {
 
     pub const fn manifest(&self) -> &ServedManifest {
         &self.manifest
+    }
+
+    /// Lets the statements that follow call `local_day(ms)` for the clocks of this zone.
+    pub fn tell_time_in(&self, zone: &TimeZone) -> Result<(), StoreFailure> {
+        tell_time_in(self.connection, zone)
     }
 
     /// Runs one statement on the rows of this revision, which it calls `session_rows`, `session_model_segments` and
