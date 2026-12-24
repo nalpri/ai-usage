@@ -238,7 +238,7 @@ mod tests {
     fn read_file(path: &Path, limits: ReadLimits) -> Result<Vec<String>, HistoryFault> {
         let mut lines = Vec::new();
         let read = read_records(path, limits, &CancellationToken::new(), |line| {
-            lines.push(line.to_owned())
+            lines.push(line.to_owned());
         });
         read.map_err(|error| error.fault)?;
         Ok(lines)

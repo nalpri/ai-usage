@@ -176,35 +176,22 @@ fn read_all(
     };
     let mut pass = Pass::default();
     for path in &files.paths {
-        if cancellation.is_cancelled() {
-            cache.save();
-            return Err(HistoryFault::Cancelled.at(path));
-        }
-        let stamp = Stamp::of(path);
-        let session = match stamp.and_then(|stamp| cache.get(path, stamp)) {
-            Some(session) => session,
-            None => match files::read_where_it_went(path, &places.archived_sessions, read) {
-                Ok((found, session)) => {
-                    // One that is written to while it is read is read again the next time.
-                    if let Some(stamp) = stamp.filter(|stamp| found == *path && Stamp::of(path) == Some(*stamp)) {
-                        cache.keep(path, stamp, &session);
-                    }
-                    session
-                }
-                Err(error) if error.is_cancelled() => {
-                    cache.save();
-                    return Err(error);
-                }
-                Err(error) => {
-                    pass.failures.push(error);
-                    continue;
-                }
-            },
+        let session = if cancellation.is_cancelled() {
+            Err(HistoryFault::Cancelled.at(path))
+        } else {
+            session_of(path, &places.archived_sessions, &mut cache, read)
         };
-        pass.readings.push(Reading {
-            path: path.clone(),
-            session,
-        });
+        match session {
+            Ok(session) => pass.readings.push(Reading {
+                path: path.clone(),
+                session,
+            }),
+            Err(error) if error.is_cancelled() => {
+                cache.save();
+                return Err(error);
+            }
+            Err(error) => pass.failures.push(error),
+        }
     }
     let listed: HashSet<&Path> = files.paths.iter().map(PathBuf::as_path).collect();
     cache.finish(|path| {
@@ -214,6 +201,25 @@ fn read_all(
     });
     pass.cache_trouble = cache.trouble();
     Ok(pass)
+}
+
+/// What the cache knows of a file, or what is read of it now.
+fn session_of(
+    path: &Path,
+    archived_sessions: &Path,
+    cache: &mut FileCache<CodexSession>,
+    read: impl FnMut(&Path) -> Result<CodexSession, HistoryError>,
+) -> Result<CodexSession, HistoryError> {
+    let stamp = Stamp::of(path);
+    if let Some(session) = stamp.and_then(|stamp| cache.get(path, stamp)) {
+        return Ok(session);
+    }
+    let (found, session) = files::read_where_it_went(path, archived_sessions, read)?;
+    // One that Codex writes to or moves while it is read is read again the next time.
+    if let Some(stamp) = stamp.filter(|stamp| found == path && Stamp::of(path) == Some(*stamp)) {
+        cache.keep(path, stamp, &session);
+    }
+    Ok(session)
 }
 
 fn collected(
@@ -319,4 +325,55 @@ fn taken(readings: Vec<Reading>, places: Vec<Place>) -> Vec<Entry> {
 
 fn name_of(path: &Path) -> Option<&str> {
     path.file_name().and_then(OsStr::to_str)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "a test that stops says where")]
+mod tests {
+    use std::fs;
+
+    use tempfile::TempDir;
+
+    use super::*;
+
+    #[test]
+    fn what_changes_while_it_is_read_is_read_again() {
+        let home = TempDir::new().unwrap();
+        let archived = home.path().join("archived");
+        fs::create_dir(&archived).unwrap();
+        let path = home.path().join("rollout-a.jsonl");
+        fs::write(&path, "one").unwrap();
+        let mut cache = FileCache::open(&home.path().join("cache/readings.sqlite"), CACHE_VERSION);
+        // What happens while it is read, each time that it is collected.
+        let write_more = || fs::write(&path, "one and two").unwrap();
+        let nothing = || {};
+        let changes: [&dyn Fn(); 3] = [&write_more, &nothing, &nothing];
+        let mut read = 0;
+        for change in changes {
+            session_of(&path, &archived, &mut cache, |_| {
+                read += 1;
+                change();
+                Ok(CodexSession::default())
+            })
+            .unwrap();
+            cache.save();
+        }
+        assert_eq!(read, 2);
+
+        fs::write(&path, "another").unwrap();
+        session_of(&path, &archived, &mut cache, |listed| {
+            if listed == path {
+                fs::rename(&path, archived.join("rollout-a.jsonl")).unwrap();
+            }
+            if !listed.exists() {
+                return Err(HistoryFault::Io(std::io::ErrorKind::NotFound.into()).at(listed));
+            }
+            // It is back where it was, and the same.
+            fs::rename(listed, &path).unwrap();
+            Ok(CodexSession::default())
+        })
+        .unwrap();
+        cache.save();
+        assert!(cache.get(&path, Stamp::of(&path).unwrap()).is_none());
+    }
 }

@@ -1,7 +1,7 @@
 //! Which of the files stand for a Session, and which Session the counters of a file belong to.
 
 use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use ai_usage_domain::text::utf16_order;
 
@@ -9,6 +9,7 @@ use super::Reading;
 use super::files::stem_of_path;
 use super::session::{CodexSession, Tokens};
 
+/// Sessions that name each other as their parents have none.
 const MAX_DEPTH: usize = 32;
 
 /// The file that stands for each Session. A Session that was resumed has more than one.
@@ -84,15 +85,11 @@ impl<'reading> Sessions<'reading> {
     where
         'reading: 'session,
     {
-        let mut passed: HashSet<&str> = session.id.as_deref().into_iter().collect();
         let mut current = session;
         for _ in 0..MAX_DEPTH {
             let Some(parent) = current.parent.as_deref() else {
                 break;
             };
-            if !passed.insert(parent) {
-                return Root::None;
-            }
             let Some(above) = self.get(parent) else {
                 return Root::Missing(parent);
             };

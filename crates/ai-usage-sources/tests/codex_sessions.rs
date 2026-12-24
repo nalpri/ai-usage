@@ -115,7 +115,7 @@ impl Home {
             .map(|work| stringify(&json!(work)))
             .collect();
         let retired = found.retired_session_ids.clone();
-        let rows: Vec<String> = found.flatten().map(|row| stored(row)).collect();
+        let rows: Vec<String> = found.flatten().map(stored).collect();
         let expected_work: Vec<String> = self.work.iter().map(stringify).collect();
         first_difference("row", &self.rows, &rows)
             .or_else(|| first_difference("work", &expected_work, &work))
@@ -204,7 +204,7 @@ fn insert(database: &Connection, statement: &str, rows: &[Vec<Value>]) {
                 Some(number) => rusqlite::types::Value::Integer(number),
                 None => rusqlite::types::Value::Real(number.as_f64().unwrap()),
             },
-            _ => rusqlite::types::Value::Null,
+            Value::Null | Value::Bool(_) | Value::Array(_) | Value::Object(_) => rusqlite::types::Value::Null,
         });
         statement.execute(params_from_iter(values)).unwrap();
     }

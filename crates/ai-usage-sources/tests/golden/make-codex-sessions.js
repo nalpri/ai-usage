@@ -748,6 +748,16 @@ const familyHome = () => {
     fixedFile('guardian', task(counter(100, 100)), { source: { subagent: { other: 'guardian' } } }),
     // From one price to the next one.
     fixedFile('long', task(...Array.from({ length: 6 }, (_, index) => counter(100 * (index + 1), 100)))),
+    // One task begins before the other one ends, and a third one long after.
+    fixedFile('at-once', [
+      ...['turn-1', 'turn-2'].flatMap((turn_id) => [
+        ['event_msg', { type: 'task_started', turn_id }],
+        ['turn_context', { turn_id, model: 'gpt-5.6-sol' }],
+      ]),
+      ...['turn-1', 'turn-2'].map((turn_id) => ['event_msg', { type: 'task_complete', turn_id }]),
+      ['world_state', {}],
+      ...fixedTask(),
+    ]),
     fixedFile('copied', task(counter(100, 100))),
     { path: 'sessions/rollout-later-copied.jsonl.zst', damaged: true, text: 'no archive' },
     { path: 'sessions/rollout-damaged.jsonl.zst', damaged: true, text: 'no archive' },
