@@ -227,6 +227,16 @@ they need its dependencies. `bun run test:rust` leaves them out and CI runs them
 ```sh
 bun install --frozen-lockfile --ignore-scripts
 cargo test --package ai-usage-store-writer --test typescript -- --include-ignored
+cargo test --package ai-usage-store-writer --test rows_typescript -- --include-ignored
+```
+
+The second one does random operations on random stores in both languages, and
+compares every table after each. A failure prints the `SEED` to set again, and
+`STORES` asks for more than 20 stores. After a change to
+`packages/usage-store/src/local-rows.ts`, also write the expected values again:
+
+```sh
+bun crates/ai-usage-store-writer/tests/typescript/rows.js golden
 ```
 
 Tests may unwrap (`clippy.toml`). A function shared by the tests of a file in
@@ -236,13 +246,14 @@ Format with `cargo fmt --all`. The pre-commit hook leaves Rust alone, because
 
 Neither command starts the TypeScript application, since its packages may not be
 installed. The tests that run both applications together run on request, in
-throwaway directories: the engine protocol with either engine and client, and the
-configuration files that both write at once. They need `bun` and the installed
-packages. Run them when the protocol, the lock or the text of these files changes
-on either side:
+throwaway directories: the engine protocol with either engine and client, the Rust
+engine with the TypeScript command line, and the configuration files that both write
+at once. They need `bun` and the installed packages. Run them when the protocol, the
+lock or the text of these files changes on either side:
 
 ```sh
 cargo test -p ai-usage-control --test live -- --ignored
+cargo test -p ai-usage-engine --test live -- --ignored
 cargo test -p ai-usage-config --test writing --test updating -- --ignored
 ```
 
