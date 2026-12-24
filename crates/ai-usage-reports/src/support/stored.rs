@@ -17,6 +17,21 @@ use serde_json::{Map, Value};
 
 const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 
+/// Everything that a support may have.
+const MEMBERS: [&str; 11] = [
+    "analytics",
+    "datasets",
+    "facets",
+    "filters",
+    "generatedAt",
+    "machineFreshness",
+    "omittedRows",
+    "projectGroupConfigs",
+    "projectGroups",
+    "timeZone",
+    "warnings",
+];
+
 #[derive(Debug)]
 pub(crate) struct StoredSupport {
     members: Map<String, Value>,
@@ -39,8 +54,33 @@ impl StoredSupport {
         Ok(Self { members, status_holder })
     }
 
+    /// The same for a read of the whole report, which says a little more of what is wrong.
+    pub(crate) fn of_report(stored: Value) -> Result<Self, StoreFailure> {
+        let Value::Object(members) = &stored else {
+            return Err(StoreFailure::corrupt("focused report support must be an object"));
+        };
+        let refusal = if ["rows", "tableRows"].iter().any(|name| members.contains_key(*name)) {
+            "Focused report support must not contain report rows"
+        } else if !members.keys().all(|name| MEMBERS.contains(&name.as_str())) {
+            "Report payload must be an object with supported fields"
+        } else {
+            "Report payload contains invalid required fields"
+        };
+        let mut payload = members.clone();
+        payload.remove("machineFreshness");
+        if is_support(&payload) {
+            return Self::of(stored);
+        }
+        Err(StoreFailure::corrupt(refusal))
+    }
+
     fn invalid() -> StoreFailure {
         StoreFailure::corrupt("Report revision contains an invalid support context")
+    }
+
+    /// A member that a support may have.
+    pub(crate) fn optional(&self, name: &str) -> Option<&Value> {
+        self.members.get(name)
     }
 
     /// A member that every support has.
@@ -48,7 +88,7 @@ impl StoredSupport {
         self.members.get(name).unwrap_or(&Value::Null)
     }
 
-    pub(super) fn warnings(&self) -> Option<&Vec<Value>> {
+    pub(crate) fn warnings(&self) -> Option<&Vec<Value>> {
         self.members.get("warnings")?.as_array()
     }
 

@@ -6,6 +6,7 @@
 
 pub mod overview;
 pub mod quota;
+pub mod report;
 pub mod scope;
 pub mod sessions;
 pub mod support;

@@ -7,7 +7,7 @@
 
 mod calendar;
 mod counted;
-mod coverage;
+pub(crate) mod coverage;
 mod days;
 mod executive;
 mod heatmap;
