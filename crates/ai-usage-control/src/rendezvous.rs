@@ -17,6 +17,7 @@ use crate::bounds::{self, LARGEST_INTEGER};
 use crate::document::refuse_another_version;
 use crate::error::ContractError;
 use crate::identity::{InstanceId, TargetId};
+use crate::javascript::decoded;
 use crate::reading::{Field, Read, count, read, shaped};
 use crate::token::Token;
 
@@ -123,7 +124,7 @@ pub fn stale_owner(path: &Path) -> Result<InstanceId, RendezvousError> {
 }
 
 fn read_document(path: &Path) -> Result<Value, RendezvousError> {
-    let text = String::from_utf8(read_private(path)?).map_err(|_| RendezvousError::NotText)?;
+    let text = decoded(read_private(path)?).ok_or(RendezvousError::NotText)?;
     // The error of the parser quotes the file, and the file holds the token.
     json_input::from_str(&text).map_err(|_| RendezvousError::NotJson)
 }
