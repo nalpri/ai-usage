@@ -4,7 +4,7 @@ import { judgeMeasured, type MeasuredRun, type MeasuredWorkload, workloadsForCan
 import type { Budgets } from './judge';
 import type { Counters } from './reading';
 
-const SOURCES = { 'claude.usage-limits': { runs: 1, successes: 0 }, 'opencode.sessions': { runs: 2, successes: 2 } };
+const SOURCES = { 'claude.sessions': { warning: 1 }, 'opencode.sessions': { success: 2 } };
 const DONE: Counters = { publications: 2, quotaPublications: 1, sourceRuns: 3, unsuccessfulRuns: 1 };
 
 type Ran = Extract<MeasuredRun, { readonly readings: unknown }>;
@@ -60,19 +60,27 @@ describe('what was measured of a candidate', () => {
     const idle = run({ sourceRuns: 0, unsuccessfulRuns: 0 }, {});
     expect(besideReference(run({}), idle, idle)).toEqual([
       { code: 'measure.less-work', identity: 'incremental/start' },
-      { code: 'measure.less-work', identity: 'incremental/claude.usage-limits' },
+      { code: 'measure.less-work', identity: 'incremental/claude.sessions' },
       { code: 'measure.less-work', identity: 'incremental/opencode.sessions' },
     ]);
-    // As many runs, and as many that failed, but of something else.
-    const { 'claude.usage-limits': quota } = SOURCES;
-    expect(
-      besideReference(run({}, { 'claude.usage-limits': quota, 'codex.sessions': { runs: 2, successes: 2 } })),
-    ).toEqual([{ code: 'measure.less-work', identity: 'incremental/opencode.sessions' }]);
-    const reversed = {
-      'claude.usage-limits': { runs: 1, successes: 1 },
-      'opencode.sessions': { runs: 2, successes: 1 },
-    };
-    expect(besideReference(run({}, reversed))).toEqual([
+    // As many runs, and as many without success, but of something else.
+    const others = { 'claude.sessions': { warning: 1 }, 'codex.sessions': { success: 2 } };
+    expect(besideReference(run({}, others))).toEqual([
+      { code: 'measure.less-work', identity: 'incremental/opencode.sessions' },
+    ]);
+  });
+
+  test('does not look cheap for work that was given up', () => {
+    const endingIn = (outcomes: Readonly<Record<string, number>>) =>
+      besideReference(run({}, { ...SOURCES, 'claude.sessions': outcomes }));
+    for (const outcome of ['failed', 'skipped', 'timed-out']) {
+      expect(endingIn({ [outcome]: 1 })).toEqual([
+        { code: 'measure.failed-work', identity: 'incremental/claude.sessions' },
+      ]);
+    }
+    expect(endingIn({ success: 1 })).toEqual([]);
+    expect(endingIn({ failed: 1, warning: 1 })).toEqual([]);
+    expect(besideReference(run({}, { ...SOURCES, 'opencode.sessions': { success: 1, warning: 1 } }))).toEqual([
       { code: 'measure.failed-work', identity: 'incremental/opencode.sessions' },
     ]);
   });

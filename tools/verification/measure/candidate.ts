@@ -2,7 +2,6 @@ import { mkdtemp } from 'node:fs/promises';
 import path from 'node:path';
 import type { Rejection } from '../checks';
 import { concurrently } from '../concurrently';
-import { byCodeUnit } from '../digest';
 import type { Implementation } from '../packets/comparisons';
 import { VerificationRefusal } from '../refusal';
 import { overheard } from '../replay/confidential';
@@ -52,21 +51,22 @@ export const workloadsForCandidate = (requested: readonly string[]): readonly Wo
   return named.filter(hasReference);
 };
 
-/** How often each source ran, by its name, and how often it ended well. By the account the engine gives of itself. */
-type RunsOfSources = Readonly<Record<string, { readonly runs: number; readonly successes: number }>>;
+/** How often each source ended in each way, by its name. By the account the engine gives of itself. */
+type RunsOfSources = Readonly<Record<string, Readonly<Record<string, number>>>>;
 
 /** One run of a workload, or why there is none. */
 export type MeasuredRun =
   | { readonly failure: string }
   | { readonly readings: readonly Reading[]; readonly sources: RunsOfSources };
 
-const countBySource = (runs: readonly SourceRun[]): RunsOfSources =>
-  Object.fromEntries(
-    [...new Set(runs.map(({ id }) => id))].sort(byCodeUnit).map((source) => {
-      const own = runs.filter(({ id }) => id === source);
-      return [source, { runs: own.length, successes: own.filter(({ outcome }) => outcome === SUCCESS).length }];
-    }),
-  );
+const countBySource = (runs: readonly SourceRun[]): RunsOfSources => {
+  const counts: Record<string, Record<string, number>> = {};
+  for (const { id, outcome } of runs) {
+    const ofSource = counts[id] ?? {};
+    counts[id] = { ...ofSource, [outcome]: (ofSource[outcome] ?? 0) + 1 };
+  }
+  return counts;
+};
 
 /**
  * One workload on a machine of its own. `campaign.ts` does the same for the reference, without the libraries that native
@@ -157,14 +157,25 @@ const fewerPublications = (reference: readonly Reading[], candidate: readonly Re
       : [];
   });
 
-/** A source that ran less often than in the reference, or ended well less often, whatever ran in its place. */
+/** A run with warnings did its work. One that failed, was skipped or ran out of time did not. */
+const WITH_WARNINGS = 'warning';
+
+/** A source that ran less often than in the reference, or ended as well less often, whatever ran in its place. */
 const lessOfSources = (reference: RunsOfSources, candidate: RunsOfSources): Rejection[] =>
   Object.entries(reference).flatMap(([source, expected]) => {
-    const { runs, successes } = candidate[source] ?? { runs: 0, successes: 0 };
-    if (runs < expected.runs) {
+    const observed = candidate[source] ?? {};
+    const isFewer = (outcomes: readonly string[]): boolean => {
+      const [here = 0, there = 0] = [observed, expected].map((counts) =>
+        outcomes.reduce((sum, outcome) => sum + (counts[outcome] ?? 0), 0),
+      );
+      return here < there;
+    };
+    if (isFewer([...new Set([observed, expected].flatMap(Object.keys))])) {
       return [{ code: 'measure.less-work', identity: source }];
     }
-    return successes < expected.successes ? [{ code: 'measure.failed-work', identity: source }] : [];
+    return isFewer([SUCCESS]) || isFewer([SUCCESS, WITH_WARNINGS])
+      ? [{ code: 'measure.failed-work', identity: source }]
+      : [];
   });
 
 /** Whether the events of its engine were all read, and tell of any run. Otherwise nothing would be held against it. */
