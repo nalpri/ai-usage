@@ -170,6 +170,23 @@ impl Machine {
         writer.quiesce().unwrap();
     }
 
+    /// What the log of events holds, oldest first.
+    pub fn events(&self) -> Vec<Value> {
+        let files = read_dir(self.at("logs")).into_iter().flatten();
+        let files = files.map(|file| file.unwrap().path());
+        let mut files: Vec<_> = files
+            .filter(|file| file.extension().is_some_and(|kind| kind == "ndjson"))
+            .collect();
+        files.sort();
+        let texts = files.into_iter().map(|file| std::fs::read_to_string(file).unwrap());
+        texts
+            .flat_map(|text| {
+                let lines = text.lines().map(|line| serde_json::from_str(line).unwrap());
+                lines.collect::<Vec<Value>>()
+            })
+            .collect()
+    }
+
     fn is_of_program(&self, path: &Path) -> bool {
         ["installation", "logs"]
             .into_iter()
@@ -224,6 +241,17 @@ impl Answer {
             stderr: format!("Error: {message}\n"),
         }
     }
+}
+
+/// What an event says, without its times and ids.
+pub fn told(event: &Value) -> Value {
+    json!({
+        "annotations": event["annotations"],
+        "boundary": event["boundary"],
+        "error": event["error"],
+        "outcome": event["outcome"],
+        "services": event["services"],
+    })
 }
 
 pub fn reading() -> Value {

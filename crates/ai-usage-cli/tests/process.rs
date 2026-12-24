@@ -22,7 +22,7 @@ use ai_usage_control::token::Token;
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 use serde_json::{Value, json};
-use support::{Answer, INSTANCE, Machine, installed, source, status};
+use support::{Answer, INSTANCE, Machine, installed, source, status, told};
 
 /// Longer than anything here should ever need.
 const LONGEST: Duration = Duration::from_secs(30);
@@ -389,34 +389,6 @@ fn a_refresh_starts_an_engine_for_one_command_and_shows_what_is_stored() {
 }
 
 /// A timer that keeps no errors must not take old readings for new ones.
-/// What this command line told the log of events, in the files of the machine.
-fn events(machine: &Machine) -> Vec<Value> {
-    let files = std::fs::read_dir(machine.at("logs")).into_iter().flatten();
-    let files = files.map(|file| file.unwrap().path());
-    let mut files: Vec<_> = files
-        .filter(|file| file.extension().is_some_and(|kind| kind == "ndjson"))
-        .collect();
-    files.sort();
-    let texts = files.into_iter().map(|file| read_to_string(file).unwrap());
-    texts
-        .flat_map(|text| {
-            let lines = text.lines().map(|line| serde_json::from_str(line).unwrap());
-            lines.collect::<Vec<Value>>()
-        })
-        .collect()
-}
-
-/// What an event says, without its times and ids.
-fn told(event: &Value) -> Value {
-    json!({
-        "annotations": event["annotations"],
-        "boundary": event["boundary"],
-        "error": event["error"],
-        "outcome": event["outcome"],
-        "services": event["services"],
-    })
-}
-
 /// Generated from the reference by `tests/golden/make-events.js`.
 #[test]
 fn the_log_says_how_a_refresh_ended_as_the_typescript_program_does() {
@@ -438,7 +410,7 @@ fn the_log_says_how_a_refresh_ended_as_the_typescript_program_does() {
         machine.run("quota");
         let seen = &mut seen[usize::from(is_stored)];
         *seen += 1;
-        let events = events(machine);
+        let events = machine.events();
         assert_eq!(events.len(), *seen);
         let event = &events[*seen - 1];
         assert_eq!(told(event), case["event"], "{}", case["changes"]);

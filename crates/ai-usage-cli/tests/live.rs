@@ -27,7 +27,7 @@ use ai_usage_platform::clock::Clock;
 use ai_usage_store_writer::StoreWriter;
 use ai_usage_store_writer::quota::{QuotaBatch, QuotaItem, import_batch};
 use serde_json::json;
-use support::{Answer, Machine, installed, reading};
+use support::{Answer, Machine, installed, reading, told};
 
 /// Longer than either side should ever need, so that an engine that does not start fails the test.
 const LONGEST: Duration = Duration::from_secs(90);
@@ -74,6 +74,28 @@ fn fill(machine: &Machine) {
     writer.quiesce().unwrap();
 }
 
+/// What one run said, and what it told the log.
+#[derive(Debug, Eq, PartialEq)]
+struct Ran {
+    answer: Answer,
+    /// As they are written, so that the order of the members counts.
+    events: Vec<String>,
+}
+
+fn ran(machine: &Machine, command: &mut Command) -> Ran {
+    let events = || {
+        let events = machine.events().into_iter();
+        let events = events.filter(|event| event["resource"]["surface"] == "cli");
+        events.map(|event| told(&event).to_string()).collect::<Vec<_>>()
+    };
+    let earlier = events().len();
+    let answer = Answer::of(command.output().unwrap());
+    Ran {
+        answer,
+        events: events().split_off(earlier),
+    }
+}
+
 /// The same line for each program, the reference first.
 struct Both<'a> {
     machine: &'a Machine,
@@ -96,16 +118,17 @@ impl Both<'_> {
         [reference, candidate]
     }
 
-    fn answers(&self, change: impl Fn(&mut Command)) -> [Answer; 2] {
+    fn answers(&self, change: impl Fn(&mut Command)) -> [Ran; 2] {
         self.commands().map(|mut command| {
             change(&mut command);
-            Answer::of(command.output().unwrap())
+            ran(self.machine, &mut command)
         })
     }
 }
 
 /// The moment when a feed was made is the one thing that two runs do not share.
-fn without_moment(mut answer: Answer) -> Answer {
+fn without_moment(mut ran: Ran) -> Ran {
+    let answer = &mut ran.answer;
     let made_at = "\n  \"generatedAt\": \"";
     if let Some(start) = answer.stdout.find(made_at) {
         let start = start + made_at.len();
@@ -113,10 +136,10 @@ fn without_moment(mut answer: Answer) -> Answer {
         assert_eq!(answer.stdout.get(end..end + 2), Some("\","));
         answer.stdout.replace_range(start..end, "<now>");
     }
-    answer
+    ran
 }
 
-fn assert_same(what: &str, answers: [Answer; 2]) {
+fn assert_same(what: &str, answers: [Ran; 2]) {
     let [reference, candidate] = answers.map(without_moment);
     assert_eq!(candidate, reference, "{what}");
 }
@@ -163,7 +186,10 @@ fn both_answer_the_same_to_the_same_line() {
                 machine: &machine,
                 line,
             };
-            assert_same(line, both.answers(|_| {}));
+            let answers = both.answers(|_| {});
+            let is_quota = answers[0].answer.code == Some(0) && !line.contains("-h ") && !line.contains("--help");
+            assert_eq!(answers[0].events.len(), usize::from(is_quota), "{line}");
+            assert_same(line, answers);
         }
     }
     let line = "quota --stored";
@@ -222,18 +248,17 @@ fn both_show_colours_in_a_terminal_only() {
             for word in std::iter::once(command.get_program()).chain(command.get_args()) {
                 write!(words, "'{}' ", word.to_str().unwrap()).unwrap();
             }
-            let shown = Command::new(installed("script"))
+            let mut terminal = Command::new(installed("script"));
+            terminal
                 .args(["--quiet", "--return", "--command", &words, "/dev/null"])
                 .env_clear()
                 .envs(command.get_envs().filter_map(|(name, value)| Some((name, value?))))
                 .env("SHELL", "/bin/sh")
                 .current_dir(machine.at("work"))
-                .stdin(Stdio::null())
-                .output()
-                .unwrap();
-            Answer::of(shown)
+                .stdin(Stdio::null());
+            ran(&machine, &mut terminal)
         });
-        let has_colours = answers[0].stdout.contains('\u{1b}');
+        let has_colours = answers[0].answer.stdout.contains('\u{1b}');
         assert_eq!(
             has_colours,
             !line.contains("--no-color") && !line.contains("--json"),
@@ -306,11 +331,11 @@ fn both_refresh_through_the_same_engine() {
                 let answers = both.answers(|command| {
                     command.env("AI_USAGE_ROOT_DIR", machine.at("installation"));
                 });
-                if answers[0].code == Some(0) || begun.elapsed() > LONGEST {
+                if answers[0].answer.code == Some(0) || begun.elapsed() > LONGEST {
                     break answers;
                 }
             };
-            assert!(answers[0].stderr.contains("  ! codex: "), "{what}: {answers:?}");
+            assert!(answers[0].answer.stderr.contains("  ! codex: "), "{what}: {answers:?}");
             assert_same(&format!("{line}, {what}"), answers);
         }
     };
