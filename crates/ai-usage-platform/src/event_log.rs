@@ -1,0 +1,834 @@
+//! The log of what a program of the product did: one JSON object on a line for each execution, once it ended.
+//!
+//! Such an event holds closed words, numbers, and identifiers. There is no way to put another text into one, so no path,
+//! prompt, account or message of an error gets there.
+//!
+//! Nothing waits for the log, and nothing fails with it. A thread of its own writes the [files](files), and what finds no
+//! room meanwhile is lost and counted.
+
+mod files;
+
+use std::collections::{BTreeMap, VecDeque};
+use std::fmt;
+use std::path::PathBuf;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use jiff::Timestamp;
+use serde::ser::{Serialize, SerializeMap as _, Serializer};
+use uuid::Uuid;
+
+use crate::clock::Clock;
+use files::{AppendError, Files};
+
+/// The events that may wait for the disk.
+const WAITING: usize = 128;
+/// How long the end of a program waits for its last events to be written.
+const LAST_EVENTS: Duration = Duration::from_secs(2);
+/// The same loss is not told again before.
+const TOLD_AGAIN: Duration = Duration::from_secs(30);
+/// The longest identifier an event has.
+const LONGEST_CODE: usize = 128;
+
+/// The program that writes.
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Origin {
+    instance_id: Note,
+    runtime_mode: &'static str,
+    service_name: &'static str,
+    service_version: &'static str,
+    surface: &'static str,
+}
+
+impl Origin {
+    /// `surface` is the kind of program. `node_environment` is what `NODE_ENV` says.
+    pub fn new(surface: &'static str, instance_id: &str, node_environment: Option<&str>) -> Self {
+        Self {
+            instance_id: Note::code(instance_id),
+            runtime_mode: match node_environment {
+                Some("production") => "production",
+                Some("test") => "test",
+                Some(_) | None => "development",
+            },
+            service_name: "ai-usage",
+            service_version: env!("CARGO_PKG_VERSION"),
+            surface,
+        }
+    }
+}
+
+/// What an event says about its execution.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Note {
+    Flag(bool),
+    Count(u64),
+    Change(i64),
+    Word(&'static str),
+    Code(String),
+    Codes(Vec<String>),
+}
+
+impl Note {
+    /// An identifier, a date or a version. Whatever else a text holds is replaced, so that none says anything.
+    pub fn code(text: &str) -> Self {
+        Self::Code(code(text))
+    }
+
+    /// Identifiers in their order, each of them once.
+    pub fn codes<'a>(texts: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut codes: Vec<String> = texts.into_iter().map(code).collect();
+        codes.sort_unstable();
+        codes.dedup();
+        Self::Codes(codes)
+    }
+}
+
+fn code(text: &str) -> String {
+    let is_safe = |letter: &char| letter.is_ascii_alphanumeric() || matches!(letter, '-' | '_' | '.' | ':' | '+');
+    let letters = text.chars().take(LONGEST_CODE);
+    letters
+        .map(|letter| if is_safe(&letter) { letter } else { '-' })
+        .collect()
+}
+
+impl From<bool> for Note {
+    fn from(flag: bool) -> Self {
+        Self::Flag(flag)
+    }
+}
+
+impl From<u64> for Note {
+    fn from(count: u64) -> Self {
+        Self::Count(count)
+    }
+}
+
+impl From<i64> for Note {
+    fn from(change: i64) -> Self {
+        Self::Change(change)
+    }
+}
+
+impl From<&'static str> for Note {
+    fn from(word: &'static str) -> Self {
+        Self::Word(word)
+    }
+}
+
+impl Serialize for Note {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Flag(flag) => serializer.serialize_bool(*flag),
+            Self::Count(count) => serializer.serialize_u64(*count),
+            Self::Change(change) => serializer.serialize_i64(*change),
+            Self::Word(word) => serializer.serialize_str(word),
+            Self::Code(code) => serializer.serialize_str(code),
+            Self::Codes(codes) => codes.serialize(serializer),
+        }
+    }
+}
+
+/// In the order in which they were noted first.
+#[derive(Clone, Debug, Default)]
+struct Notes(Vec<(&'static str, Note)>);
+
+impl Notes {
+    fn add(&mut self, name: &'static str, note: Note) {
+        match self.0.iter_mut().find(|(known, _)| *known == name) {
+            Some((_, known)) => *known = note,
+            None => self.0.push((name, note)),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl Serialize for Notes {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(self.0.len()))?;
+        for (name, note) in &self.0 {
+            map.serialize_entry(name, note)?;
+        }
+        map.end()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Outcome {
+    Success,
+    /// It did a part of what it was to do.
+    Degraded,
+    Failure,
+    /// It was told to stop.
+    Interrupted,
+    TimedOut,
+}
+
+/// Why an execution failed, in closed words.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+pub struct Cause {
+    tag: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    code: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    operation: Option<&'static str>,
+}
+
+impl Cause {
+    /// `tag` names the kind of error.
+    pub const fn new(tag: &'static str) -> Self {
+        Self {
+            tag,
+            code: None,
+            operation: None,
+        }
+    }
+
+    #[must_use]
+    pub const fn with_code(self, code: &'static str) -> Self {
+        let code = Some(code);
+        Self { code, ..self }
+    }
+
+    /// `operation` names what failed.
+    #[must_use]
+    pub const fn with_operation(self, operation: &'static str) -> Self {
+        let operation = Some(operation);
+        Self { operation, ..self }
+    }
+}
+
+/// Something that a program does, which is told when it ended. One that is dropped before was interrupted.
+#[derive(Debug)]
+#[must_use = "its event is written when it ends"]
+pub struct Execution {
+    boundary: &'static str,
+    log: EventLog,
+    notes: Notes,
+    since: Instant,
+    started_at: Timestamp,
+    steps: Within,
+    /// How it ended, once it did.
+    ended: Option<(Outcome, Option<Cause>)>,
+}
+
+impl Execution {
+    #[must_use = "its event is written when it ends"]
+    pub fn with(mut self, name: &'static str, note: impl Into<Note>) -> Self {
+        self.note(name, note);
+        self
+    }
+
+    pub fn note(&mut self, name: &'static str, note: impl Into<Note>) {
+        self.notes.add(name, note.into());
+    }
+
+    /// Begins a part of it that is measured too.
+    pub fn step(&self, name: &'static str) -> Step {
+        self.steps.step(name)
+    }
+
+    pub fn end(mut self, outcome: Outcome, cause: Option<Cause>) {
+        self.ended = Some((outcome, cause));
+    }
+}
+
+impl Drop for Execution {
+    fn drop(&mut self) {
+        let Some(writing) = &self.log.0 else {
+            return;
+        };
+        let (outcome, error) = self.ended.unwrap_or_else(|| (unended(), None));
+        let id = Uuid::new_v4();
+        let trace_id = Uuid::new_v4().simple().to_string();
+        let event = Event {
+            schema_version: 2,
+            event: "wide-event",
+            boundary: self.boundary,
+            emitted_at: format!("{:.3}", writing.clock.now()),
+            event_id: id.to_string(),
+            span_id: span_id(),
+            started_at: format!("{:.3}", self.started_at),
+            trace_id: &trace_id,
+            outcome,
+            duration_ms: self.since.elapsed(),
+            error,
+            resource: &writing.origin,
+            annotations: &self.notes,
+            services: self.steps.ended(&trace_id),
+        };
+        // It is made of texts and numbers, which always have a JSON.
+        if let Ok(line) = serde_json::to_string(&event) {
+            writing.add(line);
+        }
+    }
+}
+
+/// How something ended that nobody ended.
+fn unended() -> Outcome {
+    if std::thread::panicking() {
+        Outcome::Failure
+    } else {
+        Outcome::Interrupted
+    }
+}
+
+/// A part of an execution. One that is dropped before it ended was interrupted.
+#[derive(Debug)]
+#[must_use = "it is measured until it ends"]
+pub struct Step {
+    notes: Notes,
+    outcome: Option<Outcome>,
+    since: Instant,
+    /// Where its own parts belong.
+    within: Within,
+}
+
+impl Step {
+    pub fn note(&mut self, name: &'static str, note: impl Into<Note>) {
+        self.notes.add(name, note.into());
+    }
+
+    /// For whoever does a part of this one.
+    pub fn within(&self) -> Within {
+        self.within.clone()
+    }
+
+    pub fn end(mut self, outcome: Outcome) {
+        self.outcome = Some(outcome);
+    }
+}
+
+impl Drop for Step {
+    fn drop(&mut self) {
+        let ended = EndedStep {
+            outcome: self.outcome.unwrap_or_else(unended),
+            took: self.since.elapsed(),
+            notes: std::mem::take(&mut self.notes),
+        };
+        if let Some(index) = self.within.parent
+            && let Some(begun) = self.within.steps().get_mut(index)
+        {
+            begun.ended = Some(ended);
+        }
+    }
+}
+
+/// The place of a step: in an execution, or in another step.
+#[derive(Clone, Debug, Default)]
+pub struct Within {
+    /// The number of the step it stands for, if it is one.
+    parent: Option<usize>,
+    begun: Arc<Mutex<Vec<BegunStep>>>,
+}
+
+#[derive(Debug)]
+struct BegunStep {
+    name: &'static str,
+    parent: Option<usize>,
+    ended: Option<EndedStep>,
+}
+
+#[derive(Debug)]
+struct EndedStep {
+    outcome: Outcome,
+    took: Duration,
+    notes: Notes,
+}
+
+impl Within {
+    pub fn step(&self, name: &'static str) -> Step {
+        let mut steps = self.steps();
+        let index = steps.len();
+        steps.push(BegunStep {
+            name,
+            parent: self.parent,
+            ended: None,
+        });
+        drop(steps);
+        Step {
+            notes: Notes::default(),
+            outcome: None,
+            since: Instant::now(),
+            within: Self {
+                parent: Some(index),
+                begun: Arc::clone(&self.begun),
+            },
+        }
+    }
+
+    fn steps(&self) -> MutexGuard<'_, Vec<BegunStep>> {
+        self.begun.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The steps that ended, each one with its own. One whose parent did not end stands for itself.
+    fn ended(&self, trace_id: &str) -> Vec<Service> {
+        let mut roots = Vec::new();
+        let mut steps = std::mem::take(&mut *self.steps());
+        let mut children: BTreeMap<usize, Vec<Service>> = BTreeMap::new();
+        // A step begins after its parent, so it is met before it from the end.
+        while let Some(BegunStep { name, parent, ended }) = steps.pop() {
+            let mut own = children.remove(&steps.len()).unwrap_or_default();
+            own.reverse();
+            let home = match parent {
+                Some(parent) if steps.get(parent).is_some_and(|parent| parent.ended.is_some()) => {
+                    children.entry(parent).or_default()
+                }
+                Some(_) | None => &mut roots,
+            };
+            if let Some(EndedStep { outcome, took, notes }) = ended {
+                home.push(Service {
+                    name,
+                    trace_id: trace_id.to_owned(),
+                    span_id: span_id(),
+                    outcome,
+                    duration_ms: took,
+                    annotations: notes,
+                    children: own,
+                });
+            }
+        }
+        roots.reverse();
+        roots
+    }
+}
+
+fn span_id() -> String {
+    let mut id = Uuid::new_v4().simple().to_string();
+    id.truncate(16);
+    id
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Event<'a> {
+    schema_version: u8,
+    event: &'static str,
+    boundary: &'static str,
+    emitted_at: String,
+    event_id: String,
+    span_id: String,
+    started_at: String,
+    trace_id: &'a str,
+    outcome: Outcome,
+    #[serde(serialize_with = "in_milliseconds")]
+    duration_ms: Duration,
+    error: Option<Cause>,
+    resource: &'a Origin,
+    annotations: &'a Notes,
+    services: Vec<Service>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Service {
+    name: &'static str,
+    trace_id: String,
+    span_id: String,
+    outcome: Outcome,
+    #[serde(serialize_with = "in_milliseconds")]
+    duration_ms: Duration,
+    #[serde(skip_serializing_if = "Notes::is_empty")]
+    annotations: Notes,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    children: Vec<Self>,
+}
+
+fn in_milliseconds<S: Serializer>(duration: &Duration, serializer: S) -> Result<S::Ok, S::Error> {
+    let whole = Duration::from_secs(duration.as_secs()).as_secs_f64() * 1000.0;
+    serializer.serialize_f64(whole + f64::from(duration.subsec_nanos()) / 1_000_000.0)
+}
+
+/// Why events are lost.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum LossReason {
+    /// There is no directory for them.
+    NoDirectory,
+    AppendFailure,
+    /// Another program holds the files.
+    LockTimeout,
+    QueueFull,
+    /// Not an event is lost: files that are too old were not deleted.
+    SweepFailure,
+}
+
+impl fmt::Display for LossReason {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::NoDirectory => "directory-unresolved",
+            Self::AppendFailure => "append-failure",
+            Self::LockTimeout => "lock-timeout",
+            Self::QueueFull => "queue-full",
+            Self::SweepFailure => "sweep-failure",
+        })
+    }
+}
+
+/// How many events were lost since the start.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Losses {
+    /// They were not tried.
+    pub dropped: u64,
+    pub failed: u64,
+}
+
+/// Is told of a loss, and at the end of all of them without a reason.
+type Tell = Box<dyn Fn(Option<LossReason>, Losses) + Send + Sync>;
+
+/// Where executions are told.
+#[derive(Clone, Debug, Default)]
+pub struct EventLog(Option<Arc<Writing>>);
+
+impl EventLog {
+    /// Writes nothing.
+    pub fn none() -> Self {
+        Self(None)
+    }
+
+    /// Writes to files in `directory`, which is made with the first event.
+    pub fn start(
+        directory: Option<PathBuf>,
+        origin: Origin,
+        clock: Clock,
+        tell: impl Fn(Option<LossReason>, Losses) + Send + Sync + 'static,
+    ) -> Self {
+        let Some(directory) = directory else {
+            tell(Some(LossReason::NoDirectory), Losses::default());
+            return Self::none();
+        };
+        let writing = Arc::new(Writing {
+            clock,
+            has_changed: Condvar::new(),
+            origin,
+            queue: Mutex::default(),
+            tell: Box::new(tell),
+        });
+        let written = Arc::clone(&writing);
+        // Without this thread the events are lost, and counted.
+        drop(
+            std::thread::Builder::new()
+                .name("event-log".to_owned())
+                .spawn(move || written.write(Files::in_directory(directory, clock))),
+        );
+        Self(Some(writing))
+    }
+
+    /// Begins an execution. `boundary` names its kind.
+    pub fn begin(&self, boundary: &'static str) -> Execution {
+        Execution {
+            boundary,
+            log: self.clone(),
+            notes: Notes::default(),
+            since: Instant::now(),
+            started_at: self
+                .0
+                .as_ref()
+                .map_or(Timestamp::UNIX_EPOCH, |writing| writing.clock.now()),
+            steps: Within::default(),
+            ended: None,
+        }
+    }
+
+    /// Takes no more events, waits a moment for those that were told to be written, and tells what was lost.
+    pub fn finish(&self) {
+        if let Some(writing) = &self.0 {
+            writing.finish(LAST_EVENTS);
+        }
+    }
+}
+
+struct Writing {
+    clock: Clock,
+    has_changed: Condvar,
+    origin: Origin,
+    queue: Mutex<Queue>,
+    tell: Tell,
+}
+
+#[derive(Default)]
+struct Queue {
+    is_closed: bool,
+    /// One was taken from the lines, and is not on the disk yet.
+    is_writing: bool,
+    lines: VecDeque<String>,
+    losses: Losses,
+    told: BTreeMap<LossReason, Instant>,
+}
+
+impl fmt::Debug for Writing {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_struct("Writing").finish_non_exhaustive()
+    }
+}
+
+impl Writing {
+    fn add(&self, line: String) {
+        let mut queue = self.queue();
+        if queue.is_closed {
+            queue.losses.dropped += 1;
+        } else if queue.lines.len() + usize::from(queue.is_writing) >= WAITING {
+            queue.losses.dropped += 1;
+            self.tell_of(LossReason::QueueFull, queue);
+        } else {
+            queue.lines.push_back(line);
+            self.has_changed.notify_all();
+        }
+    }
+
+    fn write(&self, mut files: Files) {
+        let mut queue = self.queue();
+        loop {
+            let Some(mut line) = queue.lines.pop_front() else {
+                if queue.is_closed {
+                    return;
+                }
+                queue = self.has_changed.wait(queue).unwrap_or_else(PoisonError::into_inner);
+                continue;
+            };
+            queue.is_writing = true;
+            drop(queue);
+            line.push('\n');
+            let appended = files.append(line.as_bytes());
+            queue = self.queue();
+            queue.is_writing = false;
+            let reason = match appended {
+                Ok(()) => None,
+                Err(AppendError::Unswept) => Some(LossReason::SweepFailure),
+                Err(AppendError::Locked) => Some(LossReason::LockTimeout),
+                Err(AppendError::Refused(_)) => Some(LossReason::AppendFailure),
+            };
+            queue.losses.failed += u64::from(matches!(
+                reason,
+                Some(LossReason::LockTimeout | LossReason::AppendFailure)
+            ));
+            self.has_changed.notify_all();
+            if let Some(reason) = reason {
+                self.tell_of(reason, queue);
+                queue = self.queue();
+            }
+        }
+    }
+
+    fn tell_of(&self, reason: LossReason, mut queue: MutexGuard<'_, Queue>) {
+        if queue.told.get(&reason).is_some_and(|told| told.elapsed() < TOLD_AGAIN) {
+            return;
+        }
+        queue.told.insert(reason, Instant::now());
+        let losses = queue.losses;
+        drop(queue);
+        (self.tell)(Some(reason), losses);
+    }
+
+    fn finish(&self, patience: Duration) {
+        let mut queue = self.queue();
+        queue.is_closed = true;
+        self.has_changed.notify_all();
+        let is_busy = |queue: &mut Queue| queue.is_writing || !queue.lines.is_empty();
+        let waited = self.has_changed.wait_timeout_while(queue, patience, is_busy);
+        let (mut queue, _) = waited.unwrap_or_else(PoisonError::into_inner);
+        let left = queue.lines.drain(..).count() + usize::from(queue.is_writing);
+        queue.losses.dropped += u64::try_from(left).unwrap_or(u64::MAX);
+        let losses = queue.losses;
+        drop(queue);
+        if losses != Losses::default() {
+            (self.tell)(None, losses);
+        }
+    }
+
+    fn queue(&self) -> MutexGuard<'_, Queue> {
+        self.queue.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    fn log_in(directory: &std::path::Path) -> EventLog {
+        let clock = Clock::frozen("2026-12-24T04:14:40.179Z".parse().unwrap());
+        let origin = Origin::new("engine", "10000000-0000-4000-8000-000000000001", None);
+        EventLog::start(Some(directory.to_owned()), origin, clock, |reason, losses| {
+            panic!("{reason:?} {losses:?}")
+        })
+    }
+
+    /// The events of a log that is over. What differs each time is only looked at.
+    fn events(log: &EventLog, directory: &std::path::Path) -> Vec<Value> {
+        fn forget(part: &mut Value) {
+            for (member, digits) in [("eventId", 36), ("spanId", 16), ("traceId", 32)] {
+                if let Some(id) = part.get_mut(member) {
+                    assert_eq!(id.take().as_str().map(str::len), Some(digits));
+                }
+            }
+            assert!(part["durationMs"].take().as_f64().is_some_and(|took| took >= 0.0));
+            for member in ["services", "children"] {
+                let parts = part.get_mut(member).and_then(Value::as_array_mut);
+                parts.into_iter().flatten().for_each(forget);
+            }
+        }
+        log.finish();
+        let text = std::fs::read_to_string(directory.join("wide-events-2026-12-24.ndjson")).unwrap();
+        assert!(text.ends_with('\n'));
+        let mut events: Vec<Value> = text.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        events.iter_mut().for_each(forget);
+        events
+    }
+
+    #[test]
+    fn an_event_tells_an_execution_and_its_steps() {
+        let directory = tempfile::tempdir().unwrap();
+        let directory = directory.path().join("logs");
+        let log = log_in(&directory);
+        let mut execution = log
+            .begin("source.run")
+            .with("queueDelayMs", 8_u64)
+            .with("changed", false);
+        let outer = execution.step("source.execute");
+        let mut inner = outer.within().step("quota.refresh");
+        inner.note("claudeCodeVersion", Note::code("2.1.0"));
+        inner.end(Outcome::Degraded);
+        drop(outer.within().step("quota.refresh"));
+        outer.end(Outcome::Success);
+        execution.note("changed", true);
+        execution.note("warningCodes", Note::codes(["b", "a", "b"]));
+        execution.end(Outcome::Failure, Some(Cause::new("UsageStoreError").with_code("busy")));
+
+        let inner = json!({
+            "name": "quota.refresh", "traceId": null, "spanId": null, "outcome": "degraded", "durationMs": null,
+            "annotations": {"claudeCodeVersion": "2.1.0"},
+        });
+        let dropped = json!({
+            "name": "quota.refresh", "traceId": null, "spanId": null, "outcome": "interrupted", "durationMs": null,
+        });
+        let expected = json!({
+            "schemaVersion": 2,
+            "event": "wide-event",
+            "boundary": "source.run",
+            "emittedAt": "2026-12-24T04:14:40.179Z",
+            "eventId": null,
+            "spanId": null,
+            "startedAt": "2026-12-24T04:14:40.179Z",
+            "traceId": null,
+            "outcome": "failure",
+            "durationMs": null,
+            "error": {"tag": "UsageStoreError", "code": "busy"},
+            "resource": {
+                "instanceId": "10000000-0000-4000-8000-000000000001",
+                "runtimeMode": "development",
+                "serviceName": "ai-usage",
+                "serviceVersion": "0.1.0",
+                "surface": "engine",
+            },
+            "annotations": {"queueDelayMs": 8, "changed": true, "warningCodes": ["a", "b"]},
+            "services": [{
+                "name": "source.execute", "traceId": null, "spanId": null, "outcome": "success", "durationMs": null,
+                "children": [inner, dropped],
+            }],
+        });
+        let events = events(&log, &directory);
+        // The order of the members counts too.
+        assert_eq!(
+            events.iter().map(Value::to_string).collect::<Vec<_>>(),
+            [expected.to_string()]
+        );
+    }
+
+    #[test]
+    fn what_nobody_ended_was_interrupted_and_a_panic_is_a_failure() {
+        let directory = tempfile::tempdir().unwrap();
+        let log = log_in(directory.path());
+        let running = log.begin("source.run");
+        let step = running.step("source.execute");
+        // A part goes on after the whole, and is not told.
+        drop(running);
+        drop(step);
+        let panicking = log.begin("engine.command");
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _held = panicking;
+            panic!("a failure of the test");
+        }));
+        assert!(panicked.is_err());
+        let events = events(&log, directory.path());
+        let told = |event: &Value| {
+            (
+                event["boundary"].clone(),
+                event["outcome"].clone(),
+                event["services"].clone(),
+            )
+        };
+        let expected = [("source.run", "interrupted"), ("engine.command", "failure")];
+        assert_eq!(
+            events.iter().map(told).collect::<Vec<_>>(),
+            expected.map(|(boundary, outcome)| (json!(boundary), json!(outcome), json!([])))
+        );
+    }
+
+    #[test]
+    fn a_text_that_is_no_identifier_says_nothing() {
+        for (text, expected) in [
+            ("7ed8d83d-708d:1.2+3_4", "7ed8d83d-708d:1.2+3_4"),
+            ("/home/person/a b", "-home-person-a-b"),
+            ("é\n\"", "---"),
+        ] {
+            assert_eq!(Note::code(text), Note::Code(expected.to_owned()));
+        }
+        assert_eq!(code(&"a".repeat(1000)).len(), LONGEST_CODE);
+    }
+
+    #[test]
+    fn a_disk_that_fails_or_hangs_holds_nobody_up_and_is_told() {
+        let directory = tempfile::tempdir().unwrap();
+        let (tell, told) = std::sync::mpsc::channel();
+        let start = |place: Option<PathBuf>| {
+            let (tell, origin) = (tell.clone(), Origin::new("engine", "one", Some("test")));
+            let clock = Clock::frozen(Timestamp::UNIX_EPOCH);
+            EventLog::start(place, origin, clock, move |reason, losses| {
+                tell.send((reason, losses.dropped, losses.failed)).unwrap();
+            })
+        };
+        let begin_and_end = |log: &EventLog| log.begin("migration").end(Outcome::Success, None);
+
+        let log = start(None);
+        begin_and_end(&log);
+        log.finish();
+        assert_eq!(
+            told.try_iter().collect::<Vec<_>>(),
+            [(Some(LossReason::NoDirectory), 0, 0)]
+        );
+
+        // Not even the user who may do everything makes a directory below a file.
+        std::fs::write(directory.path().join("file"), "").unwrap();
+        let log = start(Some(directory.path().join("file/logs")));
+        begin_and_end(&log);
+        begin_and_end(&log);
+        log.finish();
+        begin_and_end(&log);
+        let failure = (Some(LossReason::AppendFailure), 0, 1);
+        assert_eq!(told.try_iter().collect::<Vec<_>>(), [failure, (None, 0, 2)]);
+
+        // Another program keeps the lock, so the first line waits for it.
+        std::fs::write(
+            directory.path().join("wide-events.lock"),
+            format!("{}\n", std::process::id()),
+        )
+        .unwrap();
+        let log = start(Some(directory.path().to_owned()));
+        let since = Instant::now();
+        for _ in 0..WAITING + 10 {
+            begin_and_end(&log);
+        }
+        assert!(since.elapsed() < Duration::from_millis(900), "{:?}", since.elapsed());
+        assert_eq!(told.try_recv().unwrap(), (Some(LossReason::QueueFull), 1, 0));
+        std::fs::remove_file(directory.path().join("wide-events.lock")).unwrap();
+        log.finish();
+        assert_eq!(told.try_iter().collect::<Vec<_>>(), [(None, 10, 0)]);
+        let text = std::fs::read_to_string(directory.path().join("wide-events-1970-01-01.ndjson")).unwrap();
+        assert_eq!(text.lines().count(), WAITING);
+    }
+}
