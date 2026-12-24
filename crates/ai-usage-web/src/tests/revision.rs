@@ -1,4 +1,5 @@
-//! The overview of a report. `tests/golden/overview.js` says how the TypeScript application answered.
+//! What a report says of one revision. The scripts in `tests/golden` that are called like the files say how the TypeScript
+//! application answered.
 
 use ai_usage_domain::json_output::{canonical, sha256_hex};
 use rusqlite::Connection;
@@ -6,16 +7,47 @@ use serde_json::{Value, json};
 
 use super::{Server, Store, answer_of};
 
-const OVERVIEW: &str = "/api/v1/report/focusedOverview";
-
 fn sessions() -> Value {
     serde_json::from_str(include_str!("../../tests/golden/sessions.json")).unwrap()
 }
 
 #[tokio::test]
 async fn overviews_are_those_of_the_typescript_application() {
+    answers_are_those_of(
+        "/api/v1/report/focusedOverview",
+        include_str!("../../tests/golden/overview.json"),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn activity_is_counted_as_the_typescript_application_does() {
+    answers_are_those_of(
+        "/api/v1/report/activityRange",
+        include_str!("../../tests/golden/activity.json"),
+    )
+    .await;
+}
+
+/// On this day the clocks of the zone go from one hour to three, and the TypeScript application refuses its own answer.
+#[tokio::test]
+async fn a_day_whose_hours_do_not_follow_each_other_is_refused() {
+    let server = Server::of_zone("Antarctica/Troll", Store::new(&sessions(), "varied")).await;
+    let of_day = |day: &str| {
+        let selection = json!({ "harness": [], "machine": [], "origin": [], "range": format!("{day}..{day}") });
+        answer_of(server.post("/api/v1/report/activityRange", selection.to_string()))
+    };
+    let (status, _, body) = of_day("2026-03-29").await;
+    assert_eq!(status, 500, "{body}");
+    assert_eq!(body["error"]["code"], "INTERNAL_SERVER_ERROR");
+    assert_eq!(body["error"]["message"], "Output validation failed");
+    let (status, _, body) = of_day("2026-10-25").await;
+    assert_eq!((status.as_u16(), &body["ok"]), (200, &json!(true)));
+}
+
+async fn answers_are_those_of(operation: &str, golden: &str) {
     let sessions = sessions();
-    let golden: Value = serde_json::from_str(include_str!("../../tests/golden/overview.json")).unwrap();
+    let golden: Value = serde_json::from_str(golden).unwrap();
     let mut server: Option<(Value, Server)> = None;
     for exchange in golden["exchanges"].as_array().unwrap() {
         let about = json!([exchange["store"], exchange["change"]]);
@@ -32,7 +64,7 @@ async fn overviews_are_those_of_the_typescript_application() {
         }
         let (_, server) = server.as_ref().unwrap();
         let question = exchange["question"].as_str().unwrap();
-        let (status, _, body) = answer_of(server.post(OVERVIEW, question)).await;
+        let (status, _, body) = answer_of(server.post(operation, question)).await;
         let context = format!("{about}: {question}");
         assert_eq!(status.as_u16(), exchange["status"], "{context}: {body}");
         match exchange.get("answer") {
@@ -100,7 +132,7 @@ async fn a_campaign_with_half_of_a_large_report_is_read_once() {
         },
         "timeline": { "dimension": "harness", "granularity": "week" },
     });
-    let (_, _, body) = answer_of(server.post(OVERVIEW, question.to_string())).await;
+    let (_, _, body) = answer_of(server.post("/api/v1/report/focusedOverview", question.to_string())).await;
     let longest = &body["data"]["view"]["records"]["longest"];
     assert!(longest["sessionCount"].as_u64() > Some(u64::from(COPIES)), "{body}");
     assert_eq!(*longest, body["data"]["view"]["topSessions"][0]);

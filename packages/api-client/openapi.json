@@ -178,6 +178,94 @@
         }
       }
     },
+    "/api/v1/report/activityRange": {
+      "post": {
+        "summary": "How many Sessions were active in each hour of a period, or why there is no report.",
+        "operationId": "report.activityRange",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReportActivitySelection"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReportActivityResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Refused400"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Refused404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Refused405"
+          },
+          "413": {
+            "$ref": "#/components/responses/Refused413"
+          },
+          "414": {
+            "$ref": "#/components/responses/Refused414"
+          },
+          "500": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/InternalServerErrorRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/UnavailableRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/ForbiddenDemoRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/IncompatibleStoreRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "ForbiddenDemo": "#/components/schemas/ForbiddenDemoRefusal",
+                          "INTERNAL_SERVER_ERROR": "#/components/schemas/InternalServerErrorRefusal",
+                          "IncompatibleStore": "#/components/schemas/IncompatibleStoreRefusal",
+                          "Unavailable": "#/components/schemas/UnavailableRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "502": {
+            "$ref": "#/components/responses/Refused502"
+          }
+        }
+      }
+    },
     "/api/v1/report/focusedOverview": {
       "post": {
         "summary": "The sums, the timeline, the calendar and the most notable campaigns of the Sessions that a filter keeps.",
@@ -199,6 +287,102 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/OverviewResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Refused400"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Refused404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Refused405"
+          },
+          "413": {
+            "$ref": "#/components/responses/Refused413"
+          },
+          "414": {
+            "$ref": "#/components/responses/Refused414"
+          },
+          "500": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/InternalServerErrorRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/UnavailableRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/ForbiddenDemoRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/IncompatibleStoreRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/InvalidInputRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/RevisionExpiredRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "ForbiddenDemo": "#/components/schemas/ForbiddenDemoRefusal",
+                          "INTERNAL_SERVER_ERROR": "#/components/schemas/InternalServerErrorRefusal",
+                          "IncompatibleStore": "#/components/schemas/IncompatibleStoreRefusal",
+                          "InvalidInput": "#/components/schemas/InvalidInputRefusal",
+                          "RevisionExpired": "#/components/schemas/RevisionExpiredRefusal",
+                          "Unavailable": "#/components/schemas/UnavailableRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "502": {
+            "$ref": "#/components/responses/Refused502"
+          }
+        }
+      }
+    },
+    "/api/v1/report/focusedSupport": {
+      "post": {
+        "summary": "What a page first shows of the revision that it names.",
+        "operationId": "report.focusedSupport",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SupportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SupportResult"
                 }
               }
             }
@@ -1411,6 +1595,11 @@
           }
         },
         "additionalProperties": false
+      },
+      "Day": {
+        "type": "string",
+        "description": "A day that exists.",
+        "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
       },
       "DelegatedHarness": {
         "type": "string",
@@ -2910,6 +3099,20 @@
         "description": "What a window limits.",
         "enum": ["global", "model", "provider", "unknown"]
       },
+      "ReadActivity": {
+        "type": "object",
+        "required": ["ok", "range"],
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "enum": [true]
+          },
+          "range": {
+            "$ref": "#/components/schemas/ReportActivityRange"
+          }
+        },
+        "additionalProperties": false
+      },
       "ReadError": {
         "type": "object",
         "required": ["message", "revision", "tag"],
@@ -3027,6 +3230,190 @@
           },
           "revision": {
             "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ReadSupport": {
+        "type": "object",
+        "required": ["data", "ok", "requestFingerprint", "revision"],
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/ReportSupport"
+          },
+          "ok": {
+            "type": "boolean",
+            "enum": [true]
+          },
+          "requestFingerprint": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ReportActivityCell": {
+        "type": "array",
+        "items": {
+          "type": "integer",
+          "maximum": 9007199254740991,
+          "minimum": 0
+        },
+        "description": "One hour with Sessions: its day, counted from the first one which is 0, the hour from 0 to 23, and how many Sessions it has, at least one.",
+        "maxItems": 3,
+        "minItems": 3
+      },
+      "ReportActivityLatest": {
+        "type": "object",
+        "description": "The Session that was active last.",
+        "required": ["day", "hour", "minutesAgo"],
+        "properties": {
+          "day": {
+            "$ref": "#/components/schemas/Count",
+            "description": "From the first day, which is 0."
+          },
+          "hour": {
+            "type": "integer",
+            "maximum": 23,
+            "minimum": 0
+          },
+          "minutesAgo": {
+            "$ref": "#/components/schemas/Count",
+            "description": "How long before the report was made."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ReportActivityPeriod": {
+        "type": "string",
+        "description": "The days of a period: `today`, the last `7d`, `30d` or `90d`, `all`, `custom` which is all of them too, or the first and the last day with two dots between them, of which either may be left out. Each is a day that exists.",
+        "pattern": "^(today|7d|30d|90d|all|custom|(\\d{4}-\\d{2}-\\d{2})?\\.\\.(\\d{4}-\\d{2}-\\d{2})?)$"
+      },
+      "ReportActivityRange": {
+        "type": "object",
+        "description": "The Sessions of each hour, by the last moment each was active, on the clocks of the machine of the server.",
+        "required": [
+          "cells",
+          "from",
+          "generatedAt",
+          "latest",
+          "revision",
+          "to"
+        ],
+        "properties": {
+          "cells": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReportActivityCell"
+            },
+            "description": "Only the hours with Sessions, in their order.",
+            "maxItems": 43920
+          },
+          "from": {
+            "$ref": "#/components/schemas/Day",
+            "description": "The first day. The last one is at most five years later."
+          },
+          "generatedAt": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "hourBoundaries": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "maximum": 9007199254740991,
+              "minimum": -9007199254740991
+            },
+            "description": "When each hour of the day begins, and the next day, in milliseconds since 1970. Only when there is one day.",
+            "maxItems": 25,
+            "minItems": 25
+          },
+          "latest": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ReportActivityLatest",
+                "description": "Null when no Session is counted."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "revision": {
+            "$ref": "#/components/schemas/Revision"
+          },
+          "to": {
+            "$ref": "#/components/schemas/Day"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ReportActivityResult": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/ReadActivity"
+          },
+          {
+            "$ref": "#/components/schemas/UnavailableActivity"
+          }
+        ],
+        "discriminator": {
+          "propertyName": "ok",
+          "mapping": {
+            "false": "#/components/schemas/UnavailableActivity",
+            "true": "#/components/schemas/ReadActivity"
+          }
+        }
+      },
+      "ReportActivitySelection": {
+        "type": "object",
+        "description": "Which Sessions are counted, and of which days. A list that is empty leaves nothing out.",
+        "required": ["harness", "machine", "origin", "range"],
+        "properties": {
+          "fields": {
+            "$ref": "#/components/schemas/SessionFieldFilters"
+          },
+          "harness": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Harnesses, as they are shown.",
+            "maxItems": 100
+          },
+          "localTimeCell": {
+            "$ref": "#/components/schemas/LocalTimeCell"
+          },
+          "machine": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Identities of machines.",
+            "maxItems": 100
+          },
+          "origin": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionOrigin"
+            },
+            "description": "A Session of unknown origin is never left out.",
+            "maxItems": 3
+          },
+          "query": {
+            "type": "string",
+            "description": "A text that the names of a Session contain, in any case.",
+            "maxLength": 512
+          },
+          "range": {
+            "$ref": "#/components/schemas/ReportActivityPeriod"
+          },
+          "revision": {
+            "$ref": "#/components/schemas/Revision",
+            "description": "The current one when it is left out."
           }
         },
         "additionalProperties": false
@@ -4699,6 +5086,33 @@
         },
         "additionalProperties": false
       },
+      "SupportRequest": {
+        "type": "object",
+        "required": ["revision"],
+        "properties": {
+          "revision": {
+            "$ref": "#/components/schemas/Revision"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SupportResult": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/ReadSupport"
+          },
+          {
+            "$ref": "#/components/schemas/FailedRead"
+          }
+        ],
+        "discriminator": {
+          "propertyName": "ok",
+          "mapping": {
+            "false": "#/components/schemas/FailedRead",
+            "true": "#/components/schemas/ReadSupport"
+          }
+        }
+      },
       "SupportTruncation": {
         "type": "object",
         "description": "How much of each list is not in the answer.",
@@ -5094,6 +5508,20 @@
         "type": "string",
         "description": "Where the title of a Session comes from.",
         "enum": ["ai", "first-prompt", "agent-role", "id", "desktop"]
+      },
+      "UnavailableActivity": {
+        "type": "object",
+        "required": ["error", "ok"],
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/RevisionUnavailable"
+          },
+          "ok": {
+            "type": "boolean",
+            "enum": [false]
+          }
+        },
+        "additionalProperties": false
       },
       "UnavailableRefusal": {
         "type": "object",

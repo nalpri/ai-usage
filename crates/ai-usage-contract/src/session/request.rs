@@ -113,11 +113,11 @@ impl PartialSchema for ExactValues {
     }
 }
 
-fn harnesses() -> RefOr<Schema> {
+pub(crate) fn harnesses() -> RefOr<Schema> {
     filter_list().description(Some("Harnesses, as they are shown.")).into()
 }
 
-fn machines() -> RefOr<Schema> {
+pub(crate) fn machines() -> RefOr<Schema> {
     filter_list().description(Some("Identities of machines.")).into()
 }
 
@@ -343,36 +343,9 @@ pub(crate) fn revision(reader: &mut Reader, value: &Value) -> Option<Revision> {
 pub(crate) fn filters(reader: &mut Reader, value: Value) -> Option<SessionFilters> {
     let names = ["fields", "harness", "localTimeCell", "machine", "origin", "query"];
     let mut members = reader.object(value, &names)?;
-    let fields = reader.member(&mut members, "fields", |reader, value| {
-        let mut members = reader.object(value, &["campaign", "model", "project", "provider"])?;
-        let mut values = |field: &str| reader.optional_member(&mut members, field, exact_values);
-        let (campaign, model, project, provider) = (
-            values("campaign"),
-            values("model"),
-            values("project"),
-            values("provider"),
-        );
-        Some(SessionFieldFilters {
-            campaign: campaign?,
-            model: model?,
-            project: project?,
-            provider: provider?,
-        })
-    });
+    let fields = reader.member(&mut members, "fields", exact_fields);
     let harness = reader.member(&mut members, "harness", filter_values);
-    let local_time_cell = reader.optional_member(&mut members, "localTimeCell", |reader, value| {
-        let mut members = reader.object(value, &["hour", "weekday"])?;
-        let hour = reader.member(&mut members, "hour", |reader, value| {
-            whole_number(reader, &value, 0..=23, "an hour from 0 to 23")
-        });
-        let weekday = reader.member(&mut members, "weekday", |reader, value| {
-            whole_number(reader, &value, 0..=6, "a weekday from 0 to 6")
-        });
-        Some(LocalTimeCell {
-            hour: hour?,
-            weekday: weekday?,
-        })
-    });
+    let local_time_cell = reader.optional_member(&mut members, "localTimeCell", local_time_cell);
     let machine = reader.member(&mut members, "machine", filter_values);
     let origin = reader.optional_member(&mut members, "origin", |reader, value| {
         reader.list(value, MAX_VALUES, |reader, value| {
@@ -385,9 +358,7 @@ pub(crate) fn filters(reader: &mut Reader, value: Value) -> Option<SessionFilter
             }
         })
     });
-    let query = reader.member(&mut members, "query", |reader, value| {
-        bounded_text(reader, value, 0, MAX_VALUE_UNITS)
-    });
+    let query = reader.member(&mut members, "query", text_query);
     Some(SessionFilters {
         fields: fields?,
         harness: harness?,
@@ -396,6 +367,42 @@ pub(crate) fn filters(reader: &mut Reader, value: Value) -> Option<SessionFilter
         origin: origin?,
         query: query?,
     })
+}
+
+pub(crate) fn exact_fields(reader: &mut Reader, value: Value) -> Option<SessionFieldFilters> {
+    let mut members = reader.object(value, &["campaign", "model", "project", "provider"])?;
+    let mut values = |field: &str| reader.optional_member(&mut members, field, exact_values);
+    let (campaign, model, project, provider) = (
+        values("campaign"),
+        values("model"),
+        values("project"),
+        values("provider"),
+    );
+    Some(SessionFieldFilters {
+        campaign: campaign?,
+        model: model?,
+        project: project?,
+        provider: provider?,
+    })
+}
+
+pub(crate) fn local_time_cell(reader: &mut Reader, value: Value) -> Option<LocalTimeCell> {
+    let mut members = reader.object(value, &["hour", "weekday"])?;
+    let hour = reader.member(&mut members, "hour", |reader, value| {
+        whole_number(reader, &value, 0..=23, "an hour from 0 to 23")
+    });
+    let weekday = reader.member(&mut members, "weekday", |reader, value| {
+        whole_number(reader, &value, 0..=6, "a weekday from 0 to 6")
+    });
+    Some(LocalTimeCell {
+        hour: hour?,
+        weekday: weekday?,
+    })
+}
+
+/// The text that is looked for.
+pub(crate) fn text_query(reader: &mut Reader, value: Value) -> Option<String> {
+    bounded_text(reader, value, 0, MAX_VALUE_UNITS)
 }
 
 fn exact_values(reader: &mut Reader, value: Value) -> Option<ExactValues> {
@@ -412,7 +419,7 @@ fn exact_values(reader: &mut Reader, value: Value) -> Option<ExactValues> {
     Some(ExactValues::AnyOf(values))
 }
 
-fn filter_values(reader: &mut Reader, value: Value) -> Option<Vec<String>> {
+pub(crate) fn filter_values(reader: &mut Reader, value: Value) -> Option<Vec<String>> {
     reader.list(value, MAX_VALUES, |reader, value| {
         let value = reader.text(value)?;
         if (1..=MAX_VALUE_UNITS).contains(&units(trimmed(&value))) {
