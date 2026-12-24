@@ -1,6 +1,7 @@
 //! What the RTK tool saved in a Session. It stands beside the row, so the row is the same whether RTK was read or not.
 
 use std::collections::HashMap;
+use std::ops::ControlFlow;
 
 use ai_usage_domain::json_output::sha256_hex;
 use ai_usage_domain::usage_row::{MAX_EXACT_INTEGER, RtkSavings};
@@ -37,14 +38,18 @@ pub(super) struct Savings {
     content_hash: String,
 }
 
-/// Stores the savings of the rows that are named. The last ones that are given for a row count.
-pub fn store_savings(
+/// Stores the savings of the rows that are named, all of them or nothing: a report never tells of a part of them. The last
+/// ones that are given for a row count.
+///
+/// `go_on` is asked before each row is written. When it breaks, nothing is stored, and the answer is why.
+pub fn store_savings<Reason>(
     writer: &mut StoreWriter,
     savings: &[(String, RtkSavings)],
     imported_at: Timestamp,
-) -> Result<SavingsImport, StoreError> {
+    go_on: impl Fn() -> ControlFlow<Reason>,
+) -> Result<ControlFlow<Reason, SavingsImport>, StoreError> {
     let now = format!("{imported_at:.3}");
-    writer.transaction(UPSERT, |transaction| {
+    writer.transaction_unless_given_up(UPSERT, |transaction| {
         // In the order in which the rows were first named.
         let mut places: HashMap<&str, usize> = HashMap::new();
         let mut rows: Vec<(&str, Savings)> = Vec::new();
@@ -61,6 +66,9 @@ pub fn store_savings(
         }
         let mut import = SavingsImport::default();
         for (row_key, counts) in rows {
+            if let ControlFlow::Break(reason) = go_on() {
+                return Ok(ControlFlow::Break(reason));
+            }
             let is_active: bool = transaction
                 .prepare_cached("SELECT EXISTS (SELECT 1 FROM usage_rows WHERE row_key = ? AND status = 'active')")?
                 .query_row([row_key], |row| row.get(0))?;
@@ -75,7 +83,7 @@ pub fn store_savings(
         if import.is_report_changed {
             advance_generation(transaction)?;
         }
-        Ok(import)
+        Ok(ControlFlow::Continue(import))
     })
 }
 

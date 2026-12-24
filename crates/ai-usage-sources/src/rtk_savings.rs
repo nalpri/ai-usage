@@ -4,7 +4,7 @@
 mod windows;
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use ai_usage_domain::quota::instant::instant_ms_in;
 use ai_usage_domain::usage_row::{MAX_EXACT_INTEGER, RtkSavings};
@@ -13,15 +13,13 @@ use rusqlite::types::ValueRef;
 use rusqlite::{Connection, Row};
 use tokio_util::sync::CancellationToken;
 
-use crate::input::{HistoryFault, go_on, open_database};
+use crate::foreign_database::{self, Unread};
 use crate::warning::CollectionWarning;
 pub use windows::Window;
 use windows::Windows;
 
 const COMMANDS: &str =
     "SELECT timestamp, project_path, input_tokens, output_tokens, saved_tokens FROM commands WHERE saved_tokens > 0";
-/// What SQLite takes when nobody says anything.
-const PAGE_CACHE_KIB: i64 = 2000;
 
 #[derive(Debug, Default)]
 pub struct RtkCollection {
@@ -30,21 +28,16 @@ pub struct RtkCollection {
     pub warning: Option<CollectionWarning>,
 }
 
-/// Why the history of RTK was not read, or not to its end.
-struct Unread {
-    operation: &'static str,
-    fault: HistoryFault,
-}
-
 /// Gives each command to one of the windows, from the first of these databases that is there. One that cannot be read
 /// gives nothing at all, and neither does a collection that is cancelled.
 pub fn collect(databases: &[PathBuf], windows: &[Option<Window>], cancellation: &CancellationToken) -> RtkCollection {
-    let mut windows = Windows::new(windows);
     let database = databases.iter().find(|path| path.exists());
-    let Some(path) = database.filter(|_| !windows.is_empty()) else {
+    let Some(path) = database.filter(|_| windows.iter().any(Option::is_some)) else {
         return RtkCollection::default();
     };
-    match read(path, &mut windows, cancellation) {
+    match foreign_database::read(path, cancellation, |connection| {
+        add_up(connection, windows, cancellation)
+    }) {
         Ok((savings, rejected)) => RtkCollection {
             savings,
             warning: (rejected > 0).then(|| CollectionWarning {
@@ -53,11 +46,11 @@ pub fn collect(databases: &[PathBuf], windows: &[Option<Window>], cancellation: 
                 ..CollectionWarning::default()
             }),
         },
-        Err(Unread { operation, fault }) => RtkCollection {
+        Err(unread) => RtkCollection {
             savings: BTreeMap::new(),
             warning: Some(CollectionWarning {
-                operation,
-                detail: fault.at(path).to_string(),
+                operation: unread.operation(),
+                detail: format!("{}: {unread}", path.display()),
                 ..CollectionWarning::default()
             }),
         },
@@ -65,44 +58,21 @@ pub fn collect(databases: &[PathBuf], windows: &[Option<Window>], cancellation: 
 }
 
 /// What was saved in each window, and how many commands were left out because their counts make no sense.
-fn read(
-    path: &Path,
-    windows: &mut Windows<'_>,
-    cancellation: &CancellationToken,
-) -> Result<(BTreeMap<usize, RtkSavings>, u64), Unread> {
-    let connection = open(path).map_err(|fault| Unread {
-        operation: if matches!(fault, HistoryFault::Database(_)) {
-            "openDatabase"
-        } else {
-            "sqlite.identity"
-        },
-        fault,
-    })?;
-    add_up(&connection, windows, cancellation).map_err(|fault| Unread {
-        operation: "sqlite.all",
-        fault,
-    })
-}
-
-fn open(path: &Path) -> Result<Connection, HistoryFault> {
-    let connection = open_database(path)?;
-    // It reads the schema, so a file that is no database is found out here.
-    connection.pragma_update(None, "cache_size", -PAGE_CACHE_KIB)?;
-    Ok(connection)
-}
-
 fn add_up(
     connection: &Connection,
-    windows: &mut Windows<'_>,
+    windows: &[Option<Window>],
     cancellation: &CancellationToken,
-) -> Result<(BTreeMap<usize, RtkSavings>, u64), HistoryFault> {
+) -> Result<(BTreeMap<usize, RtkSavings>, u64), Unread> {
+    let mut windows = Windows::new(windows);
     let zone = TimeZone::system();
     let mut savings: BTreeMap<usize, RtkSavings> = BTreeMap::new();
     let mut rejected = 0;
     let mut statement = connection.prepare(COMMANDS)?;
     let mut rows = statement.query(())?;
     while let Some(row) = rows.next()? {
-        go_on(cancellation)?;
+        if cancellation.is_cancelled() {
+            return Err(Unread::Cancelled);
+        }
         let Some(command) = savings_of(row)? else {
             rejected += 1;
             continue;

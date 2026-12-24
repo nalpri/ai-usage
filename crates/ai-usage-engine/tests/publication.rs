@@ -5,8 +5,10 @@
 mod older_stores;
 mod support;
 
+use ai_usage_config::catalogue::SourceId;
 use ai_usage_control::PROTOCOL_VERSION;
 use ai_usage_control::command::Command;
+use ai_usage_control::error::ErrorCode;
 use ai_usage_control::execution::Execution;
 use ai_usage_control::source_control::PublicationOutcome;
 use ai_usage_store::StoreSnapshot;
@@ -62,6 +64,29 @@ async fn an_engine_starts_on_every_released_store_and_serves_a_report_of_it() {
         rows += served.1;
     }
     assert!(rows > 0);
+}
+
+/// No status tells a larger count. A client that could not read one would hear nothing more of the engine.
+#[tokio::test]
+async fn a_history_with_more_sessions_than_a_status_can_tell_is_told_as_the_most() {
+    let machine = Machine::new(&answering());
+    let history = machine.path("home/.claude/history.jsonl");
+    std::fs::create_dir_all(history.parent().unwrap()).unwrap();
+    let request = |id: u32| {
+        format!("{{\"display\":\"Begin\",\"project\":\"/work\",\"sessionId\":\"{id}\",\"timestamp\":1777629600000}}\n")
+    };
+    std::fs::write(history, (0..50_001).map(request).collect::<String>()).unwrap();
+    let engine = machine.serve().await;
+    let entry = machine.ran(SourceId::ClaudeSessions).await;
+    assert_eq!((entry.input_count, entry.output_count), (Some(50_000), Some(50_000)));
+    assert_eq!(active_rows(&machine), 50_001);
+    let run = Execution::new(Command::Publish, 5);
+    let ended = machine.client().complete(&run, &CancellationToken::new()).await;
+    assert_eq!(ended.unwrap_err().code(), ErrorCode::CommandFailed);
+    let publication = machine.status().await.source_control.publication;
+    assert!(publication.last_failure.unwrap().contains("50,000 Sessions"));
+    let (code, said) = engine.stop().await;
+    assert_eq!((code, said.matches(FAILURE).count()), (Some(0), 1), "{said}");
 }
 
 /// Readers go on with the report before. What an engine cannot do now, it does not try all the time.

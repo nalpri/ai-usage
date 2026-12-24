@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { isDefinedError, ORPCError } from '@orpc/client';
 import { isExpectedPrefetchFailure } from '../src/lib/features/shell/prefetch-errors';
-import { createBrowserWebRpcClient } from './rpc-client';
+import { createBrowserWebRpcClient, createLimitedWebRpcClient } from './rpc-client';
 
 const RANGE = { from: '2026-07-15T09:00:00.000Z', to: '2026-07-15T11:00:00.000Z' };
 const HISTORY = {
@@ -34,6 +34,12 @@ afterEach(() => {
   globalThis.fetch = realFetch;
 });
 
+/** A server that never answers: the request ends when who made it gives it up. */
+const neverAnswers = (signal: AbortSignal | null): Promise<Response> =>
+  new Promise((_, reject) => {
+    signal?.addEventListener('abort', () => reject(signal.reason));
+  });
+
 const refusalOf = async (call: Promise<unknown>): Promise<ORPCError<string, unknown>> => {
   const refusal: unknown = await call.then(
     () => undefined,
@@ -50,6 +56,55 @@ describe('the client of the static pages', () => {
     const request = { ...RANGE, maximumPoints: 2 };
     expect(await createBrowserWebRpcClient().quota.history(request)).toEqual(HISTORY);
     expect(requests).toEqual([{ body: request, owner: null, path: '/api/v1/quota/history' }]);
+  });
+
+  // No page that works on the static pages asks for these two yet, so no scenario in a browser sees them.
+  test('asks for the Sessions beside one', async () => {
+    const request = {
+      query: {
+        cursor: null,
+        filters: { fields: {}, harness: [], machine: [], query: '' },
+        pageSize: 40,
+        range: { from: null, to: null },
+        revision: 'revision-one',
+        sort: [{ desc: true, id: 'date' as const }],
+      },
+      rowId: 'row-one',
+    };
+    const neighbors = {
+      data: {
+        found: false,
+        next: null,
+        previous: null,
+        requestFingerprint: 'fingerprint',
+        revision: 'revision-one',
+      },
+      ok: true,
+      requestFingerprint: 'fingerprint',
+      revision: 'revision-one',
+    };
+    answer = () => Promise.resolve(Response.json(neighbors));
+    expect<unknown>(await createBrowserWebRpcClient().session.neighbors(request)).toEqual(neighbors);
+    expect(requests).toEqual([{ body: request, owner: null, path: '/api/v1/session/neighbors' }]);
+  });
+
+  test('asks for the revision that is served', async () => {
+    const current = {
+      manifest: {
+        captureFingerprint: 'capture',
+        expiresAt: 2,
+        generatedAt: '2026-07-15T12:00:00.000Z',
+        publishedAt: 1,
+        revision: 'revision-one',
+        rowsBytes: 1,
+        supportBytes: 1,
+      },
+      ok: true,
+      requestFingerprint: 'report-manifest:v1:{}',
+    };
+    answer = () => Promise.resolve(Response.json(current));
+    expect<unknown>(await createBrowserWebRpcClient().report.revisionManifest({})).toEqual(current);
+    expect(requests).toEqual([{ body: {}, owner: null, path: '/api/v1/report/revisionManifest' }]);
   });
 
   test('says who asks, as the current client does', async () => {
@@ -97,10 +152,10 @@ describe('the client of the static pages', () => {
 
   test('fails an operation that the server does not have, and names it', async () => {
     const rpc = createBrowserWebRpcClient();
-    expect(await refusalOf(rpc.report.revisionBootstrap({}))).toMatchObject({
+    expect(await refusalOf(rpc.delegation.settings({}))).toMatchObject({
       code: 'Unavailable',
       defined: true,
-      message: 'This server does not answer report.revisionBootstrap yet.',
+      message: 'This server does not answer delegation.settings yet.',
     });
     // This one declares no such error, so its page tells a failure of the server.
     expect(await refusalOf(rpc.runtime.reportPerfEnabled({}))).toMatchObject({
@@ -115,15 +170,35 @@ describe('the client of the static pages', () => {
     const rpc = createBrowserWebRpcClient();
     const abort = new AbortController();
     const reason = new Error('left');
-    answer = (signal) =>
-      new Promise((_resolve, reject) => {
-        signal?.addEventListener('abort', () => reject(signal.reason));
-      });
+    answer = neverAnswers;
     const call = rpc.quota.history(RANGE, { signal: abort.signal });
     abort.abort(reason);
     expect(await call.catch((error: unknown) => error)).toBe(reason);
 
     expect(await rpc.quota.history(RANGE, { signal: abort.signal }).catch((error: unknown) => error)).toBe(reason);
     expect(requests).toHaveLength(1);
+  });
+
+  test('waits for an answer as long as its limit, and tells that it did not come', async () => {
+    answer = neverAnswers;
+    const limit = new AbortController();
+    const rpc = createLimitedWebRpcClient((operation) => (operation === 'quota/history' ? [limit.signal] : []));
+    const call = refusalOf(rpc.quota.history(RANGE));
+    limit.abort();
+    const refusal = await call;
+    expect(refusal).toMatchObject({ code: 'TIMEOUT', message: 'The web server did not answer in time.' });
+    expect(isExpectedPrefetchFailure(refusal)).toBe(true);
+
+    answer = () => Promise.resolve(Response.json({}));
+    expect(await refusalOf(rpc.quota.announcements({}))).toMatchObject({ code: 'IncompatibleAnswer' });
+  });
+
+  test('gives up with the caller before its limit', async () => {
+    answer = neverAnswers;
+    const [caller, limit] = [new AbortController(), new AbortController()];
+    const reason = new Error('left');
+    const call = createLimitedWebRpcClient(() => [limit.signal]).quota.history(RANGE, { signal: caller.signal });
+    caller.abort(reason);
+    expect(await call.catch((error: unknown) => error)).toBe(reason);
   });
 });

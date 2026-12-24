@@ -1,0 +1,186 @@
+//! Reading a request member by member, for an operation that names each thing that is wrong with one.
+//!
+//! What is wrong is named in the order of the TypeScript application: in each object the members that it does not have come
+//! first, then its own in their order.
+
+use serde_json::{Map, Value};
+
+use ai_usage_domain::json_input::is_out_of_range;
+
+use crate::operation::MAXIMUM_BODY_BYTES;
+use crate::request::{Issue, Step};
+
+/// Where the reading is, and what was wrong before.
+///
+/// A read that finds a defect notes it and gives `None`. A value that it gives is only to be used when nothing was noted at
+/// all: [`Reader::finish`] sees to that.
+#[derive(Debug, Default)]
+pub(crate) struct Reader {
+    path: Vec<Step>,
+    issues: Vec<Issue>,
+    /// How many bytes the issues take at least.
+    told_bytes: usize,
+}
+
+impl Reader {
+    pub(crate) fn finish<T>(self, value: Option<T>) -> Result<T, Vec<Issue>> {
+        match value {
+            Some(value) if self.issues.is_empty() => Ok(value),
+            _ => Err(self.issues),
+        }
+    }
+
+    /// Notes that the value here is not what was expected.
+    pub(crate) fn refuse<T>(&mut self, expected: &str) -> Option<T> {
+        self.note(format!("Expected {expected}"));
+        None
+    }
+
+    /// A list can have a defect in each of its millions of entries. A refusal that names more than an answer may hold is
+    /// withheld, so the rest of them is never told.
+    fn note(&mut self, message: String) {
+        if self.told_bytes > MAXIMUM_BODY_BYTES {
+            return;
+        }
+        let steps = self.path.iter().map(|step| match step {
+            Step::Member(name) => r#""","#.len() + name.len(),
+            Step::Index(index) => ",".len() + index.checked_ilog10().map_or(1, |digits| digits as usize + 1),
+        });
+        self.told_bytes += r#"{"path":[],"message":""}"#.len() + steps.sum::<usize>() + message.len();
+        let path = self.path.clone();
+        self.issues.push(Issue { path, message });
+    }
+
+    /// The members of an object that has no others than `names`.
+    pub(crate) fn object(&mut self, value: Value, names: &[&str]) -> Option<Map<String, Value>> {
+        if is_out_of_range(&value) {
+            return self.refuse("object");
+        }
+        let Value::Object(members) = value else {
+            return self.refuse("object");
+        };
+        self.known(&members, names);
+        Some(members)
+    }
+
+    /// Notes each member that is not one of `names`.
+    pub(crate) fn known(&mut self, members: &Map<String, Value>, names: &[&str]) {
+        for name in members.keys().filter(|name| !names.contains(&name.as_str())) {
+            self.at(Step::Member(name.clone()), |reader| {
+                reader.note("Expected no excess property".to_owned());
+            });
+        }
+    }
+
+    pub(crate) fn member<T>(
+        &mut self,
+        members: &mut Map<String, Value>,
+        name: &str,
+        read: impl FnOnce(&mut Self, Value) -> Option<T>,
+    ) -> Option<T> {
+        let value = members.remove(name);
+        self.at(Step::Member(name.to_owned()), |reader| match value {
+            Some(value) => read(reader, value),
+            None => {
+                reader.note("Missing key".to_owned());
+                None
+            }
+        })
+    }
+
+    /// `Some(None)` when it is left out. A null is a value like another.
+    pub(crate) fn optional_member<T>(
+        &mut self,
+        members: &mut Map<String, Value>,
+        name: &str,
+        read: impl FnOnce(&mut Self, Value) -> Option<T>,
+    ) -> Option<Option<T>> {
+        match members.remove(name) {
+            Some(value) => self
+                .at(Step::Member(name.to_owned()), |reader| read(reader, value))
+                .map(Some),
+            None => Some(None),
+        }
+    }
+
+    /// A list of at most `maximum` entries. Its length only counts when they are all right.
+    pub(crate) fn list<T>(
+        &mut self,
+        value: Value,
+        maximum: usize,
+        read: impl FnMut(&mut Self, Value) -> Option<T>,
+    ) -> Option<Vec<T>> {
+        let entries = self.entries(value, read)?;
+        self.is_at_most(maximum, entries.len()).then_some(entries)
+    }
+
+    /// Notes a length that is greater.
+    pub(crate) fn is_at_most(&mut self, maximum: usize, length: usize) -> bool {
+        if length > maximum {
+            self.note(format!("Expected a value with a length of at most {maximum}"));
+        }
+        length <= maximum
+    }
+
+    /// A list of any length.
+    pub(crate) fn entries<T>(
+        &mut self,
+        value: Value,
+        mut read: impl FnMut(&mut Self, Value) -> Option<T>,
+    ) -> Option<Vec<T>> {
+        let Value::Array(values) = value else {
+            return self.refuse("array");
+        };
+        let count = values.len();
+        let read: Vec<T> = (0..)
+            .zip(values)
+            .filter_map(|(index, value)| self.at(Step::Index(index), |reader| read(reader, value)))
+            .collect();
+        (read.len() == count).then_some(read)
+    }
+
+    pub(crate) fn text(&mut self, value: Value) -> Option<String> {
+        let Value::String(text) = value else {
+            return self.refuse("string");
+        };
+        Some(text)
+    }
+
+    /// JSON may write a number that no double holds.
+    pub(crate) fn number(&mut self, value: &Value) -> Option<f64> {
+        if is_out_of_range(value) {
+            return Some(f64::INFINITY);
+        }
+        match value.as_f64() {
+            Some(number) => Some(number),
+            None => self.refuse("number"),
+        }
+    }
+
+    fn at<T>(&mut self, step: Step, read: impl FnOnce(&mut Self) -> T) -> T {
+        self.path.push(step);
+        let value = read(self);
+        self.path.pop();
+        value
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refusal_tells_little_more_than_an_answer_holds() {
+        let mut reader = Reader::default();
+        let mut members = Map::from_iter([("harness".to_owned(), Value::from(vec![0; 300_000]))]);
+        let read = reader.member(&mut members, "harness", |reader, value| {
+            reader.list(value, 100, Reader::text)
+        });
+        let issues = reader.finish(read).unwrap_err();
+        let bytes = serde_json::to_vec(&issues).unwrap().len();
+        assert!(
+            (MAXIMUM_BODY_BYTES..MAXIMUM_BODY_BYTES + 100).contains(&bytes),
+            "{bytes}"
+        );
+    }
+}

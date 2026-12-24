@@ -1,41 +1,54 @@
-//! What a source of Sessions stores of a collection.
+//! How a source of Sessions reads the histories of its harness, and what it stores of them.
 //!
-//! Each batch is one transaction. A run that stops between two of them leaves what is stored, and the next one collects
-//! everything again: a row that did not change is not written again.
+//! The rows are one transaction, and the Sessions to retire another one after it. So the report that an engine publishes
+//! when it starts never has a part of the rows, however the one before ended.
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::ops::ControlFlow;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use ai_usage_config::catalogue::SourceId;
 use ai_usage_control::source_control::{Progress, ProgressPhase};
+use ai_usage_domain::instant::Instant;
 use ai_usage_domain::usage_row::UsageRow;
+use ai_usage_sources::input::HistoryError;
 use ai_usage_sources::warning::CollectionWarning;
 use ai_usage_store::StoreError;
 use ai_usage_store_writer::StoreWriter;
-use ai_usage_store_writer::rows::import::import_batch;
+use ai_usage_store_writer::rows::import::import_collection;
 use ai_usage_store_writer::rows::retire::retire_sessions;
-use jiff::Timestamp;
+use tokio_util::sync::CancellationToken;
 
-use super::{Host, Run, RunReport, RunResult, warnings};
+use super::{Host, Run, RunFailure, RunReport, RunResult, blocking, warnings};
+use crate::{events, report};
 
 /// Sessions that a collector gives a row to and wants to retire at once.
 pub(super) const EMITTED_AND_RETIRED: &str = "rowRetirement.emittedAndRetired";
 /// Sessions to retire whose row breaks a rule of the store.
 pub(super) const NOT_RETIRED: &str = "rowRetirement.storeRefused";
 
-/// Whether a source stored something that no publication was asked for yet. A run that fails after some of its batches
-/// asks for none, so the next one that ends well does.
+/// What a source changed that no publication was asked for yet. A run that stops after it stored the rows asks for none,
+/// so the next one that ends well does.
 #[derive(Clone, Default)]
-pub(super) struct Unpublished(Arc<AtomicBool>);
+pub(super) struct Unpublished(Arc<Mutex<Changes>>);
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Changes {
+    /// A Session is new, says something else or counts no more.
+    pub(super) has_other_sessions: bool,
+    /// The report shows the machine, or when it was last seen, in another way.
+    pub(super) has_other_machine: bool,
+}
 
 impl Unpublished {
-    pub(super) fn note(&self, is_changed: bool) {
-        self.0.fetch_or(is_changed, Ordering::Relaxed);
+    pub(super) fn note(&self, changes: Changes) {
+        let mut noted = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        noted.has_other_sessions |= changes.has_other_sessions;
+        noted.has_other_machine |= changes.has_other_machine;
     }
 
-    pub(super) fn take(&self) -> bool {
-        self.0.swap(false, Ordering::Relaxed)
+    pub(super) fn take(&self) -> Changes {
+        std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner))
     }
 }
 
@@ -51,92 +64,93 @@ pub(super) struct Collected<Batches> {
     pub(super) warnings: Vec<CollectionWarning>,
 }
 
-/// What is left to store.
-struct Rest<Batches> {
-    batches: Batches,
-    to_retire: BTreeSet<String>,
-    emitted_and_retired: u64,
+/// Reads the histories of a harness with `read`, on a thread that may wait, and stores what it gives. It gives nothing when
+/// there is no history any more, and then every row stays.
+pub(super) async fn collect<Batches>(
+    source: SourceId,
+    host: &Arc<Host>,
+    run: Run,
+    unpublished: &Unpublished,
+    read: impl FnOnce(Instant, &CancellationToken) -> Result<Option<Collected<Batches>>, HistoryError> + Send + 'static,
+) -> RunResult
+where
+    Batches: Iterator<Item = Vec<UsageRow>> + Send + 'static,
+{
+    run.progress.tell(Progress {
+        completed: None,
+        message: None,
+        phase: ProgressPhase::Reading,
+        total: None,
+    });
+    let now = Instant::from(host.clock.now());
+    let cancellation = run.cancellation.clone();
+    let read = blocking(source, move || read(now, &cancellation)).await?;
+    run.go_on()?;
+    let collected = read.map_err(|error| {
+        report::source_failed(source, error.reason());
+        RunFailure::Failed(events::of_history(&error))
+    })?;
+    let collected = collected.ok_or(RunFailure::InputGone)?;
+    collected.store(source, host, &run, unpublished).await
 }
 
-impl<Batches: Iterator<Item = Vec<UsageRow>>> Rest<Batches> {
-    /// How many rows the next batch had, or `None` after the last one.
-    fn store_next(
-        &mut self,
-        writer: &mut StoreWriter,
-        (host, unpublished): (&Host, &Unpublished),
-        now: Timestamp,
-    ) -> Result<Option<usize>, StoreError> {
-        let Some(rows) = self.batches.next() else {
-            return Ok(None);
-        };
-        for id in rows.iter().filter_map(|row| row.source.source_session_id.as_ref()) {
-            // It was seen as work, so it stays.
-            self.emitted_and_retired += u64::from(self.to_retire.remove(id));
-        }
-        let count = rows.len();
-        let import = import_batch(writer, &host.machine.of_rows(), rows, now)?;
-        unpublished.note(import.inserted > 0 || import.updated > 0 || import.is_fleet_changed);
-        Ok(Some(count))
-    }
+/// The rows are in the store.
+struct Imported {
+    row_count: u64,
+    /// Without the Sessions that have a row.
+    to_retire: Vec<String>,
+    emitted_and_retired: u64,
 }
 
 impl<Batches: Iterator<Item = Vec<UsageRow>> + Send + 'static> Collected<Batches> {
     /// Stores the rows, then retires what the collector takes back.
-    pub(super) async fn store(
-        self,
-        source: SourceId,
-        host: &Arc<Host>,
-        run: &Run,
-        unpublished: &Unpublished,
-    ) -> RunResult {
+    async fn store(mut self, source: SourceId, host: &Arc<Host>, run: &Run, unpublished: &Unpublished) -> RunResult {
         let definition = source.definition();
-        let row_count = count(self.row_count);
-        let tell = |completed: u64, message: Option<String>| {
+        let (row_count, harness_key) = (count(self.row_count), self.harness_key);
+        let mut warnings = std::mem::take(&mut self.warnings);
+        let tell = |phase, completed, message| {
             run.progress.tell(Progress {
                 completed: Some(completed),
                 message,
-                phase: ProgressPhase::Importing,
+                phase,
                 total: Some(row_count),
             });
         };
-        let now = host.clock.now();
-        let mut rest = Rest {
-            batches: self.batches,
-            to_retire: self.retired_session_ids.into_iter().collect(),
-            emitted_and_retired: 0,
+        tell(ProgressPhase::Normalizing, row_count, None);
+        tell(ProgressPhase::Importing, 0, None);
+        let (sharing, noting, cancellation) = (Arc::clone(host), unpublished.clone(), run.cancellation.clone());
+        let import = move |writer: &mut StoreWriter| self.import(writer, (&sharing, &noting), &cancellation);
+        let imported = match host.write(source, import).await? {
+            ControlFlow::Continue(imported) => imported,
+            ControlFlow::Break(stopped) => return Err(stopped),
         };
-        let mut stored = 0;
-        loop {
-            tell(stored, None);
-            run.go_on()?;
-            let (sharing, noting) = (Arc::clone(host), unpublished.clone());
-            let next = move |writer: &mut StoreWriter| {
-                let batch = rest.store_next(writer, (&sharing, &noting), now)?;
-                Ok((rest, batch))
-            };
-            let batch;
-            (rest, batch) = host.write(source, next).await?;
-            let Some(batch) = batch else {
-                break;
-            };
-            stored += count(batch);
-        }
-        let to_retire: Vec<String> = rest.to_retire.into_iter().collect();
-        let (sharing, noting) = (Arc::clone(host), unpublished.clone());
+        let Imported {
+            row_count: stored,
+            to_retire,
+            emitted_and_retired,
+        } = imported;
+        let (sharing, noting, cancellation) = (Arc::clone(host), unpublished.clone(), run.cancellation.clone());
         let retire = move |writer: &mut StoreWriter| {
+            // Asked where nothing comes between the answer and the retirement.
+            if cancellation.is_cancelled() {
+                return Ok(None);
+            }
             let machine = sharing.machine.of_rows();
-            let retired = retire_sessions(writer, &machine, self.harness_key, &to_retire, sharing.clock.now())?;
-            noting.note(retired.retired > 0);
-            Ok(retired)
+            let retired = retire_sessions(writer, &machine, harness_key, &to_retire, sharing.clock.now())?;
+            noting.note(Changes {
+                has_other_sessions: retired.retired > 0,
+                has_other_machine: false,
+            });
+            Ok(Some(retired))
         };
-        let retired = host.write(source, retire).await?;
+        let retired = host.write(source, retire).await?.ok_or(RunFailure::Stopped)?;
         if retired.retired > 0 {
             let sessions = if retired.retired == 1 { "session" } else { "sessions" };
             let message = format!(
                 "Retired {} {sessions} the collector no longer counts as {}.",
                 retired.retired, definition.label
             );
-            tell(stored, Some(message));
+            tell(ProgressPhase::Importing, stored, Some(message));
         }
         let refused = |operation, sessions: u64| {
             (sessions > 0).then(|| CollectionWarning {
@@ -145,21 +159,65 @@ impl<Batches: Iterator<Item = Vec<UsageRow>> + Send + 'static> Collected<Batches
                 ..CollectionWarning::default()
             })
         };
-        // Before those of the collector, which may be as many as a source has room for.
-        let own = [
-            refused(EMITTED_AND_RETIRED, rest.emitted_and_retired),
-            refused(NOT_RETIRED, count(retired.skipped)),
-        ];
-        let warnings = own.into_iter().flatten().chain(self.warnings);
+        warnings.extend(refused(EMITTED_AND_RETIRED, emitted_and_retired));
+        warnings.extend(refused(NOT_RETIRED, count(retired.skipped)));
         let warnings = warnings::told(definition.label, warnings, host.clock.now());
         // Nobody listens to a run that was stopped, so what it changed has to be told by another one.
         run.go_on()?;
+        let Changes {
+            has_other_sessions,
+            has_other_machine,
+        } = unpublished.take();
         Ok(RunReport {
             input_count: row_count,
             output_count: row_count,
             warnings,
-            has_changed: unpublished.take(),
+            has_changed: has_other_sessions || has_other_machine,
+            has_stored: has_other_sessions,
             has_to_back_off: false,
+        })
+    }
+}
+
+impl<Batches: Iterator<Item = Vec<UsageRow>>> Collected<Batches> {
+    /// Stores every row or none.
+    fn import(
+        self,
+        writer: &mut StoreWriter,
+        (host, unpublished): (&Host, &Unpublished),
+        cancellation: &CancellationToken,
+    ) -> Result<ControlFlow<RunFailure, Imported>, StoreError> {
+        let mut imported = Imported {
+            row_count: 0,
+            to_retire: Vec::new(),
+            emitted_and_retired: 0,
+        };
+        let mut to_retire: BTreeSet<String> = self.retired_session_ids.into_iter().collect();
+        let mut batches = self.batches;
+        let next = || {
+            if cancellation.is_cancelled() {
+                return Some(ControlFlow::Break(RunFailure::Stopped));
+            }
+            let rows = batches.next()?;
+            for id in rows.iter().filter_map(|row| row.source.source_session_id.as_ref()) {
+                // It was seen as work, so it stays.
+                imported.emitted_and_retired += u64::from(to_retire.remove(id));
+            }
+            imported.row_count += count(rows.len());
+            Some(ControlFlow::Continue(rows))
+        };
+        let now = host.clock.now();
+        let stored = import_collection(writer, &host.machine.of_rows(), std::iter::from_fn(next), now)?;
+        Ok(match stored {
+            ControlFlow::Break(ended) => ControlFlow::Break(ended),
+            ControlFlow::Continue(rows) => {
+                unpublished.note(Changes {
+                    has_other_sessions: rows.inserted > 0 || rows.updated > 0,
+                    has_other_machine: rows.is_fleet_changed,
+                });
+                imported.to_retire = to_retire.into_iter().collect();
+                ControlFlow::Continue(imported)
+            }
         })
     }
 }
@@ -201,12 +259,16 @@ mod tests {
                 rejected_records: Some(1),
                 ..CollectionWarning::default()
             };
+            let deleting = CollectionWarning {
+                operation: "claude.settings",
+                ..CollectionWarning::default()
+            };
             let collected = Collected {
                 batches,
                 row_count: 2,
                 harness_key: "codex",
                 retired_session_ids: retired.iter().copied().map(str::to_owned).collect(),
-                warnings: vec![unreadable],
+                warnings: vec![unreadable, deleting],
             };
             collected
                 .store(SOURCE, &self.machine.host, run, &self.unpublished)
@@ -256,7 +318,10 @@ mod tests {
             .unwrap();
         assert_eq!(collector.active(), ["one", "two"]);
         assert_eq!((report.input_count, report.output_count), (2, 2));
-        assert_eq!(codes(&report), [EMITTED_AND_RETIRED, "malformedHistoryLine"]);
+        assert_eq!(
+            codes(&report),
+            ["claude.settings", EMITTED_AND_RETIRED, "malformedHistoryLine"]
+        );
 
         let (second, mut progress) = run_of(SOURCE);
         let report = collector
@@ -266,22 +331,70 @@ mod tests {
         assert_eq!(collector.active(), ["one"]);
         assert_eq!(
             (report.has_changed, codes(&report)),
-            (true, vec!["malformedHistoryLine"])
+            (true, vec!["claude.settings", "malformedHistoryLine"])
         );
         let mut told = Vec::new();
         while let Ok((_, progress)) = progress.try_recv() {
-            assert_eq!((progress.phase, progress.total), (ProgressPhase::Importing, Some(2)));
-            told.push((progress.completed.unwrap(), progress.message));
+            assert_eq!(progress.total, Some(2));
+            told.push((progress.phase, progress.completed.unwrap(), progress.message));
         }
         let retired = "Retired 1 session the collector no longer counts as Codex sessions.".to_owned();
-        assert_eq!(told, [(0, None), (1, None), (2, None), (2, Some(retired))]);
+        let expected = [
+            (ProgressPhase::Normalizing, 2, None),
+            (ProgressPhase::Importing, 0, None),
+            (ProgressPhase::Importing, 2, Some(retired)),
+        ];
+        assert_eq!(told, expected);
     }
 
     #[tokio::test]
-    async fn what_a_stopped_run_stored_is_published_by_the_next_one() {
+    async fn a_session_that_the_store_does_not_retire_is_a_warning() {
+        let collector = Collector::new().await;
+        let (first, _progress) = run_of(SOURCE);
+        collector.store(batches(["one", "two"]), &[], &first).await.unwrap();
+        let damage = "UPDATE usage_rows SET row_json = '{}' WHERE source_session_id = 'two'";
+        collector.connect().execute_batch(damage).unwrap();
+        let (second, _progress) = run_of(SOURCE);
+        let report = collector
+            .store(batches(["one", "one"]), &["two"], &second)
+            .await
+            .unwrap();
+        assert_eq!(codes(&report), ["claude.settings", NOT_RETIRED, "malformedHistoryLine"]);
+        assert_eq!(collector.active(), ["one", "two"]);
+    }
+
+    /// The machines are shown with when they were last seen. That says nothing new of a Session.
+    #[tokio::test]
+    async fn a_row_that_is_seen_in_another_hour_is_published() {
+        let mut collector = Collector::new().await;
+        for (now, has_changed, has_stored) in [
+            ("10:00", true, true),
+            ("10:59", false, false),
+            ("11:00", true, false),
+            ("11:01", false, false),
+        ] {
+            collector.machine.host = collector.machine.at(&format!("2026-07-15T{now}:00Z"));
+            let (run, _progress) = run_of(SOURCE);
+            let report = collector.store(batches(["one", "one"]), &[], &run).await.unwrap();
+            assert_eq!(
+                (report.has_changed, report.has_stored),
+                (has_changed, has_stored),
+                "{now}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_run_that_is_stopped_stores_every_row_or_none_and_retires_nothing() {
         // The engine is told to stop while a batch is stored, or after the last one.
-        for (stopped_at, stored) in [(1, vec!["one"]), (3, vec!["one", "two"])] {
+        for (stopped_at, stored) in [(1, vec!["three"]), (2, vec!["three"]), (3, vec!["one", "three", "two"])] {
             let collector = Collector::new().await;
+            let (before, _progress) = run_of(SOURCE);
+            let report = collector
+                .store(batches(["three", "three"]), &[], &before)
+                .await
+                .unwrap();
+            assert!(report.has_changed);
             let (stopped, _progress) = run_of(SOURCE);
             let cancellation = stopped.cancellation.clone();
             let mut rows = batches(["one", "two"]);
@@ -297,23 +410,74 @@ mod tests {
             assert_eq!(result, Err(RunFailure::Stopped));
             assert_eq!(collector.active(), stored);
 
-            for has_changed in [true, false] {
+            // What it stored is published by the next one, which finds the same rows.
+            for has_changed in [stored.len() > 1, false] {
                 let (next, _progress) = run_of(SOURCE);
-                let report = collector.store(batches(["one", "one"]), &[], &next).await.unwrap();
+                let report = collector.store(batches(["three", "three"]), &[], &next).await.unwrap();
                 assert_eq!(report.has_changed, has_changed);
             }
         }
     }
 
+    /// The rows are stored and the retirement waits for its turn when the engine is told to stop.
     #[tokio::test]
-    async fn a_store_that_refuses_a_batch_fails_the_run() {
+    async fn a_run_that_is_stopped_right_before_the_retirement_retires_nothing() {
+        let collector = Collector::new().await;
+        let (before, _progress) = run_of(SOURCE);
+        let report = collector.store(batches(["three", "three"]), &[], &before).await;
+        assert!(report.unwrap().has_changed);
+
+        let (stopped, _progress) = run_of(SOURCE);
+        let (reach_the_end, at_the_end) = tokio::sync::oneshot::channel();
+        let (go_on, may_go_on) = std::sync::mpsc::channel();
+        let mut rows = batches(["one", "two"]);
+        let mut reach_the_end = Some(reach_the_end);
+        let waiting = std::iter::from_fn(move || {
+            let batch = rows.next();
+            if batch.is_none()
+                && let Some(reach) = reach_the_end.take()
+            {
+                reach.send(()).unwrap();
+                may_go_on.recv().unwrap();
+            }
+            batch
+        });
+        let stopping = async {
+            at_the_end.await.unwrap();
+            // It has its turn between the rows and the retirement, and keeps the store until that one waits.
+            let (begin, has_begun) = tokio::sync::oneshot::channel();
+            let (end, has_ended) = std::sync::mpsc::channel();
+            let between = collector.machine.host.store.write(move |_| {
+                begin.send(()).unwrap();
+                has_ended.recv().unwrap();
+                Ok(())
+            });
+            let mut between = std::pin::pin!(between);
+            assert!(futures_util::poll!(between.as_mut()).is_pending());
+            go_on.send(()).unwrap();
+            has_begun.await.unwrap();
+            // The run was answered before that, and asks for the retirement when it is polled again.
+            for _ in 0..3 {
+                tokio::task::yield_now().await;
+            }
+            stopped.cancellation.cancel();
+            end.send(()).unwrap();
+            between.await.unwrap();
+        };
+        let (result, ()) = tokio::join!(collector.store(waiting, &["three"], &stopped), stopping);
+        assert_eq!(result, Err(RunFailure::Stopped));
+        assert_eq!(collector.active(), ["one", "three", "two"]);
+    }
+
+    #[tokio::test]
+    async fn a_store_that_refuses_a_batch_stores_nothing_and_fails_the_run() {
         let collector = Collector::new().await;
         let refuse = "CREATE TRIGGER refused BEFORE INSERT ON usage_rows WHEN NEW.source_session_id = 'two'
                       BEGIN SELECT RAISE(ABORT, 'refused'); END";
         collector.connect().execute_batch(refuse).unwrap();
         let (failing, _progress) = run_of(SOURCE);
         let result = collector.store(batches(["one", "two"]), &["one"], &failing).await;
-        assert_eq!(result, Err(RunFailure::Failed));
-        assert_eq!(collector.active(), ["one"]);
+        assert!(matches!(result, Err(RunFailure::Failed(_))), "{result:?}");
+        assert_eq!(collector.active(), [""; 0]);
     }
 }

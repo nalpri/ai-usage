@@ -5,14 +5,30 @@
 //! `ai-usage-store-writer`. [`StoreSnapshot`] says which files SQLite may add beside it.
 //!
 //! A request opens one [`StoreSnapshot`] and passes it to every read it makes.
+//!
+//! What a page shows comes from a published revision: `served` says which one can be read, and the reads of the Sessions
+//! and of the support are made through it.
 
+mod coverage;
 mod error;
+pub mod local_context;
+pub mod local_machine;
+mod local_time;
 pub mod private_files;
+pub mod projects;
 pub mod quota_observation;
 pub mod quota_read;
+pub mod report_activity;
+pub mod report_breakdown;
+pub mod report_overview;
+pub mod report_support;
 pub mod schema;
+pub mod served;
+pub mod session_filter;
+pub mod session_read;
 pub mod session_row;
 mod snapshot;
+pub mod source_row;
 pub mod text_order;
 pub mod usage_row;
 

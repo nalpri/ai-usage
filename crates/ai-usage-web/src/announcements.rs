@@ -8,11 +8,11 @@ use ai_usage_contract::quota::{ResetAnnouncement, ResetAnnouncementKind, ResetAn
 use ai_usage_contract::text::Instant;
 use ai_usage_domain::quota::instant::{instant_ms_in, instant_text};
 use ai_usage_platform::clock::Clock;
+use ai_usage_platform::time_zone;
 use axum::http::StatusCode;
 use axum::http::header::RETRY_AFTER;
 use futures_util::StreamExt as _;
 use jiff::fmt::rfc2822;
-use jiff::tz::TimeZone;
 use reqwest::redirect::Policy;
 use serde_json::Value;
 use tokio::sync::{Mutex, OwnedMutexGuard};
@@ -224,7 +224,7 @@ fn announcement_of(event: &Value) -> Option<ResetAnnouncement> {
 /// Reads a date in the forms a server may write it: ISO 8601, in the zone of this machine when it names none, and the one
 /// of the headers of HTTP. `Date.parse` reads them so, and guesses at others, which are no date here.
 fn date_ms(text: &str) -> Option<i64> {
-    instant_ms_in(text, &TimeZone::system()).or_else(|| {
+    instant_ms_in(text, &time_zone::of_host()).or_else(|| {
         // The day of the week says nothing that the date does not.
         let parser = rfc2822::DateTimeParser::new().relaxed_weekday(true);
         Some(parser.parse_timestamp(text).ok()?.as_millisecond())

@@ -15,6 +15,7 @@ use ai_usage_control::rendezvous::Rendezvous;
 use ai_usage_control::status::Readiness;
 use ai_usage_control::token::Token;
 use ai_usage_platform::clock::Clock;
+use ai_usage_platform::event_log::EventLog;
 use ai_usage_platform::process::environment::Environment;
 use ai_usage_sources::quota::QuotaHost;
 use ai_usage_store::schema::USAGE_STORE_SCHEMA_VERSION;
@@ -36,7 +37,7 @@ use crate::report::{self, Cleanup, Phase, StartupFailure};
 use crate::schedule::state::State;
 use crate::schedule::{Collecting, Schedule, Setup};
 use crate::store::{Store, WriteError};
-use crate::{log_settings, private_directory, publication, recovery, sources, suspension};
+use crate::{events, log_settings, private_directory, publication, recovery, sources, suspension};
 
 /// Empty, for the clients that are asked for a quota. They must find no project where they start.
 const QUOTA_HELPERS: &str = "quota-helpers";
@@ -50,6 +51,7 @@ pub(crate) struct Settings {
     pub(crate) clock: Clock,
     pub(crate) environment: Environment,
     pub(crate) instance_id: InstanceId,
+    pub(crate) log: EventLog,
     pub(crate) paths: RuntimePaths,
 }
 
@@ -173,7 +175,7 @@ enum Left {
     Nothing,
     /// Or the file of somebody else in its place.
     RendezvousFile,
-    /// Something that may still use the store, or change the disk.
+    /// Something that may still use the store or change the disk, or a store that the next start has to put right.
     Work,
 }
 
@@ -201,9 +203,18 @@ async fn hold_store<Done>(
     if stopping.is_cancelled() {
         return (Err(StartupFailure::Unnamed), Left::Nothing);
     }
+    let event = settings
+        .log
+        .begin(events::MIGRATION)
+        .with(events::PHASE, events::STARTUP);
     let store = match unless_stuck(stopping, Store::open(database, settings.clock)).await {
-        Some(Ok(store)) => store,
-        Some(Err(error)) => return (Err(of_store(Phase::StoreInitialization, &error)), Left::Nothing),
+        Some(opened) => {
+            events::end(event, opened.as_ref().err().map(events::of_write));
+            match opened {
+                Ok(store) => store,
+                Err(error) => return (Err(of_store(Phase::StoreInitialization, &error)), Left::Nothing),
+            }
+        }
         None => return (Err(StartupFailure::Unnamed), Left::Work),
     };
     let (done, left) = match Runtime::start(settings, collecting, &store, stopping).await {
@@ -305,8 +316,8 @@ impl Runtime {
             clock,
             environment,
             instance_id,
+            log,
             paths,
-            ..
         } = settings;
         // A start that is told to stop ends the step it is in, and begins no other.
         let go_on = || {
@@ -331,9 +342,12 @@ impl Runtime {
         recorded.map_err(|error| of_store(Phase::ConfigValidation, &error))?;
 
         go_on()?;
+        let event = log.begin(events::RETENTION).with(events::PHASE, events::STARTUP);
         let recovered = store.write(move |writer| {
-            publication::remove_expired(writer, now);
-            retain_observations(writer, now)
+            let served = publication::remove_expired(writer, now);
+            let observations = retain_observations(writer, now);
+            events::end_startup_retention(event, served.as_ref().copied(), observations.as_ref().copied());
+            observations
         });
         let recovered = unless_stuck(stopping, recovered).await.ok_or(StartupFailure::Unnamed)?;
         recovered.map_err(|error| of_store(Phase::Recovery, &error))?;
@@ -347,7 +361,7 @@ impl Runtime {
         report::line(finished(removing.await, Phase::Recovery)?);
 
         go_on()?;
-        let publisher = Publisher::new(*clock, ConfigFiles::of(paths), store.clone());
+        let publisher = Publisher::new(*clock, ConfigFiles::of(paths), log.clone(), store.clone());
         let published = unless_stuck(stopping, publisher.publish_first()).await;
         let published = published.ok_or(StartupFailure::Unnamed)?;
 
@@ -355,8 +369,9 @@ impl Runtime {
         let state = paths.state.clone();
         let empty_directory = blocking(stopping, move || quota_directory(&state)).await;
         let empty_directory = finished(empty_directory, Phase::SourceControlStart)?;
-        let sources = sources::ported(&Arc::new(sources::Host {
+        let sources = sources::all(&Arc::new(sources::Host {
             clock: *clock,
+            files: ConfigFiles::of(paths),
             home: paths.home.clone(),
             machine: machine.clone(),
             quota: QuotaHost {
@@ -365,14 +380,7 @@ impl Runtime {
             },
             store: store.clone(),
         }));
-        let ported: Vec<_> = sources.iter().map(|source| source.id()).collect();
-        let state = State::new(
-            instance_id.clone(),
-            &ported,
-            &policies,
-            Publications::new(published),
-            now,
-        );
+        let state = State::new(instance_id.clone(), &policies, Publications::new(published), now);
         let schema_version = u64::try_from(USAGE_STORE_SCHEMA_VERSION).map_err(|_| StartupFailure::Unnamed)?;
         let board = Arc::new(Board::new(*clock, state.snapshot(), schema_version));
         let commands = Arc::new(Commands::new(Arc::clone(&board), *clock));
@@ -381,9 +389,10 @@ impl Runtime {
         let starting = Schedule::start(Setup {
             clock: *clock,
             collecting,
-            publish: Box::new(move || {
+            log: log.clone(),
+            publish: Box::new(move |event| {
                 let publisher = publisher.clone();
-                Box::pin(async move { publisher.publish().await })
+                Box::pin(async move { publisher.publish(event).await })
             }),
             slept: Box::new(suspension::slept),
             sources,
@@ -407,7 +416,9 @@ impl Runtime {
             configuration: ConfigurationWriter::new(*clock, ConfigFiles::of(paths)),
             machine,
             store: store.clone(),
+            log: log.clone(),
             schedule,
+            halting: halting.clone(),
         });
         let executing = [Queue::Ordinary, Queue::Overtaking]
             .map(|queue| tokio::spawn(Arc::clone(&executor).serve(Arc::clone(&commands), queue)));
@@ -516,6 +527,7 @@ mod tests {
             clock: Clock::frozen("2026-07-15T10:00:00Z".parse().unwrap()),
             environment: Environment::default(),
             instance_id: InstanceId::random(),
+            log: EventLog::none(),
             paths: paths.clone(),
         };
         let stopping = CancellationToken::new();

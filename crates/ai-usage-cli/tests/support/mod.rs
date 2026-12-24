@@ -19,6 +19,7 @@ use ai_usage_config::paths::{Environment, RuntimePaths};
 use ai_usage_platform::clock::Clock;
 use ai_usage_store_writer::StoreWriter;
 use ai_usage_store_writer::quota::{QuotaBatch, QuotaItem, import_batch};
+use rusqlite::Connection;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -127,6 +128,24 @@ impl Machine {
         Answer::of(self.command(line).output().unwrap())
     }
 
+    /// The same with so many megabytes of addresses at most, which a program that asks for more does not survive.
+    pub fn run_within(&self, megabytes: u32, line: &str) -> Answer {
+        let limit = format!("ulimit -v {} && exec \"$@\"", megabytes * 1024);
+        let limited = self.command(line);
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", &limit, "sh"])
+            .arg(limited.get_program())
+            .args(limited.get_args())
+            .env_clear()
+            .envs(self.environment())
+            // Otherwise each thread puts 64 MB aside.
+            .env("MALLOC_ARENA_MAX", "1")
+            .current_dir(self.at("work"))
+            .stdin(Stdio::null());
+        Answer::of(command.output().unwrap())
+    }
+
     /// Puts the script in the place of the engine that is started for one command.
     pub fn engine(&self, script: &str) {
         write(self.at("work/once"), script).unwrap();
@@ -156,6 +175,20 @@ impl Machine {
         };
         import_batch(&mut writer, &batch).unwrap();
         writer.quiesce().unwrap();
+    }
+
+    /// Makes a store with one of the reports that the reference published for `golden/report.json`.
+    pub fn publish(&self, name: &str) {
+        let golden: Value = serde_json::from_str(include_str!("../golden/report.json")).unwrap();
+        let database = self.at("store/usage.sqlite");
+        drop(StoreWriter::open(&database, &Clock::frozen(GENERATED_AT.parse().unwrap())).unwrap());
+        let mut store = Connection::open(&database).unwrap();
+        let writing = store.transaction().unwrap();
+        writing.execute_batch("PRAGMA defer_foreign_keys = ON").unwrap();
+        for statement in golden["stores"][name]["statements"].as_array().unwrap() {
+            writing.execute_batch(statement.as_str().unwrap()).unwrap();
+        }
+        writing.commit().unwrap();
     }
 
     /// Every file and its bytes, without the program and without what a reader leaves beside a store.
@@ -232,6 +265,15 @@ pub fn reading() -> Value {
             "usedPercent": 20,
         }],
     })
+}
+
+/// A script that answers with this outcome, for the command that it is asked for.
+pub fn answering(outcome: &Value) -> String {
+    let outcome = outcome.to_string();
+    assert!(!outcome.contains('\''));
+    format!(
+        "id=${{1#*'\"commandId\":\"'}}\noutcome='{outcome}'\nprintf '%s\\n' \"${{outcome%%<command>*}}${{id%%'\"'*}}${{outcome#*<command>}}\"\n"
+    )
 }
 
 /// The entry of a source that was read.

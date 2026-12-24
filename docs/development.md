@@ -57,6 +57,9 @@ value. A relative or empty `AI_USAGE_LOG_DIR`, a `LOG_LEVEL` other than `debug`,
 with `LogEnvironmentError`, which names the variable and never the value. The
 engine refuses to start, its last stderr line naming
 `startupReason=log-dir-invalid`, `log-level-invalid` or `log-format-invalid`.
+A log directory that is a symbolic link is refused: the program works and loses
+its events. The Rust engine also refuses the link when the value ends with `/`,
+where the TypeScript programs follow it.
 The CLI itself reads only `AI_USAGE_LOG_DIR`: a relative or empty value refuses
 every command, `--help` and the store-only reads included, with exit code 1
 and the one line `Error: AI_USAGE_LOG_DIR must be unset or an absolute path.`
@@ -107,6 +110,7 @@ Set by tooling; do not set by hand:
 | `AI_USAGE_PRODUCTION_SMOKE`, `AI_USAGE_CODEX_FIXTURE_LOG` | The production smoke and the runtime I/O measurement |
 | `AI_USAGE_PRODUCTION_E2E_*`, `AI_USAGE_*_E2E`, `AI_USAGE_*_RECORD`, `AI_USAGE_NATIVE_CODEX_*`, `AI_USAGE_CODEX_NATIVE_REFUSAL`, `AI_USAGE_PLAN073_SMOKE_DIR`, `AI_USAGE_WORK_CAPTURES_DIR`, `AI_USAGE_SESSION_BENCHMARK_OUTPUT` | The browser suites and their fixtures (`apps/web/playwright.*.config.ts`, `apps/web/e2e/`) |
 | `AI_USAGE_STATIC_E2E_CANDIDATE` | Whoever runs the browser suite of the static pages: the candidate it opens |
+| `AI_USAGE_STATIC_E2E_APPLICATION` | The same person: `TypeScript` opens the application in use in the place of the candidate |
 
 ## Implementation choices
 
@@ -221,13 +225,14 @@ bun run check:rust    # crate boundaries, rustfmt, Clippy with warnings denied
 bun run test:rust
 ```
 
-The tests below share the engine lease and one store with the TypeScript application, so
-they need its dependencies. `bun run test:rust` leaves them out and CI runs them:
+The tests below run the TypeScript application or share a store with it, so they need its
+dependencies. `bun run test:rust` leaves them out and CI runs them:
 
 ```sh
 bun install --frozen-lockfile --ignore-scripts
 cargo test --package ai-usage-store-writer --test typescript -- --include-ignored
 cargo test --package ai-usage-store-writer --test rows_typescript -- --include-ignored
+cargo test --package ai-usage-web --test compare -- --ignored
 ```
 
 The second one does random operations on random stores in both languages, and
@@ -238,6 +243,11 @@ compares every table after each. A failure prints the `SEED` to set again, and
 ```sh
 bun crates/ai-usage-store-writer/tests/typescript/rows.js golden
 ```
+
+The third one publishes synthetic stores, starts both web servers and asks each the
+same questions about reports and Sessions. `SEED` makes other stores and questions,
+`COUNT` more of them. The expected values that `test:rust` checks come from
+`crates/ai-usage-web/tests/golden/sessions.js` and `report.js` there.
 
 Tests may unwrap (`clippy.toml`). A function shared by the tests of a file in
 `tests/` is not a test to Clippy, so such a file allows `unwrap_used` itself.
@@ -278,6 +288,34 @@ bun crates/ai-usage-sources/tests/golden/make-codex-sessions.js
 cargo test -p ai-usage-sources --test codex_sessions -- --include-ignored
 ```
 
+`opencode_sessions` does the same for homes with databases of OpenCode. A home of your own belongs in
+`opencode-fixed-homes.js`, and the engine keeps what it read of a database with its price here too:
+
+```sh
+bun crates/ai-usage-sources/tests/golden/make-opencode-homes.js
+cargo test -p ai-usage-sources --test opencode_sessions -- --include-ignored
+```
+
+The transcripts of Claude Code have the same two commands. `SEED` and
+`TRANSCRIPTS` choose the generated ones. A transcript that shows a rule of its
+own belongs in `claude-fixed-transcripts.js`, which is always read:
+
+```sh
+bun crates/ai-usage-sources/tests/golden/make-claude-transcripts.js
+cargo test -p ai-usage-sources --test claude_transcripts -- --include-ignored
+```
+
+`claude_sessions` does the same for whole homes, with `SEED` and `HOMES`. A home of your own belongs in
+`claude-fixed-homes.js`:
+
+```sh
+bun crates/ai-usage-sources/tests/golden/make-claude-homes.js
+cargo test -p ai-usage-sources --test claude_sessions -- --include-ignored
+```
+
+The engine keeps what it read of each transcript, with its price. After a change of what is read, or of the prices in
+`ai-usage-domain`, raise `CACHE_VERSION` in `claude_sessions.rs`. A test fails until that is done for the prices.
+
 And the sentences that the state of a source says of a warning, from
 `packages/usage-engine-runtime/src/source-warnings.ts`:
 
@@ -307,6 +345,9 @@ interruption points and the seams of the
 `ai-usage-engine` has the modes of the TypeScript engine: `serve`, `once`, `check`
 and `backup`. A command of a part that is not ported fails, with
 `usage-engine commandFailure=<command> reason=not-ported` on standard error.
+So does the collection of a report on a machine with a history that the engine does
+not collect yet. Its source is `unsupported` then, and `not-detected` where there is
+nothing to collect.
 
 When the quota of a provider is old, the journal of the engine says why:
 
@@ -368,6 +409,15 @@ checkout, with a script in the place of the Codex client:
 
 ```sh
 AI_USAGE_STATIC_E2E_CANDIDATE=/absolute/directory bun run --cwd apps/web test:e2e-static
+```
+
+The scenarios about the Overview, the Observatory and campaigns hold for the
+application in use too. After `bun run build`, this opens them there. It tells whether an expectation is the
+application's or only that of its port:
+
+```sh
+AI_USAGE_STATIC_E2E_APPLICATION=TypeScript AI_USAGE_STATIC_E2E_CANDIDATE=/absolute/directory \
+  bun run --cwd apps/web test:e2e-static campaigns observatory overview
 ```
 
 After the build, verify that server-only capabilities stay out of the emitted

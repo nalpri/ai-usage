@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use ai_usage_config::catalogue::{SourceGroup, SourceId};
 use ai_usage_config::sections::source_policies::SourcePolicies;
+use ai_usage_control::bounds::PORTABLE_ROWS;
 use ai_usage_control::identity::{InstanceId, Instant};
 use ai_usage_control::output::Publication;
 use ai_usage_control::source_control::{
@@ -69,6 +70,13 @@ pub(crate) struct Job {
     queued_at: Timestamp,
 }
 
+impl Job {
+    /// How long it waited for its turn, in milliseconds.
+    pub(crate) fn queue_delay(self, now: Timestamp) -> u64 {
+        queue_delay(self.queued_at, now)
+    }
+}
+
 /// What became of a queued job when its turn came.
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum Start {
@@ -89,28 +97,23 @@ pub(crate) struct Finish {
 }
 
 impl State {
-    /// `ported` are the sources this engine can collect. The others are told, with the reason why they never run.
+    /// Nobody looked for the input of a source yet.
     pub(crate) fn new(
         instance_id: InstanceId,
-        ported: &[SourceId],
         policies: &SourcePolicies,
         publications: Publications,
         now: Timestamp,
     ) -> Self {
         let source = |id: SourceId| {
             let is_enabled = policies.is_enabled(id);
-            let (availability, reason) = if !ported.contains(&id) {
-                let availability = Availability::Unsupported;
-                (availability, Detection::reason_for(availability))
-            } else if is_enabled {
-                let message = "Source detection has not completed.";
-                (Availability::NotDetected, told(ReasonCode::InputMissing, message))
+            let reason = if is_enabled {
+                told(ReasonCode::InputMissing, "Source detection has not completed.")
             } else {
-                (Availability::NotDetected, disabled())
+                disabled()
             };
             SourceState {
                 id,
-                availability,
+                availability: Availability::NotDetected,
                 is_enabled,
                 phase: JobPhase::None,
                 policy_revision: 0,
@@ -216,7 +219,7 @@ impl State {
         }
         source.phase = JobPhase::Running { since: now };
         source.last_started_at = Some(now.into());
-        source.queue_delay_ms = Some(milliseconds(job.queued_at, now).min(LONGEST_QUEUE_DELAY));
+        source.queue_delay_ms = Some(job.queue_delay(now));
         source.reason = none();
         source.warnings = Vec::new();
         source.progress = None;
@@ -234,7 +237,11 @@ impl State {
     pub(crate) fn progress(&mut self, id: SourceId, progress: Progress, now: Timestamp) {
         let source = self.source_mut(id);
         if matches!(source.phase, JobPhase::Running { .. }) {
-            source.progress = Some(progress);
+            source.progress = Some(Progress {
+                completed: progress.completed.map(told_count),
+                total: progress.total.map(told_count),
+                ..progress
+            });
             self.changed(now);
         }
     }
@@ -245,8 +252,12 @@ impl State {
     pub(crate) fn finish(&mut self, id: SourceId, result: &RunResult, now: Timestamp) -> Finish {
         let has_changed = result.as_ref().is_ok_and(|report| report.has_changed);
         let mut request = has_changed.then(|| self.publications.note_change());
-        let has_changed_sessions = has_changed && matches!(id.definition().group, SourceGroup::Sessions { .. });
-        let needs_savings = has_changed_sessions && self.is_eligible(SourceId::RtkSavings);
+        // A machine that was seen in another hour has no other Sessions.
+        let has_other_sessions = result
+            .as_ref()
+            .is_ok_and(|report| report.has_changed && report.has_stored)
+            && matches!(id.definition().group, SourceGroup::Sessions { .. });
+        let needs_savings = has_other_sessions && self.is_eligible(SourceId::RtkSavings);
         if needs_savings {
             self.publications.require_savings();
         }
@@ -264,8 +275,8 @@ impl State {
         let after_run = if source.is_enabled { none() } else { disabled() };
         (source.last_outcome, source.reason) = match result {
             Ok(report) => {
-                source.input_count = Some(report.input_count);
-                source.output_count = Some(report.output_count);
+                source.input_count = Some(told_count(report.input_count));
+                source.output_count = Some(told_count(report.output_count));
                 source.warnings.clone_from(&report.warnings);
                 source.last_success_at = Some(now.into());
                 let outcome = if report.warnings.is_empty() {
@@ -282,7 +293,7 @@ impl State {
                 let message = "The supported local input is no longer available.";
                 (LastOutcome::Skipped, told(ReasonCode::RunUnavailable, message))
             }
-            Err(RunFailure::Failed) => {
+            Err(RunFailure::Failed(_)) => {
                 let message = "The source run failed; previously stored data was preserved.";
                 (LastOutcome::Failed, told(ReasonCode::RunFailed, message))
             }
@@ -397,6 +408,11 @@ impl State {
     }
 }
 
+/// The largest count that a status can tell stands for every larger one. No client reads a status with another.
+fn told_count(count: u64) -> u64 {
+    count.min(PORTABLE_ROWS)
+}
+
 fn position(id: SourceId) -> usize {
     SourceId::ALL.into_iter().take_while(|source| *source != id).count()
 }
@@ -443,6 +459,11 @@ impl SourceState {
     }
 }
 
+/// How long something waited for its turn, in milliseconds, up to what a status can tell.
+pub(crate) fn queue_delay(queued_at: Timestamp, now: Timestamp) -> u64 {
+    milliseconds(queued_at, now).min(LONGEST_QUEUE_DELAY)
+}
+
 /// The time between two dates, by the clock that gave them. None passed when it was set back.
 fn milliseconds(from: Timestamp, to: Timestamp) -> u64 {
     let passed = Duration::try_from(to.duration_since(from)).unwrap_or_default();
@@ -472,6 +493,7 @@ mod tests {
     use ai_usage_control::document::Document as _;
 
     use super::*;
+    use crate::events;
     use crate::sources::RunReport;
 
     const SOURCE: SourceId = SourceId::ClaudeUsageLimits;
@@ -483,7 +505,6 @@ mod tests {
     fn state() -> State {
         State::new(
             InstanceId::parse("engine-one").unwrap(),
-            &[SOURCE],
             &SourcePolicies::default(),
             Publications::after_a_start(),
             at(0),
@@ -605,7 +626,7 @@ mod tests {
             ),
             (
                 "failed",
-                finished(&Err(RunFailure::Failed)),
+                finished(&Err(RunFailure::Failed(events::panicked()))),
                 (Scheduled, ReasonCode::RunFailed, Failed, 0, true),
             ),
             (
@@ -628,7 +649,11 @@ mod tests {
         assert_eq!(state().admit(SOURCE, at(9)), None);
         assert_eq!(queued().0.admit(SOURCE, at(9)), None);
         assert_eq!(running().admit(SOURCE, at(9)), None);
-        assert!(finished(&Err(RunFailure::Failed)).admit(SOURCE, at(9)).is_some());
+        assert!(
+            finished(&Err(RunFailure::Failed(events::panicked())))
+                .admit(SOURCE, at(9))
+                .is_some()
+        );
         let mut state = detected();
         state.set_enabled(SOURCE, false, at(9));
         assert_eq!(state.admit(SOURCE, at(9)), None);
@@ -681,6 +706,7 @@ mod tests {
             }],
             has_to_back_off: true,
             has_changed: false,
+            has_stored: false,
         };
         let mut state = finished(&Ok(report));
         assert!(state.schedule(SOURCE, at(305), at(5)));
@@ -697,7 +723,7 @@ mod tests {
         assert_eq!(state.entry(SOURCE).next_due_at, None);
         assert_eq!(state.start(job, at(305)), Start::Run);
         assert_eq!(state.entry(SOURCE).warnings, []);
-        state.finish(SOURCE, &Err(RunFailure::Failed), at(100_000));
+        state.finish(SOURCE, &Err(RunFailure::Failed(events::panicked())), at(100_000));
         let entry = state.entry(SOURCE);
         // A failure does not take the last success away, and no duration is longer than a status can tell.
         assert_eq!(entry.last_success_at, Some(at(5).into()));
@@ -718,16 +744,25 @@ mod tests {
 
     #[test]
     fn a_source_that_is_not_collected_yet_never_says_that_it_ran() {
-        let state = detected();
-        for id in SourceId::ALL.into_iter().filter(|id| *id != SOURCE) {
-            let entry = state.entry(id);
-            assert_eq!(entry.availability, Availability::Unsupported, "{id}");
-            assert_eq!(entry.last_outcome, LastOutcome::NotRun, "{id}");
-            assert_eq!(
-                entry.reason.message.as_deref(),
-                Some("This engine does not collect this source yet.")
-            );
+        let mut state = state();
+        let unsupported = Detection {
+            availability: Availability::Unsupported,
+            reason: Detection::reason_for(Availability::Unsupported),
+        };
+        state.detect(SOURCE, &unsupported, at(1));
+        assert_eq!(state.admit(SOURCE, at(2)), None);
+        // Neither once somebody wanted it, or did not want it.
+        for is_enabled in [false, true] {
+            state.set_enabled(SOURCE, is_enabled, at(3));
+            assert_eq!(state.admit(SOURCE, at(4)), None);
         }
+        let entry = state.entry(SOURCE);
+        assert_eq!(entry.availability, Availability::Unsupported);
+        assert_eq!(entry.last_outcome, LastOutcome::NotRun);
+        assert_eq!(
+            entry.reason.message.as_deref(),
+            Some("This engine does not collect this source yet.")
+        );
     }
 
     #[test]

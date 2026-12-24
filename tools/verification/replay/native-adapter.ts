@@ -1,4 +1,5 @@
 import { type Adapter, adapterOf, BUN, type Places, referenceAdapter, typeScriptAdapter } from './adapter';
+import { asData } from './installation';
 import { restRequest, rpcResponse, withoutDeclaration } from './rest';
 
 /** The programs of a candidate, by their path in its directory. */
@@ -6,6 +7,7 @@ export const CANDIDATE_PROGRAMS = {
   commandLine: 'bin/ai-usage',
   engine: 'bin/ai-usage-engine',
   seams: 'bin/ai-usage-seams',
+  tools: 'bin/ai-usage-mcp',
   web: 'bin/ai-usage-web',
 } as const;
 
@@ -18,11 +20,13 @@ export const nativeAdapter = (id: string, places: Places): Adapter => {
   const at = (file: string): string => `${places.product}/${file}`;
   return adapterOf(id, places, {
     commandLine: [at(CANDIDATE_PROGRAMS.commandLine)],
+    configuration: asData,
     engine: [at(CANDIDATE_PROGRAMS.engine)],
     importQuota: [at(CANDIDATE_PROGRAMS.seams), 'import-quota'],
     interruptions: { publication: 'built-in', 'quota-import': 'built-in' },
     ownerOfSeams: 'implementation',
     plot: [...BUN, at('seams/plot.js')],
+    tools: [at(CANDIDATE_PROGRAMS.tools)],
     transport: { request: restRequest, response: rpcResponse },
     web: [at(CANDIDATE_PROGRAMS.web)],
   });

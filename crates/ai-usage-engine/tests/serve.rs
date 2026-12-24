@@ -7,7 +7,7 @@
 
 mod support;
 
-use ai_usage_config::catalogue::{SourceGroup, SourceId};
+use ai_usage_config::catalogue::SourceId;
 use ai_usage_control::command::Command;
 use ai_usage_control::error::ErrorCode;
 use ai_usage_control::event::Payload;
@@ -24,7 +24,7 @@ use tokio_util::sync::CancellationToken;
 const CODEX: SourceId = SourceId::CodexUsageLimits;
 const FAILED: &str = "Usage engine failed to start or complete its command.\nusage-engine startupFailureKind=";
 /// A client that asks for nothing, ignores polite requests, and so does what it started.
-const STUBBORN: &str = "trap '' TERM; leave_behind; arrive; while :; do sleep 1; done";
+const STUBBORN: &str = "trap '' TERM; leave_behind; arrive; stay";
 
 #[tokio::test]
 async fn a_quota_is_read_and_stored_and_leads_to_no_report() {
@@ -44,12 +44,11 @@ async fn a_quota_is_read_and_stored_and_leads_to_no_report() {
     for entry in &status.source_control.sources {
         let expected = if entry.id == CODEX {
             Availability::Detected
-        } else if matches!(entry.id, SourceId::CodexSessions | SourceId::RtkSavings)
-            || entry.id.definition().group == SourceGroup::ProviderUsage
-        {
-            Availability::NotDetected
-        } else {
+        } else if entry.id == SourceId::ExecutorsCapabilities {
+            // The client of Codex is there, and what it can do is not collected yet.
             Availability::Unsupported
+        } else {
+            Availability::NotDetected
         };
         assert_eq!(entry.availability, expected, "{}", entry.id);
     }
@@ -77,24 +76,29 @@ async fn a_command_asks_a_provider_and_its_end_is_told() {
     assert!(opened.is_ok_and(|event| matches!(event.payload, Payload::Status(_))));
 
     let asked = machine.noted("processes").len();
-    let sessions = SourceId::ClaudeSessions;
+    let savings = SourceId::RtkSavings;
+    let report = Command::CollectFreshReport {
+        harness: None,
+        include_cursor: false,
+    };
     // How many sources the answer tells, with the report that is served.
+    let disabling = Command::SetSourceEnabled {
+        enabled: false,
+        source_id: SourceId::OpencodeSessions,
+    };
     for (command, expected) in [
         (Command::RunSource { source_id: CODEX }, Ok(None)),
-        // Not collected yet.
-        (
-            Command::RunSource { source_id: sessions },
-            Err(ErrorCode::CommandFailed),
-        ),
+        // There is nothing to collect.
+        (Command::RunSource { source_id: savings }, Err(ErrorCode::CommandFailed)),
         (Command::Publish, Ok(Some(0))),
-        // Claude Code and OpenCode have no source in this engine yet.
-        (
-            Command::CollectFreshReport {
-                harness: None,
-                include_cursor: false,
-            },
-            Err(ErrorCode::CommandFailed),
-        ),
+        // Three harnesses and the savings.
+        (report.clone(), Ok(Some(4))),
+        // From here on there are Sessions that this engine does not collect yet.
+        (Command::DetectAll, Ok(None)),
+        (report.clone(), Err(ErrorCode::CommandFailed)),
+        // Nobody expects those of a source that is disabled.
+        (disabling, Ok(None)),
+        (report, Ok(Some(4))),
         (Command::CollectFreshQuota, Ok(Some(3))),
     ] {
         let client = &client;
@@ -111,6 +115,11 @@ async fn a_command_asks_a_provider_and_its_end_is_told() {
             assert_eq!(output, Output::None);
             None
         };
+        if command == Command::DetectAll {
+            let histories = machine.path("home/.local/share/opencode");
+            std::fs::create_dir_all(&histories).unwrap();
+            std::fs::write(histories.join("opencode.db"), "").unwrap();
+        }
         let run = Execution::new(command.clone(), 5);
         let ended = client.complete(&run, &CancellationToken::new()).await;
         let ended = match ended {
@@ -132,13 +141,44 @@ async fn a_command_asks_a_provider_and_its_end_is_told() {
         };
         assert_eq!(outcome, expected, "{command:?}");
     }
-    assert_eq!(machine.noted("processes").len(), asked + 2);
+    assert_eq!(machine.noted("processes").len(), asked + 3);
     let failure = |command: &str, reason: &str| format!("usage-engine commandFailure={command} reason={reason}\n");
     let said = [
         failure("run-source", "source-not-collected"),
         failure("collect-fresh-report", "not-ported"),
     ];
     assert_eq!(engine.stop().await, (Some(0), said.concat()));
+}
+
+/// The engine that serves noted that a history is there which it does not collect.
+#[tokio::test]
+async fn a_history_that_is_gone_refuses_no_report() {
+    let machine = Machine::new(&answering());
+    let history = machine.path("home/.config/Cursor/User/globalStorage/state.vscdb");
+    std::fs::create_dir_all(history.parent().unwrap()).unwrap();
+    std::fs::write(&history, "").unwrap();
+    let engine = machine.serve().await;
+    let report = async || {
+        let command = Command::CollectFreshReport {
+            harness: None,
+            include_cursor: true,
+        };
+        let run = Execution::new(command, 5);
+        let ended = machine.client().complete(&run, &CancellationToken::new()).await;
+        ended.map(|_| ()).map_err(|error| error.code())
+    };
+    for _ in 0..2 {
+        assert_eq!(report().await, Err(ErrorCode::CommandFailed));
+    }
+    std::fs::remove_file(history).unwrap();
+    assert_eq!(report().await, Ok(()));
+    let sources = machine.status().await.source_control.sources;
+    let left_out = sources
+        .iter()
+        .find(|entry| entry.id == SourceId::CursorSessions)
+        .unwrap();
+    assert_eq!(left_out.availability, Availability::NotDetected);
+    assert_eq!(engine.stop().await.0, Some(0));
 }
 
 #[tokio::test]

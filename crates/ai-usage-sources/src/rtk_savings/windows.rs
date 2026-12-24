@@ -55,10 +55,6 @@ impl<'a> Windows<'a> {
         }
     }
 
-    pub(super) fn is_empty(&self) -> bool {
-        self.by_directory.is_empty()
-    }
-
     /// The place of the shortest window with a directory that is this one, or holds it, or lies in it.
     pub(super) fn narrowest(&mut self, directory: &str, time: i64) -> Option<usize> {
         let timeline = match self.seen.get(directory) {

@@ -37,14 +37,14 @@ impl OwnMachine {
     /// Gives this machine another name, in the store and in its configuration. When the configuration refuses, the store
     /// gets the name before back.
     ///
-    /// It runs on the thread of the store, so every batch of rows has one name or the other, and none comes between.
+    /// It runs on the thread of the store, so every collection has one name or the other, and none comes between.
     pub(crate) fn rename(
         &self,
         label: &str,
         writer: &mut StoreWriter,
         files: &ConfigFiles,
         clock: &Clock,
-    ) -> Result<Result<Machine, ConfigError>, StoreError> {
+    ) -> Result<Machine, NotRenamed> {
         let before = self.current();
         let renamed = RowMachine {
             id: before.id.clone(),
@@ -54,16 +54,31 @@ impl OwnMachine {
         let machine = match files.rename_machine(&before, label, clock) {
             Ok(machine) => machine,
             Err(refused) => {
-                update_machine_label(writer, &of_rows(&before), clock.now())?;
-                return Ok(Err(refused));
+                let is_restored = update_machine_label(writer, &of_rows(&before), clock.now()).is_ok();
+                return Err(if is_restored {
+                    NotRenamed::Refused(refused)
+                } else {
+                    NotRenamed::HalfWay
+                });
             }
         };
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone_from(&machine);
-        Ok(Ok(machine))
+        Ok(machine)
     }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum NotRenamed {
+    #[error(transparent)]
+    Refused(#[from] ConfigError),
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    /// The store has the new name and the configuration the one before.
+    #[error("the store and the configuration name this machine differently")]
+    HalfWay,
 }
 
 fn of_rows(machine: &Machine) -> RowMachine {

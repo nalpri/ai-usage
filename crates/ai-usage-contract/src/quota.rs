@@ -260,7 +260,7 @@ pub struct ProviderStatus {
 }
 
 /// What kind of source a status rests on.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, ToSchema)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum ProviderStatusSource {
     LocalHistory,
@@ -270,7 +270,7 @@ pub enum ProviderStatusSource {
 }
 
 /// What a reading is worth.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, ToSchema)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum ProviderState {
     Ok,
@@ -305,7 +305,7 @@ pub enum ResetCreditStatus {
 }
 
 /// What a provider says of one allowance. Null is a fact it did not give, never a zero.
-#[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct QuotaWindow {
     pub blocked: bool,
@@ -326,7 +326,7 @@ pub struct QuotaWindow {
 }
 
 /// What a window limits.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, ToSchema)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum QuotaWindowScope {
     Global,

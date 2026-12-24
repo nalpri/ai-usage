@@ -11,13 +11,18 @@ use std::time::{Duration, Instant};
 use ai_usage_control::status::Readiness;
 use ai_usage_platform::clock::Clock;
 use ai_usage_store_writer::StoreWriter;
+use rusqlite::Connection;
 use rustix::process::{Pid, Signal, kill_process, kill_process_group, test_kill_process};
 use serde_json::{Value, json};
 use support::{LONGEST, Machine, answering};
 
 const FAILED: &str = "Usage engine failed to start or complete its command.\nusage-engine startupFailureKind=";
 /// A client that asks for nothing and does not end.
-const WAITING: &str = "leave_behind; arrive; while :; do sleep 1; done";
+const WAITING: &str = "leave_behind; arrive; stay";
+/// What a harness leaves whose Sessions this engine does not collect yet.
+const CURSOR: &str = "home/.config/Cursor/User/globalStorage/state.vscdb";
+/// What Claude Code keeps of the first request of a Session.
+const REQUEST_OF_ONE: &str = r#"{"display":"Begin","project":"/work","sessionId":"one","timestamp":1777629600000}"#;
 
 fn request(command: &Value) -> String {
     json!({ "command": command, "commandId": "command-1", "protocolVersion": 5 }).to_string()
@@ -35,7 +40,7 @@ fn document(output: &Output) -> Value {
 }
 
 fn errors(output: &Output) -> String {
-    String::from_utf8(output.stderr.clone()).unwrap()
+    support::own_words(std::str::from_utf8(&output.stderr).unwrap())
 }
 
 #[tokio::test]
@@ -83,6 +88,82 @@ async fn one_command_runs_and_leaves_nothing_but_what_it_stored() {
     let expected = format!("{FAILED}writer-lock-contended startupPhase=writer-lease\n");
     assert_eq!(errors(&contended), expected);
     assert_eq!(engine.stop().await.0, Some(0));
+}
+
+/// A harness that was never used is missing from no report. One that was used is, as long as this engine leaves it out.
+#[tokio::test]
+async fn a_report_is_refused_when_a_history_would_be_left_out() {
+    let machine = Machine::new(&answering());
+    let report = request(&json!({ "command": "collect-fresh-report", "harness": null, "includeCursor": true }));
+    let collected = machine.run(&["once", &report]).await;
+    assert_eq!(collected.status.code(), Some(0), "{collected:?}");
+    let sources = &document(&collected)["completion"]["output"]["sources"];
+    let sources = sources.as_array().unwrap().iter();
+    let found: Vec<_> = sources.map(|source| (&source["id"], &source["availability"])).collect();
+    let absent = json!("not-detected");
+    let sessions = ["claude", "codex", "opencode", "cursor"].map(|harness| json!(format!("{harness}.sessions")));
+    let ids = sessions.into_iter().chain([json!("rtk.savings")]).collect::<Vec<_>>();
+    assert_eq!(found, ids.iter().map(|id| (id, &absent)).collect::<Vec<_>>());
+
+    for (input, text) in [("home/.claude/history.jsonl", REQUEST_OF_ONE), (CURSOR, "")] {
+        let input = machine.path(input);
+        std::fs::create_dir_all(input.parent().unwrap()).unwrap();
+        std::fs::write(input, text).unwrap();
+    }
+    let sessions = || {
+        let store = Connection::open(machine.path("store/usage.sqlite")).unwrap();
+        let count = store.query_row("SELECT count(*) FROM usage_rows", (), |row| row.get::<_, u64>(0));
+        count.unwrap()
+    };
+    let refused = machine.run(&["once", &report]).await;
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    let expected = "usage-engine commandFailure=collect-fresh-report reason=not-ported\n";
+    assert!(errors(&refused).contains(expected), "{refused:?}");
+    // Not even what it could read is in the report.
+    assert_eq!(sessions(), 0);
+
+    // Whoever disables a source does not expect it in a report.
+    let disabling = json!({ "command": "set-source-enabled", "enabled": false, "sourceId": "cursor.sessions" });
+    for command in [request(&disabling), report] {
+        let ran = machine.run(&["once", &command]).await;
+        assert_eq!(ran.status.code(), Some(0), "{ran:?}");
+    }
+    assert_eq!(sessions(), 1);
+}
+
+/// The engine looks for what it leaves out before it reads anything, and once more when the turn of that comes.
+#[tokio::test]
+async fn a_history_that_comes_while_others_are_read_is_missed_as_well() {
+    let machine = Machine::new(&answering());
+    for (input, text) in [
+        ("home/.claude/history.jsonl", REQUEST_OF_ONE),
+        ("home/.codex/session_index.jsonl", ""),
+    ] {
+        std::fs::create_dir_all(machine.path(input).parent().unwrap()).unwrap();
+        std::fs::write(machine.path(input), text).unwrap();
+    }
+    // The engine waits for this cache for some seconds, once it has stored the Sessions of Claude Code.
+    let cache = machine.path("home/.config/ai-usage/codex-session-facts-cache.sqlite");
+    let cache = Connection::open(cache).unwrap();
+    cache.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let report = json!({ "command": "collect-fresh-report", "harness": null, "includeCursor": true });
+    let engine = machine.start(&["once", &request(&report)]);
+    let stored = || {
+        let store = Connection::open(machine.path("store/usage.sqlite")).ok()?;
+        let count = store.query_row("SELECT count(*) FROM usage_rows", (), |row| row.get::<_, u64>(0));
+        count.ok()
+    };
+    let deadline = Instant::now() + LONGEST;
+    while stored() != Some(1) {
+        assert!(Instant::now() < deadline, "nothing was stored");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let left_out = machine.path(CURSOR);
+    std::fs::create_dir_all(left_out.parent().unwrap()).unwrap();
+    std::fs::write(left_out, "").unwrap();
+    cache.execute_batch("ROLLBACK").unwrap();
+    let expected = "usage-engine commandFailure=collect-fresh-report reason=not-ported\n";
+    assert_eq!(engine.ended().await, (Some(1), expected.to_owned()));
 }
 
 #[tokio::test]
@@ -138,7 +219,7 @@ async fn one_command_ends_with_the_program_that_asked_for_it() {
         let mut parent = machine.program("/bin/sh");
         parent.args(["-c", "\"$0\" once \"$1\" & echo $! >home/engine; wait"]);
         parent.args([env!("CARGO_BIN_EXE_ai-usage-engine"), &run_codex()]);
-        let mut parent = parent.process_group(0).spawn().unwrap();
+        let mut parent = parent.process_group(0).stderr(Stdio::null()).spawn().unwrap();
         machine.has("home/arrived").await;
         let engine = machine.noted("engine").pop().unwrap();
         let engine = Pid::from_raw(engine.parse().unwrap()).unwrap();

@@ -6,7 +6,14 @@ import { cliStoredLookups } from './cli-stored-lookups';
 import { cliWorkContext } from './cli-work-context';
 import { collectionClaudeHistories } from './collection-claude-histories';
 import { collectionCodexHistories } from './collection-codex-histories';
+import { configEffectiveValues } from './config-effective-values';
+import { configInvalidValues } from './config-invalid-values';
+import { delegationInterruptions } from './delegation-interruptions';
+import { delegationJobs } from './delegation-jobs';
+import { delegationRules } from './delegation-rules';
 import { engineCommandRefusal } from './engine-command-refusal';
+import { mcpConversation } from './mcp-conversation';
+import { mcpDelegatedReview } from './mcp-delegated-review';
 import { quotaProviderPoll } from './quota-provider-poll';
 import { quotaTwoAccounts } from './quota-two-accounts';
 import { quotaWindowCoverage } from './quota-window-coverage';
@@ -30,6 +37,13 @@ export const SCENARIOS: readonly Scenario[] = [
   cliPortableFiles,
   cliStoredLookups,
   cliWorkContext,
+  configEffectiveValues,
+  configInvalidValues,
+  mcpConversation,
+  mcpDelegatedReview,
+  delegationJobs,
+  delegationInterruptions,
+  delegationRules,
   collectionClaudeHistories,
   reportSessionsAtScaleSmall,
   collectionCodexHistories,

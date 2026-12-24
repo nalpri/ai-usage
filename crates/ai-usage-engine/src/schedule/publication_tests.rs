@@ -4,6 +4,8 @@
 use ai_usage_control::source_control::PublicationOutcome;
 
 use super::tests::{Fake, MOMENT, Reports, Scheduled, Start, pass};
+use ai_usage_platform::event_log::Cause;
+
 use super::*;
 use crate::publication::demand::tests::publication;
 use crate::publication::demand::{FirstPublication, Publications};
@@ -16,6 +18,7 @@ fn changing(id: SourceId, takes: Duration) -> Arc<Fake> {
             tokio::time::sleep(takes).await;
             Ok(RunReport {
                 has_changed: true,
+                has_stored: true,
                 ..RunReport::default()
             })
         })
@@ -92,7 +95,7 @@ async fn whoever_asked_for_a_run_is_answered_once_its_changes_are_published() {
     pass(Duration::from_secs(1)).await;
     let published = reports.count();
     let ended = scheduled.ask(Demand::Run(source.id)).await;
-    assert!(ended.iter().all(|ended| ended.has_run));
+    assert!(ended.iter().all(|ended| ended.uncollected.is_none()));
     assert_eq!(reports.count(), published + 1);
     assert!(!scheduled.publication().pending_demand);
 
@@ -161,10 +164,11 @@ async fn sessions_that_changed_are_published_with_what_rtk_saved_in_them() {
     // Whether RTK fails or not, and whether it changes the report or not, it was asked.
     let results: [(RunResult, _); 3] = [
         (Ok(RunReport::default()), 2),
-        (Err(RunFailure::Failed), 2),
+        (Err(RunFailure::Failed(Cause::new("UsageStoreError"))), 2),
         (
             Ok(RunReport {
                 has_changed: true,
+                has_stored: true,
                 ..RunReport::default()
             }),
             4,
@@ -209,6 +213,28 @@ async fn sessions_that_changed_are_published_with_what_rtk_saved_in_them() {
         assert!(told.iter().any(|(asked, needed, _)| asked < needed));
         assert!(told.last().is_some_and(|(asked, needed, _)| asked == needed));
     }
+}
+
+/// The report shows when a machine was last seen. RTK has nothing to say of that.
+#[tokio::test(start_paused = true)]
+async fn sessions_that_are_the_same_are_published_without_rtk() {
+    let reports = reports([]);
+    let sessions = Fake::new(SourceId::CodexSessions, Lane::Heavy, |_| {
+        Box::pin(async {
+            Ok(RunReport {
+                has_changed: true,
+                has_stored: false,
+                ..RunReport::default()
+            })
+        })
+    });
+    let rtk = unchanging(SourceId::RtkSavings, Lane::Heavy);
+    let scheduled = publishing(&reports, vec![Arc::clone(&sessions), Arc::clone(&rtk)]).await;
+    pass(Duration::from_secs(10)).await;
+    let (asked, published) = (rtk.started(), reports.count());
+    scheduled.ask(Demand::Run(sessions.id)).await;
+    assert_eq!((rtk.started(), reports.count()), (asked, published + 1));
+    assert!(told_of_savings(&scheduled).iter().all(|(_, needed, _)| *needed == 0));
 }
 
 #[tokio::test(start_paused = true)]

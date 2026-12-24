@@ -4,18 +4,26 @@
 mod support;
 
 use std::fs;
+use std::os::unix::fs::symlink;
+use std::path::Path;
 
 use ai_usage_config::catalogue::SourceId;
 use ai_usage_control::command::{Command, Harness};
+use ai_usage_control::envelope::Admission;
+use ai_usage_control::error::ErrorCode;
+use ai_usage_control::event::Payload;
 use ai_usage_control::execution::Execution;
+use ai_usage_control::identity::CommandId;
 use ai_usage_control::output::Output;
-use ai_usage_control::source_control::{Availability, LastOutcome, PublicationOutcome};
+use ai_usage_control::source_control::{Availability, LastOutcome, Lifecycle, PublicationOutcome};
+use ai_usage_control::status::Readiness;
 use ai_usage_store::StoreSnapshot;
 use rusqlite::Connection;
 use serde_json::{Value, json};
-use support::{Machine, answering};
+use support::{LONGEST, Machine, answering};
 use tokio_util::sync::CancellationToken;
 
+const CLAUDE: SourceId = SourceId::ClaudeSessions;
 const CODEX: SourceId = SourceId::CodexSessions;
 const RTK: SourceId = SourceId::RtkSavings;
 
@@ -46,13 +54,43 @@ fn history(id: &str, cwd: &str, input: u64) -> String {
     records.map(line).concat()
 }
 
-trait Codex {
+/// A Session of one answer, as Claude Code writes it.
+fn transcript(id: &str, input: u64) -> String {
+    let answer = json!({
+        "id": format!("{id}-1"), "role": "assistant", "model": "claude-sonnet-4-5", "content": [],
+        "usage": { "input_tokens": input, "output_tokens": 10 },
+    });
+    let messages = [
+        ("user", json!({ "role": "user", "content": "Fix the parser" })),
+        ("assistant", answer),
+    ];
+    let line = |(kind, message): (&str, Value)| {
+        let record = json!({
+            "timestamp": "2026-05-01T10:00:00.000Z", "type": kind, "sessionId": id, "cwd": "/work/parser",
+            "message": message,
+        });
+        format!("{record}\n")
+    };
+    messages.map(line).concat()
+}
+
+fn rename(label: &str) -> Command {
+    Command::SetMachineLabel {
+        label: label.to_owned(),
+    }
+}
+
+trait Histories {
+    fn claude_wrote(&self, path: &str, text: &str);
     fn codex_wrote(&self, id: &str, text: &str);
     /// RTK made the output of a command shorter while the Sessions of [`history`] ran.
     fn rtk_saved(&self, directory: &str, tokens: u64);
     fn served_rows(&self) -> Vec<Value>;
     fn served(&self) -> Vec<Served>;
     async fn ask(&self, command: Command) -> Output;
+    /// From now on the configuration takes no other name, and the store does not take the one before back from `Desk`.
+    /// What is returned puts that right.
+    fn keeps_its_new_name(&self) -> impl FnOnce();
 }
 
 #[derive(Debug, PartialEq)]
@@ -70,7 +108,13 @@ fn served(session: &str, machine: &str, input: u64) -> Served {
     }
 }
 
-impl Codex for Machine {
+impl Histories for Machine {
+    fn claude_wrote(&self, path: &str, text: &str) {
+        let path = self.path("home/.claude/projects/-work-parser").join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
     fn codex_wrote(&self, id: &str, text: &str) {
         let directory = self.path("home/.codex/sessions/2026/05/01");
         fs::create_dir_all(&directory).unwrap();
@@ -121,6 +165,23 @@ impl Codex for Machine {
         let ended = self.client().complete(&run, &CancellationToken::new()).await;
         ended.unwrap().output
     }
+
+    fn keeps_its_new_name(&self) -> impl FnOnce() {
+        // No writer takes a lock that is a link.
+        let lock = self.path("home/.config/ai-usage/machine.json.lock");
+        symlink("elsewhere", &lock).unwrap();
+        let store = self.path("store/usage.sqlite");
+        let run = |store: &Path, script| Connection::open(store).unwrap().execute_batch(script).unwrap();
+        run(
+            &store,
+            "CREATE TRIGGER kept BEFORE UPDATE ON usage_local_machine
+             WHEN OLD.machine_label = 'Desk' BEGIN SELECT RAISE(ABORT, 'kept'); END",
+        );
+        move || {
+            run(&store, "DROP TRIGGER kept");
+            fs::remove_file(&lock).unwrap();
+        }
+    }
 }
 
 #[tokio::test]
@@ -153,13 +214,91 @@ async fn sessions_are_collected_and_published() {
     let published = machine.status().await.current_publication();
     assert!(published.is_some());
 
-    // Nothing changed, so the report is the same.
+    // Nothing changed, so nobody asks for another report.
+    let publications = async || {
+        let state = machine.status().await.source_control.publication;
+        (
+            state.requested_generation,
+            state.dirty_generation,
+            state.published_generation,
+        )
+    };
+    let before = publications().await;
     machine.ask(run).await;
+    assert_eq!(publications().await, before);
     assert_eq!(machine.status().await.current_publication(), published);
 
     let state = machine.status().await.source_control.publication;
     assert_eq!((state.last_outcome, state.dirty), (PublicationOutcome::Success, false));
     assert_eq!(engine.stop().await, (Some(0), String::new()));
+}
+
+/// Claude Code has a file for each Session, and one for each agent that a Session started.
+#[tokio::test]
+async fn the_sessions_of_claude_code_outlive_its_transcripts() {
+    let machine = Machine::new(&answering());
+    machine.codex_wrote("one", &history("one", "/work/parser", 100));
+    machine.claude_wrote("two.jsonl", &transcript("two", 200));
+    machine.claude_wrote("two/subagents/agent-three.jsonl", &transcript("two", 300));
+    let engine = machine.serve().await;
+    machine.ran(CODEX).await;
+    let entry = machine.ran(CLAUDE).await;
+    assert_eq!((entry.input_count, entry.output_count), (Some(2), Some(2)));
+    let told: Vec<_> = entry.warnings.iter().map(|warning| warning.code.as_str()).collect();
+    assert_eq!(told, ["claude.settings"]);
+    let run = |source_id| Command::RunSource { source_id };
+    machine.ask(run(CLAUDE)).await;
+    let sessions = [
+        served("agent-three", "Machine one", 300),
+        served("one", "Machine one", 100),
+        served("two", "Machine one", 200),
+    ];
+    assert_eq!(machine.served(), sessions);
+
+    // Claude Code deletes what is old, and the operator may delete the rest.
+    fs::remove_file(machine.path("home/.claude/projects/-work-parser/two.jsonl")).unwrap();
+    machine.ask(run(CLAUDE)).await;
+    assert_eq!(machine.served(), sessions);
+    fs::rename(machine.path("home/.claude"), machine.path("elsewhere")).unwrap();
+    machine.ask(run(CLAUDE)).await;
+    let status = machine.status().await;
+    let mut entries = status.source_control.sources.iter();
+    let entry = entries.find(|entry| entry.id == CLAUDE).unwrap();
+    assert_eq!(
+        (entry.availability, entry.last_outcome),
+        (Availability::NotDetected, LastOutcome::Skipped)
+    );
+    machine.ask(Command::Publish).await;
+    assert_eq!(machine.served(), sessions);
+    assert_eq!(engine.stop().await, (Some(0), String::new()));
+}
+
+/// The engines of these tests run in Paris. What one of another zone kept of the same file does not hold there.
+#[tokio::test]
+async fn a_date_without_an_offset_is_one_of_the_machine() {
+    let machine = Machine::new(&answering());
+    let local = |text: String| text.replace("10:00:00.000Z", "10:00:00");
+    machine.codex_wrote("one", &local(history("one", "/work/parser", 100)));
+    machine.claude_wrote("two.jsonl", &local(transcript("two", 200)));
+    for (zone, start) in [
+        ("Asia/Tokyo", "2026-05-01T01:00:00.000Z"),
+        ("Europe/Paris", "2026-05-01T08:00:00.000Z"),
+    ] {
+        let mut program = machine.program(env!("CARGO_BIN_EXE_ai-usage-engine"));
+        program.arg("serve").args(["--port", "0"]).env("TZ", zone);
+        let engine = machine.ready(machine.start_program(program)).await;
+        for source_id in [CODEX, CLAUDE] {
+            machine.ask(Command::RunSource { source_id }).await;
+        }
+        machine.ask(Command::Publish).await;
+        assert_eq!(engine.stop().await, (Some(0), String::new()));
+        let store = Connection::open(machine.path("store/usage.sqlite")).unwrap();
+        let mut rows = store
+            .prepare("SELECT row_json ->> 'date' FROM usage_rows ORDER BY row_json ->> 'date'")
+            .unwrap();
+        let dates = rows.query_map((), |row| row.get::<_, String>(0)).unwrap();
+        assert_eq!(dates.map(Result::unwrap).collect::<Vec<_>>(), [start, start], "{zone}");
+    }
 }
 
 #[tokio::test]
@@ -208,10 +347,7 @@ async fn a_machine_has_its_new_name_everywhere() {
     machine.codex_wrote("one", &history("one", "/work/parser", 100));
     let engine = machine.serve().await;
     machine.ran(CODEX).await;
-    let rename = Command::SetMachineLabel {
-        label: "Desk".to_owned(),
-    };
-    let Output::Machine { machine: renamed } = machine.ask(rename).await else {
+    let Output::Machine { machine: renamed } = machine.ask(rename("Desk")).await else {
         panic!("no machine");
     };
     assert_eq!(renamed.label, "Desk");
@@ -238,6 +374,111 @@ async fn a_machine_has_its_new_name_everywhere() {
     assert_eq!(engine.stop().await, (Some(0), String::new()));
 }
 
+/// The scan waits for its cache, which somebody else holds, until the quota was read.
+#[tokio::test]
+async fn a_quota_is_read_while_the_histories_are_scanned() {
+    let machine = Machine::new(&answering());
+    machine.codex_wrote("one", &history("one", "/work/parser", 100));
+    let engine = machine.serve().await;
+    machine.ran(CODEX).await;
+    assert_eq!(engine.stop().await, (Some(0), String::new()));
+
+    let cache = Connection::open(machine.path("home/.config/ai-usage/codex-session-facts-cache.sqlite")).unwrap();
+    cache.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let engine = machine.serve().await;
+    machine.ran(SourceId::CodexUsageLimits).await;
+    let status = machine.status().await;
+    let mut entries = status.source_control.sources.iter();
+    let scan = entries.find(|entry| entry.id == CODEX).unwrap();
+    assert_eq!(
+        (scan.lifecycle, scan.last_outcome),
+        (Lifecycle::Running, LastOutcome::NotRun)
+    );
+    cache.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(machine.ran(CODEX).await.last_outcome, LastOutcome::Success);
+    assert_eq!(engine.stop().await, (Some(0), String::new()));
+}
+
+/// A store that has another name than the configuration would mix both, so nothing is written until the next start.
+#[tokio::test]
+async fn an_engine_that_cannot_put_a_name_back_writes_nothing_any_more() {
+    let machine = Machine::new("arrive; stay");
+    machine.codex_wrote("one", &history("one", "/work/parser", 100));
+    let engine = machine.serve().await;
+    machine.ran(CODEX).await;
+    // The provider is asked at the same time, and does not answer.
+    machine.has("home/arrived").await;
+    let repair = machine.keeps_its_new_name();
+
+    // Two commands wait behind the one that fails.
+    let store = Connection::open(machine.path("store/usage.sqlite")).unwrap();
+    store.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let client = machine.client();
+    let mut changes = client.changes();
+    assert!(changes.next().await.is_ok());
+    let disable = Command::SetSourceEnabled {
+        enabled: false,
+        source_id: SourceId::ClaudeUsageLimits,
+    };
+    for (name, command) in [
+        ("rename", rename("Desk")),
+        ("disable", disable),
+        ("publish", Command::Publish),
+    ] {
+        let admitted = client.execute(&command, &CommandId::parse(name).unwrap()).await;
+        assert_eq!(admitted.unwrap().admission, Ok(Admission::Accepted), "{name}");
+    }
+    store.execute_batch("ROLLBACK").unwrap();
+    // An engine cannot leave a store as one file while somebody else has it open.
+    drop(store);
+    let mut told = Vec::new();
+    let telling = async {
+        while told.len() < 4 {
+            match changes.next().await.unwrap().payload {
+                Payload::CommandCompleted(ended) => {
+                    let code = ended.outcome.unwrap_err().code.to_string();
+                    told.push([ended.command_id.to_string(), code]);
+                }
+                Payload::Status(status) => {
+                    let Readiness::Degraded(reason) = status.readiness else {
+                        unreachable!("the engine is {:?}", status.readiness);
+                    };
+                    told.push(["status".to_owned(), reason.code]);
+                }
+                Payload::SourceControl(_) | Payload::ReportPublished(_) => {}
+            }
+        }
+    };
+    tokio::time::timeout(LONGEST, telling).await.unwrap();
+    let expected = [
+        ["rename", "command-failed"],
+        ["status", "mutation-consistency-unknown"],
+        ["disable", "engine-busy"],
+        ["publish", "engine-busy"],
+    ];
+    assert_eq!(told, expected);
+    assert!(!machine.path("home/.config/ai-usage/config.json").exists());
+    // No source goes on, and nothing else begins.
+    machine.has_no_client_left().await;
+    let publish = Execution::new(Command::Publish, 5);
+    let refused = client.complete(&publish, &CancellationToken::new()).await;
+    assert_eq!(refused.unwrap_err().code(), ErrorCode::EngineUnavailable);
+    let expected = "usage-engine commandFailure=set-machine-label reason=inconsistent
+usage-engine cleanupFailure=runtime
+Usage engine failed to start or complete its command.
+usage-engine startupFailureKind=startup-failure
+";
+    assert_eq!(engine.stop().await, (Some(1), expected.to_owned()));
+
+    // The configuration has the last word at the next start.
+    repair();
+    machine.behaves(&answering());
+    let engine = machine.serve().await;
+    machine.ran(CODEX).await;
+    assert_eq!(machine.served(), [served("one", "Machine one", 100)]);
+    assert_eq!(engine.stop().await, (Some(0), String::new()));
+}
+
 /// The name in the configuration has the last word, and neither changes when it cannot.
 #[tokio::test]
 async fn a_machine_keeps_its_name_when_the_configuration_refuses_another_one() {
@@ -245,13 +486,11 @@ async fn a_machine_keeps_its_name_when_the_configuration_refuses_another_one() {
     machine.codex_wrote("one", &history("one", "/work/parser", 100));
     let engine = machine.serve().await;
     machine.ran(CODEX).await;
-    fs::write(machine.path("home/.config/ai-usage/machine.json"), "{ damaged").unwrap();
-    let rename = Execution::new(
-        Command::SetMachineLabel {
-            label: "Desk".to_owned(),
-        },
-        5,
-    );
+    // Nothing is written through a link.
+    let configuration = machine.path("home/.config/ai-usage/machine.json");
+    fs::rename(&configuration, machine.path("machine.json")).unwrap();
+    symlink(machine.path("machine.json"), &configuration).unwrap();
+    let rename = Execution::new(rename("Desk"), 5);
     let ended = machine.client().complete(&rename, &CancellationToken::new()).await;
     assert!(ended.is_err());
     machine.ask(Command::Publish).await;

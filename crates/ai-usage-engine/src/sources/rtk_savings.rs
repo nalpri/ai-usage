@@ -2,6 +2,7 @@
 //! those are read first, and then the history of RTK.
 
 use std::collections::HashMap;
+use std::ops::ControlFlow;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ai_usage_config::catalogue::SourceId;
@@ -15,11 +16,11 @@ use ai_usage_store_writer::rows::local::{list_local_rows, read_local_rows};
 use ai_usage_store_writer::rows::savings::store_savings;
 use futures_util::future::BoxFuture;
 
-use super::session_rows::{Unpublished, count};
+use super::session_rows::{Changes, Unpublished, count};
 use super::{Detection, Host, Lane, Run, RunFailure, RunReport, RunResult, Source, blocking, warnings};
 
 const SOURCE: SourceId = SourceId::RtkSavings;
-/// How many rows the store reads or writes at once, before it serves somebody else.
+/// How many rows the store reads at once, before it serves somebody else.
 const ROWS_IN_A_BATCH: usize = 500;
 
 pub(super) struct RtkSource {
@@ -56,7 +57,7 @@ impl RtkSource {
     }
 
     fn is_there(&self) -> bool {
-        self.host.has_any(&[|paths| paths.rtk_history])
+        self.host.has_any([|paths| paths.rtk_history])
     }
 
     /// Reads the rows that changed since the last run, and lists all.
@@ -133,22 +134,42 @@ impl RtkSource {
             .into_iter()
             .filter_map(|(place, savings)| Some((row_keys.get(place)?.clone(), savings)))
             .collect();
-        for batch in savings.chunks(ROWS_IN_A_BATCH) {
-            run.go_on()?;
-            let (batch, now) = (batch.to_vec(), self.host.clock.now());
-            let store = move |writer: &mut StoreWriter| store_savings(writer, &batch, now);
-            let import = self.host.write(SOURCE, store).await?;
-            self.unpublished.note(import.is_report_changed);
+        let output_count = count(savings.len());
+        let (cancellation, noting) = (run.cancellation.clone(), self.unpublished.clone());
+        let now = self.host.clock.now();
+        let store = move |writer: &mut StoreWriter| {
+            let go_on = || {
+                if cancellation.is_cancelled() {
+                    return ControlFlow::Break(RunFailure::Stopped);
+                }
+                ControlFlow::Continue(())
+            };
+            let stored = store_savings(writer, &savings, now, go_on)?;
+            if let ControlFlow::Continue(import) = stored {
+                noting.note(Changes {
+                    has_other_sessions: import.is_report_changed,
+                    has_other_machine: false,
+                });
+            }
+            Ok(stored)
+        };
+        if let ControlFlow::Break(stopped) = self.host.write(SOURCE, store).await? {
+            return Err(stopped);
         }
         let label = SOURCE.definition().label;
         let warnings = warnings::told(label, collection.warning, self.host.clock.now());
         // Nobody listens to a run that was stopped, so what it changed has to be told by another one.
         run.go_on()?;
+        let Changes {
+            has_other_sessions: has_changed,
+            has_other_machine: _,
+        } = self.unpublished.take();
         Ok(RunReport {
             input_count: total,
-            output_count: count(savings.len()),
+            output_count,
             warnings,
-            has_changed: self.unpublished.take(),
+            has_changed,
+            has_stored: has_changed,
             has_to_back_off: false,
         })
     }
@@ -351,8 +372,9 @@ mod tests {
         assert_eq!(worked.saved(), [saved("one", 70)]);
     }
 
+    /// More rows than are read at once.
     #[tokio::test]
-    async fn what_a_run_stored_before_it_failed_is_published_by_the_next_one() {
+    async fn the_savings_are_stored_together_or_not_at_all() {
         let many: Vec<String> = (0..=ROWS_IN_A_BATCH).map(|number| format!("{number:04}")).collect();
         let worked = Worked::new(&many).await;
         let commands = many
@@ -363,14 +385,99 @@ mod tests {
         let refuse = "CREATE TRIGGER refused BEFORE INSERT ON usage_row_enrichments WHEN NEW.row_key LIKE '%:0500'
                       BEGIN SELECT RAISE(ABORT, 'refused'); END";
         worked.store_directly().execute_batch(refuse).unwrap();
-        assert_eq!(worked.run().await, Err(RunFailure::Failed));
-        assert_eq!(worked.saved().len(), ROWS_IN_A_BATCH);
+        assert!(matches!(worked.run().await, Err(RunFailure::Failed(_))));
+        assert_eq!(worked.saved(), []);
         worked.rtk("DELETE FROM commands WHERE project_path = '/work/0500'");
         assert_eq!(worked.counts().await, (501, 500, true));
         assert_eq!(worked.counts().await, (501, 500, false));
+    }
 
-        let (run, _progress) = run_of(SOURCE);
-        run.cancellation.cancel();
-        assert_eq!(Arc::clone(&worked.source).run(run).await, Err(RunFailure::Stopped));
+    #[tokio::test]
+    async fn a_run_that_is_stopped_stores_the_savings_or_none_and_the_next_one_tells() {
+        // The engine is told to stop before the savings have their turn in the store, or right after it.
+        for is_stored in [false, true] {
+            let worked = Worked::new(&sessions(&["one"])).await;
+            worked.command("/work/one", "10:15", 70);
+            let (run, mut progress) = run_of(SOURCE);
+            let cancellation = run.cancellation.clone();
+            let store = &worked.machine.host.store;
+            let stopping = async {
+                let mut reach = async |phase| while progress.recv().await.unwrap().1.phase != phase {};
+                reach(ProgressPhase::Normalizing).await;
+                // It has its turn before the savings, and keeps them waiting.
+                let (go_on, may_go_on) = std::sync::mpsc::channel();
+                let before = store.write(move |_| {
+                    may_go_on.recv().unwrap();
+                    Ok(())
+                });
+                let mut before = Box::pin(before);
+                assert!(futures_util::poll!(&mut before).is_pending());
+                reach(ProgressPhase::Importing).await;
+                if !is_stored {
+                    cancellation.cancel();
+                }
+                let (end, has_ended) = std::sync::mpsc::channel();
+                let after = store.write(move |_| {
+                    cancellation.cancel();
+                    end.send(()).unwrap();
+                    Ok(())
+                });
+                let mut after = Box::pin(after);
+                assert!(futures_util::poll!(&mut after).is_pending());
+                go_on.send(()).unwrap();
+                // The run has the same thread, so it hears of its savings when it is stopped already.
+                has_ended.recv().unwrap();
+                before.await.unwrap();
+                after.await.unwrap();
+            };
+            let (result, ()) = tokio::join!(Arc::clone(&worked.source).run(run), stopping);
+            assert_eq!(result, Err(RunFailure::Stopped));
+            assert_eq!(worked.saved().len(), usize::from(is_stored));
+            assert_eq!(worked.counts().await, (1, 1, true));
+            assert_eq!(worked.counts().await, (1, 1, false));
+        }
+    }
+
+    /// None of the sources whose rows it adds to may change them meanwhile.
+    #[tokio::test]
+    async fn it_has_its_turn_among_the_sources_of_sessions() {
+        let machine = Fixture::new().await;
+        assert_eq!(RtkSource::new(Arc::clone(&machine.host)).lane(), Lane::Heavy);
+    }
+
+    #[tokio::test]
+    async fn rtk_goes_on_with_its_history_while_it_is_read() {
+        let worked = Worked::new(&sessions(&["one"])).await;
+        let rtk = Connection::open(worked.machine.path(".local/share/rtk/history.db")).unwrap();
+        rtk.execute_batch("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;")
+            .unwrap();
+        let add = "INSERT INTO commands VALUES ('2026-06-01T10:15:00Z', '/work/one', 90, 20, 70)";
+        rtk.execute_batch(add).unwrap();
+        assert_eq!(worked.counts().await, (1, 1, true));
+
+        // Nobody waits for ever, and what is known stays.
+        rtk.execute_batch(&format!("PRAGMA locking_mode = EXCLUSIVE; {add}"))
+            .unwrap();
+        rtk.close().unwrap();
+        let rtk = Connection::open(worked.machine.path(".local/share/rtk/history.db")).unwrap();
+        rtk.execute_batch("PRAGMA journal_mode = DELETE; BEGIN EXCLUSIVE")
+            .unwrap();
+        let report = worked.run().await.unwrap();
+        assert_eq!(
+            (report.warnings.len(), report.output_count, report.has_changed),
+            (1, 0, false)
+        );
+        assert_eq!(worked.saved(), [saved("one", 70)]);
+        rtk.execute_batch("ROLLBACK; PRAGMA journal_mode = WAL").unwrap();
+        rtk.close().unwrap();
+        assert_eq!(worked.counts().await, (1, 1, true));
+        assert_eq!(worked.saved(), [saved("one", 140)]);
+
+        // Nothing is left beside a history that RTK closed.
+        let files = fs::read_dir(worked.machine.path(".local/share/rtk")).unwrap();
+        assert_eq!(
+            files.map(|file| file.unwrap().file_name()).collect::<Vec<_>>(),
+            ["history.db"]
+        );
     }
 }

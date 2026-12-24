@@ -4,6 +4,7 @@
 //! less than what was used. The Rust counterpart of `SessionPresentationRowSchema` of `packages/report-core`.
 
 use ai_usage_domain::json_input::{from_str, is_out_of_range};
+use ai_usage_domain::provenance::ApiPrice;
 use ai_usage_domain::text::trimmed;
 use serde_json::{Map, Value};
 
@@ -132,7 +133,7 @@ fn is_valid(row: &Map<String, Value>, order: &TextOrder) -> bool {
         && has_matching_price(row)
 }
 
-fn is_member(name: &str, value: &Value, order: &TextOrder) -> bool {
+pub(crate) fn is_member(name: &str, value: &Value, order: &TextOrder) -> bool {
     match name {
         "activeTime" => value.is_null() || value.is_number(),
         "campaignActualUnknownCount" | "campaignQuotaUnknownCount" => is_count(value) && number(Some(value)) >= 1.0,
@@ -189,4 +190,9 @@ fn is_price(value: &Value) -> bool {
         && value
             .as_object()
             .is_some_and(|members| members.len() == 3 && !is_out_of_range(value))
+}
+
+/// The members that a price is written as.
+pub(crate) fn price_value(price: ApiPrice) -> Result<Value, StoreFailure> {
+    serde_json::to_value(price).map_err(|error| StoreFailure::corrupt(error.to_string()))
 }

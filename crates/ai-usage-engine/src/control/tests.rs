@@ -35,7 +35,6 @@ impl Ready {
         let instance_id = InstanceId::parse("engine-one").unwrap();
         let state = ScheduleState::new(
             instance_id.clone(),
-            &[],
             &SourcePolicies::default(),
             Publications::after_a_start(),
             clock.now(),
@@ -136,7 +135,7 @@ impl Served {
     /// Runs the next command to its end.
     async fn complete_one(&self) {
         let turn = self.commands.next(Queue::Ordinary).await.unwrap();
-        self.commands.finish(Queue::Ordinary, turn, Ok(Output::None));
+        self.commands.finish(Queue::Ordinary, turn, Ok(Output::None), |_| ());
     }
 }
 

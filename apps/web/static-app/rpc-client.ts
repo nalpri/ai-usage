@@ -1,5 +1,17 @@
+import { labelOverrides } from '@ai-usage/api-client/campaign';
 import { announcements, history } from '@ai-usage/api-client/quota';
+import {
+  activityRange,
+  focusedBreakdown,
+  focusedOverview,
+  focusedSupport,
+  revisionBootstrap,
+  revisionManifest,
+} from '@ai-usage/api-client/report';
+import { campaignChildren, lookup, neighbors, page } from '@ai-usage/api-client/session';
+import type { ReportActivityCell } from '@ai-usage/report-core/report-activity-range';
 import { decodeOwned } from '@ai-usage/report-core/schema-boundary';
+import type { SessionOrigin } from '@ai-usage/report-core/session-query';
 import type { WebContractClient } from '@ai-usage/web-contract';
 import { PublicErrorData } from '@ai-usage/web-contract/errors';
 import { rpcErrorFamilies } from '@ai-usage/web-contract/rpc-error-families';
@@ -29,16 +41,35 @@ interface CallOptions {
   readonly signal?: AbortSignal;
 }
 
-type DeepReadonly<Value> = { readonly [Key in keyof Value]: DeepReadonly<Value[Key]> };
+/**
+ * The API names the origins of a Session. The contract writes any text there, and refuses what is none of them. A member
+ * that is undefined is not in the JSON of a question, so it is one that is not there.
+ */
+type Asked<Value> = {
+  readonly [Key in keyof Value]: Key extends 'origin'
+    ? readonly SessionOrigin[]
+    : Asked<Exclude<Value[Key], undefined>>;
+};
+
+/**
+ * The API bounds a version to the one there is, and gives a cell of the activity (day, hour, Sessions) as a list of three
+ * numbers. A type tells neither, so they are a number and a list of numbers here. The client checks both.
+ */
+type Told<Value> = Value extends ReportActivityCell
+  ? readonly number[]
+  : { readonly [Key in keyof Value]: Key extends 'schemaVersion' ? number : Told<Value[Key]> };
 
 /** Each procedure of the contract that is there takes the same input and gives the same answer. */
 type Served<Procedure> = Procedure extends (input: infer Input, ...rest: never[]) => Promise<infer Answer>
-  ? (input: Input, options: CallOptions) => Promise<Called<DeepReadonly<Answer>>>
+  ? (input: Asked<Input>, options: CallOptions) => Promise<Called<Told<Answer>>>
   : { readonly [Name in keyof Procedure]?: Served<Procedure[Name]> };
 
 /** The operations of the server, at the place each has in the contract. An operation is moved by adding its line. */
 const served = {
+  campaign: { labelOverrides },
   quota: { announcements, history },
+  report: { activityRange, focusedBreakdown, focusedOverview, focusedSupport, revisionBootstrap, revisionManifest },
+  session: { campaignChildren, lookup, neighbors, page },
 } satisfies Served<WebContractClient>;
 
 const decodePublicErrorData = decodeOwned(PublicErrorData);
@@ -77,7 +108,13 @@ const operationAt = (path: readonly string[]): Operation | undefined => {
   return typeof found === 'function' ? (found as Operation) : undefined;
 };
 
-const linkOf = (headers: CallOptions['headers']): ClientLink<InferClientContext<WebContractClient>> => ({
+/** The signals that end a call of this operation, as `report/activityRange`. */
+type LimitsOf = (operation: string) => readonly AbortSignal[];
+
+const linkOf = (
+  headers: CallOptions['headers'],
+  limitsOf: LimitsOf = () => [],
+): ClientLink<InferClientContext<WebContractClient>> => ({
   call: async (path, input, { signal }) => {
     signal?.throwIfAborted();
     const operation = operationAt(path);
@@ -90,9 +127,17 @@ const linkOf = (headers: CallOptions['headers']): ClientLink<InferClientContext<
         status: 501,
       });
     }
-    const called = await operation(input, {
+    const limits = limitsOf(path.join('/'));
+    const ends = [...(signal === undefined ? [] : [signal]), ...limits];
+    const answer = operation(input, {
       ...(headers === undefined ? {} : { headers }),
-      ...(signal === undefined ? {} : { signal }),
+      ...(ends.length === 0 ? {} : { signal: AbortSignal.any(ends) }),
+    });
+    const called = await answer.catch((cause: unknown) => {
+      if (signal?.aborted || !limits.some((limit) => limit.aborted)) {
+        throw cause;
+      }
+      throw new ORPCError('TIMEOUT', { cause, message: 'The web server did not answer in time.' });
     });
     if (called.ok) {
       return called.value;
@@ -105,6 +150,10 @@ export const createBrowserWebRpcClient: CurrentClient['createBrowserWebRpcClient
   createORPCClient<WebContractClient>(
     linkOf(requestOwner === undefined ? undefined : { 'x-ai-usage-request-owner': requestOwner }),
   );
+
+/** A client that waits for no answer longer than its limits. Such an answer is one more that did not come. */
+export const createLimitedWebRpcClient = (limitsOf: LimitsOf): WebContractClient =>
+  createORPCClient<WebContractClient>(linkOf(undefined, limitsOf));
 
 export const createWebRpcQueryUtils: CurrentClient['createWebRpcQueryUtils'] = (client) =>
   createORPCSvelteQueryUtils(client);

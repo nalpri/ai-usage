@@ -239,7 +239,7 @@ fn text_in<'a>(members: &'a Map<String, Value>, name: &str) -> &'a str {
 }
 
 /// The members every version writes. The others may be absent.
-const REQUIRED: [&str; 30] = [
+pub(crate) const REQUIRED: [&str; 30] = [
     "activeDate",
     "calls",
     "contentHash",
@@ -323,20 +323,28 @@ fn is_model_segment(value: &Value) -> bool {
 }
 
 fn is_source(source: &Map<String, Value>, order: &TextOrder) -> bool {
+    has_source_identity(source) && source.iter().all(|(name, value)| is_source_member(name, value, order))
+}
+
+/// Whether a source has the members of every one.
+pub(crate) fn has_source_identity(source: &Map<String, Value>) -> bool {
     has_each(source, &["harnessKey", "machineId", "machineLabel", "sourceSessionId"])
-        && source.iter().all(|(name, value)| match name.as_str() {
-            "artifactPath" | "parentSourceSessionId" | "rootSourceSessionId" | "sourcePath" | "sourceSessionId" => {
-                value.is_null() || value.is_string()
-            }
-            "delegatedSessions" => value
-                .as_array()
-                .is_some_and(|sessions| sessions.iter().all(is_delegated_session)),
-            "harnessKey" | "machineId" => is_filled(value),
-            "launchMode" => is_one_of(value, &["exec", "interactive"]),
-            "machineLabel" => value.is_string(),
-            "vcs" => vcs::is_context(value, order),
-            _ => false,
-        })
+}
+
+pub(crate) fn is_source_member(name: &str, value: &Value, order: &TextOrder) -> bool {
+    match name {
+        "artifactPath" | "parentSourceSessionId" | "rootSourceSessionId" | "sourcePath" | "sourceSessionId" => {
+            value.is_null() || value.is_string()
+        }
+        "delegatedSessions" => value
+            .as_array()
+            .is_some_and(|sessions| sessions.iter().all(is_delegated_session)),
+        "harnessKey" | "machineId" => is_filled(value),
+        "launchMode" => is_one_of(value, &["exec", "interactive"]),
+        "machineLabel" => value.is_string(),
+        "vcs" => vcs::is_context(value, order),
+        _ => false,
+    }
 }
 
 fn is_delegated_session(value: &Value) -> bool {

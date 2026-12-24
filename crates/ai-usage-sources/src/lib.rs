@@ -6,10 +6,13 @@
 //! this crate, directly or not.
 
 mod cache;
+pub mod claude_sessions;
 mod codex_app_server;
 pub mod codex_sessions;
+mod foreign_database;
 pub mod input;
 mod jsonl;
+pub mod opencode_sessions;
 mod pattern;
 pub mod quota;
 pub mod rtk_savings;
